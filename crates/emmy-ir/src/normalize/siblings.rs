@@ -4,7 +4,7 @@
 //! one, is the solver's to say. A Kernel IR body joins the loops a thread walks alike ([`join_loops_of_one_walk`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::axes::{free, free_chain, free_loops_in_storage_order};
 use super::definitions::fresh;
@@ -15,9 +15,10 @@ use super::{
     rename_ssa_sequential, with_bodies,
 };
 use crate::axis::{Axis, Dim, SYMBOLIC_AXIS_HI};
-use crate::body::{Body, free_names, ordered_sibling_defs};
+use crate::body::{Body, MemoKey, free_names, ordered_sibling_defs};
 use crate::expr::{Affine, Expression, Interval, SimplifyCtx};
 use crate::field::Exprs;
+use crate::memo::Memo;
 use crate::numbering::{
     By, Chains, Key, Number, Told, descriptor, digest, expression_key, prove, walked,
 };
@@ -590,6 +591,13 @@ pub(super) fn nests_that_go_on(body: &Body) -> Result<Body> {
 
 // --- nests over the same loops -----------------------------------------------------------------------------
 
+/// The keys of the nests met in this process ([`Nest::key`]), each by its exact body; an entry weighs its statements.
+/// A key is of the nest alone, and the nests of a scope are asked for theirs each time two of them are tried.
+pub(super) fn nest_keys() -> &'static Memo<MemoKey, Number> {
+    static KEYS: OnceLock<Memo<MemoKey, Number>> = OnceLock::new();
+    KEYS.get_or_init(|| Memo::weighted(8_000_000, |key, _| 1 + key.0.len() as u64))
+}
+
 /// One sibling nest: its free loops from the outermost, and what they hold with every statement in the innermost.
 struct Nest {
     chain: Vec<Loop>,
@@ -658,8 +666,10 @@ impl Nest {
     fn key(&self) -> Result<Number> {
         let alone =
             (self.chain.iter().rev()).fold(self.terminal.clone(), |body, held| held.around(body));
-        let alone = canonicalize_expressions(&alone, &[], true)?;
-        Ok(digest(&alone, None, Chains::Flat).0)
+        nest_keys().get_or_try_insert(&MemoKey(alone.clone()), || {
+            let alone = canonicalize_expressions(&alone, &[], true)?;
+            Ok(digest(&alone, None, Chains::Flat).0)
+        })
     }
 
     /// Where the nest touches a buffer itself: the buffer, whether it stores there, and the index.

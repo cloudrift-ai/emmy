@@ -1,11 +1,13 @@
 //! The identity: the number of what a kernel stores, its buffers keyed by use.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 
 use super::values::numbered;
 use super::{Chains, Key, Number, Numbering, Param, Tag};
 use crate::Name;
-use crate::body::Body;
+use crate::body::{Body, MemoKey};
+use crate::memo::Memo;
 
 /// Every resource's forward cone at statement grain: the sorted numbers of every statement that reads, directly or
 /// through others, a statement touching it.
@@ -135,8 +137,27 @@ fn cells(
     }
 }
 
+/// The roles told in this process ([`roles`]) of bodies with no colors given, each by its exact body; an entry weighs
+/// its statements. The roles are of the body alone, and the steps of the normal form ask them of one body again and
+/// again.
+pub(crate) fn roles_told() -> &'static Memo<MemoKey, Arc<HashMap<Name, usize>>> {
+    static ROLES: OnceLock<Memo<MemoKey, Arc<HashMap<Name, usize>>>> = OnceLock::new();
+    ROLES.get_or_init(|| Memo::weighted(8_000_000, |key, _| 1 + key.0.len() as u64))
+}
+
 /// Every buffer's and carried state's role at a glance: the rank of its cell of use among the cells.
 pub fn roles(body: &Body, colors: Colors) -> HashMap<Name, usize> {
+    if colors.is_some() {
+        return roles_computed(body, colors);
+    }
+    let told = roles_told().get_or_try_insert(&MemoKey(body.clone()), || {
+        Ok::<_, std::convert::Infallible>(Arc::new(roles_computed(body, None)))
+    });
+    let told = told.unwrap_or_else(|never| match never {});
+    (*told).clone()
+}
+
+fn roles_computed(body: &Body, colors: Colors) -> HashMap<Name, usize> {
     let mut cell: Cells = HashMap::new();
     cells(body, colors, &HashMap::new(), &mut cell, Chains::Flat);
     let mut values: Vec<&Key> = cell.values().collect();

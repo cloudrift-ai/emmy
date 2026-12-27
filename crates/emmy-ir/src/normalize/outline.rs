@@ -35,6 +35,7 @@ use crate::expr::{
     Affine, Digit, Digits, Expr, ExprClass, Expression, SimplifyCtx, affine_form, presburger,
 };
 use crate::field::{Axes, Exprs, Rewriter};
+use crate::memo::Memo;
 use crate::numbering::{Apart, Holes, Key, Number, Value, at_its_nodes, places, role};
 use crate::order::updates_ahead;
 use crate::solver::digits::in_their_digits;
@@ -935,8 +936,14 @@ pub(super) struct Sites<'a> {
     /// Whether the coordinates the body stands under are loops, which repeat a value that reads none of them: the
     /// cells of a step are, and the parameters of a subroutine are places its calls name.
     walked: bool,
-    /// The cones read so far ([`Reading`]).
-    read: RefCell<HashMap<(MemoKey, Name), Arc<Reading>>>,
+}
+
+/// The cones read in this process ([`Reading`]), each by its statements under the names they take in the order they
+/// stand and the name of its value; an entry weighs its statements. A reading is of the cone alone, so the same value
+/// met again, in a later round of the normal form or in another body, is read once.
+pub(super) fn readings() -> &'static Memo<(MemoKey, Name), Arc<Reading>> {
+    static READINGS: OnceLock<Memo<(MemoKey, Name), Arc<Reading>>> = OnceLock::new();
+    READINGS.get_or_init(|| Memo::weighted(8_000_000, |key, _| 1 + key.0.0.len() as u64))
 }
 
 /// What each argument of `asked` is to the value `name` ([`role`]), which `cone` computes over `count` arguments.
@@ -1016,7 +1023,7 @@ fn body_read(cone: &Body, read: &mut dyn FnMut(&Expression) -> Expression) -> Bo
 
 /// A cone as every value that is it reads it. One value at many places is one cone once its statements are named in
 /// the order they stand, so the cone is read once, and each value takes the reading to its own place.
-struct Reading {
+pub(super) struct Reading {
     /// The arguments in the order of their roles, by where the cone stated each.
     order: Vec<usize>,
     /// The cone over its arguments in that order, each node its own.
@@ -1056,7 +1063,6 @@ impl<'a> Sites<'a> {
             around,
             step: false,
             walked: true,
-            read: RefCell::default(),
         }
     }
 
@@ -1067,7 +1073,6 @@ impl<'a> Sites<'a> {
             around,
             step: false,
             walked: false,
-            read: RefCell::default(),
         }
     }
 
@@ -1078,7 +1083,6 @@ impl<'a> Sites<'a> {
             around,
             step: true,
             walked: true,
-            read: RefCell::default(),
         }
     }
 
@@ -1115,21 +1119,15 @@ impl<'a> Sites<'a> {
             .flat_map(|(given, taken)| given.defines().into_iter().zip(taken.defines()))
             .collect();
         let key = (MemoKey(named.clone()), to[&name]);
-        let held = self.read.borrow().get(&key).cloned();
-        let shared = match held {
-            Some(shared) => shared,
-            None => {
-                // One argument alone needs no role.
-                let asked: Vec<usize> = (0..passed.len()).collect();
-                let roles = match passed.len() < 2 {
-                    true => vec![None; passed.len()],
-                    false => roles(&places_read(&cone).0, name, passed.len(), &asked)?,
-                };
-                let shared = Arc::new(Reading::of(&named, &roles));
-                self.read.borrow_mut().insert(key.clone(), shared.clone());
-                shared
-            }
-        };
+        let shared = readings().get_or_try_insert(&key, || -> Result<Arc<Reading>> {
+            // One argument alone needs no role.
+            let asked: Vec<usize> = (0..passed.len()).collect();
+            let roles = match passed.len() < 2 {
+                true => vec![None; passed.len()],
+                false => roles(&places_read(&cone).0, name, passed.len(), &asked)?,
+            };
+            Ok(Arc::new(Reading::of(&named, &roles)))
+        })?;
         let passed: Vec<Passed> = (shared.order.iter())
             .map(|old| passed[*old].clone())
             .collect();

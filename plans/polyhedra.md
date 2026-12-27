@@ -145,6 +145,15 @@ guard.
   eight. It is the short cut for a clamp where the lifting would ask the decision for two cases, and it proves the
   unsafe reading both ways: `S[maximum(t - 3, 2)]` read as its inner sum shares a loop, and cut it does not.
 
+- #1755, the directions: for parts that are boxes, the corner is the least cell, each next direction the least cell
+  that leads out of the directions so far, and the extent one more than the greatest multiple a cell takes. It finds
+  the box whenever there is one and refuses where there is none (a bend, a checkerboard, rows `0..4` and `5..9`), in
+  any order of the parts, three or more at once. **A correction with it: the count alone does not judge.** `{0, 2}`
+  and `{5}` give the nest `0, 2, 4` under that rule, three cells for their three and the wrong ones, so the nest must
+  also reach every part. The cover as built does not have that fault: its ranges run from the least to the greatest
+  each part reaches, so it holds every part whole, and for those two parts it is 6 trips for 3 cells and is refused.
+  That case is in its test.
+
 ## The subroutine rule
 
 Two values are candidates where they compute the same thing from what they load, as `ea5fba3f5` reads a value: that

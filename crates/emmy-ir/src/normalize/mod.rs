@@ -78,6 +78,12 @@ pub(crate) static RENAMED_FORMS: Forms = Forms::new(false);
 pub(crate) static WRITTEN_FORMS: Forms = Forms::new(false);
 pub static OPTIMIZED_FORMS: Forms = Forms::new(false);
 
+/// Forget every value read for the rule for what is a subroutine ([`outline::readings`]).
+pub(crate) fn clear_readings() {
+    outline::readings().clear();
+    siblings::nest_keys().clear();
+}
+
 /// The executable normal form of `body`: what the body already knows, else the memo's, else computed and kept.
 pub fn normalize_body(body: &Body) -> Result<Body> {
     if let Some(normal) = body.normal_form() {

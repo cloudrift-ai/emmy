@@ -800,6 +800,68 @@ stands. 8.0 s became 2.9 s on this kernel, 22 s became 17 s, and no form of the 
 
 Not done: the same measurement on a whole golden program, where the import and the form gates spend their hours.
 
+### More of the slow parts, 2026-12-27
+
+The owner chose to number a scope once for the subroutine rule. Measured first: of 5,000 readings of a value on that
+kernel 2,214 were computed and 704 were distinct. The same values are read again in each round of the normal form
+and by each body that holds them, and each reading was kept only as long as the body it was asked of. So three
+answers that are of a body alone are now kept for the process, and nothing about how a value is numbered changed:
+
+- the reading of a value's cone, for the subroutine rule;
+- the roles of a body's buffers;
+- the key a sibling nest is ordered by.
+
+The kernel takes 14 s, from 17 s. No form of the 1,474 test kernels moves and the crate's tests are as before, and
+run in 13 s where they took 16 s. Not committed. Numbering a scope once was not done: it reaches into how values are
+matched, which the plan of polyhedra replaces.
+
+What is left on that kernel, by share: the roles of the whole kernel written out, asked by the step that makes parts
+of a sum one reduction, a fifth; the normal form of each subroutine made, a quarter; the sorting of the numbering's
+keys, a quarter, spread over all of it.
+
+### What still asks the search, 2026-12-27
+
+The owner: "Also clean up the holes code. I think we no longer need it." Nothing of it is dead yet: the compiler
+warns of no unused part. The join of stores left it at `68f3d25ef`. These still ask:
+
+| Who | What it asks |
+| --- | --- |
+| The rule for what is a subroutine | The values that are one block with their integers left out; the solver for their parameters; the solver again for each pairing of alike operands |
+| Sibling nests that share loops | The solver, of two nests |
+| A nest that goes on from another | The solver, of a store and a load |
+| Copies in a row, and the roll | The integers of blocks of one skeleton, and the solver for how they move |
+| Loops that are the digits of one number | The solver, of one sum |
+
+It goes when these are moved, which is steps 2 to 4 of `plans/polyhedra.md`. The rule for what is a subroutine is
+the largest and moves the most stored forms.
+
+### The whole suite at `29f9715d4`, sorted, 2026-12-27
+
+On the berserk VM, 48 workers. 895 failed, 10,088 passed, 5,878 skipped. Two form gates never ended (programs 432
+and 433 of the RTX 5090 golden), and a rerun for the reasons left out the tests that go over a whole golden, which
+take hours now. 853 failures have a reason:
+
+| Pile | Tests | Mostly in |
+| --- | ---: | --- |
+| A stored kernel or its evidence is stale | 334 | the realization corpus, 314 |
+| A test of what a form looks like | 137 | the tile fold, the split of divides, the cut's forks |
+| The lowering refuses: a count of values, a missing name | 137 | the replay of golden files, integer operations, kept values |
+| A form case: not final, or another spelling | 72 | the form cases |
+| The lowering refuses: effects that are no output | 18 | |
+| The lowering refuses: the body written out is too large | 16 | the roll of a recurrence |
+| **A wrong value** | **14** | every spelling of the convolution, 10; the roll of a recurrence, 3; the order of stores, 1 |
+| The lowering refuses: fusion cannot join a region | 7 | |
+| Other | 117 | spread |
+| A worker crashed | 1 | |
+
+**The wrong values are still there at `ebf2215d5`,** and are older than this session: the convolution test gives them
+on every saved build of this branch but the first, which fails it by its forms alone. Traced for one spelling, the
+convolution written token by token and tap by tap, at two tokens: the kernel handed to the normal form holds two
+subroutines under one name, which its own text refuses to print, and the form that comes out stores at both tokens
+what the walk gives at the first: `stack[c, t] = call(3, c)`, with no `t`. Every stored cell of the second token is
+wrong. The form, settle and answer tests do not see it: they give the normal form kernels with no subroutine of the
+same name twice. Not fixed.
+
 ## The exact-box check
 
 Built 2026-12-26, in the solver's tests. It lists the cells the places of a table read, by going through every value

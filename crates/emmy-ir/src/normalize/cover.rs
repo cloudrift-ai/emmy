@@ -387,6 +387,9 @@ mod tests {
                 &[4, 2],
                 &["_k0 + _k1", "_k1"],
             ),
+            // Parts that leave gaps: the cover holds each of them whole, so it has more trips than they have
+            // cells, and the count refuses it. Three trips for their three cells would be `0, 2, 4`.
+            (&[(&["2 * i"], &[("i", 2)]), (&["5"], &[])], &[6], &["_k0"]),
             // A loop walked backwards beside the same loop forwards.
             (
                 &[(&["3 - i"], &[("i", 4)]), (&["i + 4"], &[("i", 4)])],
