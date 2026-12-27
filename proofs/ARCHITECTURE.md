@@ -695,6 +695,74 @@ tied, and every dependence is still one trip back.
   the equations do not give.
 - *Sizes are numbers.* Nothing is said of a range whose size is a name.
 
+## Places with a threshold in a coordinate
+
+This stands apart from the kernels too (`Bent`). It is for an index such as `max(a - 3, 0)`, `min(a, 5)` or
+`a < 64 ? a : 0`. Its cell is no whole-number sum of the loops, so it is no `Place`. In real programs this is almost the
+only kind of index that is left once each coordinate is read in its digits. The answer is to cut the range where the index
+turns. Each piece is then a `Place`, and what is proved of places holds piece by piece.
+
+**The place.** The cell is a corner plus, for each coordinate, a function of that coordinate alone. Each entry of the cell
+can be an expression of one loop variable for each coordinate (`partsOf`). A `Place` is the case where every function is a
+line, and it has one piece (`place_one_piece`). Where one coordinate bends and the others add lines, the pieces are those
+of that coordinate. Where two bend, they are the pairs, and nothing has to be said again for them.
+
+**The pieces.** A cut of a range is the lengths of its pieces, in order, such that the function is a line on each
+(`InLines`). A piece is a `Place`: its ranges are the lengths, its corner is the cell at its first trip, and its columns
+are what a step adds there. Under any such cut, every trip lies in exactly one piece, and the piece has the same cell there
+(`bent_trips`). So the cells are those of the pieces together (`bent_cells`), and each is read as often as the pieces read
+it, added up (`bent_reads`).
+
+**The coarsest cut is one cut.** From 0 on, take the longest piece on which the function is a line, again and again
+(`coarsest`). No cut has fewer pieces (`coarsest_fewest`). That alone does not fix it, because two numbers are always a
+line (`short_line`): `0, 5, 1` can be cut into `0, 5` and `1`, or into `0` and `5, 1`. Taking the longest piece from the
+left is what makes it one (`coarsest_unique`). So `0, 5, 1` is cut into `0, 5` and `1`, and `0, 5, 1, 7` into `0, 5` and
+`1, 7`. The cut reads the values in the range and nothing else (`coarsest_values`). It is fixed by the ranges and the cell
+at every trip, however the functions are written, and so are the pieces (`coarsest_fixed`).
+
+### What holds piece by piece
+
+Each of these holds under any cut into lines, not only the coarsest.
+
+- *Repeated work* (`bent_repeats`). Two trips pass the same arguments exactly when two trips of one piece do, or two
+  pieces read a common cell. The first is the question about whole-number sums (`place_repeats`). For two pieces of one
+  bend the second is an equation: a trip `u` of the bent loop in the one piece, a trip `v` in the other, and a step along
+  each other loop (`pieces_meet`). The other loops drop out where each entry of the cell reads the bent loop alone or does
+  not read it (`pieces_meet_alone`). Then `u` and `v` are the only unknowns, each below its range. Where an entry adds
+  both, they do not drop out: `10 * k + (a < 4 ? a : a + 6)` is 10 at `k = 1, a = 0` and at `k = 0, a = 4`.
+- *The tie* (`bent_tie`). A bent reader loads only cells a proper writer stores exactly when each piece is tied to the
+  writer. The writer's trip is that of the tie of the piece the reader's trip lies in (`bent_tie_trip`). `ownStart` writes
+  it in the reader's own coordinates, and not from the start of the piece.
+- *The dependences* are those of the pieces, in the reader's own coordinates (`bent_dependences`). So sharing `d` loops is
+  legal exactly when it is legal for every piece (`bent_share`). For one piece the equations say it (`piece_dependences`,
+  `piece_share_back`). One trip that loads a cell stored further ahead is enough to make it illegal (`bent_share_ahead`).
+
+### A clamp is not the sum inside it
+
+A writer stores `S[i]` over `0..8`, and a reader loads `S[max(t - 3, 2)]` over `0..8`. Read as the sum inside the clamp,
+the load is `S[t - 3]`. The writer is then three trips back, and sharing the loop comes out legal (`inner_sum_legal`, in
+`Examples`). It is not. At `t = 0` the reader loads `S[2]`, which the writer stores two trips ahead. Cut where the clamp
+turns, the piece `0..5` loads `S[2]` at every trip, and sharing the loop is not legal (`clamp_not_legal`). So the loops a
+clamped load can share have to be read from its pieces.
+
+### How many pieces
+
+An expression with no quotient and no remainder has at most one piece more than it has comparisons, where no comparison
+stands inside a side of another (`pieces_of_expressions`). A least and a greatest are one comparison each. So
+`max(x - c, 0)`, `min(x, c)` and `x <= c ? a * x + b : d` have two at the most (`threshold_pieces`). One comparison inside
+another can give more: `max(min(x, 20 - x), 5)` has two and four pieces. The comparisons of all entries that read the
+coordinate count together.
+
+### The limits
+
+- *A bend that reads two coordinates* is outside: `min(i, j)`, or a choice by `j <= i`.
+- *A quotient or a remainder* is a line only on short pieces. `x % 4` over `0..64` has 16 pieces. The statements hold for
+  it and are of no use. Such a coordinate has to be read in its digits first ("A function of one loop variable in its
+  digits"), and then cut. Nothing here rests on that section.
+- *A range that reads another loop* is outside, as for places.
+- *The pieces as one place again.* Nothing here says which pieces of two different places make up the same cells, or how
+  the normalizer should write a bent place.
+
 ## What a person reviews
 
 Lean checks every proof, but not that the definitions say what we mean. A person reads four things, in this order, and
@@ -722,13 +790,14 @@ fit, and the statements from `together_work` to `written_together` say the rest.
 `nest_unique` say the rest. For the digits of one loop variable, `Digits` says what a line for each value of the
 trailing digit, one slope and a table are, and the statements from `digit_lines` to `digit_last` say the rest. For
 places whose cell is a whole-number sum, `Place` says what a place, its box and a tie are, and the statements from
-`place_box` to `share_ahead` say the rest.
+`place_box` to `share_ahead` say the rest. For places with a threshold in a coordinate, `Bent` says what such a place, a
+cut and a piece are, and the statements from `short_line` to `threshold_pieces` say the rest.
 
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
 kernels, choices and clamps, a whole attention, sets of points cut into boxes, expressions of one loop variable and of
 several, with no size and on fixed ranges, arguments that repeat or do not, arguments written over digits, comparisons of
-two coordinates, expressions in their digits, and places that read the same cells, are one place, or are tied. Its
-checks run in every build.
+two coordinates, expressions in their digits, places that read the same cells, are one place, or are tied, and places
+with a threshold cut into pieces. Its checks run in every build.
 `Rebuild` computes the normal form of a kernel for them, and decides whether a kernel is normal. That no short spelling
 exists is decided by solving for one, which finds it wherever there is one (`short_iff`). No theorem rests on `Rebuild`.
 
@@ -741,8 +810,9 @@ step: `Terms` (a term has one spelling), `Index` (an integer has one spelling), 
 has one normal form), `OnRange` (a function on a fixed range has one), `Split` (expressions of several loop variables),
 `OneToOne` (when two trips pass the same arguments), `Parts` (a flat sum of parts that fit is its parts), `Tightest`
 (comparisons of two coordinates), `InDigits` (a function of one loop variable in its digits), `SameCells` (when two
-places read the same cells), `OnePlace` (when two places are one), and `Tied` (how a reader is tied to its writer). A
-proof changes no statement: a lemma that cannot be proved as it stands is a finding about the definitions.
+places read the same cells), `OnePlace` (when two places are one), and `Tied` (how a reader is tied to its writer).
+`Pieces`, `ByPieces` and `Bends` prove what is said of a place with a threshold in a coordinate. A proof changes no
+statement: a lemma that cannot be proved as it stands is a finding about the definitions.
 
 ## Building, and what fails the build
 
@@ -759,8 +829,8 @@ A build that passes means every proof is complete. Two checks hold that:
 - `Axioms` holds the three theorems, those about boxes, those about sharing, the facts about joining and sharing, those
   about expressions of loop variables and functions on a range, those about repeated work and arguments written over
   digits, those about comparisons of two coordinates, those about the digits of one loop variable, and those about
-  places, to their statements and to the three axioms of Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`).
-  A `sorry` anywhere under a theorem, or a new axiom, is an error.
+  places, with a threshold or without, to their statements and to the three axioms of Lean's own logic (`propext`,
+  `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem, or a new axiom, is an error.
 - The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a
   lemma that no theorem rests on. A plain `lake build` does not: use it while a proof is open.
 
