@@ -70,33 +70,34 @@ theorem box_order : Statement.box_order := by
   exact ⟨fun p => mem_perm h, ⟨fun hs => ⟨Independent.perm h hs.1, fun x hx => hs.2 x (h.mem_iff.2 hx)⟩,
     fun ht => ⟨Independent.perm h.symm ht.1, fun x hx => ht.2 x (h.mem_iff.1 hx)⟩⟩⟩
 
+theorem made_of_two {w x y : Box m} : w.MadeOf [x, y] ↔
+    (∀ p, p ∈ w.points ↔ p ∈ x.points ∨ p ∈ y.points) ∧ ∀ p ∈ x.points, p ∉ y.points := by simp [Box.MadeOf]
+
+/-- Two boxes along one edge that overlap or touch, and between them leave nothing out. -/
+theorem overlap {b v : Point m} {n k j : ℕ} {s : List (Point m × ℕ)} (hj : j ≤ n) (hn : n ≤ j + k) (p : Point m) :
+    Mem p b ((v, j + k) :: s) ↔ Mem p b ((v, n) :: s) ∨ Mem p (b + (j : ℤ) • v) ((v, k) :: s) := by
+  rw [← mem_move]
+  simp only [mem_cons]
+  constructor
+  · rintro ⟨a, ha, h⟩
+    by_cases an : a < n
+    · exact .inl ⟨a, an, h⟩
+    · refine .inr ⟨a - j, by omega, ?_⟩
+      convert h using 1
+      rw [Nat.cast_sub (by omega)]
+      module
+  · rintro (⟨a, ha, h⟩ | ⟨a, ha, h⟩)
+    · exact ⟨a, by omega, h⟩
+    · exact ⟨a + j, by omega, by convert h using 1; push_cast; module⟩
+
 theorem box_end_to_end : Statement.box_end_to_end := by
   intro m b v n k s h
   have two := first_extent h
-  refine ⟨proper_cons h (by omega) extent, ?_⟩
-  refine made_row (k := 2) (extent h.1) (fun i => if i = 0 then ⟨b, (v, n) :: s⟩ else ⟨b + (n : ℤ) • v, (v, k) :: s⟩)
-    (fun i a => if i = 0 then a < n else n ≤ a ∧ a < n + k) (fun i hi p => ?_) (fun a => ?_) fun i hi j hj a => ?_
-  · obtain rfl | rfl : i = 0 ∨ i = 1 := by omega
-    · exact mem_cons
-    · refine Iff.trans (b := ∃ a < k, Mem (p - (a : ℤ) • v - (n : ℤ) • v) b s) ?_ ?_
-      · exact (mem_cons (d := b + (n : ℤ) • v)).trans (by simp only [mem_move])
-      constructor
-      · rintro ⟨a, ha, h⟩
-        exact ⟨n + a, by simp [ha], by convert h using 1; push_cast; module⟩
-      · rintro ⟨a, ha, h⟩
-        simp only [one_ne_zero, ite_false] at ha
-        refine ⟨a - n, by omega, ?_⟩
-        convert h using 1
-        rw [Nat.cast_sub ha.1]
-        module
-  · constructor
-    · intro ha
-      by_cases hn : a < n
-      · exact ⟨0, by simp, by simpa⟩
-      · exact ⟨1, by simp, by simpa using ⟨by omega, ha⟩⟩
-    · rintro ⟨i, _, h⟩
-      split at h <;> omega
-  · split <;> split <;> omega
+  refine ⟨proper_cons h (by omega) extent, made_of_two.2 ⟨overlap le_rfl (by omega), fun p hx hy => ?_⟩⟩
+  obtain ⟨a, ha, hx⟩ := mem_cons.1 hx
+  obtain ⟨a', _, hy⟩ := mem_cons.1 (mem_move.2 hy)
+  have := Independent.apart h.1 (c := a - (a' + n)) hx (by convert hy using 1; module)
+  omega
 
 theorem box_row_new : Statement.box_row_new := by
   intro m b t k s h
@@ -519,29 +520,9 @@ theorem along {b e d v : Point m} {n : ℕ} {s t : List (Point m × ℕ)} (is : 
   · exact .inr (.inl (by rw [← mul_smul, e]))
   · exact .inr (.inr (by rw [← neg_smul, ← mul_smul, e]))
 
-theorem made_of_two {w x y : Box m} : w.MadeOf [x, y] ↔
-    (∀ p, p ∈ w.points ↔ p ∈ x.points ∨ p ∈ y.points) ∧ ∀ p ∈ x.points, p ∉ y.points := by simp [Box.MadeOf]
-
 theorem made_swap {w x y : Box m} (h : w.MadeOf [x, y]) : w.MadeOf [y, x] := by
   rw [made_of_two] at h ⊢
   exact ⟨fun p => (h.1 p).trans or_comm, fun p hy hx => h.2 p hx hy⟩
-
-/-- Two boxes that overlap along an edge, or touch. -/
-theorem overlap {b v : Point m} {n j : ℕ} {s : List (Point m × ℕ)} (hj : j ≤ n) (p : Point m) :
-    Mem p b ((v, n + j) :: s) ↔ Mem p b ((v, n) :: s) ∨ Mem p (b + (j : ℤ) • v) ((v, n) :: s) := by
-  rw [← mem_move]
-  simp only [mem_cons]
-  constructor
-  · rintro ⟨a, ha, h⟩
-    by_cases an : a < n
-    · exact .inl ⟨a, an, h⟩
-    · refine .inr ⟨a - j, by omega, ?_⟩
-      convert h using 1
-      rw [Nat.cast_sub (by omega)]
-      module
-  · rintro (⟨a, ha, h⟩ | ⟨a, ha, h⟩)
-    · exact ⟨a, by omega, h⟩
-    · exact ⟨a + j, by omega, by convert h using 1; push_cast; module⟩
 
 /-- The three ways a step along one edge gives a proper box, from the box whose corner comes first. -/
 theorem one_of_two {b c : Point m} {s : List (Point m × ℕ)} (hs : (Box.mk b s).Proper) {x : Point m × ℕ} (hx : x ∈ s) :
@@ -554,10 +535,10 @@ theorem one_of_two {b c : Point m} {s : List (Point m × ℕ)} (hs : (Box.mk b s
   have points (b) : ∀ p, p ∈ (Box.mk b s).points ↔ p ∈ (Box.mk b ((v, n) :: s.erase (v, n))).points :=
     (box_order m b _ _ perm).1
   have two := first_extent first
-  refine ⟨fun j hj e => ⟨⟨b, (v, n + j) :: s.erase (v, n)⟩, proper_cons first (by omega) extent, fun p => ?_⟩,
+  refine ⟨fun j hj e => ⟨⟨b, (v, j + n) :: s.erase (v, n)⟩, proper_cons first (by omega) extent, fun p => ?_⟩,
     fun e => ?_⟩
   · rw [points, points, eq_add_of_sub_eq' e]
-    exact overlap hj p
+    exact overlap hj (by omega) p
   · obtain e | e := e
     · obtain ⟨proper, made⟩ := box_end_to_end m b v n n _ first
       refine ⟨_, proper, ?_⟩
