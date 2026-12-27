@@ -47,7 +47,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.proofs == 'true'
     runs-on:
-      group: light-runners
+      group: ubuntu-runners
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

@@ -1,12 +1,12 @@
 # GitHub Actions architecture
 
 GitHub Actions owns pull-request checks, package publication, and automated model discovery and onboarding.
-The small jobs (lint, the Rust checks, the proofs, the PyPI upload, the notifications) use the organization-level
-`light-runners` group, and the compiler-heavy test job its `ubuntu-runners` builder group. A light runner has two cores,
-3.5 GB of memory and no Rust toolchain or `pipx`, so a job installs what it needs. The two package builds stay
-GitHub-hosted on `ubuntu-24.04`, whose glibc sets the wheel's platform tag. Agent-driven model work uses the separate
-`agent-runners` group with the `agents` label because it can exceed ordinary hosted-runner limits and needs the tracked
-skills and CloudRift inference endpoint.
+The small jobs (lint, the Rust checks, the PyPI upload, the notifications) use the organization-level `light-runners`
+group, and the test suite and the proofs its `ubuntu-runners` builder group. A light runner has two cores, 3.5 GB of
+memory and no Rust toolchain or `pipx`, so a job installs what it needs. The two package builds stay GitHub-hosted on
+`ubuntu-24.04`, whose glibc sets the wheel's platform tag. Agent-driven model work uses the separate `agent-runners`
+group with the `agents` label because it can exceed ordinary hosted-runner limits and needs the tracked skills and
+CloudRift inference endpoint.
 
 ## Workflow overview
 
