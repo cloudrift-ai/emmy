@@ -969,6 +969,43 @@ Still open, found tonight:
 - **A compile that imports every golden** lowers thousands of kernels through the normal form, and runs past 15
   minutes.
 
+**The runs of the night, by pytest's own line** (48 workers, 15 minutes a test at most):
+
+| Commit | Failed | Passed |
+| --- | --- | --- |
+| 086926c67 and the store order (the start) | 811 | 9,381 |
+| c6cc88670, a value that goes into more than one computation | 780 | 9,384 |
+| cfc70817f, the kernel's own repeated work named first | 731 | 9,461 |
+| 3e4b29fc1, the cut and the join read stored values in place | 663 | 9,517 |
+
+The message of 3e4b29fc1 says 656 failed, 9,500 passed and 715 before: those were read before the run ended and
+are wrong. The table is right.
+
+**What is left after the night, by cause** (663 failures at 3e4b29fc1):
+
+| Tests | Cause | Whose call |
+| --- | --- | --- |
+| 352 | Stored kernels and evidence are stale: the realization corpus and the PTX corpus | A restamp, once the form holds |
+| about 150 | Tests that read a kernel's statements, or assert a shape of the old form (47 expect a store in a loop apart; others expect nests where the form has one loop, or operations where a store's value is a subroutine) | Each needs its expectation rewritten to the branch's form |
+| 37 | Seams: the cut finds one more or one fewer than a test says | See the row operand below |
+| 14 | Fusion cannot join a region | A loop cut into parts by region stores one buffer twice, and the join reads one store a buffer |
+| 11 | The Tile lift refuses a kernel's stores | The same parts: an output loop over a range has no output specification |
+| 10 | Bodies whose form is not final when formed again | Sibling loops over a range that reads an outer loop |
+| 7 | Killed at 15 minutes | Load: 48 workers each start a compile with a worker a core. Alone the same test takes 15 seconds |
+
+Decisions that are the owner's, each found from a failing test:
+
+- **A row operand.** `O[i, j] = sigmoid(x[i]) * y[j]`. A test of the cut on main says the row operand is no seam: it
+  is computed once ahead of its row's columns. This branch writes a nest as one loop, where `sigmoid(x[a / 16])` is
+  repeated, and its own case `row_sum_called_under_the_columns` says such a value is a subroutine. The two disagree.
+  A change that reads the digits of one loop in order, outer first, is written and kept as a patch: it makes the
+  cut's test pass and moves 13 kernels, that case among them.
+- **A loop cut by region, joined.** The region cut leaves a kernel that stores one buffer in two loops over two
+  ranges. Fusion's join makes a subroutine of what a loop stores and reads one store a buffer, so a region that
+  holds such a loop is not joined. Either the join reads the parts, or a kernel is cut by region only where no
+  other loop reads it.
+- **The kept value of a step** (removed at 022234f78): its tests still fail.
+
 ### Third cleanup, 2026-12-27
 
 The owner: "Rerun berserk, and while it's running do another cleanup pass". Not committed.
