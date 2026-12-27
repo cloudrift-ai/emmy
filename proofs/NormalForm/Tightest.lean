@@ -355,7 +355,8 @@ theorem test_cases : Statement.test_cases := by
   | not t ih => exact Iff.trans (by simp [DifferenceTest.eval]) (ih !value)
   | and t u iht ihu =>
     cases value
-    · exact Iff.trans (by simp only [DifferenceTest.eval, Bool.and_eq_false_iff]) ((or_congr (iht false) (ihu false)).trans (either _ _).symm)
+    · exact Iff.trans (by simp only [DifferenceTest.eval, Bool.and_eq_false_iff])
+        ((or_congr (iht false) (ihu false)).trans (either _ _).symm)
     · exact Iff.trans (by simp [DifferenceTest.eval]) ((and_congr (iht true) (ihu true)).trans (both _ _).symm)
   | or t u iht ihu =>
     cases value
@@ -374,7 +375,8 @@ theorem test_decided : Statement.test_decided := by
     obtain ⟨S, hS, holds⟩ := (test_cases n t _ x).1 ((other x).1 ne)
     exact h S hS ⟨x, hx.1, List.forall_mem_append.2 ⟨holds, hx.2⟩⟩
 
-instance DifferenceTest.decidableIs (t : DifferenceTest n) (value : Bool) (domain : System n) : Decidable (t.Is value domain) :=
+instance DifferenceTest.decidableIs (t : DifferenceTest n) (value : Bool) (domain : System n) :
+    Decidable (t.Is value domain) :=
   decidable_of_iff _ (test_decided n t value domain).symm
 
 theorem test_mixed : Statement.test_mixed := by
