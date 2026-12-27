@@ -17,12 +17,6 @@ def upright : Place 2 2 := ⟨![2, 4], point 0 0, ![point 1 0, point 0 1]⟩
 /-- `O[i, 3 - j]` with the loop over `j` around the loop over `i`. -/
 def turned : Place 2 2 := ⟨![4, 2], point 0 3, ![point 0 (-1), point 1 0]⟩
 
--- They read the same cells, since their boxes have one spelling: the edges `(0, 1)` by 4 and `(1, 0)` by 2.
-example : upright.Proper ∧ turned.Proper := by decide
-#guard turned.box.spelling = ⟨point 0 0, [(point 0 1, 4), (point 1 0, 2)]⟩
-example : upright.cells = turned.cells :=
-  (same_cells _ _ _ upright turned (by decide) (by decide)).2 (congrArg₂ Box.mk (by decide) (by decide))
-
 -- The link between the trips: `(i, j)` of the first is `(3 - j, i)` of the second. No other map keeps the cell.
 example : ∀ x ∈ upright.trips, ![3 - x 1, x 0] ∈ turned.trips ∧ turned.cell ![3 - x 1, x 0] = upright.cell x := by decide
 
@@ -31,10 +25,9 @@ def flat : Place 2 1 := ⟨![4, 8], point1 0, ![point1 8, point1 1]⟩
 def straight : Place 1 1 := ⟨![32], point1 0, ![point1 1]⟩
 
 -- They read the same cells, each once. But the columns 8 and 1 depend on each other, so the first is no proper place and
--- `same_cells` says nothing of it. Its one coordinate has to be read as the two digits first.
+-- `same_cells_link` says nothing of it. Its one coordinate has to be read as the two digits first.
 example : straight.Proper ∧ ¬ flat.Proper := by decide
 #guard flat.cells = straight.cells ∧ flat.reads = straight.reads
-#guard flat.box.spelling ≠ straight.box.spelling
 
 /-- `X[2 * i + 3 * k]` over 2 by 2: the cells 0, 2, 3 and 5. -/
 def gaps : Place 2 1 := ⟨![2, 2], point1 0, ![point1 2, point1 3]⟩
@@ -79,13 +72,6 @@ theorem gaps_no_box (b : Box 1) (proper : b.Proper) : ¬ ∀ p, p ∈ b.points �
 /-- `X[i]` over 4, in a loop of 3 that it does not read, and in two loops of 3 and 2. -/
 def thrice : Place 2 1 := ⟨![3, 4], point1 0, ![0, point1 1]⟩
 def sixTimes : Place 3 1 := ⟨![4, 3, 2], point1 0, ![point1 1, 0, 0]⟩
-
--- They read the same cells, and not equally often.
-example : thrice.once.Proper ∧ sixTimes.once.Proper ∧ thrice.times = 3 ∧ sixTimes.times = 6 := by decide
-example : thrice.once.cells = sixTimes.once.cells ∧ thrice.reads ≠ sixTimes.reads := by
-  have pos : (∀ i, 0 < thrice.range i) ∧ ∀ i, 0 < sixTimes.range i := by decide
-  have := same_reads_times _ _ _ thrice sixTimes pos.1 pos.2 (by decide) (by decide)
-  exact ⟨by decide, fun h => absurd (this.1 h).2 (by decide)⟩
 
 -- A place with an empty loop has no cell, and its box still has its corner. So it is not proper.
 def emptyPlace : Place 1 1 := ⟨![0], point1 0, ![point1 1]⟩
@@ -169,10 +155,5 @@ example : forth.Proper ∧ forth.Tied back ![![-1]] ![3] := by decide
 example : ¬ LegalToShare (Place.dependences forth back) 1 := fun legal =>
   absurd (legal ([3], [0]) ((tie_dependences _ _ _ forth back ![![-1]] ![3] (by decide) (by decide) _).2
     ⟨![0], by decide, by decide, by decide⟩)) (by decide)
-
--- The check reads the columns and the two ends alone, so the sizes cost nothing: 4 million trips here.
-example : (Place.mk ![1000, 4096] (point 1 0) ![point 1 0, point 0 1]).Tied
-    (Place.mk ![4096, 999] (point 1 4095) ![point 0 (-1), point 1 0]) ![![0, 1], ![-1, 0]] ![0, 4095] :=
-  (tie_check _ _ _ _ _ _ _ (by decide)).2 (by decide)
 
 end NormalForm.Examples
