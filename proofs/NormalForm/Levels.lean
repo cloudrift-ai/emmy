@@ -782,4 +782,61 @@ theorem Stairs.nest_trips (S : Stairs) : S.nest.trips = S.trips ∧ (S.rows.1 < 
     simp only [WholeSum.at, Fin.sum_univ_one, Matrix.cons_val_fin_one, Line.at] at this ⊢
     exact this.2.2
 
+/-! ### What the rules compute is decided -/
+
+namespace Loops
+
+instance decidablePlain : (n : ℕ) → (sums : List (WholeSum (n + 1))) → Decidable (Plain n sums)
+  | 0, _ => isTrue trivial
+  | n + 1, sums => haveI := decidablePlain n (without sums); inferInstanceAs (Decidable (_ ∧ _))
+
+instance decidableSomewhere (r : ℤ × ℤ) : (n : ℕ) → (sums : List (WholeSum (n + 1))) → Decidable (Somewhere r n sums)
+  | 0, _ => inferInstanceAs (Decidable (_ < _))
+  | n + 1, sums => decidableSomewhere r n (without sums)
+
+instance (L M : Loops (n + 1)) : Decidable (L.Meets M) := decidableSomewhere _ _ _
+
+instance decidableWithin : {n : ℕ} → (L M : Loops n) → Decidable (L.Within M)
+  | _, none, none => isTrue trivial
+  | _, inside L _ _, inside M _ _ => haveI := decidableWithin L M; inferInstanceAs (Decidable (_ ∧ _))
+
+instance (parts : List (Loops n)) : Decidable (Fill parts) := inferInstanceAs (Decidable (_ ∧ _))
+
+end Loops
+
+/-! ### The statements -/
+
+theorem guard_parts : Statement.guard_parts := fun S _ => S.under_parts
+
+theorem guards_parts : Statement.guards_parts := Stairs.underAll_parts
+
+theorem loops_far : Statement.loops_far := fun _ _ g full => Loops.far_most full g
+
+theorem loops_ends : Statement.loops_ends := fun _ _ i full => Loops.ends full i
+
+theorem loops_long : Statement.loops_long := fun _ _ s t least full => Loops.long_iff full s t least
+
+theorem loops_box : Statement.loops_box := fun _ lo hi => ⟨Loops.box_trips lo hi, Loops.box_full, Loops.box_far lo hi⟩
+
+theorem box_inner_count : Statement.box_inner_count := fun _ _ _ _ _ le h => Loops.box_inner_count le h
+
+theorem loops_count : Statement.loops_count := fun _ _ => Loops.count_eq
+
+theorem loops_count_slices : Statement.loops_count_slices := fun _ => Loops.count_slices
+
+theorem loops_apart : Statement.loops_apart := fun _ _ _ => Loops.apart_of
+
+theorem loops_meet : Statement.loops_meet := fun _ _ _ => Loops.meets_iff
+
+theorem loops_meet_slices : Statement.loops_meet_slices := fun _ => Loops.share_slices
+
+theorem loops_level : Statement.loops_level := fun _ => Loops.level
+
+theorem loops_around : Statement.loops_around := fun _ _ _ full fullW h =>
+  (Loops.around_whole full fullW h).imp_right (·.trans h)
+
+theorem loops_fill : Statement.loops_fill := fun _ _ => Loops.fill_whole
+
+theorem stairs_nest : Statement.stairs_nest := Stairs.nest_trips
+
 end NormalForm
