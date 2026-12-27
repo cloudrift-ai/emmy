@@ -188,8 +188,17 @@ def report(name: str, works: dict[str, Work], answers: dict[str, Answered], ever
     print(rows(lambda w, a: None if a.all == "Left" else a.step(), ["step"]))
     print("Of these, by the answer:\n")
     print(rows(lambda w, a: None if a.all == "Left" else a.all, ["answer"]))
+    print("Of these, by whether anything was listed:\n")
+    print(rows(lambda w, a: None if a.all == "Left" else "a list" if a.lists else "the facts alone", ["with"]))
     print("Left out, by why (`agree` and the times by parts say nothing here):\n")
     print(rows(lambda w, a: a.left if a.all == "Left" else None, ["why"]))
+    print("Left out, by the bounds that read another coordinate, and what the decision told:\n")
+
+    def bounds(w, a):
+        held = [spelled(tree(bound.split())) for *_, bound in w.coordinates if bound and not bound.lstrip("-").isdigit()]
+        return ", ".join(sorted({*held})) or "none"
+
+    print(rows(lambda w, a: f"`{bounds(w, a)}`, {SAID[w.told]}" if a.all == "Left" else None, ["bounds"]))
     print("Groups of several coordinates that are no sums (step 5), answered, by shape:\n")
     print(rows(lambda w, a: a.part[3] if a.all != "Left" and a.part[1] == 5 else None, ["shape"]))
     print("What more was needed:\n")
