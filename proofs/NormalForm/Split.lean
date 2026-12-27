@@ -1,6 +1,8 @@
 import Mathlib.Algebra.BigOperators.Fin
+import Mathlib.Algebra.Order.BigOperators.Group.Finset
 import Mathlib.Tactic.FinCases
 import NormalForm.OnRange
+import NormalForm.Several
 
 /-!
 # An integer expression of several loop variables

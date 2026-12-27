@@ -218,7 +218,6 @@ instance (t : Tree) : Decidable (Spelled t) := decSpelled t
 def computationOf (e : Cell × Tree) : List ℤ := e.1.buffer :: e.2.kind
 
 /-- A kernel is normal. -/
-@[mk_iff]
 structure IsNormal (F : NormalKernel) : Prop where
   /-- **1.** The nests store every output cell, once. There is one nest for each computation, in the order of these. -/
   cells : ((F.nests.flatMap Nest.entries).map Prod.fst).Perm

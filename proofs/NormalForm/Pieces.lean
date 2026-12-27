@@ -1,3 +1,4 @@
+import NormalForm.Bent
 import NormalForm.SameCells
 
 /-!

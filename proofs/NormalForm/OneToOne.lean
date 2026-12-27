@@ -3,7 +3,7 @@ import Mathlib.Algebra.Order.BigOperators.Ring.Finset
 import Mathlib.LinearAlgebra.LinearIndependent.Lemmas
 import Mathlib.Tactic.LinearCombination
 import Mathlib.Tactic.Linarith
-import NormalForm.Statements
+import NormalForm.Work
 
 /-!
 # When two trips pass the same arguments
@@ -183,35 +183,6 @@ theorem work_of_sums : Statement.work_of_sums := by
     · have := congrFun h i
       dsimp only [Pi.zero_apply] at this ⊢
       omega
-
-/-- The last coordinates of a flat index stay below what one step of the first adds. So no step changes nothing. -/
-theorem flat_step : ∀ {n : ℕ} (r : Fin n → ℕ) (d : Fin n → ℤ), (∀ i, |d i| < r i) →
-    |∑ i, (flatWeight r i : ℤ) * d i| < ∏ i, (r i : ℤ) ∧ (∑ i, (flatWeight r i : ℤ) * d i = 0 → d = 0)
-  | 0, _, _, _ => ⟨by simp, fun _ => Subsingleton.elim _ _⟩
-  | n + 1, r, d, short => by
-    obtain ⟨small, zero⟩ := flat_step (fun i => r i.succ) (fun i => d i.succ) fun i => short i.succ
-    have weight (i : Fin n) : flatWeight r i.succ = flatWeight (fun i => r i.succ) i := Fin.prod_Ioi_succ r i
-    have first : (flatWeight r 0 : ℤ) = ∏ i : Fin n, (r i.succ : ℤ) := by simp [flatWeight]
-    rw [Fin.sum_univ_succ, Fin.prod_univ_succ, first]
-    simp only [weight]
-    generalize ∑ i, (flatWeight (fun i => r i.succ) i : ℤ) * d i.succ = s at *
-    generalize ∏ i : Fin n, (r i.succ : ℤ) = p at *
-    have h := short 0
-    rw [abs_lt] at small h ⊢
-    have key : p * d 0 + s = 0 → d 0 = 0 := fun e => by
-      by_contra ne
-      obtain lt | gt := lt_or_gt_of_ne ne <;> nlinarith
-    refine ⟨by constructor <;> nlinarith, fun e => ?_⟩
-    have d0 := key e
-    have rest := zero (by simpa [d0] using e)
-    funext i
-    refine Fin.cases d0 (fun j => congrFun rest j) i
-
-theorem work_flat_index : Statement.work_flat_index := by
-  rintro κ n r g k b hk ⟨x, hx, x', hx', ne, same⟩
-  obtain ⟨d, nz, short, zero⟩ := (work_of_sums (Fin n) Unit r (fun _ => b) fun _ i => flatWeight r i).1
-    ⟨x, hx, x', hx', ne, fun _ => (hk x hx).symm.trans ((same k).trans (hk x' hx'))⟩
-  exact nz ((flat_step r d short).2 (zero ()))
 
 theorem work_two_weights : Statement.work_two_weights := by
   intro r a b nz

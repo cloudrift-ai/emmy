@@ -1,6 +1,7 @@
 import Mathlib.Algebra.BigOperators.Intervals
 import Mathlib.Algebra.Order.BigOperators.Group.Finset
 import Mathlib.Data.Fintype.BigOperators
+import NormalForm.Cover
 import NormalForm.SameCells
 
 /-!
@@ -179,6 +180,17 @@ theorem one_map_part : Statement.one_map_part := fun _ _ P Q k h e => by
 
 /-! ### What the ranges say -/
 
+theorem first_is {T : Finset (Fin n → ℤ)} {i : Fin n} {v : ℤ} (mem : ∃ x ∈ T, x i = v) (low : ∀ x ∈ T, v ≤ x i) :
+    lowest T i = v := by
+  obtain ⟨x, hx, rfl⟩ := mem
+  rw [first_eq ⟨x, hx⟩]
+  exact le_antisymm (Finset.inf'_le _ hx) (Finset.le_inf' _ _ low)
+
+theorem past_is {T : Finset (Fin n → ℤ)} {i : Fin n} {v : ℤ} (mem : ∃ x ∈ T, x i + 1 = v) (high : ∀ x ∈ T, x i < v) :
+    past T i = v := by
+  obtain ⟨x, hx, rfl⟩ := mem
+  rw [past_eq ⟨x, hx⟩]
+  exact congrArg (· + 1) (le_antisymm (Finset.sup'_le _ _ fun y hy => Int.lt_add_one_iff.1 (high y hy)) (Finset.le_sup' (· i) hx))
 theorem trip_boxes_meet : Statement.trip_boxes_meet := fun _ a b c d => by
   simp only [Finset.not_disjoint_iff, mem_tripBox]
   constructor
@@ -193,46 +205,48 @@ theorem trip_box_count : Statement.trip_box_count := fun _ _ _ => by simp [tripB
 
 theorem trip_ends : Statement.trip_ends := fun _ =>
   ⟨fun lo hi some => by
-    have le := ends_le some subset_rfl
     obtain ⟨x, hx⟩ := some
     have hx := mem_tripBox.1 hx
     -- the two far corners of the box are trips of it
     have low : lo ∈ tripBox lo hi := mem_tripBox.2 fun i => by have := hx i; omega
     have high : (fun i => hi i - 1) ∈ tripBox lo hi := mem_tripBox.2 fun i => by have := hx i; omega
-    have low := mem_tripBox.1 (subset_ends _ low)
-    have high := mem_tripBox.1 (subset_ends _ high)
-    exact ⟨funext fun i => by have := le i; have := low i; omega, funext fun i => by have := le i; have := high i; omega⟩,
+    exact ⟨funext fun i => first_is ⟨_, low, rfl⟩ fun x hx => (mem_tripBox.1 hx i).1,
+      funext fun i => past_is ⟨_, high, sub_add_cancel _ _⟩ fun x hx => (mem_tripBox.1 hx i).2⟩,
   fun S T hS hT i => by
     rw [first_eq (hS.mono Finset.subset_union_left), first_eq hS, first_eq hT, past_eq hS, past_eq hT,
       past_eq (hS.mono Finset.subset_union_left), Finset.inf'_union hS hT, Finset.sup'_union hS hT, max_add_add_right]
     exact ⟨rfl, rfl⟩⟩
 
+/-- A sum over a nest is a sum over the inner range at each outer trip. -/
+theorem sum_withInner {M : Type} [AddCommMonoid M] (outer : Finset (Fin n → ℤ)) (lo hi : (Fin n → ℤ) → ℤ)
+    (f : (Fin (n + 1) → ℤ) → M) :
+    ∑ y ∈ withInner outer lo hi, f y = ∑ x ∈ outer, ∑ j ∈ Finset.Ico (lo x) (hi x), f (Fin.snoc x j) := by
+  rw [withInner, Finset.sum_biUnion]
+  · exact Finset.sum_congr rfl fun x _ => Finset.sum_image fun j _ j' _ h => (Fin.snoc_inj.1 h).2
+  · intro x _ y _ ne
+    simp only [Function.onFun, Finset.disjoint_left, Finset.mem_image, not_exists, not_and]
+    rintro _ ⟨j, _, rfl⟩ j' _ h
+    exact ne (Fin.snoc_inj.1 h).1.symm
+
 theorem inner_count : Statement.inner_count := fun _ outer lo hi => by
   have count : (withInner outer lo hi).card = ∑ x ∈ outer, (hi x - lo x).toNat := by
-    rw [withInner, Finset.card_biUnion]
-    · refine Finset.sum_congr rfl fun x _ => ?_
-      rw [Finset.card_image_of_injective _ fun j j' h => (Fin.snoc_inj.1 h).2, Int.card_Ico]
-    · intro x _ y _ ne
-      simp only [Function.onFun, Finset.disjoint_left, Finset.mem_image, not_exists, not_and]
-      rintro _ ⟨j, _, rfl⟩ j' _ h
-      exact ne (Fin.snoc_inj.1 h).1.symm
+    rw [Finset.card_eq_sum_ones, sum_withInner]
+    simp
   refine ⟨count, fun h => ?_⟩
   rw [count, Nat.cast_sum]
   exact Finset.sum_congr rfl fun x hx => Int.toNat_of_nonneg (sub_nonneg.2 (h x hx))
 
 /-- A box of one coordinate is a range. -/
-theorem box_of_one (k : ℕ) : tripBox ![0] ![(k : ℤ)] = (Finset.range k).image fun i : ℕ => ![(i : ℤ)] := by
-  ext x
-  simp only [mem_tripBox, Fin.forall_fin_one, Finset.mem_image, Finset.mem_range, Matrix.cons_val_fin_one]
-  constructor
-  · exact fun h => ⟨(x 0).toNat, by omega, funext (Fin.forall_fin_one.2 (by simp [h.1]))⟩
-  · rintro ⟨i, hi, rfl⟩
-    simpa using hi
+theorem sum_box_one (a b : ℤ) (f : ℤ → ℕ) : ∑ x ∈ tripBox ![a] ![b], f (x 0) = ∑ i ∈ Finset.Ico a b, f i :=
+  Finset.sum_nbij' (· 0) (fun i => ![i]) (fun x hx => by simpa [mem_tripBox] using hx)
+    (fun i hi => by simpa [mem_tripBox] using hi) (fun x _ => funext (Fin.forall_fin_one.2 rfl)) (fun _ _ => rfl)
+    fun _ _ => rfl
 
 theorem triangle_count : Statement.triangle_count := fun k => by
-  rw [(inner_count _ _ _ _).1, box_of_one, Finset.sum_image fun i _ j _ h => by simpa using congrFun h 0]
-  have : ∀ i ∈ Finset.range k, ((![(i : ℤ)] : Fin 1 → ℤ) 0 + 1 - 0).toNat = i + 1 := fun i _ => by simp
-  rw [Finset.sum_congr rfl this, ← add_zero (∑ i ∈ Finset.range k, (i + 1)), ← Finset.sum_range_succ' (fun i => i),
+  rw [(inner_count _ _ _ _).1, sum_box_one 0 k fun i => (i + 1 - 0).toNat]
+  have : ∑ i ∈ Finset.Ico (0 : ℤ) k, (i + 1 - 0).toNat = ∑ i ∈ Finset.range k, (i + 1) := by
+    refine Finset.sum_nbij' Int.toNat (↑) ?_ ?_ ?_ ?_ ?_ <;> intro i hi <;> simp at hi ⊢ <;> omega
+  rw [this, ← add_zero (∑ i ∈ Finset.range k, (i + 1)), ← Finset.sum_range_succ' (fun i => i),
     Finset.sum_range_id, Nat.add_sub_cancel, mul_comm]
 
 end NormalForm

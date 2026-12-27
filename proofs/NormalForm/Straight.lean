@@ -2,7 +2,7 @@ import Mathlib.Data.Int.GCD
 import Mathlib.Tactic.Linarith
 import Mathlib.Tactic.LinearCombination
 import Mathlib.Tactic.Ring
-import NormalForm.Statements
+import NormalForm.Formula
 
 /-!
 # An integer expression of one loop variable has one normal form
@@ -225,8 +225,6 @@ theorem test_by_values : Statement.test_by_values := fun t _ => on_range (test_r
 instance (a b : Formula) : Decidable (a.Same b) := decidable_of_iff _ (formula_by_values a b).1.symm
 
 instance (t : Test) : Decidable t.Always := decidable_of_iff _ (test_by_values t true).1.symm
-
-instance (t : Test) : Decidable t.Never := decidable_of_iff _ (test_by_values t false).1.symm
 
 /-! ### The normal form -/
 

@@ -23,8 +23,6 @@ theorem independent_get {V : List (Point m)} : LinearIndependent ℤ V.get ↔ I
   rw [independent_list, List.map_map]
   exact iff_of_eq (by rw [show ((·.1) ∘ (·, 2) : Point m → Point m) = id from rfl, List.map_id])
 
-theorem gram_det (V : Fin k → Point m) : LinearIndependent ℤ V ↔ (gram V).det ≠ 0 := independent_det V
-
 /-- The steps of which a multiple is a whole-number sum of `V`. -/
 def reached (V : List (Point m)) : Submodule ℤ (Point m) where
   carrier := {w | ∃ c : ℤ, c ≠ 0 ∧ c • w ∈ Submodule.span ℤ {v | v ∈ V}}

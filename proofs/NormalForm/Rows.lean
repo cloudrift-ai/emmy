@@ -1,4 +1,5 @@
 import NormalForm.OneBox
+import NormalForm.Stairs
 import NormalForm.Tightest
 
 /-!
@@ -204,11 +205,6 @@ theorem sum_line (e : Line) (a : ℤ) : ∀ k : ℕ, ∑ i ∈ Ico a (a + k), e.
   simp only [Line.at, sum_add_distrib, sum_const, Int.card_Ico, nsmul_eq_mul]
   rw [← mul_sum, show a + (k : ℤ) - a = k by ring, Int.toNat_natCast, mul_comm e.plus]
 
-/-- A box of one coordinate is a range. -/
-theorem sum_box_one (a b : ℤ) (f : ℤ → ℕ) : ∑ x ∈ tripBox ![a] ![b], f (x 0) = ∑ i ∈ Ico a b, f i :=
-  sum_nbij' (· 0) (fun i => ![i]) (fun x hx => by simpa [mem_tripBox] using hx) (fun i hi => by simpa [mem_tripBox] using hi)
-    (fun x _ => funext (Fin.forall_fin_one.2 rfl)) (fun _ _ => rfl) fun _ _ => rfl
-
 theorem card_trips (S : Stairs) : S.trips.card = ∑ i ∈ Ico S.first S.past, (S.length.at i).toNat := by
   rw [trips, (inner_count _ _ _ _).1, ← sum_box_one S.first S.past fun i => (S.length.at i).toNat]
   simp only [length, less_at]
@@ -236,18 +232,6 @@ theorem count_eq (S : Stairs) : S.count = S.trips.card := by
   · rw [Ico_eq_empty some, sum_empty]
 
 /-! ### The ends -/
-
-theorem first_is {T : Finset (Fin n → ℤ)} {i : Fin n} {v : ℤ} (mem : ∃ x ∈ T, x i = v) (low : ∀ x ∈ T, v ≤ x i) :
-    NormalForm.lowest T i = v := by
-  obtain ⟨x, hx, rfl⟩ := mem
-  rw [first_eq ⟨x, hx⟩]
-  exact le_antisymm (inf'_le _ hx) (le_inf' _ _ low)
-
-theorem past_is {T : Finset (Fin n → ℤ)} {i : Fin n} {v : ℤ} (mem : ∃ x ∈ T, x i + 1 = v) (high : ∀ x ∈ T, x i < v) :
-    NormalForm.past T i = v := by
-  obtain ⟨x, hx, rfl⟩ := mem
-  rw [past_eq ⟨x, hx⟩]
-  exact congrArg (· + 1) (le_antisymm (sup'_le _ _ fun y hy => Int.lt_add_one_iff.1 (high y hy)) (le_sup' (· i) hx))
 
 theorem rows_iff (S : Stairs) (i : ℤ) : (S.rows.1 ≤ i ∧ i < S.rows.2) ↔ ∃ x ∈ S.trips, x 0 = i := by
   rw [in_rows]

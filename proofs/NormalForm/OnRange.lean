@@ -1,3 +1,4 @@
+import NormalForm.Range
 import NormalForm.Straight
 
 /-!

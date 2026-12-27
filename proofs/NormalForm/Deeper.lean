@@ -7,7 +7,7 @@ import NormalForm.Stairs
 `Stairs` is about one loop inside one other. This file says two things more. A guard on such a part gives more parts of
 the same kind (`Stairs.under`). And a nest may be of any depth, where the start and the stop of each loop are a number plus
 a whole multiple of every coordinate around it (`Loops`). Its ends, its count, whether two of them share a trip, and the
-one nest that several can be together are computed level by level, from the innermost loop outward. `Statements` says so,
+one nest that several can be together are computed level by level, from the innermost loop outward. The last part says so,
 and `Levels` proves it. Nothing in the kernels or in their normal form reads this file.
 
 One thing is asked of a nest that is not asked of a part with stairs: every trip of the outer loops has a trip inside it
@@ -231,5 +231,106 @@ end Loops
 /-- The part with stairs as a nest of two loops, without the rows that have no trip. -/
 def Stairs.nest (S : Stairs) : Loops 2 :=
   .inside (.inside .none ⟨![], S.rows.1⟩ ⟨![], S.rows.2⟩) ⟨![S.start.times], S.start.plus⟩ ⟨![S.stop.times], S.stop.plus⟩
+
+/-! ## What is proved -/
+
+namespace Statement
+
+/-! ### Guards, and ranges that read several loops
+
+A guard compares a whole-number sum of the two coordinates of a part with a number (`Guard`). A nest here is of any depth,
+and the start and the stop of each loop are whole-number sums of all the coordinates around it (`Loops`). -/
+
+/-- **A guard is more parts.** Where its multiple of the inner coordinate is 0, 1 or -1, the part under it is one or two
+parts with stairs, no two sharing a trip. -/
+def guard_parts : Prop :=
+  ∀ (S : Stairs) (g : Guard), g.j = 0 ∨ g.j = 1 ∨ g.j = -1 →
+    ((S.under g).map Stairs.trips).Pairwise Disjoint ∧
+      ∀ x, x ∈ together ((S.under g).map Stairs.trips) ↔ S.Has x ∧ g.Holds x
+
+/-- So is a part under any number of guards. -/
+def guards_parts : Prop :=
+  ∀ (S : Stairs) (guards : List Guard), (∀ g ∈ guards, g.j = 0 ∨ g.j = 1 ∨ g.j = -1) →
+    ((S.underAll guards).map Stairs.trips).Pairwise Disjoint ∧
+      ∀ x, x ∈ together ((S.underAll guards).map Stairs.trips) ↔ S.Has x ∧ ∀ g ∈ guards, g.Holds x
+
+/-- **A whole-number sum is greatest over a full nest at one trip,** which `Loops.far` finds with no other listed. -/
+def loops_far : Prop :=
+  ∀ (n : ℕ) (L : Loops n) (g : WholeSum n), L.Full → L.far g ∈ L.trips ∧ ∀ x ∈ L.trips, g.at x ≤ g.at (L.far g)
+
+/-- So the ends of each coordinate are read at two trips, -/
+def loops_ends : Prop :=
+  ∀ (n : ℕ) (L : Loops n) (i : Fin n), L.Full →
+    lowest L.trips i = L.far ⟨fun j => -(WholeSum.coordinate i).times j, 0⟩ i ∧
+      past L.trips i = L.far (WholeSum.coordinate i) i + 1
+
+/-- and whether every range has `least` trips or more is read at one: with 0 that no start is past its stop, and with 1
+that the nest is full. -/
+def loops_long : Prop :=
+  ∀ (n : ℕ) (L : Loops n) (start stop : WholeSum n) (least : ℤ), L.Full →
+    ((∀ x ∈ L.trips, start.at x + least ≤ stop.at x) ↔
+      start.at (L.far (start.less stop)) + least ≤ stop.at (L.far (start.less stop)))
+
+/-- **Outer loops that are a box** are such a nest, and the signs of the multiples say where a sum is greatest. -/
+def loops_box : Prop :=
+  ∀ (n : ℕ) (lo hi : Fin n → ℤ), (Loops.box lo hi).trips = tripBox lo hi ∧
+    ((∀ i, lo i < hi i) → (Loops.box lo hi).Full) ∧
+      ∀ (g : WholeSum n) (i : Fin n), (Loops.box lo hi).far g i = if 0 ≤ g.times i then hi i - 1 else lo i
+
+/-- **The count of a range that reads all loops of a box,** where its start is never past its stop. The length of the range
+is a number plus a multiple of each coordinate. The count is the number times the trips of the box, and for each
+coordinate its multiple times the sum of its range times the trips of the other loops. -/
+def box_inner_count : Prop :=
+  ∀ (n : ℕ) (lo hi : Fin n → ℤ) (start stop : WholeSum n), (∀ i, lo i ≤ hi i) →
+    (∀ x ∈ tripBox lo hi, start.at x ≤ stop.at x) →
+      ((withInner (tripBox lo hi) start.at stop.at).card : ℤ) =
+        (stop.less start).plus * ∏ i, (hi i - lo i) + ∑ i, (stop.less start).times i *
+          ((lo i + hi i - 1) * (hi i - lo i) / 2) * ∏ j ∈ Finset.univ.erase i, (hi j - lo j)
+
+/-- **The count of a nest of any depth is a formula,** where no start is past its stop. -/
+def loops_count : Prop := ∀ (n : ℕ) (L : Loops n), L.NeverCross → (L.trips.card : ℤ) = L.count
+
+/-- **Where some are,** the outer loops are gone through and the two innermost are counted by the formula for a part with
+stairs. -/
+def loops_count_slices : Prop :=
+  ∀ (n : ℕ) (L : Loops (n + 2)), L.trips.card = ∑ y ∈ L.outer.outer.trips, (L.slice y).count
+
+/-- **Two nests that do not meet share no trip.** `Loops.Meets` lists none. -/
+def loops_apart : Prop := ∀ (n : ℕ) (L M : Loops (n + 1)), ¬ L.Meets M → Disjoint L.trips M.trips
+
+/-- **And two that meet share one,** where every coordinate but the outermost has the multiples 0, 1 and -1 when it is
+taken out. -/
+def loops_meet : Prop :=
+  ∀ (n : ℕ) (L M : Loops (n + 1)), Loops.Plain n (L.ranges ++ M.ranges) → (¬ Disjoint L.trips M.trips ↔ L.Meets M)
+
+/-- With other multiples the outer loops are gone through, and the two innermost are decided by `Stairs.Meets`. -/
+def loops_meet_slices : Prop :=
+  ∀ (n : ℕ) (L M : Loops (n + 2)), ¬ Disjoint L.trips M.trips ↔
+    ∃ y ∈ L.outer.outer.trips, y ∈ M.outer.outer.trips ∧ (L.slice y).Meets (M.slice y)
+
+/-- **One level of the cover,** for any set of trips. It is a full nest exactly when its outer trips are one, it is its own
+cover row by row, and its starts and its stops are each one whole-number sum of the outer coordinates. -/
+def loops_level : Prop :=
+  ∀ (n : ℕ) (U : Finset (Fin (n + 1) → ℤ)), (∃ W : Loops (n + 1), W.Full ∧ W.trips = U) ↔
+    (∃ V : Loops n, V.Full ∧ V.trips = outerTrips U) ∧ rowCover [U] = U ∧
+      ∃ start stop : WholeSum n, ∀ x ∈ outerTrips U,
+        lowest (rowAt U x) (Fin.last n) = start.at x ∧ past (rowAt U x) (Fin.last n) = stop.at x
+
+/-- **The one nest is found whenever there is one,** at any depth, and also where parts share trips. The parts are full
+nests. -/
+def loops_around : Prop :=
+  ∀ (n : ℕ) (parts : List (Loops n)) (W : Loops n), (∀ P ∈ parts, P.Full) → W.Full →
+    W.trips = together (parts.map Loops.trips) →
+      (Loops.around parts).Full ∧ (Loops.around parts).trips = together (parts.map Loops.trips)
+
+/-- **Parts are together one full nest exactly when the rule says so.** They are full nests and no two share a trip. -/
+def loops_fill : Prop :=
+  ∀ (n : ℕ) (parts : List (Loops n)), (∀ P ∈ parts, P.Full) → (parts.map Loops.trips).Pairwise Disjoint →
+    (Loops.Fill parts ↔ ∃ W : Loops n, W.Full ∧ W.trips = together (parts.map Loops.trips))
+
+/-- A part with stairs that has a trip is a full nest of two loops. -/
+def stairs_nest : Prop := ∀ S : Stairs, S.nest.trips = S.trips ∧ (S.rows.1 < S.rows.2 → S.nest.Full)
+
+end Statement
 
 end NormalForm

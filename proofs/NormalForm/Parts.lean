@@ -1,5 +1,6 @@
 import Mathlib.Algebra.BigOperators.Fin
 import Mathlib.Tactic.FinCases
+import NormalForm.Flat
 import NormalForm.OneToOne
 
 /-!
@@ -42,6 +43,23 @@ theorem prod_two {M : Type} [CommMonoid M] (f : Fin m → M) (j : Fin m) :
     subst h
     exact Fin.prod_univ_add f
   exact key _ (Nat.add_sub_of_le j.2)
+
+theorem flatWeight_succ (r : Fin (m + 1) → ℕ) (i : Fin m) : flatWeight r i.succ = flatWeight (fun i => r i.succ) i :=
+  Fin.prod_Ioi_succ r i
+
+theorem flatWeight_zero (r : Fin (m + 1) → ℕ) : (flatWeight r 0 : ℤ) = ∏ i : Fin m, (r i.succ : ℤ) := by simp [flatWeight]
+
+/-- A flat sum of parts that are all in their ranges is below the product of the ranges. -/
+theorem flat_below : ∀ {m : ℕ} (r : Fin m → ℕ) (y : Fin m → ℤ), (∀ i, 0 ≤ y i ∧ y i < r i) →
+    0 ≤ flatSum r y ∧ flatSum r y < ∏ i, (r i : ℤ)
+  | 0, _, _, _ => by simp [flatSum]
+  | _ + 1, r, y, inside => by
+    obtain ⟨low, high⟩ := flat_below (fun i => r i.succ) (fun i => y i.succ) fun i => inside i.succ
+    obtain ⟨least, most⟩ := inside 0
+    rw [flatSum] at low high ⊢
+    rw [Fin.sum_univ_succ, Fin.prod_univ_succ, flatWeight_zero]
+    simp only [flatWeight_succ]
+    constructor <;> nlinarith
 
 theorem flatWeight_eq (r : Fin m → ℕ) (i : Fin m) : flatWeight r i = ∏ k, if i < k then r k else 1 := by
   rw [← Finset.prod_filter]
@@ -88,11 +106,9 @@ theorem inside_after {r : Fin m → ℕ} {y : Fin m → ℤ} (h : Fits r y) (j :
 
 theorem rest_below {r : Fin m → ℕ} {y : Fin m → ℤ} (h : Fits r y) (j : Fin m) :
     0 ≤ flatSum (after j r) (after j y) ∧ flatSum (after j r) (after j y) < flatWeight r j := by
-  have inside := inside_after h j
-  refine ⟨Finset.sum_nonneg fun i _ => mul_nonneg (Int.natCast_nonneg _) (inside i).1, ?_⟩
   rw [weight_cut]
   push_cast
-  exact (le_abs_self _).trans_lt (flat_step _ _ fun i => by rw [abs_of_nonneg (inside i).1]; exact (inside i).2).1
+  exact flat_below _ _ (inside_after h j)
 
 /-! ### Quotients and remainders -/
 
@@ -152,6 +168,12 @@ theorem flat_parts : Statement.flat_parts := fun m r c y y' h h' => by
       · simp at hj
     rw [← first y, ← (flat_quotient m r y j h).1, e, (flat_quotient m r y' j h').1, first y']
 
+theorem work_flat_index : Statement.work_flat_index := by
+  rintro κ n r g k b hk ⟨x, hx, x', hx', ne, same⟩
+  have fits {z : Fin n → ℕ} (hz : z ∈ tripsOf r) : Fits r fun i => z i := fun i _ => ⟨by simp, by simpa using hz i⟩
+  refine ne (funext fun i => Int.ofNat_inj.1 ((flat_parts n r b _ _ (fits hx) (fits hx')).1 ?_ i))
+  exact (hk x hx).symm.trans ((same k).trans (hk x' hx'))
+
 theorem flat_two_together : Statement.flat_two_together := fun ι trips D c p q h x hx x' hx' => by
   simpa [Fin.forall_fin_two] using flat_two D (p x) (q x) (p x') (q x') (h x hx).1 (h x hx).2 (h x' hx').1 (h x' hx').2
 
@@ -190,11 +212,9 @@ theorem digits_below : ∀ {m : ℕ} (r : Fin m → ℕ) (N : ℤ),
   | 0, _, _ => by simp [flatSum]
   | m + 1, r, N => by
     have rest := digits_below (fun j => r j.succ) N
-    have weight (i : Fin m) : flatWeight r i.succ = flatWeight (fun i => r i.succ) i := Fin.prod_Ioi_succ r i
-    have first : (flatWeight r 0 : ℤ) = ∏ i : Fin m, (r i.succ : ℤ) := by simp [flatWeight]
     rw [flatSum] at rest ⊢
-    rw [Fin.sum_univ_succ, Fin.prod_univ_succ, first]
-    simp only [weight, rest]
+    rw [Fin.sum_univ_succ, Fin.prod_univ_succ, flatWeight_zero]
+    simp only [flatWeight_succ, rest]
     have pos : (0 : ℤ) ≤ ∏ i : Fin m, (r i.succ : ℤ) := Finset.prod_nonneg fun _ _ => Int.natCast_nonneg _
     generalize ∏ i : Fin m, (r i.succ : ℤ) = P at *
     have a := Int.mul_ediv_add_emod N P
@@ -210,11 +230,9 @@ theorem digits_sum : Statement.digits_sum := fun m r N pos => by
     rw [digit, ite_eq_right hj.ne']
     exact ⟨Int.emod_nonneg _ this.ne', Int.emod_lt_of_pos _ this⟩
   · have rest := digits_below (fun j => r j.succ) N
-    have weight (i : Fin m) : flatWeight r i.succ = flatWeight (fun i => r i.succ) i := Fin.prod_Ioi_succ r i
-    have first : (flatWeight r 0 : ℤ) = ∏ i : Fin m, (r i.succ : ℤ) := by simp [flatWeight]
     rw [flatSum] at rest ⊢
     rw [Fin.sum_univ_succ]
-    simp only [digit, Fin.val_zero, Fin.val_succ, Nat.succ_ne_zero, ite_true, ite_false, weight, rest, first]
+    simp only [digit, Fin.val_zero, Fin.val_succ, Nat.succ_ne_zero, ite_true, ite_false, flatWeight_succ, rest, flatWeight_zero]
     exact Int.mul_ediv_add_emod ..
 
 theorem digits_together : Statement.digits_together := fun ι trips N m r pos x _ x' _ => by

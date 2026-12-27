@@ -5,7 +5,7 @@ import Mathlib.Data.List.Perm.Basic
 
 A kernel often has two stores under one loop, `for i: { for j: A[i, j] = …; for k: B[i, k] = … }`. Written as two nests,
 each with a loop over `i` of its own, it is the same computation where neither store reads what the other wrote. This
-file says what a body with shared loops is, which nests it holds, and what it is to merge two of its loops. `Statements`
+file says what a body with shared loops is, which nests it holds, and what it is to merge two of its loops. The last part
 says that merging until nothing is left to merge has one result, and `Merge` proves it. Nothing in the kernels or in
 their normal form reads this file.
 
@@ -107,5 +107,50 @@ def NothingLeftToShare {ν : Type} (alike : ν → ν → Prop) (groups : List (
 instance {ν : Type} (alike : ν → ν → Prop) [DecidableRel alike] : DecidablePred (NothingLeftToShare alike) := fun _ =>
   have : DecidableRel fun g h : List ν => ¬ ∀ a ∈ g, ∀ b ∈ h, alike a b := fun _ _ => inferInstance
   inferInstanceAs (Decidable (_ ∧ _))
+
+/-! ## What is proved -/
+
+namespace Statement
+
+/-! ### Sharing every loop has one result
+
+`Body` is a body with shared loops, over any type of keys and any type of stores. -/
+
+/-- A step of sharing keeps the nests: none is lost, none is new, and each has the loops it had in the order it had them.
+Read from right to left, splitting a shared loop gives back nests that were there. -/
+def merge_nests : Prop := ∀ (κ α : Type) (F G : Body κ α), F.Merge G → F.nests.Perm G.nests
+
+/-- Each step leaves one loop fewer, so merging ends, whatever is merged first. -/
+def merge_loops : Prop := ∀ (κ α : Type) (F G : Body κ α), F.Merge G → G.loops + 1 = F.loops
+
+/-- No step is left exactly where no two loops in the same body have one key. -/
+def merge_done : Prop := ∀ (κ α : Type) (F : Body κ α), F.Shared ↔ ¬ ∃ G, F.Merge G
+
+/-- **Any order of merging has one result.** From every body, merging reaches one in which every loop is shared, and any
+two that it reaches are one up to the order of the statements in each body. -/
+def merge_one_result : Prop :=
+  ∀ (κ α : Type) (F : Body κ α),
+    (∃ G, F.Merges G ∧ G.Shared) ∧ ∀ G H, F.Merges G → F.Merges H → G.Shared → H.Shared → G.Reordered H
+
+/-- **The nests fix the shared body.** Two bodies in which every loop is shared, and none is empty, have the same nests
+exactly when they are one up to the order of the statements in each body. A nest that is there twice counts twice. -/
+def shared_unique : Prop :=
+  ∀ (κ α : Type) (F G : Body κ α), F.Shared → G.Shared → F.NoEmptyLoop → G.NoEmptyLoop →
+    (F.nests.Perm G.nests ↔ F.Reordered G)
+
+/-- Every list of nests has such a body. -/
+def shared_exists : Prop :=
+  ∀ (κ α : Type) (nests : List (List κ × α)), ∃ F : Body κ α, F.Shared ∧ F.NoEmptyLoop ∧ F.nests.Perm nests
+
+/-- **A relation between two nests is not enough.** Let `a` be alike `b`, and `b` alike `c`, but not `a` alike `c`. Then
+`{a, b}, {c}` and `{a}, {b, c}` are two ways to share with nothing left to share, and only the first has `a` and `b`
+under one loop. So "the same loop" has to be an equivalence, as equal keys are. -/
+def relation_two_results : Prop :=
+  ∀ (ν : Type) (alike : ν → ν → Prop), (∀ a, alike a a) → (∀ a b, alike a b → alike b a) →
+    ∀ a b c, alike a b → alike b c → ¬ alike a c →
+      NothingLeftToShare alike [[a, b], [c]] ∧ NothingLeftToShare alike [[a], [b, c]] ∧
+        ¬ ∃ g ∈ [[a], [b, c]], a ∈ g ∧ b ∈ g
+
+end Statement
 
 end NormalForm

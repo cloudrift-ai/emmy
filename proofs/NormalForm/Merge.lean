@@ -1,4 +1,4 @@
-import NormalForm.Statements
+import NormalForm.Share
 
 /-!
 # Sharing every loop has one result

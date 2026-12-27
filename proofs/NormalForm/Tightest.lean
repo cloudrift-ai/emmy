@@ -1,5 +1,6 @@
+import Mathlib.Data.Finset.Max
 import Mathlib.Data.Finset.Order
-import NormalForm.Statements
+import NormalForm.Difference
 
 /-!
 # Comparisons of two loop coordinates and a number
