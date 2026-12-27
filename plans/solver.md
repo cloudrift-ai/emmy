@@ -1014,6 +1014,13 @@ compute" stand in three modules and disagree on a load rounded to a narrower typ
 error into "no copies"; the two passes of the rule could be one loop that admits the stored values once nothing
 else is made.
 
+**Tests of the old form.** Two files that check a kernel's text now read it written out with its one loop in its
+digits, and name the loops as that reading does (`a0_d1` for `a1`): 12 tests pass again. That is the way to mend
+most of the tests that read a kernel's statements. Four of them still fail, and for a reason worth the owner's eye:
+a mask that compares two coordinates reads `9 * a0_d0 < 8 * a0_d0 + a0_d1` where main has `a0 + 1 <= a1`. The
+test was written of the flat coordinate, and reading the loop in its digits does not take what both sides hold out
+of it. An earlier note says such a spelling cost a kernel 2.5 times its speed.
+
 ### Third cleanup, 2026-12-27
 
 The owner: "Rerun berserk, and while it's running do another cleanup pass". Not committed.

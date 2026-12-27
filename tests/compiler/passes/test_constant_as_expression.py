@@ -18,7 +18,7 @@ from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.frontend.ir import ReshapeOp
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import pretty_body
+from emmy.compiler.ir.stmt import loops_in_their_digits, pretty_body, written_out
 from emmy.compiler.ir.tensor.ir import CastOp, ElementwiseOp, GatherOp, RangeOp
 from emmy.compiler.loader.binder import bind_constants
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
@@ -89,7 +89,9 @@ def _expression(graph: Graph) -> str:
     """The Loop IR text of the program's one kernel, after checking it no longer reads the constant."""
     kernel = _kernel(graph)
     assert "c" not in kernel.inputs
-    return "\n".join(pretty_body(kernel.op.body))
+    # Every operation under the loops of the nest: the kernel written out, its one loop read in its digits. The normal
+    # form names what a store writes and writes a nest as one loop.
+    return "\n".join(pretty_body(loops_in_their_digits(written_out(kernel.op.body))))
 
 
 def _assert_host_matches_reference(graph: Graph) -> None:
@@ -115,7 +117,7 @@ def test_a_strided_sequence_is_the_coordinate_times_its_step():
     graph = _program(
         lambda r: _with(r, "multiply", _sequence(r, 8, "i32"), 4, "shifts"), load_ops=(ReshapeOp(shape=(1, 8, 1)),), over=(3, 8, 2)
     )
-    assert "= 4 * a1" in _expression(graph)
+    assert "= 4 * a0_d1" in _expression(graph)
     _assert_host_matches_reference(graph)
 
 
@@ -143,7 +145,7 @@ def test_a_constant_broadcasts_along_the_axes_its_values_do_not_depend_on():
         return _with(record, "multiply", moved, 2, "scaled")
 
     graph = _program(rows_alike)
-    assert "= 2 * a1 + 14" in _expression(graph)
+    assert "= 2 * a0_d1 + 14" in _expression(graph)
     _assert_host_matches_reference(graph)
 
 

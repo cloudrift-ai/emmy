@@ -15,7 +15,7 @@ from emmy.compiler.backend.numpy import NumpyBackend
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import Load, pretty_body
+from emmy.compiler.ir.stmt import Load, loops_in_their_digits, pretty_body, written_out
 from emmy.compiler.ir.tensor.ir import ElementwiseOp, GatherOp, RangeOp, ScatterOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.frontend.decomposition._broadcast import broadcast_to
@@ -36,7 +36,9 @@ def lowered_body(graph: Graph, output: str = "out") -> str:
         if isinstance(node.op, LoopOp):
             written = set(node.buffer_names())
             assert {stmt.input for stmt in node.op.body.iter() if isinstance(stmt, Load)} <= readable | written
-    return "\n".join(pretty_body(lowered.nodes[output].op.body))
+    # Every operation under the loops of the nest: the kernel written out, its one loop read in its digits. The normal
+    # form names what a store writes and writes a nest as one loop.
+    return "\n".join(pretty_body(loops_in_their_digits(written_out(lowered.nodes[output].op.body))))
 
 
 def assert_host_matches_reference(graph: Graph, data: dict[str, np.ndarray]) -> None:
@@ -61,7 +63,7 @@ def test_a_static_range_read_as_a_gather_index_is_a_coordinate():
     graph.inputs, graph.outputs = ["x"], ["out"]
 
     body = lowered_body(graph)
-    assert "= 2 * a1 + 1" in body
+    assert "= 2 * a0_d1 + 1" in body
     assert_host_matches_reference(graph, _data(x=(4, 6)))
 
 
@@ -92,7 +94,7 @@ def test_a_static_range_in_a_mask_is_a_coordinate():
     graph.inputs, graph.outputs = ["x", "n"], ["out"]
 
     body = lowered_body(graph)
-    assert "let i64 v0 = a1" in body
+    assert "let i64 v0 = a0_d1" in body
     assert_host_matches_reference(graph, {**_data(x=(4, 6)), "n": np.array([[1], [6], [0], [3]], dtype=np.int64)})
 
 
