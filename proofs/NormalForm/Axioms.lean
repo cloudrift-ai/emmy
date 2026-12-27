@@ -21,7 +21,7 @@ import NormalForm.Tightest
 /-!
 # What the theorems rest on
 
-The build fails here where a theorem is not the one `Statements` states, or rests on anything but the three axioms of
+The build fails here where a theorem is not the one its statement says, or rests on anything but the three axioms of
 Lean's own logic. A `sorry` anywhere under a theorem is one more axiom, `sorryAx`.
 -/
 

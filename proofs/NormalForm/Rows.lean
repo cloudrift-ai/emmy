@@ -1,4 +1,5 @@
 import NormalForm.OneBox
+import NormalForm.Stairs
 import NormalForm.Tightest
 
 /-!

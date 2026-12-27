@@ -1,3 +1,4 @@
+import NormalForm.Digits
 import NormalForm.Split
 
 /-!

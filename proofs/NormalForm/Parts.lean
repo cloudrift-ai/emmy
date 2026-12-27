@@ -1,5 +1,6 @@
 import Mathlib.Algebra.BigOperators.Fin
 import Mathlib.Tactic.FinCases
+import NormalForm.Flat
 import NormalForm.OneToOne
 
 /-!

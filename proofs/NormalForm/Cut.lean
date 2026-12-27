@@ -181,7 +181,7 @@ def decideLists {α : Type*} (O : Finset α) : ∀ (k : ℕ) (P : List α → Pr
       · exact fun h => ⟨h [] (by simp) (by simp), fun x hx s hs hO =>
           h (x :: s) (by simpa using hs) (by simpa using ⟨hx, hO⟩)⟩
 
-instance (b : Box m) (left : Finset (Point m)) : Decidable (b.Fits left) :=
+instance Box.decidableFits (b : Box m) (left : Finset (Point m)) : Decidable (b.Fits left) :=
   decidable_of_iff (b.Canonical ∧ b.cells ⊆ left ∧ b.Proper) (by unfold Box.Fits; tauto)
 
 theorem Box.rank_le_iff {b c : Box m} : b.rank ≤ c.rank ↔

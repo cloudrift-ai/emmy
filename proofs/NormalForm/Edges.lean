@@ -1,6 +1,6 @@
 import Mathlib.LinearAlgebra.Matrix.DotProduct
 import Mathlib.LinearAlgebra.Matrix.ToLinearEquiv
-import NormalForm.Statements
+import NormalForm.Directions
 
 /-!
 # A box has one set of edges

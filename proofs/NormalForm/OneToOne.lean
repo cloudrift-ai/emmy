@@ -3,7 +3,7 @@ import Mathlib.Algebra.Order.BigOperators.Ring.Finset
 import Mathlib.LinearAlgebra.LinearIndependent.Lemmas
 import Mathlib.Tactic.LinearCombination
 import Mathlib.Tactic.Linarith
-import NormalForm.Statements
+import NormalForm.Work
 
 /-!
 # When two trips pass the same arguments

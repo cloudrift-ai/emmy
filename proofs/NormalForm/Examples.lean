@@ -1027,7 +1027,7 @@ example : halves.Same x := by decide
 
 -- `1 == x % 2 || 1 != x` holds at every trip. `x + 1 <= x` holds at none, and `x == 3` at some.
 example : (Test.or (is 1 (x % (2 : ℕ+))) (.not (is 1 x))).Always := by decide
-example : (Test.le (x + 1) x).Never ∧ ¬ (is x 3).Never ∧ ¬ (is x 3).Always := by decide
+example : (Test.not (.le (x + 1) x)).Always ∧ ¬ (Test.not (is x 3)).Always ∧ ¬ (is x 3).Always := by decide
 
 example : (x / (2 : ℕ+) / (3 : ℕ+)).Same (x / (6 : ℕ+)) := by decide
 example : ((x + 4) / (2 : ℕ+)).Same (x / (2 : ℕ+) + 2) := by decide
