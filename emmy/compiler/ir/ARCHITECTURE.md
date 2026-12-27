@@ -1029,7 +1029,9 @@ that stores while it folds is the nest of its store, and no part of that merge: 
 store does not read leaves it. Two projections against one operand are then one reduction with two accumulators, which
 is the loop the Tile lift forms one fold from. So the lift reads a kernel written out, and so do the host runner and the
 structural features. A `LoopOp` read so is a `WrittenOut`: the same kernel, whose body is formed written out, so a
-reader that rewrites it gets a kernel written out back. No graph node and no stored file holds one. A statement keeps
+reader that rewrites it gets a kernel written out back. Its one loop is read in its digits once, where the kernel
+is taken written out, and not again when a reader replaces the body: the lift joins two of those loops into one free
+axis, and the join stands. No graph node and no stored file holds one. A statement keeps
 the place it has among the others: a call that stands after a store reads the buffer as the store left it. A call of a
 recurrence stays (its steps are a loop), and the calls its body and its seed hold are expanded.
 

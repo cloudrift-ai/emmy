@@ -97,7 +97,8 @@ class LoopOp(BodyOp):
 
     def written_out(self) -> WrittenOut:
         """This kernel as a reader that needs its every operation takes it (:class:`WrittenOut`)."""
-        return WrittenOut(**{f.name: getattr(self, f.name) for f in fields(self)})
+        held = {f.name: getattr(self, f.name) for f in fields(self)}
+        return WrittenOut(**{**held, "body": loops_in_their_digits(written_out(self.body))})
 
     def _body_identity(self, *, structural: bool = True, typed: bool = False):
         """Override :meth:`Op._body_identity`: a kernel's identity is of what it computes, its body written out.
@@ -252,12 +253,13 @@ class WrittenOut(LoopOp):
     every operation, in the loops a reader places it by. The normal form writes a nest as one loop, and the lift says
     a kernel's grid, and which block owns a cell, by the loops of that nest. The lift forms its folds from it, and the
     reference and the CPU backend run it. It is formed written out, so a reader that rewrites its body gets a kernel
-    written out back, where a :class:`LoopOp` would make the subroutines again. It is a reading computed where it is
-    read: no graph node and no stored file holds one."""
+    written out back, where a :class:`LoopOp` would make the subroutines again. The loop is read in its digits once,
+    where the kernel is taken written out: a reader that then joins two of those loops into one (the lift's free
+    axes) keeps its join. It is a reading computed where it is read: no graph node and no stored file holds one."""
 
     @staticmethod
     def _formed(body: Body) -> Body:
-        return loops_in_their_digits(written_out(body))
+        return written_out(body)
 
     def written_out(self) -> WrittenOut:
         return self

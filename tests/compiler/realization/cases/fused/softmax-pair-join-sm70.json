@@ -180,5 +180,5 @@
   {"name":"k_bda66ecbd2b7.k_0389669cd565",
    "kernel":2,
    "pins":{"FAST_MATH":false},
-   "knobs":{"REDUCE@map.1/inner":"coop","REDUCE@map.1/inner.1/map.2/map.1/reduce":"coop","WORK":"t64","TILE":"","STAGE":"","RASTER":""}}
+   "knobs":{"REDUCE@map.2/inner":"coop","REDUCE@map.2/inner.1/map.2/map.1/reduce":"coop","WORK":"t64","TILE":"","STAGE":"","RASTER":""}}
  ]}
