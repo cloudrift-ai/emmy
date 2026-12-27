@@ -146,7 +146,6 @@ def test_a_compile_without_a_db_picks_from_an_instance_holding_its_scope() -> No
     assert kernels[0] and kernels[1] and kernels[0].isdisjoint(kernels[1])
 
 
-@pytest.mark.xdist_group("golden_evidence_rtx5090")
 def test_the_rtx_5090_hardware_golden_deploys_from_the_db() -> None:
     """The card's repository golden, imported into a fresh DB, is what a compile of each of its targets deploys from:
     with that DB as the only evidence, every target whose kernel has a measured row in the standard regime deploys a
