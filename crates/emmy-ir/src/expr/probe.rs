@@ -258,7 +258,7 @@ pub(crate) fn polyhedron(from: Option<Instant>, nought: &[&Affine], least: &[&Af
 
 /// `e` in prefix form: an integer, `$name`, `true`, `false`, `?` with its three parts, `operation/arity` with its
 /// operands, and `@` with its names for whatever else.
-fn prefix(e: &Expression, out: &mut String) {
+pub(crate) fn prefix(e: &Expression, out: &mut String) {
     match &**e {
         Expr::Literal(lit) if lit.dtype == LitType::Int && lit.value.int().is_some() => {
             let _ = write!(out, "{}", lit.value.int().unwrap());

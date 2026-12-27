@@ -24,6 +24,13 @@ from questions import HANDFUL, prefix, reads, spelled, table, tree
 
 NAMED, WITHIN, HELD = 1, 2, 4  # what `parts.rs` tries beside the steps
 LISTED = 2**20
+
+
+def ends_at_a_name(high: int, bound: str | None) -> bool:
+    """Whether a range ends at a size that is a name: 2^30 stands in for it, where a bound that is a number does not."""
+    return high >= 2**30 - 1 and not (bound or "").isdigit()
+
+
 SAID = {"nowhere": "No", "neither": "Repeats", "everywhere": "Repeats", "none": "None"}
 
 
@@ -67,7 +74,7 @@ class Work:
         def ranges(held: list) -> str:
             def one(name: str, low: int, high: int, bound: str | None) -> str:
                 under = f"{name} < {spelled(tree(bound.split()))}" if bound and not bound.lstrip("-").isdigit() else ""
-                span = f"{name} in {low}..{high + 1}" if high < 2**30 - 1 else f"{name} from {low}"
+                span = f"{name} in {low}..{high + 1}" if not ends_at_a_name(high, bound) else f"{name} from {low}"
                 return f"{span}, {under}" if under else span
 
             return "; ".join(one(*each) for each in held if each[1] is not None)
@@ -206,7 +213,7 @@ def report(name: str, works: dict[str, Work], answers: dict[str, Answered], ever
     def more(w, a):
         kinds = [f"each value of a parameter ({'answered' if a.all != 'Left' else 'left out'})"] if a.values else []
         kinds += [f"a range follows another coordinate ({'answered' if a.all != 'Left' else 'left out'})"] if a.follows else []
-        sized = any(high >= 2**30 - 1 for _, _, high, _ in w.coordinates)
+        sized = any(ends_at_a_name(high, bound) for _, _, high, bound in w.coordinates)
         kinds += [f"a coordinate of a named size ({'answered' if a.all != 'Left' else 'left out'})"] if sized else []
         return " and ".join(kinds) or None
 

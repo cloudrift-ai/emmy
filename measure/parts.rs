@@ -531,6 +531,8 @@ fn read(text: &str) -> Option<Asked> {
         if let Term::Number(n) = bound {
             numbers[name].high = numbers[name].high.min(n - 1);
             numbers[name].bound = None;
+            // As large as what stands in for a size, and a number still.
+            numbers[name].named = false;
         } else if reads(&bound).iter().any(|name| !numbers[*name].ranged) {
             numbers[name].named = true;
             // A size alone ends no range that stands in for it.

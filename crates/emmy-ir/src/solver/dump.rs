@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 
 use super::Solved;
 use crate::Name;
-use crate::expr::{Expression, SimplifyCtx};
+use crate::expr::{Expression, SimplifyCtx, probe::prefix};
 
 static ASKED: AtomicU64 = AtomicU64::new(0);
 thread_local! {
@@ -40,6 +40,15 @@ fn list(held: impl IntoIterator<Item = String>) -> String {
 
 fn texts(held: &[Expression]) -> String {
     list(held.iter().map(|held| text(&held.text())))
+}
+
+/// Each of `held` in the prefix form of `probe.rs`, which holds what its text leaves out.
+fn prefixes(held: &[Expression]) -> String {
+    list(held.iter().map(|held| {
+        let mut out = String::new();
+        prefix(held, &mut out);
+        text(&out)
+    }))
 }
 
 /// Whether `held`, one line but for its number and its test, is written. With `EMMY_SOLVER_DUMP_FOLLOWED` set only
@@ -129,9 +138,10 @@ pub(super) fn asked(
         from.line()
     );
     let held = format!(
-        "\"from\":{},\"table\":{},\"given\":{},\"answer\":{answer}",
+        "\"from\":{},\"table\":{},\"prefix\":{},\"given\":{},\"answer\":{answer}",
         text(&from),
         list(table.iter().map(|place| texts(place))),
+        list(table.iter().map(|place| prefixes(place))),
         list((read.iter().zip(given)).map(|(names, ctx)| under(names, ctx))),
     );
     if wanted(followed, &held) {
