@@ -1,5 +1,6 @@
 import NormalForm.Cut
 import NormalForm.Facts
+import NormalForm.InDigits
 import NormalForm.Main
 import NormalForm.Merge
 import NormalForm.OnRange
@@ -495,5 +496,101 @@ example : Statement.work_independent := work_independent
 /-- info: 'NormalForm.WorkRepeats.decidable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms WorkRepeats.decidable
+
+example : Statement.digit_lines := digit_lines
+example : Statement.digit_lines_at := digit_lines_at
+example : Statement.digit_slopes := digit_slopes
+example : Statement.digit_table := digit_table
+example : Statement.formula_slope := formula_slope
+example : Statement.digit_least := digit_least
+example : Statement.digit_least_slope := digit_least_slope
+example : Statement.digit_none := digit_none
+example : Statement.form_line := form_line
+example : Statement.digit_box := digit_box
+example : Statement.digit_parts := digit_parts
+example : Statement.digit_splits := digit_splits
+example : Statement.digit_choice := digit_choice
+example : Statement.digit_threshold := digit_threshold
+example : Statement.digit_short := digit_short
+example : Statement.digit_no_box := digit_no_box
+example : Statement.digit_shift := digit_shift
+example : Statement.digit_chain := digit_chain
+example : Statement.digit_last := digit_last
+
+/-- info: 'NormalForm.digit_lines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_lines
+
+/-- info: 'NormalForm.digit_lines_at' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms digit_lines_at
+
+/-- info: 'NormalForm.digit_slopes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_slopes
+
+/-- info: 'NormalForm.digit_table' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms digit_table
+
+/-- info: 'NormalForm.formula_slope' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms formula_slope
+
+/-- info: 'NormalForm.digit_least' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_least
+
+/-- info: 'NormalForm.digit_least_slope' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_least_slope
+
+/-- info: 'NormalForm.digit_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_none
+
+/-- info: 'NormalForm.form_line' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms form_line
+
+/-- info: 'NormalForm.digit_box' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_box
+
+/-- info: 'NormalForm.digit_parts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_parts
+
+/-- info: 'NormalForm.digit_splits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_splits
+
+/-- info: 'NormalForm.digit_choice' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_choice
+
+/-- info: 'NormalForm.digit_threshold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_threshold
+
+/-- info: 'NormalForm.digit_short' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_short
+
+/-- info: 'NormalForm.digit_no_box' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_no_box
+
+/-- info: 'NormalForm.digit_shift' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_shift
+
+/-- info: 'NormalForm.digit_chain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_chain
+
+/-- info: 'NormalForm.digit_last' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_last
 
 end NormalForm

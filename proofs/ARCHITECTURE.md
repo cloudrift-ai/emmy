@@ -388,6 +388,58 @@ points, and says nothing about how the function depends on each loop.
 - *The digits of a box still come first.* The form on a range is for a coordinate that is no digit of a box, as above,
   and nothing here changes that.
 
+## A function of one loop variable in its digits
+
+This stands apart from the kernels as well (`Digits`). The digits of `x` for `L` are the leading one, `x / L`, and the
+trailing one, `x % L`, so `x = L * q + r` with `r` below `L`. In them the quotient and the remainder by `L` are plain
+variables. This section says which digits a function of one loop variable needs, and what it is in them. It is for a
+normalizer that puts digits in place of a coordinate first, reasons on whole-number sums of digits, and writes quotients
+only at the end.
+
+**A line for each value of the trailing digit** (`digit_lines`). A function that is straight from 0 with period `L` is
+`f r + q * (f (L + r) - f r)`. Each `r` has its own line in `q`, and the slopes may differ. The converse holds: a function
+with such lines is straight from 0 with period `L`.
+
+**One slope where nothing is compared** (`formula_slope`). An expression of sums, multiples, quotients and remainders adds
+the same number `s` over each period, from wherever it starts. So it is `s * (x / L)` plus a table of `x % L`, which is the
+expression itself below `L` (`digit_table`). `s` is computed from the expression. A quotient by `d` has a period `d` times
+as long and the slope of what is divided, and a remainder has slope 0. So `x / 2 + x / 3` is `5 * (x / 6)` plus the table
+`0, 0, 1, 2, 3, 3`.
+
+**The least split is fixed by the function** (`digit_least`). The lines are there exactly for the multiples of the period
+of its form, and only where the threshold of its form is 0. The form does not depend on how the function is written, so
+neither does the split. A function with one slope for some `L` has one for its least split as well (`digit_least_slope`).
+It needs no digits exactly when it is a line, and then its form has threshold 0 and period 1 (`digit_none`, `form_line`).
+`8 * (x / 8) + x % 8` is one.
+
+**On a whole number of periods it splits** (`digit_box`, `digit_parts`). The numbers below `L * m` and the pairs of digits
+of an `m` by `L` box correspond one to one. On that box a function with one slope is a number plus one part for each digit,
+and the part of the leading digit is a line. This is `SplitsOn` of the section above, with the two digits as the two
+variables. With two blocks or more, no other function that is a line for each value of the trailing digit splits there
+(`digit_splits`).
+
+**Digits inside digits** (`digit_chain`, `digit_last`). The table of the trailing digit may split again, by a smaller
+number that divides `L`: the table of `x / 2 % 4` for 8 is `r / 2`. Splitting again and again ends in a sum of whole
+multiples of digits plus one last table. The last table is fixed by the function: every `L` with one slope and every order
+of splitting end at the same one. The way there is not fixed. The table of `x % 6` may split by 3 or by 2 first.
+
+**The limits.**
+
+- *A table need not be a line.* `(x + 3) / 8` is `x / 8` plus a table that is 0 below 5 and 1 from 5 on, and that table does
+  not split again. So a shift is no limit (`digit_shift`), but in the digits of `x` it leaves a comparison of the trailing
+  one. Digits do not turn every expression without a comparison into a whole-number sum.
+- *A choice can give two slopes* (`digit_choice`). `x % 2 == 0 ? x : 0` is a line for each value of `x % 2`, with slopes 2
+  and 0. It is no sum of one part for each digit.
+- *A threshold* (`digit_threshold`). `max(x - 3, 0)` has such lines for no `L`, since they would have to start at 0.
+- *A short last block* (`digit_short`, `digit_no_box`). The numbers below `L * m + k` are `m` whole blocks and the first `k`
+  places of one more. With `k` between 0 and `L` those pairs of digits are no box, unless there is only the one block. The
+  function is still its slope and its table there, and only the box is lost.
+
+*Not proved:* the decision that digits come first is about whole nests, and this is about one function of one coordinate.
+Nothing here says which digits a nest should have, that several indices of one kernel agree on them, or that writing one
+loop at the end gives the same normal form in whatever order the digits were put in. It does not tie the split to the form
+on a range either: that form may still read `x % 4` on `0..8` without its digits, as said above.
+
 ## When two trips pass the same arguments
 
 This stands apart from the kernels as well (`WorkRepeats`). A value in a nest of loops is repeated work when two different
@@ -459,10 +511,13 @@ and what the form is, and the statements from `range_exists` to `range_test` say
 `Several` says what an expression, a sum of parts, its form and a grid are, and the statements from `along_eval` to
 `box_form_settles` say the rest. For repeated work, `Work` says what it is, and the statements from `work_by_count` to
 `work_independent` say the rest.
+For the digits of one loop variable, `Digits` says what a line for each value of the trailing digit, one slope and a table
+are, and the statements from `digit_lines` to `digit_last` say the rest.
 
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
 kernels, choices and clamps, a whole attention, sets of points cut into boxes, expressions of one loop variable and of
-several, with no size and on fixed ranges, and arguments that repeat or do not. Its checks run in every build.
+several, with no size and on fixed ranges, arguments that repeat or do not, and expressions in their digits. Its checks
+run in every build.
 `Rebuild` computes the normal form of a kernel for them, and decides whether a kernel is normal. That no short spelling
 exists is decided by solving for one, which finds it wherever there is one (`short_iff`). No theorem rests on `Rebuild`.
 
@@ -473,8 +528,8 @@ step: `Terms` (a term has one spelling), `Index` (an integer has one spelling), 
 `Main` (the theorems), `Edges` (a box has one set of edges), `Cut` (a set of points has one cut into boxes), `Merge`
 (sharing has one result), `Facts` (the facts about joining and sharing), `Straight` (an expression of one loop variable
 has one normal form), `OnRange` (a function on a fixed range has one), `Split` (expressions of several loop variables),
-and `OneToOne` (when two trips pass the same arguments). A proof changes no statement: a lemma that cannot be proved as it
-stands is a finding about the definitions.
+`OneToOne` (when two trips pass the same arguments), and `InDigits` (a function of one loop variable in its digits). A
+proof changes no statement: a lemma that cannot be proved as it stands is a finding about the definitions.
 
 ## Building, and what fails the build
 
@@ -489,9 +544,9 @@ Never build Mathlib from source: where `lake build` starts to compile it, the fe
 A build that passes means every proof is complete. Two checks hold that:
 
 - `Axioms` holds the three theorems, those about boxes, those about sharing, the facts about joining and sharing, those
-  about expressions of loop variables and functions on a range, and those about repeated work, to their statements and to
-  the three axioms of Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem,
-  or a new axiom, is an error.
+  about expressions of loop variables and functions on a range, those about repeated work, and those about digits, to their
+  statements and to the three axioms of Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry` anywhere
+  under a theorem, or a new axiom, is an error.
 - The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a
   lemma that no theorem rests on. A plain `lake build` does not: use it while a proof is open.
 
