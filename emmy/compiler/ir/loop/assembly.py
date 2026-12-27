@@ -13,6 +13,7 @@ from collections.abc import Collection
 from functools import partial, reduce
 from graphlib import TopologicalSorter
 
+from emmy.compiler.dim import Dim
 from emmy.compiler.ir.axis import Axis, extend_simplify_ctx
 from emmy.compiler.ir.expression import (
     BinaryExpression,
@@ -877,8 +878,25 @@ def stored_value(body: Body, output: str) -> tuple[Subroutine, tuple[Expression,
     after the cell are where the kernel ends: the loops around a store its index does not name store over the cell
     every trip, so a reader reads the last one (the state a recurrence that keeps its last state alone ends with)."""
     # The loop is read in its digits: a nest is one loop in the normal form, and a store that names one digit of it
-    # stores over the cell at every value of the others, as it does over a loop its index does not name.
-    body = loops_in_their_digits(body)
+    # stores over the cell at every value of the others, as it does over a loop its index does not name. The digits
+    # are those the reads of the loop name. Where a load cuts the loop at places the store's cells do not stand on
+    # (a row of fifteen read into rows of 256) the store's entries are no digits of those, and the loop is read as
+    # it stands: the entries are its digits then.
+    digits = loops_in_their_digits(body)
+    stores = list(_stores(digits, output))
+    if len(stores) > 1:
+        return _value_in_parts(digits, output, stores), ()
+    found = _value_of_one_store(digits, output)
+    if found is None and digits != body:
+        found = _value_of_one_store(body, output)
+    if found is None:
+        raise NotSupported(f"the value stored to {output!r} is no subroutine over its cells: {stored_at(body, output)[0]}")
+    return found
+
+
+def _value_of_one_store(body: Body, output: str) -> tuple[Subroutine, tuple[Expression, ...]] | None:
+    """``stored_value`` of a ``body`` that stores ``output`` once, ``None`` where the value is no subroutine over
+    its cells."""
     write, scope = stored_at(body, output)
     around = {axis.name for axis in scope.enclosing}
     # An entry names one loop, or the loops whose digits spell its coordinate (``64 * a0 + a2``): which sums are
@@ -890,10 +908,74 @@ def stored_value(body: Body, output: str) -> tuple[Subroutine, tuple[Expression,
         raise RuntimeError(f"the store to {output!r} is over itself under a guard the last trip may skip")
     found = stored_subroutine(storing(body, (output,)), output)
     if found is None:
-        raise NotSupported(f"the value stored to {output!r} is no subroutine over its cells: its index is {write.index}")
+        return None
     target, _ = found
     last = (BinaryExpression("-", axis.extent.expression, Literal(1, "int")) for axis in target.axes[len(write.index) :])
     return target, tuple(last)
+
+
+def _stores(body: Body, output: str, around: tuple[Loop, ...] = ()):
+    """Each store of ``output`` in ``body``, with the loops around it."""
+    for stmt in body:
+        if isinstance(stmt, Write) and stmt.output == output:
+            yield stmt, around
+        for nested in stmt.nested():
+            yield from _stores(nested, output, (*around, stmt) if isinstance(stmt, Loop) else around)
+
+
+def _value_in_parts(body: Body, output: str, stores: list[tuple[Write, tuple[Loop, ...]]]) -> Subroutine:
+    """The value ``body`` stores to ``output`` from several loops, each over its range of the cells, as one
+    subroutine over the cells of ``output``: the choice among the values of the parts by the cell.
+
+    The normal form cuts a loop where a choice in an index of its body turns, so a loop of a region may store its
+    buffer in parts. A part's value is a subroutine like any stored value, read at the cell kept inside the part's
+    range: a part reads its buffers where its own cells do, and at a cell of another part its value is not taken.
+    The normal form cuts the loop that reads the buffer where those ranges turn, and each part of it reads one part
+    of this one. Where two parts store one cell the later store stands, as it does in the buffer."""
+    cells = tuple(Var(f"_c{at}") for at in range(len(stores[0][0].index)))
+    # The extent of each coordinate: of the loop a part names there, or to the last cell the parts name.
+    extents: list[Dim | None] = [None] * len(cells)
+    cells_held = [1] * len(cells)
+    calls: list[Statement] = []
+    branches: list[SelectBranch] = []
+    for part, (write, around) in enumerate(stores):
+        others = [other for other, _ in stores if other is not write]
+        if write in others or len(write.index) != len(cells):
+            raise NotSupported(f"{output!r} is stored twice by one statement, or at cells of another rank")
+        alone = body.map(lambda stmt, others=others: () if stmt in others else stmt).pruned(())
+        target, last = stored_value(alone, output)
+        ranges = {loop.axis.name: loop.range for loop in around if loop.range is not None}
+        named = {entry.name: cell for entry, cell in zip(write.index, cells, strict=True) if isinstance(entry, Var)}
+        args: list[Expression] = []
+        tests: list[Expression] = []
+        for at, (entry, cell) in enumerate(zip(write.index, cells, strict=True)):
+            if isinstance(entry, Literal):
+                # One cell of this coordinate: the parameter there is of one position.
+                args.append(Literal(0, "int"))
+                tests.append(BinaryExpression("==", cell, entry))
+                cells_held[at] = max(cells_held[at], int(entry.value) + 1)
+                continue
+            if not isinstance(entry, Var):
+                raise NotSupported(f"a part of {output!r} names no loop and no cell at a coordinate: {write.index}")
+            extents[at] = target.axes[at].extent
+            if entry.name not in ranges:
+                args.append(cell)
+                continue
+            low, high = (bound.substitute(named) for bound in ranges.pop(entry.name))
+            if (low.free_vars() | high.free_vars()) & {loop.axis.name for loop in around}:
+                raise NotSupported(f"a part of {output!r} is over a range of a loop its index does not name: {write.index}")
+            inside = [BinaryExpression("<=", low, cell), BinaryExpression("<", cell, high)]
+            # The cell kept inside the range, as the choice by the part's own tests: the loop that reads the buffer
+            # is cut where a choice in an index turns, which is then where the parts do.
+            args.append(TernaryExpression(inside[1], TernaryExpression(inside[0], cell, low), high - Literal(1, "int")))
+            tests += inside
+        if ranges:
+            raise NotSupported(f"a part of {output!r} is over a range of a loop its index does not name: {write.index}")
+        calls.append(Call(f"part{part}", target, (*args, *last)))
+        branches.append(SelectBranch(f"part{part}", reduce(partial(BinaryExpression, "&&"), tests) if tests else Literal(True, "bool")))
+    chosen = Select(name="value", branches=(*reversed(branches[1:]), SelectBranch(branches[0].value, Literal(True, "bool"))))
+    axes = tuple(Axis(cell.name, extent or Dim(held)) for cell, extent, held in zip(cells, extents, cells_held, strict=True))
+    return Subroutine(f"{output}__parts", axes, Body((*calls, chosen)), "value")
 
 
 def storing(body: Body, outputs: Collection[str]) -> Body:

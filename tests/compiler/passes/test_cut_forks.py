@@ -660,16 +660,17 @@ def test_a_composed_cut_orders_a_chain_of_workspaces_whichever_order_its_seams_a
     ("operands", "seams"),
     [
         ("x[:, None] * y[None, :]", 0),
-        ("torch.sigmoid(x)[:, None] * y[None, :]", 0),
+        ("torch.sigmoid(x)[:, None] * y[None, :]", 1),
         ("x[:, None] * torch.tanh(y)[None, :]", 1),
-        ("torch.sigmoid(x)[:, None] * torch.tanh(y)[None, :]", 1),
+        ("torch.sigmoid(x)[:, None] * torch.tanh(y)[None, :]", 2),
     ],
     ids=["loads", "row-computed", "column-computed", "both-computed"],
 )
 def test_a_value_that_only_loads_is_no_seam(operands: str, seams: int) -> None:
-    """The column operand of an outer product is computed again at every row: it is repeated work, and a seam where
-    it computes. One that only loads copies global memory, and storing it removes no work. The row operand is
-    computed once ahead of its row's columns, which is no repeated work."""
+    """An operand of an outer product is computed again at every cell of the other: it is repeated work, and a seam
+    where it computes, the row operand as the column's. The kernel is one loop over its cells, so a row's value is
+    repeated over its columns as a column's is over the rows. One that only loads copies global memory, and storing
+    it removes no work."""
     _, root = _lifted(_traced(f"(lambda x, y: {operands})(torch.randn(8, dtype=torch.float16), torch.randn(16, dtype=torch.float16))"))
     assert len(cuttable_seams(root.op)) == seams
 

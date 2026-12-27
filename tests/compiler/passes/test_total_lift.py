@@ -602,3 +602,33 @@ def test_a_size_only_an_output_carries_lifts_as_an_extent() -> None:
     graph.inputs, graph.outputs = ["x"], ["out"]
     tile = Pipeline.build(["tile/lift"], select=["lift"]).run(graph).nodes["out"].op
     assert [spec.write.output for spec in tile.output_specs] == ["out"]
+
+
+def test_a_loop_cut_by_region_lifts_as_loops_over_their_own_trips() -> None:
+    """A row read one place to the left, kept inside its buffer at both ends: the normal form cuts the loop where the
+    index turns, into parts over ranges of its coordinate. A term has one axis a coordinate, from zero over its whole
+    extent, so the lift reads each part as a loop over its own trips, and the lifted kernel stores what the kernel
+    does."""
+    body = parse_body(
+        """
+        for j in 0..8:
+            f32 a = load x[min(max(j - 1, 0), 5)]
+            f32 b = load y[j]
+            v = a * b
+            out[j] = v
+        """
+    )
+    assert sum(isinstance(stmt, Loop) and stmt.range is not None for stmt in LoopOp(body=body).body) == 2  # two parts are loops
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (6,)), node_id="x")
+    graph.add_node(InputOp(), [], Tensor("y", (8,)), node_id="y")
+    graph.add_node(LoopOp(body=body), ["x", "y"], Tensor("out", (8,)), node_id="out")
+    graph.inputs, graph.outputs = ["x", "y"], ["out"]
+    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(graph)
+    tile = lifted.nodes["out"].op
+    assert not any(isinstance(stmt, Loop) and stmt.range is not None for stmt in tile.loop_body.iter())
+    rng = np.random.default_rng(0)
+    x, y = rng.standard_normal(6).astype(np.float32), rng.standard_normal(8).astype(np.float32)
+    lifted.nodes["out"].op = LoopOp(body=tile.loop_body)
+    got = NumpyBackend().run(NumpyBackend().compile(lifted), input_data={"x": x, "y": y})[0].outputs["out"]
+    np.testing.assert_allclose(got, x[np.clip(np.arange(8) - 1, 0, 5)] * y, rtol=1e-6)

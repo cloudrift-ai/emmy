@@ -1520,6 +1520,16 @@ free loops they agree on, so what two of them read at one cell is one value ther
 read: the kernel's normal form says which subroutines stay. The Loop IR listing and a persisted kernel print that form:
 `sub name(buffers, coordinates):` ahead of the statements, and one-line calls.
 
+A loop the normal form cut by region stores its buffer in parts, each over its range of the cells, and a part may be
+one cell. The value of such a buffer is the choice among the values of its parts by the cell, each part called at the
+cell kept inside its own range (`stored_value`). The choice is spelled by the part's own tests, so the normal form cuts
+the loop that reads the buffer where the parts turn, and each part of the reader reads one part of the buffer: the
+joined kernels are the one kernel that reads the inputs so. Where two parts store one cell the later store stands.
+
+A loop's store is read in the digits its reads name. Where a load cuts the loop at places the cells of the store do
+not stand on (rows of fifteen read into rows of 256), the store's entries are no digits of those, and the join reads
+the loop as it stands, where the entries are its digits.
+
 Body analysis and the join are fusion's body assembly (`loop/assembly.py`). It consumes bodies and splice edges, and
 uses the statement module through its exported interface. The splicer chooses graph regions and wraps the joined body
 in a validated `LoopOp`. Every legal fusion region is still built whole.

@@ -995,15 +995,13 @@ are wrong. The table is right.
 
 Decisions that are the owner's, each found from a failing test:
 
-- **A row operand.** `O[i, j] = sigmoid(x[i]) * y[j]`. A test of the cut on main says the row operand is no seam: it
-  is computed once ahead of its row's columns. This branch writes a nest as one loop, where `sigmoid(x[a / 16])` is
-  repeated, and its own case `row_sum_called_under_the_columns` says such a value is a subroutine. The two disagree.
-  A change that reads the digits of one loop in order, outer first, is written and kept as a patch: it makes the
-  cut's test pass and moves 13 kernels, that case among them.
-- **A loop cut by region, joined.** The region cut leaves a kernel that stores one buffer in two loops over two
-  ranges. Fusion's join makes a subroutine of what a loop stores and reads one store a buffer, so a region that
-  holds such a loop is not joined. Either the join reads the parts, or a kernel is cut by region only where no
-  other loop reads it.
+- **A row operand: decided, 2026-12-27.** `O[i, j] = sigmoid(x[i]) * y[j]`. The owner: it does not matter, take this
+  branch's decision. So a value a nest's columns repeat is a subroutine, as the case
+  `row_sum_called_under_the_columns` says, and the row operand is a seam. The tests of the cut that say it is none
+  are changed to expect it. The change that read the digits of one loop in order, outer first, is not taken; it
+  stays unused on the local branch `prototype/digit-order-of-one-loop`.
+- **A loop cut by region, joined: built, 2026-12-27** (the owner: make it readable to the Tile lift and the join,
+  then restamp). See "A loop cut by region and its readers" below.
 - **The kept value of a step** (removed at 022234f78): its tests still fail.
 
 **A second review agent, on aca25b7bb, cfc70817f and 3e4b29fc1.** Applied: the alike operands of a value are taken from
@@ -1028,6 +1026,36 @@ most of the tests that read a kernel's statements. Four of them still fail, and 
 a mask that compares two coordinates reads `9 * a0_d0 < 8 * a0_d0 + a0_d1` where main has `a0 + 1 <= a1`. The
 test was written of the flat coordinate, and reading the loop in its digits does not take what both sides hold out
 of it. An earlier note says such a spelling cost a kernel 2.5 times its speed.
+
+### A loop cut by region and its readers, 2026-12-27
+
+The region cut leaves a kernel that stores one buffer from several loops, each over a range of the cells. Two readers
+refused it, and "fusion cannot join" had a second cause beside it.
+
+- **Fusion's join.** The value of a buffer stored in parts is the choice among the values of the parts by the cell,
+  each part called at the cell kept inside its own range (`stored_value` in the join). The cell is kept inside by a
+  choice on the part's own tests, not by a minimum and a maximum: the reader is then cut exactly where the parts turn.
+  With a minimum the cut came one cell early and left a select behind. Two form cases hold it
+  (`buffer_stored_in_parts_read_by_another_kernel`, and the same in three parts, one of them one cell): the joined
+  kernels give the form of the one kernel.
+- **The Tile lift.** A part over a range that reads no loop around it is read as a loop over its own trips
+  (`parts_over_their_trips`): `for a in 3..7` is `for a in 0..4` and what read `a` reads `a + 3`. The kernel is then
+  one that stores a buffer from several loops, which the lift already takes (a concatenation). Nothing is added to the
+  Tile IR. Such a kernel sweeps its parts in one block where their extents differ, so it is correct and may be slow:
+  a grid for it is a cut along the parts, which is not built. A part whose range reads a loop around it is still
+  refused.
+- **The second cause of "fusion cannot join".** The join read a loop in the digits its reads name, and a store whose
+  cells do not stand on those digits was refused: `x[a0 / 3840, a0 / 256 % 15]` stored to `[a0 / 65536, ...]`, a row
+  of fifteen read into rows of 256. The join now reads the loop as it stands where the digits give no subroutine.
+  This is the case of divisors that do not nest, and here it needs no answer: the store's own entries are digits of
+  the loop.
+
+**The whole suite with the two readers, on the VM: 696 failed, 10,218 passed, no errors** (712 and 10,197 before).
+No test fails with "fusion cannot join" or with the Tile lift's refusal any more (15 and 11 before). The chunked gated
+delta rule of the nested test joins through a buffer stored in parts and matches PyTorch to 2e-7. What those tests
+meet next is counted elsewhere: seven more of a stale corpus case, three more that expect two recurrences and find
+four. One staging test (`warp-dense-reshape-across-rows`) joins now and is offered no staged copy for the operand
+read across rows: a question for the schedule space, open.
 
 ### Third cleanup, 2026-12-27
 
