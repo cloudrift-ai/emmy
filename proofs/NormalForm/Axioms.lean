@@ -2,6 +2,7 @@ import NormalForm.Bends
 import NormalForm.ByPieces
 import NormalForm.Cut
 import NormalForm.Facts
+import NormalForm.FullParts
 import NormalForm.InDigits
 import NormalForm.Levels
 import NormalForm.Main
@@ -1394,5 +1395,68 @@ example : Statement.stairs_nest := stairs_nest
 /-- info: 'NormalForm.stairs_nest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms stairs_nest
+
+/-! ### A nest with empty ranges, cut into full nests -/
+
+example : Statement.loops_keep := loops_keep
+example : Statement.loops_keep_length := loops_keep_length
+example : Statement.loops_cut := loops_cut
+example : Statement.loops_cut_none := loops_cut_none
+example : Statement.loops_cut_length := loops_cut_length
+example : Statement.loops_cut_two := loops_cut_two
+example : Statement.loops_cut_three := loops_cut_three
+example : Statement.loops_fill_cuts := loops_fill_cuts
+example : Statement.loops_joined := loops_joined
+example : Statement.loops_join := loops_join
+example : Statement.loops_join_same := loops_join_same
+example : Statement.loops_form := loops_form
+
+/-- info: 'NormalForm.loops_keep' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_keep
+
+/-- info: 'NormalForm.loops_keep_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_keep_length
+
+/-- info: 'NormalForm.loops_cut' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_cut
+
+/-- info: 'NormalForm.loops_cut_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_cut_none
+
+/-- info: 'NormalForm.loops_cut_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_cut_length
+
+/-- info: 'NormalForm.loops_cut_two' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_cut_two
+
+/-- info: 'NormalForm.loops_cut_three' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_cut_three
+
+/-- info: 'NormalForm.loops_fill_cuts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_fill_cuts
+
+/-- info: 'NormalForm.loops_joined' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_joined
+
+/-- info: 'NormalForm.loops_join' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_join
+
+/-- info: 'NormalForm.loops_join_same' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_join_same
+
+/-- info: 'NormalForm.loops_form' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_form
 
 end NormalForm
