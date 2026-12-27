@@ -4,6 +4,7 @@ import NormalForm.Main
 import NormalForm.Merge
 import NormalForm.OnRange
 import NormalForm.Split
+import NormalForm.OneLoop
 import NormalForm.OneToOne
 import NormalForm.OnePlace
 import NormalForm.SameCells
@@ -631,5 +632,98 @@ example : Statement.share_ahead := share_ahead
 /-- info: 'NormalForm.share_ahead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms share_ahead
+
+/-! ### Sibling loops of one index map -/
+
+example : Statement.cover_count := cover_count
+example : Statement.cover_count_apart := cover_count_apart
+example : Statement.cover_around := cover_around
+example : Statement.cover_only := cover_only
+example : Statement.cover_judges := cover_judges
+example : Statement.cover_order := cover_order
+example : Statement.cover_groups := cover_groups
+example : Statement.cover_cells := cover_cells
+example : Statement.cover_place := cover_place
+example : Statement.cover_one_loop := cover_one_loop
+example : Statement.one_map := one_map
+example : Statement.one_map_shift := one_map_shift
+example : Statement.one_map_part := one_map_part
+example : Statement.trip_boxes_meet := trip_boxes_meet
+example : Statement.trip_box_count := trip_box_count
+example : Statement.trip_ends := trip_ends
+example : Statement.inner_count := inner_count
+example : Statement.triangle_count := triangle_count
+
+/-- info: 'NormalForm.cover_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms cover_count
+
+/-- info: 'NormalForm.cover_count_apart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms cover_count_apart
+
+/-- info: 'NormalForm.cover_around' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms cover_around
+
+/-- info: 'NormalForm.cover_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms cover_only
+
+/-- info: 'NormalForm.cover_judges' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms cover_judges
+
+/-- info: 'NormalForm.cover_order' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms cover_order
+
+/-- info: 'NormalForm.cover_groups' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms cover_groups
+
+/-- info: 'NormalForm.cover_cells' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms cover_cells
+
+/-- info: 'NormalForm.cover_place' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms cover_place
+
+/-- info: 'NormalForm.cover_one_loop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms cover_one_loop
+
+/-- info: 'NormalForm.one_map' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms one_map
+
+/-- info: 'NormalForm.one_map_shift' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms one_map_shift
+
+/-- info: 'NormalForm.one_map_part' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms one_map_part
+
+/-- info: 'NormalForm.trip_boxes_meet' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms trip_boxes_meet
+
+/-- info: 'NormalForm.trip_box_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms trip_box_count
+
+/-- info: 'NormalForm.trip_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms trip_ends
+
+/-- info: 'NormalForm.inner_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms inner_count
+
+/-- info: 'NormalForm.triangle_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms triangle_count
 
 end NormalForm

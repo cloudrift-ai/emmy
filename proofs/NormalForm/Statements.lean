@@ -1,5 +1,6 @@
 import Mathlib.Algebra.BigOperators.Group.Finset.Basic
 import NormalForm.Box
+import NormalForm.Cover
 import NormalForm.Formula
 import NormalForm.Normal
 import NormalForm.Place
@@ -38,6 +39,7 @@ of the same name in the file of its step:
 | `SameCells.lean` | when two places read the same cells | `Edges` |
 | `OnePlace.lean` | when two places are one | `SameCells` |
 | `Tied.lean` | how a reader is tied to its writer | `SameCells` |
+| `OneLoop.lean` | when sibling loops of one index map are one loop | `SameCells` |
 
 - A proof uses a lemma of an earlier step as the theorem in the file of that step.
 - A proof file adds what helper lemmas it needs, and changes no statement. A lemma that cannot be proved as it stands is
@@ -846,6 +848,122 @@ def share_ahead : Prop :=
     (∃ y ∈ reader.trips, Place.writerTrip M c y ∈ writer.trips) →
       (∃ a > 0, ∀ y ∈ reader.trips, Place.writerTrip M c y 0 = y 0 + a) →
         ¬ LegalToShare (Place.dependences writer reader) 1
+
+/-! ### Sibling loops of one index map
+
+These stand apart too. The parts are finite sets of trips of one index map (`Cover`). Any number of them is asked at
+once. -/
+
+/-- **The count.** Parts inside `whole`, no two with a common point, are together `whole` where they have as many points
+as it has. `stores_fill` is this fact for parts of one point each, the point that a trip passes. -/
+def cover_count : Prop :=
+  ∀ (α : Type) [DecidableEq α] (whole : Finset α) (parts : List (Finset α)),
+    (∀ part ∈ parts, part ⊆ whole) → parts.Pairwise Disjoint → countOf parts = whole.card → together parts = whole
+
+/-- Parts that together are `whole` have at least as many points as it has. They have exactly as many when no two share
+a point, and only then. So neither half of the rule does the work of the other. -/
+def cover_count_apart : Prop :=
+  ∀ (α : Type) [DecidableEq α] (whole : Finset α) (parts : List (Finset α)), together parts = whole →
+    whole.card ≤ countOf parts ∧ (countOf parts = whole.card ↔ parts.Pairwise Disjoint)
+
+/-- The cover holds every part, and every box of trips that holds every part holds the cover. -/
+def cover_around : Prop :=
+  ∀ (n : ℕ) (parts : List (Finset (Fin n → ℤ))), (∀ part ∈ parts, part ⊆ cover parts) ∧
+    ∀ lo hi, (∀ part ∈ parts, part ⊆ tripBox lo hi) → cover parts ⊆ tripBox lo hi
+
+/-- **The cover is the only candidate.** Where the parts together are a box of trips, that box is their cover. -/
+def cover_only : Prop :=
+  ∀ (n : ℕ) (parts : List (Finset (Fin n → ℤ))) (lo hi : Fin n → ℤ),
+    together parts = tripBox lo hi → cover parts = tripBox lo hi
+
+/-- **The count judges.** Parts of which no two share a trip are together a box of trips exactly when they have as many
+trips as their cover. The rule never says yes wrongly, and never says no to parts that are a box along the loops. -/
+def cover_judges : Prop :=
+  ∀ (n : ℕ) (parts : List (Finset (Fin n → ℤ))), parts.Pairwise Disjoint →
+    ((∃ lo hi, together parts = tripBox lo hi) ↔ countOf parts = (cover parts).card)
+
+/-- **The order of the parts changes nothing,** neither the cover nor the answer. -/
+def cover_order : Prop :=
+  ∀ (n : ℕ) (parts others : List (Finset (Fin n → ℤ))), parts.Perm others →
+    cover parts = cover others ∧ (FillCover parts ↔ FillCover others)
+
+/-- **Nor does grouping them.** Join each group into one part, whatever its shape, and ask of the groups: the cover is
+that of all the parts. The answer is too, where no two parts share a trip. This has to be said, since a part joined
+with itself is that part. A group need not be a box, and there may be no two parts that are one. -/
+def cover_groups : Prop :=
+  ∀ (n : ℕ) (groups : List (List (Finset (Fin n → ℤ)))),
+    cover (groups.map together) = cover groups.flatten ∧
+      (groups.flatten.Pairwise Disjoint → (FillCover (groups.map together) ↔ FillCover groups.flatten))
+
+/-- **From trips to cells.** Where the columns are independent, two sets of trips share a trip exactly when they share a
+cell, and a set of trips has as many cells as trips. -/
+def cover_cells : Prop :=
+  ∀ (n m : ℕ) (P : Place n m), LinearIndependent ℤ P.column → ∀ S T : Finset (Fin n → ℤ),
+    (Disjoint S T ↔ Disjoint (S.image P.cell) (T.image P.cell)) ∧ (S.image P.cell).card = S.card
+
+/-- **The one loop, written.** It is `P.over parts`: its trip `x` stands at the cell of the trip `x` past the least trip
+of the cover, so its cells are those of the cover. It is proper where the columns are independent and some part has a
+trip. -/
+def cover_place : Prop :=
+  ∀ (n m : ℕ) (P : Place n m) (parts : List (Finset (Fin n → ℤ))),
+    (∀ x, (P.over parts).cell x = P.cell (first (together parts) + x)) ∧
+      (P.over parts).cells = (cover parts).image P.cell ∧
+        (LinearIndependent ℤ P.column → (together parts).Nonempty → (P.over parts).Proper)
+
+/-- **Sibling loops of one index map are one loop exactly when the count says so.** The columns are independent, and no
+two parts share a cell. For stores that is given, since a kernel stores each cell once. Then the parts touch the cells
+of the one loop, all of them and no other, exactly when they have as many trips as their cover. -/
+def cover_one_loop : Prop :=
+  ∀ (n m : ℕ) (P : Place n m) (parts : List (Finset (Fin n → ℤ))), LinearIndependent ℤ P.column →
+    (parts.Pairwise fun S T => Disjoint (S.image P.cell) (T.image P.cell)) →
+      ((together parts).image P.cell = (P.over parts).cells ↔ countOf parts = (cover parts).card)
+
+/-- **Two corners, one map.** Two places with the same columns are the same map over trips shifted by `k` exactly when
+their corners differ by that whole-number sum of the columns. -/
+def one_map : Prop :=
+  ∀ (n m : ℕ) (P Q : Place n m) (k : Fin n → ℤ), Q.column = P.column →
+    ((∀ x, Q.cell x = P.cell (x + k)) ↔ Q.corner = P.corner + ∑ i, k i • P.column i)
+
+/-- With independent columns there is one such shift at most, and a single trip shows it. -/
+def one_map_shift : Prop :=
+  ∀ (n m : ℕ) (P Q : Place n m), LinearIndependent ℤ P.column → ∀ (x y k l : Fin n → ℤ), Q.column = P.column →
+    Q.cell x = P.cell (x + k) → Q.cell y = P.cell (y + l) → k = l
+
+/-- **A part written with its own corner is a set of trips of the first map.** Any set of trips of `Q` is that set moved
+by `k`, and the box that `Q` itself runs over starts at `k`. -/
+def one_map_part : Prop :=
+  ∀ (n m : ℕ) (P Q : Place n m) (k : Fin n → ℤ), Q.column = P.column →
+    Q.corner = P.corner + ∑ i, k i • P.column i →
+      (∀ S : Finset (Fin n → ℤ), S.image Q.cell = (S.image (· + k)).image P.cell) ∧
+        Q.cells = (tripBox k fun i => k i + Q.range i).image P.cell
+
+/-! What the ranges say, with no trip listed. -/
+
+/-- Two boxes of trips share a trip exactly when their ranges overlap in every coordinate. -/
+def trip_boxes_meet : Prop :=
+  ∀ (n : ℕ) (a b c d : Fin n → ℤ),
+    ¬ Disjoint (tripBox a b) (tripBox c d) ↔ ∀ i, max (a i) (c i) < min (b i) (d i)
+
+/-- A box has as many trips as the product of its ranges. A range whose end is not past its start is empty. -/
+def trip_box_count : Prop := ∀ (n : ℕ) (lo hi : Fin n → ℤ), (tripBox lo hi).card = ∏ i, (hi i - lo i).toNat
+
+/-- The ends of a box with a trip are the ones it is written with, and those of two sets together are the lesser start
+and the greater end. So the cover of boxes is read off their ends. -/
+def trip_ends : Prop :=
+  ∀ (n : ℕ), (∀ lo hi : Fin n → ℤ, (tripBox lo hi).Nonempty → first (tripBox lo hi) = lo ∧ past (tripBox lo hi) = hi) ∧
+    ∀ S T : Finset (Fin n → ℤ), S.Nonempty → T.Nonempty → ∀ i,
+      first (S ∪ T) i = min (first S i) (first T i) ∧ past (S ∪ T) i = max (past S i) (past T i)
+
+/-- **A range that reads the loops around it** has the sum of its lengths as its count. Where the end is never before the
+start, the length is their difference. -/
+def inner_count : Prop :=
+  ∀ (n : ℕ) (outer : Finset (Fin n → ℤ)) (lo hi : (Fin n → ℤ) → ℤ),
+    (withInner outer lo hi).card = ∑ x ∈ outer, (hi x - lo x).toNat ∧
+      ((∀ x ∈ outer, lo x ≤ hi x) → ((withInner outer lo hi).card : ℤ) = ∑ x ∈ outer, (hi x - lo x))
+
+/-- The triangle `for i in 0..n: for j in 0..i + 1` has `n * (n + 1) / 2` trips. -/
+def triangle_count : Prop :=
+  ∀ n : ℕ, (withInner (tripBox ![0] ![(n : ℤ)]) (fun _ => 0) fun x => x 0 + 1).card = n * (n + 1) / 2
 
 /-! ### The two theorems -/
 
