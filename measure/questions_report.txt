@@ -1,0 +1,2307 @@
+The ten programs: 41, a decoder layer of Qwen3-0.6B at one token: attention, RMS norms and an MLP; 42, the same layer at 512 tokens; 79, an RMS norm and an MLP with quantized weights; 97, a layer norm and an MLP; 99, a layer with linear attention, a convolution and an MLP, at one token; 101, such a layer at two tokens; 111, the queries, keys and values with their norms, at a named count of tokens; 120, attention over a cache of a named length; 125, rotary positions and the write into the cache; 128, attention of an image encoder with rotary positions
+Not lowered: program 100, UnfusableStmt: the body written out takes over 256 statements for each statement of the kernel and its subroutines, at a call of in0__57: a chain of subroutines each read at several cells, a recurrence the roll did not find
+Not lowered: program 103, UnfusableStmt: the body written out takes over 256 statements for each statement of the kernel and its subroutines, at a call of s_f274d45444c4: a chain of subroutines each read at several cells, a recurrence the roll did not find
+Not lowered: program 104, ValueError: fusion cannot join the region of 'add_19_c1_bc': ['_to_copy', '_to_copy_1', '_to_copy_1_cast', '_to_copy_2', '_to_copy_2_cast', '_to_copy_3', '_to_copy_3_cast', '_to_copy_cast', 'add_19', 'add_19_bc', 'add_19_c1_bc', 'add_35', 'add_35_c1_bc', 'add_45', 'add_45_bc', 'add_45_c1_bc', 'add_9
+Not lowered: program 139, ValueError: fusion cannot join the region of 'add_1_c1_bc': ['_to_copy', '_to_copy_1', '_to_copy_1_cast', '_to_copy_2', '_to_copy_2_cast', '_to_copy_3', '_to_copy_3_cast', '_to_copy_cast', 'add', 'add_1', 'add_1_bc', 'add_1_c1_bc', 'add_2', 'add_2_c1_bc', 'add_3', 'add_3_bc', 'add_3_c1_bc', 'add_c1_
+Not lowered: program 102, stopped, exit code -9
+Not lowered: program 154, stopped: too long on the program or on one question
+Not lowered: program 155, stopped: too long on the program or on one question
+Not lowered: program 157, ValueError: fusion cannot join the region of 'add_19_c1_bc': ['_to_copy', '_to_copy_1', '_to_copy_1_cast', '_to_copy_2', '_to_copy_2_cast', '_to_copy_3', '_to_copy_3_cast', '_to_copy_cast', 'add_19', 'add_19_bc', 'add_19_c1_bc', 'add_35', 'add_35_c1_bc', 'add_45', 'add_45_bc', 'add_45_c1_bc', 'add_9
+Not lowered: program 156, UnfusableStmt: the body written out takes over 256 statements for each statement of the kernel and its subroutines, at a call of s_aed3768be3a0: a chain of subroutines each read at several cells, a recurrence the roll did not find
+Not lowered: program 192, ValueError: fusion cannot join the region of 'add_1_c1_bc': ['_to_copy', '_to_copy_1', '_to_copy_1_cast', '_to_copy_2', '_to_copy_2_cast', '_to_copy_3', '_to_copy_3_cast', '_to_copy_cast', 'add', 'add_1', 'add_1_bc', 'add_1_c1_bc', 'add_2', 'add_2_c1_bc', 'add_3', 'add_3_bc', 'add_3_c1_bc', 'add_c1_
+Not lowered: program 186, UnfusableStmt: the body written out takes over 256 statements for each statement of the kernel and its subroutines, at a call of s_8a0850233f04: a chain of subroutines each read at several cells, a recurrence the roll did not find
+Not lowered: program 197, UnfusableStmt: the body written out takes over 256 statements for each statement of the kernel and its subroutines, at a call of s_428b412596be: a chain of subroutines each read at several cells, a recurrence the roll did not find
+Not lowered: program 198, UnfusableStmt: the body written out takes over 256 statements for each statement of the kernel and its subroutines, at a call of s_62cf4eaac1e5: a chain of subroutines each read at several cells, a recurrence the roll did not find
+Not lowered: program 196, UnfusableStmt: the body written out takes over 256 statements for each statement of the kernel and its subroutines, at a call of s_fd522df5b4d5: a chain of subroutines each read at several cells, a recurrence the roll did not find
+Not lowered: program 426, stopped: too long on the program or on one question
+Not lowered: program 428, UnfusableStmt: the body written out takes over 256 statements for each statement of the kernel and its subroutines, at a call of in0__146: a chain of subroutines each read at several cells, a recurrence the roll did not find
+Not lowered: program 429, UnfusableStmt: the body written out takes over 256 statements for each statement of the kernel and its subroutines, at a call of in0__103: a chain of subroutines each read at several cells, a recurrence the roll did not find
+Not lowered: program 427, stopped: too long on the program or on one question
+Not lowered: program 430, UnfusableStmt: the body written out takes over 256 statements for each statement of the kernel and its subroutines, at a call of in0__103: a chain of subroutines each read at several cells, a recurrence the roll did not find
+Not lowered: program 431, UnfusableStmt: the body written out takes over 256 statements for each statement of the kernel and its subroutines, at a call of in0__103: a chain of subroutines each read at several cells, a recurrence the roll did not find
+Not lowered: program 432, stopped: too long on the program or on one question
+Not lowered: program 437, ValueError: fusion cannot join the region of 'arange': ['_to_copy_1_cast', '_to_copy_2_cast', '_to_copy_3', '_to_copy_3_cast', '_to_copy_cast', 'add', 'arange', 'le_1', 'matmul', 'matmul_1', 'matmul_1_a_unsq_bc', 'matmul_1_b_unsq_bc', 'matmul_1_ew', 'matmul_1_reduce', 'matmul_a_unsq_bc', 'matmul_b_u
+Not lowered: program 433, stopped: too long on the program or on one question
+Lowered, with the record, the ten: 10 programs, 17 kernels, 642.1 s
+Lowered, with the record, every program: 416 programs, 470 kernels, 1359.5 s
+Lowered, without the record, the ten: 10 programs, 17 kernels, 560.9 s
+Lowered, without the record, every program: 10 programs, 17 kernels, 560.9 s
+Of 1359.5 s of lowering 416 programs, the decision takes 389.1 s,
+and 387.0 s of it for repeated work. The programs it takes most of:
+
+| program | s of lowering | s of the decision | s for repeated work |
+|---|---:|---:|---:|
+| 128 | 195.7 | 190.7 | 190.4 |
+| 127 | 186.0 | 181.6 | 181.3 |
+| 433 | stopped | 40.0 | 0.3 |
+| 432 | stopped | 39.7 | 0.3 |
+| 186 | stopped | 15.5 | 0.0 |
+| 156 | stopped | 15.5 | 0.0 |
+| 103 | stopped | 6.1 | 0.0 |
+| 100 | stopped | 4.9 | 0.0 |
+| 42 | 19.3 | 1.6 | 1.5 |
+| 101 | 380.4 | 1.1 | 1.1 |
+| 425 | 48.6 | 1.0 | 1.0 |
+| 402 | 1.8 | 0.9 | 0.8 |
+| 400 | 1.5 | 0.8 | 0.7 |
+| 419 | 39.5 | 0.7 | 0.7 |
+| 153 | 54.5 | 0.7 | 0.7 |
+| 196 | stopped | 0.7 | 0.0 |
+| 418 | 31.8 | 0.7 | 0.6 |
+| 423 | 52.5 | 0.6 | 0.6 |
+| 420 | 19.9 | 0.5 | 0.5 |
+| 99 | 33.7 | 0.4 | 0.3 |
+| 424 | 18.6 | 0.3 | 0.3 |
+| 41 | 7.3 | 0.3 | 0.2 |
+| 398 | 4.4 | 0.2 | 0.2 |
+| 397 | 4.0 | 0.2 | 0.2 |
+| 204 | 5.8 | 0.2 | 0.0 |
+
+
+# The forms tests
+
+Asked and not answered when the process was stopped, in no table: 0
+
+
+
+| level | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 758 | 36.5% | 48,050 | 49.0% | 16,069 | 124.22 | 23.7% |
+| 2 | 166 | 8.0% | 3,316 | 3.4% | 799 | 27.09 | 5.2% |
+| 3 | 950 | 45.8% | 31,094 | 31.7% | 16,056 | 355.63 | 67.9% |
+| outside | 201 | 9.7% | 15,642 | 15.9% | 1,616 | 16.44 | 3.1% |
+| all | 2,075 |  | 98,102 |  | 34,540 | 523.37 |  |
+
+Who asked:
+
+| asker | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| branch of a select | 361 | 17.4% | 15,326 | 15.6% | 1,419 | 30.80 | 5.9% |
+| choice | 910 | 43.9% | 29,392 | 30.0% | 5,053 | 137.85 | 26.3% |
+| comparison | 216 | 10.4% | 21,277 | 21.7% | 1,950 | 39.60 | 7.6% |
+| least or greatest | 44 | 2.1% | 1,948 | 2.0% | 378 | 5.43 | 1.0% |
+| polyhedron | 57 | 2.7% | 20,886 | 21.3% | 20,886 | 26.30 | 5.0% |
+| repeated work | 587 | 28.3% | 7,572 | 7.7% | 4,753 | 280.75 | 53.6% |
+| tests joined | 21 | 1.0% | 1,701 | 1.7% | 101 | 2.65 | 0.5% |
+| all | 2,075 |  | 98,102 |  | 34,540 | 523.37 |  |
+
+Who asked, by level:
+
+| asker, level | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| branch of a select, 1 | 147 | 7.1% | 7,521 | 7.7% | 626 | 16.81 | 3.2% |
+| branch of a select, 2 | 18 | 0.9% | 180 | 0.2% | 14 | 0.39 | 0.1% |
+| branch of a select, 3 | 128 | 6.2% | 4,129 | 4.2% | 468 | 11.39 | 2.2% |
+| branch of a select, outside | 68 | 3.3% | 3,496 | 3.6% | 311 | 2.21 | 0.4% |
+| choice, 1 | 471 | 22.7% | 16,991 | 17.3% | 2,674 | 67.12 | 12.8% |
+| choice, 2 | 144 | 6.9% | 2,858 | 2.9% | 690 | 26.28 | 5.0% |
+| choice, 3 | 181 | 8.7% | 5,307 | 5.4% | 951 | 36.79 | 7.0% |
+| choice, outside | 114 | 5.5% | 4,236 | 4.3% | 738 | 7.66 | 1.5% |
+| comparison, 1 | 131 | 6.3% | 10,346 | 10.5% | 1,185 | 23.48 | 4.5% |
+| comparison, 3 | 39 | 1.9% | 3,663 | 3.7% | 237 | 10.01 | 1.9% |
+| comparison, outside | 46 | 2.2% | 7,268 | 7.4% | 528 | 6.10 | 1.2% |
+| least or greatest, 1 | 40 | 1.9% | 1,766 | 1.8% | 334 | 4.38 | 0.8% |
+| least or greatest, 3 | 4 | 0.2% | 182 | 0.2% | 44 | 1.05 | 0.2% |
+| polyhedron, 1 | 16 | 0.8% | 11,241 | 11.5% | 11,241 | 12.18 | 2.3% |
+| polyhedron, 2 | 4 | 0.2% | 79 | 0.1% | 79 | 0.07 | 0.0% |
+| polyhedron, 3 | 37 | 1.8% | 9,566 | 9.8% | 9,566 | 14.04 | 2.7% |
+| repeated work, 3 | 587 | 28.3% | 7,572 | 7.7% | 4,753 | 280.75 | 53.6% |
+| tests joined, 1 | 2 | 0.1% | 185 | 0.2% | 9 | 0.25 | 0.0% |
+| tests joined, 2 | 9 | 0.4% | 199 | 0.2% | 16 | 0.35 | 0.1% |
+| tests joined, 3 | 7 | 0.3% | 675 | 0.7% | 37 | 1.59 | 0.3% |
+| tests joined, outside | 3 | 0.1% | 642 | 0.7% | 39 | 0.47 | 0.1% |
+| all | 2,075 |  | 98,102 |  | 34,540 | 523.37 |  |
+
+Asked inside an exact range:
+
+| inside | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| False | 1,782 | 85.9% | 91,613 | 93.4% | 32,555 | 483.32 | 92.3% |
+| True | 499 | 24.0% | 6,489 | 6.6% | 1,985 | 40.06 | 7.7% |
+| all | 2,075 |  | 98,102 |  | 34,540 | 523.37 |  |
+
+Level 3, by kind:
+
+| kind | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| none; a range follows a coordinate | 1 | 0.0% | 1 | 0.0% | 1 | 0.02 | 0.0% |
+| plain sums | 479 | 23.1% | 24,294 | 78.1% | 13,240 | 130.58 | 36.7% |
+| plain sums; a range follows a coordinate | 23 | 1.1% | 148 | 0.5% | 133 | 17.50 | 4.9% |
+| with a choice | 27 | 1.3% | 122 | 0.4% | 103 | 3.84 | 1.1% |
+| with a choice, a quotient | 8 | 0.4% | 34 | 0.1% | 34 | 7.97 | 2.2% |
+| with a choice, a quotient, a remainder | 40 | 1.9% | 181 | 0.6% | 139 | 26.30 | 7.4% |
+| with a least or greatest | 3 | 0.1% | 17 | 0.1% | 13 | 0.29 | 0.1% |
+| with a least or greatest, a quotient, a remainder | 4 | 0.2% | 17 | 0.1% | 17 | 0.59 | 0.2% |
+| with a least or greatest, a remainder | 1 | 0.0% | 8 | 0.0% | 8 | 0.85 | 0.2% |
+| with a quotient | 114 | 5.5% | 1,071 | 3.4% | 567 | 40.66 | 11.4% |
+| with a quotient, a remainder | 143 | 6.9% | 1,578 | 5.1% | 1,075 | 88.38 | 24.9% |
+| with a remainder | 107 | 5.2% | 3,623 | 11.7% | 726 | 38.66 | 10.9% |
+
+Level 3, by kind, in four:
+
+| kind | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| a range follows a coordinate | 24 | 1.2% | 149 | 0.5% | 134 | 17.52 | 4.9% |
+| plain sums | 479 | 23.1% | 24,294 | 78.1% | 13,240 | 130.58 | 36.7% |
+| with a choice, a least or a greatest | 83 | 4.0% | 379 | 1.2% | 314 | 39.83 | 11.2% |
+| with a quotient or a remainder | 364 | 17.5% | 6,272 | 20.2% | 2,368 | 167.70 | 47.2% |
+
+Repeated work, by the loops its arguments read (each stands twice in the question):
+
+| loops | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 293 | 14.1% | 5,496 | 72.6% | 3,077 | 101.77 | 36.2% |
+| 2 | 223 | 10.7% | 1,597 | 21.1% | 1,235 | 120.81 | 43.0% |
+| 3 | 48 | 2.3% | 325 | 4.3% | 297 | 32.21 | 11.5% |
+| 4 | 20 | 1.0% | 134 | 1.8% | 129 | 22.36 | 8.0% |
+| 5 | 3 | 0.1% | 20 | 0.3% | 15 | 3.59 | 1.3% |
+
+Repeated work, by the level of its arguments, each alone at one trip (the highest):
+
+| level | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 503 | 24.2% | 7,140 | 94.3% | 4,380 | 241.85 | 86.1% |
+| 2 | 41 | 2.0% | 196 | 2.6% | 168 | 13.11 | 4.7% |
+| 3 | 20 | 1.0% | 88 | 1.2% | 72 | 8.28 | 2.9% |
+| a range follows a coordinate | 23 | 1.1% | 148 | 2.0% | 133 | 17.50 | 6.2% |
+
+Level 3, by asker and kind:
+
+| asker, kind | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| branch of a select: plain sums | 108 | 5.2% | 3,447 | 11.1% | 410 | 9.79 | 2.8% |
+| branch of a select: with a quotient | 6 | 0.3% | 72 | 0.2% | 6 | 0.27 | 0.1% |
+| branch of a select: with a remainder | 14 | 0.7% | 610 | 2.0% | 52 | 1.33 | 0.4% |
+| choice: none; a range follows a coordinate | 1 | 0.0% | 1 | 0.0% | 1 | 0.02 | 0.0% |
+| choice: plain sums | 100 | 4.8% | 3,822 | 12.3% | 522 | 16.14 | 4.5% |
+| choice: with a quotient | 20 | 1.0% | 40 | 0.1% | 20 | 1.13 | 0.3% |
+| choice: with a remainder | 60 | 2.9% | 1,444 | 4.6% | 408 | 19.50 | 5.5% |
+| comparison: plain sums | 24 | 1.2% | 2,270 | 7.3% | 143 | 5.34 | 1.5% |
+| comparison: with a quotient | 4 | 0.2% | 88 | 0.3% | 7 | 0.41 | 0.1% |
+| comparison: with a remainder | 11 | 0.5% | 1,305 | 4.2% | 87 | 4.26 | 1.2% |
+| least or greatest: plain sums | 4 | 0.2% | 182 | 0.6% | 44 | 1.05 | 0.3% |
+| polyhedron: plain sums | 37 | 1.8% | 9,566 | 30.8% | 9,566 | 14.04 | 3.9% |
+| repeated work: plain sums | 222 | 10.7% | 4,332 | 13.9% | 2,518 | 82.63 | 23.2% |
+| repeated work: plain sums; a range follows a coordinate | 23 | 1.1% | 148 | 0.5% | 133 | 17.50 | 4.9% |
+| repeated work: with a choice | 27 | 1.3% | 122 | 0.4% | 103 | 3.84 | 1.1% |
+| repeated work: with a choice, a quotient | 8 | 0.4% | 34 | 0.1% | 34 | 7.97 | 2.2% |
+| repeated work: with a choice, a quotient, a remainder | 40 | 1.9% | 181 | 0.6% | 139 | 26.30 | 7.4% |
+| repeated work: with a least or greatest | 3 | 0.1% | 17 | 0.1% | 13 | 0.29 | 0.1% |
+| repeated work: with a least or greatest, a quotient, a remainder | 4 | 0.2% | 17 | 0.1% | 17 | 0.59 | 0.2% |
+| repeated work: with a least or greatest, a remainder | 1 | 0.0% | 8 | 0.0% | 8 | 0.85 | 0.2% |
+| repeated work: with a quotient | 87 | 4.2% | 871 | 2.8% | 534 | 38.85 | 10.9% |
+| repeated work: with a quotient, a remainder | 143 | 6.9% | 1,578 | 5.1% | 1,075 | 88.38 | 24.9% |
+| repeated work: with a remainder | 29 | 1.4% | 264 | 0.8% | 179 | 13.56 | 3.8% |
+| tests joined: plain sums | 7 | 0.3% | 675 | 2.2% | 37 | 1.59 | 0.4% |
+
+Level 3, by the most coordinates one comparison reads:
+
+| coordinates | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 2 | 855 | 41.2% | 30,536 | 98.2% | 15,614 | 326.21 | 91.7% |
+| 3 | 57 | 2.7% | 376 | 1.2% | 288 | 10.86 | 3.1% |
+| 4 | 38 | 1.8% | 182 | 0.6% | 154 | 18.57 | 5.2% |
+
+Level 3 whose half `everywhere` is of level 2:
+
+|  | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| an equality, both asked | 27 | 1.3% | 2,784 | 100.0% | 162 | 6.45 | 100.0% |
+
+Level 2, an equality of sums over several coordinates:
+
+|  | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| choice | 108 | 5.2% | 980 | 100.0% | 420 | 19.39 | 100.0% |
+
+Outside, by why:
+
+| why | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| a cast or another expression that is not read and a name with no range | 4 | 0.2% | 39 | 0.2% | 13 | 0.06 | 0.4% |
+| a cast or another expression that is not read and a name with no range and no whole number or no test | 2 | 0.1% | 228 | 1.5% | 32 | 0.23 | 1.4% |
+| a name with no range | 189 | 9.1% | 14,851 | 94.9% | 1,503 | 15.54 | 94.5% |
+| a name with no range and a product of two coordinates | 2 | 0.1% | 6 | 0.0% | 2 | 0.01 | 0.1% |
+| a name with no range and no whole number or no test | 2 | 0.1% | 516 | 3.3% | 64 | 0.59 | 3.6% |
+| no whole number or no test | 2 | 0.1% | 2 | 0.0% | 2 | 0.00 | 0.0% |
+
+A named size or its stand-in is read:
+
+| level, sized | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1, numbers | 758 | 36.5% | 48,050 | 49.0% | 16,069 | 124.22 | 23.7% |
+| 2, numbers | 166 | 8.0% | 3,316 | 3.4% | 799 | 27.09 | 5.2% |
+| 3, numbers | 950 | 45.8% | 31,094 | 31.7% | 16,056 | 355.63 | 67.9% |
+| outside, numbers | 201 | 9.7% | 15,642 | 15.9% | 1,616 | 16.44 | 3.1% |
+| all | 2,075 |  | 98,102 |  | 34,540 | 523.37 |  |
+
+What was told:
+
+| level, told | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1, everywhere | 79 | 3.8% | 3,682 | 3.8% | 476 | 11.71 | 2.2% |
+| 1, neither | 661 | 31.9% | 33,064 | 33.7% | 4,326 | 100.28 | 19.2% |
+| 1, nowhere | 2 | 0.1% | 63 | 0.1% | 26 | 0.06 | 0.0% |
+| 1, somewhere | 16 | 0.8% | 11,241 | 11.5% | 11,241 | 12.18 | 2.3% |
+| 2, everywhere | 10 | 0.5% | 96 | 0.1% | 16 | 0.44 | 0.1% |
+| 2, neither | 152 | 7.3% | 3,141 | 3.2% | 704 | 26.57 | 5.1% |
+| 2, somewhere | 4 | 0.2% | 79 | 0.1% | 79 | 0.07 | 0.0% |
+| 3, everywhere | 65 | 3.1% | 2,065 | 2.1% | 321 | 6.98 | 1.3% |
+| 3, neither | 427 | 20.6% | 13,281 | 13.5% | 2,390 | 196.44 | 37.5% |
+| 3, nowhere | 421 | 20.3% | 6,182 | 6.3% | 3,779 | 138.16 | 26.4% |
+| 3, somewhere | 37 | 1.8% | 9,566 | 9.8% | 9,566 | 14.04 | 2.7% |
+| outside, everywhere | 33 | 1.6% | 1,706 | 1.7% | 282 | 1.49 | 0.3% |
+| outside, neither | 18 | 0.9% | 182 | 0.2% | 68 | 0.89 | 0.2% |
+| outside, none | 150 | 7.2% | 13,754 | 14.0% | 1,266 | 14.06 | 2.7% |
+| all | 2,075 |  | 98,102 |  | 34,540 | 523.37 |  |
+
+Counted beside the decision:
+
+| what | times | ms |
+|---|---:|---:|
+| choice: its test is a number | 5,670 | 0.00 |
+| comparison: `!=` read as `==` first | 3 | 0.00 |
+| comparison: asked, `!=` | 3 | 0.00 |
+| comparison: asked, every other | 21,274 | 0.00 |
+| comparison: decided by the ranges | 7,297 | 0.00 |
+| comparison: holds at some and fails at others, by the ranges | 17,222 | 0.00 |
+| comparison: rewritten, not asked | 628 | 0.00 |
+| comparison: two numbers | 1,135 | 0.00 |
+| exact range | 8,142 | 99.20 |
+| exact range: computed | 4,067 | 0.00 |
+| least or greatest: by the ranges | 105 | 0.00 |
+
+Held to the values:
+
+| level | tried at | questions | held | left out | contradicted | points | ms by values | ms of the decision | slower by values |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | every point | 758 | 736 | 22 | 0 | 6,957 | 0.64 | 23.74 | 1 |
+| 1 | to the bound | 758 | 758 | 0 | 0 | 30,841 | 63.14 | 24.02 | 25 |
+| 2 | every point | 58 | 50 | 8 | 0 | 2,929 | 0.12 | 0.94 | 3 |
+| 2 | to the bound | 58 | 58 | 0 | 0 | 4,810 | 0.31 | 1.08 | 6 |
+| 2, an equality | every point | 108 | 100 | 8 | 0 | 1,587 | 0.14 | 3.96 | 0 |
+| 2, an equality | to the bound | 108 | 108 | 0 | 0 | 198,202 | 6.68 | 4.37 | 4 |
+| 3 | every point | 950 | 816 | 134 | 0 | 2,238,788 | 186.83 | 35.25 | 218 |
+
+Contradicted: 0
+
+
+
+Left out at the bound: 0
+
+
+
+By values to the bound, the questions the values take most of:
+
+| questions | ms by values | ms of the decision |
+|---|---:|---:|
+| the first 10 | 67.71 | 0.46 |
+| the first 100 | 68.93 | 13.80 |
+| the first 924 | 70.13 | 29.48 |
+| the first 924 | 70.13 | 29.48 |
+
+- 29,205 us by values, 57 us by the decision, level 1: `_c0 % 64 < 16 || _c0 / 4096 % 48 == 0` (_c0 in 0..196608)
+- 28,957 us by values, 54 us by the decision, level 1: `_c1 % 64 < 16 ? _c1 / 4096 % 48 == 0 : 1` (_c1 in 0..196608)
+- 1,639 us by values, 46 us by the decision, level 2, an equality: `a2 < 16 || (64 * a0_a1_d0 + a0_a1_d1) / 64 == 0` (a0_a1_d0 in 0..48; a0_a1_d1 in 0..64; a2 in 0..64)
+
+Over 0.1 s each: 0 questions, 0 ms in all, Counter()
+
+
+The slowest ten, each as first computed:
+
+- 3,954 us, level 1, choice, told `neither`: `(((a0 < 2 ? a0 + 1 : 0) < 2 ? (a0 < 2 ? a0 + 1 : 0) + 1 : 0) < 2 ? ((a0 < 2 ? a0 + 1 : 0) < 2 ? (a0 < 2 ? a0 + 1 : 0) + 1 : 0) + 1 : 0) < 2 ? (((a0 < 2 ? a0 + 1 : 0) < 2 ? (a0 < 2 ? a0 + 1 : 0) + 1 : 0) < 2 ? ((a0 < 2 ? a0 + 1 : 0) < 2 ? (a0 < 2 ? a0 + 1 : 0) + 1 : 0) + 1 : 0) + 1 == 0 : 1` (a0 in 0..3)
+- 2,705 us, level 1, choice, told `neither`: `(((i < 2 ? i + 1 : 0) < 2 ? (i < 2 ? i + 1 : 0) + 1 : 0) < 2 ? ((i < 2 ? i + 1 : 0) < 2 ? (i < 2 ? i + 1 : 0) + 1 : 0) + 1 : 0) < 2 || (((i < 2 ? i + 1 : 0) < 2 ? (i < 2 ? i + 1 : 0) + 1 : 0) < 2 ? ((i < 2 ? i + 1 : 0) < 2 ? (i < 2 ? i + 1 : 0) + 1 : 0) + 1 : 0) + 1 == 0` (i in 0..3)
+- 2,258 us, level 1, branch of a select, told `everywhere`: `2 == (((a0 < 2 ? a0 + 1 : 0) < 2 ? (a0 < 2 ? a0 + 1 : 0) + 1 : 0) < 2 ? ((a0 < 2 ? a0 + 1 : 0) < 2 ? (a0 < 2 ? a0 + 1 : 0) + 1 : 0) + 1 : 0) | 2 == (a0 < 2 ? a0 + 1 : 0) | 2 == ((a0 < 2 ? a0 + 1 : 0) < 2 ? (a0 < 2 ? a0 + 1 : 0) + 1 : 0)` (a0 in 0..3)
+- 1,696 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1) && a0 / 12 % 2 == _again_a0 / 12 % 2 && a1 == _again_a1 && a0 / 24 == _again_a0 / 24 && a1 == _again_a1 && a0 % 3 == _again_a0 % 3` (_again_a0 in 0..30; _again_a1 in 0..7; a0 in 0..30; a1 in 0..7)
+- 1,149 us, level 1, branch of a select, told `neither`: `2 == (((a0 < 2 ? a0 + 1 : 0) < 2 ? (a0 < 2 ? a0 + 1 : 0) + 1 : 0) < 2 ? ((a0 < 2 ? a0 + 1 : 0) < 2 ? (a0 < 2 ? a0 + 1 : 0) + 1 : 0) + 1 : 0) | 2 == ((a0 < 2 ? a0 + 1 : 0) < 2 ? (a0 < 2 ? a0 + 1 : 0) + 1 : 0)` (a0 in 0..3)
+- 907 us, level 1, branch of a select, told `everywhere`: `true | 2 == ((a0 < 2 ? a0 + 1 : 0) < 2 ? (a0 < 2 ? a0 + 1 : 0) + 1 : 0) | 2 == (((a0 < 2 ? a0 + 1 : 0) < 2 ? (a0 < 2 ? a0 + 1 : 0) + 1 : 0) < 2 ? ((a0 < 2 ? a0 + 1 : 0) < 2 ? (a0 < 2 ? a0 + 1 : 0) + 1 : 0) + 1 : 0)` (a0 in 0..3)
+- 664 us, level 3, repeated work, told `nowhere`: `(a0 != _again_a0 || a1 != _again_a1) && 8 * (a0 / 256) + a0 / 8 % 8 == 8 * (_again_a0 / 256) + _again_a0 / 8 % 8 && a0 / 64 % 4 == _again_a0 / 64 % 4 && a1 == _again_a1 && 8 * (a0 / 256) + a0 % 8 == 8 * (_again_a0 / 256) + _again_a0 % 8 && a0 / 64 % 4 + 4 == _again_a0 / 64 % 4 + 4 && a1 == _again_a1` (_again_a0 in 0..1024; _again_a1 in 0..16; a0 in 0..1024; a1 in 0..16)
+- 638 us, level 3, repeated work, told `nowhere`: `(a0 != _again_a0 || a1 != _again_a1) && 8 * (a0 / 256) + a0 / 8 % 8 == 8 * (_again_a0 / 256) + _again_a0 / 8 % 8 && a0 / 64 % 4 + 4 == _again_a0 / 64 % 4 + 4 && a1 == _again_a1 && 8 * (a0 / 256) + a0 % 8 == 8 * (_again_a0 / 256) + _again_a0 % 8 && a0 / 64 % 4 == _again_a0 / 64 % 4 && a1 == _again_a1` (_again_a0 in 0..1024; _again_a1 in 0..16; a0 in 0..1024; a1 in 0..16)
+- 623 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1) && a0 / 12 == _again_a0 / 12 && a1 == _again_a1 && a0 / 24 == _again_a0 / 24 && a1 == _again_a1 && a1 == _again_a1 && a0 % 3 == _again_a0 % 3` (_again_a0 in 0..30; _again_a1 in 0..7; a0 in 0..30; a1 in 0..7)
+- 546 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1) && a0 / 4096 == _again_a0 / 4096 && a1 == _again_a1 && 128 * ((a0 % 64 < 16 ? a0 / 4096 : 0) / 3) == 128 * ((_again_a0 % 64 < 16 ? _again_a0 / 4096 : 0) / 3) && a1 == _again_a1 && 16 * ((a0 % 64 < 16 ? a0 / 4096 : 0) / 3) == 16 * ((_again_a0 % 64 < 16 ? _again_a0 / 4096 : 0) / 3) && a1 == _again_a1 && a0 % 64 == _again_a0 % 64 && a1 == _again_a1` (_again_a0 in 0..196608; _again_a
+
+Typical questions, by how often they are asked:
+
+- level 1, 2,942 calls, polyhedron, told `somewhere`: `(((-1 * _c1) + 1) >= 0)` (no ranges told)
+- level 1, 2,227 calls, polyhedron, told `somewhere`: `(((1 * a2__e0) + 0) == 0)` (no ranges told)
+- level 1, 2,188 calls, polyhedron, told `somewhere`: `(((-1 * a0) + 2) >= 0)` (no ranges told)
+- level 1, 1,920 calls, branch of a select/comparison, told `neither`: `3 == a1` (a1 in 0..4)
+- level 1, 1,651 calls, branch of a select/comparison, told `neither`: `0 == a2` (a2 in 0..4)
+- level 1, 76 calls, branch of a select, told `everywhere`: `true | 9 * (a0 / 8) < a0 - 1` (a0 in 0..40)
+- level 1, 33 calls, choice, told `neither`: `2 + _c1 == 2 ? 2 == 0 : 1` (_c1 in 0..4)
+- level 1, 16 calls, choice, told `neither`: `2 + a0_d1 == 2 ? 0 == 2 - 3 + a0_d1 : 1` (a0_d1 in 0..9)
+- level 1, 9 calls, choice, told `neither`: `a0_d0_a0_d1 / 16 < 3 || 0 == -3 + 1 * (a0_d0_a0_d1 / 16)` (a0_d0_a0_d1 in 0..192)
+- level 1, 5 calls, comparison, told `neither`: `a0_d0_a0_d1_a0_d2 - 7 * (a0_d0_a0_d1_a0_d2 / 8) - 8 * (a0_d0_a0_d1_a0_d2 / 64) - 4 == 0` (a0_d0_a0_d1_a0_d2 in 0..128)
+- level 1, 2 calls, choice, told `neither`: `a0 % 8 < 3 ? 0 == -3 + a0 % 8 : 1` (a0 in 0..64)
+- level 2, 300 calls, choice, told `neither`: `a0_d2 < 16 ? a0_d0 == 0 : 1` (a0_d0 in 0..48; a0_d2 in 0..64)
+- level 2, 300 calls, choice, told `neither`: `a0_d2 < 16 || a0_d0 == 0` (a0_d0 in 0..48; a0_d2 in 0..64)
+- level 2, 215 calls, choice, told `neither`: `p0 < 16 ? p1 == 0 : 1` (p0 in 0..64; p1 in 0..48)
+- level 2, 215 calls, choice, told `neither`: `p0 < 16 || p1 == 0` (p0 in 0..64; p1 in 0..48)
+- level 2, 135 calls, choice, told `neither`: `1 == a0 ? a1 == 0 : 1` (a0 in 0..4; a1 in 0..2)
+- level 2, 24 calls, choice, told `neither`: `_k1 < 16 || 0 + 1 * (_k0 - 0) == 0` (_k0 in 0..48; _k1 in 0..64)
+- level 2, 16 calls, branch of a select, told `everywhere`: `true | 1 == a0 && 0 == a1` (a0 in 0..3; a1 in 0..3)
+- level 2, 10 calls, polyhedron, told `somewhere`: `(((1 * a0) + -4) == 0) && (((-1 * a1) + 3) >= 0)` (no ranges told)
+- level 2, 4 calls, choice, told `neither`: `a1 < 16 || (64 * a0_d0 + a0_d1) / 64 == 0` (a0_d0 in 0..48; a0_d1 in 0..64; a1 in 0..64)
+- level 2, 2 calls, choice, told `neither`: `a0_d1 < 3 || (8 * a0_d0 + a0_d1) % 8 + 1 == 0` (a0_d0 in 0..8; a0_d1 in 0..8)
+- level 2, 1 calls, choice, told `neither`: `a0_d0 < 2 || 2 + (16 * a0_d0 + a0_d1) / 16 == 0` (a0_d0 in 0..12; a0_d1 in 0..16)
+- level 3, 5,818 calls, polyhedron, told `somewhere`: `(((-1 * a2) + ((-1 * a3) + 2)) >= 0)` (no ranges told)
+- level 3, 652 calls, comparison, told `neither`: `a0 + 2 == a1` (a0 in 0..5; a1 in 0..8)
+- level 3, 551 calls, polyhedron, told `somewhere`: `(((1 * a1) + ((-1 * a2) + 1)) == 0)` (no ranges told)
+- level 3, 489 calls, branch of a select/tests joined, told `neither`: `a0 + 2 == a2 && a1 < a0 + 2` (a0 in 0..5; a1 in 0..8; a2 in 0..8)
+- level 3, 461 calls, repeated work, told `nowhere`: `a0 != _again_a0 && a0 == _again_a0 && a0 == _again_a0` (_again_a0 in 0..8; a0 in 0..8)
+- level 3, 34 calls, branch of a select/comparison, told `neither`: `a0 + 1 == a2` (a0 in 0..6; a2 in 0..2)
+- level 3, 12 calls, repeated work, told `nowhere`: `a0 != _again_a0 && a0 % 9 == _again_a0 % 9 && a0 % 9 - 3 == _again_a0 % 9 - 3 && a0 / 9 == _again_a0 / 9 && a0 / 9 == _again_a0 / 9 && a0 / 9 == _again_a0 / 9 && a0 / 9 == _again_a0 / 9 && a0 / 9 == _again_a0 / 9` (_again_a0 in 0..72; a0 in 0..72)
+- level 3, 8 calls, repeated work, told `nowhere`: `(p0 != _again_p0 || p1 != _again_p1 || p2 != _again_p2) && p0 - 1 == _again_p0 - 1 && p2 == _again_p2 && p0 == _again_p0 && p1 == _again_p1` (_again_p0 in 0..4; _again_p1 in 0..8; _again_p2 in 0..8; p0 in 0..4; p1 in 0..8; p2 in 0..8)
+- level 3, 5 calls, repeated work, told `nowhere`: `a0 != _again_a0 && 4 * (a0 / 4) + a0 == 4 * (_again_a0 / 4) + _again_a0` (_again_a0 in 0..64; a0 in 0..64)
+- level 3, 5 calls, repeated work, told `nowhere`: `a0 != _again_a0 && -a0 + 7 == -_again_a0 + 7 && a0 == _again_a0 && a0 == _again_a0` (_again_a0 in 0..8; a0 in 0..8)
+- level 3, 3 calls, branch of a select, told `everywhere`: `true | a0 + 6 + 2 == a1 + 1` (a0 in 0..4; a1 in 0..8)
+- level outside, 1,424 calls, branch of a select/comparison, told `none`: `p1 + a0 < 3` (a0 in 0..4)
+- level outside, 760 calls, branch of a select/comparison, told `none`: `p0 + a0 < 3` (a0 in 0..3)
+- level outside, 711 calls, branch of a select/comparison, told `none`: `p0 + 1 == p2`
+- level outside, 640 calls, branch of a select/comparison, told `none`: `0 == p0`
+- level outside, 480 calls, branch of a select/comparison, told `none`: `p2 < 2`
+- level outside, 120 calls, branch of a select, told `everywhere`: `true | 0 == p0`
+- level outside, 63 calls, branch of a select, told `everywhere`: `true | p0 < 2`
+- level outside, 27 calls, choice, told `none`: `_c1 < 3 ? _c1 == 2 : 1`
+- level outside, 16 calls, comparison, told `none`: `0 == 2 * a0_d0 + a1` (a0_d0 in 0..3)
+- level outside, 6 calls, choice, told `none`: `p0 < 2 || p0 + 1 == 0`
+- level outside, 2 calls, choice, told `neither`: `a0 < 4 || in1 == in0` (a0 in 0..8)
+
+# The settles tests
+
+Asked and not answered when the process was stopped, in no table: 0
+
+
+
+| level | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 39 | 13.4% | 1,047 | 16.5% | 476 | 2.05 | 5.8% |
+| 3 | 217 | 74.3% | 4,417 | 69.6% | 1,897 | 31.68 | 89.9% |
+| outside | 36 | 12.3% | 884 | 13.9% | 113 | 1.49 | 4.2% |
+| all | 292 |  | 6,348 |  | 2,486 | 35.22 |  |
+
+Who asked:
+
+| asker | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| branch of a select | 86 | 29.5% | 1,384 | 21.8% | 163 | 4.46 | 12.7% |
+| choice | 26 | 8.9% | 240 | 3.8% | 49 | 1.44 | 4.1% |
+| comparison | 54 | 18.5% | 1,697 | 26.7% | 184 | 5.46 | 15.5% |
+| polyhedron | 17 | 5.8% | 1,717 | 27.0% | 1,717 | 2.23 | 6.3% |
+| repeated work | 136 | 46.6% | 1,094 | 17.2% | 358 | 20.89 | 59.3% |
+| tests joined | 5 | 1.7% | 216 | 3.4% | 15 | 0.74 | 2.1% |
+| all | 292 |  | 6,348 |  | 2,486 | 35.22 |  |
+
+Who asked, by level:
+
+| asker, level | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| branch of a select, 1 | 12 | 4.1% | 228 | 3.6% | 19 | 0.34 | 1.0% |
+| branch of a select, 3 | 54 | 18.5% | 850 | 13.4% | 112 | 3.79 | 10.8% |
+| branch of a select, outside | 20 | 6.8% | 306 | 4.8% | 32 | 0.32 | 0.9% |
+| choice, 1 | 15 | 5.1% | 114 | 1.8% | 27 | 0.46 | 1.3% |
+| choice, 3 | 7 | 2.4% | 106 | 1.7% | 16 | 0.93 | 2.6% |
+| choice, outside | 4 | 1.4% | 20 | 0.3% | 6 | 0.05 | 0.1% |
+| comparison, 1 | 12 | 4.1% | 306 | 4.8% | 31 | 0.78 | 2.2% |
+| comparison, 3 | 22 | 7.5% | 887 | 14.0% | 83 | 3.64 | 10.3% |
+| comparison, outside | 20 | 6.8% | 504 | 7.9% | 70 | 1.04 | 3.0% |
+| polyhedron, 1 | 5 | 1.7% | 399 | 6.3% | 399 | 0.47 | 1.3% |
+| polyhedron, 3 | 12 | 4.1% | 1,318 | 20.8% | 1,318 | 1.76 | 5.0% |
+| repeated work, 3 | 136 | 46.6% | 1,094 | 17.2% | 358 | 20.89 | 59.3% |
+| tests joined, 3 | 3 | 1.0% | 162 | 2.6% | 10 | 0.67 | 1.9% |
+| tests joined, outside | 2 | 0.7% | 54 | 0.9% | 5 | 0.07 | 0.2% |
+| all | 292 |  | 6,348 |  | 2,486 | 35.22 |  |
+
+Asked inside an exact range:
+
+| inside | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| False | 290 | 99.3% | 6,291 | 99.1% | 2,477 | 35.07 | 99.6% |
+| True | 9 | 3.1% | 57 | 0.9% | 9 | 0.14 | 0.4% |
+| all | 292 |  | 6,348 |  | 2,486 | 35.22 |  |
+
+Level 3, by kind:
+
+| kind | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| plain sums | 58 | 19.9% | 2,001 | 45.3% | 1,461 | 6.33 | 20.0% |
+| plain sums; a range follows a coordinate | 46 | 15.8% | 760 | 17.2% | 129 | 5.80 | 18.3% |
+| with a choice, a quotient; a range follows a coordinate | 1 | 0.3% | 1 | 0.0% | 1 | 0.55 | 1.7% |
+| with a choice; a range follows a coordinate | 3 | 1.0% | 3 | 0.1% | 3 | 1.00 | 3.1% |
+| with a quotient | 58 | 19.9% | 1,042 | 23.6% | 156 | 9.31 | 29.4% |
+| with a quotient, a remainder | 25 | 8.6% | 248 | 5.6% | 77 | 4.54 | 14.3% |
+| with a quotient, a remainder; a range follows a coordinate | 2 | 0.7% | 18 | 0.4% | 10 | 0.70 | 2.2% |
+| with a quotient; a range follows a coordinate | 17 | 5.8% | 219 | 5.0% | 41 | 2.59 | 8.2% |
+| with a remainder | 1 | 0.3% | 5 | 0.1% | 3 | 0.20 | 0.6% |
+| with a remainder; a range follows a coordinate | 6 | 2.1% | 120 | 2.7% | 16 | 0.65 | 2.1% |
+
+Level 3, by kind, in four:
+
+| kind | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| a range follows a coordinate | 75 | 25.7% | 1,121 | 25.4% | 200 | 11.29 | 35.6% |
+| plain sums | 58 | 19.9% | 2,001 | 45.3% | 1,461 | 6.33 | 20.0% |
+| with a quotient or a remainder | 84 | 28.8% | 1,295 | 29.3% | 236 | 14.05 | 44.4% |
+
+Repeated work, by the loops its arguments read (each stands twice in the question):
+
+| loops | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 77 | 26.4% | 766 | 70.0% | 201 | 6.77 | 32.4% |
+| 2 | 42 | 14.4% | 254 | 23.2% | 114 | 8.76 | 41.9% |
+| 3 | 17 | 5.8% | 74 | 6.8% | 43 | 5.35 | 25.6% |
+
+Repeated work, by the level of its arguments, each alone at one trip (the highest):
+
+| level | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 79 | 27.1% | 785 | 71.8% | 211 | 8.77 | 42.0% |
+| 2 | 25 | 8.6% | 135 | 12.3% | 67 | 6.11 | 29.2% |
+| a range follows a coordinate | 32 | 11.0% | 174 | 15.9% | 80 | 6.01 | 28.8% |
+
+Level 3, by asker and kind:
+
+| asker, kind | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| branch of a select: plain sums | 12 | 4.1% | 152 | 3.4% | 33 | 0.63 | 2.0% |
+| branch of a select: plain sums; a range follows a coordinate | 18 | 6.2% | 308 | 7.0% | 42 | 1.68 | 5.3% |
+| branch of a select: with a quotient | 8 | 2.7% | 234 | 5.3% | 17 | 0.85 | 2.7% |
+| branch of a select: with a quotient; a range follows a coordinate | 10 | 3.4% | 96 | 2.2% | 12 | 0.33 | 1.0% |
+| branch of a select: with a remainder; a range follows a coordinate | 6 | 2.1% | 60 | 1.4% | 8 | 0.30 | 1.0% |
+| choice: plain sums | 2 | 0.7% | 24 | 0.5% | 2 | 0.12 | 0.4% |
+| choice: plain sums; a range follows a coordinate | 5 | 1.7% | 82 | 1.9% | 14 | 0.81 | 2.5% |
+| comparison: plain sums | 4 | 1.4% | 254 | 5.8% | 22 | 0.64 | 2.0% |
+| comparison: plain sums; a range follows a coordinate | 7 | 2.4% | 245 | 5.5% | 24 | 1.18 | 3.7% |
+| comparison: with a quotient | 3 | 1.0% | 232 | 5.3% | 17 | 0.85 | 2.7% |
+| comparison: with a quotient; a range follows a coordinate | 5 | 1.7% | 96 | 2.2% | 12 | 0.63 | 2.0% |
+| comparison: with a remainder; a range follows a coordinate | 3 | 1.0% | 60 | 1.4% | 8 | 0.35 | 1.1% |
+| polyhedron: plain sums | 12 | 4.1% | 1,318 | 29.8% | 1,318 | 1.76 | 5.5% |
+| repeated work: plain sums | 30 | 10.3% | 253 | 5.7% | 86 | 3.19 | 10.1% |
+| repeated work: plain sums; a range follows a coordinate | 19 | 6.5% | 125 | 2.8% | 49 | 2.13 | 6.7% |
+| repeated work: with a choice, a quotient; a range follows a coordinate | 1 | 0.3% | 1 | 0.0% | 1 | 0.55 | 1.7% |
+| repeated work: with a choice; a range follows a coordinate | 3 | 1.0% | 3 | 0.1% | 3 | 1.00 | 3.1% |
+| repeated work: with a quotient | 48 | 16.4% | 414 | 9.4% | 112 | 6.95 | 22.0% |
+| repeated work: with a quotient, a remainder | 25 | 8.6% | 248 | 5.6% | 77 | 4.54 | 14.3% |
+| repeated work: with a quotient, a remainder; a range follows a coordinate | 2 | 0.7% | 18 | 0.4% | 10 | 0.70 | 2.2% |
+| repeated work: with a quotient; a range follows a coordinate | 7 | 2.4% | 27 | 0.6% | 17 | 1.63 | 5.1% |
+| repeated work: with a remainder | 1 | 0.3% | 5 | 0.1% | 3 | 0.20 | 0.6% |
+| tests joined: with a quotient | 3 | 1.0% | 162 | 3.7% | 10 | 0.67 | 2.1% |
+
+Level 3, by the most coordinates one comparison reads:
+
+| coordinates | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 2 | 182 | 62.3% | 4,232 | 95.8% | 1,800 | 22.67 | 71.6% |
+| 3 | 8 | 2.7% | 55 | 1.2% | 27 | 0.85 | 2.7% |
+| 4 | 27 | 9.2% | 130 | 2.9% | 70 | 8.16 | 25.8% |
+
+Level 3 whose half `everywhere` is of level 2:
+
+|  | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| an equality, both asked | 6 | 2.1% | 452 | 100.0% | 32 | 1.15 | 100.0% |
+
+Level 2, an equality of sums over several coordinates:
+
+|  | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+
+Outside, by why:
+
+| why | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| a name with no range | 36 | 12.3% | 884 | 100.0% | 113 | 1.49 | 100.0% |
+
+A named size or its stand-in is read:
+
+| level, sized | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1, numbers | 39 | 13.4% | 1,047 | 16.5% | 476 | 2.05 | 5.8% |
+| 3, a named size | 3 | 1.0% | 40 | 0.6% | 3 | 0.18 | 0.5% |
+| 3, numbers | 214 | 73.3% | 4,377 | 69.0% | 1,894 | 31.50 | 89.4% |
+| outside, a named size | 6 | 2.1% | 216 | 3.4% | 18 | 0.37 | 1.1% |
+| outside, numbers | 30 | 10.3% | 668 | 10.5% | 95 | 1.11 | 3.2% |
+| all | 292 |  | 6,348 |  | 2,486 | 35.22 |  |
+
+What was told:
+
+| level, told | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1, everywhere | 7 | 2.4% | 121 | 1.9% | 20 | 0.34 | 1.0% |
+| 1, neither | 26 | 8.9% | 525 | 8.3% | 55 | 1.23 | 3.5% |
+| 1, nowhere | 1 | 0.3% | 2 | 0.0% | 2 | 0.00 | 0.0% |
+| 1, somewhere | 5 | 1.7% | 399 | 6.3% | 399 | 0.47 | 1.3% |
+| 3, everywhere | 28 | 9.6% | 427 | 6.7% | 89 | 2.62 | 7.4% |
+| 3, neither | 59 | 20.2% | 1,709 | 26.9% | 178 | 12.86 | 36.5% |
+| 3, nowhere | 118 | 40.4% | 963 | 15.2% | 312 | 14.44 | 41.0% |
+| 3, somewhere | 12 | 4.1% | 1,318 | 20.8% | 1,318 | 1.76 | 5.0% |
+| outside, everywhere | 10 | 3.4% | 153 | 2.4% | 32 | 0.25 | 0.7% |
+| outside, none | 26 | 8.9% | 731 | 11.5% | 81 | 1.24 | 3.5% |
+| all | 292 |  | 6,348 |  | 2,486 | 35.22 |  |
+
+Counted beside the decision:
+
+| what | times | ms |
+|---|---:|---:|
+| choice: its test is a number | 14 | 0.00 |
+| comparison: asked, every other | 1,697 | 0.00 |
+| comparison: decided by the ranges | 9 | 0.00 |
+| comparison: holds at some and fails at others, by the ranges | 198 | 0.00 |
+| comparison: rewritten, not asked | 9 | 0.00 |
+| comparison: two numbers | 6 | 0.00 |
+| exact range | 16 | 0.40 |
+| exact range: computed | 15 | 0.00 |
+| least or greatest: by the ranges | 10 | 0.00 |
+
+Held to the values:
+
+| level | tried at | questions | held | left out | contradicted | points | ms by values | ms of the decision | slower by values |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | every point | 39 | 35 | 4 | 0 | 67 | 0.01 | 0.45 | 1 |
+| 1 | to the bound | 39 | 39 | 0 | 0 | 77 | 0.03 | 0.45 | 4 |
+| 3 | every point | 217 | 205 | 12 | 0 | 30,674 | 3.28 | 9.33 | 7 |
+
+Contradicted: 0
+
+
+
+Left out at the bound: 0
+
+
+
+By values to the bound, the questions the values take most of:
+
+| questions | ms by values | ms of the decision |
+|---|---:|---:|
+| the first 10 | 0.01 | 0.18 |
+| the first 39 | 0.03 | 0.45 |
+| the first 39 | 0.03 | 0.45 |
+| the first 39 | 0.03 | 0.45 |
+
+- 2 us by values, 19 us by the decision, level 1: `0 == a0 ? 1 == 0 : 1` (a0 in 0..3)
+- 1 us by values, 19 us by the decision, level 1: `0 == -1 + _c0 ? 1 == 0 : 1` (_c0 in 1..4)
+- 1 us by values, 22 us by the decision, level 1: `true | 0 == (a0 + 1) / 2` (a0 in 0..2)
+
+Over 0.1 s each: 0 questions, 0 ms in all, Counter()
+
+
+The slowest ten, each as first computed:
+
+- 545 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1 || a2 != _again_a2) && a0 + a2 == _again_a0 + _again_a2 && (a0 + 1) / 2 - 1 == (_again_a0 + 1) / 2 - 1 && a2 == _again_a2 && -a0 - a2 + 2 == -_again_a0 - _again_a2 + 2 && (a1 - 1 == a2 ? 0 : a2 - a1) == (_again_a1 - 1 == _again_a2 ? 0 : _again_a2 - _again_a1)` (_again_a0 in 0..2; _again_a1 in 0..2, _again_a1 < (_again_a0 + 1); _again_a2 in 0..2; a0 in 0..2; a1 in 0..2, a1 < (a0 + 
+- 350 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1 || a2 != _again_a2) && a2 == _again_a2 && (1 == a2 ? 1 : 0) == (1 == _again_a2 ? 1 : 0) && -a2 + 3 == -_again_a2 + 3` (_again_a0 in 0..2; _again_a1 in 0..2, _again_a1 < (negative(_again_a0) + 2); _again_a2 in 1..4; a0 in 0..2; a1 in 0..2, a1 < (negative(a0) + 2); a2 in 1..4)
+- 344 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1) && a1 + p0 == _again_a1 + p0 && a1 == _again_a1 && -a1 - p0 + 2 == -_again_a1 - p0 + 2 && (a0 - 1 == a1 ? 0 : a1 - a0) == (_again_a0 - 1 == _again_a1 ? 0 : _again_a1 - _again_a0)` (_again_a0 in 0..2, _again_a0 < (p0 + 1); _again_a1 in 0..2; a0 in 0..2, a0 < (p0 + 1); a1 in 0..2; p0 in 0..2)
+- 288 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1) && a1 == _again_a1 && (1 == a1 ? 1 : 0) == (1 == _again_a1 ? 1 : 0) && -a1 + 3 == -_again_a1 + 3` (_again_a0 in 0..2, _again_a0 < (p0 + 1); _again_a1 in 1..4; a0 in 0..2, a0 < (p0 + 1); a1 in 1..4; p0 in 0..2)
+- 248 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1) && (a0 + a1) / 2 - a0 / 2 == (_again_a0 + _again_a1) / 2 - _again_a0 / 2 && a1 == _again_a1` (_again_a0 in 0..4; _again_a1 in 1..3; a0 in 0..4; a1 in 1..3)
+- 159 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1) && a1 / 2 == _again_a1 / 2 && (a0 + 1) / 2 == (_again_a0 + 1) / 2 && a1 == _again_a1 && -a1 + 4 == -_again_a1 + 4 && a1 == _again_a1` (_again_a0 in 0..4; _again_a1 in 0..4; a0 in 0..4; a1 in 0..4)
+- 158 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1) && a0 / 2 == _again_a0 / 2 && (a0 + a1) / 2 - a0 / 2 == (_again_a0 + _again_a1) / 2 - _again_a0 / 2 && a1 == _again_a1` (_again_a0 in 0..4; _again_a1 in 1..3; a0 in 0..4; a1 in 1..3)
+- 153 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1 || a2 != _again_a2) && (a0 + 1) / 2 == (_again_a0 + 1) / 2 && a2 == _again_a2 && a1 == _again_a1 && -a1 - a2 + 4 == -_again_a1 - _again_a2 + 4 && a1 == _again_a1 && a2 == _again_a2` (_again_a0 in 0..4; _again_a1 in 0..4; _again_a2 in 0..2; a0 in 0..4; a1 in 0..4; a2 in 0..2)
+- 151 us, level 3, repeated work, told `nowhere`: `(a0 != _again_a0 || a1 != _again_a1 || a2 != _again_a2) && a0 / 4 == _again_a0 / 4 && 4 * (a0 % 4) + a2 == 4 * (_again_a0 % 4) + _again_a2 && a1 == _again_a1 && a0 / 6 == _again_a0 / 6 && a2 == _again_a2` (_again_a0 in 0..12; _again_a1 in 0..3; _again_a2 in 0..4; a0 in 0..12; a1 in 0..3; a2 in 0..4)
+- 131 us, level 3, repeated work, told `nowhere`: `(a0 != _again_a0 || a1 != _again_a1) && 2 * a0 + a1 == 2 * _again_a0 + _again_a1 && 2 * a0 + a1 == 2 * _again_a0 + _again_a1 && (2 * a0 + a1) / 3 == (2 * _again_a0 + _again_a1) / 3` (_again_a0 in 0..3; _again_a1 in 0..2; a0 in 0..3; a1 in 0..2)
+
+Typical questions, by how often they are asked:
+
+- level 1, 280 calls, polyhedron, told `somewhere`: `(((1 * _rest) + 0) == 0)` (no ranges told)
+- level 1, 165 calls, branch of a select/comparison, told `neither`: `0 == (a0 + 1) / 2` (a0 in 0..2)
+- level 1, 156 calls, branch of a select/comparison, told `neither`: `0 == a2` (a2 in 0..2)
+- level 1, 55 calls, branch of a select, told `everywhere`: `true | 0 == (a0 + 1) / 2` (a0 in 0..2)
+- level 1, 54 calls, comparison, told `neither`: `1 == _c0` (_c0 in 1..4)
+- level 1, 34 calls, polyhedron, told `somewhere`: `(((1 * a2) + -1) == 0)` (no ranges told)
+- level 1, 6 calls, choice, told `neither`: `0 == a0 ? 1 == 0 : 1` (a0 in 0..3)
+- level 1, 4 calls, choice, told `neither`: `1 == _k0 - -1 ? 1 == 0 : 1` (_k0 in 0..3)
+- level 1, 3 calls, branch of a select/comparison, told `neither`: `(a0 + 1) / 2 - 1 == 0` (a0 in 0..2)
+- level 1, 2 calls, choice, told `neither`: `a2 == 1 || 1 == 0` (a2 in 1..4)
+- level 1, 1 calls, choice, told `neither`: `0 == -1 + _c0 || 1 == 0` (_c0 in 1..4)
+- level 3, 502 calls, polyhedron, told `somewhere`: `(((1 * _rest) + ((-1 * _self) + 0)) == 0)` (no ranges told)
+- level 3, 259 calls, polyhedron, told `somewhere`: `(((1 * _rest) + ((1 * a2) + -2)) == 0)` (no ranges told)
+- level 3, 246 calls, branch of a select/comparison, told `neither`: `a1 == a3` (a1 in 0..2; a2 in 0..2; a3 in 0..2, a3 < (a2 + 1))
+- level 3, 219 calls, branch of a select/tests joined, told `neither`: `2 == a0 + a2 || (a0 + 1) / 2 - 1 == a2` (a0 in 0..2; a2 in 0..2)
+- level 3, 162 calls, branch of a select/comparison, told `neither`: `2 == a0 + a3` (a0 in 0..2; a3 in 0..2)
+- level 3, 24 calls, branch of a select, told `everywhere`: `true | a0 % 2 == a1` (a0 in 0..4; a1 in 0..2, a1 < ((a0 / 2) + 1))
+- level 3, 12 calls, branch of a select, told `everywhere`: `true | a0 + a1 < 2` (a0 in 0..3; a1 in 0..2)
+- level 3, 8 calls, branch of a select, told `neither`: `a0 + a2 < 2` (a0 in 0..2; a1 in 0..2; a2 in 0..3, a2 < (negative(a1) + 3))
+- level 3, 5 calls, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1 || a2 != _again_a2) && (a0 + 1) / 2 == (_again_a0 + 1) / 2 && a2 == _again_a2 && a1 == _again_a1 && -a1 - a2 + 4 == -_again_a1 - _again_a2 + 4 && a1 == _again_a1 && a2 == _again_a2` (_again_a0 in 0..4; _again_a1 in 0..4; _again_a2 in 0..2; a0 in 0..4; a1 in 0..4;
+- level 3, 4 calls, repeated work, told `nowhere`: `a0 != _again_a0 && a0 == _again_a0 && a0 / 3 == _again_a0 / 3 && a0 == _again_a0` (_again_a0 in 0..6; a0 in 0..6)
+- level 3, 2 calls, branch of a select, told `everywhere`: `true | a0 % 2 == a1` (a0 in 0..4; a1 in 0..2, a1 < (1 + (a0 / 2)))
+- level outside, 72 calls, branch of a select/tests joined, told `none`: `2 == p0 + a1 || (p0 + 1) / 2 - 1 == a1` (a1 in 0..2)
+- level outside, 54 calls, branch of a select/comparison, told `none`: `p1 == a0` (a0 in 0..2)
+- level outside, 54 calls, branch of a select/comparison, told `none`: `0 == (p0 + 1) / 2`
+- level outside, 54 calls, branch of a select/comparison, told `none`: `a0 < p2 + 1` (a0 in 0..4)
+- level outside, 54 calls, branch of a select/comparison, told `none`: `p0 == p1`
+- level outside, 48 calls, comparison, told `none`: `(p0 + 1) / 2 - 1 == a2` (a2 in 0..2)
+- level outside, 31 calls, comparison, told `none`: `a1 < a0_d0 + 1` (a0_d0 in 0..2)
+- level outside, 18 calls, branch of a select, told `everywhere`: `true | 0 == (p0 + 1) / 2`
+- level outside, 18 calls, branch of a select, told `everywhere`: `true | a0 < p2` (a0 in 0..2)
+- level outside, 9 calls, branch of a select, told `everywhere`: `true | 0 == p0`
+- level outside, 6 calls, comparison, told `none`: `a1 < 1 + a0_d0_a0_d1_a0_d2 / 4` (a0_d0_a0_d1_a0_d2 in 0..8)
+
+# The answers tests
+
+Asked and not answered when the process was stopped, in no table: 0
+
+
+
+| level | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 2,039 | 23.2% | 109,533 | 45.9% | 38,215 | 1323.21 | 37.5% |
+| 2 | 657 | 7.5% | 24,162 | 10.1% | 4,114 | 156.50 | 4.4% |
+| 3 | 4,886 | 55.7% | 73,664 | 30.9% | 25,651 | 1973.37 | 55.9% |
+| outside | 1,197 | 13.6% | 31,085 | 13.0% | 4,850 | 74.50 | 2.1% |
+| all | 8,779 |  | 238,444 |  | 72,830 | 3527.58 |  |
+
+Who asked:
+
+| asker | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| branch of a select | 3,514 | 40.0% | 33,388 | 14.0% | 4,396 | 722.86 | 20.5% |
+| choice | 1,707 | 19.4% | 46,979 | 19.7% | 8,668 | 298.74 | 8.5% |
+| comparison | 2,233 | 25.4% | 74,297 | 31.2% | 8,492 | 1634.49 | 46.3% |
+| least or greatest | 563 | 6.4% | 21,001 | 8.8% | 2,194 | 83.73 | 2.4% |
+| polyhedron | 685 | 7.8% | 42,971 | 18.0% | 42,971 | 52.40 | 1.5% |
+| repeated work | 1,544 | 17.6% | 11,576 | 4.9% | 4,999 | 703.90 | 20.0% |
+| solver's check | 2 | 0.0% | 2 | 0.0% | 2 | 0.23 | 0.0% |
+| tests joined | 213 | 2.4% | 8,230 | 3.5% | 1,108 | 31.23 | 0.9% |
+| all | 8,779 |  | 238,444 |  | 72,830 | 3527.58 |  |
+
+Who asked, by level:
+
+| asker, level | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| branch of a select, 1 | 1,237 | 14.1% | 15,407 | 6.5% | 1,976 | 224.50 | 6.4% |
+| branch of a select, 2 | 10 | 0.1% | 528 | 0.2% | 33 | 0.77 | 0.0% |
+| branch of a select, 3 | 1,708 | 19.5% | 10,280 | 4.3% | 1,609 | 491.70 | 13.9% |
+| branch of a select, outside | 559 | 6.4% | 7,173 | 3.0% | 778 | 5.89 | 0.2% |
+| choice, 1 | 376 | 4.3% | 14,387 | 6.0% | 2,099 | 58.78 | 1.7% |
+| choice, 2 | 586 | 6.7% | 19,068 | 8.0% | 3,464 | 142.04 | 4.0% |
+| choice, 3 | 247 | 2.8% | 4,742 | 2.0% | 835 | 50.78 | 1.4% |
+| choice, outside | 498 | 5.7% | 8,782 | 3.7% | 2,270 | 47.14 | 1.3% |
+| comparison, 1 | 942 | 10.7% | 47,259 | 19.8% | 5,001 | 1004.50 | 28.5% |
+| comparison, 3 | 939 | 10.7% | 13,738 | 5.8% | 2,036 | 614.79 | 17.4% |
+| comparison, outside | 352 | 4.0% | 13,300 | 5.6% | 1,455 | 15.20 | 0.4% |
+| least or greatest, 1 | 59 | 0.7% | 3,395 | 1.4% | 318 | 5.97 | 0.2% |
+| least or greatest, 3 | 504 | 5.7% | 17,606 | 7.4% | 1,876 | 77.76 | 2.2% |
+| polyhedron, 1 | 14 | 0.2% | 28,732 | 12.0% | 28,732 | 27.16 | 0.8% |
+| polyhedron, 2 | 4 | 0.0% | 154 | 0.1% | 154 | 0.19 | 0.0% |
+| polyhedron, 3 | 667 | 7.6% | 14,085 | 5.9% | 14,085 | 25.04 | 0.7% |
+| repeated work, 3 | 1,544 | 17.6% | 11,576 | 4.9% | 4,999 | 703.90 | 20.0% |
+| solver's check, 1 | 1 | 0.0% | 1 | 0.0% | 1 | 0.09 | 0.0% |
+| solver's check, 2 | 1 | 0.0% | 1 | 0.0% | 1 | 0.13 | 0.0% |
+| tests joined, 1 | 14 | 0.2% | 352 | 0.1% | 88 | 2.20 | 0.1% |
+| tests joined, 2 | 61 | 0.7% | 4,411 | 1.8% | 462 | 13.37 | 0.4% |
+| tests joined, 3 | 73 | 0.8% | 1,637 | 0.7% | 211 | 9.40 | 0.3% |
+| tests joined, outside | 65 | 0.7% | 1,830 | 0.8% | 347 | 6.27 | 0.2% |
+| all | 8,779 |  | 238,444 |  | 72,830 | 3527.58 |  |
+
+Asked inside an exact range:
+
+| inside | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| False | 8,399 | 95.7% | 214,997 | 90.2% | 68,630 | 3419.33 | 96.9% |
+| True | 861 | 9.8% | 23,447 | 9.8% | 4,200 | 108.24 | 3.1% |
+| all | 8,779 |  | 238,444 |  | 72,830 | 3527.58 |  |
+
+Level 3, by kind:
+
+| kind | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| none; a range follows a coordinate | 51 | 0.6% | 547 | 0.7% | 128 | 3.97 | 0.2% |
+| plain sums | 1,794 | 20.4% | 45,729 | 62.1% | 19,191 | 214.21 | 10.9% |
+| plain sums; a range follows a coordinate | 131 | 1.5% | 1,909 | 2.6% | 349 | 17.49 | 0.9% |
+| with a choice | 68 | 0.8% | 311 | 0.4% | 159 | 48.96 | 2.5% |
+| with a choice, a least or greatest | 6 | 0.1% | 6 | 0.0% | 6 | 0.30 | 0.0% |
+| with a choice, a least or greatest, a quotient; a range follows a coordinate | 3 | 0.0% | 3 | 0.0% | 3 | 0.24 | 0.0% |
+| with a choice, a least or greatest; a range follows a coordinate | 2 | 0.0% | 6 | 0.0% | 2 | 0.77 | 0.0% |
+| with a choice, a quotient | 47 | 0.5% | 179 | 0.2% | 123 | 33.31 | 1.7% |
+| with a choice, a quotient, a remainder | 89 | 1.0% | 298 | 0.4% | 226 | 268.61 | 13.6% |
+| with a choice, a quotient, a remainder; a range follows a coordinate | 5 | 0.1% | 23 | 0.0% | 14 | 7.45 | 0.4% |
+| with a choice, a quotient; a range follows a coordinate | 3 | 0.0% | 4 | 0.0% | 4 | 1.23 | 0.1% |
+| with a choice, a remainder | 41 | 0.5% | 164 | 0.2% | 106 | 23.49 | 1.2% |
+| with a choice; a range follows a coordinate | 7 | 0.1% | 8 | 0.0% | 7 | 6.70 | 0.3% |
+| with a least or greatest | 101 | 1.2% | 1,600 | 2.2% | 248 | 13.16 | 0.7% |
+| with a least or greatest, a quotient | 234 | 2.7% | 2,544 | 3.5% | 460 | 823.78 | 41.7% |
+| with a least or greatest, a quotient, a remainder | 56 | 0.6% | 593 | 0.8% | 111 | 44.88 | 2.3% |
+| with a least or greatest, a quotient; a range follows a coordinate | 5 | 0.1% | 14 | 0.0% | 10 | 1.77 | 0.1% |
+| with a least or greatest, a remainder | 5 | 0.1% | 49 | 0.1% | 9 | 0.87 | 0.0% |
+| with a least or greatest; a range follows a coordinate | 8 | 0.1% | 18 | 0.0% | 14 | 1.57 | 0.1% |
+| with a quotient | 1,078 | 12.3% | 11,225 | 15.2% | 2,080 | 171.55 | 8.7% |
+| with a quotient, a remainder | 894 | 10.2% | 5,667 | 7.7% | 1,729 | 209.73 | 10.6% |
+| with a quotient, a remainder; a range follows a coordinate | 13 | 0.1% | 65 | 0.1% | 54 | 34.06 | 1.7% |
+| with a quotient; a range follows a coordinate | 35 | 0.4% | 669 | 0.9% | 93 | 7.61 | 0.4% |
+| with a remainder | 194 | 2.2% | 1,925 | 2.6% | 479 | 33.39 | 1.7% |
+| with a remainder; a range follows a coordinate | 16 | 0.2% | 108 | 0.1% | 46 | 4.25 | 0.2% |
+
+Level 3, by kind, in four:
+
+| kind | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| a range follows a coordinate | 279 | 3.2% | 3,374 | 4.6% | 724 | 87.11 | 4.4% |
+| plain sums | 1,794 | 20.4% | 45,729 | 62.1% | 19,191 | 214.21 | 10.9% |
+| with a choice, a least or a greatest | 647 | 7.4% | 5,744 | 7.8% | 1,448 | 1257.37 | 63.7% |
+| with a quotient or a remainder | 2,166 | 24.7% | 18,817 | 25.5% | 4,288 | 414.67 | 21.0% |
+
+Repeated work, by the loops its arguments read (each stands twice in the question):
+
+| loops | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 630 | 7.2% | 7,644 | 66.0% | 2,310 | 134.43 | 19.1% |
+| 2 | 593 | 6.8% | 2,703 | 23.4% | 1,818 | 251.84 | 35.8% |
+| 3 | 276 | 3.1% | 1,067 | 9.2% | 750 | 267.91 | 38.1% |
+| 4 | 45 | 0.5% | 162 | 1.4% | 121 | 49.72 | 7.1% |
+
+Repeated work, by the level of its arguments, each alone at one trip (the highest):
+
+| level | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1,031 | 11.7% | 9,384 | 81.1% | 3,534 | 280.20 | 39.8% |
+| 2 | 337 | 3.8% | 1,545 | 13.3% | 1,007 | 322.62 | 45.8% |
+| 3 | 43 | 0.5% | 123 | 1.1% | 96 | 27.46 | 3.9% |
+| a range follows a coordinate | 133 | 1.5% | 524 | 4.5% | 362 | 73.62 | 10.5% |
+
+Level 3, by asker and kind:
+
+| asker, kind | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| branch of a select: none; a range follows a coordinate | 2 | 0.0% | 56 | 0.1% | 8 | 0.18 | 0.0% |
+| branch of a select: plain sums | 227 | 2.6% | 2,548 | 3.5% | 422 | 10.14 | 0.5% |
+| branch of a select: plain sums; a range follows a coordinate | 20 | 0.2% | 314 | 0.4% | 30 | 0.98 | 0.0% |
+| branch of a select: with a least or greatest | 40 | 0.5% | 288 | 0.4% | 48 | 2.16 | 0.1% |
+| branch of a select: with a least or greatest, a quotient | 204 | 2.3% | 1,224 | 1.7% | 204 | 396.34 | 20.1% |
+| branch of a select: with a least or greatest, a quotient, a remainder | 48 | 0.5% | 288 | 0.4% | 48 | 13.32 | 0.7% |
+| branch of a select: with a least or greatest, a remainder | 4 | 0.0% | 24 | 0.0% | 4 | 0.17 | 0.0% |
+| branch of a select: with a quotient | 635 | 7.2% | 2,854 | 3.9% | 462 | 27.61 | 1.4% |
+| branch of a select: with a quotient, a remainder | 442 | 5.0% | 1,960 | 2.7% | 305 | 37.62 | 1.9% |
+| branch of a select: with a quotient; a range follows a coordinate | 12 | 0.1% | 236 | 0.3% | 17 | 0.60 | 0.0% |
+| branch of a select: with a remainder | 70 | 0.8% | 452 | 0.6% | 56 | 2.48 | 0.1% |
+| branch of a select: with a remainder; a range follows a coordinate | 4 | 0.0% | 36 | 0.0% | 5 | 0.11 | 0.0% |
+| choice: none; a range follows a coordinate | 27 | 0.3% | 201 | 0.3% | 60 | 2.01 | 0.1% |
+| choice: plain sums | 142 | 1.6% | 3,829 | 5.2% | 585 | 33.04 | 1.7% |
+| choice: plain sums; a range follows a coordinate | 26 | 0.3% | 240 | 0.3% | 42 | 2.07 | 0.1% |
+| choice: with a choice; a range follows a coordinate | 1 | 0.0% | 1 | 0.0% | 1 | 0.05 | 0.0% |
+| choice: with a least or greatest | 16 | 0.2% | 96 | 0.1% | 22 | 1.68 | 0.1% |
+| choice: with a least or greatest, a quotient | 2 | 0.0% | 12 | 0.0% | 2 | 0.13 | 0.0% |
+| choice: with a quotient | 17 | 0.2% | 247 | 0.3% | 79 | 9.03 | 0.5% |
+| choice: with a quotient; a range follows a coordinate | 6 | 0.1% | 48 | 0.1% | 10 | 0.44 | 0.0% |
+| choice: with a remainder | 10 | 0.1% | 68 | 0.1% | 34 | 2.33 | 0.1% |
+| comparison: none; a range follows a coordinate | 16 | 0.2% | 152 | 0.2% | 46 | 1.36 | 0.1% |
+| comparison: plain sums | 103 | 1.2% | 5,213 | 7.1% | 534 | 15.89 | 0.8% |
+| comparison: plain sums; a range follows a coordinate | 11 | 0.1% | 229 | 0.3% | 26 | 0.79 | 0.0% |
+| comparison: with a least or greatest | 22 | 0.3% | 308 | 0.4% | 51 | 3.37 | 0.2% |
+| comparison: with a least or greatest, a quotient | 104 | 1.2% | 1,244 | 1.7% | 206 | 422.04 | 21.4% |
+| comparison: with a least or greatest, a quotient, a remainder | 24 | 0.3% | 288 | 0.4% | 48 | 29.42 | 1.5% |
+| comparison: with a least or greatest, a remainder | 2 | 0.0% | 24 | 0.0% | 4 | 0.38 | 0.0% |
+| comparison: with a quotient | 370 | 4.2% | 3,361 | 4.6% | 645 | 61.88 | 3.1% |
+| comparison: with a quotient, a remainder | 233 | 2.7% | 1,879 | 2.6% | 356 | 73.19 | 3.7% |
+| comparison: with a quotient; a range follows a coordinate | 8 | 0.1% | 275 | 0.4% | 21 | 1.14 | 0.1% |
+| comparison: with a remainder | 44 | 0.5% | 729 | 1.0% | 94 | 5.11 | 0.3% |
+| comparison: with a remainder; a range follows a coordinate | 2 | 0.0% | 36 | 0.0% | 5 | 0.20 | 0.0% |
+| least or greatest: none; a range follows a coordinate | 4 | 0.0% | 134 | 0.2% | 10 | 0.33 | 0.0% |
+| least or greatest: plain sums | 235 | 2.7% | 11,492 | 15.6% | 1,240 | 35.18 | 1.8% |
+| least or greatest: plain sums; a range follows a coordinate | 16 | 0.2% | 666 | 0.9% | 60 | 2.36 | 0.1% |
+| least or greatest: with a choice | 2 | 0.0% | 108 | 0.1% | 12 | 0.59 | 0.0% |
+| least or greatest: with a least or greatest | 16 | 0.2% | 780 | 1.1% | 56 | 2.04 | 0.1% |
+| least or greatest: with a quotient | 207 | 2.4% | 3,990 | 5.4% | 450 | 31.79 | 1.6% |
+| least or greatest: with a quotient, a remainder | 17 | 0.2% | 290 | 0.4% | 34 | 4.65 | 0.2% |
+| least or greatest: with a remainder | 7 | 0.1% | 146 | 0.2% | 14 | 0.81 | 0.0% |
+| polyhedron: plain sums | 667 | 7.6% | 14,085 | 19.1% | 14,085 | 25.04 | 1.3% |
+| repeated work: plain sums | 445 | 5.1% | 7,611 | 10.3% | 2,200 | 89.74 | 4.5% |
+| repeated work: plain sums; a range follows a coordinate | 63 | 0.7% | 300 | 0.4% | 181 | 10.81 | 0.5% |
+| repeated work: with a choice | 66 | 0.8% | 203 | 0.3% | 147 | 48.37 | 2.5% |
+| repeated work: with a choice, a least or greatest | 6 | 0.1% | 6 | 0.0% | 6 | 0.30 | 0.0% |
+| repeated work: with a choice, a least or greatest, a quotient; a range follows a coordinate | 3 | 0.0% | 3 | 0.0% | 3 | 0.24 | 0.0% |
+| repeated work: with a choice, a least or greatest; a range follows a coordinate | 2 | 0.0% | 6 | 0.0% | 2 | 0.77 | 0.0% |
+| repeated work: with a choice, a quotient | 47 | 0.5% | 179 | 0.2% | 123 | 33.31 | 1.7% |
+| repeated work: with a choice, a quotient, a remainder | 89 | 1.0% | 298 | 0.4% | 226 | 268.61 | 13.6% |
+| repeated work: with a choice, a quotient, a remainder; a range follows a coordinate | 5 | 0.1% | 23 | 0.0% | 14 | 7.45 | 0.4% |
+| repeated work: with a choice, a quotient; a range follows a coordinate | 3 | 0.0% | 4 | 0.0% | 4 | 1.23 | 0.1% |
+| repeated work: with a choice, a remainder | 41 | 0.5% | 164 | 0.2% | 106 | 23.49 | 1.2% |
+| repeated work: with a choice; a range follows a coordinate | 6 | 0.1% | 7 | 0.0% | 6 | 6.65 | 0.3% |
+| repeated work: with a least or greatest | 23 | 0.3% | 68 | 0.1% | 61 | 3.23 | 0.2% |
+| repeated work: with a least or greatest, a quotient | 26 | 0.3% | 64 | 0.1% | 48 | 5.26 | 0.3% |
+| repeated work: with a least or greatest, a quotient, a remainder | 8 | 0.1% | 17 | 0.0% | 15 | 2.15 | 0.1% |
+| repeated work: with a least or greatest, a quotient; a range follows a coordinate | 5 | 0.1% | 14 | 0.0% | 10 | 1.77 | 0.1% |
+| repeated work: with a least or greatest, a remainder | 1 | 0.0% | 1 | 0.0% | 1 | 0.32 | 0.0% |
+| repeated work: with a least or greatest; a range follows a coordinate | 8 | 0.1% | 18 | 0.0% | 14 | 1.57 | 0.1% |
+| repeated work: with a quotient | 146 | 1.7% | 681 | 0.9% | 420 | 40.16 | 2.0% |
+| repeated work: with a quotient, a remainder | 416 | 4.7% | 1,302 | 1.8% | 1,009 | 92.93 | 4.7% |
+| repeated work: with a quotient, a remainder; a range follows a coordinate | 13 | 0.1% | 65 | 0.1% | 54 | 34.06 | 1.7% |
+| repeated work: with a quotient; a range follows a coordinate | 13 | 0.1% | 48 | 0.1% | 38 | 5.14 | 0.3% |
+| repeated work: with a remainder | 97 | 1.1% | 458 | 0.6% | 275 | 22.41 | 1.1% |
+| repeated work: with a remainder; a range follows a coordinate | 12 | 0.1% | 36 | 0.0% | 36 | 3.94 | 0.2% |
+| tests joined: none; a range follows a coordinate | 2 | 0.0% | 4 | 0.0% | 4 | 0.09 | 0.0% |
+| tests joined: plain sums | 39 | 0.4% | 951 | 1.3% | 125 | 5.17 | 0.3% |
+| tests joined: plain sums; a range follows a coordinate | 3 | 0.0% | 160 | 0.2% | 10 | 0.49 | 0.0% |
+| tests joined: with a least or greatest | 4 | 0.0% | 60 | 0.1% | 10 | 0.68 | 0.0% |
+| tests joined: with a quotient | 15 | 0.2% | 92 | 0.1% | 24 | 1.07 | 0.1% |
+| tests joined: with a quotient, a remainder | 7 | 0.1% | 236 | 0.3% | 25 | 1.34 | 0.1% |
+| tests joined: with a quotient; a range follows a coordinate | 2 | 0.0% | 62 | 0.1% | 7 | 0.30 | 0.0% |
+| tests joined: with a remainder | 1 | 0.0% | 72 | 0.1% | 6 | 0.25 | 0.0% |
+
+Level 3, by the most coordinates one comparison reads:
+
+| coordinates | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 2 | 3,260 | 37.1% | 56,773 | 77.1% | 17,923 | 663.26 | 33.6% |
+| 3 | 900 | 10.3% | 12,536 | 17.0% | 4,416 | 934.03 | 47.3% |
+| 4 | 600 | 6.8% | 3,646 | 4.9% | 2,625 | 246.24 | 12.5% |
+| 5 | 69 | 0.8% | 440 | 0.6% | 440 | 1.22 | 0.1% |
+| 6 | 45 | 0.5% | 229 | 0.3% | 207 | 128.49 | 6.5% |
+| 7 | 7 | 0.1% | 25 | 0.0% | 25 | 0.08 | 0.0% |
+| 8 | 5 | 0.1% | 15 | 0.0% | 15 | 0.05 | 0.0% |
+
+Level 3 whose half `everywhere` is of level 2:
+
+|  | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| an equality, both asked | 427 | 4.9% | 9,729 | 100.0% | 1,058 | 99.84 | 100.0% |
+
+Level 2, an equality of sums over several coordinates:
+
+|  | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| choice | 270 | 3.1% | 5,606 | 100.0% | 1,452 | 71.08 | 99.8% |
+| solver's check | 1 | 0.0% | 1 | 0.0% | 1 | 0.13 | 0.2% |
+
+Outside, by why:
+
+| why | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| a bound that is no growing sum of sizes and a name with no range | 6 | 0.1% | 66 | 0.2% | 9 | 0.23 | 0.3% |
+| a cast or another expression that is not read and a name with no range | 5 | 0.1% | 1,650 | 5.3% | 149 | 1.10 | 1.5% |
+| a name with no range | 1,186 | 13.5% | 29,369 | 94.5% | 4,692 | 73.17 | 98.2% |
+
+A named size or its stand-in is read:
+
+| level, sized | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1, a named size | 4 | 0.0% | 92 | 0.0% | 9 | 0.22 | 0.0% |
+| 1, numbers | 2,035 | 23.2% | 109,441 | 45.9% | 38,206 | 1322.99 | 37.5% |
+| 2, numbers | 657 | 7.5% | 24,162 | 10.1% | 4,114 | 156.50 | 4.4% |
+| 3, numbers | 4,886 | 55.7% | 73,664 | 30.9% | 25,651 | 1973.37 | 55.9% |
+| outside, a named size | 21 | 0.2% | 502 | 0.2% | 44 | 1.06 | 0.0% |
+| outside, numbers | 1,176 | 13.4% | 30,583 | 12.8% | 4,806 | 73.45 | 2.1% |
+| all | 8,779 |  | 238,444 |  | 72,830 | 3527.58 |  |
+
+What was told:
+
+| level, told | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1, everywhere | 649 | 7.4% | 8,214 | 3.4% | 1,927 | 221.93 | 6.3% |
+| 1, neither | 1,361 | 15.5% | 72,437 | 30.4% | 7,427 | 1073.05 | 30.4% |
+| 1, nowhere | 15 | 0.2% | 150 | 0.1% | 129 | 1.07 | 0.0% |
+| 1, somewhere | 14 | 0.2% | 28,732 | 12.0% | 28,732 | 27.16 | 0.8% |
+| 2, everywhere | 7 | 0.1% | 267 | 0.1% | 36 | 0.80 | 0.0% |
+| 2, neither | 646 | 7.4% | 23,741 | 10.0% | 3,924 | 155.51 | 4.4% |
+| 2, somewhere | 4 | 0.0% | 154 | 0.1% | 154 | 0.19 | 0.0% |
+| 3, everywhere | 873 | 9.9% | 5,165 | 2.2% | 1,505 | 484.75 | 13.7% |
+| 3, neither | 2,231 | 25.4% | 44,792 | 18.8% | 6,349 | 1178.87 | 33.4% |
+| 3, nowhere | 1,115 | 12.7% | 9,622 | 4.0% | 3,712 | 284.70 | 8.1% |
+| 3, somewhere | 667 | 7.6% | 14,085 | 5.9% | 14,085 | 25.04 | 0.7% |
+| outside, everywhere | 279 | 3.2% | 3,480 | 1.5% | 742 | 4.12 | 0.1% |
+| outside, neither | 353 | 4.0% | 6,162 | 2.6% | 1,752 | 43.50 | 1.2% |
+| outside, none | 565 | 6.4% | 21,443 | 9.0% | 2,356 | 26.88 | 0.8% |
+| all | 8,779 |  | 238,444 |  | 72,830 | 3527.58 |  |
+
+Counted beside the decision:
+
+| what | times | ms |
+|---|---:|---:|
+| choice: its test is a number | 7,746 | 0.00 |
+| comparison: `!=` read as `==` first | 6,423 | 0.00 |
+| comparison: asked, `!=` | 6,227 | 0.00 |
+| comparison: asked, every other | 68,070 | 0.00 |
+| comparison: decided by the ranges | 3,387 | 0.00 |
+| comparison: holds at some and fails at others, by the ranges | 9,718 | 0.00 |
+| comparison: rewritten, not asked | 1,822 | 0.00 |
+| comparison: two numbers | 5,762 | 0.00 |
+| exact range | 36,709 | 280.04 |
+| exact range: computed | 6,907 | 0.00 |
+| least or greatest: by the ranges | 649 | 0.00 |
+
+Held to the values:
+
+| level | tried at | questions | held | left out | contradicted | points | ms by values | ms of the decision | slower by values |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | every point | 2,039 | 2,026 | 13 | 0 | 13,569 | 2.45 | 807.08 | 1 |
+| 1 | to the bound | 2,039 | 2,039 | 0 | 0 | 13,150 | 11.56 | 807.09 | 12 |
+| 2 | every point | 386 | 382 | 4 | 0 | 2,003 | 0.25 | 10.02 | 0 |
+| 2 | to the bound | 386 | 386 | 0 | 0 | 1,561 | 0.77 | 10.03 | 4 |
+| 2, an equality | every point | 271 | 271 | 0 | 0 | 1,369 | 0.20 | 11.07 | 0 |
+| 2, an equality | to the bound | 271 | 271 | 0 | 0 | 1,319 | 0.53 | 11.07 | 0 |
+| 3 | every point | 4,886 | 4,202 | 684 | 0 | 698,467 | 67.85 | 836.94 | 122 |
+
+Contradicted: 0
+
+
+
+Left out at the bound: 0
+
+
+
+By values to the bound, the questions the values take most of:
+
+| questions | ms by values | ms of the decision |
+|---|---:|---:|
+| the first 10 | 0.71 | 7.41 |
+| the first 100 | 3.14 | 269.91 |
+| the first 1,000 | 10.26 | 782.98 |
+| the first 2,696 | 12.86 | 828.20 |
+
+- 91 us by values, 1,533 us by the decision, level 1: `a0_d0_a0_d1 + 3 * ((a0_d0_a0_d1 + 2 * (a0_d0_a0_d1 / 3) + 2 * ((a0_d0_a0_d1 + 2 * (a0_d0_a0_d1 / 3) + 1) / 4) + 1) / 3) + (13 * a0_d0_a0_d1 + 6) / 18 - a0_d0_a0_d1 / 3 - 2 * ((a0_d0_a0_d1 + 2 * (a0_d0_a0_d1 / 3) + 1) / 4) - 3 * ((2 * a0_d0_a0_d1 + a0_d0_a0_d1 / 3 + (13 * a0_d0_a0_d1 + 6) / 18) / 3)
+- 87 us by values, 1,189 us by the decision, level 1: `true | a0 / 3 + 2 * ((a0 + 2 * (a0 / 3) + 1) / 4) + 3 * ((2 * a0 + a0 / 3 + (13 * a0 + 6) / 18) / 3) - a0 - 3 * ((a0 + 2 * (a0 / 3) + 2 * ((a0 + 2 * (a0 / 3) + 1) / 4) + 1) / 3) - (13 * a0 + 6) / 18 + 1 == 0` (a0 in 0..15)
+- 84 us by values, 109 us by the decision, level 1: `7 * ((2 * a0 + 2) / 3) + (2 * a0 + 3 * ((2 * a0 + 2) / 3) + 2) / 4 + (8 * a0 + 5) / 9 - 4 * a0 - 4 * ((10 * a0 + 3 * ((2 * a0 + 2) / 3) + 10) / 16) + 2 < 0` (a0 in 0..15)
+
+Over 0.1 s each: 3 questions, 847 ms in all, Counter({'with a least or greatest, a quotient': 2, 'none': 1})
+
+
+The slowest ten, each as first computed:
+
+- 181,412 us, level 3, branch of a select, told `everywhere`: `true | minimum(38, (3 * a0 + 3 * a1 + 2 * a2) / 4 + 28 * a1 + 9 * a2 - 1) < minimum(40, (a1 + 3 * a2) / 4 + 2 * a0 / 3 + 3 * a0 / 4 + a0 + 27 * a1 + 8 * a2) + 1` (a0 in 0..3; a1 in 0..2; a2 in 0..3)
+- 180,799 us, level 3, branch of a select/comparison, told `neither`: `minimum(38, (3 * a0 + 3 * a1 + 2 * a2) / 4 + 28 * a1 + 9 * a2 - 1) < minimum(40, (a1 + 3 * a2) / 4 + 2 * a0 / 3 + 3 * a0 / 4 + a0 + 27 * a1 + 8 * a2) + 1` (a0 in 0..3; a1 in 0..2; a2 in 0..3)
+- 121,119 us, level 1, branch of a select/comparison, told `neither`: `2 * a0 + a0 / 9 + a0 / 12 + 2 * a0 / 3 - 7 * (a0 / 3) - 2 * (a0 / 6) - (a0 / 3 + 3) % 4 + 1 < 0` (a0 in 0..15)
+- 95,009 us, level 1, branch of a select/comparison, told `neither`: `7 * (a0 / 3) + 2 * (a0 / 6) + (a0 / 3 + 3) % 4 < 2 * a0 + 2 * a0 / 3 + a0 / 9 + a0 / 12 + 2` (a0 in 0..15)
+- 94,965 us, level 1, branch of a select/comparison, told `neither`: `7 * (a0 / 3) + 2 * (a0 / 6) + (a0 / 3 + 3) % 4 < 2 * a0 + a0 / 9 + a0 / 12 + 2 * a0 / 3 + 2` (a0 in 0..15)
+- 92,805 us, level 1, branch of a select, told `everywhere`: `true | 2 * a0 + a0 / 9 + a0 / 12 + 2 * a0 / 3 - 7 * (a0 / 3) - 2 * (a0 / 6) - (a0 / 3 + 3) % 4 + 1 < 0` (a0 in 0..15)
+- 40,255 us, level 1, branch of a select/comparison, told `neither`: `3 * ((a0 + 3) / 6) + (28 * a0 + 15 * (a0 / 3) + 12) / 32 + a0 % 3 - 2 * ((2 * a0 + 1) / 3) == 0` (a0 in 0..15)
+- 36,451 us, level 1, comparison, told `neither`: `17 * ((2 * a0 + 2) / 3) + (5 * a0 + 2) / 6 - 12 * a0 - (a0 + 3 * ((2 * a0 + 2) / 3)) / 4 - (2 * a0 + 3 * ((2 * a0 + 2) / 3) + 2) / 4 - (2 * a0 + (2 * a0 + 3 * ((2 * a0 + 2) / 3) + 3) / 4) % 3 + 2 == 0` (a0 in 0..15)
+- 35,295 us, level 1, branch of a select/comparison, told `neither`: `3 * a0 + (3 * a0 + 3 * (a0 / 3)) / 4 + 3 * (a0 / 3) / 4 + (2 * a0 + (3 * a0 + 3 * (a0 / 3) + 1) / 4 + 1) % 3 == 17 * (a0 / 3) + a0 / 6 - 10` (a0 in 0..15)
+- 13,757 us, level 3, repeated work, told `nowhere`: `(a0 != _again_a0 || a2 != _again_a2 || a5 != _again_a5) && a5 == _again_a5 && a2 % 4 + 1 == _again_a2 % 4 + 1 && a2 / 4 + 2 * a0 == _again_a2 / 4 + 2 * _again_a0 && 2 * (a2 % 4) + 2 == 2 * (_again_a2 % 4) + 2 && 2 * ((0 == a2 % 4 ? 0 : a2 / 4 + 2 * a0) / 2) + a2 % 2 == 2 * ((0 == _again_a2 % 4 ? 0 : _again_a2 / 4 + 2 * _again_a0) / 2) + _again_a2 % 2 && a5 == _again_a5 && (0 == a5 ? a2 / 4 + 2 * a0 : 0) / 2 == (0 ==
+
+Typical questions, by how often they are asked:
+
+- level 1, 12,523 calls, polyhedron, told `somewhere`: `(((1 * a0) + 0) == 0)` (no ranges told)
+- level 1, 5,074 calls, polyhedron, told `somewhere`: `` (no ranges told)
+- level 1, 4,894 calls, polyhedron, told `somewhere`: `(((-1 * a6) + 1) >= 0)` (no ranges told)
+- level 1, 4,756 calls, branch of a select/comparison, told `neither`: `0 == _c2` (_c2 in 0..2)
+- level 1, 4,572 calls, branch of a select/comparison, told `neither`: `0 == a2` (a2 in 0..3)
+- level 1, 30 calls, branch of a select/comparison, told `neither`: `0 == (a0 / 3 + 1) % 2` (a0 in 0..15)
+- level 1, 16 calls, branch of a select, told `everywhere`: `true | 2 == (a0 + 1) % 3` (a0 in 0..5)
+- level 1, 8 calls, choice, told `neither`: `0 == a0_a1 % 4 ? 0 == -1 + 1 * (a0_a1 % 4) : 1` (a0_a1 in 0..8)
+- level 1, 6 calls, branch of a select, told `everywhere`: `true | 1 <= a0` (a0 in 0..3)
+- level 1, 4 calls, branch of a select, told `everywhere`: `true | (3 * a0 + 3 * (a0 / 3)) / 4 + 5 * (a0 % 3) < (2 * a0 + a0 / 6 + 3 * (a0 / 3) / 4) / 3 + 4 * (a0 / 12) + 5` (a0 in 0..15)
+- level 1, 2 calls, least or greatest, told `neither`: `1 + a0_a1 % 3 <= a0_a1 / 3` (a0_a1 in 0..12)
+- level 2, 462 calls, branch of a select/tests joined, told `neither`: `a2 < 2 || a4 < 2` (a2 in 0..4; a4 in 0..3)
+- level 2, 417 calls, tests joined, told `neither`: `1 == a0 || 1 != a1` (a0 in 0..2; a1 in 0..2)
+- level 2, 390 calls, tests joined, told `neither`: `1 == a2 % 2 || 1 != a0__e21` (a0__e21 in 0..2; a2 in 0..4)
+- level 2, 350 calls, tests joined, told `neither`: `1 == (a2 + 1) % 2 || 1 != a0` (a0 in 1..6; a2 in 0..2)
+- level 2, 345 calls, choice, told `neither`: `1 == a1 || 1 != a2 || a2 == 0` (a1 in 0..2; a2 in 0..2)
+- level 2, 66 calls, choice, told `neither`: `1 == a0_d1 || 1 != a1 || a1 == 0` (a0_d1 in 0..2; a1 in 0..4)
+- level 2, 32 calls, choice, told `neither`: `0 == 2 * a0_d0 ? 0 == p0 : 1` (a0_d0 in 0..3; p0 in 0..6)
+- level 2, 18 calls, choice, told `neither`: `1 == (_k1 + 1) % 2 || 1 != _k2 + 1 ? _k2 + 1 == 0 : 1` (_k1 in 0..4; _k2 in 0..5)
+- level 2, 12 calls, choice, told `neither`: `0 == 2 * a3_d0 || 0 == a2_d0` (a2_d0 in 0..6; a3_d0 in 0..3)
+- level 2, 7 calls, choice, told `neither`: `0 == a2 || (4 * a0_d0 + a0_d1) / 4 == 0` (a0_d0 in 0..4; a0_d1 in 0..4; a2 in 0..3)
+- level 2, 4 calls, choice, told `neither`: `0 == _c1 || 0 == (2 * _c0_d0 + _c0_d1) / 2` (_c0_d0 in 0..6; _c0_d1 in 0..2; _c1 in 0..4)
+- level 3, 1,626 calls, polyhedron, told `somewhere`: `(((1 * a0) + ((-1 * t000__e0) + 0)) == 0)` (no ranges told)
+- level 3, 1,605 calls, repeated work, told `nowhere`: `a5 != _again_a5 && a5 == _again_a5 && a5 == _again_a5` (_again_a5 in 0..3; a5 in 0..3)
+- level 3, 1,358 calls, polyhedron, told `somewhere`: `(((1 * _rest) + ((-1 * a2) + -1)) >= 0)` (no ranges told)
+- level 3, 1,150 calls, repeated work, told `nowhere`: `a5 != _again_a5 && a5 == _again_a5 && a5 == _again_a5 && a5 == _again_a5` (_again_a5 in 0..3; a5 in 0..3)
+- level 3, 969 calls, branch of a select/comparison, told `neither`: `0 == 2 * p1 + p2` (p1 in 0..2; p2 in 0..2)
+- level 3, 22 calls, polyhedron, told `somewhere`: `(((1 * a1) + ((-2 * t000__e0) + ((1 * t001__e0) + ((-2 * t002__e0) + -1)))) >= 0)` (no ranges told)
+- level 3, 12 calls, branch of a select, told `everywhere`: `true | a0 + 1 == a3` (a0 in 0..2; a2 in 0..2; a3 in 0..2, a3 < (a2 + 1))
+- level 3, 6 calls, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1 || a3 != _again_a3) && 2 * ((0 == a1 ? 0 : a0) / 2) + a1 == 2 * ((0 == _again_a1 ? 0 : _again_a0) / 2) + _again_a1 && a3 == _again_a3` (_again_a0 in 0..6; _again_a1 in 0..2; _again_a3 in 1..4; a0 in 0..6; a1 in 0..2; a3 in 1..4)
+- level 3, 4 calls, branch of a select, told `everywhere`: `true | -1 + a0 / 2 == a1` (a0 in 0..4; a1 in 0..3)
+- level 3, 3 calls, repeated work, told `nowhere`: `(a5 != _again_a5 || a6 != _again_a6) && a6 + 1 == _again_a6 + 1 && -a6 + 5 == -_again_a6 + 5 && 2 * a5 + 2 == 2 * _again_a5 + 2 && a5 - 1 == _again_a5 - 1 && 2 * a5 + 2 == 2 * _again_a5 + 2` (_again_a5 in 1..4; _again_a6 in 0..4; a5 in 1..4; a6 in 0..4)
+- level 3, 2 calls, polyhedron, told `somewhere`: `(((-6 * a0) + ((-3 * a1) + ((4 * t000__e0) + -1))) >= 0)` (no ranges told)
+- level outside, 4,159 calls, branch of a select/comparison, told `none`: `0 == p3`
+- level outside, 1,214 calls, branch of a select/comparison, told `none`: `a4 < 2`
+- level outside, 1,097 calls, comparison, told `none`: `1 == a4`
+- level outside, 828 calls, branch of a select/comparison, told `none`: `in0 < 0.0`
+- level outside, 771 calls, branch of a select, told `everywhere`: `true | 0 == p0`
+- level outside, 30 calls, tests joined, told `none`: `1 == (p1 + 1) % 2 || 1 != p0`
+- level outside, 18 calls, branch of a select/comparison, told `none`: `p1 + (2 * p1 / 3 + p0 + 1) % 2 < 2`
+- level outside, 12 calls, choice, told `neither`: `0 == a1 ? a0_d0_a0_d1_d0 == 0 : 1` (a0_d0_a0_d1_d0 in 0..3)
+- level outside, 6 calls, choice, told `neither`: `0 == a2 ? 0 + 1 * a0_d0_a0_d1 == 0 : 1` (a0_d0_a0_d1 in 0..4)
+- level outside, 6 calls, branch of a select, told `everywhere`: `true | 4 * p0 + 4 * p1 + 3 * p1 / 4 < 2 * (3 * p0 / 4) + 22`
+- level outside, 4 calls, branch of a select, told `everywhere`: `true | p0 + 2 * p0 % 3 + 2 * (2 * p1 / 3) < 2 * ((p1 + 1) / 3) + 3`
+
+# The three tests together
+
+Asked and not answered when the process was stopped, in no table: 0
+
+
+
+| level | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 2,730 | 25.1% | 158,630 | 46.3% | 54,760 | 1449.48 | 35.5% |
+| 2 | 812 | 7.5% | 27,478 | 8.0% | 4,913 | 183.59 | 4.5% |
+| 3 | 5,943 | 54.6% | 109,175 | 31.8% | 43,604 | 2360.67 | 57.8% |
+| outside | 1,396 | 12.8% | 47,611 | 13.9% | 6,579 | 92.42 | 2.3% |
+| all | 10,881 |  | 342,894 |  | 109,856 | 4086.17 |  |
+
+Who asked:
+
+| asker | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| branch of a select | 3,903 | 35.9% | 50,098 | 14.6% | 5,978 | 758.11 | 18.6% |
+| choice | 2,584 | 23.7% | 76,611 | 22.3% | 13,770 | 438.03 | 10.7% |
+| comparison | 2,440 | 22.4% | 97,271 | 28.4% | 10,626 | 1679.55 | 41.1% |
+| least or greatest | 601 | 5.5% | 22,949 | 6.7% | 2,572 | 89.16 | 2.2% |
+| polyhedron | 717 | 6.6% | 65,574 | 19.1% | 65,574 | 80.93 | 2.0% |
+| repeated work | 2,210 | 20.3% | 20,242 | 5.9% | 10,110 | 1005.54 | 24.6% |
+| solver's check | 2 | 0.0% | 2 | 0.0% | 2 | 0.23 | 0.0% |
+| tests joined | 239 | 2.2% | 10,147 | 3.0% | 1,224 | 34.62 | 0.8% |
+| all | 10,881 |  | 342,894 |  | 109,856 | 4086.17 |  |
+
+Who asked, by level:
+
+| asker, level | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| branch of a select, 1 | 1,374 | 12.6% | 23,156 | 6.8% | 2,621 | 241.66 | 5.9% |
+| branch of a select, 2 | 28 | 0.3% | 708 | 0.2% | 47 | 1.16 | 0.0% |
+| branch of a select, 3 | 1,872 | 17.2% | 15,259 | 4.5% | 2,189 | 506.88 | 12.4% |
+| branch of a select, outside | 629 | 5.8% | 10,975 | 3.2% | 1,121 | 8.42 | 0.2% |
+| choice, 1 | 826 | 7.6% | 31,492 | 9.2% | 4,800 | 126.36 | 3.1% |
+| choice, 2 | 720 | 6.6% | 21,926 | 6.4% | 4,154 | 168.32 | 4.1% |
+| choice, 3 | 434 | 4.0% | 10,155 | 3.0% | 1,802 | 88.50 | 2.2% |
+| choice, outside | 604 | 5.6% | 13,038 | 3.8% | 3,014 | 54.85 | 1.3% |
+| comparison, 1 | 1,048 | 9.6% | 57,911 | 16.9% | 6,217 | 1028.76 | 25.2% |
+| comparison, 3 | 991 | 9.1% | 18,288 | 5.3% | 2,356 | 628.44 | 15.4% |
+| comparison, outside | 401 | 3.7% | 21,072 | 6.1% | 2,053 | 22.35 | 0.5% |
+| least or greatest, 1 | 95 | 0.9% | 5,161 | 1.5% | 652 | 10.35 | 0.3% |
+| least or greatest, 3 | 506 | 4.7% | 17,788 | 5.2% | 1,920 | 78.81 | 1.9% |
+| polyhedron, 1 | 22 | 0.2% | 40,372 | 11.8% | 40,372 | 39.81 | 1.0% |
+| polyhedron, 2 | 7 | 0.1% | 233 | 0.1% | 233 | 0.27 | 0.0% |
+| polyhedron, 3 | 688 | 6.3% | 24,969 | 7.3% | 24,969 | 40.85 | 1.0% |
+| repeated work, 3 | 2,210 | 20.3% | 20,242 | 5.9% | 10,110 | 1005.54 | 24.6% |
+| solver's check, 1 | 1 | 0.0% | 1 | 0.0% | 1 | 0.09 | 0.0% |
+| solver's check, 2 | 1 | 0.0% | 1 | 0.0% | 1 | 0.13 | 0.0% |
+| tests joined, 1 | 16 | 0.1% | 537 | 0.2% | 97 | 2.45 | 0.1% |
+| tests joined, 2 | 70 | 0.6% | 4,610 | 1.3% | 478 | 13.72 | 0.3% |
+| tests joined, 3 | 83 | 0.8% | 2,474 | 0.7% | 258 | 11.65 | 0.3% |
+| tests joined, outside | 70 | 0.6% | 2,526 | 0.7% | 391 | 6.81 | 0.2% |
+| all | 10,881 |  | 342,894 |  | 109,856 | 4086.17 |  |
+
+Asked inside an exact range:
+
+| inside | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| False | 10,219 | 93.9% | 312,901 | 91.3% | 103,662 | 3937.72 | 96.4% |
+| True | 1,333 | 12.3% | 29,993 | 8.7% | 6,194 | 148.44 | 3.6% |
+| all | 10,881 |  | 342,894 |  | 109,856 | 4086.17 |  |
+
+Level 3, by kind:
+
+| kind | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| none; a range follows a coordinate | 51 | 0.5% | 548 | 0.5% | 129 | 3.99 | 0.2% |
+| plain sums | 2,248 | 20.7% | 72,024 | 66.0% | 33,892 | 351.13 | 14.9% |
+| plain sums; a range follows a coordinate | 193 | 1.8% | 2,817 | 2.6% | 611 | 40.80 | 1.7% |
+| with a choice | 95 | 0.9% | 433 | 0.4% | 262 | 52.80 | 2.2% |
+| with a choice, a least or greatest | 6 | 0.1% | 6 | 0.0% | 6 | 0.30 | 0.0% |
+| with a choice, a least or greatest, a quotient; a range follows a coordinate | 3 | 0.0% | 3 | 0.0% | 3 | 0.24 | 0.0% |
+| with a choice, a least or greatest; a range follows a coordinate | 2 | 0.0% | 6 | 0.0% | 2 | 0.77 | 0.0% |
+| with a choice, a quotient | 55 | 0.5% | 213 | 0.2% | 157 | 41.28 | 1.7% |
+| with a choice, a quotient, a remainder | 129 | 1.2% | 479 | 0.4% | 365 | 294.91 | 12.5% |
+| with a choice, a quotient, a remainder; a range follows a coordinate | 5 | 0.0% | 23 | 0.0% | 14 | 7.45 | 0.3% |
+| with a choice, a quotient; a range follows a coordinate | 4 | 0.0% | 5 | 0.0% | 5 | 1.78 | 0.1% |
+| with a choice, a remainder | 41 | 0.4% | 164 | 0.2% | 106 | 23.49 | 1.0% |
+| with a choice; a range follows a coordinate | 10 | 0.1% | 11 | 0.0% | 10 | 7.70 | 0.3% |
+| with a least or greatest | 104 | 1.0% | 1,617 | 1.5% | 261 | 13.45 | 0.6% |
+| with a least or greatest, a quotient | 234 | 2.2% | 2,544 | 2.3% | 460 | 823.78 | 34.9% |
+| with a least or greatest, a quotient, a remainder | 60 | 0.6% | 610 | 0.6% | 128 | 45.47 | 1.9% |
+| with a least or greatest, a quotient; a range follows a coordinate | 5 | 0.0% | 14 | 0.0% | 10 | 1.77 | 0.1% |
+| with a least or greatest, a remainder | 6 | 0.1% | 57 | 0.1% | 17 | 1.72 | 0.1% |
+| with a least or greatest; a range follows a coordinate | 8 | 0.1% | 18 | 0.0% | 14 | 1.57 | 0.1% |
+| with a quotient | 1,243 | 11.4% | 13,338 | 12.2% | 2,803 | 221.52 | 9.4% |
+| with a quotient, a remainder | 1,056 | 9.7% | 7,493 | 6.9% | 2,881 | 302.64 | 12.8% |
+| with a quotient, a remainder; a range follows a coordinate | 15 | 0.1% | 83 | 0.1% | 64 | 34.76 | 1.5% |
+| with a quotient; a range follows a coordinate | 50 | 0.5% | 888 | 0.8% | 134 | 10.20 | 0.4% |
+| with a remainder | 298 | 2.7% | 5,553 | 5.1% | 1,208 | 72.25 | 3.1% |
+| with a remainder; a range follows a coordinate | 22 | 0.2% | 228 | 0.2% | 62 | 4.90 | 0.2% |
+
+Level 3, by kind, in four:
+
+| kind | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| a range follows a coordinate | 368 | 3.4% | 4,644 | 4.3% | 1,058 | 115.93 | 4.9% |
+| plain sums | 2,248 | 20.7% | 72,024 | 66.0% | 33,892 | 351.13 | 14.9% |
+| with a choice, a least or a greatest | 730 | 6.7% | 6,123 | 5.6% | 1,762 | 1297.20 | 55.0% |
+| with a quotient or a remainder | 2,597 | 23.9% | 26,384 | 24.2% | 6,892 | 596.42 | 25.3% |
+
+Repeated work, by the loops its arguments read (each stands twice in the question):
+
+| loops | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 950 | 8.7% | 13,906 | 68.7% | 5,588 | 242.97 | 24.2% |
+| 2 | 851 | 7.8% | 4,554 | 22.5% | 3,167 | 381.42 | 37.9% |
+| 3 | 341 | 3.1% | 1,466 | 7.2% | 1,090 | 305.47 | 30.4% |
+| 4 | 65 | 0.6% | 296 | 1.5% | 250 | 72.08 | 7.2% |
+| 5 | 3 | 0.0% | 20 | 0.1% | 15 | 3.59 | 0.4% |
+
+Repeated work, by the level of its arguments, each alone at one trip (the highest):
+
+| level | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1,563 | 14.4% | 17,309 | 85.5% | 8,125 | 530.82 | 52.8% |
+| 2 | 401 | 3.7% | 1,876 | 9.3% | 1,242 | 341.84 | 34.0% |
+| 3 | 63 | 0.6% | 211 | 1.0% | 168 | 35.73 | 3.6% |
+| a range follows a coordinate | 183 | 1.7% | 846 | 4.2% | 575 | 97.14 | 9.7% |
+
+Level 3, by asker and kind:
+
+| asker, kind | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| branch of a select: none; a range follows a coordinate | 2 | 0.0% | 56 | 0.1% | 8 | 0.18 | 0.0% |
+| branch of a select: plain sums | 331 | 3.0% | 6,147 | 5.6% | 865 | 20.56 | 0.9% |
+| branch of a select: plain sums; a range follows a coordinate | 38 | 0.3% | 622 | 0.6% | 72 | 2.66 | 0.1% |
+| branch of a select: with a least or greatest | 40 | 0.4% | 288 | 0.3% | 48 | 2.16 | 0.1% |
+| branch of a select: with a least or greatest, a quotient | 204 | 1.9% | 1,224 | 1.1% | 204 | 396.34 | 16.8% |
+| branch of a select: with a least or greatest, a quotient, a remainder | 48 | 0.4% | 288 | 0.3% | 48 | 13.32 | 0.6% |
+| branch of a select: with a least or greatest, a remainder | 4 | 0.0% | 24 | 0.0% | 4 | 0.17 | 0.0% |
+| branch of a select: with a quotient | 647 | 5.9% | 3,160 | 2.9% | 485 | 28.73 | 1.2% |
+| branch of a select: with a quotient, a remainder | 442 | 4.1% | 1,960 | 1.8% | 305 | 37.62 | 1.6% |
+| branch of a select: with a quotient; a range follows a coordinate | 22 | 0.2% | 332 | 0.3% | 29 | 0.93 | 0.0% |
+| branch of a select: with a remainder | 84 | 0.8% | 1,062 | 1.0% | 108 | 3.81 | 0.2% |
+| branch of a select: with a remainder; a range follows a coordinate | 10 | 0.1% | 96 | 0.1% | 13 | 0.41 | 0.0% |
+| choice: none; a range follows a coordinate | 27 | 0.2% | 202 | 0.2% | 61 | 2.03 | 0.1% |
+| choice: plain sums | 244 | 2.2% | 7,675 | 7.0% | 1,109 | 49.30 | 2.1% |
+| choice: plain sums; a range follows a coordinate | 31 | 0.3% | 322 | 0.3% | 56 | 2.87 | 0.1% |
+| choice: with a choice; a range follows a coordinate | 1 | 0.0% | 1 | 0.0% | 1 | 0.05 | 0.0% |
+| choice: with a least or greatest | 16 | 0.1% | 96 | 0.1% | 22 | 1.68 | 0.1% |
+| choice: with a least or greatest, a quotient | 2 | 0.0% | 12 | 0.0% | 2 | 0.13 | 0.0% |
+| choice: with a quotient | 37 | 0.3% | 287 | 0.3% | 99 | 10.16 | 0.4% |
+| choice: with a quotient; a range follows a coordinate | 6 | 0.1% | 48 | 0.0% | 10 | 0.44 | 0.0% |
+| choice: with a remainder | 70 | 0.6% | 1,512 | 1.4% | 442 | 21.83 | 0.9% |
+| comparison: none; a range follows a coordinate | 16 | 0.1% | 152 | 0.1% | 46 | 1.36 | 0.1% |
+| comparison: plain sums | 127 | 1.2% | 7,737 | 7.1% | 699 | 21.87 | 0.9% |
+| comparison: plain sums; a range follows a coordinate | 16 | 0.1% | 474 | 0.4% | 50 | 1.97 | 0.1% |
+| comparison: with a least or greatest | 22 | 0.2% | 308 | 0.3% | 51 | 3.37 | 0.1% |
+| comparison: with a least or greatest, a quotient | 104 | 1.0% | 1,244 | 1.1% | 206 | 422.04 | 17.9% |
+| comparison: with a least or greatest, a quotient, a remainder | 24 | 0.2% | 288 | 0.3% | 48 | 29.42 | 1.2% |
+| comparison: with a least or greatest, a remainder | 2 | 0.0% | 24 | 0.0% | 4 | 0.38 | 0.0% |
+| comparison: with a quotient | 376 | 3.5% | 3,681 | 3.4% | 669 | 63.14 | 2.7% |
+| comparison: with a quotient, a remainder | 233 | 2.1% | 1,879 | 1.7% | 356 | 73.19 | 3.1% |
+| comparison: with a quotient; a range follows a coordinate | 11 | 0.1% | 371 | 0.3% | 33 | 1.78 | 0.1% |
+| comparison: with a remainder | 55 | 0.5% | 2,034 | 1.9% | 181 | 9.38 | 0.4% |
+| comparison: with a remainder; a range follows a coordinate | 5 | 0.0% | 96 | 0.1% | 13 | 0.55 | 0.0% |
+| least or greatest: none; a range follows a coordinate | 4 | 0.0% | 134 | 0.1% | 10 | 0.33 | 0.0% |
+| least or greatest: plain sums | 237 | 2.2% | 11,674 | 10.7% | 1,284 | 36.23 | 1.5% |
+| least or greatest: plain sums; a range follows a coordinate | 16 | 0.1% | 666 | 0.6% | 60 | 2.36 | 0.1% |
+| least or greatest: with a choice | 2 | 0.0% | 108 | 0.1% | 12 | 0.59 | 0.0% |
+| least or greatest: with a least or greatest | 16 | 0.1% | 780 | 0.7% | 56 | 2.04 | 0.1% |
+| least or greatest: with a quotient | 207 | 1.9% | 3,990 | 3.7% | 450 | 31.79 | 1.3% |
+| least or greatest: with a quotient, a remainder | 17 | 0.2% | 290 | 0.3% | 34 | 4.65 | 0.2% |
+| least or greatest: with a remainder | 7 | 0.1% | 146 | 0.1% | 14 | 0.81 | 0.0% |
+| polyhedron: plain sums | 688 | 6.3% | 24,969 | 22.9% | 24,969 | 40.85 | 1.7% |
+| repeated work: plain sums | 660 | 6.1% | 12,196 | 11.2% | 4,804 | 175.55 | 7.4% |
+| repeated work: plain sums; a range follows a coordinate | 100 | 0.9% | 573 | 0.5% | 363 | 30.44 | 1.3% |
+| repeated work: with a choice | 93 | 0.9% | 325 | 0.3% | 250 | 52.21 | 2.2% |
+| repeated work: with a choice, a least or greatest | 6 | 0.1% | 6 | 0.0% | 6 | 0.30 | 0.0% |
+| repeated work: with a choice, a least or greatest, a quotient; a range follows a coordinate | 3 | 0.0% | 3 | 0.0% | 3 | 0.24 | 0.0% |
+| repeated work: with a choice, a least or greatest; a range follows a coordinate | 2 | 0.0% | 6 | 0.0% | 2 | 0.77 | 0.0% |
+| repeated work: with a choice, a quotient | 55 | 0.5% | 213 | 0.2% | 157 | 41.28 | 1.7% |
+| repeated work: with a choice, a quotient, a remainder | 129 | 1.2% | 479 | 0.4% | 365 | 294.91 | 12.5% |
+| repeated work: with a choice, a quotient, a remainder; a range follows a coordinate | 5 | 0.0% | 23 | 0.0% | 14 | 7.45 | 0.3% |
+| repeated work: with a choice, a quotient; a range follows a coordinate | 4 | 0.0% | 5 | 0.0% | 5 | 1.78 | 0.1% |
+| repeated work: with a choice, a remainder | 41 | 0.4% | 164 | 0.2% | 106 | 23.49 | 1.0% |
+| repeated work: with a choice; a range follows a coordinate | 9 | 0.1% | 10 | 0.0% | 9 | 7.65 | 0.3% |
+| repeated work: with a least or greatest | 26 | 0.2% | 85 | 0.1% | 74 | 3.52 | 0.1% |
+| repeated work: with a least or greatest, a quotient | 26 | 0.2% | 64 | 0.1% | 48 | 5.26 | 0.2% |
+| repeated work: with a least or greatest, a quotient, a remainder | 12 | 0.1% | 34 | 0.0% | 32 | 2.73 | 0.1% |
+| repeated work: with a least or greatest, a quotient; a range follows a coordinate | 5 | 0.0% | 14 | 0.0% | 10 | 1.77 | 0.1% |
+| repeated work: with a least or greatest, a remainder | 2 | 0.0% | 9 | 0.0% | 9 | 1.16 | 0.0% |
+| repeated work: with a least or greatest; a range follows a coordinate | 8 | 0.1% | 18 | 0.0% | 14 | 1.57 | 0.1% |
+| repeated work: with a quotient | 276 | 2.5% | 1,966 | 1.8% | 1,066 | 85.96 | 3.6% |
+| repeated work: with a quotient, a remainder | 578 | 5.3% | 3,128 | 2.9% | 2,161 | 185.84 | 7.9% |
+| repeated work: with a quotient, a remainder; a range follows a coordinate | 15 | 0.1% | 83 | 0.1% | 64 | 34.76 | 1.5% |
+| repeated work: with a quotient; a range follows a coordinate | 20 | 0.2% | 75 | 0.1% | 55 | 6.76 | 0.3% |
+| repeated work: with a remainder | 123 | 1.1% | 727 | 0.7% | 457 | 36.17 | 1.5% |
+| repeated work: with a remainder; a range follows a coordinate | 12 | 0.1% | 36 | 0.0% | 36 | 3.94 | 0.2% |
+| tests joined: none; a range follows a coordinate | 2 | 0.0% | 4 | 0.0% | 4 | 0.09 | 0.0% |
+| tests joined: plain sums | 46 | 0.4% | 1,626 | 1.5% | 162 | 6.76 | 0.3% |
+| tests joined: plain sums; a range follows a coordinate | 3 | 0.0% | 160 | 0.1% | 10 | 0.49 | 0.0% |
+| tests joined: with a least or greatest | 4 | 0.0% | 60 | 0.1% | 10 | 0.68 | 0.0% |
+| tests joined: with a quotient | 18 | 0.2% | 254 | 0.2% | 34 | 1.74 | 0.1% |
+| tests joined: with a quotient, a remainder | 7 | 0.1% | 236 | 0.2% | 25 | 1.34 | 0.1% |
+| tests joined: with a quotient; a range follows a coordinate | 2 | 0.0% | 62 | 0.1% | 7 | 0.30 | 0.0% |
+| tests joined: with a remainder | 1 | 0.0% | 72 | 0.1% | 6 | 0.25 | 0.0% |
+
+Level 3, by the most coordinates one comparison reads:
+
+| coordinates | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 2 | 4,189 | 38.5% | 91,541 | 83.8% | 35,337 | 1012.13 | 42.9% |
+| 3 | 964 | 8.9% | 12,967 | 11.9% | 4,731 | 945.74 | 40.1% |
+| 4 | 664 | 6.1% | 3,958 | 3.6% | 2,849 | 272.97 | 11.6% |
+| 5 | 69 | 0.6% | 440 | 0.4% | 440 | 1.22 | 0.1% |
+| 6 | 45 | 0.4% | 229 | 0.2% | 207 | 128.49 | 5.4% |
+| 7 | 7 | 0.1% | 25 | 0.0% | 25 | 0.08 | 0.0% |
+| 8 | 5 | 0.0% | 15 | 0.0% | 15 | 0.05 | 0.0% |
+
+Level 3 whose half `everywhere` is of level 2:
+
+|  | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| an equality, both asked | 456 | 4.2% | 12,965 | 100.0% | 1,252 | 107.44 | 100.0% |
+
+Level 2, an equality of sums over several coordinates:
+
+|  | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| choice | 370 | 3.4% | 6,586 | 100.0% | 1,872 | 90.47 | 99.9% |
+| solver's check | 1 | 0.0% | 1 | 0.0% | 1 | 0.13 | 0.1% |
+
+Outside, by why:
+
+| why | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| a bound that is no growing sum of sizes and a name with no range | 6 | 0.1% | 66 | 0.1% | 9 | 0.23 | 0.2% |
+| a cast or another expression that is not read and a name with no range | 9 | 0.1% | 1,689 | 3.5% | 162 | 1.16 | 1.3% |
+| a cast or another expression that is not read and a name with no range and no whole number or no test | 2 | 0.0% | 228 | 0.5% | 32 | 0.23 | 0.2% |
+| a name with no range | 1,373 | 12.6% | 45,104 | 94.7% | 6,308 | 90.20 | 97.6% |
+| a name with no range and a product of two coordinates | 2 | 0.0% | 6 | 0.0% | 2 | 0.01 | 0.0% |
+| a name with no range and no whole number or no test | 2 | 0.0% | 516 | 1.1% | 64 | 0.59 | 0.6% |
+| no whole number or no test | 2 | 0.0% | 2 | 0.0% | 2 | 0.00 | 0.0% |
+
+A named size or its stand-in is read:
+
+| level, sized | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1, a named size | 4 | 0.0% | 92 | 0.0% | 9 | 0.22 | 0.0% |
+| 1, numbers | 2,726 | 25.1% | 158,538 | 46.2% | 54,751 | 1449.26 | 35.5% |
+| 2, numbers | 812 | 7.5% | 27,478 | 8.0% | 4,913 | 183.59 | 4.5% |
+| 3, a named size | 3 | 0.0% | 40 | 0.0% | 3 | 0.18 | 0.0% |
+| 3, numbers | 5,940 | 54.6% | 109,135 | 31.8% | 43,601 | 2360.49 | 57.8% |
+| outside, a named size | 27 | 0.2% | 718 | 0.2% | 62 | 1.43 | 0.0% |
+| outside, numbers | 1,369 | 12.6% | 46,893 | 13.7% | 6,517 | 90.99 | 2.2% |
+| all | 10,881 |  | 342,894 |  | 109,856 | 4086.17 |  |
+
+What was told:
+
+| level, told | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1, everywhere | 724 | 6.7% | 12,017 | 3.5% | 2,423 | 233.98 | 5.7% |
+| 1, neither | 1,969 | 18.1% | 106,026 | 30.9% | 11,808 | 1174.56 | 28.7% |
+| 1, nowhere | 15 | 0.1% | 215 | 0.1% | 157 | 1.13 | 0.0% |
+| 1, somewhere | 22 | 0.2% | 40,372 | 11.8% | 40,372 | 39.81 | 1.0% |
+| 2, everywhere | 17 | 0.2% | 363 | 0.1% | 52 | 1.24 | 0.0% |
+| 2, neither | 788 | 7.2% | 26,882 | 7.8% | 4,628 | 182.08 | 4.5% |
+| 2, somewhere | 7 | 0.1% | 233 | 0.1% | 233 | 0.27 | 0.0% |
+| 3, everywhere | 956 | 8.8% | 7,657 | 2.2% | 1,915 | 494.35 | 12.1% |
+| 3, neither | 2,692 | 24.7% | 59,782 | 17.4% | 8,917 | 1388.17 | 34.0% |
+| 3, nowhere | 1,607 | 14.8% | 16,767 | 4.9% | 7,803 | 437.31 | 10.7% |
+| 3, somewhere | 688 | 6.3% | 24,969 | 7.3% | 24,969 | 40.85 | 1.0% |
+| outside, everywhere | 314 | 2.9% | 5,339 | 1.6% | 1,056 | 5.86 | 0.1% |
+| outside, neither | 367 | 3.4% | 6,344 | 1.9% | 1,820 | 44.39 | 1.1% |
+| outside, none | 715 | 6.6% | 35,928 | 10.5% | 3,703 | 42.18 | 1.0% |
+| all | 10,881 |  | 342,894 |  | 109,856 | 4086.17 |  |
+
+Counted beside the decision:
+
+| what | times | ms |
+|---|---:|---:|
+| choice: its test is a number | 13,430 | 0.00 |
+| comparison: `!=` read as `==` first | 6,426 | 0.00 |
+| comparison: asked, `!=` | 6,230 | 0.00 |
+| comparison: asked, every other | 91,041 | 0.00 |
+| comparison: decided by the ranges | 10,693 | 0.00 |
+| comparison: holds at some and fails at others, by the ranges | 27,138 | 0.00 |
+| comparison: rewritten, not asked | 2,459 | 0.00 |
+| comparison: two numbers | 6,903 | 0.00 |
+| exact range | 44,867 | 379.64 |
+| exact range: computed | 10,989 | 0.00 |
+| least or greatest: by the ranges | 764 | 0.00 |
+
+Held to the values:
+
+| level | tried at | questions | held | left out | contradicted | points | ms by values | ms of the decision | slower by values |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | every point | 2,730 | 2,702 | 28 | 0 | 20,357 | 3.07 | 830.28 | 2 |
+| 1 | to the bound | 2,730 | 2,730 | 0 | 0 | 43,805 | 73.90 | 830.57 | 32 |
+| 2 | every point | 441 | 430 | 11 | 0 | 4,922 | 0.37 | 10.92 | 3 |
+| 2 | to the bound | 441 | 441 | 0 | 0 | 6,362 | 1.08 | 11.07 | 9 |
+| 2, an equality | every point | 371 | 363 | 8 | 0 | 2,851 | 0.33 | 14.67 | 0 |
+| 2, an equality | to the bound | 371 | 371 | 0 | 0 | 199,419 | 7.19 | 15.09 | 4 |
+| 3 | every point | 5,943 | 5,141 | 802 | 0 | 2,963,963 | 255.57 | 879.79 | 344 |
+
+Contradicted: 0
+
+
+
+Left out at the bound: 0
+
+
+
+By values to the bound, the questions the values take most of:
+
+| questions | ms by values | ms of the decision |
+|---|---:|---:|
+| the first 10 | 66.99 | 0.46 |
+| the first 100 | 70.17 | 167.77 |
+| the first 1,000 | 78.11 | 788.17 |
+| the first 3,542 | 82.17 | 856.73 |
+
+- 28,964 us by values, 57 us by the decision, level 1: `_c0 % 64 < 16 || _c0 / 4096 % 48 == 0` (_c0 in 0..196608)
+- 28,526 us by values, 54 us by the decision, level 1: `_c1 % 64 < 16 ? _c1 / 4096 % 48 == 0 : 1` (_c1 in 0..196608)
+- 1,634 us by values, 46 us by the decision, level 2, an equality: `a2 < 16 || (64 * a0_a1_d0 + a0_a1_d1) / 64 == 0` (a0_a1_d0 in 0..48; a0_a1_d1 in 0..64; a2 in 0..64)
+
+Over 0.1 s each: 3 questions, 847 ms in all, Counter({'with a least or greatest, a quotient': 2, 'none': 1})
+
+
+The slowest ten, each as first computed:
+
+- 181,412 us, level 3, branch of a select, told `everywhere`: `true | minimum(38, (3 * a0 + 3 * a1 + 2 * a2) / 4 + 28 * a1 + 9 * a2 - 1) < minimum(40, (a1 + 3 * a2) / 4 + 2 * a0 / 3 + 3 * a0 / 4 + a0 + 27 * a1 + 8 * a2) + 1` (a0 in 0..3; a1 in 0..2; a2 in 0..3)
+- 180,799 us, level 3, branch of a select/comparison, told `neither`: `minimum(38, (3 * a0 + 3 * a1 + 2 * a2) / 4 + 28 * a1 + 9 * a2 - 1) < minimum(40, (a1 + 3 * a2) / 4 + 2 * a0 / 3 + 3 * a0 / 4 + a0 + 27 * a1 + 8 * a2) + 1` (a0 in 0..3; a1 in 0..2; a2 in 0..3)
+- 121,119 us, level 1, branch of a select/comparison, told `neither`: `2 * a0 + a0 / 9 + a0 / 12 + 2 * a0 / 3 - 7 * (a0 / 3) - 2 * (a0 / 6) - (a0 / 3 + 3) % 4 + 1 < 0` (a0 in 0..15)
+- 95,009 us, level 1, branch of a select/comparison, told `neither`: `7 * (a0 / 3) + 2 * (a0 / 6) + (a0 / 3 + 3) % 4 < 2 * a0 + 2 * a0 / 3 + a0 / 9 + a0 / 12 + 2` (a0 in 0..15)
+- 94,965 us, level 1, branch of a select/comparison, told `neither`: `7 * (a0 / 3) + 2 * (a0 / 6) + (a0 / 3 + 3) % 4 < 2 * a0 + a0 / 9 + a0 / 12 + 2 * a0 / 3 + 2` (a0 in 0..15)
+- 92,805 us, level 1, branch of a select, told `everywhere`: `true | 2 * a0 + a0 / 9 + a0 / 12 + 2 * a0 / 3 - 7 * (a0 / 3) - 2 * (a0 / 6) - (a0 / 3 + 3) % 4 + 1 < 0` (a0 in 0..15)
+- 40,255 us, level 1, branch of a select/comparison, told `neither`: `3 * ((a0 + 3) / 6) + (28 * a0 + 15 * (a0 / 3) + 12) / 32 + a0 % 3 - 2 * ((2 * a0 + 1) / 3) == 0` (a0 in 0..15)
+- 36,451 us, level 1, comparison, told `neither`: `17 * ((2 * a0 + 2) / 3) + (5 * a0 + 2) / 6 - 12 * a0 - (a0 + 3 * ((2 * a0 + 2) / 3)) / 4 - (2 * a0 + 3 * ((2 * a0 + 2) / 3) + 2) / 4 - (2 * a0 + (2 * a0 + 3 * ((2 * a0 + 2) / 3) + 3) / 4) % 3 + 2 == 0` (a0 in 0..15)
+- 35,295 us, level 1, branch of a select/comparison, told `neither`: `3 * a0 + (3 * a0 + 3 * (a0 / 3)) / 4 + 3 * (a0 / 3) / 4 + (2 * a0 + (3 * a0 + 3 * (a0 / 3) + 1) / 4 + 1) % 3 == 17 * (a0 / 3) + a0 / 6 - 10` (a0 in 0..15)
+- 13,757 us, level 3, repeated work, told `nowhere`: `(a0 != _again_a0 || a2 != _again_a2 || a5 != _again_a5) && a5 == _again_a5 && a2 % 4 + 1 == _again_a2 % 4 + 1 && a2 / 4 + 2 * a0 == _again_a2 / 4 + 2 * _again_a0 && 2 * (a2 % 4) + 2 == 2 * (_again_a2 % 4) + 2 && 2 * ((0 == a2 % 4 ? 0 : a2 / 4 + 2 * a0) / 2) + a2 % 2 == 2 * ((0 == _again_a2 % 4 ? 0 : _again_a2 / 4 + 2 * _again_a0) / 2) + _again_a2 % 2 && a5 == _again_a5 && (0 == a5 ? a2 / 4 + 2 * a0 : 0) / 2 == (0 ==
+
+Typical questions, by how often they are asked:
+
+- level 1, 15,030 calls, polyhedron, told `somewhere`: `(((1 * a2__e0) + 0) == 0)` (no ranges told)
+- level 1, 7,851 calls, polyhedron, told `somewhere`: `(((-1 * _c1) + 1) >= 0)` (no ranges told)
+- level 1, 6,015 calls, branch of a select/comparison, told `neither`: `0 == a2` (a2 in 0..4)
+- level 1, 5,922 calls, polyhedron, told `somewhere`: `` (no ranges told)
+- level 1, 5,240 calls, branch of a select/comparison, told `neither`: `0 == a0` (a0 in 0..2)
+- level 1, 38 calls, comparison, told `neither`: `1 == a0 % 2` (a0 in 0..3)
+- level 1, 20 calls, least or greatest, told `neither`: `0 <= _k0 - 3` (_k0 in 0..16)
+- level 1, 10 calls, branch of a select, told `everywhere`: `true | 2 * a0 / 3 == 2 * (a0 / 3) + (a0 / 6 + 1) % 2` (a0 in 0..15)
+- level 1, 6 calls, choice, told `neither`: `a0 % 8 < 3 ? 0 == a0 % 8 - 3 : 1` (a0 in 0..64)
+- level 1, 4 calls, branch of a select, told `everywhere`: `true | (7 * a1 + 1) / 8 == a1 + (3 * a1 + 2 * (a1 / 2)) % 4` (a1 in 0..3)
+- level 1, 2 calls, branch of a select, told `everywhere`: `true | a0 + 2 * a0 / 3 - 7 * (a0 / 3) - (a0 + 1) / 3 + 5 < 0` (a0 in 0..15)
+- level 2, 462 calls, branch of a select/tests joined, told `neither`: `a2 < 2 || a4 < 2` (a2 in 0..4; a4 in 0..3)
+- level 2, 417 calls, tests joined, told `neither`: `1 == a0 || 1 != a1` (a0 in 0..2; a1 in 0..2)
+- level 2, 390 calls, tests joined, told `neither`: `1 == a2 % 2 || 1 != a0__e21` (a0__e21 in 0..2; a2 in 0..4)
+- level 2, 350 calls, tests joined, told `neither`: `1 == (a2 + 1) % 2 || 1 != a0` (a0 in 1..6; a2 in 0..2)
+- level 2, 345 calls, choice, told `neither`: `1 == a1 || 1 != a2 || a2 == 0` (a1 in 0..2; a2 in 0..2)
+- level 2, 60 calls, choice, told `neither`: `0 == a0 ? 0 == p1 + 1 : 1` (a0 in 0..3; p1 in 0..3)
+- level 2, 27 calls, choice, told `neither`: `1 == 1 - _c2 || 1 != -1 + _c1 - -1 ? -1 + _c1 - -1 == 0 : 1` (_c1 in 1..6; _c2 in 0..2)
+- level 2, 16 calls, choice, told `neither`: `a0_d1 < 3 || (9 * a0_d0 + a0_d1) % 9 == 0` (a0_d0 in 0..8; a0_d1 in 0..9)
+- level 2, 10 calls, polyhedron, told `somewhere`: `(((1 * a0) + -3) == 0) && (((-1 * a1) + 2) >= 0)` (no ranges told)
+- level 2, 6 calls, choice, told `neither`: `0 == _k1 || 0 == 2 * (0 + 1 * (_k1 - 0)) + (0 + 1 * (_k0 - 0)) - 2` (_k0 in 0..2; _k1 in 0..3)
+- level 2, 4 calls, choice, told `neither`: `0 == a3 ? 0 == a2_d0 : 1` (a2_d0 in 0..6; a3 in 0..6)
+- level 3, 6,347 calls, polyhedron, told `somewhere`: `(((-1 * a2) + ((-1 * a3) + 2)) >= 0)` (no ranges told)
+- level 3, 2,368 calls, polyhedron, told `somewhere`: `(((1 * _self) + ((-1 * a2) + 0)) == 0)` (no ranges told)
+- level 3, 1,614 calls, repeated work, told `nowhere`: `a0 != _again_a0 && a0 == _again_a0 && a0 == _again_a0` (_again_a0 in 0..3; a0 in 0..3)
+- level 3, 1,591 calls, polyhedron, told `somewhere`: `(((1 * a0) + ((-1 * a1) + -1)) >= 0)` (no ranges told)
+- level 3, 1,160 calls, repeated work, told `nowhere`: `a2 != _again_a2 && a2 == _again_a2 && a2 == _again_a2 && a2 == _again_a2` (_again_a2 in 0..3; a2 in 0..3)
+- level 3, 24 calls, branch of a select/comparison, told `neither`: `minimum(38, (3 * a0 + 3 * a1 + 2 * a2) / 4 + 28 * a1 + 9 * a2 - 1) < minimum(40, (a1 + 3 * a2) / 4 + 2 * a0 / 3 + 3 * a0 / 4 + a0 + 27 * a1 + 8 * a2) + 1` (a0 in 0..3; a1 in 0..2; a2 in 0..3)
+- level 3, 12 calls, branch of a select/comparison, told `neither`: `3 * a0 - 4 == 2 * a1` (a0 in 0..5; a1 in 0..3)
+- level 3, 6 calls, repeated work, told `neither`: `(a3 != _again_a3 || a4 != _again_a4 || a5 != _again_a5) && a4 == _again_a4 && a5 + 2 == _again_a5 + 2 && a3 / 4 == _again_a3 / 4` (_again_a3 in 0..16; _again_a4 in 0..2; _again_a5 in 0..2; a3 in 0..16; a4 in 0..2; a5 in 0..2)
+- level 3, 4 calls, repeated work, told `nowhere`: `a0 != _again_a0 && (0 == a0 ? 0 : a0 - 1) == (0 == _again_a0 ? 0 : _again_a0 - 1) && (a0 < 2 ? 0 : a0 - 2) == (_again_a0 < 2 ? 0 : _again_a0 - 2) && a0 + 2 == _again_a0 + 2 && a0 + 3 == _again_a0 + 3` (_again_a0 in 0..8; a0 in 0..8)
+- level 3, 3 calls, repeated work, told `nowhere`: `(a6 != _again_a6 || a7 != _again_a7 || a8 != _again_a8) && a7 == _again_a7 && a6 - 1 == _again_a6 - 1 && a6 == _again_a6 && a6 + 1 == _again_a6 + 1 && (1 == (a8 + 1) % 2 || 1 != a6 ? a6 : 0) == (1 == (_again_a8 + 1) % 2 || 1 != _again_a6 ? _again_a6 : 0) && a6 == _again_a6 && a8 + 2 == _again_a8 + 
+- level 3, 2 calls, branch of a select, told `everywhere`: `true | (2 * a0 + 2 * ((a0 + 1) / 4) + 1) / 3 - (a0 + 1) / 4 == a0 / 4 + 3 * a1 / 4` (a0 in 0..5; a1 in 0..3)
+- level outside, 4,836 calls, branch of a select/comparison, told `none`: `0 == p0`
+- level outside, 1,694 calls, branch of a select/comparison, told `none`: `p2 < 2`
+- level outside, 1,484 calls, branch of a select/comparison, told `none`: `p1 + a0 < 3` (a0 in 0..4)
+- level outside, 1,390 calls, branch of a select/comparison, told `none`: `1 == p0`
+- level outside, 900 calls, branch of a select, told `everywhere`: `true | 0 == p0`
+- level outside, 36 calls, tests joined, told `none`: `2 * a0 + a2_d0 <= a4 && a4 < 2 * a2_d1 + a2_d2 + 1` (a2_d0 in 0..2; a2_d1 in 0..2; a2_d2 in 0..2)
+- level outside, 18 calls, branch of a select/comparison, told `none`: `2 * p0 + 3 * p1 + (3 * p0 + 12 * p1 + 12) / 16 < 2`
+- level outside, 16 calls, choice, told `neither`: `0 == 1 - a1 ? a0 / 2 == 0 : 1` (a1 in 0..2)
+- level outside, 7 calls, choice, told `neither`: `0 == a4 || 2 * a0 + 1 * (a2_d0_a2_d1_a2_d2 / 4) == 0` (a0 in 0..3; a2_d0_a2_d1_a2_d2 in 0..8)
+- level outside, 6 calls, branch of a select, told `everywhere`: `true | 2 * p0 + 3 * p0 / 4 == (7 * p0 + 7 * p1 + 2) / 8`
+- level outside, 4 calls, branch of a select, told `everywhere`: `true | 3 * p0 / 4 + (4 * p0 + 7 * p1) / 8 < 3 * p0 + 2 * p1 - 5`
+
+# Ten programs of the RTX 5090's golden
+
+Asked and not answered when the process was stopped, in no table: 0
+
+
+
+| level | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 658 | 11.4% | 362,981 | 77.7% | 115,223 | 432.25 | 0.2% |
+| 2 | 213 | 3.7% | 5,235 | 1.1% | 400 | 22.49 | 0.0% |
+| 3 | 4,207 | 72.8% | 29,713 | 6.4% | 10,894 | 193751.82 | 99.7% |
+| outside | 704 | 12.2% | 69,048 | 14.8% | 1,533 | 47.23 | 0.0% |
+| all | 5,782 |  | 466,977 |  | 128,050 | 194253.79 |  |
+
+Who asked:
+
+| asker | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| branch of a select | 161 | 2.8% | 13,703 | 2.9% | 336 | 11.90 | 0.0% |
+| choice | 1,165 | 20.1% | 253,509 | 54.3% | 3,703 | 342.50 | 0.2% |
+| comparison | 280 | 4.8% | 57,428 | 12.3% | 963 | 57.01 | 0.0% |
+| polyhedron | 24 | 0.4% | 112,131 | 24.0% | 112,131 | 91.33 | 0.0% |
+| repeated work | 4,199 | 72.6% | 29,705 | 6.4% | 10,886 | 193750.17 | 99.7% |
+| tests joined | 14 | 0.2% | 501 | 0.1% | 31 | 0.88 | 0.0% |
+| all | 5,782 |  | 466,977 |  | 128,050 | 194253.79 |  |
+
+Who asked, by level:
+
+| asker, level | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| branch of a select, 1 | 120 | 2.1% | 12,596 | 2.7% | 298 | 10.46 | 0.0% |
+| branch of a select, 2 | 8 | 0.1% | 144 | 0.0% | 12 | 0.89 | 0.0% |
+| branch of a select, outside | 33 | 0.6% | 963 | 0.2% | 26 | 0.55 | 0.0% |
+| choice, 1 | 477 | 8.2% | 208,271 | 44.6% | 2,361 | 289.80 | 0.1% |
+| choice, 2 | 204 | 3.5% | 4,946 | 1.1% | 314 | 21.31 | 0.0% |
+| choice, 3 | 8 | 0.1% | 8 | 0.0% | 8 | 1.65 | 0.0% |
+| choice, outside | 476 | 8.2% | 40,284 | 8.6% | 1,020 | 29.75 | 0.0% |
+| comparison, 1 | 74 | 1.3% | 29,706 | 6.4% | 480 | 40.15 | 0.0% |
+| comparison, outside | 206 | 3.6% | 27,722 | 5.9% | 483 | 16.87 | 0.0% |
+| polyhedron, 1 | 23 | 0.4% | 112,064 | 24.0% | 112,064 | 91.26 | 0.0% |
+| polyhedron, 2 | 1 | 0.0% | 67 | 0.0% | 67 | 0.07 | 0.0% |
+| repeated work, 3 | 4,199 | 72.6% | 29,705 | 6.4% | 10,886 | 193750.17 | 99.7% |
+| tests joined, 1 | 8 | 0.1% | 344 | 0.1% | 20 | 0.59 | 0.0% |
+| tests joined, 2 | 2 | 0.0% | 78 | 0.0% | 7 | 0.23 | 0.0% |
+| tests joined, outside | 4 | 0.1% | 79 | 0.0% | 4 | 0.07 | 0.0% |
+| all | 5,782 |  | 466,977 |  | 128,050 | 194253.79 |  |
+
+Asked inside an exact range:
+
+| inside | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| False | 5,623 | 97.3% | 440,381 | 94.3% | 126,779 | 194184.66 | 100.0% |
+| True | 364 | 6.3% | 26,596 | 5.7% | 1,271 | 69.12 | 0.0% |
+| all | 5,782 |  | 466,977 |  | 128,050 | 194253.79 |  |
+
+Level 3, by kind:
+
+| kind | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| plain sums | 1,087 | 18.8% | 8,341 | 28.1% | 2,596 | 374.74 | 0.2% |
+| plain sums; a range follows a coordinate | 221 | 3.8% | 1,826 | 6.1% | 867 | 249.51 | 0.1% |
+| with a choice | 108 | 1.9% | 349 | 1.2% | 207 | 110201.02 | 56.9% |
+| with a choice, a quotient | 94 | 1.6% | 384 | 1.3% | 167 | 306.95 | 0.2% |
+| with a choice, a quotient, a remainder | 48 | 0.8% | 114 | 0.4% | 98 | 79948.21 | 41.3% |
+| with a choice, a quotient; a range follows a coordinate | 138 | 2.4% | 1,080 | 3.6% | 552 | 418.47 | 0.2% |
+| with a choice, a remainder | 13 | 0.2% | 18 | 0.1% | 13 | 2.79 | 0.0% |
+| with a choice; a range follows a coordinate | 27 | 0.5% | 94 | 0.3% | 60 | 15.36 | 0.0% |
+| with a quotient | 1,211 | 20.9% | 11,340 | 38.2% | 3,208 | 1013.24 | 0.5% |
+| with a quotient, a remainder | 795 | 13.7% | 2,757 | 9.3% | 1,331 | 461.66 | 0.2% |
+| with a quotient, a remainder; a range follows a coordinate | 26 | 0.4% | 88 | 0.3% | 52 | 28.88 | 0.0% |
+| with a quotient; a range follows a coordinate | 432 | 7.5% | 3,312 | 11.1% | 1,733 | 730.17 | 0.4% |
+| with a remainder | 7 | 0.1% | 10 | 0.0% | 10 | 0.82 | 0.0% |
+
+Level 3, by kind, in four:
+
+| kind | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| a range follows a coordinate | 844 | 14.6% | 6,400 | 21.5% | 3,264 | 1442.39 | 0.7% |
+| plain sums | 1,087 | 18.8% | 8,341 | 28.1% | 2,596 | 374.74 | 0.2% |
+| with a choice, a least or a greatest | 263 | 4.5% | 865 | 2.9% | 485 | 190458.96 | 98.3% |
+| with a quotient or a remainder | 2,013 | 34.8% | 14,107 | 47.5% | 4,549 | 1475.72 | 0.8% |
+
+Repeated work, by the loops its arguments read (each stands twice in the question):
+
+| loops | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 450 | 7.8% | 3,806 | 12.8% | 755 | 577.16 | 0.3% |
+| 2 | 685 | 11.8% | 5,282 | 17.8% | 1,342 | 52997.93 | 27.4% |
+| 3 | 1,003 | 17.3% | 7,855 | 26.4% | 2,678 | 137735.86 | 71.1% |
+| 4 | 835 | 14.4% | 6,580 | 22.2% | 2,636 | 862.64 | 0.4% |
+| 5 | 696 | 12.0% | 3,917 | 13.2% | 2,009 | 798.60 | 0.4% |
+| 6 | 385 | 6.7% | 1,732 | 5.8% | 1,077 | 545.25 | 0.3% |
+| 7 | 121 | 2.1% | 481 | 1.6% | 347 | 204.59 | 0.1% |
+| 8 | 24 | 0.4% | 52 | 0.2% | 42 | 28.14 | 0.0% |
+
+Repeated work, by the level of its arguments, each alone at one trip (the highest):
+
+| level | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1,638 | 28.3% | 11,634 | 39.2% | 3,346 | 2445.91 | 1.3% |
+| 2 | 1,717 | 29.7% | 11,671 | 39.3% | 4,276 | 189861.88 | 98.0% |
+| a range follows a coordinate | 844 | 14.6% | 6,400 | 21.5% | 3,264 | 1442.39 | 0.7% |
+
+Level 3, by asker and kind:
+
+| asker, kind | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| choice: with a choice, a remainder | 8 | 0.1% | 8 | 0.0% | 8 | 1.65 | 0.0% |
+| repeated work: plain sums | 1,087 | 18.8% | 8,341 | 28.1% | 2,596 | 374.74 | 0.2% |
+| repeated work: plain sums; a range follows a coordinate | 221 | 3.8% | 1,826 | 6.1% | 867 | 249.51 | 0.1% |
+| repeated work: with a choice | 108 | 1.9% | 349 | 1.2% | 207 | 110201.02 | 56.9% |
+| repeated work: with a choice, a quotient | 94 | 1.6% | 384 | 1.3% | 167 | 306.95 | 0.2% |
+| repeated work: with a choice, a quotient, a remainder | 48 | 0.8% | 114 | 0.4% | 98 | 79948.21 | 41.3% |
+| repeated work: with a choice, a quotient; a range follows a coordinate | 138 | 2.4% | 1,080 | 3.6% | 552 | 418.47 | 0.2% |
+| repeated work: with a choice, a remainder | 5 | 0.1% | 10 | 0.0% | 5 | 1.14 | 0.0% |
+| repeated work: with a choice; a range follows a coordinate | 27 | 0.5% | 94 | 0.3% | 60 | 15.36 | 0.0% |
+| repeated work: with a quotient | 1,211 | 20.9% | 11,340 | 38.2% | 3,208 | 1013.24 | 0.5% |
+| repeated work: with a quotient, a remainder | 795 | 13.7% | 2,757 | 9.3% | 1,331 | 461.66 | 0.2% |
+| repeated work: with a quotient, a remainder; a range follows a coordinate | 26 | 0.4% | 88 | 0.3% | 52 | 28.88 | 0.0% |
+| repeated work: with a quotient; a range follows a coordinate | 432 | 7.5% | 3,312 | 11.1% | 1,733 | 730.17 | 0.4% |
+| repeated work: with a remainder | 7 | 0.1% | 10 | 0.0% | 10 | 0.82 | 0.0% |
+
+Level 3, by the most coordinates one comparison reads:
+
+| coordinates | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 2 | 1,944 | 33.6% | 14,078 | 47.4% | 4,482 | 2845.56 | 1.5% |
+| 3 | 260 | 4.5% | 1,542 | 5.2% | 767 | 108695.79 | 56.1% |
+| 4 | 2,003 | 34.6% | 14,093 | 47.4% | 5,645 | 82210.47 | 42.4% |
+
+Level 3 whose half `everywhere` is of level 2:
+
+|  | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+
+Level 2, an equality of sums over several coordinates:
+
+|  | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| choice | 204 | 3.5% | 4,946 | 100.0% | 314 | 21.31 | 100.0% |
+
+Outside, by why:
+
+| why | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| a cast or another expression that is not read | 594 | 10.3% | 32,350 | 46.9% | 1,007 | 24.11 | 51.1% |
+| a name with no range | 110 | 1.9% | 36,698 | 53.1% | 526 | 23.11 | 48.9% |
+
+A named size or its stand-in is read:
+
+| level, sized | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1, numbers | 658 | 11.4% | 362,981 | 77.7% | 115,223 | 432.25 | 0.2% |
+| 2, numbers | 213 | 3.7% | 5,235 | 1.1% | 400 | 22.49 | 0.0% |
+| 3, a named size | 92 | 1.6% | 190 | 0.0% | 110 | 34.73 | 0.0% |
+| 3, numbers | 4,115 | 71.2% | 29,523 | 6.3% | 10,784 | 193717.09 | 99.7% |
+| outside, numbers | 704 | 12.2% | 69,048 | 14.8% | 1,533 | 47.23 | 0.0% |
+| all | 5,782 |  | 466,977 |  | 128,050 | 194253.79 |  |
+
+What was told:
+
+| level, told | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1, everywhere | 63 | 1.1% | 7,720 | 1.7% | 208 | 9.02 | 0.0% |
+| 1, neither | 570 | 9.9% | 242,552 | 51.9% | 2,945 | 331.82 | 0.2% |
+| 1, nowhere | 2 | 0.0% | 645 | 0.1% | 6 | 0.15 | 0.0% |
+| 1, somewhere | 23 | 0.4% | 112,064 | 24.0% | 112,064 | 91.26 | 0.0% |
+| 2, everywhere | 2 | 0.0% | 36 | 0.0% | 4 | 0.22 | 0.0% |
+| 2, neither | 210 | 3.6% | 5,132 | 1.1% | 329 | 22.20 | 0.0% |
+| 2, somewhere | 1 | 0.0% | 67 | 0.0% | 67 | 0.07 | 0.0% |
+| 3, neither | 2,684 | 46.4% | 22,769 | 4.9% | 7,991 | 193155.12 | 99.4% |
+| 3, nowhere | 1,523 | 26.3% | 6,944 | 1.5% | 2,903 | 596.70 | 0.3% |
+| outside, everywhere | 15 | 0.3% | 467 | 0.1% | 23 | 0.37 | 0.0% |
+| outside, none | 689 | 11.9% | 68,581 | 14.7% | 1,510 | 46.86 | 0.0% |
+| all | 5,782 |  | 466,977 |  | 128,050 | 194253.79 |  |
+
+Counted beside the decision:
+
+| what | times | ms |
+|---|---:|---:|
+| choice: its test is a number | 35,869 | 0.00 |
+| comparison: asked, every other | 57,428 | 0.00 |
+| comparison: decided by the ranges | 36,552 | 0.00 |
+| comparison: holds at some and fails at others, by the ranges | 93,271 | 0.00 |
+| comparison: rewritten, not asked | 1,375 | 0.00 |
+| comparison: two numbers | 9,258 | 0.00 |
+| exact range | 128,059 | 361.09 |
+| exact range: computed | 9,666 | 0.00 |
+| least or greatest: by the ranges | 52 | 0.00 |
+
+Held to the values:
+
+| level | tried at | questions | held | left out | contradicted | points | ms by values | ms of the decision | slower by values |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | every point | 658 | 528 | 130 | 0 | 314,427 | 14.78 | 18.03 | 22 |
+| 1 | to the bound | 658 | 656 | 2 | 0 | 193,476 | 27.02 | 21.28 | 114 |
+| 2 | every point | 9 | 4 | 5 | 0 | 23 | 0.00 | 0.14 | 0 |
+| 2 | to the bound | 9 | 9 | 0 | 0 | 58 | 0.03 | 0.39 | 1 |
+| 2, an equality | every point | 204 | 110 | 94 | 0 | 1,343,998 | 74.19 | 5.49 | 64 |
+| 2, an equality | to the bound | 204 | 204 | 0 | 0 | 4,336,832 | 228.52 | 11.13 | 69 |
+| 3 | every point | 4,207 | 151 | 4,056 | 0 | 3,393,223 | 298.74 | 252.54 | 128 |
+
+Contradicted: 0
+
+
+
+Left out at the bound: 2
+
+- level 1, a period past 2^22 or over 1,000,000 points: `0 == a0_d0_a0_d1_a0_d2_a0_d3 / 786432` (a0_d0_a0_d1_a0_d2_a0_d3 in 0..1572864)
+- level 1, a period past 2^22 or over 1,000,000 points: `true | 0 == a0 / 786432` (a0 in 0..1572864)
+
+By values to the bound, the questions the values take most of:
+
+| questions | ms by values | ms of the decision |
+|---|---:|---:|
+| the first 10 | 140.43 | 0.61 |
+| the first 100 | 249.35 | 6.23 |
+| the first 869 | 255.57 | 32.79 |
+| the first 869 | 255.57 | 32.79 |
+
+- 23,881 us by values, 57 us by the decision, level 2, an equality: `a0_d2 < 64 ? 0 == (65536 * a0_d0 + 128 * a0_d1 + a0_d2) % 128 - 64 : 1` (a0_d0 in 0..16; a0_d1 in 0..512; a0_d2 in 0..128)
+- 23,434 us by values, 52 us by the decision, level 2, an equality: `_c0_d2 < 64 ? 0 == (65536 * _c0_d0 + 128 * _c0_d1 + _c0_d2) % 128 - 64 : 1` (_c0_d0 in 0..16; _c0_d1 in 0..512; _c0_d2 in 0..128)
+- 16,984 us by values, 90 us by the decision, level 2, an equality: `_c0_d2 < 73 ? 0 == (1280 * _c0_d0 + 80 * _c0_d1 + _c0_d2) % 80 - 73 : 1` (_c0_d0 in 0..1024; _c0_d1 in 0..16; _c0_d2 in 0..80)
+
+Over 0.1 s each: 37 questions, 187,098 ms in all, Counter({'with a choice': 28, 'with a choice, a quotient, a remainder': 9})
+
+
+The slowest ten, each as first computed:
+
+- 11,627,667 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a5 != _again_a5 || a6 != _again_a6) && a6 == _again_a6 && (a6 < 72 ? a6 : 0) == (_again_a6 < 72 ? _again_a6 : 0) && a5 == _again_a5 && ((a6 < 72 ? a6 : 0) < 36 ? a6 < 72 ? a6 : 0 : 0) == ((_again_a6 < 72 ? _again_a6 : 0) < 36 ? _again_a6 < 72 ? _again_a6 : 0 : 0) && ((a6 < 72 ? a6 : 0) < 36 ? 0 : (a6 < 72 ? a6 : 0) - 36) == ((_again_a6 < 72 ? _again_a6 : 0) < 36 ? 0 : (_again_a6 < 72 ? _again_a6 
+- 10,669,267 us, level 3, repeated work, told `neither`: `a2 != _again_a2 && (a2 < 72 ? a2 : 0) == (_again_a2 < 72 ? _again_a2 : 0) && ((a2 < 72 ? a2 : 0) < 36 ? a2 < 72 ? a2 : 0 : 0) == ((_again_a2 < 72 ? _again_a2 : 0) < 36 ? _again_a2 < 72 ? _again_a2 : 0 : 0) && ((a2 < 72 ? a2 : 0) < 36 ? 0 : (a2 < 72 ? a2 : 0) - 36) == ((_again_a2 < 72 ? _again_a2 : 0) < 36 ? 0 : (_again_a2 < 72 ? _again_a2 : 0) - 36) && ((a2 < 72 ? a2 : 0) < 36 ? 0 : (a2 < 72 ? a2 : 0) - 36) + 72 * p
+- 10,112,196 us, level 3, repeated work, told `neither`: `a0 != _again_a0 && (a0 < 72 ? a0 : 0) == (_again_a0 < 72 ? _again_a0 : 0) && ((a0 < 72 ? a0 : 0) < 36 ? a0 < 72 ? a0 : 0 : 0) == ((_again_a0 < 72 ? _again_a0 : 0) < 36 ? _again_a0 < 72 ? _again_a0 : 0 : 0) && ((a0 < 72 ? a0 : 0) < 36 ? 0 : (a0 < 72 ? a0 : 0) - 36) == ((_again_a0 < 72 ? _again_a0 : 0) < 36 ? 0 : (_again_a0 < 72 ? _again_a0 : 0) - 36) && ((a0 < 72 ? a0 : 0) < 36 ? 0 : (a0 < 72 ? a0 : 0) - 36) + 72 * p
+- 10,039,577 us, level 3, repeated work, told `neither`: `(a4 != _again_a4 || a5 != _again_a5) && (a5 < 72 ? a5 : 0) == (_again_a5 < 72 ? _again_a5 : 0) && ((a5 < 72 ? a5 : 0) < 36 ? a5 < 72 ? a5 : 0 : 0) == ((_again_a5 < 72 ? _again_a5 : 0) < 36 ? _again_a5 < 72 ? _again_a5 : 0 : 0) && ((a5 < 72 ? a5 : 0) < 36 ? 0 : (a5 < 72 ? a5 : 0) - 36) == ((_again_a5 < 72 ? _again_a5 : 0) < 36 ? 0 : (_again_a5 < 72 ? _again_a5 : 0) - 36) && a4 == _again_a4 && a4 == _again_a4 && a4 ==
+- 3,152,407 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1 || a2 != _again_a2) && a2 == _again_a2 && (a2 < 72 ? a2 : 0) == (_again_a2 < 72 ? _again_a2 : 0) && ((a2 < 72 ? a2 : 0) < 36 ? a2 < 72 ? a2 : 0 : 0) == ((_again_a2 < 72 ? _again_a2 : 0) < 36 ? _again_a2 < 72 ? _again_a2 : 0 : 0) && ((a2 < 72 ? a2 : 0) < 36 ? 0 : (a2 < 72 ? a2 : 0) - 36) == ((_again_a2 < 72 ? _again_a2 : 0) < 36 ? 0 : (_again_a2 < 72 ? _again_a2 : 0) - 36) && a0 / 
+- 3,073,041 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a3 != _again_a3 || a4 != _again_a4) && (a4 < 72 ? a4 : 0) == (_again_a4 < 72 ? _again_a4 : 0) && ((a4 < 72 ? a4 : 0) < 36 ? a4 < 72 ? a4 : 0 : 0) == ((_again_a4 < 72 ? _again_a4 : 0) < 36 ? _again_a4 < 72 ? _again_a4 : 0 : 0) && ((a4 < 72 ? a4 : 0) < 36 ? 0 : (a4 < 72 ? a4 : 0) - 36) == ((_again_a4 < 72 ? _again_a4 : 0) < 36 ? 0 : (_again_a4 < 72 ? _again_a4 : 0) - 36) && a3 == _again_a3 && a3 ==
+- 3,060,963 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1 || a2 != _again_a2) && (a2 < 72 ? a2 : 0) == (_again_a2 < 72 ? _again_a2 : 0) && ((a2 < 72 ? a2 : 0) < 36 ? a2 < 72 ? a2 : 0 : 0) == ((_again_a2 < 72 ? _again_a2 : 0) < 36 ? _again_a2 < 72 ? _again_a2 : 0 : 0) && ((a2 < 72 ? a2 : 0) < 36 ? 0 : (a2 < 72 ? a2 : 0) - 36) == ((_again_a2 < 72 ? _again_a2 : 0) < 36 ? 0 : (_again_a2 < 72 ? _again_a2 : 0) - 36) && a0 / 1152 == _again_a0 /
+- 3,054,183 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a3 != _again_a3 || a4 != _again_a4) && a4 == _again_a4 && (a4 < 72 ? a4 : 0) == (_again_a4 < 72 ? _again_a4 : 0) && a3 == _again_a3 && ((a4 < 72 ? a4 : 0) < 36 ? a4 < 72 ? a4 : 0 : 0) == ((_again_a4 < 72 ? _again_a4 : 0) < 36 ? _again_a4 < 72 ? _again_a4 : 0 : 0) && ((a4 < 72 ? a4 : 0) < 36 ? 0 : (a4 < 72 ? a4 : 0) - 36) == ((_again_a4 < 72 ? _again_a4 : 0) < 36 ? 0 : (_again_a4 < 72 ? _again_a4 
+- 2,932,300 us, level 3, repeated work, told `neither`: `(a4 != _again_a4 || a5 != _again_a5) && a5 == _again_a5 && (a5 < 72 ? a5 : 0) == (_again_a5 < 72 ? _again_a5 : 0) && ((a5 < 72 ? a5 : 0) < 36 ? a5 < 72 ? a5 : 0 : 0) == ((_again_a5 < 72 ? _again_a5 : 0) < 36 ? _again_a5 < 72 ? _again_a5 : 0 : 0) && ((a5 < 72 ? a5 : 0) < 36 ? 0 : (a5 < 72 ? a5 : 0) - 36) == ((_again_a5 < 72 ? _again_a5 : 0) < 36 ? 0 : (_again_a5 < 72 ? _again_a5 : 0) - 36) && ((a5 < 72 ? a5 : 0) < 36
+- 2,877,780 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1) && (a1 < 72 ? a1 : 0) == (_again_a1 < 72 ? _again_a1 : 0) && ((a1 < 72 ? a1 : 0) < 36 ? a1 < 72 ? a1 : 0 : 0) == ((_again_a1 < 72 ? _again_a1 : 0) < 36 ? _again_a1 < 72 ? _again_a1 : 0 : 0) && ((a1 < 72 ? a1 : 0) < 36 ? 0 : (a1 < 72 ? a1 : 0) - 36) == ((_again_a1 < 72 ? _again_a1 : 0) < 36 ? 0 : (_again_a1 < 72 ? _again_a1 : 0) - 36) && ((a1 < 72 ? a1 : 0) < 36 ? 0 : (a1 < 72 ? a
+
+Typical questions, by how often they are asked:
+
+- level 1, 40,028 calls, polyhedron, told `somewhere`: `(((-1 * a0) + 63) >= 0)` (no ranges told)
+- level 1, 31,890 calls, choice, told `neither`: `_c3 < 72 ? _c3 == 0 : 1` (_c3 in 0..80)
+- level 1, 31,890 calls, choice, told `neither`: `a1 < 72 || a1 == 0` (a1 in 0..80)
+- level 1, 28,599 calls, polyhedron, told `somewhere`: `(((-1 * a0) + 71) >= 0)` (no ranges told)
+- level 1, 16,612 calls, polyhedron, told `somewhere`: `` (no ranges told)
+- level 1, 142 calls, choice, told `neither`: `_k0 < 3 || _k0 + 1 == 0` (_k0 in 0..4)
+- level 1, 48 calls, branch of a select/comparison, told `neither`: `a1 % 4 - 2 < 0` (a1 in 0..81920)
+- level 1, 24 calls, branch of a select/comparison, told `neither`: `0 == a172 / 2560` (a172 in 0..5120)
+- level 1, 12 calls, branch of a select, told `everywhere`: `true | a0 % 128 < 64` (a0 in 0..2048)
+- level 1, 4 calls, choice, told `neither`: `a2 + -2 >= 0 && a2 + -2 < 6 || a2 + -2 == 0` (a2 in 0..9)
+- level 1, 2 calls, choice, told `neither`: `_c0 % 4 < 2 ? 0 == -2 + _c0 / 1 % 4 : 1` (_c0 in 0..40960)
+- level 2, 1,233 calls, choice, told `neither`: `a87_d1 < 3 || (4 * a87_d0 + a87_d1) % 4 + 1 == 0` (a87_d0 in 0..10240; a87_d1 in 0..4)
+- level 2, 1,233 calls, choice, told `neither`: `_c0_d1 < 3 ? (4 * _c0_d0 + _c0_d1) % 4 + 1 == 0 : 1` (_c0_d0 in 0..10240; _c0_d1 in 0..4)
+- level 2, 445 calls, choice, told `neither`: `a1_d1 - 3 < 0 || (4 * a1_d0 + a1_d1) % 4 + 1 == 0` (a1_d0 in 0..10240; a1_d1 in 0..4)
+- level 2, 445 calls, choice, told `neither`: `a1_d1 - 3 < 0 ? (4 * a1_d0 + a1_d1) % 4 + 1 == 0 : 1` (a1_d0 in 0..10240; a1_d1 in 0..4)
+- level 2, 267 calls, choice, told `neither`: `_c62_d1 < 2 || 0 == (4 * _c62_d0 + _c62_d1) % 4 - 2` (_c62_d0 in 0..10240; _c62_d1 in 0..4)
+- level 2, 8 calls, choice, told `neither`: `_c0_d2 - 2 < 0 ? (40960 * _c0_d0 + 4 * _c0_d1 + _c0_d2) % 4 + 2 == 0 : 1` (_c0_d0 in 0..2; _c0_d1 in 0..10240; _c0_d2 in 0..4)
+- level 2, 4 calls, choice, told `neither`: `a0_d1 < 4 || 0 == (6 * a0_d0 + a0_d1) % 6 - 4` (a0_d0 in 0..10240; a0_d1 in 0..6)
+- level 2, 3 calls, choice, told `neither`: `a215_d1 < 2 ? 2 + (4 * a215_d0 + a215_d1) % 4 == 0 : 1` (a215_d0 in 0..10240; a215_d1 in 0..4)
+- level 2, 2 calls, choice, told `neither`: `a0_d1 < 64 || 0 == (128 * a0_d0 + a0_d1) % 128 - 64` (a0_d0 in 0..8; a0_d1 in 0..128)
+- level 2, 2 calls, choice, told `neither`: `a0_d1 < 32 || 0 == (64 * a0_d0 + a0_d1) % 64 - 32` (a0_d0 in 0..4; a0_d1 in 0..64)
+- level 2, 1 calls, choice, told `neither`: `a0_d1 < 64 || 0 == -64 + (128 * a0_d0 + a0_d1) % 128` (a0_d0 in 0..8192; a0_d1 in 0..128)
+- level 3, 267 calls, repeated work, told `nowhere`: `a0 != _again_a0 && a0 == _again_a0` (_again_a0 in 0..5120; a0 in 0..5120)
+- level 3, 260 calls, repeated work, told `neither`: `(a1 != _again_a1 || a2 != _again_a2 || a3 != _again_a3) && 128 * (a2 / 384) + a3 + 2048 == 128 * (_again_a2 / 384) + _again_a3 + 2048 && 128 * (a2 / 384) + a3 + 2048 == 128 * (_again_a2 / 384) + _again_a3 + 2048 && 128 * (a2 / 384) + a3 + 2048 == 128 * (_again_a2 / 384) + _again_a3 + 2048 && 128 * 
+- level 3, 242 calls, repeated work, told `neither`: `(a1 != _again_a1 || a7 != _again_a7) && 128 * (a1 / 384) + a7 + 2048 == 128 * (_again_a1 / 384) + _again_a7 + 2048 && 128 * (a1 / 384) + a7 + 2048 == 128 * (_again_a1 / 384) + _again_a7 + 2048 && 128 * (a1 / 384) + a7 + 2048 == 128 * (_again_a1 / 384) + _again_a7 + 2048 && 128 * (a1 / 384) + a7 + 2
+- level 3, 226 calls, repeated work, told `nowhere`: `a8 != _again_a8 && a8 == _again_a8` (_again_a8 in 0..1024; a8 in 0..1024)
+- level 3, 192 calls, repeated work, told `neither`: `a6 != _again_a6 && a6 / 16 == _again_a6 / 16` (_again_a6 in 0..5120; a6 in 0..5120)
+- level 3, 11 calls, repeated work, told `neither`: `(a29 != _again_a29 || a30 != _again_a30 || a36 != _again_a36 || a42 != _again_a42) && 128 * (a30 / 384) + 2048 == 128 * (_again_a30 / 384) + 2048 && 128 * (a30 / 384) == 128 * (_again_a30 / 384) && 128 * (a30 / 384) + 2048 == 128 * (_again_a30 / 384) + 2048 && 128 * (a30 / 384) == 128 * (_again_a30
+- level 3, 6 calls, repeated work, told `neither`: `(a58 != _again_a58 || a59 != _again_a59 || a60 != _again_a60 || a71 != _again_a71 || a75 != _again_a75) && 128 * (a60 / 128) == 128 * (_again_a60 / 128) && 128 * (a60 / 128) + a75 + 64 == 128 * (_again_a60 / 128) + _again_a75 + 64` (_again_a58 in 0..3072; _again_a59 in 0..1024; _again_a60 in 0..204
+- level 3, 4 calls, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1) && a1 + 72 * p1 + 36 == _again_a1 + 72 * p1 + 36 && a1 == _again_a1` (_again_a0 in 0..1024; _again_a1 in 0..18; a0 in 0..1024; a1 in 0..18; p1 in 0..16)
+- level 3, 3 calls, repeated work, told `neither`: `(a47 != _again_a47 || a48 != _again_a48 || a60 != _again_a60 || a65 != _again_a65) && a65 == _again_a65 && 128 * (a48 / 128) + a60 + 4096 == 128 * (_again_a48 / 128) + _again_a60 + 4096 && a65 == _again_a65` (_again_a47 in 0..16; _again_a48 in 0..6144; _again_a60 in 0..128; _again_a65 in 0..2; a47 
+- level 3, 2 calls, repeated work, told `neither`: `(a1 != _again_a1 || a116 != _again_a116 || a163 != _again_a163 || a164 != _again_a164 || a176 != _again_a176) && a1 == _again_a1 && 128 * (a164 / 384) + 2048 == 128 * (_again_a164 / 384) + 2048 && 128 * (a164 / 384) == 128 * (_again_a164 / 384) && 128 * (a164 / 384) + 2048 == 128 * (_again_a164 / 3
+- level 3, 1 calls, repeated work, told `nowhere`: `(a0 != _again_a0 || a5 != _again_a5 || a6 != _again_a6) && a0 == _again_a0 && a5 == _again_a5 && a6 == _again_a6 && a6 == _again_a6 && a6 == _again_a6 && a5 == _again_a5` (_again_a0 in 0..1179648; _again_a5 in 0..4304; _again_a6 in 0..1152; a0 in 0..1179648; a5 in 0..4304; a6 in 0..1152)
+- level outside, 5,224 calls, branch of a select/comparison, told `none`: `p0 < 72`
+- level outside, 5,191 calls, choice, told `none`: `p0 < 72 ? p0 == 0 : 1`
+- level outside, 5,191 calls, choice, told `none`: `_c4 < 72 || _c4 == 0`
+- level outside, 3,283 calls, branch of a select/comparison, told `none`: `_c3 < 64`
+- level outside, 2,633 calls, comparison, told `none`: `(int)in1 < 0`
+- level outside, 70 calls, comparison, told `none`: `(int)v3 < 0`
+- level outside, 33 calls, comparison, told `none`: `(int)v55 < 0`
+- level outside, 16 calls, comparison, told `none`: `(int)v89 < 0`
+- level outside, 6 calls, choice, told `none`: `(int)v449 < 0 ? (int)v449 + 256 == (int)v449 : 1`
+- level outside, 3 calls, choice, told `none`: `(int)v306 < 0 ? (int)v306 + 256 == (int)v306 : 1`
+- level outside, 2 calls, choice, told `none`: `(int)v41 < 0 || (int)v41 + 8192 == (int)v41`
+
+# Every program of the RTX 5090's golden
+
+Asked and not answered when the process was stopped, in no table: 0
+
+
+
+| level | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 13,309 | 36.6% | 7,046,159 | 86.8% | 386,169 | 44659.09 | 8.7% |
+| 2 | 4,128 | 11.4% | 427,955 | 5.3% | 19,548 | 853.93 | 0.2% |
+| 3 | 16,986 | 46.8% | 372,377 | 4.6% | 45,374 | 465813.22 | 91.1% |
+| outside | 1,897 | 5.2% | 272,324 | 3.4% | 11,134 | 223.06 | 0.0% |
+| all | 36,320 |  | 8,118,815 |  | 462,225 | 511549.30 |  |
+
+Who asked:
+
+| asker | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| branch of a select | 2,783 | 7.7% | 90,666 | 1.1% | 5,858 | 1090.77 | 0.2% |
+| choice | 10,911 | 30.0% | 5,750,887 | 70.8% | 44,874 | 116953.69 | 22.9% |
+| comparison | 6,647 | 18.3% | 1,638,782 | 20.2% | 25,497 | 5214.94 | 1.0% |
+| polyhedron | 232 | 0.6% | 340,872 | 4.2% | 340,872 | 280.30 | 0.1% |
+| repeated work | 16,308 | 44.9% | 117,991 | 1.5% | 43,046 | 387822.62 | 75.8% |
+| tests joined | 472 | 1.3% | 179,617 | 2.2% | 2,078 | 186.97 | 0.0% |
+| all | 36,320 |  | 8,118,815 |  | 462,225 | 511549.30 |  |
+
+Who asked, by level:
+
+| asker, level | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| branch of a select, 1 | 2,000 | 5.5% | 78,177 | 1.0% | 4,398 | 1065.52 | 0.2% |
+| branch of a select, 2 | 268 | 0.7% | 3,228 | 0.0% | 397 | 14.45 | 0.0% |
+| branch of a select, 3 | 20 | 0.1% | 576 | 0.0% | 96 | 2.52 | 0.0% |
+| branch of a select, outside | 495 | 1.4% | 8,685 | 0.1% | 967 | 8.28 | 0.0% |
+| choice, 1 | 5,927 | 16.3% | 5,220,247 | 64.3% | 28,046 | 40602.94 | 7.9% |
+| choice, 2 | 3,662 | 10.1% | 286,608 | 3.5% | 10,410 | 718.21 | 0.1% |
+| choice, 3 | 254 | 0.7% | 100,930 | 1.2% | 528 | 75506.50 | 14.8% |
+| choice, outside | 1,068 | 2.9% | 143,102 | 1.8% | 5,890 | 126.05 | 0.0% |
+| comparison, 1 | 5,800 | 16.0% | 1,407,088 | 17.3% | 20,594 | 2698.09 | 0.5% |
+| comparison, 3 | 379 | 1.0% | 113,096 | 1.4% | 778 | 2429.90 | 0.5% |
+| comparison, outside | 468 | 1.3% | 118,598 | 1.5% | 4,125 | 86.96 | 0.0% |
+| polyhedron, 1 | 154 | 0.4% | 332,511 | 4.1% | 332,511 | 268.62 | 0.1% |
+| polyhedron, 2 | 66 | 0.2% | 7,465 | 0.1% | 7,465 | 9.66 | 0.0% |
+| polyhedron, 3 | 12 | 0.0% | 896 | 0.0% | 896 | 2.01 | 0.0% |
+| repeated work, 3 | 16,308 | 44.9% | 117,991 | 1.5% | 43,046 | 387822.62 | 75.8% |
+| tests joined, 1 | 118 | 0.3% | 8,136 | 0.1% | 620 | 23.92 | 0.0% |
+| tests joined, 2 | 262 | 0.7% | 130,654 | 1.6% | 1,276 | 111.61 | 0.0% |
+| tests joined, 3 | 15 | 0.0% | 38,888 | 0.5% | 30 | 49.67 | 0.0% |
+| tests joined, outside | 77 | 0.2% | 1,939 | 0.0% | 152 | 1.77 | 0.0% |
+| all | 36,320 |  | 8,118,815 |  | 462,225 | 511549.30 |  |
+
+Asked inside an exact range:
+
+| inside | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| False | 33,045 | 91.0% | 6,808,843 | 83.9% | 443,653 | 485358.95 | 94.9% |
+| True | 6,994 | 19.3% | 1,309,972 | 16.1% | 18,572 | 26190.35 | 5.1% |
+| all | 36,320 |  | 8,118,815 |  | 462,225 | 511549.30 |  |
+
+Level 3, by kind:
+
+| kind | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| plain sums | 4,264 | 11.7% | 44,950 | 12.1% | 14,655 | 2450.77 | 0.5% |
+| plain sums; a range follows a coordinate | 224 | 0.6% | 1,883 | 0.5% | 894 | 250.29 | 0.1% |
+| with a choice | 731 | 2.0% | 252,224 | 67.7% | 1,480 | 290429.55 | 62.3% |
+| with a choice, a quotient | 145 | 0.4% | 471 | 0.1% | 222 | 557.00 | 0.1% |
+| with a choice, a quotient, a remainder | 619 | 1.7% | 1,280 | 0.3% | 990 | 161518.48 | 34.7% |
+| with a choice, a quotient; a range follows a coordinate | 138 | 0.4% | 1,080 | 0.3% | 552 | 418.47 | 0.1% |
+| with a choice, a remainder | 151 | 0.4% | 1,234 | 0.3% | 303 | 73.93 | 0.0% |
+| with a choice; a range follows a coordinate | 27 | 0.1% | 94 | 0.0% | 60 | 15.36 | 0.0% |
+| with a quotient | 4,494 | 12.4% | 36,304 | 9.7% | 12,032 | 4847.95 | 1.0% |
+| with a quotient, a remainder | 5,541 | 15.3% | 29,020 | 7.8% | 12,093 | 4415.58 | 0.9% |
+| with a quotient, a remainder; a range follows a coordinate | 41 | 0.1% | 127 | 0.0% | 82 | 39.27 | 0.0% |
+| with a quotient; a range follows a coordinate | 432 | 1.2% | 3,312 | 0.9% | 1,733 | 730.17 | 0.2% |
+| with a remainder | 179 | 0.5% | 398 | 0.1% | 278 | 66.40 | 0.0% |
+
+Level 3, by kind, in four:
+
+| kind | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| a range follows a coordinate | 862 | 2.4% | 6,496 | 1.7% | 3,321 | 1453.56 | 0.3% |
+| plain sums | 4,264 | 11.7% | 44,950 | 12.1% | 14,655 | 2450.77 | 0.5% |
+| with a choice, a least or a greatest | 1,646 | 4.5% | 255,209 | 68.5% | 2,995 | 452578.97 | 97.2% |
+| with a quotient or a remainder | 10,214 | 28.1% | 65,722 | 17.6% | 24,403 | 9329.92 | 2.0% |
+
+Repeated work, by the loops its arguments read (each stands twice in the question):
+
+| loops | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 3,301 | 9.1% | 38,347 | 32.5% | 10,683 | 3088.44 | 0.8% |
+| 2 | 3,466 | 9.5% | 26,312 | 22.3% | 8,623 | 101208.26 | 26.1% |
+| 3 | 3,908 | 10.8% | 25,280 | 21.4% | 9,909 | 276312.00 | 71.2% |
+| 4 | 2,734 | 7.5% | 16,043 | 13.6% | 7,042 | 2980.93 | 0.8% |
+| 5 | 1,677 | 4.6% | 7,878 | 6.7% | 4,100 | 2149.15 | 0.6% |
+| 6 | 798 | 2.2% | 2,900 | 2.5% | 1,818 | 1218.43 | 0.3% |
+| 7 | 309 | 0.9% | 993 | 0.8% | 694 | 620.45 | 0.2% |
+| 8 | 112 | 0.3% | 235 | 0.2% | 174 | 240.09 | 0.1% |
+| 9 | 3 | 0.0% | 3 | 0.0% | 3 | 4.88 | 0.0% |
+
+Repeated work, by the level of its arguments, each alone at one trip (the highest):
+
+| level | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 10,124 | 27.9% | 77,147 | 65.4% | 25,434 | 10429.86 | 2.7% |
+| 2 | 5,322 | 14.7% | 34,348 | 29.1% | 14,291 | 375939.20 | 96.9% |
+| a range follows a coordinate | 862 | 2.4% | 6,496 | 5.5% | 3,321 | 1453.56 | 0.4% |
+
+Level 3, by asker and kind:
+
+| asker, kind | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| branch of a select: plain sums | 20 | 0.1% | 576 | 0.2% | 96 | 2.52 | 0.0% |
+| choice: with a choice | 122 | 0.3% | 99,720 | 26.8% | 244 | 75435.07 | 16.2% |
+| choice: with a choice, a remainder | 132 | 0.4% | 1,210 | 0.3% | 284 | 71.43 | 0.0% |
+| comparison: plain sums | 2 | 0.0% | 198 | 0.1% | 18 | 0.78 | 0.0% |
+| comparison: with a choice | 374 | 1.0% | 112,874 | 30.3% | 748 | 2428.55 | 0.5% |
+| comparison: with a remainder | 3 | 0.0% | 24 | 0.0% | 12 | 0.57 | 0.0% |
+| polyhedron: plain sums | 12 | 0.0% | 896 | 0.2% | 896 | 2.01 | 0.0% |
+| repeated work: plain sums | 4,232 | 11.7% | 43,280 | 11.6% | 13,645 | 2445.45 | 0.5% |
+| repeated work: plain sums; a range follows a coordinate | 224 | 0.6% | 1,883 | 0.5% | 894 | 250.29 | 0.1% |
+| repeated work: with a choice | 220 | 0.6% | 742 | 0.2% | 458 | 212516.26 | 45.6% |
+| repeated work: with a choice, a quotient | 145 | 0.4% | 471 | 0.1% | 222 | 557.00 | 0.1% |
+| repeated work: with a choice, a quotient, a remainder | 619 | 1.7% | 1,280 | 0.3% | 990 | 161518.48 | 34.7% |
+| repeated work: with a choice, a quotient; a range follows a coordinate | 138 | 0.4% | 1,080 | 0.3% | 552 | 418.47 | 0.1% |
+| repeated work: with a choice, a remainder | 19 | 0.1% | 24 | 0.0% | 19 | 2.51 | 0.0% |
+| repeated work: with a choice; a range follows a coordinate | 27 | 0.1% | 94 | 0.0% | 60 | 15.36 | 0.0% |
+| repeated work: with a quotient | 4,494 | 12.4% | 36,304 | 9.7% | 12,032 | 4847.95 | 1.0% |
+| repeated work: with a quotient, a remainder | 5,541 | 15.3% | 29,020 | 7.8% | 12,093 | 4415.58 | 0.9% |
+| repeated work: with a quotient, a remainder; a range follows a coordinate | 41 | 0.1% | 127 | 0.0% | 82 | 39.27 | 0.0% |
+| repeated work: with a quotient; a range follows a coordinate | 432 | 1.2% | 3,312 | 0.9% | 1,733 | 730.17 | 0.2% |
+| repeated work: with a remainder | 176 | 0.5% | 374 | 0.1% | 266 | 65.83 | 0.0% |
+| tests joined: with a choice | 15 | 0.0% | 38,888 | 10.4% | 30 | 49.67 | 0.0% |
+
+Level 3, by the most coordinates one comparison reads:
+
+| coordinates | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 2 | 10,723 | 29.5% | 278,003 | 74.7% | 28,185 | 11388.36 | 2.4% |
+| 3 | 690 | 1.9% | 53,964 | 14.5% | 3,030 | 210692.45 | 45.2% |
+| 4 | 5,252 | 14.5% | 39,458 | 10.6% | 13,576 | 189866.72 | 40.8% |
+| 5 | 84 | 0.2% | 408 | 0.1% | 196 | 53609.56 | 11.5% |
+| 6 | 237 | 0.7% | 544 | 0.1% | 387 | 256.13 | 0.1% |
+
+Level 3 whose half `everywhere` is of level 2:
+
+|  | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| an equality, both asked | 2 | 0.0% | 270 | 100.0% | 18 | 0.82 | 100.0% |
+
+Level 2, an equality of sums over several coordinates:
+
+|  | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| choice | 1,968 | 5.4% | 26,816 | 100.0% | 5,030 | 344.22 | 100.0% |
+
+Outside, by why:
+
+| why | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| a cast or another expression that is not read | 964 | 2.7% | 148,068 | 54.4% | 6,013 | 130.97 | 58.7% |
+| a cast or another expression that is not read and a name with no range | 76 | 0.2% | 2,414 | 0.9% | 220 | 2.67 | 1.2% |
+| a name with no range | 857 | 2.4% | 121,842 | 44.7% | 4,901 | 89.43 | 40.1% |
+
+A named size or its stand-in is read:
+
+| level, sized | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1, numbers | 13,309 | 36.6% | 7,046,159 | 86.8% | 386,169 | 44659.09 | 8.7% |
+| 2, numbers | 4,128 | 11.4% | 427,955 | 5.3% | 19,548 | 853.93 | 0.2% |
+| 3, a named size | 1,663 | 4.6% | 7,709 | 0.1% | 3,500 | 1416.09 | 0.3% |
+| 3, numbers | 15,323 | 42.2% | 364,668 | 4.5% | 41,874 | 464397.13 | 90.8% |
+| outside, numbers | 1,897 | 5.2% | 272,324 | 3.4% | 11,134 | 223.06 | 0.0% |
+| all | 36,320 |  | 8,118,815 |  | 462,225 | 511549.30 |  |
+
+What was told:
+
+| level, told | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1, everywhere | 2,804 | 7.7% | 67,573 | 0.8% | 8,210 | 28128.15 | 5.5% |
+| 1, neither | 10,265 | 28.3% | 6,640,738 | 81.8% | 45,331 | 16214.38 | 3.2% |
+| 1, nowhere | 86 | 0.2% | 5,337 | 0.1% | 117 | 47.94 | 0.0% |
+| 1, somewhere | 154 | 0.4% | 332,511 | 4.1% | 332,511 | 268.62 | 0.1% |
+| 2, everywhere | 130 | 0.4% | 1,558 | 0.0% | 385 | 12.39 | 0.0% |
+| 2, neither | 3,932 | 10.8% | 418,932 | 5.2% | 11,698 | 831.88 | 0.2% |
+| 2, somewhere | 66 | 0.2% | 7,465 | 0.1% | 7,465 | 9.66 | 0.0% |
+| 3, everywhere | 10 | 0.0% | 288 | 0.0% | 54 | 1.06 | 0.0% |
+| 3, neither | 8,835 | 24.3% | 315,666 | 3.9% | 23,606 | 459817.21 | 89.9% |
+| 3, nowhere | 8,129 | 22.4% | 55,527 | 0.7% | 20,818 | 5992.94 | 1.2% |
+| 3, somewhere | 12 | 0.0% | 896 | 0.0% | 896 | 2.01 | 0.0% |
+| outside, everywhere | 218 | 0.6% | 4,091 | 0.1% | 814 | 5.03 | 0.0% |
+| outside, none | 1,679 | 4.6% | 268,233 | 3.3% | 10,320 | 218.03 | 0.0% |
+| all | 36,320 |  | 8,118,815 |  | 462,225 | 511549.30 |  |
+
+Counted beside the decision:
+
+| what | times | ms |
+|---|---:|---:|
+| choice: its test is a number | 815,095 | 0.00 |
+| comparison: `!=` read as `==` first | 267 | 0.00 |
+| comparison: asked, `!=` | 267 | 0.00 |
+| comparison: asked, every other | 1,638,515 | 0.00 |
+| comparison: decided by the ranges | 589,492 | 0.00 |
+| comparison: holds at some and fails at others, by the ranges | 1,981,374 | 0.00 |
+| comparison: rewritten, not asked | 28,815 | 0.00 |
+| comparison: two numbers | 388,560 | 0.00 |
+| exact range | 4,696,023 | 15008.98 |
+| exact range: computed | 131,828 | 0.00 |
+| least or greatest: by the ranges | 106 | 0.00 |
+
+Held to the values:
+
+| level | tried at | questions | held | left out | contradicted | points | ms by values | ms of the decision | slower by values |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | every point | 13,309 | 11,279 | 2,030 | 0 | 2,380,954 | 113.11 | 14552.77 | 343 |
+| 1 | to the bound | 13,309 | 13,297 | 12 | 0 | 21,063,043 | 34207.98 | 15009.48 | 2,277 |
+| 2 | every point | 2,160 | 1,777 | 383 | 0 | 1,024,366 | 37.27 | 42.60 | 345 |
+| 2 | to the bound | 2,160 | 2,160 | 0 | 0 | 359,738 | 19.99 | 55.70 | 181 |
+| 2, an equality | every point | 1,968 | 1,062 | 906 | 0 | 5,291,019 | 292.27 | 54.22 | 449 |
+| 2, an equality | to the bound | 1,968 | 1,696 | 272 | 0 | 17,736,129 | 896.11 | 91.56 | 673 |
+| 3 | every point | 16,986 | 664 | 16,322 | 0 | 8,009,499 | 612.77 | 419.82 | 357 |
+
+Contradicted: 0
+
+
+
+Left out at the bound: 284
+
+- level 1, a period past 2^22 or over 1,000,000 points: `0 == a0_d0_a0_d1_a0_d2_a0_d3 / 786432` (a0_d0_a0_d1_a0_d2_a0_d3 in 0..1572864)
+- level 1, a period past 2^22 or over 1,000,000 points: `true | 0 == a0 / 786432` (a0 in 0..1572864)
+- level 1, a period past 2^22 or over 1,000,000 points: `1 == a0_d0_a0_d1_a0_d2_a0_d3 / 786432` (a0_d0_a0_d1_a0_d2_a0_d3 in 0..2359296)
+- level 1, a period past 2^22 or over 1,000,000 points: `0 == a9 / 786432` (a9 in 0..2359296)
+- level 1, a period past 2^22 or over 1,000,000 points: `true | 0 == a0 / 786432 | 1 == a0 / 786432` (a0 in 0..2359296)
+- level 1, a period past 2^22 or over 1,000,000 points: `1 == a0 / 786432 | 0 == a0 / 786432` (a0 in 0..2359296)
+- level 1, a period past 2^22 or over 1,000,000 points: `0 == a0_a1_a2_a3 / 524288` (a0_a1_a2_a3 in 0..1572864)
+- level 1, a period past 2^22 or over 1,000,000 points: `true | 0 == a0 / 524288 | 1 == a0 / 524288` (a0 in 0..1572864)
+- level 1, a period past 2^22 or over 1,000,000 points: `1 == a9 / 524288 | 0 == a9 / 524288` (a9 in 0..1572864)
+- level 1, a period past 2^22 or over 1,000,000 points: `1 == a9 / 524288` (a9 in 0..1572864)
+- level 1, a period past 2^22 or over 1,000,000 points: `0 == a0_d0_a0_d1_a0_d2_a0_d3 / 524288` (a0_d0_a0_d1_a0_d2_a0_d3 in 0..1048576)
+- level 1, a period past 2^22 or over 1,000,000 points: `true | 0 == a0 / 524288` (a0 in 0..1048576)
+
+By values to the bound, the questions the values take most of:
+
+| questions | ms by values | ms of the decision |
+|---|---:|---:|
+| the first 10 | 6797.12 | 33.01 |
+| the first 100 | 27946.62 | 337.23 |
+| the first 1,000 | 34596.50 | 437.42 |
+| the first 17,153 | 35124.08 | 15156.74 |
+
+- 816,596 us by values, 1,481 us by the decision, level 1: `true | 0 == a0 / 16384 % 17 | 1 == a0 / 16384 % 17 | 2 == a0 / 16384 % 17 | 3 == a0 / 16384 % 17 | 4 == a0 / 16384 % 17 | 5 == a0 / 16384 % 17 | 6 == a0 / 16384 % 17 | 7 == a0 / 16384 % 17 | 8 == a0 / 16384 % 17 | 9 == a0 / 16384 % 17 | 10 == a0 / 16384 % 17 | 11 == a0 / 16384 % 17 | 12 == a0 / 163
+- 735,132 us by values, 4,315 us by the decision, level 1: `true | 0 == a0 / 4096 % 32 | 1 == a0 / 4096 % 32 | 2 == a0 / 4096 % 32 | 3 == a0 / 4096 % 32 | 4 == a0 / 4096 % 32 | 5 == a0 / 4096 % 32 | 6 == a0 / 4096 % 32 | 7 == a0 / 4096 % 32 | 8 == a0 / 4096 % 32 | 9 == a0 / 4096 % 32 | 10 == a0 / 4096 % 32 | 11 == a0 / 4096 % 32 | 12 == a0 / 4096 % 32 | 13 
+- 720,857 us by values, 1,407 us by the decision, level 1: `true | 0 == a0 / 16384 % 16 | 1 == a0 / 16384 % 16 | 2 == a0 / 16384 % 16 | 3 == a0 / 16384 % 16 | 4 == a0 / 16384 % 16 | 5 == a0 / 16384 % 16 | 6 == a0 / 16384 % 16 | 7 == a0 / 16384 % 16 | 8 == a0 / 16384 % 16 | 9 == a0 / 16384 % 16 | 10 == a0 / 16384 % 16 | 11 == a0 / 16384 % 16 | 12 == a0 / 163
+
+Over 0.1 s each: 80 questions, 467,312 ms in all, Counter({'with a choice': 47, 'with a choice, a quotient, a remainder': 22, 'none': 11})
+
+
+The slowest ten, each as first computed:
+
+- 13,300,776 us, level 3, choice, told `neither`: `(60 == a0__e209902 && (61 == a0__e208361 && (62 == a0__e206816 && (63 == a0__e1095 && a0__e2392 < 63 ? a0__e2392 : 0) < 62 ? 63 == a0__e1095 && a0__e2392 < 63 ? a0__e2392 : 0 : 0) < 61 ? 62 == a0__e206816 && (63 == a0__e1095 && a0__e2392 < 63 ? a0__e2392 : 0) < 62 ? 63 == a0__e1095 && a0__e2392 < 63 ? a0__e2392 : 0 : 0 : 0) < 60 ? 61 == a0__e208361 && (62 == a0__e206816 && (63 == a0__e1095 && a0__e2392 < 63 ? a0__e2
+- 12,947,748 us, level 3, choice, told `neither`: `(60 == a0__e209902 && (61 == a0__e208361 && (62 == a0__e206816 && (63 == a0__e1095 && a0__e2392 < 63 ? a0__e2392 : 0) < 62 ? 63 == a0__e1095 && a0__e2392 < 63 ? a0__e2392 : 0 : 0) < 61 ? 62 == a0__e206816 && (63 == a0__e1095 && a0__e2392 < 63 ? a0__e2392 : 0) < 62 ? 63 == a0__e1095 && a0__e2392 < 63 ? a0__e2392 : 0 : 0 : 0) < 60 ? 61 == a0__e208361 && (62 == a0__e206816 && (63 == a0__e1095 && a0__e2392 < 63 ? a0__e2
+- 11,627,667 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a5 != _again_a5 || a6 != _again_a6) && a6 == _again_a6 && (a6 < 72 ? a6 : 0) == (_again_a6 < 72 ? _again_a6 : 0) && a5 == _again_a5 && ((a6 < 72 ? a6 : 0) < 36 ? a6 < 72 ? a6 : 0 : 0) == ((_again_a6 < 72 ? _again_a6 : 0) < 36 ? _again_a6 < 72 ? _again_a6 : 0 : 0) && ((a6 < 72 ? a6 : 0) < 36 ? 0 : (a6 < 72 ? a6 : 0) - 36) == ((_again_a6 < 72 ? _again_a6 : 0) < 36 ? 0 : (_again_a6 < 72 ? _again_a6 
+- 11,439,853 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1 || a2 != _again_a2) && a2 == _again_a2 && (a2 < 72 ? a2 : 0) == (_again_a2 < 72 ? _again_a2 : 0) && a1 == _again_a1 && ((a2 < 72 ? a2 : 0) < 36 ? a2 < 72 ? a2 : 0 : 0) == ((_again_a2 < 72 ? _again_a2 : 0) < 36 ? _again_a2 < 72 ? _again_a2 : 0 : 0) && ((a2 < 72 ? a2 : 0) < 36 ? 0 : (a2 < 72 ? a2 : 0) - 36) == ((_again_a2 < 72 ? _again_a2 : 0) < 36 ? 0 : (_again_a2 < 72 ? _again_a2 
+- 10,106,106 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1) && (a1 < 72 ? a1 : 0) == (_again_a1 < 72 ? _again_a1 : 0) && ((a1 < 72 ? a1 : 0) < 36 ? a1 < 72 ? a1 : 0 : 0) == ((_again_a1 < 72 ? _again_a1 : 0) < 36 ? _again_a1 < 72 ? _again_a1 : 0 : 0) && ((a1 < 72 ? a1 : 0) < 36 ? 0 : (a1 < 72 ? a1 : 0) - 36) == ((_again_a1 < 72 ? _again_a1 : 0) < 36 ? 0 : (_again_a1 < 72 ? _again_a1 : 0) - 36) && a0 == _again_a0 && a0 == _again_a0 && a0 ==
+- 10,039,577 us, level 3, repeated work, told `neither`: `(a4 != _again_a4 || a5 != _again_a5) && (a5 < 72 ? a5 : 0) == (_again_a5 < 72 ? _again_a5 : 0) && ((a5 < 72 ? a5 : 0) < 36 ? a5 < 72 ? a5 : 0 : 0) == ((_again_a5 < 72 ? _again_a5 : 0) < 36 ? _again_a5 < 72 ? _again_a5 : 0 : 0) && ((a5 < 72 ? a5 : 0) < 36 ? 0 : (a5 < 72 ? a5 : 0) - 36) == ((_again_a5 < 72 ? _again_a5 : 0) < 36 ? 0 : (_again_a5 < 72 ? _again_a5 : 0) - 36) && a4 == _again_a4 && a4 == _again_a4 && a4 ==
+- 9,228,950 us, level 3, repeated work, told `neither`: `a2 != _again_a2 && (a2 < 72 ? a2 : 0) == (_again_a2 < 72 ? _again_a2 : 0) && ((a2 < 72 ? a2 : 0) < 36 ? a2 < 72 ? a2 : 0 : 0) == ((_again_a2 < 72 ? _again_a2 : 0) < 36 ? _again_a2 < 72 ? _again_a2 : 0 : 0) && ((a2 < 72 ? a2 : 0) < 36 ? 0 : (a2 < 72 ? a2 : 0) - 36) == ((_again_a2 < 72 ? _again_a2 : 0) < 36 ? 0 : (_again_a2 < 72 ? _again_a2 : 0) - 36) && ((a2 < 72 ? a2 : 0) < 36 ? 0 : (a2 < 72 ? a2 : 0) - 36) + 72 * p
+- 8,973,999 us, level 3, repeated work, told `neither`: `a0 != _again_a0 && (a0 < 72 ? a0 : 0) == (_again_a0 < 72 ? _again_a0 : 0) && ((a0 < 72 ? a0 : 0) < 36 ? a0 < 72 ? a0 : 0 : 0) == ((_again_a0 < 72 ? _again_a0 : 0) < 36 ? _again_a0 < 72 ? _again_a0 : 0 : 0) && ((a0 < 72 ? a0 : 0) < 36 ? 0 : (a0 < 72 ? a0 : 0) - 36) == ((_again_a0 < 72 ? _again_a0 : 0) < 36 ? 0 : (_again_a0 < 72 ? _again_a0 : 0) - 36) && ((a0 < 72 ? a0 : 0) < 36 ? 0 : (a0 < 72 ? a0 : 0) - 36) + 72 * p
+- 6,528,121 us, level 1, choice, told `everywhere`: `((((((a0__e841 < 7 ? a0__e841 : 0) < 6 ? a0__e841 < 7 ? a0__e841 : 0 : 0) < 5 ? (a0__e841 < 7 ? a0__e841 : 0) < 6 ? a0__e841 < 7 ? a0__e841 : 0 : 0 : 0) < 4 ? ((a0__e841 < 7 ? a0__e841 : 0) < 6 ? a0__e841 < 7 ? a0__e841 : 0 : 0) < 5 ? (a0__e841 < 7 ? a0__e841 : 0) < 6 ? a0__e841 < 7 ? a0__e841 : 0 : 0 : 0 : 0) < 3 ? (((a0__e841 < 7 ? a0__e841 : 0) < 6 ? a0__e841 < 7 ? a0__e841 : 0 : 0) < 5 ? (a0__e841 < 7 ? a0__e841
+- 5,223,924 us, level 3, choice, told `neither`: `((61 == a0__e208361 && (62 == a0__e206816 && (63 == a0__e1095 && a0__e2392 < 63 ? a0__e2392 : 0) < 62 ? 63 == a0__e1095 && a0__e2392 < 63 ? a0__e2392 : 0 : 0) < 61 ? 62 == a0__e206816 && (63 == a0__e1095 && a0__e2392 < 63 ? a0__e2392 : 0) < 62 ? 63 == a0__e1095 && a0__e2392 < 63 ? a0__e2392 : 0 : 0 : 0) < 60 ? 61 == a0__e208361 && (62 == a0__e206816 && (63 == a0__e1095 && a0__e2392 < 63 ? a0__e2392 : 0) < 62 ? 63 ==
+
+Typical questions, by how often they are asked:
+
+- level 1, 547,873 calls, choice, told `neither`: `a0__e840 < 7 || a0__e840 == 0` (a0__e840 in 0..64)
+- level 1, 547,873 calls, choice, told `neither`: `a0_d1 < 7 ? a0_d1 == 0 : 1` (a0_d1 in 0..64)
+- level 1, 227,092 calls, branch of a select/comparison, told `neither`: `63 == a3` (a3 in 0..64)
+- level 1, 213,991 calls, choice, told `neither`: `a0_d1 < 6 || a0_d1 == 0` (a0_d1 in 0..64)
+- level 1, 213,991 calls, choice, told `neither`: `a0_d1 < 6 ? a0_d1 == 0 : 1` (a0_d1 in 0..64)
+- level 1, 102 calls, comparison, told `neither`: `23 == a0_d1` (a0_d1 in 0..64)
+- level 1, 24 calls, choice, told `neither`: `0 == _c1 ? 3 == 0 : 1` (_c1 in 0..4)
+- level 1, 12 calls, comparison, told `neither`: `(((a0__e832 < 7 ? a0__e832 : 0) < 6 ? a0__e832 < 7 ? a0__e832 : 0 : 0) < 4 ? (a0__e832 < 7 ? a0__e832 : 0) < 6 ? a0__e832 < 7 ? a0__e832 : 0 : 0 : 0) + 4 - 2 < 4` (a0__e832 in 0..16)
+- level 1, 4 calls, choice, told `neither`: `a0 % 64 < 32 || 0 == -32 + a0 % 64` (a0 in 0..1536)
+- level 1, 2 calls, comparison, told `neither`: `(255 * a0 + 255) % 256 < 64` (a0 in 576..768)
+- level 1, 2 calls, choice, told `everywhere`: `20 == a0__e162735 || 0 == 0` (a0__e162735 in 0..51)
+- level 2, 113,350 calls, branch of a select/tests joined, told `neither`: `63 == a3 && a4 < 63` (a3 in 0..64; a4 in 0..64)
+- level 2, 113,278 calls, choice, told `neither`: `63 == a0_d2 && a0_d3 < 63 ? a0_d3 == 0 : 1` (a0_d2 in 0..64; a0_d3 in 0..64)
+- level 2, 113,278 calls, choice, told `neither`: `63 == a0_d2 && a0_d3 < 63 || a0_d3 == 0` (a0_d2 in 0..64; a0_d3 in 0..64)
+- level 2, 4,203 calls, choice, told `neither`: `a40_d1 < 3 ? (4 * a40_d0 + a40_d1) % 4 + 1 == 0 : 1` (a40_d0 in 0..10240; a40_d1 in 0..4)
+- level 2, 4,203 calls, choice, told `neither`: `a40_d1 < 3 || (4 * a40_d0 + a40_d1) % 4 + 1 == 0` (a40_d0 in 0..10240; a40_d1 in 0..4)
+- level 2, 28 calls, choice, told `neither`: `a209_d1 < 2 || 0 == (4 * a209_d0 + a209_d1) % 4 - 2` (a209_d0 in 0..10240; a209_d1 in 0..4)
+- level 2, 8 calls, choice, told `neither`: `_c0_d2 - 2 < 0 || (32768 * _c0_d0 + 4 * _c0_d1 + _c0_d2) % 4 + 2 == 0` (_c0_d0 in 0..3; _c0_d1 in 0..8192; _c0_d2 in 0..4)
+- level 2, 8 calls, choice, told `neither`: `a3 == 8 && a4 < 8 || a1 == 0` (a1 in 0..48; a3 in 0..64; a4 in 0..64)
+- level 2, 4 calls, choice, told `neither`: `a0_d1 < 33 ? (64 * a0_d0 + a0_d1) % 64 == 0 : 1` (a0_d0 in 0..48; a0_d1 in 0..64)
+- level 2, 4 calls, choice, told `neither`: `2 == _k0 && _k1 < 2 || 0 + 1 * (_k1 - 0) == 0` (_k0 in 0..64; _k1 in 0..64)
+- level 2, 3 calls, choice, told `neither`: `a0_d1 < 8 || (11 * a0_d0 + a0_d1) % 11 == 0` (a0_d0 in 0..8192; a0_d1 in 0..11)
+- level 3, 77,410 calls, comparison, told `neither`: `(63 == a0__e1095 && a0__e2392 < 63 ? a0__e2392 : 0) < 62` (a0__e1095 in 0..64; a0__e2392 in 0..64)
+- level 3, 29,182 calls, choice, told `neither`: `62 == a0__e206816 && (63 == a0__e1095 && a0__e2392 < 63 ? a0__e2392 : 0) < 62 || (63 == a0__e1095 && a0__e2392 < 63 ? a0__e2392 : 0) == 0` (a0__e1095 in 0..64; a0__e206816 in 0..63; a0__e2392 in 0..64)
+- level 3, 29,182 calls, tests joined, told `neither`: `62 == a0__e206816 && (63 == a0__e1095 && a0__e2392 < 63 ? a0__e2392 : 0) < 62` (a0__e1095 in 0..64; a0__e206816 in 0..63; a0__e2392 in 0..64)
+- level 3, 29,182 calls, choice, told `neither`: `62 == a0__e206816 && (63 == a0__e1095 && a0__e2392 < 63 ? a0__e2392 : 0) < 62 ? (63 == a0__e1095 && a0__e2392 < 63 ? a0__e2392 : 0) == 0 : 1` (a0__e1095 in 0..64; a0__e206816 in 0..63; a0__e2392 in 0..64)
+- level 3, 19,500 calls, comparison, told `neither`: `(62 == a0__e206816 && (63 == a0__e1095 && a0__e2392 < 63 ? a0__e2392 : 0) < 62 ? 63 == a0__e1095 && a0__e2392 < 63 ? a0__e2392 : 0 : 0) < 61` (a0__e1095 in 0..64; a0__e206816 in 0..63; a0__e2392 in 0..64)
+- level 3, 9 calls, repeated work, told `neither`: `(a1 != _again_a1 || a20 != _again_a20 || a27 != _again_a27 || a28 != _again_a28) && a20 == _again_a20 && a20 == _again_a20 && a28 == _again_a28 && a28 == _again_a28 && a28 == _again_a28 && 128 * (a1 / 256) + a27 - 64 == 128 * (_again_a1 / 256) + _again_a27 - 64` (_again_a1 in 0..2048; _again_a20 in
+- level 3, 4 calls, repeated work, told `nowhere`: `(a11 != _again_a11 || a17 != _again_a17) && a11 == _again_a11 && a11 == _again_a11 && a11 == _again_a11 && a17 + 128 * p1 == _again_a17 + 128 * p1` (_again_a11 in 0..512, _again_a11 < (p0 + 1); _again_a17 in 64..128; a11 in 0..512, a11 < (p0 + 1); a17 in 64..128; p0 in 0..512; p1 in 0..8)
+- level 3, 3 calls, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1) && (a0 % 256 < 64 ? a0 % 256 : 0) == (_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) && a0 / 256 == _again_a0 / 256 && ((a0 % 256 < 64 ? a0 % 256 : 0) < 32 ? a0 % 256 < 64 ? a0 % 256 : 0 : 0) + 256 * a1 + 32 == ((_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) < 32 ? _
+- level 3, 2 calls, repeated work, told `nowhere`: `a0 != _again_a0 && a0 / 22 == _again_a0 / 22 && a0 % 22 == _again_a0 % 22 && a0 / 22 == _again_a0 / 22 && a0 % 22 == _again_a0 % 22` (_again_a0 in 0..704; a0 in 0..704)
+- level 3, 2 calls, repeated work, told `nowhere`: `a0 != _again_a0 && a0 / 96 == _again_a0 / 96 && a0 / 12 % 8 == _again_a0 / 12 % 8 && a0 % 12 == _again_a0 % 12` (_again_a0 in 0..4608; a0 in 0..4608)
+- level 3, 1 calls, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1 || a2 != _again_a2) && a2 == _again_a2 && a1 + 1024 == _again_a1 + 1024 && a2 == _again_a2` (_again_a0 in 0..2048; _again_a1 in 0..1024; _again_a2 in 0..2048; a0 in 0..2048; a1 in 0..1024; a2 in 0..2048)
+- level outside, 16,130 calls, comparison, told `none`: `(int)in0 < 0`
+- level outside, 13,804 calls, branch of a select/comparison, told `none`: `_c3 < 64`
+- level outside, 10,448 calls, branch of a select/comparison, told `none`: `_c0 < 72`
+- level outside, 10,382 calls, choice, told `none`: `_c5 < 72 ? _c5 == 0 : 1`
+- level outside, 10,382 calls, choice, told `none`: `_c0 < 72 || _c0 == 0`
+- level outside, 112 calls, branch of a select/comparison, told `none`: `5 == p0`
+- level outside, 48 calls, comparison, told `none`: `(int)v285 < 0`
+- level outside, 24 calls, choice, told `none`: `(int)in5 < 0 ? (int)in5 + 8192 == (int)in5 : 1`
+- level outside, 12 calls, choice, told `none`: `p0 < 46 || p0 == 0`
+- level outside, 6 calls, comparison, told `none`: `(int)v451 < 0`
+- level outside, 6 calls, choice, told `none`: `16 == p3 && p2 < 16 ? p2 == 0 : 1`
+
+# Every program that was lowered, without 127 and 128
+
+Asked and not answered when the process was stopped, in no table: 0
+
+
+
+| level | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 2,180 | 11.5% | 434,574 | 59.5% | 170,816 | 1048.56 | 6.3% |
+| 2 | 719 | 3.8% | 20,313 | 2.8% | 1,928 | 150.83 | 0.9% |
+| 3 | 15,072 | 79.4% | 111,177 | 15.2% | 40,074 | 15390.46 | 92.0% |
+| outside | 1,001 | 5.3% | 164,900 | 22.6% | 7,448 | 146.64 | 0.9% |
+| all | 18,972 |  | 730,964 |  | 220,266 | 16736.49 |  |
+
+Who asked:
+
+| asker | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| branch of a select | 488 | 2.6% | 26,222 | 3.6% | 1,167 | 297.33 | 1.8% |
+| choice | 2,406 | 12.7% | 323,704 | 44.3% | 12,758 | 728.49 | 4.4% |
+| comparison | 1,200 | 6.3% | 109,227 | 14.9% | 5,177 | 274.30 | 1.6% |
+| polyhedron | 54 | 0.3% | 161,499 | 22.1% | 161,499 | 116.86 | 0.7% |
+| repeated work | 14,934 | 78.7% | 109,811 | 15.0% | 39,634 | 15318.64 | 91.5% |
+| tests joined | 14 | 0.1% | 501 | 0.1% | 31 | 0.88 | 0.0% |
+| all | 18,972 |  | 730,964 |  | 220,266 | 16736.49 |  |
+
+Who asked, by level:
+
+| asker, level | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| branch of a select, 1 | 416 | 2.2% | 22,958 | 3.1% | 995 | 294.04 | 1.8% |
+| branch of a select, 2 | 8 | 0.0% | 144 | 0.0% | 12 | 0.89 | 0.0% |
+| branch of a select, outside | 64 | 0.3% | 3,120 | 0.4% | 160 | 2.40 | 0.0% |
+| choice, 1 | 938 | 4.9% | 215,470 | 29.5% | 6,226 | 423.41 | 2.5% |
+| choice, 2 | 710 | 3.7% | 20,024 | 2.7% | 1,842 | 149.65 | 0.9% |
+| choice, 3 | 132 | 0.7% | 1,210 | 0.2% | 284 | 71.43 | 0.4% |
+| choice, outside | 626 | 3.3% | 87,000 | 11.9% | 4,406 | 84.00 | 0.5% |
+| comparison, 1 | 879 | 4.6% | 34,526 | 4.7% | 2,299 | 214.13 | 1.3% |
+| comparison, outside | 321 | 1.7% | 74,701 | 10.2% | 2,878 | 60.17 | 0.4% |
+| polyhedron, 1 | 47 | 0.2% | 161,276 | 22.1% | 161,276 | 116.40 | 0.7% |
+| polyhedron, 2 | 1 | 0.0% | 67 | 0.0% | 67 | 0.07 | 0.0% |
+| polyhedron, 3 | 6 | 0.0% | 156 | 0.0% | 156 | 0.39 | 0.0% |
+| repeated work, 3 | 14,934 | 78.7% | 109,811 | 15.0% | 39,634 | 15318.64 | 91.5% |
+| tests joined, 1 | 8 | 0.0% | 344 | 0.0% | 20 | 0.59 | 0.0% |
+| tests joined, 2 | 2 | 0.0% | 78 | 0.0% | 7 | 0.23 | 0.0% |
+| tests joined, outside | 4 | 0.0% | 79 | 0.0% | 4 | 0.07 | 0.0% |
+| all | 18,972 |  | 730,964 |  | 220,266 | 16736.49 |  |
+
+Asked inside an exact range:
+
+| inside | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| False | 18,398 | 97.0% | 702,489 | 96.1% | 217,809 | 16486.07 | 98.5% |
+| True | 884 | 4.7% | 28,475 | 3.9% | 2,457 | 250.42 | 1.5% |
+| all | 18,972 |  | 730,964 |  | 220,266 | 16736.49 |  |
+
+Level 3, by kind:
+
+| kind | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| plain sums | 4,095 | 21.6% | 41,743 | 37.5% | 13,234 | 2386.79 | 15.5% |
+| plain sums; a range follows a coordinate | 224 | 1.2% | 1,883 | 1.7% | 894 | 250.29 | 1.6% |
+| with a choice | 150 | 0.8% | 348 | 0.3% | 232 | 167.89 | 1.1% |
+| with a choice, a quotient | 141 | 0.7% | 423 | 0.4% | 210 | 105.72 | 0.7% |
+| with a choice, a quotient, a remainder | 330 | 1.7% | 606 | 0.5% | 401 | 2280.51 | 14.8% |
+| with a choice, a quotient; a range follows a coordinate | 138 | 0.7% | 1,080 | 1.0% | 552 | 418.47 | 2.7% |
+| with a choice, a remainder | 151 | 0.8% | 1,234 | 1.1% | 303 | 73.93 | 0.5% |
+| with a choice; a range follows a coordinate | 27 | 0.1% | 94 | 0.1% | 60 | 15.36 | 0.1% |
+| with a quotient | 4,490 | 23.7% | 36,280 | 32.6% | 12,018 | 4847.29 | 31.5% |
+| with a quotient, a remainder | 4,677 | 24.7% | 23,673 | 21.3% | 10,089 | 4008.94 | 26.0% |
+| with a quotient, a remainder; a range follows a coordinate | 41 | 0.2% | 127 | 0.1% | 82 | 39.27 | 0.3% |
+| with a quotient; a range follows a coordinate | 432 | 2.3% | 3,312 | 3.0% | 1,733 | 730.17 | 4.7% |
+| with a remainder | 176 | 0.9% | 374 | 0.3% | 266 | 65.83 | 0.4% |
+
+Level 3, by kind, in four:
+
+| kind | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| a range follows a coordinate | 862 | 4.5% | 6,496 | 5.8% | 3,321 | 1453.56 | 9.4% |
+| plain sums | 4,095 | 21.6% | 41,743 | 37.5% | 13,234 | 2386.79 | 15.5% |
+| with a choice, a least or a greatest | 772 | 4.1% | 2,611 | 2.3% | 1,146 | 2628.04 | 17.1% |
+| with a quotient or a remainder | 9,343 | 49.2% | 60,327 | 54.3% | 22,373 | 8922.06 | 58.0% |
+
+Repeated work, by the loops its arguments read (each stands twice in the question):
+
+| loops | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 2,261 | 11.9% | 31,878 | 29.0% | 8,280 | 1434.58 | 9.4% |
+| 2 | 3,378 | 17.8% | 25,649 | 23.4% | 8,386 | 3587.48 | 23.4% |
+| 3 | 3,664 | 19.3% | 24,234 | 22.1% | 9,139 | 3083.06 | 20.1% |
+| 4 | 2,732 | 14.4% | 16,041 | 14.6% | 7,040 | 2980.52 | 19.5% |
+| 5 | 1,677 | 8.8% | 7,878 | 7.2% | 4,100 | 2149.15 | 14.0% |
+| 6 | 798 | 4.2% | 2,900 | 2.6% | 1,818 | 1218.43 | 8.0% |
+| 7 | 309 | 1.6% | 993 | 0.9% | 694 | 620.45 | 4.1% |
+| 8 | 112 | 0.6% | 235 | 0.2% | 174 | 240.09 | 1.6% |
+| 9 | 3 | 0.0% | 3 | 0.0% | 3 | 4.88 | 0.0% |
+
+Repeated work, by the level of its arguments, each alone at one trip (the highest):
+
+| level | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 9,005 | 47.5% | 69,929 | 63.7% | 22,818 | 6253.53 | 40.8% |
+| 2 | 5,067 | 26.7% | 33,386 | 30.4% | 13,495 | 7611.54 | 49.7% |
+| a range follows a coordinate | 862 | 4.5% | 6,496 | 5.9% | 3,321 | 1453.56 | 9.5% |
+
+Level 3, by asker and kind:
+
+| asker, kind | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| choice: with a choice, a remainder | 132 | 0.7% | 1,210 | 1.1% | 284 | 71.43 | 0.5% |
+| polyhedron: plain sums | 6 | 0.0% | 156 | 0.1% | 156 | 0.39 | 0.0% |
+| repeated work: plain sums | 4,089 | 21.6% | 41,587 | 37.4% | 13,078 | 2386.40 | 15.5% |
+| repeated work: plain sums; a range follows a coordinate | 224 | 1.2% | 1,883 | 1.7% | 894 | 250.29 | 1.6% |
+| repeated work: with a choice | 150 | 0.8% | 348 | 0.3% | 232 | 167.89 | 1.1% |
+| repeated work: with a choice, a quotient | 141 | 0.7% | 423 | 0.4% | 210 | 105.72 | 0.7% |
+| repeated work: with a choice, a quotient, a remainder | 330 | 1.7% | 606 | 0.5% | 401 | 2280.51 | 14.8% |
+| repeated work: with a choice, a quotient; a range follows a coordinate | 138 | 0.7% | 1,080 | 1.0% | 552 | 418.47 | 2.7% |
+| repeated work: with a choice, a remainder | 19 | 0.1% | 24 | 0.0% | 19 | 2.51 | 0.0% |
+| repeated work: with a choice; a range follows a coordinate | 27 | 0.1% | 94 | 0.1% | 60 | 15.36 | 0.1% |
+| repeated work: with a quotient | 4,490 | 23.7% | 36,280 | 32.6% | 12,018 | 4847.29 | 31.5% |
+| repeated work: with a quotient, a remainder | 4,677 | 24.7% | 23,673 | 21.3% | 10,089 | 4008.94 | 26.0% |
+| repeated work: with a quotient, a remainder; a range follows a coordinate | 41 | 0.2% | 127 | 0.1% | 82 | 39.27 | 0.3% |
+| repeated work: with a quotient; a range follows a coordinate | 432 | 2.3% | 3,312 | 3.0% | 1,733 | 730.17 | 4.7% |
+| repeated work: with a remainder | 176 | 0.9% | 374 | 0.3% | 266 | 65.83 | 0.4% |
+
+Level 3, by the most coordinates one comparison reads:
+
+| coordinates | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 2 | 9,383 | 49.5% | 73,577 | 66.2% | 24,319 | 6696.06 | 43.5% |
+| 3 | 415 | 2.2% | 5,832 | 5.2% | 2,300 | 392.03 | 2.5% |
+| 4 | 5,017 | 26.4% | 30,996 | 27.9% | 13,000 | 8039.45 | 52.2% |
+| 5 | 20 | 0.1% | 228 | 0.2% | 68 | 6.78 | 0.0% |
+| 6 | 237 | 1.2% | 544 | 0.5% | 387 | 256.13 | 1.7% |
+
+Level 3 whose half `everywhere` is of level 2:
+
+|  | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+
+Level 2, an equality of sums over several coordinates:
+
+|  | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| choice | 710 | 3.7% | 20,024 | 100.0% | 1,842 | 149.65 | 100.0% |
+
+Outside, by why:
+
+| why | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| a cast or another expression that is not read | 768 | 4.0% | 111,644 | 67.7% | 5,548 | 105.88 | 72.2% |
+| a cast or another expression that is not read and a name with no range | 76 | 0.4% | 2,414 | 1.5% | 220 | 2.67 | 1.8% |
+| a name with no range | 157 | 0.8% | 50,842 | 30.8% | 1,680 | 38.09 | 26.0% |
+
+A named size or its stand-in is read:
+
+| level, sized | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1, numbers | 2,180 | 11.5% | 434,574 | 59.5% | 170,816 | 1048.56 | 6.3% |
+| 2, numbers | 719 | 3.8% | 20,313 | 2.8% | 1,928 | 150.83 | 0.9% |
+| 3, a named size | 1,637 | 8.6% | 7,312 | 1.0% | 3,439 | 1405.19 | 8.4% |
+| 3, numbers | 13,435 | 70.8% | 103,865 | 14.2% | 36,635 | 13985.26 | 83.6% |
+| outside, numbers | 1,001 | 5.3% | 164,900 | 22.6% | 7,448 | 146.64 | 0.9% |
+| all | 18,972 |  | 730,964 |  | 220,266 | 16736.49 |  |
+
+What was told:
+
+| level, told | distinct | share | calls | share | computed | ms | share of time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1, everywhere | 190 | 1.0% | 13,363 | 1.8% | 585 | 76.25 | 0.5% |
+| 1, neither | 1,857 | 9.8% | 257,655 | 35.2% | 8,849 | 808.66 | 4.8% |
+| 1, nowhere | 86 | 0.5% | 2,280 | 0.3% | 106 | 47.25 | 0.3% |
+| 1, somewhere | 47 | 0.2% | 161,276 | 22.1% | 161,276 | 116.40 | 0.7% |
+| 2, everywhere | 2 | 0.0% | 36 | 0.0% | 4 | 0.22 | 0.0% |
+| 2, neither | 716 | 3.8% | 20,210 | 2.8% | 1,857 | 150.54 | 0.9% |
+| 2, somewhere | 1 | 0.0% | 67 | 0.0% | 67 | 0.07 | 0.0% |
+| 3, neither | 8,103 | 42.7% | 62,660 | 8.6% | 21,874 | 10311.60 | 61.6% |
+| 3, nowhere | 6,963 | 36.7% | 48,361 | 6.6% | 18,044 | 5078.46 | 30.3% |
+| 3, somewhere | 6 | 0.0% | 156 | 0.0% | 156 | 0.39 | 0.0% |
+| outside, everywhere | 18 | 0.1% | 1,448 | 0.2% | 90 | 1.27 | 0.0% |
+| outside, none | 983 | 5.2% | 163,452 | 22.4% | 7,358 | 145.37 | 0.9% |
+| all | 18,972 |  | 730,964 |  | 220,266 | 16736.49 |  |
+
+Counted beside the decision:
+
+| what | times | ms |
+|---|---:|---:|
+| choice: its test is a number | 33,212 | 0.00 |
+| comparison: `!=` read as `==` first | 267 | 0.00 |
+| comparison: asked, `!=` | 267 | 0.00 |
+| comparison: asked, every other | 108,960 | 0.00 |
+| comparison: decided by the ranges | 35,008 | 0.00 |
+| comparison: holds at some and fails at others, by the ranges | 111,380 | 0.00 |
+| comparison: rewritten, not asked | 177 | 0.00 |
+| comparison: two numbers | 11,620 | 0.00 |
+| exact range | 81,338 | 619.99 |
+| exact range: computed | 16,884 | 0.00 |
+| least or greatest: by the ranges | 50 | 0.00 |
+
+Held to the values:
+
+| level | tried at | questions | held | left out | contradicted | points | ms by values | ms of the decision | slower by values |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | every point | 2,180 | 1,704 | 476 | 0 | 1,083,589 | 49.74 | 284.81 | 114 |
+| 1 | to the bound | 2,180 | 2,178 | 2 | 0 | 10,308,729 | 19338.28 | 415.13 | 832 |
+| 2 | every point | 9 | 4 | 5 | 0 | 23 | 0.00 | 0.14 | 0 |
+| 2 | to the bound | 9 | 9 | 0 | 0 | 58 | 0.03 | 0.39 | 1 |
+| 2, an equality | every point | 710 | 512 | 198 | 0 | 3,242,485 | 174.70 | 33.13 | 251 |
+| 2, an equality | to the bound | 710 | 692 | 18 | 0 | 11,449,976 | 588.89 | 45.28 | 319 |
+| 3 | every point | 15,072 | 347 | 14,725 | 0 | 6,314,702 | 487.25 | 37.28 | 204 |
+
+Contradicted: 0
+
+
+
+Left out at the bound: 20
+
+- level 1, a period past 2^22 or over 1,000,000 points: `0 == a0_d0_a0_d1_a0_d2_a0_d3 / 786432` (a0_d0_a0_d1_a0_d2_a0_d3 in 0..1572864)
+- level 1, a period past 2^22 or over 1,000,000 points: `true | 0 == a0 / 786432` (a0 in 0..1572864)
+- level 2, an equality, a period past 2^22 or over 1,000,000 points: `a0_d1 < 5120 ? (10240 * a0_d0 + a0_d1) % 10240 == 0 : 1` (a0_d0 in 0..256; a0_d1 in 0..10240)
+- level 2, an equality, a period past 2^22 or over 1,000,000 points: `a0_d1 < 5120 ? 0 == (10240 * a0_d0 + a0_d1) % 10240 - 5120 : 1` (a0_d0 in 0..256; a0_d1 in 0..10240)
+- level 2, an equality, a period past 2^22 or over 1,000,000 points: `a0_d1 < 5120 || (10240 * a0_d0 + a0_d1) % 10240 == 0` (a0_d0 in 0..256; a0_d1 in 0..10240)
+- level 2, an equality, a period past 2^22 or over 1,000,000 points: `a0_d1 < 5120 || 0 == (10240 * a0_d0 + a0_d1) % 10240 - 5120` (a0_d0 in 0..256; a0_d1 in 0..10240)
+- level 2, an equality, a period past 2^22 or over 1,000,000 points: `_c0_d1 < 5120 || 0 == (10240 * _c0_d0 + _c0_d1) % 10240 - 5120` (_c0_d0 in 0..256; _c0_d1 in 0..10240)
+- level 2, an equality, a period past 2^22 or over 1,000,000 points: `a0_d1 < 5120 ? (10240 * a0_d0 + a0_d1) % 10240 == 0 : 1` (a0_d0 in 0..256; a0_d1 in 0..10240)
+- level 2, an equality, a period past 2^22 or over 1,000,000 points: `a0_d1 < 5120 || (10240 * a0_d0 + a0_d1) % 10240 == 0` (a0_d0 in 0..256; a0_d1 in 0..10240)
+- level 2, an equality, a period past 2^22 or over 1,000,000 points: `a0_d1 < 5120 || 0 == -5120 + (10240 * a0_d0 + a0_d1) % 10240` (a0_d0 in 0..256; a0_d1 in 0..10240)
+- level 2, an equality, a period past 2^22 or over 1,000,000 points: `a0_d1 < 5120 ? 0 == (10240 * a0_d0 + a0_d1) % 10240 - 5120 : 1` (a0_d0 in 0..256; a0_d1 in 0..10240)
+- level 2, an equality, a period past 2^22 or over 1,000,000 points: `a0_d1 < 5120 ? 0 == -5120 + (10240 * a0_d0 + a0_d1) % 10240 : 1` (a0_d0 in 0..256; a0_d1 in 0..10240)
+
+By values to the bound, the questions the values take most of:
+
+| questions | ms by values | ms of the decision |
+|---|---:|---:|
+| the first 10 | 6244.80 | 40.51 |
+| the first 100 | 18490.87 | 113.74 |
+| the first 1,000 | 19896.84 | 204.89 |
+| the first 2,879 | 19927.19 | 460.80 |
+
+- 734,003 us by values, 4,315 us by the decision, level 1: `true | 0 == a0 / 4096 % 32 | 1 == a0 / 4096 % 32 | 2 == a0 / 4096 % 32 | 3 == a0 / 4096 % 32 | 4 == a0 / 4096 % 32 | 5 == a0 / 4096 % 32 | 6 == a0 / 4096 % 32 | 7 == a0 / 4096 % 32 | 8 == a0 / 4096 % 32 | 9 == a0 / 4096 % 32 | 10 == a0 / 4096 % 32 | 11 == a0 / 4096 % 32 | 12 == a0 / 4096 % 32 | 13 
+- 731,603 us by values, 1,407 us by the decision, level 1: `true | 0 == a0 / 16384 % 16 | 1 == a0 / 16384 % 16 | 2 == a0 / 16384 % 16 | 3 == a0 / 16384 % 16 | 4 == a0 / 16384 % 16 | 5 == a0 / 16384 % 16 | 6 == a0 / 16384 % 16 | 7 == a0 / 16384 % 16 | 8 == a0 / 16384 % 16 | 9 == a0 / 16384 % 16 | 10 == a0 / 16384 % 16 | 11 == a0 / 16384 % 16 | 12 == a0 / 163
+- 645,691 us by values, 6,467 us by the decision, level 1: `30 == a0 / 4096 % 32 | 0 == a0 / 4096 % 32 | 1 == a0 / 4096 % 32 | 2 == a0 / 4096 % 32 | 3 == a0 / 4096 % 32 | 4 == a0 / 4096 % 32 | 5 == a0 / 4096 % 32 | 6 == a0 / 4096 % 32 | 7 == a0 / 4096 % 32 | 8 == a0 / 4096 % 32 | 9 == a0 / 4096 % 32 | 10 == a0 / 4096 % 32 | 11 == a0 / 4096 % 32 | 12 == a0 /
+
+Over 0.1 s each: 4 questions, 706 ms in all, Counter({'with a choice, a quotient, a remainder': 4})
+
+
+The slowest ten, each as first computed:
+
+- 199,825 us, level 3, repeated work, told `nowhere`: `(a0 != _again_a0 || a1 != _again_a1) && a0 % 256 == _again_a0 % 256 && a0 / 1024 == _again_a0 / 1024 && ((a0 % 256 < 64 ? a0 % 256 : 0) < 32 ? a0 % 256 < 64 ? a0 % 256 : 0 : 0) == ((_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) < 32 ? _again_a0 % 256 < 64 ? _again_a0 % 256 : 0 : 0) && ((a0 % 256 < 64 ? a0 % 256 : 0) < 32 ? 0 : (a0 % 256 < 64 ? a0 % 256 : 0) - 32) == ((_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) < 32 ?
+- 187,936 us, level 3, repeated work, told `nowhere`: `(a0 != _again_a0 || a1 != _again_a1) && a0 % 256 == _again_a0 % 256 && (a0 % 256 < 64 ? a0 % 256 : 0) == (_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) && (a0 % 256 < 64 ? a0 % 256 : 0) == (_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) && a0 / 1024 == _again_a0 / 1024 && (a0 % 256 < 64 ? a0 % 256 : 0) == (_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) && (a0 % 256 < 64 ? a0 % 256 : 0) == (_again_a0 % 256 < 64 ? _again_a0 %
+- 170,026 us, level 3, repeated work, told `nowhere`: `(a0 != _again_a0 || a1 != _again_a1) && a0 % 256 == _again_a0 % 256 && a0 / 256 % 3 == _again_a0 / 256 % 3 && ((a0 % 256 < 64 ? a0 % 256 : 0) < 32 ? a0 % 256 < 64 ? a0 % 256 : 0 : 0) == ((_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) < 32 ? _again_a0 % 256 < 64 ? _again_a0 % 256 : 0 : 0) && ((a0 % 256 < 64 ? a0 % 256 : 0) < 32 ? 0 : (a0 % 256 < 64 ? a0 % 256 : 0) - 32) == ((_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) 
+- 147,694 us, level 3, repeated work, told `nowhere`: `(a0 != _again_a0 || a1 != _again_a1) && a0 % 256 == _again_a0 % 256 && a0 / 256 % 3 == _again_a0 / 256 % 3 && (a0 % 256 < 64 ? a0 % 256 : 0) == (_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) && (a0 % 256 < 64 ? a0 % 256 : 0) == (_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) && (a0 % 256 < 64 ? a0 % 256 : 0) == (_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) && a0 / 256 % 3 == _again_a0 / 256 % 3 && (a0 % 256 < 64 ? 0 : a0 
+- 95,923 us, level 3, repeated work, told `nowhere`: `a0 != _again_a0 && a0 % 256 == _again_a0 % 256 && a0 / 1024 == _again_a0 / 1024 && ((a0 % 256 < 64 ? a0 % 256 : 0) < 32 ? a0 % 256 < 64 ? a0 % 256 : 0 : 0) == ((_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) < 32 ? _again_a0 % 256 < 64 ? _again_a0 % 256 : 0 : 0) && ((a0 % 256 < 64 ? a0 % 256 : 0) < 32 ? 0 : (a0 % 256 < 64 ? a0 % 256 : 0) - 32) == ((_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) < 32 ? 0 : (_again_a0 % 256
+- 81,808 us, level 3, repeated work, told `nowhere`: `a0 != _again_a0 && a0 % 256 == _again_a0 % 256 && a0 / 512 == _again_a0 / 512 && ((a0 % 256 < 64 ? a0 % 256 : 0) < 32 ? a0 % 256 < 64 ? a0 % 256 : 0 : 0) == ((_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) < 32 ? _again_a0 % 256 < 64 ? _again_a0 % 256 : 0 : 0) && ((a0 % 256 < 64 ? a0 % 256 : 0) < 32 ? 0 : (a0 % 256 < 64 ? a0 % 256 : 0) - 32) == ((_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) < 32 ? 0 : (_again_a0 % 256 <
+- 76,031 us, level 3, repeated work, told `nowhere`: `a0 != _again_a0 && a0 % 256 == _again_a0 % 256 && a0 / 512 == _again_a0 / 512 && (a0 % 256 < 64 ? a0 % 256 : 0) == (_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) && a0 / 512 == _again_a0 / 512 && (a0 % 256 < 64 ? 0 : a0 % 256 - 64) + 256 * (a0 / 256 % 2) + 64 == (_again_a0 % 256 < 64 ? 0 : _again_a0 % 256 - 64) + 256 * (_again_a0 / 256 % 2) + 64 && a0 / 512 == _again_a0 / 512 && ((a0 % 256 < 64 ? a0 % 256 : 0) < 32 ? 
+- 65,059 us, level 3, repeated work, told `nowhere`: `a0 != _again_a0 && a0 % 256 == _again_a0 % 256 && (a0 % 256 < 64 ? a0 % 256 : 0) == (_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) && (a0 % 256 < 64 ? a0 % 256 : 0) == (_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) && a0 / 1024 == _again_a0 / 1024 && (a0 % 256 < 64 ? a0 % 256 : 0) == (_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) && (a0 % 256 < 64 ? a0 % 256 : 0) == (_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) && a0 / 102
+- 33,192 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1) && (a0 % 256 < 64 ? a0 % 256 : 0) == (_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) && (a0 % 256 < 64 ? a0 % 256 : 0) == (_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) && a0 / 1024 == _again_a0 / 1024 && (a0 % 256 < 64 ? a0 % 256 : 0) == (_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) && (a0 % 256 < 64 ? a0 % 256 : 0) == (_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) && a0 / 1024 == _agai
+- 31,748 us, level 3, repeated work, told `neither`: `(a0 != _again_a0 || a1 != _again_a1) && (a0 % 256 < 64 ? a0 % 256 : 0) == (_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) && (a0 % 256 < 64 ? a0 % 256 : 0) == (_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) && a0 / 1024 == _again_a0 / 1024 && (a0 % 256 < 64 ? a0 % 256 : 0) == (_again_a0 % 256 < 64 ? _again_a0 % 256 : 0) && a0 / 1024 == _again_a0 / 1024 && ((a0 % 256 < 64 ? a0 % 256 : 0) < 32 ? a0 % 256 < 64 ? a0 % 256 : 0
+
+Typical questions, by how often they are asked:
+
+- level 1, 71,626 calls, polyhedron, told `somewhere`: `(((-1 * _self) + 63) >= 0)` (no ranges told)
+- level 1, 66,620 calls, polyhedron, told `somewhere`: `` (no ranges told)
+- level 1, 15,640 calls, choice, told `neither`: `a8 < 64 ? a8 == 0 : 1` (a8 in 0..128)
+- level 1, 15,640 calls, choice, told `neither`: `_c9 < 64 || _c9 == 0` (_c9 in 0..128)
+- level 1, 15,028 calls, choice, told `neither`: `_c9 < 64 || 0 == _c9 - 64` (_c9 in 0..128)
+- level 1, 53 calls, choice, told `neither`: `a215_d1 < 2 ? 0 == a215_d1 - 2 : 1` (a215_d1 in 0..4)
+- level 1, 20 calls, comparison, told `neither`: `2 == a1` (a1 in 2..16)
+- level 1, 11 calls, choice, told `neither`: `a0 % 64 < 32 || 0 == a0 % 64 - 32` (a0 in 0..393216)
+- level 1, 6 calls, choice, told `neither`: `(_c0 % 256 < 64 ? _c0 % 256 : 0) < 32 ? 0 == (_c0 / 1 % 256 < 64 ? _c0 / 1 % 256 : 0) - 32 : 1` (_c0 in 0..3072)
+- level 1, 2 calls, choice, told `neither`: `2 <= _k0 && _k0 < 8 ? 0 + 1 * (_k0 - 0) - 2 == 0 : 1` (_k0 in 0..9)
+- level 1, 2 calls, branch of a select, told `neither`: `a1 == 15 | a1 == 0 | a1 == 1 | a1 == 2 | a1 == 3 | a1 == 4 | a1 == 5 | a1 == 6 | a1 == 7 | a1 == 8 | a1 == 9 | a1 == 10 | a1 == 11 | a1 == 12 | a1 == 13 | a1 == 14` (a1 in 0..32)
+- level 2, 4,203 calls, choice, told `neither`: `a209_d1 < 3 || (4 * a209_d0 + a209_d1) % 4 + 1 == 0` (a209_d0 in 0..10240; a209_d1 in 0..4)
+- level 2, 4,203 calls, choice, told `neither`: `_c1_d1 < 3 ? (4 * _c1_d0 + _c1_d1) % 4 + 1 == 0 : 1` (_c1_d0 in 0..10240; _c1_d1 in 0..4)
+- level 2, 1,936 calls, choice, told `neither`: `a1_d1 - 3 < 0 || (4 * a1_d0 + a1_d1) % 4 + 1 == 0` (a1_d0 in 0..10240; a1_d1 in 0..4)
+- level 2, 1,936 calls, choice, told `neither`: `_c0_d1 - 3 < 0 ? (4 * _c0_d0 + _c0_d1) % 4 + 1 == 0 : 1` (_c0_d0 in 0..10240; _c0_d1 in 0..4)
+- level 2, 346 calls, choice, told `neither`: `a0_d0_a0_d1_d1 < 64 || (256 * a0_d0_a0_d1_d0 + a0_d0_a0_d1_d1) % 256 == 0` (a0_d0_a0_d1_d0 in 0..64; a0_d0_a0_d1_d1 in 0..256)
+- level 2, 12 calls, choice, told `neither`: `_c0_d1 < 64 ? (256 * _c0_d0 + _c0_d1) % 256 == 0 : 1` (_c0_d0 in 0..48; _c0_d1 in 0..256)
+- level 2, 6 calls, choice, told `neither`: `_c0_d1 < 3 || (4 * _c0_d0 + _c0_d1) % 4 + 1 == 0` (_c0_d0 in 0..80; _c0_d1 in 0..4)
+- level 2, 3 calls, choice, told `neither`: `2 <= a0_d1 && a0_d1 < 8 ? (9 * a0_d0 + a0_d1) % 9 - 2 == 0 : 1` (a0_d0 in 0..10240; a0_d1 in 0..9)
+- level 2, 3 calls, choice, told `neither`: `a69_d1 < 3 ? (4 * a69_d0 + a69_d1) % 4 + 1 == 0 : 1` (a69_d0 in 0..1280; a69_d1 in 0..4)
+- level 2, 2 calls, choice, told `neither`: `a0_d1 < 32 ? 0 == -32 + (64 * a0_d0 + a0_d1) % 64 : 1` (a0_d0 in 0..48; a0_d1 in 0..64)
+- level 2, 1 calls, choice, told `neither`: `a1_d2 - 3 < 0 || (512 * a1_d0 + 4 * a1_d1 + a1_d2) % 4 + 1 == 0` (a1_d0 in 0..64; a1_d1 in 0..128; a1_d2 in 0..4)
+- level 3, 1,823 calls, repeated work, told `nowhere`: `a46 != _again_a46 && a46 == _again_a46` (_again_a46 in 0..5120; a46 in 0..5120)
+- level 3, 1,315 calls, repeated work, told `nowhere`: `a1 != _again_a1 && a1 == _again_a1 && a1 == _again_a1` (_again_a1 in 0..5120; a1 in 0..5120)
+- level 3, 1,103 calls, repeated work, told `neither`: `a6 != _again_a6 && a6 / 16 == _again_a6 / 16` (_again_a6 in 0..5120; a6 in 0..5120)
+- level 3, 946 calls, repeated work, told `nowhere`: `a0 != _again_a0 && a0 == _again_a0` (_again_a0 in 0..3840; a0 in 0..3840)
+- level 3, 658 calls, repeated work, told `nowhere`: `a0 != _again_a0 && a0 == _again_a0` (_again_a0 in 0..15360; a0 in 0..15360)
+- level 3, 9 calls, repeated work, told `neither`: `(a19 != _again_a19 || a20 != _again_a20) && a20 + 4096 == _again_a20 + 4096 && a20 / 128 + 32 == _again_a20 / 128 + 32 && a20 + 4096 == _again_a20 + 4096` (_again_a19 in 0..2048; _again_a20 in 0..4096; a19 in 0..2048; a20 in 0..4096)
+- level 3, 4 calls, repeated work, told `neither`: `(a1 != _again_a1 || a116 != _again_a116 || a117 != _again_a117 || a118 != _again_a118 || a151 != _again_a151 || a153 != _again_a153 || a155 != _again_a155) && a155 == _again_a155` (_again_a1 in 0..2; _again_a116 in 0..320; _again_a117 in 0..16; _again_a118 in 0..6144; _again_a151 in 0..128; _again_
+- level 3, 3 calls, repeated work, told `neither`: `(a1 != _again_a1 || a7 != _again_a7) && 128 * (a1 / 256) == 128 * (_again_a1 / 256) && 128 * (a1 / 256) + a7 == 128 * (_again_a1 / 256) + _again_a7 && a7 == _again_a7 && a7 == _again_a7` (_again_a1 in 0..2048; _again_a7 in 64..128; a1 in 0..2048; a7 in 64..128)
+- level 3, 2 calls, repeated work, told `neither`: `(a0 != _again_a0 || a6 != _again_a6 || a8 != _again_a8) && a0 / 256 == _again_a0 / 256 && a0 / 256 == _again_a0 / 256 && 256 * a6 + a8 == 256 * _again_a6 + _again_a8` (_again_a0 in 0..131072; _again_a6 in 0..16; _again_a8 in 0..256; a0 in 0..131072; a6 in 0..16; a8 in 0..256)
+- level 3, 1 calls, repeated work, told `nowhere`: `a0 != _again_a0 && a0 / 1152 == _again_a0 / 1152 && a0 % 1152 == _again_a0 % 1152 && a0 / 1152 == _again_a0 / 1152` (_again_a0 in 0..4718592; a0 in 0..4718592)
+- level 3, 1 calls, repeated work, told `neither`: `(a0 != _again_a0 || a6 != _again_a6 || a8 != _again_a8 || a9 != _again_a9) && a0 / 256 == _again_a0 / 256 && a0 / 256 == _again_a0 / 256 && a9 == _again_a9 && a9 == _again_a9 && a9 == _again_a9 && 256 * a6 + a8 == 256 * _again_a6 + _again_a8` (_again_a0 in 0..262144; _again_a6 in 0..16; _again_a8 i
+- level outside, 13,804 calls, branch of a select/comparison, told `none`: `_c0 < 64`
+- level outside, 12,510 calls, comparison, told `none`: `(int)in0 < 0`
+- level outside, 8,066 calls, choice, told `none`: `_c0_d1 < 64 ? _c0_d1 == 0 : 1`
+- level outside, 8,066 calls, choice, told `none`: `_c1 < 64 || _c1 == 0`
+- level outside, 4,183 calls, comparison, told `none`: `(int)v4 < 0`
+- level outside, 165 calls, choice, told `none`: `(int)v81 < 0 ? (int)v81 + 256 == (int)v81 : 1`
+- level outside, 57 calls, choice, told `none`: `(int)in0 < 0 ? (int)in0 + 1024 == (int)in0 : 1`
+- level outside, 30 calls, choice, told `none`: `(int)in0__24__e84 < 0 ? (int)in0__24__e84 + 512 == (int)in0__24__e84 : 1`
+- level outside, 18 calls, comparison, told `none`: `(int)v14 < 0`
+- level outside, 9 calls, branch of a select, told `none`: `10 == p0 | 0 == p0 | 1 == p0 | 2 == p0 | 3 == p0 | 4 == p0 | 5 == p0 | 6 == p0 | 7 == p0 | 8 == p0 | 9 == p0`
+- level outside, 4 calls, choice, told `none`: `(int)v46 < 0 ? (int)v46 + 262144 == (int)v46 : 1`

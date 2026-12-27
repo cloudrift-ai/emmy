@@ -531,6 +531,7 @@ fn told(test: &Expression, failed: &[Expression], ctx: &SimplifyCtx) -> Told {
     let names: Vec<Name> = tests.iter().flat_map(Expression::free_vars).collect();
     let key = (tests, ctx.of(&names));
     let found = decisions().get_or_try_insert(&key, || {
+        probe::computing(&key, who);
         let from = probe::start();
         let mut read = Read {
             ctx,
@@ -624,7 +625,7 @@ pub fn somewhere(test: &Expression, ctx: &SimplifyCtx) -> Option<bool> {
 /// Whether no whole numbers make every sum of `nought` nought and every sum of `least` at least nought: the points
 /// of an integer polyhedron. `false` also where a number outgrows the arithmetic.
 pub fn nowhere(nought: &[&Affine], least: &[&Affine]) -> bool {
-    let (from, given) = (probe::start(), (nought, least));
+    let (from, given) = (probe::entering(nought, least), (nought, least));
     let mut met: HashMap<Name, usize> = HashMap::new();
     let mut sum = |given: &&Affine| Sum {
         by: (given.terms.iter())

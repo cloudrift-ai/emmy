@@ -19,6 +19,7 @@ import glob
 import json
 import re
 from collections import Counter, defaultdict
+from functools import cache
 from pathlib import Path
 
 STAND_IN = 2**30
@@ -28,16 +29,16 @@ SUMS = {"add/2", "subtract/2", "negative/1", "multiply/2"}
 KINDS = {"divide/2": "quotient", "floordivide/2": "quotient", "remainder/2": "remainder", "minimum/2": "least or greatest"}
 KINDS |= {"maximum/2": "least or greatest", "?": "choice"}
 HANDFUL = {
-    "41": "a whole decoder layer: attention, two RMS norms and an MLP",
-    "77": "an RMS norm and an MLP beside a residual",
-    "79": "an RMS norm and an MLP of experts",
+    "41": "a decoder layer of Qwen3-0.6B at one token: attention, RMS norms and an MLP",
+    "42": "the same layer at 512 tokens",
+    "79": "an RMS norm and an MLP with quantized weights",
     "97": "a layer norm and an MLP",
-    "101": "a decoder layer with a convolution state",
-    "103": "a decoder layer with a recurrence of 64 steps",
-    "111": "queries and keys with their norms",
-    "120": "attention over a cache",
-    "125": "rotary positions and the cache's write",
-    "127": "attention of an image encoder with rotary positions",
+    "99": "a layer with linear attention, a convolution and an MLP, at one token",
+    "101": "such a layer at two tokens",
+    "111": "the queries, keys and values with their norms, at a named count of tokens",
+    "120": "attention over a cache of a named length",
+    "125": "rotary positions and the write into the cache",
+    "128": "attention of an image encoder with rotary positions",
 }
 
 
@@ -74,7 +75,8 @@ def why_outside(e, ranged: set[str], test: bool, out: set[str]) -> None:
     if isinstance(e, str):
         whole = e[0] == "$" and e[1:] in ranged and not test
         if not whole:
-            out.add("a name with no range" if e[0] == "$" and not test else "no whole number or no test")
+            why = "a cast or another expression that is not read" if e[0] == "@" else "no whole number or no test"
+            out.add("a name with no range" if e[0] == "$" and not test else why)
         return
     op, *parts = e
     if op == "?":
@@ -194,6 +196,7 @@ class Question:
         self.computing: list[int] = []
         self.calls: dict[tuple, list[int]] = defaultdict(lambda: [0] * 4)
 
+    @cache
     def level(self, need: str) -> str:
         if self.outside:
             return "outside"
@@ -209,6 +212,7 @@ class Question:
             return False
         return equal_everywhere(self.tests[0], need == "everywhere") == "equal"
 
+    @cache
     def kind(self) -> str:
         """What the comparisons of two coordinates are made of."""
         held = [one for test in self.tests for one in mixed(test)]
@@ -218,6 +222,19 @@ class Question:
         if not held:
             kind = "none"
         return f"{kind}; a range follows a coordinate" if self.follows else kind
+
+    def arguments(self) -> str:
+        """Of a question whether two trips pass the same arguments, the highest level of an argument alone."""
+        parts, left = [], [self.tests[0]]
+        while left:
+            e = left.pop()
+            if isinstance(e, tuple) and e[0] == "logicaland/2":
+                left += e[1:]
+            elif isinstance(e, tuple) and e[0] == "equal/2":
+                parts.append(e[1])
+        if self.follows or self.outside:
+            return "a range follows a coordinate" if self.follows else "outside"
+        return str(max((3 if mixed(part) else 2 if len(reads(part)) > 1 else 1) for part in parts))
 
     def coarse(self) -> str:
         kind = self.kind()
@@ -261,8 +278,9 @@ def spelled(e) -> str:
     return f"{op}({', '.join(map(spelled, e[1:]))})"
 
 
-def load(paths: list[str]) -> tuple[dict, Counter, Counter]:
+def load(paths: list[str]) -> tuple[dict, Counter, Counter, list[str]]:
     questions: dict = {}
+    unanswered = []
     tallies, times = Counter(), Counter()
     for path in paths:
         for line in open(path):
@@ -272,6 +290,10 @@ def load(paths: list[str]) -> tuple[dict, Counter, Counter]:
                 times[held["tally"]] += held["ns"]
                 continue
             new = Question(held)
+            if held["told"] == "unfinished":
+                who, need = asker(held["by"][0][0], new.tests)
+                unanswered.append(f"{Path(path).name.split('.')[0]}, level {new.level(need)}, {who}, {held['by'][0][4] / 1e9:.0f} s: {new.said()}")
+                continue
             one = questions.setdefault(new.key, new)
             if one.told != new.told:
                 one.told = f"{one.told}|{new.told}"
@@ -282,7 +304,7 @@ def load(paths: list[str]) -> tuple[dict, Counter, Counter]:
                     here[at] += value
                 if computed:
                     one.computing.append(least)
-    return questions, tallies, times
+    return questions, tallies, times, unanswered
 
 
 def table(head: list[str], rows: list[list]) -> str:
@@ -315,8 +337,9 @@ def shares(questions: dict, by) -> list[list]:
 HEAD = ["distinct", "share", "calls", "share", "computed", "ms", "share of time"]
 
 
-def hold(questions: dict, cap: int, whole: int) -> tuple[list[list], list[str], list[str]]:
-    """Each question decided by its values, beside what the decision told."""
+def hold(questions: dict, cap: int, whole: int) -> tuple[list[list], list[str], list[str], list[tuple]]:
+    """Each question decided by its values, beside what the decision told. The last list holds the time by values to the
+    bound, that of the decision, the level and the question."""
     lib = ctypes.CDLL(str(Path(__file__).parent / "liblevels.so"))
     lib.decide.argtypes = [ctypes.c_char_p, ctypes.c_bool, ctypes.c_int64, ctypes.POINTER(ctypes.c_int64)]
     lib.decide.restype = None
@@ -327,7 +350,7 @@ def hold(questions: dict, cap: int, whole: int) -> tuple[list[list], list[str], 
         return list(out)
 
     counts: dict[str, Counter] = defaultdict(Counter)
-    wrong, left = [], []
+    wrong, left, timed = [], [], []
     for question in questions.values():
         needs = {need for _, need, _ in question.calls}
         levels = {question.level(need) for need in needs}
@@ -367,6 +390,8 @@ def hold(questions: dict, cap: int, whole: int) -> tuple[list[list], list[str], 
             count[f"{way}: ns"] += out[5]
             count[f"{way}: decision"] += min(question.computing, default=0)
             count[f"{way}: slower"] += out[5] > min(question.computing, default=0)
+            if not every:
+                timed.append((out[5], min(question.computing, default=0), name, question))
             if not agrees(out, equal and not every):
                 count[f"{way}: contradicted"] += 1
                 wrong.append(f"level {name}, {way}: told `{told}`, by values holds somewhere {out[1]}, fails somewhere {out[2]}: {question.said()}")
@@ -380,11 +405,13 @@ def hold(questions: dict, cap: int, whole: int) -> tuple[list[list], list[str], 
                 [name, way, count["questions"], held, count[f"{way}: left"], count[f"{way}: contradicted"], count[f"{way}: points"]]
                 + [f"{count[f'{way}: ns'] / 1e6:.2f}", f"{count[f'{way}: decision'] / 1e6:.2f}", count[f"{way}: slower"]]
             )
-    return rows, wrong, left
+    return rows, wrong, left, timed
 
 
-def report(name: str, questions: dict, tallies: Counter, times: Counter, args) -> dict:
+def report(name: str, questions: dict, tallies: Counter, times: Counter, unanswered: list[str], args) -> dict:
     print(f"\n# {name}\n")
+    print(f"Asked and not answered when the process was stopped, in no table: {len(unanswered)}\n")
+    print("\n".join(f"- {one[:900]}" for one in unanswered) + "\n")
     print(table(["level", *HEAD], shares(questions, lambda q, who, need, within: q.level(need))))
     print("Who asked:\n")
     print(table(["asker", *HEAD], shares(questions, lambda q, who, need, within: who)))
@@ -400,6 +427,8 @@ def report(name: str, questions: dict, tallies: Counter, times: Counter, args) -
     print("Repeated work, by the loops its arguments read (each stands twice in the question):\n")
     loops = lambda q: len({name.removeprefix("_again_") for name in q.read})
     print(table(["loops", *HEAD], shares(questions, lambda q, w, n, i: str(loops(q)) if w == "repeated work" else None)[:-1]))
+    print("Repeated work, by the level of its arguments, each alone at one trip (the highest):\n")
+    print(table(["level", *HEAD], shares(questions, lambda q, w, n, i: q.arguments() if w == "repeated work" else None)[:-1]))
     print("Level 3, by asker and kind:\n")
     print(table(["asker, kind", *HEAD], shares(questions, lambda q, w, n, i: f"{w}: {q.kind()}" if q.level(n) == "3" else None)[:-1]))
     print("Level 3, by the most coordinates one comparison reads:\n")
@@ -418,12 +447,24 @@ def report(name: str, questions: dict, tallies: Counter, times: Counter, args) -
     print("Counted beside the decision:\n")
     print(table(["what", "times", "ms"], [[what, n, f"{times[what] / 1e6:.2f}"] for what, n in sorted(tallies.items())]))
     print("Held to the values:\n")
-    rows, wrong, left = hold(questions, args.cap, args.whole)
+    rows, wrong, left, timed = hold(questions, args.cap, args.whole)
     print(table(["level", "tried at", "questions", "held", "left out", "contradicted", "points", "ms by values", "ms of the decision", "slower by values"], rows))
     print(f"Contradicted: {len(wrong)}\n")
     print("\n".join(f"- {one}" for one in wrong[:60]))
     print(f"\nLeft out at the bound: {len(left)}\n")
     print("\n".join(f"- {one[:300]}" for one in left[:12]))
+    timed.sort(key=lambda one: -one[0])
+    print("\nBy values to the bound, the questions the values take most of:\n")
+    rows = []
+    for first in (10, 100, 1000, len(timed)):
+        by_values, decided = sum(one[0] for one in timed[:first]), sum(one[1] for one in timed[:first])
+        rows.append([f"the first {min(first, len(timed)):,}", f"{by_values / 1e6:.2f}", f"{decided / 1e6:.2f}"])
+    print(table(["questions", "ms by values", "ms of the decision"], rows))
+    for took, decided, level, q in timed[:3]:
+        print(f"- {took / 1e3:,.0f} us by values, {decided / 1e3:,.0f} us by the decision, level {level}: {q.said()[:300]}")
+    long = [q for q in questions.values() if q.computing and min(q.computing) > 1e8]
+    took = sum(calls[2] for q in long for calls in q.calls.values()) / 1e6
+    print(f"\nOver 0.1 s each: {len(long)} questions, {took:,.0f} ms in all, {Counter(level for q in long for level in [q.kind()])}\n")
     print("\nThe slowest ten, each as first computed:\n")
     level_of = lambda q: "/".join(sorted({q.level(need) for _, need, _ in q.calls}))
     slow = sorted((q for q in questions.values() if q.computing), key=lambda q: -min(q.computing))[:10]
@@ -453,6 +494,8 @@ def main() -> None:
     real = {re.search(r"real-(\d+)\.", path)[1]: path for path in glob.glob(f"{args.out}/real-*")}
     sets["Ten programs of the RTX 5090's golden"] = [real[index] for index in HANDFUL if index in real]
     sets["Every program of the RTX 5090's golden"] = list(real.values())
+    ended = {str(run["program"]) for run in map(json.loads, open(f"{args.out}/lowered.with")) if "seconds" in run}
+    sets["Every program that was lowered, without 127 and 128"] = [real[i] for i in sorted(ended - {"127", "128"}) if i in real]
     print("The ten programs:", "; ".join(f"{index}, {what}" for index, what in HANDFUL.items() if index in real))
     for path in sorted(glob.glob(f"{args.out}/lowered.with*")):
         runs = [json.loads(line) for line in open(path)]
@@ -462,6 +505,18 @@ def main() -> None:
         for label, picked in (("the ten", [r for r in runs if str(r["program"]) in HANDFUL]), ("every program", runs)):
             seconds, kernels = sum(r["seconds"] for r in picked), sum(r["kernels"] for r in picked)
             print(f"Lowered, {Path(path).name.split('.')[1]} the record, {label}: {len(picked)} programs, {kernels} kernels, {seconds:.1f} s")
+    lowered = [json.loads(line) for path in glob.glob(f"{args.out}/lowered.with") for line in open(path)]
+    seconds = {str(run["program"]): run["seconds"] for run in lowered if "seconds" in run}
+    spent = {}
+    for index, path in real.items():
+        by = [one for line in open(path) for one in json.loads(line).get("by", [])]
+        spent[index] = (sum(one[4] for one in by) / 1e9, sum(one[4] for one in by if one[0].endswith("outline.rs")) / 1e9)
+    whole = [index for index in spent if index in seconds]
+    print(f"Of {sum(seconds[i] for i in whole):.1f} s of lowering {len(whole)} programs, the decision takes {sum(spent[i][0] for i in whole):.1f} s,")
+    print(f"and {sum(spent[i][1] for i in whole):.1f} s of it for repeated work. The programs it takes most of:\n")
+    most = sorted(spent, key=lambda index: -spent[index][0])[:25]
+    rows = [[index, f"{seconds[index]:.1f}" if index in seconds else "stopped", f"{spent[index][0]:.1f}", f"{spent[index][1]:.1f}"] for index in most]
+    print(table(["program", "s of lowering", "s of the decision", "s for repeated work"], rows))
     kept = [report(name, *load(paths), args) for name, paths in sets.items() if paths]
     if args.json:
         Path(args.json).write_text(json.dumps(kept))

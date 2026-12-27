@@ -1,6 +1,8 @@
 //! A measuring aid, off unless `EMMY_QUESTIONS_DUMP` names a file: every question the decision of whole-number sums is
 //! asked, with who asked it, how often, what was told and how long it took, and how often the ranges alone decided. It
-//! is kept in the process and written by [`write`]. Nothing reads it back.
+//! is kept in the process and written by [`write`]. A question that is not answered within `EMMY_QUESTIONS_LIMIT` seconds
+//! (60), or a process that ran for `EMMY_QUESTIONS_WHOLE` seconds (600) since the last [`write`], is written and stopped.
+//! Nothing reads it back.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -8,7 +10,8 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::panic::Location;
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::thread::ThreadId;
+use std::time::{Duration, Instant};
 
 use super::{Affine, Expr, Expression, Interval, LitType};
 use crate::Name;
@@ -32,8 +35,13 @@ struct Calls {
     least: u128,
 }
 
+/// The question a thread is on, who asked it, and since when.
+type Pending = HashMap<ThreadId, (Question, String, Instant)>;
+
 #[derive(Default)]
 struct Kept {
+    pending: Pending,
+    since: Option<Instant>,
     questions: HashMap<Question, (String, HashMap<(String, bool), Calls>)>,
     tallies: HashMap<String, (u64, u128)>,
 }
@@ -51,6 +59,59 @@ pub(crate) fn on() -> bool {
 /// The time now, where a question is measured.
 pub(crate) fn start() -> Option<Instant> {
     on().then(Instant::now)
+}
+
+fn seconds(name: &str, held: u64) -> Duration {
+    let given = std::env::var(name)
+        .ok()
+        .and_then(|given| given.parse().ok());
+    Duration::from_secs(given.unwrap_or(held))
+}
+
+/// Write what is kept and end this process at once: its exit handlers would wait for the thread that is on a question.
+fn stop() -> ! {
+    let _ = write();
+    let own = std::process::id().to_string();
+    let _ = (std::process::Command::new("kill").args(["-9", &own])).status();
+    std::process::abort()
+}
+
+/// `question` is computed from now on: a second thread writes it down and stops the process where it is not answered.
+fn begin(question: Question, who: String) {
+    static WATCHED: OnceLock<()> = OnceLock::new();
+    WATCHED.get_or_init(|| {
+        let limit = seconds("EMMY_QUESTIONS_LIMIT", 60);
+        let whole = seconds("EMMY_QUESTIONS_WHOLE", 600);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(200));
+                let mut held = kept().lock().unwrap();
+                let late = (held.pending.values()).find(|(_, _, since)| since.elapsed() > limit);
+                if let Some((question, who, since)) = late.cloned() {
+                    let took = since.elapsed().as_nanos();
+                    drop(held);
+                    note(question, "unfinished", who, [took; 2], true);
+                    stop();
+                }
+                if held.since.get_or_insert_with(Instant::now).elapsed() > whole {
+                    drop(held);
+                    stop();
+                }
+            }
+        });
+    });
+    let own = (question, who, Instant::now());
+    (kept().lock().unwrap().pending).insert(std::thread::current().id(), own);
+}
+
+/// The tests of `key` are computed from now on.
+pub(crate) fn computing(key: &(Vec<Expression>, Ranges), who: &Location) {
+    if on() {
+        begin(
+            Question::Tests(key.0.clone(), key.1.clone()),
+            who.file().into(),
+        );
+    }
 }
 
 /// One more of `kind`.
@@ -81,6 +142,7 @@ pub(crate) fn exact_range<T>(find: impl FnOnce() -> T) -> T {
 
 fn note(question: Question, told: &str, who: String, took: [u128; 2], computed: bool) {
     let mut kept = kept().lock().unwrap();
+    kept.pending.remove(&std::thread::current().id());
     let (held, by) =
         (kept.questions.entry(question)).or_insert_with(|| (told.into(), HashMap::new()));
     if held != told {
@@ -113,10 +175,8 @@ pub(crate) fn asked(
     note(question, told, who.file().into(), took, computing.is_some());
 }
 
-/// A polyhedron asked for a point since `from`.
-pub(crate) fn polyhedron(from: Option<Instant>, nought: &[&Affine], least: &[&Affine], none: bool) {
-    let Some(from) = from else { return };
-    let took = from.elapsed().as_nanos();
+/// A polyhedron as it is written.
+fn sums(nought: &[&Affine], least: &[&Affine]) -> Question {
     let mut held = String::new();
     for (op, sums) in [("equal", nought), ("greater_equal", least)] {
         for sum in sums {
@@ -127,9 +187,24 @@ pub(crate) fn polyhedron(from: Option<Instant>, nought: &[&Affine], least: &[&Af
             let _ = write!(held, " {} 0;", sum.constant);
         }
     }
+    Question::Polyhedron(held)
+}
+
+/// A polyhedron is asked for a point from now on.
+pub(crate) fn entering(nought: &[&Affine], least: &[&Affine]) -> Option<Instant> {
+    on().then(|| {
+        begin(sums(nought, least), "polyhedron".into());
+        Instant::now()
+    })
+}
+
+/// A polyhedron asked for a point since `from`.
+pub(crate) fn polyhedron(from: Option<Instant>, nought: &[&Affine], least: &[&Affine], none: bool) {
+    let Some(from) = from else { return };
+    let took = from.elapsed().as_nanos();
     let told = if none { "nowhere" } else { "somewhere" };
     note(
-        Question::Polyhedron(held),
+        sums(nought, least),
         told,
         "polyhedron".into(),
         [took; 2],

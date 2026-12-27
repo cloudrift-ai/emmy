@@ -4,8 +4,8 @@
 #     measure/questions.sh OUT_DIR PYTHON [JOBS]
 #
 # Builds the extension with the record (`EMMY_QUESTIONS_DUMP`), runs the form, settle and answer tests, lowers every
-# traced program of the RTX 5090's golden, JOBS at once with the memos emptied after each, with the record and without, and writes
-# OUT_DIR/report.txt (`questions.py`).
+# traced program of the RTX 5090's golden, JOBS at once and the memos emptied after each (ten of them for ten minutes at
+# most, the rest for one), lowers the ten again without the record, and writes OUT_DIR/report.txt (`questions.py`).
 set -e
 out=$1 python=$2 jobs=${3:-3}
 cd "$(dirname "$0")/.."
@@ -26,6 +26,9 @@ for name in forms settles answers; do
   tail -n 1 "$out/$name.log"
 done
 golden=emmy/compiler/pipeline/search/golden/records/rtx5090_sm120.json
-EMMY_QUESTIONS_DUMP="$out/real" "$python" measure/questions_lower.py $golden "$out" with "$jobs"
-"$python" measure/questions_lower.py $golden "$out" without "$jobs"
+list() { "$python" -c "import json, sys; from measure.questions import HANDFUL as ten; n = len(json.load(open('$golden'))['programs']); $1"; }
+EMMY_QUESTIONS_DUMP="$out/real" "$python" measure/questions_lower.py $golden "$out" with "$jobs" $(list "print(*ten)")
+EMMY_QUESTIONS_WHOLE=60 EMMY_QUESTIONS_DUMP="$out/real" "$python" measure/questions_lower.py $golden "$out" with "$jobs" \
+  $(list "print(*(i for i in range(n) if str(i) not in ten))")
+"$python" measure/questions_lower.py $golden "$out" without "$jobs" $(list "print(*ten)")
 "$python" measure/questions.py "$out" --json "$out/questions.json" > "$out/report.txt"
