@@ -1098,11 +1098,21 @@ others.
   digits are now read once, where the kernel is taken written out. An agent had renamed loops in seven files'
   expectations to match the split axes; with the fix the original names hold, and those renames are taken out. One
   corpus case is restamped for it (`softmax-pair-join-sm70`).
-- **A narrowing store's rounding is not spelled.** The pass that spells it reads the kernel's own statements, finds
-  a call where it expects the accumulator, and skips: a fused kernel adds to an accumulator that should have been
-  rounded to f16. A value fault. 3 tests (`test_spell_store_rounding`). Open.
-- **A step that squares its state is read as affine**, and so is a coefficient that varies with the kept cell: the
-  walk is offered a split that would compute other values. Nothing wrong was run. 2 tests (`test_carry_split`). Open.
+- **A narrowing store's rounding was not spelled. Fixed, 2026-12-27.** The pass that spells it read the kernel's
+  own statements, found a call where it expects the accumulator, and skipped: a fused kernel added to an accumulator
+  that should have been rounded to f16. The pass now reads the kernel written out. 3 tests, and 13 corpus cases
+  whose kernels now round are restamped. No other pass under `loop/` reads a kernel's own statements this way.
+- **A step that squares its state was read as affine. Fixed, 2026-12-27.** The reading looked up the state's next
+  value among what the step's term exposes, did not find it, and took "not found" as "free of the state": it
+  accepted any step, and so offered a split that would compute other values. The term exposes its body's last
+  definition, which is no longer the state's next value. The reading now classes every value the step computes,
+  and a value it does not find is not affine. 2 tests (`test_carry_split`). The same fix refuses a coefficient that
+  varies with the kept cell.
+**The whole suite after the two value faults, on the VM: 286 failed, 10,616 passed.** Of the 17 refused corpus
+cases 16 are left: `sdpa-computed-value-cut-mma` realizes again with the rounding spelled. About six tests fail in
+one run and pass in the next (a chunk rule's text, a moved keep's count, a form case's finality): they depend on an
+order no run fixes, and are not counted as mended or broken by any change here.
+
 - **A crash** where a delta-rule walk is split (a node id made twice), and an `AttributeError` where a traced row
   loop is composed. **A pinned split is not taken, and not refused**, in two tests. Open.
 - **`nested-map`: one kernel, two identities.** The kernel as given and its normal form written out have different

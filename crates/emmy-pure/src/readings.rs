@@ -732,7 +732,10 @@ impl Fold {
     ) -> Result<Option<Affine>> {
         let mut reads: Vec<Arc<Statement>> = Vec::new();
         let classes = affine_classes(self, state, &mut reads, &mut HashMap::new(), None)?;
-        let kind = classes.get(&value).map_or(Kind::Free, |c| c.0);
+        // A value the reading does not find is not read as free of the state: nothing is known of it.
+        let Some((kind, _)) = classes.get(&value).copied() else {
+            return Ok(None);
+        };
         if !matches!(kind, Kind::Affine | Kind::Free) || reads.is_empty() {
             return Ok(None);
         }
@@ -770,7 +773,7 @@ impl Fold {
             &mut HashMap::new(),
             Some((cells[kept], kept)),
         )?;
-        if varies.get(&value).is_some_and(|c| c.1) {
+        if varies.get(&value).is_none_or(|c| c.1) {
             return Ok(None);
         }
         Ok(Some(Affine {
@@ -1011,8 +1014,9 @@ enum Kind {
 
 type Classes = HashMap<Name, (Kind, bool)>;
 
-/// How every value `term` exposes depends on the carried `state` — free, affine or neither — beside whether it varies
-/// with the kept cell coordinate `kept` (its name and position). The loads of the state met are collected.
+/// How every value `term` exposes, and every value its own lift computes, depends on the carried `state` — free,
+/// affine or neither — beside whether it varies with the kept cell coordinate `kept` (its name and position). The
+/// loads of the state met are collected.
 fn affine_classes(
     term: &Fold,
     state: Name,
@@ -1173,6 +1177,11 @@ fn affine_classes(
                 out.insert(*exposed, of(&env, own));
             }
         }
+    }
+    // What the term computes and does not expose is classed too: the state's next value is what a store of the
+    // kernel reads, whether or not it is the value the term passes on.
+    for (name, class) in env {
+        out.entry(name).or_insert(class);
     }
     memo.insert(term.address(), out.clone());
     Ok(out)

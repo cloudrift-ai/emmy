@@ -84,8 +84,9 @@ bare where the step has no reduction of its own; offered by `030_cut` through `_
 the step AFFINE in the state and column-wise (`Fold.affine`, asked of the step with the state's name, cells, next
 value and row: every load of the state keeps the cell's own coordinate at every position but one, and the map does
 not vary with the row), because then a part's steps compose as an affine map `S ← A·S + b`. A step that is not
-affine (one that multiplies two reads of its state) offers nothing and stays one kernel. So does a walk whose stores
-the parts cannot write side by side.
+affine (one that multiplies two reads of its state) offers nothing and stays one kernel. The next value is classed
+where the step computes it, whether or not the term passes it on, and a value the reading does not find is not
+affine: nothing is known of it. So does a walk whose stores the parts cannot write side by side.
 
 The split is up to five kinds of kernel, each lifted from Loop IR like the walk:
 
