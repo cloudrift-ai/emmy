@@ -33,7 +33,7 @@ theorem together_computed : Statement.together_computed := by
 /-! ### The cut of a flat sum -/
 
 @[to_additive]
-theorem prod_cut {M : Type} [CommMonoid M] (f : Fin m → M) (j : Fin m) :
+theorem prod_two {M : Type} [CommMonoid M] (f : Fin m → M) (j : Fin m) :
     ∏ i, f i = (∏ i, upTo j f i) * ∏ i, after j f i := by
   have key (q : ℕ) (h : j + 1 + q = m) :
       ∏ i, f i = (∏ i : Fin (j + 1), f (i.castLE j.2)) * ∏ i : Fin q, f ⟨j + 1 + i, by omega⟩ := by
@@ -48,19 +48,19 @@ theorem flatWeight_eq (r : Fin m → ℕ) (i : Fin m) : flatWeight r i = ∏ k, 
   exact Finset.prod_congr (by ext; simp) fun _ _ => rfl
 
 theorem weight_cut (r : Fin m → ℕ) (j : Fin m) : flatWeight r j = ∏ i, after j r i := by
-  rw [flatWeight_eq, prod_cut _ j, Finset.prod_eq_one, one_mul]
+  rw [flatWeight_eq, prod_two _ j, Finset.prod_eq_one, one_mul]
   · exact Finset.prod_congr rfl fun i _ => ite_eq_left (Fin.lt_def.2 (by simp only; omega))
   · exact fun i _ => ite_eq_right (by simp only [Fin.lt_def, Fin.val_castLE]; omega)
 
 theorem flat_weights : Statement.flat_weights := by
   refine fun m r j => ⟨fun i => ?_, fun i => ?_⟩
-  · have low := prod_cut (fun k => if i.castLE j.2 < k then r k else 1) j
+  · have low := prod_two (fun k => if i.castLE j.2 < k then r k else 1) j
     rw [← flatWeight_eq] at low
     rw [upTo, low, weight_cut r j, flatWeight_eq]
     refine congrArg _ (Finset.prod_congr rfl fun k _ => (ite_eq_left ?_).symm)
     simp only [Fin.lt_def, Fin.val_castLE]
     omega
-  · have high := prod_cut (fun k => if (⟨j + 1 + i, by omega⟩ : Fin m) < k then r k else 1) j
+  · have high := prod_two (fun k => if (⟨j + 1 + i, by omega⟩ : Fin m) < k then r k else 1) j
     rw [← flatWeight_eq] at high
     rw [after, high, Finset.prod_eq_one (f := upTo j _), one_mul, flatWeight_eq]
     · exact Finset.prod_congr rfl fun k _ => by simp only [after, Fin.mk_lt_mk, add_lt_add_iff_left, Fin.val_fin_lt]
@@ -71,7 +71,7 @@ theorem flat_weights : Statement.flat_weights := by
 theorem flat_split (r : Fin m → ℕ) (y : Fin m → ℤ) (j : Fin m) :
     flatSum r y = flatWeight r j * flatSum (upTo j r) (upTo j y) + flatSum (after j r) (after j y) := by
   obtain ⟨low, high⟩ := flat_weights m r j
-  rw [flatSum, sum_cut _ j, flatSum, flatSum, Finset.mul_sum]
+  rw [flatSum, sum_two _ j, flatSum, flatSum, Finset.mul_sum]
   refine congrArg₂ _ (Finset.sum_congr rfl fun i _ => ?_) (Finset.sum_congr rfl fun i _ => ?_)
   · have := low i
     simp only [upTo] at this ⊢

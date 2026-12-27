@@ -5,6 +5,7 @@ import NormalForm.Merge
 import NormalForm.OnRange
 import NormalForm.Split
 import NormalForm.OneToOne
+import NormalForm.Parts
 
 /-!
 # What the theorems rest on
@@ -495,5 +496,113 @@ example : Statement.work_independent := work_independent
 /-- info: 'NormalForm.WorkRepeats.decidable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms WorkRepeats.decidable
+
+/-! ### Arguments written over digits -/
+
+example : Statement.together_work := together_work
+example : Statement.together_beside := together_beside
+example : Statement.together_values := together_values
+example : Statement.together_computed := together_computed
+example : Statement.flat_two := flat_two
+example : Statement.flat_parts := flat_parts
+example : Statement.flat_two_together := flat_two_together
+example : Statement.flat_together := flat_together
+example : Statement.work_by_parts := work_by_parts
+example : Statement.work_parts_by_coordinates := work_parts_by_coordinates
+example : Statement.flat_weights := flat_weights
+example : Statement.flat_quotient := flat_quotient
+example : Statement.flat_remainder := flat_remainder
+example : Statement.flat_digit := flat_digit
+example : Statement.quotient_of_sum := quotient_of_sum
+example : Statement.number_together := number_together
+example : Statement.quotient_together := quotient_together
+example : Statement.digits_sum := digits_sum
+example : Statement.digits_together := digits_together
+example : Statement.bounds_hold := bounds_hold
+example : Statement.written_together := written_together
+
+/-- info: 'NormalForm.together_work' does not depend on any axioms -/
+#guard_msgs in
+#print axioms together_work
+
+/-- info: 'NormalForm.together_beside' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms together_beside
+
+/-- info: 'NormalForm.together_values' does not depend on any axioms -/
+#guard_msgs in
+#print axioms together_values
+
+/-- info: 'NormalForm.together_computed' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms together_computed
+
+/-- info: 'NormalForm.flat_two' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms flat_two
+
+/-- info: 'NormalForm.flat_parts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms flat_parts
+
+/-- info: 'NormalForm.flat_two_together' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms flat_two_together
+
+/-- info: 'NormalForm.flat_together' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms flat_together
+
+/-- info: 'NormalForm.work_by_parts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms work_by_parts
+
+/-- info: 'NormalForm.work_parts_by_coordinates' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms work_parts_by_coordinates
+
+/-- info: 'NormalForm.flat_weights' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms flat_weights
+
+/-- info: 'NormalForm.flat_quotient' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms flat_quotient
+
+/-- info: 'NormalForm.flat_remainder' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms flat_remainder
+
+/-- info: 'NormalForm.flat_digit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms flat_digit
+
+/-- info: 'NormalForm.quotient_of_sum' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms quotient_of_sum
+
+/-- info: 'NormalForm.number_together' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms number_together
+
+/-- info: 'NormalForm.quotient_together' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms quotient_together
+
+/-- info: 'NormalForm.digits_sum' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digits_sum
+
+/-- info: 'NormalForm.digits_together' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digits_together
+
+/-- info: 'NormalForm.bounds_hold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms bounds_hold
+
+/-- info: 'NormalForm.written_together' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms written_together
 
 end NormalForm
