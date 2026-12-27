@@ -226,8 +226,6 @@ instance (a b : Formula) : Decidable (a.Same b) := decidable_of_iff _ (formula_b
 
 instance (t : Test) : Decidable t.Always := decidable_of_iff _ (test_by_values t true).1.symm
 
-instance (t : Test) : Decidable t.Never := decidable_of_iff _ (test_by_values t false).1.symm
-
 /-! ### The normal form -/
 
 /-- Whether a straight function has another shape too is a question about its first values: what two steps of the other

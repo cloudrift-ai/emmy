@@ -193,8 +193,6 @@ theorem Box.rank_le_iff {b c : Box m} : b.rank ≤ c.rank ↔
 
 instance (b c : Box m) : Decidable (b.rank ≤ c.rank) := decidable_of_iff _ Box.rank_le_iff.symm
 
-instance : DecidableLE (Point m) := fun x y => decidable_of_iff (¬ y < x) not_lt
-
 instance (left : Finset (Point m)) (b : Box m) : Decidable (b.IsBest left) :=
   have := decideLists (sidesIn left b.corner) m fun s =>
     (⟨b.corner, s⟩ : Box m).Fits left → b.rank ≤ (⟨b.corner, s⟩ : Box m).rank

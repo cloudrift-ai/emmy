@@ -74,9 +74,6 @@ def Formula.Same (a b : Formula) : Prop := ∀ x, a.eval x = b.eval x
 /-- The test holds at every trip. -/
 def Test.Always (t : Test) : Prop := ∀ x, t.eval x = true
 
-/-- The test holds at no trip. -/
-def Test.Never (t : Test) : Prop := ∀ x, t.eval x = false
-
 /-! ### The shape -/
 
 /-- From `past` on, `f` is a straight line on each residue class modulo `period`: two steps of one period add the same.
