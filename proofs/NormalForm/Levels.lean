@@ -421,5 +421,365 @@ theorem count_eq {L : Loops n} (never : L.NeverCross) : (L.trips.card : ℤ) = L
   rw [count, ← sum_over never (m := 1) (g := fun _ => 1) (fun _ _ => sub_self 1) fun _ _ => rfl]
   simp
 
+/-! ### The two innermost loops -/
+
+theorem slice_has : ∀ {L : Loops (n + 2)} {y : Fin n → ℤ} {i j : ℤ},
+    (Fin.snoc (Fin.snoc y i : Fin (n + 1) → ℤ) j : Fin (n + 2) → ℤ) ∈ L.trips ↔
+      y ∈ L.outer.outer.trips ∧ (L.slice y).Has ![i, j]
+  | inside (inside L s t) u v, y, i, j => by
+    rw [snoc_mem, snoc_mem, WholeSum.at_snoc, WholeSum.at_snoc, and_assoc]
+    simp only [outer, slice, Stairs.Has, Line.at, Matrix.cons_val_zero, Matrix.cons_val_one, Matrix.cons_val_fin_one]
+    refine and_congr_right fun _ => ?_
+    omega
+
+theorem share_slices (L M : Loops (n + 2)) : ¬ Disjoint L.trips M.trips ↔
+    ∃ y ∈ L.outer.outer.trips, y ∈ M.outer.outer.trips ∧ (L.slice y).Meets (M.slice y) := by
+  simp only [← Stairs.meets_iff, not_disjoint_iff, Stairs.mem_trips]
+  constructor
+  · rintro ⟨x, hx, hy⟩
+    rw [← Fin.snoc_init_self x, ← Fin.snoc_init_self (Fin.init x : Fin (n + 1) → ℤ)] at hx hy
+    obtain ⟨hx, h⟩ := slice_has.1 hx
+    obtain ⟨hy, h'⟩ := slice_has.1 hy
+    exact ⟨_, hx, hy, _, h, h'⟩
+  · rintro ⟨y, hx, hy, z, h, h'⟩
+    have : ![z 0, z 1] = z := List.ofFn_inj.1 rfl
+    rw [← this] at h h'
+    exact ⟨_, slice_has.2 ⟨hx, h⟩, slice_has.2 ⟨hy, h'⟩⟩
+
+theorem count_slices : ∀ L : Loops (n + 2), L.trips.card = ∑ y ∈ L.outer.outer.trips, (L.slice y).count
+  | inside (inside L s t) u v => by
+    rw [trips, (inner_count _ _ _ _).1, ← Nat.cast_inj (R := ℤ), Nat.cast_sum, sum_inside, Nat.cast_sum]
+    refine sum_congr rfl fun y _ => ?_
+    rw [Stairs.count_eq, Stairs.card_trips, Nat.cast_sum]
+    refine sum_congr rfl fun i _ => ?_
+    rw [WholeSum.at_snoc, WholeSum.at_snoc, Stairs.length, less_at]
+    simp only [slice, Line.at]
+    congr 2
+    ring
+
+/-! ### Two nests that share a trip -/
+
+theorem mem_ranges : ∀ {n : ℕ} {L : Loops n} {x : Fin n → ℤ}, L.Has x ↔ ∀ e ∈ L.ranges, 1 ≤ e.at x
+  | _, none, _ => by simp [Has, ranges]
+  | _, inside L s t, x => by
+    have lo : (WholeSum.mk (Fin.snoc (fun i => -s.times i) 1) (1 - s.plus)).at x =
+        x (Fin.last _) - s.at (Fin.init x) + 1 := by
+      simp only [WholeSum.at, Fin.sum_univ_castSucc, Fin.snoc_castSucc, Fin.snoc_last, neg_mul, sum_neg_distrib, Fin.init]
+      ring
+    have hi : (WholeSum.mk (Fin.snoc t.times (-1)) t.plus).at x = t.at (Fin.init x) - x (Fin.last _) := by
+      simp only [WholeSum.at, Fin.sum_univ_castSucc, Fin.snoc_castSucc, Fin.snoc_last, Fin.init]
+      ring
+    have out (e : WholeSum _) : (WholeSum.mk (Fin.snoc e.times 0) e.plus).at x = e.at (Fin.init x) := by
+      simp only [WholeSum.at, Fin.sum_univ_castSucc, Fin.snoc_castSucc, Fin.snoc_last, Fin.init]
+      ring
+    simp only [Has, ranges, List.forall_mem_cons, List.forall_mem_map, lo, hi, out, mem_ranges (L := L)]
+    constructor
+    · exact fun ⟨h, a, b⟩ => ⟨by omega, by omega, h⟩
+    · exact fun ⟨a, b, h⟩ => ⟨h, by omega, by omega⟩
+
+theorem between (lows highs : List ℤ) (h : ∀ a ∈ lows, ∀ b ∈ highs, a ≤ b) :
+    ∃ j, (∀ a ∈ lows, a ≤ j) ∧ ∀ b ∈ highs, j ≤ b := by
+  rcases lows.toFinset.eq_empty_or_nonempty with none | some
+  · obtain ⟨j, hj⟩ := highs.toFinset.bddBelow
+    exact ⟨j, by simp [(List.toFinset_eq_empty_iff _).1 none], fun b hb => hj (by simpa using hb)⟩
+  · exact ⟨lows.toFinset.max' some, fun a ha => le_max' _ _ (List.mem_toFinset.2 ha),
+      h _ (List.mem_toFinset.1 (max'_mem _ some))⟩
+
+theorem pair_at (e f : WholeSum (n + 1)) (x : Fin n → ℤ) :
+    (WholeSum.mk (fun i => e.outer.times i + f.outer.times i) (e.plus + f.plus - 1)).at x =
+      e.outer.at x + f.outer.at x - 1 := by
+  simp only [WholeSum.at, WholeSum.outer, add_mul, sum_add_distrib]; ring
+
+theorem mem_without {sums : List (WholeSum (n + 1))} {f : WholeSum n} : f ∈ without sums ↔
+    (∃ e ∈ sums, e.last = 0 ∧ e.outer = f) ∨ ∃ e ∈ sums, e.last = 1 ∧ ∃ g ∈ sums, g.last = -1 ∧
+      ⟨fun i => e.outer.times i + g.outer.times i, e.plus + g.plus - 1⟩ = f := by
+  simp only [without, List.mem_append, List.mem_flatMap, List.mem_filter, decide_eq_true_eq, List.mem_map, and_assoc]
+
+theorem of_without {sums : List (WholeSum (n + 1))} {x : Fin n → ℤ} {j : ℤ}
+    (h : ∀ e ∈ sums, 1 ≤ e.at (Fin.snoc x j)) : ∀ e ∈ without sums, 1 ≤ e.at x := by
+  intro f hf
+  obtain ⟨e, he, zero, rfl⟩ | ⟨e, he, one, g, hg, neg, rfl⟩ := mem_without.1 hf
+  · have := h e he
+    rwa [WholeSum.at_snoc, zero, zero_mul, add_zero] at this
+  · have := h e he
+    have := h g hg
+    rw [WholeSum.at_snoc] at *
+    rw [one] at *
+    rw [neg] at *
+    rw [pair_at]
+    omega
+
+theorem to_without {sums : List (WholeSum (n + 1))} (unit : ∀ e ∈ sums, e.last = 0 ∨ e.last = 1 ∨ e.last = -1)
+    {x : Fin n → ℤ} (h : ∀ e ∈ without sums, 1 ≤ e.at x) : ∃ j, ∀ e ∈ sums, 1 ≤ e.at (Fin.snoc x j) := by
+  obtain ⟨j, lo, hi⟩ := between ((sums.filter (·.last = 1)).map fun e => 1 - e.outer.at x)
+    ((sums.filter (·.last = -1)).map fun e => e.outer.at x - 1) (by
+      simp only [List.forall_mem_map, List.mem_filter, decide_eq_true_eq]
+      intro e he f hf
+      have := h _ (mem_without.2 (.inr ⟨e, he.1, he.2, f, hf.1, hf.2, rfl⟩))
+      rw [pair_at] at this
+      omega)
+  simp only [List.forall_mem_map, List.mem_filter, decide_eq_true_eq] at lo hi
+  refine ⟨j, fun e he => ?_⟩
+  rw [WholeSum.at_snoc]
+  rcases unit e he with last | last | last
+  · have := h _ (mem_without.2 (.inl ⟨e, he, last, rfl⟩))
+    rw [last]; omega
+  · have := lo e ⟨he, last⟩
+    rw [last]; omega
+  · have := hi e ⟨he, last⟩
+    rw [last]; omega
+
+theorem mem_fold (i : ℤ) : ∀ (sums : List (WholeSum 1)) (r : ℤ × ℤ),
+    ((sums.foldl (fun r e => (Line.mk e.last e.plus).rows r) r).1 ≤ i ∧
+      i < (sums.foldl (fun r e => (Line.mk e.last e.plus).rows r) r).2) ↔
+        (r.1 ≤ i ∧ i < r.2) ∧ ∀ e ∈ sums, 1 ≤ e.at fun _ => i
+  | [], r => by simp
+  | e :: sums, r => by
+    have : e.at (fun _ => i) = (Line.mk e.last e.plus).at i := by simp [WholeSum.at, Line.at, WholeSum.last]
+    rw [List.foldl_cons, mem_fold i sums, mem_rows, List.forall_mem_cons, this, and_assoc]
+
+theorem somewhere_of (r : ℤ × ℤ) : ∀ {n : ℕ} {sums : List (WholeSum (n + 1))} {x : Fin (n + 1) → ℤ},
+    r.1 ≤ x 0 ∧ x 0 < r.2 → (∀ e ∈ sums, 1 ≤ e.at x) → Somewhere r n sums
+  | 0, sums, x, hr, h => by
+    have : (fun _ => x 0) = x := funext (Fin.forall_fin_one.2 rfl)
+    have := (mem_fold (x 0) sums r).2 ⟨hr, by rwa [this]⟩
+    exact this.1.trans_lt this.2
+  | n + 1, sums, x, hr, h => show Somewhere r n (without sums) from somewhere_of r (x := Fin.init x) hr
+      (of_without (j := x (Fin.last _)) (by rwa [Fin.snoc_init_self]))
+
+theorem of_somewhere (r : ℤ × ℤ) : ∀ {n : ℕ} {sums : List (WholeSum (n + 1))}, Plain n sums → Somewhere r n sums →
+    ∃ x : Fin (n + 1) → ℤ, (r.1 ≤ x 0 ∧ x 0 < r.2) ∧ ∀ e ∈ sums, 1 ≤ e.at x
+  | 0, sums, _, h => ⟨fun _ => _, (mem_fold _ sums r).1 ⟨le_rfl, h⟩⟩
+  | n + 1, sums, plain, h => by
+    obtain ⟨x, hr, hx⟩ := of_somewhere r plain.2 h
+    obtain ⟨j, hj⟩ := to_without plain.1 hx
+    exact ⟨Fin.snoc x j, by rwa [← Fin.castSucc_zero, Fin.snoc_castSucc], hj⟩
+
+theorem in_outermost : ∀ {n : ℕ} {L : Loops (n + 1)} {x : Fin (n + 1) → ℤ}, L.Has x →
+    L.outermost.1 ≤ x 0 ∧ x 0 < L.outermost.2
+  | 0, inside L s t, x, h => by simpa [WholeSum.at, outermost] using h.2
+  | _ + 1, inside L _ _, _, h => in_outermost (L := L) h.1
+
+theorem apart_of {L M : Loops (n + 1)} (h : ¬ L.Meets M) : Disjoint L.trips M.trips := disjoint_left.2 fun _ hx hy =>
+  h (somewhere_of _ (in_outermost (has_iff.1 hx))
+    (List.forall_mem_append.2 ⟨mem_ranges.1 (has_iff.1 hx), mem_ranges.1 (has_iff.1 hy)⟩))
+
+theorem meets_iff {L M : Loops (n + 1)} (plain : Plain n (L.ranges ++ M.ranges)) :
+    ¬ Disjoint L.trips M.trips ↔ L.Meets M := by
+  refine ⟨not_imp_comm.1 apart_of, fun h => ?_⟩
+  obtain ⟨x, -, hx⟩ := of_somewhere _ plain h
+  obtain ⟨hx, hy⟩ := List.forall_mem_append.1 hx
+  exact not_disjoint_iff.2 ⟨x, has_iff.2 (mem_ranges.2 hx), has_iff.2 (mem_ranges.2 hy)⟩
+
+/-! ### The one nest -/
+
+theorem fit_at : ∀ {n : ℕ} {L : Loops n}, L.Full → ∀ {f : (Fin n → ℤ) → ℤ} {F : WholeSum n},
+    (∀ x ∈ L.trips, f x = F.at x) → ∀ x ∈ L.trips, (L.fit f).at x = F.at x
+  | _, none, _, f, F, h, x, hx => by
+    rw [← h x hx, Subsingleton.elim x ![]]; simp [fit, WholeSum.at]
+  | n + 1, inside L s t, full, f, F, h, x, hx => by
+    obtain ⟨mem, most⟩ := far_most full.1 (t.less s)
+    have long := full.long mem
+    simp only [fit]
+    set far := L.far (t.less s)
+    set b := if s.at far + 1 < t.at far then f (Fin.snoc far (s.at far + 1)) - f (Fin.snoc far (s.at far)) else 0 with hb
+    have rest := fit_at full.1 (f := fun y => f (Fin.snoc y (s.at y)) - b * s.at y)
+      (F := (F.put s).less (WholeSum.put ⟨Fin.snoc 0 b, 0⟩ s)) (fun y hy => by
+        have := full.long hy
+        rw [h _ (snoc_mem.2 ⟨hy, by omega, by omega⟩), WholeSum.less_at, WholeSum.put_at, WholeSum.put_at,
+          WholeSum.at_snoc ⟨Fin.snoc 0 b, 0⟩]
+        simp [WholeSum.at, WholeSum.outer, WholeSum.last])
+    obtain ⟨hx, lo, hi⟩ := mem_withInner.1 hx
+    have rest := rest _ hx
+    rw [WholeSum.less_at, WholeSum.put_at, WholeSum.put_at, WholeSum.at_snoc, WholeSum.at_snoc] at rest
+    rw [WholeSum.at_split, WholeSum.at_split F]
+    have last : (WholeSum.mk (Fin.snoc (L.fit fun y => f (Fin.snoc y (s.at y)) - b * s.at y).times b : Fin (n + 1) → ℤ)
+        (L.fit fun y => f (Fin.snoc y (s.at y)) - b * s.at y).plus).last = b := by simp [WholeSum.last]
+    have outer : (WholeSum.mk (Fin.snoc (L.fit fun y => f (Fin.snoc y (s.at y)) - b * s.at y).times b : Fin (n + 1) → ℤ)
+        (L.fit fun y => f (Fin.snoc y (s.at y)) - b * s.at y).plus).outer =
+          L.fit fun y => f (Fin.snoc y (s.at y)) - b * s.at y := by simp [WholeSum.outer]
+    have zero : (WholeSum.mk (Fin.snoc 0 b : Fin (n + 1) → ℤ) 0).outer.at (Fin.init x) = 0 := by
+      simp [WholeSum.at, WholeSum.outer]
+    have lastb : (WholeSum.mk (Fin.snoc 0 b : Fin (n + 1) → ℤ) 0).last = b := by simp [WholeSum.last]
+    rw [zero, lastb] at rest
+    rw [last, outer, rest]
+    by_cases two : s.at far + 1 < t.at far
+    · have : b = F.last := by
+        rw [hb, ite_eq_left two, h _ (snoc_mem.2 ⟨mem, by omega, by omega⟩), h _ (snoc_mem.2 ⟨mem, by omega, by omega⟩),
+          WholeSum.at_snoc, WholeSum.at_snoc]
+        ring
+      rw [this]; ring
+    · have := most _ hx
+      rw [WholeSum.less_at, WholeSum.less_at] at this
+      rw [show x (Fin.last n) = s.at (Fin.init x) by omega]
+      ring
+
+theorem mem_all {parts : List (Loops n)} {x : Fin n → ℤ} :
+    x ∈ together (parts.map trips) ↔ ∃ P ∈ parts, x ∈ P.trips := by simp [mem_together]
+
+theorem outer_mem {P : Loops (n + 1)} (full : P.Full) {x : Fin n → ℤ} (h : x ∈ P.outer.trips) :
+    P.start.at x < P.stop.at x := by
+  cases P; exact full.long h
+
+theorem mem_outer_iff {P : Loops (n + 1)} {x : Fin n → ℤ} {j : ℤ} :
+    Fin.snoc x j ∈ P.trips ↔ x ∈ P.outer.trips ∧ P.start.at x ≤ j ∧ j < P.stop.at x := by
+  cases P; exact snoc_mem
+
+theorem Full.outer {P : Loops (n + 1)} (full : P.Full) : P.outer.Full := by cases P; exact full.1
+
+/-- What the least start and the greatest stop of the parts are, where they are together the nest `W`. -/
+theorem ends_whole {parts : List (Loops (n + 1))} (full : ∀ P ∈ parts, P.Full) {W : Loops (n + 1)} (fullW : W.Full)
+    (h : W.trips = together (parts.map trips)) {x : Fin n → ℤ} (hx : x ∈ W.outer.trips) :
+    leastStart parts x = W.start.at x ∧ greatestStop parts x = W.stop.at x := by
+  have row := outer_mem fullW hx
+  have part {P} (hP : P ∈ parts) {j} (hj : Fin.snoc x j ∈ P.trips) := (mem_outer_iff.1 (h ▸ mem_all.2 ⟨P, hP, hj⟩)).2
+  have ends {P} (hP : P ∈ parts) (hx : x ∈ P.outer.trips) : W.start.at x ≤ P.start.at x ∧ P.stop.at x ≤ W.stop.at x := by
+    have := outer_mem (full P hP) hx
+    have := part hP (mem_outer_iff.2 ⟨hx, le_rfl, this⟩)
+    have := part hP (j := P.stop.at x - 1) (mem_outer_iff.2 ⟨hx, by omega, by omega⟩)
+    omega
+  constructor
+  · obtain ⟨P, hP, mem⟩ := mem_all.1 (h ▸ mem_outer_iff.2 ⟨hx, le_rfl, row⟩)
+    obtain ⟨mem, le, -⟩ := mem_outer_iff.1 mem
+    rw [leastStart, List.min?_eq_some_iff.2 ⟨List.mem_map.2 ⟨P, List.mem_filter.2 ⟨hP, by simpa [← has_iff] using mem⟩,
+      le_antisymm le (ends hP mem).1⟩, ?_⟩, Option.getD_some]
+    simp only [List.forall_mem_map, List.mem_filter, decide_eq_true_eq, ← has_iff]
+    exact fun Q ⟨hQ, hx⟩ => (ends hQ hx).1
+  · obtain ⟨P, hP, mem⟩ := mem_all.1 (h ▸ mem_outer_iff.2 ⟨hx, Int.le_sub_one_of_lt row, sub_one_lt _⟩)
+    obtain ⟨mem, -, lt⟩ := mem_outer_iff.1 mem
+    rw [greatestStop, List.max?_eq_some_iff.2 ⟨List.mem_map.2 ⟨P, List.mem_filter.2 ⟨hP, by simpa [← has_iff] using mem⟩,
+      le_antisymm (ends hP mem).2 (Int.le_of_sub_one_lt lt)⟩, ?_⟩, Option.getD_some]
+    simp only [List.forall_mem_map, List.mem_filter, decide_eq_true_eq, ← has_iff]
+    exact fun Q ⟨hQ, hx⟩ => (ends hQ hx).2
+
+theorem outer_whole {parts : List (Loops (n + 1))} (full : ∀ P ∈ parts, P.Full) {W : Loops (n + 1)} (fullW : W.Full)
+    (h : W.trips = together (parts.map trips)) : W.outer.trips = together ((parts.map outer).map trips) := by
+  ext x
+  simp only [mem_all, List.mem_map, exists_exists_and_eq_and]
+  constructor
+  · intro hx
+    obtain ⟨P, hP, mem⟩ := mem_all.1 (h ▸ mem_outer_iff.2 ⟨hx, le_rfl, outer_mem fullW hx⟩)
+    exact ⟨P, hP, (mem_outer_iff.1 mem).1⟩
+  · rintro ⟨P, hP, hx⟩
+    exact (mem_outer_iff.1 (h ▸ mem_all.2 ⟨P, hP, mem_outer_iff.2 ⟨hx, le_rfl, outer_mem (full P hP) hx⟩⟩)).1
+
+/-- **The one nest is found whenever there is one.** -/
+theorem around_whole : ∀ {n : ℕ} {parts : List (Loops n)}, (∀ P ∈ parts, P.Full) → ∀ {W : Loops n}, W.Full →
+    W.trips = together (parts.map trips) → (around parts).Full ∧ (around parts).trips = W.trips
+  | 0, _, _, none, _, _ => ⟨trivial, rfl⟩
+  | n + 1, parts, full, inside W s t, fullW, h => by
+    obtain ⟨full', same⟩ := around_whole (List.forall_mem_map.2 fun P hP => (full P hP).outer) fullW.1
+      (outer_whole full fullW h)
+    have lo := fit_at full' (F := s) fun x hx => (ends_whole full fullW h (same ▸ hx)).1
+    have hi := fit_at full' (F := t) fun x hx => (ends_whole full fullW h (same ▸ hx)).2
+    refine ⟨⟨full', fun x hx => ?_⟩, ?_⟩
+    · rw [lo x hx, hi x hx]; exact fullW.2 x (same ▸ hx)
+    · ext x
+      rw [around, trips, trips, mem_withInner, mem_withInner, ← same]
+      exact and_congr_right fun hx => by rw [lo _ hx, hi _ hx]
+
+theorem within_iff : ∀ {n : ℕ} {P W : Loops n}, P.Full → (P.Within W ↔ P.trips ⊆ W.trips)
+  | _, none, none, _ => iff_of_true trivial Subset.rfl
+  | _, inside L s t, inside M u v, full => by
+    obtain ⟨mem, most⟩ := far_most full.1 (u.less s)
+    obtain ⟨mem', most'⟩ := far_most full.1 (t.less v)
+    rw [Within, within_iff full.1]
+    constructor
+    · rintro ⟨sub, lo, hi⟩ x hx
+      obtain ⟨hx, le, lt⟩ := mem_withInner.1 hx
+      have := most _ hx
+      have := most' _ hx
+      simp only [WholeSum.less_at] at *
+      exact mem_withInner.2 ⟨sub hx, by omega, by omega⟩
+    · intro sub
+      have ends {x} (hx : x ∈ L.trips) : x ∈ M.trips ∧ u.at x ≤ s.at x ∧ t.at x ≤ v.at x := by
+        have := full.long hx
+        obtain ⟨h, le, -⟩ := snoc_mem.1 (sub (snoc_mem.2 ⟨hx, le_rfl, this⟩))
+        obtain ⟨-, -, lt⟩ := snoc_mem.1 (sub (snoc_mem.2 ⟨hx, Int.le_sub_one_of_lt this, sub_one_lt _⟩))
+        exact ⟨h, le, by omega⟩
+      have := ends mem
+      have := ends mem'
+      rw [WholeSum.less_at, WholeSum.less_at]
+      exact ⟨fun x hx => (ends hx).1, by omega, by omega⟩
+
+theorem sum_count {parts : List (Loops n)} (full : ∀ P ∈ parts, P.Full) :
+    (parts.map count).sum = countOf (parts.map trips) := by
+  rw [countOf, List.map_map, Nat.cast_list_sum, List.map_map]
+  exact congrArg _ (List.map_congr_left fun P hP => (count_eq (full P hP).never).symm)
+
+theorem fill_whole {parts : List (Loops n)} (full : ∀ P ∈ parts, P.Full) (apart : (parts.map trips).Pairwise Disjoint) :
+    Fill parts ↔ ∃ W : Loops n, W.Full ∧ W.trips = together (parts.map trips) := by
+  constructor
+  · rintro ⟨fullW, within, count⟩
+    refine ⟨_, fullW, (cover_count _ _ _ (List.forall_mem_map.2 fun P hP => (within_iff (full P hP)).1 (within P hP))
+      apart ?_).symm⟩
+    rwa [sum_count full, ← count_eq fullW.never, Nat.cast_inj] at count
+  · rintro ⟨W, fullW, h⟩
+    obtain ⟨fullA, same⟩ := around_whole full fullW h
+    refine ⟨fullA, fun P hP => (within_iff (full P hP)).2 fun x hx => ?_, ?_⟩
+    · rw [same, h]; exact mem_all.2 ⟨P, hP, hx⟩
+    · rw [sum_count full, ← count_eq fullA.never, same, h, Nat.cast_inj]
+      exact (cover_count_apart _ _ _ rfl).2.2 apart
+
+/-- One level: what a set of trips needs to be a full nest, beside its outer trips being one. -/
+theorem level (U : Finset (Fin (n + 1) → ℤ)) : (∃ W : Loops (n + 1), W.Full ∧ W.trips = U) ↔
+    (∃ V : Loops n, V.Full ∧ V.trips = outerTrips U) ∧ rowCover [U] = U ∧ ∃ s t : WholeSum n, ∀ x ∈ outerTrips U,
+      first (rowAt U x) (Fin.last n) = s.at x ∧ past (rowAt U x) (Fin.last n) = t.at x := by
+  have one : together [U] = U := by simp
+  constructor
+  · rintro ⟨W, full, rfl⟩
+    cases W with | inside V s t => ?_
+    have outer : V.trips = outerTrips (inside V s t).trips := by
+      ext x
+      rw [mem_outer]
+      constructor
+      · exact fun hx => ⟨_, mem_rowAt.2 ⟨snoc_mem.2 ⟨hx, le_rfl, full.long hx⟩, Fin.init_snoc ..⟩⟩
+      · rintro ⟨y, hy⟩
+        obtain ⟨mem, rfl⟩ := mem_rowAt.1 hy
+        exact (mem_withInner.1 mem).1
+    refine ⟨⟨V, full.1, outer⟩, (row_cover_of (outer := V.trips) (lo := s.at) (hi := t.at) one).trans one, s, t, ?_⟩
+    intro x hx
+    rw [← outer] at hx
+    have long := full.long hx
+    constructor
+    · refine Stairs.first_is ⟨_, mem_rowAt.2 ⟨snoc_mem.2 ⟨hx, le_rfl, long⟩, Fin.init_snoc ..⟩, Fin.snoc_last ..⟩ ?_
+      intro y hy
+      obtain ⟨mem, rfl⟩ := mem_rowAt.1 hy
+      exact (mem_withInner.1 mem).2.1
+    · refine Stairs.past_is ⟨_, mem_rowAt.2 ⟨snoc_mem.2 ⟨hx, Int.le_sub_one_of_lt long, sub_one_lt _⟩,
+        Fin.init_snoc ..⟩, by rw [Fin.snoc_last]; ring⟩ ?_
+      intro y hy
+      obtain ⟨mem, rfl⟩ := mem_rowAt.1 hy
+      exact (mem_withInner.1 mem).2.2
+  · rintro ⟨⟨V, full, outer⟩, rows, s, t, ends⟩
+    refine ⟨inside V s t, ⟨full, fun x hx => ?_⟩, ?_⟩
+    · rw [outer] at hx
+      obtain ⟨y, hy⟩ := mem_outer.1 hx
+      have := in_ends hy (Fin.last n)
+      rw [(ends x hx).1, (ends x hx).2] at this
+      omega
+    · rw [← rows]
+      ext x
+      rw [rowCover, one, trips, mem_withInner, mem_withInner, outer]
+      exact and_congr_right fun hx => by rw [(ends _ hx).1, (ends _ hx).2]
+
 end Loops
+
+theorem Stairs.nest_trips (S : Stairs) : S.nest.trips = S.trips ∧ (S.rows.1 < S.rows.2 → S.nest.Full) := by
+  constructor
+  · ext x
+    rw [mem_trips, Loops.has_iff]
+    have := in_rows (S := S) (i := x 0)
+    simp only [nest, Loops.Has, true_and, WholeSum.at, univ_eq_empty, sum_empty, zero_add, Fin.sum_univ_one,
+      Matrix.cons_val_fin_one, Has, Line.at] at this ⊢
+    change ((S.rows.1 ≤ x 0 ∧ x 0 < S.rows.2) ∧ S.start.times * x 0 + S.start.plus ≤ x 1 ∧
+      x 1 < S.stop.times * x 0 + S.stop.plus) ↔ _
+    omega
+  · refine fun some => ⟨⟨trivial, fun x _ => by simpa [WholeSum.at] using Int.add_one_le_iff.2 some⟩, fun x hx => ?_⟩
+    have h := (Loops.has_iff.1 hx).2
+    simp only [WholeSum.at, univ_eq_empty, sum_empty, zero_add] at h
+    have := in_rows.1 h
+    simp only [WholeSum.at, Fin.sum_univ_one, Matrix.cons_val_fin_one, Line.at] at this ⊢
+    exact this.2.2
+
 end NormalForm
