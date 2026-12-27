@@ -118,6 +118,8 @@ struct Read<'a> {
     met: HashMap<Name, usize>,
     /// The quotients met, each sum by each number one unknown however often the test writes it.
     quotients: HashMap<(Sum, i128), usize>,
+    /// The choices, the leasts and the greatests met, each one unknown however often the test writes it.
+    choices: HashMap<(Expression, bool), Sum>,
     unknowns: usize,
     held: Vec<Formula>,
 }
@@ -150,8 +152,27 @@ impl Read<'_> {
         Some(own)
     }
 
-    /// `e` as a sum. A name with no range is a number only where it is a `size`, read in a bound.
+    /// `e` as a sum. A name with no range is a number only where it is a `size`, read in a bound. A choice, a least
+    /// or a greatest is one unknown however often the test writes it, so its cases are tried once.
     fn sum(&mut self, e: &Expression, size: bool) -> Option<Sum> {
+        let chosen = matches!(&**e, Expr::Ternary(..))
+            || matches!(
+                e.operation(),
+                Some((Operation::Minimum | Operation::Maximum, _))
+            );
+        if !chosen {
+            return self.read(e, size);
+        }
+        if let Some(known) = self.choices.get(&(e.clone(), size)) {
+            return Some(known.clone());
+        }
+        let own = self.read(e, size)?;
+        self.choices.insert((e.clone(), size), own.clone());
+        Some(own)
+    }
+
+    /// [`Read::sum`] of `e` as it is written, whatever was met before.
+    fn read(&mut self, e: &Expression, size: bool) -> Option<Sum> {
         match &**e {
             Expr::Literal(lit) if lit.dtype == LitType::Int => {
                 Some(Sum::number(lit.value.int()?.into()))
@@ -197,20 +218,24 @@ impl Read<'_> {
                 (_, Some(times)) => Sum::default().plus(one, times),
                 _ => None,
             },
-            // A quotient by a number floors: the number of whole times, with what is left below the divisor.
+            // A quotient by a number floors: the number of whole times. A quotient of a quotient is the quotient by
+            // the product, so the quotients of one sum are of that sum, however the test nests them.
             (Operation::Divide | Operation::FloorDivide | Operation::Remainder, [one, other]) => {
                 let by = number(other).filter(|by| *by > 0)?;
-                let known = self.quotients.get(&(one.clone(), by)).copied();
+                let inner = (self.quotients.iter())
+                    .find(|(_, at)| Sum::unknown(**at) == *one)
+                    .map(|((of, inner), _)| (of.clone(), *inner));
+                let (of, whole) = match inner {
+                    Some((of, inner)) => (of, inner.checked_mul(by)?),
+                    None => (one.clone(), by),
+                };
+                let known = self.quotients.get(&(of.clone(), whole)).copied();
                 let times = Sum::unknown(known.unwrap_or_else(|| self.fresh()));
-                let left = one.plus(&times, -by)?;
                 if known.is_none() {
-                    self.quotients.insert((one.clone(), by), self.unknowns - 1);
-                    let below = Sum::number(by - 1).less(&left)?;
-                    self.held
-                        .extend([Formula::AtLeast(left.clone()), Formula::AtLeast(below)]);
+                    self.quotients.insert((of, whole), self.unknowns - 1);
                 }
                 Some(if op == Operation::Remainder {
-                    left
+                    one.plus(&times, -by)?
                 } else {
                     times
                 })
@@ -234,6 +259,29 @@ impl Read<'_> {
             }
             _ => None,
         }
+    }
+
+    /// What every quotient met is held to: what is left of its sum is below the divisor. A quotient by a number that
+    /// a smaller divisor of the same sum divides is held to the quotient by the greatest such, as the quotient of
+    /// that quotient, so that each is held to the next and not each to the sum.
+    fn quotients_held(&self) -> Option<Vec<Formula>> {
+        let mut met: Vec<(&(Sum, i128), usize)> =
+            self.quotients.iter().map(|(of, at)| (of, *at)).collect();
+        met.sort_by_key(|(_, at)| *at);
+        let mut held = Vec::new();
+        for ((sum, by), at) in &met {
+            let through = (met.iter())
+                .filter(|((other, less), _)| other == sum && less < by && by % less == 0)
+                .max_by_key(|((_, less), _)| *less);
+            let (of, by) = match through {
+                Some(((_, less), through)) => (Sum::unknown(*through), by / less),
+                None => (sum.clone(), *by),
+            };
+            let left = of.plus(&Sum::unknown(*at), -by)?;
+            let below = Sum::number(by - 1).less(&left)?;
+            held.extend([Formula::AtLeast(left), Formula::AtLeast(below)]);
+        }
+        Some(held)
     }
 
     /// The test `e` as constraints. A part of it that is no test of sums, a comparison of loaded values, may hold or
@@ -537,6 +585,7 @@ fn told(test: &Expression, failed: &[Expression], ctx: &SimplifyCtx) -> Told {
             ctx,
             met: HashMap::new(),
             quotients: HashMap::new(),
+            choices: HashMap::new(),
             unknowns: 0,
             held: Vec::new(),
         };
@@ -552,6 +601,7 @@ fn told(test: &Expression, failed: &[Expression], ctx: &SimplifyCtx) -> Told {
                 false => read.test(test, false, &mut whole)?,
             };
             given.extend(read.held.iter().cloned());
+            given.extend(read.quotients_held()?);
             let (held, mut fresh) = (Formula::All(given), read.unknowns);
             let mut any =
                 |test: Formula| satisfiable(Formula::All(vec![held.clone(), test]), &mut fresh);
@@ -725,6 +775,43 @@ mod tests {
                 *told,
                 "{test} {failed:?}"
             );
+        }
+    }
+
+    /// Two trips of a loop over many cells that pass the same quotients and remainders by large numbers, and a
+    /// choice in the test of a choice written several times: each is decided at once. Read with every quotient held
+    /// to the coordinate, or every writing of a choice an unknown of its own, the last of each does not end.
+    #[test]
+    fn two_trips_that_agree_in_quotients_by_large_numbers_are_found() {
+        let bound = |of: &str| Some(parse(&format!("16 * ({of} / 6144) + 16")).unwrap());
+        let ctx = SimplifyCtx::empty()
+            .extend("a", Interval::new(0, 12287), None)
+            .extend("b", Interval::new(0, 12287), None)
+            .extend("c", Interval::new(0, 31), bound("a"))
+            .extend("d", Interval::new(0, 31), bound("b"));
+        let rows: &[(&str, Option<bool>)] = &[
+            ("a != b && a % 32 == b % 32", Some(true)),
+            (
+                "(((a % 8 < 7 ? a % 8 : 0) < 5 ? (a % 8 < 7 ? a % 8 : 0) : 0) < 3 ? ((a % 8 < 7 ? a % 8 : 0) < 5 ? \
+                 (a % 8 < 7 ? a % 8 : 0) : 0) : 0) == ((a % 8 < 3) ? a % 8 : 0)",
+                Some(true),
+            ),
+            (
+                "a != b && a / 1024 % 2 == b / 1024 % 2 && a % 32 == b % 32",
+                Some(true),
+            ),
+            (
+                "a != b && a / 1024 % 2 == b / 1024 % 2 && a / 2048 % 3 == b / 2048 % 3 && a % 32 == b % 32",
+                Some(true),
+            ),
+            (
+                "(a != b || c != d) && a / 1024 % 2 == b / 1024 % 2 && a / 2048 % 3 == b / 2048 % 3 && c == d \
+                 && a % 32 == b % 32",
+                Some(true),
+            ),
+        ];
+        for (test, told) in rows {
+            assert_eq!(somewhere(&parse(test).unwrap(), &ctx), *told, "{test}");
         }
     }
 
