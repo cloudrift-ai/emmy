@@ -10,6 +10,7 @@ import NormalForm.Difference
 import NormalForm.Digits
 import NormalForm.Directions
 import NormalForm.Edges
+import NormalForm.Emptied
 import NormalForm.Examples.Attention
 import NormalForm.Examples.Bends
 import NormalForm.Examples.Boxes
@@ -18,6 +19,7 @@ import NormalForm.Examples.Deeper
 import NormalForm.Examples.Differences
 import NormalForm.Examples.Digits
 import NormalForm.Examples.Directions
+import NormalForm.Examples.Emptied
 import NormalForm.Examples.Flat
 import NormalForm.Examples.Irregular
 import NormalForm.Examples.Kernels
@@ -33,6 +35,7 @@ import NormalForm.Examples.Work
 import NormalForm.Facts
 import NormalForm.Flat
 import NormalForm.Formula
+import NormalForm.FullParts
 import NormalForm.InDigits
 import NormalForm.Index
 import NormalForm.Levels
