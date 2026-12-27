@@ -42,6 +42,7 @@ _STEPS = (
     "stored_subroutine",
     "written_out",
     "steps_written_out",
+    "stored_values_in_place",
     "loops_in_their_digits",
     "in_store_order",
     "optimize_body",

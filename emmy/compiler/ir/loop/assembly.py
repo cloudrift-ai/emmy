@@ -43,6 +43,7 @@ from emmy.compiler.ir.stmt import (
     expand_calls,
     loops_in_their_digits,
     steps_written_out,
+    stored_values_in_place,
     stored_subroutine,
     written_out,
 )
@@ -772,7 +773,10 @@ def joined(
     its reads of the other loops calls, a recurrence's step and seed among them. Nothing is written out where it is
     read and the roots stand side by side: what stays a subroutine, and which loops the roots share, are the normal
     form's to say."""
+    # A loop is joined by its statements, so each is taken with what it stores computed where it is stored: the
+    # subroutine of a stored value is the normal form's last layer, and the join makes its own of the value.
     # Each loop names its values its own way, and the roots stand in one body: a loop's values are spelled apart.
+    loops = {tag: stored_values_in_place(body) for tag, body in loops.items()}
     loops = {
         tag: Body(stmt.rename({name: f"{name}__{at}" for name in body.defined}) for stmt in body)
         for at, (tag, body) in enumerate(loops.items())

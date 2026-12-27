@@ -42,6 +42,7 @@ reductions_outlined = _ir.reductions_outlined
 stored_subroutine = _ir.stored_subroutine
 written_out = _ir.written_out
 steps_written_out = _ir.steps_written_out
+stored_values_in_place = _ir.stored_values_in_place
 loops_in_their_digits = _ir.loops_in_their_digits
 in_store_order = _ir.in_store_order
 canonical_subroutine = _ir.canonical_subroutine
@@ -92,6 +93,7 @@ __all__ = [
     "stored_subroutine",
     "written_out",
     "steps_written_out",
+    "stored_values_in_place",
     "loops_in_their_digits",
     "in_store_order",
     "canonical_subroutine",

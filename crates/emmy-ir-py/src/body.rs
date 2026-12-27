@@ -1130,6 +1130,17 @@ pub fn loops_in_their_digits<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'p
     }
 }
 
+/// A kernel in normal form with what each store writes computed where it is stored, its other subroutines kept
+/// (`emmy_ir::normalize::stored_values_in_place`). The body itself when that is what it is.
+#[pyfunction]
+pub fn stored_values_in_place<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
+    let written = emmy_ir::normalize::stored_values_in_place(&PyBody::from_iterable(body)?).py()?;
+    match body.cast::<PyBody>() {
+        Ok(given) if given.get().body.ptr_eq(&written) => Ok(given.clone()),
+        _ => PyBody::wrap(body.py(), &written),
+    }
+}
+
 /// A kernel in normal form with the values of its steps computed where they are read, its other subroutines kept
 /// (`emmy_ir::normalize::steps_written_out`). The body itself when that is what it is.
 #[pyfunction]
@@ -1293,6 +1304,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(stored_subroutine, m)?)?;
     m.add_function(wrap_pyfunction!(written_out, m)?)?;
     m.add_function(wrap_pyfunction!(steps_written_out, m)?)?;
+    m.add_function(wrap_pyfunction!(stored_values_in_place, m)?)?;
     m.add_function(wrap_pyfunction!(loops_in_their_digits, m)?)?;
     m.add_function(wrap_pyfunction!(in_store_order, m)?)?;
     m.add_function(wrap_pyfunction!(simplify_body, m)?)?;

@@ -959,7 +959,9 @@ the recurrence (`Call.recur`, spelled `call v[...](...) recur S[...]`). Written 
 caller does: in the step its reads are the step's own, and where its call names the recurrence they are calls of it. The
 chunked gated delta rule holds one: the value each chunk computes beside its state, which the state's step and the output
 both read. No cut takes a value of a step, so the cut reads the kernel with each computed where it is read
-(`steps_written_out`), and so does the storing kernel of a recurrence (`stored_in_place`). A kernel may keep one
+(`steps_written_out`), and so does the storing kernel of a recurrence (`stored_in_place`). That reading has what each
+store writes in place too: the subroutine of a stored value is the rule's last layer, and a seam is read under the
+loops of the kernel. Fusion's join takes each loop so (`stored_values_in_place`). A kernel may keep one
 instead (`kept_kernel` in the cut's module; the passes `ARCHITECTURE.md` says which values a kernel keeps): the value is
 stored once a step into a buffer the kernel owns, at the head of the loop that is the step of its recurrence and over
 the cells no loop around that one binds, taking a cell its calls read at any other, and every call of it, the one in

@@ -119,6 +119,7 @@ def _chain_beside_a_sibling(stages: dict[str, LoopOp], widths: dict[str, int] | 
 
     from emmy.compiler.ir.expression import Literal
     from emmy.compiler.ir.loop import Load
+    from emmy.compiler.ir.stmt import written_out
 
     graph = Graph()
     graph.add_node(InputOp(), [], Tensor("b0", (9,)), node_id="b0")
@@ -155,7 +156,8 @@ def _chain_beside_a_sibling(stages: dict[str, LoopOp], widths: dict[str, int] | 
             index = (stmt.index[0] % Literal(extent, "int"),)
             return stmt.replace(index=(*index, Literal(0, "int")) if stmt.input == "b0" else index)
 
-        rebound = replace(op, body=op.body.map(bound_load)).rename_buffers({"b0": "broadcast"})
+        # The loads are rebound in the kernel written out: the normal form holds them in the stored value's subroutine.
+        rebound = replace(op, body=written_out(op.body).map(bound_load)).rename_buffers({"b0": "broadcast"})
         graph.add_node(rebound, [upstream], Tensor(tag, ((widths or {}).get(tag, 8),)), node_id=tag)
         upstream = tag
     sibling = LoopOp(

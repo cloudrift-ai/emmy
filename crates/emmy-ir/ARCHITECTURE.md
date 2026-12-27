@@ -249,11 +249,12 @@ subroutine after it, around calls of that work, so a value a loop of the kernel 
 
 Beside the rule stands the kernel the cut reads, with every reduction a call as its reader takes it
 (`reductions_outlined`), and the first layer of the making, `value_subroutine`, the value over the bare coordinates it
-reads. `expand_step_values` writes out the values of a step and leaves every other call, which is the kernel the cut
-reads (`steps_written_out`). `normalize/subroutines.rs` holds the canonical form of a subroutine and the one object per
-content and buffer binding; a body's text does not say which of its subroutines are canonical, so `canonical_contents`
-and `with_contents` carry that beside the text where a body is pickled. Every step is the crate's because the normal
-form runs it: no knob, pin or evidence reaches it.
+reads. `expand_step_values` writes out the values of a step and leaves every other call, and `expand_stored_values` does
+so for what each store writes: the two are the kernel the cut reads (`steps_written_out`), and the second alone the
+kernel fusion's join takes (`stored_values_in_place`). `normalize/subroutines.rs` holds the canonical form of a
+subroutine and the one object per content and buffer binding; a body's text does not say which of its subroutines are
+canonical, so `canonical_contents` and `with_contents` carry that beside the text where a body is pickled. Every step is
+the crate's because the normal form runs it: no knob, pin or evidence reaches it.
 
 ## Kernel IR bodies
 

@@ -9,7 +9,7 @@ import pytest
 from emmy.compiler.dtype import BF16, F16, F32, F64, I32
 from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.kernel import KernelOp
-from emmy.compiler.ir.stmt import Assign, Load, Loop, normalize_body, parse_body
+from emmy.compiler.ir.stmt import Assign, Load, Loop, parse_body, written_out
 from emmy.compiler.pipeline import RuleSkipped
 
 rule = import_module("emmy.compiler.pipeline.passes.lowering.kernel.040_split_invariant_divides")
@@ -55,7 +55,8 @@ def test_reciprocal_hoisting_follows_the_division_knob(monkeypatch, dtype, umbre
         assert _names(multiply) == (numerator, reciprocal.name) and multiply.dtype == dtype
         with pytest.raises(RuleSkipped, match="no invariant"):
             rule.rewrite(SimpleNamespace(op=result))
-    assert [s.value.operation.name for s in normalize_body(body).iter() if isinstance(s, Assign)] == ["divide"]
+    # Every operation of the kernel, so the kernel written out: the normal form names what the store writes.
+    assert [s.value.operation.name for s in written_out(body).iter() if isinstance(s, Assign)] == ["divide"]
 
 
 @pytest.mark.parametrize(("dtype", "varying"), [(I32, False), (F32, True)])

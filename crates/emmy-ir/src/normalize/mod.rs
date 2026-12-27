@@ -129,10 +129,24 @@ fn expanded(body: &Body) -> Result<Body> {
 }
 
 /// `body`, a kernel in normal form, with the values of its steps computed where they are read
-/// ([`expand_step_values`]): its other subroutines stay, and its recurrences read themselves and one another by
-/// `Recur` and by calls alone. The cut reads a kernel so: a value of a step is no seam of it.
+/// ([`expand_step_values`]) and what its stores write computed where it is stored ([`stored_values_in_place`]): its other
+/// subroutines stay, and its recurrences read themselves and one another by `Recur` and by calls alone. The cut
+/// reads a kernel so: a value of a step is no seam of it, and neither is the value a store writes, which stands
+/// under the loops of the kernel with the work it calls.
 pub fn steps_written_out(body: &Body) -> Result<Body> {
-    let expanded = expand_step_values(body)?;
+    let expanded = expand_stored_values(&expand_step_values(body)?)?;
+    if expanded.ptr_eq(body) {
+        return Ok(body.clone());
+    }
+    operations(&expanded)
+}
+
+/// `body`, a kernel in normal form, with what each store writes computed where it is stored
+/// ([`expand_stored_values`]). The subroutine of a stored value is the last thing the normal form makes, around
+/// calls of the kernel's own repeated work. A reader that works on the statements of a kernel, as the join of a
+/// region does, takes the kernel a layer earlier, without it.
+pub fn stored_values_in_place(body: &Body) -> Result<Body> {
+    let expanded = expand_stored_values(body)?;
     if expanded.ptr_eq(body) {
         return Ok(body.clone());
     }
@@ -467,7 +481,7 @@ pub(crate) mod subroutines;
 mod sums;
 
 pub use axes::*;
-pub use calls::{expand_calls, expand_step_values};
+pub use calls::{expand_calls, expand_step_values, expand_stored_values};
 pub use canonical::*;
 pub use congruent::*;
 pub use definitions::*;

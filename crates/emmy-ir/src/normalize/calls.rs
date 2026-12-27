@@ -9,6 +9,7 @@
 //! it is written out more times than any budget holds.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use super::place::takes_a_trip;
@@ -40,19 +41,52 @@ pub(super) const WRITTEN_OUT_RATIO: usize = 256;
 /// first: a region as fusion joins it is hundreds of subroutines deep, and placing its calls would number each by
 /// everything under it. A body that holds no call to expand is returned as it is.
 pub fn expand_calls(body: &Body) -> Result<Body> {
-    expand(body, false)
+    expand(body, Which::Every)
 }
 
 /// `body` with every value of a step expanded where it is read, and every other call left: a kernel whose
 /// recurrences read themselves and one another by `Recur` and by calls alone. A subroutine that stays has the
 /// values of a step its own body calls expanded too.
 pub fn expand_step_values(body: &Body) -> Result<Body> {
-    expand(body, true)
+    expand(body, Which::Steps)
 }
 
-fn expand(body: &Body, steps: bool) -> Result<Body> {
+/// `body` with what each store writes computed where it is stored, where that is a call of a subroutine, and every
+/// other call left: the calls of that subroutine's own body stay.
+pub fn expand_stored_values(body: &Body) -> Result<Body> {
+    let stored: HashSet<Name> = (body.iter_stmts().iter())
+        .filter_map(|stmt| match &**stmt {
+            Statement::Write(write) => Some(write.values.to_vec()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let these: HashSet<usize> = (body.iter_stmts().iter())
+        .filter_map(|stmt| match &**stmt {
+            Statement::Call(call) if stored.contains(&call.name) => Some(object(&call.target.0)),
+            _ => None,
+        })
+        .collect();
+    match these.is_empty() {
+        true => Ok(body.clone()),
+        false => expand(body, Which::These(Rc::new(these))),
+    }
+}
+
+/// Which calls an expansion expands. The call of a recurrence stays in each.
+#[derive(Clone)]
+enum Which {
+    /// Every call.
+    Every,
+    /// The values of a step alone ([`expand_step_values`]).
+    Steps,
+    /// The calls of these subroutines alone, by object ([`expand_stored_values`]).
+    These(Rc<HashSet<usize>>),
+}
+
+fn expand(body: &Body, which: Which) -> Result<Body> {
     let mut expansion = Expansion {
-        steps,
+        which: which.clone(),
         done: HashMap::new(),
         demands: HashMap::new(),
         opened: 0,
@@ -60,7 +94,7 @@ fn expand(body: &Body, steps: bool) -> Result<Body> {
         written: 0,
         bound: 0,
     };
-    if !expands(body, steps, &mut HashSet::new()) {
+    if !expands(body, &which, &mut HashSet::new()) {
         return Ok(body.clone());
     }
     for stmt in body.iter_stmts() {
@@ -96,25 +130,29 @@ pub(super) fn source_statements(body: &Body, seen: &mut HashSet<usize>) -> usize
     count
 }
 
-/// Whether the call of `target` stays a call: a recurrence's does, and with `steps` every call but a value of a
-/// step's.
-fn kept(target: &Subroutine, steps: bool) -> bool {
-    target.is_recurrence() || (steps && !target.is_open())
+/// Whether the call of `target` stays a call: a recurrence's does, and every call `which` does not expand.
+fn kept(target: &Arc<Subroutine>, which: &Which) -> bool {
+    target.is_recurrence()
+        || match which {
+            Which::Every => false,
+            Which::Steps => !target.is_open(),
+            Which::These(these) => !these.contains(&object(target)),
+        }
 }
 
 /// Whether `body` holds a call to expand: a call that does not stay ([`kept`]), in `body`, or in the body or the
 /// seed of a subroutine whose call stays. `seen` holds the subroutines already looked into, by object.
-fn expands(body: &Body, steps: bool, seen: &mut HashSet<usize>) -> bool {
+fn expands(body: &Body, which: &Which, seen: &mut HashSet<usize>) -> bool {
     body.of_types(&[StatementType::Call])
         .iter()
         .any(|here| match &**here.stmt() {
             Statement::Call(call) => {
-                !kept(&call.target, steps)
+                !kept(&call.target.0, which)
                     || read_before_first(call).is_some()
                     || (seen.insert(object(&call.target.0))
-                        && (expands(&call.target.body, steps, seen)
+                        && (expands(&call.target.body, which, seen)
                             || (call.target.seed.as_ref().and_then(Seed::value))
-                                .is_some_and(|seed| expands(&seed.body, steps, seen))))
+                                .is_some_and(|seed| expands(&seed.body, which, seen))))
             }
             _ => false,
         })
@@ -127,8 +165,8 @@ pub(crate) fn object(sub: &Arc<Subroutine>) -> usize {
 
 /// One expansion: the recurrences and seeds met, by object, each with the calls of its own body expanded.
 struct Expansion {
-    /// Whether the values of a step alone are expanded ([`expand_step_values`]).
-    steps: bool,
+    /// Which calls are expanded.
+    which: Which,
     done: HashMap<usize, Arc<Subroutine>>,
     /// The value of each call expanded so far, by subroutine, the recurrence the call names and arguments, and the
     /// scope the value stands in.
@@ -162,7 +200,7 @@ impl Expansion {
     /// `body`, which stands under the coordinates `around`, with its calls expanded, the names of each expanded
     /// body ones `body` does not hold.
     fn body(&mut self, body: &Body, around: &[Arc<Axis>]) -> Result<Body> {
-        if !expands(body, self.steps, &mut HashSet::new()) {
+        if !expands(body, &self.which, &mut HashSet::new()) {
             return Ok(body.clone());
         }
         let ctx = around.iter().fold(SimplifyCtx::empty(), |ctx, axis| {
@@ -253,7 +291,7 @@ impl Expansion {
             if let Some(seed) = read_before_first(call) {
                 return self.statement(&seed, stays, scopes, written, taken, placed);
             }
-            if kept(&call.target, self.steps) {
+            if kept(&call.target.0, &self.which) {
                 let target = self.subroutine(&call.target.0)?;
                 match Arc::ptr_eq(&target, &call.target.0) {
                     true => stmt.clone(),
