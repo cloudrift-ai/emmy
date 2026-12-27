@@ -7,8 +7,9 @@ A named value is a nest that stores a buffer of its own, and a use of it is a lo
 the term that the name stands for. So names are in the description only, and what a form with names says is still the table.
 
 **What is named** is a function of the table. The kinds of its terms are taken from the longest to the shortest, so a term
-comes before all that is inside it. A term that stands at two places or more in what is written by then is named: its places
-become loads, and it is written once more, as what the name holds. So a term inside a named term is counted once there.
+comes before all that is inside it. As soon as one term of a kind stands at two places in what is written by then, every term
+of that kind is named: its places become loads, and it is written once more, as what the name holds. So a term inside a
+named term is counted once there.
 -/
 
 namespace NormalForm.Core
@@ -75,13 +76,12 @@ structure Names where
   cells : Cells
   refused : List (List ℤ)
 
-variable (ways : List Way) (whole : Bool)
+variable (ways : List Way)
 
-/-- Names the terms of one kind that stand at two places or more, or all of that kind where one does. -/
+/-- Names all the terms of one kind, where one of them stands at two places or more. -/
 def Names.step (N : Names) (kind : List ℤ) : Names :=
   let all := (work (N.named.flatten ++ N.cells)).filter (·.kind = kind)
-  let twice := all.dedup.filter (2 ≤ all.count ·)
-  let members := if whole ∧ twice ≠ [] then all.dedup else twice
+  let members := all.dedup
   let buffer := 1 + ((N.named.flatten ++ N.cells).flatMap fun e => e.1.buffer :: (places e.2).map fun
     | .cell b _ => b
     | _ => 0).foldr max 0
@@ -91,7 +91,7 @@ def Names.step (N : Names) (kind : List ℤ) : Names :=
   let cut (T : Cells) : Cells := T.map fun e => (e.1, put load e.2)
   let blank : Cells := members.map fun t => (cell t, .lit 0)
   let next : Names := ⟨members.map (fun t => (cell t, t)) :: N.named.map cut, cut N.cells, N.refused⟩
-  if members = [] then N
+  if all.Nodup then N
   -- the cells of the name are a nest, and operands that were alike still are
   else if (readStored ways blank).entries.Perm blank ∧ ∀ t ∈ work (next.named.flatten ++ next.cells), ∀ g ∈ t.groups,
       ∀ s ∈ g, s.kind = (g.headD s).kind then next
@@ -99,7 +99,7 @@ def Names.step (N : Names) (kind : List ℤ) : Names :=
 
 /-- The rule: every kind of term once, the longest first. -/
 def naming (T : Cells) : Names :=
-  (sortBy (fun kind => -(kind.length : ℤ) :: kind) ((work T).map Tree.kind).dedup).foldl (Names.step ways whole) ⟨[], T, []⟩
+  (sortBy (fun kind => -(kind.length : ℤ) :: kind) ((work T).map Tree.kind).dedup).foldl (Names.step ways) ⟨[], T, []⟩
 
 /-! ### The description and its reader -/
 
@@ -135,15 +135,16 @@ def Form.work (F : Form) : List Tree :=
 /-- Each of these is there once, but for the kinds in `but`. -/
 def Once (but : List (List ℤ)) (ts : List Tree) : Prop := ∀ t ∈ ts, 2 ≤ ts.count t → t.kind ∈ but
 
-/-- All of these loads are at two places or more in `ts`. -/
-def Twice (cells : List Cell) (ts : List Tree) : Prop := ∀ c ∈ cells, 2 ≤ ts.count (.cell c.buffer c.place)
+/-- Each of these buffers has a cell whose load is at two places or more in `ts`. -/
+def Twice (cells : List Cell) (ts : List Tree) : Prop :=
+  ∀ c ∈ cells, ∃ d ∈ cells, d.buffer = c.buffer ∧ 2 ≤ ts.count (.cell d.buffer d.place)
 
-/-- Nothing is computed at two places, but for the kinds in `but`, and every cell of a name is loaded at two or more. -/
+/-- Nothing is computed at two places, but for the kinds in `but`, and every name has a cell loaded at two or more. -/
 def Form.Small (but : List (List ℤ)) (F : Form) : Prop :=
   Once but F.work ∧ Twice ((F.names.flatMap Stored.entries).map Prod.fst) (F.table.flatMap fun e => places e.2)
 
 instance (but : List (List ℤ)) (ts : List Tree) : Decidable (Once but ts) := inferInstanceAs (Decidable (∀ _ ∈ _, _ → _))
-instance (cells : List Cell) (ts : List Tree) : Decidable (Twice cells ts) := inferInstanceAs (Decidable (∀ _ ∈ _, _))
+instance (cells : List Cell) (ts : List Tree) : Decidable (Twice cells ts) := inferInstanceAs (Decidable (∀ _ ∈ _, ∃ _ ∈ _, _))
 instance (but : List (List ℤ)) (F : Form) : Decidable (F.Small but) := inferInstanceAs (Decidable (_ ∧ _))
 
 /-- The nests of a table with names. -/
@@ -152,22 +153,22 @@ def Names.form (N : Names) : Form :=
 
 /-- **The nested form with names.** Where it does not say the table, or is not small, the form without names is taken. -/
 def withNames : Reader Form.says := .first _ fun T =>
-  let N := naming ways false T
+  let N := naming ways T
   if (N.form ways).says = T ∧ (N.form ways).Small N.refused then [N.form ways] else [⟨[], (parts T).map (readStored ways)⟩]
 
 variable {ways} {T : Cells}
 
 /-- **What a form with names computes, it computes once.** No term but a load or a number is computed at two places, unless
-its kind was refused, and nothing that is used at one place has a name. -/
+its kind was refused, and every name has a cell that is loaded at two places or more. -/
 theorem names_once {F : Form} (h : (withNames ways).read T = some F) (some : F.names ≠ []) :
-    F.Small (naming ways false T).refused := by
+    F.Small (naming ways T).refused := by
   have mem := List.mem_of_find?_eq_some h
   dsimp only at mem
   split_ifs at mem with small
   · exact List.mem_singleton.1 mem ▸ small.2
   · exact absurd (congrArg Form.names (List.mem_singleton.1 mem)) some
 
-lemma naming_cells : (naming ways false T).named ≠ [] ∨ (naming ways false T).cells = T := by
+lemma naming_cells : (naming ways T).named ≠ [] ∨ (naming ways T).cells = T := by
   refine List.foldlRecOn _ _ (motive := fun N : Names => N.named ≠ [] ∨ N.cells = T) (.inr rfl) fun N h kind _ => ?_
   unfold Names.step
   extract_lets
@@ -176,7 +177,7 @@ lemma naming_cells : (naming ways false T).named ≠ [] ∨ (naming ways false T
 
 /-- **No form is lost.** Where there is a nested form there is one with names, and it is the same where nothing is named. -/
 theorem names_keep {D : List Stored} (h : (nested ways).read T = some D) :
-    ∃ F, (withNames ways).read T = some F ∧ ((naming ways false T).named = [] → F = ⟨[], D⟩) := by
+    ∃ F, (withNames ways).read T = some F ∧ ((naming ways T).named = [] → F = ⟨[], D⟩) := by
   have right := (nested ways).sound h
   simp only [nested, Reader.first] at h
   have hD := List.mem_singleton.1 (List.mem_of_find?_eq_some h)

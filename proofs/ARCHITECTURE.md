@@ -241,21 +241,21 @@ A deeper nest of `min` and `max` is refused, and so is a clamp of a digit.
 **Names** (`NestedNames`) are for what is computed more than once. A named value is a nest that stores a buffer of its
 own, and a use of it is a load of that buffer. The load says the term that the name stands for, so names are in the
 description only, and the meaning stays the table. What is named follows from the table alone. The kinds of terms are
-taken from the longest to the shortest, so a term comes before all that is inside it. A term that stands at two places
-or more in what is written by then becomes a load at each, and is written once more as what the name holds. Terms of
-one kind are one buffer. Its coordinates are the integers of the loaded cells that tell its terms apart, each one that
-those before it do not settle (`Partition`).
+taken from the longest to the shortest, so a term comes before all that is inside it. As soon as one term of a kind
+stands at two places in what is written by then, every term of that kind is named: each place becomes a load, and each
+term is written once more as what the name holds. So the scores under a causal mask are one triangle, and a cell of a
+name may be used once. Terms of one kind are one buffer. Its coordinates are the integers of the loaded cells that tell
+its terms apart, each one that those before it do not settle (`Partition`).
 
-A kind is refused, and stays written out, in two cases: the cells it loads do not tell its terms apart as a nest, or
-some operands of a sum would be loads and others not. The second comes up under a causal range. In `O[i] = sum over j
-<= i of A[j] * B[j]` the last product is used once and the others more often, so by the rule none is named. To name
-every term of a kind as soon as one is used twice would give the shorter form here, and would name what is used once.
-Which of the two is right is not decided. The reader takes the first, and `naming` can show both.
+A kind is refused, and stays written out, in two cases. In the first, the cells it loads do not tell its terms apart as
+a nest: sums over `j <= i` all start with the same load. In the second, some operands of one sum would be loads and
+others not. That comes from a sum of one operand. It is that operand, so it is no term to name, though it has the kind
+of the longer sums. Where such sums stand in a call under one more sum, naming the longer ones would leave it behind.
 
-The reader checks that a form with names says the table and computes nothing twice, and otherwise takes the form
-without. So `names_once` holds of what it returns, and that the rule always passes the check is not proved. A part
-that two sums share is no term, so it has no name, and a sum with a scale is another term than the sum. A cell of the
-table whose value has a name is a copy of it.
+The reader checks that a form with names says the table, computes nothing twice and has no name without a cell that is
+loaded twice, and otherwise takes the form without. So `names_once` holds of what it returns, and that the rule always
+passes the check is not proved. A part that two sums share is no term, so it has no name, and a sum with a scale is
+another term than the sum. A cell of the table whose value has a name is a copy of it.
 
 **Three steps are statements about maps.** Stack the indices of all loads of a value into one map of the loops. Its
 kernel is the directions along which the value is computed again: the partition of `Partition`, and no work repeats
