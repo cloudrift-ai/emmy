@@ -1074,6 +1074,54 @@ The 17 refused cases stay red, as the corpus asks: each is a schedule the compil
 What is left of the 414, by cause: about 200 tests of the old form (`test_fold_loop_stores` 47), 77 of the refused
 cases above, 75 form cases, 39 seam or step counts, 9 answers, 8 killed at the limit under load.
 
+### The tests of the old form, 2026-12-27
+
+The owner: make the tests that read a kernel's statements read it written out. About 200 tests failed outside the
+corpus, the form cases and the counts. Three agents and I went through them file by file under one rule: only how a
+test reads a kernel may change (`LoopOp.written_out()`, `written_out`, `stored_values_in_place`), and a loop's name
+in an expectation where the reading names it otherwise. No expected number, no mark, no weaker assertion. A test that
+still fails is left red with its cause.
+
+**The whole suite after it, on the VM: 294 failed, 10,615 passed** (414 and 10,499 before). 120 tests pass again,
+about half by the reading and half by one fault the tests found.
+
+**Mended by the reading: about 60 tests in 13 files.** `test_fold_loop_stores` 32 of 47 (its two-loop spelling is
+the kernel written out), `test_loop_op` 13 (its helper returns the kernel written out), and one to three each in the
+others.
+
+**Faults of the compiler the tests found:**
+
+- **The lift undid its own join of the free axes. Fixed, about 60 tests.** The kernel written out re-read its loop
+  in digits every time a reader replaced its body, so the axis the lift had just joined (an `8 x 12` grid from
+  `8 x 3 x 4`) was split back. That locks a kernel off the warp tier, left a row kernel with a thread a cell, and
+  let a digit's name reach a kernel unbound (114 schedules of an expert slot program offered and refused). The
+  digits are now read once, where the kernel is taken written out. An agent had renamed loops in seven files'
+  expectations to match the split axes; with the fix the original names hold, and those renames are taken out. One
+  corpus case is restamped for it (`softmax-pair-join-sm70`).
+- **A narrowing store's rounding is not spelled.** The pass that spells it reads the kernel's own statements, finds
+  a call where it expects the accumulator, and skips: a fused kernel adds to an accumulator that should have been
+  rounded to f16. A value fault. 3 tests (`test_spell_store_rounding`). Open.
+- **A step that squares its state is read as affine**, and so is a coefficient that varies with the kept cell: the
+  walk is offered a split that would compute other values. Nothing wrong was run. 2 tests (`test_carry_split`). Open.
+- **A crash** where a delta-rule walk is split (a node id made twice), and an `AttributeError` where a traced row
+  loop is composed. **A pinned split is not taken, and not refused**, in two tests. Open.
+- **`nested-map`: one kernel, two identities.** The kernel as given and its normal form written out have different
+  identities, where a store under a loop of the fold's round stands beside the fold. 4 tests. Open.
+- **A half-precision state is kept in an f32 buffer.** 1 test. Open.
+
+*What the new form does otherwise, for the owner to read:*
+
+- **Chunks do not roll into one body.** A chunk loop holds a copy of its work per chunk, and the nested gated delta
+  rule four copies of the rows' recurrence where two recurrences are expected. About 8 tests.
+- **A recurrence kernel lifts with no grid:** the seed, the steps and the reader no longer share the batch loop.
+  And a state takes more slots (2 for 1, 6 for 2). About 8 tests.
+- **Seams:** the tests of the cut count other seams (a row's normalizing value is one more; two seams where a
+  product was one over the wider box; no seam holds a select once a padded read is cut by range). About 40 tests.
+  The two-channel contractions of gate and up are one-channel ones now. 4 tests.
+- **`test_fold_loop_stores`:** three gated delta cases expect the store in a loop apart and the form does not put
+  it there; two cases build other code from the two spellings. The sharing rule the proofs session relayed would
+  turn this file's premise round.
+
 ### Third cleanup, 2026-12-27
 
 The owner: "Rerun berserk, and while it's running do another cleanup pass". Not committed.
@@ -1496,6 +1544,26 @@ view.
 - **Results that would go** if the proofs are cut to the small theory: `Work`, `Flat`, `Digits`, `Cover`, `Stairs`,
   `Deeper`, `Levels`, `Cut`. This plan cites `Work.lean` (#1749) for repeated work, and the polyhedra plan cites the
   cover and the count (#1754), the directions (#1755) and the deeper nests (#1757). No code cites a proof.
+
+## A second note from the Lean session, 2026-12-27: sharing by levels
+
+Relayed by the proofs session, not said to this session by the owner. Nothing on this branch is changed for it until
+he confirms it here.
+
+- **Relayed as the owner's decision: sharing is by levels.** Two nests with the same loop share it when they are on
+  one level. A load never lowers the level, a load that forbids sharing raises it by one, and each nest takes the
+  least level. A sum shares a loop like anything else, with no exception for a fold. In review there as #1761.
+- **What it would change here.** `fold_beside_store` is one nest. The form in
+  `step_and_value_that_wait_under_shared_loops.loop` keeps a loop of its own for the sum over `K`, and by the rule
+  that sum goes into the loop that stores `K`. And the tests of a fold beside a store
+  (`tests/compiler/ir/tile/test_fold_loop_stores.py`) assert that the normal form keeps the store in a loop apart:
+  under the rule the one-loop spelling is the form, and the lift's reading of the two as loops beside each other
+  stays what the term takes.
+- **Picked there under his instruction, for him to overrule:** a stored cell is read as its value, so loading a cell
+  back and passing the value on are one computation; a form for a named size is guessed at large sizes and checked
+  at every size from 1, with no least size in a form; the proofs are cut to the small theory, about 150 results go.
+- **Stale in the note:** it says the test of the decision against listed values is still missing. It was added
+  today (above).
 
 ## Open
 

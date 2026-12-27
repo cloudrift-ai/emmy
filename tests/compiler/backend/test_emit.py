@@ -105,7 +105,7 @@ def test_boolean_bitwise_not_lowers_from_graph_loop_to_a_logical_not():
     assert len(loops) == 1
     next(
         stmt
-        for stmt in loops[0]
+        for stmt in loops[0].written_out()  # the kernel holds its stored value as a subroutine
         if isinstance(stmt, Assign) and stmt.value.operation is not None and stmt.value.operation.name == "bitwise_not"
     )
 

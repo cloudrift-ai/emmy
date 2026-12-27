@@ -7,7 +7,7 @@ import pytest
 
 from emmy.compiler.ir.loop import LoopOp, splice_loops
 from emmy.compiler.ir.loop.assembly import definitions
-from emmy.compiler.ir.stmt import Accum, Body, Call, Loop, parse_body, written_out
+from emmy.compiler.ir.stmt import Accum, Body, Call, Loop, parse_body, stored_values_in_place, written_out
 
 _PROJECT = """
 sub project(row in 0..3, col in 0..8) -> sum:
@@ -38,10 +38,12 @@ for k in 0..3:
 def test_shifted_calls_preserve_values_and_share_common_loads(offset):
     body = _body(offset)
     # The kernel keeps the projection its sum reads at two columns. Read twice at one cell it is one use, since the
-    # sum of a value with itself is twice it, and no repeated work.
+    # sum of a value with itself is twice it, and no repeated work. The calls stand in the subroutine of what the
+    # kernel stores, so they are read with the stored value in place.
     op = LoopOp(body=body)
-    assert len(tuple(op.body.iter_of_type(Call))) == (0 if offset == 0 else 2)
-    assert len(definitions(op.body)) == (0 if offset == 0 else 1)
+    in_place = stored_values_in_place(op.body)
+    assert len(tuple(in_place.iter_of_type(Call))) == (0 if offset == 0 else 2)
+    assert len(definitions(in_place)) == (0 if offset == 0 else 1)
     flat = op.written_out().body
     assert not tuple(flat.iter_of_type(Call))
     assert len(flat.accums) == (1 if offset == 0 else 2)
@@ -96,7 +98,7 @@ def test_two_projections_against_one_operand_are_one_subroutine_and_one_reductio
         "out": LoopOp(body=parse_body(_PRODUCT)),
     }
     kernel = splice_loops(loops, {("out", "gate"): ("gate", "gate"), ("out", "up"): ("up", "up")}, roots=(("out", "out"),))
-    gate, up = kernel.body.iter_of_type(Call)
+    gate, up = stored_values_in_place(kernel.body).iter_of_type(Call)  # the calls the stored value is made of
     assert gate.target.name == up.target.name and gate.args == up.args
 
     flat = kernel.written_out()

@@ -124,7 +124,7 @@ def test_source_layout_golden_body_reads_source_storage() -> None:
     graph = _lower(True, tile=True)
     node = next(node for node in graph.nodes.values() if isinstance(node.op, TileOp))
     wire = Graph.from_wire(kernel_wire(node.op.with_io(graph, node)))
-    reads = [load for node in wire.nodes.values() if isinstance(node.op, LoopOp) for load in node.op.body.loads]
+    reads = [load for node in wire.nodes.values() if isinstance(node.op, LoopOp) for load in node.op.written_out().body.loads]
     assert any(load.input == "w__source" for load in reads)
     assert all(load.input != "w" for load in reads)
 
@@ -148,7 +148,7 @@ def test_a_source_layout_piece_of_a_loop_kernel_stores_the_body_it_reads() -> No
     graph, _ = Run(Pipeline.build(["tile/cut"]), Context.from_target((7, 0))).resolve(graph, decide)
     node = next(node for node in graph.nodes.values() if isinstance(node.op, TileOp))
     piece = node.op.with_io(graph, node)
-    assert [load.input for load in piece.loop.body.loads if load.input.startswith("w")] == ["w__source"]
+    assert [load.input for load in piece.loop.written_out().body.loads if load.input.startswith("w")] == ["w__source"]
     row = KernelDef(loop_ir=kernel_wire(piece), formed=True)
     assert row.exact_identity == piece.identity_key(structural=False, with_io=True)
 

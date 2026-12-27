@@ -39,7 +39,7 @@ from emmy.compiler.ir.frontend.ir import (
     UnsqueezeOp,
 )
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import parse_body
+from emmy.compiler.ir.stmt import normalize_body, parse_body
 from emmy.compiler.ir.tensor.ir import (
     BitcastOp,
     CastOp,
@@ -241,7 +241,7 @@ def test_loop_graph_round_trip_preserves_structural_body_and_composite_dims() ->
     wire = json.loads(json.dumps(graph.to_wire()))
     restored = Graph.from_wire(wire)
 
-    assert restored.nodes["y"].op.body == body
+    assert restored.nodes["y"].op.body == normalize_body(body)  # the kernel holds the normal form of what it was given
     assert restored.nodes["y"].op.name == graph.nodes["y"].op.name  # computed from the body, never on the wire
     assert restored.buffer("y").shape == (extent,)
     assert restored.to_wire() == wire

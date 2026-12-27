@@ -35,7 +35,7 @@ from emmy.compiler.ir.schedule.classic import (
     ProjectionSchedule,
     ReductionSchedule,
 )
-from emmy.compiler.ir.stmt import Accum, Assign, Load, normalize_body, parse_body
+from emmy.compiler.ir.stmt import Accum, Assign, Load, normalize_body, parse_body, written_out
 from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.target import set_target
@@ -117,8 +117,9 @@ def test_sibling_cones_share_one_declaration_of_a_broadcast_constant(_scalar_tie
 
 
 def _normal_form(text: str) -> list[str]:
-    """The statements of ``text``'s normal form, the form every kernel body takes at construction."""
-    return [str(stmt) for stmt in normalize_body(parse_body(text))]
+    """The statements of ``text``'s normal form, the form every kernel body takes at construction, written out: the
+    normal form itself holds a stored value in a subroutine."""
+    return [str(stmt) for stmt in written_out(normalize_body(parse_body(text)))]
 
 
 def test_sibling_cones_share_one_declaration_of_a_derived_value() -> None:

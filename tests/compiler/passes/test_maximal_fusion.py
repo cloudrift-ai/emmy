@@ -831,7 +831,7 @@ def test_a_kernel_written_in_place_fuses_what_it_stores_and_bounds_what_it_write
     # the value it stores, and ``y + x`` reading the scatter's output.
     assert scatter.output.alias in kernels and scatter.output.alias in scatter.inputs
     assert len(kernels) == 3, sorted(kernels)
-    assert any(isinstance(stmt, Assign) and "tanh" in str(stmt.value) for stmt in scatter.op.body.iter())
+    assert any(isinstance(stmt, Assign) and "tanh" in str(stmt.value) for stmt in scatter.op.written_out().body.iter())
 
 
 def test_a_kernel_stored_over_a_buffer_computes_nothing_from_it() -> None:

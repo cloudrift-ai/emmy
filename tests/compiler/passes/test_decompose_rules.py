@@ -199,7 +199,8 @@ def test_silu_uses_the_input_opmath_dtype(dtype, opmath_dtype):
 
 def test_silu_f16_lifting_keeps_one_widening_and_one_final_narrowing():
     result = Pipeline.build(LOOP_PASSES).run(_make_silu_graph(F16))
-    loop = next(n.op for n in result.nodes.values() if isinstance(n.op, LoopOp))
+    # Read written out: the kernel itself holds the stored value's operations in a subroutine.
+    loop = next(n.op for n in result.nodes.values() if isinstance(n.op, LoopOp)).written_out()
     assigns = [stmt for stmt in loop.body.iter() if isinstance(stmt, Assign)]
     widening, narrowing = assigns[0], assigns[-1]
     # The widening is a typed alias of the loaded value; the narrowing is the last definition, one operation each

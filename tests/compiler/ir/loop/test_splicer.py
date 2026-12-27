@@ -118,7 +118,7 @@ for row in 0..{extent}:
 """
 
     op = _loop(rows("x", 2) + rows("y", 4))
-    accums = [stmt.name for stmt in op.body.iter() if isinstance(stmt, Accum)]
+    accums = [stmt.name for stmt in op.written_out().body.iter() if isinstance(stmt, Accum)]
     assert len(set(accums)) == 2
     merged = splice_loops({"root": op}, {}, roots=(("root", "x_sum"), ("root", "y_sum")))
     assert merged is not None
@@ -572,7 +572,7 @@ def test_an_accumulator_is_bound_after_its_reduce_loop():
             out_0[a0] = s
         """
     )
-    meta = op.analyze()
+    meta = op.written_out().analyze()  # the kernel holds the reduction as a subroutine
     [load_scope] = [s for n, s in meta.scopes.items() if isinstance(meta.defs[n], Load)]
     [(acc_name, acc_scope)] = [(n, s) for n, s in meta.scopes.items() if isinstance(meta.defs[n], Accum)]
     reduce_axis = meta.reduce_axes[acc_name]

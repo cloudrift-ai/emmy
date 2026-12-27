@@ -12,8 +12,9 @@ from emmy.compiler.ir.stmt import normalize_body, parse_body
 
 
 def _loop(text: str) -> LoopOp:
-    """A Loop op over the body ``text`` states."""
-    return LoopOp(body=parse_body(text))
+    """The Loop op over the body ``text`` states, as a reader of its statements takes it: written out, its loop in
+    its digits. The kernel itself holds a subroutine where a value is repeated work or stored, and one loop a nest."""
+    return LoopOp(body=parse_body(text)).written_out()
 
 
 # ---------------------------------------------------------------------------
@@ -72,7 +73,7 @@ O[] = z
 
 
 def test_injective_buffer_rename_preserves_normal_form_cache() -> None:
-    op = _loop(_SUM_OF_TWO)
+    op = LoopOp(body=parse_body(_SUM_OF_TWO))  # the kernel itself: its body is the normal form
 
     rename = {"X": "z_input", "Y": "a_input", "O": "renamed_output"}
     renamed = op.rename_buffers(rename)

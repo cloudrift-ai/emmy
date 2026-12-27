@@ -107,7 +107,7 @@ def test_flattened_row_head_restores_separate_operand_axes():
 
 def test_flattened_row_head_with_partial_last_head_stays_flat():
     graph = _mixed_row_head_graph(M * H - 1)
-    before = graph.nodes["out"].op
+    before = graph.nodes["out"].op.written_out()  # the kernel as the lift reads it, before the canonicalization
     assert _run(graph).body == before.body
 
 

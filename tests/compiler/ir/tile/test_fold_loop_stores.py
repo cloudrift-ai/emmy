@@ -440,10 +440,11 @@ _WALKS = [
 
 
 def _spellings(name: str) -> tuple[Graph, Graph]:
-    """Programs of the case's kernel lifted from its one-loop spelling and from its two-loop one, the normal form."""
+    """Programs of the case's kernel lifted from its one-loop spelling and from its two-loop one: the normal form as
+    a reader of its statements takes it, written out with its loop in its digits."""
     text, inputs, outputs, scan = CASES[name]
     one = expand_calls(parse_body(text))
-    two = written_out(one)
+    two = LoopOp(body=one).written_out().body
     assert one.identity() == two.identity(), "two spellings of one computation"
     assert scan or name in _OTHER_NESTS or len(two.loops) > len(one.loops), "the normal form keeps the store in a loop apart"
     return one_kernel(one, inputs, outputs), one_kernel(two, inputs, outputs)
