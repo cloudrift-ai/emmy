@@ -574,6 +574,108 @@ Not measured: what the normal form and its writing out cost where an identity is
 a normal form already is answered from the memo. Left failing: the comparison cases, and `maximum(x, x)` inside a
 subroutine.
 
+### The last two crate tests, 2026-12-26
+
+The user: "Fix maximum(x, x) inside a subroutine, and look at the comparison cases". Not committed.
+
+**`a_chain_of_literals_settles_at_any_length` was no fault of the form.** I had read it as a maximum of a value with
+itself not being folded inside a subroutine. It is not folded outside one either, and should not be: the rule keeps
+an operation over a value whose type nothing says, and the test's load says none. Of the 400 links one is left, as
+before. The test counted lines, four at most, and the one link is in the subroutine of the value the store writes
+now, which is six. The test asks for six lines at most and one `maximum` at most.
+
+**The five comparison cases are the cut, and the two taps.** None is a small fault. Each asks for something the user
+had dropped on 2026-12-26, which no session puts back without the user's word, or for problem 5.
+
+| Case | What the comparison says now | What it would need |
+| --- | --- | --- |
+| `window_at_one_token` | No value is called by the others | A choice read the same whichever way round it is written: at token 0 the simplifier writes the test `a1 < 3` as `3 == a1` with the sides changed over |
+| `select_written_the_other_way_round` | The same | The same |
+| `sum_of_calls_at_a_number_and_at_a_coordinate` | The same | A value that reaches its buffers through the subroutines it calls read as one that loads them (dropped) |
+| `operands_in_another_order` | Three parameters where one is stated | A value read with two operands changed over (dropped) |
+| `window_over_another_history` | Five parameters where three are stated | A clamp read as its pieces and the bound of its test (problem 5, the two taps) |
+
+Two of the five are the same thing, and it is not the dropped rule in another dress: a test at an end of its range
+has two spellings, an equality and a bound, and the simplifier takes the equality where the range allows it and the
+bound where it does not. One spelling for both, the bound with its sides in one order, would make the window at
+token 0 the window at any token at `a2 = 0`, which is a place that is one row of another (problem 9). That is a
+question of the form of a test, and the owner's.
+
+Corrected the same day: one spelling does not mend the two, as the section on it below says. The window at token 0
+and the test written the other way round were also folded at their place, and that is what keeps them apart.
+
+The crate's tests fail at the comparison cases alone now.
+
+### The whole suite on berserk, and two blow-ups of the decision, 2026-12-26
+
+The user: "Yes, start the run on berserk", in a VM rented on it, billing exempt, by an Opus subagent. The subagent
+stopped before the run ended; this session read the VM itself. Not committed.
+
+**The first run, at `a33c0ec65`, did not end.** 17,430 of 17,744 nodes finished in 45 minutes, then 24 nodes ran at
+full CPU for another hour and a compile that imports the RTX 5090 golden held the tune DB's lock, with every other
+compile of the suite waiting behind it. Two different things:
+
+- **The decision blew up on two kinds of test.** Both are small tests that take seconds on main.
+  1. Repeated work over a loop of 12,288 cells whose index reads `a / 1024 % 2`, `a / 2048 % 3`, `a % 32` and a
+     bound `16 * (a / 6144) + 16`. Each quotient was an unknown held to the coordinate by two bounds with a large
+     multiple, and `a / 1024 % 2` made one more for the quotient of the quotient. Eliminating the coordinate pairs
+     every bound from below with every bound from above, so the bounds multiplied at each step: three of the
+     quotients took 45 ms, four did not end. Now a quotient of a quotient is the quotient by the product, and the
+     quotients of one sum are held each to the next, the one by the greatest number that divides it, not each to the
+     sum. The same question takes 0.3 ms.
+  2. A choice inside the test of a choice, written several times (`(r < 7 ? r : 0) < 5 ? (r < 7 ? r : 0) : 0` three
+     deep). Each writing was a new unknown with its own two cases, so the cases doubled with every copy. Now a
+     choice, a least or a greatest is one unknown however often the test writes it, as a quotient already was.
+  Both are a reading of the test, not a bound on the work: no form moves (1,474 test kernels, the same 79 nodes
+  fail), and the three files that hung run in 90 seconds. One crate test holds both
+  (`two_trips_that_agree_in_quotients_by_large_numbers_are_found`).
+- **The normal form is slow on a big kernel, and identity pays for it twice.** Kernel 676 of the RTX 5090 golden, a
+  whole gated-delta layer of 320 lines, takes 24 s to normalize here and 35 to 41 s on the VM; it took 10 s on the
+  build this branch started from. Its form is 975 lines for 302 then. Most of the time is in the step that takes
+  sums in parts, which calls itself six deep. The import of that golden normalizes each of its kernels on one
+  worker, so it sat for over an hour and was not stuck. Not fixed.
+
+**No bound on the work is in the decision.** The two readings remove the blow-ups that were met. The method is still
+exponential at worst, and a test with quotients by numbers that do not divide each other, or many choices that
+differ, can still take long. A count of steps after which the decision says "not told" would end that, and it would
+be a cost deciding a form, which the normal form does not allow as it stands. The owner's to decide.
+
+**The second run** has the two readings and 15 minutes at most per node. Its failures are to be sorted into three
+piles: a stored kernel that is stale, a form the lowering no longer takes, and a wrong answer. The first run's
+failures, by file, for scale: the realization corpus 328, the form cases 72, golden replay 58, the tile fold 47,
+the roll of a recurrence 32, the cut's forks 30, the form gates 25.
+
+### One spelling of a test at the end of its range: tried, taken out, 2026-12-26
+
+The user chose it: "Write a test at the end of its range as the bound, in one order. Mends two cases". **It mends
+neither, and the claim was this session's mistake.**
+
+What the form does today, measured on a choice of two under `i in 0..8`: in the middle of the range one order, the
+end of a range first (`i < 3`, and `3 <= i` with its sides changed over). At the first value the same order, spelled
+as the equality (`0 == i`). At the last value the other order: `i < 7` becomes `7 == i` with its sides changed over.
+So the choice at the last value is not the choice at any value with a number put in.
+
+Tried: the last value read as the bound, `i < 7` for `7 == i`. Six test kernels moved, all the respelling meant. It
+was taken out again for two reasons.
+
+- **The two comparison cases still fail,** also with their bodies written in the new spelling by hand. They are
+  written out as the simplifier left them, and it did more than turn the test. In `window_at_one_token` the index
+  of the tokens at token 0, `a < 3 ? 0 : a - 3` under `a in 0..4`, is folded to 0 and its load stands outside the
+  loop, so the block is another block than the window at any token. In `select_written_the_other_way_round` the
+  test `i + j < j + 2` is folded to `i < 2`, and a test of one coordinate and a number is not read as the test of
+  two rows it came from. Both need what a value was before it was simplified at its place: the clamp read as its
+  pieces (problem 5), and a test read by how far its sides are apart. The form cases of the same names fail
+  earlier, where a guard becomes a range.
+- **The form was not final for three generated kernels.** Which end of a range an equality is at was read from the
+  side its coordinate stands on, and the spelling of a condition puts sides by its own rule (the innermost
+  coordinate, and what stands in for a least or a quotient). Where the two disagree the test is turned twice and
+  comes back as a bound it was not before. The reading that does not depend on a side: an equality at either end of
+  its range is the bound (`7 <= i`, `i <= 0`), the step that writes a bound holding at one value as an equality goes,
+  and the spelling of a condition alone says which side comes first. That moves every `0 == i` in the stored forms
+  and the steps that read what an equality pins. Not built; it buys no failing case by itself.
+
+The patch that was tried is kept outside the repository.
+
 ## The exact-box check
 
 Built 2026-12-26, in the solver's tests. It lists the cells the places of a table read, by going through every value

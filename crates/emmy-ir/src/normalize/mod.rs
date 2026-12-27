@@ -535,7 +535,10 @@ mod tests {
             (loaded, "f32 {o} = maximum({s}, {s})"),
         ] {
             let seen = formed(start, link);
-            assert!(seen.lines().count() <= 4, "{link}: {seen}");
+            // What is left is a number stored, or one link over the load: in a loop, or, where the value a store
+            // writes reads a buffer, in the subroutine of that value and its call.
+            assert!(seen.lines().count() <= 6, "{link}: {seen}");
+            assert!(seen.matches("maximum(").count() <= 1, "{link}: {seen}");
             assert!(!seen.contains('X'), "{link}: {seen}");
         }
         assert!(formed(loaded, product).contains('X'));
