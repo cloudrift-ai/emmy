@@ -676,6 +676,94 @@ was taken out again for two reasons.
 
 The patch that was tried is kept outside the repository.
 
+### Whole index expressions, not holes, 2026-12-27
+
+The user: "I don't quite understand why do we keep using the approach with holes instead of just trying to relate
+indexing expressions", and then **"Rebuild it. Replace the hole matching with expressions related by the solver."**
+
+Today two values are candidates for one subroutine only where they are the same block once their integers are left
+out, and the solver is asked about those integers and the coordinates outside. That first step asks for one shape,
+not one computation: `i < 2` and `j < i + 7` are two blocks, and so are an index `0` and a clamp that is `0` at its
+place. Several of the solver's candidates (a digit a place does not write, the whole hole less its number, a place
+that is one row of another) mend that from the far side.
+
+To build: a value with every index entry and every test left out is what two candidates have in common. Of each
+entry the part over the value's own loops is the same at every place, and the rest, coordinates and number
+together, is one column of the solver's table. An entry that is no sum, a clamp, is held by the decision: this
+place's entry is the general one at the parameters found.
+
+**Built.** Three parts.
+
+*A value opened over what it reads.* Every integer of coordinates a value reads is a place where it reads the
+outside alone, and where it adds the outside to the value's own loops what it adds is a place, coordinates and number
+together. That was so for the entries of a load alone; now for the arguments of a call, the sides of a choice and
+what a value computes from integers. A test of two integers is how far apart they are against nought: one sum, so
+one place, and an equality takes the right less the left, as it is spelled. A place is written as a marked integer
+and told by its node once the value is read, so it can stand anywhere, and the node is the one the numbering sets an
+integer apart at: the nought, or the sum it is added in.
+
+*The pairing is the solver's.* With every entry a place, two alike operands (`X[r] * X[s]`) have no order of their
+own, and the order the statements stood in decided which place went with which. The numbering now says which
+operands of a commutative node are alike once their integers are left out, and each value past the first has two of
+them read one for the other where the solved table then has fewer parameters, or as many over a smaller box.
+
+*A test is held to no cell.* The solver computes an argument from two parameters only where that stays, over the
+whole box, among the values the places read: right for an entry, which reads a cell, and wrong for how far apart
+the sides of a test are, which reads none. The table says which holes are tests, and those are not held so.
+
+Four things stay arguments, since the numbering sets no integer apart there: the range of a loop, a constant, the
+test of a branch, and a factor of a product. Each was found as a wrong value from the answer tests: a place there
+was passed nothing. Nothing checks this but those tests: a place that no integer answers is dropped in silence, as a
+dead load's always was.
+
+Measured against the committed build `29f9715d4`:
+
+| | Before | After |
+| --- | --- | --- |
+| Test kernels whose form changed | | 17 of 1,474 |
+| Form, settle and answer nodes failing | 79 | 87: 8 more, none fewer |
+| Wrong values among the answer tests | 0 | 0 |
+| Comparison cases failing | 5 | 4 |
+| The crate's other tests, and its case tests | pass | pass |
+| Four pass files that lower kernels | 16 fail | the same 16 |
+| The gated-delta kernel of the RTX 5090 golden | 24 s | 23 s |
+
+The 8 nodes:
+
+- `two_rows_of_a_block_swapped` and `two_rows_read_alike_far_on`, two nodes each. The stored forms hold a parameter
+  that says which place, over two values, with `p1 - 4 * p0 + 4` in one and `124 * p0` and `132 * p0` in the other.
+  The new forms have none: one subroutine called at `(p2, p3)` and at `(p3, p2)`, which is what the first case says
+  in words, and one called at a row and 16 rows on. Better forms; the stored ones are to be restamped on the
+  owner's word.
+- `branches_of_a_select_at_a_stride`, three nodes. The same subroutine with its two parameters in the other order.
+  The order follows what each parameter is to the value, a number of the value's content, and the content is
+  spelled otherwise now. A restamp.
+- One generated kernel (test seed 341) whose form is not final: read again, its parameters stand in another order.
+  The first reading orders them while a test still reads two digits, and the form then folds the test to one.
+  Order decided ahead of a fold is an older fault, met here once more.
+
+The comparison cases: `sum_of_calls_at_a_number_and_at_a_coordinate` passes now. Four fail.
+
+- `window_over_another_history` said two sums are apart, and they are one now: the window at token 2 over a
+  history of 4 and the window at any token over a history of 3 are one subroutine with the length of the history
+  one more parameter. That follows from the rule as it stands, an integer that differs is a parameter, and the
+  verdict recorded what the shapes kept apart. **The owner's to decide:** one subroutine, or a stated reason to
+  keep them two.
+- `operands_in_another_order`: two parameters where one is stated.
+- `select_written_the_other_way_round`: one test is an equality at the end of its range with its sides changed
+  over and the other a bound. The spelling of a test, taken out above, is what it waits on.
+- `window_at_one_token`: an entry folded to 0 at its place. To hold it by the decision the general entry has to
+  be read at the parameters the solver found. Not built.
+
+**Restamped on the owner's word, 2026-12-27** ("Restamp the three moved form cases, commit and push"): the three
+cases hold the new forms, and the prose of `two_rows_read_alike_far_on` says the pairing. 80 nodes fail, the 79 and
+the generated kernel.
+
+None of the 79 nodes that failed before passes. The rebuild removes a way of reading, and the cases that fail are
+held by other steps: the guard that becomes a range, the clamp, the two forms of a numbered range.
+
+Not run: the whole suite, the lowering beyond four pass files, the goldens.
+
 ## The exact-box check
 
 Built 2026-12-26, in the solver's tests. It lists the cells the places of a table read, by going through every value
@@ -892,6 +980,54 @@ measurement is also a check of the decision written here, by a method that share
 
 Unchanged and the owner's: digits come first, and quotients and remainders of a box come from the box lemma. Not
 proved: that the two never disagree.
+
+## What the decision is asked, and repeated work by coordinate
+
+From the Lean session, 2026-12-27, sent at the owner's request. Information; which design follows is the owner's.
+
+**Measured** on `c667c78c2`, which is before the two readings of `29f9715d4` (the quotients of one sum each by the
+next, a choice written twice once). Branch `claude/nf-cut-measure-1002b3`, commit `72e7f2ace`, `measure/QUESTIONS.md`.
+Every call of the decision was recorded on the form, settle and answer tests and on 416 programs of the RTX 5090
+golden lowered afresh.
+
+- In 414 real programs there are 18,972 distinct questions and 16.7 s of decision, 1.7 percent of the lowering.
+  14,934 of them are repeated work, and that is 91.5 percent of the decision's time. A comparison of two different
+  coordinates is asked 138 times.
+- Programs 127 and 128, attention of an image encoder with rotary positions, are left out of that: there the
+  decision is 97 percent of the lowering, 190.7 s of 195.7 s in 128. The ten slowest questions are all repeated
+  work of 128, 3 to 12 s each, with choices one inside the other over one coordinate, and often the coordinate
+  itself among the arguments. Whether the second reading of `29f9715d4` already ends these is not measured.
+- The arguments of repeated work are simple taken one by one: each reads one coordinate in 9,005 questions,
+  several with no comparison between them in 5,067, and none compares two. 862 stand under a range that follows
+  another coordinate, and 1,637 read a named size.
+- The decision was held to values on 22,958 questions and none is contradicted; 276 answers made false were found.
+- 23 of 439 programs did not lower on that tip: 11 with "the body written out takes over 256 statements for each
+  statement of the kernel", 5 with "fusion cannot join the region", 7 stopped for time. The same without the
+  record. The run on berserk has to be read beside this.
+
+**Proved** (PR #1749, `proofs/NormalForm/Work.lean`, `OneToOne.lean`): repeated work needs no variable taken twice.
+
+- On a box, two trips pass the same arguments exactly where the trips pass fewer distinct tuples than there are
+  trips (`work_by_count`).
+- Where each argument reads the coordinates of one group, work repeats exactly where it repeats inside some group
+  (`work_by_groups`). A coordinate no argument reads, over two trips or more, repeats (`work_free_coordinate`).
+- One coordinate does not repeat exactly where it can be computed back from its arguments: where one of them is
+  the coordinate, a line of it, its quotient with its remainder, or a chain of its digits (`coordinate_line`,
+  `coordinate_quotient`, `coordinate_digits`). Otherwise its values over its range say (`coordinate_by_values`).
+- Arguments that are sums of coordinates repeat exactly where a whole-number vector, not nought and shorter than
+  the ranges, is sent to nought by every one (`work_of_sums`).
+- Where nothing repeats on a box, nothing repeats on a part of it (`work_inside`). So under a range that follows
+  another coordinate "does not repeat on the box" concludes, and "repeats on the box" does not.
+
+Not covered: a quotient or remainder of a sum of several coordinates where the digits do not fit, a short listing
+for one coordinate from its period alone, and a range whose size is a name. Also proved (PR #1748): a conjunction of
+comparisons of two coordinates and a number is decided by its cycles, and a nest whose ranges read outer loops is
+such a system.
+
+**What it offers the solver.** The question that costs most can be answered by grouping the coordinates by the
+arguments that read them and looking at each group alone, with no elimination. The decision would be left the few
+questions that compare two coordinates, 138 in 414 programs, which is where a bound on its work would rarely bite.
+Not built. The Lean session is answering every recorded question of repeated work by these steps and comparing.
 
 ## Answers from the Lean session
 

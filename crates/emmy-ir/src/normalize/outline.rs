@@ -4,10 +4,14 @@
 //! back to the outermost loop that binds what it reads.
 //!
 //! A parameter is an expression, not a coordinate: a key head read at `h / 2` is a value over the key heads, and a
-//! column read at `j + 8` a value over the columns ([`super::arguments`]). Two values are one subroutine where they
-//! are one block once their integers are left out, the comparison the roll makes of two steps
-//! ([`crate::numbering::Holes`]): an integer that is not the same at each is one more parameter, and each value is a
-//! call at its own place ([`at_their_places`]).
+//! column read at `j + 8` a value over the columns ([`super::arguments`]). What a value reads of the coordinates
+//! outside it is taken out of it whole: an entry of an index, an argument of a call or a side of a choice keeps what
+//! it reads of the value's own loops, and what the outside adds to that, coordinates and number together, is a
+//! place ([`Abstraction::lift`]); a test is how far apart its two sides are. Two values are one subroutine where
+//! they are one block once those places and their integers are left out ([`crate::numbering::Holes`]): what is not
+//! the same at each is one more parameter, each value is a call at its own place ([`at_their_places`]), and what the
+//! parameters are is the solved table's to say ([`crate::solver`]), the pairing of alike operands with it
+//! ([`paired`]).
 //!
 //! What a value reads beside its other readers is copied, not moved: a load or a constant is read again where the
 //! subroutine needs it, and a value two places read is a subroutine of its own before either of them is outlined.
@@ -31,10 +35,10 @@ use crate::expr::{
     Affine, Digit, Digits, Expr, ExprClass, Expression, SimplifyCtx, affine_form, presburger, probe,
 };
 use crate::field::{Axes, Exprs, Rewriter};
-use crate::numbering::{Apart, Holes, Key, Number, Value, at_its_nodes, places, role, unshared};
+use crate::numbering::{Apart, Holes, Key, Number, Value, at_its_nodes, places, role};
 use crate::order::updates_ahead;
 use crate::solver::digits::in_their_digits;
-use crate::solver::{dump, kept_name, solve};
+use crate::solver::{dump, kept_name, solve_with_tests};
 use crate::statement::{Call, Load, Roles, Statement};
 use crate::{Error, Name, Result};
 
@@ -110,13 +114,18 @@ pub(super) struct Site {
     /// Whether the loops around the value repeat it: the box of its parameters holds fewer cells than they have
     /// trips.
     repeated: bool,
-    /// What the value passes at each place of a buffer it loads at the coordinates outside it alone. The cone writes
-    /// each as an integer at a node of its own, so the places stand among its integers, which the values of one way
-    /// hold alike: which of them are arguments is said once every value of the way is known ([`at_their_places`]).
+    /// What the value passes at each place: where an integer it reads is of the coordinates outside it, or adds them
+    /// to its own ([`Abstraction::lift`]). The cone writes each as an integer at a node of its own, so the places
+    /// stand among its integers, which the values of one way hold alike: which of them are arguments is said once
+    /// every value of the way is known ([`at_their_places`]).
     places: Vec<Parameter>,
     /// The nodes of the cone that are places, each with which of `places` it is: a place is told by its node, and
     /// the integer written there says nothing.
     marks: HashMap<usize, usize>,
+    /// The nodes of the cone that hold how far apart the two sides of a test are ([`Abstraction::test_apart`]).
+    tests: Arc<HashSet<usize>>,
+    /// Which of `parameters` is how far apart the two sides of a test are: read at no cell of a buffer.
+    test: Vec<bool>,
     /// Which arguments take a role ([`role`]) in the order of the parameters: one that is an integer at every value
     /// of the way takes none, and stands last.
     ranked: Vec<bool>,
@@ -349,6 +358,69 @@ pub(super) fn by_value(sites: Vec<Site>, others: bool) -> Result<Vec<Vec<Vec<Sit
         .collect()
 }
 
+/// The values of one way, `group`, each with its alike operands read in the order that leaves the fewest parameters.
+/// Two operands of a value that are alike once their integers are left out (`X[r] * X[s]`) have no order of their
+/// own: which of them goes with which operand of another value is a choice, and the table says which is best. Each
+/// value past the first has two of its alike operands read one for the other wherever the solved table then has
+/// fewer parameters, or as many over a smaller box ([`solve`]).
+fn paired(group: &mut [Member]) {
+    if !group.iter().skip(1).any(|(_, read)| !read.ties.is_empty()) {
+        return;
+    }
+    let solved = |group: &[Member]| -> Option<(usize, u128)> {
+        let row = |(site, read): &Member| -> Vec<Expression> {
+            let stated = site.parameters.iter().map(|held| held.value().clone());
+            let held = read
+                .integers
+                .iter()
+                .map(|held| site.passed_at(held).value().clone());
+            let cell = site.cell.iter().map(|held| held.value().clone());
+            stated.chain(held).chain(cell).collect()
+        };
+        let table: Vec<Vec<Expression>> = group.iter().map(row).collect();
+        let ranges: Vec<&SimplifyCtx> = group.iter().map(|(site, _)| &site.ctx).collect();
+        let (first, read) = &group[0];
+        let tested = read
+            .integers
+            .iter()
+            .map(|held| first.tests.contains(&held.place));
+        let tests: Vec<bool> = (first.test.iter().copied()).chain(tested).collect();
+        let found = solve_with_tests(&table, &ranges, &tests)?;
+        let cells = found
+            .sides
+            .iter()
+            .fold(1u128, |cells, side| cells.saturating_mul(*side));
+        Some((found.sides.len(), cells))
+    };
+    let Some(mut best) = solved(group) else {
+        return;
+    };
+    for index in 1..group.len() {
+        let ties = group[index].1.ties.clone();
+        for run in &ties {
+            for one in 0..run.len() {
+                for other in one + 1..run.len() {
+                    let swap = |group: &mut [Member]| {
+                        let held = &mut group[index].1.integers;
+                        for (a, b) in run[one].iter().zip(&run[other]) {
+                            let at =
+                                |node: &usize| held.iter().position(|site| site.place == *node);
+                            if let (Some(a), Some(b)) = (at(a), at(b)) {
+                                held.swap(a, b);
+                            }
+                        }
+                    };
+                    swap(group);
+                    match solved(group) {
+                        Some(now) if now < best => best = now,
+                        _ => swap(group),
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The values of one way, by the buffers they read, each as a call of the first of those that read its buffers. An
 /// integer that is not the same at every value of the way, or that marks a place a value reads at its coordinates
 /// ([`Site::places`]), is one more parameter of the value they all are, and each passes its own ([`Holes::apart`]):
@@ -358,6 +430,7 @@ pub(super) fn by_value(sites: Vec<Site>, others: bool) -> Result<Vec<Vec<Vec<Sit
 fn at_their_places(mut group: Vec<Member>) -> Result<Vec<Vec<Site>>> {
     let named = with_buffers_named(&group)?;
     in_one_order(&mut group, &named);
+    paired(&mut group);
     let mut by_buffers: Vec<Vec<usize>> = Vec::new();
     for index in 0..group.len() {
         let alike = |members: &&mut Vec<usize>| match (&named[members[0]], &named[index]) {
@@ -422,8 +495,12 @@ fn at_their_places(mut group: Vec<Member>) -> Result<Vec<Vec<Site>>> {
             parameters.extend((apart.iter()).map(|(hole, _)| passes(hole)));
             let mut ranked = site.ranked.clone();
             ranked.extend((apart.iter()).map(|(hole, _)| marked(*hole)));
+            let mut test = site.test.clone();
+            let tested = |hole: &usize| site.tests.contains(&read.integers[*hole].place);
+            test.extend((apart.iter()).map(|(hole, _)| tested(hole)));
             parameters.extend(site.cell.iter().cloned());
             ranked.extend(vec![true; cells]);
+            test.extend(vec![false; cells]);
             Site {
                 name: site.name,
                 cone: cone.clone(),
@@ -434,6 +511,8 @@ fn at_their_places(mut group: Vec<Member>) -> Result<Vec<Vec<Site>>> {
                 repeated: site.repeated,
                 places: Vec::new(),
                 marks: HashMap::new(),
+                tests: Arc::default(),
+                test,
                 ranked,
                 computes: site.computes.clone(),
                 cell: site.cell.clone(),
@@ -541,6 +620,10 @@ struct Abstraction<'a> {
     own: Vec<Name>,
     /// Whether a parameter is a whole expression over the outside, or each coordinate alone.
     whole: bool,
+    /// Whether the statement at hand holds its integers where a place can stand: a load, a value computed, a choice
+    /// and a call do. The range of a loop, a constant and the test of a branch do not, and what they read of the
+    /// outside is an argument.
+    placed: bool,
     params: Vec<Passed>,
     /// What the cone passes at each place of a buffer it loads at the outside alone ([`Abstraction::places`]).
     places: Vec<Passed>,
@@ -550,8 +633,16 @@ struct Abstraction<'a> {
 #[derive(Clone)]
 pub(super) struct Passed {
     pub(super) value: Expression,
-    /// Where the cone holds it, where it is a place: the load that reads there and which entry of its index.
-    at: Option<(Name, usize)>,
+}
+
+/// The integer that stands where a cone holds a place, from this one on in the order the places are met, until the
+/// cone is read ([`Reading::of`]): a place is told by its node, and a node is told only once every node is its own.
+const PLACE: i64 = 1 << 52;
+
+/// Which place the integer `e` stands for, where it is one.
+fn place_of(e: &Expression) -> Option<usize> {
+    let held = e.int_literal().filter(|held| *held >= PLACE)?;
+    usize::try_from(held - PLACE).ok()
 }
 
 impl Abstraction<'_> {
@@ -569,52 +660,118 @@ impl Abstraction<'_> {
         let value = self.summed(expression);
         let held = |held: &Passed| held.value == value;
         let position = self.params.iter().position(held).unwrap_or_else(|| {
-            let at = None;
-            self.params.push(Passed { value, at });
+            self.params.push(Passed { value });
             self.params.len() - 1
         });
         Expression::var(&argument(position))
     }
 
-    /// `expression` with every maximal part that reads the outside coordinates alone an argument. In a sum that reads
-    /// the cone's own names too, the terms that read the outside alone are one argument together.
+    /// The place `outside` is, an expression of the coordinates outside alone: the integer that stands for it in the
+    /// cone ([`PLACE`]).
+    fn place(&mut self, outside: &Expression) -> Expression {
+        let value = self.summed(outside);
+        self.places.push(Passed { value });
+        Expression::int(PLACE + self.places.len() as i64 - 1)
+    }
+
+    /// `expression` with what it reads of the coordinates outside taken out of it. An integer of coordinates is a
+    /// place where it reads the outside alone, and where it adds the outside to the cone's own coordinates what it
+    /// adds is a place ([`Abstraction::added`]): the cone keeps what it reads of its own loops, and what the outside
+    /// adds, coordinates and number together, is what a value passes there. A test of two integers reads only how
+    /// far apart they are, so it is one such sum against nought. Whatever else reads the outside, a coordinate read
+    /// as a value, is an argument.
     fn lift(&mut self, expression: &Expression) -> Expression {
+        self.lifted(expression, false)
+    }
+
+    /// [`Abstraction::lift`], `entry` where the expression stands as an integer of coordinates.
+    fn lifted(&mut self, expression: &Expression, entry: bool) -> Expression {
+        let whole = self.whole && self.placed;
+        if whole && let Some(apart) = self.test_apart(expression) {
+            return apart;
+        }
         let free = expression.free_vars();
         if !free.iter().any(|name| self.outside(name)) {
             return expression.clone();
         }
         if matches!(**expression, Expr::Var(_)) {
-            return self.param(expression);
+            return match whole && entry {
+                true => self.place(expression),
+                false => self.param(expression),
+            };
         }
         let test = expression.operation().is_some_and(|(op, _)| {
             op.is_comparison() || matches!(op, Operation::LogicalAnd | Operation::LogicalOr)
         });
         let index = ExprClass::Index.check(expression).is_ok();
         if !self.whole || !index || test {
-            return expression.map_children(&mut |child| self.lift(child));
+            return expression.map_children(&mut |child| self.lifted(child, false));
         }
         if free.iter().all(|name| self.outside(name)) {
-            return self.param(expression);
+            return match whole {
+                true => self.place(expression),
+                false => self.param(expression),
+            };
         }
-        if let Some((anchor, own)) = affine_form(expression, &|name| !self.outside(&name))
-            && !own.is_empty()
-            && anchor.free_vars().iter().any(|name| self.outside(name))
-        {
-            return own
-                .into_iter()
-                .fold(self.param(&anchor), |sum, (name, coefficient)| {
-                    let term = match coefficient {
-                        1 => Expression::var(&name),
-                        other => Expression::binary(
-                            Operation::Multiply,
-                            Expression::int(other),
-                            Expression::var(&name),
-                        ),
-                    };
-                    Expression::binary(Operation::Add, sum, term)
-                });
+        if let Some((added, Some(own))) = self.added(expression) {
+            let added = match whole {
+                true => self.place(&added),
+                false => self.param(&added),
+            };
+            return Expression::binary(Operation::Add, added, own);
         }
-        expression.map_children(&mut |child| self.lift(child))
+        // A factor of a product is no node of its own once it is a number: the product is one sum with it, so what a
+        // factor reads of the outside stays an argument.
+        let product = matches!(expression.operation(), Some((Operation::Multiply, _)));
+        let placed = self.placed;
+        self.placed = placed && !product;
+        let lifted = expression.map_children(&mut |child| self.lifted(child, whole && !product));
+        self.placed = placed;
+        lifted
+    }
+
+    /// The test `expression` of two integers of coordinates as how far apart they are against nought: what the two
+    /// read of the cone's own coordinates, and what the outside and the numbers add, which is a place where it
+    /// reads the outside. `i + a < j + 3` and `a < 5` are then one test at two places. `None` for any other
+    /// expression, and for a test that is no such sum.
+    fn test_apart(&mut self, expression: &Expression) -> Option<Expression> {
+        let (op, [left, right]) = expression.operation()? else {
+            return None;
+        };
+        if !op.is_comparison() {
+            return None;
+        }
+        ExprClass::Index.check(left).ok()?;
+        ExprClass::Index.check(right).ok()?;
+        let integers = |side: &Expression| {
+            let read = side.free_vars();
+            read.iter()
+                .all(|name| self.ctx.ranges.contains_key(name) || self.own.contains(name))
+        };
+        if !integers(left) || !integers(right) {
+            return None;
+        }
+        // Two integers are one whichever is taken from the other. A test of that is spelled with the innermost
+        // coordinate it reads on its right, as it is, so the right less the left reads that one not negated.
+        let negated = matches!(op, Operation::Equal | Operation::NotEqual);
+        let (left, right) = match negated {
+            true => (right, left),
+            false => (left, right),
+        };
+        let apart = Expression::binary(Operation::Subtract, left.clone(), right.clone());
+        let (added, own) = self.added(&apart)?;
+        let outside = added.free_vars().iter().any(|name| self.outside(name));
+        let added = match outside {
+            true => self.place(&added),
+            false => added,
+        };
+        let apart = match own {
+            Some(own) if added.int_literal() == Some(0) => own,
+            Some(own) => Expression::binary(Operation::Add, own, added),
+            None if outside => added,
+            None => return None,
+        };
+        Some(Expression::binary(op, apart, Expression::int(0)))
     }
 
     /// `stmt` with each place it loads a buffer at the outside alone marked: an integer at a node of its own, told
@@ -634,26 +791,16 @@ impl Abstraction<'_> {
             let read = place.free_vars();
             let outside = !read.is_empty() && read.iter().all(|name| self.outside(name));
             index.push(match outside {
-                true => {
-                    let value = self.summed(place);
-                    self.places.push(Passed {
-                        value,
-                        at: Some((load.names[0], index.len())),
-                    });
-                    Expression::int(0)
-                }
+                true => self.place(place),
                 // What an entry adds to the cone's own coordinates is a place too: the entry stands without it, and
-                // the integer it adds, nought now, is the node of the place.
+                // the integer it adds is the node of the place.
                 false => match self.added(place) {
-                    Some((added, own)) => {
-                        let value = self.summed(&added);
-                        self.places.push(Passed {
-                            value,
-                            at: Some((load.names[0], index.len())),
-                        });
-                        own
+                    Some((added, Some(own)))
+                        if added.free_vars().iter().any(|name| self.outside(name)) =>
+                    {
+                        Expression::binary(Operation::Add, own, self.place(&added))
                     }
-                    None => place.clone(),
+                    _ => place.clone(),
                 },
             });
         }
@@ -663,17 +810,16 @@ impl Abstraction<'_> {
         }))
     }
 
-    /// What `entry` adds to the cone's own coordinates, a sum of the coordinates outside, and the entry without it:
-    /// `8 * i` and `k`, of `8 * i + k` under a loop `i` outside. `None` where it is no sum of its own coordinates and
-    /// one of the outside alone.
-    fn added(&self, entry: &Expression) -> Option<(Expression, Expression)> {
+    /// What `entry` adds to the cone's own coordinates, a sum of the coordinates outside and a number, and the entry
+    /// without it, where it reads any of its own: `8 * i` and `k`, of `8 * i + k` under a loop `i` outside. `None`
+    /// where it is no sum of its own coordinates and one of the outside alone.
+    fn added(&self, entry: &Expression) -> Option<(Expression, Option<Expression>)> {
         ExprClass::Index.check(entry).ok()?;
         let (added, own) = affine_form(entry, &|name| !self.outside(&name))?;
-        let read = added.free_vars();
-        if read.is_empty() || !read.iter().all(|name| self.outside(name)) {
+        if !added.free_vars().iter().all(|name| self.outside(name)) {
             return None;
         }
-        let mut terms = own.into_iter().map(|(name, by)| match by {
+        let terms = own.into_iter().map(|(name, by)| match by {
             1 => Expression::var(&name),
             by => Expression::binary(
                 Operation::Multiply,
@@ -681,13 +827,8 @@ impl Abstraction<'_> {
                 Expression::var(&name),
             ),
         });
-        let first = terms.next()?;
-        Some((
-            added,
-            terms.fold(first, |sum, term| {
-                Expression::binary(Operation::Add, sum, term)
-            }),
-        ))
+        let own = terms.reduce(|sum, term| Expression::binary(Operation::Add, sum, term));
+        Some((added, own))
     }
 
     /// `body`, a scope of the cone, with its reads of the outside parameters. A loop's own range is read outside it.
@@ -697,6 +838,13 @@ impl Abstraction<'_> {
             .iter()
             .map(|stmt| {
                 let stmt = &self.places(stmt);
+                self.placed = matches!(
+                    **stmt,
+                    Statement::Load(_)
+                        | Statement::Assign(_)
+                        | Statement::Select(_)
+                        | Statement::Call(_)
+                );
                 let fields = stmt.rewrite_fields(self);
                 let stmt = if fields.same(stmt) {
                     stmt.clone()
@@ -767,6 +915,7 @@ fn opened(
         ctx: &ctx,
         own: Vec::new(),
         whole,
+        placed: true,
         params: Vec::new(),
         places: Vec::new(),
     };
@@ -792,7 +941,7 @@ pub(super) struct Sites<'a> {
     /// cells of a step are, and the parameters of a subroutine are places its calls name.
     walked: bool,
     /// The cones read so far ([`Reading`]).
-    read: RefCell<HashMap<(MemoKey, Name, Marked), Arc<Reading>>>,
+    read: RefCell<HashMap<(MemoKey, Name), Arc<Reading>>>,
 }
 
 /// What each argument of `asked` is to the value `name` ([`role`]), which `cone` computes over `count` arguments.
@@ -802,8 +951,73 @@ fn roles(cone: &Body, name: Name, count: usize, asked: &[usize]) -> Result<Vec<O
     asked.iter().map(alone).collect()
 }
 
-/// Where a cone holds each place it reads at the coordinates outside it: the load and which entry of its index.
-type Marked = Vec<Option<(Name, usize)>>;
+/// `cone` with every node its own and each place the nought it adds ([`PLACE`]), and the nodes that may tell each
+/// place: the nought, and the sum it is added in.
+fn places_read(cone: &Body) -> (Body, HashMap<usize, usize>, HashSet<usize>) {
+    type Read = (HashMap<usize, usize>, HashSet<usize>);
+    fn fresh(e: &Expression, read: &RefCell<Read>) -> Expression {
+        let node = |e: &Expression| Arc::as_ptr(&e.0) as usize;
+        let made = within(e, read);
+        // A test against nought holds how far apart its sides are on its left: at the sum, or at what it adds.
+        if let Some((op, [left, right])) = made.operation()
+            && op.is_comparison()
+            && right.int_literal() == Some(0)
+        {
+            let tests = &mut read.borrow_mut().1;
+            tests.insert(node(left));
+            if let Some((Operation::Add, sides)) = left.operation() {
+                tests.extend(sides.iter().map(node));
+            }
+        }
+        made
+    }
+    fn within(e: &Expression, marks: &RefCell<Read>) -> Expression {
+        let mark = |own: Expression, at: usize| {
+            marks
+                .borrow_mut()
+                .0
+                .insert(Arc::as_ptr(&own.0) as usize, at);
+            own
+        };
+        if let Some(at) = place_of(e) {
+            return mark(Expression::int(0), at);
+        }
+        // What a place is added to keeps the nought it adds. The integer of the sum is told at the sum where that is
+        // a sum of coordinates or a choice with a number added, and at the nought otherwise: both are marked.
+        if let Some((Operation::Add, [one, other])) = e.operation() {
+            let held = match (place_of(one), place_of(other)) {
+                (None, Some(at)) => Some((one, at)),
+                (Some(at), None) => Some((other, at)),
+                _ => None,
+            };
+            if let Some((own, at)) = held {
+                let nought = mark(Expression::int(0), at);
+                let sum = Expression::binary(Operation::Add, fresh(own, marks), nought);
+                return mark(sum, at);
+            }
+        }
+        let over = e.map_children(&mut |child| fresh(child, marks));
+        Expression::new(over.0.expr.clone())
+    }
+    let held = RefCell::new(Read::default());
+    let read = body_read(cone, &mut |e| fresh(e, &held));
+    let (marks, tests) = held.into_inner();
+    (read, marks, tests)
+}
+
+/// `cone` with every expression what `read` gives and every loop axis its own.
+fn body_read(cone: &Body, read: &mut dyn FnMut(&Expression) -> Expression) -> Body {
+    cone.map(&mut |stmt| {
+        let stmt = Statement::copy_expressions(stmt, &mut |e| read(e));
+        Some(vec![match &*stmt {
+            Statement::Loop(l) => Arc::new(Statement::Loop(crate::statement::Loop {
+                axis: Arc::new((*l.axis).clone()),
+                ..l.clone()
+            })),
+            _ => stmt,
+        }])
+    })
+}
 
 /// A cone as every value that is it reads it. One value at many places is one cone once its statements are named in
 /// the order they stand, so the cone is read once, and each value takes the reading to its own place.
@@ -813,12 +1027,13 @@ struct Reading {
     /// The cone over its arguments in that order, each node its own.
     cone: Body,
     marks: HashMap<usize, usize>,
+    tests: Arc<HashSet<usize>>,
     read: Arc<[OnceLock<Option<ReadApart>>; 2]>,
 }
 
 impl Reading {
     /// `cone`, over as many arguments as `roles` says a role of, which holds the places `marked`.
-    fn of(cone: &Body, roles: &[Option<Value>], marked: &Marked) -> Reading {
+    fn of(cone: &Body, roles: &[Option<Value>]) -> Reading {
         let count = roles.len();
         // The arguments in the order of what each is to the value. The order the cone states them in follows where
         // its statements stand and how its operands were ranked in the kernel, which is no part of the value.
@@ -828,23 +1043,12 @@ impl Reading {
         let renamed = order.iter().enumerate();
         let renamed = renamed.map(|(new, old)| (stated[*old], Expression::var(&stated[new])));
         // Each node of the cone its own, so an integer of it is one place ([`Site::way`]), and a place is its node.
-        let cone = unshared(&cone.substitute(&renamed.collect()));
-        let mut marks = HashMap::new();
-        cone.walk(&mut |here| {
-            if let Statement::Load(load) = &**here.stmt() {
-                for (entry, held) in load.index.iter().enumerate() {
-                    let stands =
-                        |place: &Option<(Name, usize)>| *place == Some((load.names[0], entry));
-                    if let Some(at) = marked.iter().position(stands) {
-                        marks.insert(Arc::as_ptr(&held.0) as usize, at);
-                    }
-                }
-            }
-        });
+        let (cone, marks, tests) = places_read(&cone.substitute(&renamed.collect()));
         Reading {
             order,
             cone,
             marks,
+            tests: Arc::new(tests),
             read: Arc::default(),
         }
     }
@@ -915,10 +1119,7 @@ impl<'a> Sites<'a> {
         let to: HashMap<Name, Name> = (given.iter().zip(&taken))
             .flat_map(|(given, taken)| given.defines().into_iter().zip(taken.defines()))
             .collect();
-        let marked: Marked = (placed.iter())
-            .map(|held| held.at.map(|(load, entry)| (to[&load], entry)))
-            .collect();
-        let key = (MemoKey(named.clone()), to[&name], marked);
+        let key = (MemoKey(named.clone()), to[&name]);
         let held = self.read.borrow().get(&key).cloned();
         let shared = match held {
             Some(shared) => shared,
@@ -927,9 +1128,9 @@ impl<'a> Sites<'a> {
                 let asked: Vec<usize> = (0..passed.len()).collect();
                 let roles = match passed.len() < 2 {
                     true => vec![None; passed.len()],
-                    false => roles(&cone, name, passed.len(), &asked)?,
+                    false => roles(&places_read(&cone).0, name, passed.len(), &asked)?,
                 };
-                let shared = Arc::new(Reading::of(&named, &roles, &key.2));
+                let shared = Arc::new(Reading::of(&named, &roles));
                 self.read.borrow_mut().insert(key.clone(), shared.clone());
                 shared
             }
@@ -1008,7 +1209,6 @@ impl<'a> Sites<'a> {
         let cell: Vec<Passed> = (index.iter())
             .map(|entry| Passed {
                 value: summed(entry, &ctx),
-                at: None,
             })
             .collect();
         let Some((_, cell)) = made_of(&cell, &axes, &ctx) else {
@@ -1024,6 +1224,8 @@ impl<'a> Sites<'a> {
             repeated,
             places,
             marks: shared.marks.clone(),
+            tests: shared.tests.clone(),
+            test: vec![false; passed.len()],
             ranked: vec![true; passed.len()],
             computes: cone.defined().iter().copied().collect(),
             cell,
@@ -1114,7 +1316,7 @@ fn parameters_of(
     // A site reads no parameter without a range ([`made_of`]), so the table has an answer.
     let unsolved =
         || Error::Value("the parameters of a subroutine take no range a kernel has".into());
-    let found = solve(&table, &ranges).ok_or_else(unsolved)?;
+    let found = solve_with_tests(&table, &ranges, &first.test).ok_or_else(unsolved)?;
     dump::keep();
     let (stands, passed) = (found.stands, found.passed);
     let sides: Vec<i64> = (found.sides.iter())
