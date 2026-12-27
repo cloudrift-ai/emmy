@@ -573,6 +573,75 @@ theorem Enough.transfer {marks cells : List (Point m)} (h : Enough marks cells) 
     holds _ (nestOf marks) ↔ holds _ (nestOf cells) :=
   iff_of_eq (congrArg (fun P : Σ k, Place k m => holds P.1 P.2) h.nest)
 
+/-- What is enough for each of two parts is enough for both. -/
+theorem Enough.append {marks cells marks' cells' : List (Point m)} (h : Enough marks cells)
+    (h' : Enough marks' cells') : Enough (marks ++ marks') (cells ++ cells') where
+  sub q hq := List.mem_append.2 ((List.mem_append.1 hq).imp (h.sub q) (h'.sub q))
+  least p hp := by
+    simp only [List.mem_append, or_and_right, exists_or]
+    exact (List.mem_append.1 hp).imp (h.least p) (h'.least p)
+  outside K c p hp out := by
+    simp only [List.mem_append, or_and_right, exists_or]
+    exact (List.mem_append.1 hp).imp (h.outside K c p · out) (h'.outside K c p · out)
+  greatest f p hp := by
+    simp only [List.mem_append, or_and_right, exists_or]
+    exact (List.mem_append.1 hp).imp (h.greatest f p) (h'.greatest f p)
+
+theorem Enough.flatMap {α : Type} {marks cells : α → List (Point m)} : ∀ {parts : List α},
+    (∀ a ∈ parts, Enough (marks a) (cells a)) → Enough (parts.flatMap marks) (parts.flatMap cells)
+  | [], _ => ⟨by simp, by simp, by simp, by simp⟩
+  | a :: _, h => (h a List.mem_cons_self).append (.flatMap fun b hb => h b (List.mem_cons_of_mem _ hb))
+
+/-- A nest that reaches the marks reaches the cells. No cell is outside the whole-number sums of the directions, since a
+mark would be too, and the multiples of a cell are between those of two marks. -/
+theorem Enough.reaches {marks cells : List (Point m)} (h : Enough marks cells) {P : Place k m}
+    (ind : LinearIndependent ℤ P.column) : (∀ q ∈ marks, P.Reaches q) ↔ ∀ p ∈ cells, P.Reaches p := by
+  refine ⟨fun reach p hp => ?_, fun reach q hq => reach q (h.sub q hq)⟩
+  have sum {q} (h : P.Reaches q) : ∑ i, multiples P.column (q - P.corner) i • P.column i = q - P.corner := by
+    rw [eq_sub_iff_add_eq']
+    exact h.2
+  have whole : p - P.corner ∈ Submodule.span ℤ (Set.range P.column) := by
+    by_contra out
+    obtain ⟨q, hq, out, -⟩ := h.outside _ _ p hp out
+    refine out (sum (reach q hq) ▸ ?_)
+    exact Submodule.sum_mem _ fun i _ => Submodule.smul_mem _ _ (Submodule.subset_span ⟨i, rfl⟩)
+  obtain ⟨x, hx⟩ := (Submodule.mem_span_range_iff_exists_fun ℤ).1 whole
+  have is : multiples P.column (p - P.corner) = x := by rw [← hx, multiples_sum ind]
+  have det := (gram_det P.column).1 ind
+  -- a mark whose multiple is no less, and one whose multiple is no more
+  have between (u : ℤ) (i) : ∃ q ∈ marks, u * x i ≤ u * multiples P.column (q - P.corner) i := by
+    obtain ⟨q, hq, le⟩ := h.greatest ((u * (gram P.column).det) • taken P.column i) p hp
+    refine ⟨q, hq, ?_⟩
+    have at_p : taken P.column i p = (gram P.column).det * x i + taken P.column i P.corner := by
+      rw [← taken_sum, hx, map_sub, sub_add_cancel]
+    have at_q : taken P.column i q =
+        (gram P.column).det * multiples P.column (q - P.corner) i + taken P.column i P.corner := by
+      rw [← taken_sum, sum (reach q hq), map_sub, sub_add_cancel]
+    simp only [AddMonoidHom.smul_apply, smul_eq_mul, at_p, at_q] at le
+    have pos : 0 < (gram P.column).det * (gram P.column).det := mul_self_pos.2 det
+    refine le_of_mul_le_mul_left (a := (gram P.column).det * (gram P.column).det) ?_ pos
+    linarith
+  refine ⟨fun i => ?_, ?_⟩
+  · rw [is]
+    obtain ⟨q, hq, le⟩ := between 1 i
+    obtain ⟨r, hr, ge⟩ := between (-1) i
+    have := (reach q hq).1 i
+    have := (reach r hr).1 i
+    omega
+  · rw [is, Place.cell, hx, add_sub_cancel]
+
+/-- **The rule, for cells of any shape** whose marks are enough. -/
+theorem Enough.decides {marks cells : List (Point m)} (h : Enough marks cells) (once : cells.Nodup) :
+    (∃ w : Box m, w.Proper ∧ ∀ p, p ∈ w.points ↔ p ∈ cells) ↔
+      (∀ p ∈ marks, (nestOf marks).Reaches p) ∧ cells.length = ∏ i, (nestOf marks).range i := by
+  have reach : (∀ p ∈ marks, (nestOf marks).Reaches p) ↔ ∀ p ∈ cells, (nestOf marks).Reaches p :=
+    h.reaches (nest_found marks).independent
+  have same := h.transfer fun k P => (∀ p ∈ cells, P.Reaches p) ∧ cells.length = ∏ i, P.range i
+  rw [reach, same]
+  refine (nest_decides m _).trans ⟨fun h => ?_, fun h => (nest_count m _ once h.1).2 h.2⟩
+  have inside := fun p hp => (nest_reaches m _ p).2 ((h p).2 hp)
+  exact ⟨inside, (nest_count m _ once inside).1 h⟩
+
 theorem nest_of_set : Statement.nest_of_set := fun _ _ _ same => Enough.nest
   ⟨fun q => (same q).1, fun p hp => ⟨p, (same p).2 hp, le_rfl⟩, fun _ _ p hp out => ⟨p, (same p).2 hp, out, le_rfl⟩,
     fun _ p hp => ⟨p, (same p).2 hp, le_rfl⟩⟩
@@ -636,76 +705,11 @@ theorem marks_enough_one {b : Box m} (proper : b.Proper) : Enough b.marks b.poin
     exact ⟨q, mem_marks.2 (.inr hq), le⟩
 
 theorem marks_enough_all {parts : List (Box m)} (proper : ∀ b ∈ parts, b.Proper) :
-    Enough (parts.flatMap Box.marks) (parts.flatMap Box.points) := by
-  have each := fun b hb => marks_enough_one (proper b hb)
-  refine ⟨fun q hq => ?_, fun p hp => ?_, fun K c p hp out => ?_, fun f p hp => ?_⟩
-  · obtain ⟨b, hb, hq⟩ := List.mem_flatMap.1 hq
-    exact List.mem_flatMap.2 ⟨b, hb, (each b hb).sub q hq⟩
-  all_goals obtain ⟨b, hb, hp⟩ := List.mem_flatMap.1 hp
-  · obtain ⟨q, hq, h⟩ := (each b hb).least p hp
-    exact ⟨q, List.mem_flatMap.2 ⟨b, hb, hq⟩, h⟩
-  · obtain ⟨q, hq, h⟩ := (each b hb).outside K c p hp out
-    exact ⟨q, List.mem_flatMap.2 ⟨b, hb, hq⟩, h⟩
-  · obtain ⟨q, hq, h⟩ := (each b hb).greatest f p hp
-    exact ⟨q, List.mem_flatMap.2 ⟨b, hb, hq⟩, h⟩
-
-/-- A nest that reaches the marks of a part reaches its cells. The corner and one step along each edge are whole-number
-sums of the directions, so every cell is one, and its multiples are least and greatest at far ends. -/
-theorem reaches_part {b : Box m} (proper : b.Proper) {P : Place k m} (ind : LinearIndependent ℤ P.column)
-    (marks : ∀ q ∈ b.marks, P.Reaches q) : ∀ p ∈ b.points, P.Reaches p := by
-  intro p hp
-  obtain ⟨p', c', same⟩ := box_spelling m b proper
-  have hp := (same p).1 hp
-  let K := Submodule.span ℤ (Set.range P.column)
-  have sum {q} (h : P.Reaches q) : q - P.corner = ∑ i, multiples P.column (q - P.corner) i • P.column i := by
-    rw [sub_eq_iff_eq_add']
-    exact h.2.symm
-  have inK {q} (h : P.Reaches q) : q - P.corner ∈ K := by
-    rw [sum h]
-    exact Submodule.sum_mem _ fun i _ => Submodule.smul_mem _ _ (Submodule.subset_span ⟨i, rfl⟩)
-  have corner := inK (marks _ (corner_mark b))
-  have whole : p - P.corner ∈ K := by
-    rw [← sub_add_sub_cancel p b.spelling.corner]
-    refine Submodule.add_mem _ (Submodule.span_le.2 ?_ (mem_span hp)) corner
-    intro v hv
-    obtain ⟨x, hx, rfl⟩ := List.mem_map.1 hv
-    have := Submodule.sub_mem _ (inK (marks _ (mem_marks.2 (.inl ⟨x, hx, rfl⟩)))) corner
-    simpa using this
-  obtain ⟨x, hx⟩ := (Submodule.mem_span_range_iff_exists_fun ℤ).1 whole
-  have is : multiples P.column (p - P.corner) = x := by rw [← hx, multiples_sum ind]
-  have det := (gram_det P.column).1 ind
-  -- a mark whose multiple is no less, and one whose multiple is no more
-  have between (u : ℤ) (i) : ∃ q ∈ b.marks, u * x i ≤ u * multiples P.column (q - P.corner) i := by
-    obtain ⟨q, hq, le⟩ := far_end ((u * (gram P.column).det) • taken P.column i) hp
-    have hq := mem_marks.2 (.inr hq)
-    refine ⟨q, hq, ?_⟩
-    have at_p : taken P.column i p = (gram P.column).det * x i + taken P.column i P.corner := by
-      rw [← taken_sum, hx, map_sub, sub_add_cancel]
-    have at_q : taken P.column i q =
-        (gram P.column).det * multiples P.column (q - P.corner) i + taken P.column i P.corner := by
-      rw [← taken_sum, ← sum (marks q hq), map_sub, sub_add_cancel]
-    simp only [AddMonoidHom.smul_apply, smul_eq_mul, at_p, at_q] at le
-    have pos : 0 < (gram P.column).det * (gram P.column).det := mul_self_pos.2 det
-    refine le_of_mul_le_mul_left (a := (gram P.column).det * (gram P.column).det) ?_ pos
-    linarith
-  refine ⟨fun i => ?_, ?_⟩
-  · rw [is]
-    obtain ⟨q, hq, le⟩ := between 1 i
-    obtain ⟨r, hr, ge⟩ := between (-1) i
-    have := (marks q hq).1 i
-    have := (marks r hr).1 i
-    omega
-  · rw [is, Place.cell, hx, add_sub_cancel]
-
-theorem reaches_marks {parts : List (Box m)} (proper : ∀ b ∈ parts, b.Proper) {P : Place k m}
-    (ind : LinearIndependent ℤ P.column) :
-    (∀ p ∈ parts.flatMap Box.marks, P.Reaches p) ↔ ∀ p ∈ parts.flatMap Box.points, P.Reaches p := by
-  refine ⟨fun h p hp => ?_, fun h p hp => h p ((marks_enough_all proper).sub p hp)⟩
-  obtain ⟨b, hb, hp⟩ := List.mem_flatMap.1 hp
-  exact reaches_part (proper b hb) ind (fun q hq => h q (List.mem_flatMap.2 ⟨b, hb, hq⟩)) p hp
+    Enough (parts.flatMap Box.marks) (parts.flatMap Box.points) :=
+  .flatMap fun b hb => marks_enough_one (proper b hb)
 
 theorem marks_enough : Statement.marks_enough := fun _ _ proper =>
-  ⟨(marks_enough_all proper).nest, reaches_marks proper (nest_found _).independent⟩
+  ⟨(marks_enough_all proper).nest, (marks_enough_all proper).reaches (nest_found _).independent⟩
 
 /-! ### Parts that are together a box -/
 
@@ -730,30 +734,16 @@ theorem box_count : Statement.box_count := by
     have := ind.apart (d := d) hq (by rw [step]; exact hq')
     omega
 
-/-- The rule asks the same of the nest of all cells. -/
-theorem rule_iff {parts : List (Box m)} (proper : ∀ b ∈ parts, b.Proper) : AreOneNest parts ↔
-    (∀ p ∈ parts.flatMap Box.points, (nestOf (parts.flatMap Box.points)).Reaches p) ∧
-      (parts.map Box.count).sum = ∏ i, (nestOf (parts.flatMap Box.points)).range i := by
-  have marks : AreOneNest parts ↔ (∀ p ∈ parts.flatMap Box.points, (nestOfParts parts).Reaches p) ∧
-      (parts.map Box.count).sum = ∏ i, (nestOfParts parts).range i :=
-    and_congr_left' (reaches_marks proper (nest_found _).independent)
-  exact marks.trans ((marks_enough_all proper).transfer fun k P =>
-    (∀ p ∈ parts.flatMap Box.points, P.Reaches p) ∧ (parts.map Box.count).sum = ∏ i, P.range i)
-
 theorem one_nest : Statement.one_nest := fun m parts proper apart => by
   have once : (parts.flatMap Box.points).Nodup :=
     List.nodup_flatMap.2 ⟨fun b hb => (box_count m b (proper b hb)).1, apart.imp fun h p hp hp' => h p hp hp'⟩
   have length : (parts.flatMap Box.points).length = (parts.map Box.count).sum := by
     rw [List.length_flatMap]
     exact congrArg _ (List.map_congr_left fun b hb => (box_count m b (proper b hb)).2)
-  have made (w : Box m) : w.MadeOf parts ↔ ∀ p, p ∈ w.points ↔ p ∈ parts.flatMap Box.points := by
-    rw [Box.MadeOf, and_iff_left apart]
-    simp only [List.mem_flatMap]
-  rw [rule_iff proper, ← length]
-  refine (exists_congr fun w => and_congr_right' (made w)).trans ((nest_decides m _).trans ⟨fun h => ?_, fun h => ?_⟩)
-  · have inside := fun p hp => (nest_reaches m _ p).2 ((h p).2 hp)
-    exact ⟨inside, (nest_count m _ once inside).1 h⟩
-  · exact (nest_count m _ once h.1).2 h.2
+  rw [AreOneNest, ← length]
+  refine .trans (exists_congr fun w => and_congr_right' ?_) ((marks_enough_all proper).decides once)
+  rw [Box.MadeOf, and_iff_left apart]
+  simp only [List.mem_flatMap]
 
 theorem one_nest_is : Statement.one_nest_is := fun m parts w proper whole made => by
   rw [← nest_finds m (parts.flatMap Box.points) w whole fun p => by rw [made.1, List.mem_flatMap]]

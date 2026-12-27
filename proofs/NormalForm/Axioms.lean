@@ -1,5 +1,6 @@
 import NormalForm.Cut
 import NormalForm.Facts
+import NormalForm.InDigits
 import NormalForm.Main
 import NormalForm.Merge
 import NormalForm.OnRange
@@ -8,8 +9,10 @@ import NormalForm.OneBox
 import NormalForm.OneLoop
 import NormalForm.OneToOne
 import NormalForm.OnePlace
+import NormalForm.Rows
 import NormalForm.SameCells
 import NormalForm.Tied
+import NormalForm.Tightest
 
 /-!
 # What the theorems rest on
@@ -804,5 +807,274 @@ example : Statement.one_nest_is := one_nest_is
 /-- info: 'NormalForm.one_nest_is' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms one_nest_is
+
+/-! ### Comparisons of two loop coordinates and a number -/
+
+example : Statement.solvable_iff := solvable_iff
+example : Statement.solvable_computed := solvable_computed
+example : Statement.derives_complete := derives_complete
+example : Statement.closure_bounds := closure_bounds
+example : Statement.closure_reached := closure_reached
+example : Statement.implies_iff := implies_iff
+example : Statement.closure_unique := closure_unique
+example : Statement.solutions_unique := solutions_unique
+example : Statement.test_cases := test_cases
+example : Statement.test_decided := test_decided
+example : Statement.test_mixed := test_mixed
+example : Statement.nest_points := nest_points
+example : Statement.nest_unique := nest_unique
+
+/-- info: 'NormalForm.solvable_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms solvable_iff
+
+/-- info: 'NormalForm.solvable_computed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms solvable_computed
+
+/-- info: 'NormalForm.derives_complete' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms derives_complete
+
+/-- info: 'NormalForm.closure_bounds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms closure_bounds
+
+/-- info: 'NormalForm.closure_reached' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms closure_reached
+
+/-- info: 'NormalForm.implies_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms implies_iff
+
+/-- info: 'NormalForm.closure_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms closure_unique
+
+/-- info: 'NormalForm.solutions_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms solutions_unique
+
+/-- info: 'NormalForm.test_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms test_cases
+
+/-- info: 'NormalForm.test_decided' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms test_decided
+
+/-- info: 'NormalForm.test_mixed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms test_mixed
+
+/-- info: 'NormalForm.nest_points' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms nest_points
+
+/-- info: 'NormalForm.nest_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms nest_unique
+
+/-! ### A function of one loop variable in its digits -/
+
+example : Statement.digit_lines := digit_lines
+example : Statement.digit_lines_at := digit_lines_at
+example : Statement.digit_slopes := digit_slopes
+example : Statement.digit_table := digit_table
+example : Statement.formula_slope := formula_slope
+example : Statement.digit_least := digit_least
+example : Statement.digit_least_slope := digit_least_slope
+example : Statement.digit_none := digit_none
+example : Statement.form_line := form_line
+example : Statement.digit_box := digit_box
+example : Statement.digit_parts := digit_parts
+example : Statement.digit_splits := digit_splits
+example : Statement.digit_choice := digit_choice
+example : Statement.digit_threshold := digit_threshold
+example : Statement.digit_short := digit_short
+example : Statement.digit_no_box := digit_no_box
+example : Statement.digit_shift := digit_shift
+example : Statement.digit_chain := digit_chain
+example : Statement.digit_last := digit_last
+
+/-- info: 'NormalForm.digit_lines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_lines
+
+/-- info: 'NormalForm.digit_lines_at' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms digit_lines_at
+
+/-- info: 'NormalForm.digit_slopes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_slopes
+
+/-- info: 'NormalForm.digit_table' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms digit_table
+
+/-- info: 'NormalForm.formula_slope' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms formula_slope
+
+/-- info: 'NormalForm.digit_least' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_least
+
+/-- info: 'NormalForm.digit_least_slope' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_least_slope
+
+/-- info: 'NormalForm.digit_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_none
+
+/-- info: 'NormalForm.form_line' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms form_line
+
+/-- info: 'NormalForm.digit_box' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_box
+
+/-- info: 'NormalForm.digit_parts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_parts
+
+/-- info: 'NormalForm.digit_splits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_splits
+
+/-- info: 'NormalForm.digit_choice' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_choice
+
+/-- info: 'NormalForm.digit_threshold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_threshold
+
+/-- info: 'NormalForm.digit_short' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_short
+
+/-- info: 'NormalForm.digit_no_box' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_no_box
+
+/-- info: 'NormalForm.digit_shift' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_shift
+
+/-- info: 'NormalForm.digit_chain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_chain
+
+/-- info: 'NormalForm.digit_last' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms digit_last
+
+/-! ### Sibling loops whose ranges read the loop around them -/
+
+example : Statement.stairs_rows := stairs_rows
+example : Statement.stairs_ends := stairs_ends
+example : Statement.stairs_count := stairs_count
+example : Statement.stairs_never_cross := stairs_never_cross
+example : Statement.stairs_meet := stairs_meet
+example : Statement.nests_meet := nests_meet
+example : Statement.stairs_loops := stairs_loops
+example : Statement.stairs_comparisons := stairs_comparisons
+example : Statement.stairs_box := stairs_box
+example : Statement.stairs_fill := stairs_fill
+example : Statement.stairs_around := stairs_around
+example : Statement.stairs_fill_box := stairs_fill_box
+example : Statement.stairs_join := stairs_join
+example : Statement.row_cover_around := row_cover_around
+example : Statement.row_cover_count := row_cover_count
+example : Statement.row_cover_only := row_cover_only
+example : Statement.row_cover_stairs := row_cover_stairs
+example : Statement.shared_loops := shared_loops
+example : Statement.stairs_marks := stairs_marks
+example : Statement.stairs_one_nest := stairs_one_nest
+
+/-- info: 'NormalForm.stairs_rows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms stairs_rows
+
+/-- info: 'NormalForm.stairs_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms stairs_ends
+
+/-- info: 'NormalForm.stairs_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms stairs_count
+
+/-- info: 'NormalForm.stairs_never_cross' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms stairs_never_cross
+
+/-- info: 'NormalForm.stairs_meet' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms stairs_meet
+
+/-- info: 'NormalForm.nests_meet' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms nests_meet
+
+/-- info: 'NormalForm.stairs_loops' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms stairs_loops
+
+/-- info: 'NormalForm.stairs_comparisons' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms stairs_comparisons
+
+/-- info: 'NormalForm.stairs_box' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms stairs_box
+
+/-- info: 'NormalForm.stairs_fill' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms stairs_fill
+
+/-- info: 'NormalForm.stairs_around' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms stairs_around
+
+/-- info: 'NormalForm.stairs_fill_box' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms stairs_fill_box
+
+/-- info: 'NormalForm.stairs_join' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms stairs_join
+
+/-- info: 'NormalForm.row_cover_around' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms row_cover_around
+
+/-- info: 'NormalForm.row_cover_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms row_cover_count
+
+/-- info: 'NormalForm.row_cover_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms row_cover_only
+
+/-- info: 'NormalForm.row_cover_stairs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms row_cover_stairs
+
+/-- info: 'NormalForm.shared_loops' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms shared_loops
+
+/-- info: 'NormalForm.stairs_marks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms stairs_marks
+
+/-- info: 'NormalForm.stairs_one_nest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms stairs_one_nest
 
 end NormalForm

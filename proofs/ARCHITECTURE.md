@@ -388,6 +388,58 @@ points, and says nothing about how the function depends on each loop.
 - *The digits of a box still come first.* The form on a range is for a coordinate that is no digit of a box, as above,
   and nothing here changes that.
 
+## A function of one loop variable in its digits
+
+This stands apart from the kernels as well (`Digits`). The digits of `x` for `L` are the leading one, `x / L`, and the
+trailing one, `x % L`, so `x = L * q + r` with `r` below `L`. In them the quotient and the remainder by `L` are plain
+variables. This section says which digits a function of one loop variable needs, and what it is in them. It is for a
+normalizer that puts digits in place of a coordinate first, reasons on whole-number sums of digits, and writes
+quotients only at the end.
+
+**A line for each value of the trailing digit** (`digit_lines`). A function that is straight from 0 with period `L` is
+`f r + q * (f (L + r) - f r)`. Each `r` has its own line in `q`, and the slopes may differ. The converse holds: a
+function with such lines is straight from 0 with period `L`.
+
+**One slope where nothing is compared** (`formula_slope`). An expression of sums, multiples, quotients and remainders
+adds the same number `s` over each period, from wherever it starts. So it is `s * (x / L)` plus a table of `x % L`,
+which is the expression itself below `L` (`digit_table`). `s` is computed from the expression. A quotient by `d` has a
+period `d` times as long and the slope of what is divided, and a remainder has slope 0. So `x / 2 + x / 3` is
+`5 * (x / 6)` plus the table `0, 0, 1, 2, 3, 3`.
+
+**The least split is fixed by the function** (`digit_least`). The lines are there exactly for the multiples of the
+period of its form, and only where the threshold of its form is 0. The form does not depend on how the function is
+written, so neither does the split. A function with one slope for some `L` has one for its least split as well
+(`digit_least_slope`). It needs no digits exactly when it is a line, and then its form has threshold 0 and period 1
+(`digit_none`, `form_line`). `8 * (x / 8) + x % 8` is one.
+
+**On a whole number of periods it splits** (`digit_box`, `digit_parts`). The numbers below `L * m` and the pairs of
+digits of an `m` by `L` box correspond one to one. On that box a function with one slope is a number plus one part for
+each digit, and the part of the leading digit is a line. This is `SplitsOn` of the section above, with the two digits
+as the two variables. With two blocks or more, no other function that is a line for each value of the trailing digit
+splits there (`digit_splits`).
+
+**Digits inside digits** (`digit_chain`, `digit_last`). The table of the trailing digit may split again, by a smaller
+number that divides `L`: the table of `x / 2 % 4` for 8 is `r / 2`. Splitting again and again ends in a sum of whole
+multiples of digits plus one last table. The last table is fixed by the function: every `L` with one slope and every
+order of splitting end at the same one. The way there is not fixed. The table of `x % 6` may split by 3 or by 2 first.
+
+**The limits.**
+
+- *A table need not be a line.* `(x + 3) / 8` is `x / 8` plus a table that is 0 below 5 and 1 from 5 on, and that
+  table does not split again. So a shift is no limit (`digit_shift`), but in the digits of `x` it leaves a comparison
+  of the trailing one. Digits do not turn every expression without a comparison into a whole-number sum.
+- *A choice can give two slopes* (`digit_choice`). `x % 2 == 0 ? x : 0` is a line for each value of `x % 2`, with
+  slopes 2 and 0. It is no sum of one part for each digit.
+- *A threshold* (`digit_threshold`). `max(x - 3, 0)` has such lines for no `L`, since they would have to start at 0.
+- *A short last block* (`digit_short`, `digit_no_box`). The numbers below `L * m + k` are `m` whole blocks and the
+  first `k` places of one more. With `k` between 0 and `L` those pairs of digits are no box, unless there is only the
+  one block. A function with one slope is still its line and its table there: only the box is lost.
+
+*Not proved:* the decision that digits come first is about whole nests, and this is about one function of one
+coordinate. Nothing here says which digits a nest should have, that several indices of one kernel agree on them, or
+that writing one loop at the end gives the same normal form in whatever order the digits were put in. It does not tie
+the split to the form on a range either: that form may still read `x % 4` on `0..8` without its digits, as said above.
+
 ## When two trips pass the same arguments
 
 This stands apart from the kernels as well (`WorkRepeats`). A value in a nest of loops is repeated work when two different
@@ -613,8 +665,115 @@ on parts of a thousand million cells.
 It finds what the loops and the corners of the parts do not show: rows of unequal lengths where each starts one further
 on, and two diagonals that make a square. It refuses three cells of a square, a checkerboard, and rows with a gap.
 
-**Outside:** the marks of a part that is no box, such as a triangle. The rule itself holds for it, on its cells. Also sizes
-that are names, parts of which only some are one box, and whether the one nest keeps every load behind its store.
+**Outside:** sizes that are names, parts of which only some are one box, and whether the one nest keeps every load behind
+its store. The marks of a part that is no box are the subject of the next section, for a triangle or a band. For any
+other shape the rule holds on its cells.
+
+## Sibling loops whose ranges read the loop around them
+
+This stands apart from the kernels too (`Stairs`). It asks the questions of the last two sections of parts such as
+`for i in 0..4: for j in 0..i + 1`, and lists no trip and no row. A part with stairs is an outer loop `i` in a range, and an
+inner loop `j` whose start and stop are each a whole multiple of `i` plus a number. A triangle and a band are such parts,
+and a box is the case where both multiples are 0. The multiples are any whole numbers, and the start and the stop may
+cross.
+
+**Everything is read from two facts.** The rows where such a line is at least 1 are a range, and one division finds its
+end. And a sum of multiples of `i` and `j` is greatest at a corner: an end of the first row that has a trip, or of the
+last.
+
+- *The ends* (`stairs_rows`, `stairs_ends`). The rows that have a trip are a range. The least start and the greatest stop
+  are read in its first and its last row.
+- *The count* (`stairs_count`) is the length of a row, a line in `i`, added up over those rows: a number times the sum of
+  the rows, and a number times how many there are. Where the start and the stop cross, the rows past the crossing have to
+  be left out. `j in i..4 - i` under `i in 0..5` has 6 trips, and its lengths as written add up to 0. They never cross
+  exactly when they do not at the two ends of the outer range (`stairs_never_cross`).
+- *Whether two parts share a trip* (`stairs_meet`). Some row has to have a trip in both, and the two ranges have to overlap
+  in it. Those are four lines that are at least 1 in one row. Where the multiples are 0 or 1 the two parts are nests of
+  comparisons, and the closure of the next section gives the same answer (`stairs_comparisons`). That holds for nests of
+  any depth, where each end reads one loop at most (`nests_meet`).
+
+**There are two kinds of cover, and one rule.**
+
+- *A box* (`stairs_box`). No two parts meet, and their formulas add up to the count of the box around their corners. So `j`
+  in `0..i + 1` beside `j` in `i + 1..4`, under `i in 0..4`, is the 4 by 4 box, as 10 and 6 are 16.
+- *One part with stairs* (`Stairs.Fill`, `stairs_fill`). `j in 0..i + 1` under `i in 0..2`, beside the same under
+  `i in 2..4`, is no box and is the triangle under `i in 0..4`. The candidate goes from the first row of the parts to the
+  last. Its start is the line through the least starts in the first row and the next one, and its stop is found the same
+  way. The parts are one part with stairs, and share no trip, exactly when no two meet, the candidate has the corners of
+  each, and the counts are equal. It is found whenever there is one (`stairs_around`).
+- *The first is a case of the second* (`stairs_fill_box`): the parts are a box exactly when they are one part with stairs
+  and both multiples of the candidate are 0.
+
+**Row by row, for parts of any shape** (`rowCover`). For each trip of the outer loops, of any number, take the range from
+the least start to the greatest stop that any part has there. This cover is inside the box (`row_cover_around`), a count
+judges it (`row_cover_count`), and parts that together are one innermost loop are this cover, whatever its range reads
+(`row_cover_only`). For one outer loop it is one part with stairs exactly when its rows are a range and its starts and its
+stops are each one line (`row_cover_stairs`). A triangle beside a box below it is such a cover and no part with stairs.
+
+**In any direction** (`stairs_marks`, `stairs_one_nest`). The rule of the last section takes parts with stairs too, each
+under its own place of two loops, and boxes beside them. It looks at twelve cells of such a part at most (`Stairs.marks`):
+the ends of the first two rows and of the last two, and the cells next to the ends in the first and the last row with two
+trips or more. The corners alone are not enough. The step from row to row shows in the second row, and the step along a row
+only where a row has two trips. This finds two triangles that are a box though each has its own map. That the parts are
+together a triangle, in a direction that none of them shows, is not asked.
+
+**Outside.**
+
+- *An end that reads two loops,* as `j in 0..i + k`. Whether two such parts meet is then a question about several loops at
+  once, and one division does not answer it. Loops that are the same in every part and that no range reads can be left out
+  first (`shared_loops`).
+- *A guard, or an end that is the least of two lines.* The rows with a trip are still a range. But the ends and the count
+  turn at the row where the two lines cross, so the part has to be cut there into two.
+- *A step in the inner range,* sizes that are names, and parts of which only some are one.
+
+## Comparisons of two loop coordinates and a number
+
+This stands apart from the kernels too (`Difference`). It is for two questions about a nest whose ranges read the loops
+around it, such as `for i in 0..8: for j in 0..i + 1`. Does a mask or a guard hold at every point of the nest, or at none?
+And do two nests pass the same points? The points of such a nest fill no box, so neither can be asked of one coordinate
+at a time.
+
+**The constraints.** A difference constraint is `x a - x b <= c`, for two variables and an integer `c`. The values are
+whole numbers, so `x a < x b + c` is `x a - x b <= c - 1`, the negation of a constraint is a constraint, and an equality is
+two. Variable 0 is not a coordinate and stands for nought, so a bound on one coordinate is a constraint like any other:
+`0 <= j` is `x 0 - x j <= 0`. With a second kind of constraint for such bounds, every proof would have more cases. A
+system is a list of constraints, and a solution satisfies all of them.
+
+**When a system has a solution** (`solvable_iff`). Two constraints add up where one ends at the variable the other starts
+from: `x a - x k <= c` and `x k - x b <= d` give `x a - x b <= c + d`. A cycle of constraints adds up to `x a - x a <= c`,
+which is false where `c` is negative. A system has a solution exactly when no cycle has a negative sum. Where it has one,
+every bound it implies comes from adding constraints up (`derives_complete`).
+
+**The closure** is the tightest bound on `x a - x b` for every ordered pair, or none (`⊤`). It is computed by tightening the
+given bounds through each variable once, which is the shortest path algorithm of Floyd and Warshall. It also finds the
+negative cycles (`solvable_computed`). For a system with a solution:
+
+- the solutions are the assignments within the closure (`closure_bounds`);
+- every bound of the closure is reached by a solution, and where there is none the difference grows past every number
+  (`closure_reached`);
+- the system implies `x a - x b <= c` exactly when the bound of the closure is at most `c` (`implies_iff`).
+
+The proof gives two variables any difference the closure allows, then gives the others a value one at a time. Each has
+one left, since its greatest lower bound is at most its least upper bound and both are whole.
+
+**It is a normal form of the set of solutions** (`closure_unique`). Two systems with a solution have the same solutions
+exactly when their closures are the same. The form of a system with no solution is `none`, so the same holds of all systems
+(`solutions_unique`). The closure of such a system is no form: its numbers depend on the constraints.
+
+**Deciding a test** (`test_decided`). A test is made of these comparisons by `not`, `and` and `or`. The places where it
+fails are a disjunction of systems (`test_cases`). It holds all over a domain exactly when none of them has a solution
+together with the domain, and it fails all over it in the same way. Where neither is so, it holds at some solution and
+fails at another (`test_mixed`). On a domain with no point it does both. The disjunction can grow exponentially with the
+test.
+
+**A nest** (`nest_points`). The points a nest passes are the solutions of the constraints its ranges say, also where a
+range reads an outer loop. So two nests over the same coordinates pass the same points exactly when their ranges have one
+normal form (`nest_unique`). `for i in 0..8: for j in 0..i + 1` and `for j in 0..8: for i in j..8` have one. In both the
+mask `j <= i` holds at every point and `i < j` at none, and `j <= 7` is implied, which the first does not say.
+
+**The limits.** A comparison has two variables and a number. A sum of two variables (`i + j <= c`), a multiple
+(`2 * i <= j`) and a quotient are outside. The form is a set of bounds and not a nest: how to write one back as ranges is
+not decided. The fewest constraints that say it need not be unique (`Examples` has two sets of three for `i = j = k`).
 
 ## What a person reviews
 
@@ -631,24 +790,30 @@ The theorems about boxes are read on their own: `Box` says what a box is and wha
 sections about boxes in `Statements` say the rest. So is the one about sharing: `Share` says what a body with shared
 loops is and what a step of sharing is, and the statements from `merge_nests` to `relation_two_results` say the rest.
 For the facts about joining and sharing, `Rules` says what a rule that joins points is and when sharing is legal, and
-the statements from `box_sides` to `legal_depths` say the rest.
-For the expressions of one loop variable, `Formula` says what an expression, its shape and its form are, and the
-statements from `index_is_formula` to `form_clamp` say the rest. For a function on a fixed range, `Range` says what fits
-and what the form is, and the statements from `range_exists` to `range_test` say the rest. For several loop variables,
-`Several` says what an expression, a sum of parts, its form and a grid are, and the statements from `along_eval` to
-`box_form_settles` say the rest. For repeated work, `Work` says what it is, and the statements from `work_by_count` to
-`work_independent` say the rest. For places whose cell is a whole-number sum, `Place` says what a place, its box and a
-tie are, and the statements from `place_box` to `share_ahead` say the rest. For sibling loops of one index map, `Cover`
-says what the cover, the rule and the one loop are, and the statements from `cover_count` to `triangle_count` say the
-rest. For the box that a set of cells must be, `Directions` says what the rule computes, and the statements from
-`leads_out` to `one_nest_is` say the rest.
+the statements from `box_sides` to `legal_depths` say the rest. For the expressions of one loop variable, `Formula` says
+what an expression, its shape and its form are, and the statements from `index_is_formula` to `form_clamp` say the rest.
+For a function on a fixed range, `Range` says what fits and what the form is, and the statements from `range_exists` to
+`range_test` say the rest. For several loop variables, `Several` says what an expression, a sum of parts, its form and a
+grid are, and the statements from `along_eval` to `box_form_settles` say the rest. For repeated work, `Work` says what
+it is, and the statements from `work_by_count` to `work_independent` say the rest. For places whose cell is a
+whole-number sum, `Place` says what a place, its box and a tie are, and the statements from `place_box` to `share_ahead`
+say the rest. For sibling loops of one index map, `Cover` says what the cover, the rule and the one loop are, and the
+statements from `cover_count` to `triangle_count` say the rest. For the box that a set of cells must be, `Directions`
+says what the rule computes, and the statements from `leads_out` to `one_nest_is` say the rest. For ranges that read the
+loop around them, `Stairs` says what a part, the rule and its marks are, and the statements from `stairs_rows` to
+`stairs_one_nest` say the rest. For comparisons of two coordinates, `Difference` says what a system, its closure, a test
+and a nest are, and the statements from `solvable_iff` to `nest_unique` say the rest. For the digits of one loop
+variable, `Digits` says what a line for each value of the trailing digit, one slope and a table are, and the statements
+from `digit_lines` to `digit_last` say the rest.
 
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
 kernels, choices and clamps, a whole attention, sets of points cut into boxes, expressions of one loop variable and of
 several, with no size and on fixed ranges, arguments that repeat or do not, places that read the same cells, are one
-place, or are tied, sibling loops that are one loop or are not, and boxes that are together a box or are not. Its checks run in every build. `Rebuild` computes the normal form of a kernel for them, and decides
-whether a kernel is normal. That no short spelling exists is decided by solving for one, which finds it wherever there
-is one (`short_iff`). No theorem rests on `Rebuild`.
+place, or are tied, sibling loops that are one loop or are not, boxes that are together a box or are not, triangles and
+bands that are together a box, a triangle or neither, comparisons of two coordinates, and expressions in their digits.
+Its checks run in every build. `Rebuild` computes the normal form of a kernel for them, and decides whether a kernel is
+normal. That no short spelling exists is decided by solving for one, which finds it wherever there is one (`short_iff`).
+No theorem rests on `Rebuild`.
 
 ## How the proofs are laid out
 
@@ -658,8 +823,10 @@ step: `Terms` (a term has one spelling), `Index` (an integer has one spelling), 
 (sharing has one result), `Facts` (the facts about joining and sharing), `Straight` (an expression of one loop variable
 has one normal form), `OnRange` (a function on a fixed range has one), `Split` (expressions of several loop variables),
 `OneToOne` (when two trips pass the same arguments), `SameCells` (when two places read the same cells), `OnePlace` (when
-two places are one), `Tied` (how a reader is tied to its writer), `OneLoop` (when sibling loops are one loop), and `OneBox` (the box that a set of cells must be). A proof changes no statement: a lemma that cannot
-be proved as it stands is a finding about the definitions.
+two places are one), `Tied` (how a reader is tied to its writer), `OneLoop` (when sibling loops are one loop), `OneBox`
+(the box that a set of cells must be), `Tightest` (comparisons of two coordinates), `Rows` (sibling loops whose ranges
+read the loop around them), and `InDigits` (a function of one loop variable in its digits). A proof changes no
+statement: a lemma that cannot be proved as it stands is a finding about the definitions.
 
 ## Building, and what fails the build
 
@@ -675,10 +842,11 @@ A build that passes means every proof is complete. Two checks hold that:
 
 - `Axioms` holds the three theorems, those about boxes, those about sharing, the facts about joining and sharing, those
   about expressions of loop variables and functions on a range, those about repeated work, those about places, those
-  about sibling loops, and those about the box of a set of cells, to their statements and to the three axioms of Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry`
-  anywhere under a theorem, or a new axiom, is an error.
-- The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a lemma
-  that no theorem rests on. A plain `lake build` does not: use it while a proof is open.
+  about sibling loops, with and without ranges that read a loop, those about the box of a set of cells, those about
+  comparisons of two coordinates, and those about digits, to their statements and to the three axioms of Lean's own
+  logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem, or a new axiom, is an error.
+- The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a
+  lemma that no theorem rests on. A plain `lake build` does not: use it while a proof is open.
 
 The **Proofs** workflow runs the same target on a pull request that changes the proofs.
 

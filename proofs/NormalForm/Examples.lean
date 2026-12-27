@@ -1,5 +1,6 @@
 import NormalForm.Cut
 import NormalForm.Facts
+import NormalForm.InDigits
 import NormalForm.Merge
 import NormalForm.OnRange
 import NormalForm.OneBox
@@ -7,8 +8,10 @@ import NormalForm.OneLoop
 import NormalForm.OneToOne
 import NormalForm.OnePlace
 import NormalForm.Rebuild
+import NormalForm.Rows
 import NormalForm.Split
 import NormalForm.Tied
+import NormalForm.Tightest
 
 /-!
 # Kernels the definitions are checked on
@@ -1646,5 +1649,269 @@ example : (missed.map Box.count).sum = ∏ i, (nestOfParts missed).range i ∧ �
     ¬ AreOneNest missed := by decide +kernel
 
 end Directions
+
+/-! ### Comparisons of two loop coordinates and a number
+
+Variable 0 is nought, 1 is `i` and 2 is `j`, by their places in the text. Each answer is computed in Lean's own kernel,
+from the closure. -/
+
+section Differences
+
+open DifferenceTest
+
+/-- `x a <= x b + c` -/
+def atMost {n : ℕ} (a b : Fin (n + 1)) (c : ℤ := 0) : DifferenceTest n := .le ⟨a, b, c⟩
+/-- `x a < x b + c` -/
+def below {n : ℕ} (a b : Fin (n + 1)) (c : ℤ := 0) : DifferenceTest n := .le ⟨a, b, c - 1⟩
+/-- `x a == x b + c` -/
+def equals {n : ℕ} (a b : Fin (n + 1)) (c : ℤ := 0) : DifferenceTest n := .and (atMost a b c) (atMost b a (-c))
+
+/-- `for i in 0..8: for j in 0..i + 1` -/
+def byRow : List (DifferenceLoop 2) := [⟨1, (0, 0), (0, 8)⟩, ⟨2, (0, 0), (1, 1)⟩]
+/-- `for j in 0..8: for i in j..8` -/
+def byColumn : List (DifferenceLoop 2) := [⟨2, (0, 0), (0, 8)⟩, ⟨1, (2, 0), (0, 8)⟩]
+
+/-- The ranges of the two nests: `0 <= i`, `i <= 7`, `0 <= j`, `j <= i`, and `0 <= j`, `j <= 7`, `j <= i`, `i <= 7`. -/
+def rowSystem : System 2 := byRow.flatMap DifferenceLoop.range
+def columnSystem : System 2 := byColumn.flatMap DifferenceLoop.range
+
+-- Both nests pass 36 points, in another order. The ranges are not the same constraints, and have one normal form.
+#guard (pointsFrom 0 byRow).length = 36 ∧ (pointsFrom 0 byColumn).length = 36 ∧ pointsFrom 0 byRow ≠ pointsFrom 0 byColumn
+example : rowSystem.Same columnSystem := by decide
+example : ∀ x, x ∈ pointsFrom 0 byRow ↔ x ∈ pointsFrom 0 byColumn :=
+  (nest_unique 2 byRow byColumn (by simp [Nested, byRow]) (by simp [Nested, byColumn]) (by decide) (by decide)).2 (by decide)
+
+-- The bounds on `x a - x b`, row `a`. The last row says `j <= 7` and `j <= i`, and the first `-i <= 0` and `-j <= 0`.
+#guard rowSystem.normal = some ![![0, 0, 0], ![7, 0, 7], ![7, 0, 0]]
+-- As written the first nest has no bound of `j` by a number. Tightening through `i` finds it.
+#guard rowSystem.written 2 0 = ⊤ ∧ columnSystem.written 2 0 = 7
+example : rowSystem.Implies 2 0 7 ∧ ¬ rowSystem.Implies 2 0 6 := by decide
+
+-- The causal mask `j <= i` holds at every point and `i < j` at none. `j == i` holds at some and not at others.
+example : (atMost 2 1).Is true rowSystem ∧ (below 1 2).Is false rowSystem := by decide
+example : ¬ (equals 2 1).Is true rowSystem ∧ ¬ (equals 2 1).Is false rowSystem := by decide
+-- On the square `0..8` by `0..8` the mask holds at some points only.
+def square : System 2 := [⟨0, 1, 0⟩, ⟨1, 0, 7⟩, ⟨0, 2, 0⟩, ⟨2, 0, 7⟩]
+example : ¬ (atMost 2 1).Is true square ∧ ¬ (atMost 2 1).Is false square := by decide
+
+-- A test with `not`, `and` and `or`: `not (i < 3 and j >= 3)` holds all over the triangle, and not all over the square.
+example : (not (and (below 1 0 3) (atMost 0 2 (-3)))).Is true rowSystem ∧
+    ¬ (not (and (below 1 0 3) (atMost 0 2 (-3)))).Is true square := by decide
+example : (or (below 2 1) (equals 2 1)).Is true rowSystem := by decide
+
+/-- `for t in 0..8: for k in t..t + 3` -/
+def windowSystem : System 2 := List.flatMap DifferenceLoop.range [⟨1, (0, 0), (0, 8)⟩, ⟨2, (1, 0), (1, 3)⟩]
+
+-- `k < t + 3` and `k <= 9` hold all over the window. `k <= 8` does not.
+example : (below 2 1 3).Is true windowSystem ∧ (atMost 2 0 9).Is true windowSystem ∧ ¬ (atMost 2 0 8).Is true windowSystem := by decide
+
+-- `i < j`, `j < k` and `k <= i + 1` go round a cycle with the sum -1, so no point has all three. With `k <= i + 2` the
+-- three are one apart, and nothing bounds them by a number: `⊤`.
+example : ¬ System.Solvable (n := 3) [⟨1, 2, -1⟩, ⟨2, 3, -1⟩, ⟨3, 1, 1⟩] := by decide
+#guard System.normal (n := 3) [⟨1, 2, -1⟩, ⟨2, 3, -1⟩, ⟨3, 1, 1⟩] = none
+-- Two systems with no solution have the same solutions, none, and need not have the same closure.
+example : System.Same (n := 1) [⟨0, 0, -1⟩] [⟨1, 1, -1⟩] := by decide
+#guard System.closure (n := 1) [⟨0, 0, -1⟩] ≠ System.closure (n := 1) [⟨1, 1, -1⟩]
+example : System.Implies (n := 3) [⟨1, 2, -1⟩, ⟨2, 3, -1⟩, ⟨3, 1, 2⟩] 2 1 1 := by decide
+#guard System.closure (n := 3) [⟨1, 2, -1⟩, ⟨2, 3, -1⟩, ⟨3, 1, 2⟩] 1 0 = ⊤
+
+-- Two systems for `i = j = k`, each with three constraints and no one to spare: they go round the other way. So the
+-- fewest constraints for a set of points are not unique, and the closure is.
+example : System.Same (n := 3) [⟨1, 2, 0⟩, ⟨2, 3, 0⟩, ⟨3, 1, 0⟩] [⟨2, 1, 0⟩, ⟨3, 2, 0⟩, ⟨1, 3, 0⟩] := by decide
+
+end Differences
+
+/-! ### Sibling loops whose ranges read the loop around them
+
+Every answer here is computed from the numbers that a part is written with. -/
+
+section StairsParts
+
+/-- `j in 0..i + 1` under `i in 0..n`, and `j in i + 1..n` beside it. -/
+def lower (n : ℤ) : Stairs := ⟨0, n, ⟨0, 0⟩, ⟨1, 1⟩⟩
+def upper (n : ℤ) : Stairs := ⟨0, n, ⟨1, 1⟩, ⟨0, n⟩⟩
+
+-- They are the two triangles from before. They have 10 and 6 trips and are the 4 by 4 box, by the two rules.
+example : [lower 4, upper 4].map Stairs.trips = triangles := by decide
+example : (lower 4).count = 10 ∧ (upper 4).count = 6 ∧ Stairs.around [lower 4, upper 4] = ⟨0, 4, ⟨0, 0⟩, ⟨0, 4⟩⟩ := by
+  decide +kernel
+example : FillCover ([lower 4, upper 4].map Stairs.trips) := (stairs_box _).2 (by decide +kernel)
+example : FillCover ([lower 4, upper 4].map Stairs.trips) := (stairs_fill_box _).2 (by decide +kernel)
+
+-- The last row of the upper one is empty, so its rows are `0..3` and its ends are read there.
+example : (upper 4).rows = (0, 3) ∧ first (upper 4).trips = ![0, 1] ∧ past (upper 4).trips = ![3, 4] := by
+  obtain ⟨lo, hi⟩ := stairs_ends (upper 4) (by decide)
+  exact ⟨by decide, lo.trans (by decide), hi.trans (by decide)⟩
+
+-- No trip and no row is listed, so the sizes cost nothing: a million million trips.
+example : FillCover ([lower 1000000, upper 1000000].map Stairs.trips) := (stairs_box _).2 (by decide +kernel)
+
+/-- The lower triangle in two parts along the outer loop. -/
+def lowerParts : List Stairs := [⟨0, 2, ⟨0, 0⟩, ⟨1, 1⟩⟩, ⟨2, 4, ⟨0, 0⟩, ⟨1, 1⟩⟩]
+
+-- They are the triangle, and not the box around them.
+example : Stairs.Fill lowerParts ∧ Stairs.around lowerParts = lower 4 ∧ ¬ FillCover (lowerParts.map Stairs.trips) :=
+  ⟨by decide +kernel, by decide +kernel, by rw [stairs_box]; decide +kernel⟩
+example : (lower 4).trips = together (lowerParts.map Stairs.trips) :=
+  ((stairs_fill lowerParts).1 (by decide +kernel)).2.elim fun W h =>
+    (congrArg Stairs.trips (by decide +kernel)).trans (stairs_around lowerParts W h)
+
+/-- Below a band, the band `j in i..i + 2`, and above it, under `i in 0..3`: a box of 3 by 4. -/
+def banded : List Stairs := [⟨0, 3, ⟨0, 0⟩, ⟨1, 0⟩⟩, ⟨0, 3, ⟨1, 0⟩, ⟨1, 2⟩⟩, ⟨0, 3, ⟨1, 2⟩, ⟨0, 4⟩⟩]
+example : banded.map Stairs.count = [3, 6, 3] ∧ FillCover (banded.map Stairs.trips) :=
+  ⟨by decide +kernel, (stairs_box _).2 (by decide +kernel)⟩
+
+-- The band and what is below it are one part with stairs. Two triangles and a box beside them are a box of 4 by 8.
+example : Stairs.Fill (banded.take 2) ∧ Stairs.around (banded.take 2) = ⟨0, 3, ⟨0, 0⟩, ⟨1, 2⟩⟩ := by decide +kernel
+example : FillCover ([lower 4, upper 4, ⟨0, 4, ⟨0, 4⟩, ⟨0, 8⟩⟩].map Stairs.trips) := (stairs_box _).2 (by decide +kernel)
+
+-- A multiple of 2: `j in 0..2 * i + 1` beside `j in 2 * i + 1..7`, under `i in 0..4`.
+example : FillCover ([⟨0, 4, ⟨0, 0⟩, ⟨2, 1⟩⟩, ⟨0, 4, ⟨2, 1⟩, ⟨0, 7⟩⟩].map Stairs.trips) :=
+  (stairs_box _).2 (by decide +kernel)
+
+/-- `j in i..4 - i` under `i in 0..5`. The start and the stop cross at `i = 2`. -/
+def crossed : Stairs := ⟨0, 5, ⟨1, 0⟩, ⟨-1, 4⟩⟩
+
+-- It has the rows 0 and 1, with 4 and 2 trips. The lengths as written add up to 4 + 2 + 0 - 2 - 4, which is 0.
+example : crossed.rows = (0, 2) ∧ crossed.count = 6 ∧ crossed.trips.card = 6 ∧
+    crossed.length.times * ((0 + 5 - 1) * (5 - 0) / 2) + crossed.length.plus * (5 - 0) = 0 := by decide +kernel
+
+/-! What it refuses. -/
+
+-- `j in 0..i + 1` and `j in i..4` share the diagonal. The one part is the box, and they have 4 trips too many.
+def overlapped : List Stairs := [lower 4, ⟨0, 4, ⟨1, 0⟩, ⟨0, 4⟩⟩]
+example : (lower 4).Meets ⟨0, 4, ⟨1, 0⟩, ⟨0, 4⟩⟩ ∧ ¬ Stairs.Fill overlapped ∧ (overlapped.map Stairs.count).sum = 20 ∧
+    (Stairs.around overlapped).count = 16 := by decide +kernel
+
+-- `j in 0..i + 1` and `j in i + 2..4` leave a diagonal out.
+def gapped : List Stairs := [lower 4, ⟨0, 4, ⟨1, 2⟩, ⟨0, 4⟩⟩]
+example : gapped.Pairwise (fun S T => ¬ S.Meets T) ∧ ¬ Stairs.Fill gapped ∧ (gapped.map Stairs.count).sum = 13 := by
+  decide +kernel
+example : ¬ FillCover (gapped.map Stairs.trips) := by rw [stairs_box]; decide +kernel
+
+-- Rows 0 and 1 beside rows 3 and 4 of one triangle: the lines are the same, and the row 2 is missing.
+example : ¬ Stairs.Fill [⟨0, 2, ⟨0, 0⟩, ⟨1, 1⟩⟩, ⟨3, 5, ⟨0, 0⟩, ⟨1, 1⟩⟩] := by decide +kernel
+
+-- A triangle, and below it rows that no longer grow: no line is the stop of both, so they are not one part.
+example : ¬ ∃ W : Stairs, W.trips = together ([lower 4, ⟨4, 6, ⟨0, 0⟩, ⟨0, 4⟩⟩].map Stairs.trips) := fun h =>
+  absurd ((stairs_fill [lower 4, ⟨4, 6, ⟨0, 0⟩, ⟨0, 4⟩⟩]).2 ⟨by decide +kernel, h⟩) (by decide +kernel)
+
+-- Yet they are their cover row by row, which asks for no line.
+example : together ([lower 4, ⟨4, 6, ⟨0, 0⟩, ⟨0, 4⟩⟩].map Stairs.trips) =
+    rowCover ([lower 4, ⟨4, 6, ⟨0, 0⟩, ⟨0, 4⟩⟩].map Stairs.trips) :=
+  (row_cover_count 1 _ (by decide +kernel)).2 (by decide +kernel)
+
+/-! The same questions to the comparisons of two coordinates. -/
+
+example : ¬ (lower 4).Meets (upper 4) := by
+  rw [stairs_comparisons _ _ (by decide)]
+  decide +kernel
+
+/-! Parts in several maps. -/
+
+/-- `O[2 - a, 3 - b]`. Over `b in 0..a + 1` under `a in 0..3` these are the cells of the upper triangle. -/
+def fromCorner : Place 2 2 := ⟨![3, 4], point 2 3, ![point (-1) 0, point 0 (-1)]⟩
+
+theorem fromCorner_independent : LinearIndependent ℤ fromCorner.column := all_independent (by decide) (by decide)
+
+/-- Both triangles are then written as lower ones. -/
+def twoMaps : List (Place 2 2 × Stairs) := [(planeMap, lower 4), (fromCorner, lower 3)]
+
+-- They are the 4 by 4 box, and with a box beside them 4 by 8.
+example : AreOneNestToo [] twoMaps := by decide +kernel
+#guard (nestOf (marksOf [] twoMaps)).box = ⟨point 0 0, [(point 0 1, 4), (point 1 0, 4)]⟩
+example : ∃ w : Box 2, w.Proper ∧ ∀ p, p ∈ w.points ↔ p ∈ together (cellsOf [] twoMaps) := by
+  have ind : ∀ a ∈ twoMaps, LinearIndependent ℤ a.1.column :=
+    List.forall_mem_cons.2 ⟨planeMap_independent, List.forall_mem_singleton.2 fromCorner_independent⟩
+  have apart : (cellsOf [] twoMaps).Pairwise Disjoint := by decide +kernel
+  rw [stairs_one_nest 2 [] twoMaps (by simp) ind apart]
+  decide +kernel
+example : AreOneNestToo [⟨point 0 4, [(point 1 0, 4), (point 0 1, 4)]⟩] twoMaps := by decide +kernel
+
+-- The corners alone would not do. They give the step `(2, 3)` from row to row, where the marks give `(1, 0)`.
+#guard (nestOf (twoMaps.flatMap fun a => a.2.corners.map a.1.cell)).box ≠
+  (nestOf (marksOf [] twoMaps)).box
+
+-- A triangle alone is no box. With one more row in the second, the two are a box of 5 by 4, from `i = -1`. With one more
+-- trip in each of its rows, they are none.
+example : ¬ AreOneNestToo [] [(planeMap, lower 4)] := by decide +kernel
+#guard (nestOf (marksOf [] [(planeMap, lower 4), (fromCorner, lower 4)])).box =
+  ⟨point (-1) 0, [(point 0 1, 4), (point 1 0, 5)]⟩
+example : AreOneNestToo [] [(planeMap, lower 4), (fromCorner, lower 4)] := by decide +kernel
+example : ¬ AreOneNestToo [] [(planeMap, lower 4), (fromCorner, ⟨0, 3, ⟨0, 0⟩, ⟨1, 2⟩⟩)] := by decide +kernel
+
+end StairsParts
+
+/-! ### A function of one loop variable in its digits
+
+Each expression with the period, the slope and the table that `digit_table` speaks of. The table is the values below the
+period. -/
+
+section Digits
+
+/-- The period, the slope and the table of an expression that compares nothing. -/
+def inDigits (e : Formula) : ℕ × ℤ × List ℤ := (e.shape.period, e.slope, (List.range e.shape.period).map e.eval)
+
+#guard inDigits (x / (8 : ℕ+)) = (8, 1, [0, 0, 0, 0, 0, 0, 0, 0])
+#guard inDigits (x % (8 : ℕ+)) = (8, 0, [0, 1, 2, 3, 4, 5, 6, 7])
+#guard inDigits ((x + 3) / (8 : ℕ+)) = (8, 1, [0, 0, 0, 0, 0, 1, 1, 1])
+#guard inDigits (x / (2 : ℕ+) + x / (3 : ℕ+)) = (6, 5, [0, 0, 1, 2, 3, 3])
+#guard inDigits ((3 : ℤ) * x + x % (4 : ℕ+)) = (4, 12, [0, 4, 8, 12])
+
+example : OneSlope ((x + 3) / (8 : ℕ+)).eval 8 1 := formula_slope _ rfl
+example (n : ℕ) : ((x + 3) / (8 : ℕ+)).eval n = (1 : ℤ) * (n / 8 : ℕ) + ((x + 3) / (8 : ℕ+)).eval (n % 8) :=
+  ((digit_table ((x + 3) / (8 : ℕ+)).eval 8 1).1 (formula_slope _ rfl)).2 n
+-- The table of the shift is a comparison of the trailing digit.
+example (n : ℕ) : ((x + 3) / (8 : ℕ+)).eval n = ((n / 8 : ℕ) : ℤ) + if n % 8 < 5 then 0 else 1 :=
+  digit_shift 8 3 (by decide) n
+
+/-- `8 * (x / 8) + x % 8` -/
+def putBack : Formula := (8 : ℤ) * (x / (8 : ℕ+)) + x % (8 : ℕ+)
+
+-- As written it has period 8 and slope 8. Its least period is 1, so it is a line and needs no digits.
+#guard inDigits putBack = (8, 8, [0, 1, 2, 3, 4, 5, 6, 7]) ∧ putBack.form = ⟨0, 1, [0, 1]⟩
+example : ∃ c s : ℤ, ∀ n : ℕ, putBack.eval n = c + s * n :=
+  (digit_none _ _ (form_computed putBack)).2 (by decide)
+
+-- The other periods above are the least ones, so there the split is the least.
+#guard ((x + 3) / (8 : ℕ+)).form.period = 8 ∧ (x / (2 : ℕ+) + x / (3 : ℕ+)).form.period = 6 ∧
+  ((3 : ℤ) * x + x % (4 : ℕ+)).form.period = 4
+
+/-- `(x + 3) / 8` at the digits of `x` for 8 -/
+def shiftAtDigits (d : Fin 2 → ℕ) : ℤ := ((x + 3) / (8 : ℕ+)).eval (fromDigits 8 d)
+
+-- On `0..24` it splits over the digits of 3 by 8, and the parts are `q` and the table.
+example : SplitsOnAs shiftAtDigits ![3, 8] 0 ![fun q => 1 * q, fun r => ((x + 3) / (8 : ℕ+)).eval r - 0] :=
+  digit_parts ((x + 3) / (8 : ℕ+)).eval 8 1 (formula_slope _ rfl) 3
+example : SplitsOn shiftAtDigits ![3, 8] := by decide
+#guard splitFormOn shiftAtDigits ![3, 8] = ⟨0, ![x.form, formOn ((x + 3) / (8 : ℕ+)).eval 8]⟩
+
+-- A choice gives two slopes: 2 for the even numbers, and 0 for the odd ones. So it does not split over the digits of 2.
+#guard evenOnly.eval 2 - evenOnly.eval 0 = 2 ∧ evenOnly.eval 3 - evenOnly.eval 1 = 0
+example : ¬ SplitsOn (fun d => evenOnly.eval (fromDigits 2 d)) ![2, 2] := by decide
+-- A choice need not: this one holds a choice, and is `x`.
+example : OneSlope halves.eval 1 1 := (digit_table _ _ _).2 ⟨one_pos, fun n => by
+  rw [show halves.eval n = n from (by decide : halves.Same x) n, Nat.div_one, Nat.mod_one]
+  simp [show halves.eval 0 = 0 by decide]⟩
+
+-- A threshold: `max(x - 3, 0)` is no line for each value of a trailing digit, whatever the digit.
+example (L : ℕ) : ¬ LineByClass ((x - 3).max 0).eval L := digit_threshold 3 (by decide) L
+
+-- A short last block: the numbers below 20 are two blocks of 8 and the first 4 places of a third. That is no box.
+example : ¬ ∃ r, shortLast 8 2 4 = tripsOf r := by rw [digit_no_box 8 2 4 (by decide)]; decide
+
+/-- `x / 2 % 4`. Its period is 8 and its slope 0. -/
+def pairs : Formula := x / (2 : ℕ+) % (4 : ℕ+)
+
+-- Its table is `0, 0, 1, 1, 2, 2, 3, 3`. That is `r / 2` plus a table below 2, which is 0 and splits down to one value.
+example : SplitsTable pairs.eval 8 2 1 ∧ SplitsTable pairs.eval 2 1 0 := by decide
+example : ¬ LastTable pairs.eval 8 ∧ ¬ LastTable pairs.eval 2 ∧ LastTable pairs.eval 1 := by decide
+-- The end is fixed and the way there is not. The table of `x % 6` splits by 3, by 2 and by 1, and always ends at 1.
+example : SplitsTable (x % (6 : ℕ+)).eval 6 3 3 ∧ SplitsTable (x % (6 : ℕ+)).eval 6 2 2 ∧
+    SplitsTable (x % (6 : ℕ+)).eval 6 1 1 := by decide
+-- The tables of `(x + 3) / 8` and of `x / 2 + x / 3` do not split again.
+example : LastTable ((x + 3) / (8 : ℕ+)).eval 8 ∧ LastTable (x / (2 : ℕ+) + x / (3 : ℕ+)).eval 6 := by decide
+
+end Digits
 
 end NormalForm.Examples
