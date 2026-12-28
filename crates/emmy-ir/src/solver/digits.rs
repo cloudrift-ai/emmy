@@ -8,7 +8,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::Name;
 use crate::axis::SYMBOLIC_AXIS_HI;
-use crate::elementwise::Operation;
 use crate::expr::{Digits, Expression, Interval, QuasiAffine, SimplifyCtx, Term};
 
 /// The numbers `e` divides the coordinate `name` by, or takes its remainder by, into `out`: the divisor of each
@@ -80,23 +79,6 @@ pub(crate) struct InDigits {
     pub held: Vec<Expression>,
     pub ctx: SimplifyCtx,
     pub cut: BTreeMap<Name, Digits>,
-}
-
-impl InDigits {
-    /// What each digit is of the coordinate it was cut from: the quotient by what the digit is taken by, and of
-    /// that what the digit's values leave.
-    pub fn back(&self) -> HashMap<Name, Expression> {
-        let (binary, int) = (Expression::binary, Expression::int);
-        let digits =
-            (self.cut.iter()).flat_map(|(name, cut)| cut.iter().map(move |digit| (name, digit)));
-        digits
-            .map(|(name, digit)| {
-                let over = binary(Operation::Divide, Expression::var(name), int(digit.by));
-                let left = binary(Operation::Remainder, over, int(digit.extent));
-                (digit.name, left)
-            })
-            .collect()
-    }
 }
 
 /// What `read` holds, with each coordinate it reads through a quotient or a remainder by a number in its digits, as
