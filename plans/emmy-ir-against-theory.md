@@ -96,10 +96,17 @@ same point with a count, and it is the reason the walk comes before any use of t
 "Not now"); a statement for a name read ahead of the statement that binds it (`Run::order`); types in the Lean
 terms; the walk for bodies with different loops, where a no is "not told".
 
-**One decision the report does not carry yet.** Relayed as the owner's: one requirement on the input in place of
-the writer's repairs, every load behind the store of its cell, checked once. Section 2 lists `behind.rs` with its
-turn of a loop, and `plain.rs::stores_first`, as needed. Under that decision the check stays and the two repairs
-go. I have asked the proofs session for his words before the report or the code is changed to it.
+**One decision the report did not carry, now built.** One requirement on the input in place of the writer's
+repairs: every load behind the store of its cell, checked once. The building session built it at the owner's word
+in its window ("Cleanup now"), commit `3dfdcc40e`, and reports:
+
+- The check stays, once, where a body is written out. A body that fails is an error by name, with both statements.
+- Gone from the writer: turning a loop, and moving a storing nest ahead of a loading one. So section 2's rows for
+  `behind.rs` and `plain.rs::stores_first` are overtaken: the check is what remains.
+- Counted first over a whole suite run: no loop was ever turned, and 23 real bodies were moved, all from one
+  maker (the storing kernel of recurrences), which now orders its own nests.
+- Kept: a loop of one trip written as that trip, since the kind of a kernel is read off its loops; and the update
+  in place as the one special reading in the check.
 
 **Files a crate test replays,** each written or checked by Lean: `ops.json`, `sizes.json`, `choices.json`,
 `stretches.json`, `one_or_two.loop`, `rewritings.json`. The building session replays the first five. One fault is
