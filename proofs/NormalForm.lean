@@ -11,6 +11,7 @@ import NormalForm.Core.Examples
 import NormalForm.Core.FoldExamples
 import NormalForm.Core.Hash
 import NormalForm.Core.HashExamples
+import NormalForm.Core.HashInfinite
 import NormalForm.Core.HashInputs
 import NormalForm.Core.HashInputsExamples
 import NormalForm.Core.HashLimits
@@ -20,6 +21,7 @@ import NormalForm.Core.HashNests
 import NormalForm.Core.HashNestsExamples
 import NormalForm.Core.HashTests
 import NormalForm.Core.HashTestsExamples
+import NormalForm.Core.HashTyped
 import NormalForm.Core.Listed
 import NormalForm.Core.NamesExamples
 import NormalForm.Core.Nest
