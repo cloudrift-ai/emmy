@@ -524,16 +524,14 @@ anything else to decide?".
   proved rule; other kernels may change tree". So a kernel in which no later place saves a loop keeps the tree it has by
   the level rule. The cost, which he accepted: another kernel can get another tree with as many loops. "Sharing loops"
   has one.
-- **Open: does the writer share only what is forced?** It is the owner's to choose. "I feel that loop ordering is the
-  weak spot. Is there some geometric or graph invariant can we use?" There is one, and "Where the loop tree is forced"
-  says how far it goes. The three decisions above stand until he says otherwise.
-  - *Yes, only what is forced.* A forced kernel needs no search. The exact pick is then asked only where groups overlap,
-    and the writer reports these places. That the loops are the fewest is then a result, for tied loops, and no rule.
-    The order of the loops has nothing left to decide but two axes with one group. The cost: loops that agree in their
-    range alone are no longer shared, as those of the head sizes in a decoder layer.
-  - *No, all that saves a loop.* The three decisions stay as they are. The forced tree is then the answer without a
-    search only where no two axes have one range. Elsewhere it is a tree to compare with. The cost: the search stays,
-    and a range that happens to be equal can move a tied loop.
+- **The writer does not share only what is forced.** "I feel that loop ordering is the weak spot. Is there some
+  geometric or graph invariant can we use?" There is one: see "Where the loop tree is forced". Asked whether it takes
+  the place of the search: "Take your four picks. Keep the search". So the three decisions above stand, and the forced
+  tree is the first step of the search: where `forced_pick` applies, which loops are shared needs no search. What is
+  proved is the part of the pick that follows from the meaning, and that the search agrees with it there. Two facts were
+  weighed, both counted outside Lean on the stored bodies of two golden files. The loads and stores force the tree in
+  1,169 of 1,610 kernels and in 1,010 of 1,399. And the lowering takes the launch grid from one loop around every store,
+  so a body that shares only what is forced would leave 141 kernels with several outputs without a grid.
 - **A maximum over a loop starts from the lowest finite number of its type.** "Should we use float max instead of +1e30?
   Just for clarity.", and "we can take inf and say that float32(inf) = float32_max; float16(inf) = float16_max". It was
   put back to the owner as a rule for the start alone, with a conversion that keeps an infinity, and the answer was
@@ -559,8 +557,8 @@ anything else to decide?".
   where the words that were confirmed had to be changed: inside a type a sum of literals is not rounded.
 - **A product at a type is rounded once.** "Yes, like a sum. A product at any type is one collection in any order,
   rounded once".
-- **A minimum is a maximum through a minus.** Asked so, the owner said "Yes". *Open:* which of the two writings the form
-  has. "Other operations" has a pick that reads no count.
+- **A minimum is a maximum through a minus.** Asked so, the owner said "Yes". Of the two writings the form has the one
+  with the fewer minus signs: "fewest minus signs". "Other operations" says where the two have as many.
 - **A spelled infinity is settled in each run,** by an exact number beside each hash. "Yes, send it to the Lean
   session". It asks that a loaded value is finite.
 - **A run picks numbers.** The owner agreed ("Yes, send it", for each) that a run of a fingerprint picks a number for
@@ -568,9 +566,12 @@ anything else to decide?".
   hash them. So nothing in a run is symbolic but values that are not whole. The cost: two kernels that differ at other
   numbers alone have one fingerprint, and a walk tells them apart. "With a named size" and "With a loaded whole number"
   have the proofs.
-- **A written body is always checked.** "Yes, always check. The writer may guess; a body whose fingerprint differs is
-  refused". The kernel is then compiled as it came. "Repeated work, and the body written from it" says what the check may
-  not share with the writer. The cost: two spellings of a refused kernel keep two bodies.
+- **A written body is always checked, on a sample of its cells.** "Yes, always check. The writer may guess; a body whose
+  fingerprint differs is refused". The kernel is then compiled as it came. How much a check runs was asked later: "a
+  sampled check". So every compile checks a sample of the cells, and the suite and the nightly run check every cell
+  where a run finishes. The reason is a count: 900 of 1,642 real kernels do not finish a run of every trip. "Repeated
+  work, and the body written from it" says what the check may not share with the writer. The cost: two spellings of a
+  refused kernel keep two bodies, and a mistake at a cell outside the sample passes the compile.
 - **A choice is placed by the tokens rule.** "Yes, tokens rule. What every branch has is written once outside the
   choice; checked by the fingerprint". And on the walk: "Yes, log and count. The walk stays simple; refused pairs are
   logged and counted on the goldens first". So the walk compares a choice as it stands and is taught no law. "A choice,
@@ -664,9 +665,9 @@ anything else to decide?".
     few steps. The flat sum of each cell from the start is not written. This concerns a literal factor alone: a computed
     gate is an operand of a product, and nothing is spread. Which of the two is written decides how the card rounds the
     result. The table is the same, and so is a fingerprint that runs every step.
-  - *Open: copies that have no order,* as operands of one sum or as statements. They have no seed. The most copies come
-    first there, as before. With the smallest start first, `A[0]` beside `A[2] + ... + A[9]` would give two loops over
-    every second one, and not the loop of eight.
+  - *Copies that have no order,* as operands of one sum or as statements that load no result of one another, have no
+    seed. There the most copies come first: "most copies first in a sum". With the smallest start first, `A[0]` beside
+    `A[2] + ... + A[9]` would give two loops over every second one, and not the loop of eight.
 
 [`THEORY.md`](NormalForm/Core/THEORY.md) says more on the two under the first instruction.
 
@@ -1911,7 +1912,8 @@ two values have one hash in it, one can stand for the other in any text, and eac
 
 `checked` asks that every trip runs. With a few trips one fingerprint does not say one table, whatever the numbers are:
 the two kernels under "What two trips miss" show it. So run every trip of both at small sizes, or have the walk confirm
-each merge. Fresh trips at a large size find a mistake only where they meet it.
+each merge. Fresh trips at a large size find a mistake only where they meet it. The check in a compile is such a sample
+(see "Decisions"), so `checked` speaks of the full check alone.
 
 **The walk confirms.** Where it matches two values, the first with its buffers renamed is the second at every trip, and
 the renaming is the list of arguments (`call_right`). With each name as it is, the two are one value. A pair that is
@@ -2014,9 +2016,9 @@ The two comparisons stand together so: any other chain has a later seed, or the 
 steps at a time from one seed gives fewer steps, so it is never picked where the chain of single steps is found. A chain of
 longer steps can win by its seed alone. `b a a a b a a a` is two steps `b a a a`, and the `a` roll inside the step.
 
-Copies without an order have no seed: operands, and statements that load no result of one another. There the seed is 0 for
-all in `pick_one`, so it is the most copies, then the least code, where the start comes first. Whether the start should come
-ahead there too is open (see "Decisions").
+Copies without an order have no seed: operands, and statements that load no result of one another. There the seed is 0
+for all in `pick_one`, so it is the most copies, then the least code, where the start comes first. That is the owner's
+pick (see "Decisions").
 
 - `A[0] + A[1] + A[2] + A[4]` has three copies from 0 in two ways, by 1 and by 2. The least code takes the stride 1.
 - `g (f g)^3` fits the steps `f g` and `g f` three times each. The smallest seed settles it.
@@ -2297,11 +2299,12 @@ no law of its own. `least_laws` has what follows for float types:
 Not a law: `max(x, min(x, y))` is `x`. *Test:* `min(x, y)`, `min(y, x)` and `-max(-x, -y)` are one, and
 `min(min(x, y), z)` and `min(x, min(y, z))` are.
 
-**One value now has two writings,** and the writer has to pick one. This is open: see "Decisions". The fewest minus
-signs do not always decide: `max(-x, -y, z)` and `-min(x, y, -z)` have two each. A count is not wrong here. There are
-only two writings of one value, and no name is read, so "the fewest, and at a tie the maximum" is one answer. The
-simpler pick reads no count: *write a maximum, unless every place that reads the value alone has a negative number
-before it. Then write the minimum there.* A place that has it as one factor of several reads it as the maximum.
+**One value now has two writings,** and the writer has to pick one. It takes the one with the fewest minus signs: see
+"Decisions". They do not always decide: `max(-x, -y, z)` and `-min(x, y, -z)` have two each. A count is not wrong here.
+There are only two writings of one value, and no name is read, so "the fewest, and at a tie the maximum" is one answer.
+The pick that was not taken reads no count: *write a maximum, unless every place that reads the value alone has a
+negative number before it. Then write the minimum there.* A place that has it as one factor of several reads it as the
+maximum.
 
 **A product over a loop** is the product there is, with a factor for each trip, and starts at the literal 1 (`trips`).
 The trips have no order, and a product of products is flat.
@@ -2611,8 +2614,8 @@ run in one loop, and the groups have no order. That a tree with every group in o
 not proved. Nor is it said how to choose where the tree is not forced. The groups can have an order for one order of two
 axes with one group and none for the other, so both have to be tried. A range that reads another loop is not covered.
 Two nests that store into one buffer are one statement in the table. A load of a fixed cell can hide a tie: beside
-`X[0]`, the coordinate of `X[q]` ties nothing, since the cell at `q = 0` is loaded at every trip. How many real kernels
-are forced is not counted.
+`X[0]`, the coordinate of `X[q]` ties nothing, since the cell at `q = 0` is loaded at every trip. "Decisions" has a
+count of the real kernels that are forced, taken outside Lean.
 
 **In the order of statements and in names.** That a form has a run is not proved, nor that a text, run one statement
 after another, is one. No reader gives a `LevelSets` yet. How long the search for the least writing takes is not
