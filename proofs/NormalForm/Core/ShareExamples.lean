@@ -19,7 +19,7 @@ def showRat (q : ℚ) : String := if q.den = 1 then toString q.num else s!"{q.nu
 mutual
 /-- An expression on one line. -/
 def showBody (name : Buffer → String) : {n : ℕ} → Body n → String
-  | _, .cell b place => name b ++ (if place = [] ∨ (name b).startsWith "s" then "" else s!"[{", ".intercalate (place.map textClamp)}]")
+  | _, .cell b place => name b ++ (if place = [] then "" else s!"[{", ".intercalate (place.map textClamp)}]")
   | _, .apply h groups =>
     let parts := showGroups name groups
     match h with
@@ -104,8 +104,8 @@ def turned := kernel [2, 3] [2] [3, 2] [.loop 0 3 none [.loop 1 2 none [load 0 0
 at `O[2]`. The cell stays: it leaves its nest only with all the others. -/
 def ends := kernel [5] [] [5] [load 0 0 [0], load 1 0 [1], load 2 0 [2], load 3 0 [3], write 2 [0] (v 0 * v 1 * v 2 * v 3),
   write 2 [1] (v 1 * v 2 * v 3), .loop 0 3 none [load 4 0 [a 0 + 2], write 2 [a 0 + 2] (v 4)]]
-#guard shared ends = some ["for i in 2..5:", "  O[i] = A[i]", "for i in 0..2:", "  for j in 0..4+-1i:", "    s4 <- multiply(s4, A[i+j])",
-  "  O[i] = s4"]
+#guard shared ends = some ["for i in 2..5:", "  O[i] = A[i]", "for i in 0..2:", "  for j in 0..4+-1i:",
+  "    s4[i] <- multiply(s4[i], A[i+j])", "  O[i] = s4[i]"]
 
 #guard ∀ K ∈ [ends, rows, otherRow, mirrored, share, turned], K.WellFormed
 

@@ -60,8 +60,8 @@ def cover (names cells : List Stored) : List Stored :=
     if need = [] then kept else N.wider need :: kept) []
 
 /-- **A nest goes where another one of its buffer is right at all its cells.** Where several are, it goes to the one that starts
-first. A cell never leaves a nest that stays. -/
-def widen (T : Cells) (F : Form) : Form :=
+first. A cell never leaves a nest that stays. `right` has the form as it is taken, where it is right. -/
+def widen (right : Form → Option Form) (F : Form) : Form :=
   (F.names ++ F.cells : List Stored).foldl (fun F N =>
     let nests : List Stored := sortBy (·.places.headD []) ((F.names ++ F.cells).filter (·.buffer = N.buffer))
     -- the nest as it is now: it may have taken in others
@@ -70,7 +70,7 @@ def widen (T : Cells) (F : Form) : Form :=
       let join (Ns : List Stored) : List Stored := (Ns.filter fun L => L.buffer ≠ N.buffer ∨ L.places ≠ own).map fun L =>
         if L.buffer = N.buffer ∧ L.places = M.places then M.wider own else L
       let G : Form := ⟨cover (join F.names) (join F.cells), join F.cells⟩
-      if M.places ≠ own ∧ G.tells = T then some G else none).getD F) F
+      if M.places ≠ own then right G else none).getD F) F
 
 /-! ### The order of the coordinates of a name -/
 
@@ -260,7 +260,7 @@ end Joined
 /-- **The form with shared loops.** Where the guess is not right, or has no levels, the form with names stays. -/
 def joined : Reader (Sum.elim (fun J : Joined => J.form.tells) Form.says) := .first _ fun T =>
   ((withNames ways).read T).toList.flatMap fun F =>
-    let J := Joined.of (laidOut ways (widen T F)).outline
+    let J := Joined.of (laidOut ways (widen (fun G => if G.tells = T then some G else none) F)).outline
     (if J.Fits then [.inl J] else []) ++ [.inr F]
 
 variable {ways} {T : Cells}
