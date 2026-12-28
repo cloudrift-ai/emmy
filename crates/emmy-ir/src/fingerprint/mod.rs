@@ -62,36 +62,53 @@ impl<'a> Kernel<'a> {
 
 /// The named sizes of `body`: the names it reads, by itself or by a subroutine it reaches, that nothing binds.
 /// In the order of their names, which a key does not go by.
-pub fn named_sizes(body: &Body) -> Vec<Name> {
+///
+/// A size is read as a place: in an index, in an argument of a call, or in an end or the extent of a loop. A name
+/// nothing binds that is read as a value alone is refused. It would be a number of one or more in every run, so a
+/// choice by it would never take its other side, and a product with it would be what no float is held to.
+pub fn named_sizes(body: &Body) -> Result<Vec<Name>> {
     use crate::statement::Statement;
     use std::collections::HashSet;
-    fn read(body: &Body, seen: &mut Vec<usize>, reads: &mut Vec<Name>, bound: &mut HashSet<Name>) {
-        bound.extend(body.defined().iter().copied());
-        bound.extend(body.defined_states().iter().copied());
-        bound.extend(body.axis_names().iter().copied());
+    #[derive(Default)]
+    struct Read {
+        subs: Vec<usize>,
+        places: Vec<Name>,
+        values: Vec<Name>,
+        bound: HashSet<Name>,
+    }
+    fn read(body: &Body, found: &mut Read) {
+        found.bound.extend(body.defined().iter().copied());
+        found.bound.extend(body.defined_states().iter().copied());
+        found.bound.extend(body.axis_names().iter().copied());
         for stmt in body.iter_stmts() {
-            reads.extend(stmt.deps());
-            for expression in stmt.own_expressions() {
-                reads.extend(expression.free_vars());
-            }
+            let reads = |of: &[crate::expr::Expression]| -> Vec<Name> {
+                of.iter().flat_map(|place| place.free_vars()).collect()
+            };
             match &*stmt {
-                // The ends of a loop are read as its statements are.
+                Statement::Load(load) => found.places.extend(reads(&load.index)),
+                Statement::Write(write) => {
+                    found.places.extend(reads(&write.index));
+                    found.values.extend(stmt.deps());
+                }
+                Statement::Recur(recur) => found.places.extend(reads(&recur.args)),
+                // The ends of a loop are places, as its extent is.
                 Statement::Loop(l) => {
-                    reads.extend(l.axis.extent.expression.free_vars());
+                    found.places.extend(l.axis.extent.expression.free_vars());
                     for end in l.range.iter().flat_map(|(first, last)| [first, last]) {
-                        reads.extend(end.free_vars());
+                        found.places.extend(end.free_vars());
                     }
                 }
                 Statement::Call(call) => {
+                    found.places.extend(reads(&call.args));
                     let mut sub = Some(call.target.0.clone());
                     while let Some(held) = sub.take() {
                         let at = std::sync::Arc::as_ptr(&held) as usize;
-                        if seen.contains(&at) {
+                        if found.subs.contains(&at) {
                             break;
                         }
-                        seen.push(at);
-                        bound.extend(held.params());
-                        read(&held.body, seen, reads, bound);
+                        found.subs.push(at);
+                        found.bound.extend(held.params());
+                        read(&held.body, found);
                         sub = held
                             .seed
                             .as_ref()
@@ -99,16 +116,71 @@ pub fn named_sizes(body: &Body) -> Vec<Name> {
                             .cloned();
                     }
                 }
-                _ => {}
+                other => {
+                    found.values.extend(other.deps());
+                    for expression in other.own_expressions() {
+                        found.values.extend(expression.free_vars());
+                    }
+                }
             }
         }
     }
-    let (mut reads, mut bound) = (Vec::new(), HashSet::new());
-    read(body, &mut Vec::new(), &mut reads, &mut bound);
-    reads.retain(|name| !bound.contains(name));
-    reads.sort_by_key(|name| name.to_string());
-    reads.dedup();
-    reads
+    let mut found = Read::default();
+    read(body, &mut found);
+    let unbound = |names: &mut Vec<Name>| {
+        names.retain(|name| !found.bound.contains(name));
+        names.sort_by_key(|name| name.to_string());
+        names.dedup();
+    };
+    let (mut places, mut values) = (
+        std::mem::take(&mut found.places),
+        std::mem::take(&mut found.values),
+    );
+    unbound(&mut places);
+    unbound(&mut values);
+    match values.iter().find(|name| !places.contains(name)) {
+        Some(name) => Err(Error::NotTold(format!(
+            "the fingerprint is not told: a name nothing binds that is read as a value: {name}"
+        ))),
+        None => Ok(places),
+    }
+}
+
+/// The buffers `body` loads and stores, by itself or in a subroutine it reaches, in the order they are met in.
+fn buffers_of(body: &Body) -> Vec<Name> {
+    use crate::statement::Statement;
+    fn read(body: &Body, subs: &mut Vec<usize>, out: &mut Vec<Name>) {
+        for stmt in body.iter_stmts() {
+            let buffer = match &*stmt {
+                Statement::Load(load) => Some(load.input),
+                Statement::Write(write) => Some(write.output),
+                Statement::Call(call) => {
+                    let mut sub = Some(call.target.0.clone());
+                    while let Some(held) = sub.take() {
+                        let at = std::sync::Arc::as_ptr(&held) as usize;
+                        if subs.contains(&at) {
+                            break;
+                        }
+                        subs.push(at);
+                        read(&held.body, subs, out);
+                        sub = held
+                            .seed
+                            .as_ref()
+                            .and_then(crate::body::Seed::value)
+                            .cloned();
+                    }
+                    None
+                }
+                _ => None,
+            };
+            if let Some(buffer) = buffer.filter(|buffer| !out.contains(buffer)) {
+                out.push(buffer);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    read(body, &mut Vec::new(), &mut out);
+    out
 }
 
 /// More named sizes than the table has columns for.
@@ -155,7 +227,7 @@ pub fn or_kept(
 ) -> Result<Fingerprint> {
     let over = |cells| Kernel::of(body, buffers, limit, cells);
     // A run at a large size ends on its kept cells alone.
-    if !named_sizes(body).is_empty() {
+    if !named_sizes(body)?.is_empty() {
         return told(over(Cells::Kept));
     }
     match told(over(Cells::Every)) {
@@ -177,7 +249,8 @@ pub fn alike(
         let each = (bodies.iter()).map(|body| told(Kernel::of(body, buffers, limit, cells)));
         each.collect::<Vec<_>>()
     };
-    if bodies.iter().any(|body| !named_sizes(body).is_empty()) {
+    let sized = |body: &&Body| named_sizes(body).is_ok_and(|sizes| !sizes.is_empty());
+    if bodies.iter().any(sized) {
         return over(Cells::Kept);
     }
     let every = over(Cells::Every);
@@ -242,7 +315,7 @@ pub fn fingerprint(body: &Body, seed: &dyn Fn(Name) -> u64, limit: u64) -> Resul
 /// The fingerprint of `kernel` over the cells it asks for.
 pub fn fingerprint_of(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fingerprint> {
     // Sizes a caller did not place stand in the order of their names, as buffers under `seed` go by theirs.
-    let named = named_sizes(kernel.body);
+    let named = named_sizes(kernel.body)?;
     if kernel.places.is_empty() && !named.is_empty() {
         if named.len() > sizes::PLACES {
             return too_many_sizes();
@@ -298,27 +371,19 @@ pub fn key(body: &Body, limit: u64) -> Result<Fingerprint> {
 
 /// The key of `kernel` over the cells it asks for.
 pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
-    let named = named_sizes(kernel.body);
+    let named = named_sizes(kernel.body)?;
     if kernel.places.is_empty() && !named.is_empty() {
         return key_of_sized(kernel, &named);
     }
     // The labels come from the first run alone: they are part of how a body is written, and one run tells them.
     let first = |seed: &dyn Fn(Name) -> u64| of_run(kernel, seed, kernel.labels_run());
-    // The buffers, as a run names them.
-    let seen = std::cell::RefCell::new(Vec::new());
-    first(&|buffer| {
-        let mut seen = seen.borrow_mut();
-        if !seen.contains(&buffer) {
-            seen.push(buffer);
-        }
-        0
-    })?;
+    // The buffers, as the body names them: a run reads only those its trips and its tests reach.
+    let seen = buffers_of(kernel.body);
     // A buffer that no stored cell depends on is no buffer of the kernel: marking it moves nothing. Under one
     // label for all, `(A - B) * (C - D)` is nought whichever buffer is marked, and all four would look like such
     // buffers. So a buffer that does not move under one label is asked again with the buffers told apart: the
     // ones that moved by what marking them gave, which follows no order, and the others by their place among
-    // themselves.
-    let seen = seen.into_inner();
+    // themselves. It is asked of every run then: a buffer that only another run reads is no dead one.
     // The label a buffer starts under: the type it is declared at and whether the kernel stores it, so two
     // buffers of two types are apart before any run. A buffer with no type declared starts under the one label.
     let stored: Vec<Name> = (kernel.body.writes().iter())
@@ -359,11 +424,11 @@ pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
                 model::mix(702, &[place.map_or(0, |at| at as u64 + 1)])
             }
         };
-        let plain = first(&|other| model::mix(700, &[apart(other), 0]))?;
+        let plain = fingerprint_of(kernel, &|other| model::mix(700, &[apart(other), 0]))?;
         for buffer in &still {
             let marked =
                 |other: Name| model::mix(700, &[apart(other), u64::from(other == *buffer)]);
-            if first(&marked)? != plain {
+            if fingerprint_of(kernel, &marked)? != plain {
                 labels.push((*buffer, start(*buffer)));
             }
         }
@@ -389,7 +454,10 @@ fn key_of_sized(kernel: Kernel, named: &[Name]) -> Result<Fingerprint> {
             places: &places,
             ..kernel
         };
-        labelled.push((of_run(marked, &|_| 0, marked.labels_run())?.key, *size));
+        // A labelling that is refused, as a quotient by a difference of two sizes at one number is, is a label
+        // of its own: the size then ties with the others like it, and their orders are tried.
+        let label = of_run(marked, &|_| 0, marked.labels_run());
+        labelled.push((label.map_or(0, |found| found.key), *size));
     }
     labelled.sort_by_key(|(label, size)| (*label, size.to_string()));
     // The orders: the sizes by their labels, those of one label in every order.
@@ -480,9 +548,8 @@ fn refined(kernel: Kernel, labels: Vec<(Name, u64)>) -> Result<Vec<(Name, u64)>>
 type Labelled = (Fingerprint, Vec<(Name, u64)>);
 
 fn least(kernel: Kernel, depth: usize, labels: Vec<(Name, u64)>) -> Result<Labelled> {
-    let plain = |labels: &[(Name, u64)]| {
-        of_run(kernel, &|buffer| under(labels, buffer), kernel.labels_run())
-    };
+    // What picks among tied buffers is the key itself, over every run, and not one run of it.
+    let plain = |labels: &[(Name, u64)]| fingerprint_of(kernel, &|buffer| under(labels, buffer));
     if depth == 0 {
         return Ok((plain(&labels)?, labels));
     }
@@ -864,6 +931,67 @@ mod tests {
         // A sum over a size.
         let summed = "for i in 0..4:\n  for k in 0..N:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
         assert_ne!(key(summed), key(&summed.replace("0..N", "0..N - 1")));
+    }
+
+    /// A buffer is dead only if marking it moves no run. One that only some runs read, behind a test of a size or
+    /// of a loaded whole number, is a buffer of the kernel: taken for dead it had the label of every other such
+    /// buffer, and the pairs below had one key. Found by the proofs' session on this code.
+    #[test]
+    fn a_buffer_that_only_some_runs_read_is_no_dead_buffer() {
+        let key = |text: &str| key(&parse_body(text).unwrap(), 1_000_000).unwrap().key;
+        let head = "for i in 0..N:\n  a = load A[i]\n  b = load B[i]\n";
+        let chosen = |value: &str| {
+            key(&format!(
+                "{head}  v = N % 2 == 0 ? {value} : 0.0\n  O[i] = v\n"
+            ))
+        };
+        assert_ne!(chosen("a - b"), chosen("a - a"));
+        assert_ne!(chosen("a * b"), chosen("a * a"));
+        let summed = |term: &str| {
+            let text = format!(
+                "z = load Z[0]\nfor k in M..N:\n  a = load A[k]\n  b = load B[k]\n  v = {term}\n  s <- add(s, v) over k\nw = z + s\nO[0] = w\n"
+            );
+            key(&text)
+        };
+        assert_ne!(summed("a - b"), summed("a - a"));
+        // With no size: a loaded whole number that is a multiple of five in one run and not in the next.
+        let loaded = "i32 j = load J[0]\na = load A[0]\nb = load B[0]\n";
+        let by = |difference: &str| {
+            key(&format!(
+                "{loaded}i32 q = (j % 5) // 4\nd = {difference}\nv = d * q\nO[0] = v\n"
+            ))
+        };
+        assert_ne!(by("a - b"), by("a - a"));
+        // Two buffers that tie in one run are told by the others: the key follows no order of their loads.
+        let tied = |first: &str, second: &str| {
+            let text = format!(
+                "for i in 0..N:\n  {first} = load {}[i]\n  {second} = load {}[i]\n  c = N % 2 == 0 ? a : 0.0\n  v = a + b + c\n  O[i] = v\n",
+                first.to_uppercase(),
+                second.to_uppercase()
+            );
+            key(&text)
+        };
+        assert_eq!(tied("a", "b"), tied("b", "a"));
+        // A labelling that is refused is a label of its own, and the kernel is told.
+        key("for i in 0..K:\n  x = load X[i + 100 // (N - M)]\n  O[i] = x\n");
+    }
+
+    /// A name nothing binds is a size where a place reads it. Read as a value alone it is refused: it would be
+    /// one or more in every run, so a choice by it would never take its other side.
+    #[test]
+    fn a_name_nothing_binds_that_is_read_as_a_value_is_refused() {
+        let refused = |text: &str| match key(&parse_body(text).unwrap(), 1_000_000) {
+            Err(Error::NotTold(why)) => why,
+            other => panic!("not refused: {other:?}"),
+        };
+        let chosen = "a = load A[0]\nb = load B[0]\nv = p ? a : b\nO[0] = v\n";
+        assert!(refused(chosen).ends_with("read as a value: p"));
+        let scaled = "x = load X[0]\nv = x * S\nO[0] = v\n";
+        assert!(refused(scaled).ends_with("read as a value: S"));
+        // A size that a place reads may be read as a value too.
+        let mean =
+            "for i in 0..N:\n  x = load X[i]\n  s <- add(s, x) over i\nv = s / N\nO[0] = v\n";
+        assert!(key(&parse_body(mean).unwrap(), 1_000_000).is_ok());
     }
 
     /// A kernel with a named size whose shape the kept cells are not told for is refused by name, and so is one
