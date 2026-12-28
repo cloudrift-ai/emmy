@@ -95,7 +95,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | **Sharing** | | |
 | In what order do a kernel's loops stand? | `axes_exist`, `axes_ordered`, `axes_read_once`; what it shares: `axes_share` | Which coordinates are tied, and an order of the coordinates |
 | Which loop tree of a kernel has the fewest loops, and which of several? | `fewest_one`; what need not be tried: `fewest_swap`; where only tied loops have the same ends: `fewest_tied` | Finitely many nests; the ends and the loads are given |
-| The same, where a nest may stand later than its loads ask? | `legal_one`; what a legal order is: `legal_exactly`; against the level rule: `legal_early`; what need not be tried: `legal_groups`, `legal_swap` | The same |
+| The same, where a nest may stand later than its loads ask? | `legal_one`; what a legal order is: `legal_exactly`; against the level rule: `legal_early`; with the orders of the loops compared before the places: `by_order_one`, `by_order_agrees`; what need not be tried: `legal_groups`, `legal_swap` | The same |
 | When have the digits that several stores want of one axis a common cut? | `cuts_common` | Whole blocks |
 | Does the order in which loops are shared matter? | `merge_one_result`, `relation_two_results` | "The same loop" is read off each loop alone |
 | May these nests share a loop? | `levels_by_depth`, `levels_legal`, `levels_shared`; at one depth `levels_exist`, `levels_between` | Finitely many nests, each kept whole; the trips of each load are compared |
@@ -502,6 +502,10 @@ anything else to decide?".
   other two ways were a search with a budget, and the order of the axes alone.
 - **The fewest loops are taken over every legal order of the nests.** "Yes, fewest over all. Fewest loops over every
   legal order; as early as possible only breaks ties". This replaces the least level as the first rule for a nest.
+  - *Open:* what breaks a tie first, the earliest places (`Best`) or the least order of the loops (`BestByOrder`). The
+    choice is the owner's: "Prove it first. The Lean session proves the exchanged order agrees, then you choose". It is
+    proved. With the order of the loops first, a kernel in which no later place saves a loop keeps the tree it has by
+    the level rule. With the places first, it can get another one with as many loops.
 - **A maximum over a loop starts from the lowest finite number of its type.** "Should we use float max instead of +1e30?
   Just for clarity.", and "we can take inf and say that float32(inf) = float32_max; float16(inf) = float16_max". It was
   put back to the owner as a rule for the start alone, with a conversion that keeps an infinity, and the answer was
@@ -889,8 +893,13 @@ now taken over more: a nest may stand later where that saves a loop.
   a later place saves a loop, the pick stands by it (`legal_early`).
 - **It can still be another tree than that of `Fewest`,** with as many loops. In `U[a]`, `S[h, a] = U[a]`, `T[h, a] =
   S[h, 7 - a]` the nest `S` shares `a` with `U` or `h` with `T`, and no nest gains by a later place. The least order says
-  `h`, and the earliest places say `a`. With the last two comparisons exchanged, the two picks would be one wherever no
-  later place saves a loop. That is an argument and has no proof here.
+  `h`, and the earliest places say `a`.
+- **With the last two comparisons exchanged,** the order of the loops comes before the places. That is one pick too, for
+  the same kernels (`by_order_one`). It is the pick of `Fewest` wherever no later place saves a loop, and in general
+  exactly when it stands by the level rule (`by_order_agrees`). In the kernel above it says `h`. "No later place saves a
+  loop" (`NoGain`) is a test of each order of the loops: the tree of the level rule has the fewest loops of all legal
+  trees with that order, and of those with as many, the fewest if only tied ones were shared. Which of the two picks is
+  written is open: see "Decisions".
 - **What a search tries.** For each nest an order of its loops, and at each depth which nests share. The places follow:
   they are the least that keep together what shares (`legal_groups`). So a nest that shares with none stands where its
   loads put it. Two nests can share only where no way along loads between them passes one that forbids sharing

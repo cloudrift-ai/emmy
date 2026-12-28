@@ -61,12 +61,13 @@ def placings (nests : List Nest) : List (List (List (String × ℕ))) :=
       let up := if l.trip.getD d .eq = .gt ∨ ¬ K.SameLoop d l.reader l.writer then 1 else 0
       ¬ (K.Together (level now) d l.reader l.writer ∧ l.Same d) ∨ level now d l.writer + up ≤ level now d l.reader).map (found ++ [·])
 
-/-- The pick over all legal orders: its loops, those if only tied ones were shared, and each nest with its places. -/
-def overAll (buffers : String) (nests : List Stored) : ℕ × ℕ × List (String × List ℕ) :=
+/-- The pick over all legal orders: its loops, those if only tied ones were shared, and each nest with its places. With `byOrder`
+the orders of the loops are compared before the places. -/
+def overAll (buffers : String) (nests : List Stored) (byOrder := false) : ℕ × ℕ × List (String × List ℕ) :=
   let (nests, all) := allOrders buffers nests
-  let found := all.flatMap fun o => (placings (inOrders nests (·.map range) o)).map fun p =>
-    let levels := nests.zipIdx.map fun (n, i) => (n.1, (p.take (o[i]!.length + 1)).map fun now => now[i]!.2)
-    (toLex (sizes buffers nests (·.map range) o levels), p.map (·.map (·.2)), o.zip levels)
+  let found := all.zipIdx.flatMap fun (o, i) => (placings (inOrders nests (·.map range) o)).map fun p =>
+    let levels := nests.zipIdx.map fun (n, j) => (n.1, (p.take (o[j]!.length + 1)).map fun now => now[j]!.2)
+    (toLex (sizes buffers nests (·.map range) o levels), (if byOrder then [[i]] else []) ++ p.map (·.map (·.2)), o.zip levels)
   let best := found.foldl (init := (toLex (1000, 0), [], [])) fun x y => if y.1 < x.1 ∨ y.1 = x.1 ∧ y.2.1 < x.2.1 then y else x
   ((ofLex best.1).1, (ofLex best.1).2, best.2.2.map fun (o, _, l) => (.ofList o, l))
 
@@ -112,14 +113,15 @@ def free (nests : List String) : ℕ × ℕ × ℕ × List String :=
 -- stands first and alone. The first `#guard` is the pick of `Fewest`, here and below.
 #guard let nests := [("T", "", "a", []), ("B", "h", "", [("T", "")]), ("C", "h", "", [])]
   picked "T B C" nests = (3, 3, 1, ["a", "h", "h"]) ∧
-    overAll "T B C" nests = (2, 3, [("a", [0, 0]), ("h", [1, 0]), ("h", [1, 0])])
+    overAll "T B C" nests = (2, 3, [("a", [0, 0]), ("h", [1, 0]), ("h", [1, 0])]) ∧ overAll "T B C" nests true = overAll "T B C" nests
 -- `S[i, j] = X[i, j]`, `T[i, j] = S[3 - i, j]`: `j` goes outside, and the two share it.
 #guard let nests := [("S", "ij", "", [("X", "ij")]), ("T", "ij", "", [("S", "-j")])]
   picked "X S T" nests = (3, 3, 1, ["ji", "ji"]) ∧ overAll "X S T" nests = (3, 3, [("ji", [0, 0, 0]), ("ji", [0, 1, 0])])
 -- **Two picks with as many loops.** `U[a]`, `S[h, a] = U[a]`, `T[h, a] = S[h, 7 - a]`: `S` can share `a` with `U`, or `h` with `T`.
--- The least order says `h`. The earliest places say `a`, and they are compared first here.
+-- The least order says `h`, and with it first the pick is that of `Fewest`. The earliest places say `a`.
 #guard let nests := [("S", "ha", "", [("U", "a")]), ("T", "ha", "", [("S", "h-")]), ("U", "a", "", [])]
   picked "S T U" nests = (4, 4, 3, ["ha", "ha", "a"]) ∧
+    overAll "S T U" nests true = (4, 4, [("ha", [1, 0, 0]), ("ha", [1, 1, 0]), ("a", [0, 0])]) ∧
     overAll "S T U" nests = (4, 4, [("ah", [0, 1, 0]), ("ha", [1, 0, 0]), ("a", [0, 0])])
 
 /-- The ranges of the decoder layer. A key goes up to the token around it, or a token starts at the key around it. -/
