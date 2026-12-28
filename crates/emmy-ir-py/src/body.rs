@@ -1182,12 +1182,7 @@ pub fn fingerprint(
         true => fingerprint_of(kernel, &by_name),
         false => key_of(kernel),
     };
-    let over = |cells| Kernel {
-        body: &body,
-        buffers: &buffers,
-        limit,
-        cells,
-    };
+    let over = |cells| Kernel::of(&body, &buffers, limit, cells);
     let found = match cells {
         None => or_kept(&body, &buffers, limit, &told),
         Some("every") => told(over(Cells::Every)),

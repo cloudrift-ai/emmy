@@ -334,6 +334,8 @@ pub(crate) struct Run<'a> {
     under: Vec<(Value, bool)>,
     /// The coordinates in digits of each store of a run of the kept cells, by the store's place in memory.
     digits: HashMap<usize, Vec<Digits>>,
+    /// The number each named size of the kernel is in this run.
+    sizes: Vec<(Name, i64)>,
 }
 
 /// The trips a run of the kept cells takes at each end of a range.
@@ -538,6 +540,12 @@ impl<'a> Run<'a> {
             no_side,
             under: Vec::new(),
             digits,
+            sizes: (kernel.places.iter())
+                .map(|(size, place)| {
+                    let (_, row) = super::sizes::RUNS[run as usize % super::sizes::RUNS.len()];
+                    (*size, row[*place])
+                })
+                .collect(),
         };
         let types = Arc::new(value_types(body));
         // A load of a cell the kernel stores reads what the kernel stores there, wherever the store stands. A
@@ -550,7 +558,7 @@ impl<'a> Run<'a> {
         // run, what was stored after. The first pass finds those cells.
         let mut passes = 0;
         loop {
-            run.body(body, &mut Env::new(), &types, None)?;
+            run.body(body, &mut run.sized(), &types, None)?;
             run.ahead.retain(|cell| run.stored.contains_key(cell));
             let settled = (run.stored.iter()).all(|(cell, value)| {
                 run.before
@@ -578,6 +586,16 @@ impl<'a> Run<'a> {
             run.ahead.clear();
             run.called.clear();
         }
+    }
+
+    /// The names a body starts with: each named size at its number in this run. A size is a whole number of the
+    /// input, known as a trip of a loop is, so a test of it is computed and is no choice.
+    fn sized(&self) -> Env {
+        let held = |(size, number): &(Name, i64)| {
+            let typed = Typed::of(Value::whole(*number), Ty::Of(DType::I64));
+            (*size, Slot::Value(typed))
+        };
+        self.sizes.iter().map(held).collect()
     }
 
     fn read(&mut self, env: &Env, name: &Name) -> Result<Typed> {
@@ -1592,12 +1610,11 @@ impl<'a> Run<'a> {
         let types = (self.types.entry(object(sub)))
             .or_insert_with(|| Arc::new(value_types(&sub.body)))
             .clone();
-        let mut env: Env = (sub.params().into_iter().zip(place))
-            .map(|(param, at)| {
-                let at = Typed::of(Value::whole(*at), Ty::Of(DType::I32));
-                (param, Slot::Value(at))
-            })
-            .collect();
+        let mut env = self.sized();
+        for (param, at) in sub.params().into_iter().zip(place) {
+            let at = Typed::of(Value::whole(*at), Ty::Of(DType::I32));
+            env.insert(param, Slot::Value(at));
+        }
         self.body(&sub.body, &mut env, &types, walk)?;
         let value = self.read(&env, &sub.result)?;
         self.called.insert(key, value);

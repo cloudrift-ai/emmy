@@ -13,6 +13,7 @@
 
 mod model;
 mod run;
+mod sizes;
 
 use std::collections::HashMap;
 
@@ -32,6 +33,90 @@ pub struct Kernel<'a> {
     pub buffers: &'a Buffers,
     pub limit: u64,
     pub cells: Cells,
+    /// The place of each named size of the body among them: the column of the table its numbers come from. Empty
+    /// as a caller gives a kernel; the fingerprint and the key place the sizes themselves.
+    pub places: &'a [(Name, usize)],
+}
+
+impl<'a> Kernel<'a> {
+    /// A kernel as a caller asks for it, its sizes not placed yet.
+    pub fn of(body: &'a Body, buffers: &'a Buffers, limit: u64, cells: Cells) -> Kernel<'a> {
+        Kernel {
+            body,
+            buffers,
+            limit,
+            cells,
+            places: &[],
+        }
+    }
+
+    /// The run the labels of buffers and sizes are taken in: the first, or with a named size the first whose
+    /// sizes are large.
+    fn labels_run(&self) -> u64 {
+        match self.places.is_empty() {
+            true => 0,
+            false => sizes::LABELS as u64,
+        }
+    }
+}
+
+/// The named sizes of `body`: the names it reads, by itself or by a subroutine it reaches, that nothing binds.
+/// In the order of their names, which a key does not go by.
+pub fn named_sizes(body: &Body) -> Vec<Name> {
+    use crate::statement::Statement;
+    use std::collections::HashSet;
+    fn read(body: &Body, seen: &mut Vec<usize>, reads: &mut Vec<Name>, bound: &mut HashSet<Name>) {
+        bound.extend(body.defined().iter().copied());
+        bound.extend(body.defined_states().iter().copied());
+        bound.extend(body.axis_names().iter().copied());
+        for stmt in body.iter_stmts() {
+            reads.extend(stmt.deps());
+            for expression in stmt.own_expressions() {
+                reads.extend(expression.free_vars());
+            }
+            match &*stmt {
+                // The ends of a loop are read as its statements are.
+                Statement::Loop(l) => {
+                    reads.extend(l.axis.extent.expression.free_vars());
+                    for end in l.range.iter().flat_map(|(first, last)| [first, last]) {
+                        reads.extend(end.free_vars());
+                    }
+                }
+                Statement::Call(call) => {
+                    let mut sub = Some(call.target.0.clone());
+                    while let Some(held) = sub.take() {
+                        let at = std::sync::Arc::as_ptr(&held) as usize;
+                        if seen.contains(&at) {
+                            break;
+                        }
+                        seen.push(at);
+                        bound.extend(held.params());
+                        read(&held.body, seen, reads, bound);
+                        sub = held
+                            .seed
+                            .as_ref()
+                            .and_then(crate::body::Seed::value)
+                            .cloned();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let (mut reads, mut bound) = (Vec::new(), HashSet::new());
+    read(body, &mut Vec::new(), &mut reads, &mut bound);
+    reads.retain(|name| !bound.contains(name));
+    reads.sort_by_key(|name| name.to_string());
+    reads.dedup();
+    reads
+}
+
+/// More named sizes than the table has columns for.
+fn too_many_sizes<T>() -> Result<T> {
+    Err(Error::NotTold(format!(
+        "the fingerprint is not told: more than {} named sizes",
+        sizes::PLACES
+    )))
 }
 
 /// What a kernel stores, as one number, and how many cells that is.
@@ -68,12 +153,11 @@ pub fn or_kept(
     limit: u64,
     told: &dyn Fn(Kernel) -> Result<Fingerprint>,
 ) -> Result<Fingerprint> {
-    let over = |cells| Kernel {
-        body,
-        buffers,
-        limit,
-        cells,
-    };
+    let over = |cells| Kernel::of(body, buffers, limit, cells);
+    // A run at a large size ends on its kept cells alone.
+    if !named_sizes(body).is_empty() {
+        return told(over(Cells::Kept));
+    }
     match told(over(Cells::Every)) {
         Err(Error::NotTold(why)) if why.ends_with(run::TOO_LONG) => told(over(Cells::Kept)),
         other => other,
@@ -90,16 +174,12 @@ pub fn alike(
     told: &dyn Fn(Kernel) -> Result<Fingerprint>,
 ) -> Vec<Result<Fingerprint>> {
     let over = |cells| {
-        let each = bodies.iter().map(|body| {
-            told(Kernel {
-                body,
-                buffers,
-                limit,
-                cells,
-            })
-        });
+        let each = (bodies.iter()).map(|body| told(Kernel::of(body, buffers, limit, cells)));
         each.collect::<Vec<_>>()
     };
+    if bodies.iter().any(|body| !named_sizes(body).is_empty()) {
+        return over(Cells::Kept);
+    }
     let every = over(Cells::Every);
     let long = |found: &Result<Fingerprint>| matches!(found, Err(Error::NotTold(why)) if why.ends_with(run::TOO_LONG));
     match every.iter().any(long) {
@@ -161,8 +241,25 @@ pub fn fingerprint(body: &Body, seed: &dyn Fn(Name) -> u64, limit: u64) -> Resul
 
 /// The fingerprint of `kernel` over the cells it asks for.
 pub fn fingerprint_of(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fingerprint> {
+    // Sizes a caller did not place stand in the order of their names, as buffers under `seed` go by theirs.
+    let named = named_sizes(kernel.body);
+    if kernel.places.is_empty() && !named.is_empty() {
+        if named.len() > sizes::PLACES {
+            return too_many_sizes();
+        }
+        let places: Vec<(Name, usize)> = named.into_iter().zip(0..).collect();
+        let placed = Kernel {
+            places: &places,
+            ..kernel
+        };
+        return fingerprint_of(placed, seed);
+    }
+    let runs = match kernel.places.is_empty() {
+        true => RUNS,
+        false => sizes::RUNS.len() as u64,
+    };
     let (mut key, mut cells, mut tested) = (0u128, 0, false);
-    for number in 0..RUNS {
+    for number in 0..runs {
         let run = of_run(kernel, seed, number)?;
         let words = [
             key as u64,
@@ -182,8 +279,9 @@ pub fn fingerprint_of(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fing
     Ok(Fingerprint { key, cells, tested })
 }
 
-/// How many runs make a fingerprint. A run answers each test on loaded values one way, so several are taken; no
-/// number of them tells every two kernels apart, and the exact comparison of two bodies is what decides.
+/// How many runs make a fingerprint of a kernel with no named size. A run answers each test on loaded values one
+/// way, so several are taken; no number of them tells every two kernels apart, and the exact comparison of two
+/// bodies is what decides. A kernel with a named size takes the runs of the table of sizes.
 const RUNS: u64 = 3;
 
 /// The fingerprint of `body` that does not follow the names of its buffers: its key.
@@ -200,8 +298,12 @@ pub fn key(body: &Body, limit: u64) -> Result<Fingerprint> {
 
 /// The key of `kernel` over the cells it asks for.
 pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
+    let named = named_sizes(kernel.body);
+    if kernel.places.is_empty() && !named.is_empty() {
+        return key_of_sized(kernel, &named);
+    }
     // The labels come from the first run alone: they are part of how a body is written, and one run tells them.
-    let first = |seed: &dyn Fn(Name) -> u64| of_run(kernel, seed, 0);
+    let first = |seed: &dyn Fn(Name) -> u64| of_run(kernel, seed, kernel.labels_run());
     // The buffers, as a run names them.
     let seen = std::cell::RefCell::new(Vec::new());
     first(&|buffer| {
@@ -270,6 +372,76 @@ pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
     fingerprint_of(kernel, &|buffer| under(&labels, buffer))
 }
 
+/// The key of a kernel with the named sizes `named`. A size is labelled as a buffer is: by the fingerprint with its
+/// number another than the others', all buffers under one label. The sizes take their places in the order of their
+/// labels, and where labels tie, every order of those is tried and the least key is the key: a renaming of the
+/// sizes that keeps the kernel gives the same keys in another order.
+fn key_of_sized(kernel: Kernel, named: &[Name]) -> Result<Fingerprint> {
+    if named.len() > sizes::PLACES {
+        return too_many_sizes();
+    }
+    let mut labelled: Vec<(u128, Name)> = Vec::with_capacity(named.len());
+    for size in named {
+        let places: Vec<(Name, usize)> = (named.iter())
+            .map(|other| (*other, usize::from(other == size)))
+            .collect();
+        let marked = Kernel {
+            places: &places,
+            ..kernel
+        };
+        labelled.push((of_run(marked, &|_| 0, marked.labels_run())?.key, *size));
+    }
+    labelled.sort_by_key(|(label, size)| (*label, size.to_string()));
+    // The orders: the sizes by their labels, those of one label in every order.
+    let mut orders: Vec<Vec<Name>> = vec![Vec::new()];
+    let mut at = 0;
+    while at < labelled.len() {
+        let tied: Vec<Name> = (labelled[at..].iter())
+            .take_while(|(label, _)| *label == labelled[at].0)
+            .map(|(_, size)| *size)
+            .collect();
+        at += tied.len();
+        let mut next = Vec::new();
+        for order in &orders {
+            for turned in every_order(&tied) {
+                next.push(order.iter().copied().chain(turned).collect());
+            }
+        }
+        orders = next;
+    }
+    let mut best: Option<Fingerprint> = None;
+    for order in orders {
+        let places: Vec<(Name, usize)> = order.into_iter().zip(0..).collect();
+        let found = key_of(Kernel {
+            places: &places,
+            ..kernel
+        })?;
+        if best.is_none_or(|best| found.key < best.key) {
+            best = Some(found);
+        }
+    }
+    Ok(best.expect("a kernel with a named size has an order of its sizes"))
+}
+
+/// Every order of `names`.
+fn every_order(names: &[Name]) -> Vec<Vec<Name>> {
+    match names {
+        [] => vec![Vec::new()],
+        _ => (0..names.len())
+            .flat_map(|first| {
+                let rest: Vec<Name> = (names.iter().enumerate())
+                    .filter(|(at, _)| *at != first)
+                    .map(|(_, name)| *name)
+                    .collect();
+                every_order(&rest).into_iter().map(move |mut order| {
+                    order.insert(0, names[first]);
+                    order
+                })
+            })
+            .collect(),
+    }
+}
+
 fn under(labels: &[(Name, u64)], buffer: Name) -> u64 {
     (labels.iter().find(|(held, _)| *held == buffer)).map_or(0, |(_, label)| *label)
 }
@@ -288,7 +460,7 @@ fn refined(kernel: Kernel, labels: Vec<(Name, u64)>) -> Result<Vec<(Name, u64)>>
             let marked = |other: Name| {
                 model::mix(700, &[under(&labels, other), u64::from(other == *buffer)])
             };
-            let found = of_run(kernel, &marked, 0)?;
+            let found = of_run(kernel, &marked, kernel.labels_run())?;
             // The label it had is part of the new one, or a round could give two buffers told apart one label.
             next.push((
                 *buffer,
@@ -308,7 +480,9 @@ fn refined(kernel: Kernel, labels: Vec<(Name, u64)>) -> Result<Vec<(Name, u64)>>
 type Labelled = (Fingerprint, Vec<(Name, u64)>);
 
 fn least(kernel: Kernel, depth: usize, labels: Vec<(Name, u64)>) -> Result<Labelled> {
-    let plain = |labels: &[(Name, u64)]| of_run(kernel, &|buffer| under(labels, buffer), 0);
+    let plain = |labels: &[(Name, u64)]| {
+        of_run(kernel, &|buffer| under(labels, buffer), kernel.labels_run())
+    };
     if depth == 0 {
         return Ok((plain(&labels)?, labels));
     }
@@ -355,12 +529,7 @@ mod tests {
     /// A kernel with no types declared for its buffers.
     fn asked(body: &Body, limit: u64, cells: Cells) -> Kernel<'_> {
         static NONE: std::sync::LazyLock<Buffers> = std::sync::LazyLock::new(Buffers::new);
-        Kernel {
-            body,
-            buffers: &NONE,
-            limit,
-            cells,
-        }
+        Kernel::of(body, &NONE, limit, cells)
     }
 
     fn kept(text: &str) -> Result<Fingerprint> {
@@ -514,14 +683,9 @@ mod tests {
             .map(|name| (Name::from(name), DType::F16))
             .into();
         let key = |body: &Body| {
-            key_of(Kernel {
-                body,
-                buffers: &buffers,
-                limit: 1_000_000,
-                cells: Cells::Every,
-            })
-            .unwrap()
-            .key
+            key_of(Kernel::of(body, &buffers, 1_000_000, Cells::Every))
+                .unwrap()
+                .key
         };
         assert_eq!(key(&plain), key(&written));
     }
@@ -538,19 +702,65 @@ mod tests {
             let buffers: Buffers = [("A", operands), ("B", operands), ("O", DType::F32)]
                 .map(|(name, dtype)| (Name::from(name), dtype))
                 .into();
-            key_of(Kernel {
-                body,
-                buffers: &buffers,
-                limit: 1_000_000,
-                cells: Cells::Every,
-            })
-            .unwrap()
-            .key
+            key_of(Kernel::of(body, &buffers, 1_000_000, Cells::Every))
+                .unwrap()
+                .key
         };
         assert_eq!(key(&plain, DType::F32), key(&widened, DType::F32));
         assert_ne!(key(&plain, DType::F16), key(&widened, DType::F16));
         // The type of a buffer is part of the kernel.
         assert_ne!(key(&plain, DType::F32), key(&plain, DType::F16));
+    }
+
+    /// A kernel with a named size is told at the sizes of the table, by its kept cells. Its key follows no name of
+    /// a size, and tells apart what reads the size another way.
+    #[test]
+    fn a_kernel_with_a_named_size_is_told_and_its_key_follows_no_name() {
+        let key = |text: &str| key(&parse_body(text).unwrap(), 1_000_000).unwrap().key;
+        let copy = "for i in 0..N:\n  x = load X[i]\n  O[i] = x\n";
+        assert_eq!(key(copy), key(&copy.replace('N', "M")));
+        // Read from its other end, and through a clamp that the small sizes do not show.
+        assert_ne!(
+            key(copy),
+            key("for i in 0..N:\n  x = load X[N - 1 - i]\n  O[i] = x\n")
+        );
+        assert_ne!(
+            key(copy),
+            key("for i in 0..N:\n  x = load X[min(i, N - 3)]\n  O[i] = x\n")
+        );
+        assert_ne!(
+            key(copy),
+            key("for i in 0..N:\n  x = load X[min(i, 5)]\n  O[i] = x\n")
+        );
+        // A size that is a number is another kernel.
+        assert_ne!(key(copy), key(&copy.replace('N', "8")));
+        // Two sizes are told by where they stand: their names may be swapped, and one size for both is another.
+        let two = "for i in 0..N:\n  for j in 0..M:\n    x = load X[i, j]\n    O[i, j] = x\n";
+        let swapped = "for i in 0..M:\n  for j in 0..N:\n    x = load X[i, j]\n    O[i, j] = x\n";
+        let square = "for i in 0..N:\n  for j in 0..N:\n    x = load X[i, j]\n    O[i, j] = x\n";
+        assert_eq!(key(two), key(swapped));
+        assert_ne!(key(two), key(square));
+        // The smaller of two sizes is no one of them: each is the larger in some run.
+        let least = "for i in 0..min(N, M):\n  x = load X[i]\n  O[i] = x\n";
+        assert_ne!(key(least), key(&least.replace("min(N, M)", "N")));
+        assert_eq!(key(least), key(&least.replace("min(N, M)", "min(M, N)")));
+        // A sum over a size.
+        let summed = "for i in 0..4:\n  for k in 0..N:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
+        assert_ne!(key(summed), key(&summed.replace("0..N", "0..N - 1")));
+    }
+
+    /// A kernel with a named size whose shape the kept cells are not told for is refused by name, and so is one
+    /// with more sizes than the table has columns.
+    #[test]
+    fn a_named_size_is_refused_where_the_kept_cells_are() {
+        let refused = |text: &str| match key(&parse_body(text).unwrap(), 1_000_000) {
+            Err(Error::NotTold(why)) => why,
+            other => panic!("not refused: {other:?}"),
+        };
+        let halves = "for i in 0..N:\n  x = load X[i]\n  O[i] = x\nfor i in N..2 * N:\n  x = load X[i]\n  O[i] = x\n";
+        assert!(refused(halves).ends_with("a buffer that several statements store"));
+        let many = "for i in 0..A + B + C + D + E + F + G:\n  x = load X[i]\n  O[i] = x\n";
+        assert!(refused(many).ends_with("more than 6 named sizes"));
     }
 
     /// Two kernels are compared over the same cells: where one of them is too long for every cell, both are told
@@ -737,8 +947,6 @@ mod tests {
         assert!(refused(twice).ends_with("a cell stored twice"));
         let scattered = "for i in 0..4:\n  i32 at = load I[i]\n  x = load X[i]\n  O[at] = x\n";
         assert!(refused(scattered).ends_with("a store at a loaded index"));
-        let sized = "for i in 0..N:\n  x = load X[i]\n  O[i] = x\n";
-        assert!(refused(sized).contains("a named size"));
         let long = "for i in 0..4096:\n  x = load X[i]\n  O[i] = x\n";
         let long = parse_body(long).unwrap();
         let every = fingerprint_of(asked(&long, 100, Cells::Every), &by_name);
