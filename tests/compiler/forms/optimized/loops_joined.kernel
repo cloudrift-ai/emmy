@@ -1,7 +1,8 @@
-# Two walks of one range by one thread are one where neither waits on the other and they load a cell in common.
+# Two walks of one range by one thread stay two, also where neither waits on the other and they load a cell in
+# common: joining loops is no step of the optimizer. A pass that writes two such loops is where one is written.
 
 # A row scanned and the same row stored twice over.
-# given
+# given, optimized
 for i in 0..64:
   for k in 0..4096:
     x = load S[i, k]
@@ -11,15 +12,6 @@ for i in 0..64:
     y = load S[i, j]
     v = 2 * y
     W[i, j] = v
-  Y[i] = s
-# optimized
-for i in 0..64:
-  for k in 0..4096:
-    x = load S[i, k]
-    s <- add(s, x) over k
-    C[i, k] = s
-    v = 2 * x
-    W[i, k] = v
   Y[i] = s
 
 # The second reads what the first stores, reads its total, or stores where it stores.

@@ -64,16 +64,10 @@ Tile(axes=(m in 0..4, _lane in 0..32)):
   O[m, _lane] = x
 
 # A sum that is a float, or whose type the body does not say, keeps its products of coordinates.
-# given
+# given, optimized
 for i in 0..4:
   i32 l = load L[i]
   v = l / 4 + 16 * i
-  O[i] = v
-# optimized
-for i in 0..4:
-  i32 l = load L[i]
-  v__e0 = l / 4
-  v = 16 * i + v__e0
   O[i] = v
 # given, optimized
 i32 k = load K[0]

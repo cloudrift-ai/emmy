@@ -76,7 +76,7 @@ for i in 0..8:
     y = load K[j, 0]
     inner <- add(inner, y)
     b = rsqrt(inner)
-    w = a * b
+    w = b * a
     O[i, j] = w
 
 # A combine across threads updates its states in place, so two sums of one value it holds apart stay two.
@@ -148,7 +148,7 @@ Tile(axes=(m in 0..8, c in 0..128), block_threads=128):
     combine_states:
       s = s + s__o
   Smem(name=s_smem, extents=(4))
-  if 0 == lane:
+  if lane == 0:
     f32 s_smem[warp] = s
   Sync
   TreeHalve(bufs=(s_smem), state=(s), state_b=(s__o), length=4, tid_var=warp):
@@ -178,12 +178,12 @@ Tile(axes=(m in 0..9, c in 0..32), block_threads=128):
   init f32 s = 0
   for chunk in 0..64 step 32 unroll=true seed=false:
     f32 previous = s
-    f32 x = load X[m, c + chunk]
+    f32 x = load X[m, chunk + c]
     init f32 `zero` = 0
     f32 s <- add(`zero`, x) over chunk
     WarpShuffle(state=(s), state_b=(s__o), length=32, prefix=true):
       combine_states:
         s = s + s__o
     f32 s <- add(s, previous)
-    f32 O[m, c + chunk] = s
+    f32 O[m, chunk + c] = s
     WarpBroadcast(state=(s), length=32)

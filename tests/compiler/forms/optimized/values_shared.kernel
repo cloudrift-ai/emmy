@@ -14,12 +14,12 @@ a = exp(left)
 b = exp(right)
 out[0] = b
 # optimized
-let other_zero = 0
-right = select:
+let `zero` = 0
+left = select:
   x when p
-  other_zero when 1
-b = exp(right)
-out[0] = b
+  `zero` when 1
+a = exp(left)
+out[0] = a
 
 # A load repeated ahead of a loop, whose name only the loop reads.
 # given
@@ -27,9 +27,12 @@ in0 = load const[0]
 in1 = load const[0]
 for a in 0..4:
   v = add(in0, in1)
+  out[a] = v
 # optimized
 in0 = load const[0]
-v = 2 * in0
+v = in0 + in0
+for a in 0..4:
+  out[a] = v
 
 # A load of several lanes gives every lane of the one it repeats.
 # given
@@ -38,8 +41,8 @@ y0, y1 = load X[0]
 sum = add(y0, y1)
 out[0] = sum
 # optimized
-y0, y1 = load X[0]
-sum = y0 + y1
+x0, x1 = load X[0]
+sum = x0 + x1
 out[0] = sum
 
 # A value each of two cells of a tile computes.
@@ -54,7 +57,7 @@ Tile(axes=(m in 0..4, n in 0..8)):
 # optimized
 Tile(axes=(m in 0..4, n in 0..8)):
   x0 = load X[m]
-  y0 = 2.0 * x0
+  y0 = x0 * 2.0
   O[m, 2 * n] = y0
   O[m, 2 * n + 1] = y0
 
@@ -70,7 +73,7 @@ y2 = multiply(x2, 2.0)
 P[0] = y2
 # optimized
 x = load X[0]
-y = 2.0 * x
+y = x * 2.0
 O[0] = y
 Sync
 P[0] = y
@@ -108,7 +111,7 @@ if p:
   new[0] = after
 
 # A store on either side of a branch holds the read of the cell behind it.
-# given
+# given, optimized
 if predicate:
   x[0] = replacement
   value = load x[0]
@@ -116,15 +119,7 @@ if predicate:
 else:
   value = load x[0]
   out[0] = value
-# optimized
-if predicate:
-  x[0] = replacement
-  value = load x[0]
-  out[0] = value
-else:
-  value_1 = load x[0]
-  out[0] = value_1
-# given
+# given, optimized
 if predicate:
   value = load x[0]
   out[0] = value
@@ -132,17 +127,9 @@ else:
   x[0] = replacement
   value = load x[0]
   out[0] = value
-# optimized
-if predicate:
-  value = load x[0]
-  out[0] = value
-else:
-  x[0] = replacement
-  value_1 = load x[0]
-  out[0] = value_1
 
 # A test inside a loop reads the coordinate the loop binds, not the name around it.
-# given
+# given, optimized
 a = select:
   x when k
   y when 1
@@ -152,16 +139,6 @@ for k in 0..4:
     x when k
     y when 1
   out[k] = b
-# optimized
-a = select:
-  x when k
-  y when 1
-first[0] = a
-for k_1 in 0..4:
-  b = select:
-    x when k_1
-    y when 1
-  out[k_1] = b
 
 # A name bound again is another value, and what read the first keeps the first.
 # given
@@ -177,18 +154,18 @@ first[0] = value
 value_1 = load y[0]
 out[0] = value
 last[0] = value_1
-# given
+# given, optimized
 value = exp(value)
 value = exp(value)
-# optimized
-value = exp(value)
-value_1 = exp(value)
+out[0] = value
 
 # A copy at a type is a conversion.
 # given
 f32 wide = copy(narrow)
+out[0] = wide
 # optimized
 f32 wide = narrow
+out[0] = wide
 
 # A staged load assigns the registers another load declared.
 # given, optimized

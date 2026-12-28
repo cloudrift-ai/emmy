@@ -356,13 +356,24 @@ left empty goes with it.
 change of what the kernel stores to, so two loads of a stored buffer on either side of it became one; and a loop's
 own axis was not taken as another value than a name of the same spelling around the loop.
 
-Against the stored cases now: 28 comparisons differ, none of them a wrong value. 21 are names or the order of
-operands alone: of two equal values the old optimizer kept the later name, and it wrote operands in one order. The
-other 7 are things the old one did and this one does not: two branches under one test made one; a test that is a
-number resolved (`if 1:`); a quotient given a statement of its own; two loops joined; a value moved out under a new
-name where two sibling loops bind one name; a name bound twice shared under a new name; and a body with no store
-that vanishes here, since nothing reads it. The stored cases are unchanged and their replay stays red until they
-are rewritten to what was decided.
+**Three more steps, by his later answer** ("Decided tests, one condition per test, and a fresh name where a name
+repeats"): a condition whose test is a number is the side it takes; two conditions under one test that stand next
+to each other, with no other side, are one where the first changes nothing the test reads; and a name that plain
+computations bind more than once is given a number at each later binding (`x_1`), so that its value can be shared
+or moved. A value that stayed where it was written gets its name back wherever that says the same, and one that
+left its loop keeps the number. The steps are taken until a round changes nothing. A staged load is no plain
+computation: it fills the registers that the load ahead of it declared.
+
+**The stored cases are rewritten to what was decided, each change read:** 19 groups in five files. Operands keep the
+order written, of two equal values the earlier name stays, the quotient keeps its place in the sum, the two loops of
+`loops_joined.kernel` stay two and its heading says so, and three fragments that stored nothing got a store. The
+replay holds all but two comparisons.
+
+**Left red, to put to the owner:** two cases of `values_moved.kernel` in which a whole loop, or a whole branch,
+that computes a sum is moved out of the loop around it. This build moves plain computations alone. A sum over a
+loop is a value by his own rule, so it reads as covered by "move", but it needs its own conditions: the block
+stores nothing, seeds what it folds, and nothing else in the loop updates that. The two expectations are as they
+were.
 
 ## Built: the loops of a store and of a sum, checked on the way back
 
@@ -484,7 +495,8 @@ runner"):**
   chains comes first, and whether a sum multiplied at each step is a state. The reader of states here takes the
   smallest seed first and the proof the most steps; the two are not to be reconciled until he has said.
 
-**Relayed after, and waiting for his word here:**
+**Decided after, confirmed by him here ("Yes, optimizer steps. Confirm all three; add the three optimizer steps,
+then rewrite the stored cases, each reviewed"):**
 
 - **The roll's two choices: "Seed first, a state. Roll from the seed forward, as the reader on main does; s = s/2 + x
   is a state".** Two chains that overlap roll from the smallest seed, which is the order the reader of states here

@@ -85,26 +85,7 @@ impl Once {
 
     /// `stmt` with each name it reads that stood for a statement that went replaced by the name that holds its value.
     fn reading(&self, stmt: &Arc<Statement>) -> Arc<Statement> {
-        if self.instead.is_empty() {
-            return stmt.clone();
-        }
-        let rename = |roles: Roles, name: Name| match roles.contains_any(READING)
-            && !roles.contains_any(DEFINING)
-        {
-            true => self.instead.get(&name).copied(),
-            false => None,
-        };
-        let sigma: HashMap<Name, Expression> = (self.instead.iter())
-            .map(|(gone, held)| (*gone, Expression::var(held)))
-            .collect();
-        Statement::rewrite(
-            stmt,
-            &Rewrite {
-                rename: &rename,
-                sigma: &sigma,
-                axis_fn: None,
-            },
-        )
+        reading_by(stmt, &self.instead)
     }
 
     fn scope(&mut self, body: &Body) -> Body {
@@ -171,10 +152,12 @@ impl Once {
     /// What `stmt` computes, where it is a value that can be computed once: a load, an assignment, a constant or
     /// a choice, whose names are bound nowhere else in the kernel.
     fn key(&self, stmt: &Arc<Statement>, names: &[Name]) -> Option<Key> {
+        if !plain(stmt) {
+            return None;
+        }
         let read: Vec<Name> = match &**stmt {
             Statement::Load(load) => stmt.deps().into_iter().chain([load.input]).collect(),
-            Statement::Assign(_) | Statement::Let(_) | Statement::Select(_) => stmt.deps(),
-            _ => return None,
+            _ => stmt.deps(),
         };
         if names.is_empty() || names.iter().any(|name| self.bound.get(name) != Some(&1)) {
             return None;
@@ -226,16 +209,24 @@ fn reads(stmt: &Statement) -> Vec<Name> {
     for expression in stmt.own_expressions() {
         read.extend(expression.free_vars());
     }
+    // A staged load fills the registers that a load ahead of it declared under its names.
+    if let Statement::Load(load) = stmt
+        && !load.carried.as_str().is_empty()
+    {
+        read.extend(load.names.iter().copied());
+    }
     read
 }
 
 /// Whether `stmt` is a plain computation: a load, an assignment, a constant or a choice. It has no effect, so it
 /// may go where nothing reads it, and it may stand ahead of a loop that repeats it.
 fn plain(stmt: &Statement) -> bool {
-    matches!(
-        stmt,
-        Statement::Load(_) | Statement::Assign(_) | Statement::Let(_) | Statement::Select(_)
-    )
+    match stmt {
+        // A staged load is tied to the load that declared its registers.
+        Statement::Load(load) => load.carried.as_str().is_empty(),
+        Statement::Assign(_) | Statement::Let(_) | Statement::Select(_) => true,
+        _ => false,
+    }
 }
 
 /// `body` with each value moved out of the loop that repeats it.
@@ -245,11 +236,16 @@ fn plain(stmt: &Statement) -> bool {
 /// loop around that one the same way. Its names are bound nowhere else in the kernel, so they mean the same where
 /// they stand now. A load leaves only a loop that takes a trip for sure: where the loop takes none, the load may
 /// read where no value is.
-pub(crate) fn moved_out(body: &Body) -> Body {
+pub(crate) fn moved_out(body: &Body) -> (Body, HashSet<Name>) {
     let mut bound: HashMap<Name, usize> = HashMap::new();
     let mut stored: HashSet<Name> = HashSet::new();
     counted(body, &mut bound, &mut stored);
-    fn scope(body: &Body, bound: &HashMap<Name, usize>, kernel_stores: &HashSet<Name>) -> Body {
+    fn scope(
+        body: &Body,
+        bound: &HashMap<Name, usize>,
+        kernel_stores: &HashSet<Name>,
+        moved: &mut HashSet<Name>,
+    ) -> Body {
         let mut out = Vec::with_capacity(body.len());
         for stmt in body.stmts() {
             let nested = stmt.nested();
@@ -258,7 +254,7 @@ pub(crate) fn moved_out(body: &Body) -> Body {
                 continue;
             }
             let inner: Vec<Body> = (nested.iter())
-                .map(|inner| scope(inner, bound, kernel_stores))
+                .map(|inner| scope(inner, bound, kernel_stores, moved))
                 .collect();
             let Statement::Loop(l) = &**stmt else {
                 out.push(with_bodies(stmt, inner));
@@ -299,6 +295,7 @@ pub(crate) fn moved_out(body: &Body) -> Body {
                     true => {
                         for name in &names {
                             binds.remove(name);
+                            moved.insert(*name);
                         }
                         out.push(candidate.clone());
                     }
@@ -309,7 +306,9 @@ pub(crate) fn moved_out(body: &Body) -> Body {
         }
         body.rebuilt(out)
     }
-    scope(body, &bound, &stored)
+    let mut moved = HashSet::new();
+    let out = scope(body, &bound, &stored, &mut moved);
+    (out, moved)
 }
 
 /// `body` without the values nothing reads.
@@ -359,6 +358,270 @@ pub(crate) fn unread_dropped(body: &Body) -> Body {
         }
         body = next;
     }
+}
+
+/// `stmt` with each name it reads that `by` holds replaced by what `by` gives. A name it binds stays.
+fn reading_by(stmt: &Arc<Statement>, by: &HashMap<Name, Name>) -> Arc<Statement> {
+    if by.is_empty() {
+        return stmt.clone();
+    }
+    let rename = |roles: Roles, name: Name| match roles.contains_any(READING)
+        && !roles.contains_any(DEFINING)
+    {
+        true => by.get(&name).copied(),
+        false => None,
+    };
+    let sigma: HashMap<Name, Expression> = (by.iter())
+        .map(|(from, to)| (*from, Expression::var(to)))
+        .collect();
+    Statement::rewrite(
+        stmt,
+        &Rewrite {
+            rename: &rename,
+            sigma: &sigma,
+            axis_fn: None,
+        },
+    )
+}
+
+/// Every name `body` holds, at any depth: bound, read, an axis or a buffer.
+fn every_name(body: &Body, out: &mut HashSet<Name>) {
+    for stmt in body.stmts() {
+        out.extend(stmt.defines());
+        out.extend(stmt.updates());
+        out.extend(reads(stmt));
+        out.extend(stmt.binds_axes());
+        out.extend(stmt.external_reads());
+        out.extend(stmt.external_writes());
+        out.extend(stmt.local_decls());
+        for inner in stmt.nested() {
+            every_name(&inner, out);
+        }
+    }
+}
+
+/// `body` with a fresh name where a name repeats, and each fresh name with the one it stands for.
+///
+/// A name that plain computations bind more than once is as many values. The first keeps the name and each later
+/// one takes a number (`x_1`), with the statements that read it. So every such value has a name of its own, and
+/// one that is equal to another, or that a loop repeats, is not held back by its name. [`restored`] gives a value
+/// its name back wherever that says the same.
+pub(crate) fn fresh_names(body: &Body) -> (Body, HashMap<Name, Name>) {
+    // How often plain computations bind each name, and the names anything else binds, updates or walks.
+    fn bindings(body: &Body, plain_ones: &mut HashMap<Name, usize>, others: &mut HashSet<Name>) {
+        for stmt in body.stmts() {
+            match plain(stmt) {
+                true => stmt
+                    .defines()
+                    .into_iter()
+                    .for_each(|name| *plain_ones.entry(name).or_default() += 1),
+                false => others.extend(stmt.defines()),
+            }
+            others.extend(stmt.updates());
+            others.extend(stmt.binds_axes());
+            for inner in stmt.nested() {
+                bindings(&inner, plain_ones, others);
+            }
+        }
+    }
+    let (mut plain_ones, mut others) = (HashMap::new(), HashSet::new());
+    bindings(body, &mut plain_ones, &mut others);
+    let repeated: HashSet<Name> = (plain_ones.into_iter())
+        .filter(|(name, count)| *count > 1 && !others.contains(name))
+        .map(|(name, _)| name)
+        .collect();
+    if repeated.is_empty() {
+        return (body.clone(), HashMap::new());
+    }
+    struct Fresh {
+        repeated: HashSet<Name>,
+        taken: HashSet<Name>,
+        met: HashSet<Name>,
+        /// The name that reads of a repeated name mean where the walk stands.
+        now: HashMap<Name, Name>,
+        stands_for: HashMap<Name, Name>,
+    }
+    impl Fresh {
+        fn scope(&mut self, body: &Body) -> Body {
+            let mut out = Vec::with_capacity(body.len());
+            for stmt in body.stmts() {
+                let nested = stmt.nested();
+                let mut stmt = reading_by(stmt, &self.now);
+                if !nested.is_empty() {
+                    let around = self.now.clone();
+                    let bodies = (nested.iter())
+                        .map(|inner| {
+                            let inner = self.scope(inner);
+                            self.now = around.clone();
+                            inner
+                        })
+                        .collect();
+                    out.push(with_bodies(&stmt, bodies));
+                    continue;
+                }
+                for name in stmt.defines() {
+                    if !self.repeated.contains(&name) {
+                        continue;
+                    }
+                    if self.met.insert(name) {
+                        self.now.remove(&name);
+                        continue;
+                    }
+                    let fresh = (1..)
+                        .map(|number| Name::new(&format!("{name}_{number}")))
+                        .find(|fresh| !self.taken.contains(fresh))
+                        .expect("a fresh name");
+                    self.taken.insert(fresh);
+                    let binds = |roles: Roles, held: Name| {
+                        (roles.contains_any(DEFINING) && held == name).then_some(fresh)
+                    };
+                    stmt = Statement::rewrite(
+                        &stmt,
+                        &Rewrite {
+                            rename: &binds,
+                            sigma: &HashMap::new(),
+                            axis_fn: None,
+                        },
+                    );
+                    self.now.insert(name, fresh);
+                    self.stands_for.insert(fresh, name);
+                }
+                out.push(stmt);
+            }
+            body.rebuilt(out)
+        }
+    }
+    let mut taken = HashSet::new();
+    every_name(body, &mut taken);
+    let mut fresh = Fresh {
+        repeated,
+        taken,
+        met: HashSet::new(),
+        now: HashMap::new(),
+        stands_for: HashMap::new(),
+    };
+    let out = fresh.scope(body);
+    (out, fresh.stands_for)
+}
+
+/// `body` with each fresh name of `stands_for` given back the name it stands for, wherever that says the same: where
+/// no statement behind its binding, in the scope the binding stands in, reads or binds that name.
+pub(crate) fn restored(body: &Body, stands_for: &HashMap<Name, Name>) -> Body {
+    if stands_for.is_empty() {
+        return body.clone();
+    }
+    fn meets(stmt: &Arc<Statement>, name: Name) -> bool {
+        reads(stmt).contains(&name)
+            || stmt.defines().contains(&name)
+            || stmt.updates().contains(&name)
+            || stmt.binds_axes().contains(&name)
+            || stmt
+                .nested()
+                .iter()
+                .any(|inner| inner.stmts().iter().any(|stmt| meets(stmt, name)))
+    }
+    let mut stmts: Vec<Arc<Statement>> = (body.stmts().iter())
+        .map(|stmt| {
+            let nested = stmt.nested();
+            match nested.is_empty() {
+                true => stmt.clone(),
+                false => with_bodies(
+                    stmt,
+                    nested
+                        .iter()
+                        .map(|inner| restored(inner, stands_for))
+                        .collect(),
+                ),
+            }
+        })
+        .collect();
+    for at in 0..stmts.len() {
+        for fresh in stmts[at].defines() {
+            let Some(name) = stands_for.get(&fresh) else {
+                continue;
+            };
+            if stmts[at + 1..].iter().any(|behind| meets(behind, *name)) {
+                continue;
+            }
+            let back = HashMap::from([(fresh, *name)]);
+            for stmt in &mut stmts[at..] {
+                *stmt = Statement::rename(stmt, &back);
+            }
+        }
+    }
+    body.rebuilt(stmts)
+}
+
+/// `body` with each condition its test decides replaced by the side it takes, and with two conditions under one
+/// test that stand next to each other made one, in their order.
+///
+/// A test that is a number has one side left. Two conditions next to each other are one where they have the same
+/// test and no other side, and the first changes nothing the test reads. The names of a side stand in the scope
+/// around it afterwards, so a side is taken out only where nothing behind it reads one of them.
+pub(crate) fn conditions(body: &Body) -> Body {
+    fn reads_deep(stmt: &Arc<Statement>, out: &mut HashSet<Name>) {
+        out.extend(reads(stmt));
+        for inner in stmt.nested() {
+            inner.stmts().iter().for_each(|stmt| reads_deep(stmt, out));
+        }
+    }
+    fn bound_deep(body: &Body) -> HashSet<Name> {
+        let (mut bound, mut stored) = (HashMap::new(), HashSet::new());
+        counted(body, &mut bound, &mut stored);
+        bound.into_keys().collect()
+    }
+    let stmts: Vec<Arc<Statement>> = (body.stmts().iter())
+        .map(|stmt| {
+            let nested = stmt.nested();
+            match nested.is_empty() {
+                true => stmt.clone(),
+                false => with_bodies(stmt, nested.iter().map(conditions).collect()),
+            }
+        })
+        .collect();
+    let mut out: Vec<Arc<Statement>> = Vec::with_capacity(stmts.len());
+    for (at, stmt) in stmts.iter().enumerate() {
+        let Statement::Cond(cond) = &**stmt else {
+            out.push(stmt.clone());
+            continue;
+        };
+        if let Some(decided) = cond.cond.literal_value() {
+            let taken = if decided.truthy() {
+                &cond.body
+            } else {
+                &cond.else_body
+            };
+            let mut behind = HashSet::new();
+            stmts[at + 1..]
+                .iter()
+                .for_each(|stmt| reads_deep(stmt, &mut behind));
+            if bound_deep(taken).is_disjoint(&behind) {
+                out.extend(taken.stmts().iter().cloned());
+                continue;
+            }
+        }
+        if let Some(Statement::Cond(ahead)) = out.last().map(|ahead| &**ahead)
+            && ahead.cond == cond.cond
+            && ahead.else_body.is_empty()
+            && cond.else_body.is_empty()
+        {
+            let bound = bound_deep(&ahead.body);
+            let mut read = HashSet::new();
+            cond.body
+                .stmts()
+                .iter()
+                .for_each(|stmt| reads_deep(stmt, &mut read));
+            let test: HashSet<Name> = cond.cond.free_vars().into_iter().collect();
+            if bound.is_disjoint(&read) && bound.is_disjoint(&test) {
+                let joined = ahead.body.concat(cond.body.stmts());
+                let ahead = out.pop().expect("a condition ahead");
+                out.push(with_bodies(&ahead, vec![joined, Body::empty()]));
+                continue;
+            }
+        }
+        out.push(stmt.clone());
+    }
+    body.rebuilt(out)
 }
 
 #[cfg(test)]
@@ -418,5 +681,37 @@ mod tests {
         // A statement with an effect never goes, and a loop left empty does.
         let unread = "x = load X[0]\nfor k in 0..4:\n  y = exp(x)\nO[0] = x";
         assert_eq!(optimized(unread), "x = load X[0]\nO[0] = x");
+    }
+
+    /// A decided test is the side it takes, two conditions under one test are one, and a name that repeats takes a
+    /// number where it would hold a value back.
+    #[test]
+    fn decided_tests_one_condition_per_test_and_a_fresh_name() {
+        let decided = "x = load A[0]\nif 1:\n  O[0] = x\nif 0:\n  O[1] = x\nelse:\n  O[2] = x";
+        assert_eq!(optimized(decided), "x = load A[0]\nO[0] = x\nO[2] = x");
+        let twice = "if i < n:\n  x = load A[i]\n  O[i] = x\nif i < n:\n  y = load A[i + 1]\n  O[i + 1] = y";
+        assert_eq!(
+            optimized(twice),
+            "if i < n:\n  x = load A[i]\n  O[i] = x\n  y = load A[i + 1]\n  O[i + 1] = y"
+        );
+        // Another side, and another test, keep two conditions apart.
+        let sided = "if p:\n  O[0] = a\nelse:\n  O[1] = a\nif p:\n  O[2] = a";
+        assert_eq!(optimized(sided), sided);
+        // Two loops that bind one name: both values leave, and the later takes a number.
+        let siblings = "for k in 0..16:\n  x = load X[0]\n  O[k] = x\nfor k in 0..16:\n  x = load Y[0]\n  P[k] = x";
+        assert_eq!(
+            optimized(siblings),
+            "x = load X[0]\nfor k in 0..16:\n  O[k] = x\nx_1 = load Y[0]\nfor k in 0..16:\n  P[k] = x_1"
+        );
+        // A name bound again is another value: what read the first keeps the first, and a later copy of the first
+        // is the first.
+        let again = "v = load X[0]\nA[0] = v\nc = load X[0]\nv = load Y[0]\nB[0] = c\nC[0] = v";
+        assert_eq!(
+            optimized(again),
+            "v = load X[0]\nA[0] = v\nv_1 = load Y[0]\nB[0] = v\nC[0] = v_1"
+        );
+        // Where nothing reads the first behind it, the later binding keeps the name it was written with.
+        let branches = "if p:\n  v = load X[0]\n  O[0] = v\nelse:\n  v = load Y[0]\n  O[0] = v";
+        assert_eq!(optimized(branches), branches);
     }
 }

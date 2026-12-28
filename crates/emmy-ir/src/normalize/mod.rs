@@ -89,13 +89,29 @@ pub fn stored_values_in_place(_body: &Body) -> Result<Body> {
 /// `body`, a Kernel IR body, optimized ([`once`]). It is small and exact: every expression is simplified, each value
 /// is computed once, a value is moved out of the loop that repeats it, and a value nothing reads is dropped. Two
 /// computations are one value where they are the same statement on the same values with nothing between them that
-/// could change what they read, compared in the written order. Nothing is joined and no operands are reordered.
+/// could change what they read, compared in the written order. A condition its test decides is the side it takes,
+/// two conditions under one test that stand next to each other are one, and a name that repeats takes a number
+/// where it would keep a value from being shared or moved. No loops are joined and no operands are reordered.
 pub fn optimize_body(body: &Body) -> Result<Body> {
-    let once = once::each_value_once(&simplify_body(body)?);
-    // A value that left its loop may stand beside one it equals, and what read two names reads one.
-    let moved = once::moved_out(&once);
-    let once = once::each_value_once(&simplify_body(&moved)?);
-    Ok(once::unread_dropped(&once))
+    // The steps feed each other: a value that left its loop may stand beside one it equals, a value that went may
+    // leave a condition its test decides. So they are taken until a round changes nothing.
+    let mut held = body.clone();
+    for _ in 0..8 {
+        let (named, stands_for) = once::fresh_names(&simplify_body(&held)?);
+        let shared = once::each_value_once(&once::conditions(&named));
+        let (moved, left) = once::moved_out(&shared);
+        let shared = once::each_value_once(&simplify_body(&moved)?);
+        // A value that left its loop keeps the number it took: two loops that bound one name stand side by side.
+        let stands_for = (stands_for.into_iter())
+            .filter(|(fresh, _)| !left.contains(fresh))
+            .collect();
+        let next = once::restored(&once::unread_dropped(&shared), &stands_for);
+        if next == held {
+            break;
+        }
+        held = next;
+    }
+    Ok(held)
 }
 
 /// `body` with each subroutine call expanded.

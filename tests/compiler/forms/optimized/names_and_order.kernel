@@ -16,12 +16,12 @@ Tile(axes=(m in 0..4, _lane in 0..32)):
   for k in 0..16:
     zeta = load T[m, k]
     alpha = load U[m, k]
-    prod = alpha * zeta
-    out = _scale * prod
+    prod = zeta * alpha
+    out = prod * _scale
     O[m, k] = out
 
 # A sum written in two scopes stays in the two.
-# given
+# given, optimized
 for i in 0..8:
   a = load A[i]
   b = load B[i]
@@ -29,15 +29,6 @@ for i in 0..8:
   for j in 0..4:
     c = load C[i, j]
     s = t + c
-    O[i, j] = s
-# optimized
-for i in 0..8:
-  a = load A[i]
-  b = load B[i]
-  t = a + b
-  for j in 0..4:
-    c = load C[i, j]
-    s = c + t
     O[i, j] = s
 
 # A test keeps its spelling: spelled another way it is other code under a measured schedule.
@@ -63,13 +54,15 @@ Tile(axes=(m in 0..4)):
 # optimized
 Tile(axes=(m in 0..4)):
   x = load X[m]
+  for k in 0..16:
+    t = load T[m, k]
+    u = x * t
+    O[m, k] = u
   x_1 = load Y[m]
   for k in 0..16:
     t = load T[m, k]
-    u = t * x
-    O[m, k] = u
-    u_1 = t + x_1
-    P[m, k] = u_1
+    u = x_1 + t
+    P[m, k] = u
 
 # A fragment is storage: the statements that fill it, update it and read it name it alike, in whatever scope.
 # given, optimized
