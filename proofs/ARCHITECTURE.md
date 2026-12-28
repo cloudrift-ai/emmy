@@ -43,7 +43,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Are two kernels with one fingerprint the same, up to the names of their buffers? | `kernels_same`: yes, where the walk matches them. No fingerprint is trusted for it | Both have a nested form, and the second is well-formed |
 | Does the walk find every such match? | `walk_complete`: yes, whatever fingerprint guides it | The loops of both are in one form, whatever the names are |
 | Does a lookup by fingerprint, then walk, find a stored kernel? | `lookup_right`: exactly where the same one is stored; `key_same`: the fingerprint of a few trips is a key | The same |
-| What names a kernel? | `enter_right`: its fingerprint with an exact hash of the stored body; one key for a kernel in one store | The same, and an exact hash that is one for one body only |
+| What names a kernel? | `enter_right`: an exact hash of its stored body. The fingerprint finds the candidates; one key for a kernel in one store | The same, and an exact hash that is one for one body only |
 | Have kernels with several types one fingerprint? | `Typed.same_fingerprint`: yes. That a conversion does nothing where it can do nothing, and that a minus and a maximum go through a widening: `facts` | The loops have run. The other way is not proved |
 | What do the types keep apart? | `kept_apart`: a rounding, and one sum at two types | Nothing more |
 | May a sum of literals be rounded? | `rounded_sums`: no, or all values are one | A sum has no order |
@@ -51,6 +51,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Is a minimum a maximum? | `least_laws`: yes, `-max(-x, -y)`, with all the laws | A float type |
 | What is a product over a loop? | `trips`: a product with a factor for each trip, in any order. A factor that is the same on each trip is a power, and in a sum a multiple | Nothing more |
 | What does a load of a stored cell read? | `demand`: the stored value, and for a cell on a cycle, or one that leads to a cycle, what its place in the order says. Then `one_table`: no order is left. `passed_on`: loaded back or passed on, the same cells | That a mark is of a store that stands ahead: argued |
+| Does a body that runs in its written order compute its table? | `any_order`, `run_solves`: yes, where every load stands behind the store of its cell. Every such order gives one table | No cell is stored twice. A cell that is loaded ahead of its store is not covered |
 | Are these two bodies one? | `written_once`: yes, where they are written from one table alone. The writer that is built keeps the loops of a body, and can give two; the walk is right for bodies with names: `named_right` | One reader for both |
 | And under other names? | `one_text`: one text, where each is written after a renaming with the least writing | All that is written is a function of the table, the tree too |
 | Does a written body do what its kernel does? | `checked`: yes, where the two have one hash at each cell | Every trip runs, no two values collide, and the numbers are not those that guided the writer |
@@ -381,9 +382,9 @@ The owner may undo any of the last two kinds. A choice that one entry replaced s
     goldens first". So `Alike` is not widened by what the fingerprint knows. "What a yes covers" says what the graph has
     to carry. There is one exception, that a multiple goes through a sum and a product. It is kept until the writer
     always takes the multiple out, under the one numbering of the buffers *(the exception: decided for the owner)*.
-  - *What names a kernel.* "Key with an exact hash of the stored body." So a key is the fingerprint together with that
-    hash. A kernel that is the same as a stored one gets the key of the stored one. A key then depends on what is
-    stored, and "Two kernels compared by a walk" says what that means for two stores.
+  - *What names a kernel.* "Key with an exact hash of the stored body." And later: "the key is the body's exact hash,
+    fingerprint only for lookup". A kernel that is the same as a stored one gets the key of the stored one. A key then
+    depends on what is stored, and "Two kernels compared by a walk" says what that means for two stores.
   - *A written body is always checked, on a sample of its cells.* "Yes, always check. The writer may guess; a body whose
     fingerprint differs is refused". The kernel is then compiled as it came. How much a check runs was asked later: "a
     sampled check". So every compile checks a sample of the cells, and the suite and the nightly run check every cell
@@ -1374,9 +1375,10 @@ to be one for kernels that are the same. A fingerprint whose loads read no name 
 its arguments. A shared fingerprint never decides that. Two sums over 12 trips that differ at the trips 5 to 7 have
 one fingerprint, with two trips kept at each end, and the walk keeps them apart.
 
-**What names a kernel** is its key: the fingerprint, together with an exact hash of the body that is stored under it.
-A lookup is as above. Where the walk finds a stored body that is the same, the kernel gets the key of that entry, and
-nothing is stored. Otherwise its body is stored, under its own key (`enter`). The proof is `enter_right`:
+**What names a kernel** is its key: an exact hash of its stored body. The fingerprint is there for the lookup alone,
+which is as above. Where the walk finds a stored body that is the same, the kernel gets the key of that entry, and
+nothing is stored. Otherwise its body is stored, under its own key (`enter`). The proof is `enter_right`. It has the
+fingerprint beside the hash in the key, and tells two keys apart by the hash alone, so it holds without it too:
 
 - A kernel that is the same as a stored one gets the key of that one, whatever its own text.
 - No two entries of a store are the same kernel, and that stays so with every entry. So there is one entry to find,
@@ -1385,9 +1387,9 @@ nothing is stored. Otherwise its body is stored, under its own key (`enter`). Th
   different bodies. A real hash is so up to a chance.
 
 *What this gives up.* The key is no longer computed from the kernel alone, but from the kernel and what is stored. Two
-stores that each met another spelling first have two keys for one kernel. The fingerprint in both keys is the same, so
-a walk between their bodies finds it. But keys of two stores may not be compared as they stand, and what is filed
-under a key has to go with the body of that key. Merging two stores is entering the bodies of one into the other.
+stores that each met another spelling first have two keys for one kernel. The two bodies have one fingerprint, so a walk
+between them finds it. But keys of two stores may not be compared as they stand, and what is filed under a key has to go
+with the body of that key. Merging two stores is entering the bodies of one into the other.
 
 The other option was the place of the body under its fingerprint. It gives up the same, and changes with the order in
 which bodies are stored.
@@ -2162,6 +2164,12 @@ with no link left in it.
 | The same turned round | another one: 1001, 1009, 1016, 1023 |
 | `B[0] = B[1] + X[0]`, then `B[1] = B[0] + X[1]` | the old `B[1]` and the new `B[0]` |
 
+**A body runs in the order written, and computes its table** (`Core/AnyOrder`). All that is said here of a table is
+about the stored value of each cell. A machine runs the stores one after another, and a load reads what is there by
+then. The two are one where every load stands behind the store of its cell (`run_solves`). So that is all a writer has
+to see to, and it may put the statements of a level in any such order (`any_order`). A cell that is loaded ahead of its
+own store, as what came in, is not covered by this.
+
 **What it costs.** In `s[t, i] = sum over k of w[i, k] * s[max(t-1, 0), k]` the cells of the first step are on a
 cycle, and every later step leads to it. So all steps are read in the written order. The steps written from the last
 to the first are then another kernel, and so is a nest that reads the last step and stands ahead of the state. Read by
@@ -2341,8 +2349,9 @@ one-loop form there. The reader lists every trip, so it is for small kernels.
 **With a named size.** That a reader for every size gives one form is proved, and when it finds one. Not proved: that
 the readers of a box and of a nest find one for a given kernel, and the check at every size. **And nothing proves that
 the body a writer keeps is right at every size.** Each step on loops is, where its question is answered for every size,
-and so is a choice that is written once. The names, the loop tree and all steps together are only checked, at the sizes
-that a run picks (`checked` speaks of one table).
+and so is a choice that is written once. The names, the loop tree and all steps together are only checked: `checked`
+speaks of one choice of numbers, and a compile checks the sizes it picks and a sample of cells. A kernel with a named
+size is compiled once and then served at every size.
 
 **In a fingerprint of a few trips.** That the loops a normalizer finds are settled, outside the class that `Core/Solve`
 computes. That a clamp with both a least and a greatest has one writing. What the trips that do not run hold. The reader
@@ -2444,9 +2453,10 @@ Two nests that store into one buffer are one statement in the table. A load of a
 `X[0]`, the coordinate of `X[q]` ties nothing, since the cell at `q = 0` is loaded at every trip. "Decisions" has a
 count of the real kernels that are forced, taken outside Lean.
 
-**In the order of statements and in names.** That the statements of one level give one table in any order has no proof
-here. How long the search for the least writing takes is not bounded. It tries every order of the buffers that the
-labels leave tied: 720 for the hexagon, of which 12 keep the form.
+**In the order of statements and in names.** `any_order` asks that no cell is loaded ahead of its store. That a kernel
+which reads what came in, and stores it later, may be written in another order has no proof here. How long the search
+for the least writing takes is not bounded. It tries every order of the buffers that the labels leave tied: 720 for the
+hexagon, of which 12 keep the form.
 
 ## What a person reviews
 
@@ -2490,6 +2500,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
 | `Core/HashTyped`, `Core/HashInfinite` | A fingerprint with types, with infinities, a minimum and a product over a loop | The same files |
 | `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell: marks, links, the term of a cell, and kernels with a cycle | The same file |
+| `Core/AnyOrder` | A body that runs in the order written, and its table | The same file |
 | `Core/Corners`, `Core/HashCorners`, `Core/HashCornersExamples` | The corners of a set of cells, a fingerprint on them, and kernels with one | The same files |
 | `Core/HashNests`, `Core/HashNestsExamples` | A fingerprint of a few cells of a store and a few trips of a sum, and kernels with one | `Core/HashNests` |
 | `Core/HashTests`, `Core/HashTestsExamples` | Runs of kernels with tests on loaded values, and an index as a line in a named size | `Core/HashTests` |
