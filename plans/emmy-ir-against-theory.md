@@ -351,9 +351,21 @@ values again, is the builder's call.
 That is about 2,150 lines. They no longer name any kernel. What keeps them is `emmy-pure`: two lambdas are one
 where their canonical bodies are equal (`fuse.rs`, `tree.rs`, `lambda.rs`). That is the old design in small: a
 required form, an order of a set by a number, equality of texts. The owner's words in the plan are "Subroutines
-are just like kernels and should be able to use the same fingerprint". Whether a lambda is told by a fingerprint
-too is a decision, and these lines go with a yes. `numbering/key.rs` (584 lines) stays in part: `Key` and
-`expression_key` serve `Body::exact_hash` and the rank of the affine sum.
+are just like kernels and should be able to use the same fingerprint". `numbering/key.rs` (584 lines) stays in
+part: `Key` and `expression_key` serve `Body::exact_hash` and the rank of the affine sum.
+
+**Decided by the owner on 2026-12-28, after this report: "Yes, lambdas are told by a fingerprint too".** So the
+canonical form of a lambda is no longer owed, and these lines go once a lambda has a fingerprint. What that takes:
+
+- *A fingerprint of a lambda.* A lambda has parameters and results and stores no cell, and the run refuses a kernel
+  that stores none. Its results stand where the stored cells stand. Its parameters have places, so a seed by the
+  place needs no search over labels. Today two lambdas with their parameters in another order are two.
+- *Something exact behind it.* The comparison of today is exact. A fingerprint alone only proposes, and the walk
+  is not built. Until it is, the exact key of the body can decide behind the fingerprint: never a wrong yes, and
+  lost matches where two lambdas are one in two spellings, which the canonical form joins today. How many
+  fusions that costs has to be counted before the canonical form goes.
+- *The readers.* `Lambda::canonical` and `alpha_eq` (`lambda.rs`), the two comparisons in `fuse.rs`, the key of
+  a map in `tree.rs`, and `normal_body` at each construction of a lambda.
 
 Beside it, `emmy-pure/src/fuse.rs::alike` asks whether two folds are one by equality of the exact key. The key is
 now a hash of the text, so two spellings of one fold are not alike. Its comment still claims otherwise. The plan
@@ -632,7 +644,7 @@ unless it says otherwise.
 | 9 | Delete what has no caller: `levels.rs`, `names.rs`, `stores.rs` but `solve` and `solved`, the dead branch of `order.rs`, the test-only helpers, the six bindings | removes about 2,000 | the owner's word, given on 2026-12-28 |
 | 10 | Rewrite the tests that hold one text: the two lists and the ratchet around them. A form case holds a key, and a written body its own fingerprint and its answers | removes about 950 lines of lists; many tests change | the owner's confirmation, as the plan says |
 | 11 | Drop the `cluster` argument, `structural`, and the `cluster` column with `OP_CLUSTERS` | a mechanical change: the plan counts 561 places; the word `structural` stands 443 times in 149 files at `87efabc80` | nothing |
-| 12 | Decide how a Pure IR lambda is told. With a fingerprint: `numbering/values.rs`, `block.rs`, the ordering half of `canonical.rs`, `definitions.rs` and `commuting_runs` go, and `fuse.rs::alike` is mended | removes about 2,150 | the owner's decision; 5 and 14 |
+| 12 | A Pure IR lambda is told by a fingerprint (decided 2026-12-28): its results in the place of stored cells, its parameters seeded by their place. Then `numbering/values.rs`, `block.rs`, the ordering half of `canonical.rs`, `definitions.rs` and `commuting_runs` go, and `fuse.rs::alike` is mended | removes about 2,150; adds about 150 | 14 for the walk; before it, the exact key decides behind the fingerprint, with the lost fusions counted |
 | 13 | The roll takes the first run in the order of the input, from a list and not from a map by address (note 14) | about 30 changed | nothing |
 
 ### Then: what the theory has and the code does not
