@@ -103,6 +103,34 @@ def same (x y yes no : Node) : Node := choice false .equal x y yes no
 #guard writes [t, u] (t.choose a b + u.choose c d) (t.choose a b + u.choose c d)
 -- A choice with equal arms is its arm, and a test under itself is settled.
 #guard one [t] (t.choose (x + y) (y + x)) (x + y) ∧ one [t] (t.choose (t.choose a b) c) (t.choose a c)
+/-- An expression, or a value with choices, as a graph. It reads the operations of `Core/HashTestsExamples`. -/
+def ofExpr {α : Type} (f : α → Node) : Expr α → Node
+  | .lit q => .apply .sum q [] | .leaf v => f v | .add s t => ofExpr f s + ofExpr f t | .mul s t => ofExpr f s * ofExpr f t
+  | .sub s t => ofExpr f s + .apply .product (-1) [ofExpr f t] | .max s t => top (ofExpr f s) (ofExpr f t)
+  | .call g s => .apply (.call g) 0 [ofExpr f s]
+  | _ => cell 99
+/-- The load that `at_` is: at the place 0. -/
+def first (b : Buffer) : Node := .cell b (.place 0 [{ sum := (0 : ℤ) }])
+def ofGated : Hash.Gated → Node
+  | .plain t => ofExpr (fun l => first l.buffer) t
+  | .apply e parts => ofExpr (fun i => ofGated (parts i)) e
+  | .choose w is x y a b => choice w is (ofGated x) (ofGated y) (ofGated a) (ofGated b)
+/-- The graph says what the value says, in each of 12 runs. So an operation that is not read above does not pass. -/
+def faithful (s : Hash.Gated) : Bool := ((List.range 12).map drawn).all fun R =>
+  Hash.list (val (pair R) R.answer two (ofGated s) ⟨0, ()⟩).1 = Hash.list (R.value s).1
+-- **The second hash needs this step ahead of it.** The pairs that it would tell apart are one body each: a factor that both arms share goes
+-- outside, and a test under itself is settled.
+#guard Hash.oneWritten.all fun (_, s, s') => faithful s ∧ faithful s' ∧ one [⟨true, .less, first 0, .apply .sum 100 []⟩] (ofGated s) (ofGated s')
+-- The other order of two stores under opposite tests. With "not `x < 100`" read as `100 <= x` they stay two.
+#guard let t : Ask := ⟨true, .less, first 0, .apply .sum 100 []⟩; let u : Ask := ⟨true, .most, .apply .sum 100 [], first 0⟩
+  let (a, b, c) := (first 3, first 4, first 5)
+  one [t] (t.choose a (t.choose c b)) (t.choose a b) ∧ !one [t, u] (u.choose b (t.choose a c)) (t.choose a b)
+-- **Kernels that another key joins** are two, whatever their buffers and outputs are called.
+#guard (Hash.joinedBySet ++ Hash.joinedOtherwise).all fun (_, K, L) => let kernel (K : List Hash.Gated) := Node.apply .kernel 0 (K.map ofGated)
+  (K ++ L).all faithful ∧ matchings every (kernel K) (kernel K) ≠ [] ∧ matchings every (kernel K) (kernel L) = []
+-- Without `a * b` the first pair is one kernel, with two names changed.
+#guard let kernel (b z : Hash.Gated) := Node.apply .kernel 0 (([Hash.p Hash.a b, Hash.q Hash.c z] : List Hash.Gated).map ofGated)
+  matchings every (kernel Hash.b Hash.z) (kernel Hash.z Hash.b) ≠ []
 -- **A comparison as a value,** and **a store under a test,** which keeps what the cell held.
 #guard one [t] (t.choose 1 0 * a) (t.choose a 0) ∧ writes [t] (t.choose (c + a) c) (t.choose (c + a) c)
 

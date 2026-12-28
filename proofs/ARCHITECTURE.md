@@ -38,6 +38,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | May a fingerprint take a few cells of a store and a few trips of a sum? | `shrunk_same`: yes, where both are chosen by the table. With named sizes: `read_same` | Nothing more. Where no nest is read, every trip runs |
 | How does a fingerprint answer tests on loaded values? | `one_row`, `runs_same`: each run has possible answers, and one computation has one fingerprint. A test as a value: `flag_says`. A store under a test: `held_says` | Whole numbers do not wrap |
 | How many runs are enough for that? | `runs_miss`: no number is, for every kernel | Nothing more |
+| How is an arm seen that no run takes? | By a second hash that takes no side: with one second hash, two values are one whatever the tests answer (`both_arms`) | Nothing is drawn in it, and choices are written in one form ahead of it |
 | May a run pick a number for each named size and each loaded whole number? | `one_input`: yes, kernels that are one at every input agree in every run. With a few trips too | For a few trips, the loops in one form |
 | How large does such a size have to be? | `one_size`: as large as the lines of the indices say, not as large as the literals | No quotient of the size. For one, no size is large enough |
 | Do prime sizes help? | `prime_sizes`: a product of sizes is then no other product. Not for sums, and not for `N % 2` | A different prime for each size, above the multiples |
@@ -472,6 +473,12 @@ Rules that were tried and refuted, each with the kernel that did it. Do not prop
   old `A`. With the value of `A` passed on to `C` it is the new one. So one computation has two tables.
 - *A test on floats is answered from drawn floats.* It joins `x * (y + z) < c` and `x * y + x * z < c`, which round in
   two ways.
+- *The arms not taken go into the key as a set, beside the values.* With `p` and `q` two tests that hold in every run,
+  the cells `p ? a : b`, `q ? c : d` and `a * b` get the key of `p ? a : d`, `q ? c : b` and `a * b`. The set does not
+  say which choice an arm is of. See "With tests on loaded values".
+- *The second hash is taken with drawn whole numbers.* Then `max(x, -100000) < -200000 ? a : b` has the key of
+  `x < -200000 ? a : b`, where no draw is that small: the two sides of the test are one number in every run. And a mask
+  that is drawn takes a side, so `m ? a : b` has the key of `a` where `m` is drawn as 1. The compiler had both.
 - *The labels of a key come from the text around each load, or from a derivative of the fingerprint.* By the text
   `X + 2 * X` and `3 * X` get two labels. A maximum has no derivative: the first operand counts a quarter in
   `max(max(x, x), x)` and a half in `max(x, max(x, x))`.
@@ -927,6 +934,67 @@ share.
 A miss is a collision, and the walk catches it. Since no number of runs is enough, for kernels with tests the walk
 carries the proof. "A choice, compared and written" says how it reads one.
 
+**The arm that no run takes.** Where a test comes out one way in every run, the other arm is in no value. Then a choice
+and the arm that is taken have one fingerprint. The compiler joined two kernels so: the number that the test read was
+never drawn negative. More runs make that rare and never end it. So the key is to have a **second hash** for each stored
+cell, beside its value in the runs. It answers no test. A comparison is a value there, made of the second hashes of its
+two sides, that stands for 1 or 0: a **flag**. The choice `m ? a : b` is the sum `b + m * (a - b)`. All other operations
+are as they were.
+
+- **It is enough** (`both_arms`). Two cells with one second hash are equal as expressions in the flags. So they are
+  equal where the flags are 1 or 0 in any way that gives equal sides one answer, and there the sum is the arm that is
+  taken (`Model.pick_says`). With symbols for values that is proved. With numbers it holds up to a chance, as for every
+  hash.
+- **The values in the runs then add nothing to the key.** They still say something: two kernels with one value in every
+  run and two second hashes are a match that may be missed, and go to the log.
+- **A store under a test** is a choice in the cell that it stores: the test, the new value, and what the cell held ahead
+  of it (`held`). So its second hash is a part of that cell's, also where no run takes the store. A set of the stores
+  not taken would lose which test each stood under. For a test with two sides the cell, like a sum, is the choice
+  between what each side leaves.
+
+**What has to hold.** Each line names two kernels that get one second hash without it. The
+examples have a pair for each.
+
+| Condition | Without it |
+| --- | --- |
+| Nothing is drawn. A loaded whole number is a hash, and so is a loaded mask | `max(x, -100000) < -200000 ? a : b` and `x < -200000 ? a : b`, where no run draws so small an `x`. And with a mask that is drawn as 1, `m ? a : b` and `a` |
+| A value that is tested and may be more than 1 or 0 is asked whether it is 0 | `n ? a : b` and `b + n * (a - b)`, at `n = 2` |
+| A choice has the type that its two arms share, and each arm is converted to it | With `h` narrower than `a`: `t ? h : a`, and the same rounded to the type of `h` |
+| `x <= y` is a flag of its own, but for whole numbers | `sqrt(x) <= y ? a : b` and `y < sqrt(x) ? b : a`, at `x = -1`. That every load is finite is not enough |
+
+For whole numbers `x <= y` is the opposite of `y < x`, and is read as the choice on that flag with the arms swapped. It
+has to be read so: the product does not distribute, so `a + (1 - m) * (b - a)` is another value than `b + m * (a - b)`.
+
+**The laws of a choice.** As a sum, the choice has some of them with no step ahead: equal arms are that arm, a term that
+both arms share stands outside, a test as a value is the choice between 1 and 0, and a test in a test is the product of
+two flags. The others hold row by row, and a hash that takes no row does not know them. Each pair in the table is one
+computation with two second hashes. **So choices are written in one form ahead of the key,** by the step of "A choice,
+compared and written". None is lost that the walk would find: the walk compares a choice as it stands too, so what it
+matches has one second hash. That is argued.
+
+| One computation, with two second hashes | What makes it one body |
+| --- | --- |
+| `p ? a * c : b * c` and `(p ? a : b) * c` | What both arms share goes outside (`join`) |
+| `p ? a : (p ? b : c)` and `p ? a : c` | A test under itself is settled (`written`) |
+| `if t: O = x; if !t: O = y`, in either order, and `O = t ? x : y` | "Not `t`" read as the choice on `t` with its arms swapped. Then a test under itself is settled (`written`) |
+| `x < 1 ? a : (x < 2 ? b : c)` and `x < 2 ? (x < 1 ? a : b) : c` | Nothing: a row that cannot be |
+| `1 < 2 ? a : b` and `a` | Nothing in the step. The laws may compute a test of two literals |
+| On whole numbers, `x + 1 < y + 2` and `x < y + 1` | Nothing, unless comparisons have one spelling |
+| `sum of (t ? X[i] : Y[i])` and `t ? sum of X[i] : sum of Y[i]` | Nothing: the step takes no test out of a loop |
+
+**The pairs are also a file,** [`choices.json`](choices.json), for a program to be held to. A kernel in it is the list
+of what its cells store, in the grammar of the compiler. It says the type of each load. Lean writes it from the lists
+that its examples check (`Core/ChoicesJson`), and the build fails where the two differ (`Core/OpsFile`). It has:
+
+- `two_kernels`: a program has to give the two different keys. Another way to take the key joins them: the set of the
+  arms not taken, or a second hash without one of the conditions above. The two are two whatever their buffers and
+  outputs are called, which the walk says. The compiler lost the mark of a drawn number in a maximum over a loop, so a
+  test should write that one as a loop too.
+- `one_key`: one key for the two, with no step ahead of it.
+- `one_when_written`: one key for the two, after the step that writes choices.
+- `one_and_told_apart`: the rows of the table with "Nothing", but for the loop. One kernel, and two keys. A program that
+  gives them one knows something that the second hash does not.
+
 **A comparison as a value** is the choice between 1 and 0 (`flag`). `m * x` is then `m ? x : 0` by the laws, and
 `m != 0` is the comparison again (`flag_says`). So "and" is a product, "or" is a maximum and "not" is `1 - m`, and no
 rule is needed for them. The product is proved.
@@ -1117,6 +1185,22 @@ buffer is a load like any other.
 | `X[(i // 4) // 8]` and `X[i // 32]`, `i` loaded | One | A quotient that belongs to its divisor |
 | `(a + b) // 2` in a byte, and in 32 bits | Two | A sum that does not wrap |
 | `m = i > 0; y = m * x` and `i > 0 ? x : 0`, `i` loaded | One | A comparison that is hashed |
+
+**These pairs are also a file,** [`one_or_two.loop`](one_or_two.loop), with those of the table in "With types" and those
+under "Ruled out", in the text of the compiler. `# same` is one kernel in another spelling, and has one key. `# apart` is
+another kernel, and has another key. Lean writes it (`Core/OneOrTwo`), and the build fails where the file differs
+(`Core/OneOrTwoFile`). Where a program answers otherwise, the fault is in the program.
+
+- **Each pair says who answers it.** Of 31 pairs, Lean computes 14 from the kernels that are printed. It computes 5 for a
+  model that stands beside a text written by hand. It proves 6 of what is printed. For 5 it has `kept_apart`, on a pair
+  of the same shape. One is stated, and nothing checks it: that two roundings are not one.
+- **Five pairs of the table above are left out.** Each is one computation. But a key that also reads the arm that no run
+  takes has a choice as it is written, and can tell the two apart. They are the first two, the third for whole numbers,
+  the two stores under `t` and `!t`, and `m * x`. The last two are one once choices are written in one form.
+- **They say nothing of a sample of trips.** Lean runs every trip of these kernels. So a program that gives all the right
+  answers here can still join two kernels by the trips that it leaves out.
+- **One pair is changed.** `N % 2` as a range has no trip at an even size, and is no kernel there. The file has
+  `N % 2 + 1` and `2`.
 
 ### Two kernels compared by a walk
 
@@ -2161,8 +2245,11 @@ This is where they rest on trust.
 - **What Lean proves.** That the answer to the check is the answer to the question. For comparisons of two coordinates
   and a number it also proves the procedure itself (`Difference`).
 - **What it does not.** That the procedure of the normalizer answers rightly.
-- **What is missing.** No test holds the procedure to listed values yet. It should: small sets, each question answered
-  by the procedure and by listing the points.
+- **What holds it.** The procedure of the compiler comes with a test that asks it and a listing of the points the same
+  questions: `the_decision_tells_what_a_listing_of_values_tells`. It has 108 points of three loops, 15 written and 3,000
+  random tests, and 3,000 random polyhedra.
+- **What is missing.** That test has no named size, and it does not reach the answer that is given once the budget of
+  steps is used up.
 
 A wrong "empty" can join what is not one loop. A "not told" costs a longer form, and never a wrong one.
 
@@ -2304,8 +2391,9 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashLabels` | How few runs a key needs: first labels, ties, and runs side by side | The same file |
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
 | `Core/HashTyped`, `Core/HashInfinite` | A fingerprint with types, with infinities, a minimum and a product over a loop | The same files |
+| `Core/OneOrTwo`, `Core/OneOrTwoFile` | Pairs of kernels that are one or two, and the check of the file | The same files |
 | `Core/SizeRuns`, `Core/SizesFile` | The sizes that the runs take, what holds of them, and the check of the file | The same files |
-| `Core/OpsFile`, `Core/OpsJson` | The table as a file, and the check that this file and `stretches.json` are what Lean writes | The same files |
+| `Core/OpsFile`, `Core/OpsJson`, `Core/ChoicesJson` | The table and the pairs with a choice as files, and the check that these and `stretches.json` are what Lean writes | The same files |
 | `Core/Ops`, `Core/OpsExamples` | The table of operations: what each is read as, and its columns | The same file |
 | `Core/OpsLaws` | When two expressions are equal by that table | The same file |
 | `Core/OpsWalls` | Pairs that compute one number and get two results | Examples only |

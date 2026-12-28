@@ -1,6 +1,7 @@
 import NormalForm.Check
 import NormalForm.Core.AnyOrder
 import NormalForm.Core.Box
+import NormalForm.Core.ChoicesJson
 import NormalForm.Core.Clamp
 import NormalForm.Core.Corners
 import NormalForm.Core.Examples
@@ -26,6 +27,8 @@ import NormalForm.Core.Nested
 import NormalForm.Core.NestedExamples
 import NormalForm.Core.NestedFinds
 import NormalForm.Core.OneSize
+import NormalForm.Core.OneOrTwo
+import NormalForm.Core.OneOrTwoFile
 import NormalForm.Core.Ops
 import NormalForm.Core.OpsCases
 import NormalForm.Core.OpsExamples
