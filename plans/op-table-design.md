@@ -288,8 +288,10 @@ in the code and in the PTX manual (ISA 9.5, sections on `min` and `max`):
 
 What follows: the two rows go, here and in `ops.json`; the one row's host value has to be what the card
 computes, the other operand at one NaN; and where the compiler reads `maximum` through numpy or torch on a host,
-the same holds. That last point changes what a host run and the torch reference say at a NaN, and is put to the
-owner as a consequence, not built on his word for the names alone.
+the same holds. That last point changes what a host run and a constant fold say at a NaN, so it was put to the
+owner apart from the names. **His answer, the same day: "Follow the card".** So the host's value of `maximum` and
+`minimum` is the other operand where one is a NaN, and a NaN where both are. Owed before it is built for `f16`:
+the half-precision text of the manual, which was not read.
 
 ## For the owner and the proofs to rule on
 
