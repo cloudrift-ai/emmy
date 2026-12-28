@@ -19,6 +19,7 @@ from math import prod
 from typing import NamedTuple
 
 from emmy.compiler.dim import Dim
+from emmy.compiler.dtype import get as get_dtype
 from emmy.compiler.ir.address import digits_of
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.elementwise import ElementwiseImpl
@@ -893,14 +894,11 @@ def _steps_as_they_are(nests: Body, seeds: dict[str, Subroutine | Literal]) -> B
 
 
 def _typed_states(plain: Body, body: Body) -> Body:
-    """``plain``, the storing kernel of ``body``, with each load of a state saying the state's type (``value_dtype``).
+    """``plain``, the storing kernel of ``body``, with each load of a state saying the state's type (``held_dtype``).
     A state buffer is the kernel's own and no tensor types it, so a load of it with no type reads as f32. A state
     with no type to read stays as it is."""
-    from emmy.compiler.pipeline.passes.tile._subroutine import value_dtype  # noqa: PLC0415 — it imports this module
-
-    known: dict[Subroutine, object] = {}
-    types = {target.name: value_dtype(target, {}, known) for target in recurrences(steps_written_out(body))}
-    types = {name: dtype for name, dtype in types.items() if dtype is not None}
+    held = {target.name: target.held_dtype() for target in recurrences(steps_written_out(body))}
+    types = {name: get_dtype(dtype) for name, dtype in held.items() if dtype is not None}
 
     def typed(stmt: Statement) -> Statement:
         if isinstance(stmt, Load) and stmt.dtype is None and stmt.input in types:

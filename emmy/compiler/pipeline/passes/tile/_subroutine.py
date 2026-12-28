@@ -22,7 +22,7 @@ from emmy.compiler.dtype import F32
 from emmy.compiler.dtype import get as get_dtype
 from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.elementwise import ElementwiseImpl
-from emmy.compiler.ir.expression import Expression, Interval, Literal, SimplifyCtx, Var, promoted_dtype
+from emmy.compiler.ir.expression import Expression, Interval, Literal, SimplifyCtx, Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import (
     clamped,
@@ -43,7 +43,6 @@ from emmy.compiler.ir.stmt import (
     Assign,
     Body,
     Call,
-    Init,
     Let,
     Load,
     Loop,
@@ -53,7 +52,6 @@ from emmy.compiler.ir.stmt import (
     Subroutine,
     Write,
     canonical_subroutine,
-    dtype_promote,
     expand_calls,
     loops_in_their_digits,
     reductions_outlined,
@@ -61,7 +59,7 @@ from emmy.compiler.ir.stmt import (
     written_out,
 )
 from emmy.compiler.ir.tile import TileOp
-from emmy.compiler.ir.tile.ops import assign_dtype, owns_outputs_it_cannot_bind
+from emmy.compiler.ir.tile.ops import owns_outputs_it_cannot_bind
 from emmy.compiler.ir.types import folded_dtype
 from emmy.compiler.pipeline.fork import DeferredFork
 from emmy.compiler.pipeline.knob import consume_kernel_row
@@ -380,8 +378,7 @@ def _value_seams(tile: TileOp) -> list[Seam]:
         reading = [target for target in definitions(raw) if target not in steps and target.seed is None and recurrences(target.body)]
         keeping = dict.fromkeys((*stepped, *reading))
     seams = _spelled(tile, [*ahead, *(target for target in keeping if target not in ahead)])
-    known: dict = {}
-    kept = {target for target in keeping if _can_keep(tile, target, known)}
+    kept = {target for target in keeping if _can_keep(tile, target)}
     both = [replace(seam, values=("fuse", "cut", "keep")) if seam.target in kept else seam for seam in seams[: len(ahead)]]
     return [*both, *(replace(seam, values=("fuse", "keep")) for seam in seams[len(ahead) :] if seam.target in kept)]
 
@@ -427,12 +424,9 @@ def _keeping(tile: TileOp, kept: dict[Subroutine, str]) -> tuple[Body, tuple[Ten
     same subroutine where it reads no kept value, so a cut of the same decision finds it."""
     body = _kernel(tile)
     orders = walk_orders(body, tuple(kept))
-    known: dict = {}
     tensors = []
     for target, workspace in kept.items():
-        states = {stmt.recur for stmt in body.iter() if isinstance(stmt, Call) and stmt.target is target and stmt.recur is not None}
-        state = value_dtype(next(iter(states)), tile.inputs, known) if len(states) == 1 else None
-        dtype = workspace_dtype(target, tile.inputs, known, state)
+        dtype = workspace_dtype(target, _in_its_step(body, target))
         if dtype is None:
             raise ValueError(f"no type says what the kept value {target.name!r} holds")
         tensors.append(Tensor(name=workspace, shape=tuple(target.axes[place].extent for place in orders[target]), dtype=dtype))
@@ -447,14 +441,12 @@ def _shapes(buffers: dict[str, Tensor]) -> dict[str, tuple[Expression, ...]]:
     return {name: tuple(dim.expression for dim in tensor.shape) for name, tensor in buffers.items()}
 
 
-def _can_keep(tile: TileOp, target: Subroutine, known: dict) -> bool:
+def _can_keep(tile: TileOp, target: Subroutine) -> bool:
     """Whether ``tile``'s kernel can keep the value ``target`` (:func:`kernel_seams`), read off its body: a type says what
     the buffer holds, a value of a step has one loop of the kernel to be stored in (``stepped_at``), and one block owns
     each cell of the buffer with every reader of it (:func:`_owned`)."""
     body = _kernel(tile)
-    states = {stmt.recur for stmt in body.iter() if isinstance(stmt, Call) and stmt.target is target and stmt.recur is not None}
-    state = value_dtype(next(iter(states)), tile.inputs, known) if len(states) == 1 else None
-    if workspace_dtype(target, tile.inputs, known, state) is None:
+    if workspace_dtype(target, _in_its_step(body, target)) is None:
         return False
     return (not target.open or stepped_at(body, target) is not None) and _owned(tile, target)
 
@@ -714,88 +706,33 @@ def join_pairs(tile: TileOp, seams) -> tuple[tuple[Seam, Seam], ...]:
     return tuple(pairs)
 
 
-def value_dtype(target: Subroutine, inputs, known: dict, state=None):
-    """The dtype of the value ``target`` returns: a load at its buffer's element type, an operation at the promotion
-    of its operands (:func:`~emmy.compiler.ir.tile.ops.assign_dtype`, as the lift types a term's results), a
-    reduction at the type of what it folds, and a select at the promotion of its branches, as an addition's operands
-    (:func:`~emmy.compiler.ir.expression.promoted_dtype`), where the lift requires them to agree: a zero-padded read
-    selects between a 16-bit load and an f32 zero. A recurrence's state is a select of its seed and what its step
-    returns, so it has the promotion of the two, the step reading the state at that type: an integer count from an
-    integer zero is an integer, and a 16-bit step from an f32 zero is f32. A value of a step reads the state of the
-    recurrence that calls it, at the type ``state``. ``None`` where a value it reads is untyped, or where no one type
-    is both."""
-    if target.open:
-        if (target, state) not in known:
-            known[target, state] = _returned(target, inputs, known, state)
-        return known[target, state]
-    if target in known:
-        return known[target]
-    if target.seed is None:
-        known[target] = _returned(target, inputs, known, None)
-        return known[target]
-    number = isinstance(target.seed, Literal)
-    seeded = get_dtype(promoted_dtype(target.seed, lambda _: None)) if number else value_dtype(target.seed, inputs, known)
-    state = _promoted(seeded, _returned(target, inputs, known, seeded))
-    if state != seeded and _promoted(seeded, _returned(target, inputs, known, state)) != state:
-        state = None
-    known[target] = state
-    return state
-
-
-def _promoted(*found):
-    return get_dtype(dtype_promote("add", [dtype.name for dtype in found])) if found and None not in found else None
-
-
-def _returned(target: Subroutine, inputs, known: dict, state):
-    """The dtype of what ``target``'s body returns where it reads its recurrence's state at the type ``state``."""
-    env: dict[str, object] = {}
-
-    def walk(stmts) -> None:
-        for stmt in stmts:
-            if isinstance(stmt, Load):
-                tensor = inputs.get(stmt.input)
-                env.update((name, stmt.dtype or (tensor.dtype if tensor is not None else None)) for name in stmt.names)
-            elif isinstance(stmt, Recur):
-                env[stmt.name] = state
-            elif isinstance(stmt, Call):
-                read = state if stmt.recur is None else value_dtype(stmt.recur, inputs, known)
-                env[stmt.name] = value_dtype(stmt.target, inputs, known, read)
-            elif isinstance(stmt, Assign):
-                env[stmt.name] = assign_dtype(stmt, env)
-            elif isinstance(stmt, Accum):
-                folded = [env.get(name) for name in stmt.deps() if name != stmt.name]
-                env[stmt.name] = stmt.dtype or (None if None in folded else max(folded, key=lambda dtype: dtype.nbytes, default=F32))
-            elif isinstance(stmt, (Init, Let)):
-                env[stmt.name] = stmt.dtype
-            elif isinstance(stmt, Select):
-                env[stmt.name] = _promoted(*(env.get(branch.value) for branch in stmt.branches))
-            for nested in stmt.nested():
-                walk(nested)
-
-    walk(target.body)
-    return env.get(target.result)
-
-
-def workspace_dtype(target: Subroutine, inputs, known: dict, state=None):
-    """The dtype a workspace holds ``target``'s value at. A reduction's carrier holds what a sum of its values' kind
-    holds (:func:`~emmy.compiler.ir.types.folded_dtype`), whatever it folds: f32 for floats until lowering decides it,
-    i64 for integers, which an f32 holds exactly only below 2**24. Any other value is stored at the type it is computed
-    at (:func:`value_dtype`): a reduction its reader rounds is the rounded value, so the conversion happens once in the
-    piece, and a 16-bit workspace is one a warp atom's copy transports can stage."""
-    value = value_dtype(target, inputs, known, state)
-    if isinstance(target.body.definitions[target.result], Accum):
+def workspace_dtype(target: Subroutine, recurrence: Subroutine | None = None):
+    """The dtype a workspace holds ``target``'s value at, ``recurrence`` the one its calls name where it is a value of a
+    step; ``None`` where the body does not say it. A reduction's carrier holds what a sum of its values' kind holds
+    (:func:`~emmy.compiler.ir.types.folded_dtype`), whatever it folds: f32 for floats until lowering decides it, i64 for
+    integers, which an f32 holds exactly only below 2**24. Any other value, a state too, is stored at the type its source
+    gives it (``Subroutine.held_dtype``): a reduction its reader rounds is the rounded value, so the conversion happens
+    once in the piece, and a 16-bit workspace is one a warp atom's copy transports can stage."""
+    held = target.held_dtype(recurrence)
+    value = None if held is None else get_dtype(held)
+    if target.seed is None and isinstance(target.body.definitions[target.result], Accum):
         return F32 if value is None else folded_dtype(ElementwiseImpl("add"), value)
     return value
+
+
+def _in_its_step(body: Body, target: Subroutine) -> Subroutine | None:
+    """The recurrence every call of ``target`` in ``body`` names; ``None`` where they name none or several."""
+    named = {stmt.recur for stmt in body.iter() if isinstance(stmt, Call) and stmt.target is target and stmt.recur is not None}
+    return next(iter(named)) if len(named) == 1 else None
 
 
 def stored_as(tile: TileOp, seams) -> dict[Seam, tuple[str, tuple]]:
     """What the workspace a cut of each subroutine among ``seams`` stores holds: its dtype, and the extents it is stored
     over, a recurrence kept at its last step alone (:func:`_kept_last`) over the extents of a step."""
-    known: dict[Subroutine, object] = {}
     targets = [seam.target for seam in seams if seam.target is not None]
     last = _kept_last(outlined(tile), targets)
     extents = {target: tuple(axis.extent for axis in target.axes[target in last :]) for target in targets}
-    dtypes = {target: str(workspace_dtype(target, tile.inputs, known)) for target in targets}
+    dtypes = {target: str(workspace_dtype(target)) for target in targets}
     return {seam: (dtypes[seam.target], extents[seam.target]) for seam in seams if seam.target is not None}
 
 
@@ -933,10 +870,7 @@ def realize(root: Node, seams, *, joins: tuple = (), keeps: tuple[Seam, ...] = (
     workspaces = {seam.target: f"{root.id}__place_{seam_token(tile, seam.spelling)}_0" for seam in stored}
     held = (*tile.place.serial, *tile.place.free)
     units = tuple(sum(other.extent != 1 for other in held[:at]) for at, axis in enumerate(held) if axis.extent == 1)
-    known: dict[Subroutine, object] = {}
-    # A state is stored at its own type, never at f32 for being a state: an integer count in a float workspace is
-    # wrong past what the float holds exactly.
-    stored = {target: (workspace_dtype if target.seed is None else value_dtype)(target, tile.inputs, known) for target in workspaces}
+    stored = {target: workspace_dtype(target) for target in workspaces}
     last = _kept_last(body, workspaces)
     if untyped := [target.name for target, dtype in stored.items() if dtype is None]:
         raise ValueError(

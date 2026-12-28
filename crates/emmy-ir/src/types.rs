@@ -124,21 +124,51 @@ pub fn folded(selecting: bool, value: DType) -> DType {
 /// value whose operands do not all say their types has none here, but where the others decide it ([`type_under`]): a
 /// load says its buffer's once the loops are joined.
 pub fn value_types(body: &Body) -> HashMap<Name, DType> {
-    types_of(body, None, &mut Returned::new(), &mut |_, _| ())
+    types_of(
+        body,
+        None,
+        &mut Returned::new(Asked::Computed),
+        &mut |_, _| (),
+    )
 }
 
 /// The type each statement of `body` that says one would have if it said none, by its object, with those ahead of it
 /// as they are.
 pub(crate) fn given_types(body: &Body) -> HashMap<*const Statement, DType> {
     let mut given = HashMap::new();
-    types_of(body, None, &mut Returned::new(), &mut |stmt, dtype| {
-        given.extend(dtype().map(|dtype| (Arc::as_ptr(stmt), dtype)));
-    });
+    types_of(
+        body,
+        None,
+        &mut Returned::new(Asked::Computed),
+        &mut |stmt, dtype| {
+            given.extend(dtype().map(|dtype| (Arc::as_ptr(stmt), dtype)));
+        },
+    );
     given
 }
 
+/// Which type of a value is asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asked {
+    /// The one the compiler computes it at: a square of `f16` values ([`assigned`]) and a sum of them ([`folded`]) at
+    /// `f32`.
+    Computed,
+    /// The one its source gives it, which a buffer of it holds: those two are `f16`, as a tensor of them is.
+    Held,
+}
+
 /// The types of what subroutines return, each read once, by its object and the type of the state it reads a step back.
-pub(crate) type Returned = HashMap<(usize, Option<DType>), Option<DType>>;
+pub(crate) struct Returned {
+    asked: Asked,
+    types: HashMap<(usize, Option<DType>), Option<DType>>,
+}
+
+impl Returned {
+    fn new(asked: Asked) -> Returned {
+        let types = HashMap::new();
+        Returned { asked, types }
+    }
+}
 
 /// What is told each statement that says its type, with the type its operands give it.
 type Said<'a> = &'a mut dyn FnMut(&Arc<Statement>, &mut dyn FnMut() -> Option<DType>);
@@ -151,6 +181,7 @@ fn types_of(
     made: &mut Returned,
     said: Said,
 ) -> HashMap<Name, DType> {
+    let asked = made.asked;
     let coordinates = body.axis_names().iter().chain(body.free());
     let mut types: HashMap<Name, DType> = coordinates.map(|name| (*name, DType::I32)).collect();
     let mut literals: HashMap<Name, Expression> = HashMap::new();
@@ -162,8 +193,8 @@ fn types_of(
         let of = |value: &Expression| {
             let names = value.free_vars();
             match names.iter().any(|name| literals.contains_key(name)) {
-                true => type_under(&value.substitute(&literals), &types),
-                false => type_under(value, &types),
+                true => given_type(&value.substitute(&literals), &types, asked),
+                false => given_type(value, &types, asked),
             }
         };
         let mut given = || match &**stmt {
@@ -179,6 +210,7 @@ fn types_of(
             Statement::Recur(_) => state,
             Statement::Assign(assign) => of(&assign.value),
             Statement::Let(held) => of(&held.value),
+            Statement::Accum(accum) if asked == Asked::Held => of(&accum.value),
             Statement::Accum(accum) => {
                 let selecting = accum.op.info().is_some_and(|op| op.selecting);
                 match of(&accum.value) {
@@ -225,14 +257,20 @@ pub(crate) fn literal_binding(stmt: &Statement) -> Option<(&Name, &Expression)> 
 
 /// The type of what `sub` returns, as [`value_types`] gives a call of it; `None` where its body does not say it.
 pub fn returned_type(sub: &Arc<Subroutine>) -> Option<DType> {
-    returned(sub, &mut Returned::new())
+    returned(sub, &mut Returned::new(Asked::Computed))
 }
 
-/// The type of what `sub`, a value of a step, returns to a call that names `recurrence`.
-pub fn returned_in(sub: &Arc<Subroutine>, recurrence: &Arc<Subroutine>) -> Option<DType> {
-    let mut made = Returned::new();
-    let state = returned(recurrence, &mut made);
-    returns(sub, state, &mut made)
+/// The type a buffer of what `sub` returns holds ([`Asked::Held`]), `recurrence` the one a call of it names where it is
+/// a value of a step; `None` where its body does not say it.
+pub fn held_type(sub: &Arc<Subroutine>, recurrence: Option<&Arc<Subroutine>>) -> Option<DType> {
+    let mut made = Returned::new(Asked::Held);
+    match recurrence {
+        Some(recurrence) => {
+            let state = returned(recurrence, &mut made);
+            returns(sub, state, &mut made)
+        }
+        None => returned(sub, &mut made),
+    }
 }
 
 /// The type of what `sub` returns, read once. A recurrence is its seed or what its step returns, so it has the promotion
@@ -240,7 +278,7 @@ pub fn returned_in(sub: &Arc<Subroutine>, recurrence: &Arc<Subroutine>) -> Optio
 /// one type is both.
 pub(crate) fn returned(sub: &Arc<Subroutine>, made: &mut Returned) -> Option<DType> {
     let key = (Arc::as_ptr(sub) as usize, None);
-    if let Some(found) = made.get(&key) {
+    if let Some(found) = made.types.get(&key) {
         return *found;
     }
     let seeded = match &sub.seed {
@@ -257,30 +295,36 @@ pub(crate) fn returned(sub: &Arc<Subroutine>, made: &mut Returned) -> Option<DTy
     let dtype = seeded
         .and_then(&mut held)
         .filter(|state| held(*state) == Some(*state));
-    made.insert(key, dtype);
+    made.types.insert(key, dtype);
     dtype
 }
 
 /// The type of what the body of `sub` returns where the recurrence it reads a step back has the type `state`.
 fn returns(sub: &Arc<Subroutine>, state: Option<DType>, made: &mut Returned) -> Option<DType> {
     let key = (Arc::as_ptr(sub) as usize, state);
-    if let Some(found) = made.get(&key) {
+    if let Some(found) = made.types.get(&key) {
         return *found;
     }
     let dtype = types_of(&sub.body, state, made, &mut |_, _| ())
         .get(&sub.result)
         .copied();
-    made.insert(key, dtype);
+    made.types.insert(key, dtype);
     dtype
 }
 
 /// The type `value` computes at where its names have the types `types`; `None` where one of them has none there and the
 /// type follows from it.
 pub(crate) fn type_under(value: &Expression, types: &HashMap<Name, DType>) -> Option<DType> {
+    given_type(value, types, Asked::Computed)
+}
+
+fn given_type(value: &Expression, types: &HashMap<Name, DType>, asked: Asked) -> Option<DType> {
     whatever(types, &mut |of| {
-        let named = assigned(value, &mut |name| {
-            Ok::<_, std::convert::Infallible>(Some(of(name)))
-        });
+        let mut of = |name: &Name| Ok::<_, std::convert::Infallible>(Some(of(name)));
+        let named = match asked {
+            Asked::Computed => assigned(value, &mut of),
+            Asked::Held => promoted(value, &mut of),
+        };
         match named {
             Ok(dtype) => dtype,
         }

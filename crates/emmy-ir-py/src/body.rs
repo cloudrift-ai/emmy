@@ -842,9 +842,12 @@ impl PySubroutine {
         emmy_ir::types::returned_type(&self.sub).map(|dtype| dtype.text())
     }
 
-    /// The dtype of what it, a value of a step, returns to a call that names `recurrence`, as `dtype`.
-    fn dtype_in(&self, recurrence: PyRef<'_, Self>) -> Option<&'static str> {
-        emmy_ir::types::returned_in(&self.sub, &recurrence.sub).map(|dtype| dtype.text())
+    /// The dtype a buffer of what it returns holds (`emmy_ir::types::held_type`), by name; `recurrence` is the one a
+    /// call of it names where it is a value of a step.
+    #[pyo3(signature = (recurrence=None))]
+    fn held_dtype(&self, recurrence: Option<PyRef<'_, Self>>) -> Option<&'static str> {
+        let recurrence = recurrence.as_ref().map(|held| &held.sub);
+        emmy_ir::types::held_type(&self.sub, recurrence).map(|dtype| dtype.text())
     }
 
     /// The buffers the body reads, each once.
