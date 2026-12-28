@@ -1079,15 +1079,35 @@ computed once, which takes 3 or 16 runs off each. What a run spends its 2 s on i
 kernels the recount lists as not answering in 150 s are refused at once on their kept cells: it is their run over
 every cell that is slow.
 
-**One table of operations, step 1** (the owner, relayed by the analysis session: "Send the op design to Solve
-Fixes, so it can start working on it after current turn"; the design is `plans/op-table-design.md` on
-`claude/ir-against-theory-e67024`). A crate test holds each row of `proofs/ops.json` to the crate's table and
-replays its cases, and what differs today is a checked-in list held strictly (`crates/emmy-ir/tests/ops.rs`,
-`ops_not_yet.txt`). Today: 49 rows differ, 44 in the reading alone; 76 of 129 groups of one value do not get one
-key; no pair of two values gets one key; the simplifier writes two pairs of two values as one text, the remainder
-and the floor quotient of two floats. Step 2 mends those two. Decided on the way and to build with step 3: `fmax`
-and `fmin` are second names of `maximum` and `minimum` ("Make them one"), and the host's value of a maximum
-follows the card at a NaN ("Follow the card"), so `-inf` is no neutral element a reader may drop.
+**Which keys may name a kernel.** A key over every cell. A key over the kept cells of a kernel with one sampled
+loop and no loop inside it: the statements for that are proved. For a sampled loop inside another the count of
+loads is argued, and its last three versions were each broken by a new pair; there a kept-cells key only proposes
+a match, and the walk decides, even when every pair of the proofs' file passes. No kept-cells key names a kernel
+until the walk exists.
+
+**Where the time of a key is, and what would take it away** (not to build now): the rounds of labels, a run for
+each buffer, twice. The saving for buffers is one search of the labels in place of a run for each (`short_search`
+in the proofs, #1798); for sizes, trying one order of sizes that are alike.
+
+**The decision procedure, from the count** (the proofs session, on the 488 questions): the search and its budget
+can go for the question whether two indices meet. Decide it by the rows that need no search (one loop and a
+number; multiples that divide; a clamp of one loop cut in two; a quotient or a remainder of one loop in digits)
+and refuse by name a question outside them, with the old procedure's answers on those 488 kept as a crate test,
+since two of the rows are argued and not proved. The budget stays for the two kinds the simplifier of expressions
+asks, and goes with that simplifier. Not built.
+
+**One table of operations, step 1** (the owner, relayed by the analysis session: "Send the op design to Solve Fixes,
+so it can start working on it after current turn"; the design is `plans/op-table-design.md` on
+`claude/ir-against-theory-e67024`). A crate test holds each row of `proofs/ops.json` to the crate's table and replays
+its cases, and what differs today is a checked-in list held strictly (`crates/emmy-ir/tests/ops.rs`,
+`ops_not_yet.txt`). Today: 49 rows differ, 44 in the reading alone; 76 of 129 groups of one value do not get one key;
+no pair of two values gets one key; the simplifier writes two pairs of two values as one text, the remainder and the
+floor quotient of two floats. Step 2 is built: an operation has its value on whole numbers in one place
+(`Operation::on_whole`), which the fingerprint and the code generator's fold read, and a floor quotient and a
+remainder of two floats are floats, so the two lines left the list. It added 36 lines net to the crates. Decided on
+the way and to build with step 3: `fmax` and `fmin` are second names of `maximum` and `minimum` ("Make them one"), and
+the host's value of a maximum follows the card at a NaN ("Follow the card"), so `-inf` is no neutral element a reader
+may drop.
 
 **Then three more wrong joins, each found by the proofs' sessions on this code and mended with its kernels as
 tests first.**

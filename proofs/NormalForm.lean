@@ -5,6 +5,7 @@ import NormalForm.Core.ChoicesJson
 import NormalForm.Core.Clamp
 import NormalForm.Core.Corners
 import NormalForm.Core.Examples
+import NormalForm.Core.Halving
 import NormalForm.Core.Hash
 import NormalForm.Core.HashCorners
 import NormalForm.Core.HashCornersExamples
@@ -51,6 +52,8 @@ import NormalForm.Core.Roll
 import NormalForm.Core.RollExamples
 import NormalForm.Core.Rounding
 import NormalForm.Core.RoundingExamples
+import NormalForm.Core.RoundingRelaxed
+import NormalForm.Core.RoundingRelaxedExamples
 import NormalForm.Core.RoundingSoftmax
 import NormalForm.Core.RoundingStrict
 import NormalForm.Core.RoundingStrictExamples
