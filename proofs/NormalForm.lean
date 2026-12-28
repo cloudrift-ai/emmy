@@ -14,6 +14,7 @@ import NormalForm.Core.HashExamples
 import NormalForm.Core.HashInfinite
 import NormalForm.Core.HashInputs
 import NormalForm.Core.HashInputsExamples
+import NormalForm.Core.HashLabels
 import NormalForm.Core.HashLimits
 import NormalForm.Core.HashLoads
 import NormalForm.Core.HashLoadsExamples

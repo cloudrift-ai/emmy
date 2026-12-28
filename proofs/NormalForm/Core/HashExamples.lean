@@ -143,30 +143,50 @@ def gated (s : Expr Name) (i : ℕ) : M (Expr Name) := return .call .exp (s * (�
   (fun t => scalar fun x y z => do pick (t 0) x (← pick (t 1) y z))
   fun t => scalar fun x y z => do pick (t 1) (← pick (t 0) x y) z) = [true, false]
 
-/-- **Other names.** The label of a buffer is the fingerprint with it marked and the others under theirs, until no more are told apart. -/
+/-- The buffers whose label another one has too. -/
+def tied (l : List (Buffer × ℚ)) : List (Buffer × ℚ) := l.filter fun e => 2 ≤ (l.map (·.2)).count e.2
+/-- **Other names.** The new label of a tied buffer is its label and the fingerprint with it marked, until no more are told apart. -/
 def refine (K : Kernel) : ℕ → List (Buffer × ℚ) → List (Buffer × ℚ)
   | 0, l => l
-  | n + 1, l => let next := l.map fun (b, _) => (b, fp K fun c => mix 700 [(l.lookup c).getD 0, if c = b then 1 else 0])
+  | n + 1, l => let next := l.map fun (b, q) => if (b, q) ∈ tied l then
+        (b, (mix 750 [q, fp K fun c => mix 700 [(l.lookup c).getD 0, if c = b then 1 else 0]] : ℚ)) else (b, q)
     if (next.map (·.2)).dedup.length = (l.map (·.2)).dedup.length then l else refine K n next
 /-- The least fingerprint. Of the first buffers that tie, each in turn gets a label of its own. -/
 def least (K : Kernel) : ℕ → List (Buffer × ℚ) → ℚ
   | 0, l => fp K fun c => (l.lookup c).getD 0
-  | n + 1, l => let l := refine K l.length l; match ((l.map (·.2)).filter fun r => 2 ≤ (l.map (·.2)).count r).min? with
+  | n + 1, l => let l := refine K l.length l; match ((tied l).map (·.2)).min? with
     | none => fp K fun c => (l.lookup c).getD 0
     | some r => (((l.filter (·.2 = r)).map fun (b, _) =>
         least K n (l.map fun (c, q) => (c, if c = b then mix 800 [q] else q))).min?).getD 0
-def key (K : Kernel) : ℚ := let b := (K.inputs ++ K.outputs).map (·.1); least K b.length (b.map (·, 0))
+/-- Does a mark of `b` move the fingerprint? -/
+def moves (K : Kernel) (l : List (Buffer × ℚ)) (b : Buffer) : Bool :=
+  let run m := fp K fun c => mix 700 [(l.lookup c).getD 0, if c = b then m else 0]; run 1 ≠ run 0
+/-- The first label: whether the buffer is stored, and its shape. -/
+def declared (K : Kernel) : List (Buffer × ℚ) :=
+  let of (s : ℕ) := List.map fun (e : Buffer × List ℕ) => (e.1, (mix 850 (s :: e.2.map Nat.cast) : ℚ)); of 0 K.inputs ++ of 1 K.outputs
+/-- A dead buffer is left out, or a live one could tie with it. All labels differ when that is asked. -/
+def key (K : Kernel) : ℚ := let l := (declared K).filter fun e => moves K ((declared K).map fun (b, _) => (b, b)) e.1; least K l.length l
 /-- `O[0] = sum of A[0] * B[0]` over pairs of the inputs 0 to 5. -/
 def pairs (l : List (Buffer × Buffer)) : Kernel := kernel ((List.range 6).map (·, [1])) [(6, [1])] do
   loop 1 fun i => do emit (.write 6 [i] (← l.foldlM (fun s (a, b) => do return s + (← load a [i]) * (← load b [i])) 0))
 def hexagon := pairs [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0)]
 #guard key hexagon = key (pairs [(3, 0), (0, 4), (4, 1), (1, 5), (5, 2), (2, 3)])
 #guard key hexagon ≠ key (pairs [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3)])
+/-- `O[0]` from one cell of each of four inputs. -/
+def four (f : Expr Name → Expr Name → Expr Name → Expr Name → Expr Name) : Kernel :=
+  kernel ((List.range 4).map (·, [1])) [(4, [1])] do loop 1 fun i => do
+    emit (.write 4 [i] (f (← load 0 [i]) (← load 1 [i]) (← load 2 [i]) (← load 3 [i])))
 /-- `P = exp(A)` and `Q = sin(B)`, from two statements of one trip, in either order. -/
 def two (p q : Buffer) (late : Bool := false) : Kernel := kernel [(0, [1]), (1, [1])] [(2, [1]), (3, [1])] do loop 1 fun i =>
   let l := [do emit (.write p [i] (.call .exp (← load 0 [i]))), do emit (.write q [i] (.call .sin (← load 1 [i])))]
   for m in (if late then l.reverse else l) do m
 #guard same (two 2 3) (two 2 3 true) ∧ apart (two 2 3) (two 3 2) ∧ key (two 2 3) = key (two 3 2)
+-- **With equal labels a live buffer looks dead.** In `(A - B) * (C - D)` no mark of one buffer moves the fingerprint.
+#guard let K := four fun a b c d => (.sub a b) * (.sub c d); let l := declared K
+  (K.inputs.all fun e => !moves K l e.1) ∧ key K ≠ key (four fun _ _ _ _ => 0) ∧ key K = key (four fun a b c d => (.sub d a) * (.sub c b))
+-- A load that cancels changes no key. Without `moves` in `key` it does: `A` ties with `B`, and gets another label.
+#guard let K := four fun a _ _ _ => a * 2; let L := four fun a b _ _ => (.sub b b) + 2 * a
+  key K = key L ∧ key K = key (four fun _ _ c _ => c + c) ∧ least K 4 ((declared K).filter (·.1 ∈ [0, 4])) ≠ least L 4 (declared L)
 
 -- **A named size.** The sums of the first `N` and of the first `max(N, 3)` cells differ at the sizes 1 and 2 alone.
 def upTo (N : ℕ) : Kernel := scalar fun _ _ _ => reduce .add 8 (fun i => load 0 [i]) (some (.lit N))
