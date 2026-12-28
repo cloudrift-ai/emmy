@@ -74,7 +74,7 @@ def word (seed : ℕ) (l : List ℚ) : Word := (wide seed l, wide (seed + 1) l)
 def model (role : Buffer → ℚ := (↑)) : Model Word :=
   numbers (fun c => word 100 (role c.buffer :: c.place.map Int.cast)) (wide 200) (fun l => (l.map abs).sum ^ 2 • wide 300 l)
     (fun x y => word 400 (list x ++ list y))
-    fun f x => word (match f with | .exp => 500 | .rsqrt => 510 | .silu => 520 | .sin => 530 | .cos => 540) (list x)
+    fun f x => word (match f with | .exp => 500 | .rsqrt => 510 | .silu => 520 | .sin => 530 | .cos => 540 | .other n => 1000 + n) (list x)
 def fp (K : Kernel) (role : Buffer → ℚ := (↑)) : ℚ :=
   (model role).fingerprint (fun c v => (mix 600 (role c.buffer :: c.place.map Int.cast ++ list v) : ℚ)) K
 

@@ -48,6 +48,8 @@ inductive Index
 /-- The opaque operations, each of one operand. -/
 inductive Function
   | exp | rsqrt | silu | sin | cos
+  /-- Any other function, by its number. The laws know nothing of it, not even its value on a literal. -/
+  | other (name : ℕ)
   deriving DecidableEq, Repr
 
 /-- An expression over leaves: over names in a statement, over input cells in the meaning of a kernel. -/

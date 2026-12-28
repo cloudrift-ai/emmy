@@ -25,6 +25,7 @@ def Function.value : Function → ℚ → Option ℚ
   | .sin, q => if q = 0 then some 0 else none
   | .silu, q => if q = 0 then some 0 else none
   | .rsqrt, q => if 0 < q ∧ Rat.sqrt q * Rat.sqrt q = q then some (Rat.sqrt q)⁻¹ else none
+  | .other _, _ => none
 
 /-- The reciprocal of `q` is exact: `q` is `2 ^ k` or `-2 ^ k` for a whole `k` from `-126` to `126`. So it is not zero. -/
 def ExactReciprocal (q : ℚ) : Prop := ∃ k < 127, |q| = 2 ^ k ∨ |q|⁻¹ = 2 ^ k
@@ -140,6 +141,7 @@ def Head.code : Head → List ℤ
   | call .silu => [6]
   | call .sin => [7]
   | call .cos => [8]
+  | call (.other n) => [9, n]
 
 /-- The *kind* of a tree: all of it but its integers, as a list of numbers. Two trees of one kind are copies of one
 computation. The integers are the places of the cells and how many operands each group has, so the kind of a group is
