@@ -1,12 +1,11 @@
 import Mathlib.Data.Set.Card
 import Mathlib.Order.PiLex
 import Mathlib.Order.WellFoundedSet
-import NormalForm.Merge
 
 /-!
 # Which nests share a loop: the level rule
 
-`Share` shares the loops with one key. Here the key is the loop and a *level*. A load never lowers the level, one that
+Two nests share a loop where they have the same loop on one *level*. A load never lowers the level, one that
 forbids sharing raises it, and each nest has the least level its loads allow, so it shares as early as it may.
 
 Decided before: the order of the loops in a nest, which loops are the same, and how a stored cell is read. Read as a
@@ -68,9 +67,6 @@ def Written (place : ℕ → ν → ℕ) : Prop := ∀ d, place d ∈ K.At place
 nests that already share the loops outside. -/
 def Rule (level : ℕ → ν → ℕ) : Prop := ∀ d, IsLeast (K.At level d) (level d)
 
-/-- The loops of a nest, each with the level of the nest there: the keys by which `Share` shares them. -/
-def path (level : ℕ → ν → ℕ) (a : ν) : List (κ × ℕ) := (K.loops a).mapIdx fun d k => (k, level d a)
-
 end Nests
 
 /-! ## What is proved -/
@@ -89,17 +85,6 @@ def levels_legal : Prop :=
   ∀ (κ ν : Type) (K : Nests κ ν) (level : ℕ → ν → ℕ), K.Written level → ∀ l ∈ K.loads,
     ∃ d, K.Together level d l.reader l.writer ∧ l.Same d ∧ (level d l.writer < level d l.reader ∨
       K.Together level (d + 1) l.reader l.writer ∧ l.trip.getD d .eq = .lt)
-
-/-- **The levels fix the shared body.** Two nests share `d` loops exactly when their paths begin with the same `d` keys.
-So in whichever order the nests are given, sharing by these keys gives one body, up to the order of its statements. That
-order is by level: of two statements on one level, neither loads in the same trip what the other stores. -/
-def levels_shared : Prop :=
-  ∀ (κ ν : Type) (K : Nests κ ν) (level : ℕ → ν → ℕ),
-    (∀ d a b, d ≤ (K.loops a).length →
-      (K.Together level d a b ↔ (K.path level a).take d = (K.path level b).take d)) ∧
-    ∀ (given again : List ν) (F G : Body (κ × ℕ) ν), given.Perm again → F.Shared → G.Shared → F.NoEmptyLoop →
-      G.NoEmptyLoop → F.nests.Perm (given.map fun a => (K.path level a, a)) →
-        G.nests.Perm (again.map fun a => (K.path level a, a)) → F.Reordered G
 
 /-- **What a legal order is.** The places are a way to write the kernel exactly when each load is behind its store: at some
 depth the two nests share all loops outside, in one trip of them, and there the writer's statement is the earlier one, or
@@ -219,14 +204,5 @@ theorem legal_exactly : Statement.legal_exactly := fun κ ν K p => by
     · exact .inr ⟨(t' d lt).2.symm, (t' d lt).1, by rw [s' d lt]; decide⟩
   refine ⟨?_, ?_⟩ <;> rintro _ _ ⟨t, l, hl, rfl, rfl, s⟩
   exacts [(behind hl t s).elim le_of_lt (·.1.le), (behind hl t s.1).resolve_right fun r => s.2.elim r.2.2 (· r.2.1)]
-
-theorem levels_shared : Statement.levels_shared := by
-  refine fun κ ν K level => ⟨fun d a b hd => ?_, fun _ _ F G perm s s' e e' n n' =>
-    (shared_unique _ _ F G s s' e e').1 (n.trans ((perm.map _).trans n'.symm))⟩
-  have (l l' : List (κ × ℕ)) : l.take d = l'.take d ↔ ∀ e < d, l[e]? = l'[e]? := by
-    rw [List.ext_getElem?_iff]
-    exact forall_congr' fun e => by by_cases he : e < d <;> simp [he]
-  refine Iff.trans (forall₂_congr fun e he => ?_) (this _ _).symm
-  rcases h : (K.loops b)[e]? with _ | k <;> simp [Nests.path, Nests.SameLoop, he.trans_le hd, h]
 
 end NormalForm

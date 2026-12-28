@@ -1,5 +1,4 @@
 import NormalForm.Axes
-import NormalForm.AxisTies
 import NormalForm.Check
 import NormalForm.Core.AnyOrder
 import NormalForm.Core.Box
@@ -60,7 +59,6 @@ import NormalForm.Examples.Choices
 import NormalForm.Examples.Differences
 import NormalForm.Examples.Digits
 import NormalForm.Examples.Flat
-import NormalForm.Examples.Forced
 import NormalForm.Examples.Irregular
 import NormalForm.Examples.Kernels
 import NormalForm.Examples.Notation
@@ -68,16 +66,13 @@ import NormalForm.Examples.OneVariable
 import NormalForm.Examples.Several
 import NormalForm.Examples.ShareLevels
 import NormalForm.Examples.Work
-import NormalForm.Fewest
 import NormalForm.Flat
-import NormalForm.Forced
 import NormalForm.Formula
 import NormalForm.InDigits
 import NormalForm.Index
 import NormalForm.LeastWriting
 import NormalForm.Main
 import NormalForm.Meaning
-import NormalForm.Merge
 import NormalForm.Normal
 import NormalForm.OnRange
 import NormalForm.OneToOne
@@ -87,7 +82,6 @@ import NormalForm.Range
 import NormalForm.Rebuild
 import NormalForm.Roll
 import NormalForm.Several
-import NormalForm.Share
 import NormalForm.ShareLevels
 import NormalForm.Split
 import NormalForm.Statements
