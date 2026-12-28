@@ -2,13 +2,59 @@ import NormalForm.Core.RepeatsExamples
 import NormalForm.Core.Roll
 
 /-!
-# Chains that roll, and chains that do not
+# Copies that roll, and copies that do not
 
 `X` is buffer 0, `P` holds the seed, and the state is `S`, buffer 2. A rolled body is run by writing its loads out.
 -/
 
 namespace NormalForm.Core.Roll
 open Hash Walk
+
+def told (T : Linked) : List (Cell × Tree) := Hash.written (fun _ => false) T
+
+/-! ### Copies as statements -/
+
+/-- `O[at_ i] = f i X[at_ i]` for `i` below `n`, each a statement. -/
+def out (n : ℕ) (f : ℕ → Expr Name → Expr Name) (at_ : ℕ → ℕ := id) : Kernel := kernel [(0, [16])] [(3, [16])] do
+  for i in List.range n do emit (.write 3 [.lit (at_ i)] (f i (← load 0 [.lit (at_ i)])))
+/-- The loop over `n` copies from `start`, with `cells` copies in each trip. -/
+def expLoop (start n : ℕ) (cells : List ℤ := [0]) (stride : ℤ := 1) : Linked :=
+  loop cells (fun t x => walked ⟨3, [start + x]⟩ [stride] t) (fun t (c : Cell) => walked c [stride] t)
+    (fun x => .call .exp (.leaf (came ⟨0, [start + x]⟩))) (List.range n)
+def sinAt (i : ℤ) : Linked := [(⟨3, [i]⟩, .call .sin (.leaf (came ⟨0, [i]⟩)))]
+def but (k : ℕ) (i : ℕ) (x : Expr Name) : Expr Name := .call (if i = k then .sin else .exp) x
+-- **They roll.** So does a grid of 2 by 3, whose inner loop is in the step of the outer one.
+#guard told (expLoop 0 6) = NormalForm.table (out 6 (but 9)) ∧ told (expLoop 0 2 [0, 1, 2] 3) = NormalForm.table (out 6 (but 9))
+-- **An end that differs** is no part of the loop. **One in the middle** leaves two loops.
+#guard told (expLoop 1 4 ++ sinAt 0) = NormalForm.table (out 5 (but 0)) ∧ told (expLoop 0 5) ≠ NormalForm.table (out 5 (but 2))
+#guard told (expLoop 0 2 ++ sinAt 2 ++ expLoop 3 2) = NormalForm.table (out 5 (but 2))
+-- **Two strides:** the copies are at 0, 1 and 3.
+#guard told (expLoop 0 3) ≠ NormalForm.table (out 3 (but 9) fun i => i + i / 2)
+-- **A test on a loaded value** in one copy: the four are one computation where it holds, and not in the other run.
+#guard [true, false].map (fun t => decide (told (expLoop 0 4) = NormalForm.table (out 4 (but (if t then 9 else 2))))) = [true, false]
+
+/-! ### Copies as operands -/
+
+/-- `O[0] = exp((A[0] + ... + A[7]) / 8)`, as a loop or written out. -/
+def mean (rolled : Bool) : Kernel := kernel [(0, [8])] [(3, [1])] do
+  let sum ← if rolled then reduce .add 8 fun i => load 0 [i] else (List.range 8).foldlM (fun v k => return v + (← load 0 [.lit k])) 0
+  emit (.write 3 [0] (.call .exp (.lit (1 / 8) * sum)))
+/-- The sum of each as it is written: one operand for each trip of a loop, or eight. -/
+def asWritten (rolled : Bool) : Node := .apply .sum 0 <| if rolled then
+    [.many 1 (.count 0 { sum := (8 : ℤ) }) (.many 1 .here (.cell 0 (.place 1 [{ sum := ((0 : ℤ), (1 : ℤ)) }])))]
+  else (List.range 8).map fun k => .many 1 .here (.cell 0 (.place 0 [{ sum := (k : ℤ) }]))
+-- One table, and as they are written the walk refuses the pair.
+#guard NormalForm.table (mean true) = NormalForm.table (mean false) ∧ matchings every (asWritten true) (asWritten false) = []
+/-- The copies among operands that load `A[i]` for the `i` of `l`: where they start, the stride, and how many. -/
+def walks (l : List ℤ) : List (ℤ × ℤ × ℕ) := l.flatMap fun a => (l.filter (a < ·)).map fun b =>
+  (a, b - a, ((List.range (l.length + 1)).takeWhile fun k : ℕ => a + k * (b - a) ∈ l).length)
+def pickedOf (l : List ℤ) : Option (ℤ × ℤ × ℕ) := pick (·.2.2) (·.1.toNat) (fun r => [r.1, r.2.1]) (walks l)
+-- **The smallest step:** one loop of eight, and not of four, in whatever order the operands stand.
+#guard pickedOf [3, 1, 0, 2, 7, 5, 6, 4] = some (0, 1, 8) ∧ (0, 2, 4) ∈ walks [0, 1, 2, 3, 4, 5, 6, 7]
+-- **Two loops that overlap:** `A[0], A[1], A[2]`, or `A[0], A[2], A[4]`. Both have three copies from 0, and the smaller stride is taken.
+#guard pickedOf [0, 1, 2, 4] = some (0, 1, 3) ∧ (0, 2, 3) ∈ walks [0, 1, 2, 4]
+
+/-! ### Copies in a chain -/
 
 /-- The state after `t` steps, at `x`. -/
 def S (t : ℕ) (x : List ℤ) : Cell := ⟨2, t :: x⟩
@@ -17,7 +63,6 @@ def s (x : List ℤ := []) : Expr (Arg (List ℤ)) := .leaf (.state x)
 def P : Term := .leaf (came ⟨1, [0]⟩)
 /-- A rolled body with one cell of state, and what it computes. -/
 def roll (step : Expr (Arg (List ℤ))) (n : ℕ) (seed : Term := P) : Linked := rows S [[]] (fun _ => seed) (fun _ => step) (List.range n)
-def told (T : Linked) : List (Cell × Tree) := Hash.written (fun _ => false) T
 /-- The chain as written: `S[0] = P[0]`, and each step takes the result of the one before by its name. It loads `X[at_ t]`. -/
 def chain (n : ℕ) (f : ℕ → Expr Name → Expr Name → Expr Name) (at_ : ℕ → ℕ := id) (read : Option ℕ := none) : Kernel :=
     kernel [(0, [16]), (1, [1])] [(2, [n + 1]), (3, [1])] do
@@ -28,8 +73,6 @@ def chain (n : ℕ) (f : ℕ → Expr Name → Expr Name → Expr Name) (at_ : �
     return v
 def expStep (_ : ℕ) (v x : Expr Name) : Expr Name := .call .exp (v + x)
 def expRoll : Expr (Arg (List ℤ)) := .call .exp (.add s (X 0))
-
-/-! ### The facts -/
 
 -- **It rolls,** at every size from 1.
 #guard [1, 2, 5].all fun n => told (roll expRoll n) = NormalForm.table (chain n expStep)

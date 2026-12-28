@@ -83,7 +83,8 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Is this value repeated work? | `injOn_pi`, `work_by_coordinates`, `coordinate_by_values` | The trips are a box. For whole-number sums of several loops: the decision procedure |
 | Is this value repeated work, asked of a run on hashes? | `repeats_hash`: two places repeat exactly where every run gives them one hash; how often a value is used: `found_by_hash` | Nothing more. For the count: no two values of the kernel collide |
 | May the two be one subroutine? | `call_right`: yes, where the walk matches them, and the matching is the arguments. What proposes a pair: `proposed` | The walk said yes. For what proposes: loads that read no name |
-| Is this chain one loop with a state? | `rolled`: yes, where the steps are calls of one step (`calls`), each on the result of the one before, and the other arguments walk by a fixed stride | No load of the rolled body leads back to its own cell |
+| Are these copies one loop? | `copies`: yes, where the walk finds them alike and each argument walks by a fixed stride. As statements: `stores`. As operands: `operands` | The copies stand in the body as written |
+| Is this chain one loop with a state? | A case of `stores`: each copy loads the result of the one before. For a flat prefix sum: `rolled` | The same. For `rolled`: no load of the rolled body leads back to its own cell |
 | Is a prefix sum a state? | `running`: yes, at every size. In general a collection that grows by some operands: `collected` | A sum, a product or a maximum |
 | One step at a time, or several? | `together`: one table. The pick: `pick_one` | The chains of a table are given |
 | May a state be cut to a few steps? | `few_steps`: yes, in one form, with a value of its own for the load of the step before. From a reader of the table: `read_same` | The seed is kept. Each step is one by the laws with that load in it |
@@ -1647,48 +1648,66 @@ So one value or one cell reads it, and by induction from the largest down that o
 an exception, and so is what stands inside one. The examples check it on each kernel, but for `v * v`, where the reader
 counts both factors.
 
-### A chain of steps as one loop
+### Copies that walk are one loop
 
-In the table a state is no loop. Each step stands inside the next one, down to the seed. A *chain* is a row of values, each
-one step applied to the value before. The *roll* writes it as one loop (`Core/Roll`):
+*Copies* are one computation written out several times, where what it reads moves by a fixed stride from copy to copy. They
+are the trips of one loop. The *roll* writes that loop (`Core/Roll`). It has three uses:
 
-```
-S[0] = seed
-for t in 0..n:  S[t + 1] = step(S[t], X[a + t * d], ...)
-```
+| Copies | As written | Rolled |
+| --- | --- | --- |
+| As statements | `O[0] = f(X[0]); O[1] = f(X[1]); ...` | `for i: O[i] = f(X[i])` |
+| As operands of a sum, a product or a maximum | `a[0] + a[1] + ... + a[7]` | `sum over i in 0..8 of a[i]` |
+| In a chain: each takes the result of the one before | `s1 = f(s0, X[0]); s2 = f(s1, X[1]); ...` | `S[0] = s0`, `for t: S[t + 1] = f(S[t], X[t])` |
 
-The reader of states ("States") finds this by listing the table. Here it is a step on the body as written, like those of
-`Core/Steps`, and no table is listed.
+A prefix sum is the second and the third together. The roll is a step on the body as written, where the copies stand one by
+one. It never looks for a loop in a flat table. It comes first in the writer, ahead of the steps that bring the loops to
+one structure: those then turn, fuse and cut the new loop like any other.
 
-**What was there already.** By value, a load of the cell before is the term of that cell (`demand`). A table whose links
-go down has one solution (`one_value`). So the rolled body has the table of the chain if the values of the chain solve
-it, which is all that `rolled` says. That two steps are one subroutine is `call_right`. New are the facts to ask, prefix
-sums, and what a few steps need.
+**What was there already.** That two copies are one computation is `call_right`. That a table does not depend on the text
+of its terms is `one_table`, and by value a load of the cell before is the term of that cell (`demand`). A table whose
+links go down has one solution (`one_value`). New are the facts to ask, the two uses in a collection, prefix sums, and
+what a few steps need.
 
-**The facts** (`rolled`, `calls`), for the steps `1` to `n` as they are written, each load made an argument:
+**The facts** (`copies`), with each load of a copy made an argument:
 
-1. *One step.* The walk matches each step with the first one. The renaming that it returns is the list of arguments.
-2. *The state.* One argument of each step is the result of the step before. For the first step it is the seed.
-3. *The strides.* Every other argument is at cell `a + t * d` of one buffer at step `t`, and `d` can be 0. Each argument
-   has its own `a` and `d`. It can load a stored cell too, so two states may wait on each other.
-4. *No cycle.* No cell of the chain is read in the written order ("A kernel that loads a buffer it stores").
+1. *One computation.* The walk matches each copy with the first one. The renaming that it returns is the list of arguments.
+2. *The strides.* Each argument is at cell `a + t * d` of one buffer in copy `t`, and `d` can be 0. Each has its own `a` and
+   `d`. If the copies are statements, the cells they store are asked the same.
 
-With these the table is the same at every size from 1 on. A state of several cells is the same statement, with a cell for
-each trip of the loops inside a step. The kernel says where the chain starts: the seed is what the first call takes that is
-no result of a call. This is the cut at the seed.
+With these, copy `t` is trip `t` of one body. The statements can stand in any order and between others (`stores`), and so
+can the operands (`operands`). `stores` holds for cells that are read in the written order too, once the loads are marked.
 
-If a step has a symmetry, as `exp(a + b)` has, the walk returns two matchings, and fact 2 holds in one of them. So ask
-all of them.
+**A chain needs no argument of its own.** A copy may load what another copy stores, and that load walks like any other. So
+the chain is `stores`, with one argument in the buffer of the state. If the results are only passed on, each first gets a
+cell. The loop starts at the first real copy, and the *seed* is what that copy takes for the state. So the kernel says where
+the chain starts, and no seed is guessed. A flat prefix sum is another matter: no copy there loads the one before, so the
+rolled body has loads that the kernel had not. `rolled` serves that case. It asks that the values fit the new loop, and that
+no load of it leads back to its own cell.
 
-| Not rolled as it stands | What is left |
+If a copy has a symmetry, as `exp(a + b)` has, the walk returns two matchings, and the strides may hold in one of them only.
+So ask all of them.
+
+| Kernel | What is done |
 | --- | --- |
-| Step 3 of 4 is a sine and the others an `exp` | The first two steps roll. The walk says no at the third |
-| The steps load `X[0]`, `X[1]`, `X[3]` | The first two roll. Fact 3 fails at the third |
-| Something else reads the result of step 2 | *It does roll.* Every step has a cell, so the reader loads `S[2]` |
-| One step alone | Any operation is a chain of one step. Two are asked for |
-| A test on a loaded value in a step | It has to hold in every run. What holds in some runs only is refused |
+| The first or the last copy differs | It stays beside the loop of the others |
+| One in the middle differs | Two loops, and that copy between them. In a chain, too: the second loop starts from its result |
+| The copies load `X[0]`, `X[1]`, `X[3]` | The first two roll. No stride has all three |
+| Something else reads the result of step 2 | It rolls. Every step has a cell, so the reader loads `S[2]` |
+| A test on a loaded value in a copy | The facts have to hold in every run. What holds in some runs only is refused |
+| One copy alone | No loop. Any operation is a copy of itself |
 
-**Prefix sums** (`running`). `c[i] = x[0] + ... + x[i]` calls nothing: a sum is one flat collection. What makes it a state
+**Which pairs this closes.** A writer that keeps the loops of a sum gives two bodies where one spelling has a loop and the
+other does not. The walk refuses such a pair.
+
+- *A loop, and the same written out:* closed. A mean written as eight operands gets the loop. With some operands in a loop
+  and the rest written out, the rest rolls and the two loops are parts, which are fused.
+- *A loop and its two halves:* that is fusing parts (`Core/Steps`), and no roll.
+- *`sum of (A[j] + C[j])` and the sum of two loops:* not closed. Both are loops as written, and no copy stands there.
+  Written out as operands it rolls to the two loops.
+- *`(sum over j in 0..5 of A[j]) - A[4]` and the shorter loop:* not closed. The operand is no part of the loop but takes a
+  trip back.
+
+**Prefix sums** (`running`). In `c[i] = x[0] + ... + x[i]` no cell reads another one. What makes it a state
 is that the collections grow: each has the operands of the one before and some more. Then its value is that of the one
 before, put together with the new operands (`collected`). One statement serves a sum, a product and a maximum, since it
 uses only that the operation has no order and no nesting. `c[i]` has to be a whole value of the table, in a cell or
@@ -1703,18 +1722,22 @@ inside another value. A part that two sums share has no name, as before.
 **A recurrence of the frontend** (`recur`) says `run`, a loop that carries a value, and the rolled body stores those
 values (first part of `together`).
 
-**One form.** One step at a time and two at a time are both chains, and have one table (`together`). So a pick is needed.
-Here it is the most steps, then the smallest seed, then the least code (`pick_one`). It is a function of the chains that
-a table has. The chains have to be those of the table: a kernel that is written two steps at a time has the value
-between inside its step, and the finer chain is found only there. The smallest seed settles `g (f g)^3`, where the steps
-`f g` and `g f` both fit three times.
+**One form: the smallest step.** Eight copies are one loop of eight, and not one of four over pairs. One step at a time and
+two at a time have one table (`together`), so a pick is needed. Here it is the most copies, then the smallest seed or
+start, then the least code (`pick_one`). It is a function of the candidates, in whatever order they are found.
+
+- `A[0] + A[1] + A[2] + A[4]` has three copies from 0 in two ways, by 1 and by 2. The least code takes the stride 1.
+- `g (f g)^3` fits the steps `f g` and `g f` three times each. The smallest seed settles it.
+- A kernel that is written two steps at a time has the value between inside its step. The finer chain is found only there.
+- A grid of copies rolls twice: the copies of a row, and then the rows. Which loop stands outside is for the loop tree.
 
 **The text of a step is not fixed by the values.** Two spellings of one computation still get two forms here:
 
 - *A seed that hides the loads.* From the seed 0, `s * X[t]` and `s * X[t + 3]` are 0 at every step. In the table no cell
   computes anything, so there is no state. Refuse the roll where all kept steps have one value.
 - *A cell of the state that another one gives.* With `s1 = 2 * s0` at every step, the step of `s1` can read `s1` or
-  `2 * s0`. The facts hold for both. So the step has to be read from the table by one reader, and not from the text.
+  `2 * s0`. The facts hold for both. So one rule has to say which stored cell a value is loaded from, and the step is
+  written by that rule and not as it came.
 
 **A few steps** (`few_steps`). A run may keep a few steps of a rolled state. The load of the step before then has a value
 that belongs to its buffer and cell, and not the value of that step. This is right where the state is in one form, which
@@ -1729,9 +1752,9 @@ laws, *with the load of the state in it as a load like any other*. A form that i
 - *A miss.* `s + (X[t] - X[0]) * (X[t] - X[1]) * (X[t] - X[4]) * (X[t] - X[5])` is `s` at the four steps that are kept
   of 6. No state is needed for such a miss: any loop has it. The walk finds it.
 
-**What is not proved.** That fact 4 holds where the written kernel has no cycle. The argument: a step adds a link only to
-a value that it had inside it, so what the new link leads to, the step led to before. That a program finds every
-chain. That the readers give two spellings one step text.
+**What is not proved.** That a rolled prefix sum has no cycle where the written kernel had none. The argument: a step adds a
+link only to a value that it had inside it, so what the new link leads to, the step led to before. That a program finds
+all copies. That the readers give two spellings one step text.
 
 ### With types
 
@@ -2196,7 +2219,7 @@ beside longer ones, the whole body has no names, though only that kind is in the
 a wrong body. The rule is for one run without
 tests, and for sizes that are numbers.
 
-**In a chain of steps.** How a program finds one, and that a step has one text: see "A chain of steps as one loop". A step
+**In copies and chains.** How a program finds them, and that a step has one text: see "Copies that walk are one loop". A step
 that reads the result of two steps before. A chain whose number of steps is a named size: it arrives as a recurrence.
 
 **In a fingerprint.** The chance that two different kernels have one, with numbers for values: it is argued above and
@@ -2341,7 +2364,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/Writing` | One writing for a range | The same file |
 | `Core/Walk`, `Core/WalkExamples` | Two kernels compared by a walk that matches names, and a table of kernels | `Core/Walk` |
 | `Core/Repeats`, `Core/RepeatsExamples` | Repeated work found by a hash, and the body written from the table | `Core/Repeats` |
-| `Core/Roll`, `Core/RollExamples` | A chain of steps as one loop with a state, prefix sums, a few steps of a state | `Core/Roll` |
+| `Core/Roll`, `Core/RollExamples` | Copies as one loop: statements, operands and chains; prefix sums, and a few steps of a state | `Core/Roll` |
 
 `Examples` holds one file for each topic. They show the definitions at work and run in every build. `Rebuild` computes
 the normal form of a kernel for them and decides whether a kernel is normal. That no short spelling exists is decided by
