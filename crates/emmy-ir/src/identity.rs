@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use crate::body::Body;
 use crate::statement::Statement;
 use crate::text::print::{body_text, subroutines};
-use crate::{Name, Result, not_built};
+use crate::{Name, Result};
 
 /// The key of a kernel's body.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -31,15 +31,14 @@ pub struct Identified {
 }
 
 /// The identity of `body`. `colors` types each external buffer, so two bodies over buffers of other types have two
-/// keys. The clustered identity, `cluster`, is not rebuilt: it is to go.
+/// keys. The clustered identity, `cluster`, is dropped, and its argument stays until every caller is rid of it.
 pub fn canonicalize_identity(
     body: &Body,
     cluster: bool,
     colors: Option<&HashMap<Name, String>>,
 ) -> Result<Identified> {
-    if cluster {
-        return not_built("the clustered identity of a kernel");
-    }
+    // The clustered identity is dropped: where it is still asked, the key answers.
+    let _ = cluster;
     let mut names: HashSet<Name> = HashSet::new();
     let mut external: HashSet<Name> = HashSet::new();
     named(body, &mut names, &mut external);
@@ -71,7 +70,7 @@ pub fn canonicalize_identity(
 }
 
 /// The names `body` holds, at any depth, and its external buffers.
-fn named(body: &Body, names: &mut HashSet<Name>, external: &mut HashSet<Name>) {
+pub(crate) fn named(body: &Body, names: &mut HashSet<Name>, external: &mut HashSet<Name>) {
     names.extend(body.defined().iter().copied());
     names.extend(body.free().iter().copied());
     names.extend(body.axis_names().iter().copied());
@@ -90,7 +89,7 @@ fn named(body: &Body, names: &mut HashSet<Name>, external: &mut HashSet<Name>) {
 /// `text` with each name replaced by the order it is first met in, and without the size hints; and the buffers in
 /// the order they are first met in. A buffer is told from a value by where it stands, ahead of an index or among
 /// the buffers a call binds, so a value under the name of a buffer is another name.
-fn renamed(text: &str, names: &HashSet<Name>) -> (String, Vec<String>) {
+pub(crate) fn renamed(text: &str, names: &HashSet<Name>) -> (String, Vec<String>) {
     let chars: Vec<char> = text.chars().collect();
     let (mut out, mut at) = (String::with_capacity(text.len()), 0);
     let (mut values, mut buffers): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());

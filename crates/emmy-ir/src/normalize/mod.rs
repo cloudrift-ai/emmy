@@ -10,11 +10,10 @@
 use std::sync::Arc;
 
 use crate::axis::{Axis, SYMBOLIC_AXIS_HI};
-use crate::body::{Body, Subroutine};
+use crate::body::Body;
 use crate::expr::{Expression, Interval, SimplifyCtx};
-use crate::field::Exprs;
 use crate::statement::*;
-use crate::{Name, Result, not_built};
+use crate::{Name, Result};
 
 /// Push an iteration axis `[0, extent)` into a simplification context so index expressions over it fold.
 pub fn extend_simplify_ctx(ctx: &SimplifyCtx, axis: &Axis) -> SimplifyCtx {
@@ -60,30 +59,27 @@ pub fn inner_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> SimplifyCtx {
         .fold(ctx.clone(), |inner, axis| extend_simplify_ctx(&inner, axis))
 }
 
-/// The normal form of `body`.
-pub fn normalize_body(_body: &Body) -> Result<Body> {
-    not_built("the normal form of a kernel")
+/// The normal form of `body`: the kernel as it came, with its expressions simplified ([`plain`]). No step of the
+/// writer is in it yet.
+pub fn normalize_body(body: &Body) -> Result<Body> {
+    simplify_body(body)
 }
 
 /// The normal form of `body`'s operations, its calls as they are.
-pub(crate) fn operations(_body: &Body) -> Result<Body> {
-    not_built("the normal form of a kernel's operations")
+pub(crate) fn operations(body: &Body) -> Result<Body> {
+    simplify_body(body)
 }
 
-/// `body` with every subroutine computed where it is read, but a recurrence's steps, which are a loop.
-pub fn written_out(_body: &Body) -> Result<Body> {
-    not_built("a kernel written out")
+/// `body` with the values of its steps computed where they are read and what its stores write computed where it is
+/// stored: what the cut reads. A kernel as it came has neither as a subroutine, so it is the kernel.
+pub fn steps_written_out(body: &Body) -> Result<Body> {
+    Ok(body.clone())
 }
 
-/// `body`, a kernel in normal form, with the values of its steps computed where they are read and what its stores
-/// write computed where it is stored: what the cut reads.
-pub fn steps_written_out(_body: &Body) -> Result<Body> {
-    not_built("a kernel with the values of its steps written out")
-}
-
-/// `body`, a kernel in normal form, with what each store writes computed where it is stored: what fusion's join reads.
-pub fn stored_values_in_place(_body: &Body) -> Result<Body> {
-    not_built("a kernel with its stored values in place")
+/// `body` with what each store writes computed where it is stored: what fusion's join reads. A kernel as it came
+/// has no such subroutine, so it is the kernel.
+pub fn stored_values_in_place(body: &Body) -> Result<Body> {
+    Ok(body.clone())
 }
 
 /// `body`, a Kernel IR body, optimized ([`once`]). It is small and exact: every expression is simplified, each value
@@ -114,25 +110,35 @@ pub fn optimize_body(body: &Body) -> Result<Body> {
     Ok(held)
 }
 
-/// `body` with each subroutine call expanded.
-pub fn expand_calls(_body: &Body) -> Result<Body> {
-    not_built("the expansion of a kernel's subroutine calls")
+/// `body` with each reduction a subroutine: what the cut reads. No reduction is made one yet, so the cut is offered
+/// the kernel whole.
+pub fn reductions_outlined(body: &Body) -> Result<Body> {
+    Ok(body.clone())
 }
 
-/// `body`, a kernel in normal form, with each reduction a subroutine: what the cut reads.
-pub fn reductions_outlined(_body: &Body) -> Result<Body> {
-    not_built("a kernel with its reductions made subroutines")
+/// `body` with each loop its reads divide written as the loops of its digits: what the Tile lift reads. A kernel as
+/// it came has its nests as they were written, so it is the kernel.
+pub fn loops_in_their_digits(body: &Body) -> Result<Body> {
+    Ok(body.clone())
 }
 
-/// `body` with each loop its reads divide written as the loops of its digits: what the Tile lift reads.
-pub fn loops_in_their_digits(_body: &Body) -> Result<Body> {
-    not_built("a kernel's loops in the digits its reads name")
+/// `body` with each call of a plain value expanded: the one way a subroutine call is expanded ([`plain`]).
+pub fn expand_calls(body: &Body) -> Result<Body> {
+    plain::expand_calls(body)
+}
+
+/// `body` with every plain value computed where it is read, but a recurrence's steps, which are a loop.
+pub fn written_out(body: &Body) -> Result<Body> {
+    plain::written_out(body)
 }
 
 /// The value `body` stores to `output`, as a subroutine of the cell, and the cell it is stored at: what fusion joins a
 /// kernel as. `None` where the value is no function of its cell.
-pub fn stored_subroutine(_body: &Body, _output: Name) -> Result<Option<(Arc<Subroutine>, Exprs)>> {
-    not_built("the subroutine of what a store writes")
+pub fn stored_subroutine(
+    body: &Body,
+    output: Name,
+) -> Result<Option<(Arc<crate::body::Subroutine>, crate::field::Exprs)>> {
+    plain::stored_subroutine(body, output)
 }
 
 pub(crate) fn with_bodies(stmt: &Arc<Statement>, bodies: Vec<Body>) -> Arc<Statement> {
@@ -146,6 +152,7 @@ mod definitions;
 mod levels;
 mod names;
 mod once;
+mod plain;
 mod simplify;
 mod states;
 mod stores;

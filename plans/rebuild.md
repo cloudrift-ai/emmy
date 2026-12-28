@@ -330,6 +330,24 @@ log, the wide rule, the loop tree always exact over every legal order.
   leave the class and are refused as written, a clamp in an index, a triangle with its loops the other way, flat
   indices before digits.
 
+## The overnight session of 2026-12-28
+
+The owner: "Do the overnight session. Try to fix CI, let lean session decide when uncertain." So where a choice is
+unclear it is put to the proofs session and its answer taken; each such answer is marked here as its own.
+
+**Where CI stood at the start:** the lint failed on one plan file and three notes of clippy; the crate had 33 tests
+that said "not built"; no kernel could be constructed, so the Python suite could not run.
+
+**The first writer is the kernel as it came** (`normalize/plain.rs`). The writer may guess and a body it gets wrong
+is refused, the kernel then compiled as it came, so a kernel as it came is always right. `normalize_body` gives the
+body with its expressions simplified and nothing else; a call of a plain value is expanded by one substitution;
+the value a store writes is a subroutine of its cell where the store stands once under one plain loop for each
+coordinate; a subroutine is named by its text with names in the order of first use; and where the clustered
+identity is still asked the key answers. Nothing is turned, joined, shared or named, the cut is offered the kernel
+whole, and loops stay as they were written. Put to the proofs session as the question that decides the night.
+
+**After it:** the lint and clippy pass; the crate has 12 failing tests where it had 33; a kernel can be constructed.
+
 ## Counted on the real kernels: the stored bodies of the RTX 5090 golden
 
 The owner's word, relayed and confirmed here: "Take both now. Coverage and joined groups on the stored bodies",

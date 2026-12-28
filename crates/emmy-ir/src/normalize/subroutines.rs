@@ -14,7 +14,7 @@ use crate::body::{Body, Subroutine};
 use crate::expr::Expression;
 use crate::field::Names;
 use crate::statement::{Loop, Statement, Write};
-use crate::{Error, Name, Result, not_built};
+use crate::{Error, Name, Result};
 
 /// The buffer the storing kernel writes; no body reads it.
 pub(crate) const RETURN: &str = "_return";
@@ -27,9 +27,41 @@ fn table() -> &'static Table {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// The canonical form of `sub`, named after what it computes: itself when it is one.
-pub fn canonical_subroutine(_sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
-    not_built("the canonical form and the name of a subroutine")
+/// The canonical form of `sub`: itself when it is one, else the subroutine as it stands under the name of its
+/// content, with each subroutine it reaches the same. The content is its text with every name replaced by the order
+/// it is first met in, so the name follows no name, a buffer's least of all. How many digits of the hash the name
+/// holds is how many a kernel's name holds.
+pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
+    if sub.canonical.is_some() {
+        return Ok(sub.clone());
+    }
+    sub.map_reached(&mut |sub| {
+        if sub.canonical.is_some() {
+            return Ok::<_, Error>(sub);
+        }
+        let mut names = std::collections::HashSet::new();
+        let mut buffers = std::collections::HashSet::new();
+        crate::identity::named(&sub.body, &mut names, &mut buffers);
+        names.insert(sub.name);
+        names.extend(sub.params());
+        names.extend(sub.buffers.iter().copied());
+        names.extend(buffers);
+        let text = crate::text::print::definition_text(&sub)?.join("\n");
+        let (content, _) = crate::identity::renamed(&text, &names);
+        let hash = blake3::hash(content.as_bytes()).to_hex();
+        let named = Subroutine {
+            name: Name::new(&format!("s_{}", &hash.as_str()[..12])),
+            axes: sub.axes.clone(),
+            body: sub.body.clone(),
+            result: sub.result,
+            seed: sub.seed.clone(),
+            buffers: sub.buffers.clone(),
+            open: sub.open,
+            canonical: Some(content.into()),
+            number: sub.number.clone(),
+        };
+        Ok(interned(Arc::new(named)))
+    })
 }
 
 /// The content of every canonical subroutine `body` calls, at any depth, by name: what `body`'s text leaves out of
