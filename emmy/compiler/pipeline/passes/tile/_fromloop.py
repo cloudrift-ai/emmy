@@ -897,7 +897,7 @@ def _typed_states(plain: Body, body: Body) -> Body:
     """``plain``, the storing kernel of ``body``, with each load of a state saying the state's type (``held_dtype``).
     A state buffer is the kernel's own and no tensor types it, so a load of it with no type reads as f32. A state
     with no type to read stays as it is."""
-    held = {target.name: target.held_dtype() for target in recurrences(steps_written_out(body))}
+    held = {target.name: target.held_dtype({}) for target in recurrences(steps_written_out(body))}
     types = {name: get_dtype(dtype) for name, dtype in held.items() if dtype is not None}
 
     def typed(stmt: Statement) -> Statement:

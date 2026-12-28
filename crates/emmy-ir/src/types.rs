@@ -148,22 +148,23 @@ pub(crate) fn given_types(body: &Body) -> HashMap<*const Statement, DType> {
 }
 
 /// Which type of a value is asked for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Asked {
+#[derive(Clone, Copy)]
+pub(crate) enum Asked<'a> {
     /// The one the compiler computes it at: a square of `f16` values ([`assigned`]) and a sum of them ([`folded`]) at
     /// `f32`.
     Computed,
-    /// The one its source gives it, which a buffer of it holds: those two are `f16`, as a tensor of them is.
-    Held,
+    /// The one its source gives it, which a buffer of it holds: those two are `f16`, as a tensor of them is. A load that
+    /// says no type has its buffer's.
+    Held(&'a HashMap<Name, DType>),
 }
 
 /// The types of what subroutines return, each read once, by its object and the type of the state it reads a step back.
-pub(crate) struct Returned {
-    asked: Asked,
+pub(crate) struct Returned<'a> {
+    asked: Asked<'a>,
     types: HashMap<(usize, Option<DType>), Option<DType>>,
 }
 
-impl Returned {
+impl Returned<'_> {
     fn new(asked: Asked) -> Returned {
         let types = HashMap::new();
         Returned { asked, types }
@@ -210,7 +211,11 @@ fn types_of(
             Statement::Recur(_) => state,
             Statement::Assign(assign) => of(&assign.value),
             Statement::Let(held) => of(&held.value),
-            Statement::Accum(accum) if asked == Asked::Held => of(&accum.value),
+            Statement::Load(load) => match asked {
+                Asked::Held(buffers) => buffers.get(&load.input).copied(),
+                Asked::Computed => None,
+            },
+            Statement::Accum(accum) if matches!(asked, Asked::Held(_)) => of(&accum.value),
             Statement::Accum(accum) => {
                 let selecting = accum.op.info().is_some_and(|op| op.selecting);
                 match of(&accum.value) {
@@ -260,10 +265,14 @@ pub fn returned_type(sub: &Arc<Subroutine>) -> Option<DType> {
     returned(sub, &mut Returned::new(Asked::Computed))
 }
 
-/// The type a buffer of what `sub` returns holds ([`Asked::Held`]), `recurrence` the one a call of it names where it is
-/// a value of a step; `None` where its body does not say it.
-pub fn held_type(sub: &Arc<Subroutine>, recurrence: Option<&Arc<Subroutine>>) -> Option<DType> {
-    let mut made = Returned::new(Asked::Held);
+/// The type a buffer of what `sub` returns holds ([`Asked::Held`]), `buffers` the types of the buffers its loads may
+/// name and `recurrence` the one a call of it names where it is a value of a step; `None` where these do not say it.
+pub fn held_type(
+    sub: &Arc<Subroutine>,
+    buffers: &HashMap<Name, DType>,
+    recurrence: Option<&Arc<Subroutine>>,
+) -> Option<DType> {
+    let mut made = Returned::new(Asked::Held(buffers));
     match recurrence {
         Some(recurrence) => {
             let state = returned(recurrence, &mut made);
@@ -323,7 +332,7 @@ fn given_type(value: &Expression, types: &HashMap<Name, DType>, asked: Asked) ->
         let mut of = |name: &Name| Ok::<_, std::convert::Infallible>(Some(of(name)));
         let named = match asked {
             Asked::Computed => assigned(value, &mut of),
-            Asked::Held => promoted(value, &mut of),
+            Asked::Held(_) => promoted(value, &mut of),
         };
         match named {
             Ok(dtype) => dtype,
@@ -668,7 +677,7 @@ mod tests {
             );
             let sub = called(&parse_body(&text).unwrap(), "f");
             assert_eq!(returned_type(&sub), Some(computed), "{step}");
-            assert_eq!(held_type(&sub, None), Some(held), "{step}");
+            assert_eq!(held_type(&sub, &HashMap::new(), None), Some(held), "{step}");
         }
     }
 
@@ -688,8 +697,20 @@ mod tests {
             }
         });
         let (gain, walk) = found.unwrap();
-        assert_eq!(held_type(&gain, None), None);
-        assert_eq!(held_type(&gain, Some(&walk)), Some(DType::F16));
+        assert_eq!(held_type(&gain, &HashMap::new(), None), None);
+        assert_eq!(
+            held_type(&gain, &HashMap::new(), Some(&walk)),
+            Some(DType::F16)
+        );
+    }
+
+    #[test]
+    fn a_load_that_says_no_type_has_its_buffers() {
+        let text = "sub f(i in 0..4) -> v:\n  a = load A[i]\n  v = a + a\nfor i in 0..4:\n  x = call f[A](i)\n  O[i] = x";
+        let sub = called(&parse_body(text).unwrap(), "f");
+        assert_eq!(held_type(&sub, &HashMap::new(), None), None);
+        let buffers = HashMap::from([(Name::new("A"), DType::F16)]);
+        assert_eq!(held_type(&sub, &buffers, None), Some(DType::F16));
     }
 
     fn called(body: &Body, name: &str) -> Arc<Subroutine> {

@@ -426,7 +426,7 @@ def _keeping(tile: TileOp, kept: dict[Subroutine, str]) -> tuple[Body, tuple[Ten
     orders = walk_orders(body, tuple(kept))
     tensors = []
     for target, workspace in kept.items():
-        dtype = workspace_dtype(target, _in_its_step(body, target))
+        dtype = workspace_dtype(target, tile.inputs, _in_its_step(body, target))
         if dtype is None:
             raise ValueError(f"no type says what the kept value {target.name!r} holds")
         tensors.append(Tensor(name=workspace, shape=tuple(target.axes[place].extent for place in orders[target]), dtype=dtype))
@@ -446,7 +446,7 @@ def _can_keep(tile: TileOp, target: Subroutine) -> bool:
     the buffer holds, a value of a step has one loop of the kernel to be stored in (``stepped_at``), and one block owns
     each cell of the buffer with every reader of it (:func:`_owned`)."""
     body = _kernel(tile)
-    if workspace_dtype(target, _in_its_step(body, target)) is None:
+    if workspace_dtype(target, tile.inputs, _in_its_step(body, target)) is None:
         return False
     return (not target.open or stepped_at(body, target) is not None) and _owned(tile, target)
 
@@ -706,14 +706,15 @@ def join_pairs(tile: TileOp, seams) -> tuple[tuple[Seam, Seam], ...]:
     return tuple(pairs)
 
 
-def workspace_dtype(target: Subroutine, recurrence: Subroutine | None = None):
-    """The dtype a workspace holds ``target``'s value at, ``recurrence`` the one its calls name where it is a value of a
-    step; ``None`` where the body does not say it. A reduction's carrier holds what a sum of its values' kind holds
-    (:func:`~emmy.compiler.ir.types.folded_dtype`), whatever it folds: f32 for floats until lowering decides it, i64 for
-    integers, which an f32 holds exactly only below 2**24. Any other value, a state too, is stored at the type its source
-    gives it (``Subroutine.held_dtype``): a reduction its reader rounds is the rounded value, so the conversion happens
-    once in the piece, and a 16-bit workspace is one a warp atom's copy transports can stage."""
-    held = target.held_dtype(recurrence)
+def workspace_dtype(target: Subroutine, inputs, recurrence: Subroutine | None = None):
+    """The dtype a workspace holds ``target``'s value at, ``inputs`` the kernel's tensors and ``recurrence`` the one its
+    calls name where it is a value of a step; ``None`` where these do not say it. A reduction's carrier holds what a sum
+    of its values' kind holds (:func:`~emmy.compiler.ir.types.folded_dtype`), whatever it folds: f32 for floats until
+    lowering decides it, i64 for integers, which an f32 holds exactly only below 2**24. Any other value, a state too, is
+    stored at the type its source gives it (``Subroutine.held_dtype``): a reduction its reader rounds is the rounded
+    value, so the conversion happens once in the piece, and a 16-bit workspace is one a warp atom's copy transports can
+    stage."""
+    held = target.held_dtype({name: tensor.dtype.name for name, tensor in inputs.items()}, recurrence)
     value = None if held is None else get_dtype(held)
     if target.seed is None and isinstance(target.body.definitions[target.result], Accum):
         return F32 if value is None else folded_dtype(ElementwiseImpl("add"), value)
@@ -732,7 +733,7 @@ def stored_as(tile: TileOp, seams) -> dict[Seam, tuple[str, tuple]]:
     targets = [seam.target for seam in seams if seam.target is not None]
     last = _kept_last(outlined(tile), targets)
     extents = {target: tuple(axis.extent for axis in target.axes[target in last :]) for target in targets}
-    dtypes = {target: str(workspace_dtype(target)) for target in targets}
+    dtypes = {target: str(workspace_dtype(target, tile.inputs)) for target in targets}
     return {seam: (dtypes[seam.target], extents[seam.target]) for seam in seams if seam.target is not None}
 
 
@@ -870,7 +871,7 @@ def realize(root: Node, seams, *, joins: tuple = (), keeps: tuple[Seam, ...] = (
     workspaces = {seam.target: f"{root.id}__place_{seam_token(tile, seam.spelling)}_0" for seam in stored}
     held = (*tile.place.serial, *tile.place.free)
     units = tuple(sum(other.extent != 1 for other in held[:at]) for at, axis in enumerate(held) if axis.extent == 1)
-    stored = {target: workspace_dtype(target) for target in workspaces}
+    stored = {target: workspace_dtype(target, tile.inputs) for target in workspaces}
     last = _kept_last(body, workspaces)
     if untyped := [target.name for target, dtype in stored.items() if dtype is None]:
         raise ValueError(

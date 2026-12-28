@@ -842,12 +842,18 @@ impl PySubroutine {
         emmy_ir::types::returned_type(&self.sub).map(|dtype| dtype.text())
     }
 
-    /// The dtype a buffer of what it returns holds (`emmy_ir::types::held_type`), by name; `recurrence` is the one a
-    /// call of it names where it is a value of a step.
-    #[pyo3(signature = (recurrence=None))]
-    fn held_dtype(&self, recurrence: Option<PyRef<'_, Self>>) -> Option<&'static str> {
+    /// The dtype a buffer of what it returns holds (`emmy_ir::types::held_type`), by name: `buffers` maps the buffers it
+    /// may read by name to their element dtypes, and `recurrence` is the one a call of it names where it is a value of a
+    /// step.
+    #[pyo3(signature = (buffers, recurrence=None))]
+    fn held_dtype(
+        &self,
+        buffers: HashMap<String, String>,
+        recurrence: Option<PyRef<'_, Self>>,
+    ) -> PyResult<Option<&'static str>> {
         let recurrence = recurrence.as_ref().map(|held| &held.sub);
-        emmy_ir::types::held_type(&self.sub, recurrence).map(|dtype| dtype.text())
+        let held = emmy_ir::types::held_type(&self.sub, &dtypes(&buffers)?, recurrence);
+        Ok(held.map(|dtype| dtype.text()))
     }
 
     /// The buffers the body reads, each once.
@@ -1059,11 +1065,16 @@ pub fn optimize_body<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBod
 /// name to its element dtype. Raises `TypeError` naming the first statement that leaves a type or a conversion out.
 #[pyfunction]
 pub fn check_types(body: &Bound<'_, PyAny>, buffers: HashMap<String, String>) -> PyResult<()> {
-    let buffers: emmy_ir::Result<HashMap<Name, emmy_ir::dtype::DType>> = buffers
+    emmy_ir::types::check_types(&PyBody::from_iterable(body)?, &dtypes(&buffers)?).py()
+}
+
+/// The element dtype of each buffer, by its name.
+fn dtypes(buffers: &HashMap<String, String>) -> PyResult<HashMap<Name, emmy_ir::dtype::DType>> {
+    let read: emmy_ir::Result<_> = buffers
         .iter()
         .map(|(name, dtype)| Ok((Name::new(name), dtype.parse()?)))
         .collect();
-    emmy_ir::types::check_types(&PyBody::from_iterable(body)?, &buffers.py()?).py()
+    read.py()
 }
 
 /// Check that a body is a code generator's input (`emmy_ir::input`): typed in full as `check_types` holds it, every

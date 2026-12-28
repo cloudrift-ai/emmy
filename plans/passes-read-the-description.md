@@ -507,6 +507,20 @@ itself.
   question how a value depends. No fault of theirs is known, and `Adds` would have them as its only readers.
 - Open: a sum rounded to half precision ahead of an f32 store still takes the atomic arm, and rounds once a part.
 
+## Step 4, done 2026-12-27
+
+- **One reading of a value's type, the crate's.** `Subroutine.held_dtype` says the type a buffer of a value holds. It is
+  the reading the normal form already used, asked for what the source gives: a square and a sum of `f16` values are
+  `f16`, where the compiler computes them at `f32`. Rows 20 and 49 ask it, and the walk over the statements in
+  `_subroutine.py` is gone.
+- **No fault was mended.** Over the stored kernels the two readings differ on two values, both of a combine of partial
+  sums, where the old walk had no type for an `f32`. The gain is one reading fewer.
+- **Row 20 is the mend of the half-precision fault, not the fault.** The open test passes. With `_typed_states` switched
+  off it fails, and so does the integer count beside it: their states stand in an `f32` buffer.
+- **Row 71 is not moved.** It asks whether a stored value is an accumulator, which a type does not say, and it runs
+  before any load says its buffer's type.
+- Not joined: `edge_dtypes` and `cone_stat_dtypes` (`ir/tile/ops.py`) read the types of a term, not of a body.
+
 ## Go or no-go
 
 **Go for steps 1 to 4.** The state is asked for by the most means, it misses silently, it holds the open fault, and it
@@ -532,7 +546,7 @@ None of these was run. Each needs an extension built from the tip.
    -k traced_row_loop`, with a stop in `walks`.
 3. **Does a loop that stores `B[i]` and loads `B[0]` run its rounds at once?** A case beside `test_kept_value` with a
    kept value read at its first cell in the same loop (row 66). If a kernel can hold it, it is a wrong value.
-4. **Is row 20 the half-precision fault?** The one open test, with the type `value_dtype` gives printed.
+4. **Is row 20 the half-precision fault?** Settled in step 4: it is what mends it.
 5. **Which of rows 17 and 18 gives the extra slots?** The slot tests of `test_kept_value`, one at a time.
 
 ## For the owner
