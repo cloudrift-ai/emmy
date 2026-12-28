@@ -466,6 +466,39 @@ order test.
 Held by it for the owner: the number of a limit on tests in one part; the start of a maximum, which moves the
 compiler's table, the form cases and the proofs in one step; whether the proofs on an index as a number are kept.
 
+### Where that night ended
+
+The branch is at the commit after `39ce2172a`, pushed. On the pull request: `lint` and `pypi` pass; `native` fails
+on the crate's tests of planned steps; `test` fails.
+
+**The whole Python suite, on the VM, final tree: 1,255 tests red of 15,590.** Before the deletion 266 were red; with
+the first writer alone, 4,035.
+
+| Red | Why |
+|---|---|
+| 537 | Stored kernels are re-keyed: 261 corpus cases say stale, 276 tests find no row under strict evidence |
+| 161 | A test picks the one seam or the one kernel and finds none or several: a value read twice is not named |
+| 46 | A store beside its fold: the loops |
+| 35 | Run past their time: a traced loop of steps written out, which the roll makes one recurrence |
+| 35 | The fingerprint is not told: a named size, a window, a cell stored twice, a limit, a literal, an infinity |
+| 13 | The order of statements the Tile lift asks for |
+| 8 | A load ahead of its store: nests that wait on each other, which the loops step makes one |
+| 4 | A worker crashes on four golden programs (428 to 431) |
+| 416 | The rest, spread over some sixty files: shapes of kernels the writer's steps decide |
+
+**The crate:** 187 tests pass and 8 are red, each of a planned step; the replay is red on what the fingerprint
+refuses and on the one spelling of a test. `emmy-ptx` and `emmy-pure` pass.
+
+**Not done, in the order the proofs session would build:** the roll; a value read twice named; the loops. Each
+rests on the walk, the exact comparison of two values that gives the arguments, which is not built and whose
+stored cases (`tests/compiler/numbering/`) state the old rule for parameters. On the run of a fingerprint: the kept
+cells (corners for a store, trips for a sum), which the named sizes and the limit wait for.
+
+**Owed cleanup, from the review:** the placement of statements rewrites an ordering the crate has
+(`order::ordering_constraints`); the store-order check and `may_store_one_cell` build the same question; the two
+lists of texts are a second way to mark an expected failure beside the header mark, and the note on the form cases
+does not say so yet.
+
 ## Counted on the real kernels: the stored bodies of the RTX 5090 golden
 
 The owner's word, relayed and confirmed here: "Take both now. Coverage and joined groups on the stored bodies",
