@@ -125,9 +125,13 @@ structure Row where
 /-- **The table.** Who adds a row has two things to judge, since no proof here does. The text has to be the one the operation is
 computed by, or take the same roundings: `silu(x)` is `x / (1 + exp(-x))` and not `x * sigmoid(x)`, which rounds once more. And
 `needs` is a sentence: it has to be enough, as whole numbers are for a shift. A text that rounds more than once needs `f32` or
-wider: at `f16` the compiler computes a `sigmoid` at `f32` and rounds once, and its text would round at each operation. -/
+wider: at `f16` the compiler computes a `sigmoid` at `f32` and rounds once, and its text would round at each operation. A
+condition stands with its reason, since `ops.json` has it for the compiler. -/
 def table : List Row :=
-  let whole := "whole numbers"; let other := "none of the above"; let wide := "f32 or wider"; let exact := whole ++ ", or f32 or wider"
+  let whole := "whole numbers"; let other := "none of the above"
+  let wide := "f32 or wider: the compiler computes an f16 one at f32 and rounds once, and the text rounds at each operation"
+  let exact := whole ++ ", or " ++ wide
+  let typed := "its type is stated: with none, x * x and pow(x, y) of f16 values are f32 in the compiler, and square(x) is f16"
   let each (names : List String) (operands : ℕ) (op : ℕ → Op) := names.map fun s => Row.mk s operands (op (number s)) "" ""
   [{ name := "add", operands := 2, op := .add }, { name := "sum", operands := 2, op := .add },
    { name := "multiply", operands := 2, op := .mul }, { name := "prod", operands := 2, op := .mul },
@@ -135,10 +139,11 @@ def table : List Row :=
    { name := "divide", operands := 2, op := .div }, { name := "true_divide", operands := 2, op := .div },
    { name := "subtract", operands := 2, op := .sub }, { name := "sub", operands := 2, op := .sub },
    { name := "negative", operands := 1, op := .neg }, { name := "fma", operands := 3, op := .fma, needs := wide },
-   { name := "square", operands := 1, op := .square },
-   { name := "pow", operands := 2, op := .power 2, literal := "y is 2" }, { name := "pow", operands := 2, op := .power 3, literal := "y is 3" },
-   { name := "pow", operands := 2, op := .halfPower, literal := "y is 0.5" },
-   { name := "pow", operands := 2, op := .minusHalfPower, literal := "y is -0.5" },
+   { name := "square", operands := 1, op := .square, needs := typed },
+   { name := "pow", operands := 2, op := .power 2, needs := typed, literal := "y is 2" },
+   { name := "pow", operands := 2, op := .power 3, needs := typed, literal := "y is 3" },
+   { name := "pow", operands := 2, op := .halfPower, needs := typed, literal := "y is 0.5" },
+   { name := "pow", operands := 2, op := .minusHalfPower, needs := typed, literal := "y is -0.5" },
    { name := "pow", operands := 2, op := .ordered (number "pow"), literal := other },
    { name := "power", operands := 2, op := .ordered (number "pow"), literal := "as pow" },
    { name := "minimum", operands := 2, op := .min }, { name := "fmax", operands := 2, op := .max, needs := "no operand is nan" },

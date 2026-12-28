@@ -83,8 +83,8 @@ def divisor : Extended → List Extended
   | _ => []
 
 /-- The rules, each by the text it reads and the one it writes. Those for a sum, for a multiple and for a remainder write what
-the compiler writes. It has no rule for the others. None writes `square(x)`: the compiler computes `x * x` of two `f16` values at
-`f32`, and knows it by that text. -/
+the compiler writes. It has no rule for the others. None writes `square(x)`: where no type is stated, the compiler makes `x * x` of
+`f16` values an `f32`, and knows it by that text. -/
 def rules : List (String × Rule) := [
   ("x + 0 is x", fun | .two .add (.lit _) a => [a] | _ => []),
   ("a literal stands last in a sum", fun

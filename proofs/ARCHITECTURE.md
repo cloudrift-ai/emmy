@@ -1905,8 +1905,8 @@ the operations that rules prefer: `-maximum(-a, -b)` is written `minimum(a, b)`,
   be compared, and a wrong rule can cost a shorter text and never a value. In a program the check is that the new text
   has the hash of the old one.
 - **What the rules do decide** is how the result is written. For a sum, a multiple and a remainder they write what the
-  compiler writes. `x * x` stays a product: the compiler computes that text of `f16` values at `f32`, and not
-  `square(x)`.
+  compiler writes. `x * x` stays a product: where no type is stated, the compiler makes that text of `f16` values an
+  `f32`, and `square(x)` an `f16`.
 - **Equal is by the laws.** `abs(a * a)` and `a * a` compute one thing, no law here says so, and they have two results.
 - **As written it is not a fast program.** It lists an operand each time it is read, and `abs` reads its operand twice. A
   program keeps each spelled value once.
