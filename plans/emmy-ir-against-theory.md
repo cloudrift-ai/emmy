@@ -361,9 +361,9 @@ canonical form of a lambda is no longer owed, and these lines go once a lambda h
   that stores none. Its results stand where the stored cells stand. Its parameters have places, so a seed by the
   place needs no search over labels. Today two lambdas with their parameters in another order are two.
 - *Something exact behind it.* The comparison of today is exact. A fingerprint alone only proposes, and the walk
-  is not built. Until it is, the exact key of the body can decide behind the fingerprint: never a wrong yes, and
-  lost matches where two lambdas are one in two spellings, which the canonical form joins today. How many
-  fusions that costs has to be counted before the canonical form goes.
+  is not built. **The owner, the same day: "Wait for the walk".** So the canonical form of a lambda stays as it
+  is until the walk decides behind the fingerprint, and no fusion changes in between. The exact key is not put
+  in as a stand-in.
 - *The readers.* `Lambda::canonical` and `alpha_eq` (`lambda.rs`), the two comparisons in `fuse.rs`, the key of
   a map in `tree.rs`, and `normal_body` at each construction of a lambda.
 
@@ -644,7 +644,7 @@ unless it says otherwise.
 | 9 | Delete what has no caller: `levels.rs`, `names.rs`, `stores.rs` but `solve` and `solved`, the dead branch of `order.rs`, the test-only helpers, the six bindings | removes about 2,000 | the owner's word, given on 2026-12-28 |
 | 10 | Rewrite the tests that hold one text: the two lists and the ratchet around them. A form case holds a key, and a written body its own fingerprint and its answers | removes about 950 lines of lists; many tests change | the owner's confirmation, as the plan says |
 | 11 | Drop the `cluster` argument, `structural`, and the `cluster` column with `OP_CLUSTERS` | a mechanical change: the plan counts 561 places; the word `structural` stands 443 times in 149 files at `87efabc80` | nothing |
-| 12 | A Pure IR lambda is told by a fingerprint (decided 2026-12-28): its results in the place of stored cells, its parameters seeded by their place. Then `numbering/values.rs`, `block.rs`, the ordering half of `canonical.rs`, `definitions.rs` and `commuting_runs` go, and `fuse.rs::alike` is mended | removes about 2,150; adds about 150 | 14 for the walk; before it, the exact key decides behind the fingerprint, with the lost fusions counted |
+| 12 | A Pure IR lambda is told by a fingerprint (decided 2026-12-28): its results in the place of stored cells, its parameters seeded by their place. Then `numbering/values.rs`, `block.rs`, the ordering half of `canonical.rs`, `definitions.rs` and `commuting_runs` go, and `fuse.rs::alike` is mended | removes about 2,150; adds about 150 | 14: the owner's word is "Wait for the walk" |
 | 13 | The roll takes the first run in the order of the input, from a list and not from a map by address (note 14) | about 30 changed | nothing |
 
 ### Then: what the theory has and the code does not
