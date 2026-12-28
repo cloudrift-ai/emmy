@@ -1,9 +1,9 @@
 # A fingerprint as the identity of a kernel
 
-Written 2026-12-27, and again the same day after the owner's answers. No code of the repository was changed. The code
-is read and measured at `d3819253f` of `prototype/subroutine-three-steps`, the state before the deletion. The rebuild
-has begun since, by `plans/rebuild.md` and `plans/clean-slate.md` on that branch. This file is the part they leave to
-it: what a schedule's keys become, and the cost.
+Written 2026-12-27, and twice again the same day after the owner's answers. No code of the repository was changed. The
+code is read and measured at `d3819253f` of `prototype/subroutine-three-steps`, the state before the deletion. The
+rebuild follows `plans/rebuild.md` and `plans/clean-slate.md` on that branch. This file is the part they leave to it:
+where identity is used, how a schedule finds its kernel, what a key is, and the cost.
 
 **How each claim is marked.** **[code]** read from the code. **[scratch]** measured with a program outside the
 repository. **[plan]** or **[proof]** read there. **[owner]** his word, as relayed. **[mine]** my judgment. A table is
@@ -11,96 +11,206 @@ marked once, above it.
 
 ## The answer first
 
-1. **Yes, it can replace the exact identity.** The cost is no obstacle once each loop is cut to a few trips: a median
-   of 0.0016 s a kernel on the RTX 5090 golden.
-2. **Schedules: a key names a site by the fingerprint of the value the site computes.** This works for all three kinds
-   of site a key names today: a subroutine, a kept state and a node of the Tile term. All of them come out of one run
-   of the kernel. The format of a key stays.
-3. **A row fits a body when every key of the row names a site there, and the body has no further site of those
-   families.** If a key names nothing, the row is no evidence for that body. It is never applied to another site.
-4. **One thing has to change in how rows are stored.** Most keys have no address, and mean "the one site there is". On
-   another body that can be another site. A stored row has to spell the address always.
-5. **A few trips do miss differences.** Two groups of different kernels of the golden got one fingerprint, three
-   kernels in one and two in the other. They differ only in the middle of a range of 80. Types and shapes in the key
-   tell them apart, but the next ones need not differ in those. So the exact comparison behind the fingerprint is
-   needed, and is no mere precaution.
-6. **The clustered identity cannot be derived the same way in full.** Today it makes a sum and a product one
-   operation. No hash that follows the laws can do that. I would drop it: on 814 kernels it joined no two.
+1. **A schedule travels with its body.** [owner]: "Yes, take the stored body as it stands". A row stays filed under
+   the body it was measured on. A live kernel that is the same computation compiles that body, with its buffers
+   renamed.
+2. **A match is found in four steps, cheapest first:** the exact text, the types and shapes, the fingerprint, the walk
+   of the two graphs. Only the walk decides, and it returns the renaming.
+3. **The key of a kernel is an exact hash of its body.** So it is a fact of the body alone, and not of the store. What
+   the store decides is *which body* a live kernel is compiled from. Then two stores can be joined in any order.
+4. **The stores need no new content.** A golden, the tune DB and a dataset keep the Loop IR beside every key today.
+5. **Cost is no obstacle** once each loop is in one form and cut to a few trips: a median of 0.0016 s a kernel. The
+   kernels that took over 15 s a run take 0.17 s in the median and 2.4 s at most.
+6. **Kernels outside the theory take the same exact hash, and no fingerprint.** They are 63 of the 1,642 kernels of
+   the RTX 5090 golden. A loop over a window must not be counted among them, or it would be 189.
+7. **The clustered identity cannot be derived the same way in full.** I would drop it.
 
 # Part 1: where identity is used
 
-The identity gives two things: the **key**, and the **order of the roles**, which says which buffer of one kernel is
-which of another. **A fingerprint has to give both.** The labels it finds for the buffers are that order. [code]
+## What a kernel's identity has to give
 
-What a use needs. **E**: equal computations get equal keys. **D**: different ones get different keys. **S**: the same
-in every process. **O**: the order of the roles.
+Two things: the **key**, and **which buffer of one kernel is which of another**. Today the second is the order of the
+roles. From now on it is the renaming that the walk returns, and for one text the order in which buffers are first
+met.
+
+What a use needs. **E**: equal computations are found, however written. **B**: exactly this body. **O**: the buffers.
 
 [code] for the use, [mine] for the need:
 
-| Use | Where | Needs |
-| --- | --- | --- |
-| Join of measured rows | `SearchDB.best_per_op_time`, `measured`; `policy/greedy.py` | **E** D S |
-| Price of a kernel-set decision: parent, arm, child | `SearchDB.priced_arms` | **E** D S |
-| Import, restamp and check of goldens | `golden/evidence.py`, `restamp.py`, `realize.py` | **E** D S |
-| Tune DB: primary key, `VERSION`; pinned identities | `search/db/__init__.py`, `test_db.py` | D S |
-| Is this kernel known? | `db/admission.py`, `inventory.py`, `bench_record.py` | **E** D S |
-| Dataset, export, ranking | `db/export.py`, `dataset/`, `ranking.py` | D S |
-| Name of a kernel, `k_` and 12 hex digits: PTX entry point, dumps, logs, listings, pins `FAMILY@k_…` | `wire.kernel_name`, `knob.py` | D S |
-| Name of a subroutine and of a cut, `PLACE@s_…` | `_subroutine.py` | **E** D S O |
-| Name of a kept state, `STAGE@s_…` | `TileOp.state_routes` | **E** D S |
-| **Arguments a compiled kernel is called with** | `lowering/cuda/010_lower_kernelop.py`, `kernel_cache.py` | O |
-| Kernel cache in one compile | `pipeline/kernel_cache.py` | D O |
-| Names of buffers a cut or a state makes | `seam_token`, `_fromloop.py` | D S |
-| Pools, replay of a decision, memos of the greedy pick | `040_schedule.py`, `pipeline.py`, `greedy.py` | D, today the clustered identity |
-| Key of a graph | `Graph.structural_key` | D |
-| Tests of one form | `forms/cases`, `forms/identity`, the gates on goldens | **E** D |
+| Use | Where | Needs | Served by |
+| --- | --- | --- | --- |
+| Join of measured rows | `SearchDB.best_per_op_time`, `measured`; `policy/greedy.py` | **E** O | the lookup, then the key of the body it found |
+| Price of a kernel-set decision: parent, arm, child | `SearchDB.priced_arms` | **E** O | the same, **for each child too** |
+| Import of a golden | `golden/evidence.py` | B | key |
+| Restamp and check of goldens | `golden/restamp.py`, `realize.py` | **E** | the lookup |
+| Tune DB: primary key; pinned identities | `search/db/__init__.py`, `test_db.py` | B | key |
+| Is this kernel known? | `db/admission.py`, `inventory.py`, `bench_record.py` | **E** | the lookup |
+| Dataset, export, ranking | `db/export.py`, `dataset/`, `ranking.py` | B | key |
+| Name `k_` and 12 hex digits: PTX entry point, dumps, logs, listings, pins `FAMILY@k_…` | `wire.kernel_name`, `knob.py` | B | key |
+| Arguments a compiled kernel is called with | `lowering/cuda/010_lower_kernelop.py` | O | order of first use, or the renaming |
+| Kernel cache in one compile | `pipeline/kernel_cache.py` | B O | key |
+| Names of buffers a cut or a state makes | `seam_token`, `_fromloop.py` | B | key |
+| Pools, replay of a decision, memos of the greedy pick | `040_schedule.py`, `pipeline.py`, `greedy.py` | B | key, in place of the clustered identity |
+| Key of a graph | `Graph.structural_key` | B | key |
+| Tests of one form | `forms/cases`, `forms/identity`, the gates on goldens | **E** | fingerprint and walk |
 
-**Checked against the list I was given.** Two points came out otherwise. [code]
+**The second row is easy to miss.** A decision stores its children by key. The rows of a child may stand under another
+body of the same computation, in a store that met that spelling first. `priced_arms` leaves a decision out if one
+piece has no price. So the price of a piece has to be asked for by the lookup, and not by the stored key alone.
 
-- The join of evidence uses the key alone. It binds no buffers. The order of roles matters for the arguments of a
-  compiled kernel, for the kernel cache, and for `.1`, `.2` and `store.<n>` in a cut's name.
-- The kernel cache is keyed by identity, hints and pins, and not by the name `k_…`.
+## What each store keeps
 
-**The hexagon.** With the arguments passed in the order of the roles, two bodies that share a compiled kernel must
-agree on that order. The labels give it, and where labels tie, the least fingerprint over the ties does. If two orders
-give the same least fingerprint, the kernel is symmetric in those buffers and either order is right. [proof] for the
-fingerprint, [mine] for the arguments.
+[owner] and `plans/rebuild.md`: a body has to be stored beside every stored fingerprint. [code] for today, [mine] for
+the rest:
 
-**Memos keyed by a body** (normal forms, written-out forms, the lift of a nest) stay right. Two spellings are then
-worked on twice. That costs time. It also may give the two spellings two sets of kernels, unless the body writer gives
-them one body. [mine]
+| Store | Keeps of a kernel today | Has to add | Size | Version |
+| --- | --- | --- | --- | --- |
+| A golden, a candidate file | its Loop IR; no identity | nothing | as today: 4.0 of 13.4 MB is Loop IR in the RTX 5090 golden, without spaces | none; restamped once |
+| Tune DB, table `kernel` | identity, Loop IR (`NOT NULL`), `formed` | nothing in content. An index by types and shapes | 2.4 KB a body on average, 50 KB at most. One more body for each other spelling *with a row* | goes up once, for the new key |
+| Dataset of the priors | each definition once, and its identity, in `manifest.json` | nothing | as today | `VERSION` 7 goes up, as the identities move |
+| Weights of the priors | nothing | nothing | | refit, as decided |
+| Kernel cache | the lowered kernel, under identity, hints and pins | nothing; it lives in one process | at most 128 | none |
+| Dumps, logs, PTX | the name | nothing | | |
+| Plan cache in serving | the number of the DB's version | nothing | | follows |
+
+**No cache is keyed by the name `k_…`.** [code]
+
+**I would not store the fingerprint at all** [mine]. Types and shapes leave 1,582 of the golden's 1,642 kernels alone,
+and no group has more than 3. So a lookup takes the fingerprint of the live kernel and of one or two stored ones, a
+few milliseconds. Then a change of the hash, its seeds or its kept trips moves **no key, no row and no version**. If a
+store grows so that this is too slow, the fingerprint is added as a cached column under a version.
+
+**For the fit:** two bodies of one computation are two pools, as the features are read off the body. In the
+cross-validation they belong in one fold, or the prior is tested on a kernel it was trained on. [mine]
 
 **What the hash of the form has cost.** The `VERSION` line changed in 42 commits from 2026-11-19 to 2026-12-24, and
-each empties every tune DB. Most of them changed the normal form. [code, from git] A fingerprint does not move with
-the form.
+each empties every tune DB. Most of them changed the normal form. [code, from git] With the key a hash of the body, a
+change of the form changes new bodies only. The old ones stay, with their rows, and are found by the walk.
 
-# Part 2: schedules
+# Part 2: the key
 
-## The rule
+[owner]: "Key with an exact hash of the stored body".
 
-> A key names a site by the fingerprint of what the site computes, never by where it stands in a body.
+**What is hashed** [mine], the same recipe for every kernel, inside the theory or not:
 
-[owner]: "Subroutines are just like kernels and should be able to use the same fingerprint", "Loops and Tile paths
-should use the fingerprint too", "derive site fingerprint from text and retain format".
+1. The text of the body as it stands, with the definitions of its subroutines (`body_text`).
+2. Buffers, sizes, loops, values and subroutines renamed in the order they are first met in that text.
+3. No size hints. The text has them (`~512` behind an extent), and they are no part of a kernel.
+4. After the text, for each buffer in that order: its type, its shape with the sizes renamed, and whether it is
+   loaded, stored or both.
+5. The mark a split leaves on a loop (`window(… partition=true)`) stays in, as in the old identity.
+6. `sha256` over the UTF-8 bytes, with a number for the recipe in front.
 
-**What is run.** The kernel is run once more after its buffers have their labels. In that run every site gets its
-values. The fingerprint of a site is the order-free sum, over the cells of its free coordinates, of a hash of the cell
-and the value there. That is the fingerprint of a kernel, with the site's value as the one output. It costs no run of
-its own.
+So the cache write of layer 3 and the one of layer 4 are one kernel, and so is one kernel hinted at two sizes. It is
+the same in every process and on every machine, because it reads a text and an order of first use. It may use neither
+the `hash` of Python nor the standard hasher of Rust (`Body.exact_hash`), whose result may change with the compiler's
+version. A float is written in its shortest form that reads back as the same number.
 
-**Two hashes of a subroutine are needed, for two purposes** [mine]:
+*Checked* [scratch]: a rough version of this recipe gives 1,641 hashes for the golden's 1,642 kernels. The one pair is
+24 with 962, which differ in the name of a size.
 
-- **Its name in a body** is the fingerprint of its own text, with its buffers and parameters as inputs. One subroutine
-  called on two sets of buffers is one definition, so its name may not depend on the buffers.
-- **Its address in a key** is the hash of its value inside the kernel, under the kernel's labels. A key is always read
-  against one kernel, so nothing is lost. This hash tells two calls on different buffers apart, so the suffixes `.1`
-  and `.2` go. That answers "Two subroutines of one content" in `plans/clean-slate.md`: the site's address holds the
-  buffers.
+**The key needs no fingerprint in it.** The fingerprint and the exact hash are both computed from the body, so the
+first adds nothing to the second. I would leave it out, for the reason in Part 1: then nothing moves when the
+fingerprint does. If it is wanted in the name for a person to read, it can be printed beside it.
 
-**The order of the parameters.** Today it is an order in a text. In the fingerprint a parameter gets a label as a
-buffer does: by how it is used, and the least over ties. In the address each parameter is known by the place it is
-read at. Which parameters there are still has to be one: `p / 8` and `p % 8`, or `p`. That is the one structure of the
-loops, and the readers of stage 1 have to give it. [mine]
+## What follows
+
+**The key is a fact of the body, not of the store.** I was asked to work out what it means that a key is both. It need
+not be. The same body has one key everywhere, whichever store it is in and whichever came first. What depends on the
+store is the *choice of the body* a live kernel is compiled from. That is a decision by evidence, as the choice of a
+schedule is.
+
+- **A kernel's name before it is looked up** is the key of the body the compiler wrote. If the lookup finds a stored
+  body, the kernel *is* that body from then on, and has its name. The compile logs it once: `k_<own>` taken as
+  `k_<stored>`. A pin `FAMILY@k_…` should be read before and after that step, so both names reach the kernel.
+- **One program can have other kernel names on two machines**, if their stores hold other bodies. Two compiles with
+  the same evidence agree. That is so for schedules today.
+- **Two stores joined:** the bodies of both are kept, each under its key with its rows. Nothing is renamed and nothing
+  is dropped, so the order of the join does not matter. `INSERT OR IGNORE` stays right, as one key is one body again.
+  "The first spelling wins" would not have this property, and must not come in by a back door.
+- **Several bodies with rows:** the fastest price wins, over all of them, under this card and regime. At equal times
+  the least key wins, so the pick is the same everywhere.
+- **A stored body without a row for this card is not taken.** The body is taken for its evidence. Without any, the
+  compiler's own is as good, and newer.
+- **A golden should hold one body for one computation**, though a DB may hold several. `add_kernel` has to ask the
+  walk before it adds. A record run that finds the fresh body faster replaces the old one.
+
+**The rule "Kernel Facts Are Computed, Never Stored" holds.** The key is computed from the stored Loop IR, a golden
+stores none, and the DB keeps it as a key under a version, as today. "Evidence joins on the kernel's exact identity
+and the context" has to be reworded: *evidence is looked up by the computation, and a row is applied to the body it
+was measured on.*
+
+# Part 3: schedules
+
+## How a compile finds a row
+
+[owner] for the way, [mine] for the steps:
+
+1. **The exact hash of its own body.** If a store has it with a row, all is as today.
+2. **Types and shapes.** The stored kernels with the same buffers, by type, shape and loaded or stored, whatever their
+   order or names. Nearly always none or one.
+3. **The fingerprint** of the live kernel and of each of those. Other fingerprints: other kernels, and done. The run
+   also gives every value inside a fingerprint, which the walk needs.
+4. **The walk.** Children in order where an operation does not commute. At a sum, a product or a maximum they are
+   paired, those with one fingerprint first. Buffers and sizes are matched at the loads and ranges, and stay matched.
+   A "yes" is exact, and returns the renaming.
+5. **The stored body is renamed** and put in place of the kernel, as it stands. Its cuts, its pieces and its rows
+   apply.
+6. **A piece of a cut** is a kernel, and goes through the same steps.
+
+The fingerprint as a question about two bodies, which I had as a way of its own, is steps 2 to 4.
+
+**Is the fingerprint needed at all, if the walk decides?** For most lookups step 2 leaves one candidate, and the walk
+alone would do. It needs the fingerprints inside to pair the operands of a long sum without trying all. And the
+fingerprint is what tells a test that two spellings are one. [mine]
+
+**A wrong match would now give wrong values**, not just a slow schedule. That is why the walk has to be exact, and why
+"not told" has to mean "no". Lost evidence is the only cost of a "no".
+
+## What makes a row's schedule fit
+
+**The row is applied to the body it was measured on.** So it fits as it did then, bare keys included. Nothing has to
+be shared between two bodies but the computation.
+
+What can still go stale is the *reading* of a stored body, when the compiler changes:
+
+- the cut makes every reduction a subroutine and names it by its content. If the compiler prints it another way, the
+  hex of a stored key is gone. Of the 422 hexes in the RTX 5090 golden's cuts only 189 stand in a stored body. The
+  others are made by the compile;
+- the lift builds the Tile term from the body. If it builds another one, a path leads elsewhere.
+
+A key that names nothing is dropped, and its row is then no evidence. It is never applied to another site.
+
+**What it costs:**
+
+- **A body must be constructed from its text with no rewriting.** Today every Loop IR body is brought to the normal
+  form when it is constructed (`LoopOp._formed`). [code] That is a second way to construct one. `AGENTS.md` says a
+  body takes the canonical form at construction, and has to say: a body the compiler writes.
+- **Old bodies live on** for as long as they have the fastest row. A tune measures the fresh body, and then the faster
+  wins.
+- **A later pass meets bodies it did not write.** One it cannot lower does not realize, and its row is dropped.
+
+## Sites by fingerprint, beside it
+
+[owner]: "i think we can derive site fingerprint from text and retain format". With the body travelling, which I had
+called way A, this is no longer what a row's fit rests on. It keeps a key valid when the compiler prints a value
+another way. **In this order** [mine]:
+
+1. **`PLACE@s_<hex>`**, 512 keys in the RTX 5090 golden, and the kind that goes stale most easily. The deletion took
+   the old hash of a subroutine's text away, so its name has to be made anew in any case.
+2. **`LAYOUT@<name>`**, 18 keys, by the order of first use in place of the name of a buffer. A renamed body needs it:
+   this is the one key that a renaming breaks.
+3. **`STAGE@s_<hex>`**, with the first. No stored row has one.
+4. **A path**, 295 keys in 74 rows. Last: it moves only if the lift changes, and a stale one fails at once.
+
+**My three objections to naming everything by fingerprint** stand for *another* body, and way A does not need that: a
+site has to exist there; an axis that is a digit has no name of its own; a time is a fact of one body.
+
+**How a site gets its fingerprint.** In the run of the kernel every site gets its values. Its fingerprint is the
+order-free sum, over the cells of its free coordinates, of a hash of the cell and the value. It costs no run of its
+own. In the kernel, under the kernel's labels, two calls of one subroutine on other buffers differ, so `.1` and `.2`
+go. The definition in a body keeps a name of its own, from its own text with its buffers as inputs, as one subroutine
+may be called on several.
 
 ## Every kind of site, one by one
 
@@ -109,13 +219,13 @@ loops, and the readers of stage 1 have to give it. [mine]
 | Key today | What it names | What text is run | It becomes |
 | --- | --- | --- | --- |
 | `PLACE@s_<hex>`, `.1`, `.2` | a value that is cut out | the subroutine, over all its parameters | `PLACE@s_<hex>`, no suffix |
-| `PLACE@store.<n>` | the region that stores the n-th output | none | stays; `n` counts by the labels |
+| `PLACE@store.<n>` | the region that stores the n-th output | none | stays; `n` counts in the order of first use in the body |
 | `STAGE@s_<hex>`, `_2` | where a kept state is stored | the nest that stores the state, its value at every step | `STAGE@s_<hex>`, no suffix |
 | `TILE@map.1/twist.1/inner` | a node of the Tile term | the node, over its free axes | `TILE@s_<hex>/inner` |
 | `REDUCE@<route>`, `STAGE@<route>` | a node, by the same grammar | the same | the same |
-| `TILE`, `REDUCE`, `STAGE` alone | the only site of that family | the same | in a stored row, always with its address |
+| `TILE`, `REDUCE`, `STAGE` alone | the only site of that family | none | stays |
 | `WORK`, `RASTER` | the whole kernel | none | stays |
-| `LAYOUT@<buffer name>` | a constant stored turned | none | the label of the buffer, in place of its name |
+| `LAYOUT@<buffer name>` | a constant stored turned | none | the place of the buffer in the order of first use |
 
 **A route is one node and nothing more.** The path says how to walk to it, `kind.i` a step, and the last word is the
 kind of the node reached: `map`, `reduce`, `inner`, `twist` or `scan`. The kind is computed from the node and not
@@ -128,9 +238,10 @@ them, each hashed with its role in the recipe. A **scan** is its value at every 
 
 **No key names a loop.** I had expected some. The loops are meant by their order *inside a value*: the `4x8` in
 `TILE=f4x8`, or the units of `WORK`. The first number is for one axis and the second for the other, and which is which
-follows from the order of the axes in the body. [code] So this order has to come from the computation, or a row lands
-turned by 90 degrees on another body, without a word. It is the order of the coordinates of the stored buffer, and for
-a sum the places its axis ties in the loaded buffers. For a product of two matrices it also says which operand is `A`.
+follows from the order of the axes in the body. [code] On its own body a row reads it as it was measured. On *another*
+body it could land turned by 90 degrees, without a word. That is one more reason for way A. If the order ever has to
+come from the computation, it is the order of the coordinates of the stored buffer, and for a sum the places its axis
+ties in the loaded buffers. For a product of two matrices it also says which operand is `A`.
 
 *Can an axis be named so?* [scratch], on the 1,021 kernels with a measured row that were reached, loops of one trip
 left out:
@@ -154,8 +265,8 @@ left out:
   with a path end directly below a reduction, where this can happen.
 - **Two values that differ only at a trip that was not run.** Here the fingerprint is wrong. With the first four trips
   it happened in 2 of 596 kernels: a choice and its first branch looked alike, as the second branch was never run.
-  With the last two trips it was gone. The exact comparison has to look at any two sites of one kernel with one hash.
-  If it says they differ, that is an error, raised and counted.
+  With the last two trips it was gone. The walk has to look at any two sites of one kernel with one hash. If it says
+  they differ, the key cannot say which is meant, and that is an error, raised and counted.
 
 **The count.** [scratch] The RTX 5090 golden, the first two and the last two trips of a loop:
 
@@ -163,65 +274,19 @@ left out:
 | --- | ---: | --- |
 | `PLACE` on a subroutine | 425, and 87 with a suffix | 607 kernels have a decision or a key with a path. 596 were run, with 3,535 subroutines. In 595 kernels all are told apart. In the last one three share a hash, and they are copies of one value |
 | of those, kernels that need a suffix today | 43 kernels | all 43, with no suffix |
-| `PLACE@store.<n>` | 110 | by the labels |
+| `PLACE@store.<n>` | 110 | by the order of first use |
 | a path, in rows | 295 keys in 74 rows, on 61 kernels | 50 of the 61 were run. In all 50 every reduction has a hash of its own |
 | a path, in kernel-set decisions | 12 | not counted apart |
-| `TILE`, `REDUCE`, `STAGE` alone | 2,197 | alone by definition; see below |
+| `TILE`, `REDUCE`, `STAGE` alone | 2,197 | alone by definition |
 | `STAGE@s_<hex>` | 0 | no stored row has one |
-| `LAYOUT` | 18 | a buffer has a label |
+| `LAYOUT` | 18 | by the order of first use |
 
 The 11 kernels that did not run have a kind of reduction my program does not take. I counted reductions in the Loop IR
 and not nodes in the Tile term, since this worktree has no built extension. A twisted node is there two reductions.
 **The stored hexes are stale already.** Of the 422 names in the golden's cuts, not one is among the names my program
 forms with the code of `d3819253f`. So the full restamp loses nothing here that was still alive.
 
-## What makes a row's schedule fit
-
-Today one identity is one body, so a row fits by itself. Once one identity may be two bodies, this is the rule [mine]:
-
-1. The kernels are one: one fingerprint, and the exact comparison agrees.
-2. **Every key of the row names a site of the live body**: the hex and the kind are there.
-3. **The live body has no site of those families that the row is silent about.** If it has, the row does not say what
-   to do there. A site with one legal value spells no key and does not count.
-4. The sizes inside a value are read in an order that comes from the computation.
-
-Then the row takes the same decisions on the same values. In one line: **two bodies fit each other's rows when they
-have the same set of site fingerprints, each with its kind.** For a cut, a shorter condition is enough: that value is
-there.
-
-**If a key names nothing,** the row is no evidence for this body, and its microseconds do not count. A restamp may
-keep what is left of it as a proposal to be measured, as it does today with a re-keyed kernel.
-
-**The bare key is the trap.** `REDUCE` alone says "the one place where it applies". If the live body has another one
-place, the row is applied there and nothing notices. It is 2,197 of the 2,492 keys of these families in the golden. So
-a stored row spells the address always. A person's pin may stay bare. The format does not change, only what the codec
-writes. [mine]
-
-**A time is still a fact of a body.** One comparison spelled `a + 16 < b + 17` ran 2.5 times slower than `a < b + 1`
-in a past measurement. So one body writer for all spellings still matters for speed, though no longer for identity.
-[mine]
-
-**A kernel-set decision** carries over whole. The same value, cut over the same coordinates, leaves the same pieces,
-and those have the same fingerprints. [mine]
-
-## The two other ways, kept beside it
-
-- **A row travels with its body.** A compile that has no row takes a stored body of the same fingerprint in place of
-  its own, with the buffers renamed. It needs no address at all. But a wrong match then gives *wrong values* and not
-  just a slow schedule, a stored body has to be read with no rewriting, and an improvement of the body writer never
-  reaches a measured kernel. With a full restamp and new measurements decided, its one gain is gone.
-- **One identity and one form.** All as today. It keeps every rule that the rebuild removes.
-
-**Recommendation: the rule above.** It fails for no kind of site. I would go back to the first of the two if many live
-bodies turn out to have other sites than the stored ones. Step 3 below counts that.
-
-**The invariants.** "Kernel Facts Are Computed, Never Stored" holds: an address is part of a decision, and so an
-input. But it is computed by a method, so a change of the hash makes every stored address stale at once, in every
-golden. It needs a version, and the kept trips and the seeds belong to it. The golden format gets no field. "Evidence
-joins on the kernel's exact identity and the context, nothing else" holds too. Rule 2 says whether a joined row can be
-used, as a row that does not realize is dropped today.
-
-# Part 3: cost
+# Part 4: cost
 
 ## Which trips
 
@@ -255,6 +320,11 @@ took 6 and 9 MB.
 | first 4 | 1,577 | 0.0018 s | 0.18 s | 5.0 s | 154 s |
 | picked cells, true sizes | 494 of 883 reached | 0.036 s | 0.30 s | 1.1 s | about a quarter over 15 s a run |
 
+**The slow ones.** Of 32 kernels drawn from those that had passed 2 million statements with picked cells, 20 passed 60
+million at their true sizes, which is about 15 s a run or more. With the first two and last two trips all 20 finish: a
+median of 0.17 s and 2.4 s at most. With the first two alone it is 0.005 s and 0.16 s. Of all 372 that had passed 2
+million, 359 finish, with 5.2 s the longest.
+
 22 kernels have the reduction my program does not take. The rest of those not finished passed a limit of 5 or 20
 million statements. Finding the loops was done by the old code, as a stand-in: a median of 0.004 s, 1.9 s at most.
 
@@ -264,7 +334,7 @@ million statements. Finding the loops was done by the old code, as a stand-in: a
 the 325 form cases. All trips split 13. [scratch] So the whole weight is on the readers of loops.
 
 - *Stores:* on 1,393 golden kernels the reader of `d3819253f` leaves a store unread in 57. In all but one the store
-  stands under a test. [scratch]
+  stands under a test, and 52 of the 57 are kernels outside the theory (Part 6). [scratch]
 - *Names:* on 732 kernels the reader refused none. [scratch]
 - *Sums:* there is no reader yet, so I cannot say how many are not read. As a hint, 121 of 1,021 kernels have a sum
   whose loop never stands alone in an index.
@@ -273,7 +343,7 @@ the 325 form cases. All trips split 13. [scratch] So the whole weight is on the 
 
 **Two different kernels may be joined.** This happened. Kernels 1427, 1428 and 1429 of the golden store one attention
 layer, cut in three ways. They load different buffers, but only for places 36 to 72 of a range of 80. The first four
-trips and the last four miss that, and the three got one fingerprint before types and shapes were in the key. Kernels
+trips and the last four miss that, and the three got one fingerprint where types and shapes were not compared. Kernels
 252 and 1423 are a second such group: they differ at place 72 of the same range alone.
 
 - **18% of the golden's kernels have a test on a coordinate**, 85 of a sample of 480. With the first two trips alone,
@@ -284,18 +354,14 @@ trips and the last four miss that, and the three got one fingerprint before type
   kernels.
 
 So I would not keep them. **Take the first two trips, and the last two where both ends are numbers**, as the note of
-the proofs session says, and let the exact comparison find the rest. A wrong join costs a comparison. A wrong split
-loses evidence, and nobody sees it.
+the proofs session says, and let the walk find the rest. A wrong join costs a walk. A wrong split loses evidence, and
+nobody sees it.
 
-**The types and shapes of the buffers, by label, belong in the key** [mine]. They cost nothing. They tell apart 1427,
-1428 and 1429, as each loads other buffers. **With them, the first two and last two trips joined two pairs in 1,585
-kernels, and both pairs are one kernel**: 24 with 962, and 303 with 1290, told of below. The first two trips alone
-joined two more pairs of different kernels, 1620 with 1638 and 1622 with 1640. The last two trips tell those apart.
-[scratch]
-
-**A cheap warning** [mine]: in every wrong join above, one kernel loads a buffer that nothing hears in the kept trips:
-another label for it leaves the fingerprint as it is, since only a branch that never ran takes its value. One run a
-buffer finds that. I would count such kernels first, and then decide whether they take more trips.
+**The types and shapes of the buffers are compared first** [mine]. They cost nothing. They tell apart 1427, 1428 and
+1429, as each loads other buffers. **With them, the first two and last two trips joined two pairs in 1,585 kernels,
+and both pairs are one kernel**: 24 with 962, which have one key already, and 303 with 1290, told of below. The first
+two trips alone joined two more pairs of different kernels, 1620 with 1638 and 1622 with 1640. The last two trips tell
+those apart. [scratch]
 
 ## A named size
 
@@ -303,33 +369,28 @@ buffer finds that. I would count such kernels first, and then decide whether the
   for every `N`. An index that reads `N`, as in `X[N - 1 - i]`, takes a hash value for `N`. [proof] for the first,
   [mine] for the last.
 - **The size has to get a label, as a buffer does, and not its name.** Kernels 24 and 962 are one matrix product, and
-  differ in that one says `seq_len` and the other `num_tokens`. By name they are two. And two sizes of one kernel must
-  not be given one value: my program did that, and it would take `N x M` for `N x N`.
+  differ in that one says `seq_len` and the other `num_tokens`. By name they are two. The key of Part 2 has them as
+  one. And two sizes of one kernel must not be given one value: my program did that, and it would take `N x M` for `N
+  x N`.
 - What can be missed: a difference below the kept trips, and one inside a clamp that reads `N`.
 
-## Seeing a collision
+## A collision
 
-[owner], in `plans/rebuild.md`: "It can collide. To disambiguate we do structural comparison". That is the mechanism,
-and it is better than the second fingerprint I was asked to cost. How it would work [mine]:
+[owner]: "I suppose we just use fingerprint as a hash. It can collide. To disambiguate we do structural comparison".
+So two kernels are never joined by a fingerprint. A collision costs one walk. With types and shapes compared first,
+one walk between different texts was needed in 1,585 kernels, for 303 and 1290. [scratch]
 
-- **When:** only if two bodies with *different texts* meet under one key, in the DB, in the kernel cache, or as two
-  sites of one kernel. With types and shapes in the key that was 2 comparisons in 1,585 kernels.
-- **If they are not one:** an error, raised and counted, with both bodies. The key must not be bent on the spot, by a
-  counter say, because it would then depend on which body came first. The fix is a better hash and a new version.
-- **A "no" can also be the comparison's miss.** That is what a second fingerprint is good for: other seeds and more
-  trips, only on a "no". If it says they are one, the comparison is at fault. If it says they are two, it was a
-  collision.
-- **Its price** [scratch]: with other seeds the same as the first, 49 s against 48 s on 781 kernels, and the same
-  groups. With eight trips in place of four, 126 s against 8 s on 459 kernels.
-
-**The chance** that the numbers themselves collide is below one in `2^60` [proof side, argued]. Every join I saw came
-from trips or cells left out, none from chance.
+- **A walk that says "no" is counted**, and both bodies are written to the log. It is no error: the two stay two
+  kernels.
+- **The count is worth reading.** It says that the kept trips miss something, or that the walk does. No second
+  fingerprint is needed for either.
+- By chance alone it is below one in `2^60` [proof side, argued]. Every join I saw came from trips or cells left out.
 
 **A gain seen on the way.** Kernels 303 and 1290 are one product of a layer. One multiplies by `1.0` at the end. The
-old identity has them as two, and the fingerprint as one. The comparison has to see it too, so it has to compare built
-terms, in which `x * 1.0` is `x`.
+old identity has them as two, and the fingerprint as one. The walk has to see it too, so it has to walk built terms,
+in which `x * 1.0` is `x`.
 
-# Part 4: the clustered identity
+# Part 5: the clustered identity
 
 [owner]: "The clustered identity can be easily derived using the same algorithm, it just makes some of the operations
 equivalent". It holds for some families, and not for the most used one. [code] for the families, [mine] for the
@@ -355,77 +416,116 @@ decision to replay. [code] On the 814 golden kernels I got through, no two share
 identity. [scratch] So it saves nothing there. If it is kept, keep it for the first three rows, computed in the same
 run. Then two kernels with one exact fingerprint always have one clustered one.
 
-# Part 5: kernels outside the theory
+# Part 6: kernels outside the theory
 
-[owner]: "xfail outlier tests, we'll resolve later", and as the identity "just a text hash or something simple". What
-is left without a fingerprint:
+[owner]: "Maybe just a text hash or something simple. We don't have many of those kernels, so it is ok if they'll be
+unique."
 
-- a store at a loaded index: the cache writes;
-- a store that a loop repeats at one cell;
-- two stores that may fill one cell;
-- a loop over a window;
-- a launched kernel, with its barriers.
+**The hash is the key of Part 2.** Every kernel has it. A kernel outside the theory has no fingerprint beside it, so
+its lookup ends at step 1. Two spellings of it are two kernels. Nothing else is special.
 
-Two things follow [mine]. Buffers, loops, values and sizes have to be renamed by first use before the text is hashed,
-or the cache write of each layer is a kernel of its own. And the sites of such a kernel take a hash of their text as
-well, so the rule for a row that fits holds for them unchanged.
+**How the compile tells.** One function of the body, asked before a fingerprint is taken [mine]:
 
-**Order in a kernel that loads what it stores.** `plans/rebuild.md` says that a load ahead of its cell's store reads
-the cell as it came in. My program runs a kernel so. Six form cases then have two fingerprints, as they say the
-opposite, that the order of the text means nothing there: `reader_given_ahead_of_its_store`, `ring_of_a_state…`, two
-of `step_and_value…`, `two_states…` and `state_and_the_value…`. They have to be decided again with that rule.
-[scratch]
+1. *A store at a loaded index:* does an index of a store read a value that comes from a load? One look at the body.
+2. *A store a loop repeats at one cell:* are there two different trips of the loops around it with one index? One
+   question of emptiness. It need not be asked where each loop stands in the index as a plain digit.
+3. *Two stores that may fill one cell:* the same question for each pair of stores of one buffer. It need not be asked
+   where one coordinate is a different number in each.
+4. *A launched kernel* is known by its kind of op. `CudaOp` hashes its code and launch sizes already, and that stays.
+   [code]
 
-# Part 6: the way there
+"Not told" counts as outside. Then one spelling may be judged inside and another outside, and evidence is lost. No
+wrong match can come of it.
 
-This fits into the order of `plans/rebuild.md`. "Full restamp, refit and rebuild", and done is "green CI" [owner], so
-no stored row has to be carried over.
+**A loop over a window is not outside** [code, mine]. A window is a mark on a loop that says which axis it is a slice
+of. In the goldens of the RTX 5090 and the H100 every window comes from a split over workgroups. Its range is plain:
+`3880 * p0 .. 3880 * p0 + 3880`. The theory reads a range that moves with an outer loop, and my program ran them. The
+mark goes into the hash. **As outliers they would be 126 more kernels, and that is no longer "not many".**
 
-1. **The loops of a sum, read and counted.** Nothing here can be trusted before that. Verify: every form case with
-   several spellings gives one nest.
-2. **The fingerprint of a kernel**, with labels for buffers and sizes, types and shapes in the key. Verify:
-   - one fingerprint for each form case, but for the outliers and the six cases of Part 5;
-   - the hexagon under other names gives one, and the two triangles another;
-   - the same in two processes and under two hash seeds;
-   - against the old identity on the goldens, every difference read.
-3. **The fingerprint of a site**, out of the same run. Verify: no two sites of a kernel share one, but for copies and
-   symmetries. For each form case with several bodies, count whether both have the same set of sites. This is the
-   number that decides whether a row of one body fits the other.
-4. **The exact comparison**, with its error and its count. Verify: 1427, 1428 and 1429 are three, 252 and 1423 are
-   two, 303 and 1290 are one.
-5. **The keys.** `Site.path` becomes the hex and the kind, `state_routes` and the cuts lose their suffixes, `LAYOUT`
-   takes a label, and the codec writes no bare key into a row. Verify: the codec tests; two bodies with their loops
-   the other way round read `TILE=f4x8` alike.
-6. **The clustered identity** goes, or keeps three families.
-7. **Restamp, record, refit.** One version for the tune DB covers the hash, its seeds and the kept trips.
+**How many** [scratch], of the 1,642 kernels of the RTX 5090 golden:
 
-**Tests that hold things by identity today**, to be looked at in step 2: `forms/identity/`; the gate under several
-hash seeds, which compares texts and so tests the body writer from now on;
-`test_no_corpus_row_is_of_a_kernel_the_compile_never_forms`; `test_fold_loop_stores.py`, which wants one identity for
-two spellings; and the pinned identities of `test_db.py`. [code]
+| Kind | Kernels |
+| --- | ---: |
+| a store at a loaded index | 57 |
+| a store a loop repeats at one cell | 57, of which 51 are among those |
+| two stores that may fill one cell | 0. 17 kernels store one buffer at several places, all apart by a number |
+| **all together** | **63**, or 4%. 49 of them have rows, 52 in all, and 28 decisions are taken on them |
+| a loop over a window | 128, of which 2 are among the 63 |
+| a launched kernel | none is stored |
 
-**What would stop it:**
+The second line counts a loop that is in no index of its store. An index such as `a + b`, which also repeats a cell, I
+did not look for, so the 63 is a lower bound. Their texts all differ.
 
-- the loops of a sum cannot be read alike from all spellings in more than a few kernels;
-- step 3 shows that equal kernels often have other sites;
-- the comparison says "no" for a pair with one fingerprint more than now and then.
+**One such store among ordinary ones.** 23 of the 57 kernels also store a buffer plainly. They are hashed whole, as
+the owner said. *The other way:* let the store add a hash of the buffer, the value of its index and the value stored,
+for each trip. It costs nothing more in the run. But where two trips store one cell the last one wins, and an
+order-free sum does not see which is last, so it needs a rule for order. The gain would be a second spelling of a
+cache write, and the golden shows none.
+
+## A load ahead of the store of its cell
+
+The Lean side takes the run in order: a load reads what the cell held coming in if nothing before it stored the cell,
+and the stored term otherwise. **Is that one of the two answers I had found?** Yes, the second, that of the open
+wrong-value fault. It is not the mix I had proposed, in which the order says nothing between two nests. That is
+dropped. My program runs a kernel in just this order.
+
+- **Six form cases say the opposite** and have to be decided again: `reader_given_ahead_of_its_store`,
+  `ring_of_a_state…`, two of `step_and_value…`, `two_states…` and `state_and_the_value…`. [scratch]
+- **A loop may not be turned where a load reads what another trip stores.** So "each loop runs forward from its first
+  cell" has this exception. Such a loop keeps the direction it has.
+- **The kept trips have to be a run in order as well.** The last two trips of such a loop read what a trip stored that
+  was not run. They then read the cell as it came in. That is the same for both spellings, so it splits nothing. It
+  may join two kernels, and the walk tells them apart. [mine]
+
+# Part 7: the way there
+
+In the order of `plans/rebuild.md`. "Full restamp, refit and rebuild", and done is "green CI" [owner].
+
+1. **The key**, for every kernel, and the check for a kernel outside the theory. It needs no reader, so it can be
+   first. Verify: the same in two processes and under two hash seeds; a cache write of two layers is one; one kernel
+   hinted at two sizes is one; one body written with two names for a size is one.
+2. **The loops of a sum**, read and counted. Verify: every form case with several spellings gives one nest.
+3. **The fingerprint.** Verify: one for each form case, but for the outliers and the six cases above; the hexagon
+   under other names gives one, and the two triangles another; against the old identity on the goldens, every
+   difference read.
+4. **The walk.** Verify: 1427, 1428 and 1429 are three, 252 and 1423 are two, 303 and 1290 are one; the renaming it
+   returns turns one body's answers into the other's.
+5. **A body taken as it stands**, and the lookup as one `SearchDB` method, pieces included. Verify: a DB that holds
+   one spelling prices the other; two DBs joined in both orders give one pick; a stored body and the compiler's own
+   give the same answers.
+6. **The keys of sites**: `PLACE` first, then `LAYOUT`.
+7. **The clustered identity** goes, or keeps three families.
+8. **Restamp, record, refit.** A restamp now asks: is the stored kernel still one the program lowers to, by the walk?
+   Then it stays as it is.
+
+**To count in step 5:** how often a live kernel is not found by its text and is found by the walk. That is the whole
+gain of fingerprint and walk for evidence. If it is nearly zero, they are a good test and no more.
+
+**Tests that hold things by identity today:** `forms/identity/`; the gate under several hash seeds, which compares
+texts and so tests the body writer; `test_no_corpus_row_is_of_a_kernel_the_compile_never_forms`;
+`test_fold_loop_stores.py`, which wants one identity for two spellings and now has to ask the walk; the pinned
+identities of `test_db.py`. [code]
+
+**What would stop it:** a wrong value from a body that was taken; the loops of a sum read differently in more than a
+few spellings; a walk that says "no" for a pair that is one more than now and then.
 
 # Closed, and open
 
-**Closed by the owner:** the format of the keys; a collision, by the exact comparison; the names, by a full restamp;
-kernels outside the theory; what done means.
+**Closed by the owner:** the stored body is taken as it stands; the key is an exact hash of the stored body; a
+collision is settled by the walk; kernels outside the theory take a text hash; the format of the keys stays; full
+restamp, refit and rebuild; done is green CI.
 
 **Settled by proof:** loops may not be made smaller as they are written (`no_shrink`), only once they have their one
 form (`shrunk_same`).
 
 **Open, for the owner:**
 
-1. **Drop the clustered identity?** I recommend yes. The way he had in mind works for functions, maxima and divisions,
+1. **Is a loop over a window inside the theory?** I recommend yes, for windows that a split makes. It is all there
+   are.
+2. **Drop the clustered identity?** I recommend yes. The way he had in mind works for functions, maxima and divisions,
    and not for sums and products.
-2. **Is the name of a size part of a kernel?** I recommend no.
-3. **The first two trips and the last two: is that the pick?** I recommend yes, with the comparison behind it. The
-   other choice is to keep the trips where a test turns. It misses less, took 40 times longer on the three attention
-   kernels, and can split equal ones.
+3. **Is the name of a size part of a kernel?** The key above says no, and I recommend that.
+4. **The first two trips and the last two: is that the pick?** I recommend yes, with the walk behind it.
 
 # Limits of what is here
 
