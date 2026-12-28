@@ -34,6 +34,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | How many runs are enough for that? | `runs_miss`: no number is, for every kernel | Nothing more |
 | May a run pick a number for each named size and each loaded whole number? | `one_input`: yes, kernels that are one at every input agree in every run. With a few trips too | For a few trips, the loops in one form |
 | How large does such a size have to be? | `one_size`: as large as the lines of the indices say, not as large as the literals | No quotient of the size. For one, no size is large enough |
+| Do prime sizes help? | `prime_sizes`: a product of sizes is then no other product. Not for sums, and not for `N % 2` | A different prime for each size, above the multiples |
 | How often do two whole numbers look the same? | `miss`: the share of the numbers where they agree, to the power of the draws | Each draw is a new one |
 | Does a run read the name of a size? | `input_renamed`: no, it is renamed together with the buffers | Its number is made of its label |
 | When are two indices the same? | At every input that is allowed (`SameIndex`). Then one may stand for the other: `same_index` | Nothing more |
@@ -1193,13 +1194,38 @@ decide about `N`. The fingerprint is a list of such runs (`Core/HashInputs`).
   literals, so one kernel would get two sizes and two fingerprints. **So take the numbers from a fixed list, the same
   for all kernels, and far above what kernels hold.**
 - **For digits no size is large enough.** `N // 4 * 4` is `N` at every multiple of 4, and `min(N % 4, 1)` is 1 at all
-  other sizes. So run a size that is a multiple of many numbers, one that is less by 1, and one that is more by 1. A
-  multiple of 430,080, which is `2 ** 12 * 3 * 5 * 7`, serves every divisor of it.
+  other sizes. So three kinds of sizes have to run: primes, multiples of many numbers, and others.
+- **Primes, for most of the large sizes.** A prime is never a whole number of blocks, so a last block that is cut off
+  is always there. With a different prime for each size, `N * M` is no other product of sizes, not even with multiples
+  that are smaller than the primes (`prime_sizes`). A sum has no such law: 7 + 5 is 11 + 1. That is a matter of chance,
+  so spread the primes. Take some that are 1 more and some that are 1 less than a multiple of 430,080, which is
+  `2 ** 12 * 3 * 5 * 7`. Then the last block has one trip in some runs and lacks one in others, for every divisor of
+  that number. The first ones are 430,081 and 2,150,399.
+- **Primes alone are not enough,** as all large ones are odd. `N % 2` is then always 1, and `(N + 1) // 2 * 2` is
+  always `N + 1`. So two runs take multiples of 430,080, where every block is whole, and one takes sizes that are 2
+  more than a multiple of 4. A run of a few trips is cheap, and without these every such pair costs a walk each time it
+  is looked up.
 - **The sizes 1, 2 and 3 as well.** `min(N, 3) - 1` is 2 from size 3 on. These runs are short, and a named size is at
   least 1.
 - **Two sizes get two numbers in each large run,** or a swap of them is not seen. That is not enough: `min(M, N)` is
   `M` in every run where `M` is the smaller one. So each of two sizes has to be the larger one in some run. Their
   numbers should also be no multiple of each other.
+
+**A size that cannot be.** A kernel can be meant for multiples of 4 alone. Its text does not say so: `N // 4` is a
+number at every size. By the decision that two kernels are one when they agree at every size from 1 on, every size is
+an input, and `N // 4 * 4` and `N` are two sizes. What can be seen in a kernel is that it loads or stores outside of a
+buffer at some sizes. **Do not read that off to pick the sizes,** and keep the list. A kernel gives nothing at such a
+size, two equal kernels both give nothing there, and `one_input` holds as it stands. The run then says nothing, and
+those at multiples have to tell kernels apart, which is why there are two of them. Where every large run gives nothing,
+refuse the kernel by name. Where the caller knows that 4 divides the size, it should say so in the kernel, with `4 * M`
+in the place of `N`. Then every `M` is a size that can be.
+
+For a size this is checked on the trips that run. A place that is a loaded whole number is not checked: most drawn
+numbers are outside, and the run would say nothing.
+
+**Loaded whole numbers are not primes.** They are spread over their range, with both parities and both signs, and near
+the thresholds of tests. With odd primes `i % 2` would be 1 in every run. The hash of a loaded float stays a random
+number.
 
 **How a size gets its number with no name.**
 
@@ -1263,9 +1289,9 @@ says it must. A collision costs a walk.
 
 **A run** gives each named size a number, each loaded whole number a number, and every other load a hash.
 
-1. Fix the list of runs once, for all kernels. Some have the sizes 1, 2 and 3. The others have large sizes: a multiple
-   of 430,080, give or take one, a different one for each size, and each of two sizes is the larger one in some run.
-   Take 16 runs in all.
+1. Fix the list of runs once, for all kernels. Some have the sizes 1, 2 and 3. Two have large multiples of 430,080, one
+   has sizes that are 2 more than a multiple of 4, and the others have large primes. In a large run each size has its
+   own number, and each of two sizes is the larger one in some run. Take 16 runs in all.
 2. Give each buffer and each size a label, as above. The number of a size is that of its place in the order of the
    labels.
 3. A load of a whole type is a fixed mix of the run, the label of its buffer and its cell. A boolean is 0 or 1. Draw
@@ -1288,8 +1314,9 @@ The powers of two in step 3, the 16 runs and the last refusal below are advice, 
 **It refuses, by name:** a quotient or a remainder by 0 in some run; a number that leaves 128 bits where its type does
 not wrap; a store at a loaded place, since a trip that is left out can store the same cell; a `Cond` with anything but
 stores and the values they read; two stores of one cell in one run; a loop over a large size for which no structure was
-found, since it would run every trip; and a test that took one side alone in all runs. The last one can refuse one
-spelling and not another. That loses a match and never makes a wrong one.
+found, since it would run every trip; a kernel that leaves its buffers in every large run; and a test that took one
+side alone in all runs. The last one can refuse one spelling and not another. That loses a match and never makes a
+wrong one.
 
 **It splits, and does not refuse,** two kernels that are one only for the numbers that somebody knows: `X[i]` and
 `X[min(i, 9)]` where `i` is said to be below 10. A drawn number is not held to such a range, and a load outside of a
@@ -1309,6 +1336,7 @@ buffer is a load like any other.
 | `X[min(i, 5)]` and `X[i]` over `0..N` | Two | Small sizes alone |
 | `min(N, 3)` and `3` as a range | Two | Large sizes alone |
 | `N // 4 * 4` and `N` as a range | Two | Multiples of 4 alone |
+| `N % 2` and `1`, or `(N + 1) // 2 * 2` and `N + 1`, as a range | Two | Primes alone |
 | `min(M, N)` and `M` as a range | Two | One order of the two sizes in all runs |
 | One kernel with `M` and `N` named the other way round, neither of them an extent | One | A number by name, or by a buffer alone |
 | `X[i % 1, i // 1]` and `X[0, i]`, `i` loaded | One | A quotient as a fresh value |
