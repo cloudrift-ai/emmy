@@ -343,10 +343,10 @@ row" (`every_size`). A size differs from a loaded value in two ways.
 - **A row is a family.** `N` still varies among the multiples of 4. So tokens cut the sizes into finitely many classes,
   and inside a class the form still has `N` in it.
 
-Some tokens on a size are not settled (the examples check sizes 1 to 40, with 16 for 1024). Then two rules are possible,
-and the choice between them is open. *One form* is the rule in force: no choice on a size stands in a form. The form is
-a description that is right in every row, and where there is none the kernel keeps the long form. *Versions* keeps the
-token, as a choice at the top of the kernel.
+Some tokens on a size are not settled. Then two rules are possible. *One form* is the one picked: no choice on a size
+stands in a form. The form is a description that is right in every row, and where there is none the kernel keeps the
+long form. *Versions* keeps the token, as a choice at the top of the kernel. The examples on sizes are checked from 1 to
+40, with 16 for 1024, and not proved for all sizes.
 
 | | One form | Versions |
 | --- | --- | --- |
@@ -355,12 +355,12 @@ token, as a choice at the top of the kernel.
 | What it costs | A refusal, or work that is done again at some sizes | A kernel in two versions, and up to twice as many for each more token |
 | "No size, cost or count decides a form" | Kept as it stands: no size is asked | One form still holds for all sizes, and the size decides which part of it runs. The rule would have to say so. Which tokens may be asked has to follow from the meaning, or two spellings get two forms |
 
-**Where a choice stands** is a decision, and not taken yet. *Outward* is one table at the top of the cell. The others
-write an operation once where every row has it, with the choices in its arguments, and take out of a sum what is in
-every row. *Inward* always does so. *At the least node* does so when no token matters to two of the arguments. *With
-steps* does so then, and also when no row is a part of the row with one token turned. Such a pair is a step that may be
-skipped, `c ? f(S, x) : S`. The numbers are the operations and choices that are computed, with equal values computed
-once:
+**Where a choice stands** is a decision, and *with steps* is picked (see "Decisions"). *Outward* is one table at the top
+of the cell. The others write an operation once where every row has it, with the choices in its arguments, and take out
+of a sum what is in every row. *Inward* always does so. *At the least node* does so when no token matters to two of the
+arguments. *With steps* does so then, and also when no row is a part of the row with one token turned. Such a pair is a
+step that may be skipped, `c ? f(S, x) : S`. The numbers are the operations and choices that are computed, with equal
+values computed once:
 
 | Term | Outward | Inward | Least node | With steps |
 | --- | --- | --- | --- | --- |
@@ -369,9 +369,9 @@ once:
 | `f(g(c ? x : y), c ? u : v)` | 5 | 4 | 5 | 4 |
 | 3 gated steps of `S = c ? f(S, x) : S`, or 4 | 14, 30 | 6, 8 | 6, 8 | 6, 8 |
 
-The one *with steps* is recommended. Outward doubles with each token. Inward pairs the operands of two sums that have
-nothing to do with each other, `(c ? a : e) + (c ? b : d)`, and takes a gated step apart where every row is an `f`. The
-least node writes an operation twice when one token matters to two of its arguments.
+What the other three do badly: outward doubles with each token. Inward pairs the operands of two sums that have nothing
+to do with each other, `(c ? a : e) + (c ? b : d)`, and takes a gated step apart where every row is an `f`. The least
+node writes an operation twice when one token matters to two of its arguments.
 
 - **A gated step** keeps the earlier state as one node of the later one. Put a load in its place, and the step is there.
   As one flat list of branches it is not: the earlier state is then a tail of the list.
@@ -435,8 +435,9 @@ Three rules were ruled out:
 ## Decisions
 
 What the form is, where more than one answer would be consistent. The first seven are the owner's, in their words where
-they are quoted. The last two were picked under the owner's instruction "Pick simplest decisions that lead to the most
-of the cleanup", and the owner may overrule them.
+they are quoted. Those marked *(under the instruction)* were picked under the owner's instruction "Pick simplest
+decisions that lead to the most of the cleanup", and those marked *(delegated)* under "Pick your decision, anything else
+to decide?". The owner may overrule them.
 
 - **Digits come first.** "Keep the rule; quotients and remainders of a box come from the box lemma." A quotient and a
   remainder that are the digits of a box are read as the coordinates of that box, before any other form is looked for.
@@ -467,10 +468,16 @@ of the cleanup", and the owner may overrule them.
   the term of that cell. So the meaning is the table of the proof, and the opset needs no such load. The cost: a running
   sum is a sum of its own for each cell, unless a reader finds the step again, as that of states does.
 - **Named sizes: guess at large sizes, check at every size** *(under the instruction)*. No least size is part of a form.
-  "A choice on a loaded value" shows what a choice on a size would give in its place.
   The cost: a shape that is one description only from some size on has only the long form.
+- **A choice stands inside an operation, except for a skipped step** *(delegated)*. An operation is written once if
+  every row has it, with the choices in its arguments. The exception is where one side is a part of the other, as in
+  `c ? f(S, x) : S`. That is a step that is skipped, and its choice stays outside. "A choice on a loaded value" has
+  the other three beside it.
+- **No test on a size stands in a form** *(delegated)*. The rule for named sizes stays, though a choice on a size could
+  be written. The digits of `0..N` by 4 are no ground to reopen it, since a clamp in the inner range is right at every
+  size. `f(X[i % 1024])`, which repeats only where `N > 1024`, would be one, should a count show that it matters.
 
-[`THEORY.md`](NormalForm/Core/THEORY.md) says more on the last two.
+[`THEORY.md`](NormalForm/Core/THEORY.md) says more on the two marked *(under the instruction)*.
 
 ## An integer read from loops
 
