@@ -27,6 +27,7 @@ import NormalForm.Core.Nest
 import NormalForm.Core.Nested
 import NormalForm.Core.NestedExamples
 import NormalForm.Core.NestedFinds
+import NormalForm.Core.OneForm
 import NormalForm.Core.OneSize
 import NormalForm.Core.OneOrTwo
 import NormalForm.Core.OneOrTwoFile
@@ -54,6 +55,7 @@ import NormalForm.Core.SizesFile
 import NormalForm.Core.Solve
 import NormalForm.Core.Steps
 import NormalForm.Core.StretchesJson
+import NormalForm.Core.TestSets
 import NormalForm.Core.Ties
 import NormalForm.Core.Walk
 import NormalForm.Core.WalkChoices
