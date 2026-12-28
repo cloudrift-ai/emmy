@@ -100,14 +100,17 @@ theorem places_finite [Finite ν] (keys : ν → List β) : (places keys).Finite
 theorem Orders.perm {loops : ν → Finset α} {o o' : ν → List α} (h : Orders loops o) (h' : Orders loops o') (a) : (o a).Perm (o' a) :=
   (List.perm_ext_iff_of_nodup (h a).1 (h' a).1).2 fun x => ((h a).2 x).trans ((h' a).2 x).symm
 
+theorem Orders.listed {loops : ν → Finset α} {o : ν → List α} (h : Orders loops o) (a) : (o a).Perm (loops a).toList :=
+  h.perm (o' := fun a => (loops a).toList) (fun a => ⟨Finset.nodup_toList _, by simp⟩) a
+
+theorem orders_finite [Finite ν] (loops : ν → Finset α) : {order | Orders loops order}.Finite :=
+  (Set.Finite.pi' fun a => List.finite_toSet ((loops a).toList.permutations)).subset fun _ h a => List.mem_permutations.2 (h.listed a)
+
 theorem fewest_one : Statement.fewest_one := fun α ρ ν _ _ _ K => by
   have one {t u : LoopTree α ν} (ht : K.IsTree t) (hu : K.IsTree u) (e : t.1 = u.1) : t = u :=
     Prod.ext e (((levels_by_depth ρ ν _).1 ⟨t.2, fun d => (ht.2 d).1⟩).unique ht.2 (e ▸ hu.2))
-  have fin : {t | K.IsTree t}.Finite := by
-    refine Set.Finite.of_finite_image (f := Prod.fst) ((Set.Finite.pi' fun a => List.finite_toSet ((K.loops a).toList.permutations)).subset ?_)
-      fun t ht u hu e => one ht hu e
-    rintro _ ⟨t, ht, rfl⟩ a
-    exact List.mem_permutations.2 (ht.1.perm (o' := fun a => (K.loops a).toList) (fun a => ⟨Finset.nodup_toList _, by simp⟩) a)
+  have fin : {t | K.IsTree t}.Finite := Set.Finite.of_finite_image ((orders_finite K.loops).subset (Set.image_subset_iff.2 fun _ ht => ht.1))
+    fun t ht u hu e => one ht hu e
   refine ⟨fun ⟨order, ho, place⟩ => ?_, fun ⟨t, ht, _⟩ => ⟨t.1, ht.1.1, t.2, fun d => (ht.1.2 d).1⟩⟩
   obtain ⟨level, hl, _⟩ := (levels_by_depth ρ ν _).1 place
   obtain ⟨t, ht, least⟩ := Set.exists_min_image _ K.rank fin ⟨(order, level), ho, hl⟩
@@ -121,36 +124,51 @@ theorem places_map {γ : Type} {f : β → γ} (hf : f.Injective) (keys : ν →
   simp only [places, Set.mem_ofPred_eq, Set.mem_image, List.prefix_map_iff]
   exact ⟨fun ⟨h, a, q, hq, e⟩ => ⟨q, ⟨by simpa [e] using h, a, hq⟩, e.symm⟩, fun ⟨q, ⟨h, a, hq⟩, e⟩ => ⟨by simpa [← e] using h, a, q, hq, e.symm⟩⟩
 
+theorem map_swap {x y : α} [DecidableEq α] {l : List α} (hx : x ∉ l) (hy : y ∉ l) : l.map (Equiv.swap x y) = l :=
+  (List.map_congr_left fun _ hz => Equiv.swap_apply_of_ne_of_ne (ne_of_mem_of_not_mem hz hx) (ne_of_mem_of_not_mem hz hy)).trans l.map_id
+
+/-- With two such loops swapped, the kernel is as before, and its trees have as many loops. -/
+theorem LoopSets.swapped [LinearOrder α] (K : LoopSets α ρ ν) {x y : α} (both : ∀ a, x ∈ K.loops a ↔ y ∈ K.loops a)
+    (ends : ∀ outer z, K.ends (outer.map (Equiv.swap x y)) (Equiv.swap x y z) = K.ends outer z)
+    (loads : ∀ order : ν → List α, K.loads (fun a => (order a).map (Equiv.swap x y)) = K.loads order) (t : LoopTree α ν) (ht : Orders K.loops t.1) :
+    let swap (a : ν) : List α := (t.1 a).map (Equiv.swap x y)
+    Orders K.loops swap ∧ K.written swap = K.written t.1 ∧ K.size (swap, t.2) = K.size t ∧ K.tiedSize (swap, t.2) = K.tiedSize t := by
+  intro swap
+  have same : K.written swap = K.written t.1 := by
+    simp only [LoopSets.written, swap, loads]
+    exact congrArg (Nests.mk · _) (funext fun a => List.ext_getElem? fun i => by simp [List.getElem?_mapIdx, ← List.map_take, Function.comp_def, ends])
+  refine ⟨fun a => ⟨(ht a).1.map (Equiv.injective _), fun z => ?_⟩, same, by simp only [LoopSets.size, same], ?_⟩
+  · have := both a
+    rw [← (Equiv.swap x y).apply_symm_apply z, List.mem_map_of_injective (Equiv.injective _), Equiv.symm_swap, (ht a).2, Equiv.swap_apply_self]
+    by_cases hx : z = x <;> by_cases hy : z = y <;> simp_all [Equiv.swap_apply_of_ne_of_ne]
+  · have inj : (Prod.map (Equiv.swap x y) (id : ℕ → ℕ)).Injective := (Equiv.injective _).prodMap Function.injective_id
+    rw [LoopSets.tiedSize, LoopSets.tiedSize, ← places_map inj]
+    exact congrArg (places · |>.ncard) (funext fun a => List.ext_getElem? fun i => by
+      simp [swap, Nests.path, List.getElem?_mapIdx, Function.comp_def])
+
+theorem Orders.swap_less [LinearOrder α] [LinearOrder ν] {loops : ν → Finset α} {order : ν → List α} (h : Orders loops order) {x y : α}
+    (both : ∀ a, x ∈ loops a ↔ y ∈ loops a) (lt : x < y) {a : ν} (first : ∀ b < a, x ∉ loops b) (sub : [y, x].Sublist (order a)) :
+    toLex (fun a => (order a).map (Equiv.swap x y)) < toLex order := by
+  refine ⟨a, fun b hb => map_swap (mt ((h b).2 x).1 (first b hb)) (mt ((h b).2 y).1 (mt (both b).2 (first b hb))), ?_⟩
+  obtain ⟨l, r, e, hl, hr⟩ := List.cons_sublist_iff.1 sub
+  obtain ⟨l, m, rfl⟩ := List.append_of_mem hl
+  have nd := (h a).1
+  show (order a).map (Equiv.swap x y) < order a
+  simp only [e, List.append_assoc, List.cons_append, List.nodup_append', List.disjoint_left, List.singleton_sublist] at nd hr ⊢
+  rw [List.map_append, map_swap (fun h => nd.2.2 h (by simp [hr])) (fun h => nd.2.2 h (by simp)), List.map_cons, Equiv.swap_apply_right]
+  exact List.Lex.append_left _ (.rel lt) _
+
 theorem fewest_swap : Statement.fewest_swap := fun α ρ ν _ _ _ K x y => by
   intro swap both ends loads
-  have fixed {l : List α} (hx : x ∉ l) (hy : y ∉ l) : l.map (Equiv.swap x y) = l := by
-    refine (List.map_congr_left fun z hz => ?_).trans l.map_id
-    exact Equiv.swap_apply_of_ne_of_ne (ne_of_mem_of_not_mem hz hx) (ne_of_mem_of_not_mem hz hy)
-  have same (order) : K.written (swap order) = K.written order := by
-    simp only [LoopSets.written, loads]
-    exact congrArg (Nests.mk · _) (funext fun a => List.ext_getElem? fun i => by simp [swap, List.getElem?_mapIdx, ← List.map_take, Function.comp_def, ends])
   have main (t : LoopTree α ν) (ht : K.IsTree t) : K.IsTree (swap t.1, t.2) ∧ K.size (swap t.1, t.2) = K.size t ∧
-      K.tiedSize (swap t.1, t.2) = K.tiedSize t := by
-    refine ⟨⟨fun a => ⟨(ht.1 a).1.map (Equiv.injective _), fun z => ?_⟩, by rw [same]; exact ht.2⟩, by simp only [LoopSets.size, same], ?_⟩
-    · have := both a
-      rw [← (Equiv.swap x y).apply_symm_apply z, List.mem_map_of_injective (Equiv.injective _), Equiv.symm_swap, (ht.1 a).2, Equiv.swap_apply_self]
-      by_cases hx : z = x <;> by_cases hy : z = y <;> simp_all [Equiv.swap_apply_of_ne_of_ne]
-    · have inj : (Prod.map (Equiv.swap x y) (id : ℕ → ℕ)).Injective := (Equiv.injective _).prodMap Function.injective_id
-      rw [LoopSets.tiedSize, LoopSets.tiedSize, ← places_map inj]
-      exact congrArg (places · |>.ncard) (funext fun a => List.ext_getElem? fun i => by
-        simp [swap, Nests.path, List.getElem?_mapIdx, Function.comp_def])
+      K.tiedSize (swap t.1, t.2) = K.tiedSize t :=
+    have ⟨orders, same, sizes⟩ := K.swapped both ends loads t ht.1
+    ⟨⟨orders, by rw [same]; exact ht.2⟩, sizes⟩
   refine ⟨main, fun t ht lt a first sub => ?_⟩
   obtain ⟨tree, s, s'⟩ := main t ht.1
   refine (ht.2 _ tree).not_gt ?_
   simp only [LoopSets.rank, s, s', Prod.Lex.toLex_lt_toLex, lt_irrefl, false_or, true_and]
-  refine ⟨a, fun b hb => fixed (mt ((ht.1.1 b).2 x).1 (first b hb)) (mt ((ht.1.1 b).2 y).1 (mt (both b).2 (first b hb))), ?_⟩
-  obtain ⟨l, r, e, hl, hr⟩ := List.cons_sublist_iff.1 sub
-  obtain ⟨l, m, rfl⟩ := List.append_of_mem hl
-  have nd := (ht.1.1 a).1
-  show (t.1 a).map (Equiv.swap x y) < t.1 a
-  simp only [e, List.append_assoc, List.cons_append, List.nodup_append', List.disjoint_left, List.singleton_sublist] at nd hr ⊢
-  rw [List.map_append, fixed (fun h => nd.2.2 h (by simp [hr])) (fun h => nd.2.2 h (by simp)), List.map_cons, Equiv.swap_apply_right]
-  exact List.Lex.append_left _ (.rel lt) _
+  exact ht.1.1.swap_less both lt first sub
 
 theorem fewest_tied : Statement.fewest_tied := fun α ν _ _ _ _ loops => by
   intro all Few

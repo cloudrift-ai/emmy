@@ -79,6 +79,7 @@ import NormalForm.Examples.Siblings
 import NormalForm.Examples.Work
 import NormalForm.Facts
 import NormalForm.Fewest
+import NormalForm.FewestOverAll
 import NormalForm.Flat
 import NormalForm.Formula
 import NormalForm.InDigits
