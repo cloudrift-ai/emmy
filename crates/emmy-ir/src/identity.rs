@@ -1,407 +1,276 @@
-//! A kernel's identity: one key for every kernel that computes one thing, and the buffers of the kernel in the order of
-//! the roles they fill. The hash of the normal form that gave it is gone. A fingerprint replaces it, the kernel run on
-//! hash values, and is not written.
+//! A kernel's identity: the exact key of its body, and the buffers of the kernel in the order of the roles they fill.
+//!
+//! The key is a hash of the body's text with every name replaced by the order it is first met in, without the size
+//! hints, and with the type of each buffer by its role. So it follows no name, and it is a fact of the body alone:
+//! two bodies of one computation that are written differently have two keys. What finds a body of the same
+//! computation is the fingerprint ([`crate::fingerprint`]), which is taken only to look a kernel up.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::body::Body;
-use crate::numbering::Number;
+use crate::statement::Statement;
+use crate::text::print::{body_text, subroutines};
 use crate::{Name, Result, not_built};
 
-/// The key of what a kernel computes.
+/// The key of a kernel's body.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct Identity(Number);
+pub struct Identity(u128);
 
 impl Identity {
     pub fn hex(&self) -> String {
-        self.0.hex()
+        format!("{:032x}", self.0)
     }
 }
 
-/// A kernel's identity: its key and its external buffers in the order of their roles (`arguments[i]` fills role `i`).
+/// A kernel's identity: its key and its external buffers in the order of their roles (`arguments[i]` fills role `i`),
+/// which is the order the body's text first names them in.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Identified {
     pub key: Identity,
     pub arguments: Vec<Name>,
 }
 
-/// The identity of `body`: exact, or with `cluster` the one in which the operations of one compute unit are one.
-/// `colors` types each external buffer, so two buffers of two types never fill one role.
+/// The identity of `body`. `colors` types each external buffer, so two bodies over buffers of other types have two
+/// keys. The clustered identity, `cluster`, is not rebuilt: it is to go.
 pub fn canonicalize_identity(
-    _body: &Body,
+    body: &Body,
     cluster: bool,
-    _colors: Option<&HashMap<Name, String>>,
+    colors: Option<&HashMap<Name, String>>,
 ) -> Result<Identified> {
-    match cluster {
-        true => not_built("the clustered identity of a kernel"),
-        false => not_built("the exact identity of a kernel"),
+    if cluster {
+        return not_built("the clustered identity of a kernel");
     }
+    let mut names: HashSet<Name> = HashSet::new();
+    let mut external: HashSet<Name> = HashSet::new();
+    named(body, &mut names, &mut external);
+    for sub in subroutines(body)? {
+        names.insert(sub.name);
+        names.extend(sub.params());
+        external.extend(sub.buffers.iter().copied());
+        named(&sub.body, &mut names, &mut external);
+    }
+    names.extend(external.iter().copied());
+    let (text, buffers) = renamed(&body_text(body)?, &names);
+    let arguments: Vec<Name> = (buffers.iter())
+        .map(|buffer| Name::new(buffer))
+        .filter(|buffer| external.contains(buffer))
+        .collect();
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(text.as_bytes());
+    for buffer in &arguments {
+        let color = colors.and_then(|colors| colors.get(buffer));
+        hasher.update(b"\n");
+        hasher.update(color.map_or("", String::as_str).as_bytes());
+    }
+    let mut key = [0u8; 16];
+    key.copy_from_slice(&hasher.finalize().as_bytes()[..16]);
+    Ok(Identified {
+        key: Identity(u128::from_be_bytes(key)),
+        arguments,
+    })
+}
+
+/// The names `body` holds, at any depth, and its external buffers.
+fn named(body: &Body, names: &mut HashSet<Name>, external: &mut HashSet<Name>) {
+    names.extend(body.defined().iter().copied());
+    names.extend(body.free().iter().copied());
+    names.extend(body.axis_names().iter().copied());
+    let (reads, writes) = body.buffers();
+    external.extend(reads.iter().chain(writes).copied());
+    for held in body.loops() {
+        if let Statement::Loop(l) = &**held.stmt() {
+            names.extend(l.axis.extent.expression.free_vars());
+            for end in l.range.iter().flat_map(|(first, last)| [first, last]) {
+                names.extend(end.free_vars());
+            }
+        }
+    }
+}
+
+/// `text` with each name replaced by the order it is first met in, and without the size hints; and the buffers in
+/// the order they are first met in. A buffer is told from a value by where it stands, ahead of an index or among
+/// the buffers a call binds, so a value under the name of a buffer is another name.
+fn renamed(text: &str, names: &HashSet<Name>) -> (String, Vec<String>) {
+    let chars: Vec<char> = text.chars().collect();
+    let (mut out, mut at) = (String::with_capacity(text.len()), 0);
+    let (mut values, mut buffers): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    // The word before this one, and whether the text stands in the buffers of a call.
+    let (mut before, mut callee, mut binding) = (String::new(), false, false);
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    while at < chars.len() {
+        let c = chars[at];
+        let start = at;
+        if c.is_ascii_digit() {
+            // A number, which ends ahead of the two dots of a range.
+            while at < chars.len() && chars[at].is_ascii_digit() {
+                at += 1;
+            }
+            if at + 1 < chars.len() && chars[at] == '.' && chars[at + 1].is_ascii_digit() {
+                at += 1;
+                while at < chars.len() && chars[at].is_ascii_digit() {
+                    at += 1;
+                }
+            }
+            if at < chars.len() && (chars[at] == 'e' || chars[at] == 'E') {
+                let mut end = at + 1;
+                if end < chars.len() && (chars[end] == '+' || chars[end] == '-') {
+                    end += 1;
+                }
+                if end < chars.len() && chars[end].is_ascii_digit() {
+                    at = end;
+                    while at < chars.len() && chars[at].is_ascii_digit() {
+                        at += 1;
+                    }
+                }
+            }
+            out.extend(&chars[start..at]);
+            continue;
+        }
+        if c == '~' && chars.get(at + 1).is_some_and(char::is_ascii_digit) {
+            // A size hint.
+            at += 1;
+            while at < chars.len() && chars[at].is_ascii_digit() {
+                at += 1;
+            }
+            continue;
+        }
+        let quoted = c == '`';
+        if !(quoted || c.is_alphabetic() || c == '_') {
+            match c {
+                '[' if callee => (callee, binding) = (false, true),
+                ']' => binding = false,
+                _ => {}
+            }
+            out.push(c);
+            at += 1;
+            continue;
+        }
+        let raw: String = match quoted {
+            true => {
+                at += 1;
+                let from = at;
+                while at < chars.len() && chars[at] != '`' {
+                    at += 1;
+                }
+                at += 1;
+                chars[from..at - 1].iter().collect()
+            }
+            false => {
+                while at < chars.len() && word(chars[at]) {
+                    at += 1;
+                }
+                chars[start..at].iter().collect()
+            }
+        };
+        let next = chars.get(at).copied();
+        let indexed = next == Some('[');
+        // An operation stands ahead of its operands, and only the name of a subroutine does so too.
+        let is_name =
+            quoted || (names.contains(&Name::new(&raw)) && (next != Some('(') || before == "sub"));
+        if !is_name {
+            before = raw.clone();
+            out.push_str(&raw);
+            continue;
+        }
+        let a_callee = before == "call";
+        let (table, letter) = match (binding || indexed) && !a_callee {
+            true => (&mut buffers, 'b'),
+            false => (&mut values, 'n'),
+        };
+        let number = match table.iter().position(|held| *held == raw) {
+            Some(number) => number,
+            None => {
+                table.push(raw.clone());
+                table.len() - 1
+            }
+        };
+        out.push(letter);
+        out.push_str(&number.to_string());
+        callee = a_callee;
+        before = String::new();
+    }
+    (out, buffers)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{HashMap, HashSet};
-
     use super::*;
-    use crate::normalize::normalize_body;
-    use crate::normalize::testing::*;
+    use crate::text::parse_body;
 
-    fn identity_key(given: &Body, cluster: bool) -> String {
-        canonicalize_identity(given, cluster, None)
-            .unwrap()
-            .key
-            .hex()
+    fn of(text: &str) -> Identified {
+        canonicalize_identity(&parse_body(text).unwrap(), false, None).unwrap()
     }
 
-    /// The exact identity of the body `source` spells.
-    fn key(source: &str) -> String {
-        identity_key(&body(source), false)
+    fn key(text: &str) -> String {
+        of(text).key.hex()
     }
 
-    /// The identity with operations collapsed to their compute-unit clusters.
-    fn clustered_key(source: &str) -> String {
-        identity_key(&body(source), true)
-    }
-
-    /// The text of the normal form of the body `source` spells.
-    fn normal(source: &str) -> String {
-        text(&normalize_body(&body(source)).unwrap())
-    }
-
-    /// The text of one loop over `blocks`, each of which may span several lines.
-    fn looped<S: AsRef<str>>(axis: &str, extent: usize, blocks: &[S]) -> String {
-        let lines: Vec<&str> = blocks.iter().map(AsRef::as_ref).collect();
-        format!(
-            "for {axis} in 0..{extent}:\n{}",
-            indented(&lines.join("\n"))
-        )
-    }
-
-    /// A tiny multiply-and-write body over the buffers named.
-    fn matmul(input_x: &str, input_y: &str, output: &str) -> String {
-        format!(
-            "
-      for a in 0..4:
-        x = load {input_x}[a]
-        y = load {input_y}[a]
-        z = multiply(x, y)
-        {output}[a] = z
-            "
-        )
-    }
-
-    /// The operations of one compute unit share the clustered identity, those of two units do not, and the operation
-    /// stays in the normal form. A subtraction is of the unit of an addition, so its operands sort: the search treats
-    /// `x - y` and `y - x` as one kernel shape.
+    /// The key follows no name and no size hint, and tells two bodies apart.
     #[test]
-    fn a_clustered_identity_is_of_the_compute_unit() {
-        let clusters: [&[&str]; 4] = [
-            &["add", "subtract", "multiply", "negative"],
-            &[
-                "divide",
-                "true_divide",
-                "floor_divide",
-                "trunc_divide",
-                "remainder",
-                "fmod",
-                "mod",
-            ],
-            &["exp"],
-            &["maximum"],
-        ];
-        let mut apart = HashSet::new();
-        for operations in clusters {
-            let keys: HashSet<String> = (operations.iter())
-                .map(|op| clustered_key(&binary(op, ("x", "y"))))
-                .collect();
-            assert_eq!(keys.len(), 1, "{operations:?}");
-            apart.extend(keys);
-        }
-        assert_eq!(apart.len(), clusters.len());
+    fn the_key_is_of_the_body_and_follows_no_name() {
+        let plain = "for i in 0..8:\n  x = load X[i]\n  y = exp(x)\n  O[i] = y\n";
         assert_eq!(
-            clustered_key(&binary("subtract", ("x", "y"))),
-            clustered_key(&binary("subtract", ("y", "x"))),
+            key(
+                "for row in 0..8:\n  value = load input[row]\n  out = exp(value)\n  output[row] = out\n"
+            ),
+            key(plain)
         );
         assert_ne!(
-            normal(&binary("add", ("x", "y"))),
-            normal(&binary("subtract", ("x", "y")))
+            key("for i in 0..8:\n  x = load X[i]\n  y = sin(x)\n  O[i] = y\n"),
+            key(plain)
         );
-    }
-
-    /// One operation over two loaded operands.
-    fn binary(op: &str, (left, right): (&str, &str)) -> String {
-        format!(
-            "
-      for a in 0..4:
-        x = load X[a]
-        y = load Y[a]
-        z = {op}({left}, {right})
-        O[a] = z
-            "
-        )
-    }
-
-    /// Five buffers that look alike one by one, two of them a pair and three a ring: which is which is read off the
-    /// body, whatever the buffers are called.
-    #[test]
-    fn a_pair_and_a_ring_of_tied_buffers_have_one_identity_under_every_naming() {
-        let pairs = [(0, 1), (1, 0), (2, 3), (3, 4), (4, 2)];
-        let keys: HashSet<String> = permutations(&["A", "B", "C", "D", "E"].map(String::from))
-            .iter()
-            .map(|names| key(&sum_over_pairs(&pairs, '/', names)))
-            .collect();
-        assert_eq!(keys.len(), 1);
-    }
-
-    /// A kernel that stores the sum of one term for each pair of `pairs`: the two buffers of the pair, which `names`
-    /// names, under `op`.
-    fn sum_over_pairs(pairs: &[(usize, usize)], op: char, names: &[String]) -> String {
-        let loads: String = (names.iter().enumerate())
-            .map(|(at, name)| format!("  v{at} = load {name}[i]\n"))
-            .collect();
-        let terms: String = (pairs.iter().enumerate())
-            .map(|(at, (a, b))| format!("  t{at} = v{a} {op} v{b}\n"))
-            .collect();
-        let sum: Vec<String> = (0..pairs.len()).map(|at| format!("t{at}")).collect();
-        format!(
-            "for i in 0..8:\n{loads}{terms}  r = {}\n  O[i] = r",
-            sum.join(" + ")
-        )
-    }
-
-    /// The next of a run of numbers that `state` holds, below `bound`.
-    fn drawn(state: &mut usize, bound: usize) -> usize {
-        *state = state
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (*state >> 33) % bound
-    }
-
-    /// How many identities the kernel of [`sum_over_pairs`] has as its buffers are named in `rounds` other ways.
-    fn identities_under_renaming(pairs: &[(usize, usize)], op: char, rounds: usize) -> usize {
-        let buffers = pairs.iter().map(|(a, b)| a.max(b) + 1).max().unwrap_or(0);
-        let mut names: Vec<String> = (0..buffers).map(|at| format!("B{at:02}")).collect();
-        let (mut keys, mut state) = (HashSet::new(), 7usize);
-        for _ in 0..rounds {
-            keys.insert(key(&sum_over_pairs(pairs, op, &names)));
-            for at in (1..names.len()).rev() {
-                names.swap(at, drawn(&mut state, at + 1));
-            }
-        }
-        keys.len()
-    }
-
-    /// Seven buffers tied one by one, three a triangle of products and four a square; and pairs that are swapped only
-    /// two buffers at a time, where no swap of two buffers leaves the body as it is.
-    #[test]
-    fn many_tied_buffers_have_one_identity_as_they_are_renamed() {
-        let shapes = [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 6), (6, 3)];
-        assert_eq!(identities_under_renaming(&shapes, '*', 60), 1);
-        let pairs = [(0, 1), (2, 3), (4, 5), (6, 7)];
-        assert_eq!(identities_under_renaming(&pairs, '/', 40), 1);
-    }
-
-    /// Sums of quotients of five buffers, every buffer read alike at a glance: two have one identity exactly when
-    /// one is the other with its buffers named another way, which trying every naming tells.
-    #[test]
-    fn kernels_of_five_buffers_have_one_identity_exactly_when_one_is_the_other_renamed() {
-        let names: Vec<String> = (0..5).map(|at| format!("B{at}")).collect();
-        let quotients: Vec<(usize, usize)> = (0..5)
-            .flat_map(|a| (0..5).filter(move |b| *b != a).map(move |b| (a, b)))
-            .collect();
-        fn namings(placed: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
-            if placed.len() == 5 {
-                return out.push(placed.clone());
-            }
-            for next in (0..5)
-                .filter(|next| !placed.contains(next))
-                .collect::<Vec<_>>()
-            {
-                placed.push(next);
-                namings(placed, out);
-                placed.pop();
-            }
-        }
-        let mut every = Vec::new();
-        namings(&mut Vec::new(), &mut every);
-        let (mut state, mut by_key) = (11usize, HashMap::new());
-        let mut kernels = HashSet::new();
-        for _ in 0..120 {
-            let mut left = quotients.clone();
-            let pairs: Vec<(usize, usize)> = (0..5 + drawn(&mut state, 3))
-                .map(|_| left.swap_remove(drawn(&mut state, left.len())))
-                .collect();
-            let renamed = every.iter().map(|naming| {
-                let mut pairs: Vec<_> = pairs
-                    .iter()
-                    .map(|(a, b)| (naming[*a], naming[*b]))
-                    .collect();
-                pairs.sort();
-                pairs
-            });
-            let least = renamed.min().expect("a naming");
-            kernels.insert(least.clone());
-            let found = by_key
-                .entry(key(&sum_over_pairs(&pairs, '/', &names)))
-                .or_insert(least.clone());
-            assert_eq!(*found, least, "two kernels have one identity");
-        }
-        assert_eq!(by_key.len(), kernels.len(), "one kernel has two identities");
-        assert!(kernels.len() > 60, "{} kernels", kernels.len());
-    }
-
-    /// The two boards of sixteen buffers, each buffer multiplied with six others: the squares of a four by four
-    /// board, where two of one row or column are multiplied, and a board whose rows and columns wrap around, where
-    /// two a step apart along a row, a column or the diagonal are. Fixing one buffer tells the others apart alike on
-    /// both boards, so only trying each tied buffer next tells the boards apart.
-    fn boards() -> [Vec<(usize, usize)>; 2] {
-        let cells: Vec<(usize, usize)> = (0..16).map(|at| (at / 4, at % 4)).collect();
-        let board = |near: &dyn Fn((usize, usize), (usize, usize)) -> bool| -> Vec<(usize, usize)> {
-            let pairs = (0..16).flat_map(|a| (a + 1..16).map(move |b| (a, b)));
-            pairs.filter(|(a, b)| near(cells[*a], cells[*b])).collect()
-        };
-        let steps = [(1, 0), (3, 0), (0, 1), (0, 3), (1, 1), (3, 3)];
-        [
-            board(&|a, b| a.0 == b.0 || a.1 == b.1),
-            board(&|a, b| steps.contains(&((a.0 + 4 - b.0) % 4, (a.1 + 4 - b.1) % 4))),
-        ]
-    }
-
-    #[test]
-    fn two_boards_no_buffer_tells_apart_at_a_glance_are_two_kernels() {
-        let names: Vec<String> = (0..16).map(|at| format!("B{at:02}")).collect();
-        let [lines, wrapped] = boards();
-        assert_eq!((lines.len(), wrapped.len()), (48, 48));
         assert_ne!(
-            key(&sum_over_pairs(&lines, '*', &names)),
-            key(&sum_over_pairs(&wrapped, '*', &names))
+            key("for i in 0..9:\n  x = load X[i]\n  y = exp(x)\n  O[i] = y\n"),
+            key(plain)
         );
-    }
-
-    /// Both boards in one kernel, thirty-two buffers tied.
-    #[test]
-    #[ignore = "about a minute: the search follows each of thirty-two buffers"]
-    fn two_boards_in_one_kernel_have_one_identity_under_every_naming() {
-        let [lines, wrapped] = boards();
-        let wrapped: Vec<_> = wrapped.iter().map(|(a, b)| (a + 16, b + 16)).collect();
+        assert_ne!(
+            key("for i in 0..8:\n  f16 x = load X[i]\n  y = exp(x)\n  O[i] = y\n"),
+            key(plain)
+        );
+        // A value under the name of a buffer is another name, and a name read twice is one.
         assert_eq!(
-            identities_under_renaming(&[lines, wrapped].concat(), '*', 4),
-            1
+            key("for i in 0..8:\n  X = load X[i]\n  O = exp(X)\n  O[i] = O\n"),
+            key(plain)
         );
-    }
-
-    /// Exact symmetry does not trigger factorial buffer, producer, or axis searches.
-    #[test]
-    fn large_symmetric_partitions_key_without_a_factorial_search() {
-        let names = |stem: &str| {
-            (0..9)
-                .map(|i| format!("{stem}{i}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        let loads = (0..9).map(|i| format!("x{i} = load X{i}[element]"));
-        let buffers = looped(
-            "element",
-            4,
-            &loads
-                .chain([
-                    format!("result = add({})", names("x")),
-                    "O[element] = result".into(),
-                ])
-                .collect::<Vec<_>>(),
+        assert_ne!(
+            key("for i in 0..8:\n  x = load X[i]\n  y = exp(x)\n  X[i] = y\n"),
+            key(plain)
         );
-        let producers = (0..9).map(|i| format!("p{i} = abs(x)"));
-        let duplicate_producers = looped(
-            "element",
-            4,
-            &std::iter::once("x = load X[element]".to_string())
-                .chain(producers)
-                .chain([
-                    format!("result = add({})", names("p")),
-                    "O[element] = result".into(),
-                ])
-                .collect::<Vec<_>>(),
-        );
-        let nested = (0..9)
-            .rev()
-            .fold("x = load X[]\nO[] = x".to_string(), |inner, i| {
-                looped(&format!("axis{i}"), 2, &[inner])
-            });
-        let keys: HashSet<String> = [buffers, duplicate_producers, nested]
-            .iter()
-            .map(|source| key(source))
-            .collect();
-        assert_eq!(keys.len(), 3);
-    }
-
-    /// Graph context splits a tie between local forms before the exact ordering fallback.
-    #[test]
-    fn a_large_asymmetric_sibling_partition_is_split_by_graph_context() {
-        let make = |prefix: &str, reverse: bool| {
-            let constants = (0..9).map(|index| format!("let {prefix}_source_{index} = {index}.0"));
-            let mut consumers: Vec<String> = (0..9)
-                .map(|index| {
-                    format!("if 1:\n  {prefix}_value_{index} = abs({prefix}_source_{index})")
-                })
-                .collect();
-            if reverse {
-                consumers.reverse();
-            }
-            constants.chain(consumers).collect::<Vec<_>>().join("\n")
-        };
+        let sized = "for i in 0..size~32:\n  x = load X[i]\n  O[i] = x\n";
         assert_eq!(
-            normal(&make("first", false)),
-            normal(&make("renamed", true))
+            key("for i in 0..length~64:\n  x = load X[i]\n  O[i] = x\n"),
+            key(sized)
+        );
+        // Two spellings of one computation are two bodies: the fingerprint, not the key, finds one from the other.
+        assert_ne!(
+            key("for i in 0..8:\n  x = load X[7 - i]\n  y = exp(x)\n  O[7 - i] = y\n"),
+            key(plain)
         );
     }
 
-    /// The FMA cluster's representative is `add`: bodies that differ only in which FMA-issued operation sits at one
-    /// position are equivalent for the autotune search.
-    /// The clustered identity collapses every FMA-class operation to one representative, yet keeps the tree the
-    /// representative chain spells (`Chains::Kept`): typed, `a * b - c` and `a * c - b` assign the f32 role to
-    /// different operands and key apart, while untyped they are one structure.
+    /// The buffers stand in the order the text first names them in, and their types are part of the key.
     #[test]
-    fn the_clustered_identity_keeps_which_operand_a_sum_subtracts() {
-        let colors = HashMap::from([
-            (Name::from("A"), "f16".to_string()),
-            (Name::from("B"), "f16".to_string()),
-            (Name::from("C"), "f32".to_string()),
-        ]);
-        let product = |left: &str, right: &str, subtrahend: &str| {
-            looped(
-                "i",
-                8,
-                &[
-                    "p = load A[i]".to_string(),
-                    "q = load B[i]".to_string(),
-                    "r = load C[i]".to_string(),
-                    format!("o = {left} * {right} - {subtrahend}"),
-                    "O[i] = o".to_string(),
-                ],
-            )
-        };
-        let halves = body(&product("p", "q", "r"));
-        let mixed = body(&product("p", "r", "q"));
-        assert_eq!(identity_key(&halves, true), identity_key(&mixed, true));
-        let typed = |given: &Body| {
-            canonicalize_identity(given, true, Some(&colors))
+    fn the_buffers_are_in_the_order_of_first_use_and_typed_by_role() {
+        let text = "for i in 0..4:\n  a = load A[i]\n  b = load B[i]\n  s = a - b\n  O[i] = s\n";
+        let found = of(text);
+        let names: Vec<&str> = found.arguments.iter().map(Name::as_str).collect();
+        assert_eq!(names, ["A", "B", "O"]);
+        let typed = |a: &str, b: &str| {
+            let colors: HashMap<Name, String> = [("A", a), ("B", b), ("O", "f32")]
+                .map(|(buffer, color)| (Name::new(buffer), color.to_string()))
+                .into();
+            canonicalize_identity(&parse_body(text).unwrap(), false, Some(&colors))
                 .unwrap()
                 .key
         };
-        assert_ne!(typed(&halves), typed(&mixed));
-    }
-
-    /// Identity is a fixed point of normalization: the normal form keys as the body it came from.
-    #[test]
-    fn a_normal_form_has_the_identity_of_its_body() {
-        let given = body(&matmul("X", "Y", "O"));
-        let canonical = canonicalize_identity(&given, false, None).unwrap();
-        let normal_form = normalize_body(&given).unwrap();
-        assert_eq!(
-            canonicalize_identity(&normal_form, false, None).unwrap(),
-            canonical
-        );
-        let arguments: HashSet<&str> = canonical.arguments.iter().map(|name| &**name).collect();
-        assert_eq!(arguments, HashSet::from(["X", "Y", "O"]));
+        assert_eq!(typed("f16", "f32"), typed("f16", "f32"));
+        assert_ne!(typed("f16", "f32"), typed("f32", "f16"));
+        // A subroutine and its call are named by first use too.
+        let called = |sub: &str, buffer: &str| {
+            key(&format!(
+                "sub {sub}(p in 0..4) -> v:\n  x = load {buffer}[p]\n  v = exp(x)\nfor i in 0..4:\n  y = call {sub}[{buffer}](i)\n  O[i] = y\n"
+            ))
+        };
+        assert_eq!(called("s_one", "X"), called("other", "Input"));
     }
 }

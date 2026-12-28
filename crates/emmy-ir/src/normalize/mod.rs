@@ -556,23 +556,6 @@ pub(crate) mod testing {
         statement_text(stmt).unwrap()
     }
 
-    /// Every order of `items`.
-    pub(crate) fn permutations<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
-        if items.is_empty() {
-            return vec![Vec::new()];
-        }
-        (0..items.len())
-            .flat_map(|index| {
-                let mut rest = items.to_vec();
-                let first = rest.remove(index);
-                permutations(&rest).into_iter().map(move |mut tail| {
-                    tail.insert(0, first.clone());
-                    tail
-                })
-            })
-            .collect()
-    }
-
     /// The body a loop holds, or a branch's taken arm.
     pub(crate) fn inner(stmt: &Statement) -> Body {
         match stmt.nested().as_slice() {

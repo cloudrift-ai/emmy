@@ -270,9 +270,11 @@ that defines them, 8 are read and defined nowhere in the body, 1 is a named size
 Done: the deletion merged; the run on hash values with its key; loads by value; types as roundings; the identity
 case on two folds reversed.
 
-1. **The exact key of a body:** its text with every name replaced by the order of first use, no size hint, and each
-   buffer's type by role. It is what `canonicalize_identity` and a kernel's name come back on. Decided: the key is
-   this hash alone.
+1. **Done: the exact key of a body.** `canonicalize_identity` answers again: a hash of the body's text with every
+   name replaced by the order it is first met in, no size hint, and each buffer's type by role; the buffers in the
+   order of first use. It tells two spellings of one computation apart, by design. Still to do around it: the
+   crate's replay of the identity cases asks the clustered identity and stays red; `emmy-pure` asks the key whether
+   two folds are one, which now finds only folds written alike and wants the fingerprint and the walk.
 2. **The clustered identity out,** in one change: the `structural` argument is read in 561 places of 169 files.
 3. **The loops of a sum,** counted beside the old code (`~/emmy-old` on the VM), then the run on the first two and
    the last two trips of each loop, the range hashed as written and a size told by where it stands.

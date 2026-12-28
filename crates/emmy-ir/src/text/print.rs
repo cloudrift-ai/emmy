@@ -313,7 +313,7 @@ pub(crate) fn definition_text(sub: &Subroutine) -> Result<Vec<String>> {
 
 /// The subroutines `body` reaches, a callee ahead of its caller, each name once; two subroutines of one name are
 /// refused unless they are one definition bound to other buffers.
-fn subroutines(body: &Body) -> Result<Vec<Arc<Subroutine>>> {
+pub(crate) fn subroutines(body: &Body) -> Result<Vec<Arc<Subroutine>>> {
     let mut found: Vec<Arc<Subroutine>> = Vec::new();
     let mut at: HashMap<Name, usize> = HashMap::new();
     body.map_reached(&mut |sub| {
