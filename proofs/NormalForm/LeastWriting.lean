@@ -2,7 +2,6 @@ import Mathlib.Algebra.Group.Action.Basic
 import Mathlib.Data.Fin.Tuple.Sort
 import Mathlib.Data.Fintype.Perm
 import Mathlib.Order.Prod.Lex.Basic
-import NormalForm.LevelSets
 
 /-!
 # Is this the same kernel under other names: the least writing
@@ -32,16 +31,6 @@ def byLabel {n : ℕ} [LinearOrder L] (label : X → Fin n → L) (x : X) : Fins
   {g | ∀ a b, label x a < label x b → g a < g b}
 
 variable {κ α : Type} [DecidableEq κ] [DecidableEq α]
-
-/-- To rename a form is to rename in each of its stores. -/
-instance [MulAction G α] : MulAction G (LevelSets κ α) where
-  smul g F := F.image fun e => (e.1, e.2.1, g • e.2.2)
-  one_smul F := by change F.image _ = F; simp
-  mul_smul g h F := by change F.image _ = (F.image _).image _; simp [Finset.image_image, Function.comp_def, mul_smul]
-
-/-- A form is written with its stores in the order of their own writings. -/
-def LevelSets.write [LinearOrder κ] (write : α → W) (F : LevelSets κ α) : List (List (κ ×ₗ ℕ) ×ₗ ℕ ×ₗ W) :=
-  (F.image fun e => toLex (e.1.map toLex, toLex (e.2.1, write e.2.2))).sort
 
 /-! ## What is proved -/
 
@@ -76,12 +65,6 @@ def ties_harmless : Prop :=
 end Statement
 
 /-! ## The proofs -/
-
-theorem LevelSets.write_injective {κ α : Type} [LinearOrder κ] [DecidableEq α] {write : α → W} (h : write.Injective) :
-    (LevelSets.write (κ := κ) write).Injective := fun F H e => by
-  refine Finset.image_injective ?_ (by simpa [LevelSets.write] using congrArg List.toFinset e)
-  rintro ⟨p, n, a⟩ ⟨q, m, b⟩ e
-  simpa [h.eq_iff, (List.map_injective_iff.2 toLex.injective).eq_iff] using e
 
 theorem key_right : Statement.key_right := fun G X W _ _ _ _ write inj => by
   refine ⟨⟨fun _ => Finset.univ_nonempty, by simp⟩, fun search ⟨any, same⟩ x y => ⟨fun e => ?_, ?_⟩⟩

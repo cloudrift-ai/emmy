@@ -68,28 +68,6 @@ def fewest_one : Prop :=
   ∀ (α ρ ν : Type) [LinearOrder α] [LinearOrder ν] [Finite ν] (K : LoopSets α ρ ν),
     (∃ order, Orders K.loops order ∧ ∃ place, (K.written order).Written place) ↔ ∃! t, K.Pick t
 
-/-- **Loops that nothing tells apart.** Where every nest has both `x` and `y` or none, and neither the ends nor the loads
-change when the two change places, a tree with the two swapped has as many loops, tied or not. So in the pick the lesser one
-stands outside in the first nest that has them, and the other order need not be tried there. -/
-def fewest_swap : Prop :=
-  ∀ (α ρ ν : Type) [LinearOrder α] [LinearOrder ν] [Finite ν] (K : LoopSets α ρ ν) (x y : α),
-    let swap (order : ν → List α) (a : ν) : List α := (order a).map (Equiv.swap x y)
-    (∀ a, x ∈ K.loops a ↔ y ∈ K.loops a) → (∀ outer z, K.ends (outer.map (Equiv.swap x y)) (Equiv.swap x y z) = K.ends outer z) →
-    (∀ order, K.loads (swap order) = K.loads order) →
-      (∀ t, K.IsTree t → K.IsTree (swap t.1, t.2) ∧ K.size (swap t.1, t.2) = K.size t ∧ K.tiedSize (swap t.1, t.2) = K.tiedSize t) ∧
-      ∀ t, K.Pick t → x < y → ∀ a, (∀ b < a, x ∉ K.loops b) → ¬ [y, x].Sublist (t.1 a)
-
-/-- **The tied case,** with no load, and with no two axes of the same ends. A tree has at least one loop for each axis. One has
-no more exactly when, in every nest, of any two axes one covers the other. Then the order of the axes is the pick: it has
-no more, and it is the least such order. -/
-def fewest_tied : Prop :=
-  ∀ (α ν : Type) [LinearOrder α] [WellFoundedLT α] [LinearOrder ν] [Finite ν] (loops : ν → Finset α),
-    let all := (⋃ a, (loops a : Set α)).ncard
-    let Few (order : ν → List α) := Orders loops order ∧ (places order).ncard = all
-    (∀ order, Orders loops order → all ≤ (places order).ncard) ∧ ((∃ order, Few order) ↔ ∀ a, Chain loops a) ∧
-    ((∀ a, Chain loops a) → ∀ order, Orders loops order → (∀ a, (order a).Pairwise (Outside (Covers loops))) →
-      Few order ∧ ∀ other, Few other → toLex order ≤ toLex other)
-
 end Statement
 
 /-! ## The proofs -/
@@ -157,73 +135,5 @@ theorem Orders.swap_less [LinearOrder α] [LinearOrder ν] {loops : ν → Finse
   simp only [e, List.append_assoc, List.cons_append, List.nodup_append', List.disjoint_left, List.singleton_sublist] at nd hr ⊢
   rw [List.map_append, map_swap (fun h => nd.2.2 h (by simp [hr])) (fun h => nd.2.2 h (by simp)), List.map_cons, Equiv.swap_apply_right]
   exact List.Lex.append_left _ (.rel lt) _
-
-theorem fewest_swap : Statement.fewest_swap := fun α ρ ν _ _ _ K x y => by
-  intro swap both ends loads
-  have main (t : LoopTree α ν) (ht : K.IsTree t) : K.IsTree (swap t.1, t.2) ∧ K.size (swap t.1, t.2) = K.size t ∧
-      K.tiedSize (swap t.1, t.2) = K.tiedSize t :=
-    have ⟨orders, same, sizes⟩ := K.swapped both ends loads t ht.1
-    ⟨⟨orders, by rw [same]; exact ht.2⟩, sizes⟩
-  refine ⟨main, fun t ht lt a first sub => ?_⟩
-  obtain ⟨tree, s, s'⟩ := main t ht.1
-  refine (ht.2 _ tree).not_gt ?_
-  simp only [LoopSets.rank, s, s', Prod.Lex.toLex_lt_toLex, lt_irrefl, false_or, true_and]
-  exact ht.1.1.swap_less both lt first sub
-
-theorem fewest_tied : Statement.fewest_tied := fun α ν _ _ _ _ loops => by
-  intro all Few
-  have upTo {l : List α} {x} (h : x ∈ l) : ∃ s, s ++ [x] <+: l := by
-    obtain ⟨s, t, rfl⟩ := List.append_of_mem h; exact ⟨s, t, by simp⟩
-  have count {order} (h : Orders loops order) : (List.getLast? '' places order).ncard = all := by
-    refine (congrArg _ (Set.ext fun o => ⟨?_, ?_⟩)).trans (Set.ncard_image_of_injective _ (Option.some_injective α))
-    · rintro ⟨p, ⟨hp, a, pre⟩, rfl⟩
-      exact ⟨_, Set.mem_iUnion.2 ⟨a, ((h a).2 _).1 (pre.subset (List.getLast_mem hp))⟩, (List.getLast?_eq_some_getLast hp).symm⟩
-    · rintro ⟨x, hx, rfl⟩
-      obtain ⟨a, ha⟩ := Set.mem_iUnion.1 hx
-      obtain ⟨s, pre⟩ := upTo (((h a).2 x).2 ha)
-      exact ⟨s ++ [x], ⟨by simp, a, pre⟩, by simp⟩
-  have iff {order} (h : Orders loops order) : (places order).ncard = all ↔ (places order).InjOn List.getLast? := by
-    rw [← count h, eq_comm, Set.ncard_image_iff (places_finite _)]
-  have shared {order} (h : Orders loops order) (s : ∀ a b, ShareAll loops order a b) : Few order := by
-    refine ⟨h, (iff h).2 fun p ⟨hp, a, pa⟩ q ⟨hq, b, qb⟩ e => ?_⟩
-    obtain ⟨p, x, rfl⟩ := (List.eq_nil_or_concat' p).resolve_left hp
-    obtain ⟨q, y, rfl⟩ := (List.eq_nil_or_concat' q).resolve_left hq
-    obtain rfl : x = y := by simpa using e
-    obtain ⟨r, ra, rb, hr⟩ := s a b
-    obtain ⟨m, hm⟩ := upTo (hr x (((h a).2 x).1 (pa.subset (by simp))) (((h b).2 x).1 (qb.subset (by simp))))
-    have one {c l} (hl : l ++ [x] <+: order c) (hm : m ++ [x] <+: order c) : l = m := by
-      obtain ⟨⟨u, hu⟩, v, hv⟩ := And.intro hl hm
-      have nd := hu ▸ (h c).1
-      simp only [List.append_assoc, List.cons_append, List.nil_append, List.nodup_append', List.disjoint_left, List.nodup_cons] at nd
-      exact ((List.append_cons_inj_of_notMem (fun hx => nd.2.2 hx (by simp)) nd.2.1.1).1 (by simpa using hu.trans hv.symm)).1
-    rw [one pa (hm.trans ra), one qb (hm.trans rb)]
-  have cover {o a x y s} (h : Few o) (pre : s ++ [y] <+: o a) (hx : x ∈ s ++ [y]) : Covers loops x y := fun b hy => by
-    obtain ⟨s', pre'⟩ := upTo (((h.1 b).2 y).2 hy)
-    exact ((h.1 b).2 x).1 (pre'.subset ((iff h.1).1 h.2 ⟨by simp, a, pre⟩ ⟨by simp, b, pre'⟩ (by simp) ▸ hx))
-  have strict := (axes_ordered α ν loops).1
-  obtain ⟨order, ⟨ok, sorted, two, _⟩, _⟩ := axes_share α ν loops
-  refine ⟨fun o h => count h ▸ Set.ncard_image_le (places_finite _), ⟨fun ⟨o, h⟩ a x hx y hy => ?_, fun h =>
-    ⟨order, shared ok fun a b => two a b (h a) (h b)⟩⟩, fun h o ho so => ?_⟩
-  · obtain ⟨s, p⟩ := upTo (((h.1 a).2 x).2 hx)
-    obtain ⟨s', p'⟩ := upTo (((h.1 a).2 y).2 hy)
-    exact (List.prefix_or_prefix_of_prefix p p').imp (fun q => cover h p' (q.subset (by simp))) fun q => cover h p (q.subset (by simp))
-  · obtain rfl : o = order := funext fun a => List.Perm.eq_of_pairwise (le := Outside (Covers loops))
-      (fun _ _ _ _ h h' => absurd h' (asymm h)) (so a) (sorted a) (ho.perm ok a)
-    refine ⟨shared ok fun a b => two a b (h a) (h b), fun other few => not_lt.1 fun ⟨a, _, lt⟩ => ?_⟩
-    have perm := few.1.perm ho a
-    obtain ⟨_, l⟩ | ⟨i, h₁, h₂, eq, lt⟩ := List.lt_iff_exists.1 (show other a < o a from lt)
-    · exact l.ne perm.length_eq
-    -- `other` has `y` where the axes have `x`, so there `x` comes after `y`, and here `y` after `x`.
-    have later {l l' : List α} (nd : l'.Nodup) (p : l.Perm l') (h : i < l.length) (h' : i < l'.length)
-        (eq : ∀ j (hj : j < i), l[j] = l'[j]) (ne : l[i] ≠ l'[i]) : ∃ j, ∃ hj : j < l'.length, i < j ∧ l'[j] = l[i] := by
-      obtain ⟨j, hj, e⟩ := List.getElem_of_mem (p.subset (List.getElem_mem h))
-      refine ⟨j, hj, lt_of_not_ge fun le => le.lt_or_eq.elim (fun lt => ?_) fun h => ne (by simp [← e, h]), e⟩
-      exact lt.ne ((p.nodup_iff.2 nd).getElem_inj_iff.1 ((eq j lt).trans e))
-    obtain ⟨j, hj, ij, e⟩ := later (ho a).1 perm h₁ h₂ eq lt.ne
-    obtain ⟨k, hk, ik, e'⟩ := later (few.1 a).1 perm.symm h₂ h₁ (fun j hj => (eq j hj).symm) lt.ne'
-    have out := List.pairwise_iff_getElem.1 (so a) i j h₂ hj ij
-    refine asymm (e ▸ out) (outside_of_covers (cover few (s := (other a).take k) (a := a) ?_ ?_) fun _ => lt)
-    · rw [← e', List.take_append_getElem]; exact List.take_prefix ..
-    · exact List.mem_append_left _ (List.mem_take_iff_getElem.2 ⟨i, by omega, rfl⟩)
 
 end NormalForm

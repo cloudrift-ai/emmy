@@ -77,19 +77,6 @@ end Nests
 
 namespace Statement
 
-/-- **When there are levels.** Among finitely many nests these are one: some levels respect the loads; no cycle of loads
-passes through one that forbids sharing; there are least levels, and only one choice of them. -/
-def levels_exist : Prop :=
-  ∀ (ν : Type) [Finite ν] (loads apart : ν → ν → Prop), (∀ y x, apart y x → loads y x) →
-    ((∃ p, Respects loads apart p) ↔ ∀ y x, apart y x → ¬ Relation.ReflTransGen loads x y) ∧
-    ((∃ p, Respects loads apart p) ↔ ∃! level, IsLeast {p | Respects loads apart p} level)
-
-/-- **Nothing stands between two nests of one level:** no way along loads from one to the other passes through a load
-that forbids sharing. -/
-def levels_between : Prop :=
-  ∀ (ν : Type) (loads apart : ν → ν → Prop) (level : ν → ℕ), Respects loads apart level →
-    ∀ y b a x, Relation.ReflTransGen loads y b → apart b a → Relation.ReflTransGen loads a x → level y ≠ level x
-
 /-- **The rule has one result, inner loops included,** for exactly the kernels that can be written at all, whatever they
 share as they are written. -/
 def levels_by_depth : Prop :=
@@ -126,9 +113,6 @@ theorem respects_way {ν β : Type} [Preorder β] {loads : ν → ν → Prop} {
   | refl => exact le_rfl
   | tail _ l ih => exact (h _ _ l).trans ih
 
-theorem levels_between : Statement.levels_between := fun _ _ _ _ h _ _ _ _ yb ba ax =>
-  (((respects_way h.1 ax).trans_lt (h.2 _ _ ba)).trans_le (respects_way h.1 yb)).ne'
-
 theorem exists_least {ν : Type} [Finite ν] {loads apart : ν → ν → Prop} (h : ∃ p, Respects loads apart p) :
     ∃ p, IsLeast {p | Respects loads apart p} p := by
   obtain ⟨p, hp, least⟩ := exists_minimal_of_wellFoundedLT _ h
@@ -145,10 +129,6 @@ theorem respects_of_no_cycle {ν : Type} [Finite ν] {loads apart : ν → ν �
   refine Set.ncard_lt_ncard ⟨mono y x (sub y x l), fun back => ?_⟩
   obtain ⟨u, v, a, b, c⟩ := back ⟨y, x, .refl, l, .refl⟩
   exact h u v b (c.trans a)
-
-theorem levels_exist : Statement.levels_exist := fun _ _ _ _ sub =>
-  ⟨⟨fun ⟨p, hp⟩ y x l way => levels_between _ _ _ p hp y y x y .refl l way rfl, respects_of_no_cycle sub⟩,
-    fun h => (exists_least h).imp fun _ hp => ⟨hp, fun _ h' => h'.unique hp⟩, fun ⟨p, hp, _⟩ => ⟨p, hp.1⟩⟩
 
 namespace Nests
 

@@ -158,34 +158,4 @@ def withNames : Reader Form.says := .first _ fun T =>
 
 variable {ways} {T : Cells}
 
-/-- **What a form with names computes, it computes once.** No term but a load or a number is computed at two places, unless
-its kind was refused, and every name has a cell that is loaded at two places or more. -/
-theorem names_once {F : Form} (h : (withNames ways).read T = some F) (some : F.names ≠ []) :
-    F.Small (naming ways T).refused := by
-  have mem := List.mem_of_find?_eq_some h
-  dsimp only at mem
-  split_ifs at mem with small
-  · exact List.mem_singleton.1 mem ▸ small.2
-  · exact absurd (congrArg Form.names (List.mem_singleton.1 mem)) some
-
-lemma naming_cells : (naming ways T).named ≠ [] ∨ (naming ways T).cells = T := by
-  refine List.foldlRecOn _ _ (motive := fun N : Names => N.named ≠ [] ∨ N.cells = T) (.inr rfl) fun N h kind _ => ?_
-  unfold Names.step
-  extract_lets
-  split_ifs
-  exacts [h, .inl (List.cons_ne_nil _ _), h]
-
-/-- **No form is lost.** Where there is a nested form there is one with names, and it is the same where nothing is named. -/
-theorem names_keep {D : List Stored} (h : (nested ways).read T = some D) :
-    ∃ F, (withNames ways).read T = some F ∧ ((naming ways T).named = [] → F = ⟨[], D⟩) := by
-  have right := (nested ways).sound h
-  simp only [nested, Reader.first] at h
-  have hD := List.mem_singleton.1 (List.mem_of_find?_eq_some h)
-  have plain : Form.says ⟨[], (parts T).map (readStored ways)⟩ = T := hD ▸ right
-  dsimp only [withNames, Reader.first]
-  split_ifs with small
-  · exact ⟨_, List.find?_cons_of_pos (decide_eq_true small.1), fun none => by
-      simp [Names.form, none, naming_cells.resolve_left (not_not.2 none), hD]⟩
-  · exact ⟨_, List.find?_cons_of_pos (decide_eq_true plain), fun _ => by rw [hD]⟩
-
 end NormalForm.Core

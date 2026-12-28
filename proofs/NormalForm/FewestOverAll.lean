@@ -74,7 +74,7 @@ def legal_groups : Prop :=
   ∀ (α ρ ν : Type) [LinearOrder α] [LinearOrder ν] [Finite ν] (K : LoopSets α ρ ν) (t : LoopTree α ν), K.Best t → ∀ d,
     IsLeast {p ∈ (K.written t.1).At t.2 d | ∀ a b, (K.written t.1).Together t.2 (d + 1) a b → p a = p b} (t.2 d)
 
-/-- **Loops that nothing tells apart,** as in `fewest_swap`: in the first nest that has them, the pick has the lesser outside. -/
+/-- **Loops that nothing tells apart:** in the first nest that has them, the pick has the lesser outside. -/
 def legal_swap : Prop :=
   ∀ (α ρ ν : Type) [LinearOrder α] [LinearOrder ν] [Finite ν] (K : LoopSets α ρ ν) (x y : α),
     let swap (order : ν → List α) (a : ν) : List α := (order a).map (Equiv.swap x y)
