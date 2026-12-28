@@ -697,12 +697,12 @@ turn anywhere: it tells all thresholds only if every place is on the list (`fixe
 | Rule | Places, and the class of functions | What is kept | Condition 2 | It asks for |
 | --- | --- | --- | --- | --- |
 | Corners of a store | Cells; an index that is one sum | The cells at the corners, and next to them | `corners_tell` | The set of cells is told by its kept cells, as for a box. A hole in the middle is not |
-| Stretches of a loop with tests | Trips; one sum on each stretch | Trips at both ends of each stretch, and its count | `stretches_tell` | No test on two loops |
+| Stretches of a loop with tests | Trips; one sum on each stretch | Trips at both ends of each stretch, and its count | `stretches_tell` | No test and no product in an index reads two loops |
 | How many trips | Trips of a stretch; a number that depends on the trip, times loads | One more than the loads of one buffer and the degree, never fewer than four | `trips_tell`, and `kept_key` for the key | One product, so each summand by itself. Its loads are counted with every call and every short loop inside written out |
-| Loads that move by one step | The same | Two more than the degree | `steps_tell` | One step for each buffer |
+| Loads that move by one step | The same | Two more than the degree | `steps_tell` | One step for each buffer, on every stretch that is not run whole and along both loops |
 | A choice on a loaded value | Answers of the tests; the value of the arm | A second hash that takes no side | `both_arms` | Choices in one form ahead of it |
 | A dead buffer | The kernel, and the same with the buffer marked | **All that the key keeps**, with every other label told apart | That of the key itself | One run alone is a smaller set, and can miss it |
-| Named sizes | Sizes from 1 | A fixed list | `one_size`, `prime_sizes`, each for its own class | By `fixed_misses`, a test on a size is told only where it turns between two sizes of the list |
+| Named sizes | Sizes from 1 | A fixed list | `two_periods_told` for one size with a period up to 4; `one_size`, `prime_sizes`, each for its own class | By `fixed_misses`, a test on a size is told only where it turns between two sizes of the list |
 
 The proofs of these rules do not go through `one_key`, but for `kept_key`. Each is condition 2 as it stands. What the one
 statement adds is the list of what to ask of a new rule, and `fixed_misses`.
