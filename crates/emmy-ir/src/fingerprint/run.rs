@@ -312,6 +312,9 @@ pub(crate) struct Run<'a> {
     waits: HashMap<usize, Waits>,
     /// How many statements the run may still take.
     left: u64,
+    /// Whether the run met a test that compares no whole numbers, or a loaded whole number: what a run answers one
+    /// way only.
+    pub tested: std::cell::Cell<bool>,
     /// Which run this is. A run draws its own hash for every load, its own number for every loaded whole number,
     /// and its own answers to the tests that compare no whole numbers.
     run: u64,
@@ -342,6 +345,7 @@ impl<'a> Run<'a> {
             types: HashMap::new(),
             waits: HashMap::new(),
             left: limit,
+            tested: std::cell::Cell::new(false),
             run,
         };
         let types = Arc::new(value_types(body));
@@ -414,7 +418,10 @@ impl<'a> Run<'a> {
     fn truth(&self, test: &Typed) -> Result<bool> {
         Ok(match test.value.is_literal() {
             true => test.value.number != 0.0,
-            false => !answered(self.run, Asked::Equal, &test.value, &Value::whole(0)),
+            false => {
+                self.tested.set(true);
+                !answered(self.run, Asked::Equal, &test.value, &Value::whole(0))
+            }
         })
     }
 
@@ -596,6 +603,9 @@ impl<'a> Run<'a> {
                 // A test on numbers is computed. Any other is answered from the hashes of its two sides, so no
                 // value that rounds is compared, and it is a fact of this run: a comparison used as a value is
                 // the choice between one and nought.
+                if !literal {
+                    self.tested.set(true);
+                }
                 let holds = match (literal, op) {
                     (true, _) => {
                         apply_binop(op, Num::Float(value(0).number), Num::Float(value(1).number))?
@@ -973,6 +983,7 @@ impl<'a> Run<'a> {
         if !dtype.is_whole() {
             return self.model.load(seed, place);
         }
+        self.tested.set(true);
         let words: Vec<u64> = std::iter::once(seed)
             .chain(place.iter().map(|at| *at as u64))
             .collect();

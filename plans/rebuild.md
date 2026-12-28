@@ -177,7 +177,12 @@ That is a decided case against a proved law, and a question, not something this 
   the left. `x > y` is `y < x`. A comparison used as a value is one or nought in the run. A fingerprint is the list
   of three runs, the same for every kernel; each run has its own hash for every load and its own number for every
   loaded whole number. The laws of a choice hold run by run: `x < y ? a + 1 : b + 1` and `(x < y ? a : b) + 1` have
-  one fingerprint. Three runs are a number picked here, not a proved one, and every kernel pays for all three.
+  one fingerprint. Three runs are a number picked here, not a proved one.
+- **How many runs is a matter of the comparison, not of a kernel** (the proofs session's answer, argued from what is
+  proved: two kernels that are one computation agree in every run). A run says whether it met a test on a loaded
+  value or a loaded whole number (`of_run`, `tested`). Two kernels are compared on the first run, and on the further
+  ones only where they agree there and one of them is tested. The labels of the key come from the first run alone.
+  A test that groups many kernels gives all of them the whole list, which is what `fingerprint` and `key` return.
 - **Not built of the six:** what a maximum starts from, since `-1e30` is in the compiler's operation table and in
   the form cases; and a named size, which waits for the run on a few trips.
 - **Identity cases:** 27 of 35 groups read, none against the file, with the case on two folds reversed.

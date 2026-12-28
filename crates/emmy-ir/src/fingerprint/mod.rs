@@ -22,6 +22,8 @@ use crate::{Error, Name, Result};
 pub struct Fingerprint {
     pub key: u128,
     pub cells: usize,
+    /// Whether a run met a test on loaded values or a loaded whole number: what one run answers one way only.
+    pub tested: bool,
 }
 
 impl Fingerprint {
@@ -36,38 +38,59 @@ pub fn by_name(buffer: Name) -> u64 {
     model::mix(700, &words)
 }
 
-/// The fingerprint of `body`, each buffer under the seed `seed` gives it, in at most `limit` statements run.
+/// What the run `number` of `body` stores, as one number: the sum, over the stored cells, of a hash of the cell and
+/// its value. Each buffer is under the seed `seed` gives it, and the run takes at most `limit` statements.
+///
+/// Two kernels that are one computation agree in every run. So two kernels are compared on the first run, and on
+/// the further ones only where they agree there and one of them is `tested`: a kernel that meets no test on a
+/// loaded value and no loaded whole number is told by one run.
+pub fn of_run(
+    body: &Body,
+    seed: &dyn Fn(Name) -> u64,
+    limit: u64,
+    number: u64,
+) -> Result<Fingerprint> {
+    let run = run::Run::of(body, seed, limit, number)?;
+    let key = run
+        .stored
+        .iter()
+        .fold(0u128, |sum, ((buffer, place), value)| {
+            let words: Vec<u64> = std::iter::once(seed(*buffer))
+                .chain(place.iter().map(|at| *at as u64))
+                .chain(value.word)
+                .collect();
+            let (low, high) = (model::mix(600, &words), model::mix(601, &words));
+            sum.wrapping_add(u128::from(high) << 64 | u128::from(low))
+        });
+    Ok(Fingerprint {
+        key,
+        cells: run.stored.len(),
+        tested: run.tested.get(),
+    })
+}
+
+/// The fingerprint of `body` as the list of all its runs, in one number: what a test that groups many kernels
+/// compares, since all of them then have the same list.
 pub fn fingerprint(body: &Body, seed: &dyn Fn(Name) -> u64, limit: u64) -> Result<Fingerprint> {
-    // The fingerprint of a kernel is the list of its runs, and the runs are the same for every kernel.
-    let (mut key, mut cells) = (0u128, 0);
+    let (mut key, mut cells, mut tested) = (0u128, 0, false);
     for number in 0..RUNS {
-        let run = run::Run::of(body, seed, limit, number)?;
-        let of_run = run
-            .stored
-            .iter()
-            .fold(0u128, |sum, ((buffer, place), value)| {
-                let words: Vec<u64> = std::iter::once(seed(*buffer))
-                    .chain(place.iter().map(|at| *at as u64))
-                    .chain(value.word)
-                    .collect();
-                let (low, high) = (model::mix(600, &words), model::mix(601, &words));
-                sum.wrapping_add(u128::from(high) << 64 | u128::from(low))
-            });
+        let run = of_run(body, seed, limit, number)?;
         let words = [
             key as u64,
             (key >> 64) as u64,
-            of_run as u64,
-            (of_run >> 64) as u64,
+            run.key as u64,
+            (run.key >> 64) as u64,
         ];
         key = u128::from(model::mix(603, &words)) << 64 | u128::from(model::mix(602, &words));
-        cells = cells.max(run.stored.len());
+        cells = cells.max(run.cells);
+        tested |= run.tested;
     }
     if cells == 0 {
         return Err(Error::NotTold(
             "the fingerprint is not told: a kernel that stores no cell".into(),
         ));
     }
-    Ok(Fingerprint { key, cells })
+    Ok(Fingerprint { key, cells, tested })
 }
 
 /// How many runs make a fingerprint. A run answers each test on loaded values one way, so several are taken; no
@@ -81,30 +104,27 @@ const RUNS: u64 = 3;
 /// each of the least tied label in turn gets a label of its own, and the key is the least fingerprint of them: a
 /// renaming that keeps the kernel gives one fingerprint in every such numbering, so a tie needs no care.
 pub fn key(body: &Body, limit: u64) -> Result<Fingerprint> {
+    // The labels come from the first run alone: they are part of how a body is written, and one run tells them.
+    let first = |seed: &dyn Fn(Name) -> u64| of_run(body, seed, limit, 0);
     // The buffers, as a run names them.
     let seen = std::cell::RefCell::new(Vec::new());
-    fingerprint(
-        body,
-        &|buffer| {
-            let mut seen = seen.borrow_mut();
-            if !seen.contains(&buffer) {
-                seen.push(buffer);
-            }
-            0
-        },
-        limit,
-    )?;
+    first(&|buffer| {
+        let mut seen = seen.borrow_mut();
+        if !seen.contains(&buffer) {
+            seen.push(buffer);
+        }
+        0
+    })?;
     // A buffer that no stored cell depends on is no buffer of the kernel: marking it moves nothing.
-    let unmarked = |_: Name| model::mix(700, &[0, 0]);
-    let plain = fingerprint(body, &unmarked, limit)?;
+    let plain = first(&|_| model::mix(700, &[0, 0]))?;
     let mut labels: Vec<(Name, u64)> = Vec::new();
     for buffer in seen.into_inner() {
-        let marked = |other: Name| model::mix(700, &[0, u64::from(other == buffer)]);
-        if fingerprint(body, &marked, limit)? != plain {
+        if first(&|other| model::mix(700, &[0, u64::from(other == buffer)]))? != plain {
             labels.push((buffer, 0));
         }
     }
-    least(body, limit, labels.len(), labels)
+    let (_, labels) = least(body, limit, labels.len(), labels)?;
+    fingerprint(body, &|buffer| under(&labels, buffer), limit)
 }
 
 fn under(labels: &[(Name, u64)], buffer: Name) -> u64 {
@@ -125,7 +145,7 @@ fn refined(body: &Body, limit: u64, labels: Vec<(Name, u64)>) -> Result<Vec<(Nam
             let marked = |other: Name| {
                 model::mix(700, &[under(&labels, other), u64::from(other == *buffer)])
             };
-            let found = fingerprint(body, &marked, limit)?;
+            let found = of_run(body, &marked, limit, 0)?;
             next.push((
                 *buffer,
                 model::mix(701, &[found.key as u64, (found.key >> 64) as u64]),
@@ -139,11 +159,14 @@ fn refined(body: &Body, limit: u64, labels: Vec<(Name, u64)>) -> Result<Vec<(Nam
     Ok(labels)
 }
 
-/// The least fingerprint over the numberings of the buffers that tie, at most `depth` buffers deep.
-fn least(body: &Body, limit: u64, depth: usize, labels: Vec<(Name, u64)>) -> Result<Fingerprint> {
-    let plain = |labels: &[(Name, u64)]| fingerprint(body, &|buffer| under(labels, buffer), limit);
+/// The least fingerprint of the first run over the numberings of the buffers that tie, at most `depth` buffers
+/// deep, with the labels that give it.
+type Labelled = (Fingerprint, Vec<(Name, u64)>);
+
+fn least(body: &Body, limit: u64, depth: usize, labels: Vec<(Name, u64)>) -> Result<Labelled> {
+    let plain = |labels: &[(Name, u64)]| of_run(body, &|buffer| under(labels, buffer), limit, 0);
     if depth == 0 {
-        return plain(&labels);
+        return Ok((plain(&labels)?, labels));
     }
     let labels = refined(body, limit, labels)?;
     let tied = (labels.iter())
@@ -151,9 +174,9 @@ fn least(body: &Body, limit: u64, depth: usize, labels: Vec<(Name, u64)>) -> Res
         .filter(|label| labels.iter().filter(|(_, other)| other == label).count() >= 2)
         .min();
     let Some(tied) = tied else {
-        return plain(&labels);
+        return Ok((plain(&labels)?, labels));
     };
-    let mut best: Option<Fingerprint> = None;
+    let mut best: Option<Labelled> = None;
     for (buffer, _) in labels.iter().filter(|(_, label)| *label == tied) {
         let own: Vec<(Name, u64)> = (labels.iter())
             .map(|(other, label)| match other == buffer {
@@ -162,7 +185,7 @@ fn least(body: &Body, limit: u64, depth: usize, labels: Vec<(Name, u64)>) -> Res
             })
             .collect();
         let found = least(body, limit, depth - 1, own)?;
-        if best.is_none_or(|best| found.key < best.key) {
+        if best.as_ref().is_none_or(|best| found.0.key < best.0.key) {
             best = Some(found);
         }
     }
@@ -548,6 +571,29 @@ mod tests {
             "for i in 0..8:\n  x = load X[i]\n  a = load A[i]\n  if x < 0.0:\n    O[i] = a\n";
         let turned = "for i in 0..8:\n  x = load X[7 - i]\n  a = load A[7 - i]\n  if 0.0 > x:\n    O[7 - i] = a\n";
         assert_eq!(of(under).unwrap(), of(turned).unwrap());
+    }
+
+    /// A run says whether it met what one run answers one way only.
+    #[test]
+    fn a_run_says_whether_it_met_a_test() {
+        let met = |text: &str| {
+            of_run(&parse_body(text).unwrap(), &by_name, 100_000, 0)
+                .unwrap()
+                .tested
+        };
+        assert!(!met(
+            "for i in 0..4:\n  x = load X[i]\n  y = exp(x)\n  O[i] = y\n"
+        ));
+        assert!(met(
+            "for i in 0..4:\n  x = load X[i]\n  y = x < 0.0 ? 0.0 : x\n  O[i] = y\n"
+        ));
+        assert!(met(
+            "for i in 0..4:\n  i32 at = load I[i]\n  x = load X[at]\n  O[i] = x\n"
+        ));
+        // A test on the loops alone is no such test.
+        assert!(!met(
+            "for i in 0..4:\n  x = load X[i]\n  y = i < 2 ? 0.0 : x\n  O[i] = y\n"
+        ));
     }
 
     /// A state read a step back is what the step before stored.
