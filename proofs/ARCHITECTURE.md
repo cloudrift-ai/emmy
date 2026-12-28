@@ -500,6 +500,21 @@ Rules that were tried and refuted, each with the kernel that did it. Do not prop
   and not `a` alike `c`, there are two results.
 - *A rule that joins cells and does not look at the order of the coordinates.* Of `(0, 0)`, `(1, 0)` and `(0, 1)` it
   joins the first two exactly when it joins the first and the last, so it can not choose.
+- *A corner of a store is where a sum with signs alone, as `i + j` or `i - j`, is least.* In a cross of five cells each
+  such sum is least at two cells, so there is no corner.
+- *The kept cells are those with the two least and the two greatest values of each coordinate.* That keeps nothing of
+  the diamond `abs(i) + abs(j) <= 3`, and misses two corners of `O[i + j, j]` over a box.
+- *Only the cells on a cycle are read in the written order.* In `E = A; A = C + X; C = 2 * A` the cell `E` is then the
+  old `A`. With the value of `A` passed on to `C` it is the new one. So one computation has two tables.
+- *A test on floats is answered from drawn floats.* It joins `x * (y + z) < c` and `x * y + x * z < c`, which round in
+  two ways.
+- *The labels of a key come from the text around each load, or from a derivative of the fingerprint.* By the text
+  `X + 2 * X` and `3 * X` get two labels. A maximum has no derivative: the first operand counts a quarter in
+  `max(max(x, x), x)` and a half in `max(x, max(x, x))`.
+- *The tests of a value are settled one at a time, each joined at once.* `u ? (t ? a + b : a * b) : a + c` then stays as
+  it stands. By all rows `a` goes out of the choice on `u`.
+- *A nest is read by the Hermite normal form.* The cells 0, 2, 3 and 5 are a box with the sides 2 and 3. The form gives
+  the one direction 1, in which they have gaps.
 
 ## An integer read from loops
 
@@ -1502,9 +1517,8 @@ alike with each name as it is (`written_once`). For each thing that the writer r
 
 **The order of a set.** The statements of a level, sibling loops, and the operands of a sum, a product or a maximum are
 sets. They are written in the order of their fingerprints, under fixed constants of the hash (`ordered`). The names of
-one level are such a set, and so are chains that tie. Members with different fingerprints then have one order (first
-part of `one_text`). What is left is a tie. **Under the labels of the key a tie is not always a symmetry, and a symmetry
-is not enough:**
+one level are such a set. Members with different fingerprints then have one order (first part of `one_text`). What is
+left is a tie. **Under the labels of the key a tie is not always a symmetry, and a symmetry is not enough:**
 
 - *No symmetry.* `A*B + B*C + C*A + D*E + E*F + F*G + G*D` is a triangle and a square. Each input is in two products, so
   all seven have one label, and all products have one fingerprint. No renaming that keeps the kernel takes `A*B` to
@@ -1625,21 +1639,20 @@ inside another value. A part that two sums share has no name, as before.
 **A recurrence of the frontend** (`recur`) says `run`, a loop that carries a value, and the rolled body stores those
 values (first part of `together`).
 
-**One form: the most steps.** Eight copies are one loop of eight, and not one of four over pairs. One step at a time and
-two at a time have one table (`together`), so a pick is needed (`pick_one`). For a chain it is the smallest seed, and
-then the most steps. What ties there is a set, and the first in the order of the fingerprints is taken. The pick is a
-function of the candidates, in whatever order they are found.
+**One form: the smallest step.** Eight copies are one loop of eight, and not one of four over pairs. One step at a time and
+two at a time have one table (`together`), so a pick is needed (`pick_one`). For a chain it is the smallest seed, then the
+most steps, then the least code. It is a function of the candidates, in whatever order they are found.
 
 The two comparisons stand together so: any other chain has a later seed, or the same seed and no more steps. Taking `k`
 steps at a time from one seed gives fewer steps, so it is never picked where the chain of single steps is found. A chain of
 longer steps can win by its seed alone. `b a a a b a a a` is two steps `b a a a`, and the `a` roll inside the step.
 
 Copies without an order have no seed: operands, and statements that load no result of one another. There the seed is 0
-for all in `pick_one`, so it is the most copies, and then the fingerprint. That the most copies come first is the
-owner's pick (see "Decisions").
+for all in `pick_one`, so it is the most copies, then the least code, where the start comes first. That is the owner's
+pick (see "Decisions").
 
-- `a a b a a b` has two steps `a` from its first call, and two steps `a a b`. That is a tie, so the fingerprint decides
-  it, and the loops that are written follow from it. No shorter step or smaller stride is preferred.
+- `a a b a a b` has two steps `a` from its first call, and two steps `a a b`. That is a tie, and the shorter step is
+  taken. The fingerprint may not decide it, since the two are other loops and not another order.
 - `g (f g)^3` fits the steps `f g` and `g f` three times each. The smallest seed settles it.
 - Two calls of one function always have a stride. So `f` on `X[5]` and then on `X[0]` to `X[7]` gives a chain of two and one
   of seven. The most steps first would give the eight. This is the cost of the seed first.
