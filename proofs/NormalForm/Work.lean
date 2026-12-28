@@ -27,9 +27,6 @@ def WorkRepeats (trips : Set (ι → ℕ)) (g : κ → (ι → ℕ) → ℤ) : P
 /-- The same question for one coordinate: two different numbers below `n` give the same arguments. -/
 def RepeatsBelow (n : ℕ) (f : κ → ℕ → ℤ) : Prop := ∃ x < n, ∃ x' < n, x ≠ x' ∧ ∀ k, f k x = f k x'
 
-/-- The argument `f` reads only the coordinates in `s`: it is the same at two trips that agree on them. -/
-def ReadsOnly (s : Set ι) (f : (ι → ℕ) → ℤ) : Prop := ∀ x x', (∀ i ∈ s, x i = x' i) → f x = f x'
-
 /-- Arguments that are each an expression of one coordinate: argument `k` is `(args k).2` at coordinate `(args k).1`. -/
 def formulaArguments (args : κ → ι × Formula) (k : κ) (x : ι → ℕ) : ℤ := (args k).2.eval (x (args k).1)
 
@@ -44,10 +41,6 @@ namespace Statement
 
 `WorkRepeats` asks it of a set of trips, and `RepeatsBelow` of one coordinate. The arguments
 `g k` are any functions of a trip. `κ` names the arguments, and `ι` the coordinates. -/
-
-/-- An argument reads one coordinate alone exactly when it is a function of that one number. -/
-def reads_one : Prop :=
-  ∀ (ι : Type) (i : ι) (f : (ι → ℕ) → ℤ), ReadsOnly {i} f ↔ ∃ p : ℕ → ℤ, ∀ x, f x = p (x i)
 
 /-- **By coordinate.** Where argument `k` is the function `f k` of coordinate `of k`, work repeats on the box exactly when
 the box has a trip and, for some coordinate `i`, two different numbers below `r i` give the same value to every argument

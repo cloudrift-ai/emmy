@@ -29,8 +29,6 @@ def upTo (j : Fin m) (y : Fin m → α) : Fin (j + 1) → α := fun i => y (i.ca
 /-- The entries after `j`. -/
 def after (j : Fin m) (y : Fin m → α) : Fin (m - (j + 1)) → α := fun i => y ⟨j + 1 + i, by omega⟩
 
-/-! ### On expressions -/
-
 /-! ## What is proved -/
 
 namespace Statement
@@ -61,10 +59,6 @@ its range too, which `Fits` does not say. -/
 def flat_digit : Prop :=
   ∀ (m : ℕ) (r : Fin m → ℕ) (y : Fin m → ℤ) (j : Fin m), Fits r y → 0 ≤ y j → y j < r j →
     flatSum r y / flatWeight r j % r j = y j
-
-/-- **Where the last part does not fit.** This holds of all integers. A quotient is rounded down, so for a `b` below 0 it
-is negative, and the remainder is not. -/
-def quotient_of_sum : Prop := ∀ D a b : ℤ, 0 < D → (D * a + b) / D = a + b / D ∧ (D * a + b) % D = b % D
 
 end Statement
 

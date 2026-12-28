@@ -24,10 +24,6 @@ theorem repeatsBelow_iff {n : ℕ} {f : κ → ℕ → ℤ} :
 
 /-! ### The split -/
 
-theorem reads_one : Statement.reads_one := fun _ i f =>
-  ⟨fun h => ⟨fun v => f fun _ => v, fun x => h x (fun _ => x i) fun _ hj => by rw [hj]⟩,
-    fun ⟨_, hp⟩ _ _ h => by rw [hp, hp, h i rfl]⟩
-
 theorem work_by_coordinates : Statement.work_by_coordinates := by
   classical
   intro ι κ of r f
