@@ -48,6 +48,24 @@ def eval {α : Type} (f : α → V) : Expr α → V
 /-- **The hash of a term.** -/
 def hash : Term → V := A.eval A.load
 
+end Model
+/-- The expression with a term for each leaf. -/
+def fill {α β : Type} (f : α → Expr β) : Expr α → Expr β
+  | .lit q => .lit q
+  | .leaf a => f a
+  | .add x y => .add (fill f x) (fill f y)
+  | .sub x y => .sub (fill f x) (fill f y)
+  | .neg x => .neg (fill f x)
+  | .mul x y => .mul (fill f x) (fill f y)
+  | .max x y => .max (fill f x) (fill f y)
+  | .div x y => .div (fill f x) (fill f y)
+  | .call g x => .call g (fill f x)
+/-- The value of a filled expression, from the values of what was filled in. -/
+theorem Model.eval_fill {V α β : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) (f : β → V) (g : α → Expr β) (e : Expr α) :
+    A.eval f (fill g e) = A.eval (fun a => A.eval f (g a)) e := by induction e <;> simp_all [fill, Model.eval]
+
+namespace Model
+variable {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V)
 /-- **The laws.** Two terms that the laws call equal have one hash, in every model. -/
 theorem one_hash {s t : Term} (h : Equal s t) : A.hash s = A.hash t := by
   have scale (q : ℚ) x : A.times (q • A.one) x = q • x := by rw [A.times_scale, A.times_one]

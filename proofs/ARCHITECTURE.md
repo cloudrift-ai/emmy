@@ -97,8 +97,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | The same nest or box at every named size? | `everySize`, `everySize_finds` | The reader finds it from some size on; the check: the decision procedure |
 | **Sharing** | | |
 | In what order do a kernel's loops stand? | `axes_exist`, `axes_ordered`, `axes_read_once`; what it shares: `axes_share` | Which coordinates are tied, and an order of the coordinates |
-| Which loop tree of a kernel has the fewest loops, and which of several? | `fewest_one` | Finitely many nests; the ends and the loads are given |
-| The same, where a nest may stand later than its loads ask? | `legal_one`; what a legal order is: `legal_exactly`; against the level rule: `legal_early`, `legal_agrees`; what need not be tried: `legal_groups`, `legal_swap` | The same |
+| Which loop tree of a kernel has the fewest loops, and which of several? | `legal_one`; what a legal order is: `legal_exactly`; against the level rule: `legal_early`, `legal_agrees`; what need not be tried: `legal_groups`, `legal_swap` | Finitely many nests; the ends and the loads are given |
 | Is the loop tree of this kernel forced? | `forced_tree`, `groups_least`; which coordinates are tied: `ties_meaning`; which nests may run in one loop: `may_sound`; against the search: `forced_pick` | Of two groups of nests that meet, one holds the other; the groups can stand in one order; only tied loops are shared |
 | Which sharing is a decision? | `larger_outside`: where two groups overlap, every tree divides one of them | The same relation of which nests may run in one loop |
 | When have the digits that several stores want of one axis a common cut? | `cuts_common` | Whole blocks |
@@ -663,20 +662,20 @@ alike `c` without `a` being alike `c`.
   still asked of the two ends, and not of the axis. In a decoder layer nothing ties the head size of the values to that
   of the keys, and their projections share both loops all the same.
 
-**The loop tree with the fewest loops** (`Fewest`). Often no index ties the loops that nests share. So the question is
-asked of the ends alone. Each nest takes its loops in some order, the levels follow from the loads, and nests share
-all they then can. Of all such trees, take one with the fewest loops. The order of the axes is the tied case of this
-question.
+**The loop tree with the fewest loops** (`Fewest`, `FewestOverAll`). Often no index ties the loops that nests share. So
+the question is asked of the ends alone. Each nest takes its loops in some order and a place behind its loads, and nests
+share all they then can. Of all such trees, take one with the fewest loops. The order of the axes is the tied case of
+this question.
 
 - **Which of several.** `8 x 256`, `8 x 16` and `256 x 16` with nothing tied have six trees of five loops, and none of
   fewer. First comes the tree that would have the fewest loops if only tied ones were shared. Then the least order of
-  the loops, nest by nest, by their places. That is one tree, for exactly the kernels that some order can write
-  (`fewest_one`). It reads each nest by what it stores, and not in which order the statements are listed.
+  the loops, nest by nest, by their places. It reads each nest by what it stores, and not in which order the statements
+  are listed.
 - **A tie is a wish and not a rule.** Tied loops cannot always be at one place: with nests over `a`, over `b` and over
   both, they cannot (`axes_share`). So ties only choose among trees with the fewest loops.
 - **What need not be tried.** Two loops with the same ends in one nest, which no tie, load or range tells apart, can be
-  swapped, and the tree has as many loops (`legal_swap`, for the pick over every legal order). So the pick has them in
-  the order of their places. Where several nests have both, that is proved for the first of these nests.
+  swapped, and the tree has as many loops (`legal_swap`). So the pick has them in the order of their places. Where
+  several nests have both, that is proved for the first of these nests.
 - **How long the search is.** Without a bound it tries, for each nest, every order of its ranges: `n!` for `n` loops,
   divided by `m!` for each range that `m` untied loops have. No fast way is known in general. Read nests of two loops
   as the edges of a graph: the tree has one loop for each nest, and one for each corner of a set that touches every
@@ -688,8 +687,8 @@ question.
   Three orders have 13, or ten where the width is the size of a head, and the ties pick this one. That none has fewer
   was found by a search outside Lean.
 
-**Over every legal order** (`FewestOverAll`). The tree above has each nest as early as the level rule puts it. The pick is
-now taken over more: a nest may stand later where that saves a loop.
+**Over every legal order.** The level rule puts each nest as early as it can. In the pick a nest may stand later where
+that saves a loop.
 
 - **An example.** `T` is a total over 8, `B` over 16 loads it, and `C` over 16 loads nothing. By the level rule `C`
   stands first and alone, in three loops. Behind `T` it shares the loop of `B`, in two. No kernel of two nests gains: of
@@ -702,16 +701,15 @@ now taken over more: a nest may stand later where that saves a loop.
 - **What is compared, in this order.** The loops. The loops if only tied ones were shared. The order of the loops, nest
   by nest, by place. The places of the nests, from the outermost body inwards, the earlier the better. There is one pick
   for exactly the kernels that some legal order can write (`legal_one`).
-- **It agrees with `Fewest` where nothing is gained.** Among the trees with the same orders of the loops, the level rule
-  gives the earliest (`legal_early`). The pick is the tree of `Fewest` exactly when it stands by the level rule, and so
-  wherever no later place saves a loop (`legal_agrees`). That is a test of each order of the loops (`NoGain`): the tree
-  of the level rule has the fewest loops of all legal trees with that order, and of those with as many, the fewest if
-  only tied ones were shared.
+- **It stands by the level rule where nothing is gained.** Among the trees with the same orders of the loops, the level
+  rule gives the earliest (`legal_early`). Where no later place saves a loop, the pick is one of its trees
+  (`legal_agrees`). That is a test of each order of the loops (`NoGain`): the tree of the level rule has the fewest
+  loops of all legal trees with that order, and of those with as many, the fewest if only tied ones were shared.
 - **It can change a tree and save nothing,** where only some orders of the loops gain by a later place. `T` is a total,
-  `B[h]` loads it, and `C[h, m]` and `D[m]` load nothing. `C` can share `m` with `D` at once, as in `Fewest`, or `h`
-  with `B` behind `T`. Both have four loops, and the least order says `h`.
-- **Why the places are not compared first.** They would keep that tree, but then the agreement is lost. In `U[a]`,
-  `S[h, a] = U[a]`, `T[h, a] = S[h, 7 - a]` no nest gains by a later place, and `S` shares `h` with `T` in `Fewest`. The
+  `B[h]` loads it, and `C[h, m]` and `D[m]` load nothing. `C` can share `m` with `D` at once, as the level rule has it,
+  or `h` with `B` behind `T`. Both have four loops, and the least order says `h`.
+- **Why the places are not compared first.** They would keep that tree, but then the agreement is lost. In `U[a]`, `S[h,
+  a] = U[a]`, `T[h, a] = S[h, 7 - a]` no nest gains by a later place, and by the level rule `S` shares `h` with `T`. The
   earliest places would share `a` with `U` instead, with as many loops.
 - **What a search tries.** For each nest an order of its loops, and at each depth which nests share. The places follow:
   they are the least that keep together what shares (`legal_groups`). So a nest that shares with none stands where its
@@ -772,9 +770,9 @@ holds a term once. Two such operations are equal when their maps are.
 
 ### Where the loop tree is forced
 
-`Fewest` and `FewestOverAll` search, and break ties. `AxisTies` and `Forced` ask how far one gets with neither. The set
-of nests over an axis is part of what the kernel computes. Where of two such sets that meet one always holds the other,
-they are a forest, and that is the tree.
+`FewestOverAll` searches, and breaks ties. `AxisTies` and `Forced` ask how far one gets without that. The set of nests
+over an axis is part of what the kernel computes. Where of two such sets that meet one always holds the other, they are
+a forest, and that is the tree.
 
 **Which coordinates are tied** (`AxisTies`). It is read off the table, where each stored cell has its term. A coordinate
 `x` of a stored buffer is tied to a coordinate `y` of a loaded one when each cell at `x = u` loads a cell at `y = u`,
@@ -817,10 +815,9 @@ cell there is one group for each axis.
   have the group of `S` and `T`, and only `i` outside can share them.
 
 **Against the search.** Where no two axes have one range and each group can run in one loop, the pick over all legal
-orders has them so. For the pick of `Fewest` the level rule has to allow it too (`forced_pick`). For `B[h]` that waits
-for a total, and `C[h]` that waits for nothing, it does not: three loops there, and two in the forced tree. Where two
-axes that nothing ties have one range, the pick can have fewer loops and divide a group for it: one of the examples has
-four for five.
+orders has them so (`forced_pick`). A tree by the level rule alone can miss it: for `B[h]` that waits for a total, and
+`C[h]` that waits for nothing, it has three loops, and the forced tree has two. Where two axes that nothing ties have
+one range, the pick can have fewer loops and divide a group for it: one of the examples has four for five.
 
 **A decoder layer is not forced.** The tokens stand outside in all 21 nests. Below them the groups of the width and of a
 head size overlap in 8 nests, and the scores have a flag for the tokens and the keys. The layer has 11 groups. Its
@@ -1450,12 +1447,8 @@ others.
 - **Complete for graphs that are alike.** `walk_complete` is about any graph, and holds for one with choices as it
   stands. It does not say that two kernels with one meaning have such graphs.
 
-**Which theorem to cite for a choice.** `walk_sound` and `walk_complete` are about structure alone, so they hold for
-graphs with choices as they read. `alike_values` is about `values`, which has no answer to a test and gives every
-choice the value 0. It stays true and says nothing of a choice: `x < y ? a : b` and `x < y ? c : d` have one value
-there. For a graph with choices cite `alike_gives` in its place, and `walk_choices` for a yes of the walk. `key_same`
-and `kernels_same` are about graphs made from stored nests, and a nest has no choice in it. So they say nothing of a
-kernel with tests, and neither does a key that is made of `values`.
+**No kernel with tests is covered yet.** `alike_gives` and `walk_choices` hold for a graph with choices. `key_same` and
+`kernels_same` are about graphs made from stored nests, and a nest has no choice in it.
 
 **What is compared strictly:**
 
@@ -1707,11 +1700,11 @@ each merge. Fresh trips at a large size find a mistake only where they meet it. 
 (see "Decisions"), so `checked` speaks of the full check alone.
 
 **The walk confirms.** Where it matches two values, the first with its buffers renamed is the second at every trip, and
-the renaming is the list of arguments (`call_right`). With each name as it is, the two are one value. A pair that is
-one up to names is proposed by a fingerprint whose loads read no name (`proposed`). A yes for two bodies with names is
-right too, whatever the names hold (`named_right`). Where the walk refuses a pair, the two stay apart. That costs a
-subroutine that is not shared, and never a wrong value. A program should log such a pair. All three are about bodies
-without tests. For a value with a choice cite `walk_choices` and `alike_gives`: see "A choice, compared and written".
+the renaming is the list of arguments (`call_right`). With each name as it is, the two are one value. A pair that is one
+up to names is proposed by a fingerprint whose loads read no name (`proposed`). A yes for two bodies with names is right
+too, whatever the names hold (`named_right`). Where the walk refuses a pair, the two stay apart. That costs a subroutine
+that is not shared, and never a wrong value. A program should log such a pair. All three are about bodies without tests.
+For a value with a choice there is `walk_choices`.
 
 **The trips that are kept.** Where each index is a whole-number sum, the first two trips of each loop decide for all
 trips whether two loads read one cell, and so whether a loop moves a value (`ends_stand`). With a clamp they do not.
@@ -2433,12 +2426,11 @@ X[i, j]`, `T[i, j] = S[3 - i, j]` the loop `i` stands outside and forbids, and w
 What ties two coordinates is given there; `AxisTies` derives it from the table. That every nest can be written in the
 order is given: a range that reads another loop may have to be turned.
 
-The tree of `Fewest` has the fewest loops by the level rule, which itself can share less than is legal. That of
-`FewestOverAll` has the fewest of all. How often the two differ on real kernels is not counted here. How long the exact
-search takes is not bounded: `n!` orders for each nest, times the ways to share. Both count the loops as they are
-written, and not how often they run. The ends of a loop inside others, and the trips that a load
-compares, are given for each order and not derived. No reader finds the pick. The program of the examples tries every
-order, so it is for a few small nests.
+The level rule can share less than is legal, and the pick has the fewest loops of all. How often the two differ on real
+kernels is not counted here. How long the exact search takes is not bounded: `n!` orders for each nest, times the ways
+to share. It counts the loops as they are written, and not how often they run. The ends of a loop inside others, and the
+trips that a load compares, are given for each order and not derived. No reader finds the pick. The program of the
+examples tries every order, so it is for a few small nests.
 
 **In what is forced.** The nests, their axes and the compared trips are given to `Forced`, and that they are those of
 the table is not proved. `AxisTies` speaks of the axes only. `May` is sound and can be too generous: then a group cannot
@@ -2481,8 +2473,8 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Share` | Bodies that share every loop | `Merge` |
 | `ShareLevels` | Which nests share a loop | The same file |
 | `Axes` | The order of the loops of a kernel, and the common cut of an axis | The same file |
-| `Fewest` | The loop tree with the fewest loops, and the order of the axes as a case of it | The same file |
-| `FewestOverAll` | The same over every legal order of the nests | The same file |
+| `Fewest` | The loop trees of a kernel, and how many loops each has | `FewestOverAll` |
+| `FewestOverAll` | The loop tree with the fewest loops, over every legal order of the nests | The same file |
 | `AxisTies` | Which coordinates are tied, read off the table | The same file |
 | `Forced` | Where the loop tree is forced, and what is left to decide | The same file |
 | `LeastWriting` | A key that no renaming of buffers moves | The same file |

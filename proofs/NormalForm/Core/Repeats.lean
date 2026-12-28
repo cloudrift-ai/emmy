@@ -216,7 +216,7 @@ theorem checked (A : Model V) :
       S.map (fun e => (e.1, A.hash (term e.2))) = T.map (fun e => (e.1, A.hash (term e.2))) →
         S.map (fun e => (e.1, spell (term e.2))) = T.map fun e => (e.1, spell (term e.2))) ∧
     ∀ {α : Type} (hash : α → V) (g : α → α) (t : Expr α), (∀ a, hash (g a) = hash a) → A.eval hash (Hash.map g t) = A.eval hash t := by
-  refine ⟨fun {S} => ?_, fun hash g t h => by induction t <;> simp only [Hash.map, Model.eval, *]⟩
+  refine ⟨fun {S} => ?_, fun hash g t h => by induction t <;> simp only [Hash.map, fill, Model.eval, *]⟩
   induction S with
   | nil => intro T _ e; cases T <;> simp_all
   | cons s S ih =>
@@ -382,39 +382,6 @@ theorem one_text : (∀ {α : Type} {code : α → List ℤ} {l m : List α}, l.
     fun {G X W _ _ _ _ _ sign} inj {_} names text {x g _ _} ha hb => congrArg text (inj (WithTop.coe_injective
       (ha.trans ((((NormalForm.key_right G X W sign inj).2 _ names x (g • x)).2 ⟨g, rfl⟩).trans hb.symm))))⟩
 
-/-- **A yes is right for bodies with names.** The first body stores what the second does, whatever value each load has. So values of the
-names that fit the second fit the first. -/
-theorem named_right {near : Node → Node → Bool} {D E : List Stored} {m : Walk.Names} (found : (m, 1) ∈ walk near (graph D) (graph E) [])
-    {g : Buffer → Buffer} (of : m.Of g) (A : Model V) :
-    ((D.flatMap Stored.entries).map fun e => ((⟨g e.1.buffer, e.1.place⟩ : Cell), (Walk.named A g).hash (term e.2))).Perm
-      ((E.flatMap Stored.entries).map fun e => (e.1, A.hash (term e.2))) := by
-  have al := (walk_sound _ _ _ _ found).2.2 g of
-  generalize e : graph D = s at al
-  generalize e' : graph E = t at al
-  generalize (1 : ℚ) = r at al
-  cases al with
-  | cell => cases e
-  | many => cases e
-  | @apply op c d r k l al fit order =>
-    obtain ⟨rfl, rfl, left⟩ := Node.apply.inj e
-    obtain ⟨-, rfl, right⟩ := Node.apply.inj e'
-    simp only [ratio] at fit; split at fit <;> cases fit
-    rename_i ones
-    simp only [Op.free, ite_true] at order
-    have flat (B : Model V) (D : List Stored) : (D.flatMap Stored.entries).map (fun e => (e.1, B.hash (term e.2))) =
-        (D.map ofStored).flatMap (stores B) := by simp [List.map_flatMap, List.flatMap_map, stores_entries]
-    have : (D.flatMap Stored.entries).map (fun e => ((⟨g e.1.buffer, e.1.place⟩ : Cell), (Walk.named A g).hash (term e.2))) =
-        (D.map ofStored).flatMap fun s => (stores (Walk.named A g) s).map fun e => (⟨g e.1.buffer, e.1.place⟩, e.2) := by
-      simp [List.map_flatMap, List.flatMap_map, stores_entries, Function.comp_def]
-    rw [this, flat, left, right]
-    refine .trans ?_ (order.flatMap_right _)
-    rw [List.flatMap_map, List.flatMap_map]
-    refine .flatMap_left _ fun t ht => ?_
-    obtain ⟨N, -, hN⟩ := List.mem_map.1 (left ▸ List.mem_map_of_mem ht : t.2.1 ∈ D.map ofStored)
-    have := al t ht
-    rw [ones.2 t ht, ← hN] at this
-    simpa [← hN] using stores_alike A this
-
 /-! ### The walk confirms, and gives the arguments -/
 
 /-- **One subroutine.** A yes for two values, from any names that are matched already, says that the first with its buffers renamed is the
@@ -422,21 +389,21 @@ second at every trip. The renaming is the list of arguments. With the names as t
 of the other. The last part is what a table holds. -/
 theorem call_right {n : ℕ} {near : Node → Node → Bool} {b c : Body n} {m₀ m : Walk.Names} (found : (m, 1) ∈ walk near (ofBody b) (ofBody c) m₀)
     {g : Buffer → Buffer} (of : m.Of g) (x : Trip n) :
-    (∀ A : Model V, (Walk.named A g).hash (term (b.at x)) = A.hash (term (c.at x))) ∧
+    (∀ A : Model V, (Hash.seeded A g).hash (term (b.at x)) = A.hash (term (c.at x))) ∧
       spell (Hash.map (fun l => ⟨g l.buffer, l.place⟩) (term (b.at x))) = spell (term (c.at x)) := by
   have al := (walk_sound _ _ _ _ found).2.2 g of
-  have all {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) : (Walk.named A g).hash (term (b.at x)) = A.hash (term (c.at x)) := by
-    simpa [body_values] using alike_values A Text.trips (fun _ => rfl) al ⟨n, x⟩
+  have all {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) : (Hash.seeded A g).hash (term (b.at x)) = A.hash (term (c.at x)) := by
+    simpa [body_values] using alike_gives A never Text.trips (fun _ => rfl) al ⟨n, x⟩
   refine ⟨all, Terms.spell_congr ((symbols_exact _ _).1 (.trans ?_ (all symbols)))⟩
   generalize term (b.at x) = t
-  unfold Model.hash; induction t <;> simp_all [Hash.map, Model.eval, Walk.named]
+  unfold Model.hash; induction t <;> simp_all [Hash.map, fill, Model.eval, Hash.seeded]
 
 /-- **The fingerprint that proposes it** reads no name of a buffer: then two such values have one, on whatever trips are kept. -/
 theorem proposed {n : ℕ} {b c : Body n} {g : Buffer → Buffer} (al : Alike g 1 (ofBody b) (ofBody c)) (A : Model V)
-    (trips : Text → Point → List Point) (here : ∀ x, trips .here x = [x]) (nameless : ∀ b c p, A.load ⟨b, p⟩ = A.load ⟨c, p⟩) (x : Point) :
-    (Walk.values A trips (ofBody b) x).Perm (Walk.values A trips (ofBody c) x) := by
-  have : Walk.named A g = A := by unfold Walk.named; congr; exact funext fun c => nameless _ _ _
-  simpa [this] using alike_values A trips here al x
+    (ask : Bool → Compare → V → V → Bool) (trips : Text → Point → List Point) (here : ∀ x, trips .here x = [x]) (nameless : ∀ b c p, A.load ⟨b, p⟩ = A.load ⟨c, p⟩) (x : Point) :
+    (gives A ask trips (ofBody b) x).Perm (gives A ask trips (ofBody c) x) := by
+  have : Hash.seeded A g = A := by unfold Hash.seeded; congr; exact funext fun c => nameless _ _ _
+  simpa [this] using alike_gives A ask trips here al x
 
 /-! ### The trips that are kept -/
 

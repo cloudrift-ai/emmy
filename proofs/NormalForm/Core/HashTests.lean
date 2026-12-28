@@ -30,18 +30,6 @@ inductive Gated
 /-- **A row:** the truth value of every test, by what stands on its two sides. -/
 abbrev Truth := Bool → Compare → Term → Term → Bool
 
-/-- The expression with a term for each leaf. -/
-def fill {α β : Type} (f : α → Expr β) : Expr α → Expr β
-  | .lit q => .lit q
-  | .leaf a => f a
-  | .add x y => .add (fill f x) (fill f y)
-  | .sub x y => .sub (fill f x) (fill f y)
-  | .neg x => .neg (fill f x)
-  | .mul x y => .mul (fill f x) (fill f y)
-  | .max x y => .max (fill f x) (fill f y)
-  | .div x y => .div (fill f x) (fill f y)
-  | .call g x => .call g (fill f x)
-
 /-- What the term is in a row: a term of the opset. The sides of a test may hold tests of their own. -/
 def Gated.at (r : Truth) : Gated → Term
   | .plain t => t
@@ -91,12 +79,9 @@ theorem one_row {may : (Cell → ℤ) → Prop} (h : may R.whole) : Possible may
     ∀ t : Gated, R.value t = (R.hashes.hash (t.at R.row), (exact R.whole).hash (t.at R.row)) := by
   refine ⟨⟨⟨R.whole, h, fun _ _ _ => rfl⟩, fun is a a' b b' ha hb => ?_, fun a b => R.swap ..⟩, fun t => ?_⟩
   · simp [row, answer, value, R.hashes.one_hash ha, R.hashes.one_hash hb]
-  have eval_fill {U : Type} [AddCommGroup U] [Module ℚ U] (A : Model U) {n : ℕ} (f : Fin n → Term) (e : Expr (Fin n)) :
-      A.hash (fill f e) = A.eval (fun i => A.hash (f i)) e := by
-    unfold Model.hash; induction e <;> simp_all [fill, Model.eval]
   induction t with
   | plain => rfl
-  | apply e parts ih => simp only [value, Gated.at, eval_fill, ih]
+  | apply e parts ih => simp only [value, Gated.at, Model.hash, Model.eval_fill] at ih ⊢; simp only [ih]
   | choose w is x y a b hx hy ha hb =>
     have : R.answer w is (R.value x) (R.value y) = R.row w is (x.at R.row) (y.at R.row) := by rw [hx, hy]; rfl
     rw [value, this, Gated.at]; split <;> assumption

@@ -10,7 +10,7 @@ their buffers on the way. Their loops are in their one form, so a range and an i
 -/
 
 namespace NormalForm.Core.Walk
-open Hash (Model symbols)
+open Hash (Model symbols seeded)
 open NormalForm.Statement (term)
 open Terms (Meaning)
 
@@ -77,11 +77,11 @@ def graph (D : List Stored) : Node := .apply .kernel 0 (D.map ofStored)
 /-! ### What a graph says -/
 
 section
-variable {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) (trips : Text → Point → List Point)
+variable {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) (ask : Bool → Hash.Compare → V → V → Bool) (trips : Text → Point → List Point)
 
 /-- The maximum of values. -/
 def joinAll : List V → V | [] => 0 | a :: l => l.foldl A.join a
-/-- An operation on the values of its operands. A model has no answer to a test, so a choice is nothing here. -/
+/-- An operation on the values of its operands. A choice is nothing here: `take` answers it. -/
 def combine (op : Op) (c : ℚ) (l : List (List V)) : V := match op with
   | .sum | .kernel => l.flatten.sum + c • A.one
   | .product => l.flatten.foldl A.times A.one
@@ -89,16 +89,18 @@ def combine (op : Op) (c : ℚ) (l : List (List V)) : V := match op with
   | .divide | .store => if l.map List.length = [1, 1] then A.over ((l.map List.sum).getD 0 0) ((l.map List.sum).getD 1 0) else 0
   | .call f => if l.map List.length = [1] then A.call f ((l.map List.sum).getD 0 0) else 0
   | .choose .. => 0
-mutual
-/-- The values of an operand at a trip, one for each trip of its own loops. With fewer `trips` it is a shrunk fingerprint. -/
-def values : Node → Point → List V
+/-- An operation, or one of the two arms. -/
+def take (op : Op) (c : ℚ) (l : List (List V)) : V := match op, l.map List.sum with
+  | .choose w is, [x, y, a, b] => if ask w is x y then a else b
+  | _, _ => combine A op c l
+/-- The values of an operand at a trip, one for each trip of its own loops, with each test answered where it is met. With fewer
+`trips` it is a shrunk fingerprint. -/
+def gives : Node → Point → List V
   | .cell b p, x => [A.load ⟨b, p.at x⟩]
-  | .apply op c l, x => [combine A op c (allValues l x)]
-  | .many q r s, x => (trips r x).flatMap fun y => (values s y).map (q • ·)
-def allValues : List Node → Point → List (List V)
-  | [], _ => []
-  | s :: l, x => values s x :: allValues l x
-end
+  | .apply op c l, x => [take A ask op c (l.map (gives · x))]
+  | .many q r s, x => (trips r x).flatMap fun y => (gives s y).map (q • ·)
+/-- The value of a node that has one. -/
+def val (s : Node) (x : Point) : V := (gives A ask trips s x).sum
 end
 
 /-! ### Alike -/
@@ -147,10 +149,7 @@ end
 /-! ### What the walk says is right -/
 
 section
-variable {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) (trips : Text → Point → List Point)
-
-/-- The model in which a buffer is loaded under its new name. -/
-def named (g : Buffer → Buffer) : Model V := { A with load := fun c => A.load ⟨g c.buffer, c.place⟩ }
+variable {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) (ask : Bool → Hash.Compare → V → V → Bool) (trips : Text → Point → List Point)
 
 private theorem times_perm {l m : List V} (h : l.Perm m) : l.foldl A.times A.one = m.foldl A.times A.one :=
   have : RightCommutative A.times := ⟨fun a b c => by rw [A.times_assoc, A.times_comm b, ← A.times_assoc]⟩
@@ -190,15 +189,6 @@ theorem combine_free {op : Op} (free : op.free) (c : ℚ) {l m : List (List V)} 
     combine A op c l = combine A op c m := by
   cases op <;> simp only [Op.free, Bool.false_eq_true] at free <;> simp only [combine, h.flatten.sum_eq, times_perm A h.flatten]
   exact join_perm A h.flatten
-
-private theorem allValues_map (l : List Node) (x : Point) : allValues A trips l x = l.map (values A trips · x) := by
-  induction l <;> simp_all [allValues]
-
-private theorem single_length (here : ∀ x, trips .here x = [x]) : ∀ s : Node, s.single → ∀ x, (values A trips s x).length = 1
-  | .cell .., _, _ | .apply .., _, _ => by simp [values]
-  | .many q r s, h, x => by
-    simp only [Node.single, Bool.and_eq_true, decide_eq_true_eq] at h
-    simp [values, h.1, here, single_length here s h.2]
 
 /-- **One operation on operands that match.** `u` and `v` give the values of the two operands of a pair. -/
 theorem combine_alike {op : Op} {c d r : ℚ} (k : List (ℚ × Node × Node)) (u v : ℚ × Node × Node → List V)
@@ -249,29 +239,49 @@ theorem combine_alike {op : Op} {c d r : ℚ} (k : List (ℚ × Node × Node)) (
       rw [first, rest, A.times_scale, A.times_comm, A.times_scale, smul_smul, A.times_comm]
   all_goals exact others (by simp) (by simp)
 
-/-- **Alike graphs say the same,** in every model and on whatever trips are kept. So two alike kernels have one fingerprint, shrunk or
-not, where a load reads no name. -/
-theorem alike_values (here : ∀ x, trips .here x = [x]) {g : Buffer → Buffer} {r : ℚ} {s t : Node} (h : Alike g r s t) :
-    ∀ x, (values (named A g) trips s x).Perm ((values A trips t x).map (r • ·)) := by
+variable {A ask trips} in
+theorem gives_one (here : ∀ x, trips .here x = [x]) : ∀ s : Node, s.single → ∀ x, gives A ask trips s x = [val A ask trips s x]
+  | .cell .., _, _ | .apply .., _, _ => by simp [gives, val]
+  | .many q r s, h, x => by
+    simp only [Node.single, Bool.and_eq_true, decide_eq_true_eq] at h
+    rw [val, gives, h.1, here, List.flatMap_singleton, gives_one here s h.2]; simp
+theorem take_congr (op : Op) (c : ℚ) {l m : List (List V)} (h : List.Forall₂ List.Perm l m) :
+    take A ask op c l = take A ask op c m := by
+  have : l.map List.sum = m.map List.sum := by induction h with | nil => rfl | cons h _ ih => simp [h.sum_eq, ih]
+  unfold take; rw [this, combine_congr A op c h]
+
+/-- **Alike graphs with choices say the same,** whatever answers the tests. -/
+theorem alike_gives (here : ∀ x, trips .here x = [x]) {g : Buffer → Buffer} {r : ℚ} {s t : Node} (h : Alike g r s t) :
+    ∀ x, (gives (Hash.seeded A g) ask trips s x).Perm ((gives A ask trips t x).map (r • ·)) := by
   induction h with
-  | cell b p => intro x; simp [values, named]
+  | cell b p => intro x; simp [gives, Hash.seeded]
   | @many q p u R s t ne _ ih =>
     intro x
-    simp only [values, List.map_flatMap, List.map_map]
+    simp only [gives, List.map_flatMap, List.map_map]
     refine List.Perm.flatMap_left _ fun y _ => ((ih y).map _).trans (.of_eq ?_)
     rw [List.map_map]; refine List.map_congr_left fun v _ => ?_
     simp only [Function.comp, smul_smul]; rw [div_mul_cancel₀ _ ne]
   | @apply op c d r k l al fit order ih =>
     intro x
-    simp only [values, List.map_cons, List.map_nil, allValues_map, List.map_map]
+    simp only [gives, List.map_cons, List.map_nil, List.map_map]
     refine .of_eq (congrArg (fun v => [v]) ?_)
-    have right : combine A op d (l.map (values A trips · x)) = combine A op d (k.map fun t => values A trips t.2.2 x) := by
-      split at order
-      · next free => exact (combine_free A free d (by simpa [Function.comp_def] using order.map (values A trips · x))).symm
-      · rw [← order, List.map_map]; rfl
-    have left (c : ℚ) (l) : combine (named A g) op c l = combine A op c l := by cases op <;> rfl
-    rw [right, left]
-    exact combine_alike A k _ _ (fun t _ e => single_length _ trips here _ e x) (fun t ht => ih t ht x) fit
+    have left (l) : take (Hash.seeded A g) ask op c l = take A ask op c l := by cases op <;> simp only [take] <;> (try split) <;> rfl
+    rw [left]
+    by_cases st : ∃ w is, op = .choose w is
+    · obtain ⟨w, is, rfl⟩ := st
+      simp only [Op.free, Bool.false_eq_true, ite_false] at order; subst order
+      simp only [ratio] at fit; split at fit <;> cases fit
+      rename_i h; rw [one_smul, h.1, List.map_map]
+      refine take_congr A ask _ d (List.forall₂_map_left_iff.2 (List.forall₂_map_right_iff.2 (List.forall₂_same.2 fun t ht => ?_)))
+      simpa [h.2 t ht] using ih t ht x
+    · have plain (c) (l : List (List V)) : take A ask op c l = combine A op c l := by
+        unfold take; split <;> [exact absurd ⟨_, _, rfl⟩ st; rfl]
+      have right : combine A op d (l.map (gives A ask trips · x)) = combine A op d (k.map fun t => gives A ask trips t.2.2 x) := by
+        split at order
+        · next free => exact (combine_free A free d (by simpa [Function.comp_def] using order.map (gives A ask trips · x))).symm
+        · rw [← order, List.map_map]; rfl
+      rw [plain, plain, right]
+      exact combine_alike A k _ _ (fun t _ e => by simp [gives_one here _ e]) (fun t ht => ih t ht x) fit
 
 end
 
@@ -381,7 +391,7 @@ theorem walk_complete {g : Buffer → Buffer} (inj : g.Injective) (yes : ∀ r s
 /-! ### Kernels -/
 
 section
-variable {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V)
+variable {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) (ask : Bool → Hash.Compare → V → V → Bool)
 
 /-- The values of groups of trees, each group with its multiple. -/
 private def spread (other : ℚ) : List ℚ → List (List Tree) → List (List V)
@@ -392,12 +402,12 @@ private theorem spread_one (l : List (List Tree)) : spread A 1 [] l = l.map (·.
 
 mutual
 /-- At a trip the graph of an expression says what its term says. -/
-private theorem body_values : ∀ {n : ℕ} (b : Body n) (x : Trip n), values A Text.trips (ofBody b) ⟨n, x⟩ = [A.hash (term (b.at x))]
-  | _, .cell b l, x => by simp [ofBody, values, Text.at, Body.at, term, Model.hash, Model.eval]
+private theorem body_values : ∀ {n : ℕ} (b : Body n) (x : Trip n), gives A ask Text.trips (ofBody b) ⟨n, x⟩ = [A.hash (term (b.at x))]
+  | _, .cell b l, x => by simp [ofBody, gives, Text.at, Body.at, term, Model.hash, Model.eval]
   | _, .apply h g, x => by
     have flat (l : List (List Tree)) : (l.map (·.map term)).flatten.map A.hash = (l.map (·.map fun t => A.hash (term t))).flatten := by
       simp [List.map_flatten, Function.comp_def]
-    rcases h with ⟨q, c⟩ | _ | _ | _ | f <;> simp only [ofBody, values, Body.at] <;> congr 1
+    rcases h with ⟨q, c⟩ | _ | _ | _ | f <;> simp only [ofBody, gives, take, Body.at] <;> congr 1
     · rw [combine_congr A _ _ (groups_values 0 q g x), combine, term, Terms.term_ofGroups]
       have fold (l : List Term) (a : Term) : A.hash (l.foldl .add a) = (l.map A.hash).sum + A.hash a := by
         induction l generalizing a with
@@ -431,24 +441,26 @@ private theorem body_values : ∀ {n : ℕ} (b : Body n) (x : Trip n), values A 
     · rw [combine_congr A _ _ (groups_values 1 [] g x), spread_one, combine, term, Terms.term_ofGroups]
       rcases g.at x with _ | ⟨_ | ⟨a, _ | _⟩, _ | _⟩ <;> simp [Model.hash, Model.eval]
 private theorem groups_values (other : ℚ) : ∀ {n : ℕ} (q : List ℚ) (g : Groups n) (x : Trip n),
-    List.Forall₂ List.Perm (allValues A Text.trips (ofGroups other q g) ⟨n, x⟩) (spread A other q (g.at x))
+    List.Forall₂ List.Perm ((ofGroups other q g).map (gives A ask Text.trips · ⟨n, x⟩)) (spread A other q (g.at x))
   | _, _, .none, _ => .nil
-  | _, q, .more l rest, x => .cons (by rw [loops_values]; exact ((Terms.sortBy_perm _ _).map _).symm) (groups_values other q.tail rest x)
+  | _, q, .more l rest, x => .cons (by dsimp only; rw [loops_values]; exact ((Terms.sortBy_perm _ _).map _).symm) (groups_values other q.tail rest x)
 private theorem loops_values : ∀ {n : ℕ} (q : ℚ) (l : Loops n) (x : Trip n),
-    values A Text.trips (ofLoops q l) ⟨n, x⟩ = (l.at x).map fun t => q • A.hash (term t)
-  | _, q, .one b, x => by simp [ofLoops, values, Text.trips, Loops.at, body_values b x]
-  | n, q, .loop c l, x => by simp [ofLoops, values, Text.trips, Loops.at, List.flatMap_map, List.map_flatMap, loops_values q l]
+    gives A ask Text.trips (ofLoops q l) ⟨n, x⟩ = (l.at x).map fun t => q • A.hash (term t)
+  | _, q, .one b, x => by simp [ofLoops, gives, Text.trips, Loops.at, body_values b x]
+  | n, q, .loop c l, x => by simp [ofLoops, gives, Text.trips, Loops.at, List.flatMap_map, List.map_flatMap, loops_values q l]
 end
 
+/-- No test holds: the answer for a graph that has none. -/
+def never (_ : Bool) (_ : Hash.Compare) (_ _ : V) : Bool := false
 /-- What a store says: each cell with its value. -/
 private def stores : Node → List (Cell × V)
-  | .many _ r (.apply _ _ [.cell b p, s]) => (r.trips ⟨0, ()⟩).flatMap fun y => (values A Text.trips s y).map (⟨b, p.at y⟩, ·)
+  | .many _ r (.apply _ _ [.cell b p, s]) => (r.trips ⟨0, ()⟩).flatMap fun y => (gives A never Text.trips s y).map (⟨b, p.at y⟩, ·)
   | _ => []
 private theorem stores_entries (N : Stored) : stores A (ofStored N) = N.entries.map fun e => (e.1, A.hash (term e.2)) := by
   simp [stores, ofStored, Text.trips, Text.at, Stored.entries, Stored.entry, body_values, List.flatMap_map, Function.comp_def]
   exact List.map_eq_flatMap.symm
 private theorem stores_alike {g : Buffer → Buffer} {N : Stored} {t : Node} (h : Alike g 1 (ofStored N) t) :
-    ((stores (named A g) (ofStored N)).map fun e => (⟨g e.1.buffer, e.1.place⟩, e.2)).Perm (stores A t) := by
+    ((stores (seeded A g) (ofStored N)).map fun e => (⟨g e.1.buffer, e.1.place⟩, e.2)).Perm (stores A t) := by
   generalize e : ofStored N = s at h
   generalize (1 : ℚ) = r at h
   cases h with
@@ -476,7 +488,7 @@ private theorem stores_alike {g : Buffer → Buffer} {N : Stored} {t : Node} (h 
         simp only [stores, List.map_cons, List.map_nil, List.map_flatMap, List.map_map]
         exact .flatMap_left _ fun y _ => by
           simpa [Function.comp_def, Text.at] using
-            (alike_values A Text.trips (fun _ => rfl) hb y).map fun v => ((⟨g N.buffer, Text.at (.own N.loops N.extra) y⟩ : Cell), v)
+            (alike_gives A never Text.trips (fun _ => rfl) hb y).map fun v => ((⟨g N.buffer, Text.at (.own N.loops N.extra) y⟩ : Cell), v)
 
 /-- **A renaming for a matching** that matches no buffer twice. -/
 private theorem names_one : ∀ {m : Names}, m.One → ∃ g : Equiv.Perm Buffer, m.Of g
@@ -489,6 +501,39 @@ private theorem names_one : ∀ {m : Names}, m.One → ∃ g : Equiv.Perm Buffer
     refine (congrArg _ (of p hp)).trans (Equiv.swap_apply_of_ne_of_ne (fun e => ?_) fun e => ?_)
     · exact no (List.mem_map.2 ⟨p, hp, g.injective ((of p hp).trans e)⟩)
     · exact no' (List.mem_map.2 ⟨p, hp, e⟩)
+
+/-- **A yes is right for bodies with names.** The first body stores what the second does, whatever value each load has. So values of the
+names that fit the second fit the first. -/
+theorem named_right {near : Node → Node → Bool} {D E : List Stored} {m : Names} (found : (m, 1) ∈ walk near (graph D) (graph E) [])
+    {g : Buffer → Buffer} (of : m.Of g) (A : Model V) :
+    ((D.flatMap Stored.entries).map fun e => ((⟨g e.1.buffer, e.1.place⟩ : Cell), (seeded A g).hash (term e.2))).Perm
+      ((E.flatMap Stored.entries).map fun e => (e.1, A.hash (term e.2))) := by
+  have al := (walk_sound _ _ _ _ found).2.2 g of
+  generalize e : graph D = s at al
+  generalize e' : graph E = t at al
+  generalize (1 : ℚ) = r at al
+  cases al with
+  | cell => cases e
+  | many => cases e
+  | @apply op c d r k l al fit order =>
+    obtain ⟨rfl, rfl, left⟩ := Node.apply.inj e
+    obtain ⟨-, rfl, right⟩ := Node.apply.inj e'
+    simp only [ratio] at fit; split at fit <;> cases fit
+    rename_i ones
+    simp only [Op.free, ite_true] at order
+    have flat (B : Model V) (D : List Stored) : (D.flatMap Stored.entries).map (fun e => (e.1, B.hash (term e.2))) =
+        (D.map ofStored).flatMap (stores B) := by simp [List.map_flatMap, List.flatMap_map, stores_entries]
+    have : (D.flatMap Stored.entries).map (fun e => ((⟨g e.1.buffer, e.1.place⟩ : Cell), (seeded A g).hash (term e.2))) =
+        (D.map ofStored).flatMap fun s => (stores (seeded A g) s).map fun e => (⟨g e.1.buffer, e.1.place⟩, e.2) := by
+      simp [List.map_flatMap, List.flatMap_map, stores_entries, Function.comp_def]
+    rw [this, flat, left, right]
+    refine .trans ?_ (order.flatMap_right _)
+    rw [List.flatMap_map, List.flatMap_map]
+    refine .flatMap_left _ fun t ht => ?_
+    obtain ⟨N, -, hN⟩ := List.mem_map.1 (left ▸ List.mem_map_of_mem ht : t.2.1 ∈ D.map ofStored)
+    have := al t ht
+    rw [ones.2 t ht, ← hN] at this
+    simpa [← hN] using stores_alike A this
 
 private theorem fingerprint_table {W : Type} [AddCommMonoid W] (place : Cell → V → W) (K : Kernel) :
     A.fingerprint place K = ((table K).map fun e => place e.1 (A.hash (term e.2))).sum := by
@@ -512,29 +557,11 @@ theorem kernels_same {near : Node → Node → Bool} {ways : List Way} {K L : Ke
     rw [← (nested ways).sound h]
     refine ((Terms.sortBy_perm _ _).map _).trans (.of_eq ?_)
     simp only [List.map_flatMap, stores_entries, List.map_map, Function.comp_def]
-  have nests : (D.flatMap fun N => (stores (named symbols g) (ofStored N)).map fun e => ((⟨g e.1.buffer, e.1.place⟩ : Cell), e.2)).Perm
-      (E.flatMap fun N => (stores symbols (ofStored N)).map fun e => (⟨e.1.buffer, e.1.place⟩, e.2)) := by
-    generalize e : graph D = s at al
-    generalize e' : graph E = t at al
-    generalize (1 : ℚ) = r at al
-    cases al with
-    | cell => cases e
-    | many => cases e
-    | @apply op c d r k l al fit order =>
-      obtain ⟨rfl, rfl, left⟩ := Node.apply.inj e
-      obtain ⟨-, rfl, right⟩ := Node.apply.inj e'
-      simp only [ratio] at fit; split at fit <;> cases fit
-      rename_i ones
-      simp only [Op.free, ite_true] at order
-      rw [← List.flatMap_map (f := ofStored) (l := D) (g := fun s => (stores (named symbols g) s).map _),
-        ← List.flatMap_map (f := ofStored) (l := E) (g := fun s => (stores symbols s).map _), left, right]
-      refine .trans ?_ (order.flatMap_right _)
-      rw [List.flatMap_map, List.flatMap_map]
-      refine .flatMap_left _ fun t ht => ?_
-      obtain ⟨N, -, hN⟩ := List.mem_map.1 (left ▸ List.mem_map_of_mem ht : t.2.1 ∈ D.map ofStored)
-      have := al t ht
-      rw [ones.2 t ht, ← hN] at this
-      simpa [← hN] using stores_alike symbols this
+  have flat (B : Model Meaning) (g : Buffer → Buffer) (D : List Stored) :
+      (D.flatMap fun N => (stores B (ofStored N)).map fun e => ((⟨g e.1.buffer, e.1.place⟩ : Cell), e.2)) =
+        (D.flatMap Stored.entries).map fun e => (⟨g e.1.buffer, e.1.place⟩, B.hash (term e.2)) := by
+    simp only [List.map_flatMap, stores_entries, List.map_map, Function.comp_def]
+  have nests := named_right found of symbols
   have both : ((table (Hash.renameKernel g K)).map fun e => (e.1, symbols.hash (term e.2))).Perm
       ((table L).map fun e => (e.1, symbols.hash (term e.2))) := by
     have one := Hash.fingerprint_renamed symbols K (fun c v => ({(c, v)} : Multiset (Cell × Meaning))) inj
@@ -544,7 +571,7 @@ theorem kernels_same {near : Node → Node → Bool} {ways : List Way} {K L : Ke
       | nil => rfl
       | cons e T ih => rw [List.map_cons, List.sum_cons, ih]; rfl
     exact (Multiset.coe_eq_coe.1 ((bag _).symm.trans (one.trans (bag _)))).trans
-      ((read hK (named symbols g) g).trans (nests.trans (read hL symbols id).symm))
+      ((read hK (seeded symbols g) g).trans (.trans (.of_eq (flat ..)) (nests.trans (.trans (.of_eq (flat symbols id E).symm) (read hL symbols id).symm))))
   -- A table is a function of its cells and what they mean.
   have : Nonempty Term := ⟨.lit 0⟩
   let back (e : Cell × Meaning) : Cell × Tree := (e.1, spell (Function.invFun symbols.hash e.2))
@@ -736,13 +763,13 @@ def lookup {W : Type} [DecidableEq W] (key : List Stored → W) (near : Node →
   (T.filter (key · = key D)).find? fun E => (walk near (graph D) (graph E) []).any (·.2 = 1)
 
 /-- **A key where no load reads a name** is one for kernels that are the same, on whatever trips are kept. -/
-theorem key_same {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) (trips : Text → Point → List Point)
+theorem key_same {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) (ask : Bool → Hash.Compare → V → V → Bool) (trips : Text → Point → List Point)
     (here : ∀ x, trips .here x = [x]) (nameless : ∀ b c p, A.load ⟨b, p⟩ = A.load ⟨c, p⟩) {D E : List Stored} (h : Same D E) (x : Point) :
-    values A trips (graph D) x = values A trips (graph E) x := by
+    gives A ask trips (graph D) x = gives A ask trips (graph E) x := by
   obtain ⟨g, -, al⟩ := h
-  have : named A g = A := by unfold named; congr; exact funext fun c => nameless _ _ _
-  have := this ▸ alike_values A trips here al x
-  simpa [graph, values] using this
+  have : Hash.seeded A g = A := by unfold Hash.seeded; congr; exact funext fun c => nameless _ _ _
+  have := this ▸ alike_gives A ask trips here al x
+  simpa [graph, gives, take] using this
 
 /-- **A lookup finds a stored kernel exactly where one that is the same is stored,** and what it finds is the same. The key has to be one for
 kernels that are the same, and may be one for others too. -/

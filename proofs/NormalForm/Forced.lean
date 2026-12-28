@@ -4,7 +4,7 @@ import NormalForm.FewestOverAll
 /-!
 # Where the loop tree of a kernel is forced
 
-`Fewest` and `FewestOverAll` search for a loop tree and break ties. Here nothing is searched. For each axis take the nests that
+`FewestOverAll` searches for a loop tree and breaks ties. Here nothing is searched. For each axis take the nests that
 run over it. That set is part of the meaning (`AxisTies`). Where two such sets that meet are always one inside the other, the
 tree is forced: the axis with more nests stands outside. Where they are not, nothing in the sets picks a tree.
 
@@ -44,7 +44,7 @@ def Before [LT α] (may : α → ν → ν → Prop) (a : ν) (x y : α) : Prop 
 namespace OnAxes
 variable (K : OnAxes α ν)
 
-/-- The kernel of `Fewest` in which a loop of the axis `x` has the ends `range x`. -/
+/-- The kernel in which a loop of the axis `x` has the ends `range x`. -/
 def sets (range : α → ρ) : LoopSets α ρ ν :=
   ⟨K.loops, fun _ => range, fun order => K.loads.map fun l => ⟨l.reader, l.writer, (order l.reader).map l.trip⟩⟩
 
@@ -120,12 +120,11 @@ def forced_tree : Prop :=
       ∀ place, K.InOrder may order place → (K.sets id).IsLegal (order, place) ∧ Whole may (order, place)
 
 /-- **Against the search.** Let no two axes have the same range. If every group can run in one loop, the pick over all legal
-orders has them so. If that can be by the level rule, the pick of `Fewest` has too. -/
+orders has them so. -/
 def forced_pick : Prop :=
   ∀ (α ρ ν : Type) [LinearOrder α] [LinearOrder ν] [Finite ν] (K : OnAxes α ν) (may : α → ν → ν → Prop) (range : α → ρ),
     range.Injective → K.Divides may → K.Sound may →
-      ((∃ u, (K.sets range).IsLegal u ∧ Whole may u) → ∀ t, (K.sets range).Best t → Whole may t) ∧
-      ((∃ u, (K.sets range).IsTree u ∧ Whole may u) → ∀ t, (K.sets range).Pick t → Whole may t)
+      (∃ u, (K.sets range).IsLegal u ∧ Whole may u) → ∀ t, (K.sets range).Best t → Whole may t
 
 end Statement
 
@@ -317,7 +316,6 @@ theorem forced_pick : Statement.forced_pick := fun α ρ ν _ _ _ K may range in
     have ht' := groups_least α ν K may div sound t ((legal t).1 ht); rw [size, size] at le
     exact ht'.2.1 (ht'.1.antisymm (((groups_least α ν K may div sound u ((legal u).1 hu.1)).2.2 hu.2) ▸ le))
   have fst {β γ} [Preorder β] [Preorder γ] {x y : β ×ₗ γ} (h : x ≤ y) := Prod.Lex.monotone_fst _ _ h
-  exact ⟨fun ⟨u, hu⟩ t ht => least ht.1 hu (fst (fst (fst (ht.2 u hu.1)))), fun ⟨u, hu⟩ t ht =>
-    least (legal_early _ _ _ _ _ ht.1).1 ⟨(legal_early _ _ _ _ _ hu.1).1, hu.2⟩ (fst (ht.2 u hu.1))⟩
+  exact fun ⟨u, hu⟩ t ht => least ht.1 hu (fst (fst (fst (ht.2 u hu.1))))
 
 end NormalForm

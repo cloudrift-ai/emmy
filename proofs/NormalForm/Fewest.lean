@@ -5,12 +5,11 @@ import NormalForm.Axes
 import NormalForm.ShareLevels
 
 /-!
-# The loop tree of a kernel with the fewest loops
+# The loop trees of a kernel, and how many loops each has
 
-`ShareLevels` takes the order of the loops in a nest as given. Here it is chosen, for all nests at once, so that the kernel
-has the fewest loops. Two loops with the same ends may be one, whether an index ties them or not. Where several trees have
-the fewest, the one that keeps most of the tied loops together is picked, and then the one whose loops stand most in the
-order of their places. `Axes` is the case where only tied loops have the same ends.
+`ShareLevels` takes the order of the loops in a nest as given. Here any order is taken, for all nests at once, and the loops
+of the tree are counted. Two loops with the same ends may be one, whether an index ties them or not. `Axes` is the case where
+only tied loops have the same ends. `FewestOverAll` has the pick.
 
 A loop is named by its axis, as in `Axes`, so tied loops have one name. No loop is cut to fit another nest.
 -/
@@ -50,27 +49,7 @@ noncomputable def size (t : LoopTree α ν) : ℕ := (places ((K.written t.1).pa
 /-- How many it would have if only tied loops were shared. -/
 noncomputable def tiedSize (t : LoopTree α ν) : ℕ := (places (Nests.path ⟨t.1, K.loads t.1⟩ t.2)).ncard
 
-/-- What is compared: the loops, then the loops if only tied ones were shared, then the orders themselves, nest by nest. -/
-noncomputable def rank (t : LoopTree α ν) : ℕ ×ₗ ℕ ×ₗ Lex (ν → List α) := toLex (K.size t, toLex (K.tiedSize t, toLex t.1))
-
-/-- **The pick:** the least of all loop trees. -/
-def Pick [LinearOrder α] [LinearOrder ν] (t : LoopTree α ν) : Prop := K.IsTree t ∧ ∀ u, K.IsTree u → K.rank t ≤ K.rank u
-
 end LoopSets
-
-/-! ## What is proved -/
-
-namespace Statement
-
-/-- **One pick,** for exactly the kernels that some order of the loops can write. It reads the nests by what they store, and
-not in which order the statements are listed. -/
-def fewest_one : Prop :=
-  ∀ (α ρ ν : Type) [LinearOrder α] [LinearOrder ν] [Finite ν] (K : LoopSets α ρ ν),
-    (∃ order, Orders K.loops order ∧ ∃ place, (K.written order).Written place) ↔ ∃! t, K.Pick t
-
-end Statement
-
-/-! ## The proofs -/
 
 theorem places_finite [Finite ν] (keys : ν → List β) : (places keys).Finite :=
   (Set.finite_iUnion fun a => (keys a).inits.finite_toSet).subset fun _ ⟨_, a, h⟩ => Set.mem_iUnion.2 ⟨a, (List.mem_inits ..).2 h⟩
@@ -83,17 +62,6 @@ theorem Orders.listed {loops : ν → Finset α} {o : ν → List α} (h : Order
 
 theorem orders_finite [Finite ν] (loops : ν → Finset α) : {order | Orders loops order}.Finite :=
   (Set.Finite.pi' fun a => List.finite_toSet ((loops a).toList.permutations)).subset fun _ h a => List.mem_permutations.2 (h.listed a)
-
-theorem fewest_one : Statement.fewest_one := fun α ρ ν _ _ _ K => by
-  have one {t u : LoopTree α ν} (ht : K.IsTree t) (hu : K.IsTree u) (e : t.1 = u.1) : t = u :=
-    Prod.ext e (((levels_by_depth ρ ν _).1 ⟨t.2, fun d => (ht.2 d).1⟩).unique ht.2 (e ▸ hu.2))
-  have fin : {t | K.IsTree t}.Finite := Set.Finite.of_finite_image ((orders_finite K.loops).subset (Set.image_subset_iff.2 fun _ ht => ht.1))
-    fun t ht u hu e => one ht hu e
-  refine ⟨fun ⟨order, ho, place⟩ => ?_, fun ⟨t, ht, _⟩ => ⟨t.1, ht.1.1, t.2, fun d => (ht.1.2 d).1⟩⟩
-  obtain ⟨level, hl, _⟩ := (levels_by_depth ρ ν _).1 place
-  obtain ⟨t, ht, least⟩ := Set.exists_min_image _ K.rank fin ⟨(order, level), ho, hl⟩
-  refine ⟨t, ⟨ht, least⟩, fun u hu => one hu.1 ht ?_⟩
-  exact congrArg (fun r => ofLex (ofLex (ofLex r).2).2) ((hu.2 t ht).antisymm (least u hu.1))
 
 theorem places_map {γ : Type} {f : β → γ} (hf : f.Injective) (keys : ν → List β) :
     (places fun a => (keys a).map f).ncard = (places keys).ncard := by

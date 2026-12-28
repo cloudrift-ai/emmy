@@ -4,9 +4,9 @@ import NormalForm.Fewest
 /-!
 # The loop tree with the fewest loops, over every legal order of the nests
 
-`Fewest` places each nest as early as the level rule does. Here a nest may stand later where that saves a loop. The
-fewest loops come first. Then comes what `Fewest` compares next: the loops if only tied ones were shared, and the least
-order of the loops. Last, each nest stands as early as it may.
+The level rule places each nest as early as it can. Here a nest may stand later where that saves a loop. The fewest loops
+come first, then the loops if only tied ones were shared, then the least order of the loops, by their places. Last, each
+nest stands as early as it may.
 
 The order of two nests is no part of the meaning. The only duty is that each load finds its cell stored. A load of what
 came in, where the kernel stores that cell later, is given with the two nests exchanged: the store has to find it done.
@@ -63,10 +63,9 @@ def legal_early : Prop :=
   ∀ (α ρ ν : Type) [LinearOrder α] [LinearOrder ν] [Finite ν] (K : LoopSets α ρ ν) (t : LoopTree α ν), K.IsTree t →
     K.IsLegal t ∧ ∀ place, K.IsLegal (t.1, place) → toLex (fun d => toLex (t.2 d)) ≤ toLex fun d => toLex (place d)
 
-/-- **The pick is that of `Fewest` exactly when it stands by the level rule.** Where no later place saves a loop it always does. -/
+/-- **Where no later place saves a loop, the pick stands by the level rule.** -/
 def legal_agrees : Prop :=
-  ∀ (α ρ ν : Type) [LinearOrder α] [LinearOrder ν] [Finite ν] (K : LoopSets α ρ ν),
-    (∀ t, K.Best t → (K.Pick t ↔ K.IsTree t)) ∧ (K.NoGain → ∀ t, K.Best t ↔ K.Pick t)
+  ∀ (α ρ ν : Type) [LinearOrder α] [LinearOrder ν] [Finite ν] (K : LoopSets α ρ ν), K.NoGain → ∀ t, K.Best t → K.IsTree t
 
 /-- **The places follow from who shares.** In the pick, the places at each depth are the least that the loads allow and that keep
 together what shares a loop there. So a nest is late only to share, and a search tries which nests share, and no places. -/
@@ -235,22 +234,13 @@ theorem legal_one : Statement.legal_one := fun _ _ _ _ _ _ K => one_least K K.co
   fun _ _ _ le => Prod.Lex.toLex_le_toLex.2 ((Prod.Lex.toLex_le_toLex.1 le).imp (fun lt => Prod.Lex.toLex_lt_toLex.2 (.inl lt))
     fun ⟨e, le⟩ => ⟨congrArg (fun n => toLex (n, _)) e, le⟩)
 
-theorem legal_agrees : Statement.legal_agrees := fun α ρ ν _ _ _ K => by
+theorem legal_agrees : Statement.legal_agrees := fun α ρ ν _ _ _ K gain t ht => by
   have first := legal_early α ρ ν K
-  have fewer t (ht : K.Best t) (tree : K.IsTree t) : K.Pick t := ⟨tree, fun u hu => by
-    have := (Prod.Lex.toLex_le_toLex.1 (ht.2 u (first u hu).1)).elim le_of_lt (·.1.le)
-    simp only [LoopSets.rank, LoopSets.few, Prod.Lex.toLex_le_toLex, Prod.Lex.toLex_lt_toLex, EmbeddingLike.apply_eq_iff_eq, Prod.mk.injEq] at this ⊢
-    tauto⟩
-  refine ⟨fun t ht => ⟨(·.1), fewer t ht⟩, fun gain => ?_⟩
-  have by_rule t (ht : K.Best t) : K.Pick t := fewer t ht (by
-    obtain ⟨level, rule, _⟩ := (levels_by_depth ρ ν _).1 ⟨t.2, ht.1.2⟩
-    have tree : K.IsTree (t.1, level) := ⟨ht.1.1, rule⟩
-    have le : K.cost (t.1, level) ≤ K.cost t := Prod.Lex.toLex_mono
-      ⟨Prod.Lex.toLex_mono ⟨gain _ t tree ht.1 rfl, le_rfl⟩, (first _ tree).2 t.2 ht.1⟩
-    exact ⟨ht.1.1, (congrArg (fun r => (ofLex r).2) (le.antisymm (ht.2 _ (first _ tree).1)) : level = t.2) ▸ rule⟩)
-  refine fun t => ⟨by_rule t, fun h => ?_⟩
-  obtain ⟨u, hu, _⟩ := (legal_one α ρ ν K).1 ⟨t, (first t h.1).1⟩
-  exact ((fewest_one α ρ ν K).1 ⟨t.1, h.1.1, t.2, fun d => (h.1.2 d).1⟩).unique (by_rule u hu) h ▸ hu
+  obtain ⟨level, rule, _⟩ := (levels_by_depth ρ ν _).1 ⟨t.2, ht.1.2⟩
+  have tree : K.IsTree (t.1, level) := ⟨ht.1.1, rule⟩
+  have le : K.cost (t.1, level) ≤ K.cost t := Prod.Lex.toLex_mono
+    ⟨Prod.Lex.toLex_mono ⟨gain _ t tree ht.1 rfl, le_rfl⟩, (first _ tree).2 t.2 ht.1⟩
+  exact ⟨ht.1.1, (congrArg (fun r => (ofLex r).2) (le.antisymm (ht.2 _ (first _ tree).1)) : level = t.2) ▸ rule⟩
 
 theorem legal_swap : Statement.legal_swap := fun α ρ ν _ _ _ K x y => by
   intro swap both ends loads t ht lt a first sub

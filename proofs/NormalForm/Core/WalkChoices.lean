@@ -9,7 +9,7 @@ that is there. New is what such a node says in a run, and the step that writes a
 -/
 
 namespace NormalForm.Core.Walk
-open Hash (Model Compare Run)
+open Hash (Model Compare Run seeded)
 
 /-! ### What a graph with choices says -/
 
@@ -33,61 +33,6 @@ def pair {V : Type} [AddCommGroup V] [Module ℚ V] (R : Run V) : Model (V × �
 section
 variable {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) (ask : Bool → Compare → V → V → Bool) (trips : Text → Point → List Point)
 
-/-- An operation, or one of the two arms. -/
-def take (op : Op) (c : ℚ) (l : List (List V)) : V := match op, l.map List.sum with
-  | .choose w is, [x, y, a, b] => if ask w is x y then a else b
-  | _, _ => combine A op c l
-/-- `values`, with each test answered where it is met. -/
-def gives : Node → Point → List V
-  | .cell b p, x => [A.load ⟨b, p.at x⟩]
-  | .apply op c l, x => [take A ask op c (l.map (gives · x))]
-  | .many q r s, x => (trips r x).flatMap fun y => (gives s y).map (q • ·)
-/-- The value of a node that has one. -/
-def val (s : Node) (x : Point) : V := (gives A ask trips s x).sum
-
-variable {A ask trips} in
-private theorem gives_one (here : ∀ x, trips .here x = [x]) : ∀ s : Node, s.single → ∀ x, gives A ask trips s x = [val A ask trips s x]
-  | .cell .., _, _ | .apply .., _, _ => by simp [gives, val]
-  | .many q r s, h, x => by
-    simp only [Node.single, Bool.and_eq_true, decide_eq_true_eq] at h
-    rw [val, gives, h.1, here, List.flatMap_singleton, gives_one here s h.2]; simp
-private theorem take_congr (op : Op) (c : ℚ) {l m : List (List V)} (h : List.Forall₂ List.Perm l m) :
-    take A ask op c l = take A ask op c m := by
-  have : l.map List.sum = m.map List.sum := by induction h with | nil => rfl | cons h _ ih => simp [h.sum_eq, ih]
-  unfold take; rw [this, combine_congr A op c h]
-
-/-- **Alike graphs with choices say the same,** whatever answers the tests. -/
-theorem alike_gives (here : ∀ x, trips .here x = [x]) {g : Buffer → Buffer} {r : ℚ} {s t : Node} (h : Alike g r s t) :
-    ∀ x, (gives (named A g) ask trips s x).Perm ((gives A ask trips t x).map (r • ·)) := by
-  induction h with
-  | cell b p => intro x; simp [gives, named]
-  | @many q p u R s t ne _ ih =>
-    intro x
-    simp only [gives, List.map_flatMap, List.map_map]
-    refine List.Perm.flatMap_left _ fun y _ => ((ih y).map _).trans (.of_eq ?_)
-    rw [List.map_map]; refine List.map_congr_left fun v _ => ?_
-    simp only [Function.comp, smul_smul]; rw [div_mul_cancel₀ _ ne]
-  | @apply op c d r k l al fit order ih =>
-    intro x
-    simp only [gives, List.map_cons, List.map_nil, List.map_map]
-    refine .of_eq (congrArg (fun v => [v]) ?_)
-    have left (l) : take (named A g) ask op c l = take A ask op c l := by cases op <;> simp only [take] <;> (try split) <;> rfl
-    rw [left]
-    by_cases st : ∃ w is, op = .choose w is
-    · obtain ⟨w, is, rfl⟩ := st
-      simp only [Op.free, Bool.false_eq_true, ite_false] at order; subst order
-      simp only [ratio] at fit; split at fit <;> cases fit
-      rename_i h; rw [one_smul, h.1, List.map_map]
-      refine take_congr A ask _ d (List.forall₂_map_left_iff.2 (List.forall₂_map_right_iff.2 (List.forall₂_same.2 fun t ht => ?_)))
-      simpa [h.2 t ht] using ih t ht x
-    · have plain (c) (l : List (List V)) : take A ask op c l = combine A op c l := by
-        unfold take; split <;> [exact absurd ⟨_, _, rfl⟩ st; rfl]
-      have right : combine A op d (l.map (gives A ask trips · x)) = combine A op d (k.map fun t => gives A ask trips t.2.2 x) := by
-        split at order
-        · next free => exact (combine_free A free d (by simpa [Function.comp_def] using order.map (gives A ask trips · x))).symm
-        · rw [← order, List.map_map]; rfl
-      rw [plain, plain, right]
-      exact combine_alike A k _ _ (fun t _ e => by simp [gives_one here _ e]) (fun t ht => ih t ht x) fit
 end
 
 section
@@ -95,7 +40,7 @@ variable {V : Type} [AddCommGroup V] [Module ℚ V] (R : Run V) (trips : Text �
 
 /-- The run in which a buffer is loaded under its new name. -/
 def renamedRun (g : Buffer → Buffer) : Run V :=
-  { R with hashes := named R.hashes g, whole := fun c => R.whole ⟨g c.buffer, c.place⟩ }
+  { R with hashes := seeded R.hashes g, whole := fun c => R.whole ⟨g c.buffer, c.place⟩ }
 
 /-- **A match of two graphs with choices is right in every run.** Each run is a possible row (`one_row`). With symbols for the hashes, one
 hash is one computation, so the two are equal in every such row. And a choice in a graph says what `Gated.choose` says. -/

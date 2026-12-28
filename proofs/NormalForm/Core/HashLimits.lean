@@ -16,16 +16,8 @@ open NormalForm.Terms (Meaning)
 /-- A term whose loads have indices of one variable: a trip of a loop, or a size. -/
 abbrev Along := Expr (Buffer × List Formula)
 def cellOf (x : ℕ) (l : Buffer × List Formula) : Cell := ⟨l.1, l.2.map (·.eval x)⟩
-def map {α β : Type} (f : α → β) : Expr α → Expr β
-  | .lit q => .lit q
-  | .leaf a => .leaf (f a)
-  | .add x y => .add (map f x) (map f y)
-  | .sub x y => .sub (map f x) (map f y)
-  | .neg x => .neg (map f x)
-  | .mul x y => .mul (map f x) (map f y)
-  | .max x y => .max (map f x) (map f y)
-  | .div x y => .div (map f x) (map f y)
-  | .call g x => .call g (map f x)
+/-- Another name for each leaf. -/
+abbrev map {α β : Type} (f : α → β) : Expr α → Expr β := fill fun a => .leaf (f a)
 def leaves {α : Type} : Expr α → List α
   | .lit _ => []
   | .leaf a => [a]
@@ -36,14 +28,14 @@ def tie (a b : Formula) : Test := .and (.le a b) (.le b a)
 
 private theorem map_map {α β γ : Type} (f : β → γ) (g : α → β) (h : α → γ) (t : Expr α)
     (same : ∀ a ∈ leaves t, f (g a) = h a) : map f (map g t) = map h t := by
-  induction t <;> simp_all [map, leaves]
+  induction t <;> simp_all [map, fill, leaves]
 
 /-- Equal terms stay equal when their cells are put in the place of others. -/
-private theorem equal_map {s t : Term} (f : Cell → Cell) (h : Equal s t) : Equal (map f s) (map f t) := by
+theorem equal_map {s t : Term} (f : Cell → Cell) (h : Equal s t) : Equal (map f s) (map f t) := by
   let A : Model Meaning := { symbols with load := fun c => .mk (.leaf (f c)) }
   have self (t : Term) : A.hash t = symbols.hash (map f t) := by
     unfold Model.hash
-    induction t <;> simp_all [map, Model.eval, A]; rfl
+    induction t <;> simp_all [map, fill, Model.eval, A]; rfl
   exact (symbols_exact _ _).1 (by rw [← self, ← self]; exact A.one_hash h)
 
 /-- **Where the number of operands is fixed, a bound can be read off the numbers.** Take a threshold and a period that serve
@@ -226,8 +218,8 @@ private theorem cellAt_renamed (inj : g.Injective) (l : List (Buffer × List ℕ
   cases i.mapM (Index.eval at_) <;> cases l.lookup b <;> try rfl
   simp only [Option.bind_eq_bind, Option.bind_some]; split <;> rfl
 
-/-- The model whose load of a cell is that of the renamed one. -/
-private def seeded (g : Buffer → Buffer) : Model V := { A with load := fun c => A.load ⟨g c.buffer, c.place⟩ }
+/-- The model in which a buffer is loaded under its new name. -/
+def seeded (g : Buffer → Buffer) : Model V := { A with load := fun c => A.load ⟨g c.buffer, c.place⟩ }
 private def moved (g : Buffer → Buffer) (l : List (Cell × V)) : List (Cell × V) := l.map fun e => (⟨g e.1.buffer, e.1.place⟩, e.2)
 private theorem expr_seeded (at_ : List (Name × ℤ)) (held : List (Model.Slot V)) (e : Expr Name) :
     (seeded A g).expr at_ held e = A.expr at_ held e := by

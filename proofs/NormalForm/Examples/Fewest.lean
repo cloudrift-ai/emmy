@@ -42,7 +42,7 @@ def allOrders (buffers : String) (nests : List Stored) : List Stored × List (Li
     orders (((l.toList.zip on).mergeSort fun x y => place x.2 ≤ place y.2).map (·.1))
   (nests, each.reverse.sections.map (·.reverse))
 
-/-- The pick, by trying every order of every nest: its loops, those if only tied ones were shared, in how many ways both are as
+/-- The best tree by the level rule, by trying every order of every nest: its loops, those if only tied ones were shared, in how many ways both are as
 few, and each nest from the outermost loop. No theorem reads this. -/
 def picked (buffers : String) (nests : List Stored) : ℕ × ℕ × ℕ × List String :=
   let (nests, all) := allOrders buffers nests
@@ -109,20 +109,20 @@ def free (nests : List String) : ℕ × ℕ × ℕ × List String :=
 /-! ### Over all legal orders of the nests. Beside each nest are its places, from the outermost body inwards -/
 
 -- **A later place saves a loop.** `T` is a total of 8, `B` over 16 loads it, and `C` over 16 loads nothing. By the level rule `C`
--- stands first and alone. The first `#guard` is the pick of `Fewest`, here and below.
+-- stands first and alone. The first line of each `#guard` is the best tree by the level rule, here and below.
 #guard let nests := [("T", "", "a", []), ("B", "h", "", [("T", "")]), ("C", "h", "", [])]
   picked "T B C" nests = (3, 3, 1, ["a", "h", "h"]) ∧
     overAll "T B C" nests = (2, 3, [("a", [0, 0]), ("h", [1, 0]), ("h", [1, 0])])
 -- `S[i, j] = X[i, j]`, `T[i, j] = S[3 - i, j]`: `j` goes outside, and the two share it.
 #guard let nests := [("S", "ij", "", [("X", "ij")]), ("T", "ij", "", [("S", "-j")])]
   picked "X S T" nests = (3, 3, 1, ["ji", "ji"]) ∧ overAll "X S T" nests = (3, 3, [("ji", [0, 0, 0]), ("ji", [0, 1, 0])])
--- `U[a]`, `S[h, a] = U[a]`, `T[h, a] = S[h, 7 - a]`: `S` can share `a` with `U`, or `h` with `T`. The least order says `h`, as in
--- `Fewest`. The earliest places would say `a`.
+-- `U[a]`, `S[h, a] = U[a]`, `T[h, a] = S[h, 7 - a]`: `S` can share `a` with `U`, or `h` with `T`. The least order says `h`, as by
+-- the level rule. The earliest places would say `a`.
 #guard let nests := [("S", "ha", "", [("U", "a")]), ("T", "ha", "", [("S", "h-")]), ("U", "a", "", [])]
   picked "S T U" nests = (4, 4, 3, ["ha", "ha", "a"]) ∧
     overAll "S T U" nests = (4, 4, [("ha", [1, 0, 0]), ("ha", [1, 1, 0]), ("a", [0, 0])])
 -- **Another tree with as many loops.** To the first kernel add `D[m]`, and let `C` be over `h` and `m`. `C` can share `m` with `D`, as
--- in `Fewest`, or behind `T` it can share `h` with `B`. The least order says `h`.
+-- by the level rule, or behind `T` it can share `h` with `B`. The least order says `h`.
 #guard let nests := [("T", "", "a", []), ("B", "h", "", [("T", "")]), ("C", "hm", "", []), ("D", "m", "", [])]
   picked "T B C D" nests = (4, 5, 1, ["a", "h", "mh", "m"]) ∧
     overAll "T B C D" nests = (4, 5, [("a", [0, 0]), ("h", [1, 0]), ("hm", [1, 0, 0]), ("m", [0, 0])])
