@@ -17,7 +17,7 @@ use crate::convert::{
     IntoPyErr, PyField, Slots, cached, dtype_to_py, located, name_from_py, slots,
     statement_from_py, str_tuple, translate,
 };
-use crate::expression::renames_from_py;
+use crate::expression::{PyExpression, renames_from_py};
 use crate::statement::{PyStatement, statement_type_of, statements_from_py, wrap_statement};
 
 /// The wrappers a body's statements hand back, so a statement read twice is one object however many wrappers the body
@@ -1130,6 +1130,33 @@ pub fn loops_in_their_digits<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'p
     }
 }
 
+/// What a step does with the state it carries (`emmy_ir::normalize::state_step`): the cells it changes, each as the test
+/// that holds there, the tests that fail there and the name of the value stored, and the names of the loads of the state
+/// that find its seed. Raises `NotTold` where the kernel does not say.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+pub fn state_step<'py>(
+    body: &Bound<'py, PyAny>,
+    state: &str,
+) -> PyResult<(
+    Vec<(Bound<'py, PyAny>, Vec<Bound<'py, PyAny>>, String)>,
+    Vec<String>,
+)> {
+    let py = body.py();
+    let found = emmy_ir::normalize::state_step(&PyBody::from_iterable(body)?, state.into()).py()?;
+    let changed = (found.changed.iter())
+        .map(|each| {
+            let failed = each.failed.iter().map(|test| PyExpression::wrap(py, test));
+            Ok((
+                PyExpression::wrap(py, &each.test)?,
+                failed.collect::<PyResult<_>>()?,
+                each.value.to_string(),
+            ))
+        })
+        .collect::<PyResult<_>>()?;
+    Ok((changed, found.seeded.iter().map(Name::to_string).collect()))
+}
+
 /// The nests of a kernel's stores, read off what it stores (`emmy_ir::normalize::nests_of_stores`), as text: one
 /// line a nest and one a store that is not read. `joined` says whether stores of one kind in a row are one nest.
 #[pyfunction]
@@ -1344,6 +1371,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(steps_written_out, m)?)?;
     m.add_function(wrap_pyfunction!(stored_values_in_place, m)?)?;
     m.add_function(wrap_pyfunction!(loops_in_their_digits, m)?)?;
+    m.add_function(wrap_pyfunction!(state_step, m)?)?;
     m.add_function(wrap_pyfunction!(nests_of_stores, m)?)?;
     m.add_function(wrap_pyfunction!(names_of_values, m)?)?;
     m.add_function(wrap_pyfunction!(loops_of_stores, m)?)?;

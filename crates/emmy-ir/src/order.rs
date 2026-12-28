@@ -425,7 +425,7 @@ fn may_store_one_cell(one: &Arc<Statement>, other: &Arc<Statement>, buffer: Name
         };
         let both = |held, next| Expression::binary(Operation::LogicalAnd, held, next);
         let same = cell.iter().zip(&at).map(alike).chain(held).reduce(both);
-        same.is_none_or(|same| presburger::somewhere(&same, &ctx) != Some(false))
+        same.is_none_or(|same| presburger::somewhere(&same, &[], &ctx) != Some(false))
     };
     ours.iter()
         .any(|ours| theirs.iter().any(|theirs| meet(ours, theirs)))

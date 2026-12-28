@@ -641,10 +641,10 @@ pub fn decided_where(test: &Expression, failed: &[Expression], ctx: &SimplifyCtx
     }
 }
 
-/// Whether `test` holds at some point `ctx` allows: `Some(false)` where it holds at none, `Some(true)` where a point
-/// is known, and `None` where what it reads of whole-number sums does not tell.
-pub fn somewhere(test: &Expression, ctx: &SimplifyCtx) -> Option<bool> {
-    told(test, &[], ctx).somewhere
+/// Whether `test` holds at some point `ctx` allows where every test of `failed` fails: `Some(false)` where it holds at
+/// none, `Some(true)` where a point is known, and `None` where what it reads of whole-number sums does not tell.
+pub fn somewhere(test: &Expression, failed: &[Expression], ctx: &SimplifyCtx) -> Option<bool> {
+    told(test, failed, ctx).somewhere
 }
 
 /// Whether no whole numbers make every sum of `nought` nought and every sum of `least` at least nought: the points
@@ -728,7 +728,7 @@ mod tests {
             ("t != i && t == i + 1", Some(false)),
         ];
         for (test, told) in rows {
-            assert_eq!(somewhere(&parse(test).unwrap(), &ctx), *told, "{test}");
+            assert_eq!(somewhere(&parse(test).unwrap(), &[], &ctx), *told, "{test}");
         }
         // A branch is read where the tests ahead of it failed.
         let rows: &[(&str, &[&str], Option<bool>)] = &[
@@ -783,7 +783,7 @@ mod tests {
             ),
         ];
         for (test, told) in rows {
-            assert_eq!(somewhere(&parse(test).unwrap(), &ctx), *told, "{test}");
+            assert_eq!(somewhere(&parse(test).unwrap(), &[], &ctx), *told, "{test}");
         }
     }
 
@@ -957,7 +957,7 @@ mod tests {
                 .collect();
             assert_eq!(decided(&test, &ctx), listed(&held), "{text}");
             assert_eq!(
-                somewhere(&test, &ctx),
+                somewhere(&test, &[], &ctx),
                 Some(held.contains(&true)),
                 "somewhere {text}"
             );

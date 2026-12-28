@@ -74,6 +74,7 @@ fn emmy_ir_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     lambda::register(m)?;
     fold::register(m)?;
     ptx::register(m)?;
+    m.add("NotTold", m.py().get_type::<convert::NotTold>())?;
     elementwise_tables(m)?;
     Ok(())
 }

@@ -462,6 +462,19 @@ ask about the buffer, the term or a formula, or they already ask the range or th
 step 3. Row 74 should ask whether a store fills a cell once, which the nest of the store says. It is a small fix by
 itself.
 
+## Step 1, done 2026-12-27
+
+- `state_step` (`normalize/states.rs`) says which cells a step changes and which loads of the state still find its
+  seed. `NotTold` names a question it cannot answer. Rows 1, 2, 5 and 6 ask it, or ask the polyhedron of the whole test.
+- The 7 red tests of `test_compose_walk` pass. All three things that had to hold did: the decision says "kept" for the
+  middle branch, the coefficients find the seed, and the test's pins still name their seams.
+- A pin that asks for a split the step does not allow raises the reason. Without a pin the reason goes to the debug log.
+- Smaller than designed. There is no `Description` object and no field for the distance back, the type or the steps
+  read: no pass of this step asks for them. Step 2 adds what it asks for.
+- Not moved: rows 3 and 4 (the sum, with step 3), 7 and 8 (one outermost loop, a seed that is a number). They match as
+  before. `seeds.rs` keeps its two branches, since a change there changes the form.
+- No form, identity or corpus case moved in the tests run. The whole suite was not run.
+
 ## Go or no-go
 
 **Go for steps 1 to 4.** The state is asked for by the most means, it misses silently, it holds the open fault, and it

@@ -36,14 +36,19 @@ pub enum Error {
     NotImplemented(String),
     /// An expression nested past what the compiler walks: the Python side raises `RecursionError`.
     Recursion(String),
+    /// A question about a kernel that its reader cannot answer, named: neither a yes nor a no. The Python side raises
+    /// `NotTold`.
+    NotTold(String),
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::Value(m) | Error::Type(m) | Error::NotImplemented(m) | Error::Recursion(m) => {
-                f.write_str(m)
-            }
+            Error::Value(m)
+            | Error::Type(m)
+            | Error::NotImplemented(m)
+            | Error::Recursion(m)
+            | Error::NotTold(m) => f.write_str(m),
             Error::Key(m) => write!(f, "{m:?}"),
             Error::ZeroDivision => f.write_str("integer division or modulo by zero"),
         }
