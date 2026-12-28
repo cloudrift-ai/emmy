@@ -797,7 +797,8 @@ whole range, which is whole-number arithmetic.
 trip. It speaks of one index against one index. A trip with several loads is the matter of `Core/Loads`, below. **That the
 method as a whole joins no two kernels is argued, and no theorem says it.** A key made so proposes, and the walk decides.
 
-**The method** has five parts. Without the first, the second, the third or the last, a pair in `Core/StretchesJson` is joined.
+**The method** has seven parts. Without the first, the second, the third, the sixth or the last, a pair in
+`Core/StretchesJson` is joined.
 
 1. **What is not a sum is a test:** a comparison, a choice, a `min` or `max`, a quotient and a remainder, and an inner range
    that can be empty. That holds in an index too. `X[a % 7]` is cut where `a // 7` changes.
@@ -812,16 +813,22 @@ method as a whole joins no two kernels is argued, and no theorem says it.** A ke
    and a turned loop keeps its key.
 4. **A stretch of up to 8 trips runs whole.** With the third part this keeps no pair here apart. It is cheap, and a loop
    that runs whole need not be refused.
-5. **Some loops are refused,** as the next sentence says.
+5. **Each summand is folded by itself,** and its literal factor stands ahead of the fold. A sum has no order, so the sum of
+   `X[a] + Y[a]` is two sums (`summands_add`). What is sampled is then one product. It brings back three matches:
+   `X[a] + Y[a]` and `X[a] + Y[79 - a]`, two loads in one loop and in two, and `2 * X[a]` and the loop twice.
+6. **How many trips are kept is chosen from the summand,** and the number is in the key: one more than its loads of one
+   buffer and the degree of its number in the trip, and never fewer than four (`Core/KeptTrips`).
+7. **Some loops are refused,** as the next sentence says.
 
 **The refusal.** Refuse a loop that is not run whole unless, on each stretch, every index and every end of a loop inside is a
-sum of whole multiples of the loops, no test reads two loops, the trip is not a number in the value (`a * a * X[0]`), and no
-buffer is loaded more than three times at places that move by different steps.
+sum of whole multiples of the loops, no test reads two loops, and the trip is a number in a product alone, with no loop inside.
 
 - *A test on two loops,* as `b < a - 30`: the trip of `a` where the cut of `b` comes into its range is in the middle of `a`,
   and no test on `a` alone shows it. A way out, argued and right on the three pairs here: two trips of the outer loop are in
   one stretch only where the tests answer alike at every trip of the loop inside.
-- *The trip as a number:* `a * (a - 1) * (a - 10) * (a - 11)` is 0 at the four kept trips of 12.
+- *The trip as a number:* `a * (a - 1) * (a - 10) * (a - 11)` is 0 at the trips 0, 1, 10 and 11 of 12. Times one load it has
+  degree 4, so six trips are kept, and trip 2 shows it. In a sum under a product, `(a * X[0] + X[a]) * X[1]`, no theorem
+  counts it.
 - *Loads are counted at every call.* A subroutine that loads `X[i]` and is called at `10 * a` and at `10 * a + 1` is two
   loads. The compiler visited it once and saw one.
 
@@ -829,33 +836,38 @@ buffer is loaded more than three times at places that move by different steps.
 kernels can be paired in another way. With the third part a trip is compared with the same trip.
 
 - *More kept trips than loads* tell the loads (`more_trips_than_loads`). Four trips tell three.
+- *With a number that depends on the trip,* its degree is added (`trips_tell`). The number is nothing at no more trips than its
+  degree, and at the others the loads show. `kept_key` puts the number of kept trips in the key, by `one_key`.
 - *An operation on operations,* as `(X[i] + X[j]) * (X[k] + X[l])`, is told by more trips than the loads of all of it
   (`nested_told`). Deeper nesting is **argued:** it is `operands_told` once more for each level.
 - *Loads that all move by one step* are told by two trips, however many they are (`one_step_told`). That loads which stand
-  still beside them do no harm is **argued**. In every kernel of the RTX 5090 golden that the count of loads alone kept out,
-  the loads move by one step.
-- *Six loads that move by different steps* are too many. Over 9 trips a pair agrees at all four kept trips.
+  still beside them do no harm is **argued**, and is not used: the count is then of all the loads. In every kernel of the RTX
+  5090 golden that the count of loads alone kept out, the loads move by one step.
+- *Six loads that move by different steps* ask for seven trips. Over 9 trips a pair agrees at the first two and the last two.
 - *A count for each operation, and not for the whole body,* would refuse less. No pair is known that breaks it, and it is
   not proved. So the count is over the body.
 - *A loop inside that keeps its own trips* counts its loads twice, since it can be turned. That is **argued**.
 
 **A store** is cut in the same way, where each test reads one loop and each loop is one coordinate. The pieces are then
-boxes, and of each the first two and the last two cells along each coordinate are kept (`kept_main`). It needs no count,
-since each cell is hashed with its place. A test on a loop that is one digit of a coordinate is refused.
+boxes, and of each the cells at both ends of every coordinate are kept: the first two and the last two (`kept_main`), or more
+where the sixth part asks for them. It needs no count, since each cell is hashed with its place. A test on a loop that is one digit of a coordinate is refused.
 
 **What it loses.** A cut reads the tests, and not the table alone, so `no_order` does not cover it. A test that changes
 nothing, as `a < 18 ? X[a] : X[a]`, still cuts and gives a second key. A loop, and the same loop cut in two at its test,
-have one key. The places lose a match too: `X[a] + Y[a]` and `X[a] + Y[79 - a]` over 80 trips are one kernel, and get two
-keys.
+have one key.
 
 **The pairs are a file,** [`stretches.json`](stretches.json), as bodies of the compiler. Lean writes it, and the build
-fails where the two differ (`Core/OpsFile`). It has 28 pairs, and Lean computes all of them: what a pair is from every trip,
+fails where the two differ (`Core/OpsFile`). It has 30 pairs, and Lean computes all of them: what a pair is from every trip,
 and its keys by the method.
 
 - `two_keys`: 15 pairs of two kernels.
-- `two_keys_or_refused`: 7 pairs of two kernels with a loop that the method refuses.
-- `one_key`: 4 pairs of one kernel.
-- `one_kernel_two_keys`: 2 pairs, matches that are lost and allowed.
+- `two_keys_or_refused`: 7 pairs of two kernels. The method refuses a loop in three of them. It tells the other four apart by
+  the trips that it chooses. A method that always keeps four joins some of them, and may refuse a loop instead.
+- `one_key`: 7 pairs of one kernel. The last three ask for one fold for each summand.
+- `one_kernel_two_keys`: 1 pair, a match that is lost and allowed.
+
+*Before the keys of a program are compared with these,* the program has to fold each summand by itself, as the fifth part
+says. The compiler's fingerprint does not do so yet.
 
 The first two and the last two trips of every loop join all 22 pairs of two kernels.
 
@@ -2432,6 +2444,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashNests`, `Core/HashNestsExamples` | A fingerprint of a few cells of a store and a few trips of a sum, and kernels with one | `Core/HashNests` |
 | `Core/HashTests`, `Core/HashTestsExamples` | Runs of kernels with tests on loaded values, and an index as a line in a named size | `Core/HashTests` |
 | `Core/Loads` | How many kept trips tell the loads of one buffer apart | The same file |
+| `Core/KeptTrips` | How many trips to keep, chosen from the loads and the degree of a product | The same file |
 | `Core/TestSets` | When a key of a few values tells two functions apart, for any function | The same file |
 | `Core/Steps` | Steps on the loops of a kernel, and what each asks | The same file |
 | `Core/Listed`, `Core/Solve` | The nest that the steps reach, and the one computed from an index | The same files |

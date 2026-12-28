@@ -57,7 +57,12 @@ structure Rule where
   (whole : ℕ := 8)
   /-- Two trips are in one stretch only where the tests answer alike all along the loop inside. Without it a test on two loops is refused. -/
   (rows : Bool := false)
-def today : Rule := ⟨false, false, false, false, 4, false⟩
+  /-- Each summand is folded by itself, and its literal factor stands ahead of the fold. -/
+  (summands : Bool := true)
+  /-- The number of kept trips is chosen from the summand (`Body.need`), and is in the key. Without it, it is 4. -/
+  (chosen : Bool := true)
+/-- The first two and the last two trips of every loop. -/
+def today : Rule := ⟨false, false, false, false, 4, false, false, false⟩
 def everyTrip : Rule := { whole := 1000 }
 
 def Body.holds (t : Trip) (equal : Bool) (x y : Num) : Bool := if equal then x.at t = y.at t else x.at t < y.at t
@@ -79,26 +84,25 @@ def Body.value (t : Trip) : Body → Word
 
 def stretches (r : Rule) (answers : ℤ → List ℤ) (start stop : ℤ) : List (List ℤ) :=
   ((List.range (stop - start).toNat).map (start + ·)).splitBy fun s t => !(r.tests || r.bends) || answers s = answers t
-def Rule.keep (r : Rule) (l : List ℤ) : List ℤ := if l.length ≤ r.whole then l else l.take 2 ++ l.drop (l.length - 2)
-def marked (count : ℕ) (v : Word) : Word := word 800 (count :: list v)
-/-- A fold over the kept trips. With places, each trip is hashed with its place from the first trip, and again with its place from the last,
-and the two sums are marked apart. So a trip can only stand for the same trip, or the stretch is turned. Marks are added, so the order of
-the stretches is not read. -/
-def fold (r : Rule) (parts : List (List ℤ)) (value : ℤ → Word) : Word :=
-  let of (l : List ℤ) : Word :=
-    let kept := (r.keep l).map value
-    let placed (l : List Word) := (l.zipIdx.map fun (v, k) => word 801 (k :: list v)).sum
-    let sums := if r.places then [placed kept, placed kept.reverse] else [kept.sum]
-    if l.length ≤ r.whole then kept.sum else if r.counts then (sums.map (marked l.length)).sum else (sums.map (marked 0)).sum
-  let total := (parts.map of).sum
-  if r.counts || parts.all (·.length ≤ r.whole) then total else marked (parts.map List.length).sum total
-/-- **The key of a kernel.** A cell that is stored is mixed with its place, and needs no count. -/
-def key (r : Rule) (K : Written) : Word := (K.loops.map fun l =>
-  let outer := stretches r (fun a => if r.rows then (List.range l.inner).flatMap fun b => l.body.answers r false (a, b) else l.body.answers r true (a, 0)) l.start l.stop
-  let inner a := stretches r (fun b => l.body.answers r false (a, b)) 0 l.inner
-  if K.out.isEmpty then fold r outer fun a => if l.inner ≤ r.whole then ((List.range l.inner).map fun b => l.body.value (a, b)).sum else fold r (inner a) fun b => l.body.value (a, b)
-  else (outer.flatMap r.keep).flatMap (fun a => (inner a).flatMap fun p => (r.keep p).map fun b =>
-    word 600 (K.out.map (fun x => (x.at (a, b) : ℚ)) ++ list (l.body.value (a, b)))) |>.sum).sum
+
+/-- The summands of a value, each with its literal factor. -/
+def Body.summands : Body → List (ℚ × Body)
+  | .add x y => x.summands ++ y.summands
+  | .mul (.lit q) x => x.summands.map fun (p, y) => (q * p, y)
+  | .lit q => [(q, .lit 1)]
+  | x => [(1, x)]
+/-- They add up to the value at every trip. So a sum over the trips is one sum for each of them, times its factor. -/
+theorem Body.summands_add (t : Trip) : ∀ x : Body, (x.summands.map fun p => p.1 • p.2.value t).sum = x.value t := by
+  intro x
+  fun_induction Body.summands x with
+  | case1 x y hx hy => simp [Body.value, hx, hy]
+  | case2 q x hx =>
+    have one : (model).one = (1 : Word) := rfl
+    have out (l : List (ℚ × Body)) : ((l.map fun p => (q * p.1, p.2)).map fun p => p.1 • p.2.value t).sum = q • (l.map fun p => p.1 • p.2.value t).sum := by
+      induction l with | nil => simp | cons p l ih => simp only [List.map_cons, List.sum_cons, ih, smul_add, mul_smul]
+    rw [out, hx, Body.value, Body.value, ← one, (model).times_scale, (model).times_one]
+  | case3 q => simp [Body.value]
+  | case4 x => simp
 
 /-- The loads of a trip, each its buffer and its step to the next trip of the outer loop. A call is counted each time it is made. -/
 def Body.loads : Body → List (ℕ × List ℤ)
@@ -106,23 +110,69 @@ def Body.loads : Body → List (ℕ × List ℤ)
   | .call x => [(0, [x.at (1, 0) - x.at (0, 0)])]
   | .number _ | .lit _ => []
   | .add x y | .mul x y | .choose _ _ _ x y => x.loads ++ y.loads
-/-- More than three loads of one buffer, and those that move do so by different steps. -/
-def Body.scattered (x : Body) : Bool := x.loads.any fun (k, _) =>
-  let steps := (x.loads.filter (·.1 = k)).map (·.2)
-  3 < steps.length && 1 < (steps.filter (·.any (· ≠ 0))).dedup.length
-/-- **Where the method says no:** a test reads two loops, the trip is a number in the value, or a loop loads one buffer more than three
-times at places that move by different steps. (Every index here is a sum on a stretch.) -/
-def Body.refused : Body → Bool
-  | .load _ p => p.any crossed
-  | .call x => crossed x
-  | .number x => x.reads false || x.reads true
+/-- The degree of a whole number in the trip, on a stretch. A quotient is one number there. -/
+def Num.degree : Num → ℕ
+  | .a | .b => 1 | .lit _ | .over .. => 0
+  | .add x y | .sub x y | .min x y | .max x y => Max.max x.degree y.degree | .mul x y => x.degree + y.degree | .rest x _ => x.degree
+def Body.degree : Body → ℕ
+  | .number x => x.degree | .load .. | .call _ | .lit _ => 0
+  | .add x y | .choose _ _ _ x y => Max.max x.degree y.degree | .mul x y => x.degree + y.degree
+/-- **How many trips a summand asks for** (`Core/KeptTrips`): one more than its loads of one buffer and the degree of its number. Where
+all loads of each buffer move by one step, one load counts for all. A loop inside that runs whole has its loads once for each of its
+trips, and one that keeps some can be turned, so it has them twice. -/
+def Body.need (whole inner : ℕ) (x : Body) : ℕ :=
+  let times := if inner ≤ whole then inner else 2
+  let of k := (x.loads.filter (·.1 = k)).map (·.2)
+  let one := x.loads.all fun (k, _) => (of k).dedup.length ≤ 1
+  let most := (x.loads.map fun (k, _) => (of k).length).foldl Max.max 0
+  Max.max 4 ((if one then Min.min most 1 else most * times) + x.degree + 1)
+
+/-- The first and the last trips of a stretch, `n` in all. -/
+def Rule.keep (r : Rule) (l : List ℤ) (n : ℕ := 4) : List ℤ :=
+  if l.length ≤ Max.max r.whole n then l else l.take ((n + 1) / 2) ++ l.drop (l.length - n / 2)
+def marked (count : ℕ) (v : Word) : Word := word 800 (count :: list v)
+/-- A fold over the kept trips. With places, each trip is hashed with its place from the first trip, and again with its place from the last,
+and the two sums are marked apart. So a trip can only stand for the same trip, or the stretch is turned. Marks are added, so the order of
+the stretches is not read. -/
+def fold (r : Rule) (parts : List (List ℤ)) (value : ℤ → Word) (n : ℕ := 4) : Word :=
+  let marked count (v : Word) := if r.chosen then marked count (word 802 (n :: list v)) else marked count v
+  let whole := Max.max r.whole n
+  let of (l : List ℤ) : Word :=
+    let kept := (r.keep l n).map value
+    let placed (l : List Word) := (l.zipIdx.map fun (v, k) => word 801 (k :: list v)).sum
+    let sums := if r.places then [placed kept, placed kept.reverse] else [kept.sum]
+    if l.length ≤ whole then kept.sum else if r.counts then (sums.map (marked l.length)).sum else (sums.map (marked 0)).sum
+  let total := (parts.map of).sum
+  if r.counts || parts.all (·.length ≤ whole) then total else marked (parts.map List.length).sum total
+/-- **The key of a kernel.** A cell that is stored is mixed with its place, and needs no count. -/
+def key (r : Rule) (K : Written) : Word := (K.loops.map fun l =>
+  let outer (x : Body) := stretches r (fun a => if r.rows then (List.range l.inner).flatMap fun b => x.answers r false (a, b) else x.answers r true (a, 0)) l.start l.stop
+  let inner (x : Body) a := stretches r (fun b => x.answers r false (a, b)) 0 l.inner
+  let summed (x : Body) : Word :=
+    let n := if r.chosen then x.need r.whole l.inner else 4
+    fold r (outer x) (n := n) fun a =>
+      if l.inner ≤ r.whole then ((List.range l.inner).map fun b => x.value (a, b)).sum else fold r (inner x a) (n := n) fun b => x.value (a, b)
+  if K.out.isEmpty then ((if r.summands then l.body.summands else [(1, l.body)]).map fun (q, x) => q • summed x).sum
+  else
+    let n := if r.chosen then l.body.need r.whole 1 else 4
+    ((outer l.body).flatMap (r.keep · n)).flatMap (fun a => (inner l.body a).flatMap fun p => (r.keep p n).map fun b =>
+    word 600 (K.out.map (fun x => (x.at (a, b) : ℚ)) ++ list (l.body.value (a, b)))) |>.sum).sum
+
+/-- **Where the method says no:** a test reads two loops, or the trip is a number in a value that is no product, as `(a * X[0] + X[a]) * X[1]`,
+or in one that has a loop inside. (Every index here is a sum on a stretch.) -/
+def Body.crossed : Body → Bool
+  | .load _ p => p.any num
+  | .call x | .number x => num x
   | .lit _ => false
-  | .add x y | .mul x y => x.refused || y.refused
-  | .choose _ x y p q => two [x, y] || p.refused || q.refused
+  | .add x y | .mul x y => x.crossed || y.crossed
+  | .choose _ x y p q => two [x, y] || p.crossed || q.crossed
 where
   two (l : List Num) : Bool := l.any (·.reads false) && l.any (·.reads true)
-  crossed (x : Num) : Bool := match x with | .min .. | .max .. | .over .. | .rest .. => two [x] | _ => false
-def Written.refused (K : Written) : Bool := K.loops.any fun l => l.body.refused || l.body.scattered
+  num (x : Num) : Bool := match x with | .min .. | .max .. | .over .. | .rest .. => two [x] | _ => false
+def Body.isProduct : Body → Bool
+  | .add .. => false | .mul x y => x.isProduct && y.isProduct | .choose _ _ _ x y => x.isProduct && y.isProduct | _ => true
+def Written.refused (K : Written) : Bool := K.loops.any fun l =>
+  l.body.crossed || l.body.summands.any fun (_, x) => x.degree ≠ 0 && !(x.isProduct && l.inner = 1 && K.out.isEmpty)
 
 /-! ### The pairs -/
 
@@ -167,7 +217,9 @@ def window (k : ℕ) : Body := less b (a - .lit k) (X [a, b]) (Y [a, b])
 def saidNo : List Pair := [
   ("a test on two loops", folded 80 (window 30) 8, folded 80 (window 35) 8),
   ("a test on two loops that holds in the middle alone", folded 80 (.choose true b (2 * a - 80) (Y [a, b]) (X [a, b])) 8, folded 80 (X [a, b]) 8),
-  ("a test on two loops, in a store", stored 80 (window 30) [a, b] 8, stored 80 (window 35) [a, b] 8),
+  ("a test on two loops, in a store", stored 80 (window 30) [a, b] 8, stored 80 (window 35) [a, b] 8)]
+/-- Two kernels, and two keys because the number of kept trips is chosen. A method that keeps four trips has to say no to one of them. -/
+def counted : List Pair := [
   ("the trip as a number, 8 trips", folded 8 (.number (a * a) * X [0]), folded 8 (.number (5 * a + 4) * X [0])),
   ("the trip as a number, 12 trips", folded 12 (.number (a * a) * X [0]), folded 12 (.number (9 * a + 6) * X [0])),
   ("the trip as a number that is nothing at the kept trips", folded 12 (.number (a * (a - 1) * (a - 10) * (a - 11)) * X [0] + X [a]), folded 12 (X [a])),
@@ -178,30 +230,36 @@ def together : List Pair := [
   ("a loop turned", folded 80 (X [a]), folded 80 (X [79 - a])),
   ("a loop with a test, turned", folded 80 (less a 18 (X [a]) (Y [a])), folded 80 (less a 62 (Y [79 - a]) (X [79 - a]))),
   ("a store with a test, turned", stored 80 (middle a), stored 80 (middle (79 - a)) [79 - a]),
-  ("a loop with a test, and two loops", folded 80 (less a 18 (X [a]) (Y [a])), ⟨[⟨0, 18, X [a], 1⟩, ⟨18, 80, Y [a], 1⟩], []⟩)]
+  ("a loop with a test, and two loops", folded 80 (less a 18 (X [a]) (Y [a])), ⟨[⟨0, 18, X [a], 1⟩, ⟨18, 80, Y [a], 1⟩], []⟩),
+  ("two buffers, one of them turned", folded 80 (X [a] + Y [a]), folded 80 (X [a] + Y [79 - a])),
+  ("two loads in one loop, and in two", folded 80 (X [a] + X [a + 1]), ⟨[⟨0, 80, X [a], 1⟩, ⟨0, 80, X [a + 1], 1⟩], []⟩),
+  ("a literal factor in a loop, and the loop twice", folded 80 (.lit 2 * X [a]), ⟨[⟨0, 80, X [a], 1⟩, ⟨0, 80, X [a], 1⟩], []⟩)]
 /-- One kernel, and two keys: a match that is lost, and allowed. -/
-def lost : List Pair := [("a test that changes nothing", folded 80 (less a 18 (X [a]) (X [a])), folded 80 (X [a])),
-  ("two buffers, one of them turned", folded 80 (X [a] + Y [a]), folded 80 (X [a] + Y [79 - a]))]
+def lost : List Pair := [("a test that changes nothing", folded 80 (less a 18 (X [a]) (X [a])), folded 80 (X [a]))]
 
 def joins (r : Rule) (p : Pair) : Bool := key r p.2.1 = key r p.2.2
 -- What each pair is, from every trip, and what the method makes of it.
-#guard (apart ++ saidNo).all fun p => !joins everyTrip p
+#guard (apart ++ saidNo ++ counted).all fun p => !joins everyTrip p
 #guard (together ++ lost).all (joins everyTrip)
-#guard apart.all fun p => !joins {} p
+#guard (apart ++ counted).all fun p => !joins {} p
 #guard together.all (joins {}) ∧ lost.all fun p => !joins {} p
-#guard saidNo.all (fun p => p.2.1.refused || p.2.2.refused) ∧ (apart ++ together ++ lost).all fun p => !(p.2.1.refused || p.2.2.refused)
+#guard saidNo.all (fun p => p.2.1.refused || p.2.2.refused) ∧ (apart ++ counted ++ together ++ lost).all fun p => !(p.2.1.refused || p.2.2.refused)
 -- **The first two and the last two trips of every loop join each of the twenty-two pairs of two kernels.**
-#guard (apart ++ saidNo).all (joins today) ∧ (apart ++ saidNo).length = 22
--- It has one key for a loop and the same loop turned, and two for a loop that is cut at its test.
-#guard (together ++ lost).map (joins today) = [true, true, true, false, true, true]
+#guard (apart ++ saidNo ++ counted).all (joins today) ∧ (apart ++ saidNo ++ counted).length = 22
+-- It has one key for a loop and the same loop turned, and two for a loop that is cut at its test or in its summands.
+#guard (together ++ lost).map (joins today) = [true, true, true, false, true, false, false, true]
 -- **No part can be left out:** without it a pair is joined. A short stretch that runs whole is another matter: with the places the pairs are
 -- told apart with 4 for `whole` too, and without them they are not.
 #guard [{ tests := false }, { bends := false }, { counts := false }, ({ places := false } : Rule)].all fun r => apart.any (joins r)
 #guard (apart.all fun p => !joins { whole := 4 } p) ∧ (apart.filter (joins { places := false })).length < (apart.filter (joins { places := false, whole := 4 })).length
--- **Why it says no.** Without that a test on two loops joins two kernels, and so do the number of a trip and six loads where a stretch is long.
-#guard saidNo.map (joins {}) = [true, true, true, false, false, true, true]
+-- **Four trips are too few** for the number of a trip and for six loads, where a stretch is long.
+#guard counted.map (joins { chosen := false }) = [false, false, false, true] ∧ counted.map (joins { chosen := false, summands := false }) = [false, false, true, true]
+-- **Without a fold for each summand** the last three matches are lost.
+#guard together.map (joins { summands := false }) = [true, true, true, true, false, false, false]
+-- **Why it says no.** Without that a test on two loops joins two kernels.
+#guard saidNo.all (joins {})
 -- With the tests run all along the loop inside, those on two loops are told apart. That it is so for all is argued.
-#guard saidNo.map (joins { rows := true }) = [false, false, false, false, false, true, true] ∧ apart.all (fun p => !joins { rows := true } p) ∧ together.all (joins { rows := true })
+#guard (saidNo ++ apart ++ counted).all (fun p => !joins { rows := true } p) ∧ together.all (joins { rows := true })
 
 /-! ### The file -/
 
@@ -242,7 +300,7 @@ def Written.code (K : Written) : String :=
 /-- **The file.** A pair is its two bodies. -/
 def file : String :=
   let group (name : String) (l : List Pair) := lines name (l.map fun (why, K, L) => object [("why", str why), ("kernels", array [str K.code, str L.code])])
-  "{\n" ++ ",\n".intercalate [group "two_keys" apart, group "two_keys_or_refused" saidNo, group "one_key" together, group "one_kernel_two_keys" lost] ++ "\n}\n"
+  "{\n" ++ ",\n".intercalate [group "two_keys" apart, group "two_keys_or_refused" (saidNo ++ counted), group "one_key" together, group "one_kernel_two_keys" lost] ++ "\n}\n"
 #guard !file.contains '?'
 
 end NormalForm.Core.Stretches
