@@ -1,3 +1,4 @@
+import Mathlib.Data.List.Permutation
 import NormalForm.Core.HashLimits
 import NormalForm.Core.HashTests
 import NormalForm.Core.NestedFinds
@@ -43,8 +44,34 @@ def Text.at : Text → Point → List ℤ
 /-- `choose` has four operands: the two sides of its comparison, and its two arms. `Core/WalkChoices` says what it means. -/
 inductive Op | sum | product | maximum | divide | call (f : Function) | store | kernel | choose (whole : Bool) (is : Hash.Compare)
   deriving DecidableEq
-/-- The operands have no order. -/
+/-- Commutative and associative: the operands are one collection, with no order. -/
 def Op.free : Op → Bool | .sum | .product | .maximum | .kernel => true | _ => false
+/-- **How many of the first operands have no order,** of `n`: all of a collection, and the two sides of `==`, which is commutative and
+not associative. -/
+def Op.loose (op : Op) (n : ℕ) : ℕ := if op.free then n else match op with | .choose _ .equal => 2 | _ => 0
+/-- The same operands, but for the order of the first `n`. -/
+def Fits {α : Type} (n : ℕ) (l m : List α) : Prop := (l.take n).Perm (m.take n) ∧ l.drop n = m.drop n
+namespace Fits
+variable {α β : Type} {n : ℕ} {k l m : List α}
+theorem perm (h : Fits n l m) : l.Perm m := by
+  rw [← List.take_append_drop n l, ← List.take_append_drop n m, h.2]; exact h.1.append_right _
+theorem refl (l : List α) : Fits n l l := ⟨.refl _, rfl⟩
+theorem symm (h : Fits n l m) : Fits n m l := ⟨h.1.symm, h.2.symm⟩
+theorem trans (h : Fits n k l) (h' : Fits n l m) : Fits n k m := ⟨h.1.trans h'.1, h.2.trans h'.2⟩
+theorem map (f : α → β) (h : Fits n l m) : Fits n (l.map f) (m.map f) := by
+  simpa only [Fits, ← List.map_take, ← List.map_drop, h.2, and_true] using h.1.map f
+theorem all : Fits m.length l m ↔ l.Perm m := ⟨perm, fun p => by
+  rwa [Fits, List.take_of_length_le p.length_eq.le, List.take_length, List.drop_eq_nil_of_le p.length_eq.le, List.drop_length,
+    and_iff_left rfl]⟩
+/-- The first `n` in another order, and the rest. -/
+theorem first (h : l.Perm (m.take n)) : (l ++ m.drop n).take n = l ∧ (l ++ m.drop n).drop n = m.drop n := by
+  have len := h.length_eq; rw [List.length_take] at len
+  rcases Nat.le_total n m.length with le | le
+  · have : l.length = n := by omega
+    subst this; simp
+  · rw [List.drop_eq_nil_of_le le, List.append_nil]
+    exact ⟨List.take_of_length_le (by omega), List.drop_eq_nil_of_le (by omega)⟩
+end Fits
 
 /-- A node holds its operands as a list. `many q r s` is `q` times `s` at each trip of `r`: like operands of one node. -/
 inductive Node
@@ -105,6 +132,9 @@ end
 
 /-! ### Alike -/
 
+/-- `x == y` and `y == x` have one answer. -/
+def Fair {V : Type} (ask : Bool → Hash.Compare → V → V → Bool) : Prop := ∀ w u v, ask w .equal u v = ask w .equal v u
+
 /-- By what multiple the left node is the right one, from the multiples of its operands, or none. A sum has one multiple. That of a
 product is the product over its factors, since the laws take a number out of a factor. -/
 def ratio (op : Op) (c d : ℚ) (k : List (ℚ × Node × Node)) : Option ℚ := match op with
@@ -112,12 +142,12 @@ def ratio (op : Op) (c d : ℚ) (k : List (ℚ × Node × Node)) : Option ℚ :=
   | .product => if c = d ∧ ∀ t ∈ k, t.1 = 1 ∨ t.2.1.single then some (k.map (·.1)).prod else none
   | _ => if c = d ∧ ∀ t ∈ k, t.1 = 1 then some 1 else none
 
-/-- **Alike:** with its buffers renamed by `g`, the left graph is `r` times the right one, but for the order of operands. -/
+/-- **Alike:** with its buffers renamed by `g`, the left graph is `r` times the right one, but for the order of operands that have none. -/
 inductive Alike (g : Buffer → Buffer) : ℚ → Node → Node → Prop
   | cell (b p) : Alike g 1 (.cell b p) (.cell (g b) p)
   | many {q p u r s t} : p ≠ 0 → Alike g u s t → Alike g (q * u / p) (.many q r s) (.many p r t)
   | apply {op c d r} (k : List (ℚ × Node × Node)) {l} : (∀ t ∈ k, Alike g t.1 t.2.1 t.2.2) → ratio op c d k = some r →
-      (if op.free then (k.map (·.2.2)).Perm l else k.map (·.2.2) = l) → Alike g r (.apply op c (k.map (·.2.1))) (.apply op d l)
+      Fits (op.loose l.length) (k.map (·.2.2)) l → Alike g r (.apply op c (k.map (·.2.1))) (.apply op d l)
 
 /-! ### The walk -/
 
@@ -128,8 +158,9 @@ def meet (m : Names) (b c : Buffer) : Option Names :=
 def picks : List Node → List (Node × List Node)
   | [] => []
   | t :: l => (t, l) :: (picks l).map fun p => (p.1, t :: p.2)
-/-- The operands to pair with the next one: any where they have no order, else the first. -/
-def choices (free : Bool) (l : List Node) : List (Node × List Node) := if free then picks l else (picks l).take 1
+/-- The operands to pair with the next one: any of the first `n`, and at least the first. -/
+def choices (n : ℕ) (l : List Node) : List (Node × List Node) :=
+  (picks (l.take (max n 1))).map fun p => (p.1, p.2 ++ l.drop (max n 1))
 
 mutual
 /-- **The walk:** all matchings of the names, each with its multiple. It searches over the pairs of operands that `near` lets through,
@@ -137,13 +168,13 @@ and over nothing else. The names follow from the pairs. -/
 def walk (near : Node → Node → Bool) : Node → Node → Names → List (Names × ℚ)
   | .cell b p, .cell c q, m => if p = q then (meet m b c).toList.map (·, 1) else []
   | .apply op c l, .apply op' d l', m =>
-      if op = op' then (walkAll near l op.free l' m).filterMap fun p => (ratio op c d p.2).map (p.1, ·) else []
+      if op = op' then (walkAll near l (op.loose l'.length) l' m).filterMap fun p => (ratio op c d p.2).map (p.1, ·) else []
   | .many q r s, .many p r' t, m => if r = r' ∧ p ≠ 0 then (walk near s t m).map fun u => (u.1, q * u.2 / p) else []
   | _, _, _ => []
-def walkAll (near : Node → Node → Bool) : List Node → Bool → List Node → Names → List (Names × List (ℚ × Node × Node))
+def walkAll (near : Node → Node → Bool) : List Node → ℕ → List Node → Names → List (Names × List (ℚ × Node × Node))
   | [], _, l', m => if l'.isEmpty then [(m, [])] else []
-  | s :: l, free, l', m => ((choices free l').filter fun p => near s p.1).flatMap fun p => (walk near s p.1 m).flatMap fun u =>
-      (walkAll near l free p.2 u.1).map fun v => (v.1, (u.2, s, p.1) :: v.2)
+  | s :: l, n, l', m => ((choices n l').filter fun p => near s p.1).flatMap fun p => (walk near s p.1 m).flatMap fun u =>
+      (walkAll near l (n - 1) p.2 u.1).map fun v => (v.1, (u.2, s, p.1) :: v.2)
 end
 
 /-! ### What the walk says is right -/
@@ -250,8 +281,24 @@ theorem take_congr (op : Op) (c : ℚ) {l m : List (List V)} (h : List.Forall₂
   have : l.map List.sum = m.map List.sum := by induction h with | nil => rfl | cons h _ ih => simp [h.sum_eq, ih]
   unfold take; rw [this, combine_congr A op c h]
 
-/-- **Alike graphs with choices say the same,** whatever answers the tests. -/
-theorem alike_gives (here : ∀ x, trips .here x = [x]) {g : Buffer → Buffer} {r : ℚ} {s t : Node} (h : Alike g r s t) :
+/-- Operands without an order may change places. -/
+theorem take_fits (even : Fair ask) {op : Op} (c : ℚ) {l m : List Node} (f : Node → List V)
+    (h : Fits (op.loose m.length) l m) : take A ask op c (l.map f) = take A ask op c (m.map f) := by
+  unfold Op.loose at h; split at h
+  · next free =>
+    have := combine_free A free c ((Fits.all.1 h).map f)
+    cases op <;> simp_all [take, Op.free]
+  · split at h
+    · next w _ =>
+      obtain ⟨p, d⟩ := h
+      rcases l with _ | ⟨x, _ | ⟨y, l⟩⟩ <;> rcases m with _ | ⟨x', _ | ⟨y', m⟩⟩ <;> simp at p d <;> subst_vars <;> try rfl
+      rcases List.perm_pair.1 p with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+      · rfl
+      · rcases m with _ | ⟨a, _ | ⟨b, _ | _⟩⟩ <;> simp [take, combine, even w (f x).sum]
+    · rw [show l = m by simpa [Fits] using h]
+
+/-- **Alike graphs with choices say the same,** whatever answers the tests, if it is fair. -/
+theorem alike_gives (even : Fair ask) (here : ∀ x, trips .here x = [x]) {g : Buffer → Buffer} {r : ℚ} {s t : Node} (h : Alike g r s t) :
     ∀ x, (gives (Hash.seeded A g) ask trips s x).Perm ((gives A ask trips t x).map (r • ·)) := by
   induction h with
   | cell b p => intro x; simp [gives, Hash.seeded]
@@ -267,20 +314,16 @@ theorem alike_gives (here : ∀ x, trips .here x = [x]) {g : Buffer → Buffer} 
     refine .of_eq (congrArg (fun v => [v]) ?_)
     have left (l) : take (Hash.seeded A g) ask op c l = take A ask op c l := by cases op <;> simp only [take] <;> (try split) <;> rfl
     rw [left]
+    rw [← take_fits A ask even d (gives A ask trips · x) order, List.map_map]
     by_cases st : ∃ w is, op = .choose w is
     · obtain ⟨w, is, rfl⟩ := st
-      simp only [Op.free, Bool.false_eq_true, ite_false] at order; subst order
       simp only [ratio] at fit; split at fit <;> cases fit
-      rename_i h; rw [one_smul, h.1, List.map_map]
+      rename_i h; rw [one_smul, h.1]
       refine take_congr A ask _ d (List.forall₂_map_left_iff.2 (List.forall₂_map_right_iff.2 (List.forall₂_same.2 fun t ht => ?_)))
       simpa [h.2 t ht] using ih t ht x
     · have plain (c) (l : List (List V)) : take A ask op c l = combine A op c l := by
         unfold take; split <;> [exact absurd ⟨_, _, rfl⟩ st; rfl]
-      have right : combine A op d (l.map (gives A ask trips · x)) = combine A op d (k.map fun t => gives A ask trips t.2.2 x) := by
-        split at order
-        · next free => exact (combine_free A free d (by simpa [Function.comp_def] using order.map (gives A ask trips · x))).symm
-        · rw [← order, List.map_map]; rfl
-      rw [plain, plain, right]
+      rw [plain, plain]
       exact combine_alike A k _ _ (fun t _ e => by simp [gives_one here _ e]) (fun t ht => ih t ht x) fit
 
 end
@@ -309,6 +352,25 @@ theorem picks_finds {t : Node} : ∀ {l l' : List Node}, (t :: l).Perm l' → �
   refine ⟨a ++ b, ?_, (h.trans List.perm_middle).cons_inv⟩
   clear h; induction a <;> simp_all [picks]
 
+/-- One of the first `n + 1` is taken: the first `n` of what is left are the others. -/
+private theorem left_over {t : Node} {l p : List Node} {n : ℕ} (h : (t :: p).Perm (l.take (n + 1))) :
+    (p ++ l.drop (n + 1)).take n = p ∧ (p ++ l.drop (n + 1)).drop n = l.drop (n + 1) := by simpa using Fits.first h
+private theorem choices_fit {t : Node} {r l q : List Node} {n : ℕ} (h : (t, q) ∈ choices n l) (f : Fits (n - 1) r q) : Fits n (t :: r) l := by
+  obtain ⟨⟨_, p⟩, hp, e⟩ := List.mem_map.1 h; cases e
+  have perm := picks_perm hp
+  rcases n with _ | n
+  · rcases l with _ | ⟨x, l⟩ <;> simp_all [picks, Fits]
+  · simp only [Nat.le_add_left, max_eq_left, Nat.add_sub_cancel] at perm f
+    obtain ⟨one, two⟩ := left_over perm
+    exact ⟨((f.1.trans (.of_eq one)).cons _).trans perm, f.2.trans two⟩
+private theorem choices_find {t : Node} {r l : List Node} {n : ℕ} (f : Fits n (t :: r) l) : ∃ q, (t, q) ∈ choices n l ∧ Fits (n - 1) r q := by
+  rcases n with _ | n
+  · have : t :: r = l := by simpa [Fits] using f
+    subst this; exact ⟨r, by simp [choices, picks], by simp [Fits]⟩
+  · obtain ⟨p, hp, perm⟩ := picks_finds (by simpa using f.1)
+    obtain ⟨one, two⟩ := left_over (picks_perm hp)
+    exact ⟨p ++ l.drop (n + 1), List.mem_map.2 ⟨_, by simpa using hp, by simp⟩, by simpa [Fits, one, two] using ⟨perm, f.2⟩⟩
+
 variable {near : Node → Node → Bool}
 
 mutual
@@ -335,21 +397,19 @@ theorem walk_sound : ∀ (s t : Node) (m : Names), ∀ u ∈ walk near s t m,
     obtain ⟨v, h, r, fit, rfl⟩ := h; subst_vars
     obtain ⟨sub, one, left, order, al⟩ := walkAll_sound l _ _ m v h
     exact ⟨sub, one, fun g of => left ▸ .apply v.2 (al g of) fit order⟩
-private theorem walkAll_sound : ∀ (l : List Node) (free : Bool) (l' : List Node) (m : Names), ∀ u ∈ walkAll near l free l' m,
-    m ⊆ u.1 ∧ (m.One → u.1.One) ∧ u.2.map (·.2.1) = l ∧ (if free then (u.2.map (·.2.2)).Perm l' else u.2.map (·.2.2) = l') ∧
+private theorem walkAll_sound : ∀ (l : List Node) (n : ℕ) (l' : List Node) (m : Names), ∀ u ∈ walkAll near l n l' m,
+    m ⊆ u.1 ∧ (m.One → u.1.One) ∧ u.2.map (·.2.1) = l ∧ Fits n (u.2.map (·.2.2)) l' ∧
       ∀ g, u.1.Of g → ∀ t ∈ u.2, Alike g t.1 t.2.1 t.2.2
-  | [], free, l', m, u, h => by
+  | [], n, l', m, u, h => by
     cases l' <;> simp [walkAll] at h
-    subst h; simp
-  | s :: l, free, l', m, u, h => by
+    subst h; simp [Fits]
+  | s :: l, n, l', m, u, h => by
     simp only [walkAll, List.mem_flatMap, List.mem_map, List.mem_filter] at h
     obtain ⟨⟨t, rest⟩, ⟨pick, -⟩, v, hv, w, hw, rfl⟩ := h
     obtain ⟨sub, one, al⟩ := walk_sound s t m v hv
-    obtain ⟨sub', one', left, order, al'⟩ := walkAll_sound l free rest v.1 w hw
-    refine ⟨sub.trans sub', one' ∘ one, by simp [left], ?_, fun g of => List.forall_mem_cons.2 ⟨al g fun p hp => of p (sub' hp), al' g of⟩⟩
-    cases free
-    · cases l' <;> simp_all [choices, picks]
-    · exact (List.Perm.cons t order).trans (picks_perm pick)
+    obtain ⟨sub', one', left, order, al'⟩ := walkAll_sound l (n - 1) rest v.1 w hw
+    refine ⟨sub.trans sub', one' ∘ one, by simp [left], choices_fit pick order,
+      fun g of => List.forall_mem_cons.2 ⟨al g fun p hp => of p (sub' hp), al' g of⟩⟩
 end
 
 /-- **Complete, whatever guides it.** If the graphs are alike under a renaming, the walk finds a part of that renaming. `near` may be any
@@ -369,21 +429,17 @@ theorem walk_complete {g : Buffer → Buffer} (inj : g.Injective) (yes : ∀ r s
   | many ne _ ih => intro m of; obtain ⟨m', h, of'⟩ := ih m of; exact ⟨m', by simp only [walk, ne, ne_eq, not_false_eq_true, and_self, ite_true]; exact List.mem_map.2 ⟨_, h, rfl⟩, of'⟩
   | @apply op c d r k l al fit order ih =>
     intro m of
-    suffices ∃ m' : Names, (m', k) ∈ walkAll near (k.map (·.2.1)) op.free l m ∧ m'.Of g by
+    suffices ∃ m' : Names, (m', k) ∈ walkAll near (k.map (·.2.1)) (op.loose l.length) l m ∧ m'.Of g by
       obtain ⟨m', h, of'⟩ := this
       exact ⟨m', by simp only [walk, ite_true]; exact List.mem_filterMap.2 ⟨_, h, by rw [fit]; rfl⟩, of'⟩
     clear fit
-    generalize op.free = free at order ⊢
-    induction k generalizing l m with
-    | nil => exact ⟨m, by cases free <;> simp_all [walkAll], of⟩
+    generalize op.loose l.length = n at order ⊢
+    induction k generalizing l m n with
+    | nil => exact ⟨m, by simp [walkAll, List.nil_perm.1 order.perm], of⟩
     | cons t k more =>
-      obtain ⟨rest, pick, order'⟩ : ∃ rest, (t.2.2, rest) ∈ choices free l ∧
-          (if free then (k.map (·.2.2)).Perm rest else k.map (·.2.2) = rest) := by
-        cases free
-        · exact ⟨_, by simp only [Bool.false_eq_true, ite_false] at order; subst order; simp [choices, picks], rfl⟩
-        · exact picks_finds order
+      obtain ⟨rest, pick, order'⟩ := choices_find order
       obtain ⟨m₁, h₁, of₁⟩ := ih t (by simp) m of
-      obtain ⟨m₂, h₂, of₂⟩ := more (fun t ht => al t (by simp [ht])) (fun t ht => ih t (by simp [ht])) m₁ of₁ order'
+      obtain ⟨m₂, h₂, of₂⟩ := more (fun t ht => al t (by simp [ht])) (fun t ht => ih t (by simp [ht])) m₁ of₁ _ order'
       refine ⟨m₂, ?_, of₂⟩
       simp only [List.map_cons, walkAll, List.mem_flatMap, List.mem_map, List.mem_filter]
       exact ⟨(t.2.2, rest), ⟨pick, yes _ _ _ (al t (by simp))⟩, (m₁, t.1), h₁, (m₂, k), h₂, rfl⟩
@@ -476,8 +532,7 @@ private theorem stores_alike {g : Buffer → Buffer} {N : Stored} {t : Node} (h 
       obtain ⟨rfl, rfl, e⟩ := Node.apply.inj e'
       simp only [ratio] at fit; split at fit <;> cases fit
       rename_i ones
-      simp only [Op.free, Bool.false_eq_true, ite_false] at order
-      subst order
+      obtain rfl : k.map (·.2.2) = l := by simpa [Op.loose, Op.free, Fits] using order
       rcases k with _ | ⟨⟨u, a, a'⟩, _ | ⟨⟨v, b, b'⟩, _ | ⟨t, k⟩⟩⟩ <;> simp at e
       · obtain ⟨rfl, rfl⟩ := e
         have hb := al (v, ofBody N.body, b') (by simp only [List.mem_cons, true_or, or_true])
@@ -488,7 +543,7 @@ private theorem stores_alike {g : Buffer → Buffer} {N : Stored} {t : Node} (h 
         simp only [stores, List.map_cons, List.map_nil, List.map_flatMap, List.map_map]
         exact .flatMap_left _ fun y _ => by
           simpa [Function.comp_def, Text.at] using
-            (alike_gives A never Text.trips (fun _ => rfl) hb y).map fun v => ((⟨g N.buffer, Text.at (.own N.loops N.extra) y⟩ : Cell), v)
+            (alike_gives A never Text.trips (fun _ _ _ => rfl) (fun _ => rfl) hb y).map fun v => ((⟨g N.buffer, Text.at (.own N.loops N.extra) y⟩ : Cell), v)
 
 /-- **A renaming for a matching** that matches no buffer twice. -/
 private theorem names_one : ∀ {m : Names}, m.One → ∃ g : Equiv.Perm Buffer, m.Of g
@@ -520,7 +575,7 @@ theorem named_right {near : Node → Node → Bool} {D E : List Stored} {m : Nam
     obtain ⟨-, rfl, right⟩ := Node.apply.inj e'
     simp only [ratio] at fit; split at fit <;> cases fit
     rename_i ones
-    simp only [Op.free, ite_true] at order
+    have order := order.perm
     have flat (B : Model V) (D : List Stored) : (D.flatMap Stored.entries).map (fun e => (e.1, B.hash (term e.2))) =
         (D.map ofStored).flatMap (stores B) := by simp [List.map_flatMap, List.flatMap_map, stores_entries]
     have : (D.flatMap Stored.entries).map (fun e => ((⟨g e.1.buffer, e.1.place⟩ : Cell), (seeded A g).hash (term e.2))) =
@@ -602,12 +657,12 @@ private theorem align {β γ : Type} (f : β → γ) {l : List γ} {k : List β}
     obtain ⟨x, k, rfl, rfl, e'⟩ := List.map_eq_cons_iff.1 e; obtain ⟨y, k, rfl, rfl, rfl⟩ := List.map_eq_cons_iff.1 e'
     exact ⟨y :: x :: k, .swap .., rfl⟩
   | trans _ _ ih ih' => obtain ⟨k₁, p, e₁⟩ := ih e; obtain ⟨k₂, p', e₂⟩ := ih' e₁; exact ⟨k₂, p'.trans p, e₂⟩
-private theorem align_op {op : Op} {k : List (ℚ × Node × Node)} {l : List Node}
-    (h : if op.free then (k.map (·.2.2)).Perm l else k.map (·.2.2) = l) :
-    ∃ k' : List (ℚ × Node × Node), k'.Perm k ∧ k'.map (·.2.2) = l ∧ (op.free = false → k' = k) := by
-  split at h
-  · obtain ⟨k', p, e⟩ := align _ h; exact ⟨k', p, e, by simp_all⟩
-  · exact ⟨k, .refl _, h, fun _ => rfl⟩
+private theorem align_op {n : ℕ} {k : List (ℚ × Node × Node)} {l : List Node} {f : ℚ × Node × Node → Node} (h : Fits n (k.map f) l) :
+    ∃ k' : List (ℚ × Node × Node), Fits n k' k ∧ k'.map f = l := by
+  obtain ⟨k', p, e⟩ := align f (k := k.take n) (l := l.take n) (by rw [List.map_take]; exact h.1)
+  obtain ⟨one, two⟩ := Fits.first p
+  refine ⟨k' ++ k.drop n, ⟨by rwa [one], two⟩, ?_⟩
+  rw [List.map_append, e, List.map_drop, h.2, List.take_append_drop]
 private theorem ratio_iff {op : Op} {c d r : ℚ} {k : List (ℚ × Node × Node)} : ratio op c d k = some r ↔
     if op = .sum then c = r * d ∧ (∀ t ∈ k, t.1 = r) ∧ (k = [] → r = if c = d then 1 else c / d)
     else if op = .product then c = d ∧ (∀ t ∈ k, t.1 = 1 ∨ t.2.1.single) ∧ (k.map (·.1)).prod = r
@@ -639,7 +694,8 @@ private theorem alike_symm {g : Equiv.Perm Buffer} {r s t} (h : Alike g r s t) :
     exact .many hq (ih hu)
   | @apply op c d r k l al fit order ih =>
     intro no
-    obtain ⟨k', perm, rfl, same⟩ := align_op order
+    obtain ⟨k', fits, rfl⟩ := align_op order
+    have perm := fits.perm
     have al t (h : t ∈ k') := al t (perm.mem_iff.1 h)
     have ih t (h : t ∈ k') := ih t (perm.mem_iff.1 h)
     have fit := ratio_iff.1 (ratio_perm perm fit)
@@ -672,9 +728,7 @@ private theorem alike_symm {g : Equiv.Perm Buffer} {r s t} (h : Alike g r s t) :
           · rw [← fit.2.2, List.prod_inv]; simp [k₂, Function.comp_def]
         · rw [ite_eq_right ‹_›]
           exact ⟨fit.1.symm, by simp only [k₂, List.forall_mem_map]; exact fun t ht => by rw [fit.2.1 t ht, inv_one], by rw [fit.2.2, inv_one]⟩
-    · split
-      · simpa [k₂, Function.comp_def] using perm.map (·.2.1)
-      · rename_i free; simp [k₂, Function.comp_def, same (by simpa using free)]
+    · simpa [k₂, Function.comp_def, perm.length_eq] using fits.map (·.2.1)
 private theorem joined : ∀ (k k' : List (ℚ × Node × Node)), k'.map (·.2.1) = k.map (·.2.2) → ∃ j : List (ℚ × Node × Node),
     j.map (·.2.1) = k.map (·.2.1) ∧ j.map (·.2.2) = k'.map (·.2.2) ∧ (j.map (·.1)).prod = (k.map (·.1)).prod * (k'.map (·.1)).prod ∧
       (j = [] → k = [] ∧ k' = []) ∧ ∀ t ∈ j, ∃ a ∈ k, ∃ b ∈ k', b.2.1 = a.2.2 ∧ t = (a.1 * b.1, a.2.1, b.2.2)
@@ -704,10 +758,8 @@ private theorem alike_trans {g h : Buffer → Buffer} {r s t} (a : Alike g r s t
     | many => cases e
     | @apply _ _ f _ k' l' al' fit' order' =>
       obtain ⟨rfl, rfl, rfl⟩ := Node.apply.inj e
-      obtain ⟨k₂, perm, eq, same⟩ : ∃ k₂ : List (ℚ × Node × Node), k₂.Perm k' ∧ k₂.map (·.2.1) = k.map (·.2.2) ∧ (op.free = false → k₂ = k') := by
-        split at order
-        · obtain ⟨k₂, p, e⟩ := align _ order.symm; exact ⟨k₂, p, e, by simp_all⟩
-        · exact ⟨k', .refl _, order.symm, fun _ => rfl⟩
+      obtain ⟨k₂, fits, eq⟩ := align_op order.symm
+      have perm := fits.perm
       obtain ⟨j, left, right, prod, empty, all⟩ := joined k k₂ eq
       have fit := ratio_iff.1 fit
       have fit' := ratio_iff.1 (ratio_perm perm fit')
@@ -745,9 +797,7 @@ private theorem alike_trans {g h : Buffer → Buffer} {r s t} (a : Alike g r s t
             refine ⟨fit.1.trans fit'.1, fun t ht => ?_, by rw [fit.2.2, fit'.2.2, one_mul]⟩
             obtain ⟨a, ha, b, hb, -, rfl⟩ := all t ht; rw [fit.2.1 a ha, fit'.2.1 b hb, one_mul]
       · rw [right]
-        split at order' <;> rename_i free
-        · rw [ite_eq_left free]; exact (perm.map _).trans order'
-        · rw [ite_eq_right free, same (by simpa using free)]; exact order'
+        exact .trans (by simpa [← order'.perm.length_eq] using fits.map (·.2.2)) order'
 
 /-- The renaming can be one that has an inverse: a walk matches the buffers that are there, and others need no name. -/
 private theorem same_symm {D E : List Stored} : Same D E → Same E D := fun ⟨_, inj, h⟩ => by
@@ -763,12 +813,12 @@ def lookup {W : Type} [DecidableEq W] (key : List Stored → W) (near : Node →
   (T.filter (key · = key D)).find? fun E => (walk near (graph D) (graph E) []).any (·.2 = 1)
 
 /-- **A key where no load reads a name** is one for kernels that are the same, on whatever trips are kept. -/
-theorem key_same {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) (ask : Bool → Hash.Compare → V → V → Bool) (trips : Text → Point → List Point)
-    (here : ∀ x, trips .here x = [x]) (nameless : ∀ b c p, A.load ⟨b, p⟩ = A.load ⟨c, p⟩) {D E : List Stored} (h : Same D E) (x : Point) :
+theorem key_same {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) {ask : Bool → Hash.Compare → V → V → Bool} (even : Fair ask)
+    (trips : Text → Point → List Point) (here : ∀ x, trips .here x = [x]) (nameless : ∀ b c p, A.load ⟨b, p⟩ = A.load ⟨c, p⟩) {D E : List Stored} (h : Same D E) (x : Point) :
     gives A ask trips (graph D) x = gives A ask trips (graph E) x := by
   obtain ⟨g, -, al⟩ := h
   have : Hash.seeded A g = A := by unfold Hash.seeded; congr; exact funext fun c => nameless _ _ _
-  have := this ▸ alike_gives A ask trips here al x
+  have := this ▸ alike_gives A ask trips even here al x
   simpa [graph, gives, take] using this
 
 /-- **A lookup finds a stored kernel exactly where one that is the same is stored,** and what it finds is the same. The key has to be one for

@@ -4,7 +4,7 @@ import NormalForm.Core.Walk
 /-!
 # A choice on a loaded value, in the walk and in a written body
 
-A graph of `Core/Walk` holds a choice as it stands: a node with the two sides of its test and its two arms, in order. The walk is the one
+A graph of `Core/Walk` holds a choice as it stands: a node with the two sides of its test and its two arms. The walk is the one
 that is there. New is what such a node says in a run, and the step that writes an operation outside of a choice, on the graph of a value.
 -/
 
@@ -38,6 +38,7 @@ end
 section
 variable {V : Type} [AddCommGroup V] [Module ℚ V] (R : Run V) (trips : Text → Point → List Point)
 
+private theorem fair : Fair R.answer := fun _ _ _ => by simp only [Run.answer, Compare.on, R.swap, eq_comm]
 /-- The run in which a buffer is loaded under its new name. -/
 def renamedRun (g : Buffer → Buffer) : Run V :=
   { R with hashes := seeded R.hashes g, whole := fun c => R.whole ⟨g c.buffer, c.place⟩ }
@@ -50,7 +51,7 @@ theorem walk_choices (here : ∀ x, trips .here x = [x]) :
     ∀ (w is) (s : Fin 4 → Node) (t : Fin 4 → Hash.Gated) (x), (∀ i, R.value (t i) = val (pair R) R.answer trips (s i) x) →
       gives (pair R) R.answer trips (choice w is (s 0) (s 1) (s 2) (s 3)) x = [R.value (.choose w is (t 0) (t 1) (t 2) (t 3))] := by
   refine ⟨fun found g of x => ?_, fun w is s t x h => ?_⟩
-  · have := alike_gives (pair R) R.answer trips here ((walk_sound _ _ _ _ found).2.2 g of) x
+  · have := alike_gives (pair R) R.answer trips (fair R) here ((walk_sound _ _ _ _ found).2.2 g of) x
     simp only [one_smul, List.map_id'] at this; exact this
   · simp only [choice, gives, take, List.map_cons, List.map_nil, Run.value, h]; rfl
 end
@@ -120,14 +121,14 @@ local notation "W" => val A ask trips
 /-- The answer to the test at a trip. -/
 def Ask.holds (t : Ask) (x : Point) : Bool := ask t.whole t.is (W t.left x) (W t.right x)
 
-variable {same sort} (perm : ∀ l, (sort l).Perm l) (here : ∀ x, trips .here x = [x]) (right : ∀ s t, same s t → Alike id 1 s t) (t : Ask) (x : Point)
-include here
+variable {same sort} (perm : ∀ l, (sort l).Perm l) (even : Fair ask) (here : ∀ x, trips .here x = [x]) (right : ∀ s t, same s t → Alike id 1 s t) (t : Ask) (x : Point)
+include even here
 include right in
 private theorem same_gives {s t : Node} (h : same s t) : (G s x).Perm (G t x) := by
-  have := alike_gives A ask trips here (right s t h) x
+  have := alike_gives A ask trips even here (right s t h) x
   simp only [one_smul, List.map_id'] at this; exact this
 
-omit here in
+omit even here in
 theorem common_says (P : Node → Node → Prop) (refl : ∀ s, P s s) (h : ∀ s t, same s t → P s t) : ∀ l m : List Node,
     ((common same l m).1 ++ (common same l m).2.1).Perm l ∧
       ∃ m', m'.Perm m ∧ List.Forall₂ P ((common same l m).1 ++ (common same l m).2.2) m'
@@ -141,6 +142,7 @@ theorem common_says (P : Node → Node → Prop) (refl : ∀ s, P s s) (h : ∀ 
     · obtain ⟨one, two⟩ := common_says P refl h l m
       exact ⟨List.perm_middle.trans (one.cons s), two⟩
 
+omit even in
 /-- A collection is the shared operands and what is left. -/
 private theorem take_rest {op : Op} (free : op = .sum ∨ op = .product ∨ op = .maximum) (c e : ℚ)
     (k l : List Node) (some_ : op = .maximum → l.any (·.single)) :
@@ -168,7 +170,7 @@ private theorem take_rest {op : Op} (free : op = .sum ∨ op = .product ∨ op =
     | cons a w => simp [joinAll, List.foldl_append, assoc]
 
 include right perm
-/-- **The step keeps the meaning,** in every model and with whatever answers: the written value is the arm that the test takes. -/
+/-- **The step keeps the meaning,** in every model and with whatever fair answers: the written value is the arm that the test takes. -/
 theorem join_says : ∀ (n : ℕ) (a b : Node), a.single → b.single →
     (join same sort t n a b).single ∧ W (join same sort t n a b) x = if t.holds A ask trips x then W a x else W b x := by
   have stands (a b : Node) : (t.choose a b).single ∧
@@ -180,7 +182,7 @@ theorem join_says : ∀ (n : ℕ) (a b : Node), a.single → b.single →
     intro a b ha hb
     unfold join; dsimp only
     split
-    · next h => exact ⟨ha, by rw [show W a x = W b x from (same_gives A ask trips here right x h).sum_eq, ite_self]⟩
+    · next h => exact ⟨ha, by rw [show W a x = W b x from (same_gives A ask trips even here right x h).sum_eq, ite_self]⟩
     split
     · next q a p b _ =>
       split
@@ -202,7 +204,7 @@ theorem join_says : ∀ (n : ℕ) (a b : Node), a.single → b.single →
         · next h =>
           refine ⟨rfl, ?_⟩
           obtain ⟨one, m', back, two⟩ := common_says (same := same) (fun s t => (G s x).Perm (G t x)) (fun _ => .refl _)
-            (fun s t e => same_gives A ask trips here right x e) l m
+            (fun s t e => same_gives A ask trips even here right x e) l m
           generalize common same l m = k at *
           have sr (c l) : (rest op c l).single := by unfold rest; split <;> [split; skip] <;> simp_all [Node.single]
           obtain ⟨s, arms⟩ := ih _ _ (sr (c - e) k.2.1) (sr (d - e) k.2.2)
@@ -234,7 +236,7 @@ theorem join_says : ∀ (n : ℕ) (a b : Node), a.single → b.single →
         · exact stands ..
     · exact stands ..
 
-omit here right perm in
+omit even here right perm in
 theorem set_single (t : Ask) (v : Bool) : ∀ s : Node, (t.set same v s).single = s.single
   | .cell .. => by rw [Ask.set]
   | .many q r s => by rw [Ask.set]; split <;> simp [Node.single, set_single t v s]
@@ -262,12 +264,12 @@ private theorem set_says : ∀ s : Node, G (t.set same (t.holds A ask trips x) s
       next p q _ _ _ _ a b h =>
       obtain ⟨rfl, rfl, sx, sy, one, two⟩ := h
       simp only [List.map_cons, List.map_nil, List.cons.injEq, and_true] at all
-      have hx := (same_gives A ask trips here right x sx).sum_eq; have hy := (same_gives A ask trips here right x sy).sum_eq
+      have hx := (same_gives A ask trips even here right x sx).sum_eq; have hy := (same_gives A ask trips even here right x sy).sum_eq
       have test : t.holds A ask trips x = ask t.whole t.is (G p x).sum (G q x).sum := by rw [hx, hy]; rfl
       simp only [Option.getD_some, gives, take, List.map_cons, List.map_nil, ← test, ← all.2.2.1, ← all.2.2.2]
       split <;> simp [gives_one here _ one, gives_one here _ two]
 
-/-- **What is written says what the value says,** in every model, at every trip and with whatever answers. `tidy` has to keep both. -/
+/-- **What is written says what the value says,** in every model, at every trip and with whatever fair answers. `tidy` has to keep both. -/
 theorem written_says {tidy : Node → Node} (keeps : ∀ s, s.single → (tidy s).single ∧ W (tidy s) x = W s x) (n : ℕ) :
     ∀ (ts : List Ask) (s : Node), s.single → (written same sort tidy n ts s).single ∧
       W (written same sort tidy n ts s) x = W s x
@@ -275,10 +277,10 @@ theorem written_says {tidy : Node → Node} (keeps : ∀ s, s.single → (tidy s
   | t :: ts, s, one => by
     have k v := keeps (t.set same v s) ((set_single t v s).trans one)
     have ih v := written_says keeps n ts _ (k v).1
-    obtain ⟨one', e⟩ := join_says A ask trips perm here right t x n _ _ (ih true).1 (ih false).1
+    obtain ⟨one', e⟩ := join_says A ask trips perm even here right t x n _ _ (ih true).1 (ih false).1
     refine ⟨one', e.trans ?_⟩
     have arm (v) (h : t.holds A ask trips x = v) : W (written same sort tidy n ts (tidy (t.set same v s))) x = W s x := by
-      rw [(ih v).2, (k v).2, val, ← h, set_says A ask trips here right t x s]; rfl
+      rw [(ih v).2, (k v).2, val, ← h, set_says A ask trips even here right t x s]; rfl
     split
     exacts [arm _ ‹_›, arm _ (Bool.eq_false_iff.2 ‹_›)]
 end

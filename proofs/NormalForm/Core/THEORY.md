@@ -64,6 +64,7 @@ A law that the fingerprint knows and the walk does not is a pair that is propose
 | Law | Fingerprint | Walk |
 | --- | --- | --- |
 | The operands of a sum, a product and a maximum have no order | yes | pairs them in any order |
+| `x == y` is `y == x` | yes | pairs the two sides in either order |
 | Equal operands: a multiple, a power, once in a maximum | yes | compares what it is given |
 | A multiple goes through a sum and a product | yes | yes, the one law it knows |
 | Rounding, infinity, a minimum as a maximum | yes | no |
