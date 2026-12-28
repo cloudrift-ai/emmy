@@ -1994,6 +1994,36 @@ before the merge.
 **Not in it:** the wrong value of a loop that loads a fixed cell of a buffer it stores, and the identity that
 follows names. Its plan, `plans/passes-read-the-description.md`, came with it; its later steps are not started.
 
+## Relayed: an overhaul on this branch, 2026-12-27
+
+From the proofs session, as the owner's words to it. None of it is confirmed here, and nothing is changed for it.
+
+- "Everything should be reworked to use new fingerprint and the new normalization algorithm. Complete overhaul. Run
+  an agent to identiy and delete all the code that will be replaced first. Then rebuild from clean slate."
+- "Solver Fixes session should carry out the rebuild. In the same prototype/subroutine-three-steps branch."
+- A session, `nf-clean-slate`, on a branch cut from `d3819253f`, writes `plans/clean-slate.md` and deletes what goes,
+  each entry point left as a name that says it is not built. Its draft pull request against this branch waits for
+  the owner's word.
+- His answers to six points, as relayed: a test of a kernel outside the theory may be marked as an expected
+  failure for now ("xfail outlier tests, we'll resolve later"), which is an exception to this repository's rule and
+  needs his word here; a collision of fingerprints is "low risk", with a way to see one; a schedule's keys keep
+  their format and the hex of a site is the fingerprint of what the site computes; names: "full restamp, refit and
+  rebuild"; the simplifier of expressions stays as it is; done is "green CI".
+- Open with him: which sizes a fingerprint is taken at, and how loops no index ties are paired. The proofs: a
+  fingerprint cannot be taken with smaller loops; only some of the stored cells may be skipped.
+
+**Confirmed by the owner here, 2026-12-27:** "Yes, rebuild here. Merge the deletion when its pull request is ready,
+then rebuild from its worklist". So the rebuild is this session's, on this branch. His answers to the six points
+stand as relayed, but for the marking of tests of kernels outside the theory, which goes against the repository's
+rule and waits for his word here.
+
+**The last commit with the old normal form whole is `399c18741`** (its code is the merge `eac6197e7`). A copy of
+that tree with its built extensions is kept on the VM as `~/emmy-old`, and `~/scr/old_run.py SCRIPT` runs a script
+against it in place of the installed tree, so every count of the rebuild can be taken beside the old code.
+
+**The deletion is not pushed yet:** no branch and no pull request against this branch on 2026-12-27. Nothing is
+merged.
+
 ## Open
 
 These are the user's to decide.
