@@ -12,7 +12,6 @@ def Term.text : Term → String
   | .plain p => p.text
   | .node k args => k.text (args.map text)
   | .choose c a b => s!"(t{c} ? {text a} : {text b})"
-
 /-- Every operation and every choice in it, as text. -/
 def Term.work : Term → List String
   | .plain p => (p.parts.filter (·.args ≠ [])).map (·.text)
@@ -40,7 +39,7 @@ def t1 := Term.choose 1
 -- Two writings of one table have one form, also with the tokens in another order.
 #guard [t0 (sum ["a", "1"]) (sum ["b", "1"]), sum [t0 "a" "b", "1"]].map text = ["(1 + (t0 ? a : b))", "(1 + (t0 ? a : b))"]
 #guard text (t0 (t1 "a" "b") (t1 "d" "e")) = text (t1 (t0 "a" "d") (t0 "b" "e"))
--- With nothing in both rows the choice is around the sums. Inward it pairs operands that have nothing to do with each other.
+-- With nothing in both rows the choice is around the sums. Inward it pairs unrelated operands.
 #guard [.step, .inward].map (fun w => (written w 1 (t0 (sum ["a", "b"]) (sum ["e", "d"]))).text) =
   ["(t0 ? (a + b) : (d + e))", "((t0 ? a : d) + (t0 ? b : e))"]
 -- Gated operands of one sum. Outward and inward the size doubles with each more.
@@ -50,7 +49,6 @@ def gated (n : ℕ) : Term := sum ((List.range n).map fun i => .choose i s!"x{i}
 -- One token in two arguments. At the least node all of `f` is there twice.
 def twice : Term := f (g (t0 "x" "y")) (t0 "u" "v")
 #guard (text twice, (written .least 1 twice).text) = ("f(g((t0 ? x : y)), (t0 ? u : v))", "(t0 ? f(g(x), u) : f(g(y), v))")
-#guard sizes 1 twice = [5, 4, 5, 4]
 -- What it does badly: a token beside an operand of a sum and in it. Nothing tells which operands of two rows belong together.
 def inside : Term := sum [t0 (g (sum [t0 "a" zero, t1 "b" zero])) zero, t1 (g (sum [t0 "d" zero, t1 "e" zero])) zero]
 #guard (inside.work.dedup.length, sizes 2 inside) = (11, [10, 12, 10, 10])
@@ -73,7 +71,7 @@ def Term.branches : Term → List (String × Term)
 -- The earlier state is one node of the later one, so the step is read off by loading it.
 def step (way : Place) (free t : ℕ) : Term := (written way t (state free t)).put (written way t (state free (t - 1))).text
 #guard [2, 3, 4].map (fun t => (step .step 0 t).text) = ["(t1 ? f(S, x1) : S)", "(t2 ? f(S, x2) : S)", "(t3 ? f(S, x3) : S)"]
-#guard (sizes 3 (state 0 3), sizes 4 (state 0 4)) = ([14, 6, 6, 6], [30, 8, 8, 8])
+#guard (sizes 3 (state 0 3), sizes 4 (state 0 4), sizes 1 twice) = ([14, 6, 6, 6], [30, 8, 8, 8], [5, 4, 5, 4])
 -- In a list of branches it is one only under the test: the branches of the earlier state are a tail of the list.
 #guard (written .step 3 (state 0 3)).branches.map (fun b => (b.1, (b.2.put (written .step 3 (state 0 2)).text).text)) =
   [("t2", "f(S, x2)"), ("t1", "f((t0 ? f(s, x0) : s), x1)"), ("t0", "f(s, x0)"), ("else", "s")]
@@ -87,8 +85,7 @@ def step (way : Place) (free t : ℕ) : Term := (written way t (state free t)).p
 
 -- `t0` is `I[i] < n` and `t1` is `I[i] < n + 1`, so `t0` implies `t1`. Then `t1` is the opposite of `t0`.
 def implied : List Row := [[true, true], [false, true], [false, false]]
-#guard table implied (t0 "a" (t1 "b" "e")) = table implied (t1 (t0 "a" "b") "e")
-#guard table (rows 2) (t0 "a" (t1 "b" "e")) ≠ table (rows 2) (t1 (t0 "a" "b") "e")
+#guard [implied, rows 2].map (fun R => decide (table R (t0 "a" (t1 "b" "e")) = table R (t1 (t0 "a" "b") "e"))) = [true, false]
 #guard table [[true, false], [false, true]] (t0 "a" "b") = table [[true, false], [false, true]] (t1 "b" "a")
 
 /-- One cell of a row scatter for each `r`: `t0` is `row == r`, `t1` is `col < r`. An index is read in its row. -/
@@ -101,12 +98,25 @@ def scatter (row col : ℕ) : List (Row × Plain) := ((List.range 5).map fun r =
 #guard (List.range 3).map (fun i => text (.choose i (.choose 3 s!"X{i}" s!"Y{i}") s!"Y{i}") 4) =
   (List.range 3).map fun i => s!"(t3 ? (t{i} ? X{i} : Y{i}) : Y{i})"
 
+-- Tests on a named size: `i + 1 <= N` for `i < N`, `N % 4 = 0` and `N > 16`. The first is settled, so there are four rows and not eight.
+def tests : List (ℕ → Bool) := [fun N => (List.range N).all (· + 1 ≤ N), (· % 4 = 0), (· > 16)]
+def upTo40 : List ℕ := List.range' 1 40
+#guard (upTo40.map (sizeRow tests)).dedup.length = 4 ∧ ∀ r ∈ upTo40.map (sizeRow tests), r.on 0
+/-- The trips of `0..N` as one loop, and in digits by 4: whole blocks, and with a clamp in the inner range. -/
+def one (N : ℕ) : Term := toString (List.range N)
+def whole (N : ℕ) : Term := toString ((List.range (N / 4)).flatMap fun q => (List.range 4).map (4 * q + ·))
+def clamped (N : ℕ) : Term := toString ((List.range ((N + 3) / 4)).flatMap fun q => (List.range (min 4 (N - 4 * q))).map (4 * q + ·))
+-- Whole blocks are wrong in some row. A choice on the token is right in all, and so is the clamp, with no choice.
+#guard [one, whole, fun N => t1 (whole N) (one N), clamped].map (fun d => decide (∀ N ∈ upTo40,
+  (d N).at (sizeRow tests N) = (one N).at [])) = [true, false, true, true]
+-- `X[i % 16]` repeats exactly in the rows of `N > 16`. So a name for `f(X[i % 16])` is needed there and nowhere else.
+#guard ∀ N ∈ upTo40, (sizeRow tests N).on 2 = ¬ ((List.range N).map (· % 16)).Nodup
+
 /-! ### Names and tokens -/
 
 -- `t0` is `I[i] < n`. The name `g(X[I[i]])` is loaded where the test fails, and with its token it is not.
 def guarded : Term := t0 (f (g "X[I[i]]") (g "X[I[i]]")) zero
-#guard ¬ Named.right (rows 1) guarded ⟨g "X[I[i]]", fun v => t0 (f v v) zero⟩
-#guard Named.right (rows 1) guarded ⟨t0 (g "X[I[i]]") zero, fun v => t0 (f v v) zero⟩
+#guard ¬ Named.right (rows 1) guarded ⟨g "X[I[i]]", fun v => t0 (f v v) zero⟩ ∧ Named.right (rows 1) guarded ⟨t0 (g "X[I[i]]") zero, fun v => t0 (f v v) zero⟩
 
 -- `a < b`, `b > a`, `a + 16 < b + 16` and `a <= b - 1`. Then `b <= a`, the opposite, and `a + 16 < b + 17`, which is `a <= b`.
 #guard [((0, [1, 0]), (0, [0, 1])), ((16, [1, 0]), (16, [0, 1])), ((0, [1, 0]), (-1 + 1, [0, 1]))].map (fun p => token p.1 p.2) =

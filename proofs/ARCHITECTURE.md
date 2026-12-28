@@ -35,6 +35,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Does a form with a state do more than one step for each trip? | `folded_once`: no; no form is lost: `folded_keeps` | A form with states was found |
 | Does a clamp in an index change a form without one? | `inClamps_keeps`: no | A form with sums was found |
 | Do these two choices on loaded values say the same? | `one_form` (`Core/Tokens`), with `write_says` | Which truth values are possible together: the decision procedure |
+| Is a description right at every named size? | `every_size`: it is right in every possible row | The same |
 | **Every form** | | |
 | Why does a thing have one form? | `Reader.one_form`; a longer list of guesses changes no form: `first_grows` | The reader sees the meaning alone |
 | **An index or a test of loops** | | |
@@ -324,14 +325,35 @@ uses it.
 
 A test on a loaded value is a **token**: an opaque truth value. A *row* gives every token a truth value, and what a term
 says is its *table*: for each row a term with no choice. So no law speaks of tests. Two equal rows are one row, a token
-is asked once (`choice_once`), two tokens may be asked in either order (`choice_swap`), and an operation on a choice is
-the choice of the operations (`choice_out`).
+is asked once, two tokens may be asked in either order (`choice_laws`), and an operation on a choice is the choice of
+the operations (`choice_out`).
 
 - **Rows that cannot happen.** `I[i] < n` implies `I[i] < n + 1`. So the table has the possible rows only, and these are
   given. In a row scatter `S[r, col]` where `row == r` is `S[row, col]`, since an index is read in its row. The two
   branches are then one.
 - **One form.** The writing is computed from the table alone, and it says the table (`write_says`). So each of the
   writings below exists for every table and gives one form (`one_form`).
+
+**A named size is such a value too,** with no trip in it. Every question about it is a token: `i + 1 <= N`, `N % 4 = 0`,
+`N > 1024`. A row is possible when some size from 1 on has it. "Right at every size" is then "right in every possible
+row" (`every_size`). A size differs from a loaded value in two ways.
+
+- **It is not opaque.** It stands in ranges and indices, so the decision procedure can settle a token for every trip.
+  Under `i < N`, `i + 1 <= N` always holds, and no token is left. A test on data is settled only by other tests.
+- **A row is a family.** `N` still varies among the multiples of 4. So tokens cut the sizes into finitely many classes,
+  and inside a class the form still has `N` in it.
+
+Some tokens on a size are not settled (the examples check sizes 1 to 40, with 16 for 1024). Then two rules are possible,
+and the choice between them is open. *One form* is the rule in force: no choice on a size stands in a form. The form is
+a description that is right in every row, and where there is none the kernel keeps the long form. *Versions* keeps the
+token, as a choice at the top of the kernel.
+
+| | One form | Versions |
+| --- | --- | --- |
+| Digits of `0..N` by 4 | Whole blocks are right only for a multiple of 4, so they are refused. A clamp in the inner range, `min(4, N - 4 * q)`, is right at every size. A reader that does not guess it has the one loop, or no form | `N % 4 = 0 ? two loops : one loop` |
+| `f(X[i % 1024])` for `i < N` | It repeats only where `N > 1024`. Written out it is right at every size, and computed again in the larger ones. A name is right too, but is used once in the smaller ones, so the check of names refuses it | `N > 1024 ? named : written out` |
+| What it costs | A refusal, or work that is done again at some sizes | A kernel in two versions, and up to twice as many for each more token |
+| "No size, cost or count decides a form" | Kept as it stands: no size is asked | One form still holds for all sizes, and the size decides which part of it runs. The rule would have to say so. Which tokens may be asked has to follow from the meaning, or two spellings get two forms |
 
 **Where a choice stands** is a decision, and not taken yet. *Outward* is one table at the top of the cell. The others
 write an operation once where every row has it, with the choices in its arguments, and take out of a sum what is in
@@ -433,6 +455,7 @@ of the cleanup", and the owner may overrule them.
   the term of that cell. So the meaning is the table of the proof, and the opset needs no such load. The cost: a running
   sum is a sum of its own for each cell, unless a reader finds the step again, as that of states does.
 - **Named sizes: guess at large sizes, check at every size** *(under the instruction)*. No least size is part of a form.
+  "A choice on a loaded value" shows what a choice on a size would give in its place.
   The cost: a shape that is one description only from some size on has only the long form.
 
 [`THEORY.md`](NormalForm/Core/THEORY.md) says more on the last two.

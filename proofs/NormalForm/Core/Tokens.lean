@@ -22,7 +22,6 @@ inductive Kind
 
 /-- A term with no choice. -/
 inductive Plain | node (kind : Kind) (args : List Plain)
-
 inductive Term
   | plain (p : Plain)
   | node (kind : Kind) (args : List Term)
@@ -37,16 +36,13 @@ private def decEqAll : (l m : List Plain) → Decidable (l = m)
   | p :: l, q :: m => haveI := p.decEq q; haveI := decEqAll l m; decidable_of_iff (p = q ∧ l = m) (by simp)
   | [], _ :: _ | _ :: _, [] => isFalse (by simp)
 end
-
 instance : DecidableEq Plain := Plain.decEq
 
 def Kind.text : Kind → List String → String
   | .leaf n, _ => n
   | .op h, args => h ++ "(" ++ ", ".intercalate args ++ ")"
   | .sum, args => if args = [] then "0" else "(" ++ " + ".intercalate args ++ ")"
-
 def Plain.text : Plain → String | .node k args => k.text (args.map text)
-
 /-- The term and every term in it. -/
 def Plain.parts : Plain → List Plain | .node k args => .node k args :: args.flatMap parts
 
@@ -65,13 +61,11 @@ def Plain.make (k : Kind) (ps : List Plain) : Plain :=
 /-- The truth value of each token. -/
 abbrev Row := List Bool
 def Row.on (r : Row) (c : ℕ) : Bool := r.getD c false
-
 /-- What the term is in a row. -/
 def Term.at (r : Row) : Term → Plain
   | .plain p => p
   | .node k args => .make k (args.map (Term.at r))
   | .choose c a b => if r.on c then a.at r else b.at r
-
 /-- **What a term says:** its table over the rows that are possible. -/
 def table (R : List Row) (t : Term) : List Plain := R.map t.at
 
@@ -79,22 +73,17 @@ def table (R : List Row) (t : Term) : List Plain := R.map t.at
 
 variable (R : List Row) (c d : ℕ) (a b e : Term)
 
-/-- Two equal rows are one row, and a token is asked once. -/
-theorem choice_once : table R (.choose c a a) = table R a ∧
+/-- Two equal rows are one row, a token is asked once, and two tokens may be asked in either order. -/
+theorem choice_laws (a' b' : Term) : table R (.choose c a a) = table R a ∧
     table R (.choose c (.choose c a b) e) = table R (.choose c a e) ∧
-    table R (.choose c a (.choose c b e)) = table R (.choose c a e) := by
-  refine ⟨?_, ?_, ?_⟩ <;> refine List.map_congr_left fun r _ => ?_ <;> simp only [Term.at] <;> split <;> rfl
-
-/-- Two tokens may be asked in either order. -/
-theorem choice_swap (a' b' : Term) : table R (.choose c (.choose d a b) (.choose d a' b')) =
-    table R (.choose d (.choose c a a') (.choose c b b')) := by
-  refine List.map_congr_left fun r _ => ?_; simp only [Term.at]; split <;> split <;> rfl
+    table R (.choose c a (.choose c b e)) = table R (.choose c a e) ∧
+    table R (.choose c (.choose d a b) (.choose d a' b')) = table R (.choose d (.choose c a a') (.choose c b b')) := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> refine List.map_congr_left fun r _ => ?_ <;> simp only [Term.at] <;> grind
 
 /-- An operation on a choice is the choice of the operations. -/
 theorem choice_out (k : Kind) (l m : List Term) : table R (.node k (l ++ .choose c a b :: m)) =
     table R (.choose c (.node k (l ++ a :: m)) (.node k (l ++ b :: m))) := by
-  refine List.map_congr_left fun r _ => ?_
-  simp only [Term.at, List.map_append, List.map_cons]; split <;> rfl
+  refine List.map_congr_left fun r _ => ?_; simp only [Term.at, List.map_append, List.map_cons]; split <;> rfl
 
 /-! ### Writing a table -/
 
@@ -108,7 +97,6 @@ inductive Place
   `t ? f(S, x) : S`, and its choice stays outside `f`. -/
   | step
   deriving DecidableEq
-
 variable (way : Place) (cs : List ℕ) (R : List Row) (T : Row → Plain)
 
 /-- The pairs of possible rows that differ in `c` alone, the one where it holds first. -/
@@ -133,7 +121,6 @@ def pick : Option ℕ :=
   let split := cs.reverse.filter fun c => R.any (·.on c) ∧ R.any (!·.on c)
   let changes c := (pairs cs R c).map fun p => here way (T p.1) (T p.2)
   (split.find? fun c => (changes c).all id) <|> (split.find? fun c => (changes c).any id) <|> split.head?
-
 /-- A choice on `c`, or one side of it where that says every row. -/
 def choice (c : ℕ) (a b : Term) : Term := ([a, b].find? fun t => ∀ r ∈ R, t.at r = T r).getD (.choose c a b)
 
@@ -147,16 +134,13 @@ def outward : List ℕ → List Row → Term
 /-- The operands that `T` has in all rows that agree with `r` on the tokens `g`. -/
 def shared (g : List ℕ) (r : Row) : List Plain :=
   (R.filter fun s => ∀ c ∈ g, s.on c = r.on c).foldl (fun l s => l.bagInter (T s).operands) (T r).operands
-
 /-- Two tokens do not add up: what one of them changes depends on the other. -/
 def linked (c d : ℕ) : Bool := (pairs cs R c).any fun (r, s) => (pairs cs R c).any fun (u, v) =>
   (r, u) ∈ pairs cs R d ∧ .make .sum [T r, T v] ≠ Plain.make .sum [T s, T u]
-
 /-- The tokens of a sum in groups, such that the sum is one part for each group. -/
 def groups : List (List ℕ) :=
   ((cs.filter fun c => matters cs R T c).map fun c =>
     cs.foldl (fun g _ => cs.filter fun d => d ∈ g ∨ g.any (linked cs R T d)) [c]).dedup
-
 /-- How a sum may be cut: what is in every row, and parts that read tokens of their own. -/
 def cuts : List (List Plain × List (Row → List Plain)) :=
   let common := shared R T [] (R.headD [])
@@ -237,7 +221,6 @@ theorem write_says {way : Place} {cs : List ℕ} : ∀ {n : ℕ} {R : List Row} 
 /-- Each step of `write` takes a token or a part of a text away. -/
 def guess (x : List Plain) : Term :=
   write way cs (cs.length + (x.map (·.text.length)).sum) R fun r => ((R.zip x).lookup r).getD (.node .sum [])
-
 /-- **The form**, as a reader of tables. -/
 def form : Reader (table R) := .first (table R) fun x => [guess way cs R x]
 
@@ -254,7 +237,15 @@ theorem one_form {way : Place} {cs : List ℕ} {R : List Row} (told : Told cs R)
     (List.map_congr_left fun r hr => (write_says told r hr).trans (look r hr))
   exact ⟨_, right, (form way cs R).sound right, fun u => ((form way cs R).one_form right).trans eq_comm⟩
 
-/-! ### A name, and one token for one test -/
+/-! ### A named size, a name, and one token for one test -/
+
+/-- A named size is a value with no trip in it, and each test on it is a token. The tests give a size its row. -/
+def sizeRow (tests : List (ℕ → Bool)) (N : ℕ) : Row := tests.map (· N)
+
+/-- **Right at every size from 1 on is right in every possible row.** A row is a family: `N` is still in `d` and in `T`. -/
+theorem every_size (tests : List (ℕ → Bool)) (d : ℕ → Term) (T : ℕ → Plain) :
+    (∀ N ≥ 1, (d N).at (sizeRow tests N) = T N) ↔ ∀ r, ∀ N ≥ 1, sizeRow tests N = r → (d N).at r = T N :=
+  ⟨fun h _ N one e => e ▸ h N one, fun h N one => h _ N one rfl⟩
 
 def Plain.loads (p : Plain) : List String := p.parts.filterMap fun | .node (.leaf n) _ => some n | _ => none
 
@@ -262,7 +253,6 @@ def Plain.loads (p : Plain) : List String := p.parts.filterMap fun | .node (.lea
 structure Named where
   value : Term
   body : Term → Term
-
 /-- A description with a name is right when it says what `t` says, and loads nothing in a row where `t` does not. -/
 def Named.right (R : List Row) (t : Term) (d : Named) : Bool :=
   table R (d.body d.value) = table R t ∧ ∀ r ∈ R, ∀ x ∈ (d.value.at r).loads ++ ((d.body (.node (.leaf "name") [])).at r).loads,
