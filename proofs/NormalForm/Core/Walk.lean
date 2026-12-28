@@ -469,23 +469,17 @@ private theorem stores_alike {g : Buffer → Buffer} {N : Stored} {t : Node} (h 
           simpa [Function.comp_def, Text.at] using
             (alike_values A Text.trips (fun _ => rfl) hb y).map fun v => ((⟨g N.buffer, Text.at (.own N.loops N.extra) y⟩ : Cell), v)
 
-/-- **A renaming for a matching** that matches no buffer twice. A buffer that has no match gets a number past all others. -/
-private theorem names_one {m : Names} (one : m.One) : ∃ g : Buffer → Buffer, g.Injective ∧ m.Of g := by
-  let top : ℕ := (m.map (·.2)).sum
-  have low {b c : ℕ} (h : m.lookup b = some c) : (b, c) ∈ m ∧ c ≤ top := by
-    obtain ⟨l, r, rfl, -⟩ := List.lookup_eq_some_iff.1 h
-    exact ⟨by simp, List.single_le_sum (fun _ _ => Nat.zero_le _) _ (by simp)⟩
-  refine ⟨fun b => (m.lookup b).getD (b + 1 + top : ℕ), fun b b' h => ?_, fun p hp => ?_⟩
-  · cases e : m.lookup b <;> cases e' : m.lookup b' <;> simp only [e, e', Option.getD_none, Option.getD_some] at h
-    · exact Nat.add_right_cancel (Nat.add_right_cancel h)
-    · exact absurd (low e').2 (by rw [← h]; exact Nat.not_le.2 (by omega))
-    · exact absurd (low e).2 (by rw [h]; exact Nat.not_le.2 (by omega))
-    · subst h; exact congrArg Prod.fst (List.inj_on_of_nodup_map one.2 (low e).1 (low e').1 rfl)
-  · cases e : m.lookup p.1 with
-    | none => exact absurd (List.lookup_eq_none_iff.1 e p hp) (by simp)
-    | some c =>
-      simp only [e, Option.getD_some]
-      exact congrArg Prod.snd (List.inj_on_of_nodup_map one.1 (low e).1 hp rfl)
+/-- **A renaming for a matching** that matches no buffer twice. -/
+private theorem names_one : ∀ {m : Names}, m.One → ∃ g : Equiv.Perm Buffer, m.Of g
+  | [], _ => ⟨1, by simp [Names.Of]⟩
+  | (b, c) :: m, one => by
+    obtain ⟨no, keys⟩ := List.nodup_cons.1 one.1
+    obtain ⟨no', names⟩ := List.nodup_cons.1 one.2
+    obtain ⟨g, of⟩ := names_one ⟨keys, names⟩
+    refine ⟨g.trans (Equiv.swap (g b) c), List.forall_mem_cons.2 ⟨by simp, fun p hp => ?_⟩⟩
+    refine (congrArg _ (of p hp)).trans (Equiv.swap_apply_of_ne_of_ne (fun e => ?_) fun e => ?_)
+    · exact no (List.mem_map.2 ⟨p, hp, g.injective ((of p hp).trans e)⟩)
+    · exact no' (List.mem_map.2 ⟨p, hp, e⟩)
 
 private theorem fingerprint_table {W : Type} [AddCommMonoid W] (place : Cell → V → W) (K : Kernel) :
     A.fingerprint place K = ((table K).map fun e => place e.1 (A.hash (term e.2))).sum := by
@@ -500,7 +494,7 @@ theorem kernels_same {near : Node → Node → Bool} {ways : List Way} {K L : Ke
     (∃ g : Buffer → Buffer, g.Injective ∧ m.Of g) ∧
       ∀ g : Buffer → Buffer, g.Injective → m.Of g → table (Hash.renameKernel g K) = table L := by
   obtain ⟨-, one, al⟩ := walk_sound _ _ _ _ found
-  refine ⟨names_one (one ⟨.nil, .nil⟩), fun g inj of => ?_⟩
+  refine ⟨let ⟨g, of⟩ := names_one (one ⟨.nil, .nil⟩); ⟨g, g.injective, of⟩, fun g inj of => ?_⟩
   have al := al g of
   let told (B : Model Meaning) (h : Buffer → Buffer) (T : List (Cell × Tree)) := T.map fun e => ((⟨h e.1.buffer, e.1.place⟩ : Cell), B.hash (term e.2))
   -- What the nests store is what the tables hold.
@@ -561,7 +555,167 @@ end
 /-! ### A table of kernels -/
 
 /-- One is the other renamed, and their loops are in one form. -/
-def Same (D E : List Stored) : Prop := ∃ g : Buffer → Buffer, g.Injective ∧ Alike g 1 (graph D) (graph E)
+def Same (D E : List Stored) : Prop := ∃ g : Equiv.Perm Buffer, Alike g 1 (graph D) (graph E)
+
+private theorem align {β γ : Type} (f : β → γ) {l : List γ} {k : List β} (h : (k.map f).Perm l) : ∃ k' : List β, k'.Perm k ∧ k'.map f = l := by
+  generalize e : k.map f = l' at h
+  induction h generalizing k with
+  | nil => exact ⟨[], by simp_all⟩
+  | cons a _ ih => obtain ⟨b, k, rfl, rfl, rfl⟩ := List.map_eq_cons_iff.1 e; obtain ⟨k', p, rfl⟩ := ih rfl; exact ⟨b :: k', p.cons b, rfl⟩
+  | swap a b l =>
+    obtain ⟨x, k, rfl, rfl, e'⟩ := List.map_eq_cons_iff.1 e; obtain ⟨y, k, rfl, rfl, rfl⟩ := List.map_eq_cons_iff.1 e'
+    exact ⟨y :: x :: k, .swap .., rfl⟩
+  | trans _ _ ih ih' => obtain ⟨k₁, p, e₁⟩ := ih e; obtain ⟨k₂, p', e₂⟩ := ih' e₁; exact ⟨k₂, p'.trans p, e₂⟩
+private theorem align_op {op : Op} {k : List (ℚ × Node × Node)} {l : List Node}
+    (h : if op.free then (k.map (·.2.2)).Perm l else k.map (·.2.2) = l) :
+    ∃ k' : List (ℚ × Node × Node), k'.Perm k ∧ k'.map (·.2.2) = l ∧ (op.free = false → k' = k) := by
+  split at h
+  · obtain ⟨k', p, e⟩ := align _ h; exact ⟨k', p, e, by simp_all⟩
+  · exact ⟨k, .refl _, h, fun _ => rfl⟩
+private theorem ratio_iff {op : Op} {c d r : ℚ} {k : List (ℚ × Node × Node)} : ratio op c d k = some r ↔
+    if op = .sum then c = r * d ∧ (∀ t ∈ k, t.1 = r) ∧ (k = [] → r = if c = d then 1 else c / d)
+    else if op = .product then c = d ∧ (∀ t ∈ k, t.1 = 1 ∨ t.2.1.single) ∧ (k.map (·.1)).prod = r
+    else c = d ∧ (∀ t ∈ k, t.1 = 1) ∧ r = 1 := by
+  cases op <;> simp only [ratio, reduceCtorEq, ite_true, ite_false, Option.ite_none_right_eq_some, Option.some.injEq, and_assoc] <;>
+    try exact ⟨fun ⟨a, b, c⟩ => ⟨a, b, c.symm⟩, fun ⟨a, b, c⟩ => ⟨a, b, c.symm⟩⟩
+  cases k with
+  | nil =>
+    simp only [List.head?_nil, Option.map_none, Option.getD_none, List.not_mem_nil, false_implies, implies_true, true_and, forall_const]
+    exact ⟨fun ⟨a, b⟩ => ⟨b ▸ a, b.symm⟩, fun ⟨a, b⟩ => ⟨b ▸ a, b.symm⟩⟩
+  | cons t k =>
+    simp only [List.head?_cons, Option.map_some, Option.getD_some, reduceCtorEq, false_implies, and_true]
+    exact ⟨fun ⟨a, b, e⟩ => e ▸ ⟨a, b⟩, fun ⟨a, b⟩ => by rw [b t (by simp)]; exact ⟨a, b, rfl⟩⟩
+private theorem ratio_perm {op : Op} {c d : ℚ} {k k' : List (ℚ × Node × Node)} (h : k'.Perm k) {r} (fit : ratio op c d k = some r) :
+    ratio op c d k' = some r := by
+  rw [ratio_iff] at fit ⊢
+  simpa only [h.mem_iff, (h.map _).prod_eq, show k' = [] ↔ k = [] from by rw [← List.length_eq_zero_iff, h.length_eq, List.length_eq_zero_iff]] using fit
+private theorem single_alike {g r s t} (h : Alike g r s t) : s.single = t.single := by
+  induction h <;> simp_all [Node.single]
+
+private theorem alike_symm {g : Equiv.Perm Buffer} {r s t} (h : Alike g r s t) : r ≠ 0 → Alike g.symm r⁻¹ t s := by
+  induction h with
+  | cell b p => intro _; simpa using Alike.cell (g := g.symm) (g b) p
+  | @many q p u R s t ne _ ih =>
+    intro no
+    have hq : q ≠ 0 := by rintro rfl; simp at no
+    have hu : u ≠ 0 := by rintro rfl; simp at no
+    rw [show (q * u / p)⁻¹ = p * u⁻¹ / q by rw [inv_div, div_eq_mul_inv, mul_inv]; ring]
+    exact .many hq (ih hu)
+  | @apply op c d r k l al fit order ih =>
+    intro no
+    obtain ⟨k', perm, rfl, same⟩ := align_op order
+    have al t (h : t ∈ k') := al t (perm.mem_iff.1 h)
+    have ih t (h : t ∈ k') := ih t (perm.mem_iff.1 h)
+    have fit := ratio_iff.1 (ratio_perm perm fit)
+    have nonzero : ∀ t ∈ k', t.1 ≠ 0 := by
+      intro t ht zero
+      split at fit
+      · exact no ((fit.2.1 t ht).symm.trans zero)
+      · split at fit
+        · exact no (fit.2.2 ▸ List.prod_eq_zero (zero ▸ List.mem_map_of_mem ht))
+        · exact one_ne_zero ((fit.2.1 t ht).symm.trans zero)
+    let k₂ := k'.map fun t => (t.1⁻¹, t.2.2, t.2.1)
+    have := Alike.apply (g := g.symm) (op := op) (c := d) (d := c) (r := r⁻¹) (l := k.map (·.2.1)) k₂ (by
+        simp only [k₂, List.forall_mem_map]; exact fun t ht => ih t ht (nonzero t ht)) ?_ ?_
+    · simpa [k₂, Function.comp_def] using this
+    · rw [ratio_iff]
+      split at fit
+      · rw [ite_eq_left ‹_›]
+        obtain ⟨e, all, empty⟩ := fit
+        refine ⟨by rw [e, inv_mul_cancel_left₀ no], by simp only [k₂, List.forall_mem_map]; exact fun t ht => by rw [all t ht], fun h => ?_⟩
+        have := empty (by simpa [k₂] using h)
+        rw [this]; split
+        · rw [ite_eq_left (Eq.symm ‹_›), inv_one]
+        · rw [ite_eq_right (Ne.symm ‹_›), inv_div]
+      · rw [ite_eq_right ‹_›]
+        split at fit
+        · rw [ite_eq_left ‹_›]
+          refine ⟨fit.1.symm, ?_, ?_⟩
+          · simp only [k₂, List.forall_mem_map]
+            exact fun t ht => (fit.2.1 t ht).imp (by simp +contextual) fun h => single_alike (al t ht) ▸ h
+          · rw [← fit.2.2, List.prod_inv]; simp [k₂, Function.comp_def]
+        · rw [ite_eq_right ‹_›]
+          exact ⟨fit.1.symm, by simp only [k₂, List.forall_mem_map]; exact fun t ht => by rw [fit.2.1 t ht, inv_one], by rw [fit.2.2, inv_one]⟩
+    · split
+      · simpa [k₂, Function.comp_def] using perm.map (·.2.1)
+      · rename_i free; simp [k₂, Function.comp_def, same (by simpa using free)]
+private theorem joined : ∀ (k k' : List (ℚ × Node × Node)), k'.map (·.2.1) = k.map (·.2.2) → ∃ j : List (ℚ × Node × Node),
+    j.map (·.2.1) = k.map (·.2.1) ∧ j.map (·.2.2) = k'.map (·.2.2) ∧ (j.map (·.1)).prod = (k.map (·.1)).prod * (k'.map (·.1)).prod ∧
+      (j = [] → k = [] ∧ k' = []) ∧ ∀ t ∈ j, ∃ a ∈ k, ∃ b ∈ k', b.2.1 = a.2.2 ∧ t = (a.1 * b.1, a.2.1, b.2.2)
+  | [], k', h => ⟨[], by simp_all⟩
+  | a :: k, k', h => by
+    obtain ⟨b, k', rfl, e, h⟩ := List.map_eq_cons_iff.1 h
+    obtain ⟨j, left, right, prod, -, all⟩ := joined k k' h
+    refine ⟨(a.1 * b.1, a.2.1, b.2.2) :: j, by simp [left], by simp [right], by simp [prod, mul_mul_mul_comm], by simp, ?_⟩
+    refine List.forall_mem_cons.2 ⟨⟨a, by simp, b, by simp, e, rfl⟩, fun t ht => ?_⟩
+    obtain ⟨a, ha, b, hb, e⟩ := all t ht
+    exact ⟨a, by simp [ha], b, by simp [hb], e⟩
+private theorem alike_trans {g h : Buffer → Buffer} {r s t} (a : Alike g r s t) : ∀ {r' u}, Alike h r' t u → Alike (h ∘ g) (r * r') s u := by
+  induction a with
+  | cell b p => intro _ _ a; cases a; simpa using Alike.cell (g := h ∘ g) b p
+  | @many q p u R s t ne _ ih =>
+    intro _ _ a
+    cases a with
+    | @many _ p' u' _ _ t' ne' a =>
+      rw [show q * u / p * (p * u' / p') = q * (u * u') / p' by
+        rw [div_mul_div_comm, mul_left_comm, mul_comm p p', mul_assoc q, mul_comm p', mul_div_mul_left _ _ ne]]
+      exact .many ne' (ih a)
+  | @apply op c d r k l al fit order ih =>
+    intro r' u a
+    generalize e : Node.apply op d l = m at a
+    cases a with
+    | cell => cases e
+    | many => cases e
+    | @apply _ _ f _ k' l' al' fit' order' =>
+      obtain ⟨rfl, rfl, rfl⟩ := Node.apply.inj e
+      obtain ⟨k₂, perm, eq, same⟩ : ∃ k₂ : List (ℚ × Node × Node), k₂.Perm k' ∧ k₂.map (·.2.1) = k.map (·.2.2) ∧ (op.free = false → k₂ = k') := by
+        split at order
+        · obtain ⟨k₂, p, e⟩ := align _ order.symm; exact ⟨k₂, p, e, by simp_all⟩
+        · exact ⟨k', .refl _, order.symm, fun _ => rfl⟩
+      obtain ⟨j, left, right, prod, empty, all⟩ := joined k k₂ eq
+      have fit := ratio_iff.1 fit
+      have fit' := ratio_iff.1 (ratio_perm perm fit')
+      rw [← left]
+      refine .apply j (fun t ht => ?_) (ratio_iff.2 ?_) ?_
+      · obtain ⟨a, ha, b, hb, e, rfl⟩ := all t ht
+        exact ih a ha (e ▸ al' b (perm.mem_iff.1 hb))
+      · split at fit
+        · rw [ite_eq_left ‹_›] at fit' ⊢
+          refine ⟨by rw [fit.1, fit'.1, mul_assoc], fun t ht => ?_, fun h => ?_⟩
+          · obtain ⟨a, ha, b, hb, -, rfl⟩ := all t ht; rw [← fit.2.1 a ha, ← fit'.2.1 b hb]
+          · have one := fit.2.2 (empty h).1; have two := fit'.2.2 (empty h).2
+            have x := fit.1; have y := fit'.1
+            by_cases cd : c = d
+            · rw [ite_eq_left cd] at one; rw [one, one_mul, two, cd]
+            by_cases df : d = f
+            · rw [ite_eq_left df] at two; rw [two, mul_one, one, df]
+            have d0 : d ≠ 0 := fun zero => cd (by rw [x, zero, mul_zero])
+            have f0 : f ≠ 0 := fun zero => df (by rw [y, zero, mul_zero])
+            rw [one, two, ite_eq_right cd, ite_eq_right df, div_mul_div_cancel₀ d0]
+            split
+            · rw [‹c = f›, div_self f0]
+            · rfl
+        · rw [ite_eq_right ‹_›] at fit' ⊢
+          split at fit
+          · rw [ite_eq_left ‹_›] at fit' ⊢
+            refine ⟨fit.1.trans fit'.1, fun t ht => ?_, by rw [prod, fit.2.2, fit'.2.2]⟩
+            obtain ⟨a, ha, b, hb, e, rfl⟩ := all t ht
+            rcases fit.2.1 a ha with x | x
+            · rcases fit'.2.1 b hb with y | y
+              · exact .inl (by rw [x, y, one_mul])
+              · exact .inr (by rw [single_alike (al a ha), ← e]; exact y)
+            · exact .inr x
+          · rw [ite_eq_right ‹_›] at fit' ⊢
+            refine ⟨fit.1.trans fit'.1, fun t ht => ?_, by rw [fit.2.2, fit'.2.2, one_mul]⟩
+            obtain ⟨a, ha, b, hb, -, rfl⟩ := all t ht; rw [fit.2.1 a ha, fit'.2.1 b hb, one_mul]
+      · rw [right]
+        split at order' <;> rename_i free
+        · rw [ite_eq_left free]; exact (perm.map _).trans order'
+        · rw [ite_eq_right free, same (by simpa using free)]; exact order'
+
+private theorem same_symm {D E : List Stored} : Same D E → Same E D := fun ⟨g, h⟩ => ⟨g.symm, by simpa using alike_symm h one_ne_zero⟩
+private theorem same_trans {D E F : List Stored} : Same D E → Same E F → Same D F := fun ⟨g, a⟩ ⟨h, b⟩ => ⟨g.trans h, by simpa using alike_trans a b⟩
+
 /-- **The lookup:** the bodies under the key of `D`, and the walk against each. -/
 def lookup {W : Type} [DecidableEq W] (key : List Stored → W) (near : Node → Node → Bool) (T : List (List Stored)) (D : List Stored) :=
   (T.filter (key · = key D)).find? fun E => (walk near (graph D) (graph E) []).any (·.2 = 1)
@@ -570,7 +724,7 @@ def lookup {W : Type} [DecidableEq W] (key : List Stored → W) (near : Node →
 theorem key_same {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) (trips : Text → Point → List Point)
     (here : ∀ x, trips .here x = [x]) (nameless : ∀ b c p, A.load ⟨b, p⟩ = A.load ⟨c, p⟩) {D E : List Stored} (h : Same D E) (x : Point) :
     values A trips (graph D) x = values A trips (graph E) x := by
-  obtain ⟨g, -, al⟩ := h
+  obtain ⟨g, al⟩ := h
   have : named A g = A := by unfold named; congr; exact funext fun c => nameless _ _ _
   have := this ▸ alike_values A trips here al x
   simpa [graph, values] using this
@@ -579,16 +733,17 @@ theorem key_same {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) (trips
 kernels that are the same, and may be one for others too. -/
 theorem lookup_right {W : Type} [DecidableEq W] {key : List Stored → W} {near : Node → Node → Bool}
     (one : ∀ D E, Same D E → key E = key D) (yes : ∀ g r s t, Alike g r s t → near s t) (T : List (List Stored)) (D : List Stored) :
-    (∀ E, lookup key near T D = some E → E ∈ T ∧ Same D E) ∧ ((lookup key near T D).isSome ↔ ∃ E ∈ T, Same D E) := by
+    (∀ E, lookup key near T D = some E → E ∈ T ∧ Same D E) ∧
+      ((lookup key near T D).isSome ↔ ∃ E ∈ T, Same D E) := by
   have right E : (walk near (graph D) (graph E) []).any (·.2 = 1) ↔ Same D E := by
     simp only [List.any_eq_true, decide_eq_true_eq]
     constructor
     · rintro ⟨⟨m, r⟩, h, rfl⟩
       obtain ⟨-, one, al⟩ := walk_sound _ _ _ _ h
-      obtain ⟨g, inj, of⟩ := names_one (one ⟨.nil, .nil⟩)
-      exact ⟨g, inj, al g of⟩
-    · rintro ⟨g, inj, al⟩
-      obtain ⟨m, h, -⟩ := walk_complete inj (yes g) al [] (by simp [Names.Of])
+      obtain ⟨g, of⟩ := names_one (one ⟨.nil, .nil⟩)
+      exact ⟨g, al g of⟩
+    · rintro ⟨g, al⟩
+      obtain ⟨m, h, -⟩ := walk_complete g.injective (yes g) al [] (by simp [Names.Of])
       exact ⟨_, h, rfl⟩
   constructor
   · intro E h
@@ -597,5 +752,40 @@ theorem lookup_right {W : Type} [DecidableEq W] {key : List Stored → W} {near 
     constructor
     · rintro ⟨E, hE, h⟩; exact ⟨E, (List.mem_filter.1 hE).1, (right E).1 h⟩
     · rintro ⟨E, hE, h⟩; exact ⟨E, List.mem_filter.2 ⟨hE, by simpa using one D E h⟩, (right E).2 h⟩
+
+/-- **The key of a kernel** in the store `T`, and the store with it: that of the stored body that is the same, or a new entry. A key is a
+fingerprint and an exact hash of the stored body, not of the kernel that was looked up. -/
+def enter {W X : Type} [DecidableEq W] (key : List Stored → W) (exact : List Stored → X) (near : Node → Node → Bool) (T : List (List Stored))
+    (D : List Stored) : (W × X) × List (List Stored) :=
+  match lookup key near T D with
+  | some E => ((key E, exact E), T)
+  | none => ((key D, exact D), T ++ [D])
+
+/-- **The keys of a store.** Where no two of its bodies are the same: a kernel that is the same as a stored one gets the key of that one,
+and nothing is stored. Any other kernel is stored under its own key. Again no two bodies are the same, and two of them have one key only
+if they are one body. -/
+theorem enter_right {W X : Type} [DecidableEq W] {key : List Stored → W} {exact : List Stored → X} {near : Node → Node → Bool}
+    (one : ∀ D E, Same D E → key E = key D) (yes : ∀ g r s t, Alike g r s t → near s t) (inj : exact.Injective)
+    {T : List (List Stored)} (apart : T.Pairwise fun E F => ¬ Same E F) (D : List Stored) :
+    (∀ E ∈ T, Same D E → enter key exact near T D = ((key E, exact E), T)) ∧
+      ((∀ E ∈ T, ¬ Same D E) → enter key exact near T D = ((key D, exact D), T ++ [D])) ∧
+      (enter key exact near T D).2.Pairwise (fun E F => ¬ Same E F) ∧
+      ∀ E F, (key E, exact E) = (key F, exact F) → E = F := by
+  obtain ⟨sound, finds⟩ := lookup_right one yes T D
+  have none_ (no : ∀ E ∈ T, ¬ Same D E) : lookup key near T D = none :=
+    Option.not_isSome_iff_eq_none.1 fun h => let ⟨E, hE, h⟩ := finds.1 h; no E hE h
+  refine ⟨fun E hE h => ?_, fun no => by rw [enter, none_ no], ?_, fun E F h => inj (Prod.mk.inj h).2⟩
+  · obtain ⟨F, hF⟩ := Option.isSome_iff_exists.1 (finds.2 ⟨E, hE, h⟩)
+    obtain ⟨mem, h'⟩ := sound F hF
+    have : Std.Symm fun E F => ¬ Same E F := ⟨fun _ _ no h => no (same_symm h)⟩
+    have : E = F := by_contra fun ne => apart.forall hE mem ne (same_trans (same_symm h) h')
+    rw [enter, hF, this]
+  · unfold enter
+    split
+    · exact apart
+    · next no =>
+      refine List.pairwise_append.2 ⟨apart, List.pairwise_singleton .., fun E hE F hF h => ?_⟩
+      obtain rfl := List.mem_singleton.1 hF
+      exact absurd (finds.2 ⟨E, hE, same_symm h⟩) (by simp [no])
 
 end NormalForm.Core.Walk
