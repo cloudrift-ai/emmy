@@ -33,8 +33,8 @@ inductive Infinite : Laws float α
   | twice up : Infinite () (.add (inf up) (inf up)) (inf up)
   | scale {q} up : q ≠ 0 → Infinite () (.mul (num q) (inf up)) (inf (up == decide (0 < q)))
   | start a : Infinite () (most (num low) (loaded a)) (loaded a)
-  | least x : Infinite () (most (inf false) x) x
-  | greatest {x} : x.Finite → Infinite () (most (inf true) x) (inf true)
+  | least {x} : x.Finite → Infinite () (most (inf false) x) x
+  | greatest x : Infinite () (most (inf true) x) (inf true)
 
 /-- **A value of the runner:** a hash, an infinity with its sign, or what is not a number. -/
 inductive Value (V : Type)
@@ -55,11 +55,14 @@ def times : Value V → Value V → Value V
   | fin x, fin y => fin (A.times x y)
   | inf up, fin x | fin x, inf up => (sign number x).elim nan fun s => inf (up == s)
   | _, _ => nan
+/-- The larger one. As on the card, what is not a number gives way to the other operand. -/
 def larger : Value V → Value V → Value V
-  | nan, _ | _, nan => nan
+  | nan, x | x, nan => x
   | inf false, x | x, inf false => x
   | inf true, _ | _, inf true => inf true
   | fin x, fin y => fin (A.join x y)
+-- So `max(-inf, x)` is `x` for a number and an infinity alone.
+example : larger A (inf false) nan = inf false := rfl
 def called : Function → Value V → Value V
   | f, fin x => fin (call f x)
   | f, inf up => (limit f up).elim nan (Sum.elim (fun q => fin (q • A.one)) inf)
@@ -137,8 +140,8 @@ theorem has_laws (literal : ∀ q : ℚ, number (q • A.one) = q) (product : �
   case inr.twice => exact ite_eq_left rfl
   case inr.scale h => exact congrArg (Option.elim · nan _) ((lit _).trans (ite_eq_right h))
   case inr.start a => exact congrArg fin (first a)
-  case inr.least => exact (show ∀ x : Value V, larger A (inf false) x = x by rintro (_ | _ | _) <;> rfl) _
-  case inr.greatest h => obtain ⟨v, h⟩ := finite _ h; exact congrArg (larger A _) h
+  case inr.least h => obtain ⟨v, h⟩ := finite _ h; exact (congrArg (larger A _) h).trans h.symm
+  case inr.greatest => exact (show ∀ x : Value V, larger A (inf true) x = inf true by rintro (_ | (_ | _) | _) <;> rfl) _
   case inr.limit a h => rcases a with _ | _ <;> exact congrArg (Option.elim · nan _) h
 end Value
 /-! ### A minimum, and a product over a loop -/

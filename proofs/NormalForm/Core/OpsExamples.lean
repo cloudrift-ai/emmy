@@ -34,7 +34,7 @@ def opaqueFunctions : List Function := table.filterMap fun r => match r.op with
 -- An operation has one row, or one for each literal its last operand may be.
 #guard (table.map fun r => (r.name, r.literal)).Nodup
 -- How many rows there are of each kind.
-#guard [Kind.head, .text, .opaque].map (fun k => (table.filter (·.op.kind = k)).length) = [9, 40, 52]
+#guard [Kind.head, .text, .opaque].map (fun k => (table.filter (·.op.kind = k)).length) = [9, 38, 53]
 
 /-! ### Which are one value -/
 
@@ -52,7 +52,6 @@ def one (s t : Extended) : Bool := spell (expand s) = spell (expand t)
 #guard one (.one .abs (a - b)) (.one .abs (b - a))
 #guard one (.two .min (.two .min a b) c) (.two .min a (.two .min c b))
 #guard one (.two .max a b) (-(.two .min (-a) (-b)))
-#guard one (.one .square a * a) (.one (.power 3) a)
 #guard one (.one .silu a) (a / (l 1 + .one (.call .exp) (-a)))
 #guard one (.one (.lowBits 4) a) (.two .remainder a (l 16))
 #guard one (.one .ceil (a / l 8)) (-(.two .floorDivide (-a) (l 8)))

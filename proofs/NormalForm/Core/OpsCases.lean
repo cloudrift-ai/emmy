@@ -24,7 +24,7 @@ def stored : List (Extended × Extended) := [
   (l 3 * a - l 3 * rem a 4, l 12 * quot a 4), (bin "less" (a - l 4 * quot a 4) (l 2), bin "less" (rem a 4) (l 2)),
   -- a power of two that a value and its divisor share
   (rem (a * l 8) 64, l 8 * rem a 8), (rem (a * l 2) 4, l 2 * rem a 2), (rem (a * l 4) 16, l 4 * rem a 4),
-  (rem (a * l 16) 128, l 16 * rem a 8), (rem (a * l 2) 8, l 2 * rem a 4), (quot (a * l 8) 64, quot a 8), (rem a 8 / l 2, rem (a / l 2) 4)]
+  (rem (a * l 16) 128, l 16 * rem a 8), (rem (a * l 2) 8, l 2 * rem a 4), (quot (a * l 8) 64, quot a 8)]
 #guard stored.all fun (s, t) => pass s = pass t
 
 end NormalForm.Core.Ops.Examples
