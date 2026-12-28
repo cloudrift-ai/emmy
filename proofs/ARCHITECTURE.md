@@ -473,6 +473,8 @@ anything else to decide?".
   solver and find minimal parametrization regardless of whether they're tied or not?" The answer was yes, and then:
   "Yes, have the Lean session state it that way". "Sharing loops" has the statement. The form still cuts no loop to fit
   another nest, and the order of the axes is the case where only tied loops have the same ends.
+- **The fewest loops come first, and ties choose among those trees.** "Yes, fewest first." Tied loops cannot always be at
+  one place, so a tie forbids no tree. The cost: two tied loops can stand apart where that saves a loop.
 - **The start of a maximum is `-1e30`,** an operand like any other, and not an infinity.
 - **A named size is at least 1.** "Named sizes can't be 0, keep it." So two kernels with a named size are one
   computation when they agree at every size from 1 on.
