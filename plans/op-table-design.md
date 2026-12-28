@@ -249,12 +249,38 @@ Asked four things. It answered two as facts and sent two to the Lean session tha
   instruction for `fmax` and `maximum`, they are one operation as computed, and it is the host's fold of
   `maximum` that differs from the card. That is a disagreement inside the compiler, and the owner's.
 
+## What the proofs will reconcile with this design
+
+The owner to the proofs session, 2026-12-28: "Once proven, reconcile with Lean to Rust". When the pieces now in
+flight are on `main`, it sends one message that lists what the proofs then hold and where this design and the
+report differ. What it says is coming, and where it lands here:
+
+- *The table.* `pow` with a literal exponent opaque but where the frontend expands it; three rows restated at the
+  widths Loop IR computes at; the answer on one column with two kinds of text. Each is a row or a column of "The
+  design" above, and the row check of step 1 is where a difference shows.
+- *The type an operation computes at* (the pull request on the model of rounding, #1840): whole operands stay
+  whole but for a quotient or beside a float literal; `f16` only where every operand and the result are `f16`;
+  `f32` for all else; nothing at `f64` or `bf16`. It is stated in Lean and read off the compiler, not proved of
+  it. So it is what `needs: Wide` and the argument `at` of `reads_as` have to mean, and a crate test is where it
+  is held. `promote` in `dtype.rs` is the code it describes.
+- *Two theories of rounding error,* strict and for FAST_MATH, with a file that has a row for each rewriting and a
+  column for each theory. This is the rounding column; the crate's `rounds` waits for it.
+- *Files of pairs a crate test replays:* `proofs/choices.json`, `proofs/stretches.json`, `proofs/one_or_two.loop`,
+  `proofs/sizes.json`, `proofs/ops.json`. Step 1 adds the last to a replay the building session has for the first
+  three.
+
+**`fmax` and `fmin` are not settled.** The proofs session lists them as second names, by the owner's word in its
+window ("Make fmax and fmin second names of maximum and minimum"). In this session's window he said "Keep them
+apart" to the same question. Both building sessions hold until he says which stands. Read in the code since: the
+code generator emits one opcode for `maximum`, `amax` and `fmax`, and one for `minimum` and `fmin`
+(`emmy-ptx/src/lower/mod.rs:1072-1073`), and the table's host values differ at a NaN.
+
 ## For the owner and the proofs to rule on
 
 | Question | Whose | The agent's recommendation |
 | --- | --- | --- |
 | Is Rust or `ops.json` the place of registration? | owner | Rust. A new operation is a row in each, and the test is red until they agree |
-| `fmax` and `fmin` | owner | **Decided, 2026-12-28: "Keep them apart".** They stay rows of their own, and no second names of `maximum` and `minimum`. The agent had recommended one name, on the claim that the code generator emits one instruction for both. Left to mend: Python's `reduce_canon` and its copy in `emmy-pure` read `fmax` as `maximum`, against the table |
+| `fmax` and `fmin` | owner | **Two rulings that disagree, see above.** In this window, 2026-12-28: "Keep them apart". They stay rows of their own, and no second names of `maximum` and `minimum`. The agent had recommended one name, on the claim that the code generator emits one instruction for both. Left to mend: Python's `reduce_canon` and its copy in `emmy-pure` read `fmax` as `maximum`, against the table |
 | One text for "read as" and "computed by" | proofs | Yes, see above |
 | `gelu`, `softplus`, `gelu_tanh` at `f16`: at `f32` with one rounding, as `silu`? | owner | Yes. Otherwise what `ops.json` says they need is wrong. It changes those kernels |
 | `softplus` by `log1p` or by `log(1 + …)` | owner | `log(1 + …)`: it is what kernels run today |
