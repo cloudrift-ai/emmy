@@ -43,6 +43,9 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Does the walk find every such match? | `walk_complete`: yes, whatever fingerprint guides it | The loops of both are in one form, whatever the names are |
 | Does a lookup by fingerprint, then walk, find a stored kernel? | `lookup_right`: exactly where the same one is stored; `key_same`: the fingerprint of a few trips is a key | The same |
 | What names a kernel? | `enter_right`: its fingerprint with an exact hash of the stored body; one key for a kernel in one store | The same, and an exact hash that is one for one body only |
+| May this loop be rewritten so? | `step_keeps`, with `moved`, `swapped`, `in_digits`, and `solved_keeps` for an index; an operand that does not read the loop: `out_of_loop` | The old trips and the new ones match one to one, and each does the same |
+| Is this the nest of the kernel, with no trip listed? | `settled_read`; computed from an index: `solved_back` | One nest for each computation, and each nest is settled |
+| Has a range one writing? | `ends_one`; the least of sums: `min_one`; a size alone: `size_one` | No range is empty, and a loop that is read takes two trips. For a least: enough trips |
 | What does a load of a stored cell read? | `one_value`: once it is said which of two things, the laws hold and no order matters. The two readings are in "A kernel that loads a buffer it stores" | Which reading: open |
 | Do the names of the buffers move a fingerprint? | `names_free`, with `fingerprint_renamed`: no | Seeds by the labels |
 | Has a kernel a normal form, and how many? | `existence` | The same |
@@ -1035,8 +1038,81 @@ and two halves, and with two trips for each loop these are four different sums. 
   normalizer has to: `max(N, 1)` is `N`, since a size is at least 1.
 
 In Lean the nest is read off the listed table, so nothing is saved there. The gain is in a normalizer that finds the
-loops without listing trips. What it finds has to be the same for every spelling, and that is not proved here. Where it
-is not, one computation has two fingerprints, as it would have two forms.
+loops without listing trips. What it finds has to be the same for every spelling: the next section says when it is. Where
+it is not, one computation has two fingerprints, as it would have two forms.
+
+### The loops in their one form, with no trip listed
+
+A normalizer has the loops as they are written, and rewrites them one step at a time. Three things have to hold: a step
+keeps what the kernel computes, the steps end in the nest that a listing would find, and a range is written in one way.
+
+**A step keeps the table** (`Core/Steps`). One statement serves every step. The step says which new trip does the work
+of each old one. No trip leaves the new nest, no two become one, none is missing, and the work is the same at both. Then
+the table is the same (`step_keeps`, `table_kept`). A loop inside a sum is no different: its operands stand in place of
+the stored cells (`operands_kept`).
+
+| Step | What is left to ask |
+| --- | --- |
+| Parts of a loop become one loop | Each part is inside it, no two overlap, none is missing. With known sizes the counts answer the last |
+| A loop starts at 0 (`moved`) | Nothing |
+| A loop runs the other way (`moved`) | No cell that the loop loads depends on itself, see below |
+| Two loops change places (`swapped`) | Neither range reads the other loop, and the same of the loads |
+| A loop in its digits (`in_digits`) | The number of blocks `m`: `D * (m - 1) < t <= D * m`. The inner range is `min(D, t - D * q)`, and `D` where the blocks are whole |
+| The loops around a store read off its index (`solved_keeps`) | Each coordinate is one loop, up or down, and a sum of the loops around it |
+| Any other way to read loops off an index, or off the loads of a sum (`Asked.one`) | A way back: both maps stay in the ranges, and each undoes the other |
+| An operand of a sum or a product leaves the loop (`out_of_loop`) | By the laws it is one value at every trip |
+
+A load of a cell that the kernel stores reads the stored value, wherever the store stands. So the order of the trips is
+no part of what is computed, and nothing is asked of such a load. The exception is a cell that depends on itself through
+its loads, as in `B[i] = B[i] + X[i]`. A load of it is read in the order written, so a loop that loads one keeps the
+order of its trips. That meaning is the reading "by value" of "A kernel that loads a buffer it stores", with the order
+kept for a cell that has no value otherwise, and it is taken as given here. A written body still puts every load behind
+its store: where only one direction of a loop does that, the one structure has that direction. Where a fact fails, the
+step is not taken and the loops stay as they were, with the same table.
+
+The last step is not a match of trips, since the number of operands changes. It is a law of the terms: a sum over `n`
+trips of `X[j] + c` is the sum of `X[j]` and `n * c`, and a product takes `c` to the power `n`. Whether the operand reads
+the loop is asked of its value and not of its text: `X[j] - X[j] + c` does not. In the table the sum has the multiple,
+and the product has `n` equal factors, which are a loop of their own with its range in the hash. The step comes before
+trips are dropped. After that, the hash would meet `c` four times and not `n` times.
+
+**The steps end in the listed nest** (`Core/Listed`). A nest is *settled* when the store is at the loop variables
+themselves, no range is empty, every end, count and index is a whole-number sum that reads no loop of one trip, and the
+loads tell the loops of each sum apart, one after the other, and rise along them. The reader that lists every trip gives
+back a settled nest as it stands (`settled_back`). So a table has at most one, and the order of the steps does not
+matter: any steps that end in settled nests, one for each computation, end in the listed ones (`settled_read`). Two
+kernels with one table then have the same nests, and `shrunk_same` and `nest_exact` speak of what the steps found.
+
+`Core/Solve` computes the nest for the smallest class: coordinate `i` of the store is loop `i`, up or down, plus a sum of
+the loops around it. The index is solved from the outside in, with no trip listed, and the ranges follow from it
+(`solved_back`). That is a function for the ranges alone. The body is any body that has the solution in place of the old
+loops, and the steps on the loops of its sums are chosen by the normalizer. What leaves the class:
+
+- `for i in 0..1: O[i] = X[i]`. The loop has one value, so `X[i]` and `X[0]` are the same. Its value has to be written
+  in its place: `O[i] = X[0]` is settled.
+- Parts of a loop that are not fused, and loops of a sum in another order than the coordinates it loads, or falling
+  along them. `swapped` and `moved` bring them in.
+- `for j in 0..4: for i in j..4: O[i, j]`. The loops stand in another order than the coordinates, and `swapped` refuses,
+  since one range reads the other loop. The settled nest is `for i in 0..4: for j in 0..i + 1`, and the ranges have to
+  be solved together. `Asked.one` checks the answer and does not find it.
+- Flat indices, quotients and remainders: digits first.
+- A clamp in an index or an end, and two operands of one sum that load the same cell. Listing can still find a nest
+  there.
+
+Where the steps refuse and a listing would find a nest, the loop runs every trip. The fingerprint still speaks of what
+the kernel computes, so nothing is joined wrongly. But a second spelling that is not refused gets another fingerprint,
+and the join is missed. That is the case to count in the code.
+
+**A range has one writing** (`Core/Writing`).
+
+- *Ends that are sums.* Two nests with the same trips are the same text (`ends_one`). No range is empty, and each end
+  reads a loop only where that loop takes two trips in a row. A size beside loops is one more loop, around everything.
+- *The least of several sums.* Two such ends with the same values are the same set of sums (`min_one`), where the ranges
+  are long enough: each sum is the least at some trip and one step to either side in every loop. So a sum that is never
+  the least is dropped, and the rest is asked for room. With fewer trips one end has two writings: `min(2 * i, 5)` and
+  `min(2 * i, i + 2)` agree for `i` below 4. The greatest of sums is the same with the signs turned.
+- *A size alone.* Two ranges are equal at every size from 1 on exactly where their forms at `N + 1` are (`size_one`). So
+  `N` and `max(N, 1)` are one end, and `max(N, 3)` is another.
 
 ### With tests on loaded values
 
@@ -1087,8 +1163,8 @@ decide about `N`. The fingerprint is a list of such runs (`Core/HashInputs`).
 - **Kernels that are one at every size agree in every run** (`one_input`). It is `same_fingerprint` at the number that
   was picked. On all trips it asks nothing of the nest. On a few trips it asks that both kernels have the same loops at
   that number. The nested form at the number is read off the table, so there it holds. A program that finds the loops
-  with `N` as a name and puts the number in afterwards has to bring both kernels to one structure with `N` in it. That
-  is not proved here.
+  with `N` as a name and puts the number in afterwards has to bring both kernels to one structure with `N` in it. "The
+  loops in their one form, with no trip listed" says when its steps reach one.
 - **A structure can be wrong at a small size.** The loops `0..3` and `3..N` are one loop `0..N` from size 3 on, and at
   size 1 they are not. So at a small size run every trip of the kernel as it is written, where that is cheap, and take a
   few trips at the large sizes alone.
@@ -1420,9 +1496,9 @@ trip, so it is for small kernels. "What the readers do not read" has the kernels
 **With a named size.** That a reader for every size gives one form is proved, and when it finds one. Not proved: that
 the readers of a box and of a nest find one for a given kernel, and the check at every size.
 
-**In a fingerprint of a few trips.** That the loops a normalizer finds are the ones of the nested form. What the trips
-that do not run hold. The reader for all named sizes with a range of a clamp is a statement about any reader, and none
-is written here.
+**In a fingerprint of a few trips.** That the loops a normalizer finds are settled, outside the class that `Core/Solve`
+computes. That a clamp with both a least and a greatest has one writing. What the trips that do not run hold. The reader
+for all named sizes with a range of a clamp is a statement about any reader, and none is written here.
 
 **In the walk.** That kernels which are the same by the laws have graphs that are alike, once their loops are in one
 form that reads no name. It was tried and not proved. A kernel with no nested form has no graph here. Its loops can be
@@ -1556,6 +1632,10 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell in two readings, and four kernels in both | The same file |
 | `Core/HashNests`, `Core/HashNestsExamples` | A fingerprint of a few trips of each loop, and kernels with one | `Core/HashNests` |
 | `Core/HashTests`, `Core/HashTestsExamples` | Runs of kernels with tests on loaded values, and an index as a line in a named size | `Core/HashTests` |
+| `Core/Steps` | Steps on the loops of a kernel, and what each asks | The same file |
+| `Core/Listed`, `Core/Solve` | The nest that the steps reach, and the one computed from an index | The same files |
+| `Core/Writing` | One writing for a range | The same file |
+| `Core/HashTests`, `Core/HashTestsExamples` | Runs of kernels with tests on loaded values, and an index with a named size | `Core/HashTests` |
 | `Core/Walk`, `Core/WalkExamples` | Two kernels compared by a walk that matches names, and a table of kernels | `Core/Walk` |
 
 `Examples` holds one file for each topic. They show the definitions at work and run in every build. `Rebuild` computes
