@@ -345,35 +345,30 @@ fn state_before(
         .cloned()
 }
 
-/// The first run of two links or more in `body`, in the order its subroutines are met in. A run starts on a
-/// subroutine that is no link itself, so it is as long as its chain; which of two chains is rolled first is no
-/// property of either, and the first found is taken.
-fn first_run(body: &Body) -> Option<Run> {
+/// The longest run of two links or more in `body`, the first of them where several are as long.
+fn longest(body: &Body) -> Option<Run> {
     let mut found = Called::new();
     reached(body, &mut found);
     let mut known = HashMap::new();
+    // By their names, and two of one name in the order they are met in, which is the order of the input.
     let mut subs: Vec<(usize, Arc<Subroutine>)> = (found.values())
         .map(|(sub, _, place)| (*place, sub.clone()))
         .collect();
-    subs.sort_by_key(|(place, _)| *place);
+    subs.sort_by_key(|(place, sub)| (sub.name, *place));
     let subs: Vec<Arc<Subroutine>> = subs.into_iter().map(|(_, sub)| sub).collect();
     // The links that stand on each state.
     let mut after: HashMap<usize, Vec<Arc<Subroutine>>> = HashMap::new();
-    let mut links_of_a_chain: HashSet<usize> = HashSet::new();
     for sub in &subs {
         if let Some(state) = state_before(sub, &found, &mut known) {
             after.entry(key(&state)).or_default().push(sub.clone());
-            links_of_a_chain.insert(key(sub));
         }
     }
+    let mut best: Option<(usize, Run)> = None;
     let mut cells: HashMap<usize, bool> = HashMap::new();
     // A link written out, with what tells it from another: made once, and for a link of a chain alone. A candidate
     // that is no link of a chain is never written out, and its state may be far.
     let mut read: HashMap<usize, Option<(Body, Shape)>> = HashMap::new();
     for start in &subs {
-        if links_of_a_chain.contains(&key(start)) {
-            continue;
-        }
         // The links from `start` on, each the one link that stands on the one before it.
         let mut chain: Vec<Arc<Subroutine>> = Vec::new();
         let mut held = start;
@@ -440,7 +435,7 @@ fn first_run(body: &Body) -> Option<Run> {
                 upto = (from..upto).find(|at| !within(*at)).unwrap_or(upto);
             }
             let count = upto - from;
-            if count >= 2 {
+            if count >= 2 && best.as_ref().is_none_or(|(held, _)| count > *held) {
                 let seed = match from {
                     0 => start.clone(),
                     _ => links[from - 1].0.clone(),
@@ -451,18 +446,21 @@ fn first_run(body: &Body) -> Option<Run> {
                         .iter()
                         .map(|(link, _)| link.clone())
                         .collect();
-                    return Some(Run {
-                        seed,
-                        links,
-                        step,
-                        stepped,
-                    });
+                    best = Some((
+                        count,
+                        Run {
+                            seed,
+                            links,
+                            step,
+                            stepped,
+                        },
+                    ));
                 }
             }
             from = upto.max(from + 1);
         }
     }
-    None
+    best.map(|(_, run)| run)
 }
 
 /// The step of a run of `count` links that starts at `first`: the name of its coordinate, and `written` with each
@@ -582,7 +580,7 @@ pub(super) fn chains_rolled(body: &Body) -> Result<Body> {
     let mut held = body.clone();
     // Each turn takes one chain away, and a kernel reaches only so many subroutines.
     for turn in 0..64 {
-        let Some(run) = first_run(&held) else {
+        let Some(run) = longest(&held) else {
             break;
         };
         let first = &run.links[0];
