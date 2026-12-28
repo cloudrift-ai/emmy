@@ -35,6 +35,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Are two kernels with one fingerprint the same, up to the names of their buffers? | `kernels_same`: yes, where the walk matches them. No fingerprint is trusted for it | Both have a nested form, and the second is well-formed |
 | Does the walk find every such match? | `walk_complete`: yes, whatever fingerprint guides it | The loops of both are in one form, whatever the names are |
 | Does a lookup by fingerprint, then walk, find a stored kernel? | `lookup_right`: exactly where the same one is stored; `key_same`: the fingerprint of a few trips is a key | The same |
+| What names a kernel? | `enter_right`: its fingerprint with an exact hash of the stored body; one key for a kernel in one store | The same, and an exact hash that is one for one body only |
 | Do the names of the buffers move a fingerprint? | `names_free`, with `fingerprint_renamed`: no | Seeds by the labels |
 | Has a kernel a normal form, and how many? | `existence` | The same |
 | Which nests of loops say what a kernel stores? | `nested_says` | A nested form was found |
@@ -492,8 +493,10 @@ anything else to decide?".
 - **The fingerprint is a hash, and a structural comparison decides.** "I suppose we just use fingerprint as a hash. It
   can collide. To disambiguate we do structural comparison which is optimization that tries to match names. After names
   matched, we can probably do the structural comparison the way we compute the fingerprint by comparing graph walks,
-  right?" "Two kernels compared by a walk" has the proof. What names a kernel where two bodies stand under one
-  fingerprint is open, and is the owner's to choose. That section has the options.
+  right?" "Two kernels compared by a walk" has the proof.
+- **What names a kernel.** "Key with an exact hash of the stored body." So a key is the fingerprint together with that
+  hash. A kernel that is the same as a stored one gets the key of the stored one. A key then depends on what is stored,
+  and the same section says what that means for two stores.
   - *Outside the theory:* a store at a loaded index, a store that a loop repeats at one cell, and two stores that may
     fill one cell. There the order of execution is the meaning. Such a store is carried through as it is written, and
     worked out apart. About 3 in 100 kernels of the golden files have one, nearly all of them the write of a cache at a
@@ -1060,13 +1063,23 @@ has to be one for kernels that are the same. A fingerprint whose loads read no n
 its arguments. A shared fingerprint never decides that. Two sums over 12 trips that differ at the trips 5 to 7 have
 one fingerprint, with two trips kept at each end, and the walk keeps them apart.
 
-**What names a kernel then.** A fingerprint alone does not, once two bodies stand under it. There are two options.
+**What names a kernel** is its key: the fingerprint, together with an exact hash of the body that is stored under it.
+A lookup is as above. Where the walk finds a stored body that is the same, the kernel gets the key of that entry, and
+nothing is stored. Otherwise its body is stored, under its own key (`enter`). The proof is `enter_right`:
 
-- *The fingerprint and the place of the body under it.* It is short. It depends on the order in which kernels were
-  stored, so two stores can give one kernel two names.
-- *The fingerprint and an exact hash of the stored body.* It does not depend on the order. But a kernel that is the
-  same under other names has another text, so its name is that of the body that was stored first. Two stores agree
-  only if they hold the same body.
+- A kernel that is the same as a stored one gets the key of that one, whatever its own text.
+- No two entries of a store are the same kernel, and that stays so with every entry. So there is one entry to find,
+  and a kernel keeps its key while the store grows.
+- Two entries have one key only if they are one stored body. For that the exact hash is taken to be different for
+  different bodies. A real hash is so up to a chance.
+
+*What this gives up.* The key is no longer computed from the kernel alone, but from the kernel and what is stored. Two
+stores that each met another spelling first have two keys for one kernel. The fingerprint in both keys is the same, so
+a walk between their bodies finds it. But keys of two stores may not be compared as they stand, and what is filed
+under a key has to go with the body of that key. Merging two stores is entering the bodies of one into the other.
+
+The other option was the place of the body under its fingerprint. It gives up the same, and changes with the order in
+which bodies are stored.
 
 **What "in one form" asks.** The form of the loops may not depend on the names of the buffers. The reader here does
 not keep to that. It orders the loops of a sum by the first cells that its factors load, and the names decide which
