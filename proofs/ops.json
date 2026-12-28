@@ -163,6 +163,24 @@
     {"why": "a remainder", "texts": ["a % b", "a - b * (a // b)"], "result": "a % b"},
     {"why": "a quotient and its remainder", "texts": ["a", "b * (a // b) + a % b"], "result": "a"}
   ],
+  "two_results": [
+    {"why": "a minus and a quotient", "texts": ["-a / b", "-(a / b)"], "results": ["-a / b", "-(a / b)"]},
+    {"why": "a multiple and a maximum", "texts": ["2.0 * maximum(a, b)", "maximum(2.0 * a, 2.0 * b)"], "results": ["2.0 * maximum(a, b)", "maximum(2.0 * a, 2.0 * b)"]},
+    {"why": "a term and a maximum", "texts": ["maximum(a, b) + c", "maximum(a + c, b + c)"], "results": ["c + maximum(a, b)", "maximum(a + c, b + c)"]},
+    {"why": "a minimum in a maximum", "texts": ["maximum(a, minimum(a, b))", "a"], "results": ["maximum(minimum(a, b), a)", "a"]},
+    {"why": "a clamp in its two orders", "texts": ["minimum(maximum(a, 0.0), 1.0)", "maximum(minimum(a, 1.0), 0.0)"], "results": ["minimum(1.0, relu(a))", "relu(minimum(1.0, a))"]},
+    {"why": "relu as a difference", "texts": ["relu(a)", "a - minimum(a, 0.0)"], "results": ["relu(a)", "a + relu(-a)"]},
+    {"why": "a square is not below zero", "texts": ["abs(a * a)", "a * a"], "results": ["abs(square(a))", "square(a)"]},
+    {"why": "an absolute value is not below zero", "texts": ["abs(abs(a))", "abs(a)"], "results": ["maximum(maximum(-a, -abs(a)), a)", "abs(a)"]},
+    {"why": "the square of an absolute value", "texts": ["square(abs(a))", "a * a"], "results": ["square(abs(a))", "square(a)"]},
+    {"why": "a floor of a whole number", "texts": ["floor(floor(a))", "floor(a)"], "results": ["floor(floor(a))", "floor(a)"]},
+    {"why": "a quotient of a quotient", "texts": ["a // 2.0 // 2.0", "a // 4.0"], "results": ["a // 2.0 // 2.0", "a // 4.0"]},
+    {"why": "a whole number through a floor", "texts": ["floor(a + 1.0)", "floor(a) + 1.0"], "results": ["floor(a + 1.0)", "floor(a) + 1.0"], "needs": "a is a whole number"},
+    {"why": "an odd function", "texts": ["sin(-a)", "-sin(a)"], "results": ["sin(-a)", "-sin(a)"]},
+    {"why": "a comparison of a difference", "texts": ["a < b", "a - b < 0.0"], "results": ["a < b", "a - b < 0.0"], "needs": "a tiny difference is not rounded to zero"},
+    {"why": "nested bits", "texts": ["a ^ b ^ c", "a ^ (b ^ c)"], "results": ["c ^ (a ^ b)", "a ^ (b ^ c)"]},
+    {"why": "not of an and", "texts": ["1.0 - (a < b && b < c)", "1.0 - (a < b) || 1.0 - (b < c)"], "results": ["maximum(-(a < b), -(b < c)) + 1.0", "maximum(1.0 - (a < b), 1.0 - (b < c))"]}
+  ],
   "two_values": [
     {"why": "a quotient is rounded, and then a product", "texts": ["a * sigmoid(a)", "silu(a)"], "results": ["a * sigmoid(a)", "a / (exp(-a) + 1.0)"]},
     {"why": "a quotient is rounded, and then a product", "texts": ["a * reciprocal(b)", "a / b"], "results": ["a * reciprocal(b)", "a / b"]},
