@@ -491,8 +491,9 @@ a layout, and a layout follows the kernel that reads the value. The seed is hand
 order, and every reader finds a cell by what the step does with it, never by its place. The steps of every recurrence
 are one nest of their own, the step outermost and the cells inside it, and every call of it reads the state there, a
 call at the step's own coordinates too. So the steps never stand inside a loop over cells they mix. The nests are
-given in no order (`storing_nests`): the normal form places each behind what it reads
-and gives the steps of a state the loop its readers share. A read of the cell its scope has just stored is the value
+given in no order (`storing_nests`). The storing kernel puts each behind what it reads before it is written out: the
+normal form refuses a kernel that loads a cell ahead of its store, and moves no statement. It then
+gives the steps of a state the loop its readers share. A read of the cell its scope has just stored is the value
 stored there. The seed comes back beside the body. A kernel that runs the steps itself stores the seed in the state's
 own buffer, in a slot ahead of the first step (`seeded`, over the nests as `storing_nests` hands them out): a step
 loads the slot at its own coordinate and stores the next one, which is how the host runner and the lift read such a

@@ -584,7 +584,7 @@ def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
 def _over_shared_loops(nests: Body, states: Collection[str]) -> Body:
     """``nests`` written out, the loops two of them share one loop. The nest of a state's steps then stands in one loop
     with what reads the state: a read of the cell its scope has just stored is the value stored there."""
-    shared = written_out(nests)
+    shared = written_out(_behind_their_stores(nests))
 
     def scope(stmts: Body, stored: dict[tuple, str]) -> Body:
         stored, out = dict(stored), []
@@ -600,6 +600,29 @@ def _over_shared_loops(nests: Body, states: Collection[str]) -> Body:
 
     read = scope(shared, {})
     return shared if read == shared else written_out(read)
+
+
+def _behind_their_stores(nests: Body) -> Body:
+    """``nests``, given in no order, each behind the nests that store a buffer it loads or bind a name it reads, and in
+    the order given where it waits on none. A kernel runs in the order it is written, and the normal form refuses one
+    that loads a cell ahead of its store; so the order is made here, where the nests are. Nests that wait on each
+    other stand as given, for that refusal."""
+    read = [Body((stmt,)) for stmt in nests]
+    waits = [
+        {
+            other
+            for other, behind in enumerate(read)
+            if other != at and (set(behind.buffers[1]) & set(each.buffers[0]) or (other < at and behind.defined & each.free))
+        }
+        for at, each in enumerate(read)
+    ]
+    order: list[int] = []
+    while len(order) < len(read):
+        ready = next((at for at in range(len(read)) if at not in order and waits[at] <= set(order)), None)
+        if ready is None:
+            return nests
+        order.append(ready)
+    return Body(tuple(nests[at] for at in order))
 
 
 def storing_nests(body: Body) -> tuple[Body, dict[str, Subroutine]]:

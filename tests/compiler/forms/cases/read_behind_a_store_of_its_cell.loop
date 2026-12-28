@@ -1,7 +1,6 @@
-# A read of a cell behind a store of it is another value than the read ahead of the store, which nothing reads and which
-# leaves.
+# A read of a cell behind a store of it reads what the store put there. A read ahead of the store is no part of the
+# case: a kernel that loads a cell ahead of its store is refused by name, whether or not anything reads the load.
 # body
-old = load B[0]
 replacement = load R[0]
 B[0] = replacement
 new = load B[0]

@@ -236,93 +236,6 @@ fn single_trips(body: &Body) -> Body {
     scope(body, &counts)
 }
 
-/// `body` with each of its statements behind the ones that store a buffer it loads.
-///
-/// A load of a cell the kernel stores reads what the kernel stores there, wherever the store stands, so a nest that
-/// loads a buffer runs behind the nest that stores it. Two statements keep the order they were written in where
-/// one reads a name of the other or both store one buffer, and where one updates in place a buffer the other
-/// loads: a cell that depends on itself is read as it was written. Where the stores wait on each other the order
-/// written stands. Only the statements of the kernel itself are placed; the trips of a loop are for
-/// [`super::behind`], which also says whether the order left here is one the kernel may run in.
-fn stores_first(body: &Body) -> Body {
-    use crate::body::{exposed_defines, free_names};
-    let stmts = body.stmts();
-    if stmts.len() < 2 {
-        return body.clone();
-    }
-    struct Read {
-        loads: HashSet<Name>,
-        stores: HashSet<Name>,
-        binds: HashSet<Name>,
-        reads: HashSet<Name>,
-    }
-    let read: Vec<Read> = (stmts.iter())
-        .map(|stmt| {
-            let held = Body::new(vec![stmt.clone()]);
-            let (loads, stores) = held.buffers();
-            Read {
-                loads: loads.iter().copied().collect(),
-                stores: stores.iter().copied().collect(),
-                // A fold a statement goes on with is read and bound by it.
-                binds: (exposed_defines(stmt).into_iter())
-                    .chain(held.defined_states().iter().copied())
-                    .collect(),
-                reads: (free_names(stmt).into_iter())
-                    .chain(held.defined_states().iter().copied())
-                    .collect(),
-            }
-        })
-        .collect();
-    // A cell updated in place depends on itself and is read as written, so what loads its buffer keeps its place.
-    let in_place = super::behind::updated_in_place(body);
-    let feeds = |from: usize, to: usize| {
-        let shared: Vec<&Name> = read[from].stores.intersection(&read[to].loads).collect();
-        match shared
-            .iter()
-            .any(|buffer| in_place.contains(&(from, **buffer)))
-        {
-            true => None,
-            false => Some(!shared.is_empty()),
-        }
-    };
-    // `ahead[later]` holds the statements that stand ahead of `later`.
-    let mut ahead: Vec<HashSet<usize>> = vec![HashSet::new(); stmts.len()];
-    for (one, first) in read.iter().enumerate() {
-        for (other, second) in read.iter().enumerate().skip(one + 1) {
-            let named =
-                !first.binds.is_disjoint(&second.reads) || !second.binds.is_disjoint(&first.reads);
-            let (Some(feeds), Some(fed)) = (feeds(one, other), feeds(other, one)) else {
-                ahead[other].insert(one);
-                continue;
-            };
-            let kept = named || !first.stores.is_disjoint(&second.stores);
-            match (kept, feeds, fed) {
-                // Each loads what the other stores: the order written stands.
-                (_, true, true) => return body.clone(),
-                (false, false, true) => ahead[one].insert(other),
-                (true, false, true) => return body.clone(),
-                (true, ..) | (_, true, false) => ahead[other].insert(one),
-                (false, false, false) => false,
-            };
-        }
-    }
-    let mut order: Vec<usize> = Vec::with_capacity(stmts.len());
-    let mut placed = vec![false; stmts.len()];
-    while order.len() < stmts.len() {
-        let next = (0..stmts.len())
-            .find(|at| !placed[*at] && ahead[*at].iter().all(|before| placed[*before]));
-        let Some(next) = next else {
-            return body.clone();
-        };
-        placed[next] = true;
-        order.push(next);
-    }
-    match order.iter().enumerate().all(|(at, from)| at == *from) {
-        true => body.clone(),
-        false => Body::new(order.into_iter().map(|at| stmts[at].clone()).collect()),
-    }
-}
-
 /// `body` with every plain value computed where it is read, and its expressions simplified. A subroutine that
 /// stays, a recurrence and what its steps and its start read, is named by its content: one object for one content,
 /// so a kernel read back from its text is the kernel it was.
@@ -331,7 +244,7 @@ pub(super) fn written_out(body: &Body) -> Result<Body> {
     // chain that reads the link before at two cells doubles at every link.
     let rolled = super::roll::chains_rolled(body)?;
     let out = simplify_body(&single_trips(&expand_calls(&rolled)?))?;
-    let out = super::behind::loads_behind_stores(&stores_first(&out))?;
+    super::behind::loads_behind_stores(&out)?;
     out.map_reached(&mut |kept| super::subroutines::canonical_subroutine(&kept))
 }
 
@@ -665,35 +578,21 @@ mod tests {
         );
     }
 
-    /// A nest that loads a buffer stands behind the nest that stores it, and two stores of one buffer as written.
+    /// A reader ahead of an update in place reads what came in, and two stores of one buffer stand as written.
     #[test]
-    fn a_nest_that_loads_a_buffer_stands_behind_the_nest_that_stores_it() {
+    fn a_body_that_runs_as_written_stands_as_written() {
         let read = "for j in 0..8:\n  v = load B[j]\n  O[j] = v";
         let store = "for k in 0..8:\n  w = load X[k]\n  B[7 - k] = w";
-        let stored_first = format!("{store}\n{read}");
-        for given in [format!("{read}\n{store}"), stored_first.clone()] {
+        let updated = format!("{read}\nfor k in 0..8:\n  w = load B[k]\n  u = w + 1.0\n  B[k] = u");
+        let twice = format!("{store}\nfor k in 0..8:\n  w = load Y[k]\n  B[k] = w");
+        for given in [updated.as_str(), twice.as_str()] {
             assert_eq!(
-                body_text(&written_out(&body(&given)).unwrap()).unwrap(),
-                stored_first
+                body_text(&written_out(&body(given)).unwrap()).unwrap(),
+                given
             );
         }
-        let again = "for k in 0..8:\n  w = load Y[k]\n  B[k] = w";
-        // A reader ahead of an update in place reads what came in, and stays ahead of it.
-        let updated = format!("{read}\nfor k in 0..8:\n  w = load B[k]\n  u = w + 1.0\n  B[k] = u");
-        assert_eq!(
-            body_text(&written_out(&body(&updated)).unwrap()).unwrap(),
-            updated
-        );
-        let twice = format!("{store}\n{again}");
-        assert_eq!(
-            body_text(&written_out(&body(&twice)).unwrap()).unwrap(),
-            twice
-        );
-        // Each loads what the other stores: the order written stands. No check tells that every cell of the two
-        // depends on itself, so the kernel is refused.
-        let cycle = "for i in 0..8:\n  a = load A[i]\n  B[i] = a\nfor i in 0..8:\n  b = load B[i]\n  A[7 - i] = b";
-        assert_eq!(body_text(&stores_first(&body(cycle))).unwrap(), cycle);
-        assert!(written_out(&body(cycle)).is_err());
+        // A nest that loads a buffer ahead of the nest that stores it is refused, and not put behind it.
+        assert!(written_out(&body(&format!("{read}\n{store}"))).is_err());
     }
 
     /// A loop of one trip is that trip, and a loop that folds over its one trip stays.
@@ -715,7 +614,11 @@ mod tests {
             body_text(&written_out(&body(starts)).unwrap()).unwrap(),
             starts
         );
-        // A total a later loop goes on with is not cut out rounded by the reader behind both.
+    }
+
+    /// A total a later loop goes on with is not cut out rounded by the reader behind both.
+    #[test]
+    fn a_total_a_later_loop_goes_on_with_is_not_cut_out_rounded() {
         let goes_on = "for k in 0..8:\n  x = load X[k]\n  acc <- add(acc, x) over k\nfor k in 0..8 seed=false:\n  z = load Y[k]\n  acc <- add(acc, z) over k\nf16 y = acc\nO[0] = y";
         let out = body_text(&reductions_outlined(&body(goes_on)).unwrap()).unwrap();
         assert!(out.contains("f16 y = acc\nO[0] = y"), "{out}");
