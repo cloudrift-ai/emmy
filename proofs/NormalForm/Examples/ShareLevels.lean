@@ -13,11 +13,13 @@ instance {K : Nests String String} {d a b} : Decidable (K.SameLoop d a b) := inf
 instance {K : Nests String String} {p d a b} : Decidable (K.Together p d a b) := Nat.decidableBallLT _ _
 instance {l : Load String} {d} : Decidable (l.Same d) := Nat.decidableBallLT _ _
 
+def nestsOf (nests : List Nest) : Nests String String := ⟨fun a => ((nests.lookup a).map (·.1)).getD [],
+  nests.flatMap fun (a, _, loads) => loads.map fun (b, trip) => ⟨a, b, trip⟩⟩
+
 /-- The levels of each nest: one for each loop, and that of the store among the statements around it. At each depth they
 start at 0 and rise only where a load asks for it, as often as there are nests. No theorem reads this program. -/
 def levelsOf (nests : List Nest) : List (String × List ℕ) := Id.run do
-  let K : Nests String String := ⟨fun a => ((nests.lookup a).map (·.1)).getD [],
-    nests.flatMap fun (a, _, loads) => loads.map fun (b, trip) => ⟨a, b, trip⟩⟩
+  let K := nestsOf nests
   let mut found : List ((ℕ × String) × ℕ) := []
   for d in List.range 5 do
     for _ in nests do

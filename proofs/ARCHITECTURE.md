@@ -95,6 +95,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | **Sharing** | | |
 | In what order do a kernel's loops stand? | `axes_exist`, `axes_ordered`, `axes_read_once`; what it shares: `axes_share` | Which coordinates are tied, and an order of the coordinates |
 | Which loop tree of a kernel has the fewest loops, and which of several? | `fewest_one`; what need not be tried: `fewest_swap`; where only tied loops have the same ends: `fewest_tied` | Finitely many nests; the ends and the loads are given |
+| The same, where a nest may stand later than its loads ask? | `legal_one`; what a legal order is: `legal_exactly`; against the level rule: `legal_early`; what need not be tried: `legal_groups`, `legal_swap` | The same |
 | When have the digits that several stores want of one axis a common cut? | `cuts_common` | Whole blocks |
 | Does the order in which loops are shared matter? | `merge_one_result`, `relation_two_results` | "The same loop" is read off each loop alone |
 | May these nests share a loop? | `levels_by_depth`, `levels_legal`, `levels_shared`; at one depth `levels_exist`, `levels_between` | Finitely many nests, each kept whole; the trips of each load are compared |
@@ -497,6 +498,10 @@ anything else to decide?".
   another nest, and the order of the axes is the case where only tied loops have the same ends.
 - **The fewest loops come first, and ties choose among those trees.** "Yes, fewest first." Tied loops cannot always be at
   one place, so a tie forbids no tree. The cost: two tied loops can stand apart where that saves a loop.
+- **The tree is always the exact pick.** "Always exact. The proved pick on every kernel, whatever the search costs". The
+  other two ways were a search with a budget, and the order of the axes alone.
+- **The fewest loops are taken over every legal order of the nests.** "Yes, fewest over all. Fewest loops over every
+  legal order; as early as possible only breaks ties". This replaces the least level as the first rule for a nest.
 - **A maximum over a loop starts from the lowest finite number of its type.** "Should we use float max instead of +1e30?
   Just for clarity.", and "we can take inf and say that float32(inf) = float32_max; float16(inf) = float16_max". It was
   put back to the owner as a rule for the start alone, with a conversion that keeps an infinity, and the answer was
@@ -858,13 +863,43 @@ question.
 - **How long the search is.** Without a bound it tries, for each nest, every order of its ranges: `n!` for `n` loops,
   divided by `m!` for each range that `m` untied loops have. No fast way is known in general. Read nests of two loops
   as the edges of a graph: the tree has one loop for each nest, and one for each corner of a set that touches every
-  edge. To find the smallest such set is the vertex cover problem. This is an argument and has no proof here. Where a
-  search would pass its bound, the answer has to be an error that is counted, and never another tree.
+  edge. To find the smallest such set is the vertex cover problem. This is an argument and has no proof here. The
+  search has no bound all the same: see "Decisions".
 - **No cut.** `64 x 4 x 18 x 256` beside `64 x 4 x 3 x 6 x 256` keeps its 18 and has six loops. With 18 cut into 3 by
   6 there would be five. The digits of a nest are those its own indices ask for.
 - **On a decoder layer** the order of the axes has the fewest loops: 13, where the reader of shared loops has 15.
   Three orders have 13, or ten where the width is the size of a head, and the ties pick this one. That none has fewer
   was found by a search outside Lean.
+
+**Over every legal order** (`FewestOverAll`). The tree above has each nest as early as the level rule puts it. The pick is
+now taken over more: a nest may stand later where that saves a loop.
+
+- **An example.** `T` is a total over 8, `B` over 16 loads it, and `C` over 16 loads nothing. By the level rule `C`
+  stands first and alone, in three loops. Behind `T` it shares the loop of `B`, in two. No kernel of two nests gains: of
+  two nests, the level rule shares each loop that a legal order can share.
+- **What a legal order is.** Any order of the loops in each nest, and any places of the nests with every load behind its
+  store (`legal_exactly`). The order of two nests is no part of the meaning, so this is the only duty. A cell on a
+  cycle, or one that leads to a cycle, is read in the written order. So a load that finds it stored stays behind the
+  store, and a load of what came in stays ahead of it. The second is given as a load with the two nests exchanged,
+  without the trip of the storing statement itself.
+- **What is compared, in this order.** The loops. The loops if only tied ones were shared. The places of the nests, from
+  the outermost body inwards, the earlier the better. The order of the loops by place. There is one pick for exactly the
+  kernels that some legal order can write (`legal_one`).
+- **The level rule breaks ties.** Among the trees with the same orders of the loops it is the earliest. Where in no order
+  a later place saves a loop, the pick stands by it (`legal_early`).
+- **It can still be another tree than that of `Fewest`,** with as many loops. In `U[a]`, `S[h, a] = U[a]`, `T[h, a] =
+  S[h, 7 - a]` the nest `S` shares `a` with `U` or `h` with `T`, and no nest gains by a later place. The least order says
+  `h`, and the earliest places say `a`. With the last two comparisons exchanged, the two picks would be one wherever no
+  later place saves a loop. That is an argument and has no proof here.
+- **What a search tries.** For each nest an order of its loops, and at each depth which nests share. The places follow:
+  they are the least that keep together what shares (`legal_groups`). So a nest that shares with none stands where its
+  loads put it. Two nests can share only where no way along loads between them passes one that forbids sharing
+  (`levels_between`). A nest with no such partner on a later level is late only where a nest that it waits for is.
+- **Which facts still hold.** `fewest_swap` does, as `legal_swap`. `fewest_tied` is about kernels with no load of a
+  stored cell. There every nest can stand first, later places save nothing, and the two picks are one.
+- **What it reads.** The nests, the ends of their loops, the loads, the ties, and an order of the nests and of the
+  coordinates. That order has to come from the labels of the key. If it came from the text, two spellings of one kernel
+  could get two trees.
 
 **The legal depths are `0..=D` for one `D`** (`legal_depths`). A dependence is a trip that stores a cell and a trip that
 loads it. Where `d + 1` loops may be shared, so may `d` (`legal_outward`). So trying one loop after another and stopping
@@ -2001,8 +2036,10 @@ nests to have the loops in question, matched trip to trip, with the first ahead 
 three nests: where the first stores `S[i]`, the second loads `S[3 - i]` and the third does not touch `S`, the third may
 share with either and the first two may not share.
 
-The tree with the fewest loops is the fewest by the level rule, which itself can share less than is legal. It counts the
-loops as they are written, and not how often they run. The ends of a loop inside others, and the trips that a load
+The tree of `Fewest` has the fewest loops by the level rule, which itself can share less than is legal. That of
+`FewestOverAll` has the fewest of all. How often the two differ on real kernels is not counted here. How long the exact
+search takes is not bounded: `n!` orders for each nest, times the ways to share. Both count the loops as they are
+written, and not how often they run. The ends of a loop inside others, and the trips that a load
 compares, are given for each order and not derived. No reader finds the pick. The program of the examples tries every
 order, so it is for a few small nests.
 
@@ -2044,6 +2081,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Kinds` | Which cells hold the same kind of value | The same file |
 | `Axes` | The order of the loops of a kernel, and the common cut of an axis | The same file |
 | `Fewest` | The loop tree with the fewest loops, and the order of the axes as a case of it | The same file |
+| `FewestOverAll` | The same over every legal order of the nests | The same file |
 | `LevelSets` | A form whose levels are sets, and its runs | The same file |
 | `LeastWriting` | A key that no renaming of buffers moves | The same file |
 | `Rules` | Rules that join points, legal depths | `Facts` |
