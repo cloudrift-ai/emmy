@@ -823,22 +823,31 @@ method as a whole joins no two kernels is argued, and no theorem says it.** A ke
    `X[a] + Y[a]` and `X[a] + Y[79 - a]`, two loads in one loop and in two, and `2 * X[a]` and the loop twice.
 6. **How many trips are kept is chosen from the summand,** and the number is in the key: one more than its loads of one
    buffer and the degree of its number in the trip, and never fewer than four (`Core/KeptTrips`). **Count the loads on the
-   form that is read, with every call and every short loop inside written out.**
+   form that is read, with every call and every short loop inside written out.** Where the loads of each buffer move by one
+   step they count as one. That has to hold on **every** stretch that is not run whole, along the loop and along the loop
+   inside it.
 7. **Some loops are refused,** as the next sentence says.
 
 **The refusal.** Refuse a loop that is not run whole unless, on each stretch, every index and every end of a loop inside is a
-sum of whole multiples of the loops, no test reads two loops, and the trip is a number in a product alone, with no loop inside.
+sum of whole multiples of the loops, no test and no product in an index reads two loops, and the trip is a number in a product
+alone, with no loop inside.
 
 - *A test on two loops,* as `b < a - 30`: the trip of `a` where the cut of `b` comes into its range is in the middle of `a`,
   and no test on `a` alone shows it. A way out, argued and right on the three pairs here: two trips of the outer loop are in
   one stretch only where the tests answer alike at every trip of the loop inside.
+- *A product of two loops in an index,* as `X[p(b / 10) - q(b / 10) * a]`: the step along `a` depends on `b`. Over 9 by 80
+  trips a load with eight steps has one step at the first trips of `b`, and two kernels get one key. With the refusal an
+  index is one part for each loop, so a step along one loop is the same all along the other. A way out that refuses less is
+  **argued** and not built: read the steps along `a` at the first trip of every stretch of `b`, and count a load once for
+  each step that it has.
 - *The trip as a number:* `a * (a - 1) * (a - 10) * (a - 11)` is 0 at the trips 0, 1, 10 and 11 of 12. Times one load it has
   degree 4, so six trips are kept, and trip 2 shows it. In a sum under a product, `(a * X[0] + X[a]) * X[1]`, no theorem
   counts it.
 - *Loads are counted at every call.* A subroutine that loads `X[i]` and is called at `10 * a` and at `10 * a + 1` is two
   loads. The compiler visited it once and saw one.
-- *So is a short loop inside, trip by trip.* `X[a * b]` with `b` in `0..8` is 8 loads, and they move by 8 different steps.
-  Counted as it stands it is one load, and four trips are kept in place of nine.
+- *So is a short loop inside, trip by trip.* Two loads that move by different steps, in a loop of 8 trips, are 16 loads.
+- *Steps are read on every stretch.* Six loads that stand still for 10 trips and then move by six steps look alike at the
+  first trips. So do six loads that move with the loop inside, read along the outer loop alone. Each is a pair in the file.
 
 **How many loads** (`Core/Loads`). A product does not say which operand comes first, so at each trip the loads of two
 kernels can be paired in another way. With the third part a trip is compared with the same trip.
@@ -858,18 +867,19 @@ kernels can be paired in another way. With the third part a trip is compared wit
 
 **A store** is cut in the same way, where each test reads one loop and each loop is one coordinate. The pieces are then
 boxes, and of each the cells at both ends of every coordinate are kept: the first two and the last two (`kept_main`), or more
-where the sixth part asks for them. It needs no count, since each cell is hashed with its place. A test on a loop that is one digit of a coordinate is refused.
+where the sixth part asks for them. It needs no count, since each cell is hashed with its place. A test on a loop that is one
+digit of a coordinate is refused.
 
 **What it loses.** A cut reads the tests, and not the table alone, so `no_order` does not cover it. A test that changes
 nothing, as `a < 18 ? X[a] : X[a]`, still cuts and gives a second key. A loop, and the same loop cut in two at its test,
 have one key.
 
 **The pairs are a file,** [`stretches.json`](stretches.json), as bodies of the compiler. Lean writes it, and the build
-fails where the two differ (`Core/OpsFile`). It has 30 pairs, and Lean computes all of them: what a pair is from every trip,
+fails where the two differ (`Core/OpsFile`). It has 34 pairs, and Lean computes all of them: what a pair is from every trip,
 and its keys by the method.
 
 - `two_keys`: 15 pairs of two kernels.
-- `two_keys_or_refused`: 7 pairs of two kernels. The method refuses a loop in three of them. It tells the other four apart by
+- `two_keys_or_refused`: 11 pairs of two kernels. The method refuses a loop in five of them. It tells the other six apart by
   the trips that it chooses. A method that always keeps four joins some of them, and may refuse a loop instead.
 - `one_key`: 7 pairs of one kernel. The last three ask for one fold for each summand.
 - `one_kernel_two_keys`: 1 pair, a match that is lost and allowed.
@@ -877,7 +887,8 @@ and its keys by the method.
 *Before the keys of a program are compared with these,* the program has to fold each summand by itself, as the fifth part
 says. The compiler's fingerprint does not do so yet.
 
-The first two and the last two trips of every loop join all 22 pairs of two kernels.
+The first two and the last two trips of every loop join all 26 pairs of two kernels but two, the products of
+two loops.
 
 ### The loops in their one form, with no trip listed
 
