@@ -55,6 +55,8 @@ struct Typed {
     collected: Option<(Collection, Value)>,
     /// Whether it reads a whole number that was loaded: a number of this run, and no number of the kernel.
     drawn: bool,
+    /// The cells of stored buffers that it was computed from ([`Reads`]): none where it is nought.
+    reads: u32,
 }
 
 impl Typed {
@@ -69,6 +71,7 @@ impl Typed {
             held,
             collected: None,
             drawn: false,
+            reads: 0,
         }
     }
 
@@ -105,14 +108,117 @@ fn rounds(dtype: DType) -> bool {
 #[derive(Clone)]
 enum Slot {
     Value(Typed),
-    Maximum(Operands, Ty),
-    Minimum(Operands, Ty),
+    Maximum(Operands, Ty, u32),
+    Minimum(Operands, Ty, u32),
 }
 
 type Env = HashMap<Name, Slot>;
 type Types = Arc<HashMap<Name, DType>>;
 type Cell = (Name, Vec<i64>);
 type Waits = Arc<Vec<(usize, usize, Name)>>;
+
+/// Sets of stored cells, each cell a number and each set a number: what a value was computed from. Nought is the
+/// empty set.
+#[derive(Default)]
+struct Reads {
+    sets: Vec<Vec<u32>>,
+    numbered: HashMap<Vec<u32>, u32>,
+    joined: HashMap<(u32, u32), u32>,
+}
+
+impl Reads {
+    fn set(&mut self, cells: Vec<u32>) -> u32 {
+        if cells.is_empty() {
+            return 0;
+        }
+        if let Some(number) = self.numbered.get(&cells) {
+            return *number;
+        }
+        self.sets.push(cells.clone());
+        let number = self.sets.len() as u32;
+        self.numbered.insert(cells, number);
+        number
+    }
+
+    fn cells(&self, set: u32) -> &[u32] {
+        match set {
+            0 => &[],
+            _ => &self.sets[set as usize - 1],
+        }
+    }
+
+    fn join(&mut self, one: u32, other: u32) -> u32 {
+        if one == other || other == 0 {
+            return one;
+        }
+        if one == 0 {
+            return other;
+        }
+        let key = (one.min(other), one.max(other));
+        if let Some(number) = self.joined.get(&key) {
+            return *number;
+        }
+        let mut cells: Vec<u32> = [self.cells(one), self.cells(other)].concat();
+        cells.sort_unstable();
+        cells.dedup();
+        let number = self.set(cells);
+        self.joined.insert(key, number);
+        number
+    }
+}
+
+/// The cells that are on a cycle of `reads`, or from which one is reached: `reads` gives, for a cell, the cells its
+/// value was computed from.
+fn on_a_cycle_or_leading_to_one(reads: &HashMap<u32, Vec<u32>>) -> HashSet<u32> {
+    // Each cell is either being walked, or done with its answer. A cell met again while it is being walked closes
+    // a cycle, and every cell that reaches a marked one is marked.
+    let mut done: HashMap<u32, bool> = HashMap::new();
+    let mut walked: HashSet<u32> = HashSet::new();
+    let none: Vec<u32> = Vec::new();
+    for start in reads.keys() {
+        if done.contains_key(start) {
+            continue;
+        }
+        // The cells being walked, each with the next of its reads to follow and whether it is marked so far.
+        let mut path: Vec<(u32, usize, bool)> = vec![(*start, 0, false)];
+        walked.insert(*start);
+        while let Some((cell, next, marked)) = path.last().copied() {
+            let read = reads.get(&cell).unwrap_or(&none);
+            if next == read.len() {
+                path.pop();
+                walked.remove(&cell);
+                done.insert(cell, marked);
+                if let (true, Some(last)) = (marked, path.last_mut()) {
+                    last.2 = true;
+                }
+                continue;
+            }
+            path.last_mut().expect("a cell").1 += 1;
+            let to = read[next];
+            if walked.contains(&to) {
+                // A cycle: every cell on the path from `to` on is on it.
+                let from = path
+                    .iter()
+                    .position(|(held, _, _)| *held == to)
+                    .expect("on the path");
+                for held in &mut path[from..] {
+                    held.2 = true;
+                }
+            } else if let Some(marked) = done.get(&to) {
+                if *marked {
+                    path.last_mut().expect("a cell").2 = true;
+                }
+            } else {
+                walked.insert(to);
+                path.push((to, 0, false));
+            }
+        }
+    }
+    done.into_iter()
+        .filter(|(_, marked)| *marked)
+        .map(|(cell, _)| cell)
+        .collect()
+}
 
 /// The names a body binds for itself, each with what it held around the body: a name defined inside a loop or a
 /// branch is not seen outside it, and each trip binds it anew. A reduction is seen: it crosses with its value.
@@ -191,6 +297,14 @@ pub(crate) struct Run<'a> {
     before: HashMap<Cell, Value>,
     /// The cells of those buffers that this pass loaded before it stored them.
     ahead: HashSet<Cell>,
+    /// The sets of stored cells that values were computed from, the number of each such cell, and for each stored
+    /// cell the set its value was computed from.
+    reads: Reads,
+    cells: HashMap<Cell, u32>,
+    read_by: HashMap<u32, u32>,
+    /// The cells on a cycle of that dependence or leading to one: a load of such a cell is read in the order
+    /// written.
+    marked: HashSet<Cell>,
     called: HashMap<(usize, usize, Vec<i64>), Typed>,
     types: HashMap<usize, Types>,
     /// For each body, by its place in memory, the statements that have to run in another order than written for a
@@ -217,6 +331,10 @@ impl<'a> Run<'a> {
             stored: HashMap::new(),
             before: HashMap::new(),
             ahead: HashSet::new(),
+            reads: Reads::default(),
+            cells: HashMap::new(),
+            read_by: HashMap::new(),
+            marked: HashSet::new(),
             called: HashMap::new(),
             types: HashMap::new(),
             waits: HashMap::new(),
@@ -225,8 +343,12 @@ impl<'a> Run<'a> {
         let types = Arc::new(value_types(body));
         // A load of a cell the kernel stores reads what the kernel stores there, wherever the store stands. A
         // pass gives a load that stands ahead of its store what the pass before stored, and the passes go on
-        // until one stores what the one before did: then every load has read what the kernel stores. Each pass
-        // settles one more of the cells loaded ahead, where none depends on itself.
+        // until one stores what the one before did: then every load has read what the kernel stores. Where every
+        // load stands behind its store, the first pass is that already.
+        //
+        // A cell that depends on itself has no value that way. So a load of a cell on a cycle of the dependence,
+        // or of one that leads to a cycle, is read in the order written: what came in while its store has not
+        // run, what was stored after. The first pass finds those cells.
         let mut passes = 0;
         loop {
             run.body(body, &mut Env::new(), &types, None)?;
@@ -239,9 +361,19 @@ impl<'a> Run<'a> {
             if run.ahead.is_empty() || settled {
                 return Ok(run);
             }
+            if passes == 0 {
+                let reads: HashMap<u32, Vec<u32>> = (run.read_by.iter())
+                    .map(|(cell, set)| (*cell, run.reads.cells(*set).to_vec()))
+                    .collect();
+                let marked = on_a_cycle_or_leading_to_one(&reads);
+                run.marked = (run.cells.iter())
+                    .filter(|(_, number)| marked.contains(number))
+                    .map(|(cell, _)| cell.clone())
+                    .collect();
+            }
             passes += 1;
-            if passes > run.ahead.len() + 1 {
-                return outside("a cell that depends on itself");
+            if passes > run.ahead.len() + 2 {
+                return outside("stored cells that do not settle");
             }
             run.before = std::mem::take(&mut run.stored);
             run.ahead.clear();
@@ -252,10 +384,14 @@ impl<'a> Run<'a> {
     fn read(&mut self, env: &Env, name: &Name) -> Result<Typed> {
         match env.get(name) {
             Some(Slot::Value(typed)) => Ok(*typed),
-            Some(Slot::Maximum(operands, ty)) => Ok(Typed::of(self.model.packed(operands), *ty)),
-            Some(Slot::Minimum(operands, ty)) => {
-                Ok(Typed::of(self.model.packed(operands).negated(), *ty))
-            }
+            Some(Slot::Maximum(operands, ty, reads)) => Ok(Typed {
+                reads: *reads,
+                ..Typed::of(self.model.packed(operands), *ty)
+            }),
+            Some(Slot::Minimum(operands, ty, reads)) => Ok(Typed {
+                reads: *reads,
+                ..Typed::of(self.model.packed(operands).negated(), *ty)
+            }),
             None => outside(format!("a named size, or a name with no value: {name}")),
         }
     }
@@ -281,6 +417,7 @@ impl<'a> Run<'a> {
     fn converted(&self, typed: Typed, to: DType) -> Result<Typed> {
         let mut out = self.rounded_to(typed, to)?;
         out.drawn = typed.drawn;
+        out.reads = typed.reads;
         Ok(out)
     }
 
@@ -304,6 +441,7 @@ impl<'a> Run<'a> {
                 held: Some(held),
                 collected: typed.collected.filter(|_| from == to),
                 drawn: false,
+                reads: 0,
             });
         }
         match !from.is_whole() && rounds(to) {
@@ -330,6 +468,7 @@ impl<'a> Run<'a> {
                 let taken = if self.truth(&test)? { yes } else { no };
                 let mut out = self.eval(taken, env, top)?;
                 out.drawn |= test.drawn;
+                out.reads = self.reads.join(out.reads, test.reads);
                 Ok(out)
             }
             Expr::Cast(target, inner) => {
@@ -365,6 +504,7 @@ impl<'a> Run<'a> {
             let taken = if self.truth(&test)? { 1 } else { 2 };
             let mut out = self.eval(&operands[taken], env, top)?;
             out.drawn |= test.drawn;
+            out.reads = self.reads.join(out.reads, test.reads);
             return Ok(out);
         }
         let mut given = Vec::with_capacity(operands.len());
@@ -373,6 +513,9 @@ impl<'a> Run<'a> {
         }
         let mut out = self.operated(op, known, &given, top)?;
         out.drawn |= given.iter().any(|operand| operand.drawn);
+        for operand in &given {
+            out.reads = self.reads.join(out.reads, operand.reads);
+        }
         Ok(out)
     }
 
@@ -554,6 +697,7 @@ impl<'a> Run<'a> {
             held: Some(dtype),
             collected,
             drawn: false,
+            reads: 0,
         }
     }
 
@@ -668,6 +812,7 @@ impl<'a> Run<'a> {
                     if self.truth(&test)? {
                         let mut value = self.read(env, &branch.value)?;
                         value.drawn |= test.drawn;
+                        value.reads = self.reads.join(value.reads, test.reads);
                         taken = Some(value);
                         break;
                     }
@@ -757,8 +902,8 @@ impl<'a> Run<'a> {
                     .get(&accum.name)
                     .map_or(Ty::Float, |dtype| Ty::Of(*dtype));
                 let slot = match accum.op.known() {
-                    Some(Operation::Maximum) => Slot::Maximum(started(start), ty),
-                    Some(Operation::Minimum) => Slot::Minimum(started(-start), ty),
+                    Some(Operation::Maximum) => Slot::Maximum(started(start), ty, 0),
+                    Some(Operation::Minimum) => Slot::Minimum(started(-start), ty, 0),
                     _ => Slot::Value(Typed::of(Value::literal(start), ty)),
                 };
                 env.insert(accum.name, slot);
@@ -814,8 +959,11 @@ impl<'a> Run<'a> {
     fn load(&mut self, load: &Load, env: &mut Env, types: &Types) -> Result<()> {
         let seed = (self.seed)(load.input);
         let mut index = Vec::with_capacity(load.index.len());
+        let mut index_reads = 0;
         for e in load.index.iter() {
-            index.push(self.eval(e, env, None)?.value);
+            let at = self.eval(e, env, None)?;
+            index_reads = self.reads.join(index_reads, at.reads);
+            index.push(at.value);
         }
         let place: Option<Vec<i64>> = index.iter().map(Value::as_whole).collect();
         for (nth, name) in load.names.iter().enumerate() {
@@ -823,6 +971,7 @@ impl<'a> Run<'a> {
                 .dtype
                 .or(types.get(name).copied())
                 .unwrap_or(DType::F32);
+            let mut reads = index_reads;
             let value = match &place {
                 Some(place) => {
                     let mut place = place.clone();
@@ -830,13 +979,21 @@ impl<'a> Run<'a> {
                         *last += nth as i64;
                     }
                     let cell = (load.input, place);
+                    if self.stores.contains(&load.input) {
+                        let known = self.cells.len() as u32 + 1;
+                        let number = *self.cells.entry(cell.clone()).or_insert(known);
+                        let own = self.reads.set(vec![number]);
+                        reads = self.reads.join(reads, own);
+                    }
                     match (self.stores.contains(&load.input), self.stored.get(&cell)) {
                         (_, Some(stored)) => *stored,
                         (false, None) => self.came_in(seed, &cell.1, dtype),
                         (true, None) => {
+                            // Ahead of its store: what the kernel stores there, but in the order written, so
+                            // what came in, where the cell is on a cycle or leads to one.
                             let value = match self.before.get(&cell) {
-                                Some(stored) => *stored,
-                                None => self.came_in(seed, &cell.1, dtype),
+                                Some(stored) if !self.marked.contains(&cell) => *stored,
+                                _ => self.came_in(seed, &cell.1, dtype),
                             };
                             self.ahead.insert(cell);
                             value
@@ -858,6 +1015,7 @@ impl<'a> Run<'a> {
             };
             let mut typed = Typed::of(value, Ty::Of(dtype));
             typed.drawn = dtype.is_whole();
+            typed.reads = reads;
             env.insert(*name, Slot::Value(typed));
         }
         Ok(())
@@ -874,8 +1032,11 @@ impl<'a> Run<'a> {
                 *last += nth as i64;
             }
             let cell = (write.output, place);
-            let value = self.read(env, name)?.value;
-            if self.stored.insert(cell, value).is_some() {
+            let stored = self.read(env, name)?;
+            let known = self.cells.len() as u32 + 1;
+            let number = *self.cells.entry(cell.clone()).or_insert(known);
+            self.read_by.insert(number, stored.reads);
+            if self.stored.insert(cell, stored.value).is_some() {
                 return outside("a cell stored twice");
             }
         }
@@ -894,22 +1055,29 @@ impl<'a> Run<'a> {
             _ => None,
         } {
             let signed = |value: Value| if least { value.negated() } else { value };
-            let (mut operands, ty) = match env.get(&from) {
-                Some(Slot::Maximum(operands, ty)) if !least => (operands.clone(), *ty),
-                Some(Slot::Minimum(operands, ty)) if least => (operands.clone(), *ty),
+            let (mut operands, ty, reads) = match env.get(&from) {
+                Some(Slot::Maximum(operands, ty, reads)) if !least => {
+                    (operands.clone(), *ty, *reads)
+                }
+                Some(Slot::Minimum(operands, ty, reads)) if least => {
+                    (operands.clone(), *ty, *reads)
+                }
                 _ => {
                     let held = self.read(env, &from)?;
                     let mut operands = Operands::default();
                     self.model.joined(&mut operands, &signed(held.value));
-                    (operands, held.ty)
+                    (operands, held.ty, held.reads)
                 }
             };
             self.model.joined(&mut operands, &signed(term.value));
-            let ty = stated.map_or(ty, Ty::Of);
+            let (ty, reads) = (
+                stated.map_or(ty, Ty::Of),
+                self.reads.join(reads, term.reads),
+            );
             let slot = if least {
-                Slot::Minimum(operands, ty)
+                Slot::Minimum(operands, ty, reads)
             } else {
-                Slot::Maximum(operands, ty)
+                Slot::Maximum(operands, ty, reads)
             };
             env.insert(accum.name, slot);
             return Ok(());
@@ -928,10 +1096,9 @@ impl<'a> Run<'a> {
                 Collection::Sum => left.plus(&right),
                 Collection::Product => self.model.times(&left, &right),
             };
-            env.insert(
-                accum.name,
-                Slot::Value(self.rounded(exact, stated, Some((kind, exact)))),
-            );
+            let mut folded = self.rounded(exact, stated, Some((kind, exact)));
+            folded.reads = self.reads.join(held.reads, term.reads);
+            env.insert(accum.name, Slot::Value(folded));
             return Ok(());
         }
         let value = match accum.op.known() {
@@ -943,6 +1110,7 @@ impl<'a> Run<'a> {
         };
         let mut folded = Typed::of(value, term.ty);
         folded.drawn = held.drawn || term.drawn;
+        folded.reads = self.reads.join(held.reads, term.reads);
         let typed = match stated {
             // A sum holds what its terms are at the type it folds at; a narrower one rounds at every update.
             Some(stated) if exact(stated) || value.is_literal() => {

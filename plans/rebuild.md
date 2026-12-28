@@ -147,6 +147,7 @@ That is a decided case against a proved law, and a question, not something this 
 | A load of a stored cell reads by value | 277 | 0 | 2 | 31 |
 | A type is a rounding | 280 | 0 | 2 | 28 |
 | A minimum, a product rounded once, names by value, whole numbers computed | 285 | 0 | 2 | 23 |
+| The wide rule for a cell that depends on itself | 286 | 0 | 2 | 22 |
 
 - **By value:** a pass gives a load that stands ahead of its store what the pass before stored, until a pass stores
   what the one before did. Seven of the nine cases with a load ahead of its store are read; one has a cell that
@@ -164,12 +165,18 @@ That is a decided case against a proved law, and a question, not something this 
 - **A whole number is computed:** a loaded one is a number that its buffer and cell decide, in the range of its type,
   and every whole-number operation is done on numbers in the width of its type. A store, a range or a call at a
   place that reads such a number is still refused: a store at a loaded index is outside the theory.
+- **The wide rule:** each value carries the set of stored cells it was computed from, and each store records it.
+  Where the first pass loaded a cell ahead of its store, the cells on a cycle of that dependence, and those from
+  which one is reached, are found, and a load of such a cell is read in the order written: what came in while its
+  store has not run. Every other load ahead of its store is by value. `sum_beside_one_that_reads_the_state` has one
+  fingerprint for its body and its form. The dependence is read off the values as they flow, so a load that cancels
+  inside a term still counts as an edge.
 - **Not built of the six:** what a maximum starts from, since `-1e30` is in the compiler's operation table and in
   the form cases; and a named size, which waits for the run on a few trips.
 - **Identity cases:** 27 of 35 groups read, none against the file, with the case on two folds reversed.
 
 What is left of the refusals: a test on loaded values 5, a cell stored twice 2, a window 2, a run past its limit 2,
-a number bf16 does not hold 1, an infinity 1, a cell that depends on itself 1, and 9 a name read and defined nowhere.
+a number bf16 does not hold 1, an infinity 1, and 9 a name read and defined nowhere.
 
 Each is a question with the proofs session: what a load of a stored buffer reads, a test on loaded values, types and
 rounding, infinities, a named size, a minimum, a function on a literal, integer laws on loaded integers, and the
@@ -265,9 +272,11 @@ kernel's key is the exact hash of its body, and a fingerprint is taken only to l
 **The names the run refuses, sorted** (form and identity cases, by case and name): 6 are read ahead of the statement
 that defines them, 8 are read and defined nowhere in the body, 1 is a named size.
 
-## Relayed after the six, and waiting for his word here
+## Decided by the owner after the six
 
-From the proofs session, 2026-12-27, each as his words to it. None is built to.
+Relayed by the proofs session as his words to it, and confirmed by him here: "Yes, all four. Confirm all four;
+build the wide rule into the runner first". The four: the writer is always checked, the walk stays simple with a
+log, the wide rule, the loop tree always exact over every legal order.
 
 - **The writer is always checked: "Yes, always check. The writer may guess; a body whose fingerprint differs is
   refused".** In every compile: the fingerprint of the kernel as it came, the body written, its fingerprint,

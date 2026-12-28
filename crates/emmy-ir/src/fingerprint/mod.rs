@@ -299,9 +299,6 @@ mod tests {
     /// What the run does not cover is refused by name.
     #[test]
     fn what_is_not_covered_is_refused_by_name() {
-        let ahead =
-            "for i in 0..4:\n  x = load B[0]\n  y = load X[3 - i]\n  v = x + y\n  B[3 - i] = v\n";
-        assert!(refused(ahead).ends_with("a cell that depends on itself"));
         let twice = "for i in 0..4:\n  x = load X[i]\n  O[0] = x\n";
         assert!(refused(twice).ends_with("a cell stored twice"));
         let scattered = "for i in 0..4:\n  i32 at = load I[i]\n  x = load X[i]\n  O[at] = x\n";
@@ -335,9 +332,44 @@ mod tests {
             of(&format!("{seed}{}", step("t"))).unwrap(),
             of(&format!("{}{seed}", step("2 - t"))).unwrap()
         );
-        let in_place =
-            "for i in 0..4:\n  b = load B[i]\n  x = load X[i]\n  v = b + x\n  B[i] = v\n";
-        assert!(refused(in_place).ends_with("a cell that depends on itself"));
+    }
+
+    /// A cell that depends on itself is read in the order written: what came in while its store has not run.
+    #[test]
+    fn a_cell_that_depends_on_itself_is_read_in_the_order_written() {
+        // A cell updated in place reads what came in, whichever way its loop runs.
+        let in_place = |at: &str| {
+            let text = format!(
+                "for i in 0..4:\n  b = load B[{at}]\n  x = load X[{at}]\n  v = b + x\n  B[{at}] = v\n"
+            );
+            of(&text).unwrap()
+        };
+        assert_eq!(in_place("i"), in_place("3 - i"));
+        // Every trip reads the first cell as it came in, and the same turned round reads it as stored: two
+        // computations. The first is what the kernel gives with the load of the first cell taken once, ahead.
+        let from_the_end =
+            "for i in 0..4:\n  b = load B[0]\n  x = load X[3 - i]\n  v = b + x\n  B[3 - i] = v\n";
+        let from_the_start =
+            "for i in 0..4:\n  b = load B[0]\n  x = load X[i]\n  v = b + x\n  B[i] = v\n";
+        assert_ne!(of(from_the_end).unwrap(), of(from_the_start).unwrap());
+        let once =
+            "b = load B[0]\nfor i in 0..4:\n  x = load X[3 - i]\n  v = b + x\n  B[3 - i] = v\n";
+        assert_eq!(of(from_the_end).unwrap(), of(once).unwrap());
+        // A cell that leads to a cycle is read in the order written too: the reader given ahead reads what came
+        // in, and the one given behind what was stored.
+        let update = "a = load A[0]\nx = load X[0]\nv = a + x\nA[0] = v\n";
+        let reader = "e = load A[0]\nE[0] = e\n";
+        assert_ne!(
+            of(&format!("{reader}{update}")).unwrap(),
+            of(&format!("{update}{reader}")).unwrap()
+        );
+        // Where nothing depends on itself, the order still says nothing.
+        let total = "for k in 0..3:\n  s = load S[k]\n  acc <- add(acc, s) over k\nT[0] = acc\n";
+        let read = "t = load T[0]\nR[0] = t\n";
+        assert_eq!(
+            of(&format!("{read}{total}")).unwrap(),
+            of(&format!("{total}{read}")).unwrap()
+        );
     }
 
     /// A type is a rounding: one to a type that already holds the value does nothing, and any other is kept.
