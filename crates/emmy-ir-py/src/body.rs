@@ -1158,15 +1158,34 @@ pub fn state_step<'py>(
 }
 
 /// The fingerprint of a kernel (`emmy_ir::fingerprint`) as 32 hex digits: with `named`, its buffers told by their
-/// names, else its key, which follows no name. A kernel the run does not cover raises `NotTold`, which names what
-/// it met.
+/// names, else its key, which follows no name. With no `cells` it is taken over every cell, and over the kept ones
+/// where that run is past its limit; `"every"` or `"kept"` asks for the one alone. A kernel the run does not cover
+/// raises `NotTold`, which names what it met.
 #[pyfunction]
-pub fn fingerprint(body: &Bound<'_, PyAny>, limit: u64, named: bool) -> PyResult<String> {
-    use emmy_ir::fingerprint::{by_name, fingerprint, key};
+#[pyo3(signature = (body, limit, named, cells=None))]
+pub fn fingerprint(
+    body: &Bound<'_, PyAny>,
+    limit: u64,
+    named: bool,
+    cells: Option<&str>,
+) -> PyResult<String> {
+    use emmy_ir::fingerprint::{Cells, by_name, fingerprint, fingerprint_of, key, key_of};
     let body = PyBody::from_iterable(body)?;
-    let found = match named {
-        true => fingerprint(&body, &by_name, limit),
-        false => key(&body, limit),
+    let cells = match cells {
+        None => None,
+        Some("every") => Some(Cells::Every),
+        Some("kept") => Some(Cells::Kept),
+        Some(other) => {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "cells is \"every\" or \"kept\", not {other:?}"
+            )));
+        }
+    };
+    let found = match (named, cells) {
+        (true, None) => fingerprint(&body, &by_name, limit),
+        (true, Some(cells)) => fingerprint_of(&body, &by_name, limit, cells),
+        (false, None) => key(&body, limit),
+        (false, Some(cells)) => key_of(&body, limit, cells),
     };
     Ok(found.py()?.text())
 }

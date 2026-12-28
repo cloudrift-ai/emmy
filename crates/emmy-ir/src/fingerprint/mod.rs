@@ -32,6 +32,25 @@ impl Fingerprint {
     }
 }
 
+/// Which cells of a kernel a run takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cells {
+    /// Every cell the kernel stores, at every trip of every loop.
+    Every,
+    /// The kept cells: the corners of the cells a buffer is stored at and the cells one apart from a corner, and
+    /// of a fold the first two and the last two trips. Told for a box that one statement stores; every other shape
+    /// is refused by name. A fingerprint of the kept cells is no fingerprint of every cell: the two never meet.
+    Kept,
+}
+
+/// What `told` gives for every cell, and for the kept cells where a run of every cell is past its limit.
+fn or_kept(told: &dyn Fn(Cells) -> Result<Fingerprint>) -> Result<Fingerprint> {
+    match told(Cells::Every) {
+        Err(Error::NotTold(why)) if why.ends_with(run::TOO_LONG) => told(Cells::Kept),
+        other => other,
+    }
+}
+
 /// The seed of a buffer by its name.
 pub fn by_name(buffer: Name) -> u64 {
     let words: Vec<u64> = buffer.as_str().bytes().map(u64::from).collect();
@@ -49,12 +68,18 @@ pub fn of_run(
     seed: &dyn Fn(Name) -> u64,
     limit: u64,
     number: u64,
+    cells: Cells,
 ) -> Result<Fingerprint> {
-    let run = run::Run::of(body, seed, limit, number)?;
+    let run = run::Run::of(body, seed, limit, number, cells == Cells::Kept)?;
+    // A sum over the kept cells starts from a number of its own, so it is no sum over every cell.
+    let start = match cells {
+        Cells::Every => 0u128,
+        Cells::Kept => u128::from(model::mix(604, &[1])) << 64 | u128::from(model::mix(604, &[0])),
+    };
     let key = run
         .stored
         .iter()
-        .fold(0u128, |sum, ((buffer, place), value)| {
+        .fold(start, |sum, ((buffer, place), value)| {
             let words: Vec<u64> = std::iter::once(seed(*buffer))
                 .chain(place.iter().map(|at| *at as u64))
                 .chain(value.word)
@@ -71,10 +96,22 @@ pub fn of_run(
 
 /// The fingerprint of `body` as the list of all its runs, in one number: what a test that groups many kernels
 /// compares, since all of them then have the same list.
+///
+/// It is taken over every cell, and over the kept cells where that run is past its limit.
 pub fn fingerprint(body: &Body, seed: &dyn Fn(Name) -> u64, limit: u64) -> Result<Fingerprint> {
+    or_kept(&|cells| fingerprint_of(body, seed, limit, cells))
+}
+
+/// The fingerprint of `body` over `taken`: every cell, or the kept ones.
+pub fn fingerprint_of(
+    body: &Body,
+    seed: &dyn Fn(Name) -> u64,
+    limit: u64,
+    taken: Cells,
+) -> Result<Fingerprint> {
     let (mut key, mut cells, mut tested) = (0u128, 0, false);
     for number in 0..RUNS {
-        let run = of_run(body, seed, limit, number)?;
+        let run = of_run(body, seed, limit, number, taken)?;
         let words = [
             key as u64,
             (key >> 64) as u64,
@@ -103,9 +140,16 @@ const RUNS: u64 = 3;
 /// marked and the others under theirs, taken again until no more buffers are told apart. Where buffers still tie,
 /// each of the least tied label in turn gets a label of its own, and the key is the least fingerprint of them: a
 /// renaming that keeps the kernel gives one fingerprint in every such numbering, so a tie needs no care.
+///
+/// It is taken over every cell, and over the kept cells where that run is past its limit.
 pub fn key(body: &Body, limit: u64) -> Result<Fingerprint> {
+    or_kept(&|cells| key_of(body, limit, cells))
+}
+
+/// The key of `body` over `cells`: every cell, or the kept ones.
+pub fn key_of(body: &Body, limit: u64, cells: Cells) -> Result<Fingerprint> {
     // The labels come from the first run alone: they are part of how a body is written, and one run tells them.
-    let first = |seed: &dyn Fn(Name) -> u64| of_run(body, seed, limit, 0);
+    let first = |seed: &dyn Fn(Name) -> u64| of_run(body, seed, limit, 0, cells);
     // The buffers, as a run names them.
     let seen = std::cell::RefCell::new(Vec::new());
     first(&|buffer| {
@@ -152,8 +196,8 @@ pub fn key(body: &Body, limit: u64) -> Result<Fingerprint> {
             }
         }
     }
-    let (_, labels) = least(body, limit, labels.len(), labels)?;
-    fingerprint(body, &|buffer| under(&labels, buffer), limit)
+    let (_, labels) = least(body, limit, cells, labels.len(), labels)?;
+    fingerprint_of(body, &|buffer| under(&labels, buffer), limit, cells)
 }
 
 fn under(labels: &[(Name, u64)], buffer: Name) -> u64 {
@@ -166,7 +210,12 @@ fn distinct(labels: &[(Name, u64)]) -> usize {
 }
 
 /// `labels` with each buffer under the fingerprint that marks it, until that tells no more buffers apart.
-fn refined(body: &Body, limit: u64, labels: Vec<(Name, u64)>) -> Result<Vec<(Name, u64)>> {
+fn refined(
+    body: &Body,
+    limit: u64,
+    cells: Cells,
+    labels: Vec<(Name, u64)>,
+) -> Result<Vec<(Name, u64)>> {
     let mut labels = labels;
     for _ in 0..labels.len() {
         let mut next = Vec::with_capacity(labels.len());
@@ -174,7 +223,7 @@ fn refined(body: &Body, limit: u64, labels: Vec<(Name, u64)>) -> Result<Vec<(Nam
             let marked = |other: Name| {
                 model::mix(700, &[under(&labels, other), u64::from(other == *buffer)])
             };
-            let found = of_run(body, &marked, limit, 0)?;
+            let found = of_run(body, &marked, limit, 0, cells)?;
             // The label it had is part of the new one, or a round could give two buffers told apart one label.
             next.push((
                 *buffer,
@@ -193,12 +242,19 @@ fn refined(body: &Body, limit: u64, labels: Vec<(Name, u64)>) -> Result<Vec<(Nam
 /// deep, with the labels that give it.
 type Labelled = (Fingerprint, Vec<(Name, u64)>);
 
-fn least(body: &Body, limit: u64, depth: usize, labels: Vec<(Name, u64)>) -> Result<Labelled> {
-    let plain = |labels: &[(Name, u64)]| of_run(body, &|buffer| under(labels, buffer), limit, 0);
+fn least(
+    body: &Body,
+    limit: u64,
+    cells: Cells,
+    depth: usize,
+    labels: Vec<(Name, u64)>,
+) -> Result<Labelled> {
+    let plain =
+        |labels: &[(Name, u64)]| of_run(body, &|buffer| under(labels, buffer), limit, 0, cells);
     if depth == 0 {
         return Ok((plain(&labels)?, labels));
     }
-    let labels = refined(body, limit, labels)?;
+    let labels = refined(body, limit, cells, labels)?;
     let tied = (labels.iter())
         .map(|(_, label)| *label)
         .filter(|label| labels.iter().filter(|(_, other)| other == label).count() >= 2)
@@ -214,7 +270,7 @@ fn least(body: &Body, limit: u64, depth: usize, labels: Vec<(Name, u64)>) -> Res
                 false => (*other, *label),
             })
             .collect();
-        let found = least(body, limit, depth - 1, own)?;
+        let found = least(body, limit, cells, depth - 1, own)?;
         if best.as_ref().is_none_or(|best| found.0.key < best.0.key) {
             best = Some(found);
         }
@@ -236,6 +292,88 @@ mod tests {
             Err(Error::NotTold(why)) => why,
             other => panic!("not refused: {other:?}"),
         }
+    }
+
+    fn kept(text: &str) -> Result<Fingerprint> {
+        fingerprint_of(&parse_body(text)?, &by_name, 1_000_000, Cells::Kept)
+    }
+
+    fn kept_refused(text: &str) -> String {
+        match kept(text) {
+            Err(Error::NotTold(why)) => why,
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    /// The kept cells of a box are the first two and the last two along each coordinate: sixteen of a box of
+    /// eight by six, whatever order its loops stand in, and a kernel that differs at a corner alone is another.
+    #[test]
+    fn the_kept_cells_of_a_box_are_its_ends_along_each_coordinate() {
+        let rows = "for i in 0..8:\n  for j in 0..6:\n    x = load X[i, j]\n    O[i, j] = x\n";
+        let columns = "for j in 0..6:\n  for i in 0..8:\n    x = load X[i, j]\n    O[i, j] = x\n";
+        let turned =
+            "for i in 0..8:\n  for j in 0..6:\n    x = load X[7 - i, j]\n    O[7 - i, j] = x\n";
+        let found = kept(rows).unwrap();
+        assert_eq!(found.cells, 16);
+        assert_eq!(found, kept(columns).unwrap());
+        assert_eq!(found, kept(turned).unwrap());
+        let other = "for i in 0..8:\n  for j in 0..6:\n    x = load X[i, 5 - j]\n    O[i, j] = x\n";
+        assert_ne!(found.key, kept(other).unwrap().key);
+        // No fingerprint of the kept cells is one of every cell.
+        assert_ne!(found.text(), of(rows).unwrap());
+        // A box of four along a coordinate is kept whole.
+        let small = "for i in 0..4:\n  for j in 0..3:\n    x = load X[i, j]\n    O[i, j] = x\n";
+        assert_eq!(kept(small).unwrap().cells, 12);
+    }
+
+    /// A fold takes the first two and the last two trips of its range, and is no sum of four terms written out.
+    #[test]
+    fn a_fold_over_its_kept_trips_is_no_sum_of_those_terms_written_out() {
+        let folded = "for i in 0..4:\n  for k in 0..8:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
+        let spelled = "for i in 0..4:\n  a = load X[i, 0]\n  b = load X[i, 1]\n  c = load X[i, 6]\n  d = load X[i, 7]\n  s = a + b + c + d\n  O[i] = s\n";
+        let longer = folded.replace("0..8", "0..9");
+        let found = kept(folded).unwrap();
+        assert_ne!(found.key, kept(spelled).unwrap().key);
+        assert_ne!(found.key, kept(&longer).unwrap().key);
+        // The order of the trips of a sum is no part of it.
+        let turned = folded.replace("X[i, k]", "X[i, 7 - k]");
+        assert_eq!(found, kept(&turned).unwrap());
+    }
+
+    /// What the kept cells are not told for is refused by name, and never sampled another way.
+    #[test]
+    fn a_shape_the_kept_cells_are_not_told_for_is_refused_by_name() {
+        let halves = "for i in 0..4:\n  x = load X[i]\n  O[i] = x\nfor i in 4..8:\n  x = load X[i]\n  O[i] = x\n";
+        assert!(kept_refused(halves).ends_with("a buffer that several statements store"));
+        let strided = "for i in 0..8:\n  x = load X[i]\n  O[2 * i] = x\n";
+        assert!(kept_refused(strided).ends_with("not one loop a coordinate"));
+        let slanted =
+            "for i in 0..8:\n  for j in 0..8:\n    x = load X[i, j]\n    O[i + j, j] = x\n";
+        assert!(kept_refused(slanted).ends_with("not one loop a coordinate"));
+        let triangle =
+            "for i in 0..8:\n  for j in 0..i + 1:\n    x = load X[i, j]\n    O[i, j] = x\n";
+        assert!(kept_refused(triangle).ends_with("a range that follows an outer loop"));
+        let state = "for i in 0..8:\n  x = load X[i]\n  S[i] = x\nfor i in 0..8:\n  y = load S[7 - i]\n  O[i] = y\n";
+        assert!(kept_refused(state).ends_with("load a cell the kernel stores"));
+        let running = "for i in 0..8:\n  x = load X[i]\n  s <- add(s, x) over i\n  O[i] = s\n";
+        assert!(kept_refused(running).ends_with("a loop that stores and folds"));
+    }
+
+    /// A kernel whose run of every cell is past its limit is told by its kept cells, and one within it by every
+    /// cell as before.
+    #[test]
+    fn a_kernel_too_long_for_every_cell_is_told_by_its_kept_cells() {
+        let long = "for i in 0..512:\n  for k in 0..512:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
+        let body = parse_body(long).unwrap();
+        let told = key(&body, 10_000).unwrap();
+        assert_eq!(told, key_of(&body, 10_000, Cells::Kept).unwrap());
+        assert_eq!(told.cells, 4);
+        let short = "for i in 0..4:\n  x = load X[i]\n  O[i] = x\n";
+        let body = parse_body(short).unwrap();
+        assert_eq!(
+            key(&body, 10_000).unwrap(),
+            key_of(&body, 10_000, Cells::Every).unwrap()
+        );
     }
 
     /// Under one label for all its buffers a product of two differences is nought whichever buffer is marked: it
@@ -393,7 +531,8 @@ mod tests {
         let sized = "for i in 0..N:\n  x = load X[i]\n  O[i] = x\n";
         assert!(refused(sized).contains("a named size"));
         let long = "for i in 0..4096:\n  x = load X[i]\n  O[i] = x\n";
-        assert!(fingerprint(&parse_body(long).unwrap(), &by_name, 100).is_err());
+        let every = fingerprint_of(&parse_body(long).unwrap(), &by_name, 100, Cells::Every);
+        assert!(every.is_err());
     }
 
     /// A load reads what the kernel stores at its cell, wherever the store stands: the order of two nests, and of
@@ -628,9 +767,15 @@ mod tests {
     #[test]
     fn a_run_says_whether_it_met_a_test() {
         let met = |text: &str| {
-            of_run(&parse_body(text).unwrap(), &by_name, 100_000, 0)
-                .unwrap()
-                .tested
+            of_run(
+                &parse_body(text).unwrap(),
+                &by_name,
+                100_000,
+                0,
+                Cells::Every,
+            )
+            .unwrap()
+            .tested
         };
         assert!(!met(
             "for i in 0..4:\n  x = load X[i]\n  y = exp(x)\n  O[i] = y\n"

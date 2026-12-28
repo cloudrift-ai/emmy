@@ -252,7 +252,7 @@ fn renamed_of(site: &Site) -> HashMap<Name, Expression> {
 
 /// Whether a statement of `body`, at any depth, reads a fold over `axis` that is not its own: a value one trip of
 /// the loop over `axis` leaves for the next.
-fn reads_a_fold_of(body: &Body, axis: Name) -> bool {
+pub(crate) fn reads_a_fold_of(body: &Body, axis: Name) -> bool {
     let stmts = body.iter_stmts();
     let folds: HashSet<Name> = (stmts.iter())
         .filter_map(|stmt| match &**stmt {

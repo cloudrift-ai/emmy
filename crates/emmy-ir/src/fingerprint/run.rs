@@ -16,6 +16,9 @@ use crate::statement::*;
 use crate::types::value_types;
 use crate::{Error, Name, Result};
 
+/// What a run past its limit of statements is refused by.
+pub(super) const TOO_LONG: &str = "a run longer than its limit of statements";
+
 /// The answer for a kernel the run does not cover: `what` it met.
 fn outside<T>(what: impl AsRef<str>) -> Result<T> {
     Err(Error::NotTold(format!(
@@ -318,10 +321,144 @@ pub(crate) struct Run<'a> {
     /// Which run this is. A run draws its own hash for every load, its own number for every loaded whole number,
     /// and its own answers to the tests that compare no whole numbers.
     run: u64,
+    /// Whether the run takes the kept cells alone ([`kept_cells_told`]): the first two and the last two trips of
+    /// every loop.
+    kept: bool,
+}
+
+/// The trips a run of the kept cells takes at each end of a range.
+const ENDS: i64 = 2;
+
+/// Whether the kept cells of `body` are what the first two and the last two trips of each of its loops store, and
+/// a fold over those trips is the fold of its kept trips: else the refusal, by name.
+///
+/// The kept cells of a buffer are the corners of the cells stored in it and the cells one apart from a corner. On
+/// a box that one statement stores, at an index with one loop a coordinate, those are the first two and the last
+/// two along each coordinate. Every other shape is refused here and not sampled: several statements that store
+/// one buffer, a range that follows an outer loop, an index that is no one loop a coordinate, a store under a
+/// test. A kept cell that loads a cell the kernel stores asks for that cell, kept or not, which this run does not
+/// compute, so that is refused too. A fold takes the first two and the last two trips of its range where no
+/// other statement of its loop reads it: a value carried from trip to trip is no fold of its trips.
+fn kept_cells_told(body: &Body, stores: &HashSet<Name>) -> Result<()> {
+    struct Told<'a> {
+        stores: &'a HashSet<Name>,
+        written: HashSet<Name>,
+        subs: HashSet<usize>,
+    }
+    impl Told<'_> {
+        fn body(&mut self, body: &Body, loops: &mut Vec<Name>, tested: bool) -> Result<()> {
+            for stmt in body.stmts() {
+                match &**stmt {
+                    Statement::Load(load) if self.stores.contains(&load.input) => {
+                        return outside("kept cells that load a cell the kernel stores");
+                    }
+                    Statement::Write(write) => self.store(write, loops, tested)?,
+                    Statement::Loop(l) => self.nest(l, loops, tested)?,
+                    Statement::Cond(cond) => {
+                        self.body(&cond.body, loops, true)?;
+                        self.body(&cond.else_body, loops, true)?;
+                    }
+                    Statement::Call(call) => self.sub(&call.target.0)?,
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+
+        fn store(&mut self, write: &Write, loops: &[Name], tested: bool) -> Result<()> {
+            if tested {
+                return outside("kept cells of a store under a test");
+            }
+            if write.values.len() != 1 {
+                return outside("kept cells of a store of several values");
+            }
+            if !self.written.insert(write.output) {
+                return outside("kept cells of a buffer that several statements store");
+            }
+            // One loop a coordinate, one trip apart from cell to cell: the box of the loops is the box of the cells.
+            let looped = |name: Name| loops.contains(&name);
+            let mut taken: HashSet<Name> = HashSet::new();
+            for at in write.index.iter() {
+                let own: Vec<(Name, i64)> = match crate::expr::affine_form(at, &looped) {
+                    Some((_, held)) => held.into_iter().filter(|(_, by)| *by != 0).collect(),
+                    None => {
+                        return outside(
+                            "kept cells of a store at an index that is no sum of its loops",
+                        );
+                    }
+                };
+                match own[..] {
+                    [] => {}
+                    [(name, by)] if by.abs() == 1 && taken.insert(name) => {}
+                    _ => {
+                        return outside(
+                            "kept cells of a store at an index that is not one loop a coordinate",
+                        );
+                    }
+                }
+            }
+            match taken.len() == loops.len() {
+                true => Ok(()),
+                false => {
+                    outside("kept cells of a store at an index that is not one loop a coordinate")
+                }
+            }
+        }
+
+        fn nest(&mut self, l: &Loop, loops: &mut Vec<Name>, tested: bool) -> Result<()> {
+            let axis = l.axis.name;
+            let folded = |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Accum(a) if a.axes.is_empty() || a.axes.contains(&axis));
+            if l.body.writes().is_empty() {
+                if crate::normalize::reads_a_fold_of(&l.body, axis) {
+                    return outside(
+                        "kept trips of a fold that another statement of its loop reads",
+                    );
+                }
+                return self.body(&l.body, loops, tested);
+            }
+            let ends = match &l.range {
+                Some((first, last)) => vec![first.clone(), last.clone()],
+                None => vec![l.axis.extent.expression.clone()],
+            };
+            if (ends.iter()).any(|end| end.free_vars().iter().any(|name| loops.contains(name))) {
+                return outside("kept cells of a store in a range that follows an outer loop");
+            }
+            if l.body.iter_stmts().iter().any(folded) {
+                return outside("kept cells of a loop that stores and folds");
+            }
+            loops.push(axis);
+            let told = self.body(&l.body, loops, tested);
+            loops.pop();
+            told
+        }
+
+        fn sub(&mut self, sub: &Arc<Subroutine>) -> Result<()> {
+            if !self.subs.insert(object(sub)) {
+                return Ok(());
+            }
+            self.body(&sub.body, &mut Vec::new(), false)?;
+            match &sub.seed {
+                Some(Seed::Value(seed)) => self.sub(seed),
+                _ => Ok(()),
+            }
+        }
+    }
+    let mut told = Told {
+        stores,
+        written: HashSet::new(),
+        subs: HashSet::new(),
+    };
+    told.body(body, &mut Vec::new(), false)
 }
 
 impl<'a> Run<'a> {
-    pub fn of(body: &Body, seed: &'a dyn Fn(Name) -> u64, limit: u64, run: u64) -> Result<Run<'a>> {
+    pub fn of(
+        body: &Body,
+        seed: &'a dyn Fn(Name) -> u64,
+        limit: u64,
+        run: u64,
+        kept: bool,
+    ) -> Result<Run<'a>> {
         let stores = body
             .writes()
             .iter()
@@ -330,6 +467,9 @@ impl<'a> Run<'a> {
                 _ => None,
             })
             .collect();
+        if kept {
+            kept_cells_told(body, &stores)?;
+        }
         let mut run = Run {
             model: Model::default(),
             seed,
@@ -347,6 +487,7 @@ impl<'a> Run<'a> {
             left: limit,
             tested: std::cell::Cell::new(false),
             run,
+            kept,
         };
         let types = Arc::new(value_types(body));
         // A load of a cell the kernel stores reads what the kernel stores there, wherever the store stands. A
@@ -749,7 +890,7 @@ impl<'a> Run<'a> {
         let order = self.order(body, env)?;
         for at in 0..body.stmts().len() {
             if self.left == 0 {
-                return outside("a run longer than its limit of statements");
+                return outside(TOO_LONG);
             }
             self.left -= 1;
             let at = order.as_ref().map_or(at, |order| order[at]);
@@ -963,11 +1104,21 @@ impl<'a> Run<'a> {
         };
         let scope = Scope::of(&l.body, env);
         let around = env.get(&l.axis.name).cloned();
-        for trip in first..last {
+        // The kept trips of a range: its first two and its last two.
+        let skipped = self.kept && last - first > 2 * ENDS;
+        let mut trip = first;
+        while trip < last {
+            if skipped && trip == first + ENDS {
+                trip = last - ENDS;
+            }
             scope.closed(env);
             let at = Typed::of(Value::whole(trip), Ty::Of(DType::I32));
             env.insert(l.axis.name, Slot::Value(at));
             self.body(&l.body, env, types, walk)?;
+            trip += 1;
+        }
+        if skipped {
+            self.folded_in_part(l, env);
         }
         scope.closed(env);
         match around {
@@ -975,6 +1126,39 @@ impl<'a> Run<'a> {
             None => env.remove(&l.axis.name),
         };
         Ok(())
+    }
+
+    /// Marks what the loop `l` folded as a fold of its kept trips: no value of the terms it took, so a sum over
+    /// eight trips is not the sum of four terms written out.
+    fn folded_in_part(&mut self, l: &Loop, env: &mut Env) {
+        let axis = l.axis.name;
+        let mut names: Vec<Name> = Vec::new();
+        for stmt in l.body.iter_stmts() {
+            if let Statement::Accum(a) = &*stmt
+                && (a.axes.is_empty() || a.axes.contains(&axis))
+                && !names.contains(&a.name)
+            {
+                names.push(a.name);
+            }
+        }
+        for name in names {
+            let (value, ty, reads) = match env.get(&name) {
+                Some(Slot::Value(typed)) => (typed.value, typed.ty, typed.reads),
+                Some(Slot::Maximum(operands, ty, reads)) => {
+                    (self.model.packed(operands), *ty, *reads)
+                }
+                Some(Slot::Minimum(operands, ty, reads)) => {
+                    (self.model.packed(operands).negated(), *ty, *reads)
+                }
+                None => continue,
+            };
+            let marked = self.model.applied(Code::of("kept trips"), &[value]);
+            let typed = Typed {
+                reads,
+                ..Typed::of(marked, ty)
+            };
+            env.insert(name, Slot::Value(typed));
+        }
     }
 
     /// What the cell `place` of the buffer under `seed` holds when the kernel starts. A whole number is computed
