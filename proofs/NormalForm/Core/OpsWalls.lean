@@ -10,8 +10,6 @@ namespace NormalForm.Core.Ops.Examples
 
 structure Wall where
   why : String
-  /-- What the two need to be one number at a float type too. -/
-  needs : String := ""
   left : Extended
   right : Extended
 
@@ -31,11 +29,8 @@ def walls : List Wall := [
   -- Nor that one is whole.
   { why := "a floor of a whole number", left := f "floor" (f "floor" a), right := f "floor" a },
   { why := "a quotient of a quotient", left := .two .floorDivide (.two .floorDivide a (l 2)) (l 2), right := .two .floorDivide a (l 4) },
-  { why := "a whole number through a floor", needs := "a is a whole number", left := f "floor" (a + l 1), right := f "floor" a + l 1 },
   -- An opaque function has no law.
   { why := "an odd function", left := e .sin (-a), right := -(e .sin a) },
-  { why := "a comparison of a difference", needs := "a tiny difference is not rounded to zero",
-    left := bin "less" a b, right := bin "less" (a - b) (l 0) },
   { why := "nested bits", left := com "bitwise_xor" (com "bitwise_xor" a b) c, right := com "bitwise_xor" a (com "bitwise_xor" b c) },
   { why := "not of an and", left := l 1 - .two .logicalAnd (bin "less" a b) (bin "less" b c),
     right := .two .logicalOr (l 1 - bin "less" a b) (l 1 - bin "less" b c) }]

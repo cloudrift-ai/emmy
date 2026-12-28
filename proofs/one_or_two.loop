@@ -1,5 +1,8 @@
 # Pairs of kernels: `same` is one kernel in another spelling and has one key, `apart` is another kernel and has another.
 # Lean writes this file and never a person: see proofs/NormalForm/Core/OneOrTwo.lean.
+# The type of a line is that of its value. A float operation is computed at f16 where all its operands and its value are f16, and at
+# f32 everywhere else. Then it is converted to the type of the line. An operation on whole numbers alone is computed at their common
+# type, or at the type of the line where that is a wider whole type. Nothing is computed at f64 or bf16.
 
 # An index that is text. Computed in Lean.
 # kernel
@@ -464,32 +467,22 @@ f32 v1 = copy(y)
 f32 v2 = v0 + v1
 O[0] = v2
 
-# An operation without its type. Proved in Lean for a pair of this shape, with a wide and a narrow type.
+# An operation without its type, and an f32 that rounds nothing. Computed in Lean, for a model that stands beside this text.
 # kernel
-f32 x = load X[0]
-f32 y = load Y[0]
-f32 v0 = x + y
-f64 v1 = copy(v0)
+i32 x = load X[0]
+i32 y = load Y[0]
+i32 v0 = x + y
+f32 v1 = copy(v0)
 O[0] = v1
 # apart
-f32 x = load X[0]
-f32 y = load Y[0]
-f64 v0 = copy(x)
-f64 v1 = copy(y)
-f64 v2 = v0 + v1
+i32 x = load X[0]
+i32 y = load Y[0]
+f32 v0 = copy(x)
+f32 v1 = copy(y)
+f32 v2 = v0 + v1
 O[0] = v2
 
-# An f32 that rounds nothing in a conversion. Proved in Lean for a pair of this shape, with a wide and a narrow type.
-# kernel
-f64 x = load X[0]
-f32 v0 = copy(x)
-f64 v1 = copy(v0)
-O[0] = v1
-# apart
-f64 x = load X[0]
-O[0] = x
-
-# A table of types that is too kind, or a run on small numbers. Proved in Lean for a pair of this shape, with a wide and a narrow type.
+# An f32 that rounds nothing in a conversion, a table of types that is too kind, or a run on small numbers. Proved in Lean for a pair of this shape, with a wide and a narrow type.
 # kernel
 i32 x = load X[0]
 f32 v0 = copy(x)
@@ -542,15 +535,15 @@ f16 v0 = -y
 f16 v1 = maximum(x, v0)
 O[0] = v1
 
-# Two roundings made one. Stated. Lean does not check it.
+# Two roundings made one. Computed in Lean, for a model that stands beside this text.
 # kernel
-f64 x = load X[0]
-f32 v0 = copy(x)
-f16 v1 = copy(v0)
+f32 x = load X[0]
+f16 v0 = copy(x)
+bf16 v1 = copy(v0)
 O[0] = v1
 # apart
-f64 x = load X[0]
-f16 v0 = copy(x)
+f32 x = load X[0]
+bf16 v0 = copy(x)
 O[0] = v0
 
 # Literals that are rounded. Proved in Lean.

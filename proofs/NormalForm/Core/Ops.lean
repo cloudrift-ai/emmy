@@ -38,7 +38,7 @@ def names : List String := ["first", "second", "third",
   "exp_fast", "log_fast", "sin_fast", "cos_fast", "tanh_fast", "sqrt_fast", "reciprocal_fast",
   "from_f8e4m3", "from_f8e5m2", "from_f4e2m1", "to_f8e4m3", "to_f8e5m2", "to_f4e2m1",
   "less", "less_equal", "divide_fast", "divide_rn_f32", "pow", "power", "pow_fast", "left_shift", "right_shift",
-  "equal", "bitwise_and", "bitwise_or", "bitwise_xor", "where", "fma"]
+  "equal", "bitwise_and", "bitwise_or", "bitwise_xor", "where", "fma", "fmax", "fmin"]
 def number (name : String) : ℕ := names.idxOf name
 
 section
@@ -122,7 +122,8 @@ structure Row where
 /-- **The table.** Who adds a row has two things to judge, since no proof here does. The text has to be the one the operation is
 computed by, or take the same roundings: `silu(x)` is `x / (1 + exp(-x))` and not `x * sigmoid(x)`, which rounds once more. Read
 that in a compiled kernel, and not in what the operation is for: `pow(x, 3)` is no `x * x * x`, since the compiler keeps the power
-function. And `needs` is a sentence: it has to be enough, as whole numbers are for a shift. A `sigmoid` of an `f16` value is
+function. `fmax` is no `maximum`: at a nan it gives the other operand, and nothing here says that an operand is no nan. And `needs`
+is a sentence: it has to be enough, as whole numbers are for a shift. A `sigmoid` of an `f16` value is
 computed at `f32` and rounded once, and its text would round at each operation. A condition stands with its reason, since
 `ops.json` has it for the compiler. -/
 def table : List Row :=
@@ -143,8 +144,7 @@ def table : List Row :=
    { name := "pow", operands := 2, op := .halfPower, needs := typed, literal := "y is 0.5" },
    { name := "pow", operands := 2, op := .minusHalfPower, needs := typed, literal := "y is -0.5" },
    { name := "pow", operands := 2, op := .ordered (number "pow"), literal := other },
-   { name := "minimum", operands := 2, op := .min }, { name := "fmax", operands := 2, op := .max, needs := "no operand is nan" },
-   { name := "fmin", operands := 2, op := .min, needs := "no operand is nan" },
+   { name := "minimum", operands := 2, op := .min },
    { name := "abs", operands := 1, op := .abs }, { name := "absolute", operands := 1, op := .abs }, { name := "fabs", operands := 1, op := .abs },
    { name := "relu", operands := 1, op := .relu }, { name := "reciprocal", operands := 1, op := .reciprocal },
    { name := "sigmoid", operands := 1, op := .sigmoid, needs := wide }, { name := "sigmoid_fast", operands := 1, op := .sigmoidFast, needs := wide },
@@ -174,7 +174,7 @@ def table : List Row :=
     "sqrt_fast", "reciprocal_fast", "from_f8e4m3", "from_f8e5m2", "from_f4e2m1", "to_f8e4m3", "to_f8e5m2", "to_f4e2m1"] 1
     (.call <| .other ·) ++
   each ["less", "less_equal", "divide_fast", "divide_rn_f32", "power", "pow_fast"] 2 .ordered ++
-  each ["equal", "bitwise_or", "bitwise_xor"] 2 .unordered ++ each ["where", "fma"] 3 .three
+  each ["equal", "bitwise_or", "bitwise_xor", "fmax", "fmin"] 2 .unordered ++ each ["where", "fma"] 3 .three
 
 /-! ### Extended expressions -/
 

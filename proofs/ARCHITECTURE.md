@@ -1225,9 +1225,11 @@ another kernel, and has another key. Lean writes it (`Core/OneOrTwo`), and the b
 (`Core/OneOrTwoFile`). Where a program answers otherwise, the fault is in the program, unless the pair says that no run
 tells it.
 
-- **Each pair says who answers it.** Of 52 pairs, Lean computes 35 from the kernels that are printed. It computes 5 for a
-  model that stands beside a text written by hand. It proves 6 of what is printed. For 5 it has `kept_apart`, on a pair
-  of the same shape. One is stated, and nothing checks it: that two roundings are not one.
+- **Each pair says who answers it.** Of 51 pairs, Lean computes 35 from the kernels that are printed. It computes 7 for a
+  model that stands beside the text: for two of these it rounds one number. It proves 6 of what is printed. For 3 it has
+  `kept_apart`, on a pair of the same shape.
+- **No pair has an `f64`.** The compiler computes nothing at that type, so two kernels that only an operation at `f64`
+  would tell apart are one to it. See "At which type an operation is computed".
 - **Five pairs of the table above are left out.** Each is one computation. But a key that also reads the arm that no run
   takes has a choice as it is written, and can tell the two apart. They are the first two, the third for whole numbers,
   the two stores under `t` and `!t`, and `m * x`. The last two are one once choices are written in one form.
@@ -1764,7 +1766,7 @@ ends with what to build, what to refuse, and the test that catches a wrong build
 | --- | --- |
 | `f16`, `bf16` | `bool`, `u8`, `i8`. Neither has the other |
 | `f32` | `f16`, `bf16`, and also `u16`, `i16`. Not `i32` |
-| `f64` | `f32`, and also `u32`, `i32`. Not `i64`, which no float type has |
+| `f64` | `f32`, and also `u32`, `i32`. Not `i64`, which no float type has. The compiler computes nothing at it |
 
 - **There is more than one way into a type.** From a float to a float it is the nearest. From a float to a whole number
   it is cut toward zero: 2.7 gives 2, and the nearest is 3. Both do nothing to a number that the type has, and that is
@@ -1802,7 +1804,8 @@ nothing.
   both sides of 0. The normalizer takes a minus out of a product, a quotient and a sum, also where the operand has
   another float type than the result. It also takes it out of a quotient at one type, for which `Core/Hash` has no law.
   This was read in the code, and no kernel was run.
-- *Two narrowings are* **not** *one:* `f64` by `f32` to `f16` gives 1.0 where one step gives 1.001.
+- *Two narrowings are* **not** *one:* `1 + 2 ^ -8 + 2 ^ -12` by `f16` to `bf16` gives 1, and in one step it gives
+  `1 + 2 ^ -7`.
 
 **What the identity reads** are the types of the body as it is written: an accumulator at `f16` or a product on rounded
 operands that a schedule picks is decided after it, and changes nothing here.
@@ -1833,12 +1836,12 @@ large.
 | `x.float().half()` and `x`, `x` at `f16` | One | No table |
 | `(x.float() + y.float() - y.float()).half()` and `x`, at `f16` | One | A mark set by the operation |
 | `x.half().float()` and `x`, `x` at `f32` | Two | A rounding that is dropped |
-| `(x + y).float()` and `x.float() + y.float()`, also from `f32` to `f64` | Two | An operation without its type |
-| `z.float().double()` and `z`, `z` at `f64` | Two | An `f32` that rounds nothing in a conversion either |
-| `i.float().int()` and `i`, `i` at `i32` | Two | A table of types that is too kind, or a run on small numbers. At `i16` it is one |
+| `(x + y).float()` and `x.float() + y.float()`, at `f16` | Two | An operation without its type |
+| `(i + j).float()` and `i.float() + j.float()`, at `i32` | Two | The same, and an `f32` that rounds nothing |
+| `i.float().int()` and `i`, `i` at `i32` | Two | An `f32` that rounds nothing in a conversion, a table of types that is too kind, or a run on small numbers. At `i16` it is one |
 | `(a * b) * c` and `a * (b * c)`, at `f16` | One | A rounding behind each factor |
 | `max(x.float(), -y.float()).half()` and `max(x, -y)`, at `f16` | One | A minus or a maximum that is rounded |
-| `z.float().half()` and `z.half()`, `z` at `f64` | Two | Two roundings made one |
+| `z.half().bfloat16()` and `z.bfloat16()`, `z` at `f32` | Two | Two roundings made one |
 | `x + (1 + 2 ^ -24) + 2 ^ -24` and `x + (1 + 2 ^ -23)`, at `f32` | One | Literals that are rounded |
 
 ### A function of a literal
@@ -2024,6 +2027,24 @@ neutral element, and is not, does not build. `false` claims nothing: `!=` is com
   rounds at each operation in the compiler too, so its row needs nothing. `//` and `%` are for whole numbers alone: at a
   float type the compiler has no code for them.
 
+**At which type an operation is computed.** All the cases rest on this, and so do those in `one_or_two.loop`. It is the
+compiler's rule (`promote` in `dtype.rs`, `computes` in `types.rs`). The type on a line is the type of its value, and the
+operation may be computed at another one. Its result is then converted.
+
+- **An operation of floats** is computed at `f16` where all its operands and its value are `f16`, and at `f32` everywhere
+  else. So `f32 v = x + y` of two `f16` values is a sum at `f32`. Nothing is computed at `f64` or `bf16`: `f64 v = x + y`
+  is the sum at `f32`, made wider.
+- **A float with a whole number** is an operation of floats, and one of an `f16` with an `i32` is computed at `f32`. So is
+  an operation of whole numbers that has no meaning on them, as `exp(i)` or `i / j`, and one with a literal such as `0.5`.
+- **An operation of whole numbers alone** is computed at their widest type: `i32` and `u16` give `i32`. Where the widest
+  type without a sign is as wide as the widest with one, it has no sign: `i32` and `u32` give `u32`. Where the line has a
+  whole type that is wider, it is computed at that type, so `i32 s = i + j` of two bytes does not wrap. Only `bitwise_not`
+  stays at the type of its operand.
+- **Of truth values** a bitwise operation, a maximum, a minimum and a choice give a truth value. Any other operation that
+  has a meaning on whole numbers gives an `i32`, so `c + c` is 2.
+- **A literal has no type of its own** and takes that of the operands. Where a line has no type, its value has the type it
+  is computed at, but `x * x` and `pow(x, y)` of `f16` values are `f32`.
+
 **`pow` with a literal exponent** is what the frontend makes of it: `x * x` for 2, `sqrt(x)` for 0.5 and `rsqrt(x)` for
 -0.5. With any other exponent, 1 and -1 too, it stays the power function and is opaque. So is `power`, which the frontend
 does not take apart. `fma` rounds once and `a * b + c` twice, so it is opaque.
@@ -2039,8 +2060,11 @@ Nothing here reads the compiler, so a test of the compiler has to compare its ow
 - `rules`: the names of the rules of the pass below.
 - `one_result`: groups of texts that are one value, with the `result` of the pass. There is one for each law, for each
   row that has a text, for what each rule writes, and for each pair of the compiler's own tests that the table decides.
-- `two_results`: pairs that compute one number and get two results. See "Same computation, two results".
-- `two_values`: pairs that are two values. A pass that gives such a pair one result writes a wrong kernel.
+- `two_results`: pairs that compute one number and get two results. See "Same computation, two results". A key may join
+  such a pair, and none is wrong if it does: a run on whole numbers knows laws that the table does not have.
+- `two_values`: pairs that are two values. A pass that gives such a pair one result writes a wrong kernel, and so does a key.
+  Two of them hold a program to its literals: `3.5 % 2.0` is not 1 and `-0.5 // 1.0` is not 0, since no float is cut to a
+  whole number first.
 
 **A program that has the pass is held to these cases.** Lean computes them, so where the program answers otherwise the fault
 is in the program, and the file is never changed by hand: the build fails if it is. `loads` is the type of the loads,
@@ -2085,7 +2109,7 @@ that test, and the walk has to know its order by itself.
 ### Same computation, two results
 
 The pass gives one result to expressions that are equal by the laws. These pairs compute one number and are not equal by
-the laws, so they get two. `Core/OpsWalls` has them all, 16 pairs, and the build fails if one of them becomes one. A
+the laws, so they get two. `Core/OpsWalls` has them all, 14 pairs, and the build fails if one of them becomes one. A
 program that gives such a pair one result knows a law that is not proved here.
 
 | Why | For example |
@@ -2094,18 +2118,23 @@ program that gives such a pair one result knows a law that is not proved here.
 | A multiple and a term stay out of a maximum | `2 * max(a, b)` and `max(2 * a, 2 * b)`; `max(a, b) + c` and `max(a + c, b + c)` |
 | A minimum in a maximum is not taken apart | `max(a, min(a, b))` and `a`; `min(max(a, 0), 1)` and `max(min(a, 1), 0)`; `relu(a)` and `a - min(a, 0)` |
 | No law says that a value is not below zero | `abs(a * a)` and `a * a`; `abs(abs(a))` and `abs(a)`; `square(abs(a))` and `a * a` |
-| No law says that a value is whole | `floor(floor(a))` and `floor(a)`; `a // 2 // 2` and `a // 4`; `floor(a + 1)` and `floor(a) + 1` |
-| An opaque function has no law | `sin(-a)` and `-sin(a)`; `a < b` and `a - b < 0`; `(a ^ b) ^ c` and `a ^ (b ^ c)`; not of an "and", and an "or" of two nots |
+| No law says that a value is whole | `floor(floor(a))` and `floor(a)`; `a // 2 // 2` and `a // 4` |
+| An opaque function has no law | `sin(-a)` and `-sin(a)`; `(a ^ b) ^ c` and `a ^ (b ^ c)`; not of an "and", and an "or" of two nots |
 
-- **Two of them are one number only under a condition.** `floor(a + 1)` and `floor(a) + 1` differ at a float type where
-  `a + 1` is rounded up to a whole number, so there they are one only for a whole `a`. `a < b` and `a - b < 0` differ
-  where a tiny difference is rounded to zero.
-- **The others are a loss and no error.** Two kernels that are one get two names. The first two rows look the most
+- **Two pairs look like these and are two values,** so the file has them there. `floor(a + 1)` and `floor(a) + 1` differ
+  where `a + 1` is rounded up to a whole number. `a < b` and `a - b < 0` differ where a tiny difference is rounded to
+  zero, as the card does.
+- **They are a loss and no error.** Two kernels that are one get two names. The first two rows look the most
   useful as laws of the core. But a search of the repository's goldens found no two stored kernels that they would join.
 - **An exponent that is computed.** `pow(a, 1 + 1)` is `a * a` only if a program folds the literals ahead of looking for
   the row. Here an operation holds its literal, so this cannot be said.
 
-**What is opaque.** Of the 94 operations with a row, 9 are heads, 32 have a text, 49 are opaque, and 4 are opaque unless
+**`fmax` and `fmin` are opaque,** and only have no order. At a nan `fmax` gives the other operand and `maximum` gives the nan.
+Nothing here says that a computed operand is no nan: `sqrt(x)` is one at -1. The compiler has one instruction for both, which
+does what `fmax` says. So on the card the two are one, and keeping them apart loses a match and no more. Its own folding of
+literals gives `maximum` the nan.
+
+**What is opaque.** Of the 94 operations with a row, 8 are heads, 31 have a text, 51 are opaque, and 4 are opaque unless
 an operand is a literal: a power, the two shifts, and the bitwise "and". Among the opaque ones are `exp`,
 the logarithms, the roots and the trigonometric functions; the roundings to a whole number but `ceil`; the comparisons
 `<`, `<=` and `==`; the operations on bits; `where`; `fma`; the packed types; and every fast form but `sigmoid_fast`.

@@ -21,7 +21,6 @@ inductive How
   /-- The same, for a model of the pair. The text stands beside it and is written by hand. -/ | modelled
   /-- It is a theorem on the expressions that are printed. -/ | proved
   /-- It is a theorem on a pair of the same shape, with a wide and a narrow type (`Typed.kept_apart`). -/ | shape
-  /-- Nothing here checks it. -/ | stated
   deriving DecidableEq
 
 structure Pair where
@@ -225,16 +224,17 @@ def tests : List Pair := [
 section Types
 open Typed (Sig Base Facts)
 
-inductive Width | f16 | f32 | f64 | i16 | i32
+inductive Width | f16 | bf16 | f32 | i16 | i32
   deriving DecidableEq
 def Width.name : Width → String
-  | .f16 => "f16" | .f32 => "f32" | .f64 => "f64" | .i16 => "i16" | .i32 => "i32"
-/-- Types with a maximum and conversions. Which has every number of which is as in the table of "With types". -/
+  | .f16 => "f16" | .bf16 => "bf16" | .f32 => "f32" | .i16 => "i16" | .i32 => "i32"
+/-- Types with a maximum and conversions. Which has every number of which is as in the table of "With types". There is no `f64`:
+the compiler computes nothing at that type, so two kernels that only an operation at `f64` tells apart are one to it. -/
 def widths : Sig := {
   Ty := Width, Op := Empty, Lit _ := ℚ, Pick _ := Unit, pick _ := max, Place := nofun, takes := nofun, gives := nofun
   infinite := nofun
-  Way := Unit, float t := t ∈ [.f16, .f32, .f64], same _ _ := True, cast _ _ _ := none, value := nofun
-  holds s r := s = r ∨ (s, r) ∈ [(.f32, .f16), (.f32, .i16), (.f64, .f16), (.f64, .f32), (.f64, .i16), (.f64, .i32), (.i32, .i16)] }
+  Way := Unit, float t := t ∈ [.f16, .bf16, .f32], same _ _ := True, cast _ _ _ := none, value := nofun
+  holds s r := s = r ∨ (s, r) ∈ [(.f32, .f16), (.f32, .bf16), (.f32, .i16), (.i32, .i16)] }
 abbrev Of (t : Width) := Typed.Expr widths ℕ t
 def input (t : Width) (n : ℕ) : Of t := .leaf (S := widths) (t := t) n
 def num {t : Width} (q : ℚ) : Of t := .lit (S := widths) (t := t) q
@@ -284,6 +284,14 @@ theorem taken {t : Width} (x y : Of t) (h : y.Finite) : Alike (.add (.add x y) (
 theorem literals {t : Width} (x : Of t) {p q r : ℚ} (h : p + q = r) : Alike (.add (.add x (num p)) (num q)) (.add x (num r)) :=
   .trans (law (.add_assoc ..)) (.add (.refl x) (h ▸ law (.add_lit (S := widths) (t := t) p q)))
 
+/-- A whole number that is not negative, rounded to `digits` binary digits: to the nearest, and from the middle to the even one. An `f32`
+has 24, an `f16` 11 and a `bf16` 8. -/
+def nearest (digits n : ℕ) : ℕ :=
+  let unit := 2 ^ (n.size - digits); let (q, r) := (n / unit, n % unit)
+  unit * if unit < 2 * r ∨ 2 * r = unit ∧ q % 2 = 1 then q + 1 else q
+#guard [(24, 2 ^ 24 + 1), (24, 2 ^ 24 + 3), (11, 4113), (8, 4113), (8, 4112)].map (fun (d, n) => nearest d n) =
+  [2 ^ 24, 2 ^ 24 + 4, 4112, 4128, 4096]
+
 def types : List Pair := [
   proved "No table of what a value came from" .f16 1
     (into .f16 (into .f32 (input .f16 0))) (input .f16 0) (wider _ (by simp [widths])),
@@ -293,10 +301,10 @@ def types : List Pair := [
   apartBy .shape "A rounding that is dropped" .f32 1 (into .f32 (into .f16 (input .f32 0))) (input .f32 0),
   apartBy .shape "An operation without its type" .f16 2 (into .f32 (.add (input .f16 0) (input .f16 1)))
     (.add (into .f32 (input .f16 0)) (into .f32 (input .f16 1))),
-  apartBy .shape "An operation without its type" .f32 2 (into .f64 (.add (input .f32 0) (input .f32 1)))
-    (.add (into .f64 (input .f32 0)) (into .f64 (input .f32 1))),
-  apartBy .shape "An f32 that rounds nothing in a conversion" .f64 1 (into .f64 (into .f32 (input .f64 0))) (input .f64 0),
-  apartBy .shape "A table of types that is too kind, or a run on small numbers" .i32 1
+  { apartBy .modelled "An operation without its type, and an f32 that rounds nothing" .i32 2
+      (into .f32 (.add (input .i32 0) (input .i32 1))) (.add (into .f32 (input .i32 0)) (into .f32 (input .i32 1))) with
+    holds := let r := nearest 24; let (i, j) := (2 ^ 24 + 1, 1); r (i + j) ≠ r (r i + r j) },
+  apartBy .shape "An f32 that rounds nothing in a conversion, a table of types that is too kind, or a run on small numbers" .i32 1
     (into .i32 (into .f32 (input .i32 0))) (input .i32 0),
   proved "The same at i16, which f32 has" .i16 1 (into .i16 (into .f32 (input .i16 0))) (input .i16 0) (wider _ (by simp [widths])),
   proved "A rounding behind each factor" .f16 3 (.mul (.mul (input .f16 0) (input .f16 1)) (input .f16 2))
@@ -307,7 +315,8 @@ def types : List Pair := [
     (.trans (.conv _ _ (.trans (.pick _ (.refl _)
       (.symm (fact (.sign (S := widths) (r := .f16) (t := .f32) () _ (by simp [widths]) (by simp [widths]) (by simp [widths])))))
       (.symm (fact (.pick (S := widths) (r := .f16) (t := .f32) () () () _ _ (by simp [widths]) trivial))))) (wider _ (by simp [widths]))),
-  apartBy .stated "Two roundings made one" .f64 1 (into .f16 (into .f32 (input .f64 0))) (into .f16 (input .f64 0)),
+  { apartBy .modelled "Two roundings made one" .f32 1 (into .bf16 (into .f16 (input .f32 0))) (into .bf16 (input .f32 0)) with
+    holds := nearest 8 (nearest 11 4113) ≠ nearest 8 4113 },
   proved "Literals that are rounded" .f32 1 (.add (.add (input .f32 0) (num (1 + 1 / 2 ^ 24 : ℚ))) (num (1 / 2 ^ 24 : ℚ)))
     (.add (input .f32 0) (num (1 + 1 / 2 ^ 23 : ℚ)))
     (literals _ (by norm_num))]
@@ -333,15 +342,17 @@ def pairs : List Pair := sizes ++ listed ++ tests ++ types ++ ruledOut
 -- Every answer that Lean can give is the one that is stated, and every kernel has a text.
 #guard pairs.all fun p => p.holds ∧ (p.left ++ p.right).all fun l => !(l.replace " ? " "").contains '?'
 -- How many answers have which ground.
-#guard [How.computed, .modelled, .proved, .shape, .stated].map (fun h => (pairs.filter (·.how = h)).length) = [35, 5, 6, 5, 1]
+#guard [How.computed, .modelled, .proved, .shape].map (fun h => (pairs.filter (·.how = h)).length) = [35, 7, 6, 3]
 
 def How.text : How → String
   | .computed => "Computed in Lean." | .modelled => "Computed in Lean, for a model that stands beside this text."
   | .proved => "Proved in Lean." | .shape => "Proved in Lean for a pair of this shape, with a wide and a narrow type."
-  | .stated => "Stated. Lean does not check it."
 def file : String := "\n".intercalate (
   ["# Pairs of kernels: `same` is one kernel in another spelling and has one key, `apart` is another kernel and has another.",
-   "# Lean writes this file and never a person: see proofs/NormalForm/Core/OneOrTwo.lean."] ++
+   "# Lean writes this file and never a person: see proofs/NormalForm/Core/OneOrTwo.lean.",
+   "# The type of a line is that of its value. A float operation is computed at f16 where all its operands and its value are f16, and at",
+   "# f32 everywhere else. Then it is converted to the type of the line. An operation on whole numbers alone is computed at their common",
+   "# type, or at the type of the line where that is a wider whole type. Nothing is computed at f64 or bf16."] ++
   pairs.flatMap fun p => ["", s!"# {p.why}. {p.how.text}", "# kernel"] ++ p.left ++
     [if p.one then "# same" else "# apart"] ++ p.right) ++ "\n"
 

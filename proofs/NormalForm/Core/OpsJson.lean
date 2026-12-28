@@ -100,7 +100,7 @@ def onlyWhole : Op → Bool
   | .unordered k => (nameAt k).startsWith "bitwise"
   | _ => false
 def wholes : Extended → Bool
-  | .lit _ | .cell _ => false
+  | .lit _ | .cell _ | .two _ (.lit _) (.lit _) => false
   | .one o a => onlyWhole o || wholes a
   | .two o a b => onlyWhole o || wholes a || wholes b
   | .three o a b c => onlyWhole o || wholes a || wholes b || wholes c
@@ -116,14 +116,12 @@ def group (why loads : String) (texts : List String) (result : String) : String 
   object [("why", str why), ("loads", str loads), ("texts", array (texts.dedup.map str)), ("result", str result)]
 def alike (why : String) (ts : List Extended) : String :=
   let say := over (loadsOf ts); group why (loadsOf ts) (ts.map say) (say (passAt (ts.any wholes) (ts.headD a)))
-def apart (why : String) (s t : Extended) (needs := "") : String :=
+def apart (why : String) (s t : Extended) : String :=
   let loads := loadsOf [s, t]; let say (ts : List Extended) := array (ts.map fun t => str (over loads t))
   let results := [s, t].map (passAt ([s, t].any wholes))
-  object <| [("why", str why), ("loads", str loads), ("texts", say [s, t]), ("results", say results)] ++
-    if needs = "" then [] else [("needs", str needs)]
+  object [("why", str why), ("loads", str loads), ("texts", say [s, t]), ("results", say results)]
 
-/-- The operation of a row by the name of the row, and the text it is read as. An operation that stands for itself has none, and
-neither has one that needs an operand that is not nan, which no type says. -/
+/-- The operation of a row by the name of the row, and the text it is read as. An operation that stands for itself has none. -/
 def ofRow (r : Row) : Option String :=
   let o : Op := match r.op with | .shiftLeft _ => .shiftLeft 4 | .shiftRight _ => .shiftRight 4 | .lowBits _ => .lowBits 4 | o => o
   let held := spoken.last o
@@ -132,7 +130,7 @@ def ofRow (r : Row) : Option String :=
   -- Lean reads an operation of several operands as one of their maximum.
   let kept := rules.filter (·.1 = "an operation of several operands")
   let text := written (kept.map Prod.snd) (back (expand t))
-  if r.op.kind ≠ .text && r.name = nameOf r.op || r.needs = "no operand is nan" then none else
+  if r.op.kind ≠ .text && r.name = nameOf r.op then none else
   some <| group s!"the row of {r.name}" loads
     [typed loads (callOf r.name (([a, b, c].take (r.operands - held.length)).map spoken ++ held)), over loads text]
     (over loads (passAt (onlyWhole o) t))
@@ -148,7 +146,7 @@ def file : String := "{\n" ++ ",\n".intercalate [
   lines "outside" [object [("name", str "bitcast"), ("why", str "it reads the bits of a value")]],
   lines "rules" (rules.map (str ·.1)),
   lines "one_result" same,
-  lines "two_results" (walls.map fun w => apart w.why w.left w.right w.needs),
+  lines "two_results" (walls.map fun w => apart w.why w.left w.right),
   lines "two_values" (differ.map fun (why, s, t) => apart why s t)] ++ "\n}\n"
 
 end NormalForm.Core.Ops.File
