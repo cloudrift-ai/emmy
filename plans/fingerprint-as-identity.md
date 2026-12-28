@@ -363,6 +363,22 @@ and both pairs are one kernel**: 24 with 962, which have one key already, and 30
 two trips alone joined two more pairs of different kernels, 1620 with 1638 and 1622 with 1640. The last two trips tell
 those apart. [scratch]
 
+## Types
+
+[owner], to this model: "Yes, this model makes sense to me". **Numbers are exact, and a type is a rounding.**
+
+- An operation at a type is the exact operation, and then a rounding to that type. A conversion is a rounding to its
+  target.
+- A rounding to a type that already holds the value does nothing. So a value carries one tag beside its hash: the
+  narrowest type known to hold it.
+- Inside one type a sum is one collection, in any order.
+- The precision that a schedule picks is no part of the identity.
+
+In the run a rounding is a function of one operand, one for each type, left out where the tag says so. My program has
+a part of this. It has no tag, which is one of the gaps behind the form cases it still splits: a stated type on a
+copy, and on a difference of integers. Kernels 303 and 1290 need the tag as well: `x * 1.0` at `bf16`, for an `x` that
+is `bf16` already, is `x`. The walk has to compare the roundings that are left, with their types. [mine]
+
 ## A named size
 
 - `0..N` goes into the hash as a range with an end that is a size, and no value is chosen. The trips kept are the same
@@ -462,20 +478,41 @@ for each trip. It costs nothing more in the run. But where two trips store one c
 order-free sum does not see which is last, so it needs a rule for order. The gain would be a second spelling of a
 cache write, and the golden shows none.
 
-## A load ahead of the store of its cell
+## A load of a cell the kernel stores
 
-The Lean side takes the run in order: a load reads what the cell held coming in if nothing before it stored the cell,
-and the stored term otherwise. **Is that one of the two answers I had found?** Yes, the second, that of the open
-wrong-value fault. It is not the mix I had proposed, in which the order says nothing between two nests. That is
-dropped. My program runs a kernel in just this order.
+[owner]: **"By value"**. A load of such a cell reads the stored value, wherever the store stands. So the order of two
+nests and the direction of a loop are no part of what a kernel computes. The six form cases that my program split say
+just this, and need no new decision: `reader_given_ahead_of_its_store`, `ring_of_a_state…`, two of `step_and_value…`,
+`two_states…` and `state_and_the_value…`.
 
-- **Six form cases say the opposite** and have to be decided again: `reader_given_ahead_of_its_store`,
-  `ring_of_a_state…`, two of `step_and_value…`, `two_states…` and `state_and_the_value…`. [scratch]
-- **A loop may not be turned where a load reads what another trip stores.** So "each loop runs forward from its first
-  cell" has this exception. Such a loop keeps the direction it has.
-- **The kept trips have to be a run in order as well.** The last two trips of such a loop read what a trip stored that
-  was not run. They then read the cell as it came in. That is the same for both spellings, so it splits nothing. It
-  may join two kernels, and the walk tells them apart. [mine]
+**One exception, for the hash and the walk only.** [owner]: "I don't mean to force the split. I mean just use this
+trick for hash computation and comparison". A stored buffer has two values: what came in, and what is stored. A load
+of a cell that would *depend on itself* is read in the order written: what came in if its store has not run yet, the
+stored term after.
+
+- `B[i] = B[i] + X[i]` is `Bout[i] = Bin[i] + X[i]`.
+- In the kernel of the open wrong-value fault every trip loads one cell, which the last trip stores. So all its trips
+  read what came in.
+- For such a kernel the written order goes into the hash, and the walk compares it. Its loop is not turned, and not
+  cut to a few trips. No kernel boundary is forced.
+
+**How it differs from the mix I had proposed.** Mine asked *where* the store stands: between two nests the order said
+nothing, between two trips of one loop it did. His asks whether the cell *depends on itself*. They part in two places:
+
+- *One loop, no cell that depends on itself:* `for i, downwards: O[i] = B[i - 1]; B[i] = X[i]`. By mine the load reads
+  what came in, as its store runs later. By his it reads `X[i - 1]`, as in the loop upwards.
+- *Two nests with a cell that depends on itself:* one nest stores `T` from `B`, the next stores `B` from `T`. Mine had
+  no answer. By his, the load of `B` reads what came in.
+
+His is the better rule: it asks the computation, and mine asked the text.
+
+**What it means for the run** [mine]. A load may stand ahead of its store in the text, so the run has to go and
+compute the stored cell when a load asks for it. A load that meets its own cell again on that way is one that depends
+on itself. The stored cell may also belong to a trip that was not kept, so it is computed for the load and not looked
+up. My program does neither: it runs in the order of the text.
+
+**The cost of the exception is small.** None of the 1,642 kernels of the RTX 5090 golden loads a buffer that it
+stores, by name, and none of the 1,431 of the H100. [scratch]
 
 # Part 7: the way there
 
@@ -485,9 +522,9 @@ In the order of `plans/rebuild.md`. "Full restamp, refit and rebuild", and done 
    first. Verify: the same in two processes and under two hash seeds; a cache write of two layers is one; one kernel
    hinted at two sizes is one; one body written with two names for a size is one.
 2. **The loops of a sum**, read and counted. Verify: every form case with several spellings gives one nest.
-3. **The fingerprint.** Verify: one for each form case, but for the outliers and the six cases above; the hexagon
-   under other names gives one, and the two triangles another; against the old identity on the goldens, every
-   difference read.
+3. **The fingerprint.** Verify: one for each form case, but for the outliers; a kernel with a cell that depends on
+   itself keeps its written order, and the wrong-value kernel turned round gives another one; the hexagon under other
+   names gives one, and the two triangles another; against the old identity on the goldens, every difference read.
 4. **The walk.** Verify: 1427, 1428 and 1429 are three, 252 and 1423 are two, 303 and 1290 are one; the renaming it
    returns turns one body's answers into the other's.
 5. **A body taken as it stands**, and the lookup as one `SearchDB` method, pieces included. Verify: a DB that holds
@@ -511,9 +548,10 @@ few spellings; a walk that says "no" for a pair that is one more than now and th
 
 # Closed, and open
 
-**Closed by the owner:** the stored body is taken as it stands; the key is an exact hash of the stored body; a
-collision is settled by the walk; kernels outside the theory take a text hash; the format of the keys stays; full
-restamp, refit and rebuild; done is green CI.
+**Closed by the owner:** the stored body is taken as it stands; a load of a cell the kernel stores reads by value, and
+in the order written only where the cell depends on itself; a type is a rounding of exact numbers; the key is an exact
+hash of the stored body; a collision is settled by the walk; kernels outside the theory take a text hash; the format
+of the keys stays; full restamp, refit and rebuild; done is green CI.
 
 **Settled by proof:** loops may not be made smaller as they are written (`no_shrink`), only once they have their one
 form (`shrunk_same`).
@@ -529,7 +567,8 @@ form (`shrunk_same`).
 
 # Limits of what is here
 
-- The program is an interpreter written in a day. It leaves out windows, one kind of reduction and some types.
+- The program is an interpreter written in a day. It leaves out one kind of reduction and most of the rule for types,
+  and it loads what a kernel stores in the order of the text and not by value.
 - The one form of the loops was the old normal form with its loops in their digits. The new readers may do better or
   worse.
 - I looked at every group of kernels with one fingerprint. A difference that the trips miss, and that no second kernel
