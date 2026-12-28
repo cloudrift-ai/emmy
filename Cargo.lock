@@ -482,6 +482,7 @@ dependencies = [
  "blake3",
  "libm",
  "quick_cache",
+ "serde_json",
  "sha2",
 ]
 
