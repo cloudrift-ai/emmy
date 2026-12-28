@@ -4,7 +4,7 @@ import NormalForm.Core.HashLimits
 # A kernel that loads a buffer it stores
 
 A load of a cell that the kernel stores is one of two things: what the cell held as the kernel came in, or what the kernel stores
-there. A reading says which. Here are two of them. What is proved holds for both.
+there. The rule says which. Then the cells have terms, and no order is left.
 -/
 
 namespace NormalForm.Core.Hash
@@ -16,10 +16,6 @@ def back (c : Cell) : Cell := ⟨(2 * c.buffer + 1 : ℕ), c.place⟩
 
 /-- A table with links: each stored cell with its term, whose leaves are `came c` and `back c`. -/
 abbrev Linked := List (Cell × Term)
-
-/-- **By value:** a load of a cell that the kernel stores anywhere is a load of the stored value. -/
-def byValue (K : Kernel) : Option Linked := K.run.map fun T =>
-  T.map fun e => (e.1, map (fun c => if c ∈ T.map Prod.fst then back c else came c) e.2)
 
 mutual
 /-- `Stmt.run`, where a load knows what is stored ahead of it. -/
@@ -35,8 +31,9 @@ def inTurns (read : List Cell → Cell → Cell) (K : Kernel) (at_ : List (Name 
   | s :: rest => (inTurn read K at_ p s).bind fun p => inTurns read K at_ p rest
 end
 
-/-- **In order:** a load of a cell reads the stored value where the store ran ahead of it, and otherwise what came in. -/
-def inOrderOf (K : Kernel) : Option Linked :=
+/-- **The marks of a kernel:** its stored cells in the order it is written, where `back c` is a load of a cell whose store ran ahead of the
+load, and `came c` any other. No term is computed for them, only indices. -/
+def marks (K : Kernel) : Option Linked :=
   (inTurns (fun stored c => if c ∈ stored then back c else came c) K [] ([], []) K.body).map Prod.snd
 
 mutual
@@ -146,4 +143,162 @@ theorem one_value {T U : Linked} (same : ∀ e ∈ T, ∃ u, (e.1, u) ∈ U ∧ 
     exact ih d hd (by omega)
 
 end Model
+
+/-! ### The rule -/
+
+/-- The term of `a` loads the stored cell `b`, wherever the store of `b` stands. -/
+def Loads (T : Linked) (a b : Cell) : Prop := b ∈ T.map Prod.fst ∧ ∃ t, (a, t) ∈ T ∧ (came b ∈ leaves t ∨ back b ∈ leaves t)
+
+/-- **The rule.** A load of a stored cell reads the stored value. A cell in `C` is read as its mark says: what came in, where its store has
+not run. The owner's rule has in `C` the cells that depend on themselves. With no cell in `C` it is "by value", and with all it is "in order". -/
+def link (C : Cell → Bool) (T : Linked) : Linked := T.map fun e => (e.1, map (fun l =>
+  let c : Cell := ⟨((l.buffer : ℕ) / 2 : ℕ), l.place⟩; if (l.buffer : ℕ) % 2 = 0 ∧ c ∈ T.map Prod.fst ∧ C c = false then back c else l) e.2)
+
+/-- The term with `f c` for a load of what is stored in `c`. -/
+def put (f : Cell → Term) : Term → Term
+  | .lit q => .lit q
+  | .leaf l => let c : Cell := ⟨((l.buffer : ℕ) / 2 : ℕ), l.place⟩; if (l.buffer : ℕ) % 2 = 0 then .leaf c else f c
+  | .add x y => .add (put f x) (put f y)
+  | .sub x y => .sub (put f x) (put f y)
+  | .neg x => .neg (put f x)
+  | .mul x y => .mul (put f x) (put f y)
+  | .max x y => .max (put f x) (put f y)
+  | .div x y => .div (put f x) (put f y)
+  | .call g x => .call g (put f x)
+
+/-- **The term of a cell,** with every link written out, up to `n` deep. -/
+def through (T : Linked) : ℕ → Cell → Term
+  | 0, _ => .lit 0
+  | n + 1, c => ((T.lookup c).map (put (through T n))).getD (.lit 0)
+
+/-- Every mark is of a store that ran ahead. -/
+def Ahead (T : Linked) : Prop := ∀ e ∈ T, ∀ c, back c ∈ leaves e.2 → c ∈ T.map Prod.fst ∧ (T.map Prod.fst).idxOf c < (T.map Prod.fst).idxOf e.1
+
+private theorem put_leaves {f g : Cell → Term} {t : Term} (h : ∀ c, back c ∈ leaves t → f c = g c) : put f t = put g t := by
+  induction t with
+  | leaf l =>
+    obtain ⟨b, p⟩ := l
+    by_cases even : (b : ℕ) % 2 = 0
+    · simp only [put, even, ite_true]
+    · have odd : ∀ n : ℕ, ¬n % 2 = 0 → 2 * (n / 2) + 1 = n := by omega
+      simp only [put, even, ite_false]
+      exact h _ (by rw [back]; simp [odd b even, leaves])
+  | _ => simp_all [put, leaves]
+private theorem leaves_map {f : Cell → Cell} {t : Term} {l : Cell} : l ∈ leaves (map f t) ↔ ∃ k ∈ leaves t, f k = l := by
+  induction t <;> simp_all [map, leaves, or_and_right, exists_or, eq_comm]
+
+private theorem look {T : Linked} (one : (T.map Prod.fst).Nodup) {c : Cell} {t : Term} : T.lookup c = some t ↔ (c, t) ∈ T := by
+  constructor
+  · intro h; obtain ⟨l, r, eq, -⟩ := List.lookup_eq_some_iff.1 h; simp [eq]
+  · intro h
+    obtain ⟨u, hu⟩ := Option.isSome_iff_exists.1 (List.lookup_isSome_iff.2 ⟨_, h, beq_self_eq_true c⟩)
+    obtain ⟨l, r, eq, -⟩ := List.lookup_eq_some_iff.1 hu
+    have := congrArg Prod.snd (List.inj_on_of_nodup_map one h (show (c, u) ∈ T by simp [eq]) rfl)
+    exact hu.trans (congrArg some this.symm)
+private theorem keys (C : Cell → Bool) (T : Linked) : (link C T).map Prod.fst = T.map Prod.fst := by simp [link, Function.comp_def]
+private theorem back_inj {b c : Cell} (h : back b = back c) : b = c := by
+  obtain ⟨b, p⟩ := b; obtain ⟨c, q⟩ := c
+  simp only [back, Cell.mk.injEq] at h ⊢; exact ⟨by have := h.1; change (2 * b + 1 : ℕ) = 2 * c + 1 at this; exact Nat.mul_left_cancel two_pos (Nat.succ_inj.1 this), h.2⟩
+
+/-- **The rule is legal, and evaluation on demand gives the terms.** Let `C` hold every cell that depends on itself. Then the terms with their
+links written out are there: each is its own term with those of the cells it loads. And a hash that asks for the hash of a stored cell
+where it meets a link is the hash of that term. -/
+theorem demand {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) {T : Linked} (one : (T.map Prod.fst).Nodup) (ahead : Ahead T)
+    {C : Cell → Bool} (all : ∀ c, Relation.TransGen (Loads T) c c → C c) :
+    let L := link C T
+    (∀ e ∈ L, through L L.length e.1 = put (through L L.length) e.2) ∧ ∀ n c, A.hash (through L n c) = A.solve L n c := by
+  classical
+  intro L
+  let E (a b : Cell) : Prop := ∃ e ∈ L, e.1 = a ∧ back b ∈ leaves e.2
+  have edge {a b} (h : E a b) : Loads T a b ∧ (C b = false ∨ (T.map Prod.fst).idxOf b < (T.map Prod.fst).idxOf a) := by
+    obtain ⟨_, he, rfl, hb⟩ := h
+    obtain ⟨e, mem, rfl⟩ := List.mem_map.1 he
+    obtain ⟨⟨k, p⟩, hk, eq⟩ := leaves_map.1 hb
+    dsimp only at eq
+    split_ifs at eq with h
+    · obtain rfl := back_inj eq
+      refine ⟨⟨h.2.1, e.2, mem, .inl ?_⟩, .inl h.2.2⟩
+      have even : ∀ n : ℕ, n % 2 = 0 → 2 * (n / 2) = n := by omega
+      simpa [came, even k h.1] using hk
+    · rw [eq] at hk; exact ⟨⟨(ahead e mem b hk).1, e.2, mem, .inr hk⟩, .inr (ahead e mem b hk).2⟩
+  -- On a cycle every cell is in `C`, so every link goes back in the order of the kernel.
+  have down {a b} (h : Relation.TransGen E a b) : Relation.ReflTransGen (Loads T) b a →
+      (T.map Prod.fst).idxOf b < (T.map Prod.fst).idxOf a := by
+    induction h using Relation.TransGen.head_induction_on with
+    | single h => exact fun r => (edge h).2.resolve_left (by simp [all _ (Relation.TransGen.tail' r (edge h).1)])
+    | @head a x h t ih =>
+      intro r
+      have t' : Relation.ReflTransGen (Loads T) x b := Relation.TransGen.to_reflTransGen (Relation.TransGen.mono (fun _ _ h => (edge h).1) _ _ t)
+      exact (ih (r.tail (edge h).1)).trans ((edge h).2.resolve_left (by simp [all _ (Relation.TransGen.tail' (t'.trans r) (edge h).1)]))
+  have no c (h : Relation.TransGen E c c) : False := lt_irrefl _ (down h .refl)
+  let rank (c : Cell) := ((T.map Prod.fst).toFinset.filter (Relation.TransGen E c)).card
+  have less {a b} (h : E a b) : rank b < rank a := Finset.card_lt_card <| (Finset.ssubset_iff_of_subset fun x hx => by
+    simp only [Finset.mem_filter] at hx ⊢; exact ⟨hx.1, .head h hx.2⟩).2
+      ⟨b, Finset.mem_filter.2 ⟨List.mem_toFinset.2 (edge h).1.1, .single h⟩, fun hb => no b (Finset.mem_filter.1 hb).2⟩
+  have few : ∀ e ∈ L, rank e.1 < L.length := fun e he => by
+    have mem : e.1 ∈ T.map Prod.fst := keys C T ▸ List.mem_map_of_mem he
+    calc rank e.1 < (T.map Prod.fst).toFinset.card := Finset.card_lt_card (Finset.filter_ssubset.2 ⟨_, List.mem_toFinset.2 mem, no _⟩)
+      _ = L.length := by rw [List.toFinset_card_of_nodup one, List.length_map]; simp [L, link]
+  have one' : (L.map Prod.fst).Nodup := by rw [keys]; exact one
+  have at_ {e} (he : e ∈ L) (n : ℕ) : through L (n + 1) e.1 = put (through L n) e.2 := by rw [through, (look one').2 he]; rfl
+  have still : ∀ n, ∀ e ∈ L, rank e.1 < n → through L (n + 1) e.1 = through L n e.1 := by
+    intro n
+    induction n with
+    | zero => intro _ _ h; omega
+    | succ n ih =>
+      intro e he h
+      rw [at_ he, at_ he]
+      refine put_leaves fun c hc => ?_
+      have hE : E e.1 c := ⟨e, he, rfl, hc⟩
+      obtain ⟨d, hd, rfl⟩ := List.mem_map.1 (keys C T ▸ (edge hE).1.1 : c ∈ L.map Prod.fst)
+      exact ih d hd (by have := less hE; omega)
+  refine ⟨fun e he => (still _ e he (few e he)).symm.trans (at_ he _), fun n => ?_⟩
+  induction n with
+  | zero => intro c; simp [through, Model.solve, Model.hash, Model.eval]
+  | succ n ih =>
+    intro c
+    rw [through, Model.solve]
+    cases L.lookup c with
+    | none => simp [Model.hash, Model.eval]
+    | some t =>
+      simp only [Option.map_some, Option.getD_some]
+      unfold Model.hash
+      induction t with
+      | leaf l => simp only [put, Model.eval, Model.linked]; split <;> [rfl; exact ih _]
+      | _ => simp_all [put, Model.eval, Model.linked]
+
+/-- **The table of a kernel under the rule.** The laws come first, so a load that they cancel is none. No link is left, so it is a table of
+the main proof. -/
+def written (C : Cell → Bool) (T : Linked) : List (Cell × Tree) :=
+  let L := link C (T.map fun e => (e.1, Statement.term (spell e.2)))
+  inOrder (L.map fun e => (e.1, through L L.length e.1))
+
+/-- **Once the marks are there, no order is left.** Take two kernels whose cells have, in any order, terms equal by the laws, with a mark as
+part of its load. The same cells depend on themselves, and the two have one table. So whatever reads the table is one for both: a full
+fingerprint, one of a few trips however they are picked, and a nested form. -/
+theorem one_table {T U : Linked} (one : (T.map Prod.fst).Nodup)
+    (same : (T.map fun e => (e.1, spell e.2)).Perm (U.map fun e => (e.1, spell e.2))) :
+    let clean (T : Linked) := T.map fun e => (e.1, Statement.term (spell e.2))
+    Loads (clean T) = Loads (clean U) ∧ ∀ C, written C T = written C U := by
+  intro clean
+  have perm : (clean T).Perm (clean U) := by simpa [clean, Function.comp_def] using same.map fun e => (e.1, Statement.term e.2)
+  have cells c := (perm.map Prod.fst).mem_iff (a := c)
+  refine ⟨by ext a b; simp only [Loads, cells, perm.mem_iff], fun C => ?_⟩
+  have one : ((clean T).map Prod.fst).Nodup := by simpa [clean, Function.comp_def] using one
+  have linked : (link C (clean T)).Perm (link C (clean U)) := by unfold link; simp only [cells]; exact perm.map _
+  have look' c : (link C (clean T)).lookup c = (link C (clean U)).lookup c := Option.ext fun t => by
+    rw [look (by rwa [keys]), look (by rw [keys]; exact (perm.map _).nodup_iff.1 one), linked.mem_iff]
+  have same : ∀ n, through (link C (clean T)) n = through (link C (clean U)) n := by
+    intro n
+    induction n with
+    | zero => rfl
+    | succ n ih => funext c; rw [through, through, ih, look']
+  have all := (linked.map fun e => (e.1, through (link C (clean T)) (link C (clean T)).length e.1)).map fun e : Cell × Term => (e.1, spell e.2)
+  conv_rhs at all => rw [same, linked.length_eq]
+  refine Terms.sortBy_unique ((Terms.sortBy_perm _ _).trans all.symm) (Terms.sortBy_sorted _ _) fun a ha b hb e => ?_
+  refine List.inj_on_of_nodup_map (f := Prod.fst) (by simpa [Function.comp_def] using (keys C (clean T)).symm ▸ one) ha hb ?_
+  have e := List.cons.inj e
+  obtain ⟨⟨_, _⟩, _⟩ := a; obtain ⟨⟨_, _⟩, _⟩ := b
+  simpa using e
+
 end NormalForm.Core.Hash

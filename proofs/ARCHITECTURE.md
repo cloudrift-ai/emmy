@@ -39,7 +39,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Does the walk find every such match? | `walk_complete`: yes, whatever fingerprint guides it | The loops of both are in one form, whatever the names are |
 | Does a lookup by fingerprint, then walk, find a stored kernel? | `lookup_right`: exactly where the same one is stored; `key_same`: the fingerprint of a few trips is a key | The same |
 | What names a kernel? | `enter_right`: its fingerprint with an exact hash of the stored body; one key for a kernel in one store | The same, and an exact hash that is one for one body only |
-| What does a load of a stored cell read? | `one_value`: once it is said which of two things, the laws hold and no order matters. The two readings are in "A kernel that loads a buffer it stores" | Which reading: open |
+| What does a load of a stored cell read? | `demand`: the stored value, and for a cell that depends on itself what its place in the order says. Then `one_table`: no order is left | That a mark is of a store that stands ahead: argued |
 | Do the names of the buffers move a fingerprint? | `names_free`, with `fingerprint_renamed`: no | Seeds by the labels |
 | Has a kernel a normal form, and how many? | `existence` | The same |
 | Which nests of loops say what a kernel stores? | `nested_says` | A nested form was found |
@@ -513,9 +513,17 @@ anything else to decide?".
 - **A factor taken twice is at one place.** "I think we can treat commutative op arguments as sets and allow either
   order." So `v * v` alone gives `v` no name, as `v + v` gives it none, and the form writes the power. In `v * silu(v)`
   the term `v` is at two places and gets one. The reader with names still counts both factors of `v * v` for now.
-- **A stored cell is read as its value** *(under the instruction)*. A load of a cell that the kernel stores stands for
-  the term of that cell. So the meaning is the table of the proof, and the opset needs no such load. The cost: a running
-  sum is a sum of its own for each cell, unless a reader finds the step again, as that of states does.
+- **A stored cell is read as its value.** "By value." A load of a cell that the kernel stores stands for the term of
+  that cell, wherever the store stands. So the meaning is the table of the proof. The cost: a running sum is a sum of
+  its own for each cell, unless a reader finds the step again, as that of states does.
+- **A cell that depends on itself.** "Mb we can force the group split when we encounter such situations", and then: "I
+  don't mean to force the split. I mean just use this trick for hash computation and comparison." It was put back to
+  the owner as one sentence more: where a cell would depend on itself, a load ahead of that cell's store reads what
+  came in. "Yes." So no compiled kernel is cut for it. "A kernel that loads a buffer it stores" has the proof, and
+  what it does not settle.
+- **Which trips a fingerprint keeps.** "First and last two trips", and "size names out": the name of a size is no part
+  of a kernel. "Windows inside": a loop over a window that a split over workgroups leaves is in the theory, as a plain
+  range with a mark that goes into the hash as written.
 - **Named sizes: guess at large sizes, check at every size** *(under the instruction)*. No least size is part of a form.
   The cost: a shape that is one description only from some size on has only the long form.
 - **A seed without a cell is written as the seed** *(under the later instruction)*. This is about a kernel that stores
@@ -1212,59 +1220,115 @@ reasons above.
 
 ### A kernel that loads a buffer it stores
 
-A load of a cell that the kernel stores can mean two things, and which one is **open: it is the owner's to choose**. The
-opset needs no new statement for either. A buffer that is stored and loaded stands under the inputs and under the
-outputs, and the kernel runs as before. Only `WellFormed`, which asks for each buffer once, has to let that through.
+A stored buffer has two values in a run: what came in, and what the kernel stores. **The rule** (see "Decisions"):
 
-- **By value** (`byValue`). The load is what the kernel stores in the cell, wherever that store stands.
-- **In order** (`inOrderOf`). The load is what the cell holds at that moment: the stored value where the store ran ahead
-  of the load, and otherwise what came in.
+- A load of a stored cell reads the stored value, wherever the store stands.
+- A cell that depends on itself through such loads is on a *cycle*. A load of it is read in the order the kernel is
+  written: what came in where its store has not run yet, and the stored value after. The load in the storing statement
+  itself reads what came in.
 
-| Kernel | By value | In order |
-| --- | --- | --- |
-| The state `S[t+1] = exp(S[t] + X[t])` and the same with the value passed on | one | one |
-| That state with its trips turned round | the same kernel | another one: each trip reads what came in |
-| A reader nest behind the nest that stores, and ahead of it | one | two |
-| `B[3-i] = B[0] + X[3-i]`, and turned round | outside: `B[0]` depends on itself | two |
-| `B[i] = B[i] + X[i]`, and turned round | outside: every cell depends on itself | one |
+A cell that no statement stores is an input, as before.
 
-`Core/HashLoadsExamples` runs every row.
+**What is added to the opset:** a load may name a buffer that the kernel stores. In Lean that buffer stands under the
+inputs and under the outputs, and `Kernel.run` runs it as it is. `WellFormed` asks for each buffer once, so it does
+not cover such a kernel yet. The three main statements are untouched. What comes out here is a table as they have it,
+with no link left in it.
 
-**What holds for both.** A reading marks each load of a table as what came in or as a link to a stored cell, and nothing
-else is different. For any table with such marks:
+**How it is stated** (`Core/HashLoads`).
 
-- The laws hold, whatever value a link stands for (`Model.linked` is a model like any other).
-- Where no cell depends on itself the cells have values, and `solve_solves` computes them.
-- Two tables with the same cells and equal terms, a link being a load like any other, have the same values
-  (`one_value`). So all that the order of a kernel can say is which of the two a load reads. In order, two spellings
-  that keep every load on its side of the store are one computation.
+1. *Marks.* The kernel is run in its order on indices alone. Each load of a cell whose store ran ahead is marked
+   (`marks`). `turns_run` ties this run to `Kernel.run`.
+2. *Links.* The laws come first, so a load that they cancel is none. Then every load of a stored cell becomes a link
+   to that cell. A cell on a cycle keeps only the links that are marked (`link`).
+3. *Terms.* The links are written out (`through`), and the cells with their terms are the table (`written`).
 
-`turns_run` ties the run in order to `Kernel.run`: where a load does not ask what is stored, they are the same.
+**What is proved.**
 
-**What each reading asks for.** This part is argued and not proved.
+- **The rule is legal** (`demand`). With the cells on a cycle read by their marks no cycle is left, and each cell has
+  its term. A link between cells that are on one cycle goes back in the order of the kernel, and a cycle of links
+  would have only such links. The theorem allows more cells to be read by their marks. With none it is "by value"
+  alone, and with all it is "in order".
+- **Evaluation on demand is right** (`demand`). A hash that asks for the hash of a stored cell where it meets a link
+  gives the hash of the written-out term. So a cell is hashed once, no store has to be put ahead of its loads, and
+  nothing is run again until it settles.
+- **Once the marks are there, no order is left** (`one_table`). Two kernels whose cells have equal terms, a mark being
+  part of its load, have one table, in whatever order their statements and trips stand. So `shrunk_same` and all else
+  that is proved of a table holds for them.
 
-| | By value | In order |
-| --- | --- | --- |
-| A kernel is well formed | where no cell depends on itself | always: a link goes to an earlier store |
-| The order of two nests, the direction of a loop | say nothing | are in the meaning where they move a load across the store of its cell |
-| Bringing a nest to its one form | as before | a loop may be turned, split or moved only where every load stays on its side |
-| Which trips to keep | the first few, in the direction of the links | the first few in the order of the kernel, never the last |
-| The walk | as before, on the terms with every link written out | the same, and what came in is compared apart from what is stored |
+| Kernel | Under the rule |
+| --- | --- |
+| A state loaded back, passed on, or with its trips turned round | one |
+| A reader nest behind the nest that stores, or ahead of it | one |
+| `B[i] = B[i] + X[i]`, from either end | one: the new `B[i]` is the old one and `X[i]` |
+| `B[3-i] = B[0] + X[3-i]` | each trip reads the old `B[0]`: 1001, 1008, 1015, 1022 |
+| The same turned round | another one: 1001, 1009, 1016, 1023 |
+| `B[0] = B[1] + X[0]`, then `B[1] = B[0] + X[1]` | the old `B[1]` and the new `B[0]` |
 
-- **Few trips do not make a chain short.** The value of the last step of a state needs all steps ahead of it, in both
-  readings. A kernel that stores every step has a short fingerprint. One that stores the last step alone needs the
-  recurrence as a loop of its own first (see "States").
-- **A link has to be written out for the value passed on to be found.** With links as loads the hash is cheap, but the
-  state that is loaded back and the one that is passed on are then two.
-- **The mark of a load is no name.** A walk that keeps links compares the mark as text and matches the buffer. With two
-  numbers for one buffer, as in the file, it could match the two apart.
+**A loop with a cell on a cycle.** It need not run every trip, and only the marks have to be found on every trip.
+*Mark each load first; after that the loop is turned, moved and cut like any other, with the two values of a buffer as
+two buffers.* A loop whose loads change their mark on the way is more than one loop then. In `s[t, i] = sum over k of
+w[i, k] * s[max(t-1, 0), k]` the first row is on a cycle, and the rows after it are not. So the first step keeps the
+order of its cells, and the steps after it are free. The examples turn them.
 
-**Where the readings agree.** Where every store is ahead of all loads of its cell, both give one and the same table.
-They differ only on a kernel that loads a cell ahead of its store. A machine that runs such a kernel as it is written
-gives what came in. So by value it computes something else than the kernel says, unless the store is moved ahead of
-the load. A rule that puts such a kernel outside the theory would make the choice unnecessary. It would refuse the
-update in place, and the reader that is written ahead of its store. None of the 4,752 different loop bodies in the
-golden files loads a buffer that it stores, so today that rule would refuse none of them.
+**With a few trips.** A kept trip can load a cell whose own trip is not kept. There are two ways.
+
+- *The cell is computed on demand,* with all that it needs. **This keeps `shrunk_same`,** since the fingerprint is
+  still one of the table (`one_table`).
+- *The load gets a value that belongs to its buffer and cell.* This does not keep it. `O = S[8]` loaded back and the
+  same value passed on have one table and get two fingerprints. The spelling decides which loads are there. It would
+  be right only where the links are those of one form, read from the table, as the form with states has them
+  (`read_same`).
+
+On demand, the sum of `P[i] = exp(X[i])` asks for the kept cells of `P` alone. A state is another matter: its steps
+have no loop in the table, so the last one needs every step. A state gets short only by its form (see "States").
+
+**The walk** compares terms with their links written out, as the fingerprint has them. What came in and what is stored
+are two values of one buffer: the walk compares which of the two is read as text, and matches the buffer. With links
+left as loads it would miss that a value passed on is the value loaded back.
+
+**Which trips are kept** does not matter to `shrunk_same`. It holds for any pick that is a function of the nested
+form, so for the first two and the last two trips. `kept_operands` holds for any pick that keeps the order, and
+`loops_only` for any pick that both kernels have. `two_trips` alone asks for something: the first two trips of each
+loop have to be among those kept. More trips do no harm.
+
+**Two limits, and one more choice.** They touch only kernels with a cell on a cycle.
+
+- *A value loaded back or passed on can decide what is on a cycle.* Take `E = A; A = C + X; C = 2 * A`. `A` is on a
+  cycle, so `E` is the old `A`. With the value of `A` passed on to `C`, only `C` is on a cycle, and `E` is the new
+  `A`. So one computation has two tables. It would have one if the cells *that lead to a cycle* were read in order
+  too. `demand` covers that rule as well, and the example runs it. The cost is that every later step of a state with a
+  cycle at its start is then read in order.
+- *Loads that cancel only after a value is passed on.* In `A = C + X; E = A; C = A - E` each cell is on a cycle, and
+  in `A = C + X; C = A - A` none is. Both rules give these two tables.
+
+*Not proved:* that a mark is always one of a store that stands ahead of the storing statement (`Ahead`). It is so
+because a value is loaded before it is stored, and it is tested on every example. A store at a loaded index, a cell
+stored by two trips, and two stores that may fill one cell stay outside the theory. None of the 4,752 different loop
+bodies in the golden files loads a buffer that it stores.
+
+*What "in order" would have been.* Every load reads what its cell holds at that moment. The order of the kernel is
+then in the meaning wherever a load stands ahead of the store of its cell. So the reader nest written ahead would be
+another kernel, and so would the state turned round.
+
+### Which buffers are in the key
+
+The key goes over the buffers that the table names: those stored, and those that some stored cell loads **after the
+laws**. So `X[i] - X[i]` leaves `X` out. `names_free` holds for that set. It speaks of any `n` things that a renaming
+moves, and equal tables up to names have equal sets up to names. An input that is declared and in no term may be
+dropped: it is in no table. Two kernels that differ in such inputs then have one key. `Equivalent` still tells them
+apart, since it compares the declared inputs, so the arguments of the kernel are matched beside the key.
+
+*Is a buffer dead if marking it does not move the fingerprint?* A dead buffer never moves it, in any model, since the
+hash follows the laws (`one_hash`). A live one can look dead for three reasons, and only the first is chance:
+
+- Two hashes are equal.
+- It is loaded only in trips that are not kept, by a test inside a loop.
+- It is loaded only in a branch that no run took, or only by a test.
+
+All three are the same in every spelling, if the loops are in one form and the outcome of a test follows from the
+value it reads and not from how it is written. So the key does not split. But two different kernels can get one key:
+`I[0] < 5 ? X[0] : Y[0]` looks like `X[0]` where no run takes the second branch. So the walk has to go over all
+buffers that the body loads, and not over those of the key.
 
 ### The chance that two kernels have one
 
@@ -1314,8 +1378,7 @@ A wrong "empty" can join what is not one loop. A "not told" costs a longer form,
   itself, and a sum could no longer be its coefficients.
 - A kernel that loads what it stores, a window, a subroutine, and a second float type. For the first, see "Decisions":
   such a load stands for a value, so it changes what a form may hold and not the meaning. A form can hold a recurrence:
-  see "States". What such a load reads where it stands ahead of the store is open: see "A kernel that loads a buffer it
-  stores".
+  see "States". "A kernel that loads a buffer it stores" says which value.
 
 **In a kernel as nests.** A kernel without a nested form: cells with a gap that does not repeat, a `min` or `max` of
 another clamp, a clamp of a quotient or a remainder, and loads that change places half way. Nothing falls back to the
@@ -1455,7 +1518,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/NestedFold`, `Core/FoldExamples` | The same with states, and kernels in it as text | `Core/NestedFold` |
 | `Core/Hash`, `Core/HashExamples` | A fingerprint of what a kernel computes, with no form, and a model of it with numbers | `Core/Hash` |
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
-| `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell in two readings, and four kernels in both | The same file |
+| `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell: marks, links, the term of a cell, and kernels with a cycle | The same file |
 | `Core/HashNests`, `Core/HashNestsExamples` | A fingerprint of a few trips of each loop, and kernels with one | `Core/HashNests` |
 | `Core/HashTests`, `Core/HashTestsExamples` | Runs of kernels with tests on loaded values, and an index with a named size | `Core/HashTests` |
 | `Core/Walk`, `Core/WalkExamples` | Two kernels compared by a walk that matches names, and a table of kernels | `Core/Walk` |
