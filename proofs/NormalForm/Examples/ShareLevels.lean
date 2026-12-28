@@ -67,4 +67,11 @@ def Gives (nests : List Nest) (levels : List (String × List ℕ)) : Bool :=
 #guard Gives [("S", ["j"], []), ("T", ["i"], [("S", [])]), ("U", ["i"], [])]
   [("S", [0, 0]), ("T", [1, 0]), ("U", [0, 0])]
 
+-- **The order of the loops is given, and matters.** `S[i, j] = X[i, j]`, `T[i, j] = S[3 - i, j]`, `U[i] = T[3 - i, 0]`: each loads later
+-- trips of `i`, so with `i` outside nothing is shared. With `j` outside, `S` and `T` share it.
+#guard Gives [("S", ["i", "j"], []), ("T", ["i", "j"], [("S", [.lt, .eq]), ("S", [.gt, .eq])]),
+  ("U", ["i"], [("T", [.lt]), ("T", [.gt])])] [("S", [0, 0, 0]), ("T", [1, 0, 0]), ("U", [2, 0])]
+#guard Gives [("S", ["j", "i"], []), ("T", ["j", "i"], [("S", [.eq, .lt]), ("S", [.eq, .gt])]),
+  ("U", ["i"], [("T", [])])] [("S", [0, 0, 0]), ("T", [0, 1, 0]), ("U", [1, 0])]
+
 end NormalForm.Examples
