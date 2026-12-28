@@ -1806,6 +1806,18 @@ Lean reader on small kernels. The reading above matches the rule, with three thi
 - **The order in a trip is not counted.** Levels fix an order only along a load, which today's form has to keep in
   any case, and stores on one level have no order to compare.
 
+## The counts read, 2026-12-27
+
+The owner: "Do step 4, then stop: Read the counts and decide to keep, change or drop the plan". The reading and the
+decision are in `plans/straight-line.md`, "The counts read": the plan is kept and changed. The design stands, the
+writer and the switch wait, and the next steps are the order of the axes, the cut by region out of today's form,
+and names counted again.
+
+For it the golden kernels with other names were split by the cells of their boxes: 60 are the same boxes cut into
+other coordinates; in 280 the reader has every box of today's and more; and 587 fit neither way, of which in 261 a
+box of today's is a whole multiple of one of the reader's, in 300 boxes are multiples of one another both ways, and
+22 hold a triangle. So most of that class is the reader telling a kind by its text, and not a decision.
+
 ## Open
 
 These are the user's to decide.

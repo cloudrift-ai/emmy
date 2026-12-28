@@ -6,7 +6,8 @@ and the solver session, 2026-12-27, and corrected the same day by the solver ses
 its first step beside today's code and count agreement". So the list under "For the owner" stands as decided, and
 step 1 is built: `normalize/stores.rs`. Its count is in `plans/solver.md`, "The first count of the straight line".
 Steps 2 and 3 are built too, at his word the same day (`normalize/names.rs`, `normalize/levels.rs`), with their
-counts in `plans/solver.md`, "The second and third counts of the straight line". Step 4, reading the counts, is his.
+counts in `plans/solver.md`, "The second and third counts of the straight line". Step 4 is done at his word too:
+the plan is kept and changed, under "The counts read" below.
 
 ## Why
 
@@ -55,6 +56,9 @@ Each stage runs once. The column "asks" is what goes to the decision. "Lean" say
 | 7 | Order and names | Statements by level, then by the form's order; names in sequence | nothing | not proved |
 
 What each stage needs from the one before is a description, not a body. No stage feeds an earlier one.
+
+**Changed by the counts, 2026-12-27:** the loops of a nest in stages 2 and 6 are not its buffer's coordinates in
+their order, but the axes of the kernel in one order. See "The counts read".
 
 **The kind of a value comes ahead of the nests.** The code has a feed that runs backwards: after the rule it takes the
 form again where the kernel has fewer stores, because two parts of one buffer are one nest only where they store the
@@ -161,34 +165,89 @@ These are the real risks. Each is a question to answer before the stage it touch
    form breaks them without a word. With a description they can read nests, names and levels and no text. This plan does
    not do that, but it is what makes it possible.
 
+## The counts read, 2026-12-27: the plan is kept, and changed
+
+The owner, in the solver session: "Do step 4, then stop: Read the counts and decide to keep, change or drop the
+plan". The counts are in `plans/solver.md`, under the first, second and third counts. This is their reading.
+
+| Stage | Read beside today's form | Agree on the goldens | What the difference is | Verdict |
+| --- | --- | ---: | --- | --- |
+| 2, nests of the stores | `stores.rs` | 1,980 of 2,060 | A loop today's form cuts by region (all 20 with fewer nests); a chain that is no recurrence yet (3); a store under a test at a loaded index (125 stores) | Holds |
+| 4, names | `names.rs` | 779 of 2,000 | Decisions on the form cases; on the goldens 587 kernels where the reader is the limit | Not judged yet |
+| 6, shared loops | `levels.rs` | 1,760 of 2,060 | In 218 kernels today's form shares a loop the line does not | Wrong as written |
+
+**Kept:** the one change of design. Reading what a kernel stores gives one reading from every spelling in all 95
+form cases with several, for each of the three readers, where today's form gives two in one case, and where the
+branch has 14 failures of one form for one computation. Nothing in the counts speaks against reading once.
+
+**Not dropped, because** no difference found is a kernel the line reads wrongly. Every one is a decision, a thing
+the line does not carry yet, or a limit of a reader built in a day.
+
+**Changed, in four places.**
+
+1. **A store's loops are not the coordinates of its buffer in their order.** This is the one place where the plan
+   was wrong. Today's form walks a buffer of 4 by 256 under loops of 256 then 4, or reads a coordinate of 2,048 as
+   16 by 128, to put two stores in one loop. The line as written shares a loop only where the outer coordinates are
+   the same, in 11% of the goldens' kernels less than today, and the repository's rule is that fusion is maximal.
+   The proofs session confirms its reader does the same and that nothing in the proofs needs the buffer's order.
+   Proposed there, tried nowhere: an axis is a class of buffer coordinates tied by the indexes; one order of the
+   axes for the whole kernel, an axis outside another where every nest that has the second has the first, and else
+   by the lesser coordinate of a buffer in the order of roles; every nest takes its loops in that order. Stages 2 and
+   6 read so from here on. A coordinate cut in digits by another store's axis is not covered by it.
+2. **Names are counted again before they are judged.** On the form cases, read one by one, the differences are
+   decisions: a state (no roll yet); a value that serves several trips, which today's form computes in each trip and
+   leaves to a cut; a value at one place, the owner's "Every box"; a value read twice in one term. On the goldens 587
+   kernels have boxes that fit neither way, and in at least 261 of them a box of today's is a whole multiple of a
+   box of the reader's: the reader tells a kind by its text, so values that differ by a number in an index are
+   several names where today's form has one over one more parameter. The reader also drops the number and the
+   common factor of a coordinate, and it read the goldens' stored forms where it should read a fresh lowering. So
+   stage 4 has no verdict on real kernels.
+3. **What is carried through as it stands is said:** a store under a test at a loaded index, a store a loop repeats
+   at one cell (a launched state), a loop over a window.
+4. **The cut by region goes out of today's normal form now, and does not wait for the line.** All 20 kernels where
+   the reader has fewer nests are that cut, it is the owner's "Keep the clamp in the index", and the store reader
+   reads those kernels whole. It is a change to the rounds as they are.
+
+**One thing for the owner that the counts turned up.** "Every box" (a value at one place over a box is a
+subroutine, decided earlier in `plans/solver.md`) and "All of the kind" (a kind is named when one member stands at
+two places) name different values: 21 form spellings and 96 golden kernels where today's form names a value and the
+line names nothing. Confirming this plan put "All of the kind" in its place. That is said here so that it is not
+missed.
+
+**What would drop the plan:** an order of the axes that brings the fusion back only by trying pairs, as the joins
+of today do. Stage 6 would then be no simpler than what it replaces, and the line would be stage 2 alone.
+
+**The Lean forms of the named cases,** from the proofs session's trials: the recorded form for
+`padded_read_cut_where_its_test_turns`, `padded_row_beside_the_row_shifted` and
+`read_in_a_window_that_always_takes_a_trip`; another form for `two_taps_of_a_window_as_one_sum`, `two_taps_summed`,
+`two_taps_of_two_outputs`, `window_at_one_token` and the two cases with a recurrence. The readers there are stopped
+at the owner's word, and the roll is being built there.
+
 ## Steps
 
 Each step is committed alone, with the tree green where it was green before.
 
-1. **The meaning, and the nests of the stores, beside the rounds.** The one type of `plans/polyhedra.md` step 1, with
-   the kind of each stored value, and stage 2 alone. Run on the form cases and on the programs of the goldens, changing
-   nothing, and compare only the loops around each store: which loops, their ranges, which parts are one nest. It needs
-   no writer for values, it meets named sizes at once, and it shows early whether kinds ahead of nests is enough. The
-   solver session's judgment: the line beside the rounds in one step would be the whole build, and this is the part
-   that gives a count cheaply.
-2. **Names, beside the rounds,** compared the same way: which values are named, over what, with what coordinates.
-3. **Levels, beside the rounds:** which statements share which loop, and their order in a trip.
-4. **Read the counts.** Where the line and the rounds differ, one of them is wrong or a decision is missing. The misses
-   of the line are listed by stage, with what of "What the line does not carry yet" caused each. This is where the plan
-   is kept, changed or dropped. Beside it, the Lean form of the cases the solver session named, each from its first
-   `# body`: `fold_beside_store`, `step_and_value_that_wait_under_shared_loops`, `stores_written_in_two_orders`,
-   `digits_in_the_order_of_the_store`, `window_on_one_of_two_nests`,
-   `buffer_stored_in_parts_read_by_another_kernel`, `ring_of_a_state_and_three_values`, and
-   `window_on_a_loop_of_a_nest`.
-5. **The writer, and the switch, a restart at a time,** in the order that removes a feed each time: the cut by region
-   out; shared loops by levels in place of the joins; names in place of the rule, its parameters and the copies; the sum
-   read whole in place of its parts; the roll last, by what was found on recurrences. Every kernel is re-keyed once.
-6. **Delete** the search, the pairs, the count's conditions, the cut, and `until_final` in `normalize_uncached`. Restamp
-   the form cases once, each held to its stated decision.
+1. **Done.** The meaning and the nests of the stores, beside the rounds (`normalize/stores.rs`).
+2. **Done.** Names, beside the rounds (`normalize/names.rs`).
+3. **Done.** Levels, beside the rounds (`normalize/levels.rs`).
+4. **Done.** The counts read: above.
+5. **The order of the axes,** tried in `levels.rs` and counted again. It passes where the 218 kernels come back or
+   are explained one class at a time, none of the 1,760 that agree is lost, every spelling still gives one reading,
+   and the roles of the buffers are shown not to read the loops, on the form cases with several spellings.
+6. **The cut by region out of today's normal form,** with the join of a buffer stored in parts and the lift's
+   reading of a part, which were built on it. It needs no other step.
+7. **Names counted again:** a kind told with its numbers apart, a coordinate as the index of the loaded cell, a
+   kind refused where its cells are no nest, and the count on a fresh lowering of the goldens' programs.
+8. **The roll as a reader,** by what the proofs session's trial finds.
+9. **Read again.** Only then the writer and the switch, a restart at a time: shared loops by levels in place of the
+   joins; names in place of the rule, its parameters and the copies; the sum read whole in place of its parts; the
+   roll last. Every kernel is re-keyed once.
+10. **Delete** the search, the pairs, the count's conditions, and `until_final` in `normalize_uncached`. Restamp the
+    form cases once, each held to its stated decision.
 
 Held at each step by: the crate's tests; the form, settle and answer tests against the count before; one form for one
-computation; no wrong value in the answer tests; the time to lower programs 127 and 128; and the whole suite on the VM
-after steps 3 and 5.
+computation; no wrong value in the answer tests; the time to lower programs 127 and 128; on the goldens, no kernel
+where today's form shares a loop and the line does not; and the whole suite on the VM after steps 6 and 9.
 
 ## For the owner
 
