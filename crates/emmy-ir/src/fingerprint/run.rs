@@ -324,6 +324,8 @@ pub(crate) struct Run<'a> {
     /// Whether the run takes the kept cells alone ([`kept_cells_told`]): the first two and the last two trips of
     /// every loop.
     kept: bool,
+    /// The type each buffer is declared at: what a cell holds when it is loaded, and what a store rounds to.
+    buffers: &'a super::Buffers,
 }
 
 /// The trips a run of the kept cells takes at each end of a range.
@@ -453,12 +455,12 @@ fn kept_cells_told(body: &Body, stores: &HashSet<Name>) -> Result<()> {
 
 impl<'a> Run<'a> {
     pub fn of(
-        body: &Body,
+        kernel: super::Kernel<'a>,
         seed: &'a dyn Fn(Name) -> u64,
-        limit: u64,
         run: u64,
-        kept: bool,
     ) -> Result<Run<'a>> {
+        let (body, limit) = (kernel.body, kernel.limit);
+        let kept = kernel.cells == super::Cells::Kept;
         let stores = body
             .writes()
             .iter()
@@ -488,6 +490,7 @@ impl<'a> Run<'a> {
             tested: std::cell::Cell::new(false),
             run,
             kept,
+            buffers: kernel.buffers,
         };
         let types = Arc::new(value_types(body));
         // A load of a cell the kernel stores reads what the kernel stores there, wherever the store stands. A
@@ -1193,11 +1196,12 @@ impl<'a> Run<'a> {
             index.push(at.value);
         }
         let place: Option<Vec<i64>> = index.iter().map(Value::as_whole).collect();
+        // A cell holds a value of the type its buffer is declared at. A load that states another type converts
+        // what it loaded; with no type declared, the cell is of the type the load states.
+        let declared = self.buffers.get(&load.input).copied();
         for (nth, name) in load.names.iter().enumerate() {
-            let dtype = load
-                .dtype
-                .or(types.get(name).copied())
-                .unwrap_or(DType::F32);
+            let stated = load.dtype.or(types.get(name).copied());
+            let dtype = declared.or(stated).unwrap_or(DType::F32);
             let mut reads = index_reads;
             let value = match &place {
                 Some(place) => {
@@ -1243,6 +1247,9 @@ impl<'a> Run<'a> {
             let mut typed = Typed::of(value, Ty::Of(dtype));
             typed.drawn = dtype.is_whole();
             typed.reads = reads;
+            if let Some(stated) = stated.filter(|stated| *stated != dtype) {
+                typed = self.converted(typed, stated)?;
+            }
             env.insert(*name, Slot::Value(typed));
         }
         Ok(())
@@ -1259,7 +1266,11 @@ impl<'a> Run<'a> {
                 *last += nth as i64;
             }
             let cell = (write.output, place);
-            let stored = self.read(env, name)?;
+            let mut stored = self.read(env, name)?;
+            // A store rounds to the type its buffer is declared at, written in the body or not.
+            if let Some(declared) = self.buffers.get(&write.output) {
+                stored = self.converted(stored, *declared)?;
+            }
             let known = self.cells.len() as u32 + 1;
             let number = *self.cells.entry(cell.clone()).or_insert(known);
             self.read_by.insert(number, stored.reads);

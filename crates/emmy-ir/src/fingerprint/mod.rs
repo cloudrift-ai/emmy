@@ -14,8 +14,25 @@
 mod model;
 mod run;
 
+use std::collections::HashMap;
+
 use crate::body::Body;
+use crate::dtype::DType;
 use crate::{Error, Name, Result};
+
+/// The type each buffer of a kernel is declared at. A buffer it does not hold is read at the type its loads state,
+/// and stored as the value stands.
+pub type Buffers = HashMap<Name, DType>;
+
+/// A kernel as it is asked for its fingerprint: its body, the types of its buffers, how many statements a run may
+/// take, and the cells a run takes.
+#[derive(Clone, Copy)]
+pub struct Kernel<'a> {
+    pub body: &'a Body,
+    pub buffers: &'a Buffers,
+    pub limit: u64,
+    pub cells: Cells,
+}
 
 /// What a kernel stores, as one number, and how many cells that is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,10 +60,22 @@ pub enum Cells {
     Kept,
 }
 
-/// What `told` gives for every cell, and for the kept cells where a run of every cell is past its limit.
-fn or_kept(told: &dyn Fn(Cells) -> Result<Fingerprint>) -> Result<Fingerprint> {
-    match told(Cells::Every) {
-        Err(Error::NotTold(why)) if why.ends_with(run::TOO_LONG) => told(Cells::Kept),
+/// What `told` gives for the kernel of `body` over every cell, and over the kept cells where a run of every cell
+/// is past its limit.
+pub fn or_kept(
+    body: &Body,
+    buffers: &Buffers,
+    limit: u64,
+    told: &dyn Fn(Kernel) -> Result<Fingerprint>,
+) -> Result<Fingerprint> {
+    let over = |cells| Kernel {
+        body,
+        buffers,
+        limit,
+        cells,
+    };
+    match told(over(Cells::Every)) {
+        Err(Error::NotTold(why)) if why.ends_with(run::TOO_LONG) => told(over(Cells::Kept)),
         other => other,
     }
 }
@@ -63,14 +92,9 @@ pub fn by_name(buffer: Name) -> u64 {
 /// Two kernels that are one computation agree in every run. So two kernels are compared on the first run, and on
 /// the further ones only where they agree there and one of them is `tested`: a kernel that meets no test on a
 /// loaded value and no loaded whole number is told by one run.
-pub fn of_run(
-    body: &Body,
-    seed: &dyn Fn(Name) -> u64,
-    limit: u64,
-    number: u64,
-    cells: Cells,
-) -> Result<Fingerprint> {
-    let run = run::Run::of(body, seed, limit, number, cells == Cells::Kept)?;
+pub fn of_run(kernel: Kernel, seed: &dyn Fn(Name) -> u64, number: u64) -> Result<Fingerprint> {
+    let cells = kernel.cells;
+    let run = run::Run::of(kernel, seed, number)?;
     // A sum over the kept cells starts from a number of its own, so it is no sum over every cell.
     let start = match cells {
         Cells::Every => 0u128,
@@ -99,19 +123,16 @@ pub fn of_run(
 ///
 /// It is taken over every cell, and over the kept cells where that run is past its limit.
 pub fn fingerprint(body: &Body, seed: &dyn Fn(Name) -> u64, limit: u64) -> Result<Fingerprint> {
-    or_kept(&|cells| fingerprint_of(body, seed, limit, cells))
+    or_kept(body, &Buffers::new(), limit, &|kernel| {
+        fingerprint_of(kernel, seed)
+    })
 }
 
-/// The fingerprint of `body` over `taken`: every cell, or the kept ones.
-pub fn fingerprint_of(
-    body: &Body,
-    seed: &dyn Fn(Name) -> u64,
-    limit: u64,
-    taken: Cells,
-) -> Result<Fingerprint> {
+/// The fingerprint of `kernel` over the cells it asks for.
+pub fn fingerprint_of(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fingerprint> {
     let (mut key, mut cells, mut tested) = (0u128, 0, false);
     for number in 0..RUNS {
-        let run = of_run(body, seed, limit, number, taken)?;
+        let run = of_run(kernel, seed, number)?;
         let words = [
             key as u64,
             (key >> 64) as u64,
@@ -143,13 +164,13 @@ const RUNS: u64 = 3;
 ///
 /// It is taken over every cell, and over the kept cells where that run is past its limit.
 pub fn key(body: &Body, limit: u64) -> Result<Fingerprint> {
-    or_kept(&|cells| key_of(body, limit, cells))
+    or_kept(body, &Buffers::new(), limit, &key_of)
 }
 
-/// The key of `body` over `cells`: every cell, or the kept ones.
-pub fn key_of(body: &Body, limit: u64, cells: Cells) -> Result<Fingerprint> {
+/// The key of `kernel` over the cells it asks for.
+pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
     // The labels come from the first run alone: they are part of how a body is written, and one run tells them.
-    let first = |seed: &dyn Fn(Name) -> u64| of_run(body, seed, limit, 0, cells);
+    let first = |seed: &dyn Fn(Name) -> u64| of_run(kernel, seed, 0);
     // The buffers, as a run names them.
     let seen = std::cell::RefCell::new(Vec::new());
     first(&|buffer| {
@@ -165,11 +186,27 @@ pub fn key_of(body: &Body, limit: u64, cells: Cells) -> Result<Fingerprint> {
     // ones that moved by what marking them gave, which follows no order, and the others by their place among
     // themselves.
     let seen = seen.into_inner();
-    let plain = first(&|_| model::mix(700, &[0, 0]))?;
+    // The label a buffer starts under: the type it is declared at and whether the kernel stores it, so two
+    // buffers of two types are apart before any run. A buffer with no type declared starts under the one label.
+    let stored: Vec<Name> = (kernel.body.writes().iter())
+        .filter_map(|held| match &**held.stmt() {
+            crate::statement::Statement::Write(write) => Some(write.output),
+            _ => None,
+        })
+        .collect();
+    let start = |buffer: Name| match kernel.buffers.get(&buffer) {
+        Some(dtype) => {
+            let mut words: Vec<u64> = dtype.to_string().bytes().map(u64::from).collect();
+            words.push(u64::from(stored.contains(&buffer)));
+            model::mix(703, &words)
+        }
+        None => 0,
+    };
+    let plain = first(&|other| model::mix(700, &[start(other), 0]))?;
     let mut moved: Vec<(Name, u64)> = Vec::new();
     let mut still: Vec<Name> = Vec::new();
     for buffer in &seen {
-        let marked = first(&|other| model::mix(700, &[0, u64::from(other == *buffer)]))?;
+        let marked = first(&|other| model::mix(700, &[start(other), u64::from(other == *buffer)]))?;
         match marked != plain {
             true => {
                 let told = model::mix(701, &[0, marked.key as u64, (marked.key >> 64) as u64]);
@@ -178,7 +215,9 @@ pub fn key_of(body: &Body, limit: u64, cells: Cells) -> Result<Fingerprint> {
             false => still.push(*buffer),
         }
     }
-    let mut labels: Vec<(Name, u64)> = moved.iter().map(|(buffer, _)| (*buffer, 0)).collect();
+    let mut labels: Vec<(Name, u64)> = (moved.iter())
+        .map(|(buffer, _)| (*buffer, start(*buffer)))
+        .collect();
     if !still.is_empty() {
         let apart = |buffer: Name| match moved.iter().find(|(held, _)| *held == buffer) {
             Some((_, told)) => *told,
@@ -192,12 +231,12 @@ pub fn key_of(body: &Body, limit: u64, cells: Cells) -> Result<Fingerprint> {
             let marked =
                 |other: Name| model::mix(700, &[apart(other), u64::from(other == *buffer)]);
             if first(&marked)? != plain {
-                labels.push((*buffer, 0));
+                labels.push((*buffer, start(*buffer)));
             }
         }
     }
-    let (_, labels) = least(body, limit, cells, labels.len(), labels)?;
-    fingerprint_of(body, &|buffer| under(&labels, buffer), limit, cells)
+    let (_, labels) = least(kernel, labels.len(), labels)?;
+    fingerprint_of(kernel, &|buffer| under(&labels, buffer))
 }
 
 fn under(labels: &[(Name, u64)], buffer: Name) -> u64 {
@@ -210,12 +249,7 @@ fn distinct(labels: &[(Name, u64)]) -> usize {
 }
 
 /// `labels` with each buffer under the fingerprint that marks it, until that tells no more buffers apart.
-fn refined(
-    body: &Body,
-    limit: u64,
-    cells: Cells,
-    labels: Vec<(Name, u64)>,
-) -> Result<Vec<(Name, u64)>> {
+fn refined(kernel: Kernel, labels: Vec<(Name, u64)>) -> Result<Vec<(Name, u64)>> {
     let mut labels = labels;
     for _ in 0..labels.len() {
         let mut next = Vec::with_capacity(labels.len());
@@ -223,7 +257,7 @@ fn refined(
             let marked = |other: Name| {
                 model::mix(700, &[under(&labels, other), u64::from(other == *buffer)])
             };
-            let found = of_run(body, &marked, limit, 0, cells)?;
+            let found = of_run(kernel, &marked, 0)?;
             // The label it had is part of the new one, or a round could give two buffers told apart one label.
             next.push((
                 *buffer,
@@ -242,19 +276,12 @@ fn refined(
 /// deep, with the labels that give it.
 type Labelled = (Fingerprint, Vec<(Name, u64)>);
 
-fn least(
-    body: &Body,
-    limit: u64,
-    cells: Cells,
-    depth: usize,
-    labels: Vec<(Name, u64)>,
-) -> Result<Labelled> {
-    let plain =
-        |labels: &[(Name, u64)]| of_run(body, &|buffer| under(labels, buffer), limit, 0, cells);
+fn least(kernel: Kernel, depth: usize, labels: Vec<(Name, u64)>) -> Result<Labelled> {
+    let plain = |labels: &[(Name, u64)]| of_run(kernel, &|buffer| under(labels, buffer), 0);
     if depth == 0 {
         return Ok((plain(&labels)?, labels));
     }
-    let labels = refined(body, limit, cells, labels)?;
+    let labels = refined(kernel, labels)?;
     let tied = (labels.iter())
         .map(|(_, label)| *label)
         .filter(|label| labels.iter().filter(|(_, other)| other == label).count() >= 2)
@@ -270,7 +297,7 @@ fn least(
                 false => (*other, *label),
             })
             .collect();
-        let found = least(body, limit, cells, depth - 1, own)?;
+        let found = least(kernel, depth - 1, own)?;
         if best.as_ref().is_none_or(|best| found.0.key < best.0.key) {
             best = Some(found);
         }
@@ -294,8 +321,19 @@ mod tests {
         }
     }
 
+    /// A kernel with no types declared for its buffers.
+    fn asked(body: &Body, limit: u64, cells: Cells) -> Kernel<'_> {
+        static NONE: std::sync::LazyLock<Buffers> = std::sync::LazyLock::new(Buffers::new);
+        Kernel {
+            body,
+            buffers: &NONE,
+            limit,
+            cells,
+        }
+    }
+
     fn kept(text: &str) -> Result<Fingerprint> {
-        fingerprint_of(&parse_body(text)?, &by_name, 1_000_000, Cells::Kept)
+        fingerprint_of(asked(&parse_body(text)?, 1_000_000, Cells::Kept), &by_name)
     }
 
     fn kept_refused(text: &str) -> String {
@@ -372,6 +410,33 @@ mod tests {
         assert!(kept_refused(running).ends_with("a loop that stores and folds"));
     }
 
+    /// A product the body states no type for is computed at the type of its buffers. At f16 buffers it rounds
+    /// where the same product stated at f32 does not, so the two are two kernels; at f32 buffers they are one.
+    #[test]
+    fn a_product_rounds_at_the_type_its_buffers_are_declared_at() {
+        let plain = "for i in 0..4:\n  a = load A[i]\n  b = load B[i]\n  v = a * b\n  O[i] = v\n";
+        let widened =
+            "for i in 0..4:\n  a = load A[i]\n  b = load B[i]\n  f32 v = a * b\n  O[i] = v\n";
+        let (plain, widened) = (parse_body(plain).unwrap(), parse_body(widened).unwrap());
+        let key = |body: &Body, operands: DType| {
+            let buffers: Buffers = [("A", operands), ("B", operands), ("O", DType::F32)]
+                .map(|(name, dtype)| (Name::from(name), dtype))
+                .into();
+            key_of(Kernel {
+                body,
+                buffers: &buffers,
+                limit: 1_000_000,
+                cells: Cells::Every,
+            })
+            .unwrap()
+            .key
+        };
+        assert_eq!(key(&plain, DType::F32), key(&widened, DType::F32));
+        assert_ne!(key(&plain, DType::F16), key(&widened, DType::F16));
+        // The type of a buffer is part of the kernel.
+        assert_ne!(key(&plain, DType::F32), key(&plain, DType::F16));
+    }
+
     /// A kernel whose run of every cell is past its limit is told by its kept cells, and one within it by every
     /// cell as before.
     #[test]
@@ -379,13 +444,13 @@ mod tests {
         let long = "for i in 0..512:\n  for k in 0..512:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
         let body = parse_body(long).unwrap();
         let told = key(&body, 10_000).unwrap();
-        assert_eq!(told, key_of(&body, 10_000, Cells::Kept).unwrap());
+        assert_eq!(told, key_of(asked(&body, 10_000, Cells::Kept)).unwrap());
         assert_eq!(told.cells, 4);
         let short = "for i in 0..4:\n  x = load X[i]\n  O[i] = x\n";
         let body = parse_body(short).unwrap();
         assert_eq!(
             key(&body, 10_000).unwrap(),
-            key_of(&body, 10_000, Cells::Every).unwrap()
+            key_of(asked(&body, 10_000, Cells::Every)).unwrap()
         );
     }
 
@@ -544,7 +609,8 @@ mod tests {
         let sized = "for i in 0..N:\n  x = load X[i]\n  O[i] = x\n";
         assert!(refused(sized).contains("a named size"));
         let long = "for i in 0..4096:\n  x = load X[i]\n  O[i] = x\n";
-        let every = fingerprint_of(&parse_body(long).unwrap(), &by_name, 100, Cells::Every);
+        let long = parse_body(long).unwrap();
+        let every = fingerprint_of(asked(&long, 100, Cells::Every), &by_name);
         assert!(every.is_err());
     }
 
@@ -780,15 +846,10 @@ mod tests {
     #[test]
     fn a_run_says_whether_it_met_a_test() {
         let met = |text: &str| {
-            of_run(
-                &parse_body(text).unwrap(),
-                &by_name,
-                100_000,
-                0,
-                Cells::Every,
-            )
-            .unwrap()
-            .tested
+            let body = parse_body(text).unwrap();
+            of_run(asked(&body, 100_000, Cells::Every), &by_name, 0)
+                .unwrap()
+                .tested
         };
         assert!(!met(
             "for i in 0..4:\n  x = load X[i]\n  y = exp(x)\n  O[i] = y\n"

@@ -1159,33 +1159,44 @@ pub fn state_step<'py>(
 
 /// The fingerprint of a kernel (`emmy_ir::fingerprint`) as 32 hex digits: with `named`, its buffers told by their
 /// names, else its key, which follows no name. With no `cells` it is taken over every cell, and over the kept ones
-/// where that run is past its limit; `"every"` or `"kept"` asks for the one alone. A kernel the run does not cover
-/// raises `NotTold`, which names what it met.
+/// where that run is past its limit; `"every"` or `"kept"` asks for the one alone. `buffers` maps a buffer to the
+/// dtype it is declared at: a cell is loaded at that type and a store rounds to it. A kernel the run does not
+/// cover raises `NotTold`, which names what it met.
 #[pyfunction]
-#[pyo3(signature = (body, limit, named, cells=None))]
+#[pyo3(signature = (body, limit, named, cells=None, buffers=HashMap::new()))]
 pub fn fingerprint(
     body: &Bound<'_, PyAny>,
     limit: u64,
     named: bool,
     cells: Option<&str>,
+    buffers: HashMap<String, String>,
 ) -> PyResult<String> {
-    use emmy_ir::fingerprint::{Cells, by_name, fingerprint, fingerprint_of, key, key_of};
+    use emmy_ir::fingerprint::{Cells, Kernel, by_name, fingerprint_of, key_of, or_kept};
     let body = PyBody::from_iterable(body)?;
-    let cells = match cells {
-        None => None,
-        Some("every") => Some(Cells::Every),
-        Some("kept") => Some(Cells::Kept),
+    let buffers: emmy_ir::Result<HashMap<Name, emmy_ir::dtype::DType>> = buffers
+        .iter()
+        .map(|(name, dtype)| Ok((Name::new(name), dtype.parse()?)))
+        .collect();
+    let buffers = buffers.py()?;
+    let told = |kernel: Kernel| match named {
+        true => fingerprint_of(kernel, &by_name),
+        false => key_of(kernel),
+    };
+    let over = |cells| Kernel {
+        body: &body,
+        buffers: &buffers,
+        limit,
+        cells,
+    };
+    let found = match cells {
+        None => or_kept(&body, &buffers, limit, &told),
+        Some("every") => told(over(Cells::Every)),
+        Some("kept") => told(over(Cells::Kept)),
         Some(other) => {
             return Err(pyo3::exceptions::PyValueError::new_err(format!(
                 "cells is \"every\" or \"kept\", not {other:?}"
             )));
         }
-    };
-    let found = match (named, cells) {
-        (true, None) => fingerprint(&body, &by_name, limit),
-        (true, Some(cells)) => fingerprint_of(&body, &by_name, limit, cells),
-        (false, None) => key(&body, limit),
-        (false, Some(cells)) => key_of(&body, limit, cells),
     };
     Ok(found.py()?.text())
 }
