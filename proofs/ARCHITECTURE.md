@@ -36,6 +36,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Does the walk find every such match? | `walk_complete`: yes, whatever fingerprint guides it | The loops of both are in one form, whatever the names are |
 | Does a lookup by fingerprint, then walk, find a stored kernel? | `lookup_right`: exactly where the same one is stored; `key_same`: the fingerprint of a few trips is a key | The same |
 | What names a kernel? | `enter_right`: its fingerprint with an exact hash of the stored body; one key for a kernel in one store | The same, and an exact hash that is one for one body only |
+| What does a load of a stored cell read? | `one_value`: once it is said which of two things, the laws hold and no order matters. The two readings are in "A kernel that loads a buffer it stores" | Which reading: open |
 | Do the names of the buffers move a fingerprint? | `names_free`, with `fingerprint_renamed`: no | Seeds by the labels |
 | Has a kernel a normal form, and how many? | `existence` | The same |
 | Which nests of loops say what a kernel stores? | `nested_says` | A nested form was found |
@@ -1093,6 +1094,62 @@ loop, 20,493 pairs of random terms that are the same up to names were all matche
 was. With the loops of this reader 10 of 7,032 were missed. The four that were looked at were missed for the two
 reasons above.
 
+### A kernel that loads a buffer it stores
+
+A load of a cell that the kernel stores can mean two things, and which one is **open: it is the owner's to choose**. The
+opset needs no new statement for either. A buffer that is stored and loaded stands under the inputs and under the
+outputs, and the kernel runs as before. Only `WellFormed`, which asks for each buffer once, has to let that through.
+
+- **By value** (`byValue`). The load is what the kernel stores in the cell, wherever that store stands.
+- **In order** (`inOrderOf`). The load is what the cell holds at that moment: the stored value where the store ran ahead
+  of the load, and otherwise what came in.
+
+| Kernel | By value | In order |
+| --- | --- | --- |
+| The state `S[t+1] = exp(S[t] + X[t])` and the same with the value passed on | one | one |
+| That state with its trips turned round | the same kernel | another one: each trip reads what came in |
+| A reader nest behind the nest that stores, and ahead of it | one | two |
+| `B[3-i] = B[0] + X[3-i]`, and turned round | outside: `B[0]` depends on itself | two |
+| `B[i] = B[i] + X[i]`, and turned round | outside: every cell depends on itself | one |
+
+`Core/HashLoadsExamples` runs every row.
+
+**What holds for both.** A reading marks each load of a table as what came in or as a link to a stored cell, and nothing
+else is different. For any table with such marks:
+
+- The laws hold, whatever value a link stands for (`Model.linked` is a model like any other).
+- Where no cell depends on itself the cells have values, and `solve_solves` computes them.
+- Two tables with the same cells and equal terms, a link being a load like any other, have the same values
+  (`one_value`). So all that the order of a kernel can say is which of the two a load reads. In order, two spellings
+  that keep every load on its side of the store are one computation.
+
+`turns_run` ties the run in order to `Kernel.run`: where a load does not ask what is stored, they are the same.
+
+**What each reading asks for.** This part is argued and not proved.
+
+| | By value | In order |
+| --- | --- | --- |
+| A kernel is well formed | where no cell depends on itself | always: a link goes to an earlier store |
+| The order of two nests, the direction of a loop | say nothing | are in the meaning where they move a load across the store of its cell |
+| Bringing a nest to its one form | as before | a loop may be turned, split or moved only where every load stays on its side |
+| Which trips to keep | the first few, in the direction of the links | the first few in the order of the kernel, never the last |
+| The walk | as before, on the terms with every link written out | the same, and what came in is compared apart from what is stored |
+
+- **Few trips do not make a chain short.** The value of the last step of a state needs all steps ahead of it, in both
+  readings. A kernel that stores every step has a short fingerprint. One that stores the last step alone needs the
+  recurrence as a loop of its own first (see "States").
+- **A link has to be written out for the value passed on to be found.** With links as loads the hash is cheap, but the
+  state that is loaded back and the one that is passed on are then two.
+- **The mark of a load is no name.** A walk that keeps links compares the mark as text and matches the buffer. With two
+  numbers for one buffer, as in the file, it could match the two apart.
+
+**Where the readings agree.** Where every store is ahead of all loads of its cell, both give one and the same table.
+They differ only on a kernel that loads a cell ahead of its store. A machine that runs such a kernel as it is written
+gives what came in. So by value it computes something else than the kernel says, unless the store is moved ahead of
+the load. A rule that puts such a kernel outside the theory would make the choice unnecessary. It would refuse the
+update in place, and the reader that is written ahead of its store. None of the 4,752 different loop bodies in the
+golden files loads a buffer that it stores, so today that rule would refuse none of them.
+
 ### The chance that two kernels have one
 
 This is argued and not proved. Take values of words modulo a prime `p`, and mixing functions that act as random ones.
@@ -1141,7 +1198,8 @@ A wrong "empty" can join what is not one loop. A "not told" costs a longer form,
   itself, and a sum could no longer be its coefficients.
 - A kernel that loads what it stores, a window, a subroutine, and a second float type. For the first, see "Decisions":
   such a load stands for a value, so it changes what a form may hold and not the meaning. A form can hold a recurrence:
-  see "States".
+  see "States". What such a load reads where it stands ahead of the store is open: see "A kernel that loads a buffer it
+  stores".
 
 **In a kernel as nests.** A kernel without a nested form: cells with a gap that does not repeat, a `min` or `max` of
 another clamp, a clamp of a quotient or a remainder, and loads that change places half way. Nothing falls back to the
@@ -1276,6 +1334,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/NestedFold`, `Core/FoldExamples` | The same with states, and kernels in it as text | `Core/NestedFold` |
 | `Core/Hash`, `Core/HashExamples` | A fingerprint of what a kernel computes, with no form, and a model of it with numbers | `Core/Hash` |
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
+| `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell in two readings, and four kernels in both | The same file |
 | `Core/HashNests`, `Core/HashNestsExamples` | A fingerprint of a few trips of each loop, and kernels with one | `Core/HashNests` |
 | `Core/Walk`, `Core/WalkExamples` | Two kernels compared by a walk that matches names, and a table of kernels | `Core/Walk` |
 
