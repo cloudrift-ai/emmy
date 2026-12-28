@@ -111,6 +111,11 @@ pub fn of_run(kernel: Kernel, seed: &dyn Fn(Name) -> u64, number: u64) -> Result
             let (low, high) = (model::mix(600, &words), model::mix(601, &words));
             sum.wrapping_add(u128::from(high) << 64 | u128::from(low))
         });
+    // The arms not taken, as a set: each once, in no order.
+    let key = run.untaken.iter().fold(key, |sum, words| {
+        let (low, high) = (model::mix(605, words), model::mix(606, words));
+        sum.wrapping_add(u128::from(high) << 64 | u128::from(low))
+    });
     Ok(Fingerprint {
         key,
         cells: run.stored.len(),
@@ -410,14 +415,52 @@ mod tests {
         assert!(kept_refused(running).ends_with("a loop that stores and folds"));
     }
 
-    /// A test of a loaded whole number against nought is answered both ways over the runs, so a choice by it is
-    /// no copy of the branch it takes where the number is not negative.
+    /// A choice on a loaded value holds the arm it did not take, so it is no copy of the arm the runs took,
+    /// whichever side they took. The same choice with its test negated and its arms swapped is one kernel.
     #[test]
-    fn a_loaded_whole_number_is_on_both_sides_of_nought() {
-        let chosen = "i64 r = load R[0]\nbool t = 0 <= r\nfor a in 0..4:\n  x = load X[a]\n  y = load Y[a]\n  v = where(t, x, y)\n  O[a] = v\n";
-        let copied = "for a in 0..4:\n  x = load X[a]\n  O[a] = x\n";
+    fn a_choice_on_a_loaded_value_holds_the_arm_it_did_not_take() {
         let key = |text: &str| key(&parse_body(text).unwrap(), 1_000_000).unwrap().key;
-        assert_ne!(key(chosen), key(copied));
+        let head =
+            "i64 r = load R[0]\nbool t = TEST\nfor a in 0..4:\n  x = load X[a]\n  y = load Y[a]\n";
+        let copied = "for a in 0..4:\n  x = load X[a]\n  O[a] = x\n";
+        // A test no draw answers both ways: the number is never that large.
+        for test in ["0 <= r", "r < 100000", "r != 77777"] {
+            let head = head.replace("TEST", test);
+            let chosen = format!("{head}  v = where(t, x, y)\n  O[a] = v\n");
+            assert_ne!(key(&chosen), key(copied), "{test}");
+            let under = format!("{head}  if t:\n    O[a] = x\n  else:\n    O[a] = y\n");
+            assert_ne!(key(&under), key(copied), "{test}");
+        }
+        let one = head.replace("TEST", "0 <= r") + "  v = where(t, x, y)\n  O[a] = v\n";
+        let turned = head.replace("TEST", "r < 0") + "  v = where(t, y, x)\n  O[a] = v\n";
+        assert_eq!(key(&one), key(&turned));
+        // A choice by a loop is no choice on a loaded value: its other arm is another trip.
+        let halves = "for a in 0..4:\n  x = load X[a]\n  y = load Y[a]\n  v = where(a < 2, x, y)\n  O[a] = v\n";
+        let spelled = "for a in 0..2:\n  x = load X[a]\n  O[a] = x\nfor a in 2..4:\n  y = load Y[a]\n  O[a] = y\n";
+        assert_eq!(key(halves), key(spelled));
+    }
+
+    /// A store rounds to the type its buffer is declared at, written in the body or not: a sum stored in an f16
+    /// buffer is one kernel with the conversion written ahead of the store and without it.
+    #[test]
+    fn a_store_rounds_to_the_type_of_its_buffer_written_or_not() {
+        let head = "for i in 0..4:\n  for k in 0..4:\n    f16 a = load A[i, k]\n    f16 b = load B[k]\n    f32 v = a * b\n    s <- add(s, v) over k\n";
+        let plain = parse_body(&format!("{head}  O[i] = s\n")).unwrap();
+        let written = parse_body(&format!("{head}  f16 w = s\n  O[i] = w\n")).unwrap();
+        let buffers: Buffers = ["A", "B", "O"]
+            .map(|name| (Name::from(name), DType::F16))
+            .into();
+        let key = |body: &Body| {
+            key_of(Kernel {
+                body,
+                buffers: &buffers,
+                limit: 1_000_000,
+                cells: Cells::Every,
+            })
+            .unwrap()
+            .key
+        };
+        assert_eq!(key(&plain), key(&written));
     }
 
     /// A product the body states no type for is computed at the type of its buffers. At f16 buffers it rounds

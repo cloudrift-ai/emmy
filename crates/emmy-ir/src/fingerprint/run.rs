@@ -326,6 +326,12 @@ pub(crate) struct Run<'a> {
     kept: bool,
     /// The type each buffer is declared at: what a cell holds when it is loaded, and what a store rounds to.
     buffers: &'a super::Buffers,
+    /// What the run would have computed on the other side of each choice it took on a loaded value: the arm not
+    /// taken, as its value, and for a statement under such a test each cell it would have stored. A kernel with
+    /// the choice and one without it then never have one key, whichever side the runs took.
+    pub untaken: std::collections::BTreeSet<Vec<u64>>,
+    /// Whether the statements run on the side of a test that was not taken: they store nothing.
+    aside: bool,
 }
 
 /// The trips a run of the kept cells takes at each end of a range.
@@ -491,6 +497,8 @@ impl<'a> Run<'a> {
             run,
             kept,
             buffers: kernel.buffers,
+            untaken: Default::default(),
+            aside: false,
         };
         let types = Arc::new(value_types(body));
         // A load of a cell the kernel stores reads what the kernel stores there, wherever the store stands. A
@@ -530,6 +538,7 @@ impl<'a> Run<'a> {
             run.before = std::mem::take(&mut run.stored);
             run.ahead.clear();
             run.called.clear();
+            run.untaken.clear();
         }
     }
 
@@ -660,6 +669,10 @@ impl<'a> Run<'a> {
             let test = self.eval(&operands[0], env, None)?;
             let taken = if self.truth(&test)? { 1 } else { 2 };
             let mut out = self.eval(&operands[taken], env, top)?;
+            if on_a_loaded_value(&test) {
+                let other = self.eval(&operands[3 - taken], env, top)?;
+                self.untaken.insert(other.value.word.to_vec());
+            }
             out.drawn |= test.drawn || !test.value.is_literal();
             out.reads = self.reads.join(out.reads, test.reads);
             return Ok(out);
@@ -968,11 +981,23 @@ impl<'a> Run<'a> {
             Statement::Loop(l) => self.trips(l, env, types, walk)?,
             Statement::Cond(cond) => {
                 let test = self.eval(&cond.cond, env, None)?;
-                let taken = if self.truth(&test)? {
-                    &cond.body
-                } else {
-                    &cond.else_body
+                let (taken, other) = match self.truth(&test)? {
+                    true => (&cond.body, &cond.else_body),
+                    false => (&cond.else_body, &cond.body),
                 };
+                // The side not taken runs aside: its stores and what it folds are told, and nothing of it stays.
+                if on_a_loaded_value(&test) && !other.is_empty() {
+                    let mut beside = env.clone();
+                    let around = std::mem::replace(&mut self.aside, true);
+                    let ran = self.body(other, &mut beside, types, walk);
+                    self.aside = around;
+                    ran?;
+                    for name in other.escaping_states() {
+                        if let Ok(folded) = self.read(&beside, &name) {
+                            self.untaken.insert(folded.value.word.to_vec());
+                        }
+                    }
+                }
                 let scope = Scope::of(taken, env);
                 self.body(taken, env, types, walk)?;
                 scope.closed(env);
@@ -989,14 +1014,26 @@ impl<'a> Run<'a> {
             }
             Statement::Select(select) => {
                 let mut taken = None;
-                for branch in select.branches.iter() {
+                for (at, branch) in select.branches.iter().enumerate() {
                     let test = self.eval(&branch.select, env, None)?;
+                    let loaded = on_a_loaded_value(&test);
                     if self.truth(&test)? {
                         let mut value = self.read(env, &branch.value)?;
                         value.drawn |= test.drawn || !test.value.is_literal();
                         value.reads = self.reads.join(value.reads, test.reads);
                         taken = Some(value);
+                        // Another answer of this test would have taken a branch behind it.
+                        if loaded {
+                            for behind in select.branches[at + 1..].iter() {
+                                let other = self.read(env, &behind.value)?;
+                                self.untaken.insert(other.value.word.to_vec());
+                            }
+                        }
                         break;
+                    }
+                    if loaded {
+                        let other = self.read(env, &branch.value)?;
+                        self.untaken.insert(other.value.word.to_vec());
                     }
                 }
                 let Some(mut typed) = taken else {
@@ -1168,9 +1205,8 @@ impl<'a> Run<'a> {
     }
 
     /// What the cell `place` of the buffer under `seed` holds when the kernel starts. A whole number is computed
-    /// in a run, so a loaded one is a number the buffer and the cell decide, in the range of its type. One of a
-    /// signed type is on one side of nought in a run and on the other in the next, so a test of it against nought
-    /// is answered both ways.
+    /// in a run, so a loaded one is a number the buffer and the cell decide, in the range of its type: one of a
+    /// signed type has its sign drawn like the rest of it.
     fn came_in(&self, seed: u64, place: &[i64], dtype: DType) -> Value {
         if !dtype.is_whole() {
             return self.model.load(seed, place);
@@ -1186,7 +1222,7 @@ impl<'a> Run<'a> {
         };
         let drawn = mix(102, &words);
         let size = (drawn % below) as i64;
-        let negative = dtype.signed() && (drawn >> 32 ^ self.run) & 1 == 1;
+        let negative = dtype.signed() && drawn >> 32 & 1 == 1;
         Value::whole(if negative { -size - 1 } else { size })
     }
 
@@ -1275,6 +1311,13 @@ impl<'a> Run<'a> {
             // A store rounds to the type its buffer is declared at, written in the body or not.
             if let Some(declared) = self.buffers.get(&write.output) {
                 stored = self.converted(stored, *declared)?;
+            }
+            if self.aside {
+                let told = std::iter::once((self.seed)(cell.0))
+                    .chain(cell.1.iter().map(|at| *at as u64))
+                    .chain(stored.value.word);
+                self.untaken.insert(told.collect());
+                continue;
             }
             let known = self.cells.len() as u32 + 1;
             let number = *self.cells.entry(cell.clone()).or_insert(known);
@@ -1417,6 +1460,12 @@ impl<'a> Run<'a> {
         self.called.insert(key, value);
         Ok(value)
     }
+}
+
+/// Whether `test` reads a loaded value: a number of this run and no number of the kernel, or a value that is no
+/// number at all. A run answers it one way.
+fn on_a_loaded_value(test: &Typed) -> bool {
+    test.drawn || !test.value.is_literal()
 }
 
 /// What a test asks of its two sides: `x > y` is `y < x`, and `x >= y` is `y <= x`.
