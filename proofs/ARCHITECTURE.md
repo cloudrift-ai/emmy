@@ -32,6 +32,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Is anything in this form computed twice? | `names_once`; no form is lost by naming: `names_keep` | A form with names was found, and the kind of the term was not refused |
 | When are the digits of a range a nest? | `digits_level` | The range starts at 0 |
 | Which nests share a loop in this form, and is every load behind its store? | `joined_by_rule`; no form is lost: `joined_keeps` | A form with shared loops was found |
+| Does a form with a state do more than one step for each trip? | `folded_once`: no; no form is lost: `folded_keeps` | A form with states was found |
 | Does a clamp in an index change a form without one? | `inClamps_keeps`: no | A form with sums was found |
 | **Every form** | | |
 | Why does a thing have one form? | `Reader.one_form`; a longer list of guesses changes no form: `first_grows` | The reader sees the meaning alone |
@@ -280,6 +281,28 @@ stand apart in one body.
 Not proved: that the guess is always right, and `names_once` for this form. Its reader checks what the form says and how
 it shares, and not again that nothing is computed twice.
 
+**States** (`NestedFold`). A recurrence is a description like any other: a nest whose body loads earlier cells of the
+buffer that it stores. Its meaning is still the table, with each of those loads written out. The reader guesses a
+second table, in which cells load each other, and `joined` reads that one as it reads any table. Then the guess is
+checked, and where it is wrong the form is the one without states (`folded_keeps`).
+
+- **A value that a stored cell holds is loaded from that cell.** It can be a whole term, or a *part*: all operands of a
+  sum, a product or a maximum are operands of a longer one. So `sum j in 0..i+1` over rows is a running sum. This moves
+  forms without a state too: an output that another output holds is loaded from there. Only what a cell holds is looked
+  for as a part. No multiple is spread for it, and nothing is put back.
+- **The seed** is a cell of the same buffer, one before the first step: `O[-1] = B[0]`. No kernel stores it, so the
+  description lists it apart. The later cells show the step, and the first ones join where it is right there. The seed
+  is 0, 1 or a term in the first value. Steps are counted from 0, and a state that starts elsewhere says where.
+- **A state that no buffer stores** gets one. Values inside one another, each with the same around the next, are a
+  chain. It starts at the smallest value and takes the shortest step that repeats. So a step of two stages,
+  `exp(y * sin(x + s))`, is cut after `exp`, where the seed is `s` itself. Cut after `sin`, the first step would be
+  another one than the rest.
+- **A step that changes at a trip** is two loops over one buffer. Loops that end at different trips are not shared, as
+  for any nests.
+
+`folded_once` says that in a form with states no cell computes what another cell holds, whole or on the way to its own
+value. So the work is one step for each trip. When a state is found is not proved.
+
 **Three steps are statements about maps.** Stack the indices of all loads of a value into one map of the loops. Its
 kernel is the directions along which the value is computed again: the partition of `Partition`, and no work repeats
 exactly when the map is one-to-one on the trips. Its image is the cells that are read, and the nest is read off that
@@ -294,12 +317,22 @@ echelon form. Mathlib has the Smith normal form of a submodule and no Hermite fo
 This was found by running the readers on small kernels. None of it is proved. The reader of shared loops is run with
 sums and the sides of a box as indices. The two paddings below were tried with clamps given to it as well.
 
-- **A recurrence.** A state has no loop of steps in the form. Each step is a kind of its own, so each gets a name of its
-  own. A step that is a sum gets none: the sums are flat, and each cell is one longer sum. Three changes were tried on
-  scratch copies and are not built. With all of them, three of four form cases with a recurrence got one loop of steps.
-  - A value that a stored cell holds is loaded from that cell.
-  - The steps of a state are counted from 0.
-  - The same is done for a part of a sum, and for a stored copy of an input.
+- **A state with a literal factor.** In `s = s / 2 + x` the factor is spread over the sum, so no earlier cell is a part
+  of a later one. To find it, a constant would have to be taken out of a part of a sum. That also changes the rounding.
+- **A step with a gate on a loaded value.** The opset has a choice on loops only. It would need one whose test reads a
+  value, with a law for equal tests. Nested choices are then one list of branches, and whether a step is in it is the
+  same question as whether a sum is a part of a longer one.
+- **A state with loops of other ends.** In a ring the state takes 3 steps and the values that wait on it 4 trips. They
+  wait on each other, so no loop is shared and the nests stand apart. A state that runs down also stands apart, since
+  loops only run up.
+- **A chunk loop.** Where the step loops over `k` inside a chunk `c`, and the state goes on from the last `k` to the
+  next `c`, the step before `(c, 0)` is the last `k` of `c - 1`. That is no whole-number sum of `c` and `k`, so no
+  state is found and the steps are written out. Where the chunk is a block of steps on a state of several values, its
+  loop is found.
+- **A state of several values that mix, which no buffer stores.** The values of one step are in the next one many times
+  and not one inside another, so there is no chain. Each step gets a name of its own.
+- **A state that a kernel stores over its own seed.** A load of that cell could mean either value, so the form is the
+  one without a state.
 - **Padding with zeros.** The window is `sum k in max(0, 1 - i)..min(3, n + 1 - i): X[i + k - 1] * W[k]`. The loop of a
   sum is read from 0, so its range would have to be `min(2 + i, 3, n + 1 - i)`. That is three sums under one `min`, and
   a clamp has no such form. So there is no nested form, with the weights `W` or without.
@@ -321,7 +354,7 @@ Three rules were ruled out:
 
 ## Decisions
 
-What the form is, where more than one answer would be consistent. The first five are the owner's, in their words where
+What the form is, where more than one answer would be consistent. The first six are the owner's, in their words where
 they are quoted. The last two were picked under the owner's instruction "Pick simplest decisions that lead to the most
 of the cleanup", and the owner may overrule them.
 
@@ -335,9 +368,11 @@ of the cleanup", and the owner may overrule them.
 - **The start of a maximum is `-1e30`,** an operand like any other, and not an infinity.
 - **A named size is at least 1.** "Named sizes can't be 0, keep it." So two kernels with a named size are one
   computation when they agree at every size from 1 on.
+- **A state that no buffer stores is cut at the seed.** A step of two stages could be cut after either. Cut where the
+  seed stands by itself, all steps are alike and nothing of a step is left outside the loop.
 - **A stored cell is read as its value** *(under the instruction)*. A load of a cell that the kernel stores stands for
   the term of that cell. So the meaning is the table of the proof, and the opset needs no such load. The cost: a running
-  sum is a sum of its own for each cell, unless a reader finds the step again.
+  sum is a sum of its own for each cell, unless a reader finds the step again, as that of states does.
 - **Named sizes: guess at large sizes, check at every size** *(under the instruction)*. No least size is part of a form.
   The cost: a shape that is one description only from some size on has only the long form.
 
@@ -591,8 +626,9 @@ A wrong "empty" can join what is not one loop. A "not told" costs a longer form,
 - An infinity. The normalizer has the law that a sum that adds an infinity is that infinity. No literal here is one, so
   it has nothing to say. An infinity would be a second kind of number, with no product by zero and no difference with
   itself, and a sum could no longer be its coefficients.
-- A nest that reads what another stores, a recurrence, a window, a subroutine, and a second float type. For the first,
-  see "Decisions": such a load stands for a value, so it changes what a form may hold and not the meaning.
+- A kernel that loads what it stores, a window, a subroutine, and a second float type. For the first, see "Decisions":
+  such a load stands for a value, so it changes what a form may hold and not the meaning. A form can hold a recurrence:
+  see "States".
 
 **In a kernel as nests.** A kernel without a nested form: cells with a gap that does not repeat, a `min` or `max` of
 another clamp, a clamp of a quotient or a remainder, and loads that change places half way. Nothing falls back to the
@@ -683,6 +719,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/Clamp`, `Core/ClampExamples` | A clamp of sums, read off its values, and kernels with one | `Core/Clamp` |
 | `Core/NestedNames` | The same with names for what is computed more than once | `Core/NestedNames` |
 | `Core/NestedShare`, `Core/ShareExamples` | The same with shared loops, and kernels in it as text | `Core/NestedShare` |
+| `Core/NestedFold`, `Core/FoldExamples` | The same with states, and kernels in it as text | `Core/NestedFold` |
 
 `Examples` holds one file for each topic. They show the definitions at work and run in every build. `Rebuild` computes
 the normal form of a kernel for them and decides whether a kernel is normal. That no short spelling exists is decided by

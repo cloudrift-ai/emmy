@@ -7,12 +7,14 @@ import NormalForm.Core.Box
 import NormalForm.Core.Clamp
 import NormalForm.Core.ClampExamples
 import NormalForm.Core.Examples
+import NormalForm.Core.FoldExamples
 import NormalForm.Core.NamesExamples
 import NormalForm.Core.Nest
 import NormalForm.Core.Nested
 import NormalForm.Core.NestedDigits
 import NormalForm.Core.NestedExamples
 import NormalForm.Core.NestedFinds
+import NormalForm.Core.NestedFold
 import NormalForm.Core.NestedNames
 import NormalForm.Core.NestedShare
 import NormalForm.Core.OneSize
