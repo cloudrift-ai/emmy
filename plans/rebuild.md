@@ -777,8 +777,8 @@ worst 37 s.
 - *The pass over a table of ops is new code,* not a mending of the simplifier, which is local rules from the
   leaves up. Planned after the named size, from `opset/for-the-normalizer.md`.
 
-**Order from here:** a number for a named size (324 kernels); the second stage of the kept cells (185 and the
-halves); the pass over ops; the walk.
+**Order from here:** the wrong join of the sample; the rest of the second stage of the kept cells (several
+stores of one buffer, a cell on demand, a store under a test); a loop over a window; the pass over ops; the walk.
 
 ### Buffer types in the run, and the count again
 
@@ -883,10 +883,43 @@ is to catch, and the walk is not built. Two ways put to the proofs session: keep
 trip, the two trips at each end of every stretch where the tests answer one way (found by running the tests alone
 over the range); or refuse such a loop by name until the walk is there.
 
-**Not built of a named size, and what it needs first:** the proofs' document gives the kinds of sizes a run
-takes (large primes one more and one less than a multiple of 430,080, two runs at multiples of it, one at sizes two
-more than a multiple of 4, and the sizes 1, 2 and 3; sixteen runs as advice) and says a size is labelled as a
-buffer is, in the same rounds. The numbers themselves are not listed. Asked of the proofs session.
+### A named size, built
+
+The proofs session fixed the table: sixteen runs by six places, in its notes under `sizes/` with a script that
+asserts its properties. It is in the crate as one table with a test of the same properties. Decided for the owner
+by the proofs session; the count of sixteen stays advice until timed.
+
+- A size is a name the body reads, by itself or in a subroutine it reaches, that nothing binds.
+- A run gives a size the number of its place: three small runs (1, 2, 3), two at multiples of 430,080, one at
+  sizes two more than a multiple of four, ten at primes one more and one less than a multiple of 430,080.
+- A size is labelled as a buffer is, by the fingerprint with its number another than the others'. The sizes take
+  their places in the order of their labels; where labels tie, every order is tried and the least key is the key.
+- A kernel with a named size takes sixteen runs, each with its own draw of the loaded values, and is told by its
+  kept cells. It is refused by name where the kept cells are not told, and with more than six sizes. A kernel
+  with no named size keeps its three runs.
+
+Counted on the 1,642 stored kernels:
+
+| | Before | With named sizes |
+| --- | ---: | ---: |
+| Read over every cell | 175 | 175 |
+| Told by kept cells alone | 863 | 1,141 |
+| Read in all | 1,038 | 1,316 |
+
+Not read, of the 1,642: 128 a loop over a window; 67 a conversion from packed fp4; 51 a store at a loaded index;
+27 a conversion from a float to a whole number; 25 too long on their kept cells too; 9 a store under a test; and
+17 others. The split test on 171 read both ways: 171 groups by each key.
+
+**Three groups share a key among the 1,312 read by kept cells:** 24, 962 and 1615, a right join the sizes made
+(one f16 matmul over `seq_len` in one and `num_tokens` in the others); 748 with 1614, the right join the types
+made; and the three rotary kernels, the wrong join of the sample, open.
+
+The form cases: 80 red of 2,503, none new, two more pass. The crate's replay tells thirteen more stored cases.
+
+**A fault of the writer the check now sees.** Two stored cases (`quotient_of_two_numbers_below_zero`, and the
+same in a value) were not told before, since they read a place nothing binds. Told, the written body stores
+another value than the given one: the simplifier writes `x - x` of an f32 as `let d = 0` with no type, and a
+division behind it becomes a division of whole numbers. Not mended.
 
 ## Counted on the real kernels: the stored bodies of the RTX 5090 golden
 
