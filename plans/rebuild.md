@@ -518,6 +518,19 @@ then rewrite the stored cases, each reviewed"):**
 
 **Reported by the proofs session, drafts it had not yet rebuilt:**
 
+- **Choices in the walk and the writer** (#1795, draft): a choice is one more operation of the graph, its
+  comparison, two sides and two branches in order, with `x < y` and "not `y <= x`" apart. The writer's step alone
+  does not give one body: `f(t ? a : c) + f(t ? b : d)` and `t ? f(a) + f(b) : f(c) + f(d)` stay two. What is
+  proved to give one: settle each test in the whole value, once true and once false, and join the two from the
+  outside in. That costs `2^k` copies for `k` tests in one value, so it needs a limit, which is the owner's and is
+  not to be picked here; a count of `k` on the goldens comes first.
+- **The roll with his two picks** (#1793): for a chain the smallest seed, then the most steps, then the least code.
+  Open with the owner: operands of one sum, and statements that load no result of one another, have no seed.
+- **An invariant for the loop tree, raised with the owner and not decided:** for each axis take the set of
+  statements that run over it; where any two such sets are nested or disjoint the tree is forced, with no search.
+  A count the proofs session asks for either way: how many kernels of the form cases fall under the forced case.
+
+
 - **A correction to the fixed pick by fingerprint** (#1790): two members with one fingerprint under the key's labels
   are not always swapped by a symmetry, so a tie does need a rule. Products along a triangle and a square all tie;
   in `exp(A) * exp(B) + sin(A) * sin(B)` each product settles its tie alone and two texts come out. What is proved
