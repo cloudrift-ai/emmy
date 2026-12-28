@@ -106,7 +106,8 @@ def test_discarded_clamps_do_not_change_the_state_owner():
     assert set(own_cells(plain, state.store, states)) == {batch, column}
     plain, states = stored_form(_body(extra_reader=True))
     (state,) = states.values()
-    assert own_cells(plain, state.store, states) == (), "an unmasked reader can observe the other batch"
+    # The unmasked sum can read the other batch. Its other column is of the row no step has been at, which is the seed's.
+    assert own_cells(plain, state.store, states) == _out_cells(plain)[-1:], "an unmasked reader can observe the other batch"
 
 
 def _port_untouched(kernels) -> bool:

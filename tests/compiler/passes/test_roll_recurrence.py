@@ -963,18 +963,19 @@ def test_a_step_that_reads_its_state_steps_back_matches_on_the_gpu(back: int, wo
 
 def _reads_column_0(columns: int = 6, back: int = 1) -> tuple[Graph, dict[str, np.ndarray], np.ndarray]:
     """A recurrence whose steps read column 0 of its state ``back`` steps back, whatever column they store, and its
-    steps by hand. The normal form keeps the loop over the columns inside the steps; where it stands around them, column
-    0 is an earlier round of each, and the lift moves it inside them where the read is one step back."""
+    steps by hand. A step changes one row and reads the row the step ``back`` steps ago changed. The normal form keeps
+    the loop over the columns inside the steps; where it stands around them, column 0 is an earlier round of each, and
+    the lift moves it inside them where the read is one step back."""
     text = f"""\
 sub start(b in 0..2, i in 0..6, j in 0..{columns}) -> v0:
   v0 = load x[b, i, j]
 sub state(p0 in 0..5, b in 0..2, i in 0..6, j in 0..{columns}) -> v2 seed start[x]:
   in0 = load k[p0, b, i, j]
-  r0 = recur(p0 - {back}, b, p0 + 1, 0)
+  r0 = recur(p0 - {back}, b, p0, 0)
   v1 = in0 + r0
   old = recur(p0 - 1, b, i, j)
   v2 = select:
-    v1 when i == p0
+    v1 when i == p0 + {back}
     old when true
 for b in 0..2:
   for i in 0..6:
@@ -993,7 +994,8 @@ for b in 0..2:
     states = [given["x"]] * back
     for p0 in range(5):
         state = states[-1].copy()
-        state[:, p0] = given["k"][p0, :, p0] + states[-back][:, p0 + 1, :1]
+        if (row := p0 + back) < 6:
+            state[:, row] = given["k"][p0, :, row] + states[-back][:, p0, :1]
         states.append(state)
     return graph, given, states[-1]
 

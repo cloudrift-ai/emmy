@@ -1130,21 +1130,18 @@ pub fn loops_in_their_digits<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'p
     }
 }
 
-/// What a step does with the state it carries (`emmy_ir::normalize::state_step`): the cells it changes, each as the test
-/// that holds there, the tests that fail there and the name of the value stored, and the names of the loads of the state
-/// that find its seed. Raises `NotTold` where the kernel does not say.
+/// The cells a step changes of the state it carries (`emmy_ir::normalize::state_step`), each as the test that holds there,
+/// the tests that fail there and the name of the value stored. Raises `NotTold` where the kernel does not say.
 #[pyfunction]
 #[allow(clippy::type_complexity)]
 pub fn state_step<'py>(
     body: &Bound<'py, PyAny>,
     state: &str,
-) -> PyResult<(
-    Vec<(Bound<'py, PyAny>, Vec<Bound<'py, PyAny>>, String)>,
-    Vec<String>,
-)> {
+) -> PyResult<Vec<(Bound<'py, PyAny>, Vec<Bound<'py, PyAny>>, String)>> {
     let py = body.py();
-    let found = emmy_ir::normalize::state_step(&PyBody::from_iterable(body)?, state.into()).py()?;
-    let changed = (found.changed.iter())
+    let changed =
+        emmy_ir::normalize::state_step(&PyBody::from_iterable(body)?, state.into()).py()?;
+    (changed.iter())
         .map(|each| {
             let failed = each.failed.iter().map(|test| PyExpression::wrap(py, test));
             Ok((
@@ -1153,8 +1150,16 @@ pub fn state_step<'py>(
                 each.value.to_string(),
             ))
         })
-        .collect::<PyResult<_>>()?;
-    Ok((changed, found.seeded.iter().map(Name::to_string).collect()))
+        .collect()
+}
+
+/// The loads of a state that find its seed (`emmy_ir::normalize::seeded_loads`), by name. Raises `NotTold` as
+/// `state_step` does.
+#[pyfunction]
+pub fn seeded_loads(body: &Bound<'_, PyAny>, state: &str) -> PyResult<Vec<String>> {
+    let seeded =
+        emmy_ir::normalize::seeded_loads(&PyBody::from_iterable(body)?, state.into()).py()?;
+    Ok(seeded.iter().map(Name::to_string).collect())
 }
 
 /// The nests of a kernel's stores, read off what it stores (`emmy_ir::normalize::nests_of_stores`), as text: one
@@ -1372,6 +1377,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(stored_values_in_place, m)?)?;
     m.add_function(wrap_pyfunction!(loops_in_their_digits, m)?)?;
     m.add_function(wrap_pyfunction!(state_step, m)?)?;
+    m.add_function(wrap_pyfunction!(seeded_loads, m)?)?;
     m.add_function(wrap_pyfunction!(nests_of_stores, m)?)?;
     m.add_function(wrap_pyfunction!(names_of_values, m)?)?;
     m.add_function(wrap_pyfunction!(loops_of_stores, m)?)?;

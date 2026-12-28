@@ -104,7 +104,7 @@ class _Blocks:
         principle: seeding the fragments ahead of the loop does less work and ran 5 to 8% slower on an RTX 5090."""
         key = ("seeded", cb)
         if key not in self.memo:
-            start = seed_read(self.carry, self.carry.cell, "seed")
+            start = seed_read(self.carry.seed, self.carry.cell, "seed")
             if isinstance(start, Load):
                 # The seed is read at its own index, the block's rows and columns standing for the state's matrix:
                 # a seed tensor keeps its own layout, whatever order the state's cells stand in.

@@ -105,7 +105,8 @@ def own_cells(body: Body, store: Write, states: Collection[str]) -> tuple[str, .
                 value = read.index[1 + dim]
                 while isinstance(value, TernaryExpression) and (said := says(value.cond)) is not None:
                     value = value.if_true if said else value.if_false
-                if value != cell:
+                # Another spelling of the cell is the cell where the path says so: a load of row ``t`` under ``row == t``.
+                if value != cell and says(BinaryExpression("==", value, cell)) is not True:
                     return False
             return True
 

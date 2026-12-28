@@ -503,7 +503,7 @@ pub use repeated::reductions_outlined;
 use repeated::repeated_work;
 use roll::roll_chains;
 pub use simplify::*;
-pub use states::{Changed, StateStep, state_step};
+pub use states::{Changed, seeded_loads, state_step};
 pub use stores::{StoreNest, Stores, nests_of_stores};
 pub(crate) use subroutines::canonical_calls;
 pub use subroutines::{canonical_contents, canonical_subroutine, with_content, with_contents};

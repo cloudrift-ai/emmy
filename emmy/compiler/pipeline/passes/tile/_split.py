@@ -875,7 +875,7 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
     def prior(index: tuple, name: str) -> tuple:
         if not single:
             return (Load(names=(name,), input=carried, index=(here - Literal(1, "int"), *index)),)
-        return (seed_read(carry, index, name),)
+        return (seed_read(carry.seed, index, name),)
 
     product, value = applied(pairs, where, prior)
     if stores == "steps":

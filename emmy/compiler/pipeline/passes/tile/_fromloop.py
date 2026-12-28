@@ -10,6 +10,7 @@ epilogue — so the bilinear reading is canonical by construction. There is no r
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial, reduce
@@ -44,12 +45,16 @@ from emmy.compiler.ir.stmt import (
     Let,
     Load,
     Loop,
+    NotTold,
     Recur,
     Select,
     SelectBranch,
     Statement,
     Subroutine,
     Write,
+    expand_calls,
+    seeded_loads,
+    state_step,
     steps_written_out,
     written_out,
 )
@@ -57,6 +62,8 @@ from emmy.compiler.ir.tile import Placement, TileOp, extract_output_specs
 from emmy.compiler.ir.tile.ir import guarded_store, loaded_buffers
 from emmy.compiler.pipeline.passes.tile._free_axes import one_loop_a_fold, stores_beside_folds
 from emmy.compiler.structural import digest
+
+logger = logging.getLogger(__name__)
 
 
 def _stamp_axes(loop: Loop) -> Loop:
@@ -827,8 +834,48 @@ def stored_form(body: Body) -> tuple[Body, dict[str, State]]:
     the ordered reduction over its steps (``running_sums``)."""
     summed, _ = running_sums(body)
     plain, seeds = stored_in_place(summed)
-    plain = _typed_states(plain, summed)
+    plain = _seeds_read(_typed_states(plain, summed), seeds)
     return plain, {write.output: State(write, seeds[write.output]) for write in plain.writes if write.output in seeds}
+
+
+def from_the_seed(body: Body, state: str, seed: Subroutine | Literal) -> Body:
+    """``body``, the steps of ``state``, with each load of the state that still finds its seed (``seeded_loads``) a read
+    of the seed. The choice between the new value of a cell and the one it keeps loads the state as it did: what it
+    keeps is the state's. Raises ``NotTold`` where the steps do not say."""
+    names = {name: f"{name}__seed" for name in seeded_loads(body, state)}
+    copies = {stmt.name: stmt.value.name for stmt in body.iter() if isinstance(stmt, Assign) and isinstance(stmt.value, Var)}
+    (stored,) = (write.values[0] for write in body.writes if write.output == state)
+    while stored in copies:
+        stored = copies[stored]
+
+    def read(stmt: Statement) -> Statement | tuple[Statement, ...]:
+        if isinstance(stmt, Load) and stmt.name in names:
+            return stmt, seed_read(seed, stmt.index[1:], names[stmt.name])
+        if stmt.nested() or stored in stmt.defines():
+            return stmt
+        return stmt.rename(names)
+
+    return expand_calls(body.map(read).pruned(())) if names else body
+
+
+def _seeds_read(nests: Body, seeds: dict[str, Subroutine | Literal]) -> Body:
+    """``nests``, the storing kernel of the states ``seeds`` names, with the steps of each reading the seed where the
+    state still is it (:func:`from_the_seed`), so a step loads the cells an earlier one changed and no other. A seed
+    that folds is loaded from the state, which holds it already, and so is one the steps do not say is read: the state
+    is right wherever it is loaded."""
+
+    def read(nest: Statement) -> Body:
+        body = Body((nest,))
+        for state, seed in seeds.items():
+            folds = not isinstance(seed, Literal) and any(isinstance(stmt, Loop) for stmt in expand_calls(seed.body).iter())
+            if not folds and any(write.output == state for write in body.writes):
+                try:
+                    body = from_the_seed(body, state, seed)
+                except NotTold as why:
+                    logger.debug("a seed is loaded from its state: %s", why)
+        return body
+
+    return Body(stmt for nest in nests for stmt in read(nest))
 
 
 def _typed_states(plain: Body, body: Body) -> Body:
@@ -891,14 +938,13 @@ def read_whole(seed: Subroutine | Literal) -> bool:
     return len(seed.body) == 1 and isinstance(seed.body[0], (Load, Assign, Let)) and seed.body[0].defines() == (seed.result,)
 
 
-def seed_read(state: State, at: tuple[Expression, ...], name: str) -> Statement:
-    """The seed of ``state`` at the cell ``at``, bound to ``name``: a load of a buffer or a number, the two seeds a
-    kernel reads (the tensor an unrolled loop started from, or a constant)."""
-    seed = state.seed
-    # The lift keeps a state only where its seed reads a buffer or a number whole (``peeled_steps``).
-    assert read_whole(seed), f"the seed of {state.name!r} is neither a buffer nor a number"
+def seed_read(seed: Subroutine | Literal, at: tuple[Expression, ...], name: str) -> Statement:
+    """``seed`` at the cell ``at``, bound to ``name``: a load of a buffer or a number, the two seeds a kernel launched
+    once a step reads (the tensor an unrolled loop started from, or a constant, ``read_whole``), and else a call."""
     if isinstance(seed, Literal):
         return Let(name=name, value=seed)
+    if not read_whole(seed):
+        return Call(name, seed, at)
     (stmt,) = seed.body
     params = dict(zip(seed.params, at, strict=True))
     # The seed keeps its type: a select of the state and an untyped seed would be a float.
@@ -998,7 +1044,7 @@ def peeled_steps(body: Body, *, launched: bool = False) -> tuple[dict[str, State
     nests, seeds = storing_nests(summed)
     plain = _typed_states(nests, summed)
     if seeds:
-        plain, _ = seeded(plain, seeds)
+        plain, _ = seeded(_seeds_read(plain, seeds), seeds)
         plain = steps_outside(plain, seeds)
     free, serial, cell = _peel(stores_beside_folds(one_loop_a_fold(plain)), {})
     return {}, free, serial, cell
@@ -1219,7 +1265,7 @@ def ported(carrying: TileOp, port: dict[str, str]) -> TileOp:
         chosen = Select(name=load.name, branches=(SelectBranch(held, after_first), SelectBranch(seed, Literal(True, "bool"))))
         # The port holds the state at its own type, which the load says: the select of the two is at that type too.
         stored = Load(names=(held,), input=port[load.input], index=(step, *at), dtype=load.dtype)
-        return stored, seed_read(carry, at, seed), chosen
+        return stored, seed_read(carry.seed, at, seed), chosen
 
     done: dict[int, Fold] = {}
 
@@ -1399,16 +1445,21 @@ def _changed_alone(tile: TileOp, name: str, loop: Loop) -> TileOp | None:
     substitution of a triangular solve is held in one slot: a step changes one row and loads the rows above it."""
     (spec,) = (spec for spec in tile.output_specs if spec.write.output == name and not isinstance(spec.write.index[0], Literal))
     write, step = spec.write, loop.axis.name
+    try:
+        changed = state_step(Body((loop,)), name)
+    except NotTold:
+        return None
+    if spec.when is not None or len(changed) != 1 or changed[0][1]:
+        return None
+    ((test, _, new),) = changed
     round_ = [(stmt, around) for stmt, around in _placed(tile.stored_body) if loop in around and not stmt.nested()]
     named = {defined: stmt for stmt, _ in round_ for defined in stmt.defines()}
     select = named.get(write.values[0])
-    if spec.when is not None or not isinstance(select, Select) or len(select.branches) != 2:
+    if not isinstance(select, Select):
         return None
-    test, new, kept = select.branches[0].select, select.branches[0].value, named.get(select.branches[1].value)
-    if not isinstance(kept, Load) or kept.input != name or kept.index != (Var(step), *write.index[1:]):
-        return None
-    # The cell kept is loaded once, for the select, and the select is what the store alone reads.
-    if sum(defined in stmt.deps() for defined in (kept.name, select.name) for stmt, _ in round_) != 2:
+    # A cell kept is loaded for the select alone, and the select is what the store alone reads.
+    kept = [named[each] for each in {branch.value for branch in select.branches} - {new}]
+    if any(sum(defined in stmt.deps() for stmt, _ in round_) != 1 for defined in (*(load.name for load in kept), select.name)):
         return None
 
     def within(loops: Iterable[Loop], at: Mapping[str, Expression]) -> list[Expression]:
@@ -1420,7 +1471,7 @@ def _changed_alone(tile: TileOp, name: str, loop: Loop) -> TileOp | None:
     def points(tests: list[Expression], axes: Iterable[str]) -> IntegerPolyhedron:
         return IntegerPolyhedron.of(reduce(partial(BinaryExpression, "&&"), tests), {*axes, *tile.extents})[0]
 
-    if not any(isinstance(stmt, Load) and stmt.input == name and stmt is not kept for stmt, _ in round_):
+    if not any(isinstance(stmt, Load) and stmt.input == name and stmt not in kept for stmt, _ in round_):
         return None
 
     ((_, storing),) = [(stmt, around) for stmt, around in round_ if stmt == write]
@@ -1428,7 +1479,7 @@ def _changed_alone(tile: TileOp, name: str, loop: Loop) -> TileOp | None:
     elsewhere = {axis: Var(f"{axis}__stored") for axis in axes if axis != step}
     changed = [test.substitute(elsewhere), *within(storing, elsewhere)]
     for load, around in round_:
-        if isinstance(load, Load) and load.input == name and load is not kept:
+        if isinstance(load, Load) and load.input == name and load not in kept:
             same = [
                 BinaryExpression("==", cell.substitute(elsewhere), at) for cell, at in zip(write.index[1:], load.index[1:], strict=True)
             ]
@@ -1440,7 +1491,7 @@ def _changed_alone(tile: TileOp, name: str, loop: Loop) -> TileOp | None:
     alone = _restated(
         tile.op,
         lambda body: (
-            Body(Assign(select.name, Var(new)) if stmt == select else stmt for stmt in body if stmt != kept) if select in body else body
+            Body(Assign(select.name, Var(new)) if stmt == select else stmt for stmt in body if stmt not in kept) if select in body else body
         ),
     )
     # A cell the test pins to the step is one position of its loop, which the store is under only where its value is.

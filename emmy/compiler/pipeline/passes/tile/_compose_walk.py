@@ -34,7 +34,7 @@ from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import BinaryExpression, Expression, IntegerPolyhedron, Literal, Var
 from emmy.compiler.ir.loop.assembly import nest_of
 from emmy.compiler.ir.stmt import Accum, Assign, Body, Let, Load, Loop, Select, SelectBranch, Statement, Write, parse_body, state_step
-from emmy.compiler.pipeline.passes.tile._fromloop import State, carries, seed_read
+from emmy.compiler.pipeline.passes.tile._fromloop import State, carries, from_the_seed, seed_read
 
 # --- reading a walk ---------------------------------------------------------------------------------------------
 
@@ -147,21 +147,16 @@ def walks(loop: Statement, states: dict[str, State]) -> list[Walk]:
     linear in the rows above."""
     if not isinstance(loop, Loop) or not carries(loop, states):
         return []
-    # The nest goes on through what placement holds between its loops; those values stand in the step's scope.
-    chain, held = nest_of(loop)
-    step, nest = loop.axis.name, chain[1:]
-    written = (*(stmt for ahead in held for stmt in ahead), *chain[-1].body)
-    found = []
+    step, found = loop.axis.name, []
     for carry in carries(loop, states):
-        changed, seeded = state_step(Body((loop,)), carry.name)
+        changed = state_step(Body((loop,)), carry.name)
         if len(changed) != 1:
             continue
         ((test, failed, value),) = changed
-
-        def from_the_seed(stmt: Statement, carry=carry, seeded=seeded) -> Statement:
-            return seed_read(carry, stmt.index[1:], stmt.name) if isinstance(stmt, Load) and stmt.name in seeded else stmt
-
-        scope = tuple(Body(written).map(from_the_seed))
+        # The nest goes on through what placement holds between its loops; those values stand in the step's scope.
+        (steps,) = from_the_seed(Body((loop,)), carry.name, carry.seed)
+        chain, held = nest_of(steps)
+        nest, scope = chain[1:], (*(stmt for ahead in held for stmt in ahead), *chain[-1].body)
         by_name = {name: stmt for stmt in scope for name in _defines(stmt)}
         new = by_name.get(value)
         # The row a step defines is the cell coordinate its test pins a constant past the step; the rest of the test
@@ -297,7 +292,7 @@ def _reads_the_rows_above(walk: Walk, triangular: bool, column: str) -> bool:
 
 def _seed_number(carry: State) -> float | None:
     """The number ``carry`` starts from, where its seed (``seed_read``) is one."""
-    seed = seed_read(carry, carry.cell, "seed")
+    seed = seed_read(carry.seed, carry.cell, "seed")
     return float(seed.value.value) if isinstance(seed, Let) and isinstance(seed.value, Literal) else None
 
 
@@ -338,7 +333,7 @@ def composition(walk: Walk) -> list[tuple[Body, tuple[str, ...]]]:
         if not (here or where):
             return [*started, *new, Write(output=name, index=write.index, values=(written,))]
         if seeded and seed is None:
-            kept: Statement = seed_read(walk.carry, walk.carry.cell, f"else{suffix}")
+            kept: Statement = seed_read(walk.carry.seed, walk.carry.cell, f"else{suffix}")
         else:
             kept = Assign(name=f"else{suffix}", value=Literal(seed if seeded else 0.0, "float"))
         chosen = Select(
