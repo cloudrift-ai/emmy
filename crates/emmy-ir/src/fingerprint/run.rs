@@ -472,8 +472,17 @@ fn tests_of_its_trip(body: &Body, axis: Name, others: &HashSet<Name>) -> Result<
                         for operand in operands.iter() {
                             all += self.between(operand)?;
                         }
+                        // A product of the trip and another loop in reach is a sum of neither.
+                        let other = |operand: &Expression| {
+                            let reads = operand.free_vars();
+                            reads.iter().any(|name| self.others.contains(name))
+                        };
                         match all {
-                            0 | 1 => Ok(all),
+                            0 => Ok(0),
+                            1 if operands.iter().any(other) => outside(
+                                "kept trips of a loop with a product of two loops in an index",
+                            ),
+                            1 => Ok(1),
                             _ => outside(NO_SUM),
                         }
                     }
@@ -577,6 +586,15 @@ fn tests_of_its_trip(body: &Body, axis: Name, others: &HashSet<Name>) -> Result<
                             let nonempty =
                                 Expression::binary(O::Less, ends[0].clone(), ends[1].clone());
                             self.tests.push(nonempty);
+                            // Its own test would be cut at a place that slides with this trip: the kept trips of
+                            // this loop can all lie on one side of it.
+                            let own = tests_of_its_trip(&inner.body, inner.axis.name, self.others);
+                            if !own.is_ok_and(|tests| tests.is_empty()) {
+                                return outside(
+                                    "kept trips of a loop around a range that follows a kept loop, with a test of \
+                                     its own",
+                                );
+                            }
                         }
                         // A short inner loop runs every trip, each a load; one that keeps its own trips is one
                         // operand that may be turned, so its loads count twice.
@@ -905,7 +923,7 @@ impl<'a> Run<'a> {
             told,
             sizes: (kernel.places.iter())
                 .map(|(size, place)| {
-                    let (_, row) = super::sizes::RUNS[run as usize % super::sizes::RUNS.len()];
+                    let row = super::sizes::RUNS[run as usize % super::sizes::RUNS.len()];
                     (*size, row[*place])
                 })
                 .collect(),
