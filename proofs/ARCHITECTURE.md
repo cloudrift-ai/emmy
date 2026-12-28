@@ -817,7 +817,8 @@ method as a whole joins no two kernels is argued, and no theorem says it.** A ke
    `X[a] + Y[a]` is two sums (`summands_add`). What is sampled is then one product. It brings back three matches:
    `X[a] + Y[a]` and `X[a] + Y[79 - a]`, two loads in one loop and in two, and `2 * X[a]` and the loop twice.
 6. **How many trips are kept is chosen from the summand,** and the number is in the key: one more than its loads of one
-   buffer and the degree of its number in the trip, and never fewer than four (`Core/KeptTrips`).
+   buffer and the degree of its number in the trip, and never fewer than four (`Core/KeptTrips`). **Count the loads on the
+   form that is read, with every call and every short loop inside written out.**
 7. **Some loops are refused,** as the next sentence says.
 
 **The refusal.** Refuse a loop that is not run whole unless, on each stretch, every index and every end of a loop inside is a
@@ -831,6 +832,8 @@ sum of whole multiples of the loops, no test reads two loops, and the trip is a 
   counts it.
 - *Loads are counted at every call.* A subroutine that loads `X[i]` and is called at `10 * a` and at `10 * a + 1` is two
   loads. The compiler visited it once and saw one.
+- *So is a short loop inside, trip by trip.* `X[a * b]` with `b` in `0..8` is 8 loads, and they move by 8 different steps.
+  Counted as it stands it is one load, and four trips are kept in place of nine.
 
 **How many loads** (`Core/Loads`). A product does not say which operand comes first, so at each trip the loads of two
 kernels can be paired in another way. With the third part a trip is compared with the same trip.
