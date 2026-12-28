@@ -709,6 +709,61 @@ one fingerprint key, each written body to its own fingerprint and to the runner'
 and the two checked-in lists of texts gone; each test that holds a kernel to a text of a form rewritten to the
 fingerprint; the documents that say every body takes one canonical form changed at the end of the pull request.
 
+## Built: the kept cells, first stage (2026-12-28)
+
+The owner's order, relayed: "Kept cells first". Built for the one shape where the proofs' sample is plain, and
+every other shape refused by name.
+
+**What is built.** A run of the kept cells takes the first two and the last two trips of every loop. That is the
+proofs' sample (the corners and the cells one apart from a corner) on a box that one statement stores at an index
+with one loop a coordinate. A fold takes the first two and the last two trips of its range where no other statement
+of its loop reads it, and is then marked, so a sum over eight trips is not the sum of four terms written out. The
+sum over the kept cells starts from a number of its own, so a fingerprint of the kept cells never meets one of
+every cell.
+
+**When it is used.** A kernel is told by every cell, as before, and by its kept cells only where the run of every
+cell is past its limit. So no fingerprint that was told before moved. It also means one kernel can have two
+fingerprints by its size, on either side of the limit; the proofs take the kept cells always. Put to the proofs
+session.
+
+**Refused by name, and so told by every cell or not at all:** a buffer that several statements store; a range
+that follows an outer loop; an index that is not one loop a coordinate, or no sum of its loops; a store under a
+test; a store of several values; a loop that stores and folds; a fold that another statement of its loop reads; a
+kept cell that loads a cell the kernel stores (the run does not compute a cell on demand yet). The refusal follows
+how the kernel is written: a box in two halves is refused where the box whole is not. The proofs ask that it
+follow the cells alone, which needs the corners of several stores together.
+
+**Counted on the 1,642 stored kernels of the RTX 5090 golden** (1,640 answer in 150 s):
+
+| | Kernels |
+| --- | ---: |
+| Read over every cell (173 on `6321a264c`) | 166 |
+| Too long for every cell | 910 |
+| of them read by their kept cells | 691 |
+| Read in all | 857 |
+
+The 219 too long and still not read: 181 store at an index that is not one loop a coordinate; 20 are too long on
+their kept cells too; 8 meet a conversion from a float to a whole number; 6 store under a test; 3 meet a number
+their type does not hold; 1 stores at an index that is no sum of its loops. Not too long and not read, as before:
+324 a named size, 109 a loop over a window, 57 a conversion from packed fp4, 46 from a float to a whole number, 27
+a store at a loaded index, 1 a number its type does not hold.
+
+**The split test, on the 142 kernels read both ways:** 141 groups by the key over every cell and the same 141 by
+the key over the kept cells. No group is joined one way and split the other.
+
+**Joined among the 833 read by kept cells:** seven pairs beside the known one (1544 and 1563). Each is a matmul
+with `f32 v0 = in0 * in1` against `v0 = in0 * in1`. They are one computation where the buffers are f32 and two
+where they are f16; the run is not given the types of buffers, the piece listed as not built. No miss of the
+sample.
+
+**Time.** On the 142 read both ways: 136 s over every cell, under one second over the kept cells. A run of the
+kept cells of a kernel too long: median under 0.01 s, worst 3.6 s; its key: median 0.02 s, 95th percentile 4.6 s,
+worst 37 s.
+
+**Next, in the owner's order:** a number for a named size (324 kernels), then the walk. Of the kept cells: the
+corners of several stores together and of an index that is a sum of loops (181 and the halves), and a cell on
+demand.
+
 ## Counted on the real kernels: the stored bodies of the RTX 5090 golden
 
 The owner's word, relayed and confirmed here: "Take both now. Coverage and joined groups on the stored bodies",
