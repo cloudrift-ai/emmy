@@ -30,13 +30,21 @@ fn names_in(body: &Body, out: &mut HashSet<Name>) {
     out.extend(body.axis_names().iter().copied());
 }
 
+/// `index` as the one sum of its terms: `7 - (7 - i)` is `i`.
+fn index_sum(index: &Expression, ranges: &crate::expr::SimplifyCtx) -> Expression {
+    use super::canonical::{affine_sum, affine_terms, unranked};
+    use crate::expr::ExprClass;
+    let sum = affine_sum(affine_terms(index, ExprClass::Index), &|_| unranked());
+    sum.simplify_as(ranges, ExprClass::Index).unwrap_or(sum)
+}
+
 struct Expansion {
     taken: HashSet<Name>,
     count: usize,
 }
 
 /// The values already written out where the walk stands: a subroutine at its arguments, and the name that holds it.
-type Written = HashMap<(usize, Vec<Expression>), Name>;
+type Written = HashMap<(Name, u64, Vec<Expression>), Name>;
 
 impl Expansion {
     fn fresh(&mut self, name: Name) -> Name {
@@ -83,7 +91,23 @@ impl Expansion {
                 out.push(stmt.clone());
                 continue;
             }
-            let key = (Arc::as_ptr(sub) as usize, call.args.to_vec());
+            // The place it is called at, each argument as the one sum of its terms: `7 - (7 - i)` is the place `i`.
+            // The sum is what tells two places apart, and what the body is written at where it is the shorter.
+            let ranges = crate::expr::SimplifyCtx::empty();
+            let sums: Vec<Expression> = call
+                .args
+                .iter()
+                .map(|arg| index_sum(arg, &ranges))
+                .collect();
+            let args: Vec<Expression> = (call.args.iter().zip(&sums))
+                .map(|(arg, sum)| match sum.text().len() < arg.text().len() {
+                    true => sum.clone(),
+                    false => arg.clone(),
+                })
+                .collect();
+            // A subroutine is told by its name and what it holds: a rewrite of the call may hand back another
+            // object of the same subroutine.
+            let key = (sub.name, sub.body.content_hash(), sums);
             if let Some(held) = written.get(&key) {
                 instead.insert(call.name, *held);
                 continue;
@@ -102,9 +126,7 @@ impl Expansion {
                 }
             }
             own.insert(sub.result, call.name);
-            let at: HashMap<Name, Expression> = (sub.params().into_iter())
-                .zip(call.args.iter().cloned())
-                .collect();
+            let at: HashMap<Name, Expression> = sub.params().into_iter().zip(args).collect();
             for inner in sub.body.stmts().iter().rev() {
                 waiting.push(Statement::substitute(&Statement::rename(inner, &own), &at));
             }
@@ -423,5 +445,16 @@ mod tests {
         chain += "for i in 0..4:\n  y = call s1999[X](i)\n  O[i] = y";
         let out = expand_calls(&body(&chain)).unwrap();
         assert_eq!(out.stmts().len(), 1);
+        // A place written two ways is one place: each step reads the one before at `i` and at `7 - i`.
+        let mut mirrored = String::from("sub t0(p in 0..8) -> v:\n  x = load X[p]\n  v = exp(x)\n");
+        for n in 1..60 {
+            let before = n - 1;
+            mirrored += &format!(
+                "sub t{n}(p in 0..8) -> v:\n  x = call t{before}[X](p)\n  y = call t{before}[X](7 - p)\n  v = x + y\n"
+            );
+        }
+        mirrored += "for i in 0..8:\n  y = call t59[X](i)\n  O[i] = y";
+        let out = body_text(&expand_calls(&body(&mirrored)).unwrap()).unwrap();
+        assert!(out.lines().count() < 400, "{} lines", out.lines().count());
     }
 }
