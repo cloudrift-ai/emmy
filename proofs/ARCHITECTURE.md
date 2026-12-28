@@ -258,27 +258,22 @@ conditions that hold together, so the trips are one convex set (`inside_min`). A
 the clamp all the same.
 
 - **The writing is read off the values.** The first that is right is taken, and the fewest sums come first. So a side
-  that is never reached is not written, and a test and a `min` with the same values have one form. The sums tried are
-  those that the function follows from a trip to the next. On few trips more than one set of sums can fit, and then
-  the order decides.
-- **Both sides.** `max(low, min(s, high))` and `min(high, max(s, low))` are equal where `low <= high`
-  (`clamp_nesting`), and the first is written. Where `low > high` at some trip they differ. The first is still read
-  there and the second is refused, unless some clamp of the first kind has its values.
+  that is never reached is not written, and a test and a `min` with the same values have one form. On few trips more
+  than one set of sums can fit, and then the order decides.
+- **Both sides.** `max(low, min(s, high))` and `min(high, max(s, low))` are equal where `low <= high` (`clamp_nesting`),
+  and the first is written. Where `low > high` at some trip they differ, and the second is refused.
 - **In a sum** it depends on whether the operands repeat. In `sum over i of X[min(i, 3)]` the load `X[3]` repeats, and
   the table holds it once with a multiple, so no clamp is left. In `sum over i of X[min(i, 3)] * Y[i]` no operand
-  repeats, and the clamp stays. A window without weights over a clamped border is of the first kind: its cells at the
-  border hold a multiple, which is another computation than the cells inside, so they are nests of their own.
+  repeats, and the clamp stays.
 
 A deeper nest of `min` and `max` is refused, and so is a clamp of a digit.
 
 **Names** (`NestedNames`) are for what is computed more than once. A named value is a nest that stores a buffer of its
-own, and a use of it is a load of that buffer. The load says the term that the name stands for, so names are in the
-description only, and the meaning stays the table. What is named follows from the table alone. The kinds of terms are
-taken from the longest to the shortest, so a term comes before all that is inside it. As soon as one term of a kind
-stands at two places in what is written by then, every term of that kind is named: each place becomes a load, and each
-term is written once more as what the name holds. So the scores under a causal mask are one triangle, and a cell of a
-name may be used once. Terms of one kind are one buffer. Its coordinates are the integers of the loaded cells that tell
-its terms apart, each one that those before it do not settle (`Partition`).
+own, and a use of it is a load of that buffer. The names are in the description only, and the meaning stays the table.
+What is named follows from the table alone. The kinds of terms are taken from the longest to the shortest. As soon as
+one term of a kind stands at two places in what is written by then, every term of that kind is named. So the scores
+under a causal mask are one triangle, and a cell of a name may be used once. The coordinates of a name are the integers
+of the loaded cells that tell its terms apart (`Partition`).
 
 A kind is refused, and stays written out, in two cases. In the first, the cells it loads do not tell its terms apart as
 a nest: sums over `j <= i` all start with the same load. In the second, some operands of one sum would be loads and
@@ -286,18 +281,7 @@ others not. That comes from a sum of one operand. It is that operand, so it is n
 of the longer sums. Where such sums stand in a call under one more sum, naming the longer ones would leave it behind.
 
 The reader checks that a form with names says the table, computes nothing twice and has no name without a cell that is
-loaded twice, and otherwise takes the form without. That the rule always passes the check is not proved. A part that two
-sums share is no term, so it has no name, and a sum with a scale is another term than the sum. A cell of the table whose
-value has a name is a copy of it.
-
-**Three steps are statements about maps.** Stack the indices of all loads of a value into one map of the loops. Its
-kernel is the directions along which the value is computed again: the partition of `Partition`, and no work repeats
-exactly when the map is one-to-one on the trips. Its image is the cells that are read, and the nest is read off that
-image. The third step is a basis for the image, and there the textbook answer does not fit. The Hermite normal form is
-a basis of all the whole-number sums of some directions. The sides of a box also say how far each direction goes. The
-cells 0, 2, 3 and 5 are a box with the sides 2 and 3, and the Hermite form of these is the one direction 1, in which
-the cells have gaps. Reading one coordinate after another is the part that is like it: both bring the loops into
-echelon form. Mathlib has the Smith normal form of a submodule and no Hermite form of a matrix.
+loaded twice, and otherwise takes the form without. That the rule always passes the check is not proved.
 
 ## Decisions
 
@@ -519,82 +503,37 @@ Rules that were tried and refuted, each with the kernel that did it. Do not prop
 
 ## An integer read from loops
 
-Everything from here on stands apart from the kernels. No theorem above rests on it.
+Everything from here on stands apart from the kernels. No theorem above rests on it. The table at the top has the
+theorems. This section says what each file speaks of.
 
-### One loop, with no size (`Formula`)
-
-The expressions are a number, the loop variable, sums, differences, multiples by a number, quotients and remainders by a
-positive number, a least and a greatest, and `test ? a : b` with a test made of `a <= b` by `not`, `and` and `or`. An
-index of the opset that reads one loop is one (`index_is_formula`).
-
-From some threshold on, an expression is a straight line on each residue class of some period (`formula_straight`):
-`x / 2` has period 2 and threshold 0, `max(x - 3, 0)` period 1 and threshold 3. Both numbers are computed from the
-expression. Two lines that agree at two points agree. So two expressions are equal at every `x` when they are equal
-below the greater threshold plus two common periods (`formula_by_values`), and a test holds at every `x` when it holds
-below its threshold plus one period (`test_by_values`).
-
-The normal form (`FormOf`) is the least period, the least threshold, and the values below that threshold plus two
-periods. Every expression has exactly one, and two are equal exactly when their forms are the same (`form_exists`,
-`form_unique`). It is computed (`form_computed`), it is bounded by the expression (`form_bounds`), and the function has
-every other shape that its form allows and no more (`form_shapes`).
-
-### One loop, on its range (`Core/Values`, `Range`)
-
-On a short range two different forms can be one function: `min(x, 5)` and `x` agree on `0..6`. The form there is read
-off the list of values (`table`). It keeps the values ahead of some place and one period past it, where each class of
-the period is a line. The reader tries these from the shortest on, and the whole list is its last guess. So every
-function has a form (`table_total`), no right one keeps fewer values (`table_short`), and two functions are equal on the
-range exactly when their forms are (`Reader.one_form`).
-
-`Range` ties this to the form with no size: it is that form once the range has twice as many places as that stores
-values (`range_settles`), and a clamp that never bites is not part of it (`range_clamp`).
-
-By itself this form reads `x % 4` on `0..8` as `x` ahead of 4 and `x - 4` from 4 on, since that stores 6 values and the
-period 4 stores all 8. The period wins from 11 places on. This was decided to stand, since digits come first.
-
-### Several loops (`Several`)
-
-`8 * i + k` *splits*: it is a number plus one function of each loop. So does `(i + 4 * j) / 4`, which is `i / 4 + j`.
-`(i + j) / 2` does not. The parts of a function that splits are fixed (`split_unique`, `box_split_unique` on a box of
-ranges), so its form is the number and the form of each part. Whether two that split are equal is decided on the axes,
-one loop at a time (`same_by_axes`).
-
-A comparison is *mixed* when its two sides together read two loops or more. A least and a greatest are comparisons. An
-expression without a mixed one is fixed by its values on a grid, the points below the threshold plus two periods in
-every loop (`grid_fixes`). So equality and splitting are decided there (`same_by_grid`, `splits_by_grid`), also for a
-quotient of a sum. Any function may be asked whether it splits on a box, since the values there decide it
-(`box_splits_iff`). `(2 * i + j) / 4` does not split everywhere, and for `j` in `0..2` it is `i / 2`.
-
-### One loop in its digits (`Digits`)
-
-The digits of `x` for `L` are `x / L` and `x % L`. An expression that compares nothing adds the same number `s` over
-each period, so it is `s * (x / L)` plus a table of `x % L` (`formula_slope`, `digit_table`): `x / 2 + x / 3` is
-`5 * (x / 6)` plus the table `0, 0, 1, 2, 3, 3`. The least `L` is fixed by the function, not by how it is written
-(`digit_least`, `digit_least_slope`), and none is needed exactly for a line (`digit_none`).
-
-On `m` whole periods the pairs of digits are an `m` by `L` box, and the function splits there (`digit_parts`,
-`digit_splits`). A table may split again by a divisor of `L` (`digit_chain`), in more than one order: the table of
-`x % 6` may split by 3 or by 2 first. That digits say the number, for any list of bases, is `digits_injective`.
-
-### A flat index and its parts (`Flat`)
-
-A flat index such as `40 * i + 4 * j + k` multiplies each part by the product of the ranges after it. The parts *fit*
-when each but the first is at least 0 and below its range. Then the sum says every part (`flat_injOn`). A quotient by
-the weight of a part, or the remainder, is a flat sum of parts that fit again (`flat_quotient`, `flat_remainder`,
-`flat_digit`): `(40 * i + 4 * j + k) / 4 % 10` is `j`. Where a part does not fit, `(D * a + b) / D` is `a + b / D`, and
-the remainder is `b % D` (`quotient_of_sum`). Whether the parts fit is a question for the decision procedure.
-
-### Comparisons of two loops and a number (`Difference`)
-
-A constraint is `x a - x b <= c`. Variable 0 stands for nought, so a bound on one loop is a constraint like any other. A
-system has a solution exactly when no cycle of constraints adds up to less than zero (`solvable_iff`), and what it
-implies comes from adding constraints up (`derives_complete`). Its closure is the tightest bound on every pair, found by
-the shortest path algorithm of Floyd and Warshall (`closure_bounds`, `closure_reached`).
-
-The closure is a normal form of the set of solutions (`closure_unique`, `solutions_unique`), and it decides whether a
-test holds everywhere, nowhere or somewhere (`implies_iff`, `test_decided`, `test_mixed`). The points of a nest whose
-ranges are such constraints are a system too, so two nests pass the same points exactly when their closures are the same
-(`nest_points`, `closure_unique`): `for i in 0..8: for j in 0..i + 1` is `for j in 0..8: for i in j..8`.
+- **One loop, with no size** (`Formula`). An expression has a number, the loop variable, sums, differences, multiples by
+  a number, quotients and remainders by a positive number, a least and a greatest, and `test ? a : b`. An index of the
+  opset that reads one loop is one (`index_is_formula`). From some threshold on it is a straight line on each residue
+  class of some period: `x / 2` has period 2 and threshold 0, `max(x - 3, 0)` period 1 and threshold 3. So finitely many
+  values decide whether two are equal, and whether a test always holds. The form is the least period, the least
+  threshold, and the values below that threshold plus two periods.
+- **One loop, on its range** (`Core/Values`, `Range`). On a short range two forms can be one function: `min(x, 5)` and
+  `x` agree on `0..6`. So the form there is read off the list of values. It keeps the values ahead of some place and one
+  period past it, and the shortest such form is taken. By itself it reads `x % 4` on `0..8` as `x` ahead of 4 and
+  `x - 4` from 4 on. This was decided to stand, since digits come first.
+- **Several loops** (`Several`). `8 * i + k` *splits*: it is a number plus one function of each loop. `(i + j) / 2` does
+  not. The parts of a function that splits are fixed, so two are compared one loop at a time. A comparison is *mixed*
+  when it reads two loops or more. An expression without a mixed one is fixed by its values on a grid: in every loop the
+  points below the threshold plus two periods.
+- **One loop in its digits** (`Digits`). The digits of `x` for `L` are `x / L` and `x % L`. An expression that compares
+  nothing is a multiple of `x / L` plus a table of `x % L`: `x / 2 + x / 3` is `5 * (x / 6)` plus the table
+  `0, 0, 1, 2, 3, 3`. The least `L` is fixed by the function. On whole periods the pairs of digits are a box, and the
+  function splits there. A table may split again by a divisor of `L`, in more than one order.
+- **A flat index and its parts** (`Flat`). `40 * i + 4 * j + k` multiplies each part by the product of the ranges after
+  it. The parts *fit* when each but the first is at least 0 and below its range. Then the sum says every part, and a
+  quotient or a remainder by the weight of a part is a flat sum again: `(40 * i + 4 * j + k) / 4 % 10` is `j`. Where a
+  part does not fit, `(D * a + b) / D` is `a + b / D`, and the remainder is `b % D`. Whether the parts fit is a question
+  for the decision procedure.
+- **Comparisons of two loops and a number** (`Difference`). A constraint is `x a - x b <= c`, and variable 0 stands for
+  nought. The closure of a system is the tightest bound on every pair, found by the shortest path algorithm of Floyd and
+  Warshall. It is a normal form of the set of solutions, and it decides whether a test holds everywhere, nowhere or
+  somewhere. So two nests with such ranges pass the same points exactly when their closures are the same:
+  `for i in 0..8: for j in 0..i + 1` is `for j in 0..8: for i in j..8`.
 
 ## Sets of trips and cells
 
@@ -661,9 +600,6 @@ alike `c` without `a` being alike `c`.
 - **Digits.** A store that reads an axis in digits cuts it into blocks. The common cut is all the block sizes of all
   stores. It exists exactly when of any two sizes one divides the other (`cuts_common`). For 16 by 128 and 32 by 64 it
   is 16 by 2 by 64. `/ 2` and `/ 3` over 6 have none. Each digit is then a coordinate of its own.
-- **With the levels.** The axes order the loops, and the levels then say which nests stand in one. "The same loop" is
-  still asked of the two ends, and not of the axis. In a decoder layer nothing ties the head size of the values to that
-  of the keys, and their projections share both loops all the same.
 
 **The loop tree with the fewest loops** (`Fewest`, `FewestOverAll`). Often no index ties the loops that nests share. So
 the question is asked of the ends alone. Each nest takes its loops in some order and a place behind its loads, and nests
@@ -674,8 +610,6 @@ this question.
   fewer. First comes the tree that would have the fewest loops if only tied ones were shared. Then the least order of
   the loops, nest by nest, by their places. It reads each nest by what it stores, and not in which order the statements
   are listed.
-- **A tie is a wish and not a rule.** Tied loops cannot always be at one place: with nests over `a`, over `b` and over
-  both, they cannot (`axes_share`). So ties only choose among trees with the fewest loops.
 - **What need not be tried.** Two loops with the same ends in one nest, which no tie, load or range tells apart, can be
   swapped, and the tree has as many loops (`legal_swap`). So the pick has them in the order of their places. Where
   several nests have both, that is proved for the first of these nests.
@@ -726,15 +660,12 @@ that saves a loop.
 level. A load never lowers the level, a load that forbids sharing raises it, and each nest has the least level its loads
 allow.
 
-- **One result.** The levels exist for exactly the kernels that can be written with each nest whole, shared or not, and
-  then there is one choice of them (`levels_by_depth`). A cycle of loads through one that forbids sharing allows none.
-- **An equivalence.** The level goes into the key beside the loop. So sharing has one result, in whichever order the
-  nests are given (`levels_shared`).
-- **Legal.** Each load is behind its store (`levels_legal`). Nothing between two nests of one level forbids sharing,
-  since no load lowers a level and one that forbids sharing raises it.
+- **One result, and a legal one.** The levels exist for exactly the kernels that can be written with each nest whole,
+  shared or not, and then there is one choice of them (`levels_by_depth`), in whichever order the nests are given
+  (`levels_shared`). Each load is behind its store (`levels_legal`). A cycle of loads through one that forbids sharing
+  allows no levels.
 - **Inner loops.** The rule goes from the outermost loop inwards. At each depth it reads only the nests that already
-  share the loops outside, and only the loads in one trip of those loops. All depths together have one result
-  (`levels_by_depth`).
+  share the loops outside, and only the loads in one trip of those loops.
 - **Order in one trip.** The levels of the next depth are the order of the statements in a body. A load of an earlier
   trip asks for none, so a state and the values its step waits on can stand in one loop. Statements on one level do not
   read each other in one trip, and may stand either way.
@@ -746,30 +677,12 @@ and a cell that is read as its value gives none.
 **Statements on one level have no order that matters.** None loads what another stores in the same trip. The order in
 which they are written is that of their fingerprints, see "The order of a set".
 
-**The operands of a sum, a product or a maximum are a collection with counts.** This paragraph has examples and no
-proof. A sum is a map from a term to its multiple, a product one from a factor to how often it is taken, and a maximum
-holds a term once. Two such operations are equal when their maps are.
-
-- **The table has these maps today**, written as lists in one order. `K[a, b] * 2` and `2 * K[a, b]` are one tree: a
-  literal factor is the multiple in the sum around it. The key needs nothing new, only a writing of a statement that
-  tells two of them apart, and the least writing of a map is one.
-- **A count is no part of which computation a cell is.** A product keeps to that, so all cells of `X[i] * X[j]` are one
-  computation. A sum does not: `X[i] + X[j]` is `2 * X[i]` where `i = j`, and that is another one. A power kept as a
-  multiple is kept would split products in the same way, and it would change what a tree is. So a product stays as it
-  is.
-- **What it takes to read alike operands.** The reader writes them as one body under a loop, whose trip is the position
-  in the sorted list. So they have to differ by a constant step. `X[i] * X[i + 2]` is read. `X[i] + X[3 - i]`,
-  `X[i] * X[j]` and `X[i] * X[2 * i]` are refused. As a collection of two bodies `{X[i], X[3 - i]}` is right at every
-  trip. One coordinate at a time stays right inside each body. Ahead of it the reader would have to follow an operand
-  from cell to cell, and its place would be the body it belongs to.
-- **One table can have two such collections on a short range.** Over two trips `{X[i], X[1 - i]}` is `{X[0], X[1]}`, and
-  over three `{i, i + 2, 4 - 2i}` is `{2 - i, 4 - i, 2i}`. There a rule has to choose, such as the least one. Where the
-  indices are whole-number sums and each loop of a box has more trips than there are bodies, there is one.
-- **What stays ordered.** In a term only the quotient: a subtraction is a multiple of -1, but `x / y` and `x * (1 / y)`
-  are two terms by the laws, so a quotient is no power. In a kernel also a choice, with the two sides of its test and
-  its two arms, and in an index the quotient and the remainder by a number.
-- **A place is an entry of the map.** So `v` is at one place in `v * v` and gets no name for it (see "Decisions"). The
-  form has to write the power, since `v` written twice is computed twice.
+**The operands of a sum, a product or a maximum are a collection with counts.** A sum is a map from a term to its
+multiple, a product one from a factor to how often it is taken, and a maximum holds a term once. A place is an entry of
+the map. So `v` is at one place in `v * v` and gets no name for it (see "Decisions"). The form has to write the power,
+since `v` written twice is computed twice. In a term only the quotient keeps its order: a subtraction is a multiple of
+-1, but `x / y` and `x * (1 / y)` are two terms by the laws. In a kernel a choice does too, with the two sides of its
+test and its two arms.
 
 ### Where the loop tree is forced
 
@@ -785,7 +698,6 @@ with the same buffers over each, and the same flags (`ties_meaning`).
 
 - **What ties nothing.** A coordinate and a number (`X[i + 1]`), a clamp, a total, and a sum up to the coordinate. A
   quotient or a remainder ties only once it is a coordinate of its own. A window `X[q] + X[q + 1]` does tie.
-- **Two readers of one input** need no rule of their own: each is tied to the input, so they are in one class.
 - **A flag.** Two coordinates of one buffer can be on one axis, as in `S[t, k] = X[t] * X[k]`. One of them can be shared
   with a loop of another nest, and not both. Nothing in the ties says which.
 
@@ -806,8 +718,7 @@ cell there is one group for each axis.
   one order. With no load of a stored cell they can (`forced_tree`).
 - **Not forced.** What stands outside has the larger group. So where two groups overlap, every tree divides one of them
   (`larger_outside`). With `A` over `p`, `B` over `p, q` and `C` over `q` two trees have three loops, and to rename the
-  kernel takes one to the other. With `P` over `p`, `Q` over `p, q, r` and `R` over `q, r` the count does decide: `q`
-  and `r` outside have four loops, and `p` outside has five. So an overlap is a decision, and not always a tie.
+  kernel takes one to the other. The count can still decide between them.
 - **Three more ways to fail.** The relation need not be an equivalence: `T[i]` loads `S[3 - i]`, and `U[i]` can join
   either. It can be one, and the groups have no order: `B` waits for the total `C`, and `D` for the total `A`, where `A`
   and `B` are on one axis and `C` and `D` on another. And a flagged axis has two loops in one nest.
@@ -881,15 +792,9 @@ loop is turned, split or joined.
   row, and a fingerprint that counts it splits one computation in two. "With tests on loaded values" has how a run finds
   a possible row.
 - **Other names.** Each buffer has a label: the fingerprint of the kernel with that buffer marked and the others under
-  the labels they have, again until no more are told apart. The key is the least fingerprint over the numberings in
-  the order of the labels. It does not move with the names, and a renaming that keeps the kernel gives one fingerprint
-  in every numbering, so a tie needs no care (`names_free`). That rests on one fact on kernels: a renamed kernel
-  gives, with the seeds renamed, what the kernel gave (`fingerprint_renamed`). The examples search less: each buffer
-  of the first tie gets a label of its own in turn. That is 12 tries for the hexagon and not 720. `short_search` has
-  that search, and "How few runs a key needs" has what it may leave out.
-
-`Core/HashExamples` has a model whose values are 32 numbers, and runs kernels in it: other loops, other orders, gated
-steps, other names, and one decoder layer in two spellings.
+  the labels they have, again until no more are told apart. The key is the least fingerprint over the numberings in the
+  order of the labels. It does not move with the names, and a tie needs no care (`names_free`). "How few runs a key
+  needs" has what the search may leave out.
 
 **A fingerprint is no body.** It says that two kernels are one, and not how to write either. The writer writes
 one. A schedule names the loops of the body it was measured on. So where kernels are matched by a fingerprint and have
@@ -912,19 +817,11 @@ smaller size.
   no program does (Matiyasevich, 1970). This is so for every way to compare two kernels at all sizes, a normal form
   too. Where a form is not sure, it leaves two forms. A fingerprint at small sizes gives one, which is the worse
   mistake.
-- **In between** are the kernels in which a sum loads one cell a bounded number of times, as those of a transformer
-  do. That a bound exists for them is argued: that two such terms are equal can be said with sums and comparisons
-  alone, and what such a formula says of one size repeats from some size on. No usable number comes out of that.
 
 **A number in a kernel is not a size.** Nobody said which of its numbers go together. A loop of `n + 1` is a loop of
 `n` and one trip more, and a loop of `a * b` is `a` by `b`. A replacement of numbers that keeps both keeps every
 number (`no_shrink`). A replacement that does not splits one computation in two. It can also join two: `X[min(i, 5)]`
 is `X[i]` over 4 trips and not over 8.
-
-**What may be left out is stored cells.** `place` can give zero for a cell. Kernels that are the same then still have
-one fingerprint, by `same_fingerprint`, as long as the cells are picked by the shapes of the outputs alone. Every
-number stays as it is. Two kernels that differ in no cell that was taken have one fingerprint. A reduction then still
-takes all its trips. The next section leaves out trips too.
 
 ### With a few trips of each loop
 
@@ -933,10 +830,7 @@ and two halves, and with two trips for each loop these are four different sums. 
 (`Core/HashNests`). So the order is: **first the loops in their one form, then a few trips of each, then the run.**
 
 - **The one form of the loops** is the nested form above. It is read off the cells that are stored and loaded, one
-  coordinate at a time. That is the solving of an index for its loops: where a coordinate takes several values, its
-  runs are the trips. Parts of a loop are one loop there, since the reader sees only their cells together. Whether
-  given parts make up the loop that was found is what `judged` and `two_of_three` say: each part is inside it, and of
-  "no two overlap", "none is missing" and "the counts add up" two are enough.
+  coordinate at a time. Parts of a loop are one loop there, since the reader sees only their cells together.
 - **What is kept of a sum** is read off the range: the first few trips, and the last few where both ends are numbers. A
   range that reads a loop around it, or a named size, keeps the first few of each row. What is kept are operands of the
   table (`kept_operands`). The range goes into the hash as it is written in the nest, so `0..4095` and `0..4096` differ
@@ -947,19 +841,13 @@ and two halves, and with two trips for each loop these are four different sums. 
   have one shrunk fingerprint, and the same parts of both are refused (`shrunk_same`). A part that is refused runs
   whole, beside parts that do not. Nothing is asked of the reader but that it reads the table and no spelling.
 - **Only the loops have to be in one form** (`loops_only`). Two kernels with the same loops, whose operands are equal by
-  the laws at the trips that are kept, leave the same in every cell. So the run still does what a form of the operands
-  would have to do: orders, signs, factors and names that are written out.
+  the laws at the trips that are kept, leave the same in every cell.
 - **What two trips miss.** Two indices that are whole-number sums and agree on the first two trips of each loop agree on
   all (`two_trips`). For the cells at the corners `corners_tell` says the same. A clamp can turn in the middle. On the
   first and the last two of 12 trips `max(0, min(i - 4, 3))` and `max(0, min(i - 5, 3))` agree, and two sums that differ
   there alone have one fingerprint. So the numbers of a clamp should go into the hash as well.
 - **Where a whole nest is read, no trip has to run.** Two such nests say one table exactly where they are one, as they
   are written (`nest_exact`). The trips are for a normalizer that brings the loops to one form and not the operands.
-- **An operand that reads nothing of its trip.** In a sum it is one operand with a multiple, which the hash takes
-  exactly. In a product it is a loop over equal operands, and its range is in the hash. In a maximum its number of
-  trips means nothing, and the table has it once.
-- **A named size.** A run picks a number for it, so both ends of its range are numbers and the first and the last trips
-  are kept. See "With a named size".
 - **For any reader.** `read_same` says that any reader gives one fingerprint, also one for all sizes, as `everySize`.
   It takes for granted that a range has one writing. For known sizes `solve` sees to that. For named sizes the
   normalizer has to: `max(N, 1)` is `N`, since a size is at least 1.
@@ -972,10 +860,8 @@ it is not, one computation has two fingerprints, as it would have two forms.
 
 Of a store the trips could be kept too, but which trips those are depends on how a nest is written. Take a triangle,
 `T[i, j]` for `0 <= j <= i < 6`, and keep the first two and the last two trips of each loop as written. By rows that
-keeps `(4, 3)` and not `(2, 1)`, and by columns `(2, 1)` and not `(4, 3)`. The reader above lists the cells, so it gives
-both one nest. A normalizer that lists nothing has to bring them to one nest first, and `swapped` refuses there. The
-cells themselves have no order, but they have corners. So the sample is taken from the shape (`Core/Corners`,
-`Core/HashCorners`).
+keeps `(4, 3)` and not `(2, 1)`, and by columns `(2, 1)` and not `(4, 3)`. The cells themselves have no order, but they
+have corners. So the sample is taken from the shape (`Core/Corners`, `Core/HashCorners`).
 
 - **A corner** of a set of cells is the only cell where some sum of whole multiples of the coordinates is least. **Kept**
   are the corners, and every cell that is one step or less from a corner in every coordinate. The set is what a kernel
@@ -987,13 +873,6 @@ cells themselves have no order, but they have corners. So the sample is taken fr
 - **So no loop order is needed** (`no_order`). Two kernels with one table keep the same cells and have one fingerprint on
   them. The hash of a kept cell is computed on demand, with every stored cell it loads. Nothing is asked of the loops.
   This is a case of `one_table`: what reads the table alone is one for both.
-
-Two simpler samples fail:
-
-| Sample | Where it fails |
-| --- | --- |
-| Corners by sums with signs alone, `i + j`, `i - j` and so on | In a cross of five cells each such sum is least at two cells, so there is no corner. With a multiple 0 allowed, the same for a square of 4 by 4 without its corners |
-| The two least and the two greatest values of each coordinate | It keeps nothing of `abs(i) + abs(j) <= 3`, and misses two corners of `O[i + j, j]` over a box |
 
 **What it sees.** Two indices that are sums and agree at the corners agree at every cell (`corners_tell`). So a stride
 or an offset that differs is seen. That needs no neighbour, and there may be none: `O[2 * i]` has no cell one step from
@@ -1020,28 +899,21 @@ with its place. So a store needs no text of its ranges in the hash.
 - *Several stores* (`corners_of_parts`). The corners of all candidates together are the corners of the set. Which of a few
   cells are corners is a question of multiples that exist, for a solver.
 
-| To bring a nest to one form | For the kept cells of a store |
-| --- | --- |
-| Order of the loops | Not needed |
-| A loop turned or moved | Not needed. A cell on a cycle still has its marks from the order written |
-| Parts of a loop fused | Not needed, but the parts have to be taken together. `for i in 0..4` and `for i in 4..8` keep 8 cells one by one, and 4 as one set |
-| Digits of a flat index | Not needed for one fingerprint. Without them the transposed load above is missed |
-| A `min` or `max` in an end | Needed. `for i in 0..8: for j in 0..min(i + 1, 4)` has the corner `(3, 3)`, where `i` is in the middle of its range. Cut at the turn it is two nests of the first kind |
+*What need not be done first.* The order of the loops, a loop turned or moved, and the digits of a flat index. *What has
+to be done:*
 
-**A refusal has to follow from the set.** Where no corner can be found, every cell is kept. The last row shows the danger:
-written with a `min` the set may be refused, and cut in two it is not. Then one computation has two fingerprints. So a
+- The parts of a loop are taken together. `for i in 0..4` and `for i in 4..8` keep 8 cells one by one, and 4 as one set.
+- A `min` or `max` in an end is cut at its turn. `for i in 0..8: for j in 0..min(i + 1, 4)` has the corner `(3, 3)`,
+  where `i` is in the middle of its range. Cut there it is two nests with ends that are sums.
+
+**A refusal has to follow from the set.** Where no corner can be found, every cell is kept. An end with a `min` shows
+the danger: written so the set may be refused, and cut in two it is not. Then one computation has two fingerprints. So a
 program solves such an end, or it refuses the cut kernel too.
 
-**A sum** has operands and no order, and the place of an operand is the integers of all cells it loads. So the same
-sample gives its kept operands with no loop order (`sample_perm`). For `A[i, k] * B[k, j]` the place is `(i, k, k, j)`:
-both buffers decide together, and the first two and the last two `k` are kept. What stands in the way is the body as
-written. The operands of the table are those after the laws. In `sum over i in 0..8 of X[i]`, less `X[7]`, the last
-operand is gone, and in `sum over i and j of X[i + j]` one operand is many trips. The corners of the written operands
-are then not those of the table. A program has to know that no two trips give like operands. So sums keep their trips,
-their loops in one form and the range in the hash as written.
-
-**The other statements.** `kept_operands` and `two_trips` speak of the trips of a sum. `loops_only` holds for any list
-of cells, and still asks for the loops of the sums. `nest_exact` reads whole nests and keeps no trip.
+**A sum keeps its trips,** its loops in one form, and the range in the hash as written. The same sample would give its
+operands with no loop order (`sample_perm`), but the operands of the table are those after the laws, and a body is read
+before them. In `sum over i in 0..8 of X[i]`, less `X[7]`, the last operand is gone, and in
+`sum over i and j of X[i + j]` one operand is many trips.
 
 ### The loops in their one form, with no trip listed
 
@@ -1064,12 +936,11 @@ the stored cells (`operands_kept`).
 | Any other way to read loops off an index, or off the loads of a sum (`Asked.one`) | A way back: both maps stay in the ranges, and each undoes the other |
 | An operand of a sum or a product leaves the loop (`out_of_loop`) | By the laws it is one value at every trip |
 
-A load of a cell that the kernel stores reads the stored value, wherever the store stands. So the order of the trips
-is no part of what is computed, and nothing is asked of such a load. The exception is a cell that depends on itself
-through its loads, as in `B[i] = B[i] + X[i]`, or leads to such a cell. A load of it is read in the order written, so
-a loop that loads one keeps the order of its trips. That meaning is the reading "by value" of "A kernel that loads a
-buffer it stores", with the order kept for these cells, and it is taken as given here. A written body still puts every
-load behind its store: where only one direction of a loop does that, the one structure has that direction. Where a
+A load of a cell that the kernel stores reads the stored value, wherever the store stands. So the order of the trips is
+no part of what is computed, and nothing is asked of such a load. The exception is a cell that depends on itself through
+its loads, as in `B[i] = B[i] + X[i]`, or leads to such a cell. A load of it is read in the order written, so a loop
+that loads one keeps the order of its trips. See "A kernel that loads a buffer it stores". A written body still puts
+every load behind its store: where only one direction of a loop does that, the one structure has that direction. Where a
 fact fails, the step is not taken and the loops stay as they were, with the same table.
 
 The last step is not a match of trips, since the number of operands changes. It is a law of the terms: a sum over `n`
@@ -1132,10 +1003,8 @@ answers, and not `2 ^ 4096` rows.
   resolved. So kernels that the laws call equal in every possible row, the laws of a choice included, agree in every
   run (`runs_same`).
 - **Nothing is rounded.** Numbers are compared only where they are whole, and plain numbers have the laws, so another
-  order gives the same number. The other tests see hashes, and a hash is exact. What is given up are facts on other
-  values that are not in the laws: `x < 3` gives `x < 4` for floats too, and two kernels that are one only by that have
-  two fingerprints. A drawn float would have that, but it would join `x * (y + z) < c` and `x * y + x * z < c`, which
-  round in two ways.
+  order gives the same number. The other tests see hashes, and a hash is exact. What is given up: `x < 3` gives `x < 4`
+  for floats too, and two kernels that are one only by that have two fingerprints.
 
 **How many runs.** The fingerprint of a kernel is the list of its runs. The runs are drawn once, for all kernels. No
 number of them is enough: for any list of runs there is an `n` so that `x < n ? a : b` and `a` agree in all of them
@@ -1201,14 +1070,12 @@ decide about `N`. The fingerprint is a list of such runs (`Core/HashInputs`).
   `M` in every run where `M` is the smaller one. So each of two sizes has to be the larger one in some run. Their
   numbers should also be no multiple of each other.
 
-**A size that cannot be.** A kernel can be meant for multiples of 4 alone. Its text does not say so: `N // 4` is a
-number at every size. By the decision that two kernels are one when they agree at every size from 1 on, every size is
-an input, and `N // 4 * 4` and `N` are two sizes. What can be seen in a kernel is that it loads or stores outside of a
-buffer at some sizes. **Do not read that off to pick the sizes,** and keep the list. A kernel gives nothing at such a
-size, two equal kernels both give nothing there, and `one_input` holds as it stands. The run then says nothing, and
-those at multiples have to tell kernels apart, which is why there are two of them. Where every large run gives nothing,
-refuse the kernel by name. Where the caller knows that 4 divides the size, it should say so in the kernel, with `4 * M`
-in the place of `N`. Then every `M` is a size that can be.
+**A size that cannot be.** A kernel can be meant for multiples of 4 alone. Its text does not say so, and by the decision
+on named sizes every size from 1 on is an input. So a kernel can load or store outside of a buffer at some sizes. **Do
+not read that off to pick the sizes,** and keep the list. A kernel gives nothing at such a size, two equal kernels both
+give nothing there, and `one_input` holds as it stands. The runs at multiples then have to tell kernels apart, which is
+why there are two of them. Where every large run gives nothing, refuse the kernel by name. Where the caller knows that 4
+divides the size, it should write `4 * M` in the place of `N`.
 
 For a size this is checked on the trips that run. A place that is a loaded whole number is not checked: most drawn
 numbers are outside, and the run would say nothing.
@@ -1226,9 +1093,8 @@ number.
 - **It has to be done together.** The label of a buffer is a fingerprint, so it needs a number for each size. The
   number of a size comes from its label. Start with one label for all buffers and one number for all sizes, and let the
   rounds tell both apart.
-- **The extent of a buffer's axis is not needed as a label,** and would not do. A size can be the bound of a loop and
-  no extent, as in the sum of `X[0]` over `0..N`. Its changed number shows in the fingerprint all the same. A size that
-  shows in no run gets the label of nothing, and it does not matter which number it has there.
+- **The extent of a buffer's axis is not needed as a label,** and would not do. A size can be the bound of a loop and no
+  extent, as in the sum of `X[0]` over `0..N`.
 - **A tie** is treated as for buffers: try each order of those that tie, and take the least fingerprint. The numbers of
   the list then go to the sizes in the order of their labels.
 
@@ -1376,10 +1242,6 @@ bodies under the key and walks each. It finds one exactly where the same kernel 
 to be one for kernels that are the same. A fingerprint whose loads read no name is, on all trips or on a few
 (`key_same`). That is for kernels without tests.
 
-**Inside one kernel** two values are one subroutine where the walk matches them. The matching says which buffers are
-its arguments. A shared fingerprint never decides that. Two sums over 12 trips that differ at the trips 5 to 7 have
-one fingerprint, with two trips kept at each end, and the walk keeps them apart.
-
 **What names a kernel** is its key: an exact hash of its stored body. The fingerprint is there for the lookup alone,
 which is as above. Where the walk finds a stored body that is the same, the kernel gets the key of that entry, and
 nothing is stored. Otherwise its body is stored, under its own key (`enter`). The proof is `enter_right`. It has the
@@ -1396,9 +1258,6 @@ stores that each met another spelling first have two keys for one kernel. The tw
 between them finds it. But keys of two stores may not be compared as they stand, and what is filed under a key has to go
 with the body of that key. Merging two stores is entering the bodies of one into the other.
 
-The other option was the place of the body under its fingerprint. It gives up the same, and changes with the order in
-which bodies are stored.
-
 **What "in one form" asks.** The form of the loops may not depend on the names of the buffers. The reader here does
 not keep to that. It orders the loops of a sum by the first cells that its factors load, and the names decide which
 factor is first. `sum of A[i, j] * B[j, i]` is so read with `i` outside under one naming and `j` outside under
@@ -1406,16 +1265,13 @@ another, and the walk misses it. That is a missed match, and never a wrong one. 
 a factor may have no multiple but 1. The opset has no such reduction, so only the reader here writes one.
 
 **What is not proved** is the step from the laws to the graphs: that where a kernel is another one renamed, up to the
-laws, and the loops are in one form, the graphs are alike. It was tried. With every trip written out, so without a
-loop, 20,493 pairs of random terms that are the same up to names were all matched, and none of the 10,207 other pairs
-was. With the loops of this reader 10 of 7,032 were missed. The four that were looked at were missed for the two
-reasons above.
+laws, and the loops are in one form, the graphs are alike. It was tried on random terms. With every trip written out all
+20,493 pairs that are the same up to names were matched, and none of the 10,207 others. With the loops of this reader 10
+of 7,032 were missed. Four were looked at, and had the two reasons above.
 
-**What a yes covers.** The owner's pick: the walk stays a comparison of structure, and a pair with one fingerprint
-that it refuses is logged and counted. So what only the fingerprint knows costs a match and is never wrong. The other
-side is the dangerous one: after a wrong yes one kernel runs in place of another. `walk_sound` is right for all that
-is in the graph. It says nothing of what is left out. The table says what that is. Everything in its last column is
-argued, and the examples run rows 2, 4 and 5.
+**What a yes covers.** A wrong no costs a match. A wrong yes is the dangerous one: one kernel then runs in place of
+another. `walk_sound` is right for all that is in the graph. It says nothing of what is left out. The table says what
+that is. Everything in its last column is argued, and the examples run rows 2, 4 and 5.
 
 | What makes two kernels differ | Does `walk_sound` cover it? | What the graph has to carry |
 | --- | --- | --- |
@@ -1445,15 +1301,10 @@ Four more:
 the two arms (`Core/WalkChoices`). The operation has the comparison in it, `<`, `<=` or `==`, of whole numbers or of
 others.
 
-- **The walk is the one that was there.** `Op` in `Core/Walk` has one operation more, and no statement there has
-  changed its text. A choice has no free order, so its operands are compared each in its place. The graph is extended
-  there and not beside it, since the walk, `Alike` and their proofs would otherwise be written twice, word for word.
-  Past the multiples of a sum and a product, they ask of an operation only whether its operands have an order.
 - **A match is right in every run** (`walk_choices`). A graph with choices is read in a run of `Core/HashTests`: a hash
   and a number for each node, and an answer at each test. If the walk matches two graphs, they have one hash and one
   number in every run, at every trip, with whatever answers. A run is a possible row, and with symbols for values one
-  hash is one computation. The same statement says that a choice in the graph says what the choice of a run says. The
-  other operations are read as `Core/Walk` reads them. No reader from a body with tests to a graph is written.
+  hash is one computation. No reader from a body with tests to a graph is written.
 - **Complete for graphs that are alike.** `walk_complete` is about any graph, and holds for one with choices as it
   stands. It does not say that two kernels with one meaning have such graphs.
 
@@ -1503,16 +1354,15 @@ Both spellings above are then the second one.
 - **It ends.** Each test of the list is settled once, and each join goes to smaller arms. `k` tests are `2 ^ k` rows. The
   next part is about writing the same body without listing them.
 
-**One test at a time gives other bodies.** The idea was to settle one test and join at once, and to go on with the next
-test in the joined value. That would take `k` joins. It is refuted. With the tests `t` and `u`, all rows write both of
-these as the second, and one test at a time leaves each as it stands, in either order of the tests:
+**One test at a time gives other bodies.** To settle one test and join at once, and then go on in the joined value,
+would take `k` joins for `k` tests. It is refuted. With the tests `t` and `u`, all rows write both of these as the
+second, and one test at a time leaves each as it stands, in either order:
 
 ```text
 u ? (t ? a + b : a * b) : a + c        t ? a + (u ? b : c) : (u ? a * b : a + c)
 ```
 
-Joining `t` alone finds a sum and a product, and stops. That `a` can go out of the choice on `u` is seen only in the row
-where `t` holds. So this method loses `one_written`. Of 1,600 small values on two tests, 28 come out as another body.
+That `a` can go out of the choice on `u` is seen only in the row where `t` holds.
 
 **A test settled only in the smallest part that holds it** gives another body with one test already. `x + (t ? x : y)`
 is `t ? 2 * x : x + y` by all rows, and the part `t ? x : y` alone never meets the `x` beside it. The laws act between
@@ -1544,10 +1394,9 @@ So there is no bound without `2 ^ k` for every value. In the second row two true
 not apart, and this body is still small: 56 operations for 7 tests. It is the work that grows there. The operands of a
 sum with an arm `0`, `t_i ? a_i : 0`, are apart as soon as two operands beside them are never `0`.
 
-**A body can be large as well.** Let `m` tests say which one of `2 ^ m` other tests is read. It is spelled with
-`2 ^ (m + 1)` operations. With the `m` tests first in the order the body is as small. With them last it has 2, 6, 30 and
-384 operations for `m` from 0 to 3. The order comes from fingerprints, so either can happen. That a fixed order can be
-bad for some value is known for ordered decision diagrams.
+**A body can be large as well,** where the order of the tests is bad for it. Let `m` tests say which one of `2 ^ m`
+other tests is read. With the `m` tests first the body has about as many operations as the spelling, `2 ^ (m + 1)`. With
+them last it has 2, 6, 30 and 384 for `m` from 0 to 3. The order comes from fingerprints, so either can happen.
 
 **So a limit is still needed, and only for one part that is not split.** The limit counts the tests that a part depends
 on after the laws, and not those that are written. Such a part with more tests than the limit keeps its choices as they
@@ -1589,9 +1438,8 @@ outside that loop (`repeats_loop`, by `out_of_loop`).
 
 **What gets a name.** Count the uses of each value: one for a stored cell that holds it, and one for each other value
 that reads it, however often that one is computed. A value with two uses gets a name, and so does each value of its
-kind. A load, a number and a multiple are no work. A factor taken twice is one use. That is all of the rule, and it asks for no
-order, so two values of one size are no tie. It can be asked of the hashes (`found_by_hash`). On the kernels of
-"Repeated work" in the examples it names what `NestedNames` names, which takes the largest first.
+kind. A load, a number and a multiple are no work. A factor taken twice is one use. That is all of the rule, and it asks
+for no order, so two values of one size are no tie. It can be asked of the hashes (`found_by_hash`).
 
 **A sum, its multiple, and its loops.** A sum and its multiples are one value (`core`). The name holds the sum in which
 the first operand has the multiple 1, and each use has its own multiple: `exp(2 * N[i])`. The first operand is found by the
@@ -1612,21 +1460,13 @@ where one is a multiple of the other (`one_core`), and in this writer one table 
   loop becomes two: one loads the name, the other loads it turned around with a minus. The same for `x[i] - x[j]` over all
   pairs.
 
-*A loop that two sums share runs twice* in the writer of this section. `(sum over j of C[j]) + A[i]` and the same with
-`B[i]` are two flat sums, and the trips of the loop are operands like any other. As a factor of a product the loop is a
-value and has a name. In `A[i] - (sum over j of A[j]) / 4` the loop is lost. `A[i]` is one of its trips, so it has the
-multiple 3/4 and the others have -1/4. That leaves a gap, another one for each `i`, and the readers find no nest at all.
-That is each value less its mean, as in a layer normalization.
-
-A maximum over a loop in a longer maximum, and a product over a loop in a longer product, run twice in the same way. In a
-sum each of them is a value and has a name. A product over all `A[j]` times `A[i]` is lost as the mean is. A maximum over
-all `A[j]` and `A[i]` is not lost: by the laws it is the maximum over the loop alone.
-
-**The writer that is built keeps its loops.** Both faults come from reading a flat table. So that writer reads the body
-as written. A loop of a sum, a product or a maximum is a value of its own there, and it has a name when it is used
-twice. `written_once` is about the writer of this section, which reads the table, and it stands as that. It does not say
-that the writer that is built gives one body for one table. Where it gives two, the walk refuses the pair, and the pair
-goes to the log. It is two bodies for one computation, and never a wrong value. The pairs, each with one table:
+**The writer that is built keeps its loops.** The writer of this section reads a flat table, and there a loop inside a
+longer collection is lost. `(sum over j of C[j]) + A[i]` and the same with `B[i]` are two flat sums, so the loop that
+they share runs twice. In a value less its mean, `A[i]` is one of the trips of the mean and gets another multiple, so no
+nest is found at all. So the writer that is built reads the body as written. A loop of a sum, a product or a maximum is
+a value of its own there, and it has a name when it is used twice. `written_once` is about the writer of this section
+and does not say that the one that is built gives one body for one table. Where it gives two, the walk refuses the pair,
+and the pair goes to the log. The pairs, each with one table:
 
 - a mean written as a loop, and the same with its operands written out;
 - `sum over j of (A[j] + C[j])`, and the sum of the two loops;
@@ -1637,20 +1477,14 @@ The first two pairs are there for a product and a maximum too.
 
 Two halves of a loop are one more, unless the loops are first brought to their one form.
 
-*Where the two writers agree:* where the loops of each sum, product and maximum in the body are those that the reader
-finds in the flat one, none of them is read by two others, and no operand beside a loop is one of its trips. This is
-argued and not proved. It is not enough that no two operands of a sum load one cell and no loop is shared: the first two
-pairs keep to that.
-
 **The values are those of the table.** They are not those that a text computes on its way. `(2 * x) * y` computes
 `x * y` nowhere, and the table has it there. `(x + y) + z` computes `x + y`, and `x + (y + z)` does not. So a program that
 hashes the operations of a text misses the first repeat, and finds the second by the grouping. It has to read a sum in a
 sum as one sum, the same for products and maxima, take the multiples out of a product, and drop a sum of one operand. A
 loop is the exception: it stays a value.
 
-**What is written follows from the table** (`write`, `body`). It takes no text, no order of statements and no hash. So
-one table gives one body, and the walk finds the two alike with each name as it is (`written_once`). For each thing that
-the writer reads:
+**What is written follows from the table** (`write`, `body`). So one table gives one body, and the walk finds the two
+alike with each name as it is (`written_once`). For each thing that the writer reads:
 
 | It reads | A function of the table? |
 | --- | --- |
@@ -1718,8 +1552,8 @@ For a value with a choice there is `walk_choices`.
 
 **The trips that are kept.** Where each index is a whole-number sum, the first two trips of each loop decide for all
 trips whether two loads read one cell, and so whether a loop moves a value (`ends_stand`). With a clamp they do not.
-`A[min(i, 5)] * B[max(i, 7)]` over 12 trips is one value at the trips 5 to 7, and no trip at an end shows it: a repeat
-is missed. `exp(A[max(0, min(i - 4, 3))])` does not move at either end, and does between: the walk has to refuse it.
+`A[min(i, 5)] * B[max(i, 7)]` over 12 trips is one value at the trips 5 to 7, and no trip at an end shows it, so a
+repeat is missed. A value can also stand still at both ends and move between. The walk has to refuse that.
 
 **What is not proved** is that a written body computes no value twice. The argument: a value with no name has one use.
 So one value or one cell reads it, and by induction from the largest down that one is written once. A refused kind is an
@@ -1739,11 +1573,6 @@ are the trips of one loop. The *roll* writes that loop (`Core/Roll`). It has thr
 A prefix sum is the second and the third together. The roll is a step on the body as written, where the copies stand one by
 one. It never looks for a loop in a flat table. It comes first in the writer, ahead of the steps that bring the loops to
 one structure: those then turn, fuse and cut the new loop like any other.
-
-**What was there already.** That two copies are one computation is `call_right`. That a table does not depend on the text
-of its terms is `one_table`, and by value a load of the cell before is the term of that cell (`demand`). A table whose
-links go down has one solution (`one_value`). New are the facts to ask, the two uses in a collection, prefix sums, and
-what a few steps need.
 
 **The facts** (`copies`), with each load of a copy made an argument:
 
@@ -1773,16 +1602,9 @@ So ask all of them.
 | A test on a loaded value in a copy | The facts have to hold in every run. What holds in some runs only is refused |
 | One copy alone | No loop. Any operation is a copy of itself |
 
-**Which pairs this closes.** A writer that keeps the loops of a sum gives two bodies where one spelling has a loop and the
-other does not. The walk refuses such a pair.
-
-- *A loop, and the same written out:* closed. A mean written as eight operands gets the loop. With some operands in a loop
-  and the rest written out, the rest rolls and the two loops are parts, which are fused.
-- *A loop and its two halves:* that is fusing parts (`Core/Steps`), and no roll.
-- *`sum of (A[j] + C[j])` and the sum of two loops:* not closed. Both are loops as written, and no copy stands there.
-  Written out as operands it rolls to the two loops.
-- *`(sum over j in 0..5 of A[j]) - A[4]` and the shorter loop:* not closed. The operand is no part of the loop but takes a
-  trip back.
+**Which pairs this closes.** A loop, and the same written out, are one body then. A mean written as eight operands gets
+the loop, and operands beside a loop roll and are fused with it. The sum of two loops against the loop of a sum, and a
+loop with one trip taken back, stay two.
 
 **Prefix sums** (`running`). In `c[i] = x[0] + ... + x[i]` no cell reads another one. What makes it a state
 is that the collections grow: each has the operands of the one before and some more. Then its value is that of the one
@@ -1813,7 +1635,6 @@ Copies without an order have no seed: operands, and statements that load no resu
 for all in `pick_one`, so it is the most copies, then the least code, where the start comes first. That is the owner's
 pick (see "Decisions").
 
-- `A[0] + A[1] + A[2] + A[4]` has three copies from 0 in two ways, by 1 and by 2. The least code takes the stride 1.
 - `g (f g)^3` fits the steps `f g` and `g f` three times each. The smallest seed settles it.
 - Two calls of one function always have a stride. So `f` on `X[5]` and then on `X[0]` to `X[7]` gives a chain of two and one
   of seven. The most steps first would give the eight. This is the cost of the seed first.
@@ -1891,10 +1712,9 @@ theorem beside it.
 
 ### With types
 
-The owner on this model: "Yes, this model makes sense to me". Numbers are exact, and a type is a set of numbers with a
-way to bring any number into it (`Core/HashTyped`). Each part ends with what to build, what to refuse, and the test that
-catches a wrong build. A refusal has a name and is counted. "Tried" means computed with numpy or a short script, and not
-proved.
+Numbers are exact, and a type is a set of numbers with a way to bring any number into it (`Core/HashTyped`). Each part
+ends with what to build, what to refuse, and the test that catches a wrong build. A refusal has a name and is counted.
+"Tried" means computed with numpy or a short script, and not proved.
 
 - **A conversion** takes the exact number of a value and brings it into another type. It does nothing to a number that
   the type has (`Numbers`). Three things follow, and none is a law of its own (`facts`): a conversion to the type a
@@ -1940,7 +1760,6 @@ each sum is rounded, and `1 + (e + e)` is not. If both are true and a sum has no
 - Between types, and for literals: nothing overflows, so a large number that is brought to `f16` is finite in the hash
   and an infinity on the card. A computed value is finite, so `0 * x` and `0 / y` are 0. A zero has no sign. A function
   of a literal is what the compiler computes.
-- The price at `f16`: 4,096 ones added one after the other give 2,048, and by halves 4,096 (tried).
 
 **Whole numbers** need no hash of their own. A run computes them on actual numbers, in the width of their type: see
 "With a loaded whole number". So the table above says only which of them a float type has. The numbers of a run have to
@@ -2091,20 +1910,8 @@ A row of scores that are all `-inf`, through `x - max`, `exp` and the sum (tried
 A quotient by that sum is `0 / 0`. The card gives no number, with any start, and the law `0 / y = 0` gives 0. So a
 runner refuses a quotient by a literal 0.
 
-**What changes on `main`,** as a step of its own. This text has `-1e30` for the start wherever it describes those files.
-
-- `maximumStart` in the opset gets the new number. The statements that name it stay as they are written, and are checked
-  again: those of `Core/Hash`, `Core/HashLimits` and the examples.
-- `Core/HashExamples` stops seeing the start: the numbers of its hash go up to 8.5e37, and all are then above it. It
-  needs larger ones, or the law below.
-- With the law that the start drops beside a loaded value, two checks turn round: `maskedRows` is then
-  `maskedRowsApart id`, and `maximumOfTwo` is the plain maximum of two. So does the last entry of `lack` in
-  `Core/HashExamples`.
-- A mask that is spelled `-1e30` in a maximum is no longer the shorter range, as it is no longer the start. One by
-  `-inf` is.
-- In the compiler: the one constant beside the table of operations, which has no type today, and the tests that hold it.
-  These are the unit test of the table, the kernels of the random check that start from it, the form
-  `maximum_of_one_live_cell`, and the Python tests that spell `-1e30` as a start.
+**The proofs still start from `-1e30`,** and this text has that number wherever it describes them. `maximumStart` in the
+opset changes together with the one constant of the compiler, as a step of its own.
 
 ### Other operations
 
@@ -2120,9 +1927,8 @@ each:
   out to be a literal it has to be the value of the plain load of that cell. Only for a buffer that the kernel does not
   store.
 
-**A minimum is a maximum through a minus.** The owner was asked "Do you take the minimum as the maximum through a
-minus?" and said "Yes". `min(x, y)` is `-max(-x, -y)`. A minus never rounds, so this is exact, and it needs no table and
-no law of its own. `least_laws` has what follows for float types:
+**A minimum is a maximum through a minus.** `min(x, y)` is `-max(-x, -y)`. A minus never rounds, so this is exact, and
+it needs no table and no law of its own. `least_laws` has what follows for float types:
 
 - The operands have no order, a minimum inside a minimum is flat since the two minuses cancel, an operand twice is there
   once, and of two literals it is the lesser. `-min(-x, -y)` is `max(x, y)`.
@@ -2139,9 +1945,6 @@ Not a law: `max(x, min(x, y))` is `x`. *Test:* `min(x, y)`, `min(y, x)` and `-ma
 **One value now has two writings,** and the writer has to pick one. It takes the one with the fewest minus signs: see
 "Decisions". They do not always decide: `max(-x, -y, z)` and `-min(x, y, -z)` have two each. A count is not wrong here.
 There are only two writings of one value, and no name is read, so "the fewest, and at a tie the maximum" is one answer.
-The pick that was not taken reads no count: *write a maximum, unless every place that reads the value alone has a
-negative number before it. Then write the minimum there.* A place that has it as one factor of several reads it as the
-maximum.
 
 **A product over a loop** is the product there is, with a factor for each trip, and starts at the literal 1 (`trips`).
 The trips have no order, and a product of products is flat.
@@ -2176,31 +1979,19 @@ inputs and under the outputs, and `Kernel.run` runs it as it is. `WellFormed` as
 not cover such a kernel yet. The three main statements are untouched. What comes out here is a table as they have it,
 with no link left in it.
 
-**How it is stated** (`Core/HashLoads`).
+**How a program does it** (`Core/HashLoads`).
 
-1. *Marks.* The kernel is run in its order on indices alone. Each load of a cell whose store ran ahead is marked
-   (`marks`). `turns_run` ties this run to `Kernel.run`.
-2. *Links.* The laws come first, so a load that they cancel is none. Then every load of a stored cell becomes a link
-   to that cell. A cell on a cycle, or one that leads to a cycle (`Endless`), keeps only the links that are marked
+1. *Marks.* Run the kernel in its order on indices alone. Mark each load of a cell whose store ran ahead (`marks`).
+2. *Links.* The laws come first, so a load that they cancel is none. Then every load of a stored cell becomes a link to
+   that cell. A cell on a cycle, or one that leads to a cycle (`Endless`), keeps only the links that are marked
    (`link`).
-3. *Terms.* The links are written out (`through`), and the cells with their terms are the table (`written`).
+3. *Terms.* Write the links out (`through`), or ask for the hash of a stored cell where a link is met. The two are one
+   (`demand`). So a cell is hashed once, and no store has to be put ahead of its loads.
 
-**What is proved.**
-
-- **The rule is legal** (`demand`). With these cells read by their marks no cycle is left, and each cell has its term.
-  A link between cells that are on one cycle goes back in the order of the kernel, and a cycle of links would have
-  only such links. The theorem asks for the cells on a cycle and allows more. With all of them it is "in order".
-- **Evaluation on demand is right** (`demand`). A hash that asks for the hash of a stored cell where it meets a link
-  gives the hash of the written-out term. So a cell is hashed once, no store has to be put ahead of its loads, and
-  nothing is run again until it settles.
-- **Once the marks are there, no order is left** (`one_table`). Two kernels whose cells have equal terms, a mark being
-  part of its load, have one table, in whatever order their statements and trips stand. It holds whatever cells are
-  read by their marks, so the wide rule needed nothing new. So `shrunk_same` and all else that is proved of a table
-  holds for them.
-- **A value loaded back or passed on** (`passed_on`). The same cells are read in order in both. The reason: these
-  cells are the largest set in which each loads another of the set. Where `e` loads `d`, and `d` is in the set, `d`
-  loads a third one. With the term of `d` in its place, `e` loads that one itself. That the tables are then one is
-  argued: a load that is passed on keeps its mark. An example runs it.
+No cycle is left with these marks: a link between cells of one cycle goes back in the order of the kernel, and a cycle
+of links would have only such links. **Once the marks are there, no order is left** (`one_table`), so all that is proved
+of a table holds for these kernels. A value loaded back and the same value passed on read the same cells in order
+(`passed_on`).
 
 | Kernel | Under the rule |
 | --- | --- |
@@ -2232,9 +2023,8 @@ mark on the way is more than one loop then. In the state above that is the first
 
 - *The cell is computed on demand,* with all that it needs. **This keeps `shrunk_same`,** since the fingerprint is
   still one of the table (`one_table`).
-- *The load gets a value that belongs to its buffer and cell.* This does not keep it. `O = S[8]` loaded back and the
-  same value passed on have one table and get two fingerprints. The spelling decides which loads are there. It would be
-  right only where the links are those of one form, read from the table (`read_same`).
+- *The load gets a value that belongs to its buffer and cell.* This does not keep it: `O = S[8]` loaded back and the
+  same value passed on have one table and get two fingerprints.
 
 On demand, the sum of `P[i] = exp(X[i])` asks for the kept cells of `P` alone. A state is another matter: its steps have
 no loop in the table, so the last one needs every step. A state gets short only by its form (see "Copies that walk are
@@ -2244,15 +2034,6 @@ one loop").
 are two values of one buffer: the walk compares which of the two is read as text, and matches the buffer. With links
 left as loads it would miss that a value passed on is the value loaded back.
 
-**Which cells and trips are kept** does not matter to `shrunk_same`. It holds for any choice of cells that reads the
-table, and for any pick of trips that is a function of the nested form. `kept_operands` holds for any pick that keeps
-the order, and `loops_only` for any pick that both kernels have. `two_trips` alone asks for something: the first two
-trips of each loop have to be among those kept. More trips do no harm.
-
-**Why not the narrow rule.** It read in order only the cells on a cycle. Take `E = A; A = C + X; C = 2 * A`. `A` is on
-a cycle, so `E` is the old `A`. With the value of `A` passed on to `C`, only `C` is on a cycle, and `E` is the new
-`A`. So one computation had two tables.
-
 **Not covered: loads that cancel only after a value is passed on.** In `A = C + X; E = A; C = A - E` each cell is read
 in order, and in `A = C + X; C = A - A` none is, so they are two kernels. The graph that can be built before the run
 is not the dependence after the laws.
@@ -2261,10 +2042,6 @@ is not the dependence after the laws.
 because a value is loaded before it is stored, and it is tested on every example. A store at a loaded index, a cell
 stored by two trips, and two stores that may fill one cell stay outside the theory. None of the 4,752 different loop
 bodies in the golden files loads a buffer that it stores.
-
-*What "in order" would have been.* Every load reads what its cell holds at that moment. The order of the kernel is
-then in the meaning wherever a load stands ahead of the store of its cell. So the reader nest written ahead would be
-another kernel, and so would the state turned round.
 
 ### Which buffers are in the key
 
@@ -2334,12 +2111,8 @@ branches settled. The proof has nothing else to ask.
   with `A` marked. A value that is found again by its hash is found by all components.
 
 **No shortcut from how the body is written.** A pass from the stores down that hashes what stands around each load gives
-`X + 2 * X` and `3 * X` two labels, and so it does for two groupings of one sum. The version that follows the laws is a
-derivative: run the kernel once, and go back once for how the fingerprint changes with each seed. There the two
-occurrences of `X` add up to 3. *Argued, for sums and products with polynomial scrambles.* A maximum has none. By its
-laws both operands of `max(x, x)` would count a half. Then the first of three counts a quarter in `max(max(x, x), x)`
-and a half in `max(x, max(x, x))`. A sum that cancels to a literal and a test have none either. So it is no method for
-all kernels.
+`X + 2 * X` and `3 * X` two labels, and so it does for two groupings of one sum. A derivative of the fingerprint by each
+seed follows the laws for sums and products, and has no answer for a maximum, a test, or a sum that cancels.
 
 ### The chance that two kernels have one
 
@@ -2372,9 +2145,7 @@ This is where they rest on trust.
 
 - **What Lean proves.** That the answer to the check is the answer to the question. For comparisons of two coordinates
   and a number it also proves the procedure itself (`Difference`).
-- **What it does not.** That the procedure of the normalizer answers rightly. 43 formulas that answered one question
-  each without it (whether two triangles meet, whether a range is ever empty, whether two weights keep trips apart) are
-  no longer here. In place of each stands "the decision procedure answers this".
+- **What it does not.** That the procedure of the normalizer answers rightly.
 - **What is missing.** No test holds the procedure to listed values yet. It should: small sets, each question answered
   by the procedure and by listing the points.
 
@@ -2395,10 +2166,8 @@ another clamp, a clamp of a quotient or a remainder, and loads that change place
 one-loop form there. The reader lists every trip, so it is for small kernels.
 
 **With a named size.** That a reader for every size gives one form is proved, and when it finds one. Not proved: that
-the readers of a box and of a nest find one for a given kernel, and the check at every size. **That the body a writer
-keeps is right at every size** is proved where every step is right at every size (`steps_right`). "A body that is right
-at every size" lists the steps for which that is not proved. `checked` speaks of one choice of numbers, and a compile
-checks the sizes it picks and a sample of cells.
+the readers of a box and of a nest find one for a given kernel, and the check at every size. For the body that a writer
+keeps, see "A body that is right at every size".
 
 **In a fingerprint of a few trips.** That the loops a normalizer finds are settled, outside the class that `Core/Solve`
 computes. That a clamp with both a least and a greatest has one writing. What the trips that do not run hold. The reader
@@ -2409,9 +2178,8 @@ a multiple: it is linear algebra, and `nest_corners` takes it as given. How a pr
 or solves an end with a `min`. A named size: a run picks its number first.
 
 **In the walk.** That kernels which are the same by the laws have graphs that are alike, once their loops are in one
-form that reads no name. It was tried and not proved. A kernel with no nested form has no graph here. Its loops can be
-compared as they are written, and then a spelling with other loops is missed. What the graph leaves
-out is in "What a yes covers".
+form that reads no name. A kernel with no nested form has no graph here. Its loops can be compared as they are written,
+and then a spelling with other loops is missed. What the graph leaves out is in "What a yes covers".
 
 **In a choice that is compared or written.** A reader from a kernel with tests to a graph. That the laws done in a
 settled arm give one text: `written` takes them as a step from outside. That the tests of a value and their order are
@@ -2478,18 +2246,15 @@ are whole-number sums: a quotient, as from the guard `2 * j <= i`, is no such en
 the trips are given in, so it does not find a triangle in another direction.
 
 **In sharing.** A load of a stored cell can forbid a sharing or force one, and then the largest sharing need not be the
-only one. The level rule picks one that is legal, and not always the largest: a nest that could share only with a later
-one stays early, and shares with none. It takes the order of the loops in a nest as given. The order of the axes reads
-no load of a stored cell, so a load that forbids sharing can make it share less than another order would. In `S[i, j] =
-X[i, j]`, `T[i, j] = S[3 - i, j]` the loop `i` stands outside and forbids, and with `j` outside the two would share it.
-What ties two coordinates is given there; `AxisTies` derives it from the table. That every nest can be written in the
-order is given: a range that reads another loop may have to be turned.
+only one. The order of the axes reads no load of a stored cell, so a load that forbids sharing can make it share less
+than another order would. In `S[i, j] = X[i, j]`, `T[i, j] = S[3 - i, j]` the loop `i` stands outside and forbids, and
+with `j` outside the two would share it. What ties two coordinates is given there; `AxisTies` derives it from the table.
+That every nest can be written in the order is given: a range that reads another loop may have to be turned.
 
-The level rule can share less than is legal, and the pick has the fewest loops of all. How often the two differ on real
-kernels is not counted here. How long the exact search takes is not bounded: `n!` orders for each nest, times the ways
-to share. It counts the loops as they are written, and not how often they run. The ends of a loop inside others, and the
-trips that a load compares, are given for each order and not derived. No reader finds the pick. The program of the
-examples tries every order, so it is for a few small nests.
+How long the exact search takes is not bounded: `n!` orders for each nest, times the ways to share. It counts the loops
+as they are written, and not how often they run. The ends of a loop inside others, and the trips that a load compares,
+are given for each order and not derived. No reader finds the pick. The program of the examples tries every order, so it
+is for a few small nests.
 
 **In what is forced.** The nests, their axes and the compared trips are given to `Forced`, and that they are those of
 the table is not proved. `AxisTies` speaks of the axes only. `May` is sound and can be too generous: then a group cannot
