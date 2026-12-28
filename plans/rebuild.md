@@ -314,6 +314,16 @@ log, the wide rule, the loop tree always exact over every legal order.
   leave the class and are refused as written, a clamp in an index, a triangle with its loops the other way, flat
   indices before digits.
 
+**Relayed after the four, and waiting for his word here:**
+
+- **The writer's fixed pick: "By fingerprint. One rule for every set; the hash's constants are frozen as part of the
+  body format".** Wherever the writer meets a set, the statements of one level, sibling loops, the operands of a
+  sum, a product or a maximum, it writes the members in the order of their fingerprints under the labels of the
+  key. So the constants of the hash and the way it combines are part of the body format: fixed numbers in the
+  source under the format's version, never drawn at start-up. A change of either moves every body's text and every
+  exact key, which is a restamp. The order comes from a fingerprint taken before the order is applied, and the check
+  of the written body uses other numbers.
+
 **Reported by the proofs session, drafts it had not yet rebuilt:**
 
 - **Which numbers a run picks for a named size** (#1788): one fixed list for all kernels, never read off the
