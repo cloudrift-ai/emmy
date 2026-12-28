@@ -10,8 +10,8 @@ rev = "v4.37.1"
 
 [[lean_lib]]
 name = "NormalForm"
-# `Core/OpsFile` compares them with what Lean writes, so a change to one builds again.
-needs = ["ops", "choices"]
+# `Core/OpsFile` and `Core/SizesFile` compare them with what Lean has, so a change to one builds again.
+needs = ["ops", "choices", "sizes"]
 
 [[input_file]]
 name = "ops"
@@ -21,6 +21,11 @@ text = true
 [[input_file]]
 name = "choices"
 path = "choices.json"
+text = true
+
+[[input_file]]
+name = "sizes"
+path = "sizes.json"
 text = true
 
 # Reads a kernel and prints its table: `lake build check`, then `.lake/build/bin/check < kernel.json`.

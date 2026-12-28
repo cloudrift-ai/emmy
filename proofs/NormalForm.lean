@@ -28,6 +28,7 @@ import NormalForm.Core.NestedExamples
 import NormalForm.Core.NestedFinds
 import NormalForm.Core.OneSize
 import NormalForm.Core.Ops
+import NormalForm.Core.OpsCases
 import NormalForm.Core.OpsExamples
 import NormalForm.Core.OpsFile
 import NormalForm.Core.OpsJson
@@ -43,6 +44,8 @@ import NormalForm.Core.RepeatsExamples
 import NormalForm.Core.RightSteps
 import NormalForm.Core.Roll
 import NormalForm.Core.RollExamples
+import NormalForm.Core.SizeRuns
+import NormalForm.Core.SizesFile
 import NormalForm.Core.Solve
 import NormalForm.Core.Steps
 import NormalForm.Core.Ties
