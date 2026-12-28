@@ -373,6 +373,20 @@ loops of a sum"):**
   digits by a named size are refused by name. Which check of a written body runs where is not decided: it is to be
   one switch in one place, and what every trip costs on the worst kernels is to be reported.
 
+- **The check of a written body: "Measure first. The solver session times both in Rust on the worst kernels before
+  you choose".** The check compares stored cells, not trips, since the kernel as it came and the written body do
+  not have the same loops: pick stored cells, compute each on demand with a memo in both bodies at the real sizes,
+  with numbers of its own. To time on the kernels of the RTX 5090 golden, once the run on demand is there: 8 and 32
+  cells chosen from the key, and every cell; for each the median, the 95th percentile, the worst ten kernels by
+  name, and the sum over the golden.
+- **A sum and its multiple as one value** (#1792, draft): the name holds the sum with the multiple 1 at its first
+  operand by the buffer numbers. It costs: a multiple of a load loses its name, `3 * x + y` and `6 * x + 2 * y` share
+  `x + y / 3`, and a loop can split.
+- **Two findings on sums in the writer as proved, being put to the owner:** a loop that two sums share runs twice;
+  and `A[i] - mean(A)` gets no nest, since `A[i]` merges with a trip of the loop. Checked here: the reader of this
+  branch reads the loop of the mean in both spellings tried (`c0 in 0..8`) and the two have one fingerprint, since
+  it reads a sum's loops off the body as written and not off a flat table.
+
 **Reported by the proofs session, drafts it had not yet rebuilt:**
 
 - **A correction to the fixed pick by fingerprint** (#1790): two members with one fingerprint under the key's labels
