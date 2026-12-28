@@ -394,7 +394,7 @@ def _room_in_cgroup(root: Path = Path("/sys/fs/cgroup"), membership: Path = Path
 #: its ``S_*`` stamps — named by the ``__dict__`` entries that memoize them on the kernel. ``TileOp.__getstate__``
 #: pickles stored fields only, so a worker sends them back beside the arm and the parent puts them where the
 #: kernel's own computation would.
-_PIECE_FACTS = ("loop_body", "_typed_identity_exact", "_stamps")
+_PIECE_FACTS = ("loop_body", "_typed_identity", "_stamps")
 
 
 def _piece_facts(built: object, identities: bool) -> dict[str, dict]:

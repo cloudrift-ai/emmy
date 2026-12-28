@@ -100,10 +100,10 @@ class LoopOp(BodyOp):
         held = {f.name: getattr(self, f.name) for f in fields(self)}
         return WrittenOut(**{**held, "body": loops_in_their_digits(written_out(self.body))})
 
-    def _body_identity(self, *, structural: bool = True, typed: bool = False):
+    def _body_identity(self, *, typed: bool = False):
         """Override :meth:`Op._body_identity`: a kernel's identity is of what it computes, its body written out.
         What stays a subroutine says nothing of that."""
-        return written_out(self.body).identity(structural=structural, types=buffer_types(self, self.body) if typed else None)
+        return written_out(self.body).identity(types=buffer_types(self, self.body) if typed else None)
 
     def rename_buffers(self, rename: dict[str, str]) -> LoopOp:
         """Return this canonical LoopOp with only external buffer names changed.

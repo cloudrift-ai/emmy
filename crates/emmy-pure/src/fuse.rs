@@ -118,8 +118,8 @@ struct Fusing<'a> {
 }
 
 impl Fusing<'_> {
-    /// Two terms compared as values under their actual coordinate scopes, whatever order a lift takes its coordinates
-    /// in and whatever the axes its operands bind are called.
+    /// Two terms compared as values under their actual coordinate scopes, by their exact keys, whatever the axes
+    /// their operands bind are called.
     fn alike(&self, x: &Fold, y: &Fold) -> Result<bool> {
         let (old, new) = (self.this.axis(), self.pivot.axis());
         let x = match (old, new) {
@@ -131,7 +131,7 @@ impl Fusing<'_> {
         };
         let identity = |term: &Fold| {
             let body = term.lower(None, &[], self.scope.axes, self.scope.extents)?;
-            canonicalize_identity(&body, false, None)
+            canonicalize_identity(&body, None)
         };
         Ok(identity(&x)? == identity(y)?)
     }

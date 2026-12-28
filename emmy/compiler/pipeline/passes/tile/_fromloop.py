@@ -1176,7 +1176,7 @@ def state_port(tile: TileOp, buffer: str, node: str) -> str:
     """The port the node ``node`` keeps ``buffer``, one of the buffers of ``tile``'s own (``TileOp.own_buffers``), in:
     named after the node, the kernel and the buffer. A piece a fragment puts at a node can hold the same state as the
     kernel it replaces there, and the two ports are both in the graph while the fragment is spliced in."""
-    return f"{node}_{digest(tile.identity_key(structural=False) or '')[:10]}__{buffer}"
+    return f"{node}_{digest(tile.identity_key() or '')[:10]}__{buffer}"
 
 
 def node_ports(tile: TileOp) -> tuple[str, ...]:

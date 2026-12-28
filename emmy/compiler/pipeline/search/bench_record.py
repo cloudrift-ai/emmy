@@ -129,7 +129,7 @@ def kernel_key(cuda_op) -> tuple | None:
     bound its symbolic dims to (its knobs are the other half). ``None`` for a kernel no tile stands
     behind, which is no kernel the tune DB can name."""
     tile = kernel_tile(cuda_op)
-    identity = tile.identity_key(structural=False, with_io=True) if tile is not None else None
+    identity = tile.identity_key(with_io=True) if tile is not None else None
     return None if identity is None else (tile, identity, kernel_bindings(tile))
 
 
@@ -137,7 +137,7 @@ def kernel_row(tile) -> KernelDef:
     """The ``kernel`` row of a tile kernel: its wire and whether the wire is the body it was formed from, keyed by
     the tile's own exact identity — which lifting the wire again computes too (``KernelDef.exact_identity``)."""
     row = KernelDef(loop_ir=kernel_wire(tile), formed=formed_from(tile) is not None)
-    return row.keyed(tile.identity_key(structural=False, with_io=True))
+    return row.keyed(tile.identity_key(with_io=True))
 
 
 def persist_kernel_perf(

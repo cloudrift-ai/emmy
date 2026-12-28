@@ -31,6 +31,42 @@ with a count for each stretch and a mark for each summand, is the way back for t
 Two groups share a key and both are right joins: one f16 matmul over differently named sizes (24, 962, 1615), and
 one f16 linear written two ways (748, 1614). The three rotary kernels that were joined wrongly are refused.
 
+## The cleanup of the crate (2026-12-28)
+
+The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
+Solver Fixes is responsible for implementation. Send it information on code cuts and cleanup. Let it do this
+cleanup after finishing current iteration." Its report is `plans/emmy-ir-against-theory.md` on the branch
+`claude/ir-against-theory-e67024`; parts A to D of its list are done here.
+
+**Cut, about 1,900 lines with no caller outside their own tests:** the loop tree and its ties
+(`normalize/levels.rs`); what gets a name (`normalize/names.rs`); the nests of stores with their rows and kinds
+(`normalize/stores.rs` from 908 lines to 506, which keeps the solving of an index and its check on the way back);
+the six bindings that read them; the typed branch of the ordering constraints with its two helpers, which every
+caller passed no types to. Three red tests of planned steps went with their files: the nests of a store read off
+its cells, parts in a row as one nest, and values a number apart as one name. The crate has 194 tests green and
+6 red, each of a planned step.
+
+**The clustered identity is out** (item 2 of "Order of work"): the `structural` argument of `identity_key`, of a
+body's identity and of its key, in 108 calls of 44 files; the `cluster` argument of `canonicalize_identity` in the
+crate and its binding; the second cached identity of an op. A fork's own `structural` flag is another thing and
+stays.
+
+**Mended beside the cuts:** the roll takes the first run in the order of the input, starting on a subroutine that
+is no link, where it took the longest by an order of names that two subroutines of one name did not settle. The
+comments that described the old design are rewritten.
+
+**Kept though listed, with the reason:** the dependency sort and the names apart, which a live test of the replay
+reads; the stub of the one spelling of expressions, whose red test waits for the pass over the table of ops; the
+`rounds` column of the table of ops, which that pass is to read; the table of compute-unit clusters with
+`cluster_representative`, which `plans/clean-slate.md` keeps for a clustered fingerprint (it has no caller).
+
+**Waiting, not part of this cleanup:** the old value numbering, about 2,150 lines, goes with the walk (the owner,
+relayed: "Yes, lambdas are told by a fingerprint too", and "Wait for the walk"); the two lists of texts with
+their ratchet wait for his word here.
+
+**Checked:** on the 17,694 tests that the run before and the run after the first cut both finished, 1,237 were
+red before and 1,234 after, none newly red.
+
 ## The design, in four lines
 
 1. Bring every nest of a kernel to one structure.
@@ -929,9 +965,19 @@ term of up to three loads of a buffer; nothing else. Built from its refusal:
 - more than three loads of one buffer at the trip are refused; so is a fold whose term combines two loads of one
   buffer the way the fold combines its trips (a sum in a sum, a product in a product, a maximum in a maximum).
 
-Not built of that note: cutting a range at its tests into stretches, each with its own count; a mark for each
-summand of a fold; a limit on the number of stretches; a test that reads two loop variables (refused today with
-every test of a trip).
+**Then built: the range cut at the tests of its trip** (the note's "build it, with five changes"). Everything on
+the trip that is no sum is a test: a comparison, a minimum or a maximum, a choice, a quotient, a remainder, an
+inner range that may be empty, in an index too. The range is cut where a test changes its answer. Each test is of
+a whole-number sum of the trip, so its answer changes one way along the range and the cuts are found by halving,
+with no run of every trip; a test of what another test cuts is refused for that reason. A stretch of up to eight
+trips runs whole. A longer one keeps two trips at each end, and what the loop folds over it is folded from
+nothing, marked with its own count, and folded into the total, so a loop and the same loop turned, or written as
+two loops, are one kernel. A range cut into more than 64 stretches is refused, and so is a test that reads the
+trip and another loop that takes kept trips; a loop around that runs every trip is one number at a time, and its
+test cuts the inner range afresh at each trip.
+
+Not built of that note: a mark for each summand of a fold (a sum of two loads of one buffer inside a sum is
+refused instead); the net of two more trips inside a long stretch; a test inside a subroutine called at the trip.
 
 ### A named size, built
 

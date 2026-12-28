@@ -42,14 +42,16 @@ fn plain(sub: &Subroutine) -> bool {
 
 /// The subroutines `body` reaches through calls, each once, and for each the plain subroutines its own statements
 /// call. `None` for one whose statements read a recurrence.
-type Called = HashMap<usize, (Arc<Subroutine>, Option<Vec<Arc<Subroutine>>>)>;
+type Called = HashMap<usize, (Arc<Subroutine>, Option<Vec<Arc<Subroutine>>>, usize)>;
 
 fn reached(body: &Body, found: &mut Called) {
     fn met(sub: &Arc<Subroutine>, found: &mut Called) {
         if found.contains_key(&key(sub)) {
             return;
         }
-        found.insert(key(sub), (sub.clone(), calls_of(&sub.body)));
+        // Each with its place in the order they are met in, which is the order of the input.
+        let place = found.len();
+        found.insert(key(sub), (sub.clone(), calls_of(&sub.body), place));
         reached(&sub.body, found);
         if let Some(seed) = sub.seed.as_ref().and_then(Seed::value) {
             met(seed, found);
@@ -287,7 +289,7 @@ fn reach(
     let mut all = HashSet::new();
     for called in found
         .get(&key(sub))
-        .and_then(|(_, called)| called.as_ref())
+        .and_then(|(_, called, _)| called.as_ref())
         .into_iter()
         .flatten()
     {
@@ -321,7 +323,7 @@ fn state_before(
                 .all(|(ours, theirs)| ours.extent == theirs.extent)
     };
     let mut states: Vec<(usize, &Arc<Subroutine>)> = (all.iter())
-        .filter_map(|at| found.get(at).map(|(other, _)| other))
+        .filter_map(|at| found.get(at).map(|(other, _, _)| other))
         .filter(|other| alike(other))
         .map(|other| (reach(other, found, known).len(), other))
         .collect();
@@ -335,7 +337,7 @@ fn state_before(
             let between = |at: &usize| *at != key(state) && !older.contains(at);
             std::iter::once(&key(sub))
                 .chain(all.iter().filter(|at| between(at)))
-                .all(|at| match found.get(at).map(|(_, called)| called) {
+                .all(|at| match found.get(at).map(|(_, called, _)| called) {
                     Some(Some(called)) => called.iter().all(|next| !older.contains(&key(next))),
                     _ => false,
                 })
@@ -343,26 +345,35 @@ fn state_before(
         .cloned()
 }
 
-/// The longest run of two links or more in `body`, the first of them where several are as long.
-fn longest(body: &Body) -> Option<Run> {
+/// The first run of two links or more in `body`, in the order its subroutines are met in. A run starts on a
+/// subroutine that is no link itself, so it is as long as its chain; which of two chains is rolled first is no
+/// property of either, and the first found is taken.
+fn first_run(body: &Body) -> Option<Run> {
     let mut found = Called::new();
     reached(body, &mut found);
     let mut known = HashMap::new();
-    let mut subs: Vec<Arc<Subroutine>> = found.values().map(|(sub, _)| sub.clone()).collect();
-    subs.sort_by_key(|sub| sub.name);
+    let mut subs: Vec<(usize, Arc<Subroutine>)> = (found.values())
+        .map(|(sub, _, place)| (*place, sub.clone()))
+        .collect();
+    subs.sort_by_key(|(place, _)| *place);
+    let subs: Vec<Arc<Subroutine>> = subs.into_iter().map(|(_, sub)| sub).collect();
     // The links that stand on each state.
     let mut after: HashMap<usize, Vec<Arc<Subroutine>>> = HashMap::new();
+    let mut links_of_a_chain: HashSet<usize> = HashSet::new();
     for sub in &subs {
         if let Some(state) = state_before(sub, &found, &mut known) {
             after.entry(key(&state)).or_default().push(sub.clone());
+            links_of_a_chain.insert(key(sub));
         }
     }
-    let mut best: Option<(usize, Run)> = None;
     let mut cells: HashMap<usize, bool> = HashMap::new();
     // A link written out, with what tells it from another: made once, and for a link of a chain alone. A candidate
     // that is no link of a chain is never written out, and its state may be far.
     let mut read: HashMap<usize, Option<(Body, Shape)>> = HashMap::new();
     for start in &subs {
+        if links_of_a_chain.contains(&key(start)) {
+            continue;
+        }
         // The links from `start` on, each the one link that stands on the one before it.
         let mut chain: Vec<Arc<Subroutine>> = Vec::new();
         let mut held = start;
@@ -429,7 +440,7 @@ fn longest(body: &Body) -> Option<Run> {
                 upto = (from..upto).find(|at| !within(*at)).unwrap_or(upto);
             }
             let count = upto - from;
-            if count >= 2 && best.as_ref().is_none_or(|(held, _)| count > *held) {
+            if count >= 2 {
                 let seed = match from {
                     0 => start.clone(),
                     _ => links[from - 1].0.clone(),
@@ -440,21 +451,18 @@ fn longest(body: &Body) -> Option<Run> {
                         .iter()
                         .map(|(link, _)| link.clone())
                         .collect();
-                    best = Some((
-                        count,
-                        Run {
-                            seed,
-                            links,
-                            step,
-                            stepped,
-                        },
-                    ));
+                    return Some(Run {
+                        seed,
+                        links,
+                        step,
+                        stepped,
+                    });
                 }
             }
             from = upto.max(from + 1);
         }
     }
-    best.map(|(_, run)| run)
+    None
 }
 
 /// The step of a run of `count` links that starts at `first`: the name of its coordinate, and `written` with each
@@ -574,7 +582,7 @@ pub(super) fn chains_rolled(body: &Body) -> Result<Body> {
     let mut held = body.clone();
     // Each turn takes one chain away, and a kernel reaches only so many subroutines.
     for turn in 0..64 {
-        let Some(run) = longest(&held) else {
+        let Some(run) = first_run(&held) else {
             break;
         };
         let first = &run.links[0];

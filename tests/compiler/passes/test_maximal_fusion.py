@@ -597,7 +597,7 @@ def test_the_kernel_set_does_not_depend_on_the_order_the_producers_are_visited_i
 
     def kernels(graph) -> list[str]:
         fused = Pipeline.build(LOOP_PASSES).run(graph)
-        return sorted(node.op.body.structural_key(structural=False) for node in fused.nodes.values() if isinstance(node.op, LoopOp))
+        return sorted(node.op.body.structural_key() for node in fused.nodes.values() if isinstance(node.op, LoopOp))
 
     graph, _, _ = graph_from_code(code)
     renamed, _, _ = graph_from_code(code)

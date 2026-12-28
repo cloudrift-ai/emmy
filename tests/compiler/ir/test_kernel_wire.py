@@ -54,7 +54,7 @@ def _stamps(tile) -> dict[str, float]:
 
 
 def _identities(op) -> tuple[str, str]:
-    return op.identity_key(structural=False, with_io=True), op.identity_key(with_io=True)
+    return op.identity_key(with_io=True), op.identity_key(with_io=True)
 
 
 @pytest.mark.parametrize("case_path", CASES)

@@ -31,14 +31,11 @@ pub struct Identified {
 }
 
 /// The identity of `body`. `colors` types each external buffer, so two bodies over buffers of other types have two
-/// keys. The clustered identity, `cluster`, is dropped, and its argument stays until every caller is rid of it.
+/// keys.
 pub fn canonicalize_identity(
     body: &Body,
-    cluster: bool,
     colors: Option<&HashMap<Name, String>>,
 ) -> Result<Identified> {
-    // The clustered identity is dropped: where it is still asked, the key answers.
-    let _ = cluster;
     let mut names: HashSet<Name> = HashSet::new();
     let mut external: HashSet<Name> = HashSet::new();
     named(body, &mut names, &mut external);
@@ -218,7 +215,7 @@ mod tests {
     }
 
     fn of(text: &str) -> Identified {
-        canonicalize_identity(&parse_body(text).unwrap(), false, None).unwrap()
+        canonicalize_identity(&parse_body(text).unwrap(), None).unwrap()
     }
 
     fn key(text: &str) -> String {
@@ -279,7 +276,7 @@ mod tests {
             let colors: HashMap<Name, String> = [("A", a), ("B", b), ("O", "f32")]
                 .map(|(buffer, color)| (Name::new(buffer), color.to_string()))
                 .into();
-            canonicalize_identity(&parse_body(text).unwrap(), false, Some(&colors))
+            canonicalize_identity(&parse_body(text).unwrap(), Some(&colors))
                 .unwrap()
                 .key
         };

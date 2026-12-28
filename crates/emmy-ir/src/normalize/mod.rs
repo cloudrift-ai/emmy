@@ -1,12 +1,13 @@
-//! The normal form of a Loop IR kernel, and the readings of a kernel that share its first steps.
+//! The body a Loop IR kernel is written as.
 //!
-//! The normal form is not finished: the rounds that rewrote a body until nothing changed are gone, and the writer
-//! that replaces them is built a step at a time. A line of readers takes the kernel's meaning, each store with its
-//! cells and its value, to a description, and the body is written once from that. Until it is, each entry point the
-//! callers read answers with the kernel as it came ([`plain`]), and what is not built answers `Error::NotBuilt`.
-//! The first readers of the line are here: the nests of the stores ([`nests_of_stores`]),
-//! the names of the values ([`names_of_values`]), the shared loops ([`loops_of_stores`]) and what a step does with its
-//! state ([`state_step`]).
+//! No particular body is owed for a kernel: its identity is its fingerprint ([`crate::fingerprint`]), and two
+//! spellings of one computation may be written as two bodies. The writer owes that its body computes what the
+//! kernel computes, that it is a function of its input, and that every load stands behind the store of its cell.
+//! Its steps are ones it may take, each right by itself ([`plain`]): a chain of copies rolled into one recurrence,
+//! calls written out, a loop of one trip written as that trip, expressions simplified, stores placed ahead of the
+//! loads of their cells and a loop turned where a load stands ahead of its store. What is not built answers
+//! `Error::NotBuilt`. Beside it are the readers of a state's step ([`state_step`]) and of the loops of a store
+//! ([`loops_read`]).
 
 use std::sync::Arc;
 
@@ -60,16 +61,11 @@ pub fn inner_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> SimplifyCtx {
         .fold(ctx.clone(), |inner, axis| extend_simplify_ctx(&inner, axis))
 }
 
-/// The normal form of `body`: the kernel as it came, written out ([`plain`]). Every plain value is computed where it
-/// is read and every expression simplified; a recurrence's call stays. Of the writer only the steps that keep
-/// every cell and its value are in it: no loops are joined or shared, and no repeated value is named.
+/// The body `body` is written as ([`plain`]): its chains of copies rolled, every plain value computed where it is
+/// read, every expression simplified, and every load behind the store of its cell. A recurrence's call stays. No
+/// loops are joined or shared, and no repeated value is named.
 pub fn normalize_body(body: &Body) -> Result<Body> {
     plain::written_out(body)
-}
-
-/// The normal form of `body`'s operations, its calls as they are.
-pub(crate) fn operations(body: &Body) -> Result<Body> {
-    simplify_body(body)
 }
 
 /// `body` with the values of its steps computed where they are read and what its stores write computed where it is
@@ -152,8 +148,6 @@ pub mod canonical;
 #[cfg(test)]
 mod cases;
 mod definitions;
-mod levels;
-mod names;
 mod once;
 mod plain;
 mod roll;
@@ -167,11 +161,9 @@ pub use canonical::{
     distinct_names, fragment_order, unranked,
 };
 pub use definitions::one_operation_per_definition;
-pub use levels::{loops_of_form, loops_of_stores};
-pub use names::{names_of_values, subroutines_of_form};
 pub use simplify::simplify_body;
 pub use states::{Changed, StateStep, state_step};
-pub use stores::{StoreNest, Stores, loops_read, nests_of_stores};
+pub use stores::loops_read;
 pub use subroutines::{canonical_contents, canonical_subroutine, with_content, with_contents};
 
 #[cfg(test)]
@@ -213,13 +205,13 @@ mod tests {
     fn renamed_bodies_share_an_identity() {
         let a = parse_body("for i in 0..4:\n  x = load p[i]\n  y = exp(x)\n  out[i] = y").unwrap();
         let b = parse_body("for j in 0..4:\n  q = load r[j]\n  w = exp(q)\n  res[j] = w").unwrap();
-        let ia = crate::identity::canonicalize_identity(&a, false, None).unwrap();
-        let ib = crate::identity::canonicalize_identity(&b, false, None).unwrap();
+        let ia = crate::identity::canonicalize_identity(&a, None).unwrap();
+        let ib = crate::identity::canonicalize_identity(&b, None).unwrap();
         assert_eq!(ia.key, ib.key);
         assert_eq!(ia.arguments, vec![Name::from("p"), Name::from("out")]);
         let c = parse_body("for j in 0..4:\n  q = load r[j]\n  w = log(q)\n  res[j] = w").unwrap();
         assert_ne!(
-            crate::identity::canonicalize_identity(&c, false, None)
+            crate::identity::canonicalize_identity(&c, None)
                 .unwrap()
                 .key,
             ia.key

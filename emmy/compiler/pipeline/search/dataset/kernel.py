@@ -53,9 +53,9 @@ class KernelDef(Wire):
 
     @cached_property
     def exact_identity(self) -> str:
-        """The kernel's exact identity (``identity_key(structural=False, with_io=True)``), computed from the wire;
+        """The kernel's exact identity (``identity_key(with_io=True)``), computed from the wire;
         the sizes are no part of it."""
-        return self.op().identity_key(structural=False, with_io=True)
+        return self.op().identity_key(with_io=True)
 
     @property
     def name(self) -> str:

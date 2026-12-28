@@ -94,7 +94,7 @@ def test_a_kernel_is_stored_with_its_subroutines_and_reads_back_as_itself():
     assert back.body == kernel.body and len(definitions(back.body)) == 1
     assert kernel_identity(lifted(back)) == kernel_identity(tile)
     flat = kernel.written_out()
-    assert not definitions(flat.body) and flat.identity_key(structural=False) == kernel.identity_key(structural=False)
+    assert not definitions(flat.body) and flat.identity_key() == kernel.identity_key()
     assert kernel_identity(lifted(flat)) == kernel_identity(tile)
 
 
@@ -238,7 +238,7 @@ def test_the_type_a_load_says_changes_no_seam_and_each_outlined_body_keeps_its_o
         return splice_loops(loops, {("y", "h"): ("h", "h")}, roots=(("y", "y"),))
 
     plain, typed = kernel(""), kernel("f32 ")
-    assert plain.body != typed.body and plain.identity_key(structural=False) == typed.identity_key(structural=False)
+    assert plain.body != typed.body and plain.identity_key() == typed.identity_key()
     first, second = outlined(_tile(plain)), outlined(_tile(typed))
     assert [target.name for target in definitions(first)] == [target.name for target in definitions(second)]
     assert [seam.spelling for seam in cuttable_seams(_tile(plain))] == [seam.spelling for seam in cuttable_seams(_tile(typed))]

@@ -165,8 +165,7 @@ def isolated_program(document: GoldenFile, kernel: Kernel, bindings: Mapping[str
     matches = [
         node.id
         for node in graph.nodes.values()
-        if isinstance(node.op, TileOp)
-        and node.op.with_io(graph, node).identity_key(structural=False, with_io=True) == kernel.exact_identity
+        if isinstance(node.op, TileOp) and node.op.with_io(graph, node).identity_key(with_io=True) == kernel.exact_identity
     ]
     if len(matches) != 1:
         raise ValueError(f"kernel {_label(kernel)} has {len(matches)} exact matches after its recorded route")
@@ -196,7 +195,7 @@ def _replay(
 
     def decide(fp):
         if fp.structural and isinstance(fp.root_op, TileOp):
-            route = by_parent.get(ref_of.get(fp.root_op.identity_key(structural=False, with_io=True)))
+            route = by_parent.get(ref_of.get(fp.root_op.identity_key(with_io=True)))
             if route is not None:
                 arm = spelled_arm(fp, route.arm)
                 if arm is not None:
@@ -207,11 +206,11 @@ def _replay(
         return next(fp.leaves())
 
     def on_routing(parent, arm, pieces, _ids) -> None:
-        route = by_parent.get(ref_of.get(parent.identity_key(structural=False, with_io=True)))
+        route = by_parent.get(ref_of.get(parent.identity_key(with_io=True)))
         if route is None:
             return
         if minted is not None:
-            minted.update((piece.identity_key(structural=False, with_io=True), piece) for piece in pieces)
+            minted.update((piece.identity_key(with_io=True), piece) for piece in pieces)
         kernels = [definition(piece) for piece in pieces]
         same = len(kernels) == len(route.children) and {str(k): str(v) for k, v in arm.items()} == {
             str(k): str(v) for k, v in route.arm.items()
@@ -384,7 +383,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                     (
                         outputs
                         for outputs, tile in lifted.items()
-                        if outputs not in stands.values() and tile.identity_key(structural=False, with_io=True) == identity
+                        if outputs not in stands.values() and tile.identity_key(with_io=True) == identity
                     ),
                     None,
                 )
@@ -400,13 +399,13 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             tile = lifted[outputs]
             stood_for.add(outputs)
             fresh[kernel.ref] = _rekeyed(kernel, definition(tile), report)
-            tiles[tile.identity_key(structural=False, with_io=True)] = tile
+            tiles[tile.identity_key(with_io=True)] = tile
         # A program no stored target stands in takes every fresh kernel; a target the lowering split, the ones that
         # write its outputs. A program holding some of its kernels on purpose (a realization case) keeps just those.
         for outputs, tile in lifted.items():
             if outputs not in stood_for and (not stood_for or outputs & split):
                 unheld.append(definition(tile, traced=index, origins=origins.get(outputs, ()), bindings=dict(bindings)))
-                tiles[tile.identity_key(structural=False, with_io=True)] = tile
+                tiles[tile.identity_key(with_io=True)] = tile
 
     carried = others | {child for route in document.routing if route.parent not in scope for child in route.children}
     routing: list[RoutingRow | None] = list(document.routing)
@@ -1175,4 +1174,4 @@ def _form(kernel: Kernel) -> tuple[tuple[str, bool], ...]:
     formed = [LoopOp.from_wire(attrs, "loop").body for attrs in stored]
     # Both texts are printed now: a body stored in an older spelling of the text form is the same body.
     as_stored = [str(Body.from_wire(attrs["body"])) for attrs in stored]
-    return tuple((body.identity(structural=False).key, str(body) == text) for body, text in zip(formed, as_stored, strict=True))
+    return tuple((body.identity().key, str(body) == text) for body, text in zip(formed, as_stored, strict=True))

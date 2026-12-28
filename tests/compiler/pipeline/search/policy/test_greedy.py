@@ -382,7 +382,7 @@ def test_a_stored_cut_is_priced_from_its_pieces_at_the_fork() -> None:
 
     ctx = Context.from_target((12, 0), gpu_name=GPU_5090)
     point, tile, _fuse, cut = _cut_fork(ctx)
-    parent = tile.identity_key(structural=False, with_io=True)
+    parent = tile.identity_key(with_io=True)
     db = SearchDB()
     for row in (kernel_row(parent), kernel_row("c1"), kernel_row("c2")):
         db.record_kernel(row)
@@ -434,7 +434,7 @@ def test_a_measured_split_is_priced_from_its_pieces_with_no_routing_row() -> Non
 
     def measured(db, op, us: float) -> None:
         db.record_kernel(kernel_row(op))
-        db.record_perf(ctx, op.identity_key(structural=False, with_io=True), bindings={}, knobs={"WORK": "w1x8"}, status="ok", us=us)
+        db.record_perf(ctx, op.identity_key(with_io=True), bindings={}, knobs={"WORK": "w1x8"}, status="ok", us=us)
 
     [fused] = kernels(arm("")).values()
     pieces = kernels(arm("g8k"))
@@ -487,7 +487,7 @@ def test_a_kernel_measured_at_two_sizes_is_ranked_at_the_size_it_compiles_at() -
 
     def measured(op, us: float) -> None:
         db.record_kernel(kernel_row(op))
-        identity = op.identity_key(structural=False, with_io=True)
+        identity = op.identity_key(with_io=True)
         db.record_perf(ctx, identity, bindings=kernel_bindings(op), knobs={"WORK": "w1x8"}, status="ok", us=us)
 
     db = SearchDB()

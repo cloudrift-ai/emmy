@@ -171,7 +171,7 @@ def seam_token(parent: TileOp, spelling: str) -> str:
     """The token the buffer a decision on ``parent`` at the seam ``spelling`` writes carries: a cut's workspace
     ``<root>__place_<token>_0``, a kept value's ``<root>__kept_<token>``. It is the parent's exact identity and
     the seam's ``PLACE`` key, digested, so the buffers of two decisions in one graph never share a name."""
-    return digest(parent.identity_key(structural=False) or "", spelling)[:10]
+    return digest(parent.identity_key() or "", spelling)[:10]
 
 
 def reduction(target: Subroutine) -> Accum | None:

@@ -2,9 +2,8 @@
 //! one subroutine agree by object wherever they were built, and bound to other buffers it is the canonical one of that
 //! binding (`Subroutine::with_buffers`).
 //!
-//! What made a subroutine canonical is gone: its form, taken from the kernel that stores it, and its name, the hash of
-//! that form's text. A fingerprint of what it computes replaces the name, as it replaces a kernel's identity, and is not
-//! written.
+//! A subroutine is named by the hash of its text as it stands (`canonical_subroutine`). No form is taken of it
+//! first, so two spellings of one computation are two subroutines, as two spellings of a kernel are two bodies.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};

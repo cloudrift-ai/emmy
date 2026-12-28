@@ -177,37 +177,12 @@ search for a box in `solver/`, and the digest of a form. A straight line of read
 the first three, and a fingerprint, the kernel run on hash values, replaces the last. Each entry point keeps its name
 and returns `Error::NotBuilt`.
 
-**Three readings of a kernel** (`normalize/stores.rs`, `names.rs`, `levels.rs`). Each takes the kernel written out and
-says one thing of it from what it stores and computes, so that how the kernel was written decides nothing, and each is
-paired with the same thing read off a normal form, to be compared kernel by kernel.
-
-- `nests_of_stores` gives, for each buffer, its nests: a loop for each coordinate of the buffer, the range of each
-  read level by level, over the coordinates ahead of it. A store's index is solved for the loops around it
-  (`solve`), coordinate by coordinate: one loop taken once, the digits of one number, or several loops taken once
-  each, which are one coordinate over their sum. What a cell holds is the store's value written at the cell, in the
-  form of its operations, and stores of one buffer that hold one such value and stand in a row along one coordinate
-  are one nest. A coordinate a load divides by a number is read in those digits.
-- `names_of_values` gives the values that stand at two places, each over the ranges of its coordinates. A value
-  two statements read is `shared`. A value a reader takes across the trips of a loop, because the reader's own
-  coordinates give a loop the value's leave open, is a `name`. A reader that is read once and not named passes its
-  places on, and the update of a reduction stands where its total does. The coordinates are what the value reads
-  of its loops, each entry of an index as the sum of loops in it, and a coordinate's range is that of the cells
-  loaded: `X[2 * i + 3]` stands at every second cell from the third. Every value of one kind is a cell of one name.
-  A kind is told with the numbers of its indexes apart, so values that differ by those numbers alone are one name
-  over one coordinate more, where the numbers step by one amount; where they do not, the cells are no nest and the
-  kind is given no name. `subroutines_of_form` is the pair: a normal form's subroutines, less the one a store
-  writes at its own cell.
-- `loops_of_stores` gives which stores share which loop, as a tree. A nest takes its loops in the one order of the
-  kernel's axes, and not in the order of its buffer's coordinates: an axis is a class of coordinates the indexes
-  tie, cut in the digits a load reads it in, and loops no index ties are one axis where they take the same range;
-  an axis stands outside another where every nest that has the second has the first, and else by the lesser
-  coordinate of a buffer in the order of the buffers' roles. Nests share a loop where it is the same loop on one
-  level, outermost first, and the level of a nest is the least its loads allow: one higher than a nest whose cell it
-  loads from a later trip. `loops_of_form` is the pair: a normal form's loops in their digits.
-
-What a reading does not tell it says, with the reason: a store under a test, an index that is no sum of its loops,
-a coordinate the loops leave gaps in, a range that follows a loop the row does not name, a store a loop repeats at
-one cell.
+**The loops of a store and of a sum, read off the cells** (`normalize/stores.rs`). `solve` reads a row of indices
+as loops over the coordinates, each range over the coordinates ahead of it: one loop taken once, the digits of one
+number, or several loops taken once each. `solved` holds that guess to the way back: every trip of the loops read
+is a trip of the loops written. `loops_read` says, as text, what is read of each store and each sum of a kernel, or
+why none is: a store under a test, an index that is no sum of its loops, a coordinate the loops leave gaps in, a
+range that follows a loop the row does not name. No step of the writer calls it yet.
 
 ## Kernel IR bodies
 

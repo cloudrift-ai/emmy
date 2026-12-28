@@ -77,7 +77,7 @@ def test_a_stored_carried_kernel_relifts_with_one_state_port() -> None:
     replayed = Pipeline.build(["tile/lift"], select=["lift"]).run(stored.program({}))
     (fresh,) = (n for n in replayed.nodes.values() if isinstance(n.op, TileOp))
     assert len(fresh.outputs) == len(node.outputs) == 2
-    assert fresh.op.with_io(replayed, fresh).identity_key(structural=False, with_io=True) == stored.exact_identity
+    assert fresh.op.with_io(replayed, fresh).identity_key(with_io=True) == stored.exact_identity
 
 
 def test_an_unscheduled_walk_runs_its_steps_in_one_launch() -> None:

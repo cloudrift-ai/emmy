@@ -93,7 +93,7 @@ fn of_a_kernel(body: &Body) -> bool {
 
 /// The exact identity of a body: its text, under names by first use.
 fn identity(given: &Body) -> String {
-    canonicalize_identity(given, false, None).unwrap().key.hex()
+    canonicalize_identity(given, None).unwrap().key.hex()
 }
 
 /// The statements one run of a fingerprint may take.
@@ -203,7 +203,7 @@ fn reordered(body: &Body, outer: &HashSet<Name>, random: &mut Random) -> Body {
         })
         .collect();
     let given = Body::new(stmts);
-    let waits = ordering_constraints_within(&given, true, outer, None);
+    let waits = ordering_constraints_within(&given, true, outer);
     let mut order: Vec<usize> = Vec::new();
     while order.len() < waits.len() {
         let ready: Vec<usize> = (0..waits.len())

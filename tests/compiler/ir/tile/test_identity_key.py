@@ -46,11 +46,9 @@ def _matmul_tile(epilogue_op: str | None = None, k_extent: int = 128, n_outer: b
 
 def test_cluster_sibling_epilogues_share_the_structural_key_but_not_the_exact_one() -> None:
     relu, tanh = _matmul_tile("relu"), _matmul_tile("tanh")
-    assert relu.identity_key(structural=False) != tanh.identity_key(structural=False)
+    assert relu.identity_key() != tanh.identity_key()
     assert relu.identity_key(with_io=True) == tanh.identity_key(with_io=True), "schedule evidence transfers within a cluster"
-    assert relu.identity_key(structural=False, with_io=True) != tanh.identity_key(structural=False, with_io=True), (
-        "the exact kernels differ"
-    )
+    assert relu.identity_key(with_io=True) != tanh.identity_key(with_io=True), "the exact kernels differ"
 
 
 def test_cross_cluster_epilogues_key_apart() -> None:

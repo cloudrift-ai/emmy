@@ -1281,7 +1281,7 @@ def test_a_multi_output_kernels_entry_carries_the_identity_its_live_fork_carries
     with evidence_scope([]):
         lowered = Pipeline.build(CUDA_PASSES).run(kernel.program({}), ctx=_CTX, db=None)
     [op] = [node.op for node in lowered.nodes.values() if isinstance(node.op, CudaOp)]
-    assert kernel_tile(op).identity_key(structural=False, with_io=True) == kernel.exact_identity
+    assert kernel_tile(op).identity_key(with_io=True) == kernel.exact_identity
 
 
 # ---------------------------------------------------------------------------
@@ -1684,7 +1684,7 @@ def test_a_cut_piece_is_the_kernel_its_value_lifts_to_as_a_program_of_its_own(mo
     _, root = _lifted(_traced(f"(lambda x,g,w: ({_DECODE_NORM}) @ w.t())(torch.randn(1,64), torch.randn(64), torch.randn(32,64))"))
     _, alone = _lifted(_traced(f"(lambda x,g: {_DECODE_NORM})(torch.randn(1,64), torch.randn(64))"))
     normed = next(seam for seam in cuttable_seams(root.op) if seam.target is not None and not _reduces(seam) and _extents(seam) == (64,))
-    want = alone.op.identity_key(structural=False, with_io=True)
+    want = alone.op.identity_key(with_io=True)
 
     def piece() -> TileOp:
         fragment = realize(root, (normed,))
@@ -1694,13 +1694,13 @@ def test_a_cut_piece_is_the_kernel_its_value_lifts_to_as_a_program_of_its_own(mo
 
     kept = piece()
     assert _shape(next(iter(kept.outputs.values()))) == (1, 64)
-    assert kept.identity_key(structural=False, with_io=True) == want
+    assert kept.identity_key(with_io=True) == want
     module = import_module(realize.__module__)
     orders = module.workspace_orders
     monkeypatch.setattr(module, "workspace_orders", lambda body, targets, units=(): orders(body, targets))
     rowless = piece()
     assert _shape(next(iter(rowless.outputs.values()))) == (64,)
-    assert rowless.identity_key(structural=False, with_io=True) != want
+    assert rowless.identity_key(with_io=True) != want
 
 
 def test_re_keyed_pieces_pair_with_the_stored_pieces_that_read_the_same_inputs() -> None:
