@@ -50,6 +50,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Is a minimum a maximum? | `least_laws`: yes, `-max(-x, -y)`, with all the laws | A float type |
 | What is a product over a loop? | `trips`: a product with a factor for each trip, in any order. A factor that is the same on each trip is a power, and in a sum a multiple | Nothing more |
 | What does a load of a stored cell read? | `demand`: the stored value, and for a cell on a cycle, or one that leads to a cycle, what its place in the order says. Then `one_table`: no order is left. `passed_on`: loaded back or passed on, the same cells | That a mark is of a store that stands ahead: argued |
+| Does a body that runs in its written order compute its table? | `any_order`, `run_solves`: yes, where every load stands behind the store of its cell. Every such order gives one table | No cell is stored twice. A cell that is loaded ahead of its store is not covered |
 | Are these two bodies one? | `written_once`: yes, where they are written from one table alone. The writer that is built keeps the loops of a body, and can give two; the walk is right for bodies with names: `named_right` | One reader for both |
 | And under other names? | `one_text`: one text, where each is written after a renaming with the least writing | All that is written is a function of the table, the tree too |
 | Does a written body do what its kernel does? | `checked`: yes, where the two have one hash at each cell | Every trip runs, no two values collide, and the numbers are not those that guided the writer |
@@ -2137,6 +2138,12 @@ with no link left in it.
 | The same turned round | another one: 1001, 1009, 1016, 1023 |
 | `B[0] = B[1] + X[0]`, then `B[1] = B[0] + X[1]` | the old `B[1]` and the new `B[0]` |
 
+**A body runs in the order written, and computes its table** (`Core/AnyOrder`). All that is said here of a table is
+about the stored value of each cell. A machine runs the stores one after another, and a load reads what is there by
+then. The two are one where every load stands behind the store of its cell (`run_solves`). So that is all a writer has
+to see to, and it may put the statements of a level in any such order (`any_order`). A cell that is loaded ahead of its
+own store, as what came in, is not covered by this.
+
 **What it costs.** In `s[t, i] = sum over k of w[i, k] * s[max(t-1, 0), k]` the cells of the first step are on a
 cycle, and every later step leads to it. So all steps are read in the written order. The steps written from the last
 to the first are then another kernel, and so is a nest that reads the last step and stands ahead of the state. Read by
@@ -2417,9 +2424,10 @@ Two nests that store into one buffer are one statement in the table. A load of a
 `X[0]`, the coordinate of `X[q]` ties nothing, since the cell at `q = 0` is loaded at every trip. "Decisions" has a
 count of the real kernels that are forced, taken outside Lean.
 
-**In the order of statements and in names.** That the statements of one level give one table in any order has no proof
-here. How long the search for the least writing takes is not bounded. It tries every order of the buffers that the
-labels leave tied: 720 for the hexagon, of which 12 keep the form.
+**In the order of statements and in names.** `any_order` asks that no cell is loaded ahead of its store. That a kernel
+which reads what came in, and stores it later, may be written in another order has no proof here. How long the search
+for the least writing takes is not bounded. It tries every order of the buffers that the labels leave tied: 720 for the
+hexagon, of which 12 keep the form.
 
 ## What a person reviews
 
@@ -2463,6 +2471,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
 | `Core/HashTyped`, `Core/HashInfinite` | A fingerprint with types, with infinities, a minimum and a product over a loop | The same files |
 | `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell: marks, links, the term of a cell, and kernels with a cycle | The same file |
+| `Core/AnyOrder` | A body that runs in the order written, and its table | The same file |
 | `Core/Corners`, `Core/HashCorners`, `Core/HashCornersExamples` | The corners of a set of cells, a fingerprint on them, and kernels with one | The same files |
 | `Core/HashNests`, `Core/HashNestsExamples` | A fingerprint of a few trips of each loop, and kernels with one | `Core/HashNests` |
 | `Core/HashTests`, `Core/HashTestsExamples` | Runs of kernels with tests on loaded values, and an index as a line in a named size | `Core/HashTests` |
