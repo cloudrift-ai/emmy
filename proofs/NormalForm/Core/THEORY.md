@@ -104,9 +104,11 @@ is left: the large loop. The steps on loops can fail on one spelling and not on 
 
 ## 6. What is open
 
-- **Nothing in the proofs says that the body the writer keeps is right at every size from 1.** `checked` speaks of one
-  choice of numbers, and a compile checks the sizes it picks and a sample of cells. It matters, since a kernel with a
-  named size is compiled once and then served at every size.
+- **The body the writer keeps is right at every size from 1 where every step is** (`steps_right`). For three things that
+  is not proved: which loops the cell of a name has, a value with a test on a loaded number, and the walk with a size in
+  an index. There `checked` speaks of one choice of numbers, and a compile checks the sizes it picks and a sample of
+  cells. That each loop step, roll and name is a right step is argued from its theorem. It matters, since a kernel with
+  a named size is compiled once and then served at every size.
 - How many tests a value may have before it is refused. That waits for a count.
 - The proofs still start a maximum from `-1e30`. That changes together with the compiler.
 - That a program answers the questions about loops rightly. The proofs take its answers as given.

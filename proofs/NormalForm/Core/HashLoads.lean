@@ -87,12 +87,12 @@ def solve (T : Linked) : ℕ → Cell → V
 /-- `σ` gives every stored cell the value of its term, with `σ` for the loads of stored cells. -/
 def Solves (T : Linked) (σ : Cell → V) : Prop := ∀ e ∈ T, σ e.1 = (A.linked σ).hash e.2
 
-private theorem eval_leaves {α : Type} {f g : α → V} : ∀ {t : Expr α}, (∀ c ∈ leaves t, f c = g c) → A.eval f t = A.eval g t := by
+theorem eval_leaves {α : Type} {f g : α → V} : ∀ {t : Expr α}, (∀ c ∈ leaves t, f c = g c) → A.eval f t = A.eval g t := by
   intro t; induction t <;> simp_all [leaves, eval, or_imp, forall_and]
+theorem linked_hash (σ : Cell → V) (t : Term) : (A.linked σ).hash t = A.eval (A.linked σ).load t := by
+  unfold hash; generalize (A.linked σ).load = f; induction t <;> simp_all [eval] <;> rfl
 private theorem linked_leaves {σ τ : Cell → V} {t : Term} (h : ∀ c, back c ∈ leaves t → σ c = τ c) : (A.linked σ).hash t = (A.linked τ).hash t := by
-  have ops (σ : Cell → V) (t : Term) : (A.linked σ).hash t = A.eval (A.linked σ).load t := by
-    unfold hash; generalize (A.linked σ).load = f; induction t <;> simp_all [eval] <;> rfl
-  rw [ops, ops]
+  rw [linked_hash, linked_hash]
   refine A.eval_leaves fun c hc => ?_
   obtain ⟨b, p⟩ := c
   by_cases even : (b : ℕ) % 2 = 0
