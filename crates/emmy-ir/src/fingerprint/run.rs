@@ -345,6 +345,94 @@ pub(crate) struct Run<'a> {
 /// The trips a run of the kept cells takes at each end of a range.
 const ENDS: i64 = 2;
 
+/// The most trips a loop takes whole in a run of the kept cells. Two at each end tell an index that is a sum from
+/// six trips on, and not at five, so a short loop runs every trip.
+const WHOLE: i64 = 8;
+
+/// Whether the loop over `axis` with `body` may take its kept trips alone: its trip is read as a whole-number sum
+/// in an index, an argument of a call or nowhere, and no buffer is loaded at the trip more than once. Else the
+/// refusal, by name.
+///
+/// Two trips at each end of a range tell an index that is a sum of the loop variables, and nothing else. A test of
+/// the trip, a clamp, a quotient or a remainder of it bends inside the range where no kept trip looks; a trip that
+/// is a number in the value is no place at all; the end of an inner loop that follows the trip can be empty in
+/// the middle; and of two loads of one buffer, the kept terms of one can stand in for those of the other.
+fn plain_in_its_trip(body: &Body, axis: Name) -> Result<()> {
+    fn within(
+        body: &Body,
+        axis: Name,
+        loaded: &mut HashSet<Name>,
+        seen: &mut HashSet<(usize, usize)>,
+    ) -> Result<()> {
+        // Whether `index` reads the trip, and then as a sum with it.
+        let read = |index: &Expression| -> Result<bool> {
+            if !index.free_vars().contains(&axis) {
+                return Ok(false);
+            }
+            match crate::expr::affine_form(index, &|name| name == axis) {
+                Some((rest, _)) if !rest.free_vars().contains(&axis) => Ok(true),
+                _ => outside("kept trips of a loop that reads its trip through what is no sum"),
+            }
+        };
+        for stmt in body.iter_stmts() {
+            match &*stmt {
+                Statement::Load(load) => {
+                    let mut reads = false;
+                    for index in load.index.iter() {
+                        reads |= read(index)?;
+                    }
+                    if reads && !loaded.insert(load.input) {
+                        return outside(
+                            "kept trips of a loop that loads one buffer at its trip twice",
+                        );
+                    }
+                }
+                Statement::Write(write) => {
+                    for index in write.index.iter() {
+                        read(index)?;
+                    }
+                }
+                Statement::Call(call) => {
+                    for (at, arg) in call.args.iter().enumerate() {
+                        let sub = &call.target.0;
+                        if read(arg)? && seen.insert((object(sub), at)) {
+                            let params = sub.params();
+                            let Some(param) = params.get(at) else {
+                                return outside(
+                                    "kept trips of a loop that steps a recurrence by its trip",
+                                );
+                            };
+                            within(&sub.body, *param, loaded, seen)?;
+                        }
+                    }
+                }
+                Statement::Loop(inner) => {
+                    let ends = match &inner.range {
+                        Some((first, last)) => vec![first.clone(), last.clone()],
+                        None => vec![inner.axis.extent.expression.clone()],
+                    };
+                    if ends.iter().any(|end| end.free_vars().contains(&axis)) {
+                        return outside("kept trips of a loop whose trip an inner range follows");
+                    }
+                }
+                other => {
+                    let mut names = other.deps();
+                    for expression in other.own_expressions() {
+                        names.extend(expression.free_vars());
+                    }
+                    if names.contains(&axis) {
+                        return outside(
+                            "kept trips of a loop whose trip is a number in a value or a test",
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    within(body, axis, &mut HashSet::new(), &mut HashSet::new())
+}
+
 /// Whether the kept cells of `body` are what the first two and the last two trips of each of its loops store, and
 /// a fold over those trips is the fold of its kept trips: else the refusal, by name.
 ///
@@ -445,6 +533,15 @@ fn kept_cells_told(body: &Body, stores: &HashSet<Name>) -> Result<HashMap<usize,
 
         fn nest(&mut self, l: &Loop, loops: &mut Vec<Around>, tested: bool) -> Result<()> {
             let axis = l.axis.name;
+            // A loop that may take more trips than it runs whole reads its trip plainly, or is refused.
+            let short = l.range.is_none()
+                && l.axis
+                    .extent
+                    .as_static()
+                    .is_some_and(|trips| trips <= WHOLE);
+            if !short {
+                plain_in_its_trip(&l.body, axis)?;
+            }
             let folded = |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Accum(a) if a.axes.is_empty() || a.axes.contains(&axis));
             if l.body.writes().is_empty() {
                 if crate::normalize::reads_a_fold_of(&l.body, axis) {
@@ -1361,7 +1458,7 @@ impl<'a> Run<'a> {
         let scope = Scope::of(&l.body, env);
         let around = env.get(&l.axis.name).cloned();
         // The kept trips of a range: its first two and its last two.
-        let skipped = self.kept && last - first > 2 * ENDS;
+        let skipped = self.kept && last - first > WHOLE;
         let mut trip = first;
         while trip < last {
             if skipped && trip == first + ENDS {
