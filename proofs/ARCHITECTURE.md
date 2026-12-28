@@ -300,10 +300,10 @@ checked, and where it is wrong the form is the one without states (`folded_keeps
   `t + 1`: `N[t + 1] = f(N[t], x[t])`. A kernel that stores its seed ahead of the states reads the same way, in its own
   cells. One that stores step `t` in `O[t]` has no cell for the seed, and the step is `O[t] = f(O[1 before t], x[t])`.
   That is the cell before, or the seed where there is none. The seed itself is written `O[seed 0]`. In the description
-  it has the place -1, where no kernel has a cell. A state that runs down has its seed one past its last cell, and that
-  is written as a cell. The later cells show the step, and the first ones join where it is right there. The seed is 0,
-  1 or a term in the first value. Steps are counted from 0, and the form says at which cell of its buffer the first one
-  is.
+  it has the place -1, where no kernel has a cell. A state that runs down has its seed past the last cell, and reads
+  `O[1 after t]`: `t` is the number of a cell, so "before" would be the wrong side. The later cells show the step, and
+  the first ones join where it is right there. The seed is 0, 1 or a term in the first value. Steps are counted from 0,
+  and the form says at which cell of its buffer the first one is.
 - **A state that no buffer stores** gets one. Values inside one another, each with the same around the next, are a
   chain. It starts at the smallest value and takes the shortest step that repeats. So a step of two stages,
   `exp(y * sin(x + s))`, is cut after `exp`, where the seed is `s` itself. Cut after `sin`, the first step would be

@@ -13,12 +13,17 @@ namespace NormalForm.Core.Examples
 
 open NormalForm.Examples Stmt
 
+/-- The sizes of the buffers of the kernel, which stores every cell of an output. -/
+def _root_.NormalForm.Core.Folded.sizes (D : Folded) (b : Buffer) : List ℤ :=
+  let places := ((D.table.map Prod.fst).filter fun c => c.buffer = b ∧ c ∉ D.seeds).map (·.place)
+  (List.range ((places.map List.length).headD 0)).map fun i => (places.map (·.getD i 0)).foldl max 0 + 1
+
 /-- The form with states, where a value is loaded from a stored cell. -/
 def states (K : Kernel) : Option (List String) := do
   match ← (folded [plain, boxed]).read (NormalForm.table K) with
   | .inr _ => none
   | .inl D =>
-    let lines (nests : List Stored) := showLines nests (showCell ["A", "B", "O"] 99 D.moved D.seeds) 0
+    let lines (nests : List Stored) := showLines nests (showCell ["A", "B", "O"] 99 D.moved D.seeds D.sizes) D.sizes 0
     some <| match D.form with
       | .inl J => lines J.all J.body
       | .inr F => (F.names ++ F.cells).flatMap fun N => lines [N] (Joined.insert 0 (N.whole.2.1.keys.map (·, 0)) .done)
@@ -66,6 +71,9 @@ def withSeed (step : Expr Name → Expr Name → Expr Name) := steps (fun _ => s
 -- A stored cell is the name of its value: here the second output is a part of the first.
 #guard states copied = some ["for i in 0..3:", "  for j in 0..1:", "    O[i, j] = A[i] * B[i]",
   "  for j in 0..1:", "    O[i, 1+j] = (A[i] + O[i, 0])"]
+-- The states run down, so the seed is past the last cell. Loops run up, and the two nests stand apart.
+#guard states (steps (fun _ => expStep) 4 fun t => [.lit (3 - t)]) =
+  some ["for i in 0..1:", "  O[seed i] = B[0]", "for i in 0..4:", "  O[i] = exp((A[3+-1i] + O[1 after i]))"]
 -- Refused: a literal factor is spread over the sum, so no earlier cell is there.
 #guard states (each fun _ s x => .lit (1 / 2) * s + x) = none
 
