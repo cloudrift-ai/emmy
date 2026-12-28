@@ -92,7 +92,7 @@ owner)* were settled under the owner's word "Make simple decisions for me", and 
 | 6 | Outputs are renamed by role, as inputs are | which kernels are one |
 | 7 | A loop that the body has is a value, and is not merged into the sum that reads it | what is read, so how often two spellings meet |
 | 8 | A fingerprint keeps the corners of a buffer's stored cells with their neighbours *(decided for the owner)*, and of a sum's loop the first two and last two trips of each stretch where its tests answer one way, each hashed with its place *(the owner: "Confirm the refinement of first and last two trips", 2026-12-28)* | how often a walk is needed |
-| 9 | The sizes it runs: multiples of 430,080, large primes, and 1, 2 and 3 *(decided for the owner)* | how often a walk is needed |
+| 9 | The sizes it runs: multiples of 430,080, large primes, 1, 2 and 3, some in the middle, and all sizes equal once *(decided for the owner)* | how often a walk is needed |
 | 10 | It takes 16 runs, with a fixed way to draw the numbers *(decided for the owner)* | how often a walk is needed |
 | 11 | The check in a compile takes a sample of the cells | how often a fault is seen |
 
