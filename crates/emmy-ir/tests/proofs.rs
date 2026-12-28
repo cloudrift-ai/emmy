@@ -46,21 +46,59 @@ fn told(one: &str, other: &str) -> Told {
     }
 }
 
-/// Holds every pair of `pairs` that is two kernels to two keys or a refusal, and gives how many were refused.
-fn two_kernels(pairs: &[(String, String, String)]) -> usize {
-    let mut refused = 0;
+type Pair = (String, String, String);
+
+/// How many pairs got one key, two keys, and a refusal. A refusal on one side tells a pair apart as two keys do,
+/// and is another result: nothing was compared.
+#[derive(Default)]
+struct Counts {
+    one: usize,
+    two: usize,
+    refused: usize,
+}
+
+impl std::fmt::Display for Counts {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let all = self.one + self.two + self.refused;
+        let Counts { one, two, refused } = self;
+        write!(
+            f,
+            "{all} pairs: {one} one key, {two} two keys, {refused} refused"
+        )
+    }
+}
+
+/// What the keys say of each pair of `pairs`, counted. A pair that is not `wanted` is named in the output.
+fn counted(pairs: &[Pair], wanted: Option<Told>) -> Counts {
+    let mut counts = Counts::default();
     for (why, one, other) in pairs {
-        match told(one, other) {
-            Told::One => panic!("two kernels with one key ({why}):\n{one}\nand\n{other}"),
-            Told::Two => {}
-            Told::Refused(_) => refused += 1,
+        let found = told(one, other);
+        if wanted.as_ref().is_some_and(|wanted| *wanted != found) {
+            println!("  {found:?}: {why}");
+        }
+        match found {
+            Told::One => counts.one += 1,
+            Told::Two => counts.two += 1,
+            Told::Refused(_) => counts.refused += 1,
         }
     }
-    refused
+    counts
+}
+
+/// Holds every pair of `pairs` that is two kernels to two keys or a refusal.
+fn two_kernels(pairs: &[Pair]) -> Counts {
+    for (why, one, other) in pairs {
+        let joined = told(one, other) == Told::One;
+        assert!(
+            !joined,
+            "two kernels with one key ({why}):\n{one}\nand\n{other}"
+        );
+    }
+    counted(pairs, None)
 }
 
 /// Holds every pair of `pairs` that is one kernel to one key.
-fn one_kernel(pairs: &[(String, String, String)]) {
+fn one_kernel(pairs: &[Pair]) {
     for (why, one, other) in pairs {
         assert_eq!(
             told(one, other),
@@ -70,32 +108,20 @@ fn one_kernel(pairs: &[(String, String, String)]) {
     }
 }
 
-/// How many pairs of `pairs` get one key: of pairs the proofs let a key tell apart. Each that does not is named.
-fn found_one(pairs: &[(String, String, String)]) -> usize {
-    let one = |(why, one, other): &&(String, String, String)| {
-        let found = told(one, other) == Told::One;
-        if !found {
-            println!("one kernel, no one key: {why}");
-        }
-        found
-    };
-    pairs.iter().filter(one).count()
-}
-
 fn text(value: &Value) -> String {
     value.as_str().expect("a text").to_string()
 }
 
-/// The pairs of the group `name` of a file whose kernels are Loop IR texts.
-fn pairs_of(file: &Value, name: &str) -> Vec<(String, String, String)> {
+/// The pairs of the group `name` of `file`, each kernel as `kernel` reads it off the entry.
+fn pairs_of(file: &Value, name: &str, kernel: &dyn Fn(&Value) -> String) -> Vec<Pair> {
     let group = file[name]
         .as_array()
         .unwrap_or_else(|| panic!("no group {name}"));
     let pair = |entry: &Value| {
         (
             text(&entry["why"]),
-            text(&entry["kernels"][0]),
-            text(&entry["kernels"][1]),
+            kernel(&entry["kernels"][0]),
+            kernel(&entry["kernels"][1]),
         )
     };
     group.iter().map(pair).collect()
@@ -104,133 +130,105 @@ fn pairs_of(file: &Value, name: &str) -> Vec<(String, String, String)> {
 #[test]
 fn the_stretches_of_the_proofs_are_told_as_they_say() {
     let file: Value = serde_json::from_str(&proofs("stretches.json")).unwrap();
-    let apart = pairs_of(&file, "two_keys");
-    let refused = two_kernels(&apart);
-    let either = pairs_of(&file, "two_keys_or_refused");
-    let refused_too = two_kernels(&either);
-    one_kernel(&pairs_of(&file, "one_key"));
-    let lost = pairs_of(&file, "one_kernel_two_keys");
+    let pairs = |name: &str| pairs_of(&file, name, &text);
     println!(
-        "stretches: {} pairs of two kernels, {refused} refused; {} that may be refused, {refused_too} refused; \
-         {} of {} allowed lost matches found as one",
-        apart.len(),
-        either.len(),
-        found_one(&lost),
-        lost.len()
+        "stretches, two kernels: {}",
+        two_kernels(&pairs("two_keys"))
     );
-}
-
-/// A kernel of the choices: each load at its type, and each cell one expression.
-fn of_choices(loads: &Value, cells: &Value) -> String {
-    let mut out = String::new();
-    for (name, dtype) in loads.as_object().expect("the loads") {
-        out += &format!("{} {name} = load {}[0]\n", text(dtype), name.to_uppercase());
-    }
-    for (at, cell) in cells.as_array().expect("the cells").iter().enumerate() {
-        out += &format!("v{at} = {}\nO[{at}] = v{at}\n", text(cell));
-    }
-    out
+    println!(
+        "stretches, two kernels that may be refused: {}",
+        two_kernels(&pairs("two_keys_or_refused"))
+    );
+    one_kernel(&pairs("one_key"));
+    println!("stretches, one kernel a key may tell apart:");
+    println!(
+        "  {}",
+        counted(&pairs("one_kernel_two_keys"), Some(Told::One))
+    );
 }
 
 #[test]
 fn the_choices_of_the_proofs_are_told_as_they_say() {
     let file: Value = serde_json::from_str(&proofs("choices.json")).unwrap();
-    let pairs = |name: &str| -> Vec<(String, String, String)> {
-        let group = file[name]
-            .as_array()
-            .unwrap_or_else(|| panic!("no group {name}"));
-        let pair = |entry: &Value| {
-            let kernel = |at: usize| of_choices(&file["loads"], &entry["kernels"][at]);
-            (text(&entry["why"]), kernel(0), kernel(1))
-        };
-        group.iter().map(pair).collect()
+    // A kernel of the choices: each load at its type, and each cell one expression.
+    let kernel = |cells: &Value| {
+        let mut out = String::new();
+        for (name, dtype) in file["loads"].as_object().expect("the loads") {
+            out += &format!("{} {name} = load {}[0]\n", text(dtype), name.to_uppercase());
+        }
+        for (at, cell) in cells.as_array().expect("the cells").iter().enumerate() {
+            out += &format!("v{at} = {}\nO[{at}] = v{at}\n", text(cell));
+        }
+        out
     };
-    let apart = pairs("two_kernels");
-    let refused = two_kernels(&apart);
-    one_kernel(&pairs("one_key"));
-    let (written, either) = (pairs("one_when_written"), pairs("one_and_told_apart"));
+    let pairs = |name: &str| pairs_of(&file, name, &kernel);
     println!(
-        "choices: {} pairs of two kernels, {refused} refused; one key for {} of {} that a written form joins and \
-         {} of {} that a key may tell apart",
-        apart.len(),
-        found_one(&written),
-        written.len(),
-        found_one(&either),
-        either.len()
+        "choices, two kernels: {}",
+        two_kernels(&pairs("two_kernels"))
     );
+    one_kernel(&pairs("one_key"));
+    for name in ["one_when_written", "one_and_told_apart"] {
+        println!("choices, {name}:");
+        println!("  {}", counted(&pairs(name), Some(Told::One)));
+    }
 }
 
 #[test]
 fn the_pairs_of_the_proofs_are_one_kernel_or_two_as_they_say() {
-    // Each pair: a comment, a kernel, and the same kernel in another spelling or another kernel.
+    // Each pair: a comment, a kernel, and under a mark the same kernel in another spelling or another kernel.
+    // `apart or one key` is another kernel that no run of the table of sizes tells: a limit of any fixed list of
+    // sizes, stated by the proofs, so neither answer is a fault.
+    const MARKS: [&str; 3] = ["same", "apart", "apart or one key"];
     let file = proofs("one_or_two.loop");
-    let mut pairs: Vec<(String, String, String, bool)> = Vec::new();
-    let (mut why, mut part, mut kernel) = (String::new(), "", String::new());
-    let mut held = String::new();
-    let close =
-        |part: &str, held: &mut String, kernel: &mut String, why: &str, pairs: &mut Vec<_>| {
-            match part {
-                "kernel" => *kernel = std::mem::take(held),
-                "same" | "apart" => {
-                    pairs.push((
-                        why.to_string(),
-                        kernel.clone(),
-                        std::mem::take(held),
-                        part == "same",
-                    ));
-                }
-                _ => held.clear(),
-            }
+    let mut pairs: Vec<(&str, Pair)> = Vec::new();
+    let (mut why, mut part, mut kernel, mut held) =
+        (String::new(), "", String::new(), String::new());
+    let mut close =
+        |part: &'static str, held: &mut String, kernel: &mut String, why: &str| match part {
+            "kernel" => *kernel = std::mem::take(held),
+            "" => held.clear(),
+            mark => pairs.push((
+                mark,
+                (why.to_string(), kernel.clone(), std::mem::take(held)),
+            )),
         };
     for line in file.lines() {
-        match line.strip_prefix("# ") {
-            Some(mark @ ("kernel" | "same" | "apart")) => {
-                close(part, &mut held, &mut kernel, &why, &mut pairs);
-                part = mark;
+        let mark = line.strip_prefix("# ");
+        let known = mark.and_then(|mark| {
+            MARKS
+                .into_iter()
+                .chain(["kernel"])
+                .find(|known| *known == mark)
+        });
+        match (known, mark) {
+            (Some(known), _) => {
+                close(part, &mut held, &mut kernel, &why);
+                part = known;
             }
-            Some(comment) => {
-                close(part, &mut held, &mut kernel, &why, &mut pairs);
+            (None, Some(comment)) => {
+                close(part, &mut held, &mut kernel, &why);
                 (part, why) = ("", comment.to_string());
             }
-            None if !line.trim().is_empty() => held += &format!("{line}\n"),
-            None => {}
+            (None, None) if !line.trim().is_empty() => held += &format!("{line}\n"),
+            (None, None) => {}
         }
     }
-    close(part, &mut held, &mut kernel, &why, &mut pairs);
-    // A pair the file itself says no run of the table of sizes tells is two kernels a key joins: a limit of any
-    // fixed list of sizes, stated by the proofs. The replay holds none of them and says how many it tells.
-    let (limits, pairs): (Vec<_>, Vec<_>) =
-        (pairs.into_iter()).partition(|(why, ..)| why.contains("no run of sizes.json tells it"));
-    let told_all_the_same = (limits.iter())
-        .filter(|(_, kernel, other, _)| told(kernel, other) != Told::One)
-        .count();
-    let of = |same: bool| -> Vec<(String, String, String)> {
-        let kept = pairs.iter().filter(|pair| pair.3 == same);
-        kept.map(|(why, one, other, _)| (why.clone(), one.clone(), other.clone()))
-            .collect()
+    close(part, &mut held, &mut kernel, &why);
+    let of = |mark: &str| -> Vec<Pair> {
+        let marked = pairs.iter().filter(|(held, _)| *held == mark);
+        marked.map(|(_, pair)| pair.clone()).collect()
     };
-    let (same, apart) = (of(true), of(false));
+    let [same, apart, either] = MARKS.map(of);
+    // Until the mark is in the file, such a pair is an `apart` whose comment says so.
+    let limit = |(why, ..): &Pair| why.contains("no run of sizes.json tells it");
+    let (stated, apart): (Vec<Pair>, Vec<Pair>) = apart.into_iter().partition(limit);
+    let either: Vec<Pair> = either.into_iter().chain(stated).collect();
     assert!(!same.is_empty() && !apart.is_empty(), "no pair was read");
-    let refused = two_kernels(&apart);
-    let (mut one, mut two, mut none) = (0, 0, 0);
-    for (why, kernel, other) in &same {
-        match told(kernel, other) {
-            Told::One => one += 1,
-            Told::Two => {
-                two += 1;
-                println!("one kernel, two keys: {why}");
-            }
-            Told::Refused(refused) => {
-                none += 1;
-                println!("one kernel, refused ({refused}): {why}");
-            }
-        }
-    }
+    println!("one or two, two kernels: {}", two_kernels(&apart));
     println!(
-        "one or two: {} pairs of two kernels, {refused} refused; {told_all_the_same} of {} that no list of sizes \
-         tells are told all the same; of {} pairs of one kernel {one} one key, {two} two keys, {none} refused",
-        apart.len(),
-        limits.len(),
-        same.len()
+        "one or two, two kernels no list of sizes tells: {}",
+        counted(&either, None)
     );
+    println!("one or two, one kernel:");
+    println!("  {}", counted(&same, Some(Told::One)));
 }
