@@ -1364,9 +1364,9 @@ buffer is a load like any other.
 
 **These pairs are also a file,** [`one_or_two.loop`](one_or_two.loop), with those of the table in "With types" and those
 under "Ruled out", in the text of the compiler. `# same` is one kernel in another spelling, and has one key. `# apart` is
-another kernel, and has another key. Lean writes it (`Core/OneOrTwo`), and the build fails where the file differs
-(`Core/OneOrTwoFile`). Where a program answers otherwise, the fault is in the program, unless the pair says that no run
-tells it.
+another kernel, and has another key. `# apart or one key` is another kernel too, but no run of the list of sizes tells it.
+There one key is no fault, and neither are two keys. Lean writes the file (`Core/OneOrTwo`), and the build fails where it
+differs (`Core/OneOrTwoFile`). Where a program answers otherwise, the fault is in the program.
 
 - **Each pair says who answers it.** Of 52 pairs, Lean computes 36 from the kernels that are printed. It computes 7 for a
   model that stands beside the text: for two of these it rounds one number. It proves 6 of what is printed. For 3 it has
@@ -1379,7 +1379,9 @@ tells it.
 - **They say nothing of a sample of trips.** Lean runs every trip of these kernels. So a program that gives all the right
   answers here can still join two kernels by the trips that it leaves out.
 - **22 pairs try the list of sizes.** Lean also runs them at the 16 runs. Of the 18 that are two kernels the runs tell 6.
-  The other 12 say in the file that no run tells them: a program may give them one key until the walk is there.
+  The other 12 have the mark `# apart or one key`: a program may give them one key until the walk is there. A kernel with
+  one size takes the first number of each run, and one with two takes the first two. At other places of a run 5 of the 12
+  would be told, but no kernel here has its size there.
 - **One pair is changed.** `N % 2` as a range has no trip at an even size, and is no kernel there. The file has
   `N % 2 + 1` and `2`.
 
@@ -2347,6 +2349,31 @@ exact value, or larger ones, so the one rule bounds it.
   of one row: `257 * 1 - 256 * 1` is 1, and with operands at `bf16` it is 2. Sums at `f16` have no such theorem.
 - *An error in the scores of a softmax* of at most `t` moves each weight by at most `exp(2 * t) - 1` of itself (`weight_moved`).
 
+**The table of rewritings is a file,** [`rewritings.json`](rewritings.json), for a decision on what a compiler may
+simplify or relax, and for a program that reads the rounding of an operation. Lean writes it (`Core/RewritingsJson`),
+and the build fails where the two differ (`Core/RewritingsFile`, which says how to write it again). Each row has:
+
+- `left` and `right`: the two ways to compute, and `ops`: the operations it is about, by their names in `ops.json`. An
+  operation that is read as a text there has a row here.
+- `strict` and `relaxed`: the bound in each theory, and `null` where the theory does not take the rewriting in. The
+  relaxed theory takes in all that the strict one does. A bound is a number of units, with what it is a share of, or a
+  sentence.
+- `mark`: what the bound rests on. `proved` names its theorems in `by`, `argued` is a reason with no proof, `measured`
+  is a number and no reason, and `open` needs the card.
+- `compiler_today`: `always`, `with FAST_MATH` or `no`. It was read in the compiler or seen in what it prints, and is
+  not proved.
+- `needs` and `note`: what is asked of the operands, and what was measured or decided.
+
+Where a rewriting is between two expressions, Lean counts the units and asks the laws which theory has it. In all other
+rows the bound is typed in. The build looks up each theorem that a row names, but that the bound is the one of the
+theorem is for a reader to compare.
+
+| What the table says | Rows |
+| --- | --- |
+| Costs nothing, and is not done today | A multiple and a sum go through a maximum, `max(a, min(a, b))` is `a`, `a - min(a, 0)` is `relu(a)`, `a - b < 0` is `a < b` |
+| Costs 3 or 4 units of `f32`, and is not done today | `a * (1 / b)` is `a / b`, `a * (b + c)` is `a * b + a * c`, `x * sigmoid(x)` is `silu(x)` |
+| Is done today with no bound | `rsqrt`, a variance in one pass, the `FP8` instruction, and a rewriting under a floor or a comparison |
+
 ### Same computation, two results
 
 The pass gives one result to expressions that are equal by the laws. These pairs compute one number and are not equal by
@@ -2727,6 +2754,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/OpsWalls` | Pairs that compute one number and get two results | Examples only |
 | `Core/OpsPass`, `Core/OpsPassExamples` | The pass that writes one result for equal expressions, its rules, and what each writes | The same file |
 | `Core/Rounding`, `Core/RoundingExamples` | How far a computed value is from the exact one: types, sizes, growths and the one rule | The same file |
+| `Core/RewritingsJson`, `Core/RewritingsFile` | The table of rewritings as a file, with the cost of each, and the check that it is what Lean writes | The same files |
 | `Core/RoundingStrict`, `Core/RoundingSoftmax`, `Core/RoundingStrictExamples` | What a rewriting costs with FAST_MATH off, what costs nothing, a sum grouped another way, a softmax in one pass, and a choice with a margin | The same files |
 | `Core/RoundingRelaxed`, `Core/RoundingRelaxedExamples` | What FAST_MATH costs: a matrix product with less precision, its average over signs, fast forms, a flush to nought, and an error in the scores of a softmax | The same files |
 | `Core/RoundingTypes` | At which type an operation computes, and where a typed expression rounds | The same file |

@@ -30,6 +30,7 @@ structure Pair where
   left : List String
   right : List String
   /-- The answer that was computed is the one that is stated. -/ holds : Bool
+  /-- Some run of `Core/SizeRuns` tells the two apart, or they are one, or they have no size to try. -/ told : Bool := true
 
 /-! ### The text of a kernel -/
 
@@ -130,7 +131,7 @@ def sizes : List Pair := [
 /-! ### The list of sizes, on pairs
 
 Each of these reads up to three sizes and gives one number: the place of a load, or 1 where a test holds and 0 where it fails. So the answer is
-computed from the indices that are printed. A pair that no run of `Core/SizeRuns` tells apart says so: there a key is not enough. -/
+computed from the indices that are printed. A pair of two kernels that no run of `Core/SizeRuns` tells apart has a mark of its own: there a key is not enough. -/
 
 /-- `N` first, and a third size is 7. All sizes up to 130, `M` equal, five times as large or running down, and a few far away. -/
 def manySizes : List (ℕ × ℕ) :=
@@ -144,8 +145,7 @@ def told (x y : AtSizes) : Bool :=
   (List.range marks.length).permutations.all fun order => Sizes.runs.any fun (_, r) =>
     let s : List (ℕ × ℤ) := marks.zip (order.map fun i => (r.getD i 0 : ℤ)); x s ≠ y s
 def onSizes (why : String) (one : Bool) (x y : AtSizes) (left right : List String) : Pair where
-  why := if one || told x y then why else why ++ ", and no run of sizes.json tells it"
-  one; how := .computed; left; right
+  why; one; how := .computed; left; right; told := one || told x y
   holds :=
     let l := manySizes.map fun (n, m) => let s : List (ℕ × ℤ) := [(100, n), (101, m), (103, 7)]; (x s, y s)
     l.all (fun v => v.1.isSome && v.2.isSome) && one = l.all fun v => v.1 = v.2
@@ -192,7 +192,7 @@ def listed : List Pair :=
     placed "Sizes that are compared by their text" true (.add (.min M N) (.max M N)) (.add M N),
     placed "Sizes that are compared by their text" true (.min (.mul 2 N) (.lit 100)) (.min (.min (.mul 2 N) (.add N (.lit 95))) (.lit 100))]
 -- The pairs above that the runs tell apart: the first six of those that are two.
-#guard (listed.filter (!·.one)).map (fun p => !p.why.endsWith "tells it") = List.replicate 6 true ++ List.replicate 12 false
+#guard (listed.filter (!·.one)).map (·.told) = List.replicate 6 true ++ List.replicate 12 false
 
 /-! ### Tests on loaded values
 
@@ -354,11 +354,12 @@ def How.text : How → String
   | .proved => "Proved in Lean." | .shape => "Proved in Lean for a pair of this shape, with a wide and a narrow type."
 def file : String := "\n".intercalate (
   ["# Pairs of kernels: `same` is one kernel in another spelling and has one key, `apart` is another kernel and has another.",
+   "# `apart or one key` is another kernel, and no run of sizes.json tells the two apart: one key is no fault, and neither are two.",
    "# Lean writes this file and never a person: see proofs/NormalForm/Core/OneOrTwo.lean.",
    "# The type of a line is that of its value. A float operation is computed at f16 where all its operands and its value are f16, and at",
    "# f32 everywhere else. Then it is converted to the type of the line. An operation on whole numbers alone is computed at their common",
    "# type, or at the type of the line where that is a wider whole type. Nothing is computed at f64 or bf16."] ++
   pairs.flatMap fun p => ["", s!"# {p.why}. {p.how.text}", "# kernel"] ++ p.left ++
-    [if p.one then "# same" else "# apart"] ++ p.right) ++ "\n"
+    [if p.one then "# same" else if p.told then "# apart" else "# apart or one key"] ++ p.right) ++ "\n"
 
 end NormalForm.Core.OneOrTwo

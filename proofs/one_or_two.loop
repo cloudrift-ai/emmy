@@ -1,4 +1,5 @@
 # Pairs of kernels: `same` is one kernel in another spelling and has one key, `apart` is another kernel and has another.
+# `apart or one key` is another kernel, and no run of sizes.json tells the two apart: one key is no fault, and neither are two.
 # Lean writes this file and never a person: see proofs/NormalForm/Core/OneOrTwo.lean.
 # The type of a line is that of its value. A float operation is computed at f16 where all its operands and its value are f16, and at
 # f32 everywhere else. Then it is converted to the type of the line. An operation on whole numbers alone is computed at their common
@@ -198,121 +199,121 @@ O[0] = v
 f32 v = load X[N % 4 % 3 % 2 + (M + 2 * K)]
 O[0] = v
 
-# A test between two sizes of the list, and no run of sizes.json tells it. Computed in Lean.
+# A test between two sizes of the list. Computed in Lean.
 # kernel
 f32 a = load A[0]
 f32 b = load B[0]
 f32 v = N < 100 ? a : b
 O[0] = v
-# apart
+# apart or one key
 f32 a = load A[0]
 f32 b = load B[0]
 f32 v = N < 90 ? a : b
 O[0] = v
 
-# A test between two sizes of the list, and no run of sizes.json tells it. Computed in Lean.
+# A test between two sizes of the list. Computed in Lean.
 # kernel
 f32 a = load A[0]
 f32 b = load B[0]
 f32 v = N == 100 ? a : b
 O[0] = v
-# apart
+# apart or one key
 f32 a = load A[0]
 f32 b = load B[0]
 f32 v = N < 0 ? a : b
 O[0] = v
 
-# A test between two sizes of the list, and no run of sizes.json tells it. Computed in Lean.
+# A test between two sizes of the list. Computed in Lean.
 # kernel
 f32 a = load A[0]
 f32 b = load B[0]
 f32 v = M < 5 * N ? a : b
 O[0] = v
-# apart
+# apart or one key
 f32 a = load A[0]
 f32 b = load B[0]
 f32 v = M < 6 * N ? a : b
 O[0] = v
 
-# A clamp between two sizes of the list, and no run of sizes.json tells it. Computed in Lean.
+# A clamp between two sizes of the list. Computed in Lean.
 # kernel
 f32 v = load X[minimum(4 * N, 100)]
 O[0] = v
-# apart
+# apart or one key
 f32 v = load X[minimum(minimum(4 * N, N + 60), 100)]
 O[0] = v
 
-# A clamp above the list, and no run of sizes.json tells it. Computed in Lean.
+# A clamp above the list. Computed in Lean.
 # kernel
 f32 v = load X[minimum(N, 20000000)]
 O[0] = v
-# apart
+# apart or one key
 f32 v = load X[N]
 O[0] = v
 
-# A remainder in the middle, and no run of sizes.json tells it. Computed in Lean.
+# A remainder in the middle. Computed in Lean.
 # kernel
 f32 v = load X[(N + 7) // 16]
 O[0] = v
-# apart
+# apart or one key
 f32 v = load X[(N + 8) // 16]
 O[0] = v
 
-# A remainder in the middle, and no run of sizes.json tells it. Computed in Lean.
+# A remainder in the middle. Computed in Lean.
 # kernel
 f32 v = load X[N % 16 // 4]
 O[0] = v
-# apart
+# apart or one key
 f32 v = load X[3 * (N % 16 // 8)]
 O[0] = v
 
-# A remainder in the middle, and no run of sizes.json tells it. Computed in Lean.
+# A remainder in the middle. Computed in Lean.
 # kernel
 f32 a = load A[0]
 f32 b = load B[0]
 f32 v = N % 16 == 7 ? a : b
 O[0] = v
-# apart
+# apart or one key
 f32 a = load A[0]
 f32 b = load B[0]
 f32 v = N < 0 ? a : b
 O[0] = v
 
-# A remainder in the middle, and no run of sizes.json tells it. Computed in Lean.
+# A remainder in the middle. Computed in Lean.
 # kernel
 f32 a = load A[0]
 f32 b = load B[0]
 f32 v = N % 16 == 0 ? a : b
 O[0] = v
-# apart
+# apart or one key
 f32 a = load A[0]
 f32 b = load B[0]
 f32 v = N % 32 == 0 ? a : b
 O[0] = v
 
-# A divisor that does not divide 430080, and no run of sizes.json tells it. Computed in Lean.
+# A divisor that does not divide 430080. Computed in Lean.
 # kernel
 f32 v = load X[(N + 8) // 9]
 O[0] = v
-# apart
+# apart or one key
 f32 v = load X[N // 9 + 1]
 O[0] = v
 
-# A divisor that does not divide 430080, and no run of sizes.json tells it. Computed in Lean.
+# A divisor that does not divide 430080. Computed in Lean.
 # kernel
 f32 v = load X[(N + 8191) // 8192]
 O[0] = v
-# apart
+# apart or one key
 f32 v = load X[N // 8192 + 1]
 O[0] = v
 
-# A divisor that does not divide 430080, and no run of sizes.json tells it. Computed in Lean.
+# A divisor that does not divide 430080. Computed in Lean.
 # kernel
 f32 a = load A[0]
 f32 b = load B[0]
 f32 v = N % 9 == 0 ? a : b
 O[0] = v
-# apart
+# apart or one key
 f32 a = load A[0]
 f32 b = load B[0]
 f32 v = N < 0 ? a : b
