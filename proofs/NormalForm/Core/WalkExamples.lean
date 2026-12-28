@@ -68,10 +68,21 @@ def bodies (K : Kernel) : List Node := (nests K).map fun N => ofBody N.body
 #guard matchings every ((bodies (twoSums 4 4)).getD 0 (.cell 0 .here)) ((bodies (twoSums 4 4)).getD 1 (.cell 0 .here)) = [[(0, 0), (1, 1)]]
 
 -- **A table of kernels.** Two bodies stand under one key, twice. Each kernel finds its own, and one that is not stored finds none.
-def text (D : List Stored) : List String := D.map (Examples.textStored [])
+def text (D : List Stored) : List String := D.map (Examples.textStored ["A", "B", "C", "D", "E", "F", "G"])
 def look (K : Kernel) : Option (List String) :=
   (lookup (fun D => sign (graph D)) every ([middle 4, middle 5, hexagon, triangles].map nests) (nests K)).map text
 #guard look (middle 5) = some (text (nests (middle 5))) ∧ look renamedHexagon = some (text (nests hexagon)) ∧ look (middle 3) = none
+
+/-- The keys that kernels get, one after the other, from an empty store. The text of a body stands for an exact hash of it. -/
+def keys (l : List Kernel) : List (List (List ℚ) × List String) :=
+  (l.foldl (fun (s : List _ × List (List Stored)) K =>
+    let r := enter (fun D => sign (graph D)) text every s.2 (nests K); (s.1 ++ [r.1], r.2)) ([], [])).1
+-- Two kernels with one fingerprint have two keys, and a kernel that comes again has the one it had.
+#guard let k := keys [middle 4, middle 5, middle 4]; k[0]! ≠ k[1]! ∧ k[0]!.1 = k[1]!.1 ∧ k[0]! = k[2]!
+-- **A key is not computed from the kernel alone.** Two spellings have one key in each store, that of the spelling that came first. So two
+-- stores that met them in the other order have two keys for them, with one fingerprint.
+#guard let (K, L) := (scaled 0 1 2 false, scaled 3 5 4 true); let (k, l) := (keys [K, L], keys [L, K])
+  k[0]! = k[1]! ∧ l[0]! = l[1]! ∧ k[0]! ≠ l[0]! ∧ k[0]!.1 = l[0]!.1
 
 -- **The loops have to be in one form.** This reader takes the loops of a sum in an order that the names decide. So here it reads two
 -- nests for one computation, and the walk misses it.
