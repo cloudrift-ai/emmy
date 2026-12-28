@@ -36,7 +36,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Does the walk find every such match? | `walk_complete`: yes, whatever fingerprint guides it | The loops of both are in one form, whatever the names are |
 | Does a lookup by fingerprint, then walk, find a stored kernel? | `lookup_right`: exactly where the same one is stored; `key_same`: the fingerprint of a few trips is a key | The same |
 | What names a kernel? | `enter_right`: its fingerprint with an exact hash of the stored body; one key for a kernel in one store | The same, and an exact hash that is one for one body only |
-| May this loop be rewritten so? | `step_keeps`, with `moved`, `swapped`, `in_digits`, and `solved_keeps` for an index | The old trips and the new ones match one to one, and each does the same |
+| May this loop be rewritten so? | `step_keeps`, with `moved`, `swapped`, `in_digits`, and `solved_keeps` for an index; an operand that does not read the loop: `out_of_loop` | The old trips and the new ones match one to one, and each does the same |
 | Is this the nest of the kernel, with no trip listed? | `settled_read`; computed from an index: `solved_back` | One nest for each computation, and each nest is settled |
 | Has a range one writing? | `ends_one`; the least of sums: `min_one`; a size alone: `size_one` | No range is empty, and a loop that is read takes two trips. For a least: enough trips |
 | Do the names of the buffers move a fingerprint? | `names_free`, with `fingerprint_renamed`: no | Seeds by the labels |
@@ -1043,15 +1043,26 @@ the stored cells (`operands_kept`).
 | Step | What is left to ask |
 | --- | --- |
 | Parts of a loop become one loop | Each part is inside it, no two overlap, none is missing. With known sizes the counts answer the last |
-| A loop starts at 0, or runs the other way (`moved`) | Nothing |
-| Two loops change places (`swapped`) | Neither range reads the other loop |
+| A loop starts at 0 (`moved`) | Nothing |
+| A loop runs the other way (`moved`) | No cell that the loop loads depends on itself, see below |
+| Two loops change places (`swapped`) | Neither range reads the other loop, and the same of the loads |
 | A loop in its digits (`in_digits`) | The number of blocks `m`: `D * (m - 1) < t <= D * m`. The inner range is `min(D, t - D * q)`, and `D` where the blocks are whole |
 | The loops around a store read off its index (`solved_keeps`) | Each coordinate is one loop, up or down, and a sum of the loops around it |
 | Any other way to read loops off an index, or off the loads of a sum (`Asked.one`) | A way back: both maps stay in the ranges, and each undoes the other |
+| An operand of a sum or a product leaves the loop (`out_of_loop`) | By the laws it is one value at every trip |
 
-Where the kernel loads a cell that it stores, the load has to give the same value in the new order. It does where no trip
-loads a cell that another trip of the loop stores. Where a fact fails, the step is not taken and the loops stay as they
-were, with the same table.
+A load of a cell that the kernel stores reads the stored value, wherever the store stands. So the order of the trips is
+no part of what is computed, and nothing is asked of such a load. The exception is a cell that depends on itself through
+its loads, as in `B[i] = B[i] + X[i]`. A load of it is read in the order written, so a loop that loads one keeps the
+order of its trips. That meaning is taken as given here. A written body still puts every load behind its store: where
+only one direction of a loop does that, the one structure has that direction. Where a fact fails, the step is not taken
+and the loops stay as they were, with the same table.
+
+The last step is not a match of trips, since the number of operands changes. It is a law of the terms: a sum over `n`
+trips of `X[j] + c` is the sum of `X[j]` and `n * c`, and a product takes `c` to the power `n`. Whether the operand reads
+the loop is asked of its value and not of its text: `X[j] - X[j] + c` does not. In the table the sum has the multiple,
+and the product has `n` equal factors, which are a loop of their own with its range in the hash. The step comes before
+trips are dropped. After that, the hash would meet `c` four times and not `n` times.
 
 **The steps end in the listed nest** (`Core/Listed`). A nest is *settled* when the store is at the loop variables
 themselves, no range is empty, every end, count and index is a whole-number sum that reads no loop of one trip, and the

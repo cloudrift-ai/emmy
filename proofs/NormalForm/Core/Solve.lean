@@ -12,7 +12,6 @@ get one nest (`solved_back`).
 namespace NormalForm.Core
 
 open Finset
-
 attribute [-instance] List.LE' List.instLinearOrder
 
 variable {n : ℕ}

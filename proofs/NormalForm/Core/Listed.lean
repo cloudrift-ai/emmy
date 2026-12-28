@@ -11,7 +11,6 @@ stand** (`settled_read`), so they are the only ones for their table. Which steps
 namespace NormalForm.Core
 
 open Finset
-
 attribute [-instance] List.LE' List.instLinearOrder
 
 variable {n : ℕ}
@@ -27,8 +26,7 @@ def Sum.Plain : {n : ℕ} → Finset (Trip n) → Sum n → Prop
 lemma step_back {α : Type} [DecidableEq α] {U : Finset (α × ℤ)} {f : α × ℤ → ℤ} {a : ℤ}
     (h : ∀ x j, (x, j) ∈ U → (x, j + 1) ∈ U → f (x, j + 1) - f (x, j) = a)
     (two : a = 0 ∨ ∃ x j, (x, j) ∈ U ∧ (x, j + 1) ∈ U) : step U f = a := by
-  unfold step
-  dsimp only
+  simp only [step]
   split_ifs with some
   · exact (inf'_congr some rfl fun p hp => h _ _ (mem_filter.1 hp).1 (mem_filter.1 hp).2).trans (inf'_const some a)
   · exact (two.resolve_right fun ⟨x, j, h1, h2⟩ => some ⟨(x, j), mem_filter.2 ⟨h1, h2⟩⟩).symm
@@ -90,7 +88,7 @@ def Loops.Plain : {n : ℕ} → Loops n → Finset (Trip n) → Prop
 
 end
 
-variable {α : Type} {most : ℕ} {xs : List (Trip n)}
+variable {most : ℕ} {xs : List (Trip n)} {more : List Way}
 
 lemma readAt_back {x₀ : Trip n} (h₀ : x₀ ∈ xs) {s : Sum n} (plain : s.Plain xs.toFinset) {f : Trip n → ℤ}
     (h : ∀ x ∈ xs, f x = s.at x) : readAt most (xs.map fun x => (x, f x)) = s := by
@@ -143,8 +141,6 @@ lemma readLoops_back {t : Tree} {read : ∀ {m}, List (Trip m × Tree) → Body 
 
 lemma firstRight_head {ι β : Type} {ways : List ι} {w : ι} {guess : ι → β} {right : β → Prop} [DecidablePred right] {none_ : β}
     (h : right (guess w)) : firstRight (w :: ways) guess right none_ = guess w := by simp [firstRight, h]
-
-variable {more : List Way}
 
 mutual
 
