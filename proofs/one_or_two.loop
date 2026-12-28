@@ -187,6 +187,14 @@ O[0] = v
 f32 v = load X[minimum(N, 90) - minimum(N, 40)]
 O[0] = v
 
+# Two remainders that go together at every prime of one place. Computed in Lean.
+# kernel
+f32 v = load X[N % 3 % 2 + (M + 2 * K)]
+O[0] = v
+# apart
+f32 v = load X[N % 4 % 3 % 2 + (M + 2 * K)]
+O[0] = v
+
 # A test between two sizes of the list, and no run of sizes.json tells it. Computed in Lean.
 # kernel
 f32 a = load A[0]
