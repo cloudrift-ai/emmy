@@ -293,13 +293,37 @@ owner apart from the names. **His answer, the same day: "Follow the card".** So 
 `minimum` is the other operand where one is a NaN, and a NaN where both are. Owed before it is built for `f16`:
 the half-precision text of the manual, which was not read.
 
+## Answers from the Lean session that owns the table (2026-12-28, its pull request #1842, building)
+
+Relayed by the proofs session. Its note is "One table of operations: three answers" in `opset/for-the-normalizer.md`
+of the proofs session's notes.
+
+- **One column with two kinds of text is enough.** `Definition` is the text an operation is computed by. `Text` is
+  a reading that takes the same roundings and never reaches the code generator. So step 5 builds `reads` as
+  designed, and `definition` goes into it.
+- **`fmax` and `fmin` stay in `ops.json` as name rows,** as `amax` does: the text of the first name and no need.
+  A crate test that finds each row by its name then checks the second name too. So the rows stay in the file, their
+  need goes, and they are no rows of the crate's list.
+- **What "Follow the card" does to the laws, proved in the model with infinities.** The laws of the head hold with
+  a NaN among the operands: no order, no nesting, a repeated operand counts once. But **`-inf` is not neutral at
+  a NaN**: `max(-inf, x)` is `x` only where `x` is a number, and at a NaN the card gives `-inf`. The law in Lean
+  now asks for a number.
+- **Three more pairs are two values,** since they differ where `a` is a NaN: `max(a, min(a, b))` against `a`, a
+  clamp in its two orders, and `relu(a)` against `a - min(a, 0)`. The file has 11 pairs of two results and 21 of
+  two values after that pull request.
+
+**What this changes in the design.** The `neutral` column of `maximum` and `minimum` is what a fold starts from,
+and no law that a reader may use: nothing may drop `-inf`, or the start of a fold, out of a maximum unless the
+other operand is known to be a number. `ops.json` never listed a neutral element for a maximum, so the row check
+compares that column for a sum and a product alone. A fold over operands that are all NaN gives its start.
+
 ## For the owner and the proofs to rule on
 
 | Question | Whose | The agent's recommendation |
 | --- | --- | --- |
 | Is Rust or `ops.json` the place of registration? | owner | Rust. A new operation is a row in each, and the test is red until they agree |
 | `fmax` and `fmin` | owner | **Decided, 2026-12-28: "Make them one".** Second names of `maximum` and `minimum`, no rows of their own. See the section above for the two answers of that day and what the card computes |
-| One text for "read as" and "computed by" | proofs | Yes, see above |
+| One text for "read as" and "computed by" | proofs | **Answered: yes,** one column with two kinds of text is enough |
 | `gelu`, `softplus`, `gelu_tanh` at `f16`: at `f32` with one rounding, as `silu`? | owner | Yes. Otherwise what `ops.json` says they need is wrong. It changes those kernels |
 | `softplus` by `log1p` or by `log(1 + …)` | owner | `log(1 + …)`: it is what kernels run today |
 | The bitwise operations commutative | nobody | Yes: proved, so mend the columns |
