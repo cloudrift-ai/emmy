@@ -1869,6 +1869,8 @@ neutral element, and is not, does not build. `false` claims nothing: `!=` is com
   two often differ in the last digit. The wrong text would build, and would make two results one kernel.
 - **What the row needs of its operands** (`needs`). It is a sentence and not a proof. A shift is a product only for whole
   numbers. Where the condition does not hold, or no one can tell, the operation is opaque.
+  **A text that rounds more than once needs `f32` or wider.** The compiler computes a `sigmoid` of an `f16` value at `f32`
+  and rounds once. Its text at `f16` rounds at each operation.
 
 The core has a `silu` with no law, and no row uses it.
 
@@ -1901,7 +1903,9 @@ the operations that rules prefer: `-maximum(-a, -b)` is written `minimum(a, b)`,
   spelling of what it replaces, and that is checked each time. So no rule has a proof of its own, no two rules have to
   be compared, and a wrong rule can cost a shorter text and never a value. In a program the check is that the new text
   has the hash of the old one.
-- **What the rules do decide** is how short the result is. That a result is the shortest is not claimed.
+- **What the rules do decide** is how the result is written. For a sum, a multiple and a remainder they write what the
+  compiler writes. `x * x` stays a product: where no type is stated, the compiler makes that text of `f16` values an
+  `f32`, and `square(x)` an `f16`.
 - **Equal is by the laws.** `abs(a * a)` and `a * a` compute one thing, no law here says so, and they have two results.
 - **As written it is not a fast program.** It lists an operand each time it is read, and `abs` reads its operand twice. A
   program keeps each spelled value once.
@@ -1929,7 +1933,7 @@ program that gives such a pair one result knows a law that is not proved here.
   `a + 1` is rounded up to a whole number, so there they are one only for a whole `a`. `a < b` and `a - b < 0` differ
   where a tiny difference is rounded to zero.
 - **The others are a loss and no error.** Two kernels that are one get two names. The first two rows look the most
-  useful as laws of the core. How often any of these occurs is not counted.
+  useful as laws of the core. But a search of the repository's goldens found no two stored kernels that they would join.
 - **An exponent that is computed.** `pow(a, 1 + 1)` is `a * a` only if a program folds the literals ahead of looking for
   the row. Here an operation holds its literal, so this cannot be said.
 

@@ -124,37 +124,43 @@ structure Row where
 
 /-- **The table.** Who adds a row has two things to judge, since no proof here does. The text has to be the one the operation is
 computed by, or take the same roundings: `silu(x)` is `x / (1 + exp(-x))` and not `x * sigmoid(x)`, which rounds once more. And
-`needs` is a sentence: it has to be enough, as whole numbers are for a shift. -/
+`needs` is a sentence: it has to be enough, as whole numbers are for a shift. A text that rounds more than once needs `f32` or
+wider: at `f16` the compiler computes a `sigmoid` at `f32` and rounds once, and its text would round at each operation. A
+condition stands with its reason, since `ops.json` has it for the compiler. -/
 def table : List Row :=
   let whole := "whole numbers"; let other := "none of the above"
+  let wide := "f32 or wider: the compiler computes an f16 one at f32 and rounds once, and the text rounds at each operation"
+  let exact := whole ++ ", or " ++ wide
+  let typed := "its type is stated: with none, x * x and pow(x, y) of f16 values are f32 in the compiler, and square(x) is f16"
   let each (names : List String) (operands : ℕ) (op : ℕ → Op) := names.map fun s => Row.mk s operands (op (number s)) "" ""
   [{ name := "add", operands := 2, op := .add }, { name := "sum", operands := 2, op := .add },
    { name := "multiply", operands := 2, op := .mul }, { name := "prod", operands := 2, op := .mul },
    { name := "maximum", operands := 2, op := .max }, { name := "amax", operands := 2, op := .max },
    { name := "divide", operands := 2, op := .div }, { name := "true_divide", operands := 2, op := .div },
    { name := "subtract", operands := 2, op := .sub }, { name := "sub", operands := 2, op := .sub },
-   { name := "negative", operands := 1, op := .neg }, { name := "fma", operands := 3, op := .fma },
-   { name := "square", operands := 1, op := .square },
-   { name := "pow", operands := 2, op := .power 2, literal := "y is 2" }, { name := "pow", operands := 2, op := .power 3, literal := "y is 3" },
-   { name := "pow", operands := 2, op := .halfPower, literal := "y is 0.5" },
-   { name := "pow", operands := 2, op := .minusHalfPower, literal := "y is -0.5" },
+   { name := "negative", operands := 1, op := .neg }, { name := "fma", operands := 3, op := .fma, needs := wide },
+   { name := "square", operands := 1, op := .square, needs := typed },
+   { name := "pow", operands := 2, op := .power 2, needs := typed, literal := "y is 2" },
+   { name := "pow", operands := 2, op := .power 3, needs := typed, literal := "y is 3" },
+   { name := "pow", operands := 2, op := .halfPower, needs := typed, literal := "y is 0.5" },
+   { name := "pow", operands := 2, op := .minusHalfPower, needs := typed, literal := "y is -0.5" },
    { name := "pow", operands := 2, op := .ordered (number "pow"), literal := other },
    { name := "power", operands := 2, op := .ordered (number "pow"), literal := "as pow" },
    { name := "minimum", operands := 2, op := .min }, { name := "fmax", operands := 2, op := .max, needs := "no operand is nan" },
    { name := "fmin", operands := 2, op := .min, needs := "no operand is nan" },
    { name := "abs", operands := 1, op := .abs }, { name := "absolute", operands := 1, op := .abs }, { name := "fabs", operands := 1, op := .abs },
    { name := "relu", operands := 1, op := .relu }, { name := "reciprocal", operands := 1, op := .reciprocal },
-   { name := "sigmoid", operands := 1, op := .sigmoid }, { name := "sigmoid_fast", operands := 1, op := .sigmoidFast },
-   { name := "silu", operands := 1, op := .silu }, { name := "softplus", operands := 1, op := .softplus },
-   { name := "gelu", operands := 1, op := .gelu }, { name := "gelu_tanh", operands := 1, op := .geluTanh },
+   { name := "sigmoid", operands := 1, op := .sigmoid, needs := wide }, { name := "sigmoid_fast", operands := 1, op := .sigmoidFast, needs := wide },
+   { name := "silu", operands := 1, op := .silu, needs := wide }, { name := "softplus", operands := 1, op := .softplus, needs := wide },
+   { name := "gelu", operands := 1, op := .gelu, needs := wide }, { name := "gelu_tanh", operands := 1, op := .geluTanh, needs := wide },
    { name := "positive", operands := 1, op := .same }, { name := "pad", operands := 1, op := .same },
    { name := "copy", operands := 1, op := .same, needs := "the type stays" },
    { name := "greater", operands := 2, op := .greater }, { name := "greater_equal", operands := 2, op := .greaterEqual },
    { name := "not_equal", operands := 2, op := .notEqual },
    { name := "logical_and", operands := 2, op := .logicalAnd, needs := "truth values" },
    { name := "logical_or", operands := 2, op := .logicalOr, needs := "truth values" },
-   { name := "floor_divide", operands := 2, op := .floorDivide }, { name := "trunc_divide", operands := 2, op := .truncDivide },
-   { name := "remainder", operands := 2, op := .remainder }, { name := "mod", operands := 2, op := .remainder },
+   { name := "floor_divide", operands := 2, op := .floorDivide, needs := exact }, { name := "trunc_divide", operands := 2, op := .truncDivide, needs := exact },
+   { name := "remainder", operands := 2, op := .remainder, needs := exact }, { name := "mod", operands := 2, op := .remainder, needs := exact },
    { name := "fmod", operands := 2, op := .fmod, needs := whole }, { name := "ceil", operands := 1, op := .ceil },
    { name := "bitwise_not", operands := 1, op := .bitwiseNot, needs := "whole numbers with a sign" },
    { name := "left_shift", operands := 2, op := .shiftLeft 0, needs := whole, literal := "n is 2 to the y" },
