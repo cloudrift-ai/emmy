@@ -21,7 +21,7 @@ marked once, above it.
 4. **The stores need no new content.** A golden, the tune DB and a dataset keep the Loop IR beside every key today.
 5. **Cost is no obstacle** once each loop is in one form and cut to a few trips: a median of 0.0016 s a kernel. The
    kernels that took over 15 s a run take 0.17 s in the median and 2.4 s at most.
-6. **Kernels outside the theory take the same exact hash, and no fingerprint.** They are 63 of the 1,642 kernels of
+6. **Kernels outside the theory take the same exact hash, and no fingerprint.** They are 62 of the 1,642 kernels of
    the RTX 5090 golden. A loop over a window is inside the theory [owner].
 7. **The clustered identity is dropped** [owner]. The key takes its place. Part 5 lists the code that goes with it.
 8. **The name of a size is no part of a kernel** [owner]. So a row may no longer file its sizes by name, as it does
@@ -530,25 +530,81 @@ So a stored body in place of a live one that differs only in the mark gives the 
 rest: a part could be split again, and its workspace would have the name of the first one's. That is the reason to
 keep the mark. No two kernels of a golden differ in it alone. [scratch]
 
-**How many** [scratch], of the 1,642 kernels of the RTX 5090 golden:
+## What the kernels outside are
 
-| Kind | Kernels |
-| --- | ---: |
-| a store at a loaded index | 57 |
-| a store a loop repeats at one cell | 57, of which 51 are among those |
-| two stores that may fill one cell | 0. 17 kernels store one buffer at several places, all apart by a number |
-| **all together** | **63**, or 4%. 49 of them have rows, 52 in all, and 28 decisions are taken on them |
-| a loop over a window | 128, of which 2 are among the 63 |
-| a launched kernel | none is stored |
+Counted by a script over the stored bodies [scratch], unless marked. The kinds are my reading of the bodies. **62 of
+the 1,642 kernels of the RTX 5090 golden, and 57 of the 1,431 of the H100.** An earlier version said 63. One of them,
+1270, stores at a plain loop variable behind a `let`, and was counted wrongly.
 
-The second line counts a loop that is in no index of its store. An index such as `a + b`, which also repeats a cell, I
-did not look for, so the 63 is a lower bound. Their texts all differ.
+| Reason | RTX 5090 | H100 |
+| --- | ---: | ---: |
+| a store at a loaded index | 57 | 53 |
+| one cell stored by several trips, at a plain index | 5 | 4 |
+| two stores that may fill one cell | 0 | 0 |
+| a launched kernel | 0 | 0 |
 
-**One such store among ordinary ones.** 23 of the 57 kernels also store a buffer plainly. They are hashed whole, as
-the owner said. *The other way:* let the store add a hash of the buffer, the value of its index and the value stored,
-for each trip. It costs nothing more in the run. But where two trips store one cell the last one wins, and an
-order-free sum does not see which is last, so it needs a rule for order. The gain would be a second spelling of a
-cache write, and the golden shows none.
+The second line leaves out the first. The scatters, 10 and 11 of the first line, have both reasons. Whether trips meet
+at a loaded index is the next table. **The number is closed, and is no lower bound any more:** for every other store
+of both goldens the script shows from the index that no two trips fill one cell. That covers sums such as `256 * a +
+b`, and `a / 128` beside `a % 128`.
+
+| What it is | RTX 5090 | H100 | Can two trips fill one cell? |
+| --- | ---: | ---: | --- |
+| write of keys and values into the cache, one row at `position[0]` | 6 | 6 | no |
+| the same for several rows, at `position[0] + row` | 16 | 16 | no: the step is one, and there are at most 256 rows for 262,144 places |
+| the same, with the places in an array that another kernel made | 20 | 16 | not by the kernel alone |
+| the eight best of 256, scattered by rank | 10 | 11 | **yes, always**: every rank from 8 up goes to cell 8 |
+| tables of the page cache, at loaded slots | 5 | 4 | not told; some send all misses to one spare cell |
+| last state of a recurrence, stored at every step | 3 | 3 | yes, and the last step stands |
+| part of a split that adds into memory, `+=` | 2 | 1 | yes, and it is a sum |
+
+In 6 of the 20 a piece of the same cut stores the array, as `position[0] + row`. I did not find the maker of the other
+14.
+
+**How large they are.** The lines of a stored body are its statements, with loops and heads of subroutines counted.
+
+| | Least | Median | Most | All kernels, median |
+| --- | ---: | ---: | ---: | ---: |
+| stores, RTX 5090 | 1 | 2 | 6 | 1 |
+| lines, RTX 5090 | 7 | 45 | 198 | 22 |
+| stores, H100 | 1 | 2 | 8 | 1 |
+| lines, H100 | 7 | 52 | 198 | 23 |
+
+On the RTX 5090, 39 of the 62 have no ordinary store, 22 have one and one has three. None has more than five. On the
+H100 one has six, a table of the page cache. The one ordinary store is mostly the turned queries, computed next to the
+keys. So they are no large fused kernels with a small write in them.
+
+**How much time.** Only 541 of the golden's 1,420 rows have a time: a restamp takes it away. For 579 more I took the
+last time the same row had in the history of the file, from before its kernel was keyed anew. That gives a time to 965
+kernels, 29 of the 62 among them. So these are shares of what is timed, on one card, each kernel once, however many
+layers use it:
+
+| | RTX 5090 | H100 |
+| --- | ---: | ---: |
+| best row of each kernel, summed | 121,226 us | 230,344 us |
+| in the kernels outside | 1,108 us, 0.91% | 1,124 us, 0.49% |
+| of that, one kernel: the last state of a recurrence | 974 us, 0.80% | 1,009 us, 0.44% |
+| all stores at a loaded index | 129 us, 0.11% | 111 us, 0.05% |
+
+This sum counts a kernel and its pieces both. With each traced kernel once, at its cheapest set of pieces, 357 of 474
+have a price, and the share is 0.17% (H100: 0.07%). Two large kernels outside have no time, 1630 and 1635, a whole
+layer with a recurrence.
+
+## If whole numbers are computed in the run
+
+[owner], as relayed: whole numbers are computed in a run on actual numbers, "one run is one possible input". Then a
+store at a loaded index is a store at a plain cell in each run. What that brings in [mine]:
+
+- **22 of the 62 for certain** (22 of 57 on the H100), where no two trips can meet: 0.007% of the time.
+- **20 more, and the tables where no trips meet, on runs in which the loaded places differ.** Where two are the same,
+  the kernel has no fixed answer on a card, as the threads race. So a run has to choose places that differ. The kernel
+  does not say so, which makes it a rule of the run and no fact of the body.
+- **Not the 10 scatters.** 248 trips fill cell 8 in every run. The order decides what is in it.
+- **The other 5 need no loaded number, but a rule each:** a sum into memory is a sum over the trips, and a cell stored
+  at every step holds the last one. The second is where nearly all of the time is.
+
+**One such store among ordinary ones.** 23 of the 57 kernels with a store at a loaded index also store a buffer
+plainly. They are hashed whole, as the owner said.
 
 ## A load of a cell the kernel stores
 
