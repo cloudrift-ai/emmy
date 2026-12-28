@@ -230,6 +230,14 @@ From the proofs session, 2026-12-27, each as his words to it. None is built to.
   and so the cells on a cycle; then each cell's term is hashed on demand with a memo, a load of a cell on a cycle
   reading the stored term only where the store stands earlier in the written order. The passes built here give the
   same values where no cell depends on itself, and refuse the rest.
+- **A name read ahead of the statement that defines it:** by value too, as the proofs session reads his decision. A
+  name bound once is its definition wherever the read stands, so a store ahead of the loop that folds its value
+  reads the total. A name bound more than once is read in the written order, each read taking the binding before
+  it. This extends "By value" from cells to names and needs his word.
+- **The answers to the method questions, argued:** a negation, a maximum, a minimum and an absolute value at f16
+  round nothing; whether a product of f16 values is one collection rounded once is put to the owner; the mark of a
+  window goes into the hash wherever the range of its loop goes, as the flag and the axis it is a slice of told by
+  where it stands; bytes are whole numbers and computed.
 - **Not decisions:** a product over a loop as the product of its trips; a value that does not read its loop has to
   leave the loop before trips are dropped, or `4096 * c` gets another fingerprint than the loop.
 
