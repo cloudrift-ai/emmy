@@ -42,7 +42,8 @@ on the remote).
   has one (its fields are the name, the operands, the kind, the text, four columns of laws, `needs` and
   `literal`). So this reason needs a second look.
 - The `cluster` column with `OP_CLUSTERS`: kept because `plans/clean-slate.md` on that branch keeps the table for
-  a clustered fingerprint. That stands against "clustered identity dropped", and is the owner's to settle.
+  a clustered fingerprint. That stood against "clustered identity dropped". **The owner, asked the same day
+  whether the table stays for a clustered fingerprint or goes: "It goes".**
 
 **Overtaken in section 1.**
 

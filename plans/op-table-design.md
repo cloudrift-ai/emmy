@@ -230,5 +230,5 @@ different texts, and none does today.
 | `gelu`, `softplus`, `gelu_tanh` at `f16`: at `f32` with one rounding, as `silu`? | owner | Yes. Otherwise what `ops.json` says they need is wrong. It changes those kernels |
 | `softplus` by `log1p` or by `log(1 + …)` | owner | `log(1 + …)`: it is what kernels run today |
 | The bitwise operations commutative | nobody | Yes: proved, so mend the columns |
-| The `cluster` column: does it go? | owner | The design drops it. The building session kept it on 2026-12-28, since `plans/clean-slate.md` on its branch keeps the table for a clustered fingerprint. That stands against "clustered identity dropped" |
+| The `cluster` column: does it go? | owner | **Decided, 2026-12-28: "It goes".** The building session had kept it, since `plans/clean-slate.md` on its branch keeps the table for a clustered fingerprint. The column, `OP_CLUSTERS` and `cluster_representative` go |
 | The `rounds` column: does it go? | proofs | The design drops it: nothing reads it, and `ops.json` has no such column. The building session kept it for the pass, expecting one |
