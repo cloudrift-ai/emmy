@@ -349,15 +349,16 @@ compares that column for a sum and a product alone. A fold over operands that ar
 The proofs session's reconciling message, set against this file. Checked on `main`:
 
 - `ops.json` has 100 rows, 16 rules, 129 groups of one result, 11 pairs of two results, 21 pairs of two values.
-  The message says 132 groups; the file and the building session's test say 129. Asked.
+  The message said 132 groups; that was the count before #1842, and 129 is right.
 - `pow` is read as a text at the exponents 2, 0.5 and -0.5 only, each needing a stated type. `pow(x, 3)` is
   opaque. So the row of `pow` in "The design" takes three cases from the file.
 - `fmax` and `amax` are name rows with the text of `maximum` and no need, as said above.
 - The type an operation computes at is as corrected above. A crate test over the rows of `ops.json` that state a
   type is where the code is held to it.
 - The rounding data is `proofs/rewritings.json`: a row a rewriting, not a column of the table of operations. So
-  it gives the crate's `rounds` column no counterpart, and the reason to keep that column until the file is on
-  `main` has run out. Asked whether it may go.
+  it gives the crate's `rounds` column no counterpart. The proofs session confirms: nothing in the proofs would
+  read such a mark, its earlier word to keep the column rested on a guess, and whether the column goes is the
+  crate's own cleanup. The building session kept it on that word alone, so it goes with step 4.
 - No proof checks two things of a row, for whoever adds one: that its text is right for floats, and that its
   need holds where the row is used.
 
@@ -372,4 +373,4 @@ The proofs session's reconciling message, set against this file. Checked on `mai
 | `softplus` by `log1p` or by `log(1 + …)` | owner | `log(1 + …)`: it is what kernels run today |
 | The bitwise operations commutative | nobody | Yes: proved, so mend the columns |
 | The `cluster` column: does it go? | owner | **Decided, 2026-12-28: "It goes".** The building session had kept it, since `plans/clean-slate.md` on its branch keeps the table for a clustered fingerprint. The column, `OP_CLUSTERS` and `cluster_representative` go |
-| The `rounds` column: does it go? | proofs | **Answered: it stays** until the file of rounding theories is on `main`. `ops.json` has no such column today |
+| The `rounds` column: does it go? | the crate's own | It goes with step 4: nothing reads it, and the proofs have no counterpart and withdrew their word to keep it |
