@@ -27,6 +27,8 @@ import NormalForm.Core.Nested
 import NormalForm.Core.NestedExamples
 import NormalForm.Core.NestedFinds
 import NormalForm.Core.OneSize
+import NormalForm.Core.OneOrTwo
+import NormalForm.Core.OneOrTwoFile
 import NormalForm.Core.Ops
 import NormalForm.Core.OpsCases
 import NormalForm.Core.OpsExamples
