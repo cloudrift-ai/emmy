@@ -43,6 +43,7 @@ import NormalForm.Examples.Flat
 import NormalForm.Examples.Irregular
 import NormalForm.Examples.Kernels
 import NormalForm.Examples.Kinds
+import NormalForm.Examples.LevelSets
 import NormalForm.Examples.Notation
 import NormalForm.Examples.OneVariable
 import NormalForm.Examples.Places
@@ -58,6 +59,8 @@ import NormalForm.Formula
 import NormalForm.InDigits
 import NormalForm.Index
 import NormalForm.Kinds
+import NormalForm.LeastWriting
+import NormalForm.LevelSets
 import NormalForm.Main
 import NormalForm.Meaning
 import NormalForm.Merge

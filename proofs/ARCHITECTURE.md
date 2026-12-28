@@ -68,6 +68,9 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | When have the digits that several stores want of one axis a common cut? | `cuts_common` | Whole blocks |
 | Does the order in which loops are shared matter? | `merge_one_result`, `relation_two_results` | "The same loop" is read off each loop alone |
 | May these nests share a loop? | `levels_by_depth`, `levels_legal`, `levels_shared`; at one depth `levels_exist`, `levels_between` | Finitely many nests, each kept whole; the trips of each load are compared |
+| In what order do the statements of a body stand? | None on one level: `level_by_level`, `listed_once`; the table is the same: `any_order` | Each cell is stored once, and every load is behind its store. By the levels it is: `loads_behind` |
+| **Names** | | |
+| Is this the same kernel under other names? | `key_right`; a shorter search: `labels_right`; the order of the arguments: `ties_harmless` | A form can be written down, and the search reads no name |
 
 "What is not covered" near the end says where each of these stops.
 
@@ -355,14 +358,14 @@ long form. *Versions* keeps the token, as a choice at the top of the kernel. The
 | What it costs | A refusal, or work that is done again at some sizes | A kernel in two versions, and up to twice as many for each more token |
 | "No size, cost or count decides a form" | Kept as it stands: no size is asked | One form still holds for all sizes, and the size decides which part of it runs. The rule would have to say so. Which tokens may be asked has to follow from the meaning, or two spellings get two forms |
 
-**Where a choice stands** is a decision, and *with steps* is picked (see "Decisions"). *Outward* is one table at the top
-of the cell. The others write an operation once where every row has it, with the choices in its arguments, and take out
-of a sum what is in every row. *Inward* always does so. *At the least node* does so when no token matters to two of the
-arguments. *With steps* does so then, and also when no row is a part of the row with one token turned. Such a pair is a
-step that may be skipped, `c ? f(S, x) : S`. The numbers are the operations and choices that are computed, with equal
-values computed once:
+**Where a choice stands** is a decision (see "Decisions"). The rule is one sentence: an operation is written once where
+every row has it at that place, and otherwise the choice stands there. An operand that every row has in a sum is written
+once too, and what is left of the sum is one part for each group of tokens that belong together. The table has this rule
+as *once*, beside three others. *Outward* is one table at the top of the cell. *Inward* is the rule, but takes two sums
+operand by operand. *At the least node* writes an operation once only when no token matters to two of its arguments. The
+numbers are the operations and choices that are computed, with equal values computed once:
 
-| Term | Outward | Inward | Least node | With steps |
+| Term | Outward | Inward | Least node | Once |
 | --- | --- | --- | --- | --- |
 | `c ? a + 1 : b + 1`, or `(c ? a : b) + 1` | 3 | 2 | 2 | 2 |
 | A sum of 3 gated operands, of 4 | 11, 26 | 12, 26 | 4, 5 | 4, 5 |
@@ -370,19 +373,14 @@ values computed once:
 | 3 gated steps of `S = c ? f(S, x) : S`, or 4 | 14, 30 | 6, 8 | 6, 8 | 6, 8 |
 
 What the other three do badly: outward doubles with each token. Inward pairs the operands of two sums that have nothing
-to do with each other, `(c ? a : e) + (c ? b : d)`, and takes a gated step apart where every row is an `f`. The least
-node writes an operation twice when one token matters to two of its arguments.
+to do with each other, `(c ? a : e) + (c ? b : d)`. The least node writes an operation twice when one token matters to
+two of its arguments.
 
-**One sentence, with no exception,** comes close: an operation is written once where every row has it at that place, and
-otherwise the choice stands there. In `c ? f(S, x) : S` one row has no `f` at the top, so the choice stands outside by
-the sentence itself. The two differ only where every row is an `f` and one row is a part of another. That is so when the
-first step has no gate, or when the seed is an `f`. For `c ? f(f(s, x), y) : f(s, x)` *with steps* writes just this, and
-the sentence writes `f(c ? f(s, x) : s, c ? y : x)`. Both say the table, but in the second the step is gone. It is back
-when the earlier state is a load before anything is written, `c ? f(S[1], y) : S[1]`, and the reader of states puts such
-loads in first. This was tried on the kernels of `Core/TokensExamples`, and is not in the files.
-
-- **A gated step** keeps the earlier state as one node of the later one. Put a load in its place, and the step is there.
-  As one flat list of branches it is not: the earlier state is then a tail of the list.
+- **A gated step** needs no rule of its own. In `c ? f(S, x) : S` one row has no `f` at the top, so the choice stands
+  outside. The load of the earlier state goes in first, as the reader of states does it: in each row, the value that the
+  earlier state has there becomes a load. Without the load a step can be lost, where every row is an `f`:
+  `c ? f(f(s, x), y) : f(s, x)` is written `f(c ? f(s, x) : s, c ? y : x)`. In one flat list of branches the earlier
+  state is no node, but a tail of the list.
 - **The order of the tokens** decides only between tokens that change the same node. The last one stands outside. So a
   token that is loaded once for the kernel, which is like a named size, comes last in the order.
 - **A name carries its rows.** In `O[i] = I[i] < n ? f(X[I[i]]) : 0` the name `f(X[I[i]])` would be loaded where the
@@ -406,8 +404,8 @@ sums and the sides of a box as indices. The two paddings below were tried with c
 - **A token beside an operand of a sum and inside it,** as when two layers in one kernel read one mask. The operands of
   a sum have no places, so nothing tells which operands of two rows belong together. The form then grows with the number
   of rows: 32 for a kernel that computes 19 values with 3 tokens, and 86 for 29 with 4.
-- **A gated step that reads nothing else of its trip,** where the trips run down. All its tokens change the same nodes,
-  so the order of the tokens decides, and the earlier state is not a node.
+- **A gated state that no buffer stores.** It has to get its name before anything is written, or its step can be lost as
+  above. How to find such a chain in a table with tokens was not tried.
 - **A state with loops of other ends.** In a ring the state takes 3 steps and the values that wait on it 4 trips. They
   wait on each other, so no loop is shared and the nests stand apart. A state that runs down also stands apart, since
   loops only run up.
@@ -442,10 +440,10 @@ Three rules were ruled out:
 
 ## Decisions
 
-What the form is, where more than one answer would be consistent. The first seven are the owner's, in their words where
-they are quoted. Those marked *(under the instruction)* were picked under the owner's instruction "Pick simplest
-decisions that lead to the most of the cleanup", and those marked *(delegated)* under "Pick your decision, anything else
-to decide?". The owner may overrule them.
+What the form is, where more than one answer would be consistent. All but the last six are the owner's, in their words
+where they are quoted. Those six were picked for the owner, who may overrule them: two under the instruction "Pick
+simplest decisions that lead to the most of the cleanup", and four under a later one, "Pick your decision, anything else
+to decide?".
 
 - **Digits come first.** "Keep the rule; quotients and remainders of a box come from the box lemma." A quotient and a
   remainder that are the digits of a box are read as the coordinates of that box, before any other form is looked for.
@@ -472,23 +470,34 @@ to decide?". The owner may overrule them.
     it. So here the statements cover less than the scope.
 - **A state that no buffer stores is cut at the seed.** A step of two stages could be cut after either. Cut where the
   seed stands by itself, all steps are alike and nothing of a step is left outside the loop.
+- **A factor taken twice is at one place.** "I think we can treat commutative op arguments as sets and allow either
+  order." So `v * v` alone gives `v` no name, as `v + v` gives it none, and the form writes the power. In `v * silu(v)`
+  the term `v` is at two places and gets one. The reader with names still counts both factors of `v * v` for now.
 - **A stored cell is read as its value** *(under the instruction)*. A load of a cell that the kernel stores stands for
   the term of that cell. So the meaning is the table of the proof, and the opset needs no such load. The cost: a running
   sum is a sum of its own for each cell, unless a reader finds the step again, as that of states does.
 - **Named sizes: guess at large sizes, check at every size** *(under the instruction)*. No least size is part of a form.
   The cost: a shape that is one description only from some size on has only the long form.
-- **A choice stands inside an operation, except for a skipped step** *(delegated)*. An operation is written once if
-  every row has it, with the choices in its arguments. The exception is where one side is a part of the other, as in
-  `c ? f(S, x) : S`. That is a step that is skipped, and its choice stays outside. "A choice on a loaded value" has
-  the other three beside it.
-  What is the same is the table, and no rule decides it. The writing only picks a text for the table, since an identity
-  is taken from a text. Once the tokens and the possible rows are given, a corner case can make a text longer. It never
-  gives a second form or a wrong value. So a long text is accepted, and no rule is added for it.
-- **No test on a size stands in a form** *(delegated)*. The rule for named sizes stays, though a choice on a size could
-  be written. The digits of `0..N` by 4 are no ground to reopen it, since a clamp in the inner range is right at every
-  size. `f(X[i % 1024])`, which repeats only where `N > 1024`, would be one, should a count show that it matters.
+- **Outputs are renamed by role too** *(under the later instruction)*. One rule for every buffer: an identity reads the
+  name of none. So `P = exp(A), Q = sin(B)` and `Q = exp(A), P = sin(B)` are one kernel. The cost: the caller has to
+  pass the outputs by role, as it does the inputs.
+- **The order of the loops breaks its ties by the least writing** *(under the later instruction)*. The rule of the axes
+  stays, and reads the number of a buffer where its nests do not decide. So number the buffers by their labels first.
+  Where labels are equal, try each numbering, order the axes under it, and keep the least writing. The cost: as many
+  numberings to try as the ties allow. The labels must come from a reading that uses no names and no order of the axes.
+  This is not proved for the axes yet.
+- **An operation is written once where every row has it at that place, and otherwise the choice stands there** *(under
+  the later instruction)*. There was an exception for a step that is skipped, `c ? f(S, x) : S`, and the owner took it
+  out: "Drop it." "A choice on a loaded value" has the other writings beside it. What is the same is the table, and no
+  rule decides it. The writing only picks a text for the table, since an identity is taken from a text. Once the tokens
+  and the possible rows are given, a corner case can make a text longer. It never gives a second form or a wrong value.
+  So a long text is accepted, and no rule is added for it.
+- **No test on a size stands in a form** *(under the later instruction)*. The rule for named sizes stays, though a
+  choice on a size could be written. The digits of `0..N` by 4 are no ground to reopen it, since a clamp in the inner
+  range is right at every size. `f(X[i % 1024])`, which repeats only where `N > 1024`, would be one, should a count show
+  that it matters.
 
-[`THEORY.md`](NormalForm/Core/THEORY.md) says more on the two marked *(under the instruction)*.
+[`THEORY.md`](NormalForm/Core/THEORY.md) says more on the two under the first instruction.
 
 ## An integer read from loops
 
@@ -761,10 +770,72 @@ A load between two nests with different loops forbids sharing too. Otherwise two
 that has to stand between them. The rule reads loads and nothing else: a stored cell that is read as a cell gives one,
 and a cell that is read as its value gives none.
 
+**A level is a set** (`LevelSets`). Two statements on one level have no order, so the form gives them none. It is the
+levels of each body in order, and each level is a set of stores and loops. This takes the place of an order for the
+statements.
+
+- **One form.** Two texts that share every loop have equal forms exactly when they are one up to the order of their
+  statements (`listed_once`). Equal is equal here, and not "up to an order".
+- **One table.** Run the levels in order, and a level in any order, also with the trips of two loops mixed. Every such
+  run gives one table (`any_order`). The levels of `ShareLevels` put every load behind its store (`loads_behind`).
+- **What keeps an order.** The levels, by the loads. The loops around a store, by the axes. The trips of a loop. The
+  operands of an operation that does not commute, as in a quotient.
+- **What is a list today and need not be.** The nests of the reader with shared loops stand by level and then in the
+  order of the form with names. The names there are a list too, and so are the operands of a sum, in an order that reads
+  the numbers of the buffers.
+
+**The operands of a sum, a product or a maximum are a collection with counts.** This paragraph has examples and no
+proof. A sum is a map from a term to its multiple, a product one from a factor to how often it is taken, and a maximum
+holds a term once. Two such operations are equal when their maps are.
+
+- **The table has these maps today**, written as lists in one order. `K[a, b] * 2` and `2 * K[a, b]` are one tree: a
+  literal factor is the multiple in the sum around it. The key needs nothing new, only a writing of a statement that
+  tells two of them apart, and the least writing of a map is one.
+- **A count is no part of which computation a cell is.** A product keeps to that, so all cells of `X[i] * X[j]` are one
+  computation. A sum does not: `X[i] + X[j]` is `2 * X[i]` where `i = j`, and that is another one. A power kept as a
+  multiple is kept would split products in the same way, and it would change what a tree is. So a product stays as it
+  is.
+- **What it takes to read alike operands.** The reader writes them as one body under a loop, whose trip is the position
+  in the sorted list. So they have to differ by a constant step. `X[i] * X[i + 2]` is read. `X[i] + X[3 - i]`,
+  `X[i] * X[j]` and `X[i] * X[2 * i]` are refused. As a collection of two bodies `{X[i], X[3 - i]}` is right at every
+  trip. One coordinate at a time stays right inside each body. Ahead of it the reader would have to follow an operand
+  from cell to cell, and its place would be the body it belongs to.
+- **One table can have two such collections on a short range.** Over two trips `{X[i], X[1 - i]}` is `{X[0], X[1]}`, and
+  over three `{i, i + 2, 4 - 2i}` is `{2 - i, 4 - i, 2i}`. There a rule has to choose, such as the least one. Where the
+  indices are whole-number sums and each loop of a box has more trips than there are bodies, there is one.
+- **What stays ordered.** In a term only the quotient: a subtraction is a multiple of -1, but `x / y` and `x * (1 / y)`
+  are two terms by the laws, so a quotient is no power. In a kernel also a choice, with the two sides of its test and
+  its two arms, and in an index the quotient and the remainder by a number.
+- **A place is an entry of the map.** So `v` is at one place in `v * v` and gets no name for it (see "Decisions"). The
+  form has to write the power, since `v` written twice is computed twice.
+
 **A rule that ignores the order of the columns cannot choose between two groups that a swap exchanges**
 (`ignores_image`). Of the points `(0, 0)`, `(1, 0)` and `(0, 1)` it joins the first two exactly when it joins the first
 and the last (`bend_sides`), so where groups may share no point it joins neither. It can still join `(1, 0)` and
 `(0, 1)` (`bend_diagonal`).
+
+## The same kernel under other names
+
+The names of the buffers come from a trace. A *renaming* is a permutation of them, inputs, outputs and the buffers of
+the form alike. A key of a form is right when two forms have one key exactly when one is the other renamed. One way of
+this failing gives a kernel two identities. The other gives two kernels one, which is worse.
+
+- **The key** is the least writing of the form over all renamings (`LeastWriting`, `key_right`). A set is written with
+  its members in the order of their own writings. Nothing here reads a statement by the statements it loads from, so two
+  states that wait on each other are no case of their own.
+- **Refining** labels each buffer by how it is used, again and again. A label follows its buffer under every renaming,
+  so only the renamings in the order of the labels have to be tried (`labels_right`). Where all labels differ there is
+  one.
+- **Its limit.** Labels alone are no key. `X1*X2 + X2*X3 + X3*X4 + X4*X5 + X5*X6 + X6*X1` is a hexagon, and
+  `X1*X2 + X2*X3 + X3*X1 + X4*X5 + X5*X6 + X6*X4` is two triangles. Every input has the same label in both, and no
+  renaming takes one to the other.
+- **A tie** between two least writings is a renaming that keeps the form (`ties_harmless`). So a kernel may be called
+  with its buffers in either order. Each result is then read from the place where its own buffer was passed. In
+  `P[i] = A[i] * A[i]`, `Q[i] = B[i] * B[i]` a call with `A` and `B` swapped has to swap `P` and `Q` too.
+
+The key is that of the form it is given. A step ahead of it that reads a name, such as the least coordinate of an axis,
+can give two forms to one kernel. Such a step has to be taken again for each renaming, with the writing at its end.
+"Decisions" says how, for the order of the axes.
 
 ## The decision procedure
 
@@ -858,6 +929,10 @@ nests to have the loops in question, matched trip to trip, with the first ahead 
 three nests: where the first stores `S[i]`, the second loads `S[3 - i]` and the third does not touch `S`, the third may
 share with either and the first two may not share.
 
+**In the order of statements and in names.** That a form has a run is not proved, nor that a text, run one statement
+after another, is one. No reader gives a `LevelSets` yet. How long the search for the least writing takes is not
+bounded. It tries every order of the buffers that the labels leave tied: 720 for the hexagon, of which 12 keep the form.
+
 ## What a person reviews
 
 Lean checks every proof, but not that the definitions say what we mean. For the main result a person reads four things,
@@ -891,6 +966,8 @@ proved" the statements. The files of the small theory hold no separate statement
 | `ShareLevels` | Which nests share a loop | The same file |
 | `Kinds` | Which cells hold the same kind of value | The same file |
 | `Axes` | The order of the loops of a kernel, and the common cut of an axis | The same file |
+| `LevelSets` | A form whose levels are sets, and its runs | The same file |
+| `LeastWriting` | A key that no renaming of buffers moves | The same file |
 | `Rules` | Rules that join points, legal depths | `Facts` |
 | `Core/Nested`, `Core/NestedDigits` | A kernel as nests of loops, and its digits | `Core/NestedFinds`, `Core/NestedDigits` |
 | `Core/Clamp`, `Core/ClampExamples` | A clamp of sums, read off its values, and kernels with one | `Core/Clamp` |
