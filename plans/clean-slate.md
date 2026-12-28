@@ -345,95 +345,411 @@ report every kernel stale.
 Paths in `emmy/compiler/` are given without it. A file is listed where it names the entry point, or calls the `LoopOp`
 method of that name.
 
-- **`normalize_body`**: "the normal form of a kernel". Called by `ir/loop/ir.py`: every `LoopOp` at construction. So
-  nothing lowers.
-- **`written_out`**: "a kernel written out". Called by `backend/cpu/backend.py`, `ir/loop/assembly.py`, `ir/loop/ir.py`,
-  `ir/loop/runner.py`, `ir/loop/splicer.py`, `ir/tile/ir.py`, `pipeline/passes/loop/lowering/090_spell_store_rounding.py`,
-  `pipeline/passes/loop/lowering/095_bind_constants.py`, `pipeline/passes/tile/_fromloop.py`,
-  `pipeline/passes/tile/_row.py`, `pipeline/passes/tile/_split.py`, `pipeline/passes/tile/_subroutine.py`,
-  `pipeline/search/features.py`. In the crate: the readers `stores.rs`, `names.rs`, `levels.rs`.
-- **`loops_in_their_digits`**: "a kernel's loops in the digits its reads name". Called by `ir/loop/assembly.py`,
-  `ir/loop/ir.py`, `pipeline/passes/tile/_subroutine.py`. In the crate: the same three readers.
-- **`operations`**: "the normal form of a kernel's operations". Called by `stores.rs`, to compare what two cells hold.
-  It is private to the crate.
-- **`expand_calls`**: "the expansion of a kernel's subroutine calls". Called by `ir/loop/assembly.py`,
-  `pipeline/passes/tile/_subroutine.py`.
-- **`steps_written_out`**: "a kernel with the values of its steps written out". Called by `ir/loop/assembly.py`,
-  `pipeline/passes/tile/_fromloop.py`, `pipeline/passes/tile/_subroutine.py`.
-- **`stored_values_in_place`**: "a kernel with its stored values in place". Called by `ir/loop/assembly.py`: fusion's
-  join, for every loop of a region.
-- **`stored_subroutine`**: "the subroutine of what a store writes". Called by `ir/loop/assembly.py`: fusion's join, for
-  every load of a buffer the region stores.
-- **`canonical_subroutine`**: "the canonical form and the name of a subroutine". Called by `ir/loop/assembly.py`,
-  `pipeline/passes/loop/lowering/025_lower_scan.py`, `pipeline/passes/tile/_subroutine.py`. The lowering of a scan asks
-  for it before any fusion.
-- **`reductions_outlined`**: "a kernel with its reductions made subroutines". Called by
+The first numbers of an entry are the tests that reach it: Python test functions, as the next section counts them, and
+crate tests that stop at it.
+
+- **`normalize_body`**: "the normal form of a kernel". 1,717 Python tests, 10 crate tests. Called by `ir/loop/ir.py`:
+  every `LoopOp` at construction. So nothing lowers.
+- **`written_out`**: "a kernel written out". 1,657 Python tests, 15 crate tests. Called by `backend/cpu/backend.py`,
+  `ir/loop/assembly.py`, `ir/loop/ir.py`, `ir/loop/runner.py`, `ir/loop/splicer.py`, `ir/tile/ir.py`,
+  `pipeline/passes/loop/lowering/090_spell_store_rounding.py`, `pipeline/passes/loop/lowering/095_bind_constants.py`,
+  `pipeline/passes/tile/_fromloop.py`, `pipeline/passes/tile/_row.py`, `pipeline/passes/tile/_split.py`,
+  `pipeline/passes/tile/_subroutine.py`, `pipeline/search/features.py`. In the crate: the readers `stores.rs`,
+  `names.rs`, `levels.rs`.
+- **`loops_in_their_digits`**: "a kernel's loops in the digits its reads name". 1,487 Python tests, 2 crate tests.
+  Called by `ir/loop/assembly.py`, `ir/loop/ir.py`, `pipeline/passes/tile/_subroutine.py`. In the crate: the same three
+  readers.
+- **`operations`**: "the normal form of a kernel's operations". No test by itself, it stands behind `written_out` in the
+  tests of `stores.rs`. Called by `stores.rs`, to compare what two cells hold. It is private to the crate.
+- **`expand_calls`**: "the expansion of a kernel's subroutine calls". 1,552 Python tests, 4 crate tests. Called by
+  `ir/loop/assembly.py`, `pipeline/passes/tile/_subroutine.py`.
+- **`steps_written_out`**: "a kernel with the values of its steps written out". 1,543 Python tests. Called by
+  `ir/loop/assembly.py`, `pipeline/passes/tile/_fromloop.py`, `pipeline/passes/tile/_subroutine.py`.
+- **`stored_values_in_place`**: "a kernel with its stored values in place". 1,461 Python tests. Called by
+  `ir/loop/assembly.py`: fusion's join, for every loop of a region.
+- **`stored_subroutine`**: "the subroutine of what a store writes". 1,477 Python tests, 2 crate tests. Called by
+  `ir/loop/assembly.py`: fusion's join, for every load of a buffer the region stores.
+- **`canonical_subroutine`**: "the canonical form and the name of a subroutine". 464 Python tests. Called by
+  `ir/loop/assembly.py`, `pipeline/passes/loop/lowering/025_lower_scan.py`, `pipeline/passes/tile/_subroutine.py`. The
+  lowering of a scan asks for it before any fusion.
+- **`reductions_outlined`**: "a kernel with its reductions made subroutines". 1,239 Python tests. Called by
   `pipeline/passes/tile/_subroutine.py`: the cut.
-- **`optimize_body`**: "the optimized form of a Kernel IR body". Called by `ir/body_op.py`: every `KernelOp` at
-  construction.
-- **`canonicalize_identity`**: "the exact identity of a kernel; the clustered identity of a kernel". Called by
-  `emmy/commands/compile.py`, `emmy/commands/run.py`, `graph.py`, `ir/base.py`, `ir/body_op.py`, `ir/cuda/ir.py`,
-  `ir/loop/ir.py`, `ir/stmt/glue.py`, `ir/tile/ir.py`, `pipeline/fork.py`, `pipeline/kernel_cache.py`,
-  `pipeline/passes/lowering/cuda/010_lower_kernelop.py`, `pipeline/passes/tile/_fromloop.py`,
-  `pipeline/passes/tile/_row.py`, `pipeline/passes/tile/_subroutine.py`, `pipeline/passes/tile/schedule/040_schedule.py`,
-  `pipeline/pipeline.py`, `pipeline/search/autotune.py`, `pipeline/search/bench_record.py`,
-  `pipeline/search/dataset/document.py`, `pipeline/search/dataset/kernel.py`, `pipeline/search/db/__init__.py`,
-  `pipeline/search/db/admission.py`, `pipeline/search/db/export.py`, `pipeline/search/golden/format.py`,
-  `pipeline/search/golden/realize.py`, `pipeline/search/golden/restamp.py`, `pipeline/search/inventory.py`,
-  `pipeline/search/policy/greedy.py`, `pipeline/search/ranking.py`, `wire.py`. In the crates: `emmy-pure/src/fuse.rs`
-  (which folds are one), `levels.rs` (the order of the buffers).
-- **The kernel name, `k_` and 12 digits**: "the exact identity of a kernel". Called by `emmy/commands/compare.py`,
-  `emmy/commands/compile.py`, `emmy/commands/run.py`, `backend/base.py`, `backend/cpu/runtime.py`,
-  `backend/cuda/program.py`, `backend/paging.py`, `backend/plan.py`, `ir/body_op.py`, `ir/cuda/ir.py`, `ir/tile/ir.py`,
-  `pipeline/dump.py`, `pipeline/passes/lowering/cuda/010_lower_kernelop.py`, `pipeline/search/bench_record.py`,
-  `pipeline/search/dataset/kernel.py`, `pipeline/search/db/__init__.py`, `pipeline/search/db/export.py`,
-  `pipeline/search/golden/realize.py`, `pipeline/search/golden/restamp.py`, `pipeline/search/golden/working.py`,
-  `pipeline/search/strategy/greedy.py`, `wire.py`.
-- **`Site.path`**: "the name of a schedule site". Called by `ir/schedule/classic/__init__.py`,
+- **`optimize_body`**: "the optimized form of a Kernel IR body". 976 Python tests, 1 crate test. Called by
+  `ir/body_op.py`: every `KernelOp` at construction.
+- **`canonicalize_identity`**: "the exact identity of a kernel; the clustered identity of a kernel". 1,764 Python tests,
+  11 crate tests. Called by `emmy/commands/compile.py`, `emmy/commands/run.py`, `graph.py`, `ir/base.py`,
+  `ir/body_op.py`, `ir/cuda/ir.py`, `ir/loop/ir.py`, `ir/stmt/glue.py`, `ir/tile/ir.py`, `pipeline/fork.py`,
+  `pipeline/kernel_cache.py`, `pipeline/passes/lowering/cuda/010_lower_kernelop.py`,
+  `pipeline/passes/tile/_fromloop.py`, `pipeline/passes/tile/_row.py`, `pipeline/passes/tile/_subroutine.py`,
+  `pipeline/passes/tile/schedule/040_schedule.py`, `pipeline/pipeline.py`, `pipeline/search/autotune.py`,
+  `pipeline/search/bench_record.py`, `pipeline/search/dataset/document.py`, `pipeline/search/dataset/kernel.py`,
+  `pipeline/search/db/__init__.py`, `pipeline/search/db/admission.py`, `pipeline/search/db/export.py`,
+  `pipeline/search/golden/format.py`, `pipeline/search/golden/realize.py`, `pipeline/search/golden/restamp.py`,
+  `pipeline/search/inventory.py`, `pipeline/search/policy/greedy.py`, `pipeline/search/ranking.py`, `wire.py`. In the
+  crates: `emmy-pure/src/fuse.rs` (which folds are one), `levels.rs` (the order of the buffers).
+- **The kernel name, `k_` and 12 digits**: "the exact identity of a kernel". 1,218 Python tests. Called by
+  `emmy/commands/compare.py`, `emmy/commands/compile.py`, `emmy/commands/run.py`, `backend/base.py`,
+  `backend/cpu/runtime.py`, `backend/cuda/program.py`, `backend/paging.py`, `backend/plan.py`, `ir/body_op.py`,
+  `ir/cuda/ir.py`, `ir/tile/ir.py`, `pipeline/dump.py`, `pipeline/passes/lowering/cuda/010_lower_kernelop.py`,
+  `pipeline/search/bench_record.py`, `pipeline/search/dataset/kernel.py`, `pipeline/search/db/__init__.py`,
+  `pipeline/search/db/export.py`, `pipeline/search/golden/realize.py`, `pipeline/search/golden/restamp.py`,
+  `pipeline/search/golden/working.py`, `pipeline/search/strategy/greedy.py`, `wire.py`.
+- **`Site.path`**: "the name of a schedule site". 1,265 Python tests. Called by `ir/schedule/classic/__init__.py`,
   `ir/schedule/classic/codec.py`, `ir/schedule/classic/context.py`, `ir/schedule/classic/schedule.py`,
   `ir/schedule/classic/sites.py`, `ir/tile/ops.py`, `pipeline/passes/lowering/kernel/_factor.py`. In `_factor.py` it
   stands inside the text of five refusals and in `schedule.py` of one, so there a refusal turns into `NotBuilt`.
-- **`TileOp.state_routes`**: "the name of a buffer a kernel keeps between steps". Called by
+- **`TileOp.state_routes`**: "the name of a buffer a kernel keeps between steps". 518 Python tests. Called by
   `ir/schedule/classic/__init__.py`, `ir/schedule/classic/codec.py`, `ir/schedule/classic/context.py`,
   `ir/schedule/classic/schedule.py`, `ir/schedule/classic/sites.py`, `ir/tile/ir.py`,
   `pipeline/passes/lowering/materialize/010_materialize.py`, `pipeline/passes/tile/_row.py`,
   `pipeline/passes/tile/_split.py`, `pipeline/search/features.py`. A kernel that keeps no state answers as before.
-- **`canonicalize_expressions`**: "the one spelling of a kernel's expressions". Called by
-  `crates/emmy-ir/tests/cases.rs` alone.
-- **`distinct_names`**: "a body with every binding under a name of its own". Called by `crates/emmy-ir/tests/cases.rs`
-  alone. It returns a `Result` now.
-- **The comparison of the numbering cases**: "the comparison of a body's values". Called by the crate test
+- **`canonicalize_expressions`**: "the one spelling of a kernel's expressions". No test by itself, it stands behind
+  `distinct_names` in one crate test. Called by `crates/emmy-ir/tests/cases.rs` alone.
+- **`distinct_names`**: "a body with every binding under a name of its own". 1 crate test. Called by
+  `crates/emmy-ir/tests/cases.rs` alone. It returns a `Result` now.
+- **The comparison of the numbering cases**: "the comparison of a body's values". 1 crate test. Called by the crate test
   `normalize::cases::the_comparison_cases_hold`.
+
+### Tests by entry point
+
+2,181 of 4,982 Python test functions, in 237 of 429 test files, reach an entry point that says "not built". A test that
+needs several is counted under each, so the numbers do not add up. The count is read from the tests and the call paths,
+by a script that follows names, fixtures and helpers; the pass lists a test builds stand for the entry points of their
+stages.
+
+How far to trust it. 24 named test files were run beside it, not the suite, after the script was set on 16 others. Of
+162 tests 145 came out as read, 15 were counted and pass today, 2 fail and were not counted. So the numbers are somewhat
+high, by a tenth. Three things to know when reading them:
+
+- A stage counts whole. A test that lowers one operation through fusion is counted under `stored_values_in_place`, which
+  only a region of several loops asks for.
+- `TileOp.state_routes` and `canonical_subroutine` answer only to a kernel with a state or a scan, so theirs are high.
+- A function is one test here, whatever its cases. The form gates replay 325 form cases, 19 of `settles` and 16 of
+  `answers` in a few functions, and the corpus 265 files.
+
+Added up in an order of rebuilding, the tests whose every entry point is back:
+
+| After | Tests whole | Gained |
+| --- | ---: | ---: |
+| `normalize_body`, `written_out`, `expand_calls`, `loops_in_their_digits` | 104 | 104 |
+| the exact identity, the kernel name | 442 | 338 |
+| `canonical_subroutine`, `Site.path`, `state_routes` | 533 | 91 |
+| `stored_values_in_place`, `stored_subroutine`, `steps_written_out` | 863 | 330 |
+| `reductions_outlined` | 1,205 | 342 |
+| `optimize_body` | 2,181 | 976 |
+
+`optimize_body` alone brings back 61 tests, nearly all of kernel passes that take a kernel body written by hand
+(unrolling, interleaving, shared residues). The other 915 that reach it need the rest too. So it gains little early, and
+everything at the end.
+
+By test file. The columns are, in order: any entry point, `normalize_body`, `written_out`, `expand_calls`,
+`loops_in_their_digits`, the exact identity, the kernel name, `canonical_subroutine`, `Site.path`, `state_routes`,
+`stored_values_in_place`, `stored_subroutine`, `steps_written_out`, `reductions_outlined`, `optimize_body`. Paths are
+under `tests/`.
+
+| Test file | of | any | form | written | calls | digits | identity | name | sub | site | state | stored | stored sub | steps | cut | optimize |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `architecture/test_layering.py` | 21 | 1 | 1 |  |  |  |  |  |  |  |  |  |  |  |  | 1 |
+| `compiler/backend/test_bench_budget_env.py` | 12 | 6 | 6 | 6 | 6 | 6 | 6 | 6 |  | 6 |  | 6 | 6 | 6 | 6 | 6 |
+| `compiler/backend/test_bench_worker_compare.py` | 22 | 14 | 14 | 14 | 14 | 14 | 14 | 14 |  | 14 |  | 14 | 14 | 14 | 14 | 14 |
+| `compiler/backend/test_cpu_backend.py` | 16 | 15 | 15 | 15 | 15 | 15 | 15 | 15 | 2 | 15 | 2 | 15 | 15 | 15 | 15 | 13 |
+| `compiler/backend/test_dtype_cuda.py` | 19 | 16 | 16 | 16 | 16 | 16 | 16 | 16 |  | 16 |  | 16 | 16 | 16 | 16 | 16 |
+| `compiler/backend/test_emit.py` | 12 | 12 | 12 | 12 | 12 | 12 | 12 | 12 |  | 12 |  | 12 | 12 | 12 | 12 | 12 |
+| `compiler/backend/test_execution_plan.py` | 24 | 18 | 18 | 18 | 18 | 18 | 18 | 18 |  | 18 |  | 18 | 18 | 18 | 18 | 18 |
+| `compiler/backend/test_graph_capture.py` | 13 | 4 | 4 | 3 | 3 | 3 | 4 | 3 |  | 3 |  | 3 | 3 | 3 | 3 | 3 |
+| `compiler/backend/test_native_gpu.py` | 5 | 3 | 3 |  |  |  | 3 |  |  |  |  |  |  |  |  |  |
+| `compiler/backend/test_pack.py` | 5 | 5 | 5 | 1 | 1 | 1 | 5 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `compiler/backend/test_pack_gpu.py` | 4 | 4 | 4 | 4 | 4 | 4 | 4 | 4 |  | 4 |  | 4 | 4 | 4 | 4 | 4 |
+| `compiler/backend/test_paged_buffers.py` | 8 | 8 | 8 | 8 | 8 | 8 | 8 | 8 |  | 8 |  | 8 | 8 | 8 | 8 | 8 |
+| `compiler/backend/test_paging.py` | 15 | 14 | 14 | 14 | 14 | 14 | 13 | 13 |  | 13 |  | 14 | 14 | 14 | 13 | 13 |
+| `compiler/backend/test_plan_template_cache.py` | 7 | 7 | 7 | 7 | 7 | 7 | 7 | 7 |  | 7 |  | 7 | 7 | 7 | 7 | 7 |
+| `compiler/backend/test_precision_accuracy.py` | 5 | 5 | 5 | 5 | 5 | 5 | 5 | 5 |  | 5 |  | 5 | 5 | 5 | 5 | 5 |
+| `compiler/cli/test_compile.py` | 14 | 11 | 11 | 11 | 11 | 11 | 11 | 11 |  | 11 |  | 11 | 11 | 11 | 11 | 11 |
+| `compiler/cli/test_db.py` | 12 | 12 | 12 | 6 | 6 | 6 | 12 | 6 | 3 | 3 | 3 | 6 | 6 | 6 | 6 | 3 |
+| `compiler/cli/test_dit_adapter.py` | 7 | 3 | 2 | 2 | 2 | 2 | 3 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |
+| `compiler/cli/test_eval.py` | 12 | 8 | 8 | 8 | 8 | 8 | 8 | 8 | 1 | 8 | 1 | 8 | 8 | 8 | 8 | 8 |
+| `compiler/cli/test_golden_command.py` | 12 | 12 | 12 | 12 | 12 | 12 | 12 | 12 | 12 | 12 | 12 | 12 | 12 | 12 | 12 | 12 |
+| `compiler/cli/test_golden_file_replay.py` | 72 | 61 | 61 | 55 | 55 | 54 | 61 | 53 | 50 | 53 | 39 | 54 | 54 | 55 | 53 | 53 |
+| `compiler/cli/test_run.py` | 128 | 49 | 36 | 37 | 37 | 34 | 49 | 34 | 5 | 33 | 4 | 34 | 34 | 37 | 34 | 32 |
+| `compiler/cli/test_run_golden.py` | 30 | 16 | 16 | 16 | 16 | 16 | 16 | 16 | 16 | 16 | 16 | 16 | 16 | 16 | 16 | 16 |
+| `compiler/cli/test_trace.py` | 31 | 31 | 31 | 16 | 16 | 14 | 31 | 10 |  | 10 |  | 14 | 14 | 16 | 10 | 10 |
+| `compiler/e2e/test_accuracy.py` | 10 | 10 | 10 | 10 | 10 | 10 | 10 | 10 |  | 10 |  | 10 | 10 | 10 | 10 | 10 |
+| `compiler/e2e/test_attention_coverage.py` | 14 | 14 | 14 | 14 | 14 | 14 | 14 | 14 | 2 | 14 | 2 | 14 | 14 | 14 | 14 | 14 |
+| `compiler/e2e/test_block.py` | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |  | 2 |  | 2 | 2 | 2 | 2 | 2 |
+| `compiler/e2e/test_fused_edge.py` | 13 | 13 | 13 | 13 | 13 | 13 | 13 | 13 | 1 | 13 |  | 13 | 13 | 13 | 13 | 13 |
+| `compiler/e2e/test_knob_pinning.py` | 8 | 8 | 8 | 8 | 8 | 8 | 8 | 8 |  | 8 |  | 8 | 8 | 8 | 8 | 7 |
+| `compiler/e2e/test_matmul_coverage.py` | 49 | 48 | 48 | 48 | 48 | 48 | 48 | 48 |  | 48 |  | 48 | 48 | 48 | 48 | 38 |
+| `compiler/e2e/test_ops_vs_torch.py` | 6 | 6 | 6 | 6 | 6 | 6 | 6 | 6 |  | 6 |  | 6 | 6 | 6 | 6 | 6 |
+| `compiler/e2e/test_pipeline.py` | 6 | 6 | 6 | 6 | 6 | 6 | 3 | 3 |  | 3 |  | 6 | 6 | 6 | 3 | 3 |
+| `compiler/e2e/test_program_rebind.py` | 3 | 3 | 3 | 3 | 3 | 3 | 3 | 3 |  | 3 |  | 3 | 3 | 3 | 3 | 3 |
+| `compiler/e2e/test_reduce_coverage.py` | 4 | 4 | 4 | 4 | 4 | 4 | 4 | 4 |  | 4 |  | 4 | 4 | 4 | 4 | 4 |
+| `compiler/e2e/test_warp_specialize_deadlock.py` | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `compiler/forms/test_answers.py` | 15 | 14 | 14 | 12 |  |  |  |  |  |  |  |  |  |  |  | 2 |
+| `compiler/forms/test_forms.py` | 1 | 1 | 1 | 1 | 1 | 1 |  |  |  |  |  | 1 | 1 | 1 |  |  |
+| `compiler/forms/test_layer_seeds.py` | 2 | 1 | 1 | 1 |  |  |  |  |  |  |  |  |  |  |  |  |
+| `compiler/forms/test_normal_form_is_final.py` | 4 | 3 | 3 | 3 | 2 | 2 |  |  |  |  |  | 2 | 2 | 2 |  |  |
+| `compiler/forms/test_one_table_one_form.py` | 3 | 3 | 3 | 3 |  |  |  |  |  |  |  |  |  |  |  |  |
+| `compiler/forms/test_order.py` | 1 | 1 | 1 |  |  |  |  |  |  |  |  |  |  |  |  |  |
+| `compiler/forms/test_respell_expressions.py` | 6 | 1 | 1 | 1 |  |  |  |  |  |  |  |  |  |  |  |  |
+| `compiler/forms/test_respell_loops.py` | 4 | 1 | 1 | 1 |  |  |  |  |  |  |  |  |  |  |  |  |
+| `compiler/forms/test_respell_reductions.py` | 2 | 1 | 1 | 1 |  |  |  |  |  |  |  |  |  |  |  |  |
+| `compiler/forms/test_scoped_cse.py` | 5 | 1 | 1 | 1 |  |  |  |  |  |  |  |  |  |  |  |  |
+| `compiler/forms/test_settles.py` | 1 | 1 | 1 | 1 | 1 |  |  |  |  |  |  |  |  | 1 |  |  |
+| `compiler/forms/test_typed_forms.py` | 1 | 1 |  | 1 |  |  |  |  |  |  |  |  |  |  |  |  |
+| `compiler/forms/test_unroll.py` | 10 | 2 | 2 | 2 |  |  |  |  |  |  |  |  |  |  |  |  |
+| `compiler/ir/loop/test_joined_subroutines.py` | 1 | 1 | 1 | 1 | 1 | 1 |  |  |  |  |  | 1 | 1 | 1 |  |  |
+| `compiler/ir/loop/test_order_of_stores.py` | 7 | 7 | 7 | 7 | 7 |  |  |  |  |  |  |  |  | 7 |  |  |
+| `compiler/ir/loop/test_runner_cache.py` | 3 | 3 | 3 | 3 | 3 | 3 |  |  |  |  |  | 3 | 3 | 3 |  |  |
+| `compiler/ir/loop/test_splicer.py` | 30 | 30 | 30 | 29 | 1 | 28 |  |  | 1 |  |  | 28 | 28 | 1 |  |  |
+| `compiler/ir/loop/test_step_value.py` | 6 | 3 | 2 | 2 | 3 |  |  |  |  |  |  |  |  | 2 |  |  |
+| `compiler/ir/loop/test_subroutine.py` | 3 | 3 | 2 | 3 | 1 | 1 | 1 |  |  | 1 | 1 | 2 | 1 | 1 |  |  |
+| `compiler/ir/pure/test_fold.py` | 36 | 2 |  |  |  |  |  |  |  | 2 | 2 |  |  |  |  |  |
+| `compiler/ir/pure/test_lambda.py` | 19 | 2 |  |  |  |  |  |  |  | 2 | 2 |  |  |  |  |  |
+| `compiler/ir/pure/test_twist.py` | 4 | 1 |  |  |  |  |  |  |  | 1 | 1 |  |  |  |  |  |
+| `compiler/ir/schedule/test_classic.py` | 46 | 42 | 4 | 4 | 4 | 4 | 42 | 4 |  | 10 | 10 | 4 | 4 | 4 | 4 |  |
+| `compiler/ir/stmt/test_integer_elementwise.py` | 14 | 7 | 4 | 3 | 3 | 3 |  |  |  |  |  | 3 | 3 | 3 |  | 3 |
+| `compiler/ir/stmt/test_protocol.py` | 13 | 2 | 2 |  |  |  |  |  | 1 |  |  |  |  |  |  |  |
+| `compiler/ir/stmt/test_raw_bodies.py` | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `compiler/ir/stmt/test_select_branches.py` | 1 | 1 |  |  |  |  |  |  |  |  |  |  |  |  |  | 1 |
+| `compiler/ir/stmt/test_text.py` | 4 | 3 | 3 | 2 | 2 | 2 | 2 | 2 |  | 2 |  | 2 | 2 | 2 | 2 | 2 |
+| `compiler/ir/test_carried_state.py` | 13 | 13 | 12 | 11 | 13 | 13 | 8 | 6 | 13 | 8 | 6 | 6 | 13 | 11 | 6 | 2 |
+| `compiler/ir/test_dynamic_shapes.py` | 24 | 23 | 23 | 23 | 17 | 17 | 16 | 16 |  | 16 |  | 17 | 17 | 17 | 16 | 16 |
+| `compiler/ir/test_graph.py` | 33 | 8 | 1 |  |  |  | 7 |  |  |  |  |  |  |  |  | 1 |
+| `compiler/ir/test_graph_splice.py` | 5 | 5 |  |  |  |  | 5 |  |  |  |  |  |  |  |  |  |
+| `compiler/ir/test_graph_structural_key.py` | 16 | 12 | 10 |  |  |  | 2 |  |  |  |  |  |  |  |  |  |
+| `compiler/ir/test_hints.py` | 13 | 1 | 1 | 1 | 1 | 1 |  |  |  |  |  | 1 | 1 | 1 |  |  |
+| `compiler/ir/test_kernel_wire.py` | 4 | 4 | 4 | 4 | 4 | 4 | 4 | 4 | 1 | 4 | 1 | 4 | 4 | 4 | 4 | 4 |
+| `compiler/ir/test_loop_op.py` | 26 | 24 | 24 | 21 |  |  | 2 |  |  |  |  |  |  |  |  |  |
+| `compiler/ir/test_provenance.py` | 12 | 2 | 2 | 2 | 2 | 2 |  |  |  |  |  | 2 | 2 | 2 |  |  |
+| `compiler/ir/test_tile_decode.py` | 7 | 1 |  |  |  |  |  |  |  |  |  |  |  |  |  | 1 |
+| `compiler/ir/test_wire.py` | 11 | 1 | 1 |  |  |  |  |  |  |  |  |  |  |  |  |  |
+| `compiler/ir/tile/test_digits_one_axis.py` | 3 | 3 | 3 | 3 | 3 | 1 | 3 | 1 |  | 3 | 3 | 1 | 1 | 3 | 1 | 1 |
+| `compiler/ir/tile/test_fold_loop_stores.py` | 10 | 8 | 8 | 8 | 8 | 4 | 8 | 4 | 1 | 8 | 8 | 4 | 4 | 8 | 4 | 3 |
+| `compiler/ir/tile/test_fold_over_loops.py` | 5 | 5 | 5 | 5 | 5 | 3 | 5 | 3 | 1 | 5 | 5 | 3 | 3 | 5 | 3 | 2 |
+| `compiler/ir/tile/test_fold_rename.py` | 1 | 1 |  |  |  |  |  |  |  | 1 | 1 |  |  |  |  |  |
+| `compiler/ir/tile/test_identity_key.py` | 6 | 6 | 6 | 6 | 6 | 6 | 6 | 6 |  |  |  | 6 | 6 | 6 | 6 |  |
+| `compiler/ir/tile/test_normalize.py` | 50 | 46 | 11 | 10 | 10 | 9 | 45 | 9 | 2 | 23 | 22 | 9 | 9 | 10 | 9 | 1 |
+| `compiler/ir/tile/test_operand_edges.py` | 17 | 4 | 4 | 4 | 4 |  | 4 |  |  | 4 | 4 |  |  | 4 |  |  |
+| `compiler/ir/tile/test_path_codec.py` | 3 | 3 |  |  |  |  |  |  |  | 3 | 3 |  |  |  |  |  |
+| `compiler/ir/tile/test_scan_observer.py` | 9 | 8 | 1 | 1 | 1 |  | 1 |  |  | 8 | 8 |  |  | 1 |  |  |
+| `compiler/ir/tile/test_structural_dump.py` | 19 | 13 |  |  |  |  | 5 |  |  | 12 | 12 |  |  |  |  |  |
+| `compiler/ir/tile/test_structural_key.py` | 8 | 8 | 1 |  |  |  | 8 |  |  | 4 | 4 |  |  |  |  |  |
+| `compiler/loader/test_exl3.py` | 47 | 23 | 6 | 6 | 6 | 6 | 23 | 6 | 1 | 6 | 1 | 6 | 6 | 6 | 6 | 5 |
+| `compiler/loader/test_quant.py` | 116 | 58 | 3 | 3 | 3 | 3 | 58 | 2 | 1 | 2 | 1 | 3 | 3 | 3 | 2 | 1 |
+| `compiler/loader/test_synthesize.py` | 6 | 3 |  |  |  |  | 3 |  |  |  |  |  |  |  |  |  |
+| `compiler/passes/test_approximate_math.py` | 8 | 8 | 3 | 3 | 3 | 3 | 3 | 3 |  | 3 |  | 3 | 3 | 3 | 3 | 8 |
+| `compiler/passes/test_batched_matvec_unit_row.py` | 8 | 8 | 8 | 8 | 8 | 8 | 8 | 8 |  | 8 |  | 8 | 8 | 8 | 8 | 8 |
+| `compiler/passes/test_bind_scalar_constants.py` | 9 | 9 | 9 | 9 | 4 | 4 | 4 | 3 |  | 2 |  | 4 | 4 | 4 | 3 | 2 |
+| `compiler/passes/test_carried_cut.py` | 10 | 10 | 10 | 10 | 10 | 10 | 10 | 10 | 5 | 9 | 5 | 10 | 10 | 10 | 10 | 5 |
+| `compiler/passes/test_carried_fragments.py` | 4 | 4 | 4 | 4 | 4 | 4 | 4 | 4 |  | 4 |  | 4 | 4 | 4 | 4 | 4 |
+| `compiler/passes/test_carry_split.py` | 19 | 19 | 18 | 19 | 19 | 19 | 18 | 18 | 19 | 12 | 12 | 18 | 19 | 18 | 18 | 5 |
+| `compiler/passes/test_chunk_early_stop.py` | 8 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `compiler/passes/test_chunk_loop.py` | 2 | 2 | 2 | 2 | 2 | 2 |  |  |  |  |  | 2 | 2 | 2 |  |  |
+| `compiler/passes/test_chunk_position_mask.py` | 13 | 11 | 11 | 11 | 11 | 11 | 11 | 11 | 1 | 9 | 1 | 11 | 11 | 11 | 11 | 8 |
+| `compiler/passes/test_chunk_staging_groups.py` | 4 | 4 | 4 | 4 | 4 | 4 | 4 | 4 |  | 4 |  | 4 | 4 | 4 | 4 | 4 |
+| `compiler/passes/test_classic_schedule_domains.py` | 41 | 35 | 4 | 5 | 5 | 4 | 35 | 3 |  | 8 | 6 | 4 | 4 | 5 | 3 | 3 |
+| `compiler/passes/test_compose_indexmaps.py` | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `compiler/passes/test_compose_walk.py` | 15 | 12 | 12 | 12 | 12 | 12 | 12 | 6 | 12 | 11 | 11 | 6 | 12 | 12 | 6 | 2 |
+| `compiler/passes/test_constant_as_expression.py` | 13 | 13 | 13 | 13 | 13 | 13 |  |  |  |  |  | 13 | 13 | 13 |  |  |
+| `compiler/passes/test_conv1d_einsum_rules.py` | 13 | 7 | 7 | 7 | 7 | 7 | 7 | 7 |  | 7 |  | 7 | 7 | 7 | 7 | 7 |
+| `compiler/passes/test_cut_forks.py` | 66 | 65 | 64 | 63 | 64 | 63 | 65 | 63 | 59 | 53 | 41 | 63 | 63 | 63 | 63 | 31 |
+| `compiler/passes/test_cut_pieces.py` | 48 | 47 | 47 | 47 | 47 | 47 | 47 | 47 | 45 | 27 | 22 | 47 | 47 | 47 | 47 | 7 |
+| `compiler/passes/test_cut_unread_component.py` | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  |
+| `compiler/passes/test_cut_workspace_boundary_store.py` | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |  |
+| `compiler/passes/test_decompose_rules.py` | 65 | 1 | 1 | 1 | 1 | 1 |  |  |  |  |  | 1 | 1 | 1 |  |  |
+| `compiler/passes/test_delegate_zero_init.py` | 4 | 4 |  |  |  |  |  |  |  |  |  |  |  |  |  | 4 |
+| `compiler/passes/test_f32_product_atoms.py` | 12 | 11 | 5 | 5 | 5 | 5 | 11 | 5 |  | 6 |  | 5 | 5 | 5 | 5 | 5 |
+| `compiler/passes/test_flat_indices.py` | 7 | 5 | 1 | 1 | 1 | 1 | 1 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 5 |
+| `compiler/passes/test_fp8_block_staged.py` | 10 | 7 | 7 | 7 | 7 | 7 | 7 | 7 | 5 | 7 |  | 7 | 7 | 7 | 7 | 6 |
+| `compiler/passes/test_fp8_coop_run.py` | 3 | 3 | 3 | 3 | 3 | 3 | 3 | 3 |  | 3 |  | 3 | 3 | 3 | 3 | 3 |
+| `compiler/passes/test_fp8_mma.py` | 15 | 9 | 2 | 2 | 2 | 2 | 9 | 2 |  | 5 | 3 | 2 | 2 | 2 | 2 | 2 |
+| `compiler/passes/test_fp8_operand_binding.py` | 21 | 9 | 1 | 1 | 1 | 1 | 9 | 1 |  | 9 | 8 | 1 | 1 | 1 | 1 | 1 |
+| `compiler/passes/test_fp8_staged.py` | 11 | 5 | 5 | 5 | 5 | 5 | 5 | 5 |  | 5 |  | 5 | 5 | 5 | 5 | 5 |
+| `compiler/passes/test_fuse_split_free_axes.py` | 21 | 16 | 11 | 11 | 3 | 3 | 8 | 3 |  | 5 | 5 | 3 | 3 | 3 | 3 |  |
+| `compiler/passes/test_fusion_rules.py` | 63 | 63 | 63 | 63 | 62 | 62 | 4 | 2 | 1 | 2 |  | 62 | 62 | 62 | 2 | 1 |
+| `compiler/passes/test_grouped_decode_attention.py` | 4 | 4 | 4 | 4 | 4 | 4 | 4 | 4 |  | 2 |  | 4 | 4 | 4 | 4 | 2 |
+| `compiler/passes/test_guard_reductions.py` | 4 | 2 |  | 2 | 2 |  |  |  |  |  |  |  |  | 2 |  | 2 |
+| `compiler/passes/test_identical_kernels_share_a_source.py` | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |  | 2 |  | 2 | 2 | 2 | 2 | 2 |
+| `compiler/passes/test_interleave_loads.py` | 15 | 10 |  |  |  |  |  |  |  |  |  |  |  |  |  | 10 |
+| `compiler/passes/test_kept_value.py` | 18 | 18 | 18 | 18 | 18 | 17 | 17 | 17 | 13 | 12 | 8 | 17 | 17 | 18 | 17 | 6 |
+| `compiler/passes/test_kernel_rewrites_scan_once.py` | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |  | 2 | 2 | 2 | 2 | 2 |
+| `compiler/passes/test_layout_forks.py` | 13 | 13 | 13 | 13 | 13 | 10 | 13 | 8 | 7 | 10 | 10 | 8 | 8 | 13 | 10 |  |
+| `compiler/passes/test_masked_edge_fill.py` | 3 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |  | 2 |  | 2 | 2 | 2 | 2 | 2 |
+| `compiler/passes/test_maximal_fusion.py` | 23 | 22 | 22 | 22 | 22 | 22 | 4 | 3 | 1 | 1 |  | 22 | 22 | 22 | 3 | 1 |
+| `compiler/passes/test_merge_select_loads.py` | 2 | 1 |  | 1 | 1 |  |  |  |  |  |  |  |  | 1 |  | 1 |
+| `compiler/passes/test_move_catalog.py` | 13 | 11 | 6 | 6 | 6 | 6 | 11 | 6 | 1 | 7 | 4 | 6 | 6 | 6 | 6 |  |
+| `compiler/passes/test_nested_tile_refusal.py` | 9 | 9 | 9 | 9 | 9 | 9 | 9 | 5 |  | 9 | 6 | 9 | 9 | 9 | 5 | 3 |
+| `compiler/passes/test_nvfp4_encode.py` | 5 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |  | 2 |  | 2 | 2 | 2 | 2 | 2 |
+| `compiler/passes/test_nvfp4_staged.py` | 53 | 22 | 16 | 16 | 16 | 16 | 22 | 16 | 5 | 16 |  | 16 | 16 | 16 | 16 | 15 |
+| `compiler/passes/test_nvfp4_w4a4.py` | 15 | 15 | 15 | 15 | 15 | 15 | 15 | 13 | 1 | 7 |  | 15 | 15 | 15 | 13 | 7 |
+| `compiler/passes/test_one_form_per_computation.py` | 2 | 2 | 2 | 2 | 2 | 2 |  |  |  |  |  | 2 | 2 | 2 |  |  |
+| `compiler/passes/test_pipeline_semantics.py` | 14 | 14 | 14 | 14 | 14 | 14 | 2 | 2 |  | 2 |  | 14 | 14 | 14 | 2 | 2 |
+| `compiler/passes/test_placement_routing.py` | 8 | 7 | 7 | 7 | 7 | 7 | 7 | 7 | 4 | 6 |  | 7 | 7 | 7 | 7 | 4 |
+| `compiler/passes/test_range_is_a_coordinate.py` | 7 | 7 | 7 | 7 | 7 | 7 |  |  |  |  |  | 7 | 7 | 7 |  |  |
+| `compiler/passes/test_ranges.py` | 9 | 9 | 9 | 9 | 9 | 9 | 9 | 9 | 8 | 5 |  | 9 | 9 | 9 | 9 | 4 |
+| `compiler/passes/test_recurrence_realizations.py` | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 1 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |
+| `compiler/passes/test_reduce_tier_chain.py` | 14 | 14 |  |  |  |  | 14 |  |  |  |  |  |  |  |  |  |
+| `compiler/passes/test_reduce_tier_ilp.py` | 4 | 3 | 1 | 1 | 1 |  | 1 |  |  | 1 | 1 |  |  | 1 |  | 2 |
+| `compiler/passes/test_reg_epilogue_dtype.py` | 12 | 4 | 4 | 4 | 4 | 4 | 4 | 4 |  | 4 |  | 4 | 4 | 4 | 4 | 4 |
+| `compiler/passes/test_resident_state.py` | 11 | 11 | 11 | 11 | 11 | 11 | 11 | 11 | 11 | 11 | 11 | 11 | 11 | 11 | 11 | 5 |
+| `compiler/passes/test_roll_recurrence.py` | 65 | 62 | 61 | 62 | 61 | 59 | 54 | 53 | 34 | 42 | 39 | 59 | 59 | 61 | 53 | 29 |
+| `compiler/passes/test_row_loads.py` | 4 | 3 | 2 | 3 | 2 | 2 | 2 | 2 |  | 2 |  | 2 | 2 | 2 | 2 | 2 |
+| `compiler/passes/test_row_sweep_reform.py` | 19 | 19 | 15 | 15 | 15 |  | 19 |  |  | 15 | 15 |  |  | 15 |  |  |
+| `compiler/passes/test_row_varying_b_operand.py` | 5 | 1 |  |  |  |  | 1 |  |  |  |  |  |  |  |  |  |
+| `compiler/passes/test_scatter_beside_a_sweep.py` | 4 | 4 | 4 | 4 | 4 | 4 | 4 | 4 |  | 4 |  | 4 | 4 | 4 | 4 | 4 |
+| `compiler/passes/test_schedule_space_separation.py` | 10 | 9 | 9 | 9 | 9 | 9 | 9 |  |  | 9 | 9 | 9 | 9 | 9 |  |  |
+| `compiler/passes/test_schedule_walk.py` | 20 | 20 | 10 | 10 | 10 | 10 | 20 | 10 |  | 12 | 4 | 10 | 10 | 10 | 10 | 9 |
+| `compiler/passes/test_seam_past_a_recurrence.py` | 4 | 4 | 4 | 4 | 4 | 4 | 4 | 4 | 4 | 3 | 1 | 4 | 4 | 4 | 4 | 3 |
+| `compiler/passes/test_share_rescale_exponential.py` | 10 | 7 | 4 | 4 | 4 | 4 | 4 | 4 |  | 4 |  | 4 | 4 | 4 | 4 | 7 |
+| `compiler/passes/test_shared_carry.py` | 20 | 20 | 19 | 20 | 20 | 20 | 19 | 19 | 20 | 17 | 18 | 19 | 20 | 20 | 19 | 16 |
+| `compiler/passes/test_shared_constant_cone.py` | 10 | 8 | 5 | 5 | 1 | 1 | 4 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `compiler/passes/test_spell_composites.py` | 3 | 2 |  |  |  |  |  |  |  |  |  |  |  |  |  | 2 |
+| `compiler/passes/test_spell_store_rounding.py` | 9 | 9 | 9 | 9 | 3 | 3 | 1 | 1 | 1 | 1 |  | 3 | 3 | 3 | 1 |  |
+| `compiler/passes/test_splice_twisted.py` | 4 | 4 | 4 | 4 | 4 | 4 | 4 | 4 | 4 | 4 | 4 | 4 | 4 | 4 | 4 |  |
+| `compiler/passes/test_split_fresh_kernels.py` | 25 | 23 | 23 | 23 | 23 | 23 | 23 | 21 | 3 | 22 | 3 | 21 | 23 | 23 | 21 | 9 |
+| `compiler/passes/test_split_invariant_divides.py` | 5 | 5 |  | 1 |  |  |  |  |  |  |  |  |  |  |  | 5 |
+| `compiler/passes/test_spread_one_cell.py` | 3 | 3 | 3 | 3 | 3 | 3 | 3 | 3 |  | 3 | 1 | 3 | 3 | 3 | 3 | 2 |
+| `compiler/passes/test_structural_features.py` | 20 | 5 | 5 | 5 | 5 | 4 | 4 |  |  |  |  | 4 | 4 | 5 |  |  |
+| `compiler/passes/test_subroutine_seams.py` | 16 | 16 | 12 | 16 | 16 | 12 | 12 |  | 11 | 12 | 12 | 12 | 12 | 12 | 11 |  |
+| `compiler/passes/test_sweep_tile.py` | 12 | 11 | 11 | 11 | 11 | 11 | 11 | 11 | 9 | 11 | 7 | 11 | 11 | 11 | 11 | 7 |
+| `compiler/passes/test_swept_root_tile_refusal.py` | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  |  | 1 | 1 | 1 | 1 | 1 |  |  |
+| `compiler/passes/test_symbolic_split.py` | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 1 | 2 | 1 | 2 | 2 | 2 | 2 | 1 |
+| `compiler/passes/test_sync_transport.py` | 8 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `compiler/passes/test_total_lift.py` | 21 | 20 | 20 | 20 | 20 | 18 | 20 | 17 | 2 | 4 | 3 | 17 | 17 | 20 | 18 |  |
+| `compiler/passes/test_twisted_rewrite.py` | 20 | 15 | 15 | 15 | 15 | 8 | 15 | 8 |  | 9 | 7 | 8 | 8 | 15 | 8 | 1 |
+| `compiler/passes/test_unroll_by_size.py` | 9 | 9 |  |  |  |  |  |  |  |  |  |  |  |  |  | 9 |
+| `compiler/passes/test_unroll_loops.py` | 13 | 13 | 1 | 1 | 1 | 1 | 1 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 13 |
+| `compiler/passes/test_untiled_grid_axis.py` | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `compiler/passes/test_volta_mma.py` | 30 | 23 | 23 | 23 | 23 | 23 | 23 | 23 |  | 23 |  | 23 | 23 | 23 | 23 | 21 |
+| `compiler/passes/test_warp_eligible.py` | 3 | 3 | 2 | 2 | 2 | 2 | 3 | 2 |  | 2 |  | 2 | 2 | 2 | 2 |  |
+| `compiler/passes/test_wgmma_mma.py` | 11 | 6 | 1 | 1 | 1 | 1 | 6 | 1 |  | 1 |  | 1 | 1 | 1 | 1 |  |
+| `compiler/passes/test_wgmma_pipeline.py` | 5 | 5 | 5 | 5 | 5 | 5 | 5 | 5 |  | 5 |  | 5 | 5 | 5 | 5 | 5 |
+| `compiler/pipeline/search/db/test_db.py` | 25 | 1 | 1 |  |  |  | 1 |  |  |  |  |  |  |  |  |  |
+| `compiler/pipeline/search/db/test_export.py` | 20 | 20 | 20 | 20 | 20 | 16 | 20 | 16 | 14 | 16 | 13 | 16 | 16 | 20 | 16 | 10 |
+| `compiler/pipeline/search/db/test_measured_groups.py` | 13 | 12 |  | 12 | 12 |  | 12 |  |  |  |  |  |  | 12 |  |  |
+| `compiler/pipeline/search/policy/test_greedy.py` | 21 | 20 | 20 | 13 | 13 | 13 | 20 | 10 | 12 | 13 | 12 | 10 | 10 | 13 | 13 | 2 |
+| `compiler/pipeline/search/prior/test_fit_cv.py` | 19 | 5 | 5 | 5 | 5 | 5 | 5 | 5 |  | 5 |  | 5 | 5 | 5 | 5 | 5 |
+| `compiler/pipeline/search/prior/test_reproduction.py` | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 1 |
+| `compiler/pipeline/search/test_autotune.py` | 9 | 3 | 3 | 3 | 3 | 3 | 3 | 3 | 3 | 3 | 3 | 3 | 3 | 3 | 3 |  |
+| `compiler/pipeline/search/test_bench_record.py` | 2 | 2 | 2 | 1 | 1 | 1 | 2 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `compiler/pipeline/search/test_candidates.py` | 10 | 7 | 7 | 6 | 6 | 6 | 7 | 6 | 1 | 6 | 1 | 6 | 6 | 6 | 6 | 6 |
+| `compiler/pipeline/search/test_coop_run_rows.py` | 3 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |  |
+| `compiler/pipeline/search/test_evidence.py` | 10 | 9 | 9 | 1 | 1 | 1 | 9 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `compiler/pipeline/search/test_golden.py` | 21 | 16 | 16 | 12 | 12 | 12 | 16 | 12 | 10 | 10 | 10 | 12 | 12 | 12 | 12 | 9 |
+| `compiler/pipeline/search/test_pins.py` | 12 | 4 | 4 | 4 | 4 | 4 | 4 |  | 4 | 4 | 4 |  |  | 4 | 4 |  |
+| `compiler/pipeline/search/test_ranking.py` | 6 | 5 | 1 | 1 | 1 | 1 | 5 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `compiler/pipeline/test_dump.py` | 15 | 3 | 3 | 3 | 3 | 3 | 3 | 3 |  | 3 |  | 3 | 3 | 3 | 3 | 1 |
+| `compiler/pipeline/test_fork.py` | 11 | 1 |  | 1 | 1 |  | 1 |  |  |  |  |  |  | 1 |  |  |
+| `compiler/pipeline/test_kernel_cache.py` | 3 | 3 | 2 | 2 | 2 | 2 | 3 | 2 |  | 2 |  | 2 | 2 | 2 | 2 | 3 |
+| `compiler/pipeline/test_lowering_error_guardrail.py` | 23 | 22 | 8 | 9 | 9 | 8 | 22 | 8 |  | 8 |  | 8 | 8 | 9 | 8 | 16 |
+| `compiler/pipeline/test_resolve.py` | 7 | 6 | 6 | 6 | 6 | 6 | 6 | 5 | 1 | 5 | 1 | 6 | 6 | 6 | 5 | 1 |
+| `compiler/pipeline/test_rule_diff.py` | 8 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |  | 2 |  | 2 | 2 | 2 | 2 | 2 |
+| `compiler/pipeline/test_strategies.py` | 10 | 9 | 9 | 9 | 8 | 8 | 3 | 2 |  | 2 |  | 8 | 8 | 8 | 2 | 2 |
+| `compiler/ptx/test_corpus.py` | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |  | 2 |  | 2 | 2 | 2 | 2 | 2 |
+| `compiler/ptx/test_pipeline.py` | 5 | 3 | 3 | 3 | 3 | 3 | 3 | 3 |  | 3 |  | 3 | 3 | 3 | 3 | 3 |
+| `compiler/realization/test_helpers.py` | 5 | 4 | 4 | 4 | 4 | 4 | 3 | 3 | 2 | 3 | 2 | 4 | 4 | 4 | 3 | 3 |
+| `compiler/realization/test_realization.py` | 5 | 5 | 5 | 5 | 5 | 4 | 5 | 4 | 1 | 5 | 2 | 4 | 4 | 5 | 4 | 4 |
+| `compiler/test_specialize.py` | 8 | 3 | 3 |  |  |  |  |  |  |  |  |  |  |  |  |  |
+| `compiler/test_terms.py` | 6 | 2 |  |  |  |  |  |  |  | 2 | 2 |  |  |  |  |  |
+| `compiler/trace/test_dit.py` | 5 | 1 | 1 | 1 | 1 | 1 |  |  |  |  |  | 1 | 1 | 1 |  |  |
+| `compiler/trace/test_huggingface.py` | 53 | 11 | 2 | 2 | 2 | 2 | 11 | 2 |  | 2 |  | 2 | 2 | 2 | 2 | 2 |
+| `compiler/trace/test_torch.py` | 92 | 24 | 24 | 24 | 24 | 24 | 3 | 3 |  | 3 |  | 24 | 24 | 24 | 3 | 3 |
+| `scripts/test_bench_block.py` | 3 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `serving/generation/test_coded_head.py` | 9 | 3 | 3 | 3 | 3 | 3 | 3 | 3 |  | 2 |  | 3 | 3 | 3 | 3 | 2 |
+| `serving/generation/test_gen_capture_gpu.py` | 7 | 5 | 5 | 5 | 5 | 5 | 5 | 5 |  | 5 |  | 5 | 5 | 5 | 5 | 5 |
+| `serving/generation/test_gen_gdn_state_indices.py` | 5 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `serving/generation/test_gen_mtp_shim.py` | 3 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `serving/generation/test_gen_plan_template_cache.py` | 7 | 4 | 4 | 4 | 4 | 4 | 4 | 4 |  | 4 |  | 4 | 4 | 4 | 4 | 4 |
+| `serving/generation/test_gen_prefill_device_gpu.py` | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `serving/generation/test_gen_runner.py` | 23 | 7 | 6 | 6 | 6 | 6 | 7 | 6 |  | 4 |  | 6 | 6 | 6 | 6 | 4 |
+| `serving/generation/test_gen_runner_deepseek_gpu.py` | 4 | 4 | 4 | 4 | 4 | 4 | 4 | 4 |  | 4 |  | 4 | 4 | 4 | 4 | 4 |
+| `serving/generation/test_gen_runner_gdn_gpu.py` | 6 | 6 | 6 | 6 | 6 | 6 | 6 | 6 |  | 6 |  | 6 | 6 | 6 | 6 | 6 |
+| `serving/generation/test_gen_runner_gpu.py` | 35 | 27 | 27 | 27 | 27 | 27 | 27 | 27 |  | 27 |  | 27 | 27 | 27 | 27 | 27 |
+| `serving/generation/test_gen_suppress_tokens.py` | 4 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `serving/generation/test_generate_gpu.py` | 3 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `serving/generation/test_generate_loop.py` | 7 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `serving/generation/test_runner_batched_gpu.py` | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |  | 2 |  | 2 | 2 | 2 | 2 | 2 |
+| `serving/generation/test_vision_tower.py` | 5 | 3 | 2 | 2 | 2 | 2 | 3 | 2 |  | 2 |  | 2 | 2 | 2 | 2 | 2 |
+| `serving/generation/test_vision_tower_gpu.py` | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `serving/generation/test_vllm_plugin_mtp_gpu.py` | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `serving/generation/test_vllm_plugin_qwen4_exp_gpu.py` | 7 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |  | 2 |  | 2 | 2 | 2 | 2 | 2 |
+| `serving/native/test_batch_gpu.py` | 9 | 9 | 9 | 9 | 9 | 9 | 9 | 9 |  | 9 |  | 9 | 9 | 9 | 9 | 9 |
+| `serving/native/test_generation_gpu.py` | 11 | 10 | 10 | 10 | 10 | 10 | 10 | 10 |  | 10 |  | 10 | 10 | 10 | 10 | 10 |
+| `serving/native/test_images_gpu.py` | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `serving/native/test_launch.py` | 12 | 6 | 6 | 6 | 6 | 6 | 6 | 6 |  | 6 |  | 6 | 6 | 6 | 6 | 6 |
+| `serving/native/test_prepare.py` | 29 | 12 | 12 | 12 | 12 | 12 | 12 | 12 |  | 12 |  | 12 | 12 | 12 | 12 | 12 |
+| `serving/native/test_vision.py` | 5 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `serving/test_attention_split_gpu.py` | 3 | 3 | 3 | 3 | 3 | 3 | 3 | 3 |  | 3 |  | 3 | 3 | 3 | 3 | 3 |
+| `serving/test_expert_sharding.py` | 9 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  | 1 |  | 1 | 1 | 1 | 1 | 1 |
+| `serving/test_moe_split.py` | 35 | 2 | 1 | 1 | 1 | 1 | 2 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  |
+| `serving/test_serve_command.py` | 54 | 14 | 14 | 14 | 14 | 14 | 14 | 14 |  | 14 |  | 14 | 14 | 14 | 14 | 14 |
+| `serving/test_small_models_lower.py` | 1 | 1 | 1 | 1 | 1 | 1 | 1 |  |  |  |  | 1 | 1 | 1 |  |  |
+| `serving/test_twin_layouts.py` | 10 | 6 | 6 | 4 | 4 | 3 | 6 | 3 | 2 | 3 | 3 | 3 | 3 | 4 | 3 | 2 |
+| `serving/test_twins_coded.py` | 35 | 28 | 5 | 5 | 5 | 5 | 28 | 5 |  | 3 |  | 5 | 5 | 5 | 5 | 3 |
 
 ### The rebuild order
 
-The guess was the meaning and the body writer, then the fingerprint, then the readers in line order, then what is
-carried through. What the callers need changes it in four places.
+Ordered by how many tests each step brings back, as far as what each one needs allows. The table of "Tests by entry
+point" has the counts.
 
-1. **Carried through as written.** First and not last. A `LoopOp` cannot be constructed without a form, and a cache
-   write stores at a loaded position. So the question whether a kernel is inside the theory, and the answer that hands it
-   back as it is, stand ahead of the first real model.
-2. **The meaning, read off a body as it is given, calls included.** The three readers start from `written_out` and
-   `loops_in_their_digits`, and `stores.rs` compares cells with `operations`. All three functions are gone. So the readers
-   need a meaning that reads through calls and divisions by itself. With the body writer behind it, `written_out`,
-   `expand_calls` and `loops_in_their_digits` come back, and `normalize_body` for a kernel with no repeated work.
-3. **The optimizing steps of a kernel body.** `optimize_body` waits on none of the rest: no identity reads such a body,
-   and the theory does not reach it. Nothing past the Tile stage is tested before it is back, so it can go beside step 2.
-   Its open question is what it is made of now.
-4. **The fingerprint.** It is asked for in this order: the name of a subroutine (`canonical_subroutine`, in the lowering
-   of a scan), the roles of the buffers (`levels.rs`), the exact identity (the fusion of two folds, the kernel name, the
-   kernel cache, every evidence read), the names of kept buffers and schedule sites, the clustered identity last. The
-   buffers in role order are part of it: a stored bind and the arguments of a compiled kernel follow them.
-5. **Names, then levels, then states.** They give the second layer of `normalize_body`, then `stored_values_in_place`,
-   `stored_subroutine` and `steps_written_out`, which fusion's join calls for every region: no fused kernel stands before
-   all three are back. `reductions_outlined` follows, for the cut.
-6. **The restamp.** Every identity and every site name moves: the version of the tune DB, the pinned identities, the
-   goldens, the corpus, the candidate files, the dataset and the weights. The keys keep their format, and only the hex in
-   them is new.
+1. **Carried through as written.** The question whether a kernel is inside the theory, and the answer that hands it back
+   as it is, under the hash of its text (the next section). A `LoopOp` cannot be constructed without a form, and a cache
+   write stores at a loaded position, so this stands ahead of the first real model. No test is whole on it alone.
+2. **The meaning, read off a body as it is given, calls included.** 104 tests. The three readers start from
+   `written_out` and `loops_in_their_digits`, and `stores.rs` compares cells with `operations`. All three functions are
+   gone. So the readers need a meaning that reads through calls and divisions by itself. With the body writer behind it,
+   `written_out`, `expand_calls` and `loops_in_their_digits` come back, and `normalize_body` for a kernel with no
+   repeated work.
+3. **The fingerprint, the exact identity first.** 338 more with the exact identity and the kernel name, for one
+   function. Then the name of a subroutine (`canonical_subroutine`, which the lowering of a scan asks for ahead of
+   fusion) and the names of schedule sites and kept buffers: 91 more. The clustered identity can wait. The buffers in
+   role order are part of it: a stored bind and the arguments of a compiled kernel follow them.
+4. **Names, then levels, then states.** They give the second layer of `normalize_body`, then `stored_values_in_place`,
+   `stored_subroutine` and `steps_written_out`, which fusion's join calls for every region: no fused kernel stands
+   before all three are back. 330 more.
+5. **`reductions_outlined`,** for the cut. 342 more.
+6. **`optimize_body`.** 976 more: every test that goes past the Tile stage to a kernel body. It waits on none of the
+   rest: no identity reads such a body, and the theory does not reach it. So it can go beside steps 2 to 5, and should
+   be done by the end of step 5, or those 976 wait on it alone. Its open question is what it is made of now.
+7. **The restamp.** Every identity and every site name moves: the version of the tune DB, the pinned identities, the
+   goldens, the corpus, the candidate files, the dataset and the weights. The keys keep their format, and only the hex
+   in them is new.
 
 Two orders inside this are tied to each other. `levels.rs` takes its axes in the order of the buffers' roles, and the
-roles come from the fingerprint, so step 4 stands ahead of the levels. The fingerprint in turn must not read the body
+roles come from the fingerprint, so step 3 stands ahead of the levels. The fingerprint in turn must not read the body
 the levels write, or the form and the identity would each wait on the other.
+
+### The text hash of a kernel outside the theory
+
+The decision of the owner, as the session that started this one passed it on: a kernel outside the theory takes "just a
+text hash or something simple" as its identity: a store at a loaded index, a store a loop repeats at one cell, two
+stores that may fill one cell, a loop over a window, a launched kernel.
+
+No identity of a body was a hash of its text before the deletion. Every kernel took the hash of its numbered values,
+through `written_out` and `operations`, and that part is gone with them. So there was no such part to leave in place in
+`identity.rs`. What a text hash needs stands, and nothing was put back for it:
+
+- **The text:** `body_text` in the crate, `str(body)` in Python.
+- **The hash:** `digest` in `emmy/compiler/structural.py`, a sha256 of texts. In the crate `blake3` is in use, and
+  `sha2` is still a dependency that nothing uses now.
+- **The buffers renamed by position:** `Subroutine::with_buffers`. The deleted naming of a subroutine did a text hash
+  this way, the one there was: it wrote the buffers as `_b0`, `_b1` and hashed the text, to keep one object for each
+  definition.
+- **A launched kernel once it is PTX:** `CudaOp.identity_key` hashes the code and the launch sizes. It stands and works
+  as before.
+- **An op with no body:** `kernel_name` falls back on a hash of its `repr`. It stands too.
+
+What a plain hash of the text would get wrong, each a small thing to decide and none decided here:
+
+- **Names are in the text.** The cache write of layer 3 and of layer 4 read other buffers, so they would be two kernels,
+  compiled twice and measured apart. Buffers, loops and values renamed in the order they are first met make them one.
+  That order is also the order of the roles that `Identified.arguments` has to give.
+- **The types of the buffers are not in the text.** They come in as `colors` and go into the hash beside it.
+- **A size hint is in the text** (`~512` behind an extent), and was in no identity. Left in, one kernel hinted at two
+  sizes is two.
+- **The clustered identity** of such a kernel is its exact one, unless operations are replaced ahead of the text.
+- **`Body.exact_hash` is no substitute.** It has 64 bits, reads the hint too, and comes from the standard hasher, whose
+  result may change with the Rust version. It is made for a memo inside one process.
 
 ### Tests that fail
 
@@ -441,15 +757,11 @@ Crate tests: `emmy-ir` 127 pass and 43 fail, `tests/cases.rs` 1 passes and 4 fai
 failures say "not built". Before the deletion 1 failed, the comparison cases. `emmy-pure` and `emmy-ptx` pass whole, 151
 tests.
 
-Python, from reading and not from a run. No test file fails at import: what the files build at module level is
-statements, expressions, axes, graphs of tensor ops and parsed text, and none of it takes a form. `pytest
---collect-only` was not run. Of 429 test files, 189 build a kernel or ask for a form or an identity by name, and 30 more
-do it through a helper they import. Those fail at "not built" in the tests that reach it: all of `forms`, `trace` and
-`ir/loop`, most of `passes` (81 of 100 by name), `backend`, `e2e`, `realization`, and half of `ir/tile`, `ir/stmt` and
-`cli`. The count is a floor: a test that compiles through the pipeline, a command or a served model names none of this
-and fails too, as `e2e/test_ops_vs_torch.py` does. The tests that should stay green are those of expressions and dtypes,
-those under `ptx` that compile Kernel IR text straight to PTX, and nearly all of `provisioning`, `deploy`, `recipe`,
-`benchmark`, `commands` and `scripts`.
+Python: 2,181 test functions in 237 files, counted in "Tests by entry point". No test file fails at import: what the
+files build at module level is statements, expressions, axes, graphs of tensor ops and parsed text, and none of it takes
+a form. `pytest --collect-only` was not run on the suite. The tests that should stay green are those of expressions and
+dtypes, those under `ptx` that compile Kernel IR text straight to PTX, and nearly all of `provisioning`, `deploy`,
+`recipe`, `benchmark`, `commands` and `scripts`.
 
 Not certain from reading: tests of a refusal that expect any exception would pass on `NotBuilt`.
 
