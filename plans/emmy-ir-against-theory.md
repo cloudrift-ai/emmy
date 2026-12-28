@@ -12,6 +12,54 @@ theory at `origin/main` `0c308d728`: `proofs/NormalForm/Core/THEORY.md`, `proofs
 checked a sample. *Inferred*: concluded, not seen. Nothing here was run: no test, no kernel. An example kernel
 below shows what the code would do by reading it, and should be run before it is relied on.
 
+## After this report: the cleanup, and where the fingerprint moved (2026-12-28, evening)
+
+The sections below describe the crate at `87efabc80`. Since then the building session (Solver Fixes) has done the
+cleanup this report listed and has moved the fingerprint. This section says what is overtaken. I read the commits'
+names, the plan's new sections and the fingerprint files at the branch's local tip `edf42d726`; the suite counts
+are that session's own.
+
+**The cleanup is done** (`0eba232ce`, `32e97b408`; local to that session's checkout when this was written, not yet
+on the remote).
+
+- *Cut, about 1,900 lines:* `normalize/levels.rs`, `normalize/names.rs`, `normalize/stores.rs` from 908 lines to
+  506 (it keeps `solve`, `solved` and `loops_read`), the six bindings, and the typed branch of the ordering
+  constraints with its two helpers and its argument.
+- *The clustered identity is out of every signature:* `structural` in 108 calls of 44 files, and the `cluster`
+  argument of `canonicalize_identity`.
+- *Mended:* the roll takes the first run in the order of the input (note 14), and the comments named in section 2
+  are rewritten.
+- *Its check:* the Python suite before and after, on the 17,694 tests both runs finished: 1,237 red before, 1,234
+  after, none newly red. The crate: 194 green, 6 red, each of a planned step. Three red tests of planned steps
+  went with their files.
+
+**Kept though this report listed them, with that session's reason.**
+
+- `order::topological_sort` and `canonical::distinct_names`: the replay's test of a kernel under another order
+  and other names reads them. They are test support, so "dead" was the wrong word for them.
+- `canonicalize_expressions`: its red test marks the pass over the table of ops, and goes when that lands.
+- The `rounds` column: kept because "the proofs' table of ops has a rounding column". Neither copy of `ops.json`
+  has one (its fields are the name, the operands, the kind, the text, four columns of laws, `needs` and
+  `literal`). So this reason needs a second look.
+- The `cluster` column with `OP_CLUSTERS`: kept because `plans/clean-slate.md` on that branch keeps the table for
+  a clustered fingerprint. That stands against "clustered identity dropped", and is the owner's to settle.
+
+**Overtaken in section 1.**
+
+- *Note 4.* The set of arms not taken is gone. A second run takes no side: every load is a hash, a comparison is
+  a flag, and a choice is `no + flag * (yes - no)`. That is the second hash the proofs session's note asked for.
+- *A named size* is no longer "not built": its numbers come from a table of sizes, sixteen runs
+  (`fingerprint/sizes.rs`).
+- *Notes 10 and 11.* The sample now refuses by name every loop that does not read its trip as a whole-number sum,
+  after the proofs' sessions ran the sample and found wrong joins. With that 817 of the 1,642 stored kernels are
+  read, where 1,316 were before the refusals. The three rotary kernels are refused. The plan's own words: "No key
+  of the kept cells names a kernel yet", until the walk is there.
+
+**Still as section 1 says, by a look at the local tip:** the type a value came from is a mark on the value (note
+7), a load ahead of its store is settled by running the kernel again (note 8), and `Run::order` stands.
+
+**One stray file:** `crates/emmy-ir/src/fingerprint/run.rs.orig`, 1,701 lines, came in with `289957bd2`.
+
 ## Summary
 
 1. **The fingerprint follows the theory closely in its algebra, and less in its shape.** The values, the product,
