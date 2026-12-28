@@ -1085,6 +1085,22 @@ loads is argued, and its last three versions were each broken by a new pair; the
 a match, and the walk decides, even when every pair of the proofs' file passes. No kept-cells key names a kernel
 until the walk exists.
 
+**How many stored kernels sample two nested loops** (asked by the proofs, to decide whether refusing them is the
+simple answer; a structural count over the 1,642, a loop sampled where it has a range or more than eight trips):
+
+| | Kernels | Read by kept cells today |
+| --- | ---: | ---: |
+| A sampled loop inside a sampled loop, loads of one buffer by different steps along one of them | 519 | 146 |
+| A sampled loop inside a sampled loop, every buffer's loads by one step | 985 | 829 |
+| No sampled loop inside another | 138 | 97 |
+
+So nested sampling is the rule: refusing it leaves 97 kernels read. Refusing only the 519 with different steps
+costs 146 of the 1,072 read today, and every key left would then rest on loads that move by one step.
+
+**Checked, the whole suite on the commits since the cleanup** (the table of sizes, the two refusals, the test of the
+operations table): of 17,669 tests both runs finished, 1,234 red before and 1,235 now, the one more by the 240 s
+limit. Step 2 of the operations table is not in that run.
+
 **Where the time of a key is, and what would take it away** (not to build now): the rounds of labels, a run for
 each buffer, twice. The saving for buffers is one search of the labels in place of a run for each (`short_search`
 in the proofs, #1798); for sizes, trying one order of sizes that are alike.
