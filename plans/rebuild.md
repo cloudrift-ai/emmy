@@ -363,6 +363,16 @@ loops of a sum"):**
   when the readers can give them: how often two sums share a whole loop, and how often a prefix sum is not read as a
   state.
 
+- **The loop tree's tie-breaks: "Order of loops first. Agreement with the old pick is a proved rule; other kernels may
+  change tree".** In order: the fewest loops; the fewest if only tied loops were shared; the order of the loops;
+  each nest as early as its loads allow; place. With this order the pick is the one already proved wherever no
+  later place saves a loop (#1791).
+- **For the decision procedure, argued and not objected to:** it is not proved; it stays tested against a listing
+  at small sizes; every "not told" is logged by the shape of its question, and it is extended only where real
+  kernels ask. A product of two unknowns is outside it, so a flat index with a named stride (`X[i * N + j]`) and
+  digits by a named size are refused by name. Which check of a written body runs where is not decided: it is to be
+  one switch in one place, and what every trip costs on the worst kernels is to be reported.
+
 **Reported by the proofs session, drafts it had not yet rebuilt:**
 
 - **A correction to the fixed pick by fingerprint** (#1790): two members with one fingerprint under the key's labels
