@@ -683,12 +683,11 @@ impl PyBody {
         PyTuple::new(py, items?)
     }
 
-    /// The identity key and the buffers in role order, under the clustered or exact reading and the given colors.
-    #[pyo3(signature = (cluster, colors = None))]
+    /// The identity key and the buffers in role order, under the given colors.
+    #[pyo3(signature = (colors = None))]
     fn _identity<'py>(
         &self,
         py: Python<'py>,
-        cluster: bool,
         colors: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<(String, Bound<'py, PyTuple>)> {
         let colors: Option<HashMap<Name, String>> = colors
@@ -699,7 +698,7 @@ impl PyBody {
             })
             .transpose()?;
         let identity =
-            emmy_ir::identity::canonicalize_identity(&self.body, cluster, colors.as_ref()).py()?;
+            emmy_ir::identity::canonicalize_identity(&self.body, colors.as_ref()).py()?;
         Ok((identity.key.hex(), str_tuple(py, &identity.arguments)?))
     }
 }

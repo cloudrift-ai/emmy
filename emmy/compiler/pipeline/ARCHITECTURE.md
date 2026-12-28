@@ -894,7 +894,7 @@ pick one; don't invent a third:
   from the kernel.
 - **Measurement identity = the kernel's exact identity, the sizes it was benched at and its knobs**, under the card
   and the regime — ground truth about *materialized kernels*: `perf` rows and the
-  kernels a routing row names. The exact identity (`identity_key(structural=False, with_io=True)`)
+  kernels a routing row names. The exact identity (`identity_key(with_io=True)`)
   keys the `kernel` table too: the clustered deploy identity merges kernels that differ only in their pointwise op,
   so it cannot key a definition.
 

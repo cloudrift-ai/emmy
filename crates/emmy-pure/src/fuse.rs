@@ -131,7 +131,7 @@ impl Fusing<'_> {
         };
         let identity = |term: &Fold| {
             let body = term.lower(None, &[], self.scope.axes, self.scope.extents)?;
-            canonicalize_identity(&body, false, None)
+            canonicalize_identity(&body, None)
         };
         Ok(identity(&x)? == identity(y)?)
     }

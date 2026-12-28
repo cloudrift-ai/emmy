@@ -7,8 +7,8 @@ measurement-data readers read.
 
 Tables (the DDL is the reference):
 
-- ``kernel`` — one row per compilable kernel, keyed by its EXACT identity (``identity_key(structural=False,
-  with_io=True)``: the digest of the normalized body's form plus each buffer's dtype and hint-free shape),
+- ``kernel`` — one row per compilable kernel, keyed by its EXACT identity (``identity_key(with_io=True)``: the
+  digest of the normalized body's form plus each buffer's dtype and hint-free shape),
   holding the kernel's Loop IR wire (``wire.kernel_wire``: the body it was formed from, which the tile lift
   takes back to the kernel — ``formed`` — or, for a piece carved from a twisted tree, its derived body, which
   only its parent's program reaches). A piece a cut or a split minted is a row like any other,

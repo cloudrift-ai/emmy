@@ -36,6 +36,6 @@ def test_the_raw_bodies_of_a_lowering_normalize_to_their_stored_kernel(case_path
     for body in normal:
         assert afresh(str(body)) == body, "the normal form is final"
     # A kernel's identity is of its body written out: what stays a subroutine in the normal form says nothing of it.
-    identities = {written_out(body).identity(structural=False).key for body in normal}
-    stored = case.target.op().identity_key(structural=False)
+    identities = {written_out(body).identity().key for body in normal}
+    stored = case.target.op().identity_key()
     assert stored in identities, "the stored kernel is what one raw body normalizes to"

@@ -553,7 +553,7 @@ class TileOp(Op):
         routes: list[str] = []
         for name in self.own_buffers:
             if name in stored:  # a value the kernel keeps: the lift names the states alone
-                name = f"s_{written_out(storing(body, (name,))).identity(structural=False).key[:12]}"
+                name = f"s_{written_out(storing(body, (name,))).identity().key[:12]}"
             alike = sum(route.split("_")[1] == name.split("_")[1] for route in routes) if name.startswith("s_") else 0
             routes.append(f"{name}_{alike + 1}" if alike else name)
         return tuple(routes)
@@ -967,12 +967,12 @@ class TileOp(Op):
         except StopIteration:
             raise KeyError(f"axis {name!r} is not in this kernel's axis table {[axis.name for axis in self.axes]}") from None
 
-    def _body_identity(self, *, structural: bool = True, typed: bool = False):
+    def _body_identity(self, *, typed: bool = False):
         """Override :meth:`Op._body_identity` with the DERIVED body: :attr:`loop_body`'s
         identity, so a golden record derives the SAME key from its persisted program (both
         sides lower through the one spelling) and term re-spellings that lower alike share it."""
         body = self.loop_body
-        return None if body is None else body.identity(structural=structural, types=buffer_types(self, body) if typed else None)
+        return None if body is None else body.identity(types=buffer_types(self, body) if typed else None)
 
 
 __all__ = [

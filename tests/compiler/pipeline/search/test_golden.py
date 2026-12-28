@@ -361,7 +361,7 @@ def _formed_differently(document: GoldenFile) -> list[str]:
             continue
         graph, _ = Run(pipeline=compile_alone, ctx=None).resolve(kernel.program({}), lambda fork: next(fork.leaves()))
         [node] = [node for node in graph.nodes.values() if isinstance(node.op, TileOp)]
-        if node.op.with_io(graph, node).identity_key(structural=False, with_io=True) != stored[kernel.ref]:
+        if node.op.with_io(graph, node).identity_key(with_io=True) != stored[kernel.ref]:
             differ.append(kernel.name)
     return differ
 

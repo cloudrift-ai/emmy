@@ -249,7 +249,7 @@ def test_a_swept_piece_takes_the_tree_its_own_body_lifts_to() -> None:
     own = lift_kernel(LoopOp(body=tile.loop_body), shapes={})
     assert [site.path for site in sites(formed.op)] == [site.path for site in sites(own.op)]
     # Re-forming moves no identity: the rows a card measured on the minted piece still join it.
-    assert formed.identity_key(structural=False, with_io=True) == tile.identity_key(structural=False, with_io=True)
+    assert formed.identity_key(with_io=True) == tile.identity_key(with_io=True)
     # The statistic stays hoisted out of the column loop: the columns are still a sweep, not folded per cell.
     assert all(spec.sweep for spec in formed.output_specs)
     _same_values(tile, formed)

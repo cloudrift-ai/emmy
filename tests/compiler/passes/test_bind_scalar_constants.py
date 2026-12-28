@@ -185,7 +185,7 @@ def test_literal_value_participates_in_exact_identity_but_buffer_names_do_not(li
     first = lower(_program(0.1))
     different = lower(_program(0.2))
     renamed = lower(_program(0.1, name="renamed"))
-    key = lambda op: op.identity_key(structural=False, with_io=True)  # noqa: E731
+    key = lambda op: op.identity_key(with_io=True)  # noqa: E731
     assert key(first) != key(different)
     assert key(first) == key(renamed)
 
@@ -193,7 +193,7 @@ def test_literal_value_participates_in_exact_identity_but_buffer_names_do_not(li
 def test_signed_zero_has_distinct_exact_identity():
     positive = _bind(_program(0.0)).nodes["out"].op
     negative = _bind(_program(-0.0)).nodes["out"].op
-    assert positive.identity_key(structural=False, with_io=True) != negative.identity_key(structural=False, with_io=True)
+    assert positive.identity_key(with_io=True) != negative.identity_key(with_io=True)
 
 
 def test_both_signed_zeros_survive_fusion_and_common_subexpressions():

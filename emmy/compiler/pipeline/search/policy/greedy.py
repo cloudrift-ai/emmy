@@ -449,7 +449,7 @@ def _route_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
         return []
     if _structural_domain(fp.options) not in (("PLACE",), ("REDUCE",)):
         return []
-    kernel = _read(root.identity_key(structural=False, with_io=True))
+    kernel = _read(root.identity_key(with_io=True))
     measured = _measured(db, fp.ctx, kernel, kernel_bindings(root))
     if db is not None and kernel is not None:
         measured.extend((arm, us) for arm, us in db.priced_arms(fp.ctx, kernel, bindings=kernel_bindings(root)) if fork_ahead(root, arm))
@@ -491,7 +491,7 @@ def _layout_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
         if len(nodes) != 1:
             continue
         tile = nodes[0].op.with_io(graph, nodes[0])
-        kernel = _read(tile.identity_key(structural=False, with_io=True))
+        kernel = _read(tile.identity_key(with_io=True))
         if kernel is None:
             continue
         # The kernel the arm leaves: a structural arm's fresh kernel, or the root carrying this fork's folded receipt.
@@ -505,7 +505,7 @@ def _layout_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
         source = tuple(key.partition("@")[2] for key, value in option.knobs.items() if value == "source")
         for node in readers:
             reader = reader_kernel(fp.match.graph, node, source)
-            own = _read(reader.identity_key(structural=False, with_io=True))
+            own = _read(reader.identity_key(with_io=True))
             prices = [us for _, us in _measured(db, fp.ctx, own, kernel_bindings(reader))]
             if db is not None and (us := db.best_per_op_time(fp.ctx, own, bindings=kernel_bindings(reader))) is not None:
                 prices.append(us)
@@ -513,7 +513,7 @@ def _layout_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
                 # A reader whose placement is still open meets its cut fork before its layout fork, as it stands: a
                 # cut recorded on it there prices its cut path, whose pieces take the settled layout at their own forks.
                 current = node.op.with_io(fp.match.graph, node)
-                key = _read(current.identity_key(structural=False, with_io=True))
+                key = _read(current.identity_key(with_io=True))
                 arms = db.priced_arms(fp.ctx, key, bindings=kernel_bindings(current))
                 prices.extend(us for arm, us in arms if any(family_of(str(name)) == "PLACE" for name in arm))
             if not prices:
@@ -532,10 +532,10 @@ def _pieces_price(splice: object, ctx: Context, db) -> float | None:
     fragment = _leaf_graph(splice)
     total = 0.0
     for node in fragment.nodes.values():
-        if node.op.identity_key(structural=False, with_io=True) is None:  # no body: no kernel (an arm's worker computed this one)
+        if node.op.identity_key(with_io=True) is None:  # no body: no kernel (an arm's worker computed this one)
             continue
         piece = node.op.with_io(fragment, node)
-        kernel = _read(piece.identity_key(structural=False, with_io=True))
+        kernel = _read(piece.identity_key(with_io=True))
         us = db.best_per_op_time(ctx, kernel, bindings=kernel_bindings(piece)) if kernel is not None else None
         if us is None:
             return None

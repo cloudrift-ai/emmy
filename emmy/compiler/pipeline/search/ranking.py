@@ -420,7 +420,7 @@ def _place_ballot(
         if i == fused:
             continue
         pieces = features.kernel_pieces(leaves[i].expand()[0])
-        whole[i] = Counter(key for op, _ in pieces if (key := op.identity_key(structural=False, with_io=True)))
+        whole[i] = Counter(key for op, _ in pieces if (key := op.identity_key(with_io=True)))
         carved[i] = Counter({key: n for key, n in whole[i].items() if key in pending or key in continued})
     complete = [i for i in whole if whole[i] == pending]
     positives = complete or [
@@ -467,7 +467,7 @@ def _recorded_kernel_set(
         if KERNEL_SET_DOMAINS.get(_structural_domain(fp.options)) != "place" or len(leaves) < 2:
             return leaves[0]
         root = fp.root_op.with_io(fp.match.graph, fp.match.root)
-        identity = root.identity_key(structural=False, with_io=True)
+        identity = root.identity_key(with_io=True)
         arm = spelled_arm(fp, decisions.get(identity, {}))
         if arm is None:
             unmatched.append(identity[:12])
@@ -477,7 +477,7 @@ def _recorded_kernel_set(
         return arm[0]
 
     terminal = _resolve_placement(pool, ctx, decide)
-    left = Counter(key for op, _ in features.kernel_pieces(terminal) if (key := op.identity_key(structural=False, with_io=True)))
+    left = Counter(key for op, _ in features.kernel_pieces(terminal) if (key := op.identity_key(with_io=True)))
     return left, frozenset(cut)
 
 
@@ -523,7 +523,7 @@ def walk_placement(
         if tier is None or len(leaves) < 2:
             return leaves[0]
         root = fp.root_op.with_io(fp.match.graph, fp.match.root)
-        identity = root.identity_key(structural=False, with_io=True)
+        identity = root.identity_key(with_io=True)
         owed = recorded if identity == pool.kernel.exact_identity else pending.get(fp.match.root_node_id)
         if own and identity != pool.kernel.exact_identity and (tier != "place" or owed is None):
             return leaves[0]
@@ -563,7 +563,7 @@ def walk_placement(
             fragment = leaves[followed].expand()[0]
             for node_id, node in fragment.nodes.items():
                 if isinstance(node.op, TileOp) and (
-                    (key := node.op.with_io(fragment, node).identity_key(structural=False, with_io=True)) in continued or key not in owed
+                    (key := node.op.with_io(fragment, node).identity_key(with_io=True)) in continued or key not in owed
                 ):
                     # A piece the golden cut in its turn, or one the set does not hold yet, is cut further; the
                     # splice promotes a piece onto the buffer it replaces.

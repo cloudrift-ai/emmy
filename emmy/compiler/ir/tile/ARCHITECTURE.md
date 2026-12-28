@@ -479,10 +479,8 @@ the interface: the enumeration's `pool_id` stamp is minted at its one site in
 `tile/schedule/040_schedule` (the variant key + hints + pins + sample identity) — a stamp for the
 greedy decision memo and the budgeted descent seed, not a cache key: nothing stores pools.
 
-Identity has two flavors: the default `structural=True` is schedule-equivalent (compute-unit op
-clusters collapse — `relu` and `tanh` epilogues share a key because their schedule evidence
-transfers; it is the strict golden decode's key), while `structural=False`
-names the exact kernel. Measured evidence joins a kernel by that exact identity with its io
+Identity has one flavor: `identity_key` names the exact kernel. Measured evidence joins a kernel by that exact
+identity with its io
 (`wire.kernel_identity`, the identity of the tile its schedule fork was offered) and by nothing else.
 
 The design lesson the interface encodes: a fact a schedule reads must be in the body or the typed

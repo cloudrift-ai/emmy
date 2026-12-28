@@ -138,6 +138,6 @@ class BodyOp(Op):
         label themselves; duplicating it here would just rot."""
         return "\n".join(_pretty_body_stmts(self.body, "    "))
 
-    def _body_identity(self, *, structural: bool = True, typed: bool = False):
+    def _body_identity(self, *, typed: bool = False):
         """Override :meth:`Op._body_identity`: the stored body IS this op's Loop-IR body."""
-        return self.body.identity(structural=structural, types=buffer_types(self, self.body) if typed else None)
+        return self.body.identity(types=buffer_types(self, self.body) if typed else None)

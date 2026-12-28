@@ -205,13 +205,13 @@ mod tests {
     fn renamed_bodies_share_an_identity() {
         let a = parse_body("for i in 0..4:\n  x = load p[i]\n  y = exp(x)\n  out[i] = y").unwrap();
         let b = parse_body("for j in 0..4:\n  q = load r[j]\n  w = exp(q)\n  res[j] = w").unwrap();
-        let ia = crate::identity::canonicalize_identity(&a, false, None).unwrap();
-        let ib = crate::identity::canonicalize_identity(&b, false, None).unwrap();
+        let ia = crate::identity::canonicalize_identity(&a, None).unwrap();
+        let ib = crate::identity::canonicalize_identity(&b, None).unwrap();
         assert_eq!(ia.key, ib.key);
         assert_eq!(ia.arguments, vec![Name::from("p"), Name::from("out")]);
         let c = parse_body("for j in 0..4:\n  q = load r[j]\n  w = log(q)\n  res[j] = w").unwrap();
         assert_ne!(
-            crate::identity::canonicalize_identity(&c, false, None)
+            crate::identity::canonicalize_identity(&c, None)
                 .unwrap()
                 .key,
             ia.key

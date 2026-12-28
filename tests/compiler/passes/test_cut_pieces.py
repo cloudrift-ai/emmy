@@ -300,7 +300,7 @@ def test_an_output_region_is_numbered_by_the_role_its_buffer_fills_not_by_its_na
         return _lifted(body, {"x": (3, 2048)}, {name: (16,) for name in sorted(names)})[1].op
 
     one, other = kernel(("b", "c", "a")), kernel(("a", "b", "c"))
-    assert one.identity_key(structural=False, with_io=True) == other.identity_key(structural=False, with_io=True)
+    assert one.identity_key(with_io=True) == other.identity_key(with_io=True)
 
     def rows(tile: TileOp, names: tuple[str, str, str]) -> dict[str, int]:
         return {seam.spelling: names.index(seam.outputs[0]) for seam in cuttable_seams(tile) if seam.outputs}
@@ -333,7 +333,7 @@ def test_a_subroutine_seam_is_named_alike_whatever_its_buffers_are_called() -> N
         return _lifted(body, {"r": (16, 128), **{weight: (128, 8) for weight in weights}}, {"out0": (16, 8), "out1": (16, 8)})[1].op
 
     one, other = kernel(("k_a", "q_a")), kernel(("k_a", "v_a"))
-    assert one.identity_key(structural=False, with_io=True) == other.identity_key(structural=False, with_io=True)
+    assert one.identity_key(with_io=True) == other.identity_key(with_io=True)
 
     def roles(tile: TileOp) -> dict[str, tuple[int, ...]]:
         listed = tile.canonical_buffers()
@@ -957,11 +957,11 @@ def test_an_output_region_and_its_complement_label_the_same_exact_kernel_set() -
     assert [set(rows[i]) for i in cuts] == [{first}, {first, second}]
 
     def identities(arm) -> list[str]:
-        return sorted(op.identity_key(structural=False, with_io=True) for op, _ in kernel_pieces(arm.expand()[0]))
+        return sorted(op.identity_key(with_io=True) for op, _ in kernel_pieces(arm.expand()[0]))
 
     assert identities(leaves[cuts[0]]) == identities(leaves[cuts[1]]) == identities(complement)
 
-    identity = node.op.identity_key(structural=False, with_io=True)
+    identity = node.op.identity_key(with_io=True)
     positives, _, _ = _place_ballot(leaves, rows, identity, Counter(identities(complement)), frozenset())
 
     assert sorted(positives) == cuts
@@ -1513,7 +1513,7 @@ def test_parallel_split_preserves_every_output_buffer() -> None:
 
 def _piece_identities(fragment: Graph) -> list[str]:
     pieces = [node.op.with_io(fragment, node) for node in fragment.nodes.values() if isinstance(node.op, TileOp)]
-    return [piece.identity_key(structural=False, with_io=True) for piece in pieces]
+    return [piece.identity_key(with_io=True) for piece in pieces]
 
 
 def test_no_cut_hands_the_kernel_back_as_one_of_its_pieces() -> None:
@@ -1537,7 +1537,7 @@ for a0 in 0..64:
 """
     for dtype in ("f32", "bf16"):
         graph, root = _lifted(body, {"s": (64,), "x": (64, 256), "k": (128, 256)}, {"out": (64, 128)}, "f32", stored=dtype)
-        whole = root.op.identity_key(structural=False, with_io=True)
+        whole = root.op.identity_key(with_io=True)
         cuts = [arm for arm in _CUT.rewrite(_match(graph, root), root) if "cut" in arm.knobs.values()]
         assert cuts and not any(_is_reduction(seam) for seam in cuttable_seams(root.op))
         assert all(whole not in _piece_identities(arm.materialize()) for arm in cuts)
@@ -1661,7 +1661,7 @@ def test_a_measured_decision_of_two_seams_is_picked_from_the_db_with_no_pin() ->
         lowered = Pipeline.build(LOOP_PASSES).run(graph.copy(), ctx=ctx)
         decide = greedy_decide(prior=None, placement_prior=None, db=evidence)
         terminal, _ = Run(pipeline=Pipeline.build(["tile/lift", "tile/cut"]), ctx=ctx).resolve(lowered, decide)
-        return {node.op.identity_key(structural=False, with_io=True) for node in terminal.nodes.values() if isinstance(node.op, TileOp)}
+        return {node.op.identity_key(with_io=True) for node in terminal.nodes.values() if isinstance(node.op, TileOp)}
 
     pieces = {document.kernel(ref).exact_identity for ref in route.children}
     assert pieces <= built(db)

@@ -93,7 +93,7 @@ fn of_a_kernel(body: &Body) -> bool {
 
 /// The exact identity of a body: its text, under names by first use.
 fn identity(given: &Body) -> String {
-    canonicalize_identity(given, false, None).unwrap().key.hex()
+    canonicalize_identity(given, None).unwrap().key.hex()
 }
 
 /// The statements one run of a fingerprint may take.
