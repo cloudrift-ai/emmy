@@ -452,9 +452,25 @@ and his word here was "let lean session decide when uncertain". None of these is
 - **The fold of a maximum in the run of a fingerprint** copied its operands at every trip: 84 seconds for a loop of
   80,000, now a tenth of a second, with the same fingerprint.
 
-**Tests of the deleted rounds, removed from the crate:** a chain deeper than any number of rounds settles; a chain
-of literals settles at any length; a body whose statements wait on each other is refused (the owner's decision on a
-name bound twice reads such a body in the written order).
+- **The key told `(A - B) * (C - D)` from nothing: mended.** The proofs session reported the trap (#1798): under
+  one label for all buffers that product is nought whichever buffer is marked, so all four looked like buffers no
+  cell depends on, and the kernel got the key of one that stores nought. A buffer that does not move under one
+  label is now asked again with the buffers told apart, the ones that moved by what marking them gave and the
+  others by their place among themselves; and a new label holds the label it replaces. The first label of a buffer
+  from its declared type, its shape and whether the kernel stores it is not built: the run is not given the types.
+- **The Tile lift's placement, looked at and not built.** The proofs session's pick: the writer does not take the
+  lift's order, the lift places for itself. The lift already has two placements, one that puts a kernel's stores
+  back among its other statements and one that orders a kernel by its stores, and takes a kernel only where they
+  agree. On a paging kernel that keeps a state they do not: the first puts every other statement ahead of the
+  state's first store, the second leaves that store where it stood. Which of the two is the lift's placement is to
+  be settled before the 13 tests move.
+
+**Tests of the deleted rounds, removed from the crate:** a chain deeper than any number of rounds settles; a body
+whose statements wait on each other is refused. The second is about names, not buffers: `w` reads `y` and `z` ahead
+of both, and `y` is bound twice. The owner's decision on a name bound twice reads such a body in the written order,
+so it is no longer a refusal. The proofs session asked to keep it, taking it for the refusal of a load ahead of its
+store; that refusal has tests of its own. **Kept red:** a chain of literals read at any length, which is a literal
+read through its name and waits for the writer's terms.
 
 **Tests of planned steps, red and listed.** In the crate: the comparison of a body's values (the walk); the names
 of a tree combine; values a number apart named over one coordinate more (the roll); two readers of nests off the

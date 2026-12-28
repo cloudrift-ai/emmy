@@ -115,12 +115,41 @@ pub fn key(body: &Body, limit: u64) -> Result<Fingerprint> {
         }
         0
     })?;
-    // A buffer that no stored cell depends on is no buffer of the kernel: marking it moves nothing.
+    // A buffer that no stored cell depends on is no buffer of the kernel: marking it moves nothing. Under one
+    // label for all, `(A - B) * (C - D)` is nought whichever buffer is marked, and all four would look like such
+    // buffers. So a buffer that does not move under one label is asked again with the buffers told apart: the
+    // ones that moved by what marking them gave, which follows no order, and the others by their place among
+    // themselves.
+    let seen = seen.into_inner();
     let plain = first(&|_| model::mix(700, &[0, 0]))?;
-    let mut labels: Vec<(Name, u64)> = Vec::new();
-    for buffer in seen.into_inner() {
-        if first(&|other| model::mix(700, &[0, u64::from(other == buffer)]))? != plain {
-            labels.push((buffer, 0));
+    let mut moved: Vec<(Name, u64)> = Vec::new();
+    let mut still: Vec<Name> = Vec::new();
+    for buffer in &seen {
+        let marked = first(&|other| model::mix(700, &[0, u64::from(other == *buffer)]))?;
+        match marked != plain {
+            true => {
+                let told = model::mix(701, &[0, marked.key as u64, (marked.key >> 64) as u64]);
+                moved.push((*buffer, told));
+            }
+            false => still.push(*buffer),
+        }
+    }
+    let mut labels: Vec<(Name, u64)> = moved.iter().map(|(buffer, _)| (*buffer, 0)).collect();
+    if !still.is_empty() {
+        let apart = |buffer: Name| match moved.iter().find(|(held, _)| *held == buffer) {
+            Some((_, told)) => *told,
+            None => {
+                let place = still.iter().position(|held| *held == buffer);
+                model::mix(702, &[place.map_or(0, |at| at as u64 + 1)])
+            }
+        };
+        let plain = first(&|other| model::mix(700, &[apart(other), 0]))?;
+        for buffer in &still {
+            let marked =
+                |other: Name| model::mix(700, &[apart(other), u64::from(other == *buffer)]);
+            if first(&marked)? != plain {
+                labels.push((*buffer, 0));
+            }
         }
     }
     let (_, labels) = least(body, limit, labels.len(), labels)?;
@@ -141,14 +170,15 @@ fn refined(body: &Body, limit: u64, labels: Vec<(Name, u64)>) -> Result<Vec<(Nam
     let mut labels = labels;
     for _ in 0..labels.len() {
         let mut next = Vec::with_capacity(labels.len());
-        for (buffer, _) in &labels {
+        for (buffer, held) in &labels {
             let marked = |other: Name| {
                 model::mix(700, &[under(&labels, other), u64::from(other == *buffer)])
             };
             let found = of_run(body, &marked, limit, 0)?;
+            // The label it had is part of the new one, or a round could give two buffers told apart one label.
             next.push((
                 *buffer,
-                model::mix(701, &[found.key as u64, (found.key >> 64) as u64]),
+                model::mix(701, &[*held, found.key as u64, (found.key >> 64) as u64]),
             ));
         }
         if distinct(&next) == distinct(&labels) {
@@ -206,6 +236,27 @@ mod tests {
             Err(Error::NotTold(why)) => why,
             other => panic!("not refused: {other:?}"),
         }
+    }
+
+    /// Under one label for all its buffers a product of two differences is nought whichever buffer is marked: it
+    /// keeps its four buffers, and has no key of a kernel that stores nought.
+    #[test]
+    fn a_product_of_differences_keeps_its_buffers() {
+        let key = |text: &str| key(&parse_body(text).unwrap(), 1_000_000).unwrap().key;
+        let head =
+            "for i in 0..4:\n  a = load A[i]\n  b = load B[i]\n  c = load C[i]\n  d = load D[i]\n";
+        let product = key(&format!(
+            "{head}  x = a - b\n  y = c - d\n  v = x * y\n  O[i] = v\n"
+        ));
+        let nought = key(&format!("{head}  x = a - a\n  O[i] = x\n"));
+        let other = key(&format!(
+            "{head}  x = a - b\n  y = c - d\n  v = x + y\n  O[i] = v\n"
+        ));
+        assert_ne!(product, nought);
+        assert_ne!(product, other);
+        // And the same kernel under other names for its buffers has its key.
+        let renamed = "for i in 0..4:\n  a = load P[i]\n  b = load Q[i]\n  c = load R[i]\n  d = load S[i]\n  x = c - d\n  y = a - b\n  v = y * x\n  O[i] = v\n";
+        assert_eq!(product, key(renamed));
     }
 
     /// Loops the other way round, one split in two, one walked backwards, and a literal on either side.

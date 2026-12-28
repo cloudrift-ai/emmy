@@ -415,6 +415,53 @@ for t in 0..4:
         text(&loops_in_their_digits(&body(given)).unwrap())
     }
 
+    /// A chain of links each of which is a literal, or the link before it, once the link before is one: the whole chain
+    /// is read at once, however long it is. A chain of products from a load is none.
+    #[test]
+    fn a_chain_of_literals_settles_at_any_length() {
+        let zero = "let f32 s0 = 0.0";
+        let loaded = "s0 = load Y[j]";
+        let product = "f32 {o} = {s} * {x}";
+        let row = "for c{k} in 0..3:\n    f32 w{k} = load W[{k}, c{k}]\n    f32 m{k} = w{k} * {s}\n    f32 a{k} <- add(a{k}, m{k}) over c{k}\n  f32 {o} = a{k} + 0.0";
+        let formed = |start: &str, link: &str| {
+            let links: Vec<String> = (0..400)
+                .map(|k| {
+                    let link = link.replace("{o}", &format!("s{}", k + 1));
+                    let link = link.replace("{s}", &format!("s{k}"));
+                    let link = link
+                        .replace("{x}", &format!("x{k}"))
+                        .replace("{k}", &k.to_string());
+                    format!("  f32 x{k} = load X[{k}, j]\n  {link}")
+                })
+                .collect();
+            let given = format!(
+                "for j in 0..5:\n  {start}\n{}\n  O[j] = s400",
+                links.join("\n")
+            );
+            body_text(&normalize_body(&parse_body(&given).unwrap()).unwrap()).unwrap()
+        };
+        for (start, link) in [
+            (zero, product),
+            ("let s0 = 0.0", "{o} = {s} * {x}"),
+            (zero, "f32 {o} = {s} + 0.0"),
+            ("let f32 s0 = 1.0", "f32 {o} = {s} * 1.0"),
+            (zero, "f32 {o} = {s} * {x} + 0.0"),
+            (zero, "f32 {o} = maximum({s}, 0.0)"),
+            (zero, "f32 {o} = maximum({s}, {s} * {x})"),
+            (zero, row),
+            (zero, "f32 {o} = {s} / {x}"),
+            (loaded, "f32 {o} = maximum({s}, {s})"),
+        ] {
+            let seen = formed(start, link);
+            // What is left is a number stored, or one link over the load: in a loop, or, where the value a store
+            // writes reads a buffer, in the subroutine of that value and its call.
+            assert!(seen.lines().count() <= 6, "{link}: {seen}");
+            assert!(seen.matches("maximum(").count() <= 1, "{link}: {seen}");
+            assert!(!seen.contains('X'), "{link}: {seen}");
+        }
+        assert!(formed(loaded, product).contains('X'));
+    }
+
     #[test]
     fn a_loop_read_by_quotients_is_the_nest_of_its_digits() {
         let given = "for a in 0..256:
