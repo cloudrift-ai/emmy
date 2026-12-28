@@ -367,6 +367,8 @@ const STRETCHES: usize = 64;
 /// stand in for those of the other.
 fn tests_of_its_trip(body: &Body, axis: Name, others: &HashSet<Name>) -> Result<Vec<Expression>> {
     use Operation as O;
+    /// A load at the trip: how often it runs, and its step where it has one.
+    type Loaded = (usize, Option<Vec<i64>>);
     const NO_SUM: &str = "kept trips of a loop that reads its trip through what is no sum";
     struct Read<'a> {
         axis: Name,
@@ -374,7 +376,7 @@ fn tests_of_its_trip(body: &Body, axis: Name, others: &HashSet<Name>) -> Result<
         tests: Vec<Expression>,
         /// The loads of each buffer at the trip: how often, and the step each moves by from trip to trip, coordinate
         /// by coordinate, where its index is one sum over the whole range.
-        loaded: HashMap<Name, Vec<(usize, Option<Vec<i64>>)>>,
+        loaded: HashMap<Name, Vec<Loaded>>,
         /// How often a statement read now runs in a trip, as far as that is known, and by how much the trip of the
         /// loop moves the coordinate read: a call hands its argument on.
         times: usize,
