@@ -117,7 +117,7 @@ Greater = "greater" { reads: Text("y < x"), infix: Some((">", 4)) },
 
 **Second names are no rows.** `ElementwiseOp::new` resolves four today. With `sum`, `sub`, `prod`, `amax`,
 `absolute`, `fabs`, `true_divide`, `mod`, `power`, `round` and `positive` resolved there too, 89 rows become about
-76, and both copies of `reduce_canon` go. `fmax` and `fmin` are not among them: the owner keeps them apart.
+76, and both copies of `reduce_canon` go. `fmax` and `fmin` join them, by the owner's word.
 
 **An unknown name stays** `ElementwiseOp::Other`, with one meaning: a function only a code generator knows, always
 opaque. The six conversions of the packed float types work so and need no row.
@@ -273,18 +273,30 @@ report differ. What it says is coming, and where it lands here:
   `proofs/sizes.json`, `proofs/ops.json`. Step 1 adds the last to a replay the building session has for the first
   three.
 
-**`fmax` and `fmin` are not settled.** The proofs session lists them as second names, by the owner's word in its
-window ("Make fmax and fmin second names of maximum and minimum"). In this session's window he said "Keep them
-apart" to the same question. Both building sessions hold until he says which stands. Read in the code since: the
-code generator emits one opcode for `maximum`, `amax` and `fmax`, and one for `minimum` and `fmin`
-(`emmy-ptx/src/lower/mod.rs:1072-1073`), and the table's host values differ at a NaN.
+**`fmax` and `fmin` are second names of `maximum` and `minimum`: settled by the owner on 2026-12-28.** He had
+given two answers that day, "Keep them apart" in this session's window and "Make fmax and fmin second names of
+maximum and minimum" in the proofs session's. Asked which holds, he said: "Make them one". What it rests on, read
+in the code and in the PTX manual (ISA 9.5, sections on `min` and `max`):
+
+- The code generator emits the plain `max` for `maximum`, `amax` and `fmax`, and the plain `min` for `minimum`
+  and `fmin` (`emmy-ptx/src/lower/value.rs:442-446`, `mod.rs:1072-1073`, `print.rs:115-116`). It never emits
+  `max.NaN`. On the AMD path it emits `maxnum`.
+- The plain `max` gives the other operand where one is a NaN, and a NaN where both are. That is `fmax`.
+- So the card runs `fmax` for all of them, and the fold that disagrees with the card is the host's `maximum`: its
+  `eval` in the table gives a NaN where either operand is one (`elementwise.rs:132-133`), as numpy's and
+  torch's `maximum` do.
+
+What follows: the two rows go, here and in `ops.json`; the one row's host value has to be what the card
+computes, the other operand at one NaN; and where the compiler reads `maximum` through numpy or torch on a host,
+the same holds. That last point changes what a host run and the torch reference say at a NaN, and is put to the
+owner as a consequence, not built on his word for the names alone.
 
 ## For the owner and the proofs to rule on
 
 | Question | Whose | The agent's recommendation |
 | --- | --- | --- |
 | Is Rust or `ops.json` the place of registration? | owner | Rust. A new operation is a row in each, and the test is red until they agree |
-| `fmax` and `fmin` | owner | **Two rulings that disagree, see above.** In this window, 2026-12-28: "Keep them apart". They stay rows of their own, and no second names of `maximum` and `minimum`. The agent had recommended one name, on the claim that the code generator emits one instruction for both. Left to mend: Python's `reduce_canon` and its copy in `emmy-pure` read `fmax` as `maximum`, against the table |
+| `fmax` and `fmin` | owner | **Decided, 2026-12-28: "Make them one".** Second names of `maximum` and `minimum`, no rows of their own. See the section above for the two answers of that day and what the card computes |
 | One text for "read as" and "computed by" | proofs | Yes, see above |
 | `gelu`, `softplus`, `gelu_tanh` at `f16`: at `f32` with one rounding, as `silu`? | owner | Yes. Otherwise what `ops.json` says they need is wrong. It changes those kernels |
 | `softplus` by `log1p` or by `log(1 + …)` | owner | `log(1 + …)`: it is what kernels run today |
