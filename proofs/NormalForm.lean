@@ -22,6 +22,7 @@ import NormalForm.Core.HashTests
 import NormalForm.Core.HashTestsExamples
 import NormalForm.Core.HashTyped
 import NormalForm.Core.Listed
+import NormalForm.Core.Loads
 import NormalForm.Core.Nest
 import NormalForm.Core.Nested
 import NormalForm.Core.NestedExamples
