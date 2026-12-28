@@ -4,8 +4,9 @@ A Lean 4 project, apart from the Python package and the Rust crates. It proves t
 dense transformer layer needs, has exactly one normal form. Beside that it proves what the normalizer needs to know
 about loops: when a loop may be rewritten, when copies are one loop, when a value is computed twice, and so on. Most of
 that follows from one rule: **the form is read off what is computed, and never off how it was written.**
-[`THEORY.md`](NormalForm/Core/THEORY.md) has the design in force on one page: its three parts, where each rule lives,
-and every choice.
+[`THEORY.md`](NormalForm/Core/THEORY.md) has the design in force on one page: its three parts, the steps a writer may
+take, and every choice. That design asks for no particular body: the one form here is of the meaning, and settles which
+kernels are the same.
 
 The proofs are about a model, not about the code. The normal form here is the easiest one to prove unique, and is not
 the form `emmy-ir` writes. What the two share is the opset and the laws that make two terms equal. So the proofs say
@@ -285,7 +286,7 @@ loaded twice, and otherwise takes the form without. That the rule always passes 
 
 ## Decisions
 
-What the form is, where more than one answer would be consistent. Each entry has a mark that says whose it is.
+What was decided where more than one answer would be consistent. Each entry has a mark that says whose it is.
 
 - *(the owner)*: decided by the owner, whose words are quoted where they were said in words.
 - *(picked for the owner)*: picked under "Pick simplest decisions that lead to the most of the cleanup", or under "Pick
@@ -294,51 +295,74 @@ What the form is, where more than one answer would be consistent. Each entry has
 
 The owner may undo any of the last two kinds. A choice that one entry replaced says so.
 
-- **Digits come first.** *(the owner)* "Keep the rule; quotients and remainders of a box come from the box lemma." A
-  quotient and a remainder that are the digits of a box are read as the coordinates of that box, before any other form
-  is looked for. The decision is this order, and not the lemma: digits are a step on loops (`in_digits`), taken ahead of
-  the other steps *(this reading: decided for the owner)*.
-- **The form shares loops, and a scheduler only splits them.** *(the owner)* "I think sharing would make a scheduler job
-  easier. It won't need to do the same job trying to find loops to share."
-- **Sharing is by levels: replaced** *(the owner)* by "the fewest loops over every legal order" below. The level rule
-  stays as what breaks a tie: "as early as possible only breaks ties". Nests with the same loop share it when they are
-  on one level. A load never lowers the level, a load that forbids sharing raises it, and each nest takes the least
-  level its loads allow.
-- **The loops of a reduction join the order of the axes.** *(the owner)* "Join the order." They stand among the loops of
-  the cell that the reduction stores, and not always inside them. In `N[t, p] = sum over k of V[k, p] * W[t, k]` the
-  loop `k` can stand outside `p`, where it is shared with the nest of `W`.
-- **The loop tree with the fewest loops, whether loops are tied or not.** *(the owner)* "Can't we just put all loop
-  polyhedrons into a solver and find minimal parametrization regardless of whether they're tied or not?" The answer was
-  yes, and then: "Yes, have the Lean session state it that way". "Sharing loops" has the statement. The form still cuts
-  no loop to fit another nest, and the order of the axes is the case where only tied loops have the same ends.
-- **The fewest loops come first, and ties choose among those trees.** *(the owner)* "Yes, fewest first." Tied loops
-  cannot always be at one place, so a tie forbids no tree. The cost: two tied loops can stand apart where that saves a
-  loop.
-- **The tree is always the exact pick.** *(the owner)* "Always exact. The proved pick on every kernel, whatever the
-  search costs". The other two ways were a search with a budget, and the order of the axes alone.
-- **The fewest loops are taken over every legal order of the nests.** *(the owner)* "Yes, fewest over all. Fewest loops
-  over every legal order; as early as possible only breaks ties". This replaces the least level as the first rule for a
-  nest. Where no later place saves a loop, the pick stands by the level rule.
-- **The order of the loops breaks a tie before the places do.** *(the owner)* "Order of loops first. Agreement with the
-  old pick is a proved rule; other kernels may change tree". Said without the old pick, that is: where no later place
-  saves a loop, the tree of the pick stands by the level rule (`legal_agrees`) *(this reading: decided for the owner)*.
-  This is less than was proved before. Then the pick was the very tree that the old pick took. Now it is one of the
-  trees by the level rule, and no statement says that it is the old one. The cost of the decision: another kernel can
-  get another tree with as many loops. "Sharing loops" has one.
-- **The writer does not share only what is forced.** *(the owner)* "I feel that loop ordering is the weak spot. Is there
-  some geometric or graph invariant can we use?" There is one: see "Where the loop tree is forced". Asked whether it
-  takes the place of the search: "Take your four picks. Keep the search". So the three decisions above stand, and the
-  forced tree is the first step of the search: where `forced_pick` applies, which loops are shared needs no search. What
-  is proved is the part of the pick that follows from the meaning, and that the search agrees with it there. Two facts
-  were weighed, both counted outside Lean on the stored bodies of two golden files. The loads and stores force the tree
-  in 1,169 of 1,610 kernels and in 1,010 of 1,399. And the lowering takes the launch grid from one loop around every
-  store, so a body that shares only what is forced would leave 141 kernels with several outputs without a grid.
-- **A maximum over a loop starts from the lowest finite number of its type.** *(the owner)* "Should we use float max
-  instead of +1e30? Just for clarity.", and "we can take inf and say that float32(inf) = float32_max; float16(inf) =
-  float16_max". It was put back to the owner as a rule for the start alone, with a conversion that keeps an infinity,
-  and the answer was "Yes, send it that way". This reverses "Keep -1e30". It changes what the compiler writes and not
-  only the theory, so every kernel with a maximum over a loop gets a new identity. The proofs still have `-1e30`, until
-  a step of its own: see "What a maximum over a loop starts from".
+- **No particular body is asked for.** *(the owner)* "Stop requiring one body, remove all rules. Update the theory."
+  The table settles which kernels are the same, and it needs no rule for that. Every rule was in the writer, which had
+  to pick one of several bodies with one table. Such a pick has nothing to be checked against, and each new kernel
+  asked for another rule. So two spellings of one kernel may be written as two bodies. This replaces the entries under
+  "No longer in force: they chose one body".
+  - *What the writer owes.* Its body computes the table of the kernel, and that is always checked. It is a function of
+    its input, with no random choice. Every load stands behind the store of its cell.
+  - *What it may do.* Its steps are steps that it may take, each proved right.
+  - *Whose they are.* Which steps it takes, and in what order, is the compiler's own, fixed and with no knob. It is
+    judged by what the kernels cost, and is no part of the theory *(decided for the owner)*.
+  - *What still has one form* is what a fingerprint reads. The cells of a store need none (`no_order`). The trips of a
+    sum's loop and the steps of a state are sampled after the steps on loops. So two spellings that those steps bring to
+    one range meet, and two that they do not are a lost match and never a wrong one *(decided for the owner)*.
+- **What a kernel is known by: a fingerprint proposes, a walk decides, and a body is checked.** *(the owner)* Several
+  entries were one, and this is it.
+  - *The fingerprint is the identity.* "As the identity: Work out schedules and cost so that the fingerprint can replace
+    the hash of the form." On its cost: "I believe we only need to replace number in loop ranges, other numbers can
+    stay", and "we just need to ensure that the loop nest structure matches, and we should do that by loop fusion". No
+    replacement of its numbers is safe for every kernel, see "With smaller sizes". "With a few trips of each loop" has
+    the proof.
+  - *It is a hash, and a structural comparison decides.* "I suppose we just use fingerprint as a hash. It can collide.
+    To disambiguate we do structural comparison which is optimization that tries to match names. After names matched, we
+    can probably do the structural comparison the way we compute the fingerprint by comparing graph walks, right?" "Two
+    kernels compared by a walk" has the proof.
+  - *The walk is taught no law.* "Yes, log and count. The walk stays simple; refused pairs are logged and counted on
+    the goldens first". So `Alike` is not widened by what the fingerprint knows. "What a yes covers" says what the
+    graph has to carry. There is one exception, that a multiple goes through a sum and a product *(the exception:
+    decided for the owner)*.
+  - *What the walk compares: the kernel as read,* ahead of naming and rolling *(decided for the owner)*. That is every
+    stored cell, with the value of each cell that it loads, and never a written body. So what a writer is free to do
+    costs no match.
+  - *A no is "not told"* *(decided for the owner)*. The pair is logged and counted, and the two stay two kernels until
+    someone looks.
+  - *What names a kernel.* "Key with an exact hash of the stored body." And later: "the key is the body's exact hash,
+    fingerprint only for lookup". A kernel that is the same as a stored one gets the key of the stored one. A key then
+    depends on what is stored, and "Two kernels compared by a walk" says what that means for two stores.
+  - *A written body is always checked, on a sample of its cells.* "Yes, always check. The writer may guess; a body
+    whose fingerprint differs is refused". The kernel is then compiled as it came. How much a check runs was asked
+    later: "a sampled check". So every compile checks a sample of the cells, and the suite and the nightly run check
+    every cell where a run finishes. The reason is a count: 900 of 1,642 real kernels do not finish a run of every
+    trip. "Repeated work, and the body written from it" says what the check may not share with the writer. The cost: a
+    mistake at a cell outside the sample passes the compile.
+- **A loop of a sum, a product or a maximum is a value.** *(the owner)* "Yes, keep the loop. A loop the body has is
+  never merged into the sum that reads it; it is named when used twice". Asked whether that holds for a maximum over a
+  loop in a longer maximum and a product over a loop in a longer product: "Yes, all three". So the rule is one for the
+  three. It says what is read: the values of a kernel are those of the body as written, and not those of the flat
+  table. The cost: two spellings with one table can be read as two things, and then they do not meet. "The writer that
+  is built keeps its loops" has the pairs.
+  - *Not taken:* to find such a value in the table, as the operands of a sum that share a multiple and a kind. It would
+    also name windows as short as `C[i] + C[i + 1]`, and it does not help a value less its mean.
+- **Which cells of a store and which trips of a sum a fingerprint keeps.** For the cells of a store: those at the
+  corners of what is stored *(decided for the owner)*. For a sum: "First and last two trips" *(the owner)*. On a box the
+  two are the same cells.
+  - *Why corners.* "I feel that loop ordering is the weak spot. Is there some geometric or graph invariant can we use?",
+    and then: "Isn't there some geometric order to walk the polyhedron faces? Like clockwise in 2D?" A set of cells has
+    no such order: the plane has a handedness and a set of cells has none. It has corners, and a sample needs no order.
+    So the loops around a store need no one form. With trips, a triangle by rows and by columns had two fingerprints
+    wherever the step between them was refused.
+  - *The cost.* A program finds the corners of every set that is no box, and a set has to be refused for every spelling
+    or for none. "With the cells at the corners" has the proof.
+  - *Names and windows.* "size names out": the name of a size is no part of a kernel. "Windows inside": a loop over a
+    window that a split over workgroups leaves is in the theory, as a plain range with a mark that goes into the hash as
+    written.
+- **A run picks numbers.** *(the owner)* The owner agreed ("Yes, send it", for each) that a run of a fingerprint picks a
+  number for every named size, assigned by where the size stands, and computes with whole numbers that are loaded and
+  does not hash them. So nothing in a run is symbolic but values that are not whole. The cost: two kernels that differ
+  at other numbers alone have one fingerprint, and a walk tells them apart. "With a named size" and "With a loaded whole
+  number" have the proofs.
 - **A named size is at least 1.** *(the owner)* "Named sizes can't be 0, keep it." So two kernels with a named size are
   one computation when they agree at every size from 1 on, and a statement about a kernel is meant at every such size. A
   pick beside it, to guess a form at large sizes and check it at every size, is retired *(decided for the owner)*: a run
@@ -354,64 +378,6 @@ The owner may undo any of the last two kinds. A choice that one entry replaced s
   - *A kernel need not fill its outputs.* Its meaning is the cells it stores, each with its term. The proved statements
     ask for more, that every output cell is stored: that made the first statement shorter, and the readers do not need
     it. So here the statements cover less than the scope.
-- **What a kernel is known by: a fingerprint proposes, a walk decides, and a body is checked.** *(the owner)* Five
-  entries were one, and this is it.
-  - *The fingerprint is the identity.* "As the identity: Work out schedules and cost so that the fingerprint can replace
-    the hash of the form." On its cost: "I believe we only need to replace number in loop ranges, other numbers can
-    stay", and "we just need to ensure that the loop nest structure matches, and we should do that by loop fusion". No
-    replacement of its numbers is safe for every kernel, see "With smaller sizes". "With a few trips of each loop" has
-    the proof.
-  - *It is a hash, and a structural comparison decides.* "I suppose we just use fingerprint as a hash. It can collide.
-    To disambiguate we do structural comparison which is optimization that tries to match names. After names matched, we
-    can probably do the structural comparison the way we compute the fingerprint by comparing graph walks, right?" "Two
-    kernels compared by a walk" has the proof.
-  - *The walk is taught no law.* "Yes, log and count. The walk stays simple; refused pairs are logged and counted on the
-    goldens first". So `Alike` is not widened by what the fingerprint knows. "What a yes covers" says what the graph has
-    to carry. There is one exception, that a multiple goes through a sum and a product. It is kept until the writer
-    always takes the multiple out, under the one numbering of the buffers *(the exception: decided for the owner)*.
-  - *What names a kernel.* "Key with an exact hash of the stored body." And later: "the key is the body's exact hash,
-    fingerprint only for lookup". A kernel that is the same as a stored one gets the key of the stored one. A key then
-    depends on what is stored, and "Two kernels compared by a walk" says what that means for two stores.
-  - *A written body is always checked, on a sample of its cells.* "Yes, always check. The writer may guess; a body whose
-    fingerprint differs is refused". The kernel is then compiled as it came. How much a check runs was asked later: "a
-    sampled check". So every compile checks a sample of the cells, and the suite and the nightly run check every cell
-    where a run finishes. The reason is a count: 900 of 1,642 real kernels do not finish a run of every trip. "Repeated
-    work, and the body written from it" says what the check may not share with the writer. The cost: two spellings of a
-    refused kernel keep two bodies, and a mistake at a cell outside the sample passes the compile.
-- **Numbers are exact, and a type is a rounding.** *(the owner)* "Yes, this model makes sense to me." A conversion
-  brings an exact number into a type, and does nothing where the type has it. "With types" has the proof. It also has
-  the one place where the words that were confirmed had to be changed: inside a type a sum of literals is not rounded.
-- **A product at a type is rounded once.** *(the owner)* "Yes, like a sum. A product at any type is one collection in
-  any order, rounded once".
-- **A minimum is a maximum through a minus.** *(the owner)* Asked so, the owner said "Yes". Of the two writings the form
-  has the one with the fewer minus signs: "fewest minus signs". "Other operations" says where the two have as many.
-- **A spelled infinity is settled in each run,** *(the owner)* by an exact number beside each hash. "Yes, send it to the
-  Lean session". It asks that a loaded value is finite.
-- **A run picks numbers.** *(the owner)* The owner agreed ("Yes, send it", for each) that a run of a fingerprint picks a
-  number for every named size, assigned by where the size stands, and computes with whole numbers that are loaded and
-  does not hash them. So nothing in a run is symbolic but values that are not whole. The cost: two kernels that differ
-  at other numbers alone have one fingerprint, and a walk tells them apart. "With a named size" and "With a loaded whole
-  number" have the proofs.
-- **A choice is placed by the tokens rule.** *(the owner)* "Yes, tokens rule. What every branch has is written once
-  outside the choice; checked by the fingerprint". The walk compares a choice as it stands. "A choice, compared and
-  written" has the proofs, and the pairs that go to the log.
-- **A limit on the tests of one value is open.** *(the owner)* "Check the join first. The Lean session proves the
-  one-test-at-a-time join gives the same body; then no limit". It does not give the same body, so the "then" does not
-  follow. A method that splits a value first does give it, and takes one join for each test in the common case. Where a
-  value can not be split, the work still doubles with each test. If there is a limit, it counts the tests that a part
-  depends on after the laws, which two spellings have in common *(decided for the owner)*. Its number waits for a count.
-  "A choice, compared and written" has the proofs.
-- **A set is written in the order of its fingerprints.** *(the owner)* "By fingerprint. One rule for every set; the
-  hash's constants are frozen as part of the body format". "The order of a set" shows that the labels of the key are not
-  enough to settle a tie, and that the numbering behind the key is. The rule holds wherever a tie is free, for the order
-  of the loops too *(decided for the owner)*. It replaces the least writing over all numberings. Where two axes stand
-  over the same nests and are still not free to change places, there is no tie: the loads settle it, see "Where the loop
-  tree is forced".
-- **A state that no buffer stores is cut at the seed.** *(the owner)* A step of two stages could be cut after either.
-  Cut where the seed stands by itself, all steps are alike and nothing of a step is left outside the loop.
-- **A factor taken twice is at one place.** *(the owner)* "I think we can treat commutative op arguments as sets and
-  allow either order." So `v * v` alone gives `v` no name, as `v + v` gives it none, and the form writes the power. In
-  `v * silu(v)` the term `v` is at two places and gets one.
 - **A stored cell is read as its value.** *(the owner)* "By value." A load of a cell that the kernel stores stands for
   the term of that cell, wherever the store stands. So the meaning is the table of the proof. The cost: a running sum is
   a sum of its own for each cell, unless its steps are rolled into a state.
@@ -422,81 +388,63 @@ The owner may undo any of the last two kinds. A choice that one entry replaced s
   tables. On that: "Seems that we need to do some cycle analysis right?", and of a text hash for such kernels or the
   wide rule: "Build the wide rule now". This replaces the first sentence: a load reads by its place in the written order
   where its cell is on a cycle or leads to one. "A kernel that loads a buffer it stores" has the proof and the cost.
-- **Which cells of a store and which trips of a sum a fingerprint keeps.** For the cells of a store: those at the
-  corners of what is stored *(decided for the owner)*. For a sum: "First and last two trips" *(the owner)*. On a box the
-  two are the same cells.
-  - *Why corners.* "I feel that loop ordering is the weak spot. Is there some geometric or graph invariant can we use?",
-    and then: "Isn't there some geometric order to walk the polyhedron faces? Like clockwise in 2D?" A set of cells has
-    no such order: the plane has a handedness and a set of cells has none. It has corners, and a sample needs no order.
-    So the loops around a store need no one form. With trips, a triangle by rows and by columns had two fingerprints
-    wherever the step between them was refused.
-  - *The cost.* A program finds the corners of every set that is no box, and a set has to be refused for every spelling
-    or for none. "With the cells at the corners" has the proof.
-  - *Names and windows.* "size names out": the name of a size is no part of a kernel. "Windows inside": a loop over a
-    window that a split over workgroups leaves is in the theory, as a plain range with a mark that goes into the hash as
-    written.
-- **A seed without a cell is written as the seed** *(picked for the owner)*. This is about a kernel that stores step `t`
-  in `O[t]`. The step reads the cell before, or the seed where there is none. All steps stay alike and `O` stays the
-  name of its value. Two other forms were possible. A buffer of its own for the state would need a copy into `O`, so `O`
-  would not be the name of its value. With the first step apart, the step would be written twice.
 - **Outputs are renamed by role too** *(picked for the owner)*. One rule for every buffer: an identity reads the name of
   none. So `P = exp(A), Q = sin(B)` and `Q = exp(A), P = sin(B)` are one kernel. The cost: the caller has to pass the
   outputs by role, as it does the inputs.
-- **An operation is written once where every row has it at that place, and otherwise the choice stands there** *(picked
-  for the owner)*. There was an exception for a step that is skipped, `c ? f(S, x) : S`, and the owner took it out:
-  "Drop it." Three other writings were compared with it. One choice at the top of the cell doubles with each test. Going
-  in as far as possible pairs the operands of two sums that have nothing to do with each other. Going in only where no
-  test matters to two arguments writes an operation twice. A token is a test on a loaded value, and a row says how every
-  token comes out. What is the same is what each row says, and no rule decides it. The writing only picks a text for it,
-  since an identity is taken from a text. Once the tokens and the possible rows are given, a corner case can make a text
-  longer. It never gives a second form or a wrong value. A test that is read as two tokens, or an impossible row that is
-  left in, can still give two forms. That is for the token's one spelling and for the decision procedure, and not for
-  the writing. So a long text is accepted, and no rule is added for it.
-- **No test on a size stands in a form** *(picked for the owner)*. The rule for named sizes stays, though a choice on a
-  size could be written. The digits of `0..N` by 4 are no ground to reopen it, since a clamp in the inner range is right
-  at every size. `f(X[i % 1024])`, which repeats only where `N > 1024`, would be one, should a count show that it
-  matters.
-- **What gets a name.** *(the owner)* Four choices were put to the owner with a pick for each: "Your picks. As built,
-  except a sum and its multiple become one value with a multiple".
-  - *A part that two sums share* has no name. `a + b + c` and `a + b + d` add `a + b` twice.
-  - *A sum and its multiple,* `x + y` and `2 * (x + y)`, are one value, and the second is that with a multiple.
-  - *A repeat in some runs only* is refused. `exp(t ? a + 1 : b)` and `exp(a + 1)` compute twice where `t` holds.
-  - *A kind that its loaded cells do not tell apart* stays written out. For running sums a state is the answer, and not
-    a buffer with numbers for its index.
-- **A loop of a sum, a product or a maximum is a value.** *(the owner)* "Yes, keep the loop. A loop the body has is
-  never merged into the sum that reads it; it is named when used twice". Asked whether that holds for a maximum over a
-  loop in a longer maximum and a product over a loop in a longer product: "Yes, all three". So the rule is one for the
-  three, and the writer that is built reads the body as written, and not the table. The cost: one table no longer gives
-  one body in every case. "The writer that is built keeps its loops" has the pairs.
-  - *Not taken:* to find such a value in the table, as the operands of a sum that share a multiple and a kind. It would
-    also name windows as short as `C[i] + C[i + 1]`, and it does not help a value less its mean.
-- **A chain is rolled from the smallest seed, and then with the most copies.** *(the owner)* "Seed first, a state. Roll
-  from the seed forward, as the reader on main does; s = s/2 + x is a state", and for operands: "most copies first in a
-  sum". These are one rule *(as one rule: decided for the owner)*: copies that have no order, as operands of one sum or
-  as statements that load no result of one another, have the seed 0.
-  - *Two chains that overlap:* the one from the smallest seed is taken, and of those the one with the most copies. In
-    `(a b)^3 b^4`, the innermost first, that is `a b` three times and then four `b`. The cost: it is not always the
-    fewest pieces. `b^4 (b a)^3` gives five `b`, `a b` twice, and an `a`. No kernel is joined or parted by it.
-  - *Copies with no order:* `A[0]` beside `A[2] + ... + A[9]` gives the loop of eight. With the smallest start first
-    there would be two loops over every second one.
-  - *A multiple at each step* of a sum, `s = s / 2 + x`, is a state: one step is written for each cell, and the state
-    can be cut to a few steps. The flat sum of each cell from the start is not written. This concerns a literal factor
-    alone: a computed gate is an operand of a product, and nothing is spread. Which of the two is written decides how
-    the card rounds the result. The table is the same, and so is a fingerprint that runs every step.
-- **Every chain of copies is one recurrence.** *(the owner)* "Roll every chain, one rule with no corner". So two links
-  are enough, and it does not matter whether anything moves from one link to the next. Three kernels had to be answered
-  by one rule:
-  - `tanh(tanh(tanh(tanh(x))))`: nothing moves, and each link reads the one before once, at its own cell. A test in the
-    repository held it to no state, written out. It is a recurrence of four steps from `x`.
-  - `s = s / 2 + x[t]`: each link reads the one before at its own cell alone, and the owner had called it a state.
-  - A chain of 400 links that each read the one before at `i` and at `7 - i`: the number of the trip stands nowhere in
-    it. Written out it doubles at every link.
-  - *Not taken:* a rule with a corner, which writes a chain out only where nothing moves and each link is read once, at
-    its own cell.
-- **A refusal follows from what is computed, never from how it is written** *(decided for the owner)*. This is the rule
-  for every refusal. Two spellings of one kernel are then refused together or not at all. So the refusal of a test that
-  took one side in every run is gone. One breach is known and stays listed: a loop over a large size for which the steps
-  on loops found no structure. There a second spelling can pass where the first is refused.
+- **Numbers are exact, and a type is a rounding.** *(the owner)* "Yes, this model makes sense to me." A conversion
+  brings an exact number into a type, and does nothing where the type has it. "With types" has the proof. It also has
+  the one place where the words that were confirmed had to be changed: inside a type a sum of literals is not rounded.
+- **A product at a type is rounded once.** *(the owner)* "Yes, like a sum. A product at any type is one collection in
+  any order, rounded once".
+- **A minimum is a maximum through a minus.** *(the owner)* Asked so, the owner said "Yes". So `min(x, y)` and
+  `-max(-x, -y)` are one value, and either may be written.
+- **A spelled infinity is settled in each run,** *(the owner)* by an exact number beside each hash. "Yes, send it to the
+  Lean session". It asks that a loaded value is finite.
+- **A maximum over a loop starts from the lowest finite number of its type.** *(the owner)* "Should we use float max
+  instead of +1e30? Just for clarity.", and "we can take inf and say that float32(inf) = float32_max; float16(inf) =
+  float16_max". It was put back to the owner as a rule for the start alone, with a conversion that keeps an infinity,
+  and the answer was "Yes, send it that way". This reverses "Keep -1e30". It changes what the compiler writes and not
+  only the theory, so every kernel with a maximum over a loop gets a new identity. The proofs still have `-1e30`, until
+  a step of its own: see "What a maximum over a loop starts from".
+- **A choice is what its tests say, and the walk compares it as it stands.** *(the owner)* A token is a test on a loaded
+  value, and a row says how every token comes out. What is the same is what each row says. The owner's word was "Yes,
+  tokens rule", with a rule for where the choice is written. That second half is no longer in force. A test that is read
+  as two tokens, or an impossible row that is left in, can still cost a match. "A choice, compared and written" has the
+  proofs.
+- **The tests of one value have no limit of their own.** *(decided for the owner)* Where a value can not be split, the
+  work doubles with each test. That is a matter of cost. The walk has a budget of steps, and past it the answer is "not
+  told", which is logged and counted. A count of tests would be one more rule.
+- **A refusal follows from what is computed, never from how it is written** *(decided for the owner)*. This is the
+  rule for every refusal. Two spellings of one kernel are then refused together or not at all. So the refusal of a
+  test that took one side in every run is gone. Two breaches are known and stay listed. One is a loop over a large
+  size for which the steps on loops found no structure. There a second spelling can pass where the first is refused.
+  The other is the budget of the walk.
+
+### No longer in force: they chose one body
+
+Each of these picked one of several bodies with one table. "No particular body is asked for" replaces them all. A step
+that one of them names may still be taken, where it is right. No order of steps, and no best body, is asked for.
+
+- Digits come first, ahead of the other steps on loops.
+- The form shares loops, and a scheduler only splits them.
+- Loops are shared by levels, each nest as early as its loads allow.
+- The loops of a reduction join the order of the axes.
+- The loop tree has the fewest loops, whether they are tied or not, over every legal order of the nests.
+- Of trees with as many loops: tied loops first, then the least order of the loops, then the earliest places.
+- The tree is always the exact pick, whatever the search costs.
+- The writer does not stop at the sharing that is forced.
+- No loop is cut to fit another nest.
+- A set is written in the order of its fingerprints, one rule for every set.
+- Every chain of copies is one recurrence, whether or not anything moves.
+- A chain is rolled from the smallest seed, and then with the most copies. At a tie the shortest step is taken.
+- A sum that is multiplied at each step is written as a state.
+- A state is cut at its seed, and a seed without a cell is written as the seed.
+- What gets a name: a value with two uses and all of its kind, but no part that two sums share.
+- The first operand of a named sum has the multiple 1.
+- A factor that is taken twice gets no name for that.
+- An operation that every branch of a choice has is written once, outside.
+- No test on a size stands in a form.
+- Of a minimum and a maximum, the one with the fewest minus signs is written, and at a tie the maximum.
 
 ### Ruled out
 
@@ -641,8 +589,7 @@ this question.
 - **How long the search is.** Without a bound it tries, for each nest, every order of its ranges: `n!` for `n` loops,
   divided by `m!` for each range that `m` untied loops have. No fast way is known in general. Read nests of two loops
   as the edges of a graph: the tree has one loop for each nest, and one for each corner of a set that touches every
-  edge. To find the smallest such set is the vertex cover problem. This is an argument and has no proof here. The
-  search has no bound all the same: see "Decisions".
+  edge. To find the smallest such set is the vertex cover problem. This is an argument and has no proof here.
 - **No cut.** `64 x 4 x 18 x 256` beside `64 x 4 x 3 x 6 x 256` keeps its 18 and has six loops. With 18 cut into 3 by
   6 there would be five. The digits of a nest are those its own indices ask for.
 - **On a decoder layer** the order of the axes has the fewest loops: 13.
@@ -704,8 +651,8 @@ which they are written is that of their fingerprints, see "The order of a set".
 
 **The operands of a sum, a product or a maximum are a collection with counts.** A sum is a map from a term to its
 multiple, a product one from a factor to how often it is taken, and a maximum holds a term once. A place is an entry of
-the map. So `v` is at one place in `v * v` and gets no name for it (see "Decisions"). The form has to write the power,
-since `v` written twice is computed twice. In a term only the quotient keeps its order: a subtraction is a multiple of
+the map. So `v` is at one place in `v * v` and is no repeated work there. A body should write the power, since `v`
+written twice is computed twice. In a term only the quotient keeps its order: a subtraction is a multiple of
 -1, but `x / y` and `x * (1 / y)` are two terms by the laws. In a kernel a choice does too, with the two sides of its
 test and its two arms.
 
@@ -1196,8 +1143,8 @@ The powers of two in step 3 and the 16 runs are advice, and were not run.
 not wrap; a store at a loaded place, since a trip that is left out can store the same cell; a `Cond` with anything but
 stores and the values they read; two stores of one cell in one run; a loop over a large size for which no structure was
 found, since it would run every trip; and a kernel that leaves its buffers in every large run. A refusal has to follow
-from what is computed (see "Decisions"). The loop with no structure can refuse one spelling and not another. That loses
-a match and never makes a wrong one.
+from what is computed (see "Decisions", with the two breaches). The loop with no structure can refuse one spelling and
+not another. That loses a match and never makes a wrong one.
 
 **It splits, and does not refuse,** two kernels that are one only for the numbers that somebody knows: `X[i]` and
 `X[min(i, 9)]` where `i` is said to be below 10. A drawn number is not held to such a range, and a load outside of a
@@ -1232,6 +1179,10 @@ through both kernels decides (`Core/Walk`), and a collision costs one comparison
 
 - **The graph.** The kernel is read as nests. A node is a load or an operation. Its operands are a list, each with its
   multiple and its loop. The top node holds the stores.
+- **What it compares** is each kernel as read, ahead of naming and rolling: every stored cell, with the value of each
+  cell that it loads. It is not the body that a writer made of it. So two bodies of one kernel cost no match. It has
+  to be every cell, and not only those that a fingerprint keeps: two kernels can differ in the middle alone.
+- **A no means "not told".** The pair is logged and counted, and the two stay two kernels until someone looks.
 - **The walk** goes through two graphs from the stores. At a sum, a product, a maximum and the top it pairs the
   operands in any order, and elsewhere in their order. A range and an index are compared as they are written. A load
   matches the two buffers, and they stay matched. It gives all matchings of the names, or none.
@@ -1423,11 +1374,8 @@ sum with an arm `0`, `t_i ? a_i : 0`, are apart as soon as two operands beside t
 other tests is read. With the `m` tests first the body has about as many operations as the spelling, `2 ^ (m + 1)`. With
 them last it has 2, 6, 30 and 384 for `m` from 0 to 3. The order comes from fingerprints, so either can happen.
 
-**So a limit is still needed, and only for one part that is not split.** The limit counts the tests that a part depends
-on after the laws, and not those that are written. Such a part with more tests than the limit keeps its choices as they
-are written, and goes to the log. The rest of the value is written as before. The part is then written from its
-spelling, so two spellings of it can stay two bodies, and never a wrong one. A rule without a number, keep what is
-written where the joined body is larger, bounds the body and not the work: the joined body has to be made first.
+**No limit on tests is needed, and it is a matter of cost.** Such a part keeps its choices as they stand, where a writer
+finds the work too large. The walk has a budget of steps, and past it the answer is "not told" (see "Decisions").
 
 **What is one body so:** a choice inside or outside of an operation, two tests that do not read each other in either
 nesting, a choice with equal arms, a test under itself, and `m * x` with `m` a comparison as a value against
@@ -1613,8 +1561,8 @@ one structure: those then turn, fuse and cut the new loop like any other.
 With these, copy `t` is trip `t` of one body. The statements can stand in any order and between others (`stores`), and so
 can the operands (`operands`). `stores` holds for cells that are read in the written order too, once the loads are marked.
 
-**Every chain of two links or more is one recurrence,** whether or not anything moves (see "Decisions"). With every
-stride 0 each step is still the body with its trip put in, so `stores`, `rolled` and `few_steps` hold as they are. The
+**A chain of two links is a chain already, and nothing has to move from one to the next.** With every stride 0 each step
+is still the body with its trip put in, so `stores`, `rolled` and `few_steps` hold as they are. The
 number of steps goes into the hash, which tells four links from five. The laws come first: `x / 2 / 2` is `x / 4`, and
 `x + y + y` is `x + 2 * y`. Those are one term and no chain.
 
@@ -1660,16 +1608,15 @@ inside another value. A part that two sums share has no name, as before.
 values (first part of `together`).
 
 **One form: the smallest step.** Eight copies are one loop of eight, and not one of four over pairs. One step at a time and
-two at a time have one table (`together`), so a pick is needed (`pick_one`). For a chain it is the smallest seed, then the
-most steps, then the least code. It is a function of the candidates, in whatever order they are found.
+two at a time have one table (`together`), so either may be written. A writer that wants one of them can take `pick_one`:
+the smallest seed, then the most steps, then the least code. It is a function of the candidates, in whatever order they are found.
 
 The two comparisons stand together so: any other chain has a later seed, or the same seed and no more steps. Taking `k`
 steps at a time from one seed gives fewer steps, so it is never picked where the chain of single steps is found. A chain of
 longer steps can win by its seed alone. `b a a a b a a a` is two steps `b a a a`, and the `a` roll inside the step.
 
 Copies without an order have no seed: operands, and statements that load no result of one another. There the seed is 0
-for all in `pick_one`, so it is the most copies, then the least code, where the start comes first. That is the owner's
-pick (see "Decisions").
+for all in `pick_one`, so it is the most copies, then the least code, where the start comes first.
 
 - `a a b a a b` has two steps `a` from its first call, and two steps `a a b`. That is a tie, and the shorter step is
   taken. The fingerprint may not decide it, since the two are other loops and not another order.
@@ -1982,9 +1929,8 @@ it needs no table and no law of its own. `least_laws` has what follows for float
 Not a law: `max(x, min(x, y))` is `x`. *Test:* `min(x, y)`, `min(y, x)` and `-max(-x, -y)` are one, and
 `min(min(x, y), z)` and `min(x, min(y, z))` are.
 
-**One value now has two writings,** and the writer has to pick one. It takes the one with the fewest minus signs: see
-"Decisions". They do not always decide: `max(-x, -y, z)` and `-min(x, y, -z)` have two each. A count is not wrong here.
-There are only two writings of one value, and no name is read, so "the fewest, and at a tie the maximum" is one answer.
+**One value now has two writings,** and a writer may take either. They are one value for the fingerprint. The walk does
+not know that law, so it compares them where both kernels are read with every minimum as a maximum.
 
 **A product over a loop** is the product there is, with a factor for each trip, and starts at the literal 1 (`trips`).
 The trips have no order, and a product of products is flat.
@@ -2302,8 +2248,9 @@ run in one loop, and the groups have no order. That a tree with every group in o
 not proved. Nor is it said how to choose where the tree is not forced. The groups can have an order for one order of two
 axes with one group and none for the other, so both have to be tried. A range that reads another loop is not covered.
 Two nests that store into one buffer are one statement in the table. A load of a fixed cell can hide a tie: beside
-`X[0]`, the coordinate of `X[q]` ties nothing, since the cell at `q = 0` is loaded at every trip. "Decisions" has a
-count of the real kernels that are forced, taken outside Lean.
+`X[0]`, the coordinate of `X[q]` ties nothing, since the cell at `q = 0` is loaded at every trip.
+Counted outside Lean on the stored bodies of two golden files, the loads and stores force the tree in 1,169 of 1,610
+kernels and in 1,010 of 1,399.
 
 **In the order of statements and in names.** `any_order` asks that no cell is loaded ahead of its store. That a kernel
 which reads what came in, and stores it later, may be written in another order has no proof here. How long the search
