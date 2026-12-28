@@ -206,14 +206,13 @@ fn as_step(
     Ok(Body::new(stmts))
 }
 
+/// A link's text with every hole empty, and the numbers of its holes.
+type Shape = (String, Vec<i64>);
+
 /// What tells two links apart but for their whole numbers: the parameters and the statements of the link read as
 /// a step with every hole empty, its names by the order they are first met in; and the numbers of its holes, those
 /// of the extents of its loops among them.
-fn shape(
-    link: &Arc<Subroutine>,
-    written: &Body,
-    before: &Arc<Subroutine>,
-) -> Option<(String, Vec<i64>)> {
+fn shape(link: &Arc<Subroutine>, written: &Body, before: &Arc<Subroutine>) -> Option<Shape> {
     let numbers = std::cell::RefCell::new(Vec::new());
     let read = as_step(
         written,
@@ -301,13 +300,13 @@ fn reach(
 }
 
 /// The state ahead of `sub`, where it is a step of a chain: the nearest subroutine of its parameters through which
-/// alone `sub` and what stands between the two reach anything older. With it, `sub` written as a link. Whether the
-/// link reads cells that state has is not asked here.
+/// alone `sub` and what stands between the two reach anything older. Read off the calls alone: nothing is written
+/// out, and whether the link reads cells that state has is not asked here.
 fn state_before(
     sub: &Arc<Subroutine>,
     found: &Called,
     known: &mut HashMap<usize, Arc<HashSet<usize>>>,
-) -> Option<(Arc<Subroutine>, Body)> {
+) -> Option<Arc<Subroutine>> {
     if !plain(sub) {
         return None;
     }
@@ -328,22 +327,20 @@ fn state_before(
         .collect();
     // The nearest first: the one that reaches the most.
     states.sort_by_key(|(reached, other)| (std::cmp::Reverse(*reached), other.name));
-    for (_, state) in states {
-        let older = reach(state, found, known);
-        let between = |at: &usize| *at != key(state) && !older.contains(at);
-        let closed = std::iter::once(&key(sub))
-            .chain(all.iter().filter(|at| between(at)))
-            .all(|at| match found.get(at).map(|(_, called)| called) {
-                Some(Some(called)) => called.iter().all(|next| !older.contains(&key(next))),
-                _ => false,
-            });
-        if !closed {
-            continue;
-        }
-        let written = super::plain::expand_calls_but(&sub.body, state).ok()?;
-        return Some((state.clone(), written));
-    }
-    None
+    states
+        .into_iter()
+        .map(|(_, state)| state)
+        .find(|state| {
+            let older = reach(state, found, known);
+            let between = |at: &usize| *at != key(state) && !older.contains(at);
+            std::iter::once(&key(sub))
+                .chain(all.iter().filter(|at| between(at)))
+                .all(|at| match found.get(at).map(|(_, called)| called) {
+                    Some(Some(called)) => called.iter().all(|next| !older.contains(&key(next))),
+                    _ => false,
+                })
+        })
+        .cloned()
 }
 
 /// The longest run of two links or more in `body`, the first of them where several are as long.
@@ -353,33 +350,49 @@ fn longest(body: &Body) -> Option<Run> {
     let mut known = HashMap::new();
     let mut subs: Vec<Arc<Subroutine>> = found.values().map(|(sub, _)| sub.clone()).collect();
     subs.sort_by_key(|sub| sub.name);
-    // The links that stand on each state, each with its text.
-    let mut after: HashMap<usize, Vec<(Arc<Subroutine>, Body)>> = HashMap::new();
+    // The links that stand on each state.
+    let mut after: HashMap<usize, Vec<Arc<Subroutine>>> = HashMap::new();
     for sub in &subs {
-        if let Some((state, written)) = state_before(sub, &found, &mut known) {
-            after
-                .entry(key(&state))
-                .or_default()
-                .push((sub.clone(), written));
+        if let Some(state) = state_before(sub, &found, &mut known) {
+            after.entry(key(&state)).or_default().push(sub.clone());
         }
     }
     let mut best: Option<(usize, Run)> = None;
     let mut cells: HashMap<usize, bool> = HashMap::new();
+    // A link written out, with what tells it from another: made once, and for a link of a chain alone. A candidate
+    // that is no link of a chain is never written out, and its state may be far.
+    let mut read: HashMap<usize, Option<(Body, Shape)>> = HashMap::new();
     for start in &subs {
         // The links from `start` on, each the one link that stands on the one before it.
-        let mut links: Vec<(Arc<Subroutine>, Body)> = Vec::new();
-        let mut shapes: Vec<(String, Vec<i64>)> = Vec::new();
-        let mut held = start.clone();
-        while let Some([(next, written)]) = after.get(&key(&held)).map(|next| &next[..]) {
-            let Some(read) = shape(next, written, &held) else {
-                break;
-            };
-            if links.len() > found.len() {
+        let mut chain: Vec<Arc<Subroutine>> = Vec::new();
+        let mut held = start;
+        while let Some([next]) = after.get(&key(held)).map(|next| &next[..]) {
+            if chain.len() > found.len() {
                 return None;
             }
+            chain.push(next.clone());
+            held = next;
+        }
+        if chain.len() < 2 {
+            continue;
+        }
+        let mut links: Vec<(Arc<Subroutine>, Body)> = Vec::new();
+        let mut shapes: Vec<Shape> = Vec::new();
+        for (at, next) in chain.iter().enumerate() {
+            let before = match at {
+                0 => start,
+                at => &chain[at - 1],
+            };
+            let made = read.entry(key(next)).or_insert_with(|| {
+                let written = super::plain::expand_calls_but(&next.body, before).ok()?;
+                let shape = shape(next, &written, before)?;
+                Some((written, shape))
+            });
+            let Some((written, shape)) = made else {
+                break;
+            };
             links.push((next.clone(), written.clone()));
-            shapes.push(read);
-            held = next.clone();
+            shapes.push(shape.clone());
         }
         // The longest stretch of the chain whose links are one step with one stride a hole.
         let mut from = 0;

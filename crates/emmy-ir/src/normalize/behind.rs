@@ -250,6 +250,29 @@ fn renamed_of(site: &Site) -> HashMap<Name, Expression> {
         .collect()
 }
 
+/// Whether a statement of `body`, at any depth, reads a fold over `axis` that is not its own: a value one trip of
+/// the loop over `axis` leaves for the next.
+fn reads_a_fold_of(body: &Body, axis: Name) -> bool {
+    let stmts = body.iter_stmts();
+    let folds: HashSet<Name> = (stmts.iter())
+        .filter_map(|stmt| match &**stmt {
+            Statement::Accum(a) if a.axes.is_empty() || a.axes.contains(&axis) => Some(a.name),
+            _ => None,
+        })
+        .collect();
+    !folds.is_empty()
+        && stmts.iter().any(|stmt| {
+            let own = match &**stmt {
+                Statement::Accum(a) => Some(a.name),
+                _ => None,
+            };
+            stmt.nested().is_empty()
+                && (stmt.deps().into_iter())
+                    .chain(stmt.own_expressions().iter().flat_map(|e| e.free_vars()))
+                    .any(|name| folds.contains(&name) && Some(name) != own)
+        })
+}
+
 /// The loads the value of each store is computed from, by the statements as they stand: a name is the value bound
 /// last ahead of its reader, and a name bound inside a block ends with the block, but a fold's. A statement is told
 /// by its object.
@@ -280,10 +303,16 @@ fn fed(body: &Body) -> HashMap<usize, HashSet<usize>> {
                     for name in stmt.defines() {
                         bound.insert(name, read.clone());
                     }
+                    let axis = match &**stmt {
+                        Statement::Loop(l) => Some(l.axis.name),
+                        _ => None,
+                    };
                     for inner in &nested {
                         let mut within = bound.clone();
-                        // A trip of a loop reads what the trip before it folded.
-                        for _ in 0..2 {
+                        walk(inner, &mut within, out);
+                        // A trip of a loop reads what the trip before it folded: read again where a statement
+                        // reads such a fold, and once where none does.
+                        if axis.is_some_and(|axis| reads_a_fold_of(inner, axis)) {
                             walk(inner, &mut within, out);
                         }
                         for state in inner.defined_states() {
