@@ -387,6 +387,15 @@ loops of a sum"):**
   branch reads the loop of the mean in both spellings tried (`c0 in 0..8`) and the two have one fingerprint, since
   it reads a sum's loops off the body as written and not off a flat table.
 
+- **A loop the body has is kept: "Yes, keep the loop. A loop the body has is never merged into the sum that reads it;
+  it is named when used twice".** A sum over a loop is a value of its own where the body has one, and the writer
+  never flattens it into the sum that reads it. Standing at two places with one hash it is repeated work, gets a
+  name and runs once. The meaning and the fingerprint stay flat. It makes a rule of what the reader of this branch
+  does already. Its cost: a mean as a loop and the same written out as eight operands are two bodies, and that pair
+  goes to the log of refused pairs. Neither the step that takes an operand out of a loop nor the rule for a sum and
+  its multiple may merge a loop into its reader. The tie-breaks of the loop tree are four in the end: "then place"
+  is dropped.
+
 **Reported by the proofs session, drafts it had not yet rebuilt:**
 
 - **A correction to the fixed pick by fingerprint** (#1790): two members with one fingerprint under the key's labels
