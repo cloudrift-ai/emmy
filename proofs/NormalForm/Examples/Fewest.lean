@@ -124,6 +124,13 @@ def free (nests : List String) : ℕ × ℕ × ℕ × List String :=
     overAll "S T U" nests true = (4, 4, [("ha", [1, 0, 0]), ("ha", [1, 1, 0]), ("a", [0, 0])]) ∧
     overAll "S T U" nests = (4, 4, [("ah", [0, 1, 0]), ("ha", [1, 0, 0]), ("a", [0, 0])])
 
+-- **The other way round.** To the first kernel add `D[m]`, and let `C` be over `h` and `m`. `C` shares `m` with `D`, or behind `T` it
+-- shares `h` with `B`. The first is the tree of `Fewest`, and the earliest places keep it. The least order says `h`.
+#guard let nests := [("T", "", "a", []), ("B", "h", "", [("T", "")]), ("C", "hm", "", []), ("D", "m", "", [])]
+  picked "T B C D" nests = (4, 5, 1, ["a", "h", "mh", "m"]) ∧
+    overAll "T B C D" nests true = (4, 5, [("a", [0, 0]), ("h", [1, 0]), ("hm", [1, 0, 0]), ("m", [0, 0])]) ∧
+    overAll "T B C D" nests = (4, 5, [("a", [0, 0]), ("h", [1, 0]), ("mh", [0, 0, 0]), ("m", [0, 0])])
+
 /-- The ranges of the decoder layer. A key goes up to the token around it, or a token starts at the key around it. -/
 def layerEnds (w : List Char) : List ℕ := w.zipIdx.map fun (x, d) => if x = 'w' then 0 else if x = 'p' then 1 else
   if (w.take d).all fun y => y = 'w' ∨ y = 'p' then 2 else if x = 'k' then 3 else 4

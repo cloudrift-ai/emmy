@@ -505,7 +505,8 @@ anything else to decide?".
   - *Open:* what breaks a tie first, the earliest places (`Best`) or the least order of the loops (`BestByOrder`). The
     choice is the owner's: "Prove it first. The Lean session proves the exchanged order agrees, then you choose". It is
     proved. With the order of the loops first, a kernel in which no later place saves a loop keeps the tree it has by
-    the level rule. With the places first, it can get another one with as many loops.
+    the level rule. With the places first, it can get another one with as many loops. But where only some orders of the
+    loops gain by a later place, it is the exchanged pick that can leave the old tree for one with as many loops.
 - **A maximum over a loop starts from the lowest finite number of its type.** "Should we use float max instead of +1e30?
   Just for clarity.", and "we can take inf and say that float32(inf) = float32_max; float16(inf) = float16_max". It was
   put back to the owner as a rule for the start alone, with a conversion that keeps an infinity, and the answer was
@@ -898,8 +899,11 @@ now taken over more: a nest may stand later where that saves a loop.
   the same kernels (`by_order_one`). It is the pick of `Fewest` wherever no later place saves a loop, and in general
   exactly when it stands by the level rule (`by_order_agrees`). In the kernel above it says `h`. "No later place saves a
   loop" (`NoGain`) is a test of each order of the loops: the tree of the level rule has the fewest loops of all legal
-  trees with that order, and of those with as many, the fewest if only tied ones were shared. Which of the two picks is
-  written is open: see "Decisions".
+  trees with that order, and of those with as many, the fewest if only tied ones were shared.
+- **Each of the two can leave the tree of `Fewest` and save nothing.** The exchanged one does so where some other order
+  of the loops gains by a later place. `T` is a total, `B[h]` loads it, and `C[h, m]` and `D[m]` load nothing. `C` can
+  share `m` with `D` at once, or `h` with `B` behind `T`, in four loops both. The least order says `h`, and the earliest
+  places keep `m`, as `Fewest` has it. Which of the two picks is written is open: see "Decisions".
 - **What a search tries.** For each nest an order of its loops, and at each depth which nests share. The places follow:
   they are the least that keep together what shares (`legal_groups`). So a nest that shares with none stands where its
   loads put it. Two nests can share only where no way along loads between them passes one that forbids sharing

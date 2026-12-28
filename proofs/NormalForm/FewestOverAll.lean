@@ -78,7 +78,7 @@ def by_order_one : Prop :=
   ∀ (α ρ ν : Type) [LinearOrder α] [LinearOrder ν] [Finite ν] (K : LoopSets α ρ ν), (∃ t, K.IsLegal t) ↔ ∃! t, K.BestByOrder t
 
 /-- **With the orders first, the pick is that of `Fewest` exactly when it stands by the level rule.** Where no later place saves
-a loop it always does. For `Best` that is not so: see the last kernel of the examples over all legal orders. -/
+a loop it always does. For `Best` that is not so: see the kernel `S T U` of the examples. -/
 def by_order_agrees : Prop :=
   ∀ (α ρ ν : Type) [LinearOrder α] [LinearOrder ν] [Finite ν] (K : LoopSets α ρ ν),
     (∀ t, K.BestByOrder t → (K.Pick t ↔ K.IsTree t)) ∧ (K.NoGain → ∀ t, K.BestByOrder t ↔ K.Pick t)
