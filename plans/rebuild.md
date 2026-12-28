@@ -402,6 +402,15 @@ and his word here was "let lean session decide when uncertain". None of these is
 - A subroutine that stays, a recurrence with what its step and its start read, is named by its content, so a
   kernel read back from its text is the kernel it was.
 
+- **A loop of one trip is written as that trip,** its statements where the loop stood at the first value of its
+  coordinate. A loop that folds over its coordinate stays, since the fold names it. This is a pick of this session,
+  not the owner's and not the proofs session's: the old form did it, the owner's "fewest loops" asks for it, and
+  without it a kernel that is one reduction under a loop of one trip is offered a cut of itself. Told to the proofs
+  session.
+- **What only an outlined reduction read goes into its subroutine.** Left in the kernel, such a load made a kernel
+  that is one reduction look like more than a copy of it, so the cut offered the kernel as a piece of itself and the
+  CPU backend cut without end: 49 tests ran past their time on that.
+
 **Tests of the deleted rounds, removed from the crate:** a chain deeper than any number of rounds settles; a chain
 of literals settles at any length; a body whose statements wait on each other is refused (the owner's decision on a
 name bound twice reads such a body in the written order).

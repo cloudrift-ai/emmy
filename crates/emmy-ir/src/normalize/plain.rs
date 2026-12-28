@@ -145,11 +145,77 @@ pub(super) fn expand_calls(body: &Body) -> Result<Body> {
     Expansion { taken, count: 0 }.scope(body, &HashMap::new(), &HashMap::new())
 }
 
+/// `body` with each loop of one trip written as that trip: its statements where the loop stood, at the first value
+/// of its coordinate.
+///
+/// A loop that folds over its coordinate stays, since the fold names it, and so does a window, a loop with a range
+/// or a step, and a loop whose statements bind a name the kernel binds elsewhere too, which the loop keeps apart.
+fn single_trips(body: &Body) -> Body {
+    fn bound(body: &Body, counts: &mut HashMap<Name, usize>) {
+        for stmt in body.stmts() {
+            for name in (stmt.defines().into_iter()).chain(stmt.binds_axes()) {
+                *counts.entry(name).or_default() += 1;
+            }
+            for inner in stmt.nested() {
+                bound(&inner, counts);
+            }
+        }
+    }
+    fn folds_over(body: &Body, axis: Name) -> bool {
+        body.iter_stmts().iter().any(|stmt| match &**stmt {
+            Statement::Accum(accum) => accum.axes.contains(&axis),
+            _ => false,
+        })
+    }
+    fn scope(body: &Body, counts: &HashMap<Name, usize>) -> Body {
+        let mut out = Vec::with_capacity(body.len());
+        for stmt in body.stmts() {
+            let nested = stmt.nested();
+            let stmt = match nested.is_empty() {
+                true => stmt.clone(),
+                false => with_bodies(
+                    stmt,
+                    nested.iter().map(|inner| scope(inner, counts)).collect(),
+                ),
+            };
+            let one = match &*stmt {
+                Statement::Loop(l) => {
+                    let plain = l.range.is_none() && l.step.is_none() && l.axis.window.is_none();
+                    let mut inside = HashMap::new();
+                    bound(&l.body, &mut inside);
+                    plain
+                        && l.axis.extent.as_static() == Some(1)
+                        && !l.unroll
+                        && !folds_over(&l.body, l.axis.name)
+                        && inside.keys().all(|name| counts.get(name) == Some(&1))
+                }
+                _ => false,
+            };
+            match &*stmt {
+                Statement::Loop(l) if one => {
+                    let at = HashMap::from([(l.axis.name, Expression::int(0))]);
+                    out.extend(
+                        l.body
+                            .stmts()
+                            .iter()
+                            .map(|inner| Statement::substitute(inner, &at)),
+                    );
+                }
+                _ => out.push(stmt),
+            }
+        }
+        body.rebuilt(out)
+    }
+    let mut counts = HashMap::new();
+    bound(body, &mut counts);
+    scope(body, &counts)
+}
+
 /// `body` with every plain value computed where it is read, and its expressions simplified. A subroutine that
 /// stays, a recurrence and what its steps and its start read, is named by its content: one object for one content,
 /// so a kernel read back from its text is the kernel it was.
 pub(super) fn written_out(body: &Body) -> Result<Body> {
-    let out = simplify_body(&expand_calls(body)?)?;
+    let out = simplify_body(&single_trips(&expand_calls(body)?))?;
     out.map_reached(&mut |kept| super::subroutines::canonical_subroutine(&kept))
 }
 
@@ -285,7 +351,7 @@ fn is_reduction(l: &Loop) -> bool {
 
 /// `body` with each reduction a subroutine: what the cut reads. A reduction is a loop that seeds what it folds and
 /// stores nothing; each total it gives is a subroutine of the loops around it that it reads, named by its content,
-/// and the loop is a call of it.
+/// and the loop is a call of it. A value only the reduction read stands in the subroutine alone.
 pub(super) fn reductions_outlined(body: &Body) -> Result<Body> {
     fn scope(body: &Body, around: &mut Vec<Loop>, ahead: &mut Vec<Arc<Statement>>) -> Result<Body> {
         let held = ahead.len();
@@ -353,7 +419,12 @@ pub(super) fn reductions_outlined(body: &Body) -> Result<Body> {
         ahead.truncate(held);
         Ok(body.rebuilt(out))
     }
-    scope(body, &mut Vec::new(), &mut Vec::new())
+    let outlined = scope(body, &mut Vec::new(), &mut Vec::new())?;
+    // What only a reduction read went into its subroutine, and nothing of the kernel reads it any more.
+    Ok(match outlined.ptr_eq(body) {
+        true => outlined,
+        false => super::once::unread_dropped(&outlined),
+    })
 }
 
 #[cfg(test)]
@@ -427,6 +498,33 @@ mod tests {
         assert_eq!(
             body_text(&reductions_outlined(&body(stores)).unwrap()).unwrap(),
             stores
+        );
+        // A value only the reduction reads goes with it: the kernel that is one reduction only copies it out.
+        let read = "for i in 0..4:\n  m = load M[i]\n  for k in 0..8:\n    x = load X[i, k]\n    d = x - m\n    acc <- add(acc, d) over k\n  O[i] = acc";
+        let out = body_text(&reductions_outlined(&body(read)).unwrap()).unwrap();
+        let kernel: Vec<&str> = out
+            .lines()
+            .skip_while(|line| *line != "for i in 0..4:")
+            .collect();
+        assert_eq!(kernel.len(), 3, "{out}");
+        assert!(
+            kernel[1].starts_with("  acc = call s_") && kernel[2] == "  O[i] = acc",
+            "{out}"
+        );
+    }
+
+    /// A loop of one trip is that trip, and a loop that folds over its one trip stays.
+    #[test]
+    fn a_loop_of_one_trip_is_its_trip() {
+        let given = "for a in 0..1:\n  for k in 0..8:\n    x = load X[a, k]\n    acc <- add(acc, x) over k\n  O[a, 0] = acc";
+        assert_eq!(
+            body_text(&written_out(&body(given)).unwrap()).unwrap(),
+            "for k in 0..8:\n  x = load X[0, k]\n  acc <- add(acc, x) over k\nO[0, 0] = acc"
+        );
+        let folded = "for i in 0..4:\n  for k in 0..1:\n    x = load X[i, k]\n    acc <- add(acc, x) over k\n  O[i] = acc";
+        assert_eq!(
+            body_text(&written_out(&body(folded)).unwrap()).unwrap(),
+            folded
         );
     }
 
