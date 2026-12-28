@@ -564,8 +564,8 @@ only at its own cell; and the chain of 400 links that read the one before at `i`
 though the step's number stands nowhere in it. Either a rule with a corner, or every chain of copies is a
 recurrence and the test changes.
 
-**Not built of the roll, and the fix the proofs session gives for the seven (argued, from #1790):** the search
-should ask a fingerprint first. Take the fingerprint of each subroutine once, as a small kernel with its parameters
+**Not built of the roll: its search by fingerprint.** The proofs session's fix for the seven, argued from
+#1790: the search should ask a fingerprint first. Take the fingerprint of each subroutine once, as a small kernel with its parameters
 labelled by where they stand. Two subroutines can be states of one chain only where those are equal, so the
 candidates are the groups of equal fingerprints, found with nothing written out; what stands between two states is
 written out only for a pair a group proposes, once a pair, and the text then decides as now. The profile that
