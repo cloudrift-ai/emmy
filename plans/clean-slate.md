@@ -8,6 +8,13 @@ the deletion ahead of that work, written before anything was deleted, and the wo
 The deletion rebuilds nothing. Every entry point other code calls keeps its name and its signature and answers one
 error, "not built: ...". The tree builds, and it does not lower a kernel.
 
+**The last commit with the old normalizer whole is `399c18741`.** Its code is the same as at `d3819253f`, where this
+branch was cut. Check it out to hold the rebuild against what the old code did: once the deletion is merged, it is the
+last commit on the branch that still lowers every program.
+
+The session that owns `prototype/subroutine-three-steps` merges the deletion at the owner's word and rebuilds from the
+worklist at the end.
+
 ## Verdicts
 
 - **Goes: fingerprint.** A hash of a normal form's text, a name made from one, or a place in a body.
@@ -421,7 +428,8 @@ carried through. What the callers need changes it in four places.
    `stored_subroutine` and `steps_written_out`, which fusion's join calls for every region: no fused kernel stands before
    all three are back. `reductions_outlined` follows, for the cut.
 6. **The restamp.** Every identity and every site name moves: the version of the tune DB, the pinned identities, the
-   goldens, the corpus, the candidate files, the dataset and the weights.
+   goldens, the corpus, the candidate files, the dataset and the weights. The keys keep their format, and only the hex in
+   them is new.
 
 Two orders inside this are tied to each other. `levels.rs` takes its axes in the order of the buffers' roles, and the
 roles come from the fingerprint, so step 4 stands ahead of the levels. The fingerprint in turn must not read the body
@@ -472,9 +480,9 @@ and the form gates" is empty until a kernel lowers.
 The deleted code holds corner cases, most written down in a comment after a wrong kernel. The record of all four parts
 of it has 1,350 entries, and every quote in it was checked against the code; it stands in the notes shared by the
 sessions of this work and not in the repository. These 95 are the ones that `plans/straight-line.md` and the proofs do
-not speak of, as far as reading them tells. Whether each is still needed is not judged here. Each gives the file and the
-function it stood in at `d3819253f`, the comment, the case, and the test that holds it. A test named with `::` is a
-crate test, and those of deleted files went with them.
+not speak of, as far as reading them tells. Whether each is still needed is not judged here, and the list is open: what
+is missing goes in. Each gives the file and the function it stood in at `d3819253f`, the comment, the case, and the test
+that holds it. A test named with `::` is a crate test, and those of deleted files went with them.
 
 #### Types and rounding
 
