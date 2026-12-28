@@ -29,6 +29,9 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Are these two kernels the same computation, with no form taken? | `same_fingerprint`: the same gives one fingerprint; with symbols also the other way: `fingerprint_exact` | For the other way, well-formed kernels and symbols for values. With numbers it holds up to a chance |
 | The same at every named size? | `enough_sizes`; terms with a fixed number of operands: `enough_trips`. In general no bound can be computed: `no_bound` | For the first, the numbers of both are lines from some size on, and from there tell two kernels apart |
 | May a fingerprint be taken with smaller numbers? | `no_shrink`: no replacement of numbers serves every kernel | Nothing more |
+| May a fingerprint take a few trips of each loop? | `shrunk_same`: yes, of the loops that the nested form has. With named sizes: `read_same` | Nothing more. Where no nest is read, every trip runs |
+| What has to be in one form for that? | `loops_only`: the loops, and not what stands inside them | Named values, one after the other |
+| What do a few trips miss? | `two_trips`: no index that is a sum. A clamp can be missed | Every loop takes a trip wherever it is reached |
 | Do the names of the buffers move a fingerprint? | `names_free`, with `fingerprint_renamed`: no | Seeds by the labels |
 | Has a kernel a normal form, and how many? | `existence` | The same |
 | Which nests of loops say what a kernel stores? | `nested_says` | A nested form was found |
@@ -478,7 +481,9 @@ anything else to decide?".
   is a sum, or a clamp of sums, of its loops. That is a requirement, checked for each kernel, and not a belief.
 - **A fingerprint is to be the identity of a kernel.** "As the identity: Work out schedules and cost so that the
   fingerprint can replace the hash of the form." How is open. "With smaller sizes" says what the proofs have on the cost:
-  no replacement of its numbers is safe for every kernel.
+  no replacement of its numbers is safe for every kernel. The owner on that: "I believe we only need to replace number
+  in loop ranges, other numbers can stay", and "we just need to ensure that the loop nest structure matches, and we
+  should do that by loop fusion". "With a few trips of each loop" has the proof.
   - *Outside the theory:* a store at a loaded index, a store that a loop repeats at one cell, and two stores that may
     fill one cell. There the order of execution is the meaning. Such a store is carried through as it is written, and
     worked out apart. About 3 in 100 kernels of the golden files have one, nearly all of them the write of a cache at a
@@ -963,8 +968,51 @@ is `X[i]` over 4 trips and not over 8.
 
 **What may be left out is stored cells.** `place` can give zero for a cell. Kernels that are the same then still have
 one fingerprint, by `same_fingerprint`, as long as the cells are picked by the shapes of the outputs alone. Every
-number stays as it is. Two kernels that differ in no cell that was taken have one fingerprint. A reduction still takes
-all its trips.
+number stays as it is. Two kernels that differ in no cell that was taken have one fingerprint. A reduction then still
+takes all its trips. The next section leaves out trips too.
+
+### With a few trips of each loop
+
+A range cannot be made smaller as it is written. The sum of eight cells has a loop up, a loop down, a loop of 4 by 2
+and two halves, and with two trips for each loop these are four different sums. In the nested form they are one loop
+(`Core/HashNests`). So the order is: **first the loops in their one form, then a few trips of each, then the run.**
+
+- **The one form of the loops** is the nested form above. It is read off the cells that are stored and loaded, one
+  coordinate at a time. That is the solving of an index for its loops: where a coordinate takes several values, its
+  runs are the trips. Parts of a loop are one loop there, since the reader sees only their cells together. Whether
+  given parts make up the loop that was found is what `judged` and `two_of_three` say: each part is inside it, and of
+  "no two overlap", "none is missing" and "the counts add up" two are enough.
+- **What is kept** is read off the range: the first few trips, and the last few where both ends are numbers. A range
+  that reads a loop around it, or a named size, keeps the first few of each row. What is kept are operands and cells
+  of the table (`kept_operands`). The range goes into the hash as it is written in the nest, so `0..4095` and
+  `0..4096` differ though the trips that run are alike.
+- **Why it is right.** The nest, what is kept and the hash are all computed from the table. So kernels with one table
+  have one shrunk fingerprint, and the same parts of both are refused (`shrunk_same`). A part that is refused runs
+  whole, beside parts that do not. Nothing is asked of the reader but that it reads the table and no spelling.
+- **Only the loops have to be in one form** (`loops_only`). Two kernels with the same loops, whose operands are equal by
+  the laws at the trips that are kept, leave the same in every cell. So the run still does what a form of the operands
+  would have to do: orders, signs, factors and names that are written out.
+- **What two trips miss.** Two indices that are whole-number sums and agree on the first two trips of each loop agree
+  on all (`two_trips`). A clamp can turn in the middle. `max(0, min(i - 4, 3))` and `max(0, min(i - 5, 3))` agree on
+  the first and the last two of 12 trips, and two sums that differ there alone have one fingerprint. So the numbers of
+  a clamp should go into the hash as well.
+- **Where a whole nest is read, no trip has to run.** Two such nests say one table exactly where they are one, as they
+  are written (`nest_exact`). The trips are for a normalizer that brings the loops to one form and not the operands.
+- **An operand that reads nothing of its trip.** In a sum it is one operand with a multiple, which the hash takes
+  exactly. In a product it is a loop over equal operands, and its range is in the hash. In a maximum its number of
+  trips means nothing, and the table has it once.
+- **A named size.** The size is a loop variable around everything, and `0..N` goes into the hash with `N` in it. The run
+  takes the same trips at every `N` from `few` on. `N` and `max(N, 3)` differ by the text of the range, and no small
+  size has to be tried. One fingerprint then says: the ranges are written alike, and what was kept agrees. It says
+  nothing of the other trips, or of a size below `few`. An index that reads `N` needs a value for it, or `N` in the
+  hash.
+- **What is assumed there.** `read_same` says that any reader gives one fingerprint, also one for all sizes, as
+  `everySize`. It takes for granted that a range has one writing. For known sizes `solve` sees to that. For named
+  sizes the normalizer has to: `max(N, 1)` is `N`, since a size is at least 1.
+
+In Lean the nest is read off the listed table, so nothing is saved there. The gain is in a normalizer that finds the
+loops without listing trips. What it finds has to be the same for every spelling, and that is not proved here. Where it
+is not, one computation has two fingerprints, as it would have two forms.
 
 ### The chance that two kernels have one
 
@@ -1023,6 +1071,10 @@ trip, so it is for small kernels. "What the readers do not read" has the kernels
 
 **With a named size.** That a reader for every size gives one form is proved, and when it finds one. Not proved: that
 the readers of a box and of a nest find one for a given kernel, and the check at every size.
+
+**In a fingerprint of a few trips.** That the loops a normalizer finds are the ones of the nested form. What the trips
+that do not run hold. The reader for all named sizes with a range of a clamp is a statement about any reader, and none
+is written here.
 
 **In a fingerprint.** The chance that two different kernels have one, with numbers for values: it is argued above and
 not proved. A row that is seldom possible may not be among those tried, and then two kernels that differ there alone
@@ -1140,6 +1192,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/NestedFold`, `Core/FoldExamples` | The same with states, and kernels in it as text | `Core/NestedFold` |
 | `Core/Hash`, `Core/HashExamples` | A fingerprint of what a kernel computes, with no form, and a model of it with numbers | `Core/Hash` |
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
+| `Core/HashNests`, `Core/HashNestsExamples` | A fingerprint of a few trips of each loop, and kernels with one | `Core/HashNests` |
 
 `Examples` holds one file for each topic. They show the definitions at work and run in every build. `Rebuild` computes
 the normal form of a kernel for them and decides whether a kernel is normal. That no short spelling exists is decided by
