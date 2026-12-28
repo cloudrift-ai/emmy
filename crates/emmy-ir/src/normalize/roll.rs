@@ -39,14 +39,16 @@ fn plain(sub: &Subroutine) -> bool {
 
 /// The subroutines `body` reaches through calls, each once, and for each the plain subroutines its own statements
 /// call. `None` for one whose statements read a recurrence.
-type Called = HashMap<usize, (Arc<Subroutine>, Option<Vec<Arc<Subroutine>>>)>;
+type Called = HashMap<usize, (Arc<Subroutine>, Option<Vec<Arc<Subroutine>>>, usize)>;
 
 fn reached(body: &Body, found: &mut Called) {
     fn met(sub: &Arc<Subroutine>, found: &mut Called) {
         if found.contains_key(&key(sub)) {
             return;
         }
-        found.insert(key(sub), (sub.clone(), calls_of(&sub.body)));
+        // Each with its place in the order they are met in, which is the order of the input.
+        let place = found.len();
+        found.insert(key(sub), (sub.clone(), calls_of(&sub.body), place));
         reached(&sub.body, found);
         if let Some(seed) = sub.seed.as_ref().and_then(Seed::value) {
             met(seed, found);
@@ -196,13 +198,15 @@ struct Run {
     strides: Vec<(i64, i64)>,
 }
 
-/// The longest run of two links or more in `body`, the first of them where several are as long.
-fn longest(body: &Body) -> Option<Run> {
+/// The first run of two links or more in `body`, in the order its subroutines are met in. A run starts on a
+/// subroutine that is no link itself, so it is as long as its chain; which of two chains is rolled first is no
+/// property of either, and the first found is taken.
+fn first_run(body: &Body) -> Option<Run> {
     let mut found = Called::new();
     reached(body, &mut found);
     // The one subroutine a link calls, where it calls one of the same parameters.
     let before = |sub: &Arc<Subroutine>| -> Option<Arc<Subroutine>> {
-        let (_, called) = found.get(&key(sub))?;
+        let (_, called, _) = found.get(&key(sub))?;
         let [one] = &called.as_ref()?[..] else {
             return None;
         };
@@ -216,15 +220,19 @@ fn longest(body: &Body) -> Option<Run> {
     };
     // The link that calls each subroutine, where one link alone does.
     let mut after: HashMap<usize, Vec<Arc<Subroutine>>> = HashMap::new();
-    let mut subs: Vec<&Arc<Subroutine>> = found.values().map(|(sub, _)| sub).collect();
-    subs.sort_by_key(|sub| sub.name);
+    let mut subs: Vec<(usize, &Arc<Subroutine>)> =
+        (found.values()).map(|(sub, _, met)| (*met, sub)).collect();
+    subs.sort_by_key(|(met, _)| *met);
+    let subs: Vec<&Arc<Subroutine>> = subs.into_iter().map(|(_, sub)| sub).collect();
     for sub in &subs {
         if let Some(one) = before(sub) {
             after.entry(key(&one)).or_default().push((*sub).clone());
         }
     }
-    let mut best: Option<Run> = None;
     for start in &subs {
+        if before(start).is_some() {
+            continue;
+        }
         // The links from `start` on, each the one link that calls the one before it.
         let mut links: Vec<Arc<Subroutine>> = Vec::new();
         let mut shapes: Vec<(String, Vec<i64>)> = Vec::new();
@@ -260,12 +268,12 @@ fn longest(body: &Body) -> Option<Run> {
                 upto += 1;
             }
             let count = upto - from;
-            if count >= 2 && best.as_ref().is_none_or(|held| count > held.links.len()) {
+            if count >= 2 {
                 let seed = match from {
                     0 => (*start).clone(),
                     _ => links[from - 1].clone(),
                 };
-                best = Some(Run {
+                return Some(Run {
                     seed,
                     links: links[from..upto].to_vec(),
                     strides,
@@ -274,7 +282,7 @@ fn longest(body: &Body) -> Option<Run> {
             from = upto.max(from + 1);
         }
     }
-    best
+    None
 }
 
 /// `body` with the calls its own statements make of a link of `run` calls of `walk` at that link's step.
@@ -309,7 +317,7 @@ pub(super) fn chains_rolled(body: &Body) -> Result<Body> {
     let mut held = body.clone();
     // Each turn takes one chain away, and a kernel reaches only so many subroutines.
     for turn in 0..64 {
-        let Some(run) = longest(&held) else {
+        let Some(run) = first_run(&held) else {
             break;
         };
         let first = &run.links[0];

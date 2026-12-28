@@ -203,7 +203,7 @@ fn reordered(body: &Body, outer: &HashSet<Name>, random: &mut Random) -> Body {
         })
         .collect();
     let given = Body::new(stmts);
-    let waits = ordering_constraints_within(&given, true, outer, None);
+    let waits = ordering_constraints_within(&given, true, outer);
     let mut order: Vec<usize> = Vec::new();
     while order.len() < waits.len() {
         let ready: Vec<usize> = (0..waits.len())

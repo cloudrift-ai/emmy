@@ -1221,51 +1221,6 @@ pub fn fingerprints_alike(
         .collect()
 }
 
-/// The loops of a kernel as its cells say them (`emmy_ir::normalize::loops_read`), as text: a line for each store
-/// and each sum, with its nest or why none is read.
-#[pyfunction]
-pub fn loops_read(body: &Bound<'_, PyAny>) -> PyResult<String> {
-    emmy_ir::normalize::loops_read(&PyBody::from_iterable(body)?).py()
-}
-
-/// The nests of a kernel's stores, read off what it stores (`emmy_ir::normalize::nests_of_stores`), as text: one
-/// line a nest and one a store that is not read. `joined` says whether stores of one kind in a row are one nest.
-#[pyfunction]
-pub fn nests_of_stores(body: &Bound<'_, PyAny>, joined: bool) -> PyResult<String> {
-    let stores = emmy_ir::normalize::nests_of_stores(&PyBody::from_iterable(body)?, joined).py()?;
-    Ok(stores.text())
-}
-
-/// Which stores of a kernel share which loop, read off what it stores (`emmy_ir::normalize::loops_of_stores`), as
-/// text: a line a loop and a line a store under the loops it stands in.
-#[pyfunction]
-pub fn loops_of_stores(body: &Bound<'_, PyAny>) -> PyResult<String> {
-    emmy_ir::normalize::loops_of_stores(&PyBody::from_iterable(body)?).py()
-}
-
-/// The loops the stores of a normal form stand in (`emmy_ir::normalize::loops_of_form`), in the text
-/// `loops_of_stores` gives.
-#[pyfunction]
-pub fn loops_of_form(body: &Bound<'_, PyAny>) -> PyResult<String> {
-    emmy_ir::normalize::loops_of_form(&PyBody::from_iterable(body)?).py()
-}
-
-/// The names of a kernel's values, read off what it computes (`emmy_ir::normalize::names_of_values`), as text: one
-/// line a name over the ranges of its coordinates.
-#[pyfunction]
-pub fn names_of_values(body: &Bound<'_, PyAny>) -> PyResult<String> {
-    let names = emmy_ir::normalize::names_of_values(&PyBody::from_iterable(body)?).py()?;
-    Ok(names.text())
-}
-
-/// The subroutines of a normal form as names (`emmy_ir::normalize::subroutines_of_form`), in the text
-/// `names_of_values` gives, a recurrence called a state.
-#[pyfunction]
-pub fn subroutines_of_form(body: &Bound<'_, PyAny>) -> PyResult<String> {
-    let names = emmy_ir::normalize::subroutines_of_form(&PyBody::from_iterable(body)?).py()?;
-    Ok(names.text())
-}
-
 /// A kernel in normal form with what each store writes computed where it is stored, its other subroutines kept
 /// (`emmy_ir::normalize::stored_values_in_place`). The body itself when that is what it is.
 #[pyfunction]
@@ -1445,12 +1400,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(state_step, m)?)?;
     m.add_function(wrap_pyfunction!(fingerprint, m)?)?;
     m.add_function(wrap_pyfunction!(fingerprints_alike, m)?)?;
-    m.add_function(wrap_pyfunction!(loops_read, m)?)?;
-    m.add_function(wrap_pyfunction!(nests_of_stores, m)?)?;
-    m.add_function(wrap_pyfunction!(names_of_values, m)?)?;
-    m.add_function(wrap_pyfunction!(loops_of_stores, m)?)?;
-    m.add_function(wrap_pyfunction!(loops_of_form, m)?)?;
-    m.add_function(wrap_pyfunction!(subroutines_of_form, m)?)?;
     m.add_function(wrap_pyfunction!(in_store_order, m)?)?;
     m.add_function(wrap_pyfunction!(simplify_body, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_lambda_body, m)?)?;

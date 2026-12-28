@@ -46,7 +46,7 @@ fn ordered(body: &Body, numberings: &[Numbering], outer: &HashSet<Name>) -> Resu
             [category].into_iter().chain(trees).collect()
         })
         .collect();
-    let incoming = ordering_constraints_within(&rebuilt, true, outer, None);
+    let incoming = ordering_constraints_within(&rebuilt, true, outer);
     let order =
         rebuilt.topological_permutation(&incoming, Some(&|index| priorities[index].clone()))?;
     Ok(rebuilt.rebuilt(
@@ -390,7 +390,7 @@ fn like_terms(terms: Vec<(f64, Expression)>) -> Vec<(f64, Expression)> {
 }
 
 /// The sum an affine form spells, its terms the added ahead of the subtracted and by `rank` among each: the one
-/// spelling of a sum in the normal form, and the one every reader that takes a sum apart and puts it back uses.
+/// spelling every reader that takes a sum apart and puts it back uses.
 pub fn affine_sum(form: AffineTerms, rank: &dyn Fn(&Name) -> Key) -> Expression {
     spelled_sum(form, rank, None)
 }

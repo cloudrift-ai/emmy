@@ -1,7 +1,6 @@
 //! Dependency order for statement bodies: the constraints every sibling order must respect (a definition ahead of
-//! its reads, a buffer's write ahead of the reads and writes that follow it, an accumulator's updates in sequence
-//! where they do not commute, a barrier pinned relative to every sibling), and the stable dependency sort that runs
-//! ahead of normalization.
+//! its reads, a buffer's write ahead of the reads and writes that follow it, an accumulator's updates in sequence,
+//! a barrier pinned relative to every sibling), and the stable dependency sort.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -10,8 +9,7 @@ use crate::Name;
 use crate::Result;
 use crate::body::{Body, free_ssa, ordered_sibling_defs};
 use crate::dtype::DType;
-use crate::elementwise::{ElementwiseOp, Operation};
-use crate::expr::{Expression, Interval, SimplifyCtx, presburger};
+use crate::elementwise::ElementwiseOp;
 use crate::statement::Statement;
 use crate::types::type_under;
 
@@ -162,47 +160,19 @@ pub fn is_protocol(stmt: &Statement) -> bool {
 /// where it stands: ahead of its update the step before, behind it the updated value. An accumulator's updates keep
 /// their order.
 pub fn ordering_constraints(body: &Body, effects: bool) -> Vec<HashSet<usize>> {
-    ordering_constraints_within(body, effects, &HashSet::new(), None)
+    ordering_constraints_within(body, effects, &HashSet::new())
 }
 
 /// [`ordering_constraints`] of a scope inside one that binds `outer`: a read of an outer name ahead of every binding
 /// of it in the scope reads the outer one, and stays ahead of those bindings (a lambda's body rebinding a parameter).
-/// Under the kernel's value types `types`, updates of one accumulator that commute ([`commuting_update`]), with
-/// nothing between them that reads it, do not wait on each other: the order of their combines changes no value but by
-/// the reassociation every reduction takes. Nor do two stores of one buffer then: such a kernel stores each cell once.
 pub fn ordering_constraints_within(
     body: &Body,
     effects: bool,
     outer: &HashSet<Name>,
-    types: Option<&HashMap<Name, DType>>,
 ) -> Vec<HashSet<usize>> {
     let stmts = body.stmts();
     let (defs_uses, definitions, accumulators) = scope_sites(body);
     let sites_of = |name: &Name| definitions.get(name).map_or(&[][..], |v| &v[..]);
-    // A run is one site to the rules below: no update of it waits on another, and what follows the run waits on all
-    // of it.
-    let mut first_of: HashMap<(Name, usize), usize> = HashMap::new();
-    for (name, run) in types.map_or_else(Vec::new, |types| {
-        runs(body, &defs_uses, &definitions, &accumulators, types)
-    }) {
-        for site in &run {
-            first_of.insert((name, *site), run[0]);
-        }
-    }
-    let one_run = |name: &Name, a: usize, b: usize| {
-        let first = |site: usize| first_of.get(&(*name, site));
-        first(a).is_some_and(|run| first(b) == Some(run))
-    };
-    let run_of = |name: &Name, site: usize| -> Vec<usize> {
-        match first_of.contains_key(&(*name, site)) {
-            true => sites_of(name)
-                .iter()
-                .copied()
-                .filter(|other| one_run(name, site, *other))
-                .collect(),
-            false => vec![site],
-        }
-    };
     // A read binds the update or binding before it. Ahead of every one: an accumulator reads the step before, a binding
     // that reads its own name reads the name outside the scope, and any other read binds the first binding (a scope
     // is order-free).
@@ -220,20 +190,14 @@ pub fn ordering_constraints_within(
     for (index, (_, uses)) in defs_uses.iter().enumerate() {
         incoming.push(
             uses.iter()
-                .filter_map(|name| defining_stmt(name, index).map(|site| run_of(name, site)))
-                .flatten()
+                .filter_map(|name| defining_stmt(name, index))
                 .collect(),
         );
     }
     // The bindings of one name keep their source order: a binding that reads forward still sits where it was written.
     for name in definitions.keys() {
         for pair in sites_of(name).windows(2) {
-            if one_run(name, pair[0], pair[1]) {
-                continue;
-            }
-            for later in run_of(name, pair[1]) {
-                incoming[later].extend(run_of(name, pair[0]));
-            }
+            incoming[pair[1]].insert(pair[0]);
         }
     }
     // A read precedes every update or binding of its name after the one it binds: a value read between two stays
@@ -251,56 +215,32 @@ pub fn ordering_constraints_within(
     }
     if effects {
         let accesses: Vec<_> = stmts.iter().map(|stmt| resources(stmt)).collect();
-        // A kernel whose value types are given is a Loop IR kernel, which stores each cell once: two stores of one
-        // buffer write other cells, and neither waits on the other, but where they may store one cell
-        // ([`may_store_one_cell`]). What loads the buffer waits on every store ahead of it.
-        let once = types.is_some();
         let mut last_write: HashMap<Name, usize> = HashMap::new();
-        let mut writers: HashMap<Name, Vec<usize>> = HashMap::new();
         let mut readers: HashMap<Name, HashSet<usize>> = HashMap::new();
-        // Each touch of an accumulator's state waits on the touch before it, or on what that run waited on.
-        let mut last_state: HashMap<Name, (usize, Vec<usize>)> = HashMap::new();
+        // Each touch of an accumulator's state waits on the touch before it.
+        let mut last_state: HashMap<Name, usize> = HashMap::new();
         for (index, (reads, writes, state)) in accesses.iter().enumerate() {
             for name in reads {
-                match (once, writers.get(name), last_write.get(name)) {
-                    (true, Some(ahead), _) => incoming[index].extend(ahead.iter().copied()),
-                    (false, _, Some(&writer)) => {
-                        incoming[index].insert(writer);
-                    }
-                    _ => {}
+                if let Some(&writer) = last_write.get(name) {
+                    incoming[index].insert(writer);
                 }
                 if !writes.contains(name) {
                     readers.entry(*name).or_default().insert(index);
                 }
             }
             for name in writes {
-                if let Some(&writer) = last_write.get(name)
-                    && (!once || reads.contains(name))
-                {
+                if let Some(&writer) = last_write.get(name) {
                     incoming[index].insert(writer);
-                }
-                // Stores of other cells do not wait on each other. A store that may store a cell one ahead of it
-                // stores stands behind that one: the one given last stores that cell last.
-                if once {
-                    let ahead = writers.get(name).into_iter().flatten().copied();
-                    let behind = ahead
-                        .filter(|ahead| may_store_one_cell(&stmts[*ahead], &stmts[index], *name));
-                    incoming[index].extend(behind.collect::<Vec<_>>());
                 }
                 if let Some(earlier) = readers.remove(name) {
                     incoming[index].extend(earlier);
                 }
                 last_write.insert(*name, index);
-                writers.entry(*name).or_default().push(index);
             }
             for name in state {
-                let before = match last_state.get(name) {
-                    Some((previous, before)) if one_run(name, *previous, index) => before.clone(),
-                    Some((previous, _)) => run_of(name, *previous),
-                    None => Vec::new(),
-                };
-                incoming[index].extend(before.iter().copied());
-                last_state.insert(*name, (index, before));
+                if let Some(previous) = last_state.insert(*name, index) {
+                    incoming[index].insert(previous);
+                }
             }
         }
         let protocol: HashSet<usize> = (0..stmts.len())
@@ -325,110 +265,6 @@ pub fn ordering_constraints_within(
         }
     }
     incoming
-}
-
-/// A loop around a store: its coordinate, how many values its axis has where that is a number, and the range it
-/// runs over where it states one.
-type Around = (Name, Option<i64>, Option<(Expression, Expression)>);
-
-/// One store of a buffer under a statement: the cell it stores, and the loops of the statement around it.
-type Stored = (Vec<Expression>, Vec<Around>);
-
-/// The stores of `buffer` under `stmt` ([`Stored`]).
-fn stores_of(
-    stmt: &Arc<Statement>,
-    buffer: Name,
-    around: &mut Vec<Around>,
-    found: &mut Vec<Stored>,
-) {
-    match &**stmt {
-        Statement::Write(write) if write.output == buffer => {
-            found.push((write.index.to_vec(), around.clone()));
-        }
-        Statement::Loop(l) => {
-            around.push((l.axis.name, l.axis.extent.as_static(), l.range.clone()));
-            for inner in l.body.stmts() {
-                stores_of(inner, buffer, around, found);
-            }
-            around.pop();
-        }
-        _ => {
-            for nested in stmt.nested() {
-                for inner in nested.stmts() {
-                    stores_of(inner, buffer, around, found);
-                }
-            }
-        }
-    }
-}
-
-/// Whether a store of `buffer` under `one` and a store of it under `other`, two statements of one scope, may store one
-/// cell at one trip of the loops around the scope: some trips of the loops of each give one cell. It is one test of
-/// whole-number sums over the two sets of trips, and they may wherever the test is not told to fail everywhere
-/// ([`presburger::somewhere`]): a loop of no known count takes any trip, and a guard is not read. A name both read
-/// that neither binds is one coordinate of the scope, the same at both.
-fn may_store_one_cell(one: &Arc<Statement>, other: &Arc<Statement>, buffer: Name) -> bool {
-    let (mut ours, mut theirs) = (Vec::new(), Vec::new());
-    stores_of(one, buffer, &mut Vec::new(), &mut ours);
-    stores_of(other, buffer, &mut Vec::new(), &mut theirs);
-    let far = Interval::new(-(1 << 40), 1 << 40);
-    let meet = |(cell, loops): &Stored, (at, around): &Stored| -> bool {
-        if cell.len() != at.len() {
-            return true;
-        }
-        // The loops of the other store are named apart: two nests may call their loops alike.
-        let renamed = |name: &Name| Name::new(&format!("_other_{name}"));
-        let apart: HashMap<Name, Expression> = (around.iter())
-            .map(|(name, ..)| (*name, Expression::var(&renamed(name))))
-            .collect();
-        let at: Vec<Expression> = at.iter().map(|entry| entry.substitute(&apart)).collect();
-        let mut ctx = SimplifyCtx::empty();
-        // A loop runs over its range where it states one: its coordinate is from the start on and below the end.
-        let mut held: Vec<Expression> = Vec::new();
-        let ours = loops
-            .iter()
-            .map(|(name, trips, range)| (*name, *trips, range.clone()));
-        let theirs = around.iter().map(|(name, trips, range)| {
-            let range = range.as_ref();
-            let range = range.map(|(from, to)| (from.substitute(&apart), to.substitute(&apart)));
-            (renamed(name), *trips, range)
-        });
-        for (name, trips, range) in ours.chain(theirs) {
-            let values = match trips {
-                Some(trips) => Interval::new(0, i128::from(trips) - 1),
-                None => Interval::new(0, far.hi),
-            };
-            ctx = ctx.extend(&name, values, None);
-            if let Some((from, to)) = range {
-                let own = Expression::var(&name);
-                held.push(Expression::binary(Operation::LessEqual, from, own.clone()));
-                held.push(Expression::binary(Operation::Less, own, to));
-            }
-        }
-        for name in (cell.iter().chain(&at).chain(&held)).flat_map(Expression::free_vars) {
-            if !ctx.ranges.contains_key(&name) {
-                ctx = ctx.extend(&name, far, None);
-            }
-        }
-        // Two entries that take no value in common settle it with no test of sums.
-        let never = cell.iter().zip(&at).any(|(ours, theirs)| {
-            match (ours.range(&ctx), theirs.range(&ctx)) {
-                (Some(ours), Some(theirs)) => ours.hi < theirs.lo || theirs.hi < ours.lo,
-                _ => false,
-            }
-        });
-        if never {
-            return false;
-        }
-        let alike = |(ours, theirs): (&Expression, &Expression)| {
-            Expression::binary(Operation::Equal, ours.clone(), theirs.clone())
-        };
-        let both = |held, next| Expression::binary(Operation::LogicalAnd, held, next);
-        let same = cell.iter().zip(&at).map(alike).chain(held).reduce(both);
-        same.is_none_or(|same| presburger::somewhere(&same, &[], &ctx) != Some(false))
-    };
-    ours.iter()
-        .any(|ours| theirs.iter().any(|theirs| meet(ours, theirs)))
 }
 
 /// The states `stmt` updates that start ahead of it: the accumulators it folds into, and the storage it updates in
