@@ -515,8 +515,9 @@ itself.
   `_subroutine.py` is gone.
 - It is given the types of the kernel's buffers. The tools that lift a stored kernel by itself (the pools the priors
   rank, the candidate files) run no pass that types its loads first, and without the buffers a cut there found no type.
-- **No fault was mended.** Over the stored kernels the two readings differ on two values, both of a combine of partial
-  sums, where the old walk had no type for an `f32`. The gain is one reading fewer.
+- **No known fault was mended.** Over the corpus and the 39 golden files the two readings were asked of 42,000 values.
+  They differ on 15, where the old walk had no type and this one says `f32`. 27 large kernels took over 100 seconds each
+  and were not compared. The gain is one reading fewer.
 - **Row 20 is the mend of the half-precision fault, not the fault.** The open test passes. With `_typed_states` switched
   off it fails, and so does the integer count beside it: their states stand in an `f32` buffer.
 - **Row 71 is not moved.** It asks whether a stored value is an accumulator, which a type does not say, and it runs
