@@ -335,9 +335,11 @@ The owner may undo any of the last two kinds. A choice that one entry replaced s
   over every legal order; as early as possible only breaks ties". This replaces the least level as the first rule for a
   nest. Where no later place saves a loop, the pick stands by the level rule.
 - **The order of the loops breaks a tie before the places do.** *(the owner)* "Order of loops first. Agreement with the
-  old pick is a proved rule; other kernels may change tree". So a kernel in which no later place saves a loop keeps the
-  tree it has by the level rule. That is the agreement, said without the old pick *(this reading: decided for the
-  owner)*. The cost, which he accepted: another kernel can get another tree with as many loops. "Sharing loops" has one.
+  old pick is a proved rule; other kernels may change tree". Said without the old pick, that is: where no later place
+  saves a loop, the tree of the pick stands by the level rule (`legal_agrees`) *(this reading: decided for the owner)*.
+  This is less than was proved before. Then the pick was the very tree that the old pick took. Now it is one of the
+  trees by the level rule, and no statement says that it is the old one. The cost of the decision: another kernel can
+  get another tree with as many loops. "Sharing loops" has one.
 - **The writer does not share only what is forced.** *(the owner)* "I feel that loop ordering is the weak spot. Is there
   some geometric or graph invariant can we use?" There is one: see "Where the loop tree is forced". Asked whether it
   takes the place of the search: "Take your four picks. Keep the search". So the three decisions above stand, and the
