@@ -1,10 +1,12 @@
-//! A kernel as it came: the entry points of the normal form with no step of a writer in them.
+//! A kernel as it came: the entry points of the normal form with the first writer behind them.
 //!
 //! The writer of a Loop IR body may guess, and a body it gets wrong is refused and the kernel compiled as it came.
-//! So a kernel as it came is always right, and it is the first writer: its expressions simplified, nothing turned,
-//! joined, shared or named. Each real step of the writer goes in behind the check of a written body. What is here
-//! besides is mechanical: a call is the body of its subroutine at the call's arguments, and the value a store
-//! writes is a subroutine of the cell it is stored at.
+//! So a kernel as it came is the first writer. It takes only steps that keep every cell and its value: calls
+//! written out, expressions simplified, a loop of one trip written as that trip, the statements of the kernel
+//! placed with a store ahead of what loads its buffer, and a subroutine that stays named by its content. No loops
+//! are joined or shared and no repeated value is named. Whether the order left is one the kernel may run in is
+//! told by [`super::behind`]. What is here besides is mechanical: a call is the body of its subroutine at the
+//! call's arguments, and the value a store writes is a subroutine of the cell it is stored at.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -148,8 +150,9 @@ pub(super) fn expand_calls(body: &Body) -> Result<Body> {
 /// `body` with each loop of one trip written as that trip: its statements where the loop stood, at the first value
 /// of its coordinate.
 ///
-/// A loop that folds over its coordinate stays, since the fold names it, and so does a window, a loop with a range
-/// or a step, and a loop whose statements bind a name the kernel binds elsewhere too, which the loop keeps apart.
+/// A loop that starts or carries a fold stays, since the fold is started where its loop stands, and so does a
+/// window, a loop with a range or a step, a loop one of whose statements reads the coordinate as a value, and a
+/// loop that gives its scope a name the kernel binds elsewhere too, which the loop keeps apart.
 fn single_trips(body: &Body) -> Body {
     fn bound(body: &Body, counts: &mut HashMap<Name, usize>) {
         for stmt in body.stmts() {
@@ -160,12 +163,6 @@ fn single_trips(body: &Body) -> Body {
                 bound(&inner, counts);
             }
         }
-    }
-    fn folds_over(body: &Body, axis: Name) -> bool {
-        body.iter_stmts().iter().any(|stmt| match &**stmt {
-            Statement::Accum(accum) => accum.axes.contains(&axis),
-            _ => false,
-        })
     }
     fn scope(body: &Body, counts: &HashMap<Name, usize>) -> Body {
         let mut out = Vec::with_capacity(body.len());
@@ -181,13 +178,18 @@ fn single_trips(body: &Body) -> Body {
             let one = match &*stmt {
                 Statement::Loop(l) => {
                     let plain = l.range.is_none() && l.step.is_none() && l.axis.window.is_none();
-                    let mut inside = HashMap::new();
-                    bound(&l.body, &mut inside);
+                    // The names the loop's statements bind for the scope they come to stand in: their own, and
+                    // the totals of the folds inside them.
+                    let own = l.body.stmts().iter().flat_map(|stmt| stmt.defines());
+                    let mut given = own.chain(l.body.defined_states().iter().copied());
+                    let as_value =
+                        |stmt: &Arc<Statement>| super::behind::names_as_value(stmt, l.axis.name);
                     plain
                         && l.axis.extent.as_static() == Some(1)
                         && !l.unroll
-                        && !folds_over(&l.body, l.axis.name)
-                        && inside.keys().all(|name| counts.get(name) == Some(&1))
+                        && l.body.escaping_states().is_empty()
+                        && !l.body.iter_stmts().iter().any(as_value)
+                        && given.all(|name| counts.get(&name) == Some(&1))
                 }
                 _ => false,
             };
@@ -215,9 +217,10 @@ fn single_trips(body: &Body) -> Body {
 ///
 /// A load of a cell the kernel stores reads what the kernel stores there, wherever the store stands, so a nest that
 /// loads a buffer runs behind the nest that stores it. Two statements keep the order they were written in where
-/// one reads a name of the other or both store one buffer. Where the stores wait on each other the order written
-/// stands: a cell on such a cycle is read as it was written. Only the statements of the kernel itself are placed,
-/// and no trip of a loop: a loop that loads a cell a later trip of it stores is left as it is.
+/// one reads a name of the other or both store one buffer, and where one updates in place a buffer the other
+/// loads: a cell that depends on itself is read as it was written. Where the stores wait on each other the order
+/// written stands. Only the statements of the kernel itself are placed; the trips of a loop are for
+/// [`super::behind`], which also says whether the order left here is one the kernel may run in.
 fn stores_first(body: &Body) -> Body {
     use crate::body::{exposed_defines, free_names};
     let stmts = body.stmts();
@@ -237,22 +240,39 @@ fn stores_first(body: &Body) -> Body {
             Read {
                 loads: loads.iter().copied().collect(),
                 stores: stores.iter().copied().collect(),
-                binds: exposed_defines(stmt).into_iter().collect(),
-                reads: free_names(stmt).into_iter().collect(),
+                // A fold a statement goes on with is read and bound by it.
+                binds: (exposed_defines(stmt).into_iter())
+                    .chain(held.defined_states().iter().copied())
+                    .collect(),
+                reads: (free_names(stmt).into_iter())
+                    .chain(held.defined_states().iter().copied())
+                    .collect(),
             }
         })
         .collect();
+    // A cell updated in place depends on itself and is read as written, so what loads its buffer keeps its place.
+    let in_place = super::behind::updated_in_place(body);
+    let feeds = |from: usize, to: usize| {
+        let shared: Vec<&Name> = read[from].stores.intersection(&read[to].loads).collect();
+        match shared
+            .iter()
+            .any(|buffer| in_place.contains(&(from, **buffer)))
+        {
+            true => None,
+            false => Some(!shared.is_empty()),
+        }
+    };
     // `ahead[later]` holds the statements that stand ahead of `later`.
     let mut ahead: Vec<HashSet<usize>> = vec![HashSet::new(); stmts.len()];
     for (one, first) in read.iter().enumerate() {
         for (other, second) in read.iter().enumerate().skip(one + 1) {
             let named =
                 !first.binds.is_disjoint(&second.reads) || !second.binds.is_disjoint(&first.reads);
+            let (Some(feeds), Some(fed)) = (feeds(one, other), feeds(other, one)) else {
+                ahead[other].insert(one);
+                continue;
+            };
             let kept = named || !first.stores.is_disjoint(&second.stores);
-            let (feeds, fed) = (
-                !first.stores.is_disjoint(&second.loads),
-                !second.stores.is_disjoint(&first.loads),
-            );
             match (kept, feeds, fed) {
                 // Each loads what the other stores: the order written stands.
                 (_, true, true) => return body.clone(),
@@ -285,7 +305,7 @@ fn stores_first(body: &Body) -> Body {
 /// so a kernel read back from its text is the kernel it was.
 pub(super) fn written_out(body: &Body) -> Result<Body> {
     let out = simplify_body(&single_trips(&expand_calls(body)?))?;
-    let out = stores_first(&out);
+    let out = super::behind::loads_behind_stores(&stores_first(&out))?;
     out.map_reached(&mut |kept| super::subroutines::canonical_subroutine(&kept))
 }
 
@@ -456,7 +476,9 @@ pub(super) fn reductions_outlined(body: &Body) -> Result<Body> {
                             .filter(|later| {
                                 let mut read = HashSet::new();
                                 super::once::reads_deep(&stmts[*later], &mut read);
-                                read.contains(&total)
+                                // A loop that goes on with the total reads it too.
+                                let held = Body::new(vec![stmts[*later].clone()]);
+                                read.contains(&total) || held.defined_states().contains(&total)
                             })
                             .collect();
                         let converted =
@@ -630,17 +652,22 @@ mod tests {
             );
         }
         let again = "for k in 0..8:\n  w = load Y[k]\n  B[k] = w";
+        // A reader ahead of an update in place reads what came in, and stays ahead of it.
+        let updated = format!("{read}\nfor k in 0..8:\n  w = load B[k]\n  u = w + 1.0\n  B[k] = u");
+        assert_eq!(
+            body_text(&written_out(&body(&updated)).unwrap()).unwrap(),
+            updated
+        );
         let twice = format!("{store}\n{again}");
         assert_eq!(
             body_text(&written_out(&body(&twice)).unwrap()).unwrap(),
             twice
         );
-        // Each loads what the other stores: as written.
+        // Each loads what the other stores: the order written stands. No check tells that every cell of the two
+        // depends on itself, so the kernel is refused.
         let cycle = "for i in 0..8:\n  a = load A[i]\n  B[i] = a\nfor i in 0..8:\n  b = load B[i]\n  A[7 - i] = b";
-        assert_eq!(
-            body_text(&written_out(&body(cycle)).unwrap()).unwrap(),
-            cycle
-        );
+        assert_eq!(body_text(&stores_first(&body(cycle))).unwrap(), cycle);
+        assert!(written_out(&body(cycle)).is_err());
     }
 
     /// A loop of one trip is that trip, and a loop that folds over its one trip stays.
@@ -656,6 +683,16 @@ mod tests {
             body_text(&written_out(&body(folded)).unwrap()).unwrap(),
             folded
         );
+        // A loop of one trip that starts the fold of a loop inside it stays: gone, the loop around would start it.
+        let starts = "for i in 0..4:\n  for a in 0..1:\n    for k in 0..8 seed=false:\n      x = load X[i, k]\n      acc <- add(acc, x) over k\n  O[i] = acc";
+        assert_eq!(
+            body_text(&written_out(&body(starts)).unwrap()).unwrap(),
+            starts
+        );
+        // A total a later loop goes on with is not cut out rounded by the reader behind both.
+        let goes_on = "for k in 0..8:\n  x = load X[k]\n  acc <- add(acc, x) over k\nfor k in 0..8 seed=false:\n  z = load Y[k]\n  acc <- add(acc, z) over k\nf16 y = acc\nO[0] = y";
+        let out = body_text(&reductions_outlined(&body(goes_on)).unwrap()).unwrap();
+        assert!(out.contains("f16 y = acc\nO[0] = y"), "{out}");
     }
 
     /// A subroutine called twice at one place is written out once, and a chain of calls however long is expanded.

@@ -11,6 +11,7 @@
 //! nothing of what is no such test: a name with no range, which may be a float, a product of two coordinates, a
 //! quotient by a coordinate.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
@@ -18,6 +19,29 @@ use super::{Affine, Expr, Expression, LitType, SimplifyCtx};
 use crate::Name;
 use crate::elementwise::Operation;
 use crate::memo::Memo;
+
+/// How many steps one question may take: a step is one call of the Omega test or one constraint taken up by the
+/// search of the cases. Past it nothing is told of the test, as where a number outgrows the arithmetic, and never
+/// that it fails.
+///
+/// The number is a hundred times the most a question took in a run of the whole suite, among the tests that ended:
+/// 1,021 steps. The questions of the tests that did not end took over two million each, on the indices of a traced
+/// loop of steps written out step in step. The budget follows how a test is written, not what it computes: two
+/// spellings of one test may be told and not told.
+const BUDGET: u64 = 102_100;
+
+thread_local! {
+    /// The steps the question in hand has taken.
+    static STEPS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// One more step of the question in hand, or nothing where it is past its budget.
+fn step() -> Option<()> {
+    STEPS.with(|steps| {
+        steps.set(steps.get() + 1);
+        (steps.get() <= BUDGET).then_some(())
+    })
+}
 
 /// A sum of whole multiples of numbered unknowns, and a number.
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
@@ -349,6 +373,7 @@ impl Read<'_> {
 /// Whether whole numbers make `nought` each nought and `least` each at least nought: the Omega test. `fresh` is the
 /// next unknown to name. `None` where a number outgrows the arithmetic.
 fn feasible(mut nought: Vec<Sum>, mut least: Vec<Sum>, fresh: &mut usize) -> Option<bool> {
+    step()?;
     // A sum that is nought says what one of its unknowns is, which then stands for it everywhere. Where no unknown
     // is taken once, a new one stands for the sum less its remainders, and the multiples grow smaller.
     while let Some(sum) = nought.pop() {
@@ -523,6 +548,7 @@ fn satisfiable(formula: Formula, fresh: &mut usize) -> Option<bool> {
         fresh: &mut usize,
     ) -> Option<bool> {
         while let Some(formula) = pending.pop() {
+            step()?;
             match formula {
                 Formula::Holds(true) => {}
                 Formula::Holds(false) => return Some(false),
@@ -584,6 +610,7 @@ fn told(test: &Expression, failed: &[Expression], ctx: &SimplifyCtx) -> Told {
             unknowns: 0,
             held: Vec::new(),
         };
+        STEPS.set(0);
         let told = (|| {
             let mut whole = true;
             let mut given = Vec::new();
@@ -665,6 +692,7 @@ pub fn nowhere(nought: &[&Affine], least: &[&Affine]) -> bool {
         least.iter().map(&mut sum).collect(),
     );
     let mut fresh = met.len();
+    STEPS.set(0);
     feasible(nought, least, &mut fresh) == Some(false)
 }
 

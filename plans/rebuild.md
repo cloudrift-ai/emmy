@@ -403,26 +403,54 @@ and his word here was "let lean session decide when uncertain". None of these is
   kernel read back from its text is the kernel it was.
 
 - **A loop of one trip is written as that trip,** its statements where the loop stood at the first value of its
-  coordinate. A loop that folds over its coordinate stays, since the fold names it. This is a pick of this session,
-  not the owner's and not the proofs session's: the old form did it, the owner's "fewest loops" asks for it, and
-  without it a kernel that is one reduction under a loop of one trip is offered a cut of itself. Told to the proofs
-  session.
+  coordinate. A loop that folds over its coordinate stays, since the fold names it. A pick of this session,
+  **confirmed by the proofs session as its own** ("a right step: the same cells with the same terms"), with two
+  limits, both held: a loop with the mark of a window stays, and a range with a named size is never one trip.
+  Without it a kernel that is one reduction under a loop of one trip is offered a cut of itself.
 - **What only an outlined reduction read goes into its subroutine.** Left in the kernel, such a load made a kernel
   that is one reduction look like more than a copy of it, so the cut offered the kernel as a piece of itself and the
   CPU backend cut without end: 49 tests ran past their time on that.
 
 - **A nest that loads a buffer stands behind the nest that stores it.** The proofs session's word for the first
-  writer was "with every load behind its store checked". Built so far: the statements of the kernel itself are
-  placed, a store of a buffer ahead of what loads it, the order written kept where two statements read each
-  other's names, store one buffer, or wait on each other. **Not built: the check on the trips of a loop.** A loop
-  that loads a cell a later trip of it stores is left as written, and nothing refuses it; the fingerprint cannot
-  see it, since it reads by value whatever the order. Told to the proofs session.
+  writer was "with every load behind its store checked". The statements of the kernel itself are placed, a store of
+  a buffer ahead of what loads it, the order written kept where two statements read each other's names, store one
+  buffer, wait on each other, or where one updates in place a buffer the other loads.
+- **Every load behind its store, trip by trip: decided by the proofs session as its own, and built**
+  (`normalize/behind.rs`). Its words: the statement level is right, "the trip level IS owed, and there is a test
+  that needs no run"; where a turn of the loop does not mend it, "an error that names the kernel", not "compiled as
+  it came". For each load and each store of one buffer the decision procedure is asked whether they meet at one
+  cell with the store in the same step or a later trip of the loops they share. None for every pair: the kernel
+  stands. A store that follows in later trips alone: each shared loop is turned in turn and every pair asked
+  again. Else the kernel is an error that names the load and the store. **A cell that depends on itself is told
+  only of an update in place,** a store whose value reads a load of its own cell in the same step; a longer cycle
+  is refused, which is safe and refuses kernels the owner's wide rule reads. The loads inside a subroutine are not
+  read.
+- **What that check found: five decided cases, eight nodes of the form cases, are refused by name where they
+  passed.** Nests that wait on each other over the steps (`s[t + 1] = one[t] + s[t]` in one nest, `one[t] =
+  exp(s[t])` in the next). No cell depends on itself, and written as it came the first nest runs every step before
+  the other stores. They had one key and a body that does not compute what the key says. The mend is the two loops
+  as one, the loops step.
+- **A budget for the decision of a whole-number test: decided by the proofs session as its own,** "set it by a
+  count and not by taste": a hundred times the most steps any question of a test that ends takes. Measured over
+  the whole suite: 1,021 steps among the tests that end, so 102,100. Past it nothing is told of a test, and never
+  that it fails. It follows how a test is written, a known breach of "a refusal follows from what is computed".
+  **It does not end the forty tests:** their questions took over two million steps each, and there are thousands
+  of them, so with each cut at the budget the tests still run past their time. They end when the roll is built.
+- **A review of the night's code by a second reader found ten faults, all mended, each with a test.** The ones
+  that gave a wrong body: a loop of one trip that starts the fold of a loop inside it was taken away, and the loop
+  around then started the fold; a loop was turned though it folds, or holds an update in place beside another load
+  of that buffer; the store-order check took a value for a load of the cell because another value had its name;
+  a reduction was cut out rounded by a reader though a later loop goes on with its total; a choice kept its type
+  by its name, so two choices of one name were mixed. The ones that refused a right kernel: an update in place
+  with no loop around it, two nests that each need a turn, a state read at a place a size of the kernel moves.
 - **The host runner gives a value its own name where it would hide a buffer or is a word of C++:** a kernel keeps
   the names its values came with.
 - **Known, not mended: a traced loop of steps written out.** With no roll a chain of steps is written out step in
   step, and the index of a masked load grows to thousands of characters, on which the decision of a test does not
   end in minutes. About forty tests of the roll and of composed steps run past their time on it. The old form had
-  the roll ahead of it; the limit on tests in one part is held for the owner, so no number is picked here.
+  the roll ahead of it.
+- **The fold of a maximum in the run of a fingerprint** copied its operands at every trip: 84 seconds for a loop of
+  80,000, now a tenth of a second, with the same fingerprint.
 
 **Tests of the deleted rounds, removed from the crate:** a chain deeper than any number of rounds settles; a chain
 of literals settles at any length; a body whose statements wait on each other is refused (the owner's decision on a

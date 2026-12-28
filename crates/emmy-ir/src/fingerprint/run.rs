@@ -1095,14 +1095,27 @@ impl<'a> Run<'a> {
             _ => None,
         } {
             let signed = |value: Value| if least { value.negated() } else { value };
-            let (mut operands, ty, reads) = match env.get(&from) {
-                Some(Slot::Maximum(operands, ty, reads)) if !least => {
-                    (operands.clone(), *ty, *reads)
+            let folding = match env.get(&from) {
+                Some(Slot::Maximum(..)) => !least,
+                Some(Slot::Minimum(..)) => least,
+                _ => false,
+            };
+            let (mut operands, ty, reads) = match folding {
+                // The operands so far are taken, and not copied at every trip, where the fold goes on under its
+                // own name.
+                true => {
+                    let held = match from == accum.name {
+                        true => env.remove(&from),
+                        false => env.get(&from).cloned(),
+                    };
+                    match held {
+                        Some(
+                            Slot::Maximum(operands, ty, reads) | Slot::Minimum(operands, ty, reads),
+                        ) => (operands, ty, reads),
+                        _ => unreachable!("a maximum or a minimum is folding"),
+                    }
                 }
-                Some(Slot::Minimum(operands, ty, reads)) if least => {
-                    (operands.clone(), *ty, *reads)
-                }
-                _ => {
+                false => {
                     let held = self.read(env, &from)?;
                     let mut operands = Operands::default();
                     self.model.joined(&mut operands, &signed(held.value));

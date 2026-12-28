@@ -1,9 +1,10 @@
 //! The normal form of a Loop IR kernel, and the readings of a kernel that share its first steps.
 //!
-//! The normal form itself is not here: the rounds that rewrote a body until nothing changed are gone, and what
-//! replaces them is not written. A line of readers takes the kernel's meaning, each store with its cells and its value,
-//! to a description, and the body is written once from that. Each entry point the callers read keeps its name and
-//! answers `Error::NotBuilt`. The first readers of the line are here: the nests of the stores ([`nests_of_stores`]),
+//! The normal form is not finished: the rounds that rewrote a body until nothing changed are gone, and the writer
+//! that replaces them is built a step at a time. A line of readers takes the kernel's meaning, each store with its
+//! cells and its value, to a description, and the body is written once from that. Until it is, each entry point the
+//! callers read answers with the kernel as it came ([`plain`]), and what is not built answers `Error::NotBuilt`.
+//! The first readers of the line are here: the nests of the stores ([`nests_of_stores`]),
 //! the names of the values ([`names_of_values`]), the shared loops ([`loops_of_stores`]) and what a step does with its
 //! state ([`state_step`]).
 
@@ -60,8 +61,8 @@ pub fn inner_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> SimplifyCtx {
 }
 
 /// The normal form of `body`: the kernel as it came, written out ([`plain`]). Every plain value is computed where it
-/// is read and every expression simplified; a recurrence's call stays. No step of the writer is in it yet: nothing
-/// is turned, joined, shared or named.
+/// is read and every expression simplified; a recurrence's call stays. Of the writer only the steps that keep
+/// every cell and its value are in it: no loops are joined or shared, and no repeated value is named.
 pub fn normalize_body(body: &Body) -> Result<Body> {
     plain::written_out(body)
 }
@@ -145,6 +146,7 @@ pub(crate) fn with_bodies(stmt: &Arc<Statement>, bodies: Vec<Body>) -> Arc<State
     Statement::rebuild_bodies(stmt, bodies)
 }
 
+mod behind;
 pub mod canonical;
 #[cfg(test)]
 mod cases;

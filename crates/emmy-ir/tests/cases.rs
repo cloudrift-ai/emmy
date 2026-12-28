@@ -307,11 +307,14 @@ fn a_kernel_is_one_whatever_its_names_and_its_order() {
     // The bodies some order of whose statements is written to another text: the writer gives one text for every
     // order only as its steps are built, and `orders_not_one_form.txt` lists the bodies it does not yet.
     let two_texts = Mutex::new(Vec::new());
+    // The bodies that are refused, of which the list says nothing.
+    let unread = Mutex::new(HashSet::new());
     let work = || {
         while let Some((name, given, spellings)) = given.get(next.fetch_add(1, Ordering::Relaxed)) {
             let said = |what: &str, spelled: &str| {
                 let failure = format!("{name}: {what}:\n{given}and\n{spelled}");
                 failures.lock().unwrap().push(failure);
+                unread.lock().unwrap().insert(name.clone());
             };
             // Bound once each and ahead of what reads it, a name says which value a statement waits on.
             let first = distinct_names(&topological_sort(&body(given)).unwrap()).unwrap();
@@ -329,7 +332,13 @@ fn a_kernel_is_one_whatever_its_names_and_its_order() {
                     .map(|found| found.key)
                     .map_err(|refused| refused.to_string())
             };
-            let written = normalize_body(&first).unwrap();
+            let written = match normalize_body(&first) {
+                Ok(written) => written,
+                Err(refused) => {
+                    said(&refused.to_string(), "");
+                    continue;
+                }
+            };
             match (own(&first), own(&written)) {
                 (Ok(given), Ok(kept)) if given == kept => {}
                 (Ok(_), Ok(_)) => said("written, it stores another value", &text(&written)),
@@ -378,8 +387,9 @@ fn a_kernel_is_one_whatever_its_names_and_its_order() {
             ));
         }
     }
+    let unread = unread.into_inner().unwrap();
     for name in listed {
-        if !two_texts.iter().any(|found| found == name) {
+        if !two_texts.iter().any(|found| found == name) && !unread.contains(name) {
             failures.push(format!(
                 "{name}: every order of it is one text: take it off the list"
             ));

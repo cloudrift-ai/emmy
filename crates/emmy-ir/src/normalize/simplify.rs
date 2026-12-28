@@ -31,62 +31,71 @@ pub fn simplify_body(body: &Body) -> Result<Body> {
 ///
 /// A choice holds the type its branches give it together. One that lost a branch of a wider type would hold a
 /// narrower type, and what reads it would be computed at that: so it is read through a value of the type it had.
+/// The two bodies are read side by side, since simplifying gives one statement for each.
 fn types_kept(before: &Body, after: Body) -> Body {
-    fn choices(body: &Body) -> HashMap<Name, usize> {
-        let branches = body
-            .iter_stmts()
-            .into_iter()
-            .filter_map(|stmt| match &*stmt {
-                Statement::Select(choice) => Some((choice.name, choice.branches.len())),
-                _ => None,
-            });
-        branches.collect()
+    type Types = HashMap<Name, DType>;
+    fn held(choice: &Select, types: &Types) -> Option<DType> {
+        let of: Option<Vec<DType>> = (choice.branches.iter())
+            .map(|branch| types.get(&branch.value).copied())
+            .collect();
+        of.filter(|of| !of.is_empty())
+            .map(|of| crate::dtype::promote(Some(Operation::Where), &of))
     }
-    fn widened(body: &Body, narrowed: &HashMap<Name, DType>) -> Body {
-        let mut stmts = Vec::new();
-        for stmt in body.stmts() {
-            match &**stmt {
-                Statement::Select(choice) if narrowed.contains_key(&choice.name) => {
-                    let narrow = Name::from(format!("{}__n", choice.name).as_str());
+    fn side_by_side(before: &Body, after: &Body, was: &Types, is: &Types) -> Body {
+        if after.ptr_eq(before) || before.len() != after.len() {
+            return after.clone();
+        }
+        let mut stmts = Vec::with_capacity(after.len());
+        for (given, stmt) in before.stmts().iter().zip(after.stmts()) {
+            match (&**given, &**stmt) {
+                (Statement::Select(whole), Statement::Select(left))
+                    if left.branches.len() < whole.branches.len()
+                        && held(whole, was).is_some()
+                        && held(left, is).is_some()
+                        && held(whole, was) != held(left, is) =>
+                {
+                    let narrow = Name::from(format!("{}__n", left.name).as_str());
                     stmts.push(Arc::new(Statement::Select(Select {
                         name: narrow,
-                        branches: choice.branches.clone(),
+                        branches: left.branches.clone(),
                     })));
                     stmts.push(Arc::new(Statement::Assign(Assign {
-                        name: choice.name,
+                        name: left.name,
                         value: Expression::var(narrow.as_str()),
-                        dtype: narrowed.get(&choice.name).copied(),
+                        dtype: held(whole, was),
                     })));
                 }
                 _ => {
-                    let nested = stmt.nested();
-                    stmts.push(match nested.is_empty() {
+                    let (given, nested) = (given.nested(), stmt.nested());
+                    stmts.push(match nested.is_empty() || given.len() != nested.len() {
                         true => stmt.clone(),
-                        false => with_bodies(
-                            stmt,
-                            nested.iter().map(|body| widened(body, narrowed)).collect(),
-                        ),
+                        false => {
+                            let inner = given.iter().zip(&nested);
+                            let inner =
+                                inner.map(|(given, inner)| side_by_side(given, inner, was, is));
+                            with_bodies(stmt, inner.collect())
+                        }
                     });
                 }
             }
         }
-        body.rebuilt(stmts)
+        after.rebuilt(stmts)
     }
-    let is = choices(&after);
-    if is == choices(before) {
+    fn lost(before: &Body, after: &Body) -> bool {
+        let count = |body: &Body| -> usize {
+            (body.iter_stmts().iter())
+                .map(|stmt| match &**stmt {
+                    Statement::Select(choice) => choice.branches.len(),
+                    _ => 0,
+                })
+                .sum()
+        };
+        count(after) < count(before)
+    }
+    if after.ptr_eq(before) || !lost(before, &after) {
         return after;
     }
-    let (was_typed, is_typed) = (value_types(before), value_types(&after));
-    let narrowed: HashMap<Name, DType> = (is.keys())
-        .filter_map(|name| {
-            let was = was_typed.get(name)?;
-            (is_typed.get(name)? != was).then_some((*name, *was))
-        })
-        .collect();
-    match narrowed.is_empty() {
-        true => after,
-        false => widened(&after, &narrowed),
-    }
+    side_by_side(before, &after, &value_types(before), &value_types(&after))
 }
 
 /// The constant `name` that holds the literal `value` at `dtype`: a float where the type is one, and the whole part of a
@@ -266,5 +275,30 @@ pub(crate) fn decided(s: &Select, ctx: &SimplifyCtx) -> Select {
     Select {
         name: s.name,
         branches: kept.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::{body_text, parse_body};
+
+    /// A choice that loses its wider branch is read at the type it had, and another choice of the same name is
+    /// left as it is.
+    #[test]
+    fn a_choice_keeps_the_type_its_branches_gave_it() {
+        let lost = "u8 x = load U[0]\ni32 n = load N[0]\nc = select:\n  x when 0 < 1\n  n when true\nv = c * x\nP[0] = v";
+        let kept = body_text(&simplify_body(&parse_body(lost).unwrap()).unwrap()).unwrap();
+        assert!(
+            kept.contains("c__n = select:\n  x when true\ni32 c = c__n"),
+            "{kept}"
+        );
+        let two = "for i in 0..4:\n  u8 x = load U[i]\n  i32 n = load N[i]\n  c = select:\n    x when 0 < 1\n    n when true\n  v = c * x\n  P[i] = v\nfor j in 0..4:\n  f32 a = load A[j]\n  f32 b = load B[j]\n  c = select:\n    a when j < 2\n    b when true\n  Q[j] = c";
+        let kept = body_text(&simplify_body(&parse_body(two).unwrap()).unwrap()).unwrap();
+        assert_eq!(kept.matches("c__n").count(), 2, "{kept}");
+        assert!(
+            kept.contains("  c = select:\n    a when j < 2\n    b when true"),
+            "{kept}"
+        );
     }
 }
