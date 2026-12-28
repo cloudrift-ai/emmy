@@ -166,12 +166,15 @@ pub(crate) fn renamed(text: &str, names: &HashSet<Name>) -> (String, Vec<String>
         // An operation stands ahead of its operands, and only the name of a subroutine does so too.
         let is_name =
             quoted || (names.contains(&Name::new(&raw)) && (next != Some('(') || before == "sub"));
+        // The subroutine a call or a seed names: its buffers follow it.
+        let a_callee = before == "call" || before == "seed";
         if !is_name {
+            // A subroutine under the name of its content keeps that name.
+            callee = a_callee;
             before = raw.clone();
             out.push_str(&raw);
             continue;
         }
-        let a_callee = before == "call";
         let (table, letter) = match (binding || indexed) && !a_callee {
             true => (&mut buffers, 'b'),
             false => (&mut values, 'n'),
@@ -195,6 +198,24 @@ pub(crate) fn renamed(text: &str, names: &HashSet<Name>) -> (String, Vec<String>
 mod tests {
     use super::*;
     use crate::text::parse_body;
+
+    #[test]
+    fn the_buffers_a_call_or_a_seed_binds_are_buffers() {
+        // Bound to a subroutine that keeps its name, a buffer is the buffer the body loads, and no value.
+        let names: HashSet<Name> = ["W", "U", "w", "v", "i"].map(Name::new).into();
+        let of = |seed: &str| {
+            let text = format!(
+                "sub s(i in 0..8) -> v seed s_0a[{seed}]:\n  w = load W[i]\n  v = call s_0b[U, W](i)"
+            );
+            renamed(&text, &names).0
+        };
+        assert_ne!(of("W"), of("U"));
+        assert!(
+            of("U").contains("seed s_0a[b0]") && of("U").contains("call s_0b[b0, b1]"),
+            "{}",
+            of("U")
+        );
+    }
 
     fn of(text: &str) -> Identified {
         canonicalize_identity(&parse_body(text).unwrap(), false, None).unwrap()

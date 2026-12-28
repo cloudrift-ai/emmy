@@ -145,9 +145,12 @@ pub(super) fn expand_calls(body: &Body) -> Result<Body> {
     Expansion { taken, count: 0 }.scope(body, &HashMap::new(), &HashMap::new())
 }
 
-/// `body` with every plain value computed where it is read, and its expressions simplified.
+/// `body` with every plain value computed where it is read, and its expressions simplified. A subroutine that
+/// stays, a recurrence and what its steps and its start read, is named by its content: one object for one content,
+/// so a kernel read back from its text is the kernel it was.
 pub(super) fn written_out(body: &Body) -> Result<Body> {
-    simplify_body(&expand_calls(body)?)
+    let out = simplify_body(&expand_calls(body)?)?;
+    out.map_reached(&mut |kept| super::subroutines::canonical_subroutine(&kept))
 }
 
 /// A store with the loops around it and the statements ahead of it at each level.

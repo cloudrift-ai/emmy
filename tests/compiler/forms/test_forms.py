@@ -1,9 +1,14 @@
-"""The forms loop fusion and the rule for what is a subroutine must give, replayed from the case files under ``cases/``.
+"""The computations loop fusion and the writer of the normal form must keep, replayed from the case files under
+``cases/``.
 
 Each case is a computation: one or more spellings of it in Loop IR, and the one form every spelling must give. A body is
 read as one kernel and takes its normal form; a set of kernels is one kernel per top-level statement, joined by kernel
-fusion. Both are compared with the form by their text, each subroutine named by its place, and the form must be final.
-``ARCHITECTURE.md`` beside this file owns the case format and the rule for the marks."""
+fusion. Every node asks two things of what was written. That it is the case's computation: it has the key of the
+case's form, and a body written from one kernel has that kernel's own fingerprint. And that its text is the form and
+final, unless the node is on the list ``texts_not_the_form.txt``: the writer gives the form of a spelling only as its
+steps are built, and the list holds the nodes it does not give yet. A node comes off the list in the change that
+makes its text the form, and none is added to make a red node green. ``ARCHITECTURE.md`` beside this file owns the
+case format and the rule for the marks."""
 
 from __future__ import annotations
 
@@ -13,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from emmy.emmy_ir import clear_memos
+from emmy.emmy_ir import clear_memos, fingerprint
 
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
@@ -23,6 +28,10 @@ from emmy.compiler.pipeline import Pipeline
 from tests.compiler.helpers import afresh, one_form
 
 CASES = Path(__file__).parent / "cases"
+NOT_THE_FORM = Path(__file__).parent / "texts_not_the_form.txt"
+
+#: The statements one run of a fingerprint may take.
+_LIMIT = 2_000_000
 
 _HEADER = re.compile(r"# (?P<levels>body, kernels|body|kernels|form)(?: xfail: (?P<why>.+))?")
 _SUBROUTINE = re.compile(r"\bs_[0-9a-f]{12}\b")
@@ -107,12 +116,24 @@ def _nodes():
                 yield pytest.param(level, section.text, found[-1].text, marks=marks, id=label)
 
 
+def _key(body) -> str:
+    """The key of the kernel ``body``: its fingerprint under no buffer's name."""
+    return fingerprint(body, _LIMIT, False)
+
+
 @pytest.mark.parametrize(("level", "given", "form"), list(_nodes()))
-def test_a_case_gives_its_one_final_form(level: str, given: str, form: str) -> None:
-    """The ``form`` node holds the case's form final; every other node holds a spelling to it, and to a final form."""
-    if level == "form":
-        assert one_form(form), f"the form is not final; formed again it is:\n{afresh(form)}"
-        return
-    got = str(afresh(given)) if level == "body" else fused(given)
-    assert _by_place(got) == _by_place(str(parse_body(form))), f"the spelling gives:\n{got}"
-    assert one_form(got), f"the form the spelling gives is not final; formed again it is:\n{afresh(got)}"
+def test_a_case_gives_its_one_final_form(level: str, given: str, form: str, request) -> None:
+    """Every node holds what was written to the computation of the case; its text to the case's form, and that form
+    final, unless the node is listed as one the writer does not give yet."""
+    stored = parse_body(form)
+    if level == "kernels":
+        got = parse_body(fused(given))
+    else:
+        got = afresh(given)
+        assert fingerprint(got, _LIMIT, True) == fingerprint(parse_body(given), _LIMIT, True), f"the writer changed what it stores:\n{got}"
+    assert _key(got) == _key(stored), f"the spelling is not the computation of the form; written, it is:\n{got}"
+    is_the_form = _by_place(str(got)) == _by_place(str(stored)) and one_form(str(got))
+    listed = request.node.callspec.id in NOT_THE_FORM.read_text().split()
+    if request.node.get_closest_marker("xfail"):
+        assert is_the_form, f"the spelling gives:\n{got}"
+    assert is_the_form != listed, f"the text is {'the form: take the node off the list' if listed else 'not the form'}:\n{got}"

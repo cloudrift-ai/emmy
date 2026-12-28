@@ -521,9 +521,10 @@ pub fn canonicalize_expressions(_body: &Body, _axes: &[Name], _conditions: bool)
     not_built("the one spelling of a kernel's expressions")
 }
 
-/// `body` with every binding under a name of its own, the names as they stand wherever they already are.
-pub fn distinct_names(_body: &Body) -> Result<Body> {
-    not_built("a body with every binding under a name of its own")
+/// `body` with every plain value under a name of its own, the names as they stand wherever they already are
+/// ([`super::once::fresh_names`]).
+pub fn distinct_names(body: &Body) -> Result<Body> {
+    Ok(super::once::fresh_names(body).0)
 }
 
 #[cfg(test)]

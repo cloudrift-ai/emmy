@@ -365,8 +365,56 @@ missing: 4,035 tests failed of about 17,000 collected, where 266 failed before t
 mended since), about 730 a form's text, 342 a golden list, 59 strict evidence. The run after it was cut short by
 test workers that ran past their time and took the run down; two causes of that are mended.
 
-**To be decided by the proofs session, asked:** whether the tests that hold one text for every spelling ask for one
-key and a right value instead; and what becomes of the crate's tests of steps that are gone or not built.
+**Decided by the proofs session, as its own.** The owner's word to it that night was "Make simple decisions for me",
+and his word here was "let lean session decide when uncertain". None of these is his own decision; he can undo any.
+
+- **The first writer is the body as it came,** with every load behind its store checked.
+- **The replay of the form cases asks one key, and each written body's own fingerprint,** with the texts on a
+  checked-in list that may only shrink.
+- **Tests of the deleted rounds go; tests of planned steps stay red and are listed** (below).
+- **The cells a fingerprint keeps: corners for a store, trips for a sum** (#1799). The corners of the set of cells a
+  kernel stores in a buffer, with the cells one step from a corner; all stores of one buffer taken together, not
+  fused. A range with a `min` can have a corner where no loop ends: solved, or the kernel is refused. A sum keeps
+  the first two and last two trips of its loop. On a box both samples are the same cells. Not built.
+- **The sizes a run picks:** the list of #1788 as it stands; its 16 runs are advice, to be timed. Not built.
+- **A minimum and its two writings:** the fewer minus signs, and where both have as many, the maximum.
+- **A refusal follows from what is computed, never from how it is written.** A known breach in the runner: a run
+  past its limit follows the trips a spelling writes. It goes when the kept cells are in.
+
+**Built to those decisions, and what the runs say.**
+
+- The form cases (`tests/compiler/forms/test_forms.py`, 789 nodes) ask of each written body the key of the case's
+  form and, written from one kernel, that kernel's own fingerprint. The text is held by a list,
+  `texts_not_the_form.txt`: 662 nodes whose text is not the form yet. 747 nodes pass, 4 are marked as before, and 38
+  are red: 35 the fingerprint is not told (a named size or a name nothing binds 16, a window 6, a cell stored twice
+  5, a run past its limit 4, a literal bf16 does not hold 3, a spelled infinity 1), 2 where the fingerprint tells
+  the spelling from the form (an index loaded with no type taken as a float, `sigmoid(0.0)` as `0.5`), 1 a region
+  fusion cannot join.
+- The crate's replay asks the same. Every body the fingerprint reads keeps its key under every order of its
+  statements and every renaming, and is written to a body that stores the same. `orders_not_one_form.txt` lists the
+  292 bodies some order of which is written to another text. About 70 bodies are refused by the fingerprint and
+  stay red. The identity cases are told by the key: none goes against the file, 7 are refused.
+- **Two faults the check found, both mended.** The simplifier dropped the wider branch of a choice it had decided,
+  and what read the choice was then computed at the narrower type: the choice is now read through a value of the
+  type it had. And two recurrences of one step seeded from two buffers were named as one subroutine, because the
+  buffers a seed binds were read as values where a subroutine is named by its content: a call's and a seed's
+  buffers are read as buffers.
+- A subroutine that stays, a recurrence with what its step and its start read, is named by its content, so a
+  kernel read back from its text is the kernel it was.
+
+**Tests of the deleted rounds, removed from the crate:** a chain deeper than any number of rounds settles; a chain
+of literals settles at any length; a body whose statements wait on each other is refused (the owner's decision on a
+name bound twice reads such a body in the written order).
+
+**Tests of planned steps, red and listed.** In the crate: the comparison of a body's values (the walk); the names
+of a tree combine; values a number apart named over one coordinate more (the roll); two readers of nests off the
+cells; a loop read as the nest of its digits and a store at the digits of one loop (digits); the cut's reading of a
+reduction rounded by its one reader; a chain of subroutines each read at two cells (the roll). In the replay: the
+one spelling of a test (the expression rows), and the bodies the fingerprint refuses in the identity cases and the
+order test.
+
+Held by it for the owner: the number of a limit on tests in one part; the start of a maximum, which moves the
+compiler's table, the form cases and the proofs in one step; whether the proofs on an index as a number are kept.
 
 ## Counted on the real kernels: the stored bodies of the RTX 5090 golden
 

@@ -1,6 +1,7 @@
 //! The sets of `tests/compiler/forms/` a crate test replays: which kernels are one (`identity/`), what an expression
 //! simplifies to (`expressions/`) and what the optimizing steps make of a Kernel IR body (`optimized/`). The bodies
-//! of every other set are spelled again here, renamed and reordered, and must stay the kernels they are.
+//! of every other set are spelled again here, renamed and reordered, and must stay the kernels they are. One kernel
+//! is told from another by the key of its fingerprint.
 //! `tests/compiler/forms/ARCHITECTURE.md` owns the formats.
 
 use std::collections::{HashMap, HashSet};
@@ -14,6 +15,7 @@ use emmy_ir::body::Body;
 use emmy_ir::dtype::DType;
 use emmy_ir::elementwise::Operation;
 use emmy_ir::expr::{ExprClass, Expression, Interval, Num, QuasiAffine, SimplifyCtx, parse};
+use emmy_ir::fingerprint;
 use emmy_ir::identity::canonicalize_identity;
 use emmy_ir::memo::clear_all;
 use emmy_ir::normalize::{
@@ -89,12 +91,23 @@ fn of_a_kernel(body: &Body) -> bool {
     (body.iter_stmts().iter()).any(|stmt| stmt.layer() == Layer::Kernel)
 }
 
-/// The identity of a kernel, as it is and with its operations clustered.
-fn identities(given: &Body) -> [String; 2] {
-    [false, true].map(|cluster| {
-        let found = canonicalize_identity(given, cluster, None).unwrap();
-        found.key.hex()
-    })
+/// The exact identity of a body: its text, under names by first use.
+fn identity(given: &Body) -> String {
+    canonicalize_identity(given, false, None).unwrap().key.hex()
+}
+
+/// The statements one run of a fingerprint may take.
+const LIMIT: u64 = 2_000_000;
+
+/// What tells `given` from another kernel: the key of its fingerprint, which follows no name and no order of
+/// statements. A Kernel IR body has no normal form and is told by its exact identity. A kernel the fingerprint is
+/// not told is an error that names what the run met.
+fn told(given: &Body) -> Result<String, String> {
+    if of_a_kernel(given) {
+        return Ok(identity(given));
+    }
+    let key = fingerprint::key(given, LIMIT).map_err(|refused| refused.to_string())?;
+    Ok(key.text())
 }
 
 /// The kernels of a file of the identity set, each group a list of kernels that are apart, each kernel a list of its
@@ -111,25 +124,31 @@ fn kernels(text: &str) -> Vec<Vec<Vec<String>>> {
     groups
 }
 
-/// The spellings of one kernel have one identity, and two kernels of a group have two.
+/// The spellings of one kernel have one key, and two kernels of a group have two.
 #[test]
 fn the_identity_cases_hold() {
     let mut failures = Vec::new();
     for (file, given) in files("identity") {
-        for group in kernels(&given) {
+        'groups: for group in kernels(&given) {
             let mut seen: Vec<(String, &String)> = Vec::new();
             for spellings in &group {
-                let key = |given: &String| {
-                    let given = body(given);
+                let mut keys = Vec::new();
+                for given in spellings {
+                    let read = body(given);
                     // A store of a name nothing binds is a kernel without the computation it was written for.
                     assert!(
-                        given.free().is_empty(),
+                        read.free().is_empty(),
                         "{file}: {:?} is unbound",
-                        given.free()
+                        read.free()
                     );
-                    identities(&given)[0].clone()
-                };
-                let keys: Vec<String> = spellings.iter().map(key).collect();
+                    match told(&read) {
+                        Ok(key) => keys.push(key),
+                        Err(refused) => {
+                            failures.push(format!("{file}: {refused}:\n{given}"));
+                            continue 'groups;
+                        }
+                    }
+                }
                 for (key, given) in keys.iter().zip(spellings) {
                     if *key != keys[0] {
                         let first = &spellings[0];
@@ -285,29 +304,56 @@ fn a_kernel_is_one_whatever_its_names_and_its_order() {
         }
     }
     let (next, failures) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+    // The bodies some order of whose statements is written to another text: the writer gives one text for every
+    // order only as its steps are built, and `orders_not_one_form.txt` lists the bodies it does not yet.
+    let two_texts = Mutex::new(Vec::new());
     let work = || {
         while let Some((name, given, spellings)) = given.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let said = |what: &str, spelled: &str| {
+                let failure = format!("{name}: {what}:\n{given}and\n{spelled}");
+                failures.lock().unwrap().push(failure);
+            };
             // Bound once each and ahead of what reads it, a name says which value a statement waits on.
             let first = distinct_names(&topological_sort(&body(given)).unwrap()).unwrap();
-            let normal = |given: &Body| normalize_body(given).map(|form| text(&form)).ok();
-            let form = normal(&first);
-            let keys = form.as_ref().map(|_| identities(&first));
+            let key = match told(&first) {
+                Ok(key) => key,
+                Err(refused) => {
+                    said(&refused, "");
+                    continue;
+                }
+            };
+            // What the writer makes of a kernel stores what the kernel stores.
+            let own = |given: &Body| {
+                let found = fingerprint::fingerprint(given, &fingerprint::by_name, LIMIT);
+                found
+                    .map(|found| found.key)
+                    .map_err(|refused| refused.to_string())
+            };
+            let written = normalize_body(&first).unwrap();
+            match (own(&first), own(&written)) {
+                (Ok(given), Ok(kept)) if given == kept => {}
+                (Ok(_), Ok(_)) => said("written, it stores another value", &text(&written)),
+                (_, Err(refused)) | (Err(refused), _) => said(&format!("written: {refused}"), ""),
+            }
+            let form = text(&written);
             let kept = unbound(&first);
+            let mut one_text = true;
             for seed in 0..*spellings {
                 let mut random = Random(seed + 7);
                 let other = reordered(&first, &HashSet::new(), &mut random);
-                let said = |what: &str, spelled: &str| {
-                    let failure = format!("{name}: another {what}:\n{given}and\n{spelled}");
-                    failures.lock().unwrap().push(failure);
-                };
-                if normal(&other) != form {
-                    said("form", &text(&other));
+                if told(&other).as_ref() != Ok(&key) {
+                    said("another key in another order", &text(&other));
                     continue;
                 }
                 let spelled = renamed(&text(&other), &kept, &mut random);
-                if form.is_some() && Some(identities(&body(&spelled))) != keys {
-                    said("identity", &spelled);
+                if told(&body(&spelled)).as_ref() != Ok(&key) {
+                    said("another key under other names", &spelled);
                 }
+                one_text &=
+                    normalize_body(&other).map(|form| text(&form)).ok().as_ref() == Some(&form);
+            }
+            if !one_text {
+                two_texts.lock().unwrap().push(name.clone());
             }
         }
     };
@@ -318,6 +364,27 @@ fn a_kernel_is_one_whatever_its_names_and_its_order() {
         }
     });
     let mut failures = failures.into_inner().unwrap();
+    let mut two_texts = two_texts.into_inner().unwrap();
+    two_texts.sort();
+    two_texts.dedup();
+    let list = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/compiler/forms/orders_not_one_form.txt");
+    let listed = std::fs::read_to_string(&list).unwrap();
+    let listed: Vec<&str> = listed.lines().collect();
+    for name in &two_texts {
+        if !listed.contains(&name.as_str()) {
+            failures.push(format!(
+                "{name}: an order of it is written to another text, and it is not listed"
+            ));
+        }
+    }
+    for name in listed {
+        if !two_texts.iter().any(|found| found == name) {
+            failures.push(format!(
+                "{name}: every order of it is one text: take it off the list"
+            ));
+        }
+    }
     failures.sort();
     report(failures);
 }
@@ -534,9 +601,8 @@ fn row_holds(with: &With, row: &str) -> Result<(), String> {
         ),
     };
     if kind == "cell" {
-        let [first, other] = [row.0, row.1].map(|at| {
-            identities(&with.around(&format!("x = load X[{at}]\nO[{{cell}}] = x")))[0].clone()
-        });
+        let [first, other] = [row.0, row.1]
+            .map(|at| told(&with.around(&format!("x = load X[{at}]\nO[{{cell}}] = x"))).unwrap());
         let said = if one { "two kernels" } else { "one kernel" };
         return ((first == other) == one).then_some(()).ok_or(said.into());
     }

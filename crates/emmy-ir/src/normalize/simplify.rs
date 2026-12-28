@@ -1,5 +1,6 @@
 //! Expression simplification over a body, each expression under the ranges of the axes in scope.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::{inner_ctx, launch_ctx, with_bodies};
@@ -10,6 +11,7 @@ use crate::expr::{
     ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx, presburger,
 };
 use crate::statement::*;
+use crate::types::value_types;
 use crate::{Name, Result};
 
 // --- expression simplification ----------------------------------------------------------------------------
@@ -22,7 +24,69 @@ pub fn simplify_body(body: &Body) -> Result<Body> {
         .iter()
         .map(|s| simplify_stmt(s, &ctx))
         .collect();
-    Ok(body.rebuilt(stmts?))
+    Ok(types_kept(body, body.rebuilt(stmts?)))
+}
+
+/// `after`, the simplified `before`, with each choice at the type it had.
+///
+/// A choice holds the type its branches give it together. One that lost a branch of a wider type would hold a
+/// narrower type, and what reads it would be computed at that: so it is read through a value of the type it had.
+fn types_kept(before: &Body, after: Body) -> Body {
+    fn choices(body: &Body) -> HashMap<Name, usize> {
+        let branches = body
+            .iter_stmts()
+            .into_iter()
+            .filter_map(|stmt| match &*stmt {
+                Statement::Select(choice) => Some((choice.name, choice.branches.len())),
+                _ => None,
+            });
+        branches.collect()
+    }
+    fn widened(body: &Body, narrowed: &HashMap<Name, DType>) -> Body {
+        let mut stmts = Vec::new();
+        for stmt in body.stmts() {
+            match &**stmt {
+                Statement::Select(choice) if narrowed.contains_key(&choice.name) => {
+                    let narrow = Name::from(format!("{}__n", choice.name).as_str());
+                    stmts.push(Arc::new(Statement::Select(Select {
+                        name: narrow,
+                        branches: choice.branches.clone(),
+                    })));
+                    stmts.push(Arc::new(Statement::Assign(Assign {
+                        name: choice.name,
+                        value: Expression::var(narrow.as_str()),
+                        dtype: narrowed.get(&choice.name).copied(),
+                    })));
+                }
+                _ => {
+                    let nested = stmt.nested();
+                    stmts.push(match nested.is_empty() {
+                        true => stmt.clone(),
+                        false => with_bodies(
+                            stmt,
+                            nested.iter().map(|body| widened(body, narrowed)).collect(),
+                        ),
+                    });
+                }
+            }
+        }
+        body.rebuilt(stmts)
+    }
+    let is = choices(&after);
+    if is == choices(before) {
+        return after;
+    }
+    let (was_typed, is_typed) = (value_types(before), value_types(&after));
+    let narrowed: HashMap<Name, DType> = (is.keys())
+        .filter_map(|name| {
+            let was = was_typed.get(name)?;
+            (is_typed.get(name)? != was).then_some((*name, *was))
+        })
+        .collect();
+    match narrowed.is_empty() {
+        true => after,
+        false => widened(&after, &narrowed),
+    }
 }
 
 /// The constant `name` that holds the literal `value` at `dtype`: a float where the type is one, and the whole part of a
