@@ -1118,7 +1118,7 @@ impl<'a> Run<'a> {
             trip += 1;
         }
         if skipped {
-            self.folded_in_part(l, env);
+            self.folded_in_part(l, last - first, env);
         }
         scope.closed(env);
         match around {
@@ -1128,9 +1128,11 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    /// Marks what the loop `l` folded as a fold of its kept trips: no value of the terms it took, so a sum over
-    /// eight trips is not the sum of four terms written out.
-    fn folded_in_part(&mut self, l: &Loop, env: &mut Env) {
+    /// Marks what the loop `l` folded as a fold of the kept trips of `trips`: no value of the terms it took, so a
+    /// sum over eight trips is not the sum of four terms written out. The count of trips is in the mark, since the
+    /// terms taken do not always tell it: a term that does not read the trip, or reads it through a quotient or a
+    /// clamp, is the same at the ends of two ranges.
+    fn folded_in_part(&mut self, l: &Loop, trips: i64, env: &mut Env) {
         let axis = l.axis.name;
         let mut names: Vec<Name> = Vec::new();
         for stmt in l.body.iter_stmts() {
@@ -1152,7 +1154,8 @@ impl<'a> Run<'a> {
                 }
                 None => continue,
             };
-            let marked = self.model.applied(Code::of("kept trips"), &[value]);
+            let marked =
+                (self.model).applied(Code::of("kept trips"), &[value, Value::whole(trips)]);
             let typed = Typed {
                 reads,
                 ..Typed::of(marked, ty)

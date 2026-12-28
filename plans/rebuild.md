@@ -760,9 +760,25 @@ sample.
 kept cells of a kernel too long: median under 0.01 s, worst 3.6 s; its key: median 0.02 s, 95th percentile 4.6 s,
 worst 37 s.
 
-**Next, in the owner's order:** a number for a named size (324 kernels), then the walk. Of the kept cells: the
-corners of several stores together and of an index that is a sum of loops (181 and the halves), and a cell on
-demand.
+**The proofs session's answers, its own under the owner's word:**
+
+- *The seven pairs are a wrong join, and it comes first.* For f16 buffers the run joins two kernels that round
+  differently. The run is to be given the declared type of every buffer and the type of every value, so a
+  rounding the body does not write is in the hash where the buffer's type makes one. Then the pairs split where
+  the buffers are f16 and stay joined where they are f32. No fingerprint of the kept cells names anything before.
+- *Kept cells only past the limit: accepted for now, refused as the end.* A fingerprint that depends on whether
+  the full run ends follows how the kernel is written and how fast the machine is. Listed as a breach. Kept cells
+  always, once they read everything the full run reads.
+- *The fold's mark holds the count of trips.* One mark alone joined a sum of a term that does not read the trip
+  over 8 and over 100 trips, `X[t / 4]` over 99 and 100, and `X[min(t, 5)]` over 50 and 100. Mended, with the
+  three pairs as a test. The number and not the text of the range: a sum in two halves is a lost match.
+- *The named size next,* then the second stage of the kept cells: the corners of several stores of one buffer
+  together (`corners_of_parts`), a cell on demand, an index that is a sum of loops.
+- *The pass over a table of ops is new code,* not a mending of the simplifier, which is local rules from the
+  leaves up. Planned after the named size, from `opset/for-the-normalizer.md`.
+
+**Order from here:** buffer types into the run; a number for a named size (324 kernels); the second stage of the
+kept cells (181 and the halves); the pass over ops; the walk.
 
 ## Counted on the real kernels: the stored bodies of the RTX 5090 golden
 

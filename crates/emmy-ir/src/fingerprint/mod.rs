@@ -338,6 +338,19 @@ mod tests {
         // The order of the trips of a sum is no part of it.
         let turned = folded.replace("X[i, k]", "X[i, 7 - k]");
         assert_eq!(found, kept(&turned).unwrap());
+        // The count of trips is told where the terms taken do not tell it: a term that does not read the trip, one
+        // that reads it through a quotient, and one that reads it through a clamp.
+        for (term, fewer, more) in [
+            ("X[i, 0]", "0..8", "0..100"),
+            ("X[i, k / 4]", "0..99", "0..100"),
+            ("X[i, min(k, 5)]", "0..50", "0..100"),
+        ] {
+            let of = |range: &str| {
+                let text = folded.replace("X[i, k]", term).replace("0..8", range);
+                kept(&text).unwrap().key
+            };
+            assert_ne!(of(fewer), of(more), "{term}");
+        }
     }
 
     /// What the kept cells are not told for is refused by name, and never sampled another way.
