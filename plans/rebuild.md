@@ -210,6 +210,32 @@ store's term is found and nothing depends on itself). Two have a cell that depen
 `sum_beside_one_that_reads_the_state` (at step 0 each cell of the state reads the whole first row, itself included)
 and `read_in_a_loop_that_stores_its_buffer`, which also stores one cell on every trip.
 
+## Relayed after his confirmation, and waiting for his word here
+
+From the proofs session, 2026-12-27, each as his words to it. None is built to.
+
+- **A minimum: "Yes"** to "Do you take the minimum as the maximum through a minus?" So `min(x, y) = -max(-x, -y)`,
+  no operation of its own. Open on the written side: one value then has two writings.
+- **What a maximum over a loop starts from:** the neutral element clamped into the finite range of the
+  accumulator's type, about `-3.4e38` at f32 and `-65504` at f16, in place of `-1e30` ("Yes, send it that way"). A
+  conversion keeps an infinity. It changes what the compiler writes, the form cases that hold `maximum(-1e30, x)`
+  apart from `x`, and the identity of every kernel with a maximum over a loop.
+- **A named size:** a run picks a number for each, by where the size stands and never by its name, well above the
+  literals of the kernel, two sizes two numbers; a few runs make the fingerprint ("Yes, send it").
+- **Whole numbers have no laws: they are computed.** A loaded whole number has its number in the run, quotients and
+  remainders are taken on numbers in the width of their type, and a load at a computed index is a load of that cell
+  ("Yes, send it"). It costs collisions, never splits.
+- **By value, the method, argued and with Lean to prove:** no order and no passes. One pass over the indices of the
+  stores gives the place of each cell's store; one over the indices of the loads gives which cell depends on which,
+  and so the cells on a cycle; then each cell's term is hashed on demand with a memo, a load of a cell on a cycle
+  reading the stored term only where the store stands earlier in the written order. The passes built here give the
+  same values where no cell depends on itself, and refuse the rest.
+- **Not decisions:** a product over a loop as the product of its trips; a value that does not read its loop has to
+  leave the loop before trips are dropped, or `4096 * c` gets another fingerprint than the loop.
+
+**The names the run refuses, sorted** (form and identity cases, by case and name): 6 are read ahead of the statement
+that defines them, 8 are read and defined nowhere in the body, 1 is a named size.
+
 ## Order of work
 
 Done: the deletion merged; the run on hash values with its key; loads by value; types as roundings; the identity
