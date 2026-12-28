@@ -228,7 +228,7 @@ def test_the_statement_module_exports_a_pinned_list() -> None:
     declaring = ["fields_of"]
     # What a step does with the state it carries, which a pass asks for instead of matching the step's statements, and
     # the refusal of a question a kernel does not answer.
-    asked = ["state_step", "seeded_loads", "NotTold"]
+    asked = ["state_step", "seeded_loads", "depends", "NotTold"]
     assert sorted(stmt.__all__) == sorted(statement_types + containers + functions + steps + assembly + declaring + asked)
 
 

@@ -1,6 +1,6 @@
 //! `Body`, `Subroutine` and `Cone` as Python classes, and the module's functions over bodies and statements.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use emmy_ir::Name;
@@ -1162,6 +1162,33 @@ pub fn seeded_loads(body: &Bound<'_, PyAny>, state: &str) -> PyResult<Vec<String
     Ok(seeded.iter().map(Name::to_string).collect())
 }
 
+/// How the names `statements` bind depend on a state, `linear` the names that read it (`emmy_ir::depends`): `"free"` of it,
+/// `"linear"` in it, `"affine"`, or `"zero"`. A name that is none of them is not in the answer.
+#[pyfunction]
+pub fn depends(
+    statements: &Bound<'_, PyAny>,
+    linear: Vec<String>,
+) -> PyResult<BTreeMap<String, &'static str>> {
+    use emmy_ir::depends::{Depends, Reading};
+    let mut reading = Reading::default();
+    for name in linear {
+        let name = Name::from(name.as_str());
+        reading.known.insert(name, Some(Depends::LINEAR));
+    }
+    for stmt in PyBody::from_iterable(statements)?.stmts() {
+        reading.read(stmt);
+    }
+    let told = |read: Depends| match (read.state, read.rest) {
+        (false, false) => "zero",
+        (false, true) => "free",
+        (true, false) => "linear",
+        (true, true) => "affine",
+    };
+    Ok((reading.known.iter())
+        .filter_map(|(name, read)| read.map(|read| (name.to_string(), told(read))))
+        .collect())
+}
+
 /// The nests of a kernel's stores, read off what it stores (`emmy_ir::normalize::nests_of_stores`), as text: one
 /// line a nest and one a store that is not read. `joined` says whether stores of one kind in a row are one nest.
 #[pyfunction]
@@ -1378,6 +1405,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(loops_in_their_digits, m)?)?;
     m.add_function(wrap_pyfunction!(state_step, m)?)?;
     m.add_function(wrap_pyfunction!(seeded_loads, m)?)?;
+    m.add_function(wrap_pyfunction!(depends, m)?)?;
     m.add_function(wrap_pyfunction!(nests_of_stores, m)?)?;
     m.add_function(wrap_pyfunction!(names_of_values, m)?)?;
     m.add_function(wrap_pyfunction!(loops_of_stores, m)?)?;

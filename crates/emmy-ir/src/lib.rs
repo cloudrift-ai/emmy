@@ -4,6 +4,7 @@
 
 pub mod axis;
 pub mod body;
+pub mod depends;
 pub mod dtype;
 pub mod elementwise;
 pub mod expr;

@@ -630,7 +630,7 @@ impl PyReductionView {
 /// A carried state's step read as AFFINE in the state, acting column-wise: every read of the state keeps the cell's own
 /// coordinate at every position but `mixed`, so the step is `S ← A·S + b` with `A` a matrix over the mixed axis
 /// alone, and two steps compose as affine maps. `kept` is the own position a probe packs basis vectors along. A step
-/// that reads its own cell alone has no mixed position (`None`): `A` is diagonal.
+/// that reads its own cell alone has no mixed position (`None`): `A` is diagonal. A `linear` step has no `b`.
 #[pyclass(frozen, module = "emmy.compiler.ir.pure", name = "AffineView")]
 pub struct PyAffineView {
     view: Affine,
@@ -651,6 +651,11 @@ impl PyAffineView {
     #[getter]
     fn kept(&self) -> Option<usize> {
         self.view.kept
+    }
+
+    #[getter]
+    fn linear(&self) -> bool {
+        self.view.linear
     }
 
     fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {

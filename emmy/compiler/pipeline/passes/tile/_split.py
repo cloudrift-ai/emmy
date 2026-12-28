@@ -53,7 +53,7 @@ from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule import Reduce, Work
 from emmy.compiler.ir.schedule.catalog import splitk_moves
 from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.stmt import Accum, Assign, Body, Let, Load, Loop, NotTold, Select, SelectBranch, Write, written_out
+from emmy.compiler.ir.stmt import Accum, Assign, Body, Let, Load, Loop, NotTold, Select, SelectBranch, Write, depends
 from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
 from emmy.compiler.ir.tile.ir import loaded_buffers
 from emmy.compiler.ir.tile.ops import Sched, head, projection_regions, projection_root, projection_tail
@@ -341,25 +341,11 @@ def _step_maps(step: Body, state: str, mixed: int | None, column, stores) -> tup
         reads = [stmt for stmt in loop.body if reads_state(stmt)]
         if not loop.is_reduce or not reads or mixed is None or any(read.index[1 + mixed] != Var(loop.axis.name) for read in reads):
             return False
-        linear = {read.name for read in reads}
-        for stmt in loop.body:
-            if isinstance(stmt, Assign):
-                kind = _homogeneity(stmt.value, linear)
-                if kind is None:
-                    return False
-                if kind == "linear":
-                    linear.add(stmt.name)
-            elif isinstance(stmt, Accum):
-                if (
-                    stmt.op.name != "add"
-                    or stmt.init != Literal(0.0, "float")
-                    or not isinstance(stmt.value, Var)
-                    or stmt.value.name not in linear
-                ):
-                    return False
-            elif not isinstance(stmt, Load | Let):
-                return False
-        return True
+        kinds = depends(loop.body, [read.name for read in reads])
+        return all(
+            kinds.get(stmt.name) == "linear" if isinstance(stmt, Accum) else isinstance(stmt, Assign | Load | Let) and stmt.name in kinds
+            for stmt in loop.body
+        )
 
     def taken(loop: Loop, accum: Accum) -> tuple:
         # The term at ``column``, which is no trip of a loop whose range ends ahead of it.
@@ -747,14 +733,14 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
         return tuple(expression if index == position else coordinate for index, coordinate in enumerate(own))
 
     # One step a part: the step's own matrix and offset, read off it, in place of the probe.
-    # A step that is zero from zero has no offset at any level: its maps are their matrices.
+    # A step linear in its state has no offset at any level: its maps are their matrices.
     direct, linear = None, False
     if steps == 1:
 
         def stored(carry: Write, identity: bool) -> tuple:
             if not identity:
                 return (Write(output=offsets[0], index=(here, *own), values=carry.values),)
-            if linear:
+            if view.linear:
                 return (Write(output=maps[0], index=(here, *own), values=carry.values),)
             return (
                 Load(names=("_b",), input=offsets[0], index=(here, *own)),
@@ -763,15 +749,8 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
             )
 
         once = Body(tuple(stmt.substitute(Sigma({loop.axis.name: here})) for stmt in loop.body))
-        column = None if view.kept is None else own[view.kept]
-        direct = _step_maps(once, state, view.mixed, column, stored)
-        if direct is not None:
-            # Normalization folds a product with zero, so an offset that is nothing stores a literal zero.
-            formed = tuple(written_out(Body((*before, *_nest(direct[1], (part,)), *after))).iter())
-            zeros = {stmt.name for stmt in formed if isinstance(stmt, Let) and stmt.value == Literal(0.0, "float")}
-            linear = all(stmt.value in zeros for stmt in formed if isinstance(stmt, Write))
-        if linear:
-            direct = _step_maps(once, state, view.mixed, column, stored)
+        direct = _step_maps(once, state, view.mixed, None if view.kept is None else own[view.kept], stored)
+        linear = direct is not None and view.linear
     if direct is not None and basis is not None:
         # The matrix has a column per mixed cell: its kept loop runs over those alone.
         columns = cells[view.kept]
@@ -1233,63 +1212,15 @@ def realize_split(match: Match, root: Node, cta: int, finalize: str) -> Graph:
     return _add_projection_pieces(match, result, projection_pieces, free, shapes)
 
 
-__all__ = ["atomic_finalize", "realize_carry_split", "realize_split", "split_forks", "splitk_width", "state_ports"]
-
-
 def projection_distributes(body, states: tuple[str, ...]) -> bool:
-    """True if the kernel's projection epilogue is a **linear-homogeneous** map of the carried
-    state(s) — i.e. it distributes over the atomic-add combine, so applying it to each CTA's
-    partition before the ``atomicAdd`` equals applying it once after the cross-CTA sum
-    (``Σ c·xₛ = c·(Σ xₛ)``). A bare state write (``proj = id``) trivially distributes; a constant
-    *scale* — ``mean``'s ``/N`` — does; an additive offset (a fused bias), a nonlinear unary
-    (``relu`` / ``reciprocal`` of the *state*), or a product of two state-derived values do NOT.
-
-    Conservative forward dataflow: ``linear`` is the set of SSA names that are a
-    linear-homogeneous function of the state. Multiplication by or division by a state-independent
-    operand grows this set; division requires the state in the numerator. Any other op that consumes a
-    ``linear`` value — or any projection stmt we can't reason about — refuses. The final ``Write``
-    must store only ``linear`` values."""
-    linear = set(states)
-    for s in body:
-        if isinstance(s, Write):
-            return all(v in linear for v in s.values)
-        if isinstance(s, Load):
-            continue  # reads memory (the count / a per-output operand) — state-independent
-        if isinstance(s, Let):
-            if s.value.free_vars() & linear:
-                return False
-            continue  # a literal or coordinate expression independent of the carried state
-        if not isinstance(s, Assign):
-            return False  # an unfamiliar projection stmt — can't prove distributivity
-        kind = _homogeneity(s.value, linear)
-        if kind == "constant":
-            continue  # state-independent — a constant w.r.t. the split
-        if kind is None:
-            return False  # offset / inverse / nonlinear of a state value breaks distributivity
-        linear.add(s.name)
-    return False  # no Write reached
+    """True if every value the kernel's projection epilogue stores is **linear** in the carried state(s) (``depends``) —
+    i.e. it distributes over the atomic-add combine, so applying it to each CTA's partition before the ``atomicAdd``
+    equals applying it once after the cross-CTA sum (``Σ c·xₛ = c·(Σ xₛ)``). A bare state write (``proj = id``) and a
+    constant *scale* — ``mean``'s ``/N`` — do; an additive offset (a fused bias), a nonlinear unary (``relu`` /
+    ``reciprocal`` of the *state*), a product of two state-derived values or a conversion to a whole number do NOT."""
+    kinds = depends(body, list(states))
+    stored = [value for stmt in body if isinstance(stmt, Write) for value in stmt.values]
+    return bool(stored) and all(kinds.get(value) == "linear" for value in stored)
 
 
-def _homogeneity(value, linear: set[str]) -> str | None:
-    """How ``value`` depends on the carried state: ``"linear"`` for a linear-homogeneous function of the ``linear``
-    names (a sum of them, one scaled or divided by a constant), ``"constant"`` for none of them, ``None`` for anything
-    else (an offset beside a state term, a product of two state values, a nonlinear unary of one)."""
-    if isinstance(value, Var):
-        return "linear" if value.name in linear else "constant"
-    if isinstance(value, Literal):
-        return "constant"
-    op = value.operation
-    if op is None:
-        return None
-    kinds = [_homogeneity(operand, linear) for operand in value.operands]
-    if any(kind is None for kind in kinds):
-        return None
-    if all(kind == "constant" for kind in kinds):
-        return "constant"
-    if op.name in ("add", "subtract", "negative"):
-        return "linear" if all(kind == "linear" for kind in kinds) else None
-    if op.name == "multiply" and kinds.count("linear") == 1:
-        return "linear"
-    if op.name == "divide" and kinds == ["linear", "constant"]:
-        return "linear"
-    return None
+__all__ = ["atomic_finalize", "realize_carry_split", "realize_split", "split_forks", "splitk_width", "state_ports"]
