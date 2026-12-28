@@ -1954,6 +1954,13 @@ from the buffer's name and the place, and never what the kernel stored (`tests/c
 Whether a lowering writes such a kernel is not known. Found by the proofs session's read-only audit of the passes,
 confirmed here.
 
+What has to be kept, as the proofs session put it after the run: the edge runs from the loads to the store. A load
+ahead of its cell's store reads the cell as it came in, which is an input of the kernel, and the store of a cell
+has to stand behind every load of what the cell held before. The level rule as proved has only the other edge, a
+load behind the store whose value it reads. So the question `reads_back` should ask is one emptiness question: is
+there a trip that loads a cell which another trip stores, and which of the two comes first as written. And the test
+that is missing, to add before the mend, is a runner that gives a load what the kernel stored there.
+
 **An identity that follows the names of the buffers.** A sum of six products around a hexagon,
 `X1*X2 + X2*X3 + X3*X4 + X4*X5 + X5*X6 + X6*X1`, and the same hexagon with its inputs under other names have two
 identities. The hexagon and two triangles have two as well, which is right. Every input of the hexagon is used
