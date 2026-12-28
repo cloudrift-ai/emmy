@@ -50,6 +50,8 @@ import NormalForm.Core.Roll
 import NormalForm.Core.RollExamples
 import NormalForm.Core.Rounding
 import NormalForm.Core.RoundingExamples
+import NormalForm.Core.RoundingRelaxed
+import NormalForm.Core.RoundingRelaxedExamples
 import NormalForm.Core.RoundingSoftmax
 import NormalForm.Core.RoundingStrict
 import NormalForm.Core.RoundingStrictExamples

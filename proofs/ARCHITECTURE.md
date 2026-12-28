@@ -59,6 +59,9 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Which rewritings cost nothing? | `Nearest.max`, `abs`, `neg_div`, `scale_max`, `shift_max`, `relu`, `less`: those that a rounding goes through | A type rounds to its nearest number, and a tie is the same on both sides of nought |
 | What does it cost to group a sum another way? | `groupings_cost`: for each side its depth in roundings, times the size of the terms | As for a computed value |
 | And a softmax in one pass? | `streamed_near`, `weights_near`: a factor for each level, and one unit for each score | No weight falls below the smallest normal number, and `exp` has the error stated for it |
+| What does a matrix product with less precision cost? | `operands_cost`: two roundings of the coarser type; `chunks_cost`: the depth of one chunk | As for a computed value |
+| And on average over the signs of the weights? | `average_cost`: about two units of the coarser type, of the mean square of the output, at any length | Each sign is as likely as the other, no operand is below the smallest normal number, and the sum is exact |
+| What does an error in the scores do to a softmax? | `weight_moved`: an error of `t` moves each weight by at most `exp(2 * t) - 1` of itself | The softmax itself is exact |
 | When is a choice by a computed number the exact one? | `decides`, `floors`: where the margin is more than the error | As for a computed value |
 | May a sum of literals be rounded? | `rounded_sums`: no, or all values are one | A sum has no order |
 | And with an infinity that is spelled, or a function of a literal? | `Value.has_laws`: yes, for every table of values. The start of a maximum drops beside a loaded value | A loaded value is finite, and each hash has an exact number in the run |
@@ -2150,6 +2153,8 @@ card rounds: someone has to read it.
 - *What costs nothing.* A rounding to the nearest number keeps order and sign, so it goes through a maximum, a sign and
   an absolute value. That is asked of a card, and is what IEEE 754 says of one. `a - b < 0` for `a < b` also needs
   small numbers to be kept, and not flushed to nought.
+  Every value is a number here. A card's maximum gives the other operand where one is not a number, so `max(a, min(a, b))`
+  as `a`, a clamp in its two orders and `relu(a)` as `a - min(a, 0)` hold only where the operands are numbers.
 - *A sum grouped another way.* Each side is off by its depth in roundings, times the size of the terms. The terms may
   be rounded in two ways as well, as the products in the table above are: that adds one unit of `f16`.
 - *A softmax in one pass.* Two states join by scaling each sum with `exp` of how far its maximum is below the new one.
@@ -2168,6 +2173,23 @@ card rounds: someone has to read it.
 | `x * 0.1 * 10` and `x` | 3 and 0 |
 | `a * b + c` in two steps, and in one | 2 and 1 |
 | `a / 4` and `a * 0.25` | 1 and 1, of the same number |
+
+**The relaxed theory** (`Core/RoundingRelaxed`) is about what FAST_MATH adds. Most of it is more roundings of the same
+exact value, or larger ones, so the one rule bounds it.
+
+| What FAST_MATH does | Bound, to first order |
+| --- | --- |
+| Operands of a matrix product at a coarser type (`operands_cost`) | Two units of that type, of the size of the terms, at any length. The sum costs what it did |
+| Sums at `f16` in chunks (`chunks_cost`) | One unit of `f16` for each step of one chunk. The number of chunks does not matter |
+| A function in a fast form (`forms_cost`) | The errors of both forms added. Each is a hypothesis |
+| `x / y` as `x` times a computed `1 / y` (`reciprocal_cost`) | The error of the reciprocal, and one unit |
+| A sigmoid from a computed `exp` (`sigmoid_cost`) | Twice the error of `exp`, and three units |
+| A result below the smallest normal number is nought (`Precision.flush`) | It is a type with a larger `small`, so every bound here holds for it |
+
+- *On average over the signs of the weights* the error of coarser operands does not grow with the size of the terms
+  (`average_cost`). The average is a finite sum over all `2 ^ n` ways to flip them, with no probability in it. It says nothing
+  of one row: `257 * 1 - 256 * 1` is 1, and with operands at `bf16` it is 2. Sums at `f16` have no such theorem.
+- *An error in the scores of a softmax* of at most `t` moves each weight by at most `exp(2 * t) - 1` of itself (`weight_moved`).
 
 ### Same computation, two results
 
@@ -2449,12 +2471,12 @@ to the numbers the type has: this is what a type means, and it was tried on numb
 theorems: the one on infinities has one float type and no quotient. That a hash can have the tables, among them that of
 a maximum which drops its start. A call of a subroutine.
 
-**In the error of a rewriting.** What FAST_MATH adds is not stated yet. A value that is not a number, how a card
-rounds, and the error of `exp` itself: that error is a hypothesis. The reading of types has one operation in a
-statement and no function. A whole number that wraps is outside, and so is a card with no `f16` form of an operation:
-it computes at `f32` and rounds twice. In a softmax, a weight below the smallest normal number is outside, so the
-weight of a masked score is. The error of a variance in one pass has no proof: the one rule gives a useless factor of
-the number of terms.
+**In the error of a rewriting.** How the `FP8` instruction adds is not known, so it has no bound. A value that is not a
+number, how a card rounds, and the error of `exp` itself: that error is a hypothesis. The reading of types has one
+operation in a statement and no function. A whole number that wraps is outside, and so is a card with no `f16` form of
+an operation: it computes at `f32` and rounds twice. In a softmax, a weight below the smallest normal number is
+outside, so the weight of a masked score is. The error of a variance in one pass has no proof: the one rule gives a
+useless factor of the number of terms.
 
 **In a fingerprint with tests.** Terms have tests there, and the statements of a kernel do not: that the statements of
 a row run as `run_hash` says holds for each row, and that a program with a `Cond` gives those terms is not proved. A
@@ -2544,6 +2566,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/OpsPass`, `Core/OpsPassExamples` | The pass that writes one result for equal expressions, its rules, and what each writes | The same file |
 | `Core/Rounding`, `Core/RoundingExamples` | How far a computed value is from the exact one: types, sizes, growths and the one rule | The same file |
 | `Core/RoundingStrict`, `Core/RoundingSoftmax`, `Core/RoundingStrictExamples` | What a rewriting costs with FAST_MATH off, what costs nothing, a sum grouped another way, a softmax in one pass, and a choice with a margin | The same files |
+| `Core/RoundingRelaxed`, `Core/RoundingRelaxedExamples` | What FAST_MATH costs: a matrix product with less precision, its average over signs, fast forms, a flush to nought, and an error in the scores of a softmax | The same files |
 | `Core/RoundingTypes` | At which type an operation computes, and where a typed expression rounds | The same file |
 | `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell: marks, links, the term of a cell, and kernels with a cycle | The same file |
 | `Core/AnyOrder` | A body that runs in the order written, and its table | The same file |
