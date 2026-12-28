@@ -78,7 +78,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | **Every form** | | |
 | Why does a thing have one form? | `Reader.one_form`; a longer list of guesses changes no form: `first_grows` | The reader sees the meaning alone |
 | **An index or a test of loops** | | |
-| Are two expressions equal? One loop | `formula_by_values`, `form_unique`; on a range `table` with `table_total` | Nothing more |
+| Are two expressions equal? One loop | `formula_by_values`, `form_unique` | Nothing more |
 | The same, several loops | `same_by_grid`; `same_by_axes`, `split_by_axes` | No comparison of two loops; both are sums of one part for each loop |
 | Is this test always true? One loop | `test_by_values` | Nothing more |
 | The same, comparing two loops | `test_decided`, `implies_iff` | Each comparison is `x - y <= c`, also those of the ranges |
@@ -102,7 +102,6 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Is this set of trips a nest, and which? | `nest_finds` | No gap in a row, and ends that are whole-number sums |
 | Are these cells one box, and which? | `readBox_finds`, `box_one` | A finite set of cells |
 | Do two nests pass the same points? | `nest_points`, `closure_unique` | Ranges of the kind `x - y <= c` |
-| The same nest or box at every named size? | `everySize`, `everySize_finds` | The reader finds it from some size on; the check: the decision procedure |
 | **Sharing** | | |
 | Which orders and sharings of the nests are legal? | `legal_exactly`: those with each load behind its store. The level rule gives one: `levels_legal` | The loads and the trips that they compare are given |
 | Is there a way to share, where one exists at all? | `levels_by_depth`: the level rule finds one. It is legal: `levels_legal` | Finitely many nests, each kept whole; the trips of each load are compared |
@@ -484,10 +483,8 @@ theorems. This section says what each file speaks of.
   class of some period: `x / 2` has period 2 and threshold 0, `max(x - 3, 0)` period 1 and threshold 3. So finitely many
   values decide whether two are equal, and whether a test always holds. The form is the least period, the least
   threshold, and the values below that threshold plus two periods.
-- **One loop, on its range** (`Core/Values`, `Range`). On a short range two forms can be one function: `min(x, 5)` and
-  `x` agree on `0..6`. So the form there is read off the list of values. It keeps the values ahead of some place and one
-  period past it, and the shortest such form is taken. By itself it reads `x % 4` on `0..8` as `x` ahead of 4 and
-  `x - 4` from 4 on. This was decided to stand, since digits come first.
+- **One loop, on its range** (`Range`). On a short range two forms can be one function: `min(x, 5)` and `x` agree on
+  `0..6`. The form with no size is the one on the range as soon as the range is long enough (`range_settles`).
 - **Several loops** (`Several`). `8 * i + k` *splits*: it is a number plus one function of each loop. `(i + j) / 2` does
   not. The parts of a function that splits are fixed, so two are compared one loop at a time. A comparison is *mixed*
   when it reads two loops or more. An expression without a mixed one is fixed by its values on a grid: in every loop the
@@ -708,9 +705,9 @@ and two halves, and with two trips for each loop these are four different sums. 
   there alone have one fingerprint. So the numbers of a clamp should go into the hash as well.
 - **Where a whole nest is read, no trip has to run.** Two such nests say one table exactly where they are one, as they
   are written (`nest_exact`). The trips are for a normalizer that brings the loops to one form and not the operands.
-- **For any reader.** `read_same` says that any reader gives one fingerprint, also one for all sizes, as `everySize`.
-  It takes for granted that a range has one writing. For known sizes `solve` sees to that. For named sizes the
-  normalizer has to: `max(N, 1)` is `N`, since a size is at least 1.
+- **For any reader.** `read_same` says that any reader gives one fingerprint, also one that gives one description for
+  all sizes. It takes for granted that a range has one writing. For known sizes `solve` sees to that. For named sizes
+  the normalizer has to: `max(N, 1)` is `N`, since a size is at least 1.
 
 In Lean the nest is read off the listed table, so nothing is saved there. The gain is in a normalizer that finds the
 loops without listing trips. What it finds has to be the same for every spelling: the next section says when it is. Where
@@ -1353,7 +1350,7 @@ operand.
 there. The same for the number that a run picks for a named size.
 
 **Ties under the labels.** The statements of a level, sibling loops, and the operands of a sum, a product or a maximum
-are sets. A key that is read off a text needs an order for each, and fingerprints give one but for ties (`ordered`).
+are sets. A key that is read off a text needs an order for each, and fingerprints give one but for ties.
 Under the labels of the key a tie is not always a symmetry, and a symmetry is not enough:
 
 - *No symmetry.* `A*B + B*C + C*A + D*E + E*F + F*G + G*D` is a triangle and a square. Each input is in two products, so
