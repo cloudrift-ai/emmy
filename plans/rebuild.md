@@ -265,6 +265,36 @@ kernel's key is the exact hash of its body, and a fingerprint is taken only to l
 **The names the run refuses, sorted** (form and identity cases, by case and name): 6 are read ahead of the statement
 that defines them, 8 are read and defined nowhere in the body, 1 is a named size.
 
+## Relayed after the six, and waiting for his word here
+
+From the proofs session, 2026-12-27, each as his words to it. None is built to.
+
+- **The writer is always checked: "Yes, always check. The writer may guess; a body whose fingerprint differs is
+  refused".** In every compile: the fingerprint of the kernel as it came, the body written, its fingerprint,
+  compared. Different: the written body is refused, the kernel is compiled as it came, and the refusal is logged
+  and counted as a bug of the writer. So the writer has one duty that may never fail, and the check holds it. The
+  check should use other random numbers and other kept cells than the run that guided the writer.
+- **The walk: "Yes, log and count. The walk stays simple; refused pairs are logged and counted on the goldens
+  first".** Strict on differences: it compares also what is not in the graph, the declared types and sizes of
+  matched buffers, the type of each operation and conversion, the mark of a window, the start of a maximum, the
+  written order where a cell depends on itself. Simple on sameness: a pair with one fingerprint that it refuses
+  goes to a log with both bodies, and nothing is taught to the walk before that is counted.
+- **A cell that depends on itself: "Build the wide rule now".** A load of a stored cell is read in the written
+  order when its cell is on a cycle of the by-value dependence or leads to one; every other is by value. The
+  analysis reads indices alone: the graph of cells, its strongly connected parts, the cells that reach one. Proved
+  for the meaning (#1787). No loop body of the goldens loads a buffer it stores, so this is for the form cases and
+  for bodies the writer will write.
+- **The mark of a window,** from the plan session's reading of the code: it goes into the hash of the reduction its
+  loop folds, as the flag `partition` and the extent of the parent axis, and nothing else. All 219 marked loops of
+  the two goldens are loops of a reduction with no store inside.
+- **A fault in `solve` of `normalize/stores.rs`,** found by a Lean session: a bound that follows another loop is
+  widened and the condition lost. `for j in 0..4: for i in j..4: O[i, j]` reads as 16 cells where 10 are stored, and
+  `O[i + j, j]` over 4 by 3 as 18 where 12 are. The fix is the check on the way back: every trip of the new nest maps
+  into the old ranges and each map undoes the other, else refuse. The reader does not run today.
+- **Proved for the steps that bring loops to one structure** (#1785): what each step has to ask, and the shapes that
+  leave the class and are refused as written, a clamp in an index, a triangle with its loops the other way, flat
+  indices before digits.
+
 ## Order of work
 
 Done: the deletion merged; the run on hash values with its key; loads by value; types as roundings; the identity
