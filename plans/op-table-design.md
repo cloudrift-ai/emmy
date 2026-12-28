@@ -117,7 +117,7 @@ Greater = "greater" { reads: Text("y < x"), infix: Some((">", 4)) },
 
 **Second names are no rows.** `ElementwiseOp::new` resolves four today. With `sum`, `sub`, `prod`, `amax`,
 `absolute`, `fabs`, `true_divide`, `mod`, `power`, `round` and `positive` resolved there too, 89 rows become about
-76, and both copies of `reduce_canon` go.
+76, and both copies of `reduce_canon` go. `fmax` and `fmin` are not among them: the owner keeps them apart.
 
 **An unknown name stays** `ElementwiseOp::Other`, with one meaning: a function only a code generator knows, always
 opaque. The six conversions of the packed float types work so and need no row.
@@ -254,7 +254,7 @@ Asked four things. It answered two as facts and sent two to the Lean session tha
 | Question | Whose | The agent's recommendation |
 | --- | --- | --- |
 | Is Rust or `ops.json` the place of registration? | owner | Rust. A new operation is a row in each, and the test is red until they agree |
-| `fmax` and `fmin` | owner, with the proofs | Second names of `maximum` and `minimum`: the code generator emits one instruction for both, so a row of its own promises a difference at a NaN that no kernel has |
+| `fmax` and `fmin` | owner | **Decided, 2026-12-28: "Keep them apart".** They stay rows of their own, and no second names of `maximum` and `minimum`. The agent had recommended one name, on the claim that the code generator emits one instruction for both. Left to mend: Python's `reduce_canon` and its copy in `emmy-pure` read `fmax` as `maximum`, against the table |
 | One text for "read as" and "computed by" | proofs | Yes, see above |
 | `gelu`, `softplus`, `gelu_tanh` at `f16`: at `f32` with one rounding, as `silu`? | owner | Yes. Otherwise what `ops.json` says they need is wrong. It changes those kernels |
 | `softplus` by `log1p` or by `log(1 + …)` | owner | `log(1 + …)`: it is what kernels run today |
