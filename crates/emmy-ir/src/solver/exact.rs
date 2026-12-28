@@ -1,14 +1,12 @@
-//! The exact box of a small set of cells, found by trying every one, and the solver's answer held to it.
+//! The exact box of a small set of cells, found by trying every one: a judge for tests.
 //!
 //! The cells of a computation are what its places read: one point for each value the coordinates of a place take,
 //! with an entry for each argument. They are an exact box where they are one corner and, along each of some edges, a
 //! whole number of steps: the edges independent, every such sum a cell, and no cell twice. A set of cells is an exact
 //! box by one set of edges at most, which the search confirms of every set it is given.
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
-use super::Solved;
 use crate::Name;
 use crate::elementwise::Operation;
 use crate::expr::{Expression, Num, SimplifyCtx};
@@ -187,164 +185,27 @@ pub(super) fn boxes(cells: &BTreeSet<Point>) -> Vec<Vec<Edge>> {
     found.into_iter().collect()
 }
 
-/// Why an answer does not hold to the cells of its table.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Fault {
-    /// The answer is wrong: a place passes what lies outside the box, or reads another cell than the table says, or
-    /// the search found two sets of edges, which no set of cells has.
-    Wrong(String),
-    /// The answer holds, and its box is not the exact box the cells are.
-    Missed(String),
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::expr::{Interval, parse};
 
-/// What [`held`] read of one table: how many cells its places read, the cells of the solver's box, and the edges the
-/// cells are an exact box by, where they are one.
-#[derive(Debug)]
-pub(super) struct Held {
-    pub cells: usize,
-    pub solved: u128,
-    pub exact: Option<Vec<Edge>>,
-}
-
-/// `found`, the solver's answer to `table` under `given`, held to the cells the places read, each found by going
-/// through every value of every coordinate.
-///
-/// At every cell, what a place passes lies inside the box, and each argument computed from it is what the place
-/// reads. Where the cells are an exact box, the solver's box has as many cells; and where every argument is then a
-/// sum of whole multiples of the parameters, the parameters are the edges of that box. `Err` says which of these does
-/// not hold; `None` where the cells are not listed: a coordinate with no range of its own, or an argument that
-/// comes to no whole number.
-pub(super) fn held(
-    table: &[Vec<Expression>],
-    given: &[&SimplifyCtx],
-    found: &Solved,
-) -> Result<Option<Held>, Fault> {
-    let named = |at: usize| Name::new(&format!("_k{at}"));
-    let stands = |passed: &Point| -> Option<Point> {
-        let at: HashMap<Name, i128> = (passed.iter().enumerate())
-            .map(|(at, value)| (named(at), *value))
-            .collect();
-        found.stands.iter().map(|held| value(held, &at)).collect()
-    };
-    let mut cells: BTreeSet<Point> = BTreeSet::new();
-    let mut passes: Vec<(Point, Point)> = Vec::new();
-    for (place, (row, ctx)) in table.iter().zip(given).enumerate() {
-        let Some(trips) = trips(row, ctx) else {
-            return Ok(None);
-        };
-        for at in &trips {
-            let read: Option<Point> = row.iter().map(|held| value(held, at)).collect();
-            let passed: Option<Point> = (found.passed[place].iter())
-                .map(|held| value(held, at))
-                .collect();
-            let (Some(read), Some(passed)) = (read, passed) else {
-                return Ok(None);
-            };
-            let inside = |(value, side): (&i128, &u128)| *value >= 0 && (*value as u128) < *side;
-            if !passed.iter().zip(&found.sides).all(inside) {
-                return Err(Fault::Wrong(format!(
-                    "place {place} passes {passed:?}, outside the box {:?}",
-                    found.sides
-                )));
-            }
-            let Some(stood) = stands(&passed) else {
-                return Ok(None);
-            };
-            if stood != read {
-                return Err(Fault::Wrong(format!(
-                    "place {place} reads {read:?}, and the parameters {passed:?} give {stood:?}"
-                )));
-            }
-            cells.insert(read.clone());
-            passes.push((passed, read));
+    /// The boxes the cells `row` reads are, `i` and `j` each below four.
+    fn boxes_of(row: &str) -> Vec<Vec<Edge>> {
+        let mut ctx = SimplifyCtx::empty();
+        for name in ["i", "j"] {
+            ctx.ranges.insert(Name::from(name), Interval::new(0, 3));
         }
+        let row = [parse(row).unwrap()];
+        let cells = trips(&row, &ctx).unwrap();
+        let cells = cells.iter().map(|at| vec![value(&row[0], at).unwrap()]);
+        boxes(&cells.collect())
     }
-    let solved: u128 = found.sides.iter().product();
-    let mut exact = boxes(&cells);
-    if exact.len() > 1 {
-        return Err(Fault::Wrong(format!(
-            "the cells are an exact box by more than one set of edges: {exact:?}"
-        )));
+
+    #[test]
+    fn a_box_is_told_and_a_set_with_a_hole_is_not() {
+        assert_eq!(boxes_of("4 * i + j"), [[(vec![1], 16)]]);
+        assert_eq!(boxes_of("minimum(i, 2) + 5"), [[(vec![1], 3)]]);
+        assert!(boxes_of("i * i").is_empty());
     }
-    let exact = exact.pop();
-    if let Some(edges) = &exact {
-        if solved != cells.len() as u128 {
-            return Err(Fault::Missed(format!(
-                "a box of {solved} cells, sides {:?}, where the {} cells read are an exact box along {edges:?}",
-                found.sides,
-                cells.len()
-            )));
-        }
-        // What each parameter adds to the arguments, were they sums of whole multiples of the parameters.
-        let Some(corner) = stands(&vec![0; found.sides.len()]) else {
-            return Ok(None);
-        };
-        let mut adds: Vec<Point> = Vec::new();
-        for at in 0..found.sides.len() {
-            let mut one = vec![0; found.sides.len()];
-            one[at] = i128::from(found.sides[at] > 1);
-            let Some(stood) = stands(&one) else {
-                return Ok(None);
-            };
-            adds.push(moved(&stood, &corner, -1));
-        }
-        let summed = |passed: &Point| {
-            (passed.iter().zip(&adds))
-                .fold(corner.clone(), |cell, (by, add)| moved(&cell, add, *by))
-        };
-        if passes.iter().all(|(passed, read)| summed(passed) == *read) {
-            // An edge leads on from the corner: a parameter that leads back to it is the same edge.
-            let mut own: Vec<Edge> = (adds.iter().zip(&found.sides))
-                .filter(|(_, side)| **side > 1)
-                .map(|(add, side)| {
-                    let back = add.iter().rfind(|by| **by != 0).is_some_and(|by| *by < 0);
-                    (
-                        moved(&vec![0; add.len()], add, if back { -1 } else { 1 }),
-                        *side as usize,
-                    )
-                })
-                .collect();
-            own.sort();
-            if own != *edges {
-                return Err(Fault::Missed(format!(
-                    "parameters that add {own:?}, where the cells are an exact box along {edges:?}"
-                )));
-            }
-        }
-    }
-    Ok(Some(Held {
-        cells: cells.len(),
-        solved,
-        exact,
-    }))
-}
-
-/// The tables noted, each by what the solver reads of it, with what holds of its answer.
-pub(super) type Noted = BTreeMap<String, Result<Option<Held>, Fault>>;
-
-thread_local! {
-    /// The tables solved on this thread while they are noted ([`noting`]), each by what the solver reads of it, with
-    /// what holds of its answer.
-    static NOTED: RefCell<Option<Noted>> = const { RefCell::new(None) };
-}
-
-/// The answer `found` to `table`, held to its cells and kept under `key`, while the tables of this thread are noted.
-pub(super) fn note(key: &str, table: &[Vec<Expression>], given: &[&SimplifyCtx], found: &Solved) {
-    let asked =
-        NOTED.with_borrow(|noted| noted.as_ref().is_some_and(|noted| !noted.contains_key(key)));
-    if asked {
-        let told = held(table, given, found);
-        NOTED.with_borrow_mut(|noted| {
-            noted
-                .as_mut()
-                .map(|noted| noted.insert(key.to_string(), told))
-        });
-    }
-}
-
-/// What `run` does, and every table the solver answered on this thread while it ran, each held to its cells.
-pub(super) fn noting<R>(run: impl FnOnce() -> R) -> (R, Noted) {
-    NOTED.set(Some(BTreeMap::new()));
-    let ran = run();
-    (ran, NOTED.take().unwrap_or_default())
 }

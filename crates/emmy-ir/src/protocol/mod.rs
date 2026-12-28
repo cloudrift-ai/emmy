@@ -198,17 +198,15 @@ impl Rewriter for WithBodies {
     }
 }
 
-/// `f` on every expression a statement holds, a term's and a carried statement's included. `copied` keeps the
-/// statement `f` gave equal expressions for: they are other nodes ([`Statement::copy_expressions`]).
+/// `f` on every expression a statement holds, a term's and a carried statement's included.
 struct MapExpressions<'a> {
     f: &'a mut dyn FnMut(&Expression) -> Expression,
-    copied: bool,
 }
 
 impl MapExpressions<'_> {
     fn statement(&mut self, stmt: &Arc<Statement>) -> Arc<Statement> {
         let new = stmt.rewrite_fields(self);
-        if !self.copied && new.same(stmt) {
+        if new.same(stmt) {
             stmt.clone()
         } else {
             Arc::new(new)
@@ -229,9 +227,6 @@ impl Rewriter for MapExpressions<'_> {
     }
     fn carried(&mut self, _roles: Roles, stmt: &Arc<Statement>) -> Arc<Statement> {
         self.statement(stmt)
-    }
-    fn copies(&self) -> bool {
-        self.copied
     }
 }
 
@@ -635,17 +630,7 @@ impl Statement {
         this: &Arc<Statement>,
         f: &mut dyn FnMut(&Expression) -> Expression,
     ) -> Arc<Statement> {
-        MapExpressions { f, copied: false }.statement(this)
-    }
-
-    /// This statement over the expressions `f` gives, a statement of its own even where each is equal to the one
-    /// it replaces: a reader that tells a place by its node (`numbering::prove`) takes a copy of a node for another
-    /// place, which [`Statement::map_expressions`] reads as no change.
-    pub fn copy_expressions(
-        this: &Arc<Statement>,
-        f: &mut dyn FnMut(&Expression) -> Expression,
-    ) -> Arc<Statement> {
-        MapExpressions { f, copied: true }.statement(this)
+        MapExpressions { f }.statement(this)
     }
 
     /// This statement with its expressions replaced positionally, as `expressions` lists them; itself when none
@@ -874,27 +859,7 @@ impl Body {
     /// This body with every external buffer renamed through `mapping`.
     pub fn rename_buffers(&self, mapping: &HashMap<Name, Name>) -> Body {
         let renaming = Renaming::new(mapping);
-        let result =
-            self.map_stmts(&mut |stmt| Some(Statement::rename_buffers_with(stmt, &renaming)));
-        if result.ptr_eq(self) {
-            return self.clone();
-        }
-        // An injective spelling-only rename keeps the normal form a body is its own.
-        if self.is_normal() {
-            let resources: Vec<Name> = unique(
-                self.iter_stmts()
-                    .iter()
-                    .flat_map(|s| s.external_reads().into_iter().chain(s.external_writes())),
-            );
-            let renamed: HashSet<Name> = resources
-                .iter()
-                .map(|name| mapping.get(name).cloned().unwrap_or(*name))
-                .collect();
-            if renamed.len() == resources.len() {
-                result.mark_normal();
-            }
-        }
-        result
+        self.map_stmts(&mut |stmt| Some(Statement::rename_buffers_with(stmt, &renaming)))
     }
 
     /// Shared SSA definitions assembled once and adjacent independent reduction loops merged.

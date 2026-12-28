@@ -2,12 +2,12 @@
 //! subroutine rule makes says of some of its values, which are calls of one subroutine and which are no call of another.
 //! A verdict `over other buffers` is asked with a buffer going with another.
 
-use super::outline::{Site, Sites, by_value, one_subroutine, stands_over, summed};
-use crate::Name;
 use crate::body::Body;
 use crate::expr::{Expression, SimplifyCtx};
+use crate::field::Exprs;
 use crate::statement::Statement;
 use crate::text::{parse_body, parse_statement};
+use crate::{Name, not_built};
 
 /// One section of a case under its body: the values it names are calls of one subroutine, each with what it passes for
 /// each parameter of it (`same`), or none is a call of another (`apart`); `others` where it is asked with a buffer
@@ -21,7 +21,8 @@ struct Verdict {
 }
 
 fn spelled(e: &Expression) -> String {
-    summed(e, &SimplifyCtx::empty()).text()
+    let read = e.simplify(&SimplifyCtx::empty());
+    read.unwrap_or_else(|_| e.clone()).text()
 }
 
 /// The expressions `text` lists, each in the one spelling of a sum.
@@ -90,61 +91,33 @@ fn columns(rows: &[Vec<String>]) -> Vec<Vec<String>> {
     out
 }
 
-/// The values of `ways` that are calls of one subroutine where a buffer goes with another: those of one way whose
-/// subroutine stands over one box ([`stands_over`]), as the rule keeps them together.
-fn over_one_box(ways: Vec<Vec<Vec<Site>>>) -> Result<Vec<Vec<Site>>, crate::Error> {
-    let mut groups = Vec::new();
-    for way in ways {
-        let mut held: Vec<(_, Vec<Site>)> = Vec::new();
-        for set in way {
-            let over = stands_over(&set.iter().collect::<Vec<_>>())?;
-            match held.iter_mut().find(|(other, _)| *other == over) {
-                Some((_, group)) => group.extend(set),
-                None => held.push((over, set)),
-            }
-        }
-        groups.extend(held.into_iter().map(|(_, group)| group));
-    }
-    Ok(groups)
+/// The values `asked` of `body`, those that are calls of one subroutine together, each with what it passes for each
+/// parameter; with `others` a buffer may go with another.
+fn calls(
+    _body: &Body,
+    _asked: &[Name],
+    _others: bool,
+) -> Result<Vec<Vec<(Name, Exprs)>>, crate::Error> {
+    not_built("the comparison of a body's values")
 }
 
-/// Whether the comparison says of `body` what `verdict` says: the values it names are read as the rule reads the
-/// values of one kind ([`by_value`]), a buffer going with another where the verdict
-/// asks so. The values that are calls of one subroutine are those of one way over the same buffers, or of one way
-/// over one box where a buffer goes with another ([`over_one_box`]).
+/// Whether the comparison says of `body` what `verdict` says.
 fn checked(body: &Body, verdict: &Verdict) -> Result<(), String> {
-    let said = |error: crate::Error| error.to_string();
-    let reading = Sites::of(body, &[]);
-    let mut sites = Vec::new();
-    for (name, _) in &verdict.values {
-        let site = reading.at(*name).map_err(said)?;
-        sites.push(site.ok_or(format!("{name} is no value"))?);
-    }
-    let ways = by_value(sites, verdict.others).map_err(said)?;
-    let groups: Vec<Vec<Site>> = match verdict.others {
-        true => over_one_box(ways).map_err(said)?,
-        false => ways.concat(),
-    };
+    let asked: Vec<Name> = verdict.values.iter().map(|(name, _)| *name).collect();
+    let groups = calls(body, &asked, verdict.others).map_err(|error| error.to_string())?;
     if !verdict.same {
         let one = groups.iter().find(|group| group.len() > 1);
         return one.map_or(Ok(()), |group| {
-            Err(format!(
-                "{} is a call of {}",
-                group[1].name(),
-                group[0].name()
-            ))
+            Err(format!("{} is a call of {}", group[1].0, group[0].0))
         });
     }
     let [group] = &groups[..] else {
         return Err("no value is called by the others".into());
     };
-    // What each passes is what the one subroutine of the group is called with: the parameters the solver leaves.
-    let members: Vec<&Site> = group.iter().collect();
-    let (_, passed) = one_subroutine(&members).map_err(said)?;
     let (stated, rows): (Vec<_>, Vec<_>) = (verdict.values.iter())
         .map(|(name, row)| {
-            let at = group.iter().position(|site| site.name() == *name).unwrap();
-            (row.clone(), passed[at].iter().map(spelled).collect())
+            let (_, passed) = group.iter().find(|(held, _)| held == name).unwrap();
+            (row.clone(), passed.iter().map(spelled).collect())
         })
         .unzip();
     match columns(&rows) == columns(&stated) {

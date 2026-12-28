@@ -520,12 +520,11 @@ choice. Construction rejects missing, extra, mismatched, or partly attached fact
 - Reusable schedule views classify one Fold without target input. A contraction records consumer-relative operand
   positions; it does not mint alternate nodes or edge identities. The derivations memoize on the Fold ROOT, so every
   `TileOp` over one term shares them; the `TileOp` properties are accessors, not a second cache.
-- `path.sites` is a reading of that same walk, adding only what the codec needs: the ROUTE that reaches each site,
-  `(kind departed, operand taken)` per hop. A scoped schedule key spells that route — `TILE@map.1/twist.1/inner`,
-  each departure as `kind.index`, the arrival's kind last — so it is unique by construction, with no ordinal, no
-  shortest-unique search and no axis name; a stale key fails at the first segment whose kind is not what stands
-  there. The codec owns spelling, resolution and ambiguity — not traversal. A placement key names no route: a seam
-  is a subroutine of the kernel's outlined body, spelled by its content (`PLACE@s_<12 hex>`).
+- `path.sites` is a reading of that same walk, adding the departures that reach each site,
+  `(kind departed, operand taken)` per hop. The route that named a site in a schedule key is gone: a place in the tree is
+  replaced by the fingerprint of what the node computes, and a name of a site raises `NotBuilt` until that is written.
+  The codec owns spelling, resolution and ambiguity, not traversal. A placement key names no node: a seam is a
+  subroutine of the kernel's outlined body, spelled by its content (`PLACE@s_<12 hex>`).
 - `KernelSchedule`, `ProjectionSchedule` / `ReductionSchedule`, and `EdgeSchedule` contain choices only. They do not
   cache paths, classifications, shapes, placed geometry, resolved shared-memory sizes, or codec spellings.
 - `ClassicScheduleContext` derives local support after selecting a node and its incident edges. `extend` composes it
@@ -540,7 +539,7 @@ choice. Construction rejects missing, extra, mismatched, or partly attached fact
   root ownership (a projection whose outputs do not partition by root carries at most one scheduled root) — so a
   row the binder would refuse is never enumerated.
 - `ClassicScheduleCodec` is the sole wire boundary. Kernel keys are bare `WORK` / `RASTER`. A node family is bare when
-  it has one applicable site and carries the site's route (`TILE@map.1/twist.1/inner`) only when ambiguous. `STAGE` is
+  it has one applicable site and carries the site's name only when ambiguous. `STAGE` is
   one value per consumer node, and one more at the state's content (`STAGE@s_<hex>`) for the storage of a carried
   state, and
   follows the same rule; register storage spells its geometry as the `TILE` of that route. A site with one legal value

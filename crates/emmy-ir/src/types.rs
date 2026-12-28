@@ -124,33 +124,14 @@ pub fn folded(selecting: bool, value: DType) -> DType {
 /// value whose operands do not all say their types has none here, but where the others decide it ([`type_under`]): a
 /// load says its buffer's once the loops are joined.
 pub fn value_types(body: &Body) -> HashMap<Name, DType> {
-    types_of(body, None, &mut Returned::new(), &mut |_, _| ())
-}
-
-/// The type each statement of `body` that says one would have if it said none, by its object, with those ahead of it
-/// as they are.
-pub(crate) fn given_types(body: &Body) -> HashMap<*const Statement, DType> {
-    let mut given = HashMap::new();
-    types_of(body, None, &mut Returned::new(), &mut |stmt, dtype| {
-        given.extend(dtype().map(|dtype| (Arc::as_ptr(stmt), dtype)));
-    });
-    given
+    types_of(body, None, &mut Returned::new())
 }
 
 /// The types of what subroutines return, each read once, by its object and the type of the state it reads a step back.
 pub(crate) type Returned = HashMap<(usize, Option<DType>), Option<DType>>;
 
-/// What is told each statement that says its type, with the type its operands give it.
-type Said<'a> = &'a mut dyn FnMut(&Arc<Statement>, &mut dyn FnMut() -> Option<DType>);
-
-/// [`value_types`] of a body that reads a recurrence of the type `state` a step back, which tells `said` each statement
-/// that says its type.
-fn types_of(
-    body: &Body,
-    state: Option<DType>,
-    made: &mut Returned,
-    said: Said,
-) -> HashMap<Name, DType> {
+/// [`value_types`] of a body that reads a recurrence of the type `state` a step back.
+fn types_of(body: &Body, state: Option<DType>, made: &mut Returned) -> HashMap<Name, DType> {
     let coordinates = body.axis_names().iter().chain(body.free());
     let mut types: HashMap<Name, DType> = coordinates.map(|name| (*name, DType::I32)).collect();
     let mut literals: HashMap<Name, Expression> = HashMap::new();
@@ -193,10 +174,7 @@ fn types_of(
             _ => None,
         };
         let dtype = match stmt.dtype() {
-            Some(dtype) => {
-                said(stmt, &mut given);
-                Some(*dtype)
-            }
+            Some(dtype) => Some(*dtype),
             None => given(),
         };
         if let Some(dtype) = dtype {
@@ -260,9 +238,7 @@ fn returns(sub: &Arc<Subroutine>, state: Option<DType>, made: &mut Returned) -> 
     if let Some(found) = made.get(&key) {
         return *found;
     }
-    let dtype = types_of(&sub.body, state, made, &mut |_, _| ())
-        .get(&sub.result)
-        .copied();
+    let dtype = types_of(&sub.body, state, made).get(&sub.result).copied();
     made.insert(key, dtype);
     dtype
 }
@@ -297,14 +273,6 @@ fn whatever(types: &HashMap<Name, DType>, promotes: Promotes) -> Option<DType> {
     };
     let (half, integer) = (at(DType::F16), at(DType::I32));
     (!missing || (half == DType::F32 && integer == DType::F32)).then_some(half)
-}
-
-/// Whether `body`'s `assign` defines its value at the type its operation computes at, and that type: `None` where the
-/// two part, and no type where nothing says it. The operation computes at the type its operands give it, and the value
-/// is converted to the one the statement says.
-pub(crate) fn computed_at(assign: &Assign, types: &HashMap<Name, DType>) -> Option<Option<DType>> {
-    let given = type_under(&assign.value, types);
-    (assign.dtype.is_none() || assign.dtype == given).then_some(given)
 }
 
 /// The type the operation of `assign` computes at ahead of any conversion of what it gives: `f16` where its operands and

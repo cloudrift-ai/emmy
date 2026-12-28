@@ -1741,8 +1741,8 @@ Structural choices finish before the `TileOp` indexes its Fold root. Each shared
 one preorder integer id; every consumer operand position gets a distinct `(consumer id, operand position)` tuple, even
 when two edges reach the same producer. The strict codec spells kernel choices as bare `WORK` / `RASTER`. `TILE`,
 `REDUCE`, and `STAGE` are also
-bare when their family has one applicable consumer node; only an ambiguous family carries the site's route
-(`TILE@map.1/twist.1/inner`). `STAGE` is one
+bare when their family has one applicable consumer node; only an ambiguous family names its site. The route that named
+it is gone, and the fingerprint of what the node computes replaces it. `STAGE` is one
 transport decision shared by the applicable operand edges at that consumer. Empty direct values remain explicit, so
 every leaf has the same key vocabulary.
 

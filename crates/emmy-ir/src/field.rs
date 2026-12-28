@@ -107,11 +107,6 @@ pub trait Rewriter {
     fn carried(&mut self, _roles: Roles, stmt: &Arc<Statement>) -> Arc<Statement> {
         stmt.clone()
     }
-    /// Whether a value this gives is kept where it equals the one it replaces: a copy, another object. A rebuild
-    /// otherwise keeps the old value, so a step that changed nothing changes no object.
-    fn copies(&self) -> bool {
-        false
-    }
 }
 
 // --- the text reader's values ---------------------------------------------------------------------
@@ -248,7 +243,7 @@ fn rewrite_seq<T: Field>(items: &Arc<[T]>, roles: Roles, rewriter: &mut dyn Rewr
         .iter()
         .map(|item| item.rewrite(roles, rewriter))
         .collect();
-    if !rewriter.copies() && out.iter().zip(items.iter()).all(|(new, old)| new.same(old)) {
+    if out.iter().zip(items.iter()).all(|(new, old)| new.same(old)) {
         items.clone()
     } else {
         out.into()

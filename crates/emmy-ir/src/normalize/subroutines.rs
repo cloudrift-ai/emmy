@@ -1,46 +1,23 @@
-//! The subroutines of a normal form. A body's normal form holds its calls, and each subroutine it calls is canonical
-//! itself: named by its content, its parameters `p0..`, its body in normal form, and one object per content and
-//! buffer binding, so two calls of one subroutine agree by object wherever they were built. A canonical subroutine
-//! bound to other buffers is the canonical one of that binding (`Subroutine::with_buffers`).
+//! The subroutines a kernel calls. A canonical subroutine is one object per content and buffer binding, so two calls of
+//! one subroutine agree by object wherever they were built, and bound to other buffers it is the canonical one of that
+//! binding (`Subroutine::with_buffers`).
 //!
-//! A subroutine's content is the kernel that stores it: its body under loops over its parameters, with one store of its
-//! result at those parameters. That kernel's normal form is the subroutine's, with the parameter loops taken off. Its
-//! name is the digest of that form's text with the buffers as placeholders and no load saying its type, so one
-//! definition bound to other buffers keeps its name, and the form a subroutine takes depends on the subroutine alone:
-//! two spellings the normal form leaves apart are two subroutines. A normal form orders what commutes by name, so the
-//! form is taken over stand-ins for the buffers, in the order the identity of the storing kernel ranks them: neither
-//! the form nor the name moves with what the buffers are called.
+//! What made a subroutine canonical is gone: its form, taken from the kernel that stores it, and its name, the hash of
+//! that form's text. A fingerprint of what it computes replaces the name, as it replaces a kernel's identity, and is not
+//! written.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use sha2::Digest;
-
-use super::operations;
-use super::seeds::read_recurrence_seeds;
 use crate::axis::Axis;
-use crate::body::{Body, Seed, Subroutine};
+use crate::body::{Body, Subroutine};
 use crate::expr::Expression;
 use crate::field::Names;
-use crate::identity::identity_as_it_stands;
-use crate::statement::{Loop, Statement, StatementType, Write};
-use crate::text::definition_text;
-use crate::types::literal_binding;
-use crate::{Error, Name, Result};
+use crate::statement::{Loop, Statement, Write};
+use crate::{Error, Name, Result, not_built};
 
 /// The buffer the storing kernel writes; no body reads it.
 pub(crate) const RETURN: &str = "_return";
-
-/// The buffer the storing kernel of a value of a step writes (`Subroutine::open`). Its `Recur`s read another
-/// subroutine, the recurrence, so the steps that read a recurrence's storing kernel by its store leave it alone.
-const VALUE: &str = "_value";
-
-pub(crate) fn is_store(name: &Name) -> bool {
-    *name == Name::from(RETURN) || *name == Name::from(VALUE)
-}
-
-/// How many digits of its number a subroutine's name holds, as a kernel's name does.
-const NAME_DIGITS: usize = 12;
 
 type Table = Mutex<HashMap<(String, Names), Weak<Subroutine>>>;
 
@@ -50,17 +27,9 @@ fn table() -> &'static Table {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// `body` with every call, at any depth, naming the canonical form of its subroutine.
-pub(crate) fn canonical_calls(body: &Body) -> Result<Body> {
-    body.map_reached(&mut |sub| canonical(&sub))
-}
-
-/// The canonical form of `sub`: itself when it is one.
-pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
-    match sub.canonical.is_some() {
-        true => Ok(sub.clone()),
-        false => sub.map_reached(&mut |sub| canonical(&sub)),
-    }
+/// The canonical form of `sub`, named after what it computes: itself when it is one.
+pub fn canonical_subroutine(_sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
+    not_built("the canonical form and the name of a subroutine")
 }
 
 /// The content of every canonical subroutine `body` calls, at any depth, by name: what `body`'s text leaves out of
@@ -102,45 +71,7 @@ pub fn with_content(sub: &Subroutine, content: Arc<str>) -> Arc<Subroutine> {
         open: sub.open,
         canonical: Some(content),
         number: sub.number.clone(),
-        apart: OnceLock::new(),
     }))
-}
-
-/// The canonical form of `sub`, every subroutine it reads canonical already.
-fn canonical(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
-    if sub.canonical.is_some() {
-        return Ok(sub.clone());
-    }
-    // Formed over stand-ins, one per buffer in the order the identity of its storing kernel ranks them, and bound
-    // back: one kernel offers the same seams whatever its buffers are called, and a recurrence, which stays in a
-    // stored kernel, keeps one form.
-    let stored = storing(sub)?;
-    let identity = identity_as_it_stands(&stored, false, None)?;
-    let mut ranked: Vec<Name> = identity
-        .arguments
-        .iter()
-        .copied()
-        .filter(|name| sub.buffers.contains(name))
-        .collect();
-    for name in sub.buffers.iter() {
-        if !ranked.contains(name) {
-            ranked.push(*name);
-        }
-    }
-    let stand_ins: HashMap<Name, Name> = ranked
-        .iter()
-        .enumerate()
-        .map(|(position, name)| (*name, Name::from(format!("_r{position}").as_str())))
-        .collect();
-    let back: HashMap<Name, Name> = stand_ins
-        .iter()
-        .map(|(name, stand_in)| (*stand_in, *name))
-        .collect();
-    let spelled = sub.with_buffers(sub.buffers.iter().map(|name| stand_ins[name]).collect());
-    // The second pass starts from the form the first gave. Where that form is final, only the order of what commutes is
-    // taken anew over the stand-ins; where it is not, the pass takes it further.
-    let canonical = self::formed(&spelled, &stored.rename_buffers(&stand_ins))?;
-    Ok(canonical.with_buffers(canonical.buffers.iter().map(|name| back[name]).collect()))
 }
 
 /// `sub`'s body under loops over its parameters, with one store of its result to `output` at them, as it stands.
@@ -170,120 +101,6 @@ pub(crate) fn storing_nest(
     })
 }
 
-/// The kernel that stores `sub`: its body under loops over its parameters, with one store of its result at them, in
-/// normal form.
-fn storing(sub: &Subroutine) -> Result<Body> {
-    let mut stored = operations(&nest(sub, if sub.is_open() { VALUE } else { RETURN }))?;
-    if let Some(seed) = &sub.seed {
-        // A read of a recurrence at a cell no earlier step defined is a read of its seed.
-        let read = read_recurrence_seeds(&stored, &in_place(seed.clone()))?;
-        if !read.ptr_eq(&stored) {
-            stored = operations(&read)?;
-        }
-    }
-    Ok(stored)
-}
-
-/// The canonical form of `sub`, its buffers as it spells them, and `stored` the kernel that stores it.
-fn formed(sub: &Arc<Subroutine>, stored: &Body) -> Result<Arc<Subroutine>> {
-    // The parameter loops are the ones around the store; what lies beside them is the subroutine's body.
-    let (mut flat, around, store) = unnest(stored, &is_store)?;
-    let mut rename: HashMap<Name, Name> = HashMap::new();
-    let mut axes = Vec::with_capacity(sub.axes.len());
-    for (position, (entry, given)) in store.index.iter().zip(sub.axes.iter()).enumerate() {
-        let name = Name::from(format!("p{position}").as_str());
-        // A parameter of one value has no loop left: it keeps its extent and nothing reads it.
-        let axis = match entry.as_var() {
-            Some(bound) => {
-                rename.insert(*bound, name);
-                around
-                    .iter()
-                    .find(|axis| axis.name == *bound)
-                    .ok_or_else(|| {
-                        Error::Value("a subroutine is stored at a name no loop binds".into())
-                    })?
-                    .clone()
-            }
-            None => given.clone(),
-        };
-        axes.push(axis.renamed(&mut |_| Some(name)));
-    }
-    // One scope binds every parameter, so the body is the normal form of that one scope. The nest held a value in
-    // the loop of the last parameter it reads, and which values stood together there followed the parameters'
-    // order: two reductions over one range were one loop under one order and two under another.
-    flat.push(Arc::new(Statement::Write(store.clone())));
-    let scope = operations(&Body::new(
-        flat.iter()
-            .map(|stmt| Statement::rename(stmt, &rename))
-            .collect(),
-    ))?;
-    let (store, body) = match scope.stmts().split_last() {
-        Some((last, rest)) => match &**last {
-            Statement::Write(write) if is_store(&write.output) => {
-                (write.clone(), Body::new(rest.to_vec()))
-            }
-            _ => return Err(Error::Value("a subroutine's body lost its store".into())),
-        },
-        None => return Err(Error::Value("a subroutine's body lost its store".into())),
-    };
-    let axes: crate::field::Axes = axes.into();
-    let seed = sub
-        .seed
-        .as_ref()
-        .map(|seed| seed.map(canonical_subroutine).map(in_place))
-        .transpose()?;
-    let unnamed = Subroutine::new(
-        Name::from("s"),
-        axes.clone(),
-        body.clone(),
-        store.values[0],
-        seed.clone(),
-    )?;
-    let placeholders: Names = (0..unnamed.buffers.len())
-        .map(|position| Name::from(format!("_b{position}").as_str()))
-        .collect();
-    let spelled = unnamed.with_buffers(placeholders);
-    let text = definition_text(&spelled)?.join("\n");
-    // A size hint guides tuning, and the type a load says is its buffer's fact: the number reads neither, so one kernel
-    // offers the same seams whatever size its program was hinted at, and whether or not its loads say their types. The
-    // table still tells them apart.
-    let name = Name::from(format!("s_{}", &unnamed.number().hex()[..NAME_DIGITS]).as_str());
-    // The text names the seed and the subroutines the body calls, and a name leaves those two out: the content
-    // holds theirs, so one object is one definition all the way down.
-    let mut exact = text;
-    for here in body.of_types(&[StatementType::Call]) {
-        if let Statement::Call(call) = &**here.stmt() {
-            for sub in call.subroutines() {
-                exact.push('\n');
-                exact.push_str(sub.canonical.as_deref().unwrap_or_default());
-            }
-        }
-    }
-    if let Some(content) = seed
-        .as_ref()
-        .and_then(Seed::value)
-        .and_then(|seed| seed.canonical.as_deref())
-    {
-        exact.push('\n');
-        exact.push_str(content);
-    }
-    let content = Arc::from(digest(&exact).as_str());
-    Subroutine::canonical(name, axes, body, store.values[0], seed, content).map(interned)
-}
-
-/// `seed` written in place where it is one number and nothing else: a value that binds its result to a literal that
-/// reads through as itself (`types::literal_binding`).
-fn in_place(seed: Seed) -> Seed {
-    let number = seed.value().and_then(|value| match value.body.stmts() {
-        [only] => literal_binding(only).filter(|(name, _)| **name == value.result),
-        _ => None,
-    });
-    match number.and_then(|(_, number)| number.as_literal().cloned()) {
-        Some(number) => Seed::Number(number),
-        None => seed,
-    }
-}
-
 /// The one object of `canonical`'s content and buffer binding.
 pub(crate) fn interned(canonical: Arc<Subroutine>) -> Arc<Subroutine> {
     let content = canonical.canonical.as_deref().unwrap_or_default();
@@ -297,44 +114,4 @@ pub(crate) fn interned(canonical: Arc<Subroutine>) -> Arc<Subroutine> {
     }
     table.insert(slot, Arc::downgrade(&canonical));
     canonical
-}
-
-fn digest(text: &str) -> String {
-    sha2::Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-/// The statements of a kernel that stores one value, the axes of the loops around its store, and the store.
-pub(crate) type Unnested = (Vec<Arc<Statement>>, Vec<Arc<Axis>>, Write);
-
-/// The kernel `body`, which stores one value, with the loops around its store taken off: its other statements, those
-/// loops and the store. `is_store` tells the store by the buffer it writes.
-pub(crate) fn unnest(body: &Body, is_store: &dyn Fn(&Name) -> bool) -> Result<Unnested> {
-    let is_own = |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Write(write) if is_store(&write.output));
-    let (mut flat, mut around, mut scope) = (Vec::new(), Vec::new(), body.clone());
-    loop {
-        let mut within = None;
-        for stmt in scope.stmts() {
-            match &**stmt {
-                Statement::Loop(l) if l.body.iter_stmts().iter().any(is_own) => {
-                    around.push(l.axis.clone());
-                    within = Some(l.body.clone());
-                }
-                _ if !is_own(stmt) => flat.push(stmt.clone()),
-                _ => {}
-            }
-        }
-        let store = scope.stmts().iter().find(|stmt| is_own(stmt)).cloned();
-        match (store.as_deref(), within) {
-            (Some(Statement::Write(write)), _) => return Ok((flat, around, write.clone())),
-            (_, Some(body)) => scope = body,
-            _ => {
-                return Err(Error::Value(
-                    "a kernel that stores one value lost its store".into(),
-                ));
-            }
-        }
-    }
 }

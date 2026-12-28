@@ -13,14 +13,13 @@
 //! loops around it, a coordinate the loops leave gaps in, a range that follows a loop the store does not name, and a
 //! store a loop repeats at one cell.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use super::digits::divisors;
 use super::{loops_in_their_digits, operations, written_out};
 use crate::body::Body;
 use crate::expr::{ExprClass, Expression, Interval, SimplifyCtx, affine_form, parse};
-use crate::solver::digits::cut;
+use crate::solver::digits::{cut, divisors_in};
 use crate::statement::*;
 use crate::text::print::body_text;
 use crate::{Name, Result};
@@ -584,6 +583,17 @@ fn pair_in_a_row(group: &[StoreNest]) -> Option<(usize, usize, StoreNest)> {
         }
     }
     None
+}
+
+/// The numbers the statements of `body` divide the coordinate `name` by, or take its remainder by.
+fn divisors(body: &Body, name: Name, ctx: &SimplifyCtx) -> BTreeSet<i64> {
+    let mut out = BTreeSet::new();
+    for stmt in body.iter_stmts() {
+        for e in stmt.own_expressions() {
+            divisors_in(&e, name, ctx, &mut out);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

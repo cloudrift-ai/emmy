@@ -1,181 +1,41 @@
-//! A body's identity: the digest of its value-numbered scope tree, with every external buffer keyed by its type and
-//! its use instead of its spelling, and the roles its buffers fill.
+//! A kernel's identity: one key for every kernel that computes one thing, and the buffers of the kernel in the order of
+//! the roles they fill. The hash of the normal form that gave it is gone. A fingerprint replaces it, the kernel run on
+//! hash values, and is not written.
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
 
-use crate::body::{Body, MemoKey, Subroutine};
-use crate::elementwise::Operation;
-use crate::expr::{ExprClass, Expression};
-use crate::memo::{BODY_MEMO_WEIGHT, Memo};
-use crate::normalize::canonical::affine_terms;
-use crate::normalize::{normalize_body, operations, written_out};
-use crate::numbering::{Chains, Identity, digest};
-use crate::statement::{Accum, Assign, Layer, Statement};
-use crate::{Name, Result};
+use crate::body::Body;
+use crate::numbering::Number;
+use crate::{Name, Result, not_built};
 
-/// What an identity was computed under: the clustered reading or the exact one, and each buffer's color.
+/// The key of what a kernel computes.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct IdentityKey {
-    pub cluster: bool,
-    pub colors: Option<Vec<(Name, String)>>,
+pub struct Identity(Number);
+
+impl Identity {
+    pub fn hex(&self) -> String {
+        self.0.hex()
+    }
 }
 
-/// A body's identity material: its key and the external buffers in canonical rank order (`arguments[i]` fills role
-/// `i`).
+/// A kernel's identity: its key and its external buffers in the order of their roles (`arguments[i]` fills role `i`).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Identified {
     pub key: Identity,
     pub arguments: Vec<Name>,
 }
 
-/// Replace each statement's operation with its compute-unit cluster representative. The result is digest material
-/// and must not be executed.
-fn canonicalize_op_clusters(body: &Body) -> Body {
-    body.map_stmts(&mut |stmt| {
-        let mut represent = |op: Operation| op.info().cluster.unwrap_or(op);
-        Some(match &**stmt {
-            // A value's operations are the clusters they run on; which operation of a cluster is not its business.
-            Statement::Assign(a) => {
-                let value = clustered(&a.value, &mut represent);
-                if Arc::ptr_eq(&value.0, &a.value.0) {
-                    stmt.clone()
-                } else {
-                    Arc::new(Statement::Assign(Assign { value, ..a.clone() }))
-                }
-            }
-            Statement::Accum(a) => {
-                let value = clustered(&a.value, &mut represent);
-                let op = a.op.cluster_representative();
-                if Arc::ptr_eq(&value.0, &a.value.0) && op == a.op {
-                    stmt.clone()
-                } else {
-                    Arc::new(Statement::Accum(Accum {
-                        value,
-                        op,
-                        ..a.clone()
-                    }))
-                }
-            }
-            // A call's operations are its subroutine's: the clustered subroutine is another content, which the
-            // normal form names.
-            Statement::Call(call) => call.map_subroutines(stmt, &mut |target| {
-                let body = canonicalize_op_clusters(&target.body);
-                if body.ptr_eq(&target.body) {
-                    return target.clone();
-                }
-                Subroutine::new(
-                    target.name,
-                    target.axes.clone(),
-                    body,
-                    target.result,
-                    target.seed.clone(),
-                )
-                .expect("a clustered subroutine reads and defines what it did")
-            }),
-            other => match other.op() {
-                Some(op) => {
-                    let representative = op.cluster_representative();
-                    if representative != *op {
-                        Arc::new(other.with_op(representative))
-                    } else {
-                        stmt.clone()
-                    }
-                }
-                None => stmt.clone(),
-            },
-        })
-    })
-}
-
-/// `value` with every operation its cluster representative, and every sum a chain of the representative over its
-/// operands alone: a sum is FMA-class work, and which coefficients, signs or offset it carries is not the cluster's
-/// business.
-fn clustered(value: &Expression, represent: &mut dyn FnMut(Operation) -> Operation) -> Expression {
-    let value = value.map_children(&mut |child| clustered(child, represent));
-    let Some((op, args)) = value.operation() else {
-        return value;
-    };
-    // The children are clustered already: a sum's terms are what the walk through its affine nodes finds.
-    if op.info().affine.is_some() {
-        let terms = affine_terms(&value, ExprClass::Value).terms;
-        if terms.len() != 1 || terms[0].1 != value {
-            let mut operands = terms.into_iter().map(|(_, term)| term);
-            let Some(first) = operands.next() else {
-                return value;
-            };
-            let add = represent(Operation::Add);
-            return operands.fold(first, |sum, term| Expression::apply(add, vec![sum, term]));
-        }
-    }
-    let new = represent(op);
-    if new == op {
-        value
-    } else {
-        Expression::apply(new, args.to_vec())
-    }
-}
-
-/// The identities of the normal forms met in this process, per coloring: a cut's arms lower the same pieces again and
-/// again. An entry weighs the statements of the body it keys.
-pub fn identities() -> &'static Memo<(MemoKey, IdentityKey), Identified> {
-    static MEMO: OnceLock<Memo<(MemoKey, IdentityKey), Identified>> = OnceLock::new();
-    MEMO.get_or_init(|| Memo::weighted(BODY_MEMO_WEIGHT, |key, _| key.0.0.statement_count() as u64))
-}
-
-/// Key the normal form of `body`, optionally with operations collapsed to compute-unit clusters. `colors` types
-/// each external buffer, so differently typed roles never share a rank.
-///
-/// The identity is of the computation, and of nothing a body happens to name: a body and its normal form have one,
-/// and so have two bodies given with other subroutines that compute the same. So it is the key of the normal form
-/// written out, where no call stands: which values the form made subroutines, and in which order a call lists
-/// buffers its subroutine reads alike, say nothing of what the kernel computes. A Kernel IR body has no normal form,
-/// and is keyed as it stands.
+/// The identity of `body`: exact, or with `cluster` the one in which the operations of one compute unit are one.
+/// `colors` types each external buffer, so two buffers of two types never fill one role.
 pub fn canonicalize_identity(
-    body: &Body,
+    _body: &Body,
     cluster: bool,
-    colors: Option<&HashMap<Name, String>>,
+    _colors: Option<&HashMap<Name, String>>,
 ) -> Result<Identified> {
-    let of_a_kernel = (body.iter_stmts().iter()).any(|stmt| stmt.layer() == Layer::Kernel);
-    match of_a_kernel {
-        true => identity_as_it_stands(body, cluster, colors),
-        false => identity_as_it_stands(&written_out(&normalize_body(body)?)?, cluster, colors),
+    match cluster {
+        true => not_built("the clustered identity of a kernel"),
+        false => not_built("the exact identity of a kernel"),
     }
-}
-
-/// The key of `body` as it stands, with the subroutines it holds: what the normal form asks of a part of the body it
-/// is forming, which has no normal form of its own to ask yet.
-pub(crate) fn identity_as_it_stands(
-    body: &Body,
-    cluster: bool,
-    colors: Option<&HashMap<Name, String>>,
-) -> Result<Identified> {
-    let mut stmts = operations(body)?;
-    if cluster {
-        stmts = operations(&canonicalize_op_clusters(&stmts))?;
-    }
-    let colors_key = colors.map(|c| {
-        let mut sorted: Vec<(Name, String)> = c.iter().map(|(k, v)| (*k, v.clone())).collect();
-        sorted.sort();
-        sorted
-    });
-    let key = IdentityKey {
-        cluster,
-        colors: colors_key,
-    };
-    identities().get_or_try_insert(&(MemoKey(stmts.clone()), key), || {
-        // The exact identity is one up to the association of a sum; the clustered one spells every FMA-class tree
-        // as a chain of one representative, whose shape says which operand each term was.
-        let (tree, arguments) = digest(
-            &stmts,
-            colors,
-            if cluster { Chains::Kept } else { Chains::Flat },
-        );
-        Ok(Identified {
-            key: Identity::of(tree),
-            arguments,
-        })
-    })
 }
 
 #[cfg(test)]
@@ -183,6 +43,7 @@ mod tests {
     use std::collections::{HashMap, HashSet};
 
     use super::*;
+    use crate::normalize::normalize_body;
     use crate::normalize::testing::*;
 
     fn identity_key(given: &Body, cluster: bool) -> String {

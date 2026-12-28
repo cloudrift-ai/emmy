@@ -3,8 +3,7 @@
 //! `64 * a + b` with `b` over 64 values is one number, and `a` and `b` are its digits: a mixed-radix number. A loop
 //! read at `h / 4` and at `h % 4` is cut into the loops of such digits, and loops read only together are found as the
 //! digits of one loop. [`Digits`] is the one statement of what it is for names to be the digits of a number, and the
-//! writer of the sum they are. Whether the names a sum reads are such digits is asked of the solver
-//! (`normalize::digits::one_number`), which holds what a place passes to the number its names spell here.
+//! writer of the sum they are.
 
 use std::ops::Deref;
 

@@ -157,7 +157,7 @@ def test_normalization_has_one_entry_point() -> None:
     assert modules == ["__init__.py", "glue.py"], "the statement package is its exports and the glue"
     crate = _REPO_ROOT / "crates" / "emmy-ir" / "src" / "normalize"
     assert "pub fn normalize_body(" in (crate / "mod.rs").read_text()
-    assert "pub fn expand_calls(" in (crate / "calls.rs").read_text()
+    assert "pub fn expand_calls(" in (crate / "mod.rs").read_text()
     written = [str(path.relative_to(_REPO_ROOT)) for path in (_REPO_ROOT / "emmy").rglob("*.py") if "def expand_calls" in path.read_text()]
     assert not written, f"a call is expanded by the crate's step alone, not by {written}"
 
@@ -227,8 +227,8 @@ def test_the_statement_module_exports_a_pinned_list() -> None:
     # The names of a statement type's fields, for the one pass that generalizes whole statements.
     declaring = ["fields_of"]
     # What a step does with the state it carries, which a pass asks for instead of matching the step's statements, and
-    # the refusal of a question a kernel does not answer.
-    asked = ["state_step", "NotTold"]
+    # the refusal of a question a kernel does not answer. The last is what a deleted step answers.
+    asked = ["state_step", "NotTold", "NotBuilt"]
     assert sorted(stmt.__all__) == sorted(statement_types + containers + functions + steps + assembly + declaring + asked)
 
 
