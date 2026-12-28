@@ -920,6 +920,13 @@ decide about `N`. The fingerprint is a list of such runs (`Core/HashInputs`).
   `M` in every run where `M` is the smaller one. So each of two sizes has to be the larger one in some run. Their
   numbers should also be no multiple of each other.
 
+**The list is fixed,** as data in `Core/SizeRuns` and as a file, [`sizes.json`](sizes.json), for a program to read or
+copy. It has 16 runs: three small ones, two of multiples, one of sizes that are 2 more than a multiple of 4, and ten of
+primes. What the rules above ask of the primes, of the multiples, of the small sizes and of two sizes is proved there for
+this list. That the numbers are far above what kernels hold is not. The build fails where the file is not the list
+(`Core/SizesFile`). A change to a number changes the fingerprint of the kernels with a named size. Each run has numbers for
+six sizes, and what to do with a kernel that has more is open.
+
 **A size that cannot be.** A kernel can be meant for multiples of 4 alone. Its text does not say so, and by the decision
 on named sizes every size from 1 on is an input. So a kernel can load or store outside of a buffer at some sizes. **Do
 not read that off to pick the sizes,** and keep the list. A kernel gives nothing at such a size, two equal kernels both
@@ -997,7 +1004,7 @@ says it must. A collision costs a walk.
 
 1. Fix the list of runs once, for all kernels. Some have the sizes 1, 2 and 3. Two have large multiples of 430,080, one
    has sizes that are 2 more than a multiple of 4, and the others have large primes. In a large run each size has its
-   own number, and each of two sizes is the larger one in some run. Take 16 runs in all.
+   own number, and each of two sizes is the larger one in some run. The 16 runs are in [`sizes.json`](sizes.json).
 2. Give each buffer and each size a label, as above. The number of a size is that of its place in the order of the
    labels.
 3. A load of a whole type is a fixed mix of the run, the label of its buffer and its cell. A boolean is 0 or 1. Draw
@@ -2233,6 +2240,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashLabels` | How few runs a key needs: first labels, ties, and runs side by side | The same file |
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
 | `Core/HashTyped`, `Core/HashInfinite` | A fingerprint with types, with infinities, a minimum and a product over a loop | The same files |
+| `Core/SizeRuns`, `Core/SizesFile` | The sizes that the runs take, what holds of them, and the check of the file | The same files |
 | `Core/OpsFile`, `Core/OpsJson` | The table as a file, and the check that they agree | The same files |
 | `Core/Ops`, `Core/OpsExamples` | The table of operations: what each is read as, and its columns | The same file |
 | `Core/OpsLaws` | When two expressions are equal by that table | The same file |
