@@ -172,7 +172,8 @@ was measured on.*
    paired, those with one fingerprint first. Buffers and sizes are matched at the loads and ranges, and stay matched.
    A "yes" is exact, and returns the renaming.
 5. **The stored body is renamed** and put in place of the kernel, as it stands. Its cuts, its pieces and its rows
-   apply.
+   apply. Three facts stay those of the live kernel, as no body holds them: `split_consumed`, `placement_decided` and
+   `layout_decided`. They say which decisions are taken already. [code]
 6. **A piece of a cut** is a kernel, and goes through the same steps.
 
 The fingerprint as a question about two bodies, which I had as a way of its own, is steps 2 to 4.
@@ -468,11 +469,9 @@ call left behind changes its meaning without a word.
 
 **Tests.** `tests/compiler/ir/test_elementwise_clusters.py` goes whole. In `tile/test_identity_key.py` the test of
 `relu` and `tanh` turns round: they are two kernels. `test_loop_op.py::test_identity_binds_buffer_types_to_roles`
-loses
-its untyped line, and `test_kernel_wire.py::_identities` its second half. In
-`test_graph_structural_key.py` the words about clusters go, and the test stays. One case in
-`forms/identity/names_and_orders.loop` was written for the clustered reading. It stays as a case of the exact one,
-without that comment.
+loses its untyped line, and `test_kernel_wire.py::_identities` its second half. In `test_graph_structural_key.py` the
+words about clusters go, and the test stays. One case in `forms/identity/names_and_orders.loop` was written for the
+clustered reading. It stays as a case of the exact one, without that comment.
 
 **Texts:** `GLOSSARY.md` (structural identity), `crates/emmy-ir/ARCHITECTURE.md`, and under `emmy/compiler/` the
 `ARCHITECTURE.md` of `ir`, `ir/tile`, `pipeline` and `pipeline/passes`; the heads of `structural.py` and
@@ -509,6 +508,27 @@ is a mark on a loop that says which axis it is a slice of. In the goldens of the
 comes from a split over workgroups. Its range is plain: `3880 * p0 .. 3880 * p0 + 3880`. The theory reads a range that
 moves with an outer loop, and my program ran them. As outliers they would have been 126 more kernels. Another kind of
 window does not occur in these two goldens. If one comes, it is outside until someone decides. [mine]
+
+**What the mark is, and where it goes.** [code] The old identity took two things of a window: the flag `partition`,
+and the *extent* of the parent axis. It took no name of the parent, and there is no offset to take: where a loop walks
+is its range, which was hashed apart. So as a number the mark is a hash of the flag and that extent, a number or the
+label of a size. It needs no buffer and no place of an axis.
+
+It goes where the range of its loop goes. All 219 marked loops of the two goldens are loops of a reduction with no
+store inside [scratch], so that is into the hash of the reduction's value. As a term of its own it would not say which
+loop it marks.
+
+**It says nothing about the values.** The range says which cells are read, so for the values "provenance" is right.
+But it decides what the compiler may do with the kernel [code]:
+
+- a kernel with the mark is offered no second split, and the `g` half of a `REDUCE` pin is taken off;
+- where the parent's extent is the loop's own, the kernel is the one that merges the parts, and a pin that does not
+  fit is no error;
+- the walk leaves from the start of the block. Without the mark it runs from zero and tests each position.
+
+So a stored body in place of a live one that differs only in the mark gives the *right values*. What goes wrong is the
+rest: a part could be split again, and its workspace would have the name of the first one's. That is the reason to
+keep the mark. No two kernels of a golden differ in it alone. [scratch]
 
 **How many** [scratch], of the 1,642 kernels of the RTX 5090 golden:
 
