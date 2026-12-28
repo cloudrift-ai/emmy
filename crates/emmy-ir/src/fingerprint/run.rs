@@ -372,10 +372,13 @@ fn tests_of_its_trip(body: &Body, axis: Name, others: &HashSet<Name>) -> Result<
         axis: Name,
         others: &'a HashSet<Name>,
         tests: Vec<Expression>,
-        /// How often each buffer is loaded at the trip.
-        loaded: HashMap<Name, usize>,
-        /// The operations the values of the loop apply.
-        applied: HashSet<Operation>,
+        /// The loads of each buffer at the trip: how often, and the step each moves by from trip to trip, coordinate
+        /// by coordinate, where its index is one sum over the whole range.
+        loaded: HashMap<Name, Vec<(usize, Option<Vec<i64>>)>>,
+        /// How often a statement read now runs in a trip, as far as that is known, and by how much the trip of the
+        /// loop moves the coordinate read: a call hands its argument on.
+        times: usize,
+        scale: i64,
     }
     impl Read<'_> {
         /// A side of a test: a whole-number sum of the trip that no test cuts and no other loop moves.
@@ -492,16 +495,32 @@ fn tests_of_its_trip(body: &Body, axis: Name, others: &HashSet<Name>) -> Result<
             Ok(place.free_vars().contains(&self.axis))
         }
 
+        /// The step a load at `index` moves by with the trip: of each coordinate, how far. `None` where a test
+        /// cuts a coordinate, so that it is no one sum over the range.
+        fn step(&self, index: &[Expression]) -> Option<Vec<i64>> {
+            let axis = self.axis;
+            let mut step = Vec::with_capacity(index.len());
+            for coordinate in index {
+                let (rest, by) = crate::expr::affine_form(coordinate, &|name| name == axis)?;
+                if rest.free_vars().contains(&axis) {
+                    return None;
+                }
+                step.push(self.scale * by.get(&axis).copied().unwrap_or(0));
+            }
+            Some(step)
+        }
+
         fn body(&mut self, body: &Body) -> Result<()> {
-            for stmt in body.iter_stmts() {
-                match &*stmt {
+            for stmt in body.stmts() {
+                match &**stmt {
                     Statement::Load(load) => {
                         let mut reads = false;
                         for index in load.index.iter() {
                             reads |= self.place(index)?;
                         }
                         if reads {
-                            *self.loaded.entry(load.input).or_default() += load.names.len();
+                            let load = (self.times * load.names.len(), self.step(&load.index));
+                            self.loaded.entry(load_buffer(stmt)).or_default().push(load);
                         }
                     }
                     Statement::Write(write) => {
@@ -511,11 +530,16 @@ fn tests_of_its_trip(body: &Body, axis: Name, others: &HashSet<Name>) -> Result<
                     }
                     Statement::Call(call) => {
                         // A subroutine called at the trip reads it as its own parameter, and holds no test of it.
+                        // Its loads count at every call of it.
                         for (at, arg) in call.args.iter().enumerate() {
                             if !arg.free_vars().contains(&self.axis) {
                                 continue;
                             }
                             self.side(arg)?;
+                            let axis = self.axis;
+                            let by = crate::expr::affine_form(arg, &|name| name == axis)
+                                .and_then(|(_, by)| by.get(&axis).copied())
+                                .unwrap_or(0);
                             let sub = &call.target.0;
                             let Some(param) = sub.params().get(at).copied() else {
                                 return outside(
@@ -527,7 +551,8 @@ fn tests_of_its_trip(body: &Body, axis: Name, others: &HashSet<Name>) -> Result<
                                 others: self.others,
                                 tests: Vec::new(),
                                 loaded: std::mem::take(&mut self.loaded),
-                                applied: std::mem::take(&mut self.applied),
+                                times: self.times,
+                                scale: self.scale * by,
                             };
                             within.body(&sub.body)?;
                             if !within.tests.is_empty() {
@@ -535,7 +560,7 @@ fn tests_of_its_trip(body: &Body, axis: Name, others: &HashSet<Name>) -> Result<
                                     "kept trips of a loop whose subroutine tests the trip",
                                 );
                             }
-                            (self.loaded, self.applied) = (within.loaded, within.applied);
+                            self.loaded = within.loaded;
                         }
                     }
                     Statement::Loop(inner) => {
@@ -547,38 +572,46 @@ fn tests_of_its_trip(body: &Body, axis: Name, others: &HashSet<Name>) -> Result<
                         if self.place(&ends[0])? | self.place(&ends[1])? {
                             self.side(&ends[0])?;
                             self.side(&ends[1])?;
-                            self.tests.push(Expression::binary(
-                                O::Less,
-                                ends[0].clone(),
-                                ends[1].clone(),
-                            ));
+                            let nonempty =
+                                Expression::binary(O::Less, ends[0].clone(), ends[1].clone());
+                            self.tests.push(nonempty);
                         }
+                        // A short inner loop runs every trip, each a load; one that keeps its own trips is one
+                        // operand that may be turned, so its loads count twice.
+                        let trips = inner
+                            .axis
+                            .extent
+                            .as_static()
+                            .filter(|_| inner.range.is_none());
+                        let times = match trips {
+                            Some(trips) if trips <= WHOLE => trips.max(1) as usize,
+                            _ => 2,
+                        };
+                        let around = self.times;
+                        self.times = around * times;
+                        let told = self.body(&inner.body);
+                        self.times = around;
+                        told?;
                     }
                     other => {
                         let mut names = other.deps();
+                        let mut own: Vec<Name> = Vec::new();
                         for expression in other.own_expressions() {
                             if self.between(&expression)? != 0 {
                                 return outside(
                                     "kept trips of a loop whose trip is a number in a value or a test",
                                 );
                             }
-                            names.extend(expression.free_vars());
-                            // The operations of a value: those of an index are whole-number sums of places.
-                            for term in expression.subterms() {
-                                if let Expr::Apply(op, _) = &*term
-                                    && let Some(op) = op.known()
-                                {
-                                    self.applied.insert(op);
-                                }
-                            }
+                            own.extend(expression.free_vars());
                         }
-                        let own: Vec<Name> = (other.own_expressions().iter())
-                            .flat_map(|expression| expression.free_vars())
-                            .collect();
+                        names.extend(own.iter().copied());
                         if names.contains(&self.axis) && !own.contains(&self.axis) {
                             return outside(
                                 "kept trips of a loop whose trip is a number in a value or a test",
                             );
+                        }
+                        for inner in other.nested() {
+                            self.body(&inner)?;
                         }
                     }
                 }
@@ -591,34 +624,20 @@ fn tests_of_its_trip(body: &Body, axis: Name, others: &HashSet<Name>) -> Result<
         others,
         tests: Vec::new(),
         loaded: HashMap::new(),
-        applied: HashSet::new(),
+        times: 1,
+        scale: 1,
     };
     found.body(body)?;
-    if found.loaded.values().any(|times| *times > 3) {
-        return outside(
-            "kept trips of a loop that loads one buffer at its trip more than three times",
-        );
-    }
-    // What the loop folds by, and the operations that combine as that fold does.
-    let twice = found.loaded.values().any(|times| *times > 1);
-    for stmt in body.iter_stmts() {
-        let Statement::Accum(accum) = &*stmt else {
-            continue;
-        };
-        if !(accum.axes.is_empty() || accum.axes.contains(&axis)) {
-            continue;
-        }
-        let alike: &[Operation] = match accum.op.known() {
-            Some(O::Add | O::Sum) => &[O::Add, O::Sum, O::Subtract, O::Sub],
-            Some(O::Multiply | O::Prod) => {
-                &[O::Multiply, O::Prod, O::Square, O::Divide, O::TrueDivide]
-            }
-            Some(O::Maximum | O::Minimum) => &[O::Maximum, O::Minimum],
-            _ => &[],
-        };
-        if twice && alike.iter().any(|op| found.applied.contains(op)) {
+    // Loads of one buffer that all move by one step are told by two trips, however many they are. More than three
+    // that move by different steps are more than four kept trips tell.
+    for loads in found.loaded.values() {
+        let many = loads.iter().map(|(times, _)| times).sum::<usize>() > 3;
+        let one_step = loads
+            .iter()
+            .all(|(_, step)| step.is_some() && *step == loads[0].1);
+        if many && !one_step {
             return outside(
-                "kept trips of a fold whose term combines two loads of one buffer as the fold does",
+                "kept trips of a loop that loads one buffer at its trip more than three times, by different steps",
             );
         }
     }
@@ -809,6 +828,14 @@ fn kept_cells_told(body: &Body, stores: &HashSet<Name>) -> Result<Kept> {
     };
     told.body(body, &mut Vec::new(), false)?;
     Ok(told.kept)
+}
+
+/// The buffer a load statement loads.
+fn load_buffer(stmt: &Arc<Statement>) -> Name {
+    match &**stmt {
+        Statement::Load(load) => load.input,
+        _ => unreachable!("a load"),
+    }
 }
 
 /// The folds over the loop `l`: one update of each accumulator its trips carry.
@@ -1701,20 +1728,45 @@ impl<'a> Run<'a> {
                         }
                         continue;
                     }
-                    let mut totals = Vec::with_capacity(folds.len());
-                    for accum in &folds {
-                        totals.push(env.get(&accum.name).cloned());
-                        env.insert(accum.name, self.nothing_folded(accum, types)?);
-                    }
+                    // Each kept trip is folded alone and told with its place in the stretch, counted from the
+                    // first trip and from the last: the trips of a sum have no order, and without its place one
+                    // trip of a kernel stands in for another trip of another kernel. Both counts together are the
+                    // same for a loop and for that loop turned.
+                    let trips = upto - from;
+                    let totals: Vec<Option<Slot>> = (folds.iter())
+                        .map(|accum| env.get(&accum.name).cloned())
+                        .collect();
+                    let mut told: Vec<(Value, Value, Option<Typed>)> =
+                        vec![(Value::whole(0), Value::whole(0), None); folds.len()];
                     for at in [from, from + 1, upto - 2, upto - 1] {
+                        for accum in &folds {
+                            env.insert(accum.name, self.nothing_folded(accum, types)?);
+                        }
                         trip(self, env, at)?;
+                        for (accum, (ahead, behind, last)) in folds.iter().zip(told.iter_mut()) {
+                            let part = self.read(env, &accum.name)?;
+                            let placed = |run: &Self, place: i64| {
+                                let of = [part.value, Value::whole(place)];
+                                run.model.applied(Code::of("kept trip"), &of)
+                            };
+                            *ahead = ahead.plus(&placed(self, at - from));
+                            *behind = behind.plus(&placed(self, upto - 1 - at));
+                            let reads = last
+                                .map_or(part.reads, |last| self.reads.join(last.reads, part.reads));
+                            *last = Some(Typed { reads, ..part });
+                        }
                     }
-                    for (accum, total) in folds.iter().zip(totals) {
-                        let part = self.read(env, &accum.name)?;
-                        let told = [part.value, Value::whole(upto - from)];
+                    for ((accum, total), (ahead, behind, last)) in
+                        folds.iter().zip(totals).zip(told)
+                    {
+                        let last = last.expect("a stretch has kept trips");
+                        let counted = |run: &Self, side: Value| {
+                            run.model
+                                .applied(Code::of("kept trips"), &[side, Value::whole(trips)])
+                        };
                         let marked = Typed {
-                            reads: part.reads,
-                            ..Typed::of(self.model.applied(Code::of("kept trips"), &told), part.ty)
+                            reads: last.reads,
+                            ..Typed::of(counted(self, ahead).plus(&counted(self, behind)), last.ty)
                         };
                         match total {
                             Some(total) => {

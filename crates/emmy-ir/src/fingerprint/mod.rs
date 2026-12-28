@@ -707,9 +707,41 @@ mod tests {
         assert!(kept_refused(&many).ends_with("more than 64 stretches"));
     }
 
+    /// Each kept trip is told with its place in its stretch, counted from both ends. The trips of a sum have no
+    /// order, so without its place one trip of a kernel stands in for another trip of another: the proofs'
+    /// session found these pairs with one key on this code.
+    #[test]
+    fn a_kept_trip_is_told_with_its_place() {
+        let key = |text: &str| kept(text).unwrap().key;
+        let folded = |first: &str, second: &str| {
+            let text = format!(
+                "for a in 0..12:\n  x = load X[{first}]\n  y = load X[{second}]\n  v = x * y\n  s <- add(s, v) over a\nO[0] = s\n"
+            );
+            key(&text)
+        };
+        assert_ne!(folded("a", "111 - a"), folded("10 * a", "111 - 10 * a"));
+        // The loop turned is the same kernel.
+        assert_eq!(folded("a", "111 - a"), folded("11 - a", "100 + a"));
+        // Through a subroutine called twice in a trip, and through a short inner loop.
+        let called = |first: &str, second: &str| {
+            let text = format!(
+                "sub f(p in 0..200) -> x:\n  x = load X[p]\nfor a in 0..12:\n  x = call f[X]({first})\n  y = call f[X]({second})\n  v = x * y\n  s <- add(s, v) over a\nO[0] = s\n"
+            );
+            key(&text)
+        };
+        assert_ne!(called("10 * a", "10 * a + 1"), called("a", "a + 100"));
+        let inner = |index: &str| {
+            let text = format!(
+                "for a in 0..12:\n  for j in 0..2 seed=false:\n    x = load X[{index}]\n    s <- add(s, x) over a, j\nO[0] = s\n"
+            );
+            key(&text)
+        };
+        assert_ne!(inner("10 * a + j"), inner("a + 100 * j"));
+    }
+
     /// Between the cuts of its tests a loop reads its trip as a whole-number sum in an index, or is refused by
-    /// name: the trip as a number in the value or times itself, more than three loads of a buffer, and a sum of
-    /// two loads of one buffer inside a sum over the trips.
+    /// name: the trip as a number in the value or times itself, and more than three loads of one buffer that
+    /// move by different steps.
     #[test]
     fn a_loop_that_does_not_read_its_trip_as_a_sum_is_refused_by_name() {
         let folded = "for i in 0..4:\n  for k in 0..80:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
@@ -722,18 +754,16 @@ mod tests {
         assert!(refused.ends_with("a test of what a test cuts"), "{refused}");
         let number = folded.replace("s <- add(s, x)", "v = k * x\n    s <- add(s, v)");
         assert!(kept_refused(&number).ends_with("a number in a value or a test"));
-        // One term of up to three loads of a buffer is told; a sum of two loads inside a sum over the trips is not.
-        let product = "y = load X[i, 79 - k]\n    v = x * y\n    s <- add(s, v)";
-        assert!(kept(&folded.replace("s <- add(s, x)", product)).is_ok());
-        let sum = "y = load X[i, 79 - k]\n    v = x + y\n    s <- add(s, v)";
-        let refused = kept_refused(&folded.replace("s <- add(s, x)", sum));
-        assert!(
-            refused.ends_with("combines two loads of one buffer as the fold does"),
-            "{refused}"
-        );
+        // Loads of one buffer that move by one step are told at any number; more than three that move by
+        // different steps are not.
+        let alike = "y = load X[i, k + 1]\n    z = load X[i, k + 2]\n    w = load X[i, k + 3]\n    v = x * y * z * w\n    s <- add(s, v)";
+        assert!(kept(&folded.replace("s <- add(s, x)", alike)).is_ok());
         let four = "y = load X[i, 79 - k]\n    z = load X[i, k + 1]\n    w = load X[i, k + 2]\n    v = x * y * z * w\n    s <- add(s, v)";
         let refused = kept_refused(&folded.replace("s <- add(s, x)", four));
-        assert!(refused.ends_with("more than three times"), "{refused}");
+        assert!(
+            refused.ends_with("more than three times, by different steps"),
+            "{refused}"
+        );
         // Eight trips run whole, whatever they read.
         let short = folded
             .replace("0..80", "0..8")
