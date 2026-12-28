@@ -284,6 +284,10 @@ From the proofs session, 2026-12-27, each as his words to it. None is built to.
   analysis reads indices alone: the graph of cells, its strongly connected parts, the cells that reach one. Proved
   for the meaning (#1787). No loop body of the goldens loads a buffer it stores, so this is for the form cases and
   for bodies the writer will write.
+- **The loop tree: "Always exact. The proved pick on every kernel, whatever the search costs".** Of all loop trees
+  that can write the kernel, one with the fewest loops; among those, the fewest if only tied loops were shared;
+  among those, the least order by the places of the loops (#1779). No budget and no fallback. The search reads
+  nothing of the text. To count when it runs: the states and the time for each golden kernel, and the worst ones.
 - **The mark of a window,** from the plan session's reading of the code: it goes into the hash of the reduction its
   loop folds, as the flag `partition` and the extent of the parent axis, and nothing else. All 219 marked loops of
   the two goldens are loops of a reduction with no store inside.
