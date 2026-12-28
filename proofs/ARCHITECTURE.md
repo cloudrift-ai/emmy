@@ -58,6 +58,14 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | What do the types keep apart? | `kept_apart`: a rounding, and one sum at two types | Nothing more |
 | Where does a typed expression round? | `read_exact`, `typed_rewriting`: at the type that the operands give, and once more where another is declared | The rule for types as it is read in the compiler |
 | How far is a computed value from the exact one, and two ways to compute it from each other? | `computed_near`, `rewriting`: at most a growth less one, times the size of the terms | The inputs keep every value inside its type, no divisor is lost, and each function has the error stated for it |
+| What does a rewriting by the laws cost as floats? | `laws_cost`, `table_cost`: at most the errors of both sides added, wherever they round | The same, and a function has its own value where a law computes it |
+| Which rewritings cost nothing? | `Nearest.max`, `abs`, `neg_div`, `scale_max`, `shift_max`, `relu`, `less`: those that a rounding goes through | A type rounds to its nearest number, and a tie is the same on both sides of nought |
+| What does it cost to group a sum another way? | `groupings_cost`: for each side its depth in roundings, times the size of the terms | As for a computed value |
+| And a softmax in one pass? | `streamed_near`, `weights_near`: a factor for each level, and one unit for each score | No weight falls below the smallest normal number, and `exp` has the error stated for it |
+| What does a matrix product with less precision cost? | `operands_cost`: two roundings of the coarser type; `chunks_cost`: the depth of one chunk | As for a computed value |
+| And on average over the signs of the weights? | `average_cost`: a root mean square of about two units of the coarser type, of that of the output, at any length | Each sign is as likely as the other, no operand is below the smallest normal number, and the sum is exact |
+| What does an error in the scores do to a softmax? | `weight_moved`: an error of `t` moves each weight by at most `exp(2 * t) - 1` of itself | The softmax itself is exact |
+| When is a choice by a computed number the exact one? | `decides`, `floors`: where the margin is more than the error | As for a computed value |
 | May a sum of literals be rounded? | `rounded_sums`: no, or all values are one | A sum has no order |
 | And with an infinity that is spelled, or a function of a literal? | `Value.has_laws`: yes, for every table of values. The start of a maximum drops beside a loaded value | A loaded value is finite, and each hash has an exact number in the run |
 | What is an operation that the core does not have? | `heads`, `opaques`: a sum, a product, a maximum, a quotient, a function with no law, or an expression of these. Its columns: `commutes`, `associates`, `repeats`, `drops` | One float type. What a row needs of its operands is given |
@@ -398,6 +406,10 @@ The owner may undo any of the last two kinds. A choice that one entry replaced s
 - **An error is measured against the size of the terms, and not of the result** *(decided for the owner)*. The size is the
   value with every minus made a plus. That bound holds for `(a + b) - b` written as `a`, and it composes. None against the
   result does. A bound against the result asks how much a sum cancels, which is an assumption on the inputs.
+- **Rewriting under a floor or a comparison stays, with no bound.** *(the owner, 2026-12-28)* "Keep rewriting under floor,
+  it's fine as is". The compiler does it with FAST_MATH on and off, and neither theory takes it in. In the goldens it occurs
+  only where a mixture of experts ranks its experts, in 7 of 34 files. Measured there, 8 of 256 experts against the exact
+  scores: sums at `f32` change the choice in none of 300 rows, and sums at `f16` in chunks of 64 in 4 of 300.
 - **Expressions have a normal form over a table of operations. Loops, names and rolls have none.** *(the owner)* "Do it
   on a best effort basis. The core theory should be proven, but uses the reduced opset. The add-on theory extends the
   opset, adds mathematical relationships between operations, proves that these mathematical relationships are enough to
@@ -409,6 +421,12 @@ The owner may undo any of the last two kinds. A choice that one entry replaced s
   and `exp(x) / sum(exp(x))` would be one by such a law, and floats keep them apart.
 - **A minimum is a maximum through a minus.** *(the owner)* Asked so, the owner said "Yes". So `min(x, y)` and
   `-max(-x, -y)` are one value, and either may be written.
+- **`fmax` is `maximum` and `fmin` is `minimum`, as the card computes them.** *(the owner)* "Make fmax and fmin second names
+  of maximum and minimum", and asked again beside an earlier "Keep them apart": "Make them one". It rests on this: the code
+  generator emits one instruction for both, so they are one operation as computed. Where one operand is a NaN that
+  instruction gives the other one, and a NaN only where both are. On whether the compiler's own value of a `maximum` has to
+  do the same: "Follow the card". *No proof checks that:* what the compiler folds for `maximum` and for `fmax` has to agree
+  with each other and with the card at a NaN.
 - **A spelled infinity is settled in each run,** *(the owner)* by an exact number beside each hash. "Yes, send it to the
   Lean session". It asks that a loaded value is finite.
 - **A maximum over a loop starts from the lowest finite number of its type.** *(the owner)* "Should we use float max
@@ -483,6 +501,16 @@ Rules that were tried and refuted, each with the kernel that did it. Do not prop
 - *Up to three loads of one buffer are safe at four kept trips that are added.* Two are not: the sum of
   `X[a] * X[111 - a]` and the sum of `X[10 * a] * X[111 - 10 * a]` over 12 trips. Three are safe where each trip is hashed
   with its place, see "A loop with tests".
+- *A short loop inside that runs whole counts as one load.* Over 9 trips of `a`, a loop of 8 trips inside loads `X` in
+  two ways:
+  - at `100`, then six times at `108 + d - 2 * a` for `d` in -7, -1, 0, 0, 1 and 7, then at `116 - 4 * a`;
+  - at `100 + e - a` and at `108 + e - 3 * a`, each for `e` in 0, 1, 7 and 8.
+
+  That is three loads and two as they are written, and eight in both once the loop is written out. At the trips 0, 1, 7
+  and 8 both load the same cells, so hashing each trip with its place does not help. At trip 2 they do not.
+- *Loads that stand still beside loads that move by one step do no harm.* For one sum or one product no pair is known. In a
+  loop inside that adds products they do harm: `stretches.json` has two loads of each of four buffers, in a loop of 8 trips
+  inside, and the two kernels are alike at the trips 0, 1, 7 and 8 of 9.
 - *Only the cells on a cycle are read in the written order.* In `E = A; A = C + X; C = 2 * A` the cell `E` is then the
   old `A`. With the value of `A` passed on to `C` it is the new one. So one computation has two tables.
 - *A test on floats is answered from drawn floats.* It joins `x * (y + z) < c` and `x * y + x * z < c`, which round in
@@ -697,15 +725,16 @@ turn anywhere: it tells all thresholds only if every place is on the list (`fixe
 | Rule | Places, and the class of functions | What is kept | Condition 2 | It asks for |
 | --- | --- | --- | --- | --- |
 | Corners of a store | Cells; an index that is one sum | The cells at the corners, and next to them | `corners_tell` | The set of cells is told by its kept cells, as for a box. A hole in the middle is not |
-| Stretches of a loop with tests | Trips; one sum on each stretch | Trips at both ends of each stretch, and its count | `stretches_tell` | No test and no product in an index reads two loops |
-| How many trips | Trips of a stretch; a number that depends on the trip, times loads | One more than the loads of one buffer and the degree, never fewer than four | `trips_tell`, and `kept_key` for the key | One product, so each summand by itself. Its loads are counted with every call and every short loop inside written out |
-| Loads that move by one step | The same | Two more than the degree | `steps_tell` | One step for each buffer, on every stretch that is not run whole and along both loops |
+| Stretches of a loop with tests | Trips; one sum on each stretch | Trips at both ends of each stretch, and its count | `stretches_tell` | No test and no product in an index reads two loops, and no test reads a loop inside whose range moves with the loop |
+| How many trips | Trips of a stretch; a number that depends on the trip, times loads | One more than the loads of one buffer and the degree, never fewer than four | `trips_tell`, and `kept_key` for the key | One product, so each summand by itself. Its loads are counted with every call written out |
+| Loads that move by one step | The same | Two more than the degree | `steps_tell` | One step for each buffer. A load that stands still beside others that move has another step |
+| The same with a loop inside | Trips of both loops | As above. The loads count once for each trip of an inner stretch that runs whole, and twice for each that is sampled. Steps are read on every sampled stretch, those of the inner loop at every stretch of the outer | **Argued,** no theorem | The last three versions of this count were each broken by a new pair. **So for nested sampled loops a key only proposes, and the walk decides** |
 | A choice on a loaded value | Answers of the tests; the value of the arm | A second hash that takes no side | `both_arms` | Choices in one form ahead of it |
 | A dead buffer | The kernel, and the same with the buffer marked | **All that the key keeps**, with every other label told apart | That of the key itself | One run alone is a smaller set, and can miss it |
 | Named sizes | Sizes from 1 | A fixed list | `two_periods_told` for one size with a period up to 4; `one_size`, `prime_sizes`, each for its own class | By `fixed_misses`, a test on a size is told only where it turns between two sizes of the list |
 
-The proofs of these rules do not go through `one_key`, but for `kept_key`. Each is condition 2 as it stands. What the one
-statement adds is the list of what to ask of a new rule, and `fixed_misses`.
+The proofs of these rules do not go through `one_key`, but for `kept_key`. Where a theorem is named, it is condition 2 as it
+stands. What the one statement adds is the list of what to ask of a new rule, and `fixed_misses`.
 
 **One kernel, two cuts.** A cut that is read off the text can differ for one computation, and then a match is lost. For
 the body of a loop there is a form that can not (`Core/OneForm`). From some trip on, the trips fall into classes, and on
@@ -720,7 +749,7 @@ the least number of classes is not proved.
 - *A trip as a number in a sum under a product,* or inside a quotient or a call. No count of trips is proved for it.
 - *Loads that cancel* inside a product or a call, as `exp(X[a] - X[3])`. The theorems speak of loads and not of weights.
 - *A test on two loops.* It would need stretches of the outer loop on which every inner stretch ends at one sum. That is
-  argued, and the loop is refused.
+  argued, and the loop is refused. So is a range that slides past a cut.
 - *Loops in another order,* or two loops for one. That is the matter of the steps on loops, and a lost match without them.
 - *That a program computes the cut rightly.*
 
@@ -846,6 +875,18 @@ real kernels that way: each chooses by the trip, and one buffer is read only at 
 kept for each *stretch*, a longest run of trips on which every test answers one way. The tests are run alone over the
 whole range, which is whole-number arithmetic.
 
+**A long loop is cut by halving** (`Core/Halving`), so its tests are run at few trips. A part with one set of answers at
+both ends has no cut inside, and any other part is halved, down to two neighbours. That finds the cuts, all of them and
+nothing else (`mem_cuts`), where the answer of each test only goes up or only goes down along the loop:
+
+- *Two sums compared* do so, with equal steps too (`less_one_way`). Whether a range inside is empty is such a test of
+  its two ends.
+- *A quotient of a sum by a literal* does so, for both signs and both ways to round (`floor_one_way`, `trunc_one_way`).
+  Each value is a stretch. A remainder is cut at the quotient that rounds down (`remainder_a_sum`).
+- *An equality does not* (`equal_not`): `a == 40` is false at both ends of `0..80`. Ask it as `<` and `>`. One of the
+  two changes at each side of the trip (`equal_by_two`).
+- *A test of what a test cuts,* as a clamp of a clamp, need not do so. Refuse it, or run every trip.
+
 `stretches_tell` is the reason: two indices that are one sum on each stretch, and agree at its corners, agree at every
 trip. It speaks of one index against one index. A trip with several loads is the matter of `Core/Loads`, below. **That the
 method as a whole joins no two kernels is argued, and no theorem says it.** A key made so proposes, and the walk decides.
@@ -871,18 +912,23 @@ method as a whole joins no two kernels is argued, and no theorem says it.** A ke
    `X[a] + Y[a]` and `X[a] + Y[79 - a]`, two loads in one loop and in two, and `2 * X[a]` and the loop twice.
 6. **How many trips are kept is chosen from the summand,** and the number is in the key: one more than its loads of one
    buffer and the degree of its number in the trip, and never fewer than four (`Core/KeptTrips`). **Count the loads on the
-   form that is read, with every call and every short loop inside written out.** Where the loads of each buffer move by one
-   step they count as one. That has to hold on **every** stretch that is not run whole, along the loop and along the loop
-   inside it.
+   form that is read, with every call and every short loop inside written out.** A longer loop inside counts them twice for
+   each of its stretches. Where the loads of each buffer move by one step they count as one. That has to hold on **every**
+   stretch that is not run whole, along the loop and along the loop inside it. A stretch of more than 8 trips has their
+   places in its key, also where all of them are kept.
 7. **Some loops are refused,** as the next sentence says.
 
 **The refusal.** Refuse a loop that is not run whole unless, on each stretch, every index and every end of a loop inside is a
-sum of whole multiples of the loops, no test and no product in an index reads two loops, and the trip is a number in a product
-alone, with no loop inside.
+sum of whole multiples of the loops, no test and no product in an index reads two loops, no test reads a loop inside whose
+range moves with this one, and the trip is a number in a product alone, with no loop inside.
 
 - *A test on two loops,* as `b < a - 30`: the trip of `a` where the cut of `b` comes into its range is in the middle of `a`,
   and no test on `a` alone shows it. A way out, argued and right on the three pairs here: two trips of the outer loop are in
-  one stretch only where the tests answer alike at every trip of the loop inside.
+  one stretch only where the tests answer alike at every trip of the loop inside. Where the outer loop runs every trip,
+  nothing is left out of it, and the loop inside is cut anew at each. That needs no refusal, which is **argued**.
+- *A range that slides past a cut,* as `for b in a..a + 20` with `b < 40`. The test reads one loop, and the other comes in by
+  the ends of the range. At the first two and the last two trips of `a` in `0..80` the range lies on one side of 40, and of 50
+  too. Another way out is **argued**: give the outer loop the test of `b` at the first and at the last trip of the range.
 - *A product of two loops in an index,* as `X[p(b / 10) - q(b / 10) * a]`: the step along `a` depends on `b`. Over 9 by 80
   trips a load with eight steps has one step at the first trips of `b`, and two kernels get one key. With the refusal an
   index is one part for each loop, so a step along one loop is the same all along the other. A way out that refuses less is
@@ -895,7 +941,12 @@ alone, with no loop inside.
   loads. The compiler visited it once and saw one.
 - *So is a short loop inside, trip by trip.* Two loads that move by different steps, in a loop of 8 trips, are 16 loads.
 - *Steps are read on every stretch.* Six loads that stand still for 10 trips and then move by six steps look alike at the
-  first trips. So do six loads that move with the loop inside, read along the outer loop alone. Each is a pair in the file.
+  first trips. So do six loads that move with the loop inside, read along the outer loop alone, and six in an arm that is not
+  taken at the first trip of the outer loop. Each is a pair in the file.
+- *Each stretch of a loop inside counts.* It counts twice, since it can be turned. And two stretches of one length can change
+  places from one trip of the outer loop to the next. Take `X[2 * e] * X[a + 1 - 2 * e]` for `e` = 0 and 1. At `a = 1` the two
+  loads change places with `e`, so that trip does not show `e`. With five buffers, each with a number of its own in place of
+  the 2, and 16 stretches for the values of `e`, two kernels are alike at five trips.
 
 **How many loads** (`Core/Loads`). A product does not say which operand comes first, so at each trip the loads of two
 kernels can be paired in another way. With the third part a trip is compared with the same trip.
@@ -905,13 +956,16 @@ kernels can be paired in another way. With the third part a trip is compared wit
   degree, and at the others the loads show. `kept_key` puts the number of kept trips in the key, by `one_key`.
 - *An operation on operations,* as `(X[i] + X[j]) * (X[k] + X[l])`, is told by more trips than the loads of all of it
   (`nested_told`). Deeper nesting is **argued:** it is `operands_told` once more for each level.
-- *Loads that all move by one step* are told by two trips, however many they are (`one_step_told`). That loads which stand
-  still beside them do no harm is **argued**, and is not used: the count is then of all the loads. In every kernel of the RTX
-  5090 golden that the count of loads alone kept out, the loads move by one step.
+- *Loads that all move by one step* are told by two trips, however many they are (`one_step_told`). In every kernel of the
+  RTX 5090 golden that the count of loads alone kept out, the loads move by one step. Loads that stand still beside them
+  have another step, and the count is then of all the loads: see "Ruled out".
 - *Six loads that move by different steps* ask for seven trips. Over 9 trips a pair agrees at the first two and the last two.
 - *A count for each operation, and not for the whole body,* would refuse less. No pair is known that breaks it, and it is
   not proved. So the count is over the body.
-- *A loop inside that keeps its own trips* counts its loads twice, since it can be turned. That is **argued**.
+- *A loop inside that keeps its own trips* counts its loads twice for each stretch. That is **argued**. Where its
+  range grows or shrinks along the outer loop and it has two loads or more, that is too few: near one end the range has
+  too few trips to say which load is which. Keep more trips of the outer loop there, or refuse it. That is **argued**
+  too, and no pair shows it.
 
 **A store** is cut in the same way, where each test reads one loop and each loop is one coordinate. The pieces are then
 boxes, and of each the cells at both ends of every coordinate are kept: the first two and the last two (`kept_main`), or more
@@ -923,11 +977,11 @@ nothing, as `a < 18 ? X[a] : X[a]`, still cuts and gives a second key. A loop, a
 have one key.
 
 **The pairs are a file,** [`stretches.json`](stretches.json), as bodies of the compiler. Lean writes it, and the build
-fails where the two differ (`Core/OpsFile`). It has 34 pairs, and Lean computes all of them: what a pair is from every trip,
+fails where the two differ (`Core/OpsFile`). It has 41 pairs, and Lean computes all of them: what a pair is from every trip,
 and its keys by the method.
 
 - `two_keys`: 15 pairs of two kernels.
-- `two_keys_or_refused`: 11 pairs of two kernels. The method refuses a loop in five of them. It tells the other six apart by
+- `two_keys_or_refused`: 18 pairs of two kernels. The method refuses a loop in eight of them. It tells the other ten apart by
   the trips that it chooses. A method that always keeps four joins some of them, and may refuse a loop instead.
 - `one_key`: 7 pairs of one kernel. The last three ask for one fold for each summand.
 - `one_kernel_two_keys`: 1 pair, a match that is lost and allowed.
@@ -935,8 +989,8 @@ and its keys by the method.
 *Before the keys of a program are compared with these,* the program has to fold each summand by itself, as the fifth part
 says. The compiler's fingerprint does not do so yet.
 
-The first two and the last two trips of every loop join all 26 pairs of two kernels but two, the products of
-two loops.
+The first two and the last two trips of every loop join all 33 pairs of two kernels but five. Those five have a loop inside
+that needs all of its trips to be alike at four trips of the outer loop.
 
 ### The loops in their one form, with no trip listed
 
@@ -1313,9 +1367,11 @@ another kernel, and has another key. Lean writes it (`Core/OneOrTwo`), and the b
 (`Core/OneOrTwoFile`). Where a program answers otherwise, the fault is in the program, unless the pair says that no run
 tells it.
 
-- **Each pair says who answers it.** Of 53 pairs, Lean computes 36 from the kernels that are printed. It computes 5 for a
-  model that stands beside a text written by hand. It proves 6 of what is printed. For 5 it has `kept_apart`, on a pair
-  of the same shape. One is stated, and nothing checks it: that two roundings are not one.
+- **Each pair says who answers it.** Of 52 pairs, Lean computes 36 from the kernels that are printed. It computes 7 for a
+  model that stands beside the text: for two of these it rounds one number. It proves 6 of what is printed. For 3 it has
+  `kept_apart`, on a pair of the same shape.
+- **No pair has an `f64`.** The compiler computes nothing at that type, so two kernels that only an operation at `f64`
+  would tell apart are one to it. See "At which type an operation is computed".
 - **Five pairs of the table above are left out.** Each is one computation. But a key that also reads the arm that no run
   takes has a choice as it is written, and can tell the two apart. They are the first two, the third for whole numbers,
   the two stores under `t` and `!t`, and `m * x`. The last two are one once choices are written in one form.
@@ -1852,7 +1908,7 @@ ends with what to build, what to refuse, and the test that catches a wrong build
 | --- | --- |
 | `f16`, `bf16` | `bool`, `u8`, `i8`. Neither has the other |
 | `f32` | `f16`, `bf16`, and also `u16`, `i16`. Not `i32` |
-| `f64` | `f32`, and also `u32`, `i32`. Not `i64`, which no float type has |
+| `f64` | `f32`, and also `u32`, `i32`. Not `i64`, which no float type has. The compiler computes nothing at it |
 
 - **There is more than one way into a type.** From a float to a float it is the nearest. From a float to a whole number
   it is cut toward zero: 2.7 gives 2, and the nearest is 3. Both do nothing to a number that the type has, and that is
@@ -1890,7 +1946,8 @@ nothing.
   both sides of 0. The normalizer takes a minus out of a product, a quotient and a sum, also where the operand has
   another float type than the result. It also takes it out of a quotient at one type, for which `Core/Hash` has no law.
   This was read in the code, and no kernel was run.
-- *Two narrowings are* **not** *one:* `f64` by `f32` to `f16` gives 1.0 where one step gives 1.001.
+- *Two narrowings are* **not** *one:* `1 + 2 ^ -8 + 2 ^ -12` by `f16` to `bf16` gives 1, and in one step it gives
+  `1 + 2 ^ -7`.
 
 **What the identity reads** are the types of the body as it is written: an accumulator at `f16` or a product on rounded
 operands that a schedule picks is decided after it, and changes nothing here.
@@ -1921,12 +1978,12 @@ large.
 | `x.float().half()` and `x`, `x` at `f16` | One | No table |
 | `(x.float() + y.float() - y.float()).half()` and `x`, at `f16` | One | A mark set by the operation |
 | `x.half().float()` and `x`, `x` at `f32` | Two | A rounding that is dropped |
-| `(x + y).float()` and `x.float() + y.float()`, also from `f32` to `f64` | Two | An operation without its type |
-| `z.float().double()` and `z`, `z` at `f64` | Two | An `f32` that rounds nothing in a conversion either |
-| `i.float().int()` and `i`, `i` at `i32` | Two | A table of types that is too kind, or a run on small numbers. At `i16` it is one |
+| `(x + y).float()` and `x.float() + y.float()`, at `f16` | Two | An operation without its type |
+| `(i + j).float()` and `i.float() + j.float()`, at `i32` | Two | The same, and an `f32` that rounds nothing |
+| `i.float().int()` and `i`, `i` at `i32` | Two | An `f32` that rounds nothing in a conversion, a table of types that is too kind, or a run on small numbers. At `i16` it is one |
 | `(a * b) * c` and `a * (b * c)`, at `f16` | One | A rounding behind each factor |
 | `max(x.float(), -y.float()).half()` and `max(x, -y)`, at `f16` | One | A minus or a maximum that is rounded |
-| `z.float().half()` and `z.half()`, `z` at `f64` | Two | Two roundings made one |
+| `z.half().bfloat16()` and `z.bfloat16()`, `z` at `f32` | Two | Two roundings made one |
 | `x + (1 + 2 ^ -24) + 2 ^ -24` and `x + (1 + 2 ^ -23)`, at `f32` | One | Literals that are rounded |
 
 ### A function of a literal
@@ -1957,10 +2014,11 @@ things of the numbers: a literal has its own, and a product has the product. Wit
 | --- | --- |
 | `x + -inf` is `-inf`, in every run | Yes |
 | `exp(-inf)` is 0 | Yes, from a table for the functions at an infinity. So is `rsqrt(inf)` |
-| `max(-inf, x)` is `x`, for every `x`, and `min(inf, x)` is `x` | Yes |
+| `max(-inf, x)` is `x`, and `min(inf, x)` is `x` | Yes. Where `x` is no number it is false: the card gives the infinity |
+| `max(inf, x)` is `inf`, and `min(-inf, x)` is `-inf`, for every `x` | Yes |
 | `x * -inf` is `-inf`, `inf` or no number, by the sign of `x` in the run | Yes. It is a literal in each run, so the kernel needs runs with a number above, at and below 0 |
 | `0.0 * m` is 0 where `m` is finite, and no number where it is infinite | Yes. So the law `0 * x = 0` asks for an `x` without an infinity in it, and so does `p * x + q * x = (p + q) * x` |
-| `-inf + inf` and `0 * inf` are one constant that takes in everything | Yes, also in a maximum. The card's `max` returns the other operand there |
+| `-inf + inf` and `0 * inf` are one constant that takes in every sum and product | Yes. A maximum gives the other operand, as the card does |
 
 - **The theorem** is for kernels that the laws call equal, in every run. "Two kernels that compute one function" would
   be too much: `x * (y + z)` and `x * y + x * z` are one function, and are kept apart on purpose.
@@ -1978,7 +2036,7 @@ things of the numbers: a literal has its own, and a product has the product. Wit
   folded one a finite one. `X[i] + M[i]` and `max(X[i], M[i])` stay right.
 
 **The walk has no runs,** and compares bodies as they are written. These can be folded for real, with no run: a sum with
-one sign of infinity whose other operands have no infinity in them, a maximum with an infinity (with `inf`, only beside
+one sign of infinity whose other operands have no infinity in them, a maximum with an infinity (with `-inf`, only beside
 such operands), an infinity times a literal that is not 0, and a function of a literal or of an infinity. `-inf + inf`
 and `0 * inf` can be folded to the constant. All else stays as it is written, as `x * -inf` and `0.0 * m` where `m` may
 be infinite. A spelling of those that differs is a missed match.
@@ -2086,7 +2144,7 @@ expression of the core over its operands. An expression with such operations mea
 (`expand`). So nothing in the core changes for a new operation, and two expressions are one value where the core says so.
 
 - **A head** is an operation of the core with laws: a sum, a product, a maximum, a quotient.
-- **A text** is an expression of the core: `abs(x)` is `maximum(x, -x)`, and `x // y` is `floor(x / y)`.
+- **A text** is an expression of the core: `abs(x)` is `maximum(x, -x)`, and `x // y` of whole numbers is `floor(x / y)`.
 - **An opaque operation** is a function that nothing is known of. With two operands it is that function of their maximum,
   each under a mark of its place: `x < y` is `less(maximum(first(x), second(y)))`. A maximum has no order, so the marks
   keep the two apart (`ordered_apart`). With one mark for both, the operands have no order, as for `==`
@@ -2101,10 +2159,39 @@ neutral element, and is not, does not build. `false` claims nothing: `!=` is com
   roundings. A sum is one collection rounded once, and so is a product. A sign, a maximum and a multiple by a power of
   two round nothing. So `silu(x)` is `x / (1 + exp(-x))`, and not `x * sigmoid(x)`, which rounds once more: on a card the
   two often differ in the last digit. The wrong text would build, and would make two results one kernel.
+  **Read it in a compiled kernel.** The row of `pow(x, 3)` was wrong: it said `x * x * x`, judged from the numbers, and the
+  compiler keeps the power function, up to ten roundings apart. It was found while measuring rounding errors, in the
+  compiler's output. Every row with a text was then held to that output, or to the code that writes it where no traced
+  program has the operation. `fma` was wrong in the same way.
 - **What the row needs of its operands** (`needs`). It is a sentence and not a proof. A shift is a product only for whole
   numbers. Where the condition does not hold, or no one can tell, the operation is opaque.
-  **A text that rounds more than once needs `f32` or wider.** The compiler computes a `sigmoid` of an `f16` value at `f32`
-  and rounds once. Its text at `f16` rounds at each operation.
+  **See at which type each step is computed.** The compiler computes a `sigmoid` of an `f16` value at `f32` and rounds
+  once, and its text at `f16` rounds at each operation, so the row needs `f32` or wider. A `softplus` of an `f16` value
+  rounds at each operation in the compiler too, so its row needs nothing. `//` and `%` are for whole numbers alone: at a
+  float type the compiler has no code for them.
+
+**At which type an operation is computed.** All the cases rest on this, and so do those in `one_or_two.loop`. It is the
+compiler's rule (`promote` in `dtype.rs`, `computes` in `types.rs`). The type on a line is the type of its value, and the
+operation may be computed at another one. Its result is then converted. `Core/RoundingTypes` has the rule in Lean for five
+operations, with the roundings that follow from it.
+
+- **An operation of floats** is computed at `f16` where all its operands and its value are `f16`, and at `f32` everywhere
+  else. So `f32 v = x + y` of two `f16` values is a sum at `f32`. Nothing is computed at `f64` or `bf16`: `f64 v = x + y`
+  is the sum at `f32`, made wider.
+- **A float with a whole number** is an operation of floats, and one of an `f16` with an `i32` is computed at `f32`. So is
+  an operation of whole numbers that has no meaning on them, as `exp(i)` or `i / j`, and one with a literal such as `0.5`.
+- **An operation of whole numbers alone** is computed at their widest type: `i32` and `u16` give `i32`. Where the widest
+  type without a sign is as wide as the widest with one, it has no sign: `i32` and `u32` give `u32`. Where the line has a
+  whole type that is wider, it is computed at that type, so `i32 s = i + j` of two bytes does not wrap. Only `bitwise_not`
+  stays at the type of its operand.
+- **Of truth values** a bitwise operation, a maximum, a minimum and a choice give a truth value. Any other operation that
+  has a meaning on whole numbers gives an `i32`, so `c + c` is 2.
+- **A literal has no type of its own** and takes that of the operands. Where a line has no type, its value has the type it
+  is computed at, but `x * x` and `pow(x, y)` of `f16` values are `f32`.
+
+**`pow` with a literal exponent** is what the frontend makes of it: `x * x` for 2, `sqrt(x)` for 0.5 and `rsqrt(x)` for
+-0.5. With any other exponent, 1 and -1 too, it stays the power function and is opaque. So is `power`, which the frontend
+does not take apart. `fma` rounds once and `a * b + c` twice, so it is opaque.
 
 The core has a `silu` with no law, and no row uses it.
 
@@ -2117,8 +2204,11 @@ Nothing here reads the compiler, so a test of the compiler has to compare its ow
 - `rules`: the names of the rules of the pass below.
 - `one_result`: groups of texts that are one value, with the `result` of the pass. There is one for each law, for each
   row that has a text, for what each rule writes, and for each pair of the compiler's own tests that the table decides.
-- `two_results`: pairs that compute one number and get two results. See "Same computation, two results".
-- `two_values`: pairs that are two values. A pass that gives such a pair one result writes a wrong kernel.
+- `two_results`: pairs that compute one number and get two results. See "Same computation, two results". A key may join
+  such a pair, and none is wrong if it does: a run on whole numbers knows laws that the table does not have.
+- `two_values`: pairs that are two values. A pass that gives such a pair one result writes a wrong kernel, and so does a key.
+  Two of them hold a program to its literals: `3.5 % 2.0` is not 1 and `-0.5 // 1.0` is not 0, since no float is cut to a
+  whole number first.
 
 **A program that has the pass is held to these cases.** Lean computes them, so where the program answers otherwise the fault
 is in the program, and the file is never changed by hand: the build fails if it is. `loads` is the type of the loads,
@@ -2149,6 +2239,9 @@ the operations that rules prefer: `-maximum(-a, -b)` is written `minimum(a, b)`,
 - **What the rules do decide** is how the result is written. For a sum, a multiple and a remainder they write what the
   compiler writes. `x * x` stays a product: where no type is stated, the compiler makes that text of `f16` values an
   `f32`, and `square(x)` an `f16`.
+- **The rules that write `//` and `%` are for whole numbers** (`passAt`). At a float type `floor(a / b)` stays as it is.
+  *A limit:* the core divides in fractions, so the pass writes `(a + 1) // 2` as `floor(0.5 * a + 0.5)`. No case in the file
+  has that. A program keeps a quotient of whole numbers as one operation.
 - **Equal is by the laws.** `abs(a * a)` and `a * a` compute one thing, no law here says so, and they have two results.
 - **As written it is not a fast program.** It lists an operand each time it is read, and `abs` reads its operand twice. A
   program keeps each spelled value once.
@@ -2194,43 +2287,97 @@ decide, and `computes` says how:
   `f32`. So has a square, whose value soon passes what `f16` holds.
 - *`f32`* for all else. There is no arithmetic at `bf16` or at `f64`.
 
-A literal gives no type. Each operand first goes to that type, the result is rounded there, and is then converted once to the
-declared type. So `f64 v = a + b` is the `f32` sum of two rounded values, and only its last step widens. `read` writes a typed
-expression with these roundings, and `typed_rewriting` bounds what separates two of them. This rule was read in the compiler,
-and seen in the kernels it prints. It is stated here and not proved of the compiler.
+A literal gives no type. Each operand first goes to that type, the result is rounded there, and is then converted once
+to the declared type. So `f64 v = a + b` is the `f32` sum of two rounded values, and only its last step widens. `read`
+writes a typed expression with these roundings, and `typed_rewriting` bounds what separates two of them.
+
+This rule is stated, not proved of the compiler. It was read in `promote`, `promoted` and `assigned` of the IR crate and in
+`explicit_conversions` of the kernel's types, and seen in the kernels that are printed. It is the same kind of fact as how a
+card rounds: someone has to read it.
 
 | A sum at `f32` of products of `f16` values | Each product |
 | --- | --- |
 | The product is declared `f32`, as in a matrix product | Rounded at `f32`, which has it exactly |
 | No type is declared, as in `(a * b).sum()` | Rounded at `f16`. A tensor core that takes the same sum does not round it |
 
+**The strict theory** (`Core/RoundingStrict`, `Core/RoundingSoftmax`) is about what is done with FAST_MATH off.
+
+- *Every law.* The laws keep the exact value (`equal_value`). So two expressions that they call equal, with roundings
+  placed in any way, differ by at most both errors added (`laws_cost`, and `table_cost` for the whole table of
+  operations). No law falls outside. What can fail is an assumption on the inputs.
+- *What costs nothing.* A rounding to the nearest number keeps order and sign, so it goes through a maximum, a sign and
+  an absolute value. That is asked of a card, and is what IEEE 754 says of one. `a - b < 0` for `a < b` also needs
+  small numbers to be kept, and not flushed to nought.
+  Every value is a number here. A card's maximum gives the other operand where one is not a number, so `max(a, min(a, b))`
+  as `a`, a clamp in its two orders and `relu(a)` as `a - min(a, 0)` hold only where the operands are numbers.
+- *A sum grouped another way.* Each side is off by its depth in roundings, times the size of the terms. The terms may
+  be rounded in two ways as well, as the products in the table above are: that adds one unit of `f16`.
+- *A softmax in one pass.* Two states join by scaling each sum with `exp` of how far its maximum is below the new one.
+  Written `u` for a unit, `e` for the error of `exp`, `d` for the depth and `n` for the number of scores, the sum of
+  the weights is off by about `d * (e + 2 * u) + n * u` of itself, whatever the scores are. A sum of weighted values is
+  off by as much of its size.
+- *A choice by a computed number has no bound,* a comparison and a floor alike. A small change flips it: at `x = 41` the
+  floor of `x / 41` is 1, and that of `x * (1 / 41)` is 0. Two theorems say when it is exact: a comparison where the two
+  sides differ by more than both errors (`decides`), and a floor where no whole number is within the error (`floors`).
+  They do not say when such a rewriting is allowed: see "Decisions".
+
+| Equal by the laws, at `f32` | Roundings of the two sides |
+| --- | --- |
+| `(a + b) - b` and `a` | 2 and 0 |
+| `3 * b + 3 * c` and `3 * (b + c)` | 2 and 2 |
+| `x * 0.1 * 10` and `x` | 3 and 0 |
+| `a * b + c` in two steps, and in one | 2 and 1 |
+| `a / 4` and `a * 0.25` | 1 and 1, of the same number |
+
+**The relaxed theory** (`Core/RoundingRelaxed`) is about what FAST_MATH adds. Most of it is more roundings of the same
+exact value, or larger ones, so the one rule bounds it.
+
+| What FAST_MATH does | Bound, to first order |
+| --- | --- |
+| Operands of a matrix product at a coarser type (`operands_cost`) | Two units of that type, of the size of the terms, at any length. The sum costs what it did |
+| Sums at `f16` in chunks (`chunks_cost`) | One unit of `f16` for each step of one chunk. The number of chunks does not matter |
+| A function in a fast form (`forms_cost`) | The errors of both forms added. Each is a hypothesis |
+| `x / y` as `x` times a computed `1 / y` (`reciprocal_cost`) | The error of the reciprocal, and one unit |
+| A sigmoid from a computed `exp` (`sigmoid_cost`) | Twice the error of `exp`, and three units |
+| A result below the smallest normal number is nought (`Precision.flush`) | It is a type with a larger `small`, so every bound here holds for it |
+
+- *On average over the signs of the weights* the error of coarser operands does not grow with the size of the terms
+  (`average_cost`). The average is a finite sum over all `2 ^ n` ways to flip them, with no probability in it. It says nothing
+  of one row: `257 * 1 - 256 * 1` is 1, and with operands at `bf16` it is 2. Sums at `f16` have no such theorem.
+- *An error in the scores of a softmax* of at most `t` moves each weight by at most `exp(2 * t) - 1` of itself (`weight_moved`).
+
 ### Same computation, two results
 
 The pass gives one result to expressions that are equal by the laws. These pairs compute one number and are not equal by
-the laws, so they get two. `Core/OpsWalls` has them all, 16 pairs, and the build fails if one of them becomes one. A
+the laws, so they get two. `Core/OpsWalls` has them all, 11 pairs, and the build fails if one of them becomes one. A
 program that gives such a pair one result knows a law that is not proved here.
 
 | Why | For example |
 | --- | --- |
 | A minus stays out of a quotient | `(-a) / b` and `-(a / b)` |
 | A multiple and a term stay out of a maximum | `2 * max(a, b)` and `max(2 * a, 2 * b)`; `max(a, b) + c` and `max(a + c, b + c)` |
-| A minimum in a maximum is not taken apart | `max(a, min(a, b))` and `a`; `min(max(a, 0), 1)` and `max(min(a, 1), 0)`; `relu(a)` and `a - min(a, 0)` |
 | No law says that a value is not below zero | `abs(a * a)` and `a * a`; `abs(abs(a))` and `abs(a)`; `square(abs(a))` and `a * a` |
-| No law says that a value is whole | `floor(floor(a))` and `floor(a)`; `a // 2 // 2` and `a // 4`; `floor(a + 1)` and `floor(a) + 1` |
-| An opaque function has no law | `sin(-a)` and `-sin(a)`; `a < b` and `a - b < 0`; `(a ^ b) ^ c` and `a ^ (b ^ c)`; not of an "and", and an "or" of two nots |
+| No law says that a value is whole | `floor(floor(a))` and `floor(a)`; `a // 2 // 2` and `a // 4` |
+| An opaque function has no law | `sin(-a)` and `-sin(a)`; `(a ^ b) ^ c` and `a ^ (b ^ c)`; not of an "and", and an "or" of two nots |
 
-- **Two of them are one number only under a condition.** `floor(a + 1)` and `floor(a) + 1` differ at a float type where
-  `a + 1` is rounded up to a whole number, so there they are one only for a whole `a`. `a < b` and `a - b < 0` differ
-  where a tiny difference is rounded to zero.
-- **The others are a loss and no error.** Two kernels that are one get two names. The first two rows look the most
+- **Five pairs look like these and are two values,** so the file has them there. `floor(a + 1)` and `floor(a) + 1` differ
+  where `a + 1` is rounded up to a whole number. `a < b` and `a - b < 0` differ where a tiny difference is rounded to
+  zero, as the card does. The other three differ where `a` is a NaN: `max(a, min(a, b))` is then `b` and not `a`,
+  `min(max(a, 0), 1)` is 0 and `max(min(a, 1), 0)` is 1, and `relu(a)` is 0 where `a - min(a, 0)` is a NaN.
+- **They are a loss and no error.** Two kernels that are one get two names. The first two rows look the most
   useful as laws of the core. But a search of the repository's goldens found no two stored kernels that they would join.
 - **An exponent that is computed.** `pow(a, 1 + 1)` is `a * a` only if a program folds the literals ahead of looking for
   the row. Here an operation holds its literal, so this cannot be said.
 
-**What is opaque.** Of the 94 operations with a row, 9 are heads, 33 have a text, 48 are opaque, and 4 are opaque unless
+**What a maximum means at a NaN.** It gives the other operand, and a NaN only where all operands are one. That is what the
+card computes, for `maximum` and for `fmax`, and the compiler has to fold a literal the same way. The laws of the head hold
+with a NaN among the operands too: no order, no nesting, and an operand counts once (`has_laws` in `Core/HashInfinite`). So
+no row has a condition for it. A minimum is a maximum through a minus, and has the same.
+
+**What is opaque.** Of the 94 operations with a row, 9 are heads, 32 have a text, 49 are opaque, and 4 are opaque unless
 an operand is a literal: a power, the two shifts, and the bitwise "and". Among the opaque ones are `exp`,
 the logarithms, the roots and the trigonometric functions; the roundings to a whole number but `ceil`; the comparisons
-`<`, `<=` and `==`; the operations on bits; `where`; the packed types; and every fast form but `sigmoid_fast`.
+`<`, `<=` and `==`; the operations on bits; `where`; `fma`; the packed types; and every fast form but `sigmoid_fast`.
 `bitcast` has no row.
 
 ### A kernel that loads a buffer it stores
@@ -2452,7 +2599,8 @@ a multiple: it is linear algebra, and `nest_corners` takes it as given. How a pr
 or solves an end with a `min`. A named size: a run picks its number first.
 
 **In a loop with tests.** That two kernels with one key by the method are one, up to a collision. It is argued from
-`stretches_tell` and `Core/Loads`. What is argued about the count of loads is marked there.
+`stretches_tell` and `Core/Loads`. What is argued about the count of loads is marked there, and so is what is argued
+about two loops, one in the other.
 
 **In the walk.** That kernels which are the same by the laws have graphs that are alike, once their loops are in one
 form that reads no name. A kernel with no nested form has no graph here. Its loops can be compared as they are written,
@@ -2484,11 +2632,12 @@ to the numbers the type has: this is what a type means, and it was tried on numb
 theorems: the one on infinities has one float type and no quotient. That a hash can have the tables, among them that of
 a maximum which drops its start. A call of a subroutine.
 
-**In the error of a rewriting.** What a sum costs by its number of terms, and which rewritings a compiler may take, are
-not stated yet. A comparison and a floor have no place in the rule: a small change flips them. A value that is not a
+**In the error of a rewriting.** How the `FP8` instruction adds is not known, so it has no bound. A value that is not a
 number, how a card rounds, and the error of `exp` itself: that error is a hypothesis. The reading of types has one
 operation in a statement and no function. A whole number that wraps is outside, and so is a card with no `f16` form of
-an operation: it computes at `f32` and rounds twice.
+an operation: it computes at `f32` and rounds twice. In a softmax, a weight below the smallest normal number is
+outside, so the weight of a masked score is. The error of a variance in one pass has no proof: the one rule gives a
+useless factor of the number of terms.
 
 **In a fingerprint with tests.** Terms have tests there, and the statements of a kernel do not: that the statements of
 a row run as `run_hash` says holds for each row, and that a program with a `Cond` gives those terms is not proved. A
@@ -2577,6 +2726,8 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/OpsWalls` | Pairs that compute one number and get two results | Examples only |
 | `Core/OpsPass`, `Core/OpsPassExamples` | The pass that writes one result for equal expressions, its rules, and what each writes | The same file |
 | `Core/Rounding`, `Core/RoundingExamples` | How far a computed value is from the exact one: types, sizes, growths and the one rule | The same file |
+| `Core/RoundingStrict`, `Core/RoundingSoftmax`, `Core/RoundingStrictExamples` | What a rewriting costs with FAST_MATH off, what costs nothing, a sum grouped another way, a softmax in one pass, and a choice with a margin | The same files |
+| `Core/RoundingRelaxed`, `Core/RoundingRelaxedExamples` | What FAST_MATH costs: a matrix product with less precision, its average over signs, fast forms, a flush to nought, and an error in the scores of a softmax | The same files |
 | `Core/RoundingTypes` | At which type an operation computes, and where a typed expression rounds | The same file |
 | `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell: marks, links, the term of a cell, and kernels with a cycle | The same file |
 | `Core/AnyOrder` | A body that runs in the order written, and its table | The same file |
@@ -2585,6 +2736,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/Corners`, `Core/HashCorners`, `Core/HashCornersExamples` | The corners of a set of cells, a fingerprint on them, and kernels with one | The same files |
 | `Core/HashNests`, `Core/HashNestsExamples` | A fingerprint of a few cells of a store and a few trips of a sum, and kernels with one | `Core/HashNests` |
 | `Core/HashTests`, `Core/HashTestsExamples` | Runs of kernels with tests on loaded values, and an index as a line in a named size | `Core/HashTests` |
+| `Core/Halving` | The cuts of a loop, found by halving | The same file |
 | `Core/Loads` | How many kept trips tell the loads of one buffer apart | The same file |
 | `Core/KeptTrips` | How many trips to keep, chosen from the loads and the degree of a product | The same file |
 | `Core/TestSets` | When a key of a few values tells two functions apart, for any function | The same file |
