@@ -51,7 +51,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Is a minimum a maximum? | `least_laws`: yes, `-max(-x, -y)`, with all the laws | A float type |
 | What is a product over a loop? | `trips`: a product with a factor for each trip, in any order. A factor that is the same on each trip is a power, and in a sum a multiple | Nothing more |
 | What does a load of a stored cell read? | `demand`: the stored value, and for a cell on a cycle, or one that leads to a cycle, what its place in the order says. Then `one_table`: no order is left. `passed_on`: loaded back or passed on, the same cells | That a mark is of a store that stands ahead: argued |
-| Are these two bodies one? | `written_once`: yes, where they are written from one table; the walk is right for bodies with names: `named_right` | One reader for both |
+| Are these two bodies one? | `written_once`: yes, where they are written from one table alone. The writer that is built keeps the loops of a body, and can give two; the walk is right for bodies with names: `named_right` | One reader for both |
 | And under other names? | `one_text`: one text, where each is written after a renaming with the least writing | All that is written is a function of the table, the tree too |
 | Does a written body do what its kernel does? | `checked`: yes, where the two have one hash at each cell | Every trip runs, no two values collide, and the numbers are not those that guided the writer |
 | May this loop be rewritten so? | `step_keeps`, with `moved`, `swapped`, `in_digits`, and `solved_keeps` for an index; an operand that does not read the loop: `out_of_loop` | The old trips and the new ones match one to one, and each does the same |
@@ -608,9 +608,11 @@ anything else to decide?".
   - *A repeat in some runs only* is refused. `exp(t ? a + 1 : b)` and `exp(a + 1)` compute twice where `t` holds.
   - *A kind that its loaded cells do not tell apart* stays written out. For running sums the reader of states is the
     answer, and not a buffer with numbers for its index.
-
-**Open, for the owner: a loop that two sums share.** By the first of these choices it has no name, and runs once for each
-sum. "A sum, its multiple, and its loops" says what would make it a value, what that makes equal, and what it leaves.
+- **A loop of a sum is a value.** "Yes, keep the loop. A loop the body has is never merged into the sum that reads it; it
+  is named when used twice". So the writer that is built reads the body as written, and not the table. The cost: one
+  table no longer gives one body in every case. "The writer that is built keeps its loops" has the pairs.
+  - *Not taken:* to find such a value in the table, as the operands of a sum that share a multiple and a kind. It would
+    also name windows as short as `C[i] + C[i + 1]`, and it does not help a value less its mean.
 
 [`THEORY.md`](NormalForm/Core/THEORY.md) says more on the two under the first instruction.
 
@@ -1512,7 +1514,7 @@ order, so two values of one size are no tie. It can be asked of the hashes (`fou
 **A sum, its multiple, and its loops.** A sum and its multiples are one value (`core`). The name holds the sum in which
 the first operand has the multiple 1, and each use has its own multiple: `exp(2 * N[i])`. The first operand is found by the
 numbers of the buffers and without its multiple, as for the factors of a product. So two values have one core exactly
-where one is a multiple of the other (`one_core`), and one table still gives one body.
+where one is a multiple of the other (`one_core`), and in this writer one table still gives one body.
 
 - *Asked of hashes.* A value is `q` times another exactly where its hash is so in every run. Divide each hash by its first
   number that is not zero. Then two hashes are one exactly where one is a multiple of the other (`multiples_hash`).
@@ -1528,21 +1530,33 @@ where one is a multiple of the other (`one_core`), and one table still gives one
   loop becomes two: one loads the name, the other loads it turned around with a minus. The same for `x[i] - x[j]` over all
   pairs.
 
-*A loop that two sums share runs twice.* `(sum over j of C[j]) + A[i]` and the same with `B[i]` are two flat sums, and the
-trips of the loop are operands like any other. So the loop is a part, and has no name. As a factor of a product it is a
-value and has one. What would make it a value: the operands of a sum with one multiple and one kind, two or more, are a
-term of their own, with the multiple taken out. The table has these groups, so it is a function of the table, and no two
-overlap. Then every two sums with an equal group share it. It would also take in a window as short as `C[i] + C[i + 1]`.
+*A loop that two sums share runs twice* in the writer of this section. `(sum over j of C[j]) + A[i]` and the same with
+`B[i]` are two flat sums, and the trips of the loop are operands like any other. As a factor of a product the loop is a
+value and has a name. In `A[i] - (sum over j of A[j]) / 4` the loop is lost. `A[i]` is one of its trips, so it has the
+multiple 3/4 and the others have -1/4. That leaves a gap, another one for each `i`, and the readers find no nest at all.
+That is each value less its mean, as in a layer normalization.
 
-It would not help where the other operand is itself a trip of the loop. `A[i] - (sum over j of A[j]) / 4` has the multiple
-3/4 at `A[i]` and -1/4 at the others. The loop has a gap there, another one for each `i`, and the readers find no nest at
-all. That is each value less its mean, as in a layer normalization. For it a reader would have to guess the whole loop and
-write what is left beside it, as the guess of a state does.
+**The writer that is built keeps its loops.** Both faults come from reading a flat table. So that writer reads the body as
+written, a loop of a sum is a value of its own there, and it has a name when it is used twice. `written_once` is about the
+writer of this section, which reads the table, and it stands as that. It does not say that the writer that is built gives
+one body for one table. Where it gives two, the walk refuses the pair, and the pair goes to the log. It is two bodies for
+one computation, and never a wrong value. The pairs, each with one table:
+
+- a mean written as a loop, and the same with its operands written out;
+- `sum over j of (A[j] + C[j])`, and the sum of the two loops;
+- a loop with one trip taken back, as `(sum over j in 0..5 of A[j]) - A[4]`, and the shorter loop.
+
+Two halves of a loop are one more, unless the loops are first brought to their one form.
+
+*Where the two writers agree:* where the loops of each sum in the body are those that the reader finds in the flat sum,
+and none of them is read by two sums. This is argued and not proved. It is not enough that no two operands of a sum load
+one cell and no loop is shared: the first two pairs keep to that.
 
 **The values are those of the table.** They are not those that a text computes on its way. `(2 * x) * y` computes `x * y`
 nowhere, and the table has it there. `(x + y) + z` computes `x + y`, and `x + (y + z)` does not. So a program that
 hashes the operations of a text misses the first repeat, and finds the second by the grouping. It has to read a sum in
-a sum as one sum, the same for products and maxima, take the multiples out of a product, and drop a sum of one operand.
+a sum as one sum, the same for products and maxima, take the multiples out of a product, and drop a sum of one operand. A
+loop of a sum is the exception: it stays a value.
 
 **What is written follows from the table** (`write`, `body`). It takes no text, no order of statements and no hash. So
 one table gives one body, and the walk finds the two alike with each name as it is (`written_once`). For each thing that
@@ -2076,7 +2090,8 @@ form that reads no name. It was tried and not proved. A kernel with no nested fo
 compared as they are written, and then a spelling with other loops is missed. What the graph leaves
 out is in "What a yes covers".
 
-**In a body written from repeated work.** That it computes no value twice, see there. The writer here takes the names as
+**In a body written from repeated work.** That it computes no value twice, see there. The writer that is built keeps the
+loops of its sums, and no statement here is about it. The writer here takes the names as
 they are, so a kernel under other names can get another body from it. `one_text` says what to do ahead of it, and no
 example runs that. That the tree is a function of the table is assumed. Where a sum of one operand stands
 beside longer ones, the whole body has no names, though only that kind is in the way. That a check of a few trips finds
