@@ -760,9 +760,70 @@ sample.
 kept cells of a kernel too long: median under 0.01 s, worst 3.6 s; its key: median 0.02 s, 95th percentile 4.6 s,
 worst 37 s.
 
-**Next, in the owner's order:** a number for a named size (324 kernels), then the walk. Of the kept cells: the
-corners of several stores together and of an index that is a sum of loops (181 and the halves), and a cell on
-demand.
+**The proofs session's answers, its own under the owner's word:**
+
+- *The seven pairs are a wrong join, and it comes first.* For f16 buffers the run joins two kernels that round
+  differently. The run is to be given the declared type of every buffer and the type of every value, so a
+  rounding the body does not write is in the hash where the buffer's type makes one. Then the pairs split where
+  the buffers are f16 and stay joined where they are f32. No fingerprint of the kept cells names anything before.
+- *Kept cells only past the limit: accepted for now, refused as the end.* A fingerprint that depends on whether
+  the full run ends follows how the kernel is written and how fast the machine is. Listed as a breach. Kept cells
+  always, once they read everything the full run reads.
+- *The fold's mark holds the count of trips.* One mark alone joined a sum of a term that does not read the trip
+  over 8 and over 100 trips, `X[t / 4]` over 99 and 100, and `X[min(t, 5)]` over 50 and 100. Mended, with the
+  three pairs as a test. The number and not the text of the range: a sum in two halves is a lost match.
+- *The named size next,* then the second stage of the kept cells: the corners of several stores of one buffer
+  together (`corners_of_parts`), a cell on demand, an index that is a sum of loops.
+- *The pass over a table of ops is new code,* not a mending of the simplifier, which is local rules from the
+  leaves up. Planned after the named size, from `opset/for-the-normalizer.md`.
+
+**Order from here:** a number for a named size (324 kernels); the second stage of the kept cells (185 and the
+halves); the pass over ops; the walk.
+
+### Buffer types in the run, and the count again
+
+The run is given the type each buffer is declared at. A cell is loaded at that type, and a load that states
+another converts it; a store rounds to the buffer's type, written in the body or not. A buffer starts under a
+label of its type and whether the kernel stores it. With no types given, a cell is read at the type its load
+states, as before, so the form cases and the crate's replay are unchanged. The shape of a buffer is not in the
+label yet.
+
+Counted again on the 1,642 stored kernels, each with the types of its buffers from the golden:
+
+| | Before types | With types |
+| --- | ---: | ---: |
+| Read over every cell | 166 | 179 |
+| Too long for every cell | 910 | 914 |
+| of them read by their kept cells | 691 | 691 |
+| Read in all | 857 | 870 |
+
+No kernel that was read is refused now. The thirteen newly read met a conversion from a float to a whole number
+before; 19 more now stop at a store at a loaded index instead of at that conversion.
+
+**The seven pairs and 1544 with 1563 are all apart now.** Each pair was a kernel over f32 buffers against one over
+f16 buffers (or f16 against bf16), which the run could not see.
+
+**The split test, on 151 read both ways:** 150 groups by each key, none joined one way and split the other.
+
+**Two pairs share a key among the 842 read by kept cells:**
+
+- 748 and 1614, a right join the types made: an f16 linear that stores its f32 sum, against the same with
+  `f16 v1 = acc0` written before the store. The store rounds to f16 either way.
+- 248 and 265, a WRONG join: `where(0 <= r, images[max(r, 0), a], hidden[0, a])` with `r` a loaded whole number,
+  against a plain gather `rows[r, a]`. A run drew a loaded whole number from nought to 32,767, so the test
+  `0 <= r` held in every run and the other branch was never taken.
+
+**Mended: a loaded whole number of a signed type is on both sides of nought.** The proofs' document asks for it
+("the numbers need both sides of 0"). Such a number is on one side in a run and on the other in the next. Counted
+again: 248 and 265 are apart, and the one pair left among the 841 read by kept cells is the right join of 748 and
+1614. The split test on 151 read both ways: 151 groups by each key. Read in all: 869, one fewer, since kernel 258
+now meets a whole number that bf16 does not hold and is refused by name. The 46 red nodes of the form cases are
+the same 46 as before.
+
+**Not built of a named size, and what it needs first:** the proofs' document gives the kinds of sizes a run
+takes (large primes one more and one less than a multiple of 430,080, two runs at multiples of it, one at sizes two
+more than a multiple of 4, and the sizes 1, 2 and 3; sixteen runs as advice) and says a size is labelled as a
+buffer is, in the same rounds. The numbers themselves are not listed. Asked of the proofs session.
 
 ## Counted on the real kernels: the stored bodies of the RTX 5090 golden
 

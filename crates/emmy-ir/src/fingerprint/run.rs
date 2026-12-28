@@ -324,6 +324,8 @@ pub(crate) struct Run<'a> {
     /// Whether the run takes the kept cells alone ([`kept_cells_told`]): the first two and the last two trips of
     /// every loop.
     kept: bool,
+    /// The type each buffer is declared at: what a cell holds when it is loaded, and what a store rounds to.
+    buffers: &'a super::Buffers,
 }
 
 /// The trips a run of the kept cells takes at each end of a range.
@@ -453,12 +455,12 @@ fn kept_cells_told(body: &Body, stores: &HashSet<Name>) -> Result<()> {
 
 impl<'a> Run<'a> {
     pub fn of(
-        body: &Body,
+        kernel: super::Kernel<'a>,
         seed: &'a dyn Fn(Name) -> u64,
-        limit: u64,
         run: u64,
-        kept: bool,
     ) -> Result<Run<'a>> {
+        let (body, limit) = (kernel.body, kernel.limit);
+        let kept = kernel.cells == super::Cells::Kept;
         let stores = body
             .writes()
             .iter()
@@ -488,6 +490,7 @@ impl<'a> Run<'a> {
             tested: std::cell::Cell::new(false),
             run,
             kept,
+            buffers: kernel.buffers,
         };
         let types = Arc::new(value_types(body));
         // A load of a cell the kernel stores reads what the kernel stores there, wherever the store stands. A
@@ -1118,7 +1121,7 @@ impl<'a> Run<'a> {
             trip += 1;
         }
         if skipped {
-            self.folded_in_part(l, env);
+            self.folded_in_part(l, last - first, env);
         }
         scope.closed(env);
         match around {
@@ -1128,9 +1131,11 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    /// Marks what the loop `l` folded as a fold of its kept trips: no value of the terms it took, so a sum over
-    /// eight trips is not the sum of four terms written out.
-    fn folded_in_part(&mut self, l: &Loop, env: &mut Env) {
+    /// Marks what the loop `l` folded as a fold of the kept trips of `trips`: no value of the terms it took, so a
+    /// sum over eight trips is not the sum of four terms written out. The count of trips is in the mark, since the
+    /// terms taken do not always tell it: a term that does not read the trip, or reads it through a quotient or a
+    /// clamp, is the same at the ends of two ranges.
+    fn folded_in_part(&mut self, l: &Loop, trips: i64, env: &mut Env) {
         let axis = l.axis.name;
         let mut names: Vec<Name> = Vec::new();
         for stmt in l.body.iter_stmts() {
@@ -1152,7 +1157,8 @@ impl<'a> Run<'a> {
                 }
                 None => continue,
             };
-            let marked = self.model.applied(Code::of("kept trips"), &[value]);
+            let marked =
+                (self.model).applied(Code::of("kept trips"), &[value, Value::whole(trips)]);
             let typed = Typed {
                 reads,
                 ..Typed::of(marked, ty)
@@ -1162,7 +1168,9 @@ impl<'a> Run<'a> {
     }
 
     /// What the cell `place` of the buffer under `seed` holds when the kernel starts. A whole number is computed
-    /// in a run, so a loaded one is a number the buffer and the cell decide, in the range of its type.
+    /// in a run, so a loaded one is a number the buffer and the cell decide, in the range of its type. One of a
+    /// signed type is on one side of nought in a run and on the other in the next, so a test of it against nought
+    /// is answered both ways.
     fn came_in(&self, seed: u64, place: &[i64], dtype: DType) -> Value {
         if !dtype.is_whole() {
             return self.model.load(seed, place);
@@ -1176,7 +1184,10 @@ impl<'a> Run<'a> {
             DType::U8 => 256,
             _ => 32768,
         };
-        Value::whole((mix(102, &words) % below) as i64)
+        let drawn = mix(102, &words);
+        let size = (drawn % below) as i64;
+        let negative = dtype.signed() && (drawn >> 32 ^ self.run) & 1 == 1;
+        Value::whole(if negative { -size - 1 } else { size })
     }
 
     fn load(&mut self, load: &Load, env: &mut Env, types: &Types) -> Result<()> {
@@ -1190,11 +1201,12 @@ impl<'a> Run<'a> {
             index.push(at.value);
         }
         let place: Option<Vec<i64>> = index.iter().map(Value::as_whole).collect();
+        // A cell holds a value of the type its buffer is declared at. A load that states another type converts
+        // what it loaded; with no type declared, the cell is of the type the load states.
+        let declared = self.buffers.get(&load.input).copied();
         for (nth, name) in load.names.iter().enumerate() {
-            let dtype = load
-                .dtype
-                .or(types.get(name).copied())
-                .unwrap_or(DType::F32);
+            let stated = load.dtype.or(types.get(name).copied());
+            let dtype = declared.or(stated).unwrap_or(DType::F32);
             let mut reads = index_reads;
             let value = match &place {
                 Some(place) => {
@@ -1240,6 +1252,9 @@ impl<'a> Run<'a> {
             let mut typed = Typed::of(value, Ty::Of(dtype));
             typed.drawn = dtype.is_whole();
             typed.reads = reads;
+            if let Some(stated) = stated.filter(|stated| *stated != dtype) {
+                typed = self.converted(typed, stated)?;
+            }
             env.insert(*name, Slot::Value(typed));
         }
         Ok(())
@@ -1256,7 +1271,11 @@ impl<'a> Run<'a> {
                 *last += nth as i64;
             }
             let cell = (write.output, place);
-            let stored = self.read(env, name)?;
+            let mut stored = self.read(env, name)?;
+            // A store rounds to the type its buffer is declared at, written in the body or not.
+            if let Some(declared) = self.buffers.get(&write.output) {
+                stored = self.converted(stored, *declared)?;
+            }
             let known = self.cells.len() as u32 + 1;
             let number = *self.cells.entry(cell.clone()).or_insert(known);
             self.read_by.insert(number, stored.reads);
