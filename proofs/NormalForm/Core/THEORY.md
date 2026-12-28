@@ -61,6 +61,10 @@ is judged by what the kernels cost and is no part of this theory.
 | Put operands or statements in another order | operands: always. Statements: every load stays behind its store | `one_hash`, `any_order` |
 | Let nests share a loop | every load stays behind its store | `legal_exactly` |
 
+Numbers are exact in all of this, so a rewriting by the laws can still move the last digits of a float. Two theories
+beside this one bound by how much, one with FAST_MATH off and one with it on, and
+[`rewritings.json`](../../rewritings.json) has the cost of each rewriting and what the compiler does today.
+
 ## 4. What each part sees
 
 A law that the fingerprint knows and the walk does not is a pair that is proposed and then not told.
