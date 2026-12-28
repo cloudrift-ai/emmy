@@ -13,9 +13,9 @@ compiler can not list every cell, so the design has three parts.
 ## 2. The three parts
 
 1. **A fingerprint proposes** (`Core/Hash`). It is a hash of the table, and its combining steps follow the laws. It is
-   taken on a few inputs, the cells at the corners of a store, and a few trips of a sum. Equal kernels have one
-   fingerprint (`same_fingerprint`). With a few trips this asks that their loops are first brought to one structure
-   (`shrunk_same`). Two that differ can share one, by chance or because of what was left out.
+   taken on a few inputs, a few cells of each store and a few trips of each sum. Equal kernels have one fingerprint
+   (`same_fingerprint`). With a few trips this asks that their loops are first brought to one structure (`shrunk_same`).
+   Two that differ can share one, by chance or because of what was left out.
 2. **A walk decides** (`Core/Walk`). It goes through two kernels side by side and matches their buffers. Where it says
    yes, they are the same kernel (`kernels_same`). Where it says no, they may still be: the pair is logged.
 3. **A writer writes one body** (`Core/Repeats`, `Core/Roll`, `Core/Steps`, `FewestOverAll`). It brings the loops to one
@@ -23,7 +23,13 @@ compiler can not list every cell, so the design has three parts.
    refused if the fingerprint changes (`checked`). A fault here costs a second body or a slower one. It costs a wrong
    value only where the check misses it, and the check in a compile looks at a sample of the cells.
 
-A kernel is named by its fingerprint and an exact hash of the first body that was stored for it (`enter_right`).
+**A body runs in the order written, and that computes its table** where every load stands behind the store of its cell
+(`any_order`, `run_solves`). Every such order gives one table. So this is the one duty of whoever orders the statements
+of a body.
+
+**A kernel is named by an exact hash of its stored body.** The fingerprint only finds the candidates for the walk. A
+kernel that is the same as a stored one gets the name of the stored one. `enter_right` proves the lookup right, with the
+fingerprint in the name or without it.
 
 ## 3. Where each rule lives
 
@@ -43,13 +49,15 @@ a fourth place.
 | A few trips, a few sizes | yes | no | no |
 
 **One order for every set.** Operands, statements, sibling loops, tests and buffers are sets. Each is written in the
-order of its fingerprints, under one numbering of the buffers (`one_text`, `key_right`). No set needs a rule of its own.
+order of its fingerprints, under one numbering of the buffers (`one_text`, `key_right`). The order of the loops follows
+it too wherever a tie is free *(decided for the owner)*. No set needs a rule of its own.
 
 ## 4. The choices
 
 All else follows from the rule and the laws. These 27 do not: another answer would be consistent too. "Decisions" in
-[`ARCHITECTURE.md`](../../ARCHITECTURE.md) has the owner's words and the costs. Text means that one body is written in
-place of another that computes the same.
+[`ARCHITECTURE.md`](../../ARCHITECTURE.md) has the owner's words and the costs. The ones marked *(decided for the
+owner)* were settled under the owner's word "Make simple decisions for me", and the owner may undo them. Text means that
+one body is written in place of another that computes the same.
 
 | | Choice | It changes |
 | --- | --- | --- |
@@ -61,7 +69,7 @@ place of another that computes the same.
 | 6 | Outputs are renamed by role, as inputs are | the meaning: which kernels are one |
 | 7 | The loop tree has the fewest loops, over every legal order of the nests | the speed |
 | 8 | Of trees with as many loops, the one that shares tied loops first | the speed |
-| 9 | Then the least order of the loops, then the earliest places | the text, seldom the speed |
+| 9 | Then the least order of the loops, by the rule for a set, then the earliest places | the text, seldom the speed |
 | 10 | No loop is cut to fit another nest | the speed |
 | 11 | A loop that the body has is a value, and is not merged into the sum that reads it | the speed, and one table can get two bodies |
 | 12 | A part that two sums share has no name | the speed |
@@ -75,10 +83,10 @@ place of another that computes the same.
 | 20 | A state is cut at its seed, and a seed without a cell is written as the seed | the text |
 | 21 | An operation that every branch of a choice has is written once, outside | the speed and the text |
 | 22 | Of a minimum and a maximum, the one with the fewest minus signs | the text |
-| 23 | Where both have as many, the maximum | the text |
-| 24 | A fingerprint keeps the cells at the corners of a store, and the first two and the last two trips of a sum | how often a walk is needed |
-| 25 | The sizes it runs: multiples of 430,080, large primes, and 1, 2 and 3 | how often a walk is needed |
-| 26 | It takes 16 runs, with a fixed way to draw the numbers | how often a walk is needed |
+| 23 | Where both have as many, the maximum *(decided for the owner)* | the text |
+| 24 | A fingerprint keeps the corners of a buffer's stored cells with their neighbours, and the first two and last two trips of a sum's loop *(decided for the owner)* | how often a walk is needed |
+| 25 | The sizes it runs: multiples of 430,080, large primes, and 1, 2 and 3 *(decided for the owner)* | how often a walk is needed |
+| 26 | It takes 16 runs, with a fixed way to draw the numbers *(decided for the owner)* | how often a walk is needed |
 | 27 | The check in a compile takes a sample of the cells | how often a fault is seen |
 
 ## 5. What it refuses
@@ -90,13 +98,15 @@ A refusal costs a match or a faster body, and never a value. The kernel is then 
 - A run that has no answer, as a quotient by 0.
 - A value with too many tests that can not be taken apart.
 
-**A refusal follows from what is computed too.** So a limit on tests counts those that a value depends on after the
-laws. One refusal breaks the rule: the large loop. The steps on loops can fail on one spelling and not on the other.
+**A refusal follows from what is computed, never from how it is written** *(decided for the owner)*. So a limit on tests
+counts those that a value depends on after the laws. A test that takes one side in every run is no refusal. One breach
+is left: the large loop. The steps on loops can fail on one spelling and not on the other.
 
 ## 6. What is open
 
-- **Nothing proves that a written body is right at every size.** Each step is, where its question is answered for every
-  size. The names, the loop tree and all steps together are only checked, at the sizes that a run picks.
+- **Nothing in the proofs says that the body the writer keeps is right at every size from 1.** `checked` speaks of one
+  choice of numbers, and a compile checks the sizes it picks and a sample of cells. It matters, since a kernel with a
+  named size is compiled once and then served at every size.
 - How many tests a value may have before it is refused. That waits for a count.
 - The proofs still start a maximum from `-1e30`. That changes together with the compiler.
-- A program answers the questions about loops, and the proofs take its answers as given.
+- That a program answers the questions about loops rightly. The proofs take its answers as given.
