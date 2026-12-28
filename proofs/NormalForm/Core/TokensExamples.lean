@@ -70,6 +70,7 @@ def step (free t : ℕ) (gate : ℕ → ℕ := id) : Option String := ((form .on
 #guard step 0 3 (2 - ·) = "(t0 ? f(S, x2) : S)"
 #guard (sizes 3 (state 0 3), sizes 4 (state 0 4), sizes 1 twice) = ([14, 6, 6, 6], [30, 8, 8, 8], [5, 4, 5, 4])
 -- Without the load, where every row is an `f`, the form is right and the step is gone.
+-- An exception for a skipped step would write `t1 ? f(f(s, x0), x1) : f(s, x0)` here.
 #guard text (state 1 2) = "f((t1 ? f(s, x0) : s), (t1 ? x1 : x0))"
 /-- Nested choices as one list of branches. -/
 def Term.branches : Term → List String

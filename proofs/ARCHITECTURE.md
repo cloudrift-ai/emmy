@@ -377,8 +377,9 @@ to do with each other, `(c ? a : e) + (c ? b : d)`. The least node writes an ope
 two of its arguments.
 
 - **A gated step** needs no rule of its own. In `c ? f(S, x) : S` one row has no `f` at the top, so the choice stands
-  outside. The load of the earlier state goes in first, as the reader of states does it: in each row, the value that the
-  earlier state has there becomes a load. Without the load a step can be lost, where every row is an `f`:
+  outside. Loads go in ahead of the writing, as the reader of states does it: a stored state by its cell, and a state
+  that no buffer stores by its name. In each row, the value that the earlier state has there becomes the load. With
+  tokens only stored states were tried. Without the load a step can be lost, where every row is an `f`:
   `c ? f(f(s, x), y) : f(s, x)` is written `f(c ? f(s, x) : s, c ? y : x)`. In one flat list of branches the earlier
   state is no node, but a tail of the list.
 - **The order of the tokens** decides only between tokens that change the same node. The last one stands outside. So a
@@ -491,7 +492,9 @@ to decide?".
   out: "Drop it." "A choice on a loaded value" has the other writings beside it. What is the same is the table, and no
   rule decides it. The writing only picks a text for the table, since an identity is taken from a text. Once the tokens
   and the possible rows are given, a corner case can make a text longer. It never gives a second form or a wrong value.
-  So a long text is accepted, and no rule is added for it.
+  A test that is read as two tokens, or an impossible row that is left in, can still give two forms. That is for the
+  token's one spelling and for the decision procedure, and not for the writing. So a long text is accepted, and no rule
+  is added for it.
 - **No test on a size stands in a form** *(under the later instruction)*. The rule for named sizes stays, though a
   choice on a size could be written. The digits of `0..N` by 4 are no ground to reopen it, since a clamp in the inner
   range is right at every size. `f(X[i % 1024])`, which repeats only where `N > 1024`, would be one, should a count show
