@@ -48,11 +48,13 @@ def asWritten (rolled : Bool) : Node := .apply .sum 0 <| if rolled then
 /-- The copies among operands that load `A[i]` for the `i` of `l`: where they start, the stride, and how many. -/
 def walks (l : List ℤ) : List (ℤ × ℤ × ℕ) := l.flatMap fun a => (l.filter (a < ·)).map fun b =>
   (a, b - a, ((List.range (l.length + 1)).takeWhile fun k : ℕ => a + k * (b - a) ∈ l).length)
-def pickedOf (l : List ℤ) : Option (ℤ × ℤ × ℕ) := pick (·.2.2) (·.1.toNat) (fun r => [r.1, r.2.1]) (walks l)
+def pickedOf (l : List ℤ) : Option (ℤ × ℤ × ℕ) := pick (fun _ => 0) (·.2.2) (fun r => [r.1, r.2.1]) (walks l)
 -- **The smallest step:** one loop of eight, and not of four, in whatever order the operands stand.
 #guard pickedOf [3, 1, 0, 2, 7, 5, 6, 4] = some (0, 1, 8) ∧ (0, 2, 4) ∈ walks [0, 1, 2, 3, 4, 5, 6, 7]
 -- **Two loops that overlap:** `A[0], A[1], A[2]`, or `A[0], A[2], A[4]`. Both have three copies from 0, and the smaller stride is taken.
 #guard pickedOf [0, 1, 2, 4] = some (0, 1, 3) ∧ (0, 2, 3) ∈ walks [0, 1, 2, 4]
+-- **The smallest start is not put first here.** Beside a copy at 0 the eight from 2 to 9 would be two loops over every second one.
+#guard pickedOf [0, 2, 3, 4, 5, 6, 7, 8, 9] = some (2, 1, 8) ∧ (0, 2, 5) ∈ walks [0, 2, 3, 4, 5, 6, 7, 8, 9]
 
 /-! ### Copies in a chain -/
 
@@ -101,8 +103,12 @@ def prefixes (n : ℕ) (op : Expr Name → Expr Name → Expr Name) (start : ℚ
 #guard [1, 4].all fun n => told (roll (.add s (X 0)) n (.lit 0)) = NormalForm.table (prefixes n .add 0) ∧
   told (roll (.mul s (X 0)) n (.lit 1)) = NormalForm.table (prefixes n .mul 1) ∧
   told (roll (.max s (X 0)) n (.lit maximumStart)) = NormalForm.table (prefixes n .max maximumStart)
--- **A multiple** at each step: `s = s / 2 + x`. In the table it is spread over the sum, and `φ` of `collected` is `v ↦ v / 2`.
+-- **A multiple** at each step, `s = s / 2 + x`, is a state. In the table it is spread over the sum, and `φ` of `collected` is `v ↦ v / 2`.
 #guard told (roll (.add (.mul (.lit (1 / 2)) s) (X 0)) 4 (.lit 0)) = NormalForm.table (prefixes 4 (fun v x => .lit (1 / 2) * v + x) 0)
+-- Only a literal is spread. With a loaded factor, here `X[8 + t]`, the value of step 1 stands inside that of step 2.
+#guard [.lit (1 / 2), X 8].map (fun q => match told (roll (.add (.mul q s) (X 0)) 2) with
+  | [_, one, two] => decide (one.2 ∈ NormalForm.Core.places two.2)
+  | _ => false) = [false, true]
 
 /-! ### One step at a time, or two -/
 
@@ -110,17 +116,31 @@ def prefixes (n : ℕ) (op : Expr Name → Expr Name → Expr Name) (start : ℚ
 #guard (told (roll (several 2 (fun _ => expRoll) 2 []) 2)).map (·.2) =
   ((told (roll expRoll 4)).filter fun e => (e.1.place.headD 0) % 2 = 0).map (·.2)
 
-/-- The chains in a word of functions, the innermost first: where one starts, how long its step is, and how many steps it has. -/
-def runs (w : List Char) : List (ℕ × ℕ × ℕ) := (List.range w.length).flatMap fun i => (List.range w.length).filterMap fun p =>
+/-- The chains among calls, the innermost first. Each call has a function and the index that it loads. A chain is where it starts, how long
+its step is, and how many steps it has. -/
+def runs (w : List (Char × ℤ)) : List (ℕ × ℕ × ℕ) := (List.range w.length).flatMap fun i => (List.range w.length).filterMap fun p =>
   let block k := (w.drop (i + k * (p + 1))).take (p + 1)
-  let n := ((List.range w.length).takeWhile fun k => block k = block 0 ∧ (block k).length = p + 1).length
+  let trip (k : ℕ) := List.zipWith (fun (a b : Char × ℤ) => (a.1, a.2 + (k : ℤ) * (b.2 - a.2))) (block 0) (block 1)
+  let n := ((List.range w.length).takeWhile fun k => block k = trip k ∧ (block k).length = p + 1).length
   if 2 ≤ n then some (i, p + 1, n) else none
-def picked (w : String) : Option (ℕ × ℕ × ℕ) := pick (·.2.2) (·.1) (fun r => [r.1, r.2.1]) (runs w.toList)
--- **One at a time** is picked over two. **A tie of the steps,** `g (f g)^3`: two chains of 3 steps, and the one from the seed is taken.
-#guard picked "aaaa" = some (0, 1, 4) ∧ (0, 2, 2) ∈ runs "aaaa".toList
-#guard picked "gfgfgfg" = some (0, 2, 3) ∧ (1, 2, 3) ∈ runs "gfgfgfg".toList
--- **The most steps ahead of the smallest seed:** `(a b)^3 b^4` has 3 steps from the seed, and 5 from a later value.
-#guard picked "abababbbbb" = some (5, 1, 5) ∧ (0, 2, 3) ∈ runs "abababbbbb".toList
+/-- The whole chain rolled from the seed forward: the length of each step, and how many there are. A call alone is one step. -/
+def cut : ℕ → List (Char × ℤ) → List (ℕ × ℕ)
+  | 0, _ => []
+  | fuel + 1, w => match pick (·.1) (·.2.2) (fun r => [r.1, r.2.1]) (runs w) with
+    | some (i, p, n) => List.replicate i (1, 1) ++ (p, n) :: cut fuel (w.drop (i + p * n))
+    | none => List.replicate w.length (1, 1)
+def cutWord (w : String) : List (ℕ × ℕ) := cut w.length (w.toList.map (·, 0))
+def cutLoads (l : List ℤ) : List (ℕ × ℕ) := cut l.length (l.map ('f', ·))
+-- **One at a time** is picked over two and four, and the seed settles `g (f g)^3`.
+#guard cutWord "aaaaaaaa" = [(1, 8)] ∧ (0, 2, 4) ∈ runs ("aaaaaaaa".toList.map (·, 0)) ∧ cutWord "gfgfgfg" = [(2, 3), (1, 1)]
+-- **From the seed forward:** `(a b)^3 b^4` is three steps `a b` and four `b`, though five `b` stand there. It is not always the
+-- fewest pieces: `b^4 (b a)^3` gives five `b`, two steps `a b`, and an `a`.
+#guard cutWord "abababbbbb" = [(2, 3), (1, 4)] ∧ (5, 1, 5) ∈ runs ("abababbbbb".toList.map (·, 0))
+#guard cutWord "bbbbbababa" = [(1, 5), (2, 2), (1, 1)]
+-- **A longer step can have the smaller seed.** Then the chain of single steps is inside it.
+#guard cutWord "baaabaaa" = [(4, 2)]
+-- **Two calls of one function always have a stride.** So a call ahead of eight takes the first of them with it.
+#guard cutLoads [0, 1, 2, 3, 4, 5, 6, 7] = [(1, 8)] ∧ cutLoads [5, 0, 1, 2, 3, 4, 5, 6, 7] = [(1, 2), (1, 7)]
 
 /-! ### A few steps -/
 
@@ -131,6 +151,8 @@ def shortOf (step : Expr (Arg (List ℤ))) (n : ℕ) (seed : Term := P) : ℚ :=
 -- The text of the step is free, up to the laws. One step more, and another seed, are seen.
 #guard shortOf expRoll 100 = shortOf (.call .exp (.add (X 0) s)) 100 ∧ shortOf expRoll 100 ≠ shortOf expRoll 101
 #guard shortOf expRoll 100 ≠ shortOf expRoll 100 (.lit 0)
+-- **A multiple at each step** is cut like any other state: `s / 2 + x`, and `(2 * x + s) / 2`.
+#guard shortOf (.add (.mul (.lit (1 / 2)) s) (X 0)) 100 = shortOf (.mul (.lit (1 / 2)) (.add (.mul (.lit 2) (X 0)) s)) 100
 -- **One table, two forms:** from the seed 0 a product is 0 at every step, whatever it loads.
 #guard told (roll (.mul s (X 0)) 5 (.lit 0)) = told (roll (.mul s (X 3)) 5 (.lit 0)) ∧
   shortOf (.mul s (X 0)) 5 (.lit 0) ≠ shortOf (.mul s (X 3)) 5 (.lit 0)

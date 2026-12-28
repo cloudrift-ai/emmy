@@ -446,7 +446,8 @@ This was found by running the readers on small kernels. None of it is proved. Th
 sums and the sides of a box as indices. The two paddings below were tried with clamps given to it as well.
 
 - **A state with a literal factor.** In `s = s / 2 + x` the factor is spread over the sum, so no earlier cell is a part
-  of a later one. To find it, a constant would have to be taken out of a part of a sum. That also changes the rounding.
+  of a later one, and these readers leave it flat. The form has a state there (see "Decisions"). `collected` says how it
+  is found: one multiple takes the old operands to the new ones.
 - **A step with a gate on a loaded value,** and any other choice on one. The opset has a choice on loops only. "A choice
   on a loaded value" says what one means and how a gated step can be read, but no reader has tokens yet.
 - **A token beside an operand of a sum and inside it,** as when two layers in one kernel read one mask. The operands of
@@ -630,15 +631,18 @@ anything else to decide?".
   - *Not taken:* to find such a value in the table, as the operands of a sum that share a multiple and a kind. It would
     also name windows as short as `C[i] + C[i + 1]`, and it does not help a value less its mean.
 
-The next two are about chains of steps. In both, each answer is a function of the table.
-
-- *Two chains that overlap:* the one with the most steps first, or the one from the smallest seed. In `(a b)^3 b^4`, the
-  innermost first, the first answer takes the five `b`, and leaves two steps `a b` and an `a`. The second takes `a b`
-  three times and then four `b`. No kernel is joined or parted by it. `pick_one` has the first, and the reader of states
-  that lists the table has the second.
-- *A multiple at each step* of a sum, `s = s / 2 + x`, is a state, or stays a flat sum. As a state it needs one step for
-  each cell, and can be cut to a few steps. As a flat sum each cell is computed from the start, also where the kernel
-  was written as a recurrence. Which of the two is written also decides how the result is rounded.
+- **A chain is rolled from the seed forward, and a multiple at each step is a state.** "Seed first, a state. Roll from the
+  seed forward, as the reader on main does; s = s/2 + x is a state".
+  - *Two chains that overlap:* the one from the smallest seed is taken, and of those the one with the most steps. In
+    `(a b)^3 b^4`, the innermost first, that is `a b` three times and then four `b`. The cost: it is not always the
+    fewest pieces. `b^4 (b a)^3` gives five `b`, `a b` twice, and an `a`. No kernel is joined or parted by it.
+  - *A multiple at each step* of a sum, `s = s / 2 + x`: one step is written for each cell, and the state can be cut to a
+    few steps. The flat sum of each cell from the start is not written. This concerns a literal factor alone: a computed
+    gate is an operand of a product, and nothing is spread. Which of the two is written decides how the card rounds the
+    result. The table is the same, and so is a fingerprint that runs every step.
+  - *Open: copies that have no order,* as operands of one sum or as statements. They have no seed. The most copies come
+    first there, as before. With the smallest start first, `A[0]` beside `A[2] + ... + A[9]` would give two loops over
+    every second one, and not the loop of eight.
 
 [`THEORY.md`](NormalForm/Core/THEORY.md) says more on the two under the first instruction.
 
@@ -1769,20 +1773,32 @@ uses only that the operation has no order and no nesting. `c[i]` has to be a who
 inside another value. A part that two sums share has no name, as before.
 
 - *What a collection starts from* is one of its operands, and is the seed: 0, 1, or the start of a maximum.
-- *A multiple at each step* goes through a sum. In `s = s / 2 + x` the operands of the step before are all halved, and
-  the step is found if one multiple takes the old operands to the new ones. A product takes a multiple as one more
-  operand. Through a maximum none goes.
+- *A multiple at each step* of a sum is a state as well. In `s = s / 2 + x` the operands of the step before are all halved.
+  **The rule:** where one multiple takes the old operands to some of the new ones, and the others are of one kind, the
+  step is that multiple of the state and the others. It is needed for a literal factor only. A computed gate is an operand
+  of a product, so the step before stands in the value as it is. A product takes a multiple as one more operand. Through
+  a maximum none goes.
 - *A window that moves,* `x[i] + x[i + 1] + x[i + 2]`, loses an operand at each step, so it is no such chain.
 
 **A recurrence of the frontend** (`recur`) says `run`, a loop that carries a value, and the rolled body stores those
 values (first part of `together`).
 
 **One form: the smallest step.** Eight copies are one loop of eight, and not one of four over pairs. One step at a time and
-two at a time have one table (`together`), so a pick is needed. Here it is the most copies, then the smallest seed or
-start, then the least code (`pick_one`). It is a function of the candidates, in whatever order they are found.
+two at a time have one table (`together`), so a pick is needed (`pick_one`). For a chain it is the smallest seed, then the
+most steps, then the least code. It is a function of the candidates, in whatever order they are found.
+
+The two comparisons stand together so: any other chain has a later seed, or the same seed and no more steps. Taking `k`
+steps at a time from one seed gives fewer steps, so it is never picked where the chain of single steps is found. A chain of
+longer steps can win by its seed alone. `b a a a b a a a` is two steps `b a a a`, and the `a` roll inside the step.
+
+Copies without an order have no seed: operands, and statements that load no result of one another. There the seed is 0 for
+all in `pick_one`, so it is the most copies, then the least code, where the start comes first. Whether the start should come
+ahead there too is open (see "Decisions").
 
 - `A[0] + A[1] + A[2] + A[4]` has three copies from 0 in two ways, by 1 and by 2. The least code takes the stride 1.
 - `g (f g)^3` fits the steps `f g` and `g f` three times each. The smallest seed settles it.
+- Two calls of one function always have a stride. So `f` on `X[5]` and then on `X[0]` to `X[7]` gives a chain of two and one
+  of seven. The most steps first would give the eight. This is the cost of the seed first.
 - A kernel that is written two steps at a time has the value between inside its step. The finer chain is found only there.
 - A grid of copies rolls twice: the copies of a row, and then the rows. Which loop stands outside is for the loop tree.
 
