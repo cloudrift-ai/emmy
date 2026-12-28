@@ -555,7 +555,7 @@ end
 /-! ### A table of kernels -/
 
 /-- One is the other renamed, and their loops are in one form. -/
-def Same (D E : List Stored) : Prop := ∃ g : Equiv.Perm Buffer, Alike g 1 (graph D) (graph E)
+def Same (D E : List Stored) : Prop := ∃ g : Buffer → Buffer, g.Injective ∧ Alike g 1 (graph D) (graph E)
 
 private theorem align {β γ : Type} (f : β → γ) {l : List γ} {k : List β} (h : (k.map f).Perm l) : ∃ k' : List β, k'.Perm k ∧ k'.map f = l := by
   generalize e : k.map f = l' at h
@@ -713,8 +713,14 @@ private theorem alike_trans {g h : Buffer → Buffer} {r s t} (a : Alike g r s t
         · rw [ite_eq_left free]; exact (perm.map _).trans order'
         · rw [ite_eq_right free, same (by simpa using free)]; exact order'
 
-private theorem same_symm {D E : List Stored} : Same D E → Same E D := fun ⟨g, h⟩ => ⟨g.symm, by simpa using alike_symm h one_ne_zero⟩
-private theorem same_trans {D E F : List Stored} : Same D E → Same E F → Same D F := fun ⟨g, a⟩ ⟨h, b⟩ => ⟨g.trans h, by simpa using alike_trans a b⟩
+/-- The renaming can be one that has an inverse: a walk matches the buffers that are there, and others need no name. -/
+private theorem same_symm {D E : List Stored} : Same D E → Same E D := fun ⟨_, inj, h⟩ => by
+  obtain ⟨m, h, -⟩ := walk_complete (near := fun _ _ => true) inj (by simp) h [] (by simp [Names.Of])
+  obtain ⟨-, one, al⟩ := walk_sound _ _ _ _ h
+  obtain ⟨g, of⟩ := names_one (one ⟨.nil, .nil⟩)
+  exact ⟨g.symm, g.symm.injective, by simpa using alike_symm (al g of) one_ne_zero⟩
+private theorem same_trans {D E F : List Stored} : Same D E → Same E F → Same D F := fun ⟨_, i, a⟩ ⟨_, j, b⟩ =>
+  ⟨_, j.comp i, by simpa using alike_trans a b⟩
 
 /-- **The lookup:** the bodies under the key of `D`, and the walk against each. -/
 def lookup {W : Type} [DecidableEq W] (key : List Stored → W) (near : Node → Node → Bool) (T : List (List Stored)) (D : List Stored) :=
@@ -724,7 +730,7 @@ def lookup {W : Type} [DecidableEq W] (key : List Stored → W) (near : Node →
 theorem key_same {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) (trips : Text → Point → List Point)
     (here : ∀ x, trips .here x = [x]) (nameless : ∀ b c p, A.load ⟨b, p⟩ = A.load ⟨c, p⟩) {D E : List Stored} (h : Same D E) (x : Point) :
     values A trips (graph D) x = values A trips (graph E) x := by
-  obtain ⟨g, al⟩ := h
+  obtain ⟨g, -, al⟩ := h
   have : named A g = A := by unfold named; congr; exact funext fun c => nameless _ _ _
   have := this ▸ alike_values A trips here al x
   simpa [graph, values] using this
@@ -741,9 +747,9 @@ theorem lookup_right {W : Type} [DecidableEq W] {key : List Stored → W} {near 
     · rintro ⟨⟨m, r⟩, h, rfl⟩
       obtain ⟨-, one, al⟩ := walk_sound _ _ _ _ h
       obtain ⟨g, of⟩ := names_one (one ⟨.nil, .nil⟩)
-      exact ⟨g, al g of⟩
-    · rintro ⟨g, al⟩
-      obtain ⟨m, h, -⟩ := walk_complete g.injective (yes g) al [] (by simp [Names.Of])
+      exact ⟨g, g.injective, al g of⟩
+    · rintro ⟨g, inj, al⟩
+      obtain ⟨m, h, -⟩ := walk_complete inj (yes g) al [] (by simp [Names.Of])
       exact ⟨_, h, rfl⟩
   constructor
   · intro E h
