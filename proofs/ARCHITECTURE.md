@@ -60,6 +60,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Are these cells one box, and which? | `readBox_finds`, `box_one` | A finite set of cells |
 | Do two nests pass the same points? | `nest_points`, `closure_unique` | Ranges of the kind `x - y <= c` |
 | The same nest or box at every named size? | `everySize`, `everySize_finds` | The reader finds it from some size on; the check: the decision procedure |
+| Do these cells hold the same kind of value? | `kinds_right`, `kinds_once`; one result: `kinds_by_relation`, `kinds_again`; one description for all: `kinds_one` | Finitely many cells and descriptions, and an answer to "is this description right at this cell" |
 | **Sharing** | | |
 | In what order do a kernel's loops stand? | `axes_exist`, `axes_ordered`, `axes_read_once`; what it shares: `axes_share` | Which coordinates are tied, and an order of the coordinates |
 | When have the digits that several stores want of one axis a common cut? | `cuts_common` | Whole blocks |
@@ -553,6 +554,37 @@ one map (`one_map`, `one_map_shift`, `one_map_part`). The one loop is written do
 **What such an answer does not say:** that the join is allowed. Whether something loads one of the cells between the
 stores, and whether the one nest keeps every load behind its store, is for the rule to check.
 
+## Cells that hold the same kind of value
+
+A description says a value for each cell. **A kind is a description and the cells where it is right** (`Kinds`). Two
+cells are of one kind where one description is right at both. That does not chain: `f` can be right at the cells of
+`g`, and `g` at those of `h`, with `f` wrong at those of `h`. Comparing pairs then gives two groupings, so a rule says
+which one is meant.
+
+**The rule.** A description that is right wherever another one is takes it in. A nest goes to a description that takes
+in its own and that none takes in. Where several do, it goes to the one that starts first: of two, the one that is
+right at the first cell where they differ.
+
+- **One step.** "Right wherever the other is right" chains, so a nest that goes to `B`, where `B` goes to `C`, is in `C`
+  at once. The shared loops above ask for less: right at all *cells* of the other nest. That does not chain, and the
+  nests take turns, so another order of the turns can give another result. On every kernel tried the two agree.
+- **What holds.** Each group has a description that is right at every cell of it (`kinds_right`). Each cell is in one
+  group, and the cells of a nest stay together (`kinds_once`). The groups follow from which description is right where,
+  so spelling and order do not count (`kinds_by_relation`). Doing it again changes nothing (`kinds_again`).
+- **No count.** The rule compares sets of cells and the order of the cells. It never asks which group has more, since
+  that can change with a named size.
+- **A number is not a kind.** Three sums over `k` of `A[64 * a + r, k]`, for `r` in `0..3`, differ in a cell that they
+  load. The readers take the cells out of a kind, so these are one name with one coordinate more. A reader that goes by
+  text has to leave out the numbers inside the index of a load too.
+- **Right on its own trips.** Where `row == r`, `S[r, col]` is `S[row, col]`. In a table at fixed sizes every test on
+  coordinates is done, so this is plain equality of terms, and nothing here shows how hard it is to answer. The rule
+  takes the answer as given. A normalizer asks the decision procedure, under the facts of the trips. A "not told" makes
+  no wrong group, but where it depends on the spelling, one computation can get two groupings.
+
+**It does not give the fewest groups.** A nest goes whole or not at all. With products of `A[i], .., A[2]` up to 2,
+`A[i]` at 2 and 3, and maxima of `A[3], .., A[i]` from 3 on, the nest in the middle stays, though each of the others is
+right at one of its cells.
+
 ## Repeated work
 
 A value is repeated work when two different trips pass the same arguments to it (`WorkRepeats`): the map from a trip to
@@ -743,6 +775,11 @@ loops, no theorem takes the question apart. The values of one loop are listed up
 are whole-number sums: a quotient, as from the guard `2 * j <= i`, is no such end. It keeps the order of the loops that
 the trips are given in, so it does not find a triangle in another direction.
 
+**In kinds of cells.** Which description is written, where two are right at the same cells: that is the order of the
+reader's guesses. Whether a group is a nest: it can have a hole. That the readers find every description that would be
+right: the rule sees those it is given. A choice on a loaded value: a description would have to say the loaded test
+too, and the opset has no such choice. The readers are not changed to this rule.
+
 **In sharing.** `merge_one_result` has no nest that reads what another stores. Such a read can forbid a sharing or force
 one, and then the largest sharing need not be the only one. The level rule picks one that is legal, and not always the
 largest: a nest that could share only with a later one stays early, and shares with none. It takes the order of the
@@ -789,6 +826,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Cover` | Sibling loops of one index map | `OneLoop` |
 | `Share` | Bodies that share loops | `Merge` |
 | `ShareLevels` | Which nests share a loop | The same file |
+| `Kinds` | Which cells hold the same kind of value | The same file |
 | `Axes` | The order of the loops of a kernel, and the common cut of an axis | The same file |
 | `LevelSets` | A form whose levels are sets, and its runs | The same file |
 | `LeastWriting` | A key that no renaming of buffers moves | The same file |
