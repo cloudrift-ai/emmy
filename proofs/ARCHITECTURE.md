@@ -360,9 +360,9 @@ Three rules were ruled out:
 
 ## Decisions
 
-What the form is, where more than one answer would be consistent. The first six are the owner's, in their words where
-they are quoted. The last two were picked under the owner's instruction "Pick simplest decisions that lead to the most
-of the cleanup", and the owner may overrule them.
+What the form is, where more than one answer would be consistent. All but the last two are the owner's, in their words
+where they are quoted. The last two were picked under the owner's instruction "Pick simplest decisions that lead to the
+most of the cleanup", and the owner may overrule them.
 
 - **Digits come first.** "Keep the rule; quotients and remainders of a box come from the box lemma." A quotient and a
   remainder that are the digits of a box are read as the coordinates of that box, before any other form is looked for.
@@ -379,6 +379,9 @@ of the cleanup", and the owner may overrule them.
   computation when they agree at every size from 1 on.
 - **A state that no buffer stores is cut at the seed.** A step of two stages could be cut after either. Cut where the
   seed stands by itself, all steps are alike and nothing of a step is left outside the loop.
+- **A factor taken twice is at one place.** "I think we can treat commutative op arguments as sets and allow either
+  order." So `v * v` alone gives `v` no name, as `v + v` gives it none, and the form writes the power. In `v * silu(v)`
+  the term `v` is at two places and gets one. The reader with names still counts both factors of `v * v` for now.
 - **A stored cell is read as its value** *(under the instruction)*. A load of a cell that the kernel stores stands for
   the term of that cell. So the meaning is the table of the proof, and the opset needs no such load. The cost: a running
   sum is a sum of its own for each cell, unless a reader finds the step again, as that of states does.
@@ -681,7 +684,8 @@ holds a term once. Two such operations are equal when their maps are.
   tells two of them apart, and the least writing of a map is one.
 - **A count is no part of which computation a cell is.** A product keeps to that, so all cells of `X[i] * X[j]` are one
   computation. A sum does not: `X[i] + X[j]` is `2 * X[i]` where `i = j`, and that is another one. A power kept as a
-  multiple is kept would split products in the same way, and it would change what a tree is. So a product stays as it is.
+  multiple is kept would split products in the same way, and it would change what a tree is. So a product stays as it
+  is.
 - **What it takes to read alike operands.** The reader writes them as one body under a loop, whose trip is the position
   in the sorted list. So they have to differ by a constant step. `X[i] * X[i + 2]` is read. `X[i] + X[3 - i]`,
   `X[i] * X[j]` and `X[i] * X[2 * i]` are refused. As a collection of two bodies `{X[i], X[3 - i]}` is right at every
@@ -691,11 +695,10 @@ holds a term once. Two such operations are equal when their maps are.
   over three `{i, i + 2, 4 - 2i}` is `{2 - i, 4 - i, 2i}`. There a rule has to choose, such as the least one. Where the
   indices are whole-number sums and each loop of a box has more trips than there are bodies, there is one.
 - **What stays ordered.** In a term only the quotient: a subtraction is a multiple of -1, but `x / y` and `x * (1 / y)`
-  are two terms by the laws, so a quotient is no power. In a kernel also a choice, with the two sides of its test and its
-  two arms, and in an index the quotient and the remainder by a number.
-- **A choice for the owner.** In `v * v` the factor `v` has two places today and gets a name. In `v + v`, which is
-  `2 * v`, it has one and gets none. If a place is an entry of the map, `v * v` gives no name either, and the form has to
-  write the power, since `v` written twice is computed twice. In `v * silu(v)` it has two places either way.
+  are two terms by the laws, so a quotient is no power. In a kernel also a choice, with the two sides of its test and
+  its two arms, and in an index the quotient and the remainder by a number.
+- **A place is an entry of the map.** So `v` is at one place in `v * v` and gets no name for it (see "Decisions"). The
+  form has to write the power, since `v` written twice is computed twice.
 
 **A rule that ignores the order of the columns cannot choose between two groups that a swap exchanges**
 (`ignores_image`). Of the points `(0, 0)`, `(1, 0)` and `(0, 1)` it joins the first two exactly when it joins the first
