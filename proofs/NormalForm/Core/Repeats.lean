@@ -46,14 +46,15 @@ theorem repeats_loop {ι : Type} {U : Finset ι} {x y : ι → Term} {k : ι} (h
 
 The values are those of the table. Of a sum of three operands the sum of two is none, though a run can compute it on the way. -/
 
-/-- A value without the sum that holds it alone. -/
-def core (t : Tree) : Tree := t.once?.getD t
+/-- **A value without its multiple.** Of a sum it is the one in which the first operand has the multiple 1, so `x + y` for `2 * x + 2 * y`,
+and that operand itself where there is no other. The first operand is found without its multiple, as for the factor of a product. -/
+def core (t : Tree) : Tree := if t.isSum then let one := t.scale t.leading⁻¹; one.once?.getD one else t
 /-- What an operation reads. A factor taken twice is one operand, but both sides of a quotient count. -/
 def operands : Tree → List Tree
   | .cell .. => []
   | .apply _ groups => (groups.flatMap List.dedup).map core
-/-- What the table computes, each value once. A load and a number are no work. -/
-def distinct (T : Cells) : List Tree := (work T).dedup
+/-- What the table computes, each value once. A load, a number and a multiple are no work. -/
+def distinct (T : Cells) : List Tree := (((T.flatMap fun e => places e.2).map core).filter works).dedup
 /-- **The uses of values:** by a stored cell, and by each other value once, however often that one is computed. So what stands inside a
 repeated value is counted once there, as it is where the largest are named first. -/
 def uses (T : Cells) : List Tree := T.map (core ·.2) ++ (distinct T).flatMap operands
@@ -76,15 +77,19 @@ private theorem places_spelled {s : Tree} (t : Tree) : Spelled t → s ∈ place
     intro sp hs
     rcases mem_places.1 hs with rfl | ⟨g, hg, u, hu, hs⟩; · exact sp
     exact ih g hg u hu ((Terms.spelled_apply.1 sp).2 g hg u hu) hs
+private theorem bare {u : Tree} (h : u.isSum = false) : u.once? = none := by
+  rcases u with _ | ⟨_ | _, _⟩ <;> first | rfl | simp [Tree.isSum] at h
 private theorem core_spelled {t : Tree} (h : Spelled t) : Spelled (core t) ∧ (core t).once? = none := by
   unfold core
-  cases e : t.once? with
-  | none => exact ⟨h, e⟩
-  | some u =>
-    obtain rfl := Terms.eq_once e
-    obtain ⟨a, b⟩ := Terms.spelled_of_once ⟨rfl, h⟩
-    refine ⟨a, ?_⟩
-    rcases u with _ | ⟨_ | _, _⟩ <;> first | rfl | simp [Tree.isSum] at b
+  split_ifs with sum
+  · have h := Terms.scale_spelling t.leading⁻¹ ⟨sum, h⟩
+    dsimp only
+    cases e : (t.scale t.leading⁻¹).once? with
+    | none => exact ⟨h.2, e⟩
+    | some u =>
+      rw [Terms.eq_once e] at h
+      exact ⟨(Terms.spelled_of_once h).1, bare (Terms.spelled_of_once h).2⟩
+  · exact ⟨h, bare (by simpa using sum)⟩
 private theorem same_tree {s t : Tree} (hs : Spelled s ∧ s.once? = none) (ht : Spelled t ∧ t.once? = none)
     (e : Equal (term s) (term t)) : s = t := by
   have := Terms.spell_congr e
@@ -94,16 +99,21 @@ private theorem same_tree {s t : Tree} (hs : Spelled s ∧ s.once? = none) (ht :
   · exact absurd hs.2 (by simp [this])
   · exact absurd ht.2 (by simp [← this])
   · simpa [Tree.once] using this
+private theorem distinct_spelled {T : Cells} (h : ∀ e ∈ T, Spelled e.2) : ∀ s ∈ distinct T, Spelled s := by
+  intro s hs
+  obtain ⟨p, hp, rfl⟩ := List.mem_map.1 (List.mem_filter.1 (List.mem_dedup.1 hs)).1
+  obtain ⟨e, he, hp⟩ := List.mem_flatMap.1 hp
+  exact (core_spelled (places_spelled _ (h e he) hp)).1
 private theorem uses_spelled {T : Cells} (h : ∀ e ∈ T, Spelled e.2) : ∀ s ∈ uses T, Spelled s ∧ s.once? = none := by
   intro s hs
   rcases List.mem_append.1 hs with hs | hs
   · obtain ⟨e, he, rfl⟩ := List.mem_map.1 hs; exact core_spelled (h e he)
   · obtain ⟨u, hu, hs⟩ := List.mem_flatMap.1 hs
-    obtain ⟨e, he, hp⟩ := List.mem_flatMap.1 (List.mem_filter.1 (List.mem_dedup.1 hu)).1
+    have hu := distinct_spelled h u hu
     rcases u with _ | ⟨k, gs⟩; · simp [operands] at hs
     obtain ⟨v, hv, rfl⟩ := List.mem_map.1 hs
     obtain ⟨g, hg, hv⟩ := List.mem_flatMap.1 hv
-    exact core_spelled ((Terms.spelled_apply.1 (places_spelled _ (h e he) hp)).2 g hg v (List.mem_dedup.1 hv))
+    exact core_spelled ((Terms.spelled_apply.1 hu).2 g hg v (List.mem_dedup.1 hv))
 
 /-- **The rule can be asked of hashes.** The uses of a hash are never fewer than those of the value, so no name is missed. They are as many
 where no two of these values collide. -/
@@ -119,11 +129,58 @@ theorem found_by_hash {T : Cells} (h : ∀ e ∈ T, Spelled e.2) (A : Model V) [
   simp only [beq_iff_eq, Function.comp]
   exact ⟨fun e => e ▸ rfl, fun e => same_tree (uses_spelled h t ht) (uses_spelled h s hs) (exact_ t ht s hs e)⟩
 
+/-- **What a name holds is a function of the value.** Two terms that are no number have one core exactly where one is a multiple of the
+other, by a number that is not zero. -/
+theorem one_core {s t : Term} (hs : (spell s).literal? = none) (ht : (spell t).literal? = none) :
+    core (spell s) = core (spell t) ↔ ∃ q : ℚ, q ≠ 0 ∧ Equal s (.mul (.lit q) t) := by
+  have a := Terms.spell_spelling s
+  have b := Terms.spell_spelling t
+  have na := Terms.leading_ne_zero a hs
+  have nb := Terms.leading_ne_zero b ht
+  constructor
+  · intro e
+    have e : (spell s).scale (spell s).leading⁻¹ = (spell t).scale (spell t).leading⁻¹ := by
+      have a := Terms.scale_spelling (spell s).leading⁻¹ a
+      have b := Terms.scale_spelling (spell t).leading⁻¹ b
+      simp only [core, (Terms.spell_spelling s).1, (Terms.spell_spelling t).1, ite_true] at e
+      generalize (spell s).scale _ = u at a e ⊢
+      generalize (spell t).scale _ = v at b e ⊢
+      cases hu : u.once? <;> cases hv : v.once? <;> simp only [hu, hv, Option.getD_none, Option.getD_some] at e
+      · exact e
+      · rw [Terms.eq_once hv] at b; exact absurd a.1 (by simp [e, (Terms.spelled_of_once b).2])
+      · rw [Terms.eq_once hu] at a; exact absurd b.1 (by simp [← e, (Terms.spelled_of_once a).2])
+      · rw [Terms.eq_once hu, Terms.eq_once hv, e]
+    refine ⟨(spell s).leading * (spell t).leading⁻¹, by simp [na, nb], Meaning.mk_eq.1 ?_⟩
+    have := congrArg ((spell s).leading • Terms.meaning ·) e
+    simp only [Terms.meaning_scale _ a, Terms.meaning_scale _ b, Terms.meaning_spell, smul_smul, mul_inv_cancel₀ na, one_smul] at this
+    exact this
+  · rintro ⟨q, hq, e⟩
+    have e : spell s = (spell t).scale q := (Terms.spell_congr e).trans (Terms.lit_mul q _)
+    have : (spell s).scale (spell s).leading⁻¹ = (spell t).scale (spell t).leading⁻¹ := by
+      rw [e, Terms.leading_scale b ht hq, Terms.scale_scale _ _ b, mul_inv_rev, mul_assoc, inv_mul_cancel₀ hq, mul_one]
+    simp only [core, a.1, b.1, ite_true, this]
+
+/-- **And hashes can ask it.** One value is `q` times another exactly where its hash is so in every run. So divide each hash by a number
+`lead` that is read off it and goes with its multiples, as its first number that is not zero: then two hashes are one exactly where one is
+a multiple of the other. -/
+theorem multiples_hash (q : ℚ) (s t : Term) :
+    (Equal s (.mul (.lit q) t) ↔ ∀ (V : Type) [AddCommGroup V] [Module ℚ V] (A : Model V), A.hash s = q • A.hash t) ∧
+      ∀ {lead : V → ℚ} (_ : ∀ (q : ℚ) v, lead (q • v) = q * lead v) {v w : V}, lead v ≠ 0 → lead w ≠ 0 →
+        ((lead v)⁻¹ • v = (lead w)⁻¹ • w ↔ ∃ q : ℚ, q ≠ 0 ∧ v = q • w) := by
+  have times {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) : A.hash (.mul (.lit q) t) = q • A.hash t := by
+    simp only [Model.hash, Model.eval, A.times_scale, A.times_one]
+  refine ⟨⟨fun h _ _ _ A => (A.one_hash h).trans (times A), fun h => (symbols_exact _ _).1 ((h _ symbols).trans (times symbols).symm)⟩,
+    fun {lead} goes {v w} hv hw => ⟨fun e => ⟨lead v * (lead w)⁻¹, by simp [hv, hw], ?_⟩, ?_⟩⟩
+  · rw [mul_smul, ← e, smul_smul, mul_inv_cancel₀ hv, one_smul]
+  · rintro ⟨q, hq, rfl⟩
+    rw [goes, smul_smul, mul_inv_rev, mul_assoc, inv_mul_cancel₀ hq, mul_one]
+
 /-! ### The writer -/
 
-/-- A value that gets a name is a load of its cell. -/
+/-- A value that gets a name is a load of its cell, a sum with its multiple. -/
 def asLoad (N : Tree → Bool) (cell : Tree → Cell) (t : Tree) : Option Tree :=
-  if N t then some (.cell (cell t).buffer (cell t).place) else none
+  let load : Tree := .cell (cell (core t)).buffer (cell (core t)).place
+  if N (core t) then some (if t.isSum then .apply (.sum [t.leading] 0) [[load]] else load) else none
 /-- What a name holds: its operation, with the operands that have names as loads. -/
 def inside (f : Tree → Option Tree) : Tree → Tree
   | .cell b p => .cell b p
@@ -141,7 +198,7 @@ def write (T : Cells) : NormalForm.Core.Names :=
 /-- **The body:** its nests, or those without names where these do not say the table. This check is `checked` with symbols for numbers. -/
 def body (ways : List Way) (T : Cells) : NormalForm.Core.Form :=
   let F := (write T).form ways
-  if F.says = T then F else ⟨[], (parts T).map (readStored ways)⟩
+  if F.says.map (fun e => (e.1, spell (term e.2))) = T then F else ⟨[], (parts T).map (readStored ways)⟩
 /-- All nests of a body, as the graph that is walked. -/
 def nestsOf (F : NormalForm.Core.Form) : Node := graph (F.names ++ F.cells)
 
@@ -197,21 +254,43 @@ private theorem fine_spelled (t : Tree) : Spelled t → Fine t := by
     intro sp
     obtain ⟨head, all⟩ := Terms.spelled_apply.1 sp
     exact .apply (by rintro q c rfl; exact ⟨head.2.1, head.2.2.1⟩) fun g hg t ht => ih g hg t ht (all g hg t ht)
+private theorem fine_leading {t : Tree} (h : Fine t) : t.leading ≠ 0 := by
+  have all : ∀ p ∈ t.asSum.1, p.1 ≠ 0 := by
+    intro p hp
+    rcases h with _ | ⟨head, -⟩
+    · simp [Tree.asSum] at hp; simp [hp]
+    · rename_i h l
+      rcases h with ⟨q, c⟩ | _ | _ | _ | _ <;> simp only [Tree.asSum, List.mem_singleton] at hp
+      all_goals simp [hp]
+      obtain ⟨⟨a, g⟩, hg, hp⟩ := List.mem_flatMap.1 hp
+      obtain ⟨u, -, rfl⟩ := List.mem_map.1 hp
+      exact fun e => (head q c rfl).2 (e ▸ (List.of_mem_zip hg).1)
+  unfold Tree.leading
+  rcases e : sortBy (fun p : ℚ × Tree => p.2.code) t.asSum.1 with _ | ⟨p, l⟩
+  · simp
+  · exact all p ((Terms.sortBy_perm _ _).mem_iff.1 (e ▸ List.mem_cons_self))
+private theorem fine_load (N : Tree → Bool) (cell : Tree → Cell) {t u : Tree} (h : Fine t) (e : asLoad N cell t = some u) : Fine u := by
+  have ne := fine_leading h
+  simp only [asLoad] at e
+  split_ifs at e <;> cases e
+  · exact .apply (by rintro q c ⟨rfl, rfl⟩; simpa using ne.symm) (by simpa using .cell ..)
+  · exact .cell ..
 private theorem fine_put (N : Tree → Bool) (cell : Tree → Cell) {t : Tree} (h : Fine t) :
     Fine (put (asLoad N cell) t) ∧ Fine (inside (asLoad N cell) t) := by
   induction h with
-  | cell b p => refine ⟨?_, .cell b p⟩; by_cases n : N (.cell b p) <;> simp [put, asLoad, n] <;> exact .cell ..
-  | @apply h l head _ ih =>
+  | cell b p =>
+    refine ⟨?_, .cell b p⟩
+    rw [put]; cases e : asLoad N cell (.cell b p)
+    exacts [.cell .., fine_load N cell (.cell b p) e]
+  | @apply h l head all ih =>
     have in_ : Fine (inside (asLoad N cell) (.apply h l)) := by
       rw [inside, putGroups_map]
       refine .apply (by simpa using head) (List.forall_mem_map.2 fun g hg t ht => ?_)
       obtain ⟨u, hu, rfl⟩ := List.mem_map.1 ((Terms.sortBy_perm _ _).mem_iff.1 ht)
       exact (ih g hg u hu).1
     refine ⟨?_, in_⟩
-    by_cases n : N (.apply h l)
-    · simp only [put, asLoad, n, ite_true]; exact .cell ..
-    · have : put (asLoad N cell) (.apply h l) = inside (asLoad N cell) (.apply h l) := by simp [put, inside, asLoad, n]
-      rw [this]; exact in_
+    rw [put]; cases e : asLoad N cell (.apply h l)
+    exacts [in_, fine_load N cell (.apply head all) e]
 
 section
 variable (ways : List Way)
@@ -286,8 +365,7 @@ theorem written_once {K L : Kernel} (h : NormalForm.table K = NormalForm.table L
       refine part (fun e he => ?_) N hN
       obtain ⟨k, -, rfl⟩ := List.mem_map.1 hT
       obtain ⟨t, ht, rfl⟩ := List.mem_map.1 he
-      obtain ⟨e, he, hp⟩ := List.mem_flatMap.1 (List.mem_filter.1 (List.mem_dedup.1 (List.mem_filter.1 (List.mem_filter.1 ht).1).1)).1
-      exact (fine_put _ _ (fine_spelled _ (places_spelled _ (fine e he) hp))).2
+      exact (fine_put _ _ (fine_spelled _ (distinct_spelled fine _ (List.mem_filter.1 (List.mem_filter.1 ht).1).1))).2
     · exact part (List.forall_mem_map.2 fun e he => (fine_put _ _ (fine_spelled _ (fine e he))).1) N hN
   · exact part (fun e he => fine_spelled _ (fine e he)) N (by simpa using hN)
 
