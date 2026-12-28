@@ -1482,9 +1482,9 @@ through both kernels decides (`Core/Walk`), and a collision costs one comparison
   program stops at the first.
 
 **A table of kernels** has a fingerprint for its key and the bodies with that fingerprint under it. A lookup takes the
-bodies under the key and walks each. It finds one exactly where the same kernel is stored (`lookup_right`). The key
-has to be one for kernels that are the same. A fingerprint whose loads read no name is, on all trips or on a few
-(`key_same`).
+bodies under the key and walks each. It finds one exactly where the same kernel is stored (`lookup_right`). The key has
+to be one for kernels that are the same. A fingerprint whose loads read no name is, on all trips or on a few
+(`key_same`). That is for kernels without tests.
 
 **Inside one kernel** two values are one subroutine where the walk matches them. The matching says which buffers are
 its arguments. A shared fingerprint never decides that. Two sums over 12 trips that differ at the trips 5 to 7 have
@@ -1555,7 +1555,9 @@ the two arms (`Core/WalkChoices`). The operation has the comparison in it, `<`, 
 others.
 
 - **The walk is the one that was there.** `Op` in `Core/Walk` has one operation more, and no statement there has
-  changed. A choice has no free order, so its operands are compared each in its place.
+  changed its text. A choice has no free order, so its operands are compared each in its place. The graph is extended
+  there and not beside it, since the walk, `Alike` and their proofs would otherwise be written twice, word for word.
+  Past the multiples of a sum and a product, they ask of an operation only whether its operands have an order.
 - **A match is right in every run** (`walk_choices`). A graph with choices is read in a run of `Core/HashTests`: a hash
   and a number for each node, and an answer at each test. If the walk matches two graphs, they have one hash and one
   number in every run, at every trip, with whatever answers. A run is a possible row, and with symbols for values one
@@ -1563,6 +1565,13 @@ others.
   other operations are read as `Core/Walk` reads them. No reader from a body with tests to a graph is written.
 - **Complete for graphs that are alike.** `walk_complete` is about any graph, and holds for one with choices as it
   stands. It does not say that two kernels with one meaning have such graphs.
+
+**Which theorem to cite for a choice.** `walk_sound` and `walk_complete` are about structure alone, so they hold for
+graphs with choices as they read. `alike_values` is about `values`, which has no answer to a test and gives every
+choice the value 0. It stays true and says nothing of a choice: `x < y ? a : b` and `x < y ? c : d` have one value
+there. For a graph with choices cite `alike_gives` in its place, and `walk_choices` for a yes of the walk. `key_same`
+and `kernels_same` are about graphs made from stored nests, and a nest has no choice in it. So they say nothing of a
+kernel with tests, and neither does a key that is made of `values`.
 
 **What is compared strictly:**
 
@@ -1758,10 +1767,11 @@ the two kernels under "What two trips miss" show it. So run every trip of both a
 each merge. Fresh trips at a large size find a mistake only where they meet it.
 
 **The walk confirms.** Where it matches two values, the first with its buffers renamed is the second at every trip, and
-the renaming is the list of arguments (`call_right`). With each name as it is, the two are one value. A pair that is one
-up to names is proposed by a fingerprint whose loads read no name (`proposed`). A yes for two bodies with names is right
-too, whatever the names hold (`named_right`). Where the walk refuses a pair, the two stay apart. That costs a subroutine
-that is not shared, and never a wrong value. A program should log such a pair.
+the renaming is the list of arguments (`call_right`). With each name as it is, the two are one value. A pair that is
+one up to names is proposed by a fingerprint whose loads read no name (`proposed`). A yes for two bodies with names is
+right too, whatever the names hold (`named_right`). Where the walk refuses a pair, the two stay apart. That costs a
+subroutine that is not shared, and never a wrong value. A program should log such a pair. All three are about bodies
+without tests. For a value with a choice cite `walk_choices` and `alike_gives`: see "A choice, compared and written".
 
 **The trips that are kept.** Where each index is a whole-number sum, the first two trips of each loop decide for all
 trips whether two loads read one cell, and so whether a loop moves a value (`ends_stand`). With a clamp they do not.
