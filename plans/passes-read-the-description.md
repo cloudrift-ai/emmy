@@ -493,6 +493,20 @@ itself.
   the seams they count, which is step 7.
 - A program of the tests read a row no step had written, where it meant the row an earlier step wrote. It is mended.
 
+## Step 3, done in part 2026-12-27
+
+- **One reading, `depends`,** in the crate's `depends` module. A value is `a * state + b`, and which of the two parts it
+  has says free, linear, affine or zero. Rows 37, 53, 54 and 56 ask it, and their own walks are gone.
+- **Row 56 had a fault, in a common program.** `x.sum(-1).int()` split over blocks with an atomic add gave
+  `[31, -6, -31, -33]` for `[32, -5, -32, -34]` on an RTX 5090: a conversion was read as linear whatever its type, and
+  the parts were cut to whole numbers before they were added. A conversion to a whole number is now neither linear nor
+  affine, so the atomic arm is refused and the arm with a second kernel stays. Row 37 took the same conversion for
+  affine. Row 56 also looked at the first store alone, and now looks at every one.
+- **Row 54** no longer normalizes a kernel to see whether it stores zeros. The reading says the step adds nothing.
+- **Not moved: rows 3, 4 and 9 to 11.** They take a sum apart to build another kernel from its terms, which is not the
+  question how a value depends. No fault of theirs is known, and `Adds` would have them as its only readers.
+- Open: a sum rounded to half precision ahead of an f32 store still takes the atomic arm, and rounds once a part.
+
 ## Go or no-go
 
 **Go for steps 1 to 4.** The state is asked for by the most means, it misses silently, it holds the open fault, and it

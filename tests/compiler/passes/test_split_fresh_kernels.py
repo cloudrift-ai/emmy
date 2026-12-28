@@ -654,6 +654,13 @@ def test_a_projection_to_a_whole_number_does_not_distribute(dtype, expected):
     assert projection_distributes(body, ("state",)) is expected
 
 
+def test_every_store_of_a_projection_has_to_distribute():
+    from emmy.compiler.pipeline.passes.tile._split import projection_distributes
+
+    body = list(parse_body("root = sqrt(state)\nout[] = state\nother[] = root"))
+    assert not projection_distributes(body, ("state",))
+
+
 def test_a_pinned_atomic_split_of_a_sum_stored_whole_is_refused() -> None:
     from emmy.commands.trace import graph_from_code
     from emmy.compiler.pipeline.search.pins import pinned_knobs

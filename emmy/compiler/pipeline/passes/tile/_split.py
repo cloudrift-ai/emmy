@@ -131,13 +131,12 @@ def atomic_finalize(node: Fold, tail, outputs) -> str | None:
       would be SUMMED, silently wrong (the deferred finalize folds any monoid).
     - An output the partials can round into once per CTA (:func:`_direct_atomic_output`).
     - A projection that DISTRIBUTES over the add. The atomic arm applies the epilogue per
-      partition, before the combine, so anything but a linear-homogeneous map mis-scales each
+      partition, before the combine, so anything but a map linear in the state mis-scales each
       CTA's contribution.
 
-    Storage is asked BEFORE the projection: a narrowing store spells its rounding as a conversion
-    in that same epilogue (``loop/lowering/090_spell_store_rounding``), which no linear-homogeneous
-    reading admits — so both refuse a low-precision output and the storage reason is the one that
-    names why.
+    Storage is asked BEFORE the projection. A narrowing store spells its rounding as a conversion in that same
+    epilogue (``loop/lowering/090_spell_store_rounding``), and a conversion to a narrower float reads as linear, so
+    storage alone refuses it. A conversion to a whole number is linear in nothing, and the projection refuses that.
 
     ``tail`` differs between the two askers: the OFFER passes the kernel's whole projection tail,
     the realization the MIMO-selected region's. The offer's read is the superset, so the only
@@ -1219,7 +1218,7 @@ def projection_distributes(body, states: tuple[str, ...]) -> bool:
     constant *scale* — ``mean``'s ``/N`` — do; an additive offset (a fused bias), a nonlinear unary (``relu`` /
     ``reciprocal`` of the *state*), a product of two state-derived values or a conversion to a whole number do NOT."""
     kinds = depends(body, list(states))
-    stored = [value for stmt in body if isinstance(stmt, Write) for value in stmt.values]
+    stored = [value for stmt in Body(tuple(body)).iter() if isinstance(stmt, Write) for value in stmt.values]
     return bool(stored) and all(kinds.get(value) == "linear" for value in stored)
 
 

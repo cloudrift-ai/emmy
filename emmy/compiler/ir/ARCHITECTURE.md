@@ -1262,6 +1262,10 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   back, wherever it is taken. That is asked of the decision of whole-number tests, so the number of branches, a copy of
   a value and the spelling of an index say nothing. They read a state launched once a step, and one whose first slot
   holds the seed. A question the decision leaves open is raised as `NotTold`, never taken as a no.
+- `depends` — how each value of a run of statements depends on a state: free of it, linear in it, affine, or zero. A
+  value is taken apart as `a * state + b`, and those four are which of the two parts it has. One that is no such sum (a
+  product of two reads, a maximum, a conversion to a whole number) is left out of the answer. It is one reading, in the
+  crate's `depends` module, and `Fold.affine` is the same reading over a term.
 - A condition takes the spelling of its integer polyhedron (GLOSSARY), as a sum takes its affine form:
   `canonicalize_expressions` collects the comparisons of loop coordinates a condition joins with `&&` a constraint at a
   time and spells them back. Two bounds on one sum are the tighter, two that meet are the equality they are (`i < s + 3

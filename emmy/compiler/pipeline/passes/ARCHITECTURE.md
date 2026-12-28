@@ -403,8 +403,8 @@ partition `Window` is the receipt, kernel-scoped — so the pieces skip the fork
 `REDUCE` pin's `g<n>[a|k]` half on a kernel that carries the receipt (`g2k/coop` on a piece is `coop`); a realized
 split's independent projection SIBLING has no sliced axis, so it carries the consumed-split receipt as the
 `split_consumed` flag instead — one pinned split is one split, however the regions partition. The atomic arm's
-refusals (one additive state, a distributive projection, an output that rounds once) sit beside the offer in
-`tile/_split.py`; the walk's own catalog carries no `GRID` stage at all.
+refusals (one additive state, a projection linear in the state for every value it stores, an output that rounds once)
+sit beside the offer in `tile/_split.py`; the walk's own catalog carries no `GRID` stage at all.
 
 A kernel that holds a recurrence takes the same fork across its steps (GLOSSARY, "Carried state"), and it has two
 realizations of one decision. Where one matrix acts on every kept cell (`Fold.affine`), the parts' maps are dense: a
