@@ -50,6 +50,7 @@ import NormalForm.Core.SizeRuns
 import NormalForm.Core.SizesFile
 import NormalForm.Core.Solve
 import NormalForm.Core.Steps
+import NormalForm.Core.StretchesJson
 import NormalForm.Core.Ties
 import NormalForm.Core.Walk
 import NormalForm.Core.WalkChoices

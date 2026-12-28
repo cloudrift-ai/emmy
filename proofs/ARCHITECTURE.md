@@ -34,6 +34,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | The same at every named size? | `enough_sizes`; terms with a fixed number of operands: `enough_trips`. In general no bound can be computed: `no_bound` | For the first, the numbers of both are lines from some size on, and from there tell two kernels apart |
 | May a fingerprint be taken with smaller numbers? | `no_shrink`: no replacement of numbers serves every kernel | Nothing more |
 | Which cells does a fingerprint keep, with no loop asked? | `no_order`: those at the corners of what is stored in a buffer, one set for one table. On a box the first two and the last two along each coordinate: `kept_main`. No index that is a sum is missed: `corners_tell` | That it is computed from a body: ends and indices that are sums, `nest_corners`; parts together, `corners_of_parts` |
+| Which trips are kept of a loop with tests? | Two at each end of every stretch where all tests answer one way: `stretches_tell`. The stretches as one set lose their inner ends: `inner_ends_lost` | Each index is one sum on a stretch, and each load is compared with the same load |
 | May a fingerprint take a few cells of a store and a few trips of a sum? | `shrunk_same`: yes, where both are chosen by the table. With named sizes: `read_same` | Nothing more. Where no nest is read, every trip runs |
 | How does a fingerprint answer tests on loaded values? | `one_row`, `runs_same`: each run has possible answers, and one computation has one fingerprint. A test as a value: `flag_says`. A store under a test: `held_says` | Whole numbers do not wrap |
 | How many runs are enough for that? | `runs_miss`: no number is, for every kernel | Nothing more |
@@ -336,6 +337,8 @@ The owner may undo any of the last two kinds. A choice that one entry replaced s
 - **Which cells of a store and which trips of a sum a fingerprint keeps.** For the cells of a store: those at the
   corners of what is stored *(decided for the owner)*. For a sum: "First and last two trips" *(the owner)*. On a box the
   two are the same cells.
+  - *Refined, and still to be put to the owner.* The two trips are kept at each end of every stretch of a loop, and not of
+    the loop alone, and some loops are refused. "A loop with tests" has the method and the kernels that ask for it.
   - *Why corners.* "I feel that loop ordering is the weak spot. Is there some geometric or graph invariant can we use?",
     and then: "Isn't there some geometric order to walk the polyhedron faces? Like clockwise in 2D?" A set of cells has
     no such order: the plane has a handedness and a set of cells has none. It has corners, and a sample needs no order.
@@ -461,6 +464,11 @@ Rules that were tried and refuted, each with the kernel that did it. Do not prop
   such sum is least at two cells, so there is no corner.
 - *The kept cells are those with the two least and the two greatest values of each coordinate.* That keeps nothing of
   the diamond `abs(i) + abs(j) <= 3`, and misses two corners of `O[i + j, j]` over a box.
+- *Of every loop of a sum the first two and the last two trips are enough.* Over 80 trips `X[a % 7]` and `X[a % 11]` load
+  the same at the trips 0, 1, 78 and 79. So do a loop of `X[a]` and the same loop with `Y[a]` for `18 <= a < 72`. The two
+  trips are taken at the ends of each stretch, see "A loop with tests".
+- *The kept trips of a loop with tests are the corners of its stretches as one set.* Those are the ends of the whole loop,
+  and the ends inside are lost (`inner_ends_lost`).
 - *Only the cells on a cycle are read in the written order.* In `E = A; A = C + X; C = 2 * A` the cell `E` is then the
   old `A`. With the value of `A` passed on to `C` it is the new one. So one computation has two tables.
 - *A test on floats is answered from drawn floats.* It joins `x * (y + z) < c` and `x * y + x * z < c`, which round in
@@ -702,7 +710,7 @@ and two halves, and with two trips for each loop these are four different sums. 
 - **What two trips miss.** Two indices that are whole-number sums and agree on the first two trips of each loop agree on
   all (`two_trips`). For the cells at the corners `corners_tell` says the same. A clamp can turn in the middle. On the
   first and the last two of 12 trips `max(0, min(i - 4, 3))` and `max(0, min(i - 5, 3))` agree, and two sums that differ
-  there alone have one fingerprint. So the numbers of a clamp should go into the hash as well.
+  there alone have one fingerprint. So a clamp counts as a test, and a sample has more to do: see "A loop with tests".
 - **Where a whole nest is read, no trip has to run.** Two such nests say one table exactly where they are one, as they
   are written (`nest_exact`). The trips are for a normalizer that brings the loops to one form and not the operands.
 - **For any reader.** `read_same` says that any reader gives one fingerprint, also one that gives one description for
@@ -771,6 +779,59 @@ program solves such an end, or it refuses the cut kernel too.
 operands with no loop order (`sample_perm`), but the operands of the table are those after the laws, and a body is read
 before them. In `sum over i in 0..8 of X[i]`, less `X[7]`, the last operand is gone, and in
 `sum over i and j of X[i + j]` one operand is many trips.
+
+### A loop with tests
+
+A loop can do in the middle what it does at neither end. The sample of the first two and the last two trips joined three
+real kernels that way: each chooses by the trip, and one buffer is read only at trips that were not kept. So the trips are
+kept for each *stretch*, a longest run of trips on which every test answers one way. The tests are run alone over the
+whole range, which is whole-number arithmetic.
+
+`stretches_tell` is the reason: two indices that are one sum on each stretch, and agree at its corners, agree at every
+trip. It speaks of one index against one index. **That the method below joins no two kernels is argued, and no theorem says
+it.** A key made so proposes, and the walk decides.
+
+**The method** has five parts. Without any one of them a pair in `Core/StretchesJson` is joined.
+
+1. **What is not a sum is a test:** a comparison, a choice, a `min` or `max`, a quotient and a remainder, and an inner range
+   that can be empty. That holds in an index too. `X[a % 7]` is cut where `a // 7` changes.
+2. **A stretch has its own count.** With one count for the loop, `a < 18 ? X[0] : Y[0]` and the same with 20 are one. A
+   stretch is folded from nothing, marked with its count, and the marks are added. If each stretch goes on from the
+   total of the one before, a loop and the same loop turned get two keys.
+3. **Each summand has its own mark.** The kept trips are added, so a term of one summand can stand in for a term of
+   another. Over 12 trips `X[10 * a] + X[10 * a + 1]` and `X[a] + X[a + 100]` load the same at the trips 0, 1, 10 and 11.
+   The same goes for a product of products and a maximum of maxima.
+4. **A stretch of up to 8 trips runs whole.** Over 5 trips `X[a] * X[13 - a]` and `X[3 * a] * X[13 - 3 * a]` agree at the
+   first two and the last two.
+5. **Some loops are refused,** as the next sentence says.
+
+**The refusal.** Refuse a loop that is not run whole unless, on each stretch, every index and every end of a loop inside is a
+sum of whole multiples of the loops, no test reads two loops, the trip is not a number in the value (`a * a * X[0]`), and no
+operation whose operands have no order takes more than three loads of one buffer.
+
+- *A test on two loops,* as `b < a - 30`: the trip of `a` where the cut of `b` comes into its range is in the middle of `a`,
+  and no test on `a` alone shows it. A way out, argued and right on the three pairs here: two trips of the outer loop are in
+  one stretch only where the tests answer alike at every trip of the loop inside.
+- *Three loads* is argued, and was tried on small ranges only. The operands can be paired in another way at each trip.
+
+**A store** is cut in the same way, where each test reads one loop and each loop is one coordinate. The pieces are then
+boxes, and of each the first two and the last two cells along each coordinate are kept (`kept_main`). It needs no count,
+since each cell is hashed with its place. A test on a loop that is one digit of a coordinate is refused.
+
+**What it loses.** A cut reads the tests, and not the table alone, so `no_order` does not cover it. A test that changes
+nothing, as `a < 18 ? X[a] : X[a]`, still cuts and gives a second key. A loop, and the same loop cut in two at its test,
+have one key.
+
+**The pairs are a file,** [`stretches.json`](stretches.json), as bodies of the compiler. Lean writes it, and the build
+fails where the two differ (`Core/OpsFile`). It has 22 pairs, and Lean computes all of them: what a pair is from every trip,
+and its keys by the method.
+
+- `two_keys`: 12 pairs of two kernels.
+- `two_keys_or_refused`: 5 pairs of two kernels with a loop that the method refuses.
+- `one_key`: 4 pairs of one kernel.
+- `one_kernel_two_keys`: 1 pair, a match that is lost and allowed.
+
+The first two and the last two trips of every loop join all 17 pairs of two kernels.
 
 ### The loops in their one form, with no trip listed
 
@@ -1085,8 +1146,8 @@ says it must. A collision costs a walk.
    first. For `==` mix the sum of two separate mixes. `!=` is `==` with the sides swapped.
 7. A select takes one side. A condition that is a boolean is read as `!= 0`. A `Cond` block runs its body or its other
    body.
-8. At a large size take the first two and the last two trips of each range, and hash the two ends as numbers. At a
-   small size take every trip of a range that has a named size in it.
+8. At a large size take the first two and the last two trips of each stretch ("A loop with tests"), and hash the two
+   ends as numbers. At a small size take every trip of a range that has a named size in it.
 9. At the end each output cell adds its value. A cell that was not stored in this run adds the load of itself. The
    fingerprint is the list of the runs' sums.
 
@@ -2219,6 +2280,9 @@ for all named sizes with a range of a clamp is a statement about any reader, and
 a multiple: it is linear algebra, and `nest_corners` takes it as given. How a program tests whether a cell is a corner,
 or solves an end with a `min`. A named size: a run picks its number first.
 
+**In a loop with tests.** That two kernels with one key by the method are one, up to a collision. It is argued from
+`stretches_tell` for one summand at a time. That three loads of one buffer are few enough was tried on small ranges.
+
 **In the walk.** That kernels which are the same by the laws have graphs that are alike, once their loops are in one
 form that reads no name. A kernel with no nested form has no graph here. Its loops can be compared as they are written,
 and then a spelling with other loops is missed. What the graph leaves out is in "What a yes covers".
@@ -2329,7 +2393,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashTyped`, `Core/HashInfinite` | A fingerprint with types, with infinities, a minimum and a product over a loop | The same files |
 | `Core/OneOrTwo`, `Core/OneOrTwoFile` | Pairs of kernels that are one or two, and the check of the file | The same files |
 | `Core/SizeRuns`, `Core/SizesFile` | The sizes that the runs take, what holds of them, and the check of the file | The same files |
-| `Core/OpsFile`, `Core/OpsJson`, `Core/ChoicesJson` | The table and the pairs with a choice as files, and the check that they agree | The same files |
+| `Core/OpsFile`, `Core/OpsJson`, `Core/ChoicesJson` | The table and the pairs with a choice as files, and the check that these and `stretches.json` are what Lean writes | The same files |
 | `Core/Ops`, `Core/OpsExamples` | The table of operations: what each is read as, and its columns | The same file |
 | `Core/OpsLaws` | When two expressions are equal by that table | The same file |
 | `Core/OpsWalls` | Pairs that compute one number and get two results | Examples only |
@@ -2337,6 +2401,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell: marks, links, the term of a cell, and kernels with a cycle | The same file |
 | `Core/AnyOrder` | A body that runs in the order written, and its table | The same file |
 | `Core/RightSteps` | A body that is reached by right steps computes the table of the kernel | The same file |
+| `Core/StretchesJson` | The trips kept of a loop with tests, on pairs of kernels, and those pairs as a file | Examples only |
 | `Core/Corners`, `Core/HashCorners`, `Core/HashCornersExamples` | The corners of a set of cells, a fingerprint on them, and kernels with one | The same files |
 | `Core/HashNests`, `Core/HashNestsExamples` | A fingerprint of a few cells of a store and a few trips of a sum, and kernels with one | `Core/HashNests` |
 | `Core/HashTests`, `Core/HashTestsExamples` | Runs of kernels with tests on loaded values, and an index as a line in a named size | `Core/HashTests` |
