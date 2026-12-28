@@ -1,0 +1,63 @@
+import Mathlib.Data.Fin.VecNotation
+import NormalForm.Grid
+import NormalForm.Examples.OneVariable
+
+/-!
+# Integer expressions of several loop variables
+
+`i` and `j` are two loop variables, and no loop has a size until the last example. An equality is decided on a grid in
+Lean's own kernel. For that an expression is declared to mix no variables in a comparison.
+-/
+
+namespace NormalForm.Examples
+
+namespace Several
+
+def i : MultiFormula 2 := .var 0
+def j : MultiFormula 2 := .var 1
+instance (c : ℕ) : OfNat (MultiFormula 2) c := ⟨.lit c⟩
+instance : Add (MultiFormula 2) := ⟨.add⟩
+instance : Sub (MultiFormula 2) := ⟨.sub⟩
+instance : HMul ℤ (MultiFormula 2) (MultiFormula 2) := ⟨.mul⟩
+instance : HDiv (MultiFormula 2) ℕ+ (MultiFormula 2) := ⟨.div⟩
+instance : HMod (MultiFormula 2) ℕ+ (MultiFormula 2) := ⟨.mod⟩
+
+/-- `(i + 4 * j) / 4` is no sum as it is written, and it is `i / 4 + j`. -/
+def carried : MultiFormula 2 := (i + (4 : ℤ) * j) / (4 : ℕ+)
+def written : MultiFormula 2 := i / (4 : ℕ+) + j
+instance : Fact (carried.mixes = false) := ⟨by decide⟩
+instance : Fact (written.mixes = false) := ⟨by decide⟩
+
+example : carried.Same written := by decide
+
+/-- `(i + j) / 2` is 1 at `(1, 1)`, and `i / 2 + j / 2` is 0 there. -/
+def middle : MultiFormula 2 := (i + j) / (2 : ℕ+)
+def middleTurned : MultiFormula 2 := (j + i) / (2 : ℕ+)
+def twoHalves : MultiFormula 2 := i / (2 : ℕ+) + j / (2 : ℕ+)
+instance : Fact (middle.mixes = false) := ⟨by decide⟩
+instance : Fact (middleTurned.mixes = false) := ⟨by decide⟩
+instance : Fact (twoHalves.mixes = false) := ⟨by decide⟩
+
+example : middle.Same middleTurned ∧ ¬ middle.Same twoHalves := by decide
+
+-- A comparison that mixes variables: `min(i, j)`, and `j <= i ? i : j`.
+#guard (i.min j).mixes ∧ (MultiFormula.choose (.le j i) i j).mixes
+
+-- What is mixed is read off the expression as written. `min(i + j, i + 5)` is mixed, and `i + min(j, 5)` is not.
+#guard ((i + j).min (i + 5)).mixes ∧ (i + j.min 5).mixes = false
+example : ((i + j).min (i + 5)).Same (i + j.min 5) := fun x =>
+  show min ((x 0 : ℤ) + x 1) (x 0 + 5) = x 0 + min (x 1 : ℤ) 5 by omega
+
+/-- `max(min(i, j) - 5, 0)` mixes variables, and there the grid says nothing: the expression is 0 on all of the grid for
+it and 0, and 1 at `(6, 6)`. -/
+def late : MultiFormula 2 := ((i.min j) - 5).max 0
+
+example : late.mixes = true ∧ (∀ x, (∀ k, x k < late.enough 0 k) → late.eval x = 0) ∧ late.eval ![6, 6] = 1 := by decide
+
+-- On a large box the grid is still enough: 16 points for a million.
+example : ∀ x, (∀ k, x k < ![1000, 1000] k) → middle.eval x = middleTurned.eval x :=
+  ((same_by_grid 2 middle middleTurned (by decide) (by decide)).2 _).2 (by decide)
+
+end Several
+
+end NormalForm.Examples
