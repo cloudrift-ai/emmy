@@ -3,8 +3,9 @@
 An independent read of how far the Rust crate `crates/emmy-ir` is from the theory proved in Lean, and of how
 code-proving tools could tie the two. Written on 2026-12-28 for the owner. It changes no code.
 
-**What was read.** The crate at `b249d25ad` (the tip of `prototype/subroutine-three-steps`). The theory at
-`origin/main` `0c308d728`: `proofs/NormalForm/Core/THEORY.md`, `proofs/ARCHITECTURE.md`, the Lean files under
+**What was read.** The crate at `b249d25ad` of `prototype/subroutine-three-steps`, and the three commits after it
+up to `87efabc80` by their diff (a coordinate in digits for the kept cells, and two entries of the plan). The
+theory at `origin/main` `0c308d728`: `proofs/NormalForm/Core/THEORY.md`, `proofs/ARCHITECTURE.md`, the Lean files under
 `proofs/NormalForm/Core/`, `proofs/ops.json`. The plan `plans/rebuild.md`. The notes of the proofs session.
 
 **How a claim is marked.** *Read*: I read the code myself. *Survey*: a helper read it and gave file and line, and I
@@ -171,9 +172,10 @@ if t: O[i] = x; if !t: O[i] = y    against   O[i] = where(t, x, y)
 
 In the last pair the store that did not run records the cell with its value, and the `where` records the value
 alone, so the two sets differ. The theory's own table of tests for a program asks for "one" there. A ternary
-expression records nothing, so `t ? a : b` and `where(t, a, b)` are treated apart. The note proposes what holds: a
-second hash in which a choice is an operation of five operands (`both_arms`, proved in a scratch file, on no
-branch).
+expression records nothing, so `t ? a : b` and `where(t, a, b)` are treated apart. The plan records the first two
+pairs as lost matches that are allowed, and says a statement for the set is owed by the proofs. The note says
+what holds in its place: a second hash in which a choice is an operation of five operands (`both_arms`, proved in
+a scratch file, on no branch). The proofs session wrote on 2026-12-28 that a Lean session is asked for it.
 
 **[5] A store under a test.** In the theory `if t: O[i] = x` is the choice between `x` and what `O[i]` held. In a
 run where `t` fails, the cell adds the load of itself. In the code it adds nothing to the sum, and goes to the set
@@ -216,16 +218,28 @@ none." The code joins the set of cells read at every operation, whatever the val
 records this.
 
 **[10] The kept cells of a store.** Built for a box that one statement stores at an index with one loop a
-coordinate. It takes trips, which on such a box are the corners. Refused by name: several statements that store
-one buffer, a range that follows an outer loop, an index with a stride or a sum of loops, a store under a test.
-The refusal reads the spelling: a box in two halves is refused where the whole box is not. The theory asks that a
-refusal follow from the set of cells.
+coordinate. It takes trips, which on such a box are the corners. Since `f93ccdef5` a coordinate that several loops
+give in digits, as `O[a, 16 * q + r]`, is read as one range, and the store keeps the two cells at each end of it.
+With that 1,044 of the 1,642 stored kernels are read. Refused by name: several statements that store one buffer, a
+range that follows an outer loop, an index with a stride or a sum of loops that is no such digits, a store under a
+test. The refusal reads the spelling: a box in two halves is refused where the whole box is not. The theory asks
+that a refusal follow from the set of cells. The digits of a store are kept in a map by the address of the
+statement.
 
 **[11] The trips of a sum.** The theory: bring the loops of the sum to their one form, take a value that does not
 read the loop out of it, then drop trips, with the range in the hash. The code drops trips of the loop as written
 and puts the count of trips into a mark. So a sum over `0..8` and the same sum in the halves `0..4` and `4..8` are
 two under kept cells and one under every cell, and so are `sum over k in 0..8 of c` and `8 * c`. Those are lost
 matches. `loops_read` exists and the run does not call it.
+
+The plan now records a wrong join from the same cause: the stored kernels 1427, 1428 and 1429 share a key. Each
+has a loop of 80 trips whose body chooses by the trip (`a < 18`, and so on). The kept trips are 0, 1, 78 and 79,
+so the arms taken in the middle never run, and a buffer only they load looks unread. The theory names this limit
+("a test that holds only in the middle") and gives it to the walk. It also says where the loops come first: a
+choice by loop coordinates has its arms in different nests, as an end with a `min` is cut at its turn. So of the
+two ways the plan puts to the proofs session, keeping the ends of every stretch where the tests answer one way is
+the one that the order "first the loops in their one form, then a few trips" describes. Until the walk is there,
+a wrong join by the sample has nothing behind it (note 12).
 
 **[12] Nothing decides.** The walk is the part of the design that is proved right for every yes. Today every
 place that tells two kernels apart or together uses the key alone: the crate's replay (`told` in
@@ -529,6 +543,27 @@ This is the cheapest tie, and it reaches the whole crate today.
   is hard to carry.
 - **Limit.** These are tests. They find a fault where a generator reaches it, and they prove nothing.
 
+**The proofs session's own plan for this, sent on 2026-12-28.** It fits the above and is cheaper in one point.
+Its three layers:
+
+1. *Data both sides agree on, in one checked-in file under `proofs/`.* Lean writes the file, the Lean build fails
+   where the file differs from what is proved, and a crate test replays it. `ops.json` is the first. Candidates:
+   the sixteen runs of sizes for a named size, and each pair under "Ruled out" as two keys that must stay two.
+2. *Lean as a reference.* The proved definitions run on a few hundred small inputs, and Lean writes inputs and
+   results to a checked-in file that a crate test replays. A case the Rust answers otherwise is a fault of the
+   Rust or of the theory, and the file is never edited by hand. A known pair of two results is a case too. This is
+   being built for the pass over expressions, and is asked for the second hash of a choice.
+3. *Checks at run time:* the check of every written body, and every load behind its store.
+
+The second layer needs no Lean where the Rust tests run, which the process does. So: replay the files in the
+crate's tests, and keep the process for generated kernels in the nightly run. Two requirements it states for the
+code: each piece the theory speaks of names the Lean definition it follows and the file its test replays; and what
+an operation is read as is a column of its own, apart from `definition`, by which the code generator computes.
+
+It names the pass over expressions as the one candidate for a proof of the code, once written. I would still put
+the two targets below first. The pass works on expressions, and `Expression` is the type a prover takes worst
+(`Arc`, interned names, floats). It becomes a target only if it is written over a term type of its own.
+
 ### Two first targets for a proof
 
 **Target 1: the arithmetic of the values.** `fingerprint/model.rs`: `reduce`, `add`, `neg`, `sub`, `mul`,
@@ -576,12 +611,12 @@ unless it says otherwise.
 | # | Change | Removes or adds | Depends on |
 | --- | --- | --- | --- |
 | 1 | Bring `proofs/` to the branch. Add a test that holds `OperationInfo` to `proofs/ops.json`: names, columns, readings. It will be red on note 15, and that list is the work of change 2 | adds about 100, in tests | nothing |
-| 2 | One table of operations. Add the kind, the reading, "holds an operand once" and what a row needs; drop `cluster` and `rounds`. Then the fingerprint expands an operation through its reading in place of its own match | removes about 150 in `run.rs`, adds about 150 in the table | 1 |
+| 2 | One table of operations, read from `proofs/ops.json` or held to it. Add the kind, the reading as a column apart from `definition`, "holds an operand once" and what a row needs; drop `cluster` and `rounds`. Then the fingerprint expands an operation through its reading in place of its own match | removes about 150 in `run.rs`, adds about 150 in the table | 1 |
 | 3 | Split the fingerprint's values into parts on plain data: the field, the value, the table of maxima, the exact number as a fraction. Mends note 2 | moves about 250, adds about 150 | nothing |
 | 4 | Types by a table from (type, hash), not a mark. Add the whole types that a float type has. Mends note 7 | about 150 changed | 3 |
 | 5 | The run on demand: the marks of the loads from one pass over indices, then cell to value with a memo. Removes the repeated passes, `Reads` at each operation, `Run::order`, and the limit as a reason to switch. The dependence follows the laws (note 9) | removes about 500, adds about 600. The largest change here | 3 |
 | 6 | The decision procedure on plain data: `Sum`, `feasible`, `satisfiable` in a module with the count of steps passed in and the three unchecked steps checked. The reader from an `Expression` and the memo stay outside | moves about 400, changes about 50 | nothing |
-| 7 | Property tests from the Lean statements (the table in section 4), and the Lean program as the judge of "the same kernel" for the Rust key | adds about 600, in tests | 1; the full list needs 2 to 5 |
+| 7 | Property tests from the Lean statements (the table in section 4); a replay of each file of cases that Lean writes; and the Lean program as the judge of "the same kernel" for generated kernels | adds about 600, in tests | 1; the full list needs 2 to 5 |
 
 ### Then: what the decision of 2026-12-28 removes
 
@@ -601,7 +636,7 @@ unless it says otherwise.
 | 14 | The walk, on its own graph, written to fit a prover (target 2). With the log of refused pairs | adds 400 to 600 | 2, 6 |
 | 15 | The store and the lookup: text, then types and shapes, then the fingerprint, then the walk; a match takes the key of the stored body | adds about 300 | 14 |
 | 16 | Named sizes and the fixed list of 16 runs, with the draws of whole numbers as advised (note 6) | adds about 300 | 5 |
-| 17 | The kept cells, second stage: corners of all stores of a buffer together, a refusal that follows the set, kept cells always | adds about 400, removes `kept_cells_told` | 5 |
+| 17 | The kept cells, second stage: corners of all stores of a buffer together, a loop cut where a test on its trip turns, a refusal that follows the set, kept cells always | adds about 400, removes `kept_cells_told` | 5 |
 | 18 | The check of a written body in every compile, on a sample of cells with numbers of its own | adds about 150 | 5, 17 |
 | 19 | A store under a test adds the load of its cell (note 5); a ternary and a `where` treated alike | about 50 changed | 8 |
 | 20 | The pass over the table: expand, spell, write back, each rule checked by the hash. It replaces the local rules for values. The rules for whole numbers under ranges stay as a step of their own, with their conditions | new code, about 600; removes part of `expr/simplify.rs` | 2 |
@@ -629,5 +664,7 @@ moves the shape of the code to the shape of the theory, and the rest of the thir
 - The performance of Kani on this code, and the size of a proof with Aeneas: estimates from other people's work.
 - The line counts of section 2 are from one survey with `rg` for callers. A caller through `getattr` in Python
   would be missed.
-- I put no question to the proofs session. Two are worth its answer before change 24 and change 8: in which form
-  `Model` can be stated so that words modulo a prime satisfy it, and whether `both_arms` goes to a branch.
+- What the design needs from the proofs and does not have, sent to the proofs session with this report: `Model`
+  in a form that words modulo a prime satisfy (before change 24); the second hash of a choice on a branch (change
+  8); the sixteen runs of sizes as a file (change 16); the pairs under "Ruled out" and the tables of tests for a
+  program as files of cases (change 7); and whether a name read ahead of its binding has a statement.
