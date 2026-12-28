@@ -89,7 +89,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | **Repeated work** | | |
 | Is this value repeated work? | `injOn_pi`, `work_by_coordinates`, `coordinate_by_values` | The trips are a box. For whole-number sums of several loops: the decision procedure |
 | Is this value repeated work, asked of a run on hashes? | `repeats_hash`: two places repeat exactly where every run gives them one hash; how often a value is used: `found_by_hash` | Nothing more. For the count: no two values of the kernel collide |
-| Is one value a multiple of another? | `multiples_hash`: exactly where its hash is that multiple in every run. What the name of both holds: `one_core` | Neither is a number |
+| Is one value a multiple of another? | `multiples_hash`: exactly where its hash is that multiple in every run. The same asked of the terms: `one_core` | Neither is a number |
 | May the two be one subroutine? | `call_right`: yes, where the walk matches them, and the matching is the arguments. What proposes a pair: `proposed` | The walk said yes. For what proposes: loads that read no name |
 | Are these copies one loop? | `copies`: yes, where the walk matches each with the body at its trip, and each argument is at the cell for that trip. As statements: `stores`. As operands: `operands` | The copies stand in the body as written |
 | Is this chain one loop with a state? | A case of `stores`: each copy loads the result of the one before. For a flat prefix sum: `rolled` | The same. For `rolled`: no load of the rolled body leads back to its own cell |
@@ -106,10 +106,9 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | The same nest or box at every named size? | `everySize`, `everySize_finds` | The reader finds it from some size on; the check: the decision procedure |
 | **Sharing** | | |
 | Which orders and sharings of the nests are legal? | `legal_exactly`: those with each load behind its store. The level rule gives one: `levels_legal` | The loads and the trips that they compare are given |
-| When have the digits that several stores want of one axis a common cut? | `cuts_common` | Whole blocks |
-| May these nests share a loop? | `levels_by_depth`, `levels_legal` | Finitely many nests, each kept whole; the trips of each load are compared |
+| Is there a way to share, where one exists at all? | `levels_by_depth`: the level rule finds one. It is legal: `levels_legal` | Finitely many nests, each kept whole; the trips of each load are compared |
 | **Names** | | |
-| Is this the same kernel under other names? | `key_right`; a shorter search: `labels_right`; the order of the arguments: `ties_harmless` | A form can be written down, and the search reads no name |
+| Is this the same kernel under other names? | `key_right`; a shorter search: `labels_right` | A form can be written down, and the search reads no name |
 
 "What is not covered" near the end says where each of these stops.
 
@@ -274,21 +273,6 @@ the clamp all the same.
 
 A deeper nest of `min` and `max` is refused, and so is a clamp of a digit.
 
-**Names** (`NestedNames`) are for what is computed more than once. A named value is a nest that stores a buffer of its
-own, and a use of it is a load of that buffer. The names are in the description only, and the meaning stays the table.
-What is named follows from the table alone. The kinds of terms are taken from the longest to the shortest. As soon as
-one term of a kind stands at two places in what is written by then, every term of that kind is named. So the scores
-under a causal mask are one triangle, and a cell of a name may be used once. The coordinates of a name are the integers
-of the loaded cells that tell its terms apart (`Partition`).
-
-A kind is refused, and stays written out, in two cases. In the first, the cells it loads do not tell its terms apart as
-a nest: sums over `j <= i` all start with the same load. In the second, some operands of one sum would be loads and
-others not. That comes from a sum of one operand. It is that operand, so it is no term to name, though it has the kind
-of the longer sums. Where such sums stand in a call under one more sum, naming the longer ones would leave it behind.
-
-The reader checks that a form with names says the table, computes nothing twice and has no name without a cell that is
-loaded twice, and otherwise takes the form without. That the rule always passes the check is not proved.
-
 ## Decisions
 
 What was decided where more than one answer would be consistent. Each entry has a mark that says whose it is.
@@ -340,7 +324,7 @@ The owner may undo any of the last two kinds. A choice that one entry replaced s
     whose fingerprint differs is refused". The kernel is then compiled as it came. How much a check runs was asked
     later: "a sampled check". So every compile checks a sample of the cells, and the suite and the nightly run check
     every cell where a run finishes. The reason is a count: 900 of 1,642 real kernels do not finish a run of every
-    trip. "Repeated work, and the body written from it" says what the check may not share with the writer. The cost: a
+    trip. "Repeated work, and the check of a body" says what the check may not share with the writer. The cost: a
     mistake at a cell outside the sample passes the compile.
 - **A loop of a sum, a product or a maximum is a value.** *(the owner)* "Yes, keep the loop. A loop the body has is
   never merged into the sum that reads it; it is named when used twice". Asked whether that holds for a maximum over a
@@ -575,10 +559,6 @@ its arguments is not one-to-one. An argument is any integer function of a trip.
 
 ## Sharing loops
 
-**Digits.** A store that reads an axis in digits cuts it into blocks. The common cut is all the block sizes of all
-stores. It exists exactly when of any two sizes one divides the other (`cuts_common`). For 16 by 128 and 32 by 64 it is
-16 by 2 by 64. `/ 2` and `/ 3` over 6 have none. Each digit is then a coordinate of its own.
-
 **What a legal order is** (`legal_exactly`). Any order of the loops in each nest, and any places of the nests with every
 load behind its store. The order of two nests is no part of the meaning, so this is the only duty, and a writer may
 share loops in any way that keeps it. A cell on a cycle, or one that leads to a cycle, is read in the written order. So
@@ -599,9 +579,9 @@ a load with the two nests exchanged, without the trip of the storing statement i
 level. A load never lowers the level, a load that forbids sharing raises it, and each nest has the least level its loads
 allow.
 
-- **One result, and a legal one.** The levels exist for exactly the kernels that can be written with each nest whole,
-  shared or not, and then there is one choice of them (`levels_by_depth`). Each load is behind its store
-  (`levels_legal`). A cycle of loads through one that forbids sharing allows no levels.
+- **It finds a way wherever there is one.** The levels exist for exactly the kernels that can be written with each nest
+  whole, shared or not (`levels_by_depth`). Each load is behind its store (`levels_legal`). A cycle of loads through one
+  that forbids sharing allows no levels.
 - **Inner loops.** The rule goes from the outermost loop inwards. At each depth it reads only the nests that already
   share the loops outside, and only the loads in one trip of those loops.
 - **Order in one trip.** The levels of the next depth are the order of the statements in a body. A load of an earlier
@@ -612,8 +592,7 @@ A load between two nests with different loops forbids sharing too. Otherwise two
 that has to stand between them. The rule reads loads and nothing else: a stored cell that is read as a cell gives one,
 and a cell that is read as its value gives none.
 
-**Statements on one level have no order that matters.** None loads what another stores in the same trip. The order in
-which they are written is that of their fingerprints, see "The order of a set".
+**Statements on one level have no order that matters.** None loads what another stores in the same trip.
 
 **The operands of a sum, a product or a maximum are a collection with counts.** A sum is a map from a term to its
 multiple, a product one from a factor to how often it is taken, and a maximum holds a term once. A place is an entry of
@@ -637,13 +616,10 @@ this failing gives a kernel two identities. The other gives two kernels one, whi
 - **Its limit.** Labels alone are no key. `X1*X2 + X2*X3 + X3*X4 + X4*X5 + X5*X6 + X6*X1` is a hexagon, and
   `X1*X2 + X2*X3 + X3*X1 + X4*X5 + X5*X6 + X6*X4` is two triangles. Every input has the same label in both, and no
   renaming takes one to the other.
-- **A tie** between two least writings is a renaming that keeps the form (`ties_harmless`). So a kernel may be called
-  with its buffers in either order. Each result is then read from the place where its own buffer was passed. In
-  `P[i] = A[i] * A[i]`, `Q[i] = B[i] * B[i]` a call with `A` and `B` swapped has to swap `P` and `Q` too.
 
 The key is that of the form it is given. A step ahead of it that reads a name, such as the least coordinate of an axis,
-can give two forms to one kernel. So the buffers are numbered first, once for the whole kernel, see "The order of a
-set".
+can give two forms to one kernel. So the buffers are numbered first, once for the whole kernel, see "Ties under the
+labels".
 
 ## A fingerprint, with no form taken
 
@@ -1315,25 +1291,24 @@ any other: `t ? c + a : c` stays, since one arm is no sum.
   pair in the examples.
 - *Two spellings of one test,* as `x < y` and `x + 1 < y + 1`, unless the laws give both one text.
 
-### Repeated work, and the body written from it
+### Repeated work, and the check of a body
 
 A run gives a hash to each value. So it also says which values of one kernel are the same (`Core/Repeats`). This section
-finds them, has the walk confirm them, and writes one body for all spellings of the kernel.
+finds them, has the walk confirm them, and says how a body with names for them is checked. How it is written is the
+writer's own.
 
 **Two places with one value** are repeated work. A place is anything that has a value: an operand in one trip, a trip of
 a loop, a stored cell. By the laws the two are equal exactly when every run gives them one hash (`repeats_hash`). So one
 run misses no repeat, and can only propose one too many. Where the places are the trips of a loop, the value stands
 outside that loop (`repeats_loop`, by `out_of_loop`).
 
-**What gets a name.** Count the uses of each value: one for a stored cell that holds it, and one for each other value
-that reads it, however often that one is computed. A value with two uses gets a name, and so does each value of its
-kind. A load, a number and a multiple are no work. A factor taken twice is one use. That is all of the rule, and it asks
-for no order, so two values of one size are no tie. It can be asked of the hashes (`found_by_hash`).
+**How often a value is used.** Count one use for a stored cell that holds it, and one for each other value that reads
+it, however often that one is computed. A load, a number and a multiple are no work. A factor taken twice is one use.
+The count can be asked of the hashes (`found_by_hash`). Which of these values get a name is the writer's to choose.
 
-**A sum, its multiple, and its loops.** A sum and its multiples are one value (`core`). The name holds the sum in which
-the first operand has the multiple 1, and each use has its own multiple: `exp(2 * N[i])`. The first operand is found by the
-numbers of the buffers and without its multiple, as for the factors of a product. So two values have one core exactly
-where one is a multiple of the other (`one_core`), and in this writer one table still gives one body.
+**A sum, its multiple, and its loops.** A sum and its multiples are one value (`core`), so a name for one serves the
+others, each use with its own multiple: `exp(2 * N[i])`. Two values have one core exactly where one is a multiple of the
+other (`one_core`).
 
 - *Asked of hashes.* A value is `q` times another exactly where its hash is so in every run. Divide each hash by its first
   number that is not zero. Then two hashes are one exactly where one is a multiple of the other (`multiples_hash`).
@@ -1342,20 +1317,19 @@ where one is a multiple of the other (`one_core`), and in this writer one table 
 - *A first multiple that is zero* does not occur: the laws drop such an operand. A hash that is all zero, by chance,
   cannot be divided. Leave that value as it is.
 - *A number in the sum* goes along: `x + 1` and `2 * x + 2` are one value, `x + 1` and `2 * x + 1` are two.
-- *A multiple of a load* is no work. So `2 * x` has no name, and is multiplied at each use.
+- *A multiple of a load* is no work.
 - *A rounding.* `3 * x + y` and `6 * x + 2 * y` share `x + y / 3`, and no float is `1 / 3`. Numbers are exact in the
   proof. A product has the same factor today.
-- *A loop can split.* `exp(A[i] - A[3 - i])` at `i` is -1 times that at `3 - i`. So half of the values have a name, and the
-  loop becomes two: one loads the name, the other loads it turned around with a minus. The same for `x[i] - x[j]` over all
-  pairs.
+- *A loop can split.* `exp(A[i] - A[3 - i])` at `i` is -1 times that at `3 - i`. So half of the values are enough, and a
+  loop that names them becomes two: one loads the name, the other loads it turned around with a minus. The same for
+  `x[i] - x[j]` over all pairs.
 
-**The writer that is built keeps its loops.** The writer of this section (`write`, `body`) reads a flat table, and there
-a loop inside a longer collection is lost. `(sum over j of C[j]) + A[i]` and the same with `B[i]` are two flat sums, so
-the loop that they share runs twice. In a value less its mean, `A[i]` is one of the trips of the mean and gets another
-multiple, so no nest is found at all. So the writer that is built reads the body as written. A loop of a sum, a product
-or a maximum is a value of its own there, and it has a name when it is used twice. Where a
-kernel comes in with other loops than its twin, the walk refuses the pair, and the pair goes to the log. Such pairs, each
-with one table:
+**The writer that is built keeps its loops.** In a flat table a loop inside a longer collection is lost. `(sum over j of
+C[j]) + A[i]` and the same with `B[i]` are two flat sums, so the loop that they share runs twice. In a value less its
+mean, `A[i]` is one of the trips of the mean and gets another multiple, so no nest is found at all. So the writer that
+is built reads the body as written. A loop of a sum, a product or a maximum is a value of its own there. Where a kernel
+comes in with other loops than its twin, the walk refuses the pair, and the pair goes to the log. Such pairs, each with
+one table:
 
 - a mean written as a loop, and the same with its operands written out;
 - `sum over j of (A[j] + C[j])`, and the sum of the two loops;
@@ -1379,10 +1353,9 @@ operand.
 **A repeat that not every run has** is refused. `exp(t ? a + 1 : b)` and `exp(a + 1)` repeat where `t` holds, and only
 there. The same for the number that a run picks for a named size.
 
-**The order of a set.** The statements of a level, sibling loops, and the operands of a sum, a product or a maximum are
-sets. They are written in the order of their fingerprints, under fixed constants of the hash (`ordered`). The names of
-one level are such a set. Members with different fingerprints then have one order (`sortBy_unique` in `Terms`). What is
-left is a tie. **Under the labels of the key a tie is not always a symmetry, and a symmetry is not enough:**
+**Ties under the labels.** The statements of a level, sibling loops, and the operands of a sum, a product or a maximum
+are sets. A key that is read off a text needs an order for each, and fingerprints give one but for ties (`ordered`).
+Under the labels of the key a tie is not always a symmetry, and a symmetry is not enough:
 
 - *No symmetry.* `A*B + B*C + C*A + D*E + E*F + F*G + G*D` is a triangle and a square. Each input is in two products, so
   all seven have one label, and all products have one fingerprint. No renaming that keeps the kernel takes `A*B` to
@@ -1399,8 +1372,7 @@ that it found. Two buffers have two numbers then, so two members tie only by cha
 the fingerprint compare the members as they are written. That two members with one fingerprint are one is not proved, so
 this second comparison stays. Several numberings can be the least. They give one text, and a renamed kernel gives it
 too, as they are the least writings of `key_right`. Nothing about collisions is assumed there, as long as the writing of
-the whole table stands behind its fingerprint in the same way. This also settles the coordinates of a name. The
-constants are part of the format: with other constants every body has another text.
+the whole table stands behind its fingerprint in the same way.
 
 **A check holds the writer, and no proof of its steps.** The fingerprint of the body is compared with that of the kernel
 as it came in, and where they differ the body is refused (`checked`). So the writer may guess, and a tie may be settled
@@ -1433,10 +1405,6 @@ For a value with a choice there is `walk_choices`.
 trips whether two loads read one cell, and so whether a loop moves a value (`ends_stand`). With a clamp they do not.
 `A[min(i, 5)] * B[max(i, 7)]` over 12 trips is one value at the trips 5 to 7, and no trip at an end shows it, so a
 repeat is missed. A value can also stand still at both ends and move between. The walk has to refuse that.
-
-**What is not proved** is that a written body computes no value twice. The argument: a value with no name has one use.
-So one value or one cell reads it, and by induction from the largest down that one is written once. A refused kind is an
-exception, and so is what stands inside one. The examples check it on each kernel.
 
 ### Copies that walk are one loop
 
@@ -1582,8 +1550,8 @@ theorem beside it.
 
 - *A repeat that is taken on its hash alone.* It is not right in general. Two values can have one hash by chance, or at
   the sizes and trips of the run only. The run may propose the pair, and the walk has to say yes.
-- *The loops of a name.* The writer in `Core/Repeats` takes those that tell the values apart in a table, and a table is
-  of one size. So this is only checked. To close it, ask for every size that the value reads none of the loops left out.
+- *The loops of a name.* A writer that takes those that tell the values apart in a table has looked at one size. So this
+  is only checked. To close it, ask for every size that the value reads none of the loops left out.
 - *Loops that are read off a table.* They are right at the size of the table, and only checked at others. The writer
   that is built keeps the loops of the body, so it needs no such step.
 - *A value with a test on a loaded number.* `written_says` is right in every run and at any ranges, but `Step` is about
@@ -2168,10 +2136,9 @@ arm: `written` takes them as a step from outside. That the check for operands ke
 never a yes by mistake: it is run on small values. The number of joins, which is counted and argued. Which rows are
 possible, which the step does not ask. A choice in a loop whose test does not read the loop.
 
-**In a body written from repeated work.** That it computes no value twice, see there. The writer that is built keeps its
-loops, and no statement here is about it. Where a sum of one operand stands beside longer ones, the whole body has no
-names, though only that kind is in the way. That a check of a few trips finds a wrong body. The rule is for one run
-without tests, and for sizes that are numbers.
+**In a body written from repeated work.** That it computes no value twice. The writer that is built keeps its
+loops, and no statement here is about it. That a check of a few trips finds a wrong body. The count of uses is for one
+run without tests, and for sizes that are numbers.
 
 **In copies and chains.** How a program finds them, and that a step has one text: see "Copies that walk are one loop". A step
 that reads the result of two steps before. A chain whose number of steps is a named size: it arrives as a recurrence.
@@ -2266,11 +2233,9 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Difference` | Comparisons of two loops and a number, and nests of them | `Tightest` |
 | `Work` | Repeated work | `OneToOne` |
 | `ShareLevels` | Which nests share a loop, and what a legal order is | The same file |
-| `Axes` | The common cut of an axis | The same file |
 | `LeastWriting` | A key that no renaming of buffers moves | The same file |
 | `Core/Nested` | A kernel as nests of loops | `Core/NestedFinds` |
 | `Core/Clamp` | A clamp of sums, read off its values | `Core/Clamp` |
-| `Core/NestedNames` | The same with names for what is computed more than once | `Core/NestedNames` |
 | `Core/Hash`, `Core/HashExamples` | A fingerprint of what a kernel computes, with no form, and a model of it with numbers | `Core/Hash` |
 | `Core/HashInputs`, `Core/HashInputsExamples` | A run that picks its numbers: named sizes and loaded whole numbers, and which numbers to pick | `Core/HashInputs` |
 | `Core/HashLabels` | How few runs a key needs: first labels, ties, and runs side by side | The same file |

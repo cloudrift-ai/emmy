@@ -73,10 +73,10 @@ end Nests
 
 namespace Statement
 
-/-- **The rule has one result, inner loops included,** for exactly the kernels that can be written at all, whatever they
-share as they are written. -/
+/-- **The rule finds a way wherever there is one,** inner loops included, for exactly the kernels that can be written at all, whatever
+they share as they are written. -/
 def levels_by_depth : Prop :=
-  ∀ (κ ν : Type) [Finite ν] (K : Nests κ ν), (∃ place, K.Written place) ↔ ∃! level, K.Rule level
+  ∀ (κ ν : Type) [Finite ν] (K : Nests κ ν), (∃ place, K.Written place) ↔ ∃ level, K.Rule level
 
 /-- **Every load is behind its store.** In a written kernel, and so by the rule, each load has a depth where the two
 nests share all loops outside, in one trip of them. There the writer's statement is the earlier one, or they share this
@@ -181,13 +181,9 @@ noncomputable def levels (K : Nests κ ν) (d : ℕ) : ν → ℕ :=
 end Nests
 
 theorem levels_by_depth : Statement.levels_by_depth := fun κ ν _ K => by
-  refine ⟨fun ⟨p, h⟩ => ?_, fun ⟨p, h, _⟩ => ⟨p, fun d => (h d).1⟩⟩
-  have rule : K.Rule K.levels := fun d => by
-    rw [Nests.levels, Nests.at_congr (q := fun e => if _ : e < d then K.levels e else 0) fun e he => by simp [he]]
-    exact Classical.epsilon_spec (exists_least (h.respects _ d))
-  refine ⟨_, rule, fun q hq => funext fun d => ?_⟩
-  induction d using Nat.strong_induction_on with
-  | _ d ih => exact (hq d).unique (Nests.at_congr ih ▸ rule d)
+  refine ⟨fun ⟨p, h⟩ => ⟨K.levels, fun d => ?_⟩, fun ⟨p, h⟩ => ⟨p, fun d => (h d).1⟩⟩
+  rw [Nests.levels, Nests.at_congr (q := fun e => if _ : e < d then K.levels e else 0) fun e he => by simp [he]]
+  exact Classical.epsilon_spec (exists_least (h.respects _ d))
 
 theorem levels_legal : Statement.levels_legal := fun _ _ K _ h l hl =>
   (h.walk hl ((K.loops l.reader).length + 1)).elim (fun ⟨e, _, r⟩ => ⟨e, r⟩)

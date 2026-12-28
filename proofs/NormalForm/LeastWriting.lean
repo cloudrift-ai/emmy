@@ -30,8 +30,6 @@ def ReadsNoName (search : X → Finset G) : Prop :=
 def byLabel {n : ℕ} [LinearOrder L] (label : X → Fin n → L) (x : X) : Finset (Equiv.Perm (Fin n)) :=
   {g | ∀ a b, label x a < label x b → g a < g b}
 
-variable {κ α : Type} [DecidableEq κ] [DecidableEq α]
-
 /-! ## What is proved -/
 
 namespace Statement
@@ -52,15 +50,6 @@ def labels_right : Prop :=
       let label x := (round x)^[rounds] fun _ => start
       (∀ x (g : Equiv.Perm (Fin n)) a, label (g • x) (g a) = label x a) ∧ ReadsNoName (byLabel label) ∧
         ∀ x, (label x).Injective → (byLabel label x).card = 1
-
-/-- **A tie is a symmetry, and harmless.** `call x env` is what the buffers hold after a call, where they held `env` before. The
-key form `g • x` is called with the buffer `a` in the place `g a`, outputs too, and each result is read from the place of its
-buffer. That gives what `x` gives. Where `g` and `h` both give the least writing, either may be used, and `h⁻¹ * g` keeps `x`. -/
-def ties_harmless : Prop :=
-  ∀ (X W B : Type) (n : ℕ) [MulAction (Equiv.Perm (Fin n)) X] (write : X → W) (call : X → (Fin n → B) → Fin n → B),
-    write.Injective → (∀ x env (g : Equiv.Perm (Fin n)), call (g • x) (env ∘ g.symm) = call x env ∘ g.symm) →
-    ∀ x (g h : Equiv.Perm (Fin n)), write (g • x) = write (h • x) →
-      (h⁻¹ * g) • x = x ∧ ∀ env, call (g • x) (env ∘ g.symm) ∘ g = call x env ∧ call (g • x) (env ∘ h.symm) ∘ h = call x env
 
 end Statement
 
@@ -101,10 +90,5 @@ theorem labels_right : Statement.labels_right := fun X L n _ _ round start one r
         (fun l => lt.not_gt (by simpa using (Finset.mem_filter.1 hg).2 _ _ l)) fun e => lt.ne' (by simpa using inj e))
     have := ((mono hg hh).range_inj_of_wellFoundedLT (mono hg hg)).1 (by simp [Set.range_comp])
     exact Equiv.ext fun a => by simpa using (congrFun this (g a)).symm
-
-theorem ties_harmless : Statement.ties_harmless := fun X W B n _ write call inj names x g h e => by
-  have e := inj e
-  exact ⟨by rw [mul_smul, e, inv_smul_smul], fun env => ⟨by simp [names, Function.comp_assoc], by
-    rw [e, names]; simp [Function.comp_assoc]⟩⟩
 
 end NormalForm

@@ -1,14 +1,14 @@
 import Batteries.Tactic.OpenPrivate
 import NormalForm.Core.HashNests
-import NormalForm.Core.NestedNames
+import NormalForm.Core.Nested
 import NormalForm.Core.Steps
 import NormalForm.Core.Walk
 
 /-!
-# Repeated work found by a fingerprint, and a body written from it
+# Repeated work found by a fingerprint
 
 A value that a kernel computes at two places has one hash at both, however it is spelled there. So a run on hashes finds what
-repeats, and a walk through the two confirms it. What gets a name follows from the values and their uses alone.
+repeats, and a walk through the two confirms it.
 -/
 
 namespace NormalForm.Core.Repeats
@@ -41,9 +41,35 @@ theorem repeats_loop {ι : Type} {U : Finset ι} {x y : ι → Term} {k : ι} (h
       ∏ i ∈ U, Meaning.mk (.mul (x i) (y i)) = (∏ i ∈ U, .mk (x i)) * .mk (y k) ^ U.card :=
   out_of_loop fun i hi => (eq_or_ne i k).elim (fun e => e ▸ .refl _) fun e => (one i hi k hk e).2
 
-/-! ### What gets a name
+/-! ### The values of a table, and how often each is used
 
 The values are those of the table. Of a sum of three operands the sum of two is none, though a run can compute it on the way. -/
+
+mutual
+
+/-- The tree and all the trees in it, one for each place. Operands of one operation that are alike are at one place: `v * v` is a power
+of `v`. -/
+def places : Tree → List Tree
+  | .cell b place => [.cell b place]
+  | .apply h groups => .apply h groups :: placesGroups groups
+
+def placesGroups : List (List Tree) → List Tree
+  | [] => []
+  | g :: rest => placesAll g ++ placesGroups rest
+
+def placesAll : List Tree → List Tree
+  | [] => []
+  | t :: rest => (if t ∈ rest then [] else places t) ++ placesAll rest
+
+end
+
+/-- It computes something: it is no load, no number, and not one operand taken once, which is that operand. -/
+def works (t : Tree) : Bool := match t with
+  | .cell .. => false
+  | t => t.literal?.isNone && t.once?.isNone
+
+/-- Cells with their terms. -/
+abbrev Cells := List (Cell × Tree)
 
 /-- **A value without its multiple.** Of a sum it is the one in which the first operand has the multiple 1, so `x + y` for `2 * x + 2 * y`,
 and that operand itself where there is no other. The first operand is found without its multiple, as for the factor of a product. -/
@@ -55,15 +81,8 @@ def operands : Tree → List Tree
 /-- What the table computes, each value once. A load, a number and a multiple are no work. -/
 def distinct (T : Cells) : List Tree := (((T.flatMap fun e => places e.2).map core).filter works).dedup
 /-- **The uses of values:** by a stored cell, and by each other value once, however often that one is computed. So what stands inside a
-repeated value is counted once there, as it is where the largest are named first. -/
+repeated value is counted once there. -/
 def uses (T : Cells) : List Tree := T.map (core ·.2) ++ (distinct T).flatMap operands
-/-- **The rule:** a value with two uses gets a name, and so do all of its kind. No order of the values is in it. A kind is refused where the
-cells that its values load do not tell two of them apart. -/
-def named (T : Cells) : List Tree :=
-  let all := distinct T
-  let read := uses T
-  all.filter fun t => let like := all.filter (·.kind = t.kind); (∃ s ∈ like, 2 ≤ read.count s) ∧ (like.map Tree.key).Nodup
-
 private theorem mem_places {s : Tree} : ∀ {t : Tree}, s ∈ places t ↔ s = t ∨ ∃ g ∈ t.groups, ∃ u ∈ g, s ∈ places u := by
   have all (g : List Tree) : s ∈ placesAll g ↔ ∃ u ∈ g, s ∈ places u := by
     induction g with
@@ -117,7 +136,7 @@ private theorem uses_spelled {T : Cells} (h : ∀ e ∈ T, Spelled e.2) : ∀ s 
     obtain ⟨g, hg, hv⟩ := List.mem_flatMap.1 hv
     exact core_spelled ((Terms.spelled_apply.1 hu).2 g hg v (List.mem_dedup.1 hv))
 
-/-- **The rule can be asked of hashes.** The uses of a hash are never fewer than those of the value, so no name is missed. They are as many
+/-- **The uses can be asked of hashes.** Those of a hash are never fewer than those of the value, so no repeat is missed. They are as many
 where no two of these values collide. -/
 theorem found_by_hash {T : Cells} (h : ∀ e ∈ T, Spelled e.2) (A : Model V) [DecidableEq V] :
     let hash (t : Tree) := A.hash (term t)
@@ -131,7 +150,7 @@ theorem found_by_hash {T : Cells} (h : ∀ e ∈ T, Spelled e.2) (A : Model V) [
   simp only [beq_iff_eq, Function.comp]
   exact ⟨fun e => e ▸ rfl, fun e => same_tree (uses_spelled h t ht) (uses_spelled h s hs) (exact_ t ht s hs e)⟩
 
-/-- **What a name holds is a function of the value.** Two terms that are no number have one core exactly where one is a multiple of the
+/-- **One value up to a multiple.** Two terms that are no number have one core exactly where one is a multiple of the
 other, by a number that is not zero. -/
 theorem one_core {s t : Term} (hs : (spell s).literal? = none) (ht : (spell t).literal? = none) :
     core (spell s) = core (spell t) ↔ ∃ q : ℚ, q ≠ 0 ∧ Equal s (.mul (.lit q) t) := by
@@ -177,20 +196,12 @@ theorem multiples_hash (q : ℚ) (s t : Term) :
   · rintro ⟨q, hq, rfl⟩
     rw [goes, smul_smul, mul_inv_rev, mul_assoc, inv_mul_cancel₀ hq, mul_one]
 
-/-! ### The writer -/
+/-! ### Names on levels -/
 
 /-- **The one order of every set:** by fingerprint, `mark`, and where two are one by what is written, `code`. Two members with one fingerprint
 need not be one, so the second comparison stays behind the first. -/
 def ordered {α : Type} (mark : α → ℤ) (code : α → List ℤ) : List α → List α := sortBy fun a => mark a :: code a
 
-/-- A value that gets a name is a load of its cell, a sum with its multiple. -/
-def asLoad (N : Tree → Bool) (cell : Tree → Cell) (t : Tree) : Option Tree :=
-  let load : Tree := .cell (cell (core t)).buffer (cell (core t)).place
-  if N (core t) then some (if t.isSum then .apply (.sum [t.leading] 0) [[load]] else load) else none
-/-- What a name holds: its operation, with the operands that have names as loads. -/
-def inside (f : Tree → Option Tree) : Tree → Tree
-  | .cell b p => .cell b p
-  | .apply h groups => .apply h (putGroups f groups)
 /-- The level of a kind: 0 where it reads no other one, and else one more than the highest that it reads. No chain is longer than `fuel`. -/
 def depth (reads : List ℤ → List (List ℤ)) : (fuel : ℕ) → List ℤ → ℕ
   | 0, _ => 0
@@ -225,22 +236,7 @@ theorem all_named (mark : List Tree → ℤ) (named : List Tree) : (inLevels mar
   rw [List.sum_map_eq_nsmul_single (f a) _ fun n ne _ => ?_, List.count_eq_one_of_mem List.nodup_range hn, one_smul]
   · simp [List.count_filter]
   · exact List.count_eq_zero.2 fun h => ne (by simpa [eq_comm] using (List.mem_filter.1 h).2)
-/-- **The table with names.** It takes no text of a body and no order of statements. Each kind has one buffer, in the order of `inLevels`. The
-coordinates are those that tell its values apart, as in `NestedNames`. -/
-def write (mark : List Tree → ℤ) (T : Cells) : NormalForm.Core.Names :=
-  let named := named T
-  let kinds := inLevels mark named
-  let first := 1 + (T.flatMap fun e => e.1.buffer :: (places e.2).map fun | .cell b _ => b | _ => 0).foldr max 0
-  let kept := kinds.map fun k => coordinates ((named.filter (·.kind = k)).map Tree.key)
-  let cell (t : Tree) : Cell := let n := kinds.idxOf t.kind; ⟨first + n, (kept.getD n []).map (t.key.getD · 0)⟩
-  let load := asLoad (· ∈ named) cell
-  ⟨kinds.map fun k => (named.filter (·.kind = k)).map fun t => (cell t, inside load t), T.map fun e => (e.1, put load e.2), []⟩
-/-- **The body:** its nests, or those without names where these do not say the table. This check is `checked` with symbols for numbers. -/
-def body (mark : List Tree → ℤ) (ways : List Way) (T : Cells) : NormalForm.Core.Form :=
-  let F := (write mark T).form ways
-  if F.says.map (fun e => (e.1, spell (term e.2))) = T then F else ⟨[], (parts T).map (readStored ways)⟩
-/-- All nests of a body, as the graph that is walked. -/
-def nestsOf (F : NormalForm.Core.Form) : Node := graph (F.names ++ F.cells)
+/-! ### The check -/
 
 /-- **The check that holds the writer.** Where each cell has one hash in what a body says and in the table of the kernel, the two are one
 table by the laws, unless two of their values collide. So a writer may guess. But a run is blind to what it proposed itself: put a value
