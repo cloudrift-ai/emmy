@@ -34,7 +34,7 @@ a fourth place.
 | --- | --- | --- | --- |
 | The operands of a sum, a product and a maximum have no order | yes | sorts them | pairs them in any order |
 | Equal operands: a multiple, a power, once in a maximum | yes | writes it so | compares what is written |
-| A multiple goes through a product | yes | the first operand of a named sum has 1 | yes, the one law it knows |
+| A multiple goes through a sum and a product | yes | the first operand of a named sum has 1 | yes, the one law it knows |
 | Rounding, infinity, a minimum as a maximum | yes | fewest minus signs | no |
 | A stored cell is read as its value, and on a cycle in the written order | yes | yes | compares the mark |
 | A value outside its loop, digits, the order of loops, rolled chains | no | yes | no |
@@ -76,7 +76,7 @@ place of another that computes the same.
 | 21 | An operation that every branch of a choice has is written once, outside | the speed and the text |
 | 22 | Of a minimum and a maximum, the one with the fewest minus signs | the text |
 | 23 | Where both have as many, the maximum | the text |
-| 24 | A fingerprint keeps the first two and the last two trips of a loop | how often a walk is needed |
+| 24 | A fingerprint keeps the cells at the corners of a store, and the first two and the last two trips of a sum | how often a walk is needed |
 | 25 | The sizes it runs: multiples of 430,080, large primes, and 1, 2 and 3 | how often a walk is needed |
 | 26 | It takes 16 runs, with a fixed way to draw the numbers | how often a walk is needed |
 | 27 | The check in a compile takes a sample of the cells | how often a fault is seen |
@@ -90,11 +90,13 @@ A refusal costs a match or a faster body, and never a value. The kernel is then 
 - A run that has no answer, as a quotient by 0.
 - A value with too many tests that can not be taken apart.
 
-**A refusal should follow from what is computed too.** Three do not yet: the large loop, the limit on tests, and a test
-that takes one side in every run. Each can refuse one spelling and take the other.
+**A refusal follows from what is computed too.** So a limit on tests counts those that a value depends on after the
+laws. One refusal breaks the rule: the large loop. The steps on loops can fail on one spelling and not on the other.
 
 ## 6. What is open
 
-- Whether a fingerprint keeps the corners of the stored cells in place of choice 24 (`Core/Corners`).
-- Whether ties in the order of the loops go by the fingerprints, as for every set, or by the least writing.
-- That a program answers the questions about loops rightly. The proofs take its answers as given.
+- **Nothing proves that a written body is right at every size.** Each step is, where its question is answered for every
+  size. The names, the loop tree and all steps together are only checked, at the sizes that a run picks.
+- How many tests a value may have before it is refused. That waits for a count.
+- The proofs still start a maximum from `-1e30`. That changes together with the compiler.
+- A program answers the questions about loops, and the proofs take its answers as given.
