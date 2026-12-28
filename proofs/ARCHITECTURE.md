@@ -2445,6 +2445,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/TestSets` | When a key of a few values tells two functions apart, for any function | The same file |
 | `Core/Steps` | Steps on the loops of a kernel, and what each asks | The same file |
 | `Core/Listed`, `Core/Solve` | The nest that the steps reach, and the one computed from an index | The same files |
+| `Core/OneForm` | One form for the body of a loop, however its loads are spelled | The same file |
 | `Core/Writing` | One writing for a range | The same file |
 | `Core/Walk`, `Core/WalkExamples` | Two kernels compared by a walk that matches names, and a table of kernels | `Core/Walk` |
 | `Core/WalkChoices`, `Core/WalkChoicesExamples` | A choice on a loaded value: compared by the walk, and an operation written outside of it | `Core/WalkChoices` |
