@@ -29,7 +29,7 @@ def runs : List (Kind × List ℕ) := [
   (.prime, [5591041, 7741441, 8171519, 10321919, 430081, 1720321]),
   (.prime, [7741441, 2150399, 5591039, 430081, 4300801, 8171519]),
   (.middle, [67, 71, 73, 79, 83, 89]),
-  (.middle, [1021, 1031, 1033, 1039, 1049, 1051]),
+  (.middle, [1024, 1028, 1036, 1040, 1048, 1052]),
   (.middle, [16381, 16411, 16417, 16421, 16427, 16433]),
   (.equal, [430081, 430081, 430081, 430081, 430081, 430081])]
 
@@ -57,14 +57,16 @@ theorem primes : (of .prime).length = 6 ∧ ∀ v ∈ of .prime, ∀ n ∈ v, n.
 /-- Each large prime is 1 more or 1 less than a multiple of the block, and every place meets both. -/
 theorem beside : (∀ v ∈ of .prime, ∀ n ∈ v, n % block = 1 ∨ n % block = block - 1) ∧
     ∀ i ∈ places, ∀ r ∈ [1, block - 1], ∃ v ∈ of .prime, v[i]?.map (· % block) = some r := by decide
-/-- Three runs have sizes in the middle, and these are primes too. -/
-theorem middle : (of .middle).map (·.head?) = [some 67, some 1021, some 16381] ∧ ∀ v ∈ of .middle, ∀ n ∈ v, n.Prime := by
+/-- Three runs have sizes in the middle. In one of them each is a multiple of 4 and none of 3, as in no other run. In the other two
+each is a prime. -/
+theorem middle : (of .middle).map (·.head?) = [some 67, some 1024, some 16381] ∧
+    ∀ v ∈ of .middle, (∀ n ∈ v, n % 4 = 0 ∧ n % 3 ≠ 0) ∨ ∀ n ∈ v, n.Prime := by
   refine ⟨by decide, ?_⟩
-  have all : ∀ n ∈ [67, 71, 73, 79, 83, 89, 1021, 1031, 1033, 1039, 1049, 1051, 16381, 16411, 16417, 16421, 16427, 16433], n.Prime := by
+  have all : ∀ n ∈ [67, 71, 73, 79, 83, 89, 16381, 16411, 16417, 16421, 16427, 16433], n.Prime := by
     simp only [List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]; norm_num
-  have sub : ∀ v ∈ of .middle, ∀ n ∈ v, n ∈ [67, 71, 73, 79, 83, 89, 1021, 1031, 1033, 1039, 1049, 1051, 16381, 16411, 16417, 16421,
-      16427, 16433] := by decide
-  exact fun v hv n hn => all n (sub v hv n hn)
+  have sub : ∀ v ∈ of .middle, (∀ n ∈ v, n % 4 = 0 ∧ n % 3 ≠ 0) ∨
+      ∀ n ∈ v, n ∈ [67, 71, 73, 79, 83, 89, 16381, 16411, 16417, 16421, 16427, 16433] := by decide
+  exact fun v hv => (sub v hv).imp_right fun h n hn => all n (h n hn)
 /-- One run gives all sizes one number, which is large. -/
 theorem equal : of .equal = [List.replicate 6 (block + 1)] := by decide
 /-- In every other run past the small ones no number divides another, so no two are equal. -/
