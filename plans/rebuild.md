@@ -479,6 +479,20 @@ runner"):**
   chains comes first, and whether a sum multiplied at each step is a state. The reader of states here takes the
   smallest seed first and the proof the most steps; the two are not to be reconciled until he has said.
 
+**Relayed after, and waiting for his word here:**
+
+- **The roll's two choices: "Seed first, a state. Roll from the seed forward, as the reader on main does; s = s/2 + x
+  is a state".** Two chains that overlap roll from the smallest seed, which is the order the reader of states here
+  has. A sum multiplied by a literal at each step is a state, one step for each cell.
+- **The optimizer's unnamed steps: "Your picks. Decided tests, one condition per test, and a fresh name where a name
+  repeats".** Taken: a condition its test decides is the side it takes (`if 1:` is its body); two blocks under one
+  test that stand next to each other are one condition, in order; and where moving a value out or sharing two equal
+  values is stopped only because a name is bound more than once, the later binding takes a number (`x_1`). Left
+  out: a quotient given a statement of its own, and joining two loops. A body with no store that vanishes is no
+  step: those cases are fragments and get something to store. For the rewrite of the cases: in
+  `names_and_order.kernel` the two sibling loops stay two with `x` and `x_1` moved out, and the cases of
+  `loops_joined.kernel` keep their bodies or go.
+
 **Reported by the proofs session, drafts it had not yet rebuilt:**
 
 - **A correction to the fixed pick by fingerprint** (#1790): two members with one fingerprint under the key's labels
