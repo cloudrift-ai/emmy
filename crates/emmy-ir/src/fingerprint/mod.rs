@@ -7,7 +7,7 @@
 //! equal terms have one value. Two that differ have two, but for a collision of the hash.
 //!
 //! No compile calls this yet. What the run does not cover it refuses by name, as [`Error::NotTold`]: a load ahead of
-//! the store of its cell, a cell stored twice, a store at a loaded index, a test on loaded values, an operation that
+//! the store of its cell, a cell stored twice, a store at a loaded index, an operation that
 //! rounds, a spelled infinity, a named size, a minimum, a loop over a window, and the statements of a launched kernel.
 //! A buffer is told by the seed its name is given, so two kernels over other names have two fingerprints here.
 
@@ -38,28 +38,41 @@ pub fn by_name(buffer: Name) -> u64 {
 
 /// The fingerprint of `body`, each buffer under the seed `seed` gives it, in at most `limit` statements run.
 pub fn fingerprint(body: &Body, seed: &dyn Fn(Name) -> u64, limit: u64) -> Result<Fingerprint> {
-    let run = run::Run::of(body, seed, limit)?;
-    if run.stored.is_empty() {
+    // The fingerprint of a kernel is the list of its runs, and the runs are the same for every kernel.
+    let (mut key, mut cells) = (0u128, 0);
+    for number in 0..RUNS {
+        let run = run::Run::of(body, seed, limit, number)?;
+        let of_run = run
+            .stored
+            .iter()
+            .fold(0u128, |sum, ((buffer, place), value)| {
+                let words: Vec<u64> = std::iter::once(seed(*buffer))
+                    .chain(place.iter().map(|at| *at as u64))
+                    .chain(value.word)
+                    .collect();
+                let (low, high) = (model::mix(600, &words), model::mix(601, &words));
+                sum.wrapping_add(u128::from(high) << 64 | u128::from(low))
+            });
+        let words = [
+            key as u64,
+            (key >> 64) as u64,
+            of_run as u64,
+            (of_run >> 64) as u64,
+        ];
+        key = u128::from(model::mix(603, &words)) << 64 | u128::from(model::mix(602, &words));
+        cells = cells.max(run.stored.len());
+    }
+    if cells == 0 {
         return Err(Error::NotTold(
             "the fingerprint is not told: a kernel that stores no cell".into(),
         ));
     }
-    let key = run
-        .stored
-        .iter()
-        .fold(0u128, |sum, ((buffer, place), value)| {
-            let words: Vec<u64> = std::iter::once(seed(*buffer))
-                .chain(place.iter().map(|at| *at as u64))
-                .chain(value.word)
-                .collect();
-            let (low, high) = (model::mix(600, &words), model::mix(601, &words));
-            sum.wrapping_add(u128::from(high) << 64 | u128::from(low))
-        });
-    Ok(Fingerprint {
-        key,
-        cells: run.stored.len(),
-    })
+    Ok(Fingerprint { key, cells })
 }
+
+/// How many runs make a fingerprint. A run answers each test on loaded values one way, so several are taken; no
+/// number of them tells every two kernels apart, and the exact comparison of two bodies is what decides.
+const RUNS: u64 = 3;
 
 /// The fingerprint of `body` that does not follow the names of its buffers: its key.
 ///
@@ -303,8 +316,6 @@ mod tests {
         assert!(refused(twice).ends_with("a cell stored twice"));
         let scattered = "for i in 0..4:\n  i32 at = load I[i]\n  x = load X[i]\n  O[at] = x\n";
         assert!(refused(scattered).ends_with("a store at a loaded index"));
-        let tested = "for i in 0..4:\n  x = load X[i]\n  y = x < 0.0 ? 0.0 : x\n  O[i] = y\n";
-        assert!(refused(tested).ends_with("a test on loaded values"));
         let sized = "for i in 0..N:\n  x = load X[i]\n  O[i] = x\n";
         assert!(refused(sized).contains("a named size"));
         let long = "for i in 0..4096:\n  x = load X[i]\n  O[i] = x\n";
@@ -505,6 +516,38 @@ mod tests {
             bytes("  i32 w = copy(p)\n  i32 v = w + q")
         );
         assert_eq!(bytes("  v = p < q ? p : q"), bytes("  v = minimum(q, p)"));
+    }
+
+    /// A test on loaded values has an answer in every run, and the laws of a choice hold run by run.
+    #[test]
+    fn a_test_on_loaded_values_is_answered_in_every_run() {
+        let of_value = |value: &str| {
+            let text = format!(
+                "for i in 0..8:\n  x = load X[i]\n  y = load Y[i]\n  a = load A[i]\n  b = load B[i]\n{value}\n  O[i] = v\n"
+            );
+            of(&text).unwrap()
+        };
+        // An operation every branch has may stand outside the choice.
+        let outside = of_value("  c = x < y ? a : b\n  v = c + 1.0");
+        assert_eq!(
+            of_value("  p = a + 1.0\n  q = b + 1.0\n  v = x < y ? p : q"),
+            outside
+        );
+        // `y > x` is `x < y`, a choice of one value on both sides is that value, and another test is another.
+        assert_eq!(of_value("  c = y > x ? a : b\n  v = c + 1.0"), outside);
+        assert_eq!(of_value("  v = x < y ? a : a"), of_value("  v = copy(a)"));
+        assert_ne!(of_value("  c = x <= y ? a : b\n  v = c + 1.0"), outside);
+        assert_ne!(of_value("  c = x < y ? b : a\n  v = c + 1.0"), outside);
+        // A comparison used as a value is the choice between one and nought.
+        assert_eq!(
+            of_value("  m = x < y\n  v = m * a"),
+            of_value("  v = x < y ? a : 0.0")
+        );
+        // A store under a test is the store in the runs where the test holds.
+        let under =
+            "for i in 0..8:\n  x = load X[i]\n  a = load A[i]\n  if x < 0.0:\n    O[i] = a\n";
+        let turned = "for i in 0..8:\n  x = load X[7 - i]\n  a = load A[7 - i]\n  if 0.0 > x:\n    O[7 - i] = a\n";
+        assert_eq!(of(under).unwrap(), of(turned).unwrap());
     }
 
     /// A state read a step back is what the step before stored.

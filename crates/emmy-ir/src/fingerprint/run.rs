@@ -312,10 +312,13 @@ pub(crate) struct Run<'a> {
     waits: HashMap<usize, Waits>,
     /// How many statements the run may still take.
     left: u64,
+    /// Which run this is. A run draws its own hash for every load, its own number for every loaded whole number,
+    /// and its own answers to the tests that compare no whole numbers.
+    run: u64,
 }
 
 impl<'a> Run<'a> {
-    pub fn of(body: &Body, seed: &'a dyn Fn(Name) -> u64, limit: u64) -> Result<Run<'a>> {
+    pub fn of(body: &Body, seed: &'a dyn Fn(Name) -> u64, limit: u64, run: u64) -> Result<Run<'a>> {
         let stores = body
             .writes()
             .iter()
@@ -339,6 +342,7 @@ impl<'a> Run<'a> {
             types: HashMap::new(),
             waits: HashMap::new(),
             left: limit,
+            run,
         };
         let types = Arc::new(value_types(body));
         // A load of a cell the kernel stores reads what the kernel stores there, wherever the store stands. A
@@ -405,11 +409,13 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// Whether `test` holds in this run: a number is nought or not, and any other value is asked whether it
+    /// equals nought ([`answered`]).
     fn truth(&self, test: &Typed) -> Result<bool> {
-        match test.value.is_literal() {
-            true => Ok(test.value.number != 0.0),
-            false => outside("a test on loaded values"),
-        }
+        Ok(match test.value.is_literal() {
+            true => test.value.number != 0.0,
+            false => !answered(self.run, Asked::Equal, &test.value, &Value::whole(0)),
+        })
     }
 
     /// `typed` as a value of `to`: a rounding to `to`, which does nothing where `to` holds every value of the
@@ -467,7 +473,7 @@ impl<'a> Run<'a> {
                 let test = self.eval(test, env, None)?;
                 let taken = if self.truth(&test)? { yes } else { no };
                 let mut out = self.eval(taken, env, top)?;
-                out.drawn |= test.drawn;
+                out.drawn |= test.drawn || !test.value.is_literal();
                 out.reads = self.reads.join(out.reads, test.reads);
                 Ok(out)
             }
@@ -503,7 +509,7 @@ impl<'a> Run<'a> {
             let test = self.eval(&operands[0], env, None)?;
             let taken = if self.truth(&test)? { 1 } else { 2 };
             let mut out = self.eval(&operands[taken], env, top)?;
-            out.drawn |= test.drawn;
+            out.drawn |= test.drawn || !test.value.is_literal();
             out.reads = self.reads.join(out.reads, test.reads);
             return Ok(out);
         }
@@ -549,6 +555,7 @@ impl<'a> Run<'a> {
             });
         }
         let value = |at: usize| given[at].value;
+        let run = self.run;
         let model = &mut self.model;
         let out = match known {
             Some(O::Add | O::Sum) => {
@@ -586,13 +593,34 @@ impl<'a> Run<'a> {
                 | O::LogicalAnd
                 | O::LogicalOr),
             ) if given.len() == 2 => {
-                if !literal {
-                    return outside("a test on loaded values");
-                }
-                let holds =
-                    apply_binop(op, Num::Float(value(0).number), Num::Float(value(1).number))?
-                        .truthy();
-                return Ok(Typed::of(Value::whole(holds.into()), Ty::Of(DType::Bool)));
+                // A test on numbers is computed. Any other is answered from the hashes of its two sides, so no
+                // value that rounds is compared, and it is a fact of this run: a comparison used as a value is
+                // the choice between one and nought.
+                let holds = match (literal, op) {
+                    (true, _) => {
+                        apply_binop(op, Num::Float(value(0).number), Num::Float(value(1).number))?
+                            .truthy()
+                    }
+                    (false, O::Less) => answered(run, Asked::Less, &value(0), &value(1)),
+                    (false, O::Greater) => answered(run, Asked::Less, &value(1), &value(0)),
+                    (false, O::LessEqual) => answered(run, Asked::Most, &value(0), &value(1)),
+                    (false, O::GreaterEqual) => answered(run, Asked::Most, &value(1), &value(0)),
+                    (false, O::Equal) => answered(run, Asked::Equal, &value(0), &value(1)),
+                    (false, O::NotEqual) => !answered(run, Asked::Equal, &value(0), &value(1)),
+                    (false, _) => {
+                        let holds = |at: usize| match value(at).is_literal() {
+                            true => value(at).number != 0.0,
+                            false => !answered(run, Asked::Equal, &value(at), &Value::whole(0)),
+                        };
+                        match op {
+                            O::LogicalAnd => holds(0) && holds(1),
+                            _ => holds(0) || holds(1),
+                        }
+                    }
+                };
+                let mut out = Typed::of(Value::whole(holds.into()), Ty::Of(DType::Bool));
+                out.drawn = !literal;
+                return Ok(out);
             }
             _ => match (known, given) {
                 (Some(op), [one]) if let Some(value) = literal_value(model, op, one) => value,
@@ -811,7 +839,7 @@ impl<'a> Run<'a> {
                     let test = self.eval(&branch.select, env, None)?;
                     if self.truth(&test)? {
                         let mut value = self.read(env, &branch.value)?;
-                        value.drawn |= test.drawn;
+                        value.drawn |= test.drawn || !test.value.is_literal();
                         value.reads = self.reads.join(value.reads, test.reads);
                         taken = Some(value);
                         break;
@@ -957,7 +985,8 @@ impl<'a> Run<'a> {
     }
 
     fn load(&mut self, load: &Load, env: &mut Env, types: &Types) -> Result<()> {
-        let seed = (self.seed)(load.input);
+        // The buffer in this run.
+        let seed = mix(105, &[(self.seed)(load.input), self.run]);
         let mut index = Vec::with_capacity(load.index.len());
         let mut index_reads = 0;
         for e in load.index.iter() {
@@ -1161,6 +1190,32 @@ impl<'a> Run<'a> {
         self.called.insert(key, value);
         Ok(value)
     }
+}
+
+/// What a test asks of its two sides: `x > y` is `y < x`, and `x >= y` is `y <= x`.
+#[derive(Clone, Copy)]
+enum Asked {
+    Less,
+    Most,
+    Equal,
+}
+
+/// The answer of the run `run` to a test that compares no whole numbers, from the hashes of its two sides. Equal
+/// sides give one answer, and whether two values are equal does not follow which is on the left. No more is known
+/// of such a test: a value that rounds is never compared.
+fn answered(run: u64, asked: Asked, x: &Value, y: &Value) -> bool {
+    if x.word == y.word {
+        return !matches!(asked, Asked::Less);
+    }
+    let (first, second) = match asked {
+        Asked::Equal if y.word < x.word => (y.word, x.word),
+        _ => (x.word, y.word),
+    };
+    let words: Vec<u64> = std::iter::once(asked as u64)
+        .chain(first)
+        .chain(second)
+        .collect();
+    mix(4000 + run, &words).is_multiple_of(2)
 }
 
 /// `op` on whole numbers, as an index computes it; `None` where it is no operation of whole numbers.

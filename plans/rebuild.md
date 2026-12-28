@@ -148,6 +148,7 @@ That is a decided case against a proved law, and a question, not something this 
 | A type is a rounding | 280 | 0 | 2 | 28 |
 | A minimum, a product rounded once, names by value, whole numbers computed | 285 | 0 | 2 | 23 |
 | The wide rule for a cell that depends on itself | 286 | 0 | 2 | 22 |
+| A test on loaded values answered in every run | 291 | 0 | 2 | 17 |
 
 - **By value:** a pass gives a load that stands ahead of its store what the pass before stored, until a pass stores
   what the one before did. Seven of the nine cases with a load ahead of its store are read; one has a cell that
@@ -171,12 +172,19 @@ That is a decided case against a proved law, and a question, not something this 
   store has not run. Every other load ahead of its store is by value. `sum_beside_one_that_reads_the_state` has one
   fingerprint for its body and its form. The dependence is read off the values as they flow, so a load that cancels
   inside a term still counts as an edge.
+- **A test on loaded values:** a test that compares no whole numbers is answered from the hashes of its two sides,
+  one way in each run: equal sides give one answer, and whether two values are equal does not follow which is on
+  the left. `x > y` is `y < x`. A comparison used as a value is one or nought in the run. A fingerprint is the list
+  of three runs, the same for every kernel; each run has its own hash for every load and its own number for every
+  loaded whole number. The laws of a choice hold run by run: `x < y ? a + 1 : b + 1` and `(x < y ? a : b) + 1` have
+  one fingerprint. Three runs are a number picked here, not a proved one, and every kernel pays for all three.
 - **Not built of the six:** what a maximum starts from, since `-1e30` is in the compiler's operation table and in
   the form cases; and a named size, which waits for the run on a few trips.
 - **Identity cases:** 27 of 35 groups read, none against the file, with the case on two folds reversed.
 
-What is left of the refusals: a test on loaded values 5, a cell stored twice 2, a window 2, a run past its limit 2,
-a number bf16 does not hold 1, an infinity 1, and 9 a name read and defined nowhere.
+What is left of the refusals: a cell stored twice 2, a window 2, a run past its limit 2, a number bf16 does not hold
+1, an infinity 1, and 9 a name read and defined nowhere. Identity cases: 29 of 35 groups read, none against the
+file.
 
 Each is a question with the proofs session: what a load of a stored buffer reads, a test on loaded values, types and
 rounding, infinities, a named size, a minimum, a function on a literal, integer laws on loaded integers, and the
@@ -449,7 +457,8 @@ moving values out of loops"):**
   places. For a maximum its start stays with the loop. Taking an operand out of a loop leaves the loop closed:
   `sum over j of (C[j] + a)` becomes the loop over `C[j]` plus `count * a`.
 
-**Relayed after, and waiting for his word here:**
+**Decided after, confirmed by him here ("Yes, tests next. Confirm both; build tests on loaded values into the
+runner"):**
 
 - **A test on a loaded value: "Yes, tokens rule. What every branch has is written once outside the choice; checked by
   the fingerprint".** In a run every load has a hash and a whole number, and each test is answered from them, so the
