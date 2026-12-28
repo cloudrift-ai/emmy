@@ -513,6 +513,8 @@ itself.
   the reading the normal form already used, asked for what the source gives: a square and a sum of `f16` values are
   `f16`, where the compiler computes them at `f32`. Rows 20 and 49 ask it, and the walk over the statements in
   `_subroutine.py` is gone.
+- It is given the types of the kernel's buffers. The tools that lift a stored kernel by itself (the pools the priors
+  rank, the candidate files) run no pass that types its loads first, and without the buffers a cut there found no type.
 - **No fault was mended.** Over the stored kernels the two readings differ on two values, both of a combine of partial
   sums, where the old walk had no type for an `f32`. The gain is one reading fewer.
 - **Row 20 is the mend of the half-precision fault, not the fault.** The open test passes. With `_typed_states` switched
