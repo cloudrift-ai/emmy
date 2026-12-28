@@ -76,8 +76,8 @@ def differ : List (String × Extended × Extended) := [
 
 /-- An expression in the core's own operations, and what the pass writes. In the order of the rules. -/
 def writes : List (Extended × Extended) := [
-  (a + l 0, a), (l 1 + a + b, a + b + l 1), (l 1 * a, a), (l (-1) * a, -a), (a + l (-1) * b, a - b),
-  (a * a, .one .square a), (a * a * a, .one .square a * a), (-(max2 (-a) (-b)), min2 a b), (-(f "floor" (-a)), .one .ceil a),
+  (a + l 0, a), (l 1 + a + b, a + b + l 1), (l 1 * a, a), (l (-1) * a, -a), (l (-3) * a, -(l 3 * a)), (a + l (-1) * b, a - b),
+  (.one .square a, a * a), (a - l 2 * b, a - l 2 * b), (-(max2 (-a) (-b)), min2 a b), (-(f "floor" (-a)), .one .ceil a),
   (max2 a (-a), .one .abs a), (max2 a (l 0), .one .relu a), (l 1 / (l 1 + e .exp (-a)), .one .sigmoid a),
   (f "reciprocal_fast" (l 1 + f "exp_fast" (-a)), .one .sigmoidFast a), (l 1 / a, .one .reciprocal a),
   (f "floor" (a / b), .two .floorDivide a b), (f "floor" (a / l 16), .two .floorDivide a (l 16)), (f "trunc" (a / b), .two .truncDivide a b),

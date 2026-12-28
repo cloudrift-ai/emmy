@@ -71,7 +71,6 @@ theorem pass_twice (rules : List Rule) (t : Extended) : passBy rules (passBy rul
 def negated : Extended → Option Extended
   | .one .neg a => some a
   | .lit q => if q < 0 then some (.lit (-q)) else none
-  | .two .mul (.lit q) a => if q < 0 then some (if q = -1 then a else .two .mul (.lit (-q)) a) else none
   | _ => none
 /-- The same times `-1`, where that is no longer. -/
 def opposite : Extended → Option Extended
@@ -83,7 +82,9 @@ def divisor : Extended → List Extended
   | .two .floorDivide _ d | .two .truncDivide _ d => [d]
   | _ => []
 
-/-- The rules, each by the text it reads and the one it writes. -/
+/-- The rules, each by the text it reads and the one it writes. Those for a sum, for a multiple and for a remainder write what
+the compiler writes. It has no rule for the others. None writes `square(x)`: the compiler computes `x * x` of two `f16` values at
+`f32`, and knows it by that text. -/
 def rules : List (String × Rule) := [
   ("x + 0 is x", fun | .two .add (.lit _) a => [a] | _ => []),
   ("a literal stands last in a sum", fun
@@ -93,13 +94,9 @@ def rules : List (String × Rule) := [
     | .two .add (.two .sub a (.lit q)) b => [.two .sub (.two .add a b) (.lit q)]
     | _ => []),
   ("1 * x is x", fun | .two .mul (.lit _) a => [a] | _ => []),
-  ("-1 * x is -x", fun | .two .mul (.lit _) a => [.one .neg a] | _ => []),
+  ("-q * x is -(q * x)", fun | .two .mul (.lit q) a => if q < 0 then [.one .neg a, .one .neg (.two .mul (.lit (-q)) a)] else [] | _ => []),
   ("a + -b is a - b", fun
     | .two .add a b => ((negated b).map (.two .sub a)).toList ++ ((negated a).map (.two .sub b)).toList
-    | _ => []),
-  ("x * x is square(x)", fun
-    | .two .mul (.two .mul c a) b => [.one .square b, .two .mul c (.one .square a)]
-    | .two .mul a _ => [.one .square a]
     | _ => []),
   ("-maximum(-a, -b) is minimum(a, b)", fun | .one .neg a => (opposite a).toList | _ => []),
   ("-floor(-x) is ceil(x)", fun
