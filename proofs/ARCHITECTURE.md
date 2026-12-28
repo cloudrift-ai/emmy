@@ -1001,6 +1001,9 @@ with its place. So a store needs no text of its ranges in the hash.
 
 **What it misses.** Anything that differs in the middle alone, which the walk has to find:
 
+- Which cells are stored in the middle. A box, and the same box with a hole that is not next to a corner, have the same
+  corners and neighbours. The ranges of the loops around a store are not in the hash, so two such kernels can have one
+  fingerprint. The walk has to catch this by the loops as written.
 - `O[i] = X[max(0, min(i - 4, 3))]` and the same with `i - 5`, over 12 trips.
 - A computation that is stored only in the middle of a buffer. `sample` takes any kind for a cell, so the corners could be
   taken for each computation of a buffer and not for the whole buffer. That is as free of the loops, by `sample_perm`.
