@@ -26,8 +26,9 @@ inductive Body
   | load (buffer : ℕ) (place : List Num) | call (place : Num) | number (x : Num) | lit (q : ℚ) | add (x y : Body) | mul (x y : Body) | choose (equal : Bool) (x y : Num) (yes no : Body)
 instance : Add Body := ⟨.add⟩
 instance : Mul Body := ⟨.mul⟩
-/-- Loops one after the other, each with a loop of `inner` trips in it where that is not 1. All add to one cell, or each trip stores at `out`. -/
-structure Loop where (start stop : ℤ) (body : Body) (inner : ℕ := 1)
+/-- Loops one after the other, each with a loop of `inner` trips in it where that is not 1, which starts at `low`. All add to one cell, or each
+trip stores at `out`. -/
+structure Loop where (start stop : ℤ) (body : Body) (inner : ℕ := 1) (low : Num := 0)
 structure Written where (loops : List Loop) (out : List Num := [])
 
 abbrev Trip := ℤ × ℤ
@@ -40,6 +41,8 @@ def Num.bends (t : Trip) : Num → List ℤ
   | .min x y | .max x y => (if x.at t ≤ y.at t then 1 else 0) :: (x.bends t ++ y.bends t)
   | .over x k | .rest x k => x.at t / k :: x.bends t
   | _ => []
+/-- The trips of the loop inside. -/
+def Loop.inside (l : Loop) (a : ℤ) : List ℤ := (List.range l.inner).map (l.low.at (a, 0) + ·)
 def Num.reads (inside : Bool) : Num → Bool
   | .a => !inside | .b => inside | .lit _ => false
   | .add x y | .sub x y | .mul x y | .min x y | .max x y => x.reads inside || y.reads inside
@@ -94,9 +97,9 @@ def fold (r : Rule) (parts : List (List ℤ)) (value : ℤ → Word) : Word :=
   if r.counts || parts.all (·.length ≤ r.whole) then total else marked (parts.map List.length).sum total
 /-- **The key of a kernel.** A cell that is stored is mixed with its place, and needs no count. -/
 def key (r : Rule) (K : Written) : Word := (K.loops.map fun l =>
-  let outer := stretches r (fun a => if r.rows then (List.range l.inner).flatMap fun b => l.body.answers r false (a, b) else l.body.answers r true (a, 0)) l.start l.stop
-  let inner a := stretches r (fun b => l.body.answers r false (a, b)) 0 l.inner
-  if K.out.isEmpty then fold r outer fun a => if l.inner ≤ r.whole then ((List.range l.inner).map fun b => l.body.value (a, b)).sum else fold r (inner a) fun b => l.body.value (a, b)
+  let outer := stretches r (fun a => if r.rows then (l.inside a).flatMap fun b => l.body.answers r false (a, b) else l.body.answers r true (a, 0)) l.start l.stop
+  let inner a := stretches r (fun b => l.body.answers r false (a, b)) (l.low.at (a, 0)) (l.low.at (a, 0) + l.inner)
+  if K.out.isEmpty then fold r outer fun a => if l.inner ≤ r.whole then ((l.inside a).map fun b => l.body.value (a, b)).sum else fold r (inner a) fun b => l.body.value (a, b)
   else (outer.flatMap r.keep).flatMap (fun a => (inner a).flatMap fun p => (r.keep p).map fun b =>
     word 600 (K.out.map (fun x => (x.at (a, b) : ℚ)) ++ list (l.body.value (a, b)))) |>.sum).sum
 
@@ -106,23 +109,35 @@ def Body.loads : Body → List (ℕ × List ℤ)
   | .call x => [(0, [x.at (1, 0) - x.at (0, 0)])]
   | .number _ | .lit _ => []
   | .add x y | .mul x y | .choose _ _ _ x y => x.loads ++ y.loads
+/-- The loads of a trip, with a loop inside that runs whole written out: once for each of its trips. One that keeps some of its trips can be
+turned, and has its loads twice. The step of a load is the same at each of them, since no product reads both loops (`Num.crossed`). -/
+def Loop.loads (l : Loop) : List (ℕ × List ℤ) := (List.replicate (if l.inner ≤ 8 then l.inner else 2) l.body.loads).flatten
 /-- More than three loads of one buffer, and those that move do so by different steps. -/
-def Body.scattered (x : Body) : Bool := x.loads.any fun (k, _) =>
-  let steps := (x.loads.filter (·.1 = k)).map (·.2)
+def scattered (loads : List (ℕ × List ℤ)) : Bool := loads.any fun (k, _) =>
+  let steps := (loads.filter (·.1 = k)).map (·.2)
   3 < steps.length && 1 < (steps.filter (·.any (· ≠ 0))).dedup.length
-/-- **Where the method says no:** a test reads two loops, the trip is a number in the value, or a loop loads one buffer more than three
-times at places that move by different steps. (Every index here is a sum on a stretch.) -/
-def Body.refused : Body → Bool
-  | .load _ p => p.any crossed
-  | .call x => crossed x
+/-- The numbers of a loop read both loops at once: a test does, or a product. -/
+def Num.crossed : Num → Bool
+  | .a | .b | .lit _ => false
+  | .add x y | .sub x y => x.crossed || y.crossed
+  | .mul x y => x.crossed || y.crossed || (x.reads false && y.reads true) || (x.reads true && y.reads false)
+  | .min x y | .max x y => x.crossed || y.crossed || (x.reads false || y.reads false) && (x.reads true || y.reads true)
+  | .over x _ | .rest x _ => x.crossed || x.reads false && x.reads true
+def Num.isTest : Num → Bool
+  | .a | .b | .lit _ => false | .add x y | .sub x y | .mul x y => x.isTest || y.isTest | _ => true
+/-- **Where the method says no** by the body: a test or a product of an index reads two loops, the trip is a number in the value, or a test
+reads a loop inside whose range moves with the outer loop (`slides`). -/
+def Body.refused (slides : Bool) : Body → Bool
+  | .load _ p => p.any num
+  | .call x => num x
   | .number x => x.reads false || x.reads true
   | .lit _ => false
-  | .add x y | .mul x y => x.refused || y.refused
-  | .choose _ x y p q => two [x, y] || p.refused || q.refused
-where
-  two (l : List Num) : Bool := l.any (·.reads false) && l.any (·.reads true)
-  crossed (x : Num) : Bool := match x with | .min .. | .max .. | .over .. | .rest .. => two [x] | _ => false
-def Written.refused (K : Written) : Bool := K.loops.any fun l => l.body.refused || l.body.scattered
+  | .add x y | .mul x y => x.refused slides || y.refused slides
+  | .choose _ x y p q => (Num.min x y).crossed || slides && (x.reads true || y.reads true) || p.refused slides || q.refused slides
+where num (x : Num) : Bool := x.crossed || slides && x.isTest && x.reads true
+/-- **Where it says no.** It also does so where a loop loads one buffer more than three times at places that move by different steps. (Every
+index here is a sum on a stretch.) -/
+def Written.refused (K : Written) : Bool := K.loops.any fun l => l.body.refused (l.low.reads false) || scattered l.loads
 
 /-! ### The pairs -/
 
@@ -130,8 +145,8 @@ abbrev Pair := String × Written × Written
 def X (p : List Num) : Body := .load 0 p
 def Y (p : List Num) : Body := .load 1 p
 def less (x y : Num) (p q : Body) : Body := .choose false x y p q
-def folded (n : ℕ) (e : Body) (inner := 1) : Written := ⟨[⟨0, n, e, inner⟩], []⟩
-def stored (n : ℕ) (e : Body) (out : List Num := [.a]) (inner := 1) : Written := ⟨[⟨0, n, e, inner⟩], out⟩
+def folded (n : ℕ) (e : Body) (inner := 1) : Written := ⟨[⟨0, n, e, inner, 0⟩], []⟩
+def stored (n : ℕ) (e : Body) (out : List Num := [.a]) (inner := 1) : Written := ⟨[⟨0, n, e, inner, 0⟩], out⟩
 open Num
 
 /-- A branch that is taken in the middle alone, as in the rotary kernels. -/
@@ -163,6 +178,8 @@ def apart : List Pair := [
   swapped 12, swapped 80, called,
   ("a branch in the middle alone, in a store", stored 80 (middle a), stored 80 (X [a]))]
 def window (k : ℕ) : Body := less b (a - .lit k) (X [a, b]) (Y [a, b])
+/-- The loop inside runs over `a..a + n`, and has a cut at 40 or at 50. -/
+def slid (why : String) (n : ℕ) (e : Num → Body) : Pair := (why, ⟨[⟨0, 80, e 40, n, a⟩], []⟩, ⟨[⟨0, 80, e 50, n, a⟩], []⟩)
 /-- Two kernels, and the method says no to one of them at least. -/
 def saidNo : List Pair := [
   ("a test on two loops", folded 80 (window 30) 8, folded 80 (window 35) 8),
@@ -172,13 +189,19 @@ def saidNo : List Pair := [
   ("the trip as a number, 12 trips", folded 12 (.number (a * a) * X [0]), folded 12 (.number (9 * a + 6) * X [0])),
   ("the trip as a number that is nothing at the kept trips", folded 12 (.number (a * (a - 1) * (a - 10) * (a - 11)) * X [0] + X [a]), folded 12 (X [a])),
   ("six loads in a product, 9 trips", folded 9 (product [(100, 0), (101, 10), (150, 8), (148, 15), (197, 13), (198, 23)]),
-    folded 9 (product [(100, 9), (101, 1), (150, 17), (148, 6), (197, 22), (198, 14)]))]
+    folded 9 (product [(100, 9), (101, 1), (150, 17), (148, 6), (197, 22), (198, 14)])),
+  slid "a range that slides past a cut" 20 (fun k => less b k (X [b]) (Y [b])),
+  slid "a short range that slides past a cut" 4 (fun k => less b k (X [b]) (Y [b])),
+  ("three loads and two, in a loop of 8 trips inside, 9 trips",
+    folded 9 (less b 1 (X [100]) (less b 7 (X [108 + (.rest (b - 1) 3 - 1) * (7 - 6 * .over (b - 1) 3) - 2 * a]) (X [116 - 4 * a]))) 8,
+    folded 9 (less b 4 (X [100 + .rest b 2 + 7 * .over b 2 - a]) (X [108 + .rest b 2 + 7 * .over (b - 4) 2 - 3 * a])) 8),
+  ("a product of two loops in an index", folded 12 (X [11 * a + (111 - 2 * a) * b]) 12, folded 12 (X [110 * a + (111 - 20 * a) * b]) 12)]
 /-- One kernel, and one key. -/
 def together : List Pair := [
   ("a loop turned", folded 80 (X [a]), folded 80 (X [79 - a])),
   ("a loop with a test, turned", folded 80 (less a 18 (X [a]) (Y [a])), folded 80 (less a 62 (Y [79 - a]) (X [79 - a]))),
   ("a store with a test, turned", stored 80 (middle a), stored 80 (middle (79 - a)) [79 - a]),
-  ("a loop with a test, and two loops", folded 80 (less a 18 (X [a]) (Y [a])), ⟨[⟨0, 18, X [a], 1⟩, ⟨18, 80, Y [a], 1⟩], []⟩)]
+  ("a loop with a test, and two loops", folded 80 (less a 18 (X [a]) (Y [a])), ⟨[⟨0, 18, X [a], 1, 0⟩, ⟨18, 80, Y [a], 1, 0⟩], []⟩)]
 /-- One kernel, and two keys: a match that is lost, and allowed. -/
 def lost : List Pair := [("a test that changes nothing", folded 80 (less a 18 (X [a]) (X [a])), folded 80 (X [a])),
   ("two buffers, one of them turned", folded 80 (X [a] + Y [a]), folded 80 (X [a] + Y [79 - a]))]
@@ -190,18 +213,22 @@ def joins (r : Rule) (p : Pair) : Bool := key r p.2.1 = key r p.2.2
 #guard apart.all fun p => !joins {} p
 #guard together.all (joins {}) ∧ lost.all fun p => !joins {} p
 #guard saidNo.all (fun p => p.2.1.refused || p.2.2.refused) ∧ (apart ++ together ++ lost).all fun p => !(p.2.1.refused || p.2.2.refused)
--- **The first two and the last two trips of every loop join each of the twenty-two pairs of two kernels.**
-#guard (apart ++ saidNo).all (joins today) ∧ (apart ++ saidNo).length = 22
+-- **The first two and the last two trips of every loop join twenty-five of the twenty-six pairs of two kernels.** The one left has a loop of
+-- 8 trips inside, and is joined as soon as that runs whole.
+#guard ((apart ++ saidNo).filter fun p => !joins today p).map (·.1) = ["three loads and two, in a loop of 8 trips inside, 9 trips"] ∧ (apart ++ saidNo).length = 26
 -- It has one key for a loop and the same loop turned, and two for a loop that is cut at its test.
 #guard (together ++ lost).map (joins today) = [true, true, true, false, true, true]
 -- **No part can be left out:** without it a pair is joined. A short stretch that runs whole is another matter: with the places the pairs are
 -- told apart with 4 for `whole` too, and without them they are not.
 #guard [{ tests := false }, { bends := false }, { counts := false }, ({ places := false } : Rule)].all fun r => apart.any (joins r)
 #guard (apart.all fun p => !joins { whole := 4 } p) ∧ (apart.filter (joins { places := false })).length < (apart.filter (joins { places := false, whole := 4 })).length
--- **Why it says no.** Without that a test on two loops joins two kernels, and so do the number of a trip and six loads where a stretch is long.
-#guard saidNo.map (joins {}) = [true, true, true, false, false, true, true]
--- With the tests run all along the loop inside, those on two loops are told apart. That it is so for all is argued.
-#guard saidNo.map (joins { rows := true }) = [false, false, false, false, false, true, true] ∧ apart.all (fun p => !joins { rows := true } p) ∧ together.all (joins { rows := true })
+-- **Why it says no.** Without that a test on two loops joins two kernels, and so do the number of a trip and six loads where a stretch is long,
+-- a range that slides past a cut, and the loads of a short loop inside. The places tell the product of two loops.
+#guard saidNo.map (joins {}) = [true, true, true, false, false, true, true, true, true, true, false]
+-- **A short loop inside is no one load.** The loads as they are written are three and two, and with those trips written out they are too many.
+#guard (saidNo.drop 9 |>.take 1).all fun p => [p.2.1, p.2.2].all fun K => K.loops.all fun l => !scattered l.body.loads && scattered l.loads
+-- With the tests run all along the loop inside, those on two loops and the ranges that slide are told apart. That it is so for all is argued.
+#guard saidNo.map (joins { rows := true }) = [false, false, false, false, false, true, true, false, false, true, false] ∧ apart.all (fun p => !joins { rows := true } p) ∧ together.all (joins { rows := true })
 
 /-! ### The file -/
 
@@ -234,7 +261,7 @@ def Written.code (K : Written) : String :=
     let (s, v) := l.body.code a 0
     let b := l.inner ≠ 1
     let pad := if b then "    " else "  "
-    [s!"for {a} in {l.start}..{l.stop}" ++ (if k = 0 then ":" else " seed=false:")] ++ (if b then [s!"  for b in 0..{l.inner}:"] else []) ++ s.map (pad ++ ·) ++
+    [s!"for {a} in {l.start}..{l.stop}" ++ (if k = 0 then ":" else " seed=false:")] ++ (if b then [s!"  for b in {(l.low.said a).1}..{if l.low.reads false then (l.low.said a).1 ++ " + " else ""}{l.inner}:"] else []) ++ s.map (pad ++ ·) ++
       if !K.out.isEmpty then [pad ++ cell a "O" K.out ++ " = " ++ v.1]
       else if b then [s!"    t <- add(t, {v.1}) over b", s!"  s <- add(s, t) over {a}"] else [s!"  s <- add(s, {v.1}) over {a}"]
   let sub := if K.loops.any (·.body.calls) then ["sub g(i in 0..1000) -> x:", "  x = load X[i]"] else []

@@ -475,6 +475,13 @@ Rules that were tried and refuted, each with the kernel that did it. Do not prop
 - *Up to three loads of one buffer are safe at four kept trips that are added.* Two are not: the sum of
   `X[a] * X[111 - a]` and the sum of `X[10 * a] * X[111 - 10 * a]` over 12 trips. Three are safe where each trip is hashed
   with its place, see "A loop with tests".
+- *A short loop inside that runs whole counts as one load.* Over 9 trips of `a`, a loop of 8 trips inside loads `X` in
+  two ways:
+  - at `100`, then six times at `108 + d - 2 * a` for `d` in -7, -1, 0, 0, 1 and 7, then at `116 - 4 * a`;
+  - at `100 + e - a` and at `108 + e - 3 * a`, each for `e` in 0, 1, 7 and 8.
+
+  That is three loads and two as they are written, and eight in both once the loop is written out. At the trips 0, 1, 7
+  and 8 both load the same cells, so hashing each trip with its place does not help. At trip 2 they do not.
 - *Only the cells on a cycle are read in the written order.* In `E = A; A = C + X; C = 2 * A` the cell `E` is then the
   old `A`. With the value of `A` passed on to `C` it is the new one. So one computation has two tables.
 - *A test on floats is answered from drawn floats.* It joins `x * (y + z) < c` and `x * y + x * z < c`, which round in
@@ -793,6 +800,18 @@ real kernels that way: each chooses by the trip, and one buffer is read only at 
 kept for each *stretch*, a longest run of trips on which every test answers one way. The tests are run alone over the
 whole range, which is whole-number arithmetic.
 
+**A long loop is cut by halving** (`Core/Halving`), so its tests are run at few trips. A part with one set of answers at
+both ends has no cut inside, and any other part is halved, down to two neighbours. That finds the cuts, all of them and
+nothing else (`mem_cuts`), where the answer of each test only goes up or only goes down along the loop:
+
+- *Two sums compared* do so, with equal steps too (`less_one_way`). Whether a range inside is empty is such a test of
+  its two ends.
+- *A quotient of a sum by a literal* does so, for both signs and both ways to round (`floor_one_way`, `trunc_one_way`).
+  Each value is a stretch. A remainder is cut at the quotient that rounds down (`remainder_a_sum`).
+- *An equality does not* (`equal_not`): `a == 40` is false at both ends of `0..80`. Ask it as `<` and `>`. One of the
+  two changes at each side of the trip (`equal_by_two`).
+- *A test of what a test cuts,* as a clamp of a clamp, need not do so. Refuse it, or run every trip.
+
 `stretches_tell` is the reason: two indices that are one sum on each stretch, and agree at its corners, agree at every
 trip. It speaks of one index against one index. A trip with several loads is the matter of `Core/Loads`, below. **That the
 method as a whole joins no two kernels is argued, and no theorem says it.** A key made so proposes, and the walk decides.
@@ -814,16 +833,27 @@ method as a whole joins no two kernels is argued, and no theorem says it.** A ke
    that runs whole need not be refused.
 5. **Some loops are refused,** as the next sentence says.
 
-**The refusal.** Refuse a loop that is not run whole unless, on each stretch, every index and every end of a loop inside is a
-sum of whole multiples of the loops, no test reads two loops, the trip is not a number in the value (`a * a * X[0]`), and no
-buffer is loaded more than three times at places that move by different steps.
+**The refusal.** Refuse a loop that is not run whole unless, on each stretch, every index and every end of a loop inside
+is a sum of whole multiples of the loops, no test reads two loops, no test reads a loop inside whose range moves with
+this one, the trip is not a number in the value (`a * a * X[0]`), and no buffer is loaded more than three times at
+places that move by different steps.
 
 - *A test on two loops,* as `b < a - 30`: the trip of `a` where the cut of `b` comes into its range is in the middle of `a`,
   and no test on `a` alone shows it. A way out, argued and right on the three pairs here: two trips of the outer loop are in
-  one stretch only where the tests answer alike at every trip of the loop inside.
+  one stretch only where the tests answer alike at every trip of the loop inside. Where the outer loop runs every trip,
+  nothing is left out of it, and the loop inside is cut anew at each. That needs no refusal, which is **argued**.
+- *A range that slides past a cut,* as `for b in a..a + 20` with `b < 40`. The test reads one loop, and the other comes
+  in by the ends of the range. At the first two and the last two trips of `a` in `0..80` the range lies on one side of
+  40, and of 50 too. Another way out is **argued**: give the outer loop the test of `b` at the first and at the last
+  trip of the range.
+- *A product of two loops in an index,* as `X[11 * a + (111 - 2 * a) * b]`, is a sum in each loop alone and no sum of
+  both. The places tell the pair here apart, and no theorem covers it.
 - *The trip as a number:* `a * (a - 1) * (a - 10) * (a - 11)` is 0 at the four kept trips of 12.
 - *Loads are counted at every call.* A subroutine that loads `X[i]` and is called at `10 * a` and at `10 * a + 1` is two
   loads. The compiler visited it once and saw one.
+- *A short loop inside is written out before loads are counted.* It runs whole, so a load in it is one load for each of
+  its trips. Only where all loads of the buffer move by one step does their number not matter. How many real kernels
+  this refuses is not counted.
 
 **How many loads** (`Core/Loads`). A product does not say which operand comes first, so at each trip the loads of two
 kernels can be paired in another way. With the third part a trip is compared with the same trip.
@@ -837,7 +867,10 @@ kernels can be paired in another way. With the third part a trip is compared wit
 - *Six loads that move by different steps* are too many. Over 9 trips a pair agrees at all four kept trips.
 - *A count for each operation, and not for the whole body,* would refuse less. No pair is known that breaks it, and it is
   not proved. So the count is over the body.
-- *A loop inside that keeps its own trips* counts its loads twice, since it can be turned. That is **argued**.
+- *A loop inside that keeps its own trips* counts its loads twice, since it can be turned. That is **argued**. Where its
+  range grows or shrinks along the outer loop and it has two loads or more, that is too few: near one end the range has
+  too few trips to say which load is which. Keep more trips of the outer loop there, or refuse it. That is **argued**
+  too, and no pair shows it.
 
 **A store** is cut in the same way, where each test reads one loop and each loop is one coordinate. The pieces are then
 boxes, and of each the first two and the last two cells along each coordinate are kept (`kept_main`). It needs no count,
@@ -849,15 +882,16 @@ have one key. The places lose a match too: `X[a] + Y[a]` and `X[a] + Y[79 - a]` 
 keys.
 
 **The pairs are a file,** [`stretches.json`](stretches.json), as bodies of the compiler. Lean writes it, and the build
-fails where the two differ (`Core/OpsFile`). It has 28 pairs, and Lean computes all of them: what a pair is from every trip,
-and its keys by the method.
+fails where the two differ (`Core/OpsFile`). It has 32 pairs, and Lean computes all of them: what a pair is from every
+trip, and its keys by the method.
 
 - `two_keys`: 15 pairs of two kernels.
-- `two_keys_or_refused`: 7 pairs of two kernels with a loop that the method refuses.
+- `two_keys_or_refused`: 11 pairs of two kernels with a loop that the method refuses.
 - `one_key`: 4 pairs of one kernel.
 - `one_kernel_two_keys`: 2 pairs, matches that are lost and allowed.
 
-The first two and the last two trips of every loop join all 22 pairs of two kernels.
+The first two and the last two trips of every loop join 25 of the 26 pairs of two kernels. The last one has a loop of 8
+trips inside, and is joined once that loop runs whole.
 
 ### The loops in their one form, with no trip listed
 
@@ -2307,7 +2341,8 @@ a multiple: it is linear algebra, and `nest_corners` takes it as given. How a pr
 or solves an end with a `min`. A named size: a run picks its number first.
 
 **In a loop with tests.** That two kernels with one key by the method are one, up to a collision. It is argued from
-`stretches_tell` and `Core/Loads`. What is argued about the count of loads is marked there.
+`stretches_tell` and `Core/Loads`. What is argued about the count of loads is marked there, and so is what is argued
+about two loops, one in the other.
 
 **In the walk.** That kernels which are the same by the laws have graphs that are alike, once their loops are in one
 form that reads no name. A kernel with no nested form has no graph here. Its loops can be compared as they are written,
@@ -2431,6 +2466,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/Corners`, `Core/HashCorners`, `Core/HashCornersExamples` | The corners of a set of cells, a fingerprint on them, and kernels with one | The same files |
 | `Core/HashNests`, `Core/HashNestsExamples` | A fingerprint of a few cells of a store and a few trips of a sum, and kernels with one | `Core/HashNests` |
 | `Core/HashTests`, `Core/HashTestsExamples` | Runs of kernels with tests on loaded values, and an index as a line in a named size | `Core/HashTests` |
+| `Core/Halving` | The cuts of a loop, found by halving | The same file |
 | `Core/Loads` | How many kept trips tell the loads of one buffer apart | The same file |
 | `Core/Steps` | Steps on the loops of a kernel, and what each asks | The same file |
 | `Core/Listed`, `Core/Solve` | The nest that the steps reach, and the one computed from an index | The same files |
