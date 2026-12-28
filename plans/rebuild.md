@@ -295,6 +295,19 @@ From the proofs session, 2026-12-27, each as his words to it. None is built to.
   leave the class and are refused as written, a clamp in an index, a triangle with its loops the other way, flat
   indices before digits.
 
+**Reported by the proofs session, drafts it had not yet rebuilt:**
+
+- **Which numbers a run picks for a named size** (#1788): one fixed list for all kernels, never read off the
+  literals of a kernel, since two spellings hold different literals. A few runs at 1, 2 and 3, two at large
+  multiples of 430,080, one at 2 more than a multiple of 4, the rest at large primes 1 above or below such a
+  multiple. Each of two sizes is the larger in some run. A kernel that leaves its buffers at a size gives nothing
+  there; one that gives nothing at every large size is refused. The test of a wrong build: `N % 2` and `1` as a
+  range get two fingerprints.
+- **The wide rule as stated** (#1789): where every load of a stored cell stands behind its store, the search for
+  cycles is skipped, which is every golden body today. A load that cancels inside one term is no edge. Its cost: a
+  state with a cycle at its first step and its later steps written last to first is another kernel than the same
+  written first to last.
+
 ## Order of work
 
 Done: the deletion merged; the run on hash values with its key; loads by value; types as roundings; the identity
