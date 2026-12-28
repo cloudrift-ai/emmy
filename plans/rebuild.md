@@ -411,6 +411,19 @@ and his word here was "let lean session decide when uncertain". None of these is
   that is one reduction look like more than a copy of it, so the cut offered the kernel as a piece of itself and the
   CPU backend cut without end: 49 tests ran past their time on that.
 
+- **A nest that loads a buffer stands behind the nest that stores it.** The proofs session's word for the first
+  writer was "with every load behind its store checked". Built so far: the statements of the kernel itself are
+  placed, a store of a buffer ahead of what loads it, the order written kept where two statements read each
+  other's names, store one buffer, or wait on each other. **Not built: the check on the trips of a loop.** A loop
+  that loads a cell a later trip of it stores is left as written, and nothing refuses it; the fingerprint cannot
+  see it, since it reads by value whatever the order. Told to the proofs session.
+- **The host runner gives a value its own name where it would hide a buffer or is a word of C++:** a kernel keeps
+  the names its values came with.
+- **Known, not mended: a traced loop of steps written out.** With no roll a chain of steps is written out step in
+  step, and the index of a masked load grows to thousands of characters, on which the decision of a test does not
+  end in minutes. About forty tests of the roll and of composed steps run past their time on it. The old form had
+  the roll ahead of it; the limit on tests in one part is held for the owner, so no number is picked here.
+
 **Tests of the deleted rounds, removed from the crate:** a chain deeper than any number of rounds settles; a chain
 of literals settles at any length; a body whose statements wait on each other is refused (the owner's decision on a
 name bound twice reads such a body in the written order).
