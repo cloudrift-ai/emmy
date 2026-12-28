@@ -348,6 +348,26 @@ whole, and loops stay as they were written. Put to the proofs session as the que
 
 **After it:** the lint and clippy pass; the crate has 12 failing tests where it had 33; a kernel can be constructed.
 
+**What followed in the night, each a commit:**
+
+- A schedule site is named by its route again and a kept buffer by its content, as before the deletion: the owner
+  settled that a stored body is taken as it stands, so a path stays a path.
+- A loop the cell of a store does not name stands behind the cell as a parameter of the stored value, so fusion's
+  join takes a sum stored under a loop of one trip.
+- Each reduction is a subroutine for the cut, named by its content, and its loop a call of it. A value that is no
+  reduction is not named: that is the writer's step for repeated work, and tests that cut at such a value fail.
+- Calls are expanded from a list and each call at one place once, a place compared as the one sum of its terms: a
+  chain of calls is no deeper than its loops and no longer than its steps.
+
+**The first whole run of the suite on the VM,** on the build with the first writer alone and site names still
+missing: 4,035 tests failed of about 17,000 collected, where 266 failed before the deletion. By what they said:
+1,262 the name of a site or a kept buffer (mended since), 852 a region fusion could not join (the largest shape
+mended since), about 730 a form's text, 342 a golden list, 59 strict evidence. The run after it was cut short by
+test workers that ran past their time and took the run down; two causes of that are mended.
+
+**To be decided by the proofs session, asked:** whether the tests that hold one text for every spelling ask for one
+key and a right value instead; and what becomes of the crate's tests of steps that are gone or not built.
+
 ## Counted on the real kernels: the stored bodies of the RTX 5090 golden
 
 The owner's word, relayed and confirmed here: "Take both now. Coverage and joined groups on the stored bodies",
