@@ -50,6 +50,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Is a minimum a maximum? | `least_laws`: yes, `-max(-x, -y)`, with all the laws | A float type |
 | What is a product over a loop? | `trips`: a product with a factor for each trip, in any order. A factor that is the same on each trip is a power, and in a sum a multiple | Nothing more |
 | What does a load of a stored cell read? | `demand`: the stored value, and for a cell that depends on itself what its place in the order says. Then `one_table`: no order is left | That a mark is of a store that stands ahead: argued |
+| Are these two bodies one? | `written_once`: yes, where they are written from one table; the walk is right for bodies with names: `named_right` | One reader for both. The body depends on the names of the buffers, see "What is written follows from the table" |
 | May this loop be rewritten so? | `step_keeps`, with `moved`, `swapped`, `in_digits`, and `solved_keeps` for an index; an operand that does not read the loop: `out_of_loop` | The old trips and the new ones match one to one, and each does the same |
 | Is this the nest of the kernel, with no trip listed? | `settled_read`; computed from an index: `solved_back` | One nest for each computation, and each nest is settled |
 | Has a range one writing? | `ends_one`; the least of sums: `min_one`; a size alone: `size_one` | No range is empty, and a loop that is read takes two trips. For a least: enough trips |
@@ -77,6 +78,8 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Are two numbers with a named size equal at every size? | `same_sizes` | Each is a function of that size alone |
 | **Repeated work** | | |
 | Is this value repeated work? | `injOn_pi`, `work_by_coordinates`, `coordinate_by_values` | The trips are a box. For whole-number sums of several loops: the decision procedure |
+| Is this value repeated work, asked of a run on hashes? | `repeats_hash`: two places repeat exactly where every run gives them one hash; how often a value is used: `found_by_hash` | Nothing more. For the count: no two values of the kernel collide |
+| May the two be one subroutine? | `call_right`: yes, where the walk matches them, and the matching is the arguments. What proposes a pair: `proposed` | The walk said yes. For what proposes: loads that read no name |
 | May an argument be replaced by its digits? | `same_partition`, `injOn_of_partition`, with `flat_injOn` or `digits_injective` | The parts fit their ranges |
 | **Places** | | |
 | Are these two places the same cells? | `box`, with `box_one`; the loops by `same_cells_link` | Both proper |
@@ -585,6 +588,17 @@ anything else to decide?".
   choice on a size could be written. The digits of `0..N` by 4 are no ground to reopen it, since a clamp in the inner
   range is right at every size. `f(X[i % 1024])`, which repeats only where `N > 1024`, would be one, should a count show
   that it matters.
+
+**Open, for the owner.** The body written from repeated work does the first of each pair, as the forms before it do.
+
+- *A part that two sums share* has no name, or has one. With none, `a + b + c` and `a + b + d` add `a + b` twice. With
+  one, parts that overlap need a rule that picks.
+- *A sum and its multiple,* `x + y` and `2 * (x + y)`, are two values, or one with a multiple. As two, both sums are
+  computed. As one, a name holds one of the two, and a rule says which.
+- *A repeat in some runs only* is refused, or gets a name. Refused, `exp(t ? a + 1 : b)` and `exp(a + 1)` compute twice
+  where `t` holds. With a name, the value is computed ahead of the test, also where no one reads it, or under it.
+- *A kind that its loaded cells do not tell apart* stays written out, or is numbered in the order of its values. Written
+  out it is computed at each use. Numbered, it has a buffer whose index says nothing about the loads.
 
 [`THEORY.md`](NormalForm/Core/THEORY.md) says more on the two under the first instruction.
 
@@ -1440,6 +1454,60 @@ Four more:
 - **Anything else that the graph gets,** as a load at a loaded index, a recurrence, or a reduction with a base, needs
   a name that says all of it, its operands in order, and the multiple 1. What has no such name is refused.
 
+### Repeated work, and the body written from it
+
+A run gives a hash to each value. So it also says which values of one kernel are the same (`Core/Repeats`). This section
+finds them, has the walk confirm them, and writes one body for all spellings of the kernel.
+
+**Two places with one value** are repeated work. A place is anything that has a value: an operand in one trip, a trip of
+a loop, a stored cell. By the laws the two are equal exactly when every run gives them one hash (`repeats_hash`). So one
+run misses no repeat, and can only propose one too many. Where the places are the trips of a loop, the value stands
+outside that loop (`repeats_loop`, by `out_of_loop`).
+
+**What gets a name.** Count the uses of each value: one for a stored cell that holds it, and one for each other value
+that reads it, however often that one is computed. A value with two uses gets a name, and so does each value of its
+kind. A load and a number are no work. A factor taken twice is one use. That is all of the rule, and it asks for no
+order, so two values of one size are no tie. It can be asked of the hashes (`found_by_hash`). On the kernels of
+"Repeated work" in the examples it names what `NestedNames` names, which takes the largest first.
+
+**The values are those of the table.** They are not those that a text computes on its way. `(2 * x) * y` computes `x * y`
+nowhere, and the table has it there. `(x + y) + z` computes `x + y`, and `x + (y + z)` does not. So a program that
+hashes the operations of a text misses the first repeat, and finds the second by the grouping. It has to read a sum in
+a sum as one sum, the same for products and maxima, take the multiples out of a product, and drop a sum of one operand.
+
+**What is written follows from the table** (`write`, `body`). It takes no text, no order of statements and no hash. So
+one table gives one body, the walk finds the two alike with each name as it is, and the tree with the fewest loops is
+one too (`written_once`). The names say what the values say, whichever values have them (`written_says`). For each thing
+that the writer reads:
+
+| It reads | A function of the table? |
+| --- | --- |
+| Which values repeat | Yes: the rule above |
+| The order of the names, and their buffers | Yes: the kinds in order, the shortest first. Not the order in which they are found |
+| The coordinates of a name | Yes: those that tell its values apart (`Partition`). A kind that they do not tell apart is refused |
+| How a value is spelled | Yes: from its operands after the laws. As a value was first met it is not: `a * 2` and `a + a` have one hash, and the walk refuses the two texts |
+| The loops of a nest | Yes, by the one reader. Two readers can differ |
+| Which loops are shared | Yes, by one pick among the trees with the fewest loops. Without a pick there can be several |
+| A part of a sum | It has no name. `a + b` and `b + c` in `a + b + c` overlap, so a rule that names parts needs a pick |
+| Which tests hold | No: `exp(t ? a + 1 : b)` and `exp(a + 1)` repeat where `t` holds, and only there. The rule is for one run. So what repeats in every run is a repeat, and what repeats in some is refused. The same for the number that a run picks for a named size |
+| The names of the inputs | It depends on them. In `exp(A[i] * B[j])` the first load decides which coordinate is first. With `A` and `B` renamed the table is that of the renamed kernel, and the walk does not match the two bodies |
+
+**The walk confirms.** Where it matches two values, the first with its buffers renamed is the second at every trip, and
+the renaming is the list of arguments (`call_right`). With each name as it is, the two are one value. A pair that is one
+up to names is proposed by a fingerprint whose loads read no name (`proposed`). A yes for two bodies with names is right
+too, whatever the names hold (`named_right`). Where the walk refuses a pair, the two stay apart. That costs a subroutine
+that is not shared, and never a wrong value. A program should log such a pair.
+
+**The trips that are kept.** Where each index is a whole-number sum, the first two trips of each loop decide for all
+trips whether two loads read one cell, and so whether a loop moves a value (`ends_stand`). With a clamp they do not.
+`A[min(i, 5)] * B[max(i, 7)]` over 12 trips is one value at the trips 5 to 7, and no trip at an end shows it: a repeat
+is missed. `exp(A[max(0, min(i - 4, 3))])` does not move at either end, and does between: the walk has to refuse it.
+
+**What is not proved** is that a written body computes no value twice. The argument: a value with no name has one use.
+So one value or one cell reads it, and by induction from the largest down that one is written once. A refused kind is
+an exception, and so is what stands inside one. The examples check it on each kernel, but for `v * v`, where the reader
+counts both factors.
+
 ### With types
 
 The owner on this model: "Yes, this model makes sense to me". Numbers are exact, and a type is a set of numbers with a
@@ -1888,6 +1956,11 @@ form that reads no name. It was tried and not proved. A kernel with no nested fo
 compared as they are written, and then a spelling with other loops is missed. What the graph leaves
 out is in "What a yes covers".
 
+**In a body written from repeated work.** That it computes no value twice, see there. That the same kernel under other
+names gets the same body: it does not, for the order of the coordinates of a name. Where a sum of one operand stands
+beside longer ones, the whole body has no names, though only that kind is in the way. The rule is for one run without
+tests, and for sizes that are numbers.
+
 **In a fingerprint.** The chance that two different kernels have one, with numbers for values: it is argued above and
 not proved. A row that is seldom possible may not be among those tried, and then two kernels that differ there alone
 have one fingerprint. `enough_trips` speaks of one variable and of no reduction whose range moves with it, and
@@ -2026,6 +2099,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/Listed`, `Core/Solve` | The nest that the steps reach, and the one computed from an index | The same files |
 | `Core/Writing` | One writing for a range | The same file |
 | `Core/Walk`, `Core/WalkExamples` | Two kernels compared by a walk that matches names, and a table of kernels | `Core/Walk` |
+| `Core/Repeats`, `Core/RepeatsExamples` | Repeated work found by a hash, and the body written from the table | `Core/Repeats` |
 
 `Examples` holds one file for each topic. They show the definitions at work and run in every build. `Rebuild` computes
 the normal form of a kernel for them and decides whether a kernel is normal. That no short spelling exists is decided by
