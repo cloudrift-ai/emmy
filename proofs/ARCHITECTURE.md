@@ -354,7 +354,7 @@ Three rules were ruled out:
 
 ## Decisions
 
-What the form is, where more than one answer would be consistent. The first five are the owner's, in their words where
+What the form is, where more than one answer would be consistent. The first six are the owner's, in their words where
 they are quoted. The last two were picked under the owner's instruction "Pick simplest decisions that lead to the most
 of the cleanup", and the owner may overrule them.
 
@@ -368,6 +368,8 @@ of the cleanup", and the owner may overrule them.
 - **The start of a maximum is `-1e30`,** an operand like any other, and not an infinity.
 - **A named size is at least 1.** "Named sizes can't be 0, keep it." So two kernels with a named size are one
   computation when they agree at every size from 1 on.
+- **A state that no buffer stores is cut at the seed.** A step of two stages could be cut after either. Cut where the
+  seed stands by itself, all steps are alike and nothing of a step is left outside the loop.
 - **A stored cell is read as its value** *(under the instruction)*. A load of a cell that the kernel stores stands for
   the term of that cell. So the meaning is the table of the proof, and the opset needs no such load. The cost: a running
   sum is a sum of its own for each cell, unless a reader finds the step again, as that of states does.
