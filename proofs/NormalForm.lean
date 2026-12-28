@@ -48,6 +48,9 @@ import NormalForm.Core.RepeatsExamples
 import NormalForm.Core.RightSteps
 import NormalForm.Core.Roll
 import NormalForm.Core.RollExamples
+import NormalForm.Core.Rounding
+import NormalForm.Core.RoundingExamples
+import NormalForm.Core.RoundingTypes
 import NormalForm.Core.SizeRuns
 import NormalForm.Core.SizesFile
 import NormalForm.Core.SizesTold
