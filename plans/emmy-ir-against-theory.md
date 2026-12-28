@@ -649,6 +649,10 @@ the two targets below first. The pass works on expressions, and `Expression` is 
   a `HashMap`, moves to a neighbour, since `sets_lawful` takes it as given. The functions move to a module, or a
   small crate, that depends on nothing else.
 - *Cost:* small in Rust, perhaps 200 lines moved and 100 new. The Lean side is the real work.
+- *Not now.* The proofs session put the first condition to the owner on 2026-12-28, in its window: the statement
+  on the fingerprint holds for the code's arithmetic by argument only. His answer as relayed: "Not now". So this
+  target waits on that, neither planned nor ruled out, and target 2 is the first target for a proof of the code.
+  The split of the values onto plain data (change 3) is still worth doing for the tests and for note 2.
 
 **Target 2: the walk.** It is not written. It is what decides, and the only part whose yes may let one kernel run
 in place of another. In Lean it is small: `Node`, `Op`, `Fits`, `meet`, `picks`, `walk` and `walkAll` all
@@ -715,7 +719,7 @@ unless it says otherwise.
 | # | Change | Removes or adds | Depends on |
 | --- | --- | --- | --- |
 | 23 | Kani on the small arithmetic: no overflow and no panic in `whole_numbers`, `wrapped`, `embedded`, `Sum` | adds about 150 of harnesses | 6 for `Sum` |
-| 24 | Aeneas on target 1: the proofs move to Aeneas's Lean pin; `Model` gets a form the words satisfy; the extracted arithmetic is shown to be one | Lean work, some thousands of lines | 3 |
+| 24 | Aeneas on target 1: the proofs move to Aeneas's Lean pin; `Model` gets a form the words satisfy; the extracted arithmetic is shown to be one | Lean work, some thousands of lines | 3, and the owner's word: on the form of `Model` he said "Not now" |
 | 25 | Aeneas on target 2: the extracted walk refines the Lean `walk` | Lean work | 14, 24 for the tool set up |
 
 ### What I would do first

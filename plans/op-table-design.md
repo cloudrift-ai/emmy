@@ -237,8 +237,12 @@ Asked four things. It answered two as facts and sent two to the Lean session tha
   strict one and one for FAST_MATH, ending in a checked-in file with a row for each rewriting and a column for
   each theory. Until that is on `main`, keeping the crate's `rounds` column is right. So `rounds` stays, against
   "What the one column takes in" above.
-- **A fact for the design.** Loop IR computes a float operation at `f16` when every operand is `f16` and at `f32`
-  otherwise. The rounding an operation takes is that type, not the declared type of its result.
+- **A fact for the design, corrected by the proofs session the same day.** Loop IR computes a float operation at
+  `f16` only where every operand and the result are `f16`. A square of an `f16` value is `f32`, and `f16` operands
+  under a wider declared result are computed at `f32`. Whole operands stay whole but for a quotient or beside a
+  float literal, which are `f32`. All else is `f32`, and nothing is computed at `f64` or `bf16`. Its first wording
+  ("when every operand is `f16`") was wrong. This is #1840: stated in Lean and read off the compiler, not proved
+  of it.
 - **One text for "read as" and "computed by": not answered, sent on.** Its own view: the design keeps the rule,
   since a `Text` never reaches the code generator. The rule behind the rule, learnt from `pow(x, 3)`: a text may
   stand for an operation only if the operation is computed by it, or if it takes the same roundings. `Definition`
