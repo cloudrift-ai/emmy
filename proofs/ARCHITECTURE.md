@@ -410,7 +410,9 @@ sums and the sides of a box as indices. The two paddings below were tried with c
 - **A state of several values that mix, which no buffer stores.** The values of one step are in the next one many times
   and not one inside another, so there is no chain. Each step gets a name of its own.
 - **A state that a kernel stores over its own seed.** A load of that cell could mean either value, so the form is the
-  one without a state.
+  one without a state. Where the kernel stores the seed too, a cell is stored twice, as in the next entry.
+- **A store at a loaded index, one that a loop repeats at one cell, and two that may fill one cell.** These are outside
+  the theory, and no reader is meant to read them. See "Each cell is stored at most once" under "Decisions".
 - **Padding with zeros.** The window is `sum k in max(0, 1 - i)..min(3, n + 1 - i): X[i + k - 1] * W[k]`. The loop of a
   sum is read from 0, so its range would have to be `min(2 + i, 3, n + 1 - i)`. That is three sums under one `min`, and
   a clamp has no such form. So there is no nested form, with the weights `W` or without.
@@ -432,7 +434,7 @@ Three rules were ruled out:
 
 ## Decisions
 
-What the form is, where more than one answer would be consistent. The first six are the owner's, in their words where
+What the form is, where more than one answer would be consistent. The first seven are the owner's, in their words where
 they are quoted. The last two were picked under the owner's instruction "Pick simplest decisions that lead to the most
 of the cleanup", and the owner may overrule them.
 
@@ -449,6 +451,16 @@ of the cleanup", and the owner may overrule them.
 - **The start of a maximum is `-1e30`,** an operand like any other, and not an infinity.
 - **A named size is at least 1.** "Named sizes can't be 0, keep it." So two kernels with a named size are one
   computation when they agree at every size from 1 on.
+- **Each cell is stored at most once.** "Yes, let's introduce such a requirement, and work out outliers separately.
+  Probably outside the theory." The theory is about kernels in which no cell is stored twice, and the index of each store
+  is a sum, or a clamp of sums, of its loops. That is a requirement, checked for each kernel, and not a belief.
+  - *Outside the theory:* a store at a loaded index, a store that a loop repeats at one cell, and two stores that may
+    fill one cell. There the order of execution is the meaning. Such a store is carried through as it is written, and
+    worked out apart. About 3 in 100 kernels of the golden files have one, nearly all of them the write of a cache at a
+    position given at run time.
+  - *A kernel need not fill its outputs.* Its meaning is the cells it stores, each with its term. The proved statements
+    ask for more, that every output cell is stored: that made the first statement shorter, and the readers do not need
+    it. So here the statements cover less than the scope.
 - **A state that no buffer stores is cut at the seed.** A step of two stages could be cut after either. Cut where the
   seed stands by itself, all steps are alike and nothing of a step is left outside the loop.
 - **A stored cell is read as its value** *(under the instruction)*. A load of a cell that the kernel stores stands for
