@@ -1,3 +1,4 @@
+import Mathlib.Algebra.BigOperators.Fin
 import Mathlib.LinearAlgebra.Matrix.DotProduct
 import NormalForm.Core.HashLoads
 import NormalForm.Core.HashNests

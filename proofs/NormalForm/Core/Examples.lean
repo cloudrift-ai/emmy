@@ -1,6 +1,5 @@
 import NormalForm.Core.Box
 import NormalForm.Core.Nest
-import NormalForm.Core.Values
 
 /-!
 # What the readers do, on small sets
@@ -27,11 +26,5 @@ example : (nest 2).read (triangle 5).trips = some (triangle 3) := by decide +ker
 gap, and its outer trips do. So with quotients as ends a guard still may leave no nest. -/
 example : let U := inside (Finset.Ico (0 : ℤ) 6) (fun i => (i + 1) / 2) fun i => i / 2 + 1
     outer U = {0, 2, 4} := by decide +kernel
-
-/-! A function on a range: `max(x - 3, 0)`, `x % 2`, and one with no short form. -/
-
-example : table.read [0, 0, 0, 0, 1, 2, 3, 4] = some ⟨8, 3, 1, [0, 0, 0, 0, 1]⟩ := by decide +kernel
-example : table.read [0, 1, 0, 1, 0, 1] = some ⟨6, 0, 2, [0, 1, 0, 1]⟩ := by decide +kernel
-example : table.read [3, 1, 4, 1] = some ⟨4, 4, 1, [3, 1, 4, 1]⟩ := by decide +kernel
 
 end NormalForm.Core

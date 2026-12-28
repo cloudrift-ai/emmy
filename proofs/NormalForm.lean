@@ -42,11 +42,9 @@ import NormalForm.Core.RepeatsExamples
 import NormalForm.Core.RightSteps
 import NormalForm.Core.Roll
 import NormalForm.Core.RollExamples
-import NormalForm.Core.Sizes
 import NormalForm.Core.Solve
 import NormalForm.Core.Steps
 import NormalForm.Core.Ties
-import NormalForm.Core.Values
 import NormalForm.Core.Walk
 import NormalForm.Core.WalkChoices
 import NormalForm.Core.WalkChoicesExamples

@@ -1,6 +1,5 @@
 import NormalForm.Core.Hash
 import NormalForm.Core.NestedFinds
-import NormalForm.Core.Sizes
 
 /-!
 # A fingerprint of a few cells of a store and a few trips of a sum
@@ -88,8 +87,8 @@ theorem shrunk_same {K L : Kernel} (h : NormalForm.table K = NormalForm.table L)
         (parts (NormalForm.table L)).filter fun p => ¬ (readStored ways p).entries.Perm p := by rw [h]; exact ⟨rfl, rfl⟩
 
 omit [AddCommMonoid W] in
-/-- **The same for any reader,** with `every` for what it refuses. With `everySize` the description has a named size in it, and is one
-for all sizes. So `print` may read the size as a name, and no number is put in its place. -/
+/-- **The same for any reader,** with `every` for what it refuses. A reader can give one description for all sizes, with a named size in
+it. So `print` may read the size as a name, and no number is put in its place. -/
 theorem read_same {M D : Type} {mean : D → M} (r : Reader mean) (print : D → W) (every : M → W) {x y : M} (h : x = y) :
     (r.read x).elim (every x) print = (r.read y).elim (every y) print := by rw [h]
 
