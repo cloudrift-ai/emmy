@@ -43,7 +43,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Does the walk find every such match? | `walk_complete`: yes, whatever fingerprint guides it | The loops of both are in one form, whatever the names are |
 | Does a lookup by fingerprint, then walk, find a stored kernel? | `lookup_right`: exactly where the same one is stored; `key_same`: the fingerprint of a few trips is a key | The same |
 | What names a kernel? | `enter_right`: its fingerprint with an exact hash of the stored body; one key for a kernel in one store | The same, and an exact hash that is one for one body only |
-| What does a load of a stored cell read? | `demand`: the stored value, and for a cell that depends on itself what its place in the order says. Then `one_table`: no order is left | That a mark is of a store that stands ahead: argued |
+| What does a load of a stored cell read? | `demand`: the stored value, and for a cell on a cycle, or one that leads to a cycle, what its place in the order says. Then `one_table`: no order is left. `passed_on`: loaded back or passed on, the same cells | That a mark is of a store that stands ahead: argued |
 | May this loop be rewritten so? | `step_keeps`, with `moved`, `swapped`, `in_digits`, and `solved_keeps` for an index; an operand that does not read the loop: `out_of_loop` | The old trips and the new ones match one to one, and each does the same |
 | Is this the nest of the kernel, with no trip listed? | `settled_read`; computed from an index: `solved_back` | One nest for each computation, and each nest is settled |
 | Has a range one writing? | `ends_one`; the least of sums: `min_one`; a size alone: `size_one` | No range is empty, and a loop that is read takes two trips. For a least: enough trips |
@@ -531,11 +531,13 @@ anything else to decide?".
 - **A stored cell is read as its value.** "By value." A load of a cell that the kernel stores stands for the term of
   that cell, wherever the store stands. So the meaning is the table of the proof. The cost: a running sum is a sum of
   its own for each cell, unless a reader finds the step again, as that of states does.
-- **A cell that depends on itself.** "Mb we can force the group split when we encounter such situations", and then: "I
-  don't mean to force the split. I mean just use this trick for hash computation and comparison." It was put back to
-  the owner as one sentence more: where a cell would depend on itself, a load ahead of that cell's store reads what
-  came in. "Yes." So no compiled kernel is cut for it. "A kernel that loads a buffer it stores" has the proof, and
-  what it does not settle.
+- **A cell that depends on itself, or leads to one that does.** "Mb we can force the group split when we encounter
+  such situations", and then: "I don't mean to force the split. I mean just use this trick for hash computation and
+  comparison." So no compiled kernel is cut for it. The first rule was one sentence more: where a cell would depend on
+  itself, a load ahead of that cell's store reads what came in. "Yes." It gave one computation two tables. On that:
+  "Seems that we need to do some cycle analysis right?", and of a text hash for such kernels or the wide rule: "Build
+  the wide rule now". This replaces the first sentence: a load reads by its place in the written order where its cell
+  is on a cycle or leads to one. "A kernel that loads a buffer it stores" has the proof and the cost.
 - **Which trips a fingerprint keeps.** "First and last two trips", and "size names out": the name of a size is no part
   of a kernel. "Windows inside": a loop over a window that a split over workgroups leaves is in the theory, as a plain
   range with a mark that goes into the hash as written.
@@ -1066,20 +1068,20 @@ the stored cells (`operands_kept`).
 | --- | --- |
 | Parts of a loop become one loop | Each part is inside it, no two overlap, none is missing. With known sizes the counts answer the last |
 | A loop starts at 0 (`moved`) | Nothing |
-| A loop runs the other way (`moved`) | No cell that the loop loads depends on itself, see below |
+| A loop runs the other way (`moved`) | No cell that the loop loads is on a cycle or leads to one, see below. With the loads marked first: nothing |
 | Two loops change places (`swapped`) | Neither range reads the other loop, and the same of the loads |
 | A loop in its digits (`in_digits`) | The number of blocks `m`: `D * (m - 1) < t <= D * m`. The inner range is `min(D, t - D * q)`, and `D` where the blocks are whole |
 | The loops around a store read off its index (`solved_keeps`) | Each coordinate is one loop, up or down, and a sum of the loops around it |
 | Any other way to read loops off an index, or off the loads of a sum (`Asked.one`) | A way back: both maps stay in the ranges, and each undoes the other |
 | An operand of a sum or a product leaves the loop (`out_of_loop`) | By the laws it is one value at every trip |
 
-A load of a cell that the kernel stores reads the stored value, wherever the store stands. So the order of the trips is
-no part of what is computed, and nothing is asked of such a load. The exception is a cell that depends on itself through
-its loads, as in `B[i] = B[i] + X[i]`. A load of it is read in the order written, so a loop that loads one keeps the
-order of its trips. That meaning is the reading "by value" of "A kernel that loads a buffer it stores", with the order
-kept for a cell that has no value otherwise, and it is taken as given here. A written body still puts every load behind
-its store: where only one direction of a loop does that, the one structure has that direction. Where a fact fails, the
-step is not taken and the loops stay as they were, with the same table.
+A load of a cell that the kernel stores reads the stored value, wherever the store stands. So the order of the trips
+is no part of what is computed, and nothing is asked of such a load. The exception is a cell that depends on itself
+through its loads, as in `B[i] = B[i] + X[i]`, or leads to such a cell. A load of it is read in the order written, so
+a loop that loads one keeps the order of its trips. That meaning is the reading "by value" of "A kernel that loads a
+buffer it stores", with the order kept for these cells, and it is taken as given here. A written body still puts every
+load behind its store: where only one direction of a loop does that, the one structure has that direction. Where a
+fact fails, the step is not taken and the loops stay as they were, with the same table.
 
 The last step is not a match of trips, since the number of operands changes. It is a law of the terms: a sum over `n`
 trips of `X[j] + c` is the sum of `X[j]` and `n * c`, and a product takes `c` to the power `n`. Whether the operand reads
@@ -1404,7 +1406,7 @@ argued, and the examples run rows 2, 4 and 5.
 | The declared types and sizes of the buffers | No. `kernels_same` is about the table, and the declared lists are in no table. The walk says yes for `X` 8 and 16 wide, and a compiled body then reads the wrong cells | Type and sizes of each buffer, compared where the walk matches the two. Not after it: a kernel with symmetries has several matchings, and the first may be the one that fails |
 | The mark of a window | For the values, yes: the mark changes none. For what the compiler may do with the kernel, no | The flag and the extent of the parent axis, beside the range of the loop that has the mark |
 | The start of a maximum | Yes. The start is an operand of the maximum | Keep it an operand, with its type, also where it comes from the type. It may be left out only where no value of the type is below it, so not at a float type, which has `-inf`. A minimum is the same |
-| The written order, for a cell that depends on itself | Yes, for the graph of the written-out table: the order is in the terms there (`one_table`) | If links are kept as loads: which of the two values is read, compared as text beside the buffer. The stored and the old value are one buffer to match |
+| The written order, for a cell on a cycle or one that leads to a cycle | Yes, for the graph of the written-out table: the order is in the terms there (`one_table`) | If links are kept as loads: which of the two values is read, compared as text beside the buffer. The stored and the old value are one buffer to match |
 | A named size | No. The proof has no size | Sizes matched as buffers are: one for one, and for the whole walk. A range, an index and a declared size are then compared with the sizes in their matched names, in an order of terms that reads no name. What is stated of a size, as a bound, is compared where the two are matched |
 | A test on a loaded value | No. A graph has no test: it is of a kernel whose tests are resolved | An operation named by the comparison and the type of its operands, with the two sides and the two arms in order, each with the multiple 1. `x < y` and not `y <= x` are two names. As a call it is any function of its operands, so the proof covers it like one |
 
@@ -1425,9 +1427,9 @@ Four more:
 A stored buffer has two values in a run: what came in, and what the kernel stores. **The rule** (see "Decisions"):
 
 - A load of a stored cell reads the stored value, wherever the store stands.
-- A cell that depends on itself through such loads is on a *cycle*. A load of it is read in the order the kernel is
-  written: what came in where its store has not run yet, and the stored value after. The load in the storing statement
-  itself reads what came in.
+- A cell that depends on itself through such loads is on a *cycle*. A load of a cell that is on a cycle, or whose
+  loads lead to one, is read in the order the kernel is written: what came in where its store has not run yet, and the
+  stored value after. The load in the storing statement itself reads what came in.
 
 A cell that no statement stores is an input, as before.
 
@@ -1441,36 +1443,46 @@ with no link left in it.
 1. *Marks.* The kernel is run in its order on indices alone. Each load of a cell whose store ran ahead is marked
    (`marks`). `turns_run` ties this run to `Kernel.run`.
 2. *Links.* The laws come first, so a load that they cancel is none. Then every load of a stored cell becomes a link
-   to that cell. A cell on a cycle keeps only the links that are marked (`link`).
+   to that cell. A cell on a cycle, or one that leads to a cycle (`Endless`), keeps only the links that are marked
+   (`link`).
 3. *Terms.* The links are written out (`through`), and the cells with their terms are the table (`written`).
 
 **What is proved.**
 
-- **The rule is legal** (`demand`). With the cells on a cycle read by their marks no cycle is left, and each cell has
-  its term. A link between cells that are on one cycle goes back in the order of the kernel, and a cycle of links
-  would have only such links. The theorem allows more cells to be read by their marks. With none it is "by value"
-  alone, and with all it is "in order".
+- **The rule is legal** (`demand`). With these cells read by their marks no cycle is left, and each cell has its term.
+  A link between cells that are on one cycle goes back in the order of the kernel, and a cycle of links would have
+  only such links. The theorem asks for the cells on a cycle and allows more. With all of them it is "in order".
 - **Evaluation on demand is right** (`demand`). A hash that asks for the hash of a stored cell where it meets a link
   gives the hash of the written-out term. So a cell is hashed once, no store has to be put ahead of its loads, and
   nothing is run again until it settles.
 - **Once the marks are there, no order is left** (`one_table`). Two kernels whose cells have equal terms, a mark being
-  part of its load, have one table, in whatever order their statements and trips stand. So `shrunk_same` and all else
-  that is proved of a table holds for them.
+  part of its load, have one table, in whatever order their statements and trips stand. It holds whatever cells are
+  read by their marks, so the wide rule needed nothing new. So `shrunk_same` and all else that is proved of a table
+  holds for them.
+- **A value loaded back or passed on** (`passed_on`). The same cells are read in order in both. The reason: these
+  cells are the largest set in which each loads another of the set. Where `e` loads `d`, and `d` is in the set, `d`
+  loads a third one. With the term of `d` in its place, `e` loads that one itself. That the tables are then one is
+  argued: a load that is passed on keeps its mark. An example runs it.
 
 | Kernel | Under the rule |
 | --- | --- |
 | A state loaded back, passed on, or with its trips turned round | one |
 | A reader nest behind the nest that stores, or ahead of it | one |
 | `B[i] = B[i] + X[i]`, from either end | one: the new `B[i]` is the old one and `X[i]` |
+| `E = A; A = C + X; C = 2 * A`, and with the value of `A` passed on to `C` | one |
 | `B[3-i] = B[0] + X[3-i]` | each trip reads the old `B[0]`: 1001, 1008, 1015, 1022 |
 | The same turned round | another one: 1001, 1009, 1016, 1023 |
 | `B[0] = B[1] + X[0]`, then `B[1] = B[0] + X[1]` | the old `B[1]` and the new `B[0]` |
 
-**A loop with a cell on a cycle.** It need not run every trip, and only the marks have to be found on every trip.
-*Mark each load first; after that the loop is turned, moved and cut like any other, with the two values of a buffer as
-two buffers.* A loop whose loads change their mark on the way is more than one loop then. In `s[t, i] = sum over k of
-w[i, k] * s[max(t-1, 0), k]` the first row is on a cycle, and the rows after it are not. So the first step keeps the
-order of its cells, and the steps after it are free. The examples turn them.
+**What it costs.** In `s[t, i] = sum over k of w[i, k] * s[max(t-1, 0), k]` the cells of the first step are on a
+cycle, and every later step leads to it. So all steps are read in the written order. The steps written from the last
+to the first are then another kernel, and so is a nest that reads the last step and stands ahead of the state. Read by
+value alone they were the same. Where every load stands behind its store, the mark changes no value, and wide or
+narrow give one table. A state as it is mostly written is so.
+
+**The loops stay free.** Only the marks have to be found on every trip. *Mark each load first; after that the loop is
+turned, moved and cut like any other, with the two values of a buffer as two buffers.* A loop whose loads change their
+mark on the way is more than one loop then. In the state above that is the first step and the steps after it.
 
 **With a few trips.** A kept trip can load a cell whose own trip is not kept. There are two ways.
 
@@ -1493,15 +1505,13 @@ form, so for the first two and the last two trips. `kept_operands` holds for any
 `loops_only` for any pick that both kernels have. `two_trips` alone asks for something: the first two trips of each
 loop have to be among those kept. More trips do no harm.
 
-**Two limits, and one more choice.** They touch only kernels with a cell on a cycle.
+**Why not the narrow rule.** It read in order only the cells on a cycle. Take `E = A; A = C + X; C = 2 * A`. `A` is on
+a cycle, so `E` is the old `A`. With the value of `A` passed on to `C`, only `C` is on a cycle, and `E` is the new
+`A`. So one computation had two tables.
 
-- *A value loaded back or passed on can decide what is on a cycle.* Take `E = A; A = C + X; C = 2 * A`. `A` is on a
-  cycle, so `E` is the old `A`. With the value of `A` passed on to `C`, only `C` is on a cycle, and `E` is the new
-  `A`. So one computation has two tables. It would have one if the cells *that lead to a cycle* were read in order
-  too. `demand` covers that rule as well, and the example runs it. The cost is that every later step of a state with a
-  cycle at its start is then read in order.
-- *Loads that cancel only after a value is passed on.* In `A = C + X; E = A; C = A - E` each cell is on a cycle, and
-  in `A = C + X; C = A - A` none is. Both rules give these two tables.
+**Not covered: loads that cancel only after a value is passed on.** In `A = C + X; E = A; C = A - E` each cell is read
+in order, and in `A = C + X; C = A - A` none is, so they are two kernels. The graph that can be built before the run
+is not the dependence after the laws.
 
 *Not proved:* that a mark is always one of a store that stands ahead of the storing statement (`Ahead`). It is so
 because a value is loaded before it is stored, and it is tested on every example. A store at a loaded index, a cell
