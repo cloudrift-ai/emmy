@@ -1151,7 +1151,7 @@ impl<'a> Sites<'a> {
                 Operation::LogicalAnd,
                 std::iter::once(apart).chain(alike).collect(),
             )?;
-            presburger::somewhere(&test, &both)
+            presburger::somewhere(&test, &[], &both)
         };
         let repeated = settled && repeats().unwrap_or(false);
         let cell: Vec<Expression> = index.iter().map(|entry| summed(entry, &ctx)).collect();

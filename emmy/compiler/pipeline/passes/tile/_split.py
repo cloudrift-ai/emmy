@@ -53,7 +53,7 @@ from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule import Reduce, Work
 from emmy.compiler.ir.schedule.catalog import splitk_moves
 from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.stmt import Accum, Assign, Body, Let, Load, Loop, Select, SelectBranch, Write, written_out
+from emmy.compiler.ir.stmt import Accum, Assign, Body, Let, Load, Loop, NotTold, Select, SelectBranch, Write, written_out
 from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
 from emmy.compiler.ir.tile.ir import loaded_buffers
 from emmy.compiler.ir.tile.ops import Sched, head, projection_regions, projection_root, projection_tail
@@ -514,13 +514,10 @@ def _carry_split_forks(match: Match, root: Node, tile: TileOp) -> list[DeferredF
 
 def _row_walk(tile: TileOp):
     """``tile``'s reading as a walk that defines one row of its one state a step and composes at one row a part
-    (``_compose_walk``), or ``None``."""
+    (``_compose_walk``). ``ValueError`` names why it is none, and ``NotTold`` what its step does not say."""
     if len(tile.states) != 1 or (walk := walk_of(*carried(tile))) is None:
-        return None
-    try:
-        composition(walk)
-    except ValueError:
-        return None
+        raise ValueError("the step is no affine map of its state, and defines no one row of it from the rows above")
+    composition(walk)
     return walk
 
 
@@ -528,8 +525,22 @@ def _walk_split_forks(match: Match | None, root: Node, tile: TileOp) -> list[Def
     """The split fork for a kernel whose step defines one row of its state from the rows above (:func:`_row_walk`):
     the unsplit walk beside its steps composed, one step a part to every depth — the last arm of
     :func:`_carry_split_forks`, spelled the same on the same site. ``None`` when the body is no such walk, or is a
-    piece of a realized split."""
-    if tile.split_taken or _keeps_a_value(tile) or (walk := _row_walk(tile)) is None:
+    piece of a realized split. A pin that asks for a split of a body that is no such walk raises why it is none."""
+    if tile.split_taken or _keeps_a_value(tile):
+        return None
+    key = f"REDUCE@{tile.state_routes[0]}" if tile.family_sites["REDUCE"] else "REDUCE"
+    element = axis_of(key)
+    pin = kernel_pin("REDUCE", tile.name)
+    if pin is None:
+        pin = REDUCE.narrow_at(element) if element else REDUCE.raw()
+    work = kernel_pin("WORK", tile.name)
+    plan = None if pin is None else Reduce.parse(pin, Work.parse(work if work is not None else WORK.raw()))
+    try:
+        walk = _row_walk(tile)
+    except (ValueError, NotTold) as why:
+        if plan is not None and plan.needs_split:
+            raise ValueError(f"REDUCE={pin}: {why}") from why
+        logger.debug("no split offered: %s", why)
         return None
     # The composition reads the seed where no step writes, at the index the walk stores at.
     buffers = match.graph.buffer if match is not None else None
@@ -537,20 +548,13 @@ def _walk_split_forks(match: Match | None, root: Node, tile: TileOp) -> list[Def
         return None
     (time,) = tile.place.serial
     steps = time.extent.as_static()
-    key = f"REDUCE@{tile.state_routes[0]}" if tile.family_sites["REDUCE"] else "REDUCE"
     unsplit = DeferredFork(lambda: replace(root.op, split_consumed=True), {key: ""})
     spelling = Reduce.of(cta=steps, pairs=(steps - 1).bit_length()).spell()
     (stored,) = (spec.write.output for spec in tile.output_specs if spec not in tile.states)
     output = redirects(output_root(root, {stored})) if match is not None else None  # an enumeration-only arm carries none
     arm = DeferredFork(lambda: realize_walk_split(match, root), {key: spelling}, structural=True, output=output)
-    element = axis_of(key)
-    pin = kernel_pin("REDUCE", tile.name)
-    if pin is None:
-        pin = REDUCE.narrow_at(element) if element else REDUCE.raw()
-    if pin is None:
+    if plan is None:
         return [unsplit, arm]
-    work = kernel_pin("WORK", tile.name)
-    plan = Reduce.parse(pin, Work.parse(work if work is not None else WORK.raw()))
     if not plan.needs_split:
         return [unsplit]
     if plan.spell() != spelling:

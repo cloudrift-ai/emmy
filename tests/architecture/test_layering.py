@@ -226,7 +226,10 @@ def test_the_statement_module_exports_a_pinned_list() -> None:
     assembly = ["Call", "Subroutine"]
     # The names of a statement type's fields, for the one pass that generalizes whole statements.
     declaring = ["fields_of"]
-    assert sorted(stmt.__all__) == sorted(statement_types + containers + functions + steps + assembly + declaring)
+    # What a step does with the state it carries, which a pass asks for instead of matching the step's statements, and
+    # the refusal of a question a kernel does not answer.
+    asked = ["state_step", "NotTold"]
+    assert sorted(stmt.__all__) == sorted(statement_types + containers + functions + steps + assembly + declaring + asked)
 
 
 def test_the_statement_module_depends_on_expressions_and_values_only() -> None:

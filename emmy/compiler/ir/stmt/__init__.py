@@ -45,6 +45,8 @@ steps_written_out = _ir.steps_written_out
 stored_values_in_place = _ir.stored_values_in_place
 loops_in_their_digits = _ir.loops_in_their_digits
 in_store_order = _ir.in_store_order
+state_step = _ir.state_step
+NotTold = _ir.NotTold
 canonical_subroutine = _ir.canonical_subroutine
 optimize_body = _ir.optimize_body
 check_types = _ir.check_types
@@ -96,6 +98,8 @@ __all__ = [
     "stored_values_in_place",
     "loops_in_their_digits",
     "in_store_order",
+    "state_step",
+    "NotTold",
     "canonical_subroutine",
     "normalize_lambda_body",
     "optimize_body",

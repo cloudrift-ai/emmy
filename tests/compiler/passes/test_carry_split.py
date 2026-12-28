@@ -118,7 +118,11 @@ def test_the_walk_is_offered_its_split_and_declines_it_by_default() -> None:
     graph.nodes["out"].op = LoopOp(body=squared)
     lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(graph)
     (node,) = (n for n in lifted.nodes.values() if isinstance(n.op, TileOp))
-    assert _affine(node.op) is None and split_forks(Match(graph=lifted, root_node_id=node.id, rule=None), node) is None
+    match = Match(graph=lifted, root_node_id=node.id, rule=None)
+    assert _affine(node.op) is None and split_forks(match, node) is None
+    # A pin that asks for a split the step does not allow is refused with the reason, never passed over.
+    with pinned_knobs({"REDUCE": "g2k"}), pytest.raises(ValueError, match="REDUCE=g2k: the step is no affine map"):
+        split_forks(match, node)
 
 
 def test_a_coefficient_that_varies_with_the_kept_cell_offers_no_split() -> None:

@@ -20,10 +20,10 @@ from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Body, Write
+from emmy.compiler.ir.stmt import Body, NotTold, Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline.passes.tile import _compose_walk as compose_walk
-from emmy.compiler.pipeline.passes.tile._fromloop import carried, stored_form
+from emmy.compiler.pipeline.passes.tile._fromloop import State, buffer_seed, carried, stored_form
 from emmy.compiler.pipeline.passes.tile._row import one_step
 from tests.compiler.helpers import recurrent, requires_cuda, state_pins
 
@@ -141,6 +141,64 @@ def test_a_walk_is_read_as_a_map_on_the_row_it_writes() -> None:
 
     assert walk.first == 1 and len(walk.conditions) == 1 and len(walk.offset) == 1, "row s + 1, left of its diagonal"
     assert walk.total.coefficient.input == "a" and walk.total.state.input == walk.carry.name
+
+
+def _launched_step(branches: str) -> tuple[Body, dict[str, State]]:
+    """A row loop's kernel launched once a step, as the storing kernel holds it: the state in a buffer, seeded from
+    ``start``, the coefficients read from the row the step is about to define, and ``branches`` its next value."""
+    body = parse_body(
+        f"""
+for s in 0..7:
+  for i in 0..8:
+    for j in 0..8:
+      f32 gate = load g[s]
+      for k in 0..s + 1 of 7:
+        f32 c = load state[s - 1, s + 1, k]
+        f32 x = load state[s - 1, k, j]
+        p = c * x
+        acc <- add(acc, p) over k
+      f32 own = load state[s - 1, s + 1, j]
+      new = acc + own
+      f32 old = load state[s - 1, i, j]
+      v = select:
+        {branches}
+      state[s, i, j] = v
+      out[i, j] = v
+"""
+    )
+    (store,) = (write for write in body.iter_of_type(Write) if write.output == "state")
+    axes = tuple(loop.axis for loop in compose_walk.nest_of(body[0])[0][1:])
+    return body, {"state": State(store, buffer_seed("start", axes))}
+
+
+@pytest.mark.parametrize(
+    "branches",
+    [
+        "new when i == s + 1 && j < s + 1\n        old when true",
+        "new when i == s + 1 && j < i\n        old when true",
+        "new when j < i && i == s + 1\n        old when true",
+        "new when i == s + 1 && j < s + 1\n        own when i == s + 1\n        old when true",
+    ],
+)
+def test_a_walk_is_read_however_its_choice_is_written(branches: str) -> None:
+    """Which cells a step changes is asked of the step, so a branch more that keeps its cells, or a column bounded by
+    the row and not by the step, is the same walk: its coefficients and its start are the seed's, and it composes."""
+    walk = compose_walk.walk_of(*_launched_step(branches))
+
+    assert (walk.row, walk.first, compose_walk._left_of_diagonal(walk)) == ("i", 1, "j")
+    assert walk.total.coefficient.input == "start" and compose_walk._one_value(walk, "j")
+    assert len(compose_walk.composition(walk)) == 4
+
+
+def test_a_step_that_changes_the_row_it_read_before_is_no_walk() -> None:
+    """A second branch that stores another row's value changes cells of a second row: no map on one row."""
+    assert compose_walk.walk_of(*_launched_step("new when i == s + 1\n        own when i == s\n        old when true")) is None
+
+
+def test_a_step_under_a_loaded_gate_is_not_told_and_no_guess_is_made() -> None:
+    """The gate of an earlier step is another loaded value, so whether that step wrote the row is not known."""
+    with pytest.raises(NotTold, match="whether an earlier step changed the cell"):
+        compose_walk.walk_of(*_launched_step("new when i == s + 1 && gate < 1.0\n        old when true"))
 
 
 @pytest.mark.parametrize("rows", [8, 16, 64])
