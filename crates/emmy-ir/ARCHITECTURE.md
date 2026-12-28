@@ -243,8 +243,12 @@ be compared kernel by kernel.
   two statements read is `shared`. A value a reader takes across the trips of a loop, because the reader's own
   coordinates give a loop the value's leave open, is a `name`. A reader that is read once and not named passes its
   places on, and the update of a reduction stands where its total does. The coordinates are what the value reads
-  of its loops, each entry of an index as the sum of loops in it. Every value of one kind is a cell of one name.
-  `subroutines_of_form` is the pair: a normal form's subroutines, less the one a store writes at its own cell.
+  of its loops, each entry of an index as the sum of loops in it, and a coordinate's range is that of the cells
+  loaded: `X[2 * i + 3]` stands at every second cell from the third. Every value of one kind is a cell of one name.
+  A kind is told with the numbers of its indexes apart, so values that differ by those numbers alone are one name
+  over one coordinate more, where the numbers step by one amount; where they do not, the cells are no nest and the
+  kind is given no name. `subroutines_of_form` is the pair: a normal form's subroutines, less the one a store
+  writes at its own cell.
 - `loops_of_stores` gives which stores share which loop, as a tree. A nest takes its loops in the one order of the
   kernel's axes, and not in the order of its buffer's coordinates: an axis is a class of coordinates the indexes
   tie, cut in the digits a load reads it in, and loops no index ties are one axis where they take the same range;
@@ -255,7 +259,7 @@ be compared kernel by kernel.
 
 What a reading does not tell it says, with the reason: a store under a test, an index that is no sum of its loops,
 a coordinate the loops leave gaps in, a range that follows a loop the row does not name, a store a loop repeats at
-one cell. A kind is told by its text, so two values that differ by a number in an index are two kinds.
+one cell.
 
 **The rule** (`normalize/repeated.rs`) puts the values of one computation in groups, each the values that are
 one subroutine (`by_value`), and asks each group whether it is repeated work. A value is read as a `Site` of

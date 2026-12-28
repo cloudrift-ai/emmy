@@ -1885,6 +1885,51 @@ decision leaves to the schedule, does not exist yet. One test; no corpus case lo
 Two more tests are red in this run and were green in the last: a kept value's barrier, red in five of the seven
 runs before, and a pinned row on forked workers, which passes when run alone.
 
+## Step 7 of the straight line: the names counted again, 2026-12-27
+
+**The three limits of the names reader, mended.**
+
+- **A kind is told with the numbers of its indexes apart.** Each number a load adds to an entry of its index is
+  left out of the kind's text. Values that differ by those numbers alone are one kind, and a coordinate more of the
+  name where the numbers step by one amount from each value to the next: the sums of rows `64 * a` and
+  `64 * a + 1` are one name over the block and two rows.
+- **A coordinate is the index of the cell loaded.** Its range is taken by what the index takes the sum of loops
+  by, from the number the index adds: `X[i + k + 2]` is a name over `2..8`, and `X[64 * a]` over `0..449 by 64`.
+- **A kind whose cells are no nest is given no name,** and is said: rows 0, 1 and 3 of a block step by no one
+  amount. The second refusal of the proofs' reader, a naming that would make some operands of one sum loads and
+  leave others, is not built.
+- **Counted on a fresh lowering** of the RTX 5090 golden's 439 programs, by the gate's own lowering
+  (`test_normal_form_is_final`), in place of the goldens' stored forms: 467 kernels, each once, in 12 minutes with
+  two parts of 44 cut short.
+
+| Names, after the mends | Kernels | Agree | The same boxes by their cells | Other |
+| --- | ---: | ---: | ---: | ---: |
+| Form cases, spellings | 446 | 305 | 4 | 137 |
+| Corpus, stored kernels | 270 | 152 | 8 | 110 |
+| A fresh lowering of the RTX 5090 golden's programs | 467 | 156 | 10 | 301 |
+
+Against today's form with the cut by region out. Every spelling of a form case gives one reading, in all 95.
+
+**What it says: the mends did not close the gap, because the gap is not the reader's.** On the fresh lowering the
+two rules agree on a third of the kernels, as they did on the stored forms. Of the 301 that differ: 226 have boxes
+that fit neither way (in 217 of them a box of one is a whole multiple of a box of the other), 34 where the reader
+has every box of today's and more, 13 where it names a value and today's form names none, 13 where today's has
+more, 12 where today's form names a value and the reader none, and 3 that agree but for a value two statements read.
+
+Read box by box, the 226 are two rules naming different values of one kernel:
+
+- **Today's box holds a loop the reader's does not.** `16` against `16 x cache_tokens`: the reader names the value
+  that is the same at every token, and today's subroutine is the value around it, with the token a parameter.
+- **The reader has one name where today's form has several subroutines of a part each.** One box of 31,457,280
+  cells against four of 7,864,320: four values that differ by a number in an index are one name over one
+  coordinate more for the reader, and four subroutines today.
+- **The reader names small values that serve a loop** beside the large one (three of 3,840 cells, two of 2,048),
+  which today's form computes inside the large subroutine.
+
+So stage 4 does have a verdict now: it is a different rule and not a different spelling of today's. Taking it
+re-keys two thirds of the kernels with a subroutine and changes which values a cut can store. That is a decision
+about the form, not a thing a count can settle.
+
 ## Open
 
 These are the user's to decide.
