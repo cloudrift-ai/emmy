@@ -346,6 +346,15 @@ loops of a sum"):**
   exact key, which is a restamp. The order comes from a fingerprint taken before the order is applied, and the check
   of the written body uses other numbers.
 
+**Relayed after, and waiting for his word here:**
+
+- **`optimize_body`, for Kernel IR bodies: "Small and exact. Simplify expressions and compute each value once,
+  compared exactly in written order".** The simplifier that survived the deletion on every expression, and two
+  computations one value when they are the same operation on the same values with no store between them that could
+  change what they read. No law beyond that, no reordering, no fingerprint. Not covered by these words, and to be
+  put to him as a third step if the cases under `optimized/` need it: joining two loops of one walk that load a cell
+  in common. 976 tests wait on it.
+
 **Reported by the proofs session, drafts it had not yet rebuilt:**
 
 - **A correction to the fixed pick by fingerprint** (#1790): two members with one fingerprint under the key's labels
