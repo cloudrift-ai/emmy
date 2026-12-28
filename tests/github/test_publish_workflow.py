@@ -35,5 +35,5 @@ def test_the_wheel_smoke_test_is_one_action_both_gates_run():
     assert "import emmy.emmy_runtime" in script
     assert '"$BIN/emmy" recipe list --json' in script
     assert "repository_golden_paths" in script
-    package = yaml.safe_load(TESTS_WORKFLOW.read_text())["jobs"]["package"]
+    package = yaml.safe_load(TESTS_WORKFLOW.read_text())["jobs"]["pypi"]
     assert "./.github/actions/smoke-wheel" in [step.get("uses") for step in package["steps"]]

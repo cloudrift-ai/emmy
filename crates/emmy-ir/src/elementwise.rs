@@ -1,5 +1,5 @@
 //! What a statement knows of an elementwise operation: its name, whether its operands commute, its neutral element,
-//! the compute-unit cluster it belongs to, its value on literal operands, and, for a composite one, its definition
+//! its value on literal operands, and, for a composite one, its definition
 //! in primitive operations. The callable behind a name lives in Python (`ElementwiseImpl`); these properties are the
 //! one source, which that module reads back through the extension's tables.
 
@@ -43,8 +43,6 @@ pub struct OperationInfo {
     pub associative: bool,
     /// The reducer's neutral element; `seed` is what a kernel initializes with.
     pub neutral: Option<f64>,
-    /// The compute-unit cluster representative: the clustered identity collapses operations sharing a GPU unit.
-    pub cluster: Option<Operation>,
     /// The operation has an integer meaning: over whole operands alone it computes at their integer type (the dtype
     /// promotion rule). A true division and the float functions have none.
     pub integer: bool,
@@ -75,7 +73,6 @@ impl OperationInfo {
         commutative: false,
         associative: false,
         neutral: None,
-        cluster: None,
         integer: false,
         copies: false,
         rounds: false,
@@ -109,62 +106,60 @@ macro_rules! operations {
     };
 }
 
-use Operation as E;
-
 // A `_fast` operation is the approximate form of the operation it is named after: the same function by a faster
 // instruction with a documented error (`div.approx`, `rcp.approx`, `sqrt.approx`, `ex2.approx`, …). A kernel pass
 // picks one under a precision knob, so the kernel body names every approximate instruction it runs. A host computes
 // it as the exact operation, which is what `eval` says. There is no fast `rsqrt`: its only instruction is the
 // approximate one.
 operations! {
-    Add = "add" { commutative: true, associative: true, neutral: Some(0.0), cluster: Some(E::Multiply), integer: true, affine: Some(AffineRole::Sum), eval: Eval::Binary(|a, b| a + b), infix: Some(("+", 5)) },
-    Sum = "sum" { commutative: true, associative: true, neutral: Some(0.0), cluster: Some(E::Multiply) },
-    Subtract = "subtract" { cluster: Some(E::Multiply), integer: true, affine: Some(AffineRole::Difference), eval: Eval::Binary(|a, b| a - b), infix: Some(("-", 5)) },
-    Sub = "sub" { cluster: Some(E::Multiply) },
-    Negative = "negative" { cluster: Some(E::Multiply), integer: true, affine: Some(AffineRole::Negation), eval: Eval::Unary(|x| -x) },
-    Multiply = "multiply" { commutative: true, associative: true, neutral: Some(1.0), cluster: Some(E::Multiply), integer: true, affine: Some(AffineRole::Scale), eval: Eval::Binary(|a, b| a * b), infix: Some(("*", 6)) },
-    Prod = "prod" { commutative: true, associative: true, neutral: Some(1.0), cluster: Some(E::Multiply) },
-    Fma = "fma" { cluster: Some(E::Multiply) },
-    Square = "square" { integer: true, cluster: Some(E::Multiply), eval: Eval::Unary(|x| x * x), definition: Some("x * x") },
-    Abs = "abs" { integer: true, cluster: Some(E::Multiply), eval: Eval::Unary(f32::abs) },
+    Add = "add" { commutative: true, associative: true, neutral: Some(0.0), integer: true, affine: Some(AffineRole::Sum), eval: Eval::Binary(|a, b| a + b), infix: Some(("+", 5)) },
+    Sum = "sum" { commutative: true, associative: true, neutral: Some(0.0) },
+    Subtract = "subtract" { integer: true, affine: Some(AffineRole::Difference), eval: Eval::Binary(|a, b| a - b), infix: Some(("-", 5)) },
+    Sub = "sub" {},
+    Negative = "negative" { integer: true, affine: Some(AffineRole::Negation), eval: Eval::Unary(|x| -x) },
+    Multiply = "multiply" { commutative: true, associative: true, neutral: Some(1.0), integer: true, affine: Some(AffineRole::Scale), eval: Eval::Binary(|a, b| a * b), infix: Some(("*", 6)) },
+    Prod = "prod" { commutative: true, associative: true, neutral: Some(1.0) },
+    Fma = "fma" {},
+    Square = "square" { integer: true, eval: Eval::Unary(|x| x * x), definition: Some("x * x") },
+    Abs = "abs" { integer: true, eval: Eval::Unary(f32::abs) },
     Absolute = "absolute" { integer: true, eval: Eval::Unary(f32::abs) },
     Fabs = "fabs" { eval: Eval::Unary(f32::abs) },
-    Maximum = "maximum" { integer: true, commutative: true, associative: true, neutral: Some(f64::NEG_INFINITY), cluster: Some(E::Maximum), selecting: true, eval: Eval::Binary(|a, b| if a.is_nan() || b.is_nan() { f32::NAN } else { a.max(b) }) },
-    Minimum = "minimum" { integer: true, commutative: true, associative: true, neutral: Some(f64::INFINITY), cluster: Some(E::Maximum), selecting: true, eval: Eval::Binary(|a, b| if a.is_nan() || b.is_nan() { f32::NAN } else { a.min(b) }) },
-    Amax = "amax" { commutative: true, associative: true, neutral: Some(f64::NEG_INFINITY), cluster: Some(E::Maximum), selecting: true },
-    Fmax = "fmax" { cluster: Some(E::Maximum), eval: Eval::Binary(f32::max) },
-    Fmin = "fmin" { cluster: Some(E::Maximum), eval: Eval::Binary(f32::min) },
-    Sign = "sign" { cluster: Some(E::Maximum), eval: Eval::Unary(|x| if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 }) },
-    Divide = "divide" { cluster: Some(E::Divide), affine: Some(AffineRole::Quotient), eval: Eval::Binary(|a, b| a / b), infix: Some(("/", 6)) },
-    DivideRnF32 = "divide_rn_f32" { cluster: Some(E::Divide), eval: Eval::Binary(|a, b| a / b) },
-    DivideFast = "divide_fast" { cluster: Some(E::Divide), eval: Eval::Binary(|a, b| a / b) },
-    TrueDivide = "true_divide" { cluster: Some(E::Divide), eval: Eval::Binary(|a, b| a / b) },
-    FloorDivide = "floor_divide" { cluster: Some(E::Divide), integer: true, eval: Eval::Binary(|a, b| (a / b).floor()), infix: Some(("//", 6)) },
-    TruncDivide = "trunc_divide" { cluster: Some(E::Divide), integer: true, eval: Eval::Binary(|a, b| (a / b).trunc()) },
-    Remainder = "remainder" { cluster: Some(E::Divide), integer: true, eval: Eval::Binary(|a, b| a - (a / b).floor() * b), infix: Some(("%", 6)) },
-    Fmod = "fmod" { cluster: Some(E::Divide), integer: true, eval: Eval::Binary(|a, b| a % b) },
-    Mod = "mod" { cluster: Some(E::Divide), integer: true, eval: Eval::Binary(|a, b| a - (a / b).floor() * b) },
-    Reciprocal = "reciprocal" { cluster: Some(E::Divide), eval: Eval::Unary(|x| 1.0 / x), definition: Some("1.0 / x") },
-    ReciprocalFast = "reciprocal_fast" { cluster: Some(E::Divide), eval: Eval::Unary(|x| 1.0 / x) },
-    Sqrt = "sqrt" { cluster: Some(E::Exp), eval: Eval::Unary(f32::sqrt) },
-    SqrtFast = "sqrt_fast" { cluster: Some(E::Exp), eval: Eval::Unary(f32::sqrt) },
-    Rsqrt = "rsqrt" { cluster: Some(E::Exp), eval: Eval::Unary(|x| 1.0 / x.sqrt()) },
-    Exp = "exp" { cluster: Some(E::Exp), eval: Eval::Unary(f32::exp) },
-    ExpFast = "exp_fast" { cluster: Some(E::Exp), eval: Eval::Unary(f32::exp) },
+    Maximum = "maximum" { integer: true, commutative: true, associative: true, neutral: Some(f64::NEG_INFINITY), selecting: true, eval: Eval::Binary(|a, b| if a.is_nan() || b.is_nan() { f32::NAN } else { a.max(b) }) },
+    Minimum = "minimum" { integer: true, commutative: true, associative: true, neutral: Some(f64::INFINITY), selecting: true, eval: Eval::Binary(|a, b| if a.is_nan() || b.is_nan() { f32::NAN } else { a.min(b) }) },
+    Amax = "amax" { commutative: true, associative: true, neutral: Some(f64::NEG_INFINITY), selecting: true },
+    Fmax = "fmax" { eval: Eval::Binary(f32::max) },
+    Fmin = "fmin" { eval: Eval::Binary(f32::min) },
+    Sign = "sign" { eval: Eval::Unary(|x| if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 }) },
+    Divide = "divide" { affine: Some(AffineRole::Quotient), eval: Eval::Binary(|a, b| a / b), infix: Some(("/", 6)) },
+    DivideRnF32 = "divide_rn_f32" { eval: Eval::Binary(|a, b| a / b) },
+    DivideFast = "divide_fast" { eval: Eval::Binary(|a, b| a / b) },
+    TrueDivide = "true_divide" { eval: Eval::Binary(|a, b| a / b) },
+    FloorDivide = "floor_divide" { integer: true, eval: Eval::Binary(|a, b| (a / b).floor()), infix: Some(("//", 6)) },
+    TruncDivide = "trunc_divide" { integer: true, eval: Eval::Binary(|a, b| (a / b).trunc()) },
+    Remainder = "remainder" { integer: true, eval: Eval::Binary(|a, b| a - (a / b).floor() * b), infix: Some(("%", 6)) },
+    Fmod = "fmod" { integer: true, eval: Eval::Binary(|a, b| a % b) },
+    Mod = "mod" { integer: true, eval: Eval::Binary(|a, b| a - (a / b).floor() * b) },
+    Reciprocal = "reciprocal" { eval: Eval::Unary(|x| 1.0 / x), definition: Some("1.0 / x") },
+    ReciprocalFast = "reciprocal_fast" { eval: Eval::Unary(|x| 1.0 / x) },
+    Sqrt = "sqrt" { eval: Eval::Unary(f32::sqrt) },
+    SqrtFast = "sqrt_fast" { eval: Eval::Unary(f32::sqrt) },
+    Rsqrt = "rsqrt" { eval: Eval::Unary(|x| 1.0 / x.sqrt()) },
+    Exp = "exp" { eval: Eval::Unary(f32::exp) },
+    ExpFast = "exp_fast" { eval: Eval::Unary(f32::exp) },
     Exp2 = "exp2" { eval: Eval::Unary(f32::exp2) },
     Expm1 = "expm1" { eval: Eval::Unary(f32::exp_m1) },
-    Log = "log" { cluster: Some(E::Exp), eval: Eval::Unary(f32::ln) },
-    LogFast = "log_fast" { cluster: Some(E::Exp), eval: Eval::Unary(f32::ln) },
-    Log2 = "log2" { cluster: Some(E::Exp), eval: Eval::Unary(f32::log2) },
-    Log10 = "log10" { cluster: Some(E::Exp), eval: Eval::Unary(f32::log10) },
+    Log = "log" { eval: Eval::Unary(f32::ln) },
+    LogFast = "log_fast" { eval: Eval::Unary(f32::ln) },
+    Log2 = "log2" { eval: Eval::Unary(f32::log2) },
+    Log10 = "log10" { eval: Eval::Unary(f32::log10) },
     Log1p = "log1p" { eval: Eval::Unary(f32::ln_1p) },
-    Sin = "sin" { cluster: Some(E::Exp), eval: Eval::Unary(f32::sin) },
-    SinFast = "sin_fast" { cluster: Some(E::Exp), eval: Eval::Unary(f32::sin) },
-    Cos = "cos" { cluster: Some(E::Exp), eval: Eval::Unary(f32::cos) },
-    CosFast = "cos_fast" { cluster: Some(E::Exp), eval: Eval::Unary(f32::cos) },
-    Tan = "tan" { cluster: Some(E::Exp), eval: Eval::Unary(f32::tan) },
-    Tanh = "tanh" { cluster: Some(E::Exp), eval: Eval::Unary(f32::tanh) },
-    TanhFast = "tanh_fast" { cluster: Some(E::Exp), eval: Eval::Unary(f32::tanh) },
+    Sin = "sin" { eval: Eval::Unary(f32::sin) },
+    SinFast = "sin_fast" { eval: Eval::Unary(f32::sin) },
+    Cos = "cos" { eval: Eval::Unary(f32::cos) },
+    CosFast = "cos_fast" { eval: Eval::Unary(f32::cos) },
+    Tan = "tan" { eval: Eval::Unary(f32::tan) },
+    Tanh = "tanh" { eval: Eval::Unary(f32::tanh) },
+    TanhFast = "tanh_fast" { eval: Eval::Unary(f32::tanh) },
     Sinh = "sinh" { eval: Eval::Unary(f32::sinh) },
     Cosh = "cosh" { eval: Eval::Unary(f32::cosh) },
     Arctan = "arctan" { eval: Eval::Unary(f32::atan) },
@@ -175,20 +170,20 @@ operations! {
     Trunc = "trunc" { integer: true, rounds: true, eval: Eval::Unary(f32::trunc) },
     Rint = "rint" { integer: true, rounds: true, eval: Eval::Unary(libm::rintf) },
     Round = "round" { integer: true, rounds: true, eval: Eval::Unary(libm::rintf) },
-    Sigmoid = "sigmoid" { cluster: Some(E::Exp), eval: Eval::Unary(|x| 1.0 / (1.0 + (-x).exp())), definition: Some("1.0 / (1.0 + exp(-x))") },
-    SigmoidFast = "sigmoid_fast" { cluster: Some(E::Exp), eval: Eval::Unary(|x| 1.0 / (1.0 + (-x).exp())), definition: Some("reciprocal_fast(1.0 + exp_fast(-x))") },
-    Silu = "silu" { cluster: Some(E::Exp), eval: Eval::Unary(|x| x / (1.0 + (-x).exp())) },
+    Sigmoid = "sigmoid" { eval: Eval::Unary(|x| 1.0 / (1.0 + (-x).exp())), definition: Some("1.0 / (1.0 + exp(-x))") },
+    SigmoidFast = "sigmoid_fast" { eval: Eval::Unary(|x| 1.0 / (1.0 + (-x).exp())), definition: Some("reciprocal_fast(1.0 + exp_fast(-x))") },
+    Silu = "silu" { eval: Eval::Unary(|x| x / (1.0 + (-x).exp())) },
     // np.logaddexp(0, x) = max(0, x) + log1p(exp(-|x|))
-    Softplus = "softplus" { cluster: Some(E::Exp), eval: Eval::Unary(|x| x.max(0.0) + (-x.abs()).exp().ln_1p()) },
-    Erf = "erf" { cluster: Some(E::Exp), eval: Eval::Unary(libm::erff) },
-    Gelu = "gelu" { cluster: Some(E::Exp), eval: Eval::Unary(|x| 0.5 * x * (1.0 + libm::erff(x / 2f32.sqrt()))) },
-    GeluTanh = "gelu_tanh" { cluster: Some(E::Exp), eval: Eval::Unary(|x| 0.5 * x * (1.0 + ((2.0f32 / std::f32::consts::PI).sqrt() * (x + 0.044715 * x * x * x)).tanh())) },
-    Pow = "pow" { cluster: Some(E::Exp), eval: Eval::Binary(f32::powf) },
-    PowFast = "pow_fast" { cluster: Some(E::Exp), eval: Eval::Binary(f32::powf) },
-    Power = "power" { cluster: Some(E::Exp), eval: Eval::Binary(f32::powf) },
-    Relu = "relu" { cluster: Some(E::Exp), integer: true, eval: Eval::Unary(|x| x.max(0.0)), definition: Some("maximum(0, x)") },
+    Softplus = "softplus" { eval: Eval::Unary(|x| x.max(0.0) + (-x.abs()).exp().ln_1p()) },
+    Erf = "erf" { eval: Eval::Unary(libm::erff) },
+    Gelu = "gelu" { eval: Eval::Unary(|x| 0.5 * x * (1.0 + libm::erff(x / 2f32.sqrt()))) },
+    GeluTanh = "gelu_tanh" { eval: Eval::Unary(|x| 0.5 * x * (1.0 + ((2.0f32 / std::f32::consts::PI).sqrt() * (x + 0.044715 * x * x * x)).tanh())) },
+    Pow = "pow" { eval: Eval::Binary(f32::powf) },
+    PowFast = "pow_fast" { eval: Eval::Binary(f32::powf) },
+    Power = "power" { eval: Eval::Binary(f32::powf) },
+    Relu = "relu" { integer: true, eval: Eval::Unary(|x| x.max(0.0)), definition: Some("maximum(0, x)") },
     Where = "where" { integer: true, eval: Eval::Ternary(|c, a, b| if c != 0.0 { a } else { b }) },
-    Copy = "copy" { integer: true, cluster: Some(E::Copy), copies: true, eval: Eval::Unary(|x| x) },
+    Copy = "copy" { integer: true, copies: true, eval: Eval::Unary(|x| x) },
     Pad = "pad" { eval: Eval::Unary(|x| x) },
     Positive = "positive" { integer: true, eval: Eval::Unary(|x| x) },
     Bitcast = "bitcast" { eval: Eval::Unary(|x| x) },
@@ -380,14 +375,6 @@ impl ElementwiseOp {
     pub fn affine(&self) -> Option<AffineRole> {
         self.info().and_then(|info| info.affine)
     }
-
-    /// The op's compute-unit cluster representative; the op itself when no cluster lists it.
-    pub fn cluster_representative(&self) -> ElementwiseOp {
-        match self.info().and_then(|info| info.cluster) {
-            Some(representative) => ElementwiseOp::Known(representative),
-            None => self.clone(),
-        }
-    }
 }
 
 impl From<Operation> for ElementwiseOp {
@@ -550,11 +537,11 @@ mod tests {
         assert_eq!(
             composites,
             [
-                E::Square,
-                E::Reciprocal,
-                E::Sigmoid,
-                E::SigmoidFast,
-                E::Relu
+                Operation::Square,
+                Operation::Reciprocal,
+                Operation::Sigmoid,
+                Operation::SigmoidFast,
+                Operation::Relu
             ]
         );
         for op in composites {
@@ -573,9 +560,12 @@ mod tests {
                 );
             }
         }
-        assert_eq!(E::Exp.definition(&Expression::var("v")).unwrap(), None);
         assert_eq!(
-            E::Sigmoid
+            Operation::Exp.definition(&Expression::var("v")).unwrap(),
+            None
+        );
+        assert_eq!(
+            Operation::Sigmoid
                 .definition(&Expression::var("v"))
                 .unwrap()
                 .unwrap()

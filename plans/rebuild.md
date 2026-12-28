@@ -20,16 +20,23 @@ others in the golden, not of kernels told for good. No compile calls the fingerp
 | Of the 1,642 stored kernels of the RTX 5090 golden | |
 | --- | ---: |
 | Read over every cell | 174 |
-| Read by kept cells alone | 798 |
-| Read in all | 972 |
+| Read by kept cells alone | 919 |
+| Read in all | 1,093 |
 
-Counted before the sample was held to what is argued: 1,316; with the refusals alone, before a range was cut at
-its tests: 817. What the sample still refuses by name: 251 kernels load one buffer at a trip more than three
-times; 73 use a trip as a number in a value or a test; 21 sum two loads of one buffer inside a sum; 13 are cut
-into more than 64 stretches; 10 test what a test cuts; 9 test a trip against another loop; 14 are too long on
-their kept cells too. On the 155 read both ways the short and the full key give the same 155 groups. A run of the
-kept cells of a too long kernel: median under 0.01 s, 95th percentile 4 s, worst 34 s; its key: 95th percentile
-21 s, worst 109 s.
+The same count stood at 1,316 before the sample was held to what the proofs' sessions found by running it, at 817
+with the refusals alone, and at 972 with a range cut at its tests. What the sample still refuses by name: 96
+kernels load one buffer at a trip more than three times by different steps; 88 use a trip as a number in a value
+or a test; 26 are cut into more than 64 stretches; 24 test what a test cuts; 9 test a trip against another loop;
+23 are too long on their kept cells too. On the 156 read both ways the short and the full key give the same 156
+groups. A run of the kept cells of a too long kernel: median 0.01 s, 95th percentile 3 s, worst 39 s; its key:
+95th percentile 23 s, worst 135 s, and seven kernels do not answer in 150 s.
+
+**The proofs' pairs are replayed by a crate test** (`crates/emmy-ir/tests/proofs.rs`, on the files Lean writes
+under `proofs/`, which the merge of `main` brought in). No pair of two kernels has one key: the choices 9 of 9,
+the stretches 22 of 22, "one or two" 15 of 15 with one refused. Of 13 spellings of one kernel there, 8 are found
+as one, 4 get two keys and 1 is refused. Three pairs are left out with the reason in the test: they are two
+kernels only by an operation at f64, and Loop IR computes a float operation at f32 unless every operand is f16
+(`dtype::promote`), so here they are one kernel. Put to the proofs session.
 
 Two groups share a key and both are right joins: one f16 matmul over differently named sizes (24, 962, 1615), and
 one f16 linear written two ways (748, 1614). The three rotary kernels that were joined wrongly are refused.
@@ -60,8 +67,19 @@ comments that described the old design are rewritten.
 
 **Kept though listed, with the reason:** the dependency sort and the names apart, which a live test of the replay
 reads; the stub of the one spelling of expressions, whose red test waits for the pass over the table of ops; the
-`rounds` column of the table of ops, which that pass is to read; the table of compute-unit clusters with
-`cluster_representative`, which `plans/clean-slate.md` keeps for a clustered fingerprint (it has no caller).
+`rounds` column of the table of ops (the session that listed it says the proofs' table has no such column, so
+this one is open).
+
+**The table of compute-unit clusters is cut** too. The owner, relayed by that session, to "does the table stay
+for a clustered fingerprint, or go?": "It goes". Gone with it: `cluster_representative` in the crate and in
+Python, the `OP_CLUSTERS` export and the test of the table.
+
+**Asked for next, not started** (the owner, relayed by the proofs session: "Send this information to Solver Fixes
+session. Let it clean it up"): one requirement on a body as fusion's join gives it, that every load stands behind
+the store of its cell, checked once where the body is made and refused by name; and with it gone from the writer:
+the turning of a loop with its three conditions, the reading of a cell on a cycle with the error for a longer
+one, and a loop of one trip written as that trip unless something behind the writer needs it. To count first:
+how many bodies the join emits, over the goldens' programs and the suite, that fail the requirement.
 
 **Waiting, not part of this cleanup:** the old value numbering, about 2,150 lines, goes with the walk (the owner,
 relayed: "Yes, lambdas are told by a fingerprint too", and "Wait for the walk"); the two lists of texts with
@@ -979,8 +997,25 @@ two loops, are one kernel. A range cut into more than 64 stretches is refused, a
 trip and another loop that takes kept trips; a loop around that runs every trip is one number at a time, and its
 test cuts the inner range afresh at each trip.
 
-Not built of that note: a mark for each summand of a fold (a sum of two loads of one buffer inside a sum is
-refused instead); the net of two more trips inside a long stretch; a test inside a subroutine called at the trip.
+**Then three more wrong joins, each found by the proofs' sessions on this code and mended with its kernels as
+tests first.**
+
+- *Dead buffers were decided from one run* (`hash/sizes-first.md`), older than the kept cells: a buffer that only
+  another run reads, behind a test of a size or of a loaded whole number, had the label of every other such
+  buffer. The buffers are taken from the body, one is dead only if marking it moves no run, and tied buffers are
+  compared by the whole fingerprint. A labelling of a size that is refused is a label of its own.
+- *A name nothing binds that is read as a value* was taken for a size, a number of one or more in every run, so
+  a choice by it never took its other side. It is a size only where an index, an argument of a call, or an end or
+  the extent of a loop reads it; read as a value alone it is refused by name.
+- *The trips of a sum have no order* (`corners/stretches.md`, last section; #1832 on `main`), so one trip of a
+  kernel stood in for another trip of another: the sum of `X[a] * X[111 - a]` against that of
+  `X[10a] * X[111 - 10a]`. Each kept trip is now folded alone and told with its place in its stretch, counted from
+  the first trip and from the last, so a loop and the same loop turned keep one key. Loads are counted at every
+  call of a subroutine, and those of an inner loop as often as it runs them. More than three loads of one buffer
+  are refused only where they move by different steps; the refusal of a sum in a sum is gone.
+
+Not built of the notes: the net of two more trips inside a long stretch; a test inside a subroutine called at the
+trip; trying one order of sizes that are alike, to make a key of many tied sizes cheap.
 
 ### A named size, built
 

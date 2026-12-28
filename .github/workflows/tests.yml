@@ -9,8 +9,58 @@ concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
+  # What the pull request changes decides which jobs below run. No test reads the proofs or the plans, so a change to
+  # those alone runs the proofs job or nothing. A skipped job passes a required check; a workflow that a path filter
+  # skips never reports one.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+      rust: ${{ steps.diff.outputs.rust }}
+      proofs: ${{ steps.diff.outputs.proofs }}
+    steps:
+      # The merge commit and its parents: the first parent is the base branch.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      # A diff that cannot be read counts as a change. The Rust checks read the crates and the case files their tests
+      # replay. A change to those runs the other jobs too: the Python package holds the crates compiled.
+      - name: Look for what changed
+        id: diff
+        run: |
+          git diff --quiet HEAD^1 HEAD -- . ':!proofs' ':!plans' \
+            || echo "code=true" >> "$GITHUB_OUTPUT"
+          git diff --quiet HEAD^1 HEAD -- crates Cargo.toml Cargo.lock clippy.toml \
+            tests/compiler/forms tests/compiler/numbering .github/workflows/tests.yml \
+            || echo "rust=true" >> "$GITHUB_OUTPUT"
+          git diff --quiet HEAD^1 HEAD -- proofs Makefile .github/workflows/tests.yml \
+            || echo "proofs=true" >> "$GITHUB_OUTPUT"
+
+  # `make proofs` fails on a `sorry` and on a new axiom under a theorem.
+  proofs:
+    needs: changes
+    if: needs.changes.outputs.proofs == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install elan
+        run: |
+          curl -sSfL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build the proofs
+        run: make proofs
+
   native:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,19 +71,25 @@ jobs:
           cargo test --workspace --locked
 
   lint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: ./.github/actions/setup-emmy
+      # Ruff alone: it reads the sources and needs neither the dependencies nor the Rust extensions.
+      - name: Install Ruff
+        run: pipx install ruff
 
       - name: Ruff check
-        run: ./venv/bin/ruff check
+        run: ruff check
 
       - name: Ruff format check
-        run: ./venv/bin/ruff format --check
+        run: ruff format --check
 
   test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on:
       group: ubuntu-runners
     # The outer job includes dependency and cache setup; the test step below owns the stricter
@@ -72,8 +128,10 @@ jobs:
           "$CUDA_HOME/bin/ptxas" --version
           make test
 
-  package:
-    name: PyPI package dry run
+  # The PyPI package, built as a release builds it and not published.
+  pypi:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # The wheel's platform tag follows the runner's glibc: auditwheel repairs to the newest manylinux policy it
     # knows, and ubuntu-latest (26.04) links symbols past it.
     runs-on: ubuntu-24.04

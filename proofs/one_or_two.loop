@@ -1,0 +1,398 @@
+# Pairs of kernels: `same` is one kernel in another spelling and has one key, `apart` is another kernel and has another.
+# Lean writes this file and never a person: see proofs/NormalForm/Core/OneOrTwo.lean.
+
+# An index that is text. Computed in Lean.
+# kernel
+for a0 in 0..N:
+  f32 v1 = load X[N - 1 - a0]
+  O[a0] = v1
+# same
+for a0 in 0..N:
+  f32 v1 = load X[a0]
+  O[N - 1 - a0] = v1
+
+# A clamp that starts near the end of the loop. Computed in Lean.
+# kernel
+for a0 in 0..N:
+  f32 v1 = load X[minimum(a0, N - 3)]
+  O[a0] = v1
+# apart
+for a0 in 0..N:
+  f32 v1 = load X[a0]
+  O[a0] = v1
+
+# Small sizes alone. Computed in Lean.
+# kernel
+for a0 in 0..N:
+  f32 v1 = load X[minimum(a0, 5)]
+  O[a0] = v1
+# apart
+for a0 in 0..N:
+  f32 v1 = load X[a0]
+  O[a0] = v1
+
+# Large sizes alone. Computed in Lean.
+# kernel
+for a1 in 0..minimum(N, 3):
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+# apart
+for a1 in 0..3:
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+
+# Multiples of 4 alone. Computed in Lean.
+# kernel
+for a1 in 0..4 * (N // 4):
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+# apart
+for a1 in 0..N:
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+
+# Primes alone: all of them are odd. Computed in Lean.
+# kernel
+for a1 in 0..N % 2 + 1:
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+# apart
+for a1 in 0..2:
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+
+# Primes alone: all of them are odd. Computed in Lean.
+# kernel
+for a1 in 0..2 * ((N + 1) // 2):
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+# apart
+for a1 in 0..N + 1:
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+
+# One order of the two sizes in all runs. Computed in Lean.
+# kernel
+for a1 in 0..minimum(M, N):
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+# apart
+for a1 in 0..M:
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+
+# A number that a size gets by its name, or by a buffer alone. Computed in Lean.
+# kernel
+for a1 in 0..N:
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+for a4 in 0..M:
+  f32 v5 = load X[0]
+  v3 <- add(v3, v5) over a4
+f32 w = v0 + exp(v3)
+O[0] = w
+# same
+for a1 in 0..M:
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+for a4 in 0..N:
+  f32 v5 = load X[0]
+  v3 <- add(v3, v5) over a4
+f32 w = v0 + exp(v3)
+O[0] = w
+
+# A quotient as a fresh value. Computed in Lean.
+# kernel
+i32 i = load I[0]
+f32 v0 = load X[i % 1, i // 1]
+O[0] = v0
+# same
+i32 i = load I[0]
+f32 v0 = load X[0, i]
+O[0] = v0
+
+# A quotient that belongs to its divisor. Computed in Lean.
+# kernel
+i32 i = load I[0]
+f32 v0 = load X[i // 4 // 8]
+O[0] = v0
+# same
+i32 i = load I[0]
+f32 v0 = load X[i // 32]
+O[0] = v0
+
+# Float tests answered with numbers. Computed in Lean, for a model that stands beside this text.
+# kernel
+f32 x = load X[0]
+f32 y = load Y[0]
+f32 z = load Z[0]
+f32 c = load C[0]
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = x * (y + z) < c ? a : b
+O[0] = v
+# apart
+f32 x = load X[0]
+f32 y = load Y[0]
+f32 z = load Z[0]
+f32 c = load C[0]
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = x * y + x * z < c ? a : b
+O[0] = v
+
+# A float test turned around: a NaN fails both. Computed in Lean, for a model that stands beside this text.
+# kernel
+f32 x = load X[0]
+f32 y = load Y[0]
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = x < y ? a : b
+O[0] = v
+# apart
+f32 x = load X[0]
+f32 y = load Y[0]
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = y <= x ? b : a
+O[0] = v
+
+# Too few runs, or numbers from too far. Computed in Lean, for a model that stands beside this text.
+# kernel
+i32 x = load X[0]
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = x == 3 ? a : b
+O[0] = v
+# apart
+f32 b = load B[0]
+O[0] = b
+
+# A cell that is not stored counted as 0. Computed in Lean, for a model that stands beside this text.
+# kernel
+i32 x = load X[0]
+if 0 < x:
+  f32 a = load A[0]
+  O[0] = a
+# apart
+i32 x = load X[0]
+f32 a = load A[0]
+f32 v = 0 < x ? a : 0.0
+O[0] = v
+
+# A sum of bytes that does not wrap. Computed in Lean, for a model that stands beside this text.
+# kernel
+u8 i = load I[0]
+u8 j = load J[0]
+u8 s = i + j
+f32 v = load X[s // 2]
+O[0] = v
+# apart
+u8 i = load I[0]
+u8 j = load J[0]
+i32 s = i + j
+f32 v = load X[s // 2]
+O[0] = v
+
+# No table of what a value came from. Proved in Lean.
+# kernel
+f16 x = load X[0]
+f32 v0 = copy(x)
+f16 v1 = copy(v0)
+O[0] = v1
+# same
+f16 x = load X[0]
+O[0] = x
+
+# A mark that the operation sets. Proved in Lean.
+# kernel
+f16 x = load X[0]
+f16 y = load Y[0]
+f32 v0 = copy(x)
+f32 v1 = copy(y)
+f32 v2 = v0 + v1
+f32 v3 = copy(y)
+f32 v4 = -v3
+f32 v5 = v2 + v4
+f16 v6 = copy(v5)
+O[0] = v6
+# same
+f16 x = load X[0]
+f16 y = load Y[0]
+O[0] = x
+
+# A rounding that is dropped. Proved in Lean for a pair of this shape, with a wide and a narrow type.
+# kernel
+f32 x = load X[0]
+f16 v0 = copy(x)
+f32 v1 = copy(v0)
+O[0] = v1
+# apart
+f32 x = load X[0]
+O[0] = x
+
+# An operation without its type. Proved in Lean for a pair of this shape, with a wide and a narrow type.
+# kernel
+f16 x = load X[0]
+f16 y = load Y[0]
+f16 v0 = x + y
+f32 v1 = copy(v0)
+O[0] = v1
+# apart
+f16 x = load X[0]
+f16 y = load Y[0]
+f32 v0 = copy(x)
+f32 v1 = copy(y)
+f32 v2 = v0 + v1
+O[0] = v2
+
+# An operation without its type. Proved in Lean for a pair of this shape, with a wide and a narrow type.
+# kernel
+f32 x = load X[0]
+f32 y = load Y[0]
+f32 v0 = x + y
+f64 v1 = copy(v0)
+O[0] = v1
+# apart
+f32 x = load X[0]
+f32 y = load Y[0]
+f64 v0 = copy(x)
+f64 v1 = copy(y)
+f64 v2 = v0 + v1
+O[0] = v2
+
+# An f32 that rounds nothing in a conversion. Proved in Lean for a pair of this shape, with a wide and a narrow type.
+# kernel
+f64 x = load X[0]
+f32 v0 = copy(x)
+f64 v1 = copy(v0)
+O[0] = v1
+# apart
+f64 x = load X[0]
+O[0] = x
+
+# A table of types that is too kind, or a run on small numbers. Proved in Lean for a pair of this shape, with a wide and a narrow type.
+# kernel
+i32 x = load X[0]
+f32 v0 = copy(x)
+i32 v1 = copy(v0)
+O[0] = v1
+# apart
+i32 x = load X[0]
+O[0] = x
+
+# The same at i16, which f32 has. Proved in Lean.
+# kernel
+i16 x = load X[0]
+f32 v0 = copy(x)
+i16 v1 = copy(v0)
+O[0] = v1
+# same
+i16 x = load X[0]
+O[0] = x
+
+# A rounding behind each factor. Proved in Lean.
+# kernel
+f16 x = load X[0]
+f16 y = load Y[0]
+f16 z = load Z[0]
+f16 v0 = x * y
+f16 v1 = v0 * z
+O[0] = v1
+# same
+f16 x = load X[0]
+f16 y = load Y[0]
+f16 z = load Z[0]
+f16 v0 = y * z
+f16 v1 = x * v0
+O[0] = v1
+
+# A minus or a maximum that is rounded. Proved in Lean.
+# kernel
+f16 x = load X[0]
+f16 y = load Y[0]
+f32 v0 = copy(x)
+f32 v1 = copy(y)
+f32 v2 = -v1
+f32 v3 = maximum(v0, v2)
+f16 v4 = copy(v3)
+O[0] = v4
+# same
+f16 x = load X[0]
+f16 y = load Y[0]
+f16 v0 = -y
+f16 v1 = maximum(x, v0)
+O[0] = v1
+
+# Two roundings made one. Stated. Lean does not check it.
+# kernel
+f64 x = load X[0]
+f32 v0 = copy(x)
+f16 v1 = copy(v0)
+O[0] = v1
+# apart
+f64 x = load X[0]
+f16 v0 = copy(x)
+O[0] = v0
+
+# Literals that are rounded. Proved in Lean.
+# kernel
+f32 x = load X[0]
+f32 v0 = x + 1.000000059604644775390625
+f32 v1 = v0 + 0.000000059604644775390625
+O[0] = v1
+# same
+f32 x = load X[0]
+f32 v0 = x + 1.00000011920928955078125
+O[0] = v0
+
+# Only the cells on a cycle read in the written order. Computed in Lean.
+# kernel
+f32 v0 = load A[0]
+E[0] = v0
+f32 v1 = load C[0]
+f32 v2 = load X[0]
+f32 v3 = v1 + v2
+A[0] = v3
+f32 v4 = load A[0]
+f32 w = 2.0 * v4
+C[0] = w
+# same
+f32 v0 = load A[0]
+E[0] = v0
+f32 v1 = load C[0]
+f32 v2 = load X[0]
+f32 v3 = v1 + v2
+A[0] = v3
+f32 w = 2.0 * v3
+C[0] = w
+
+# The label of a buffer from the text around its loads. Computed in Lean.
+# kernel
+f32 v0 = load X[0]
+f32 w = v0 + 2.0 * v0
+O[0] = w
+# same
+f32 v0 = load X[0]
+f32 w = 3.0 * v0
+O[0] = w
+
+# The label of a buffer from a derivative. Computed in Lean.
+# kernel
+f32 v0 = load X[0]
+f32 w = maximum(maximum(v0, v0), v0)
+O[0] = w
+# same
+f32 v0 = load X[0]
+f32 w = maximum(v0, maximum(v0, v0))
+O[0] = w

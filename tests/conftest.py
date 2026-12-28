@@ -219,9 +219,10 @@ RECIPES_DIR = os.path.join(PROJECT_ROOT, "recipes")
 # worker that runs low asks for the next. It orders its queue by unit size, so the
 # groups go out first; the tests without a group follow in the order this hook
 # leaves them. Ordered longest first, a long test starts early instead of running
-# alone at the end while the other workers idle. Nothing here adds a group: xdist
-# joins every group name on a test into one, so a second group would move the test
-# out of the group its module gave it.
+# alone at the end while the other workers idle. A group of one test gets neither: it
+# is no bigger than a test without a group and has no recorded cost, so it goes last.
+# Nothing here adds a group: xdist joins every group name on a test into one, so a
+# second group would move the test out of the group its module gave it.
 #
 # A test's cost is its recorded call time: ``tests/durations_cpu.json``, checked in
 # because CI starts every job with an empty pytest cache, with the box's own cache

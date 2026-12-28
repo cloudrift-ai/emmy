@@ -42,7 +42,7 @@ from collections.abc import Collection
 from dataclasses import replace
 
 from emmy.compiler.dim import Dim
-from emmy.compiler.dtype import BF16, F16, F32
+from emmy.compiler.dtype import BF16, BOOL, F16, F32, INTEGER_NAMES
 from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.address import clamp_to, gmem_axis_step
 from emmy.compiler.ir.axis import Axis, Window
@@ -135,9 +135,8 @@ def atomic_finalize(node: Fold, tail, outputs) -> str | None:
       CTA's contribution.
 
     Storage is asked BEFORE the projection: a narrowing store spells its rounding as a conversion
-    in that same epilogue (``loop/lowering/090_spell_store_rounding``), which no linear-homogeneous
-    reading admits — so both refuse a low-precision output and the storage reason is the one that
-    names why.
+    in that same epilogue (``loop/lowering/090_spell_store_rounding``). A conversion to a narrower
+    float reads as linear there, so storage alone refuses a low-precision output.
 
     ``tail`` differs between the two askers: the OFFER passes the kernel's whole projection tail,
     the realization the MIMO-selected region's. The offer's read is the superset, so the only
@@ -344,7 +343,7 @@ def _step_maps(step: Body, state: str, mixed: int | None, column, stores) -> tup
         linear = {read.name for read in reads}
         for stmt in loop.body:
             if isinstance(stmt, Assign):
-                kind = _homogeneity(stmt.value, linear)
+                kind = _homogeneity(stmt, linear)
                 if kind is None:
                     return False
                 if kind == "linear":
@@ -1242,17 +1241,22 @@ def projection_distributes(body, states: tuple[str, ...]) -> bool:
     partition before the ``atomicAdd`` equals applying it once after the cross-CTA sum
     (``Σ c·xₛ = c·(Σ xₛ)``). A bare state write (``proj = id``) trivially distributes; a constant
     *scale* — ``mean``'s ``/N`` — does; an additive offset (a fused bias), a nonlinear unary
-    (``relu`` / ``reciprocal`` of the *state*), or a product of two state-derived values do NOT.
+    (``relu`` / ``reciprocal`` of the *state*), a product of two state-derived values, or a
+    conversion to a whole number do NOT.
 
     Conservative forward dataflow: ``linear`` is the set of SSA names that are a
     linear-homogeneous function of the state. Multiplication by or division by a state-independent
     operand grows this set; division requires the state in the numerator. Any other op that consumes a
-    ``linear`` value — or any projection stmt we can't reason about — refuses. The final ``Write``
-    must store only ``linear`` values."""
+    ``linear`` value — or any projection stmt we can't reason about, a loop among them — refuses.
+    Every ``Write`` must store only ``linear`` values, and there must be one."""
     linear = set(states)
+    stores = False
     for s in body:
         if isinstance(s, Write):
-            return all(v in linear for v in s.values)
+            if not linear.issuperset(s.values):
+                return False
+            stores = True
+            continue
         if isinstance(s, Load):
             continue  # reads memory (the count / a per-output operand) — state-independent
         if isinstance(s, Let):
@@ -1261,19 +1265,24 @@ def projection_distributes(body, states: tuple[str, ...]) -> bool:
             continue  # a literal or coordinate expression independent of the carried state
         if not isinstance(s, Assign):
             return False  # an unfamiliar projection stmt — can't prove distributivity
-        kind = _homogeneity(s.value, linear)
+        kind = _homogeneity(s, linear)
         if kind == "constant":
             continue  # state-independent — a constant w.r.t. the split
         if kind is None:
             return False  # offset / inverse / nonlinear of a state value breaks distributivity
         linear.add(s.name)
-    return False  # no Write reached
+    return stores
 
 
 def _homogeneity(value, linear: set[str]) -> str | None:
     """How ``value`` depends on the carried state: ``"linear"`` for a linear-homogeneous function of the ``linear``
     names (a sum of them, one scaled or divided by a constant), ``"constant"`` for none of them, ``None`` for anything
-    else (an offset beside a state term, a product of two state values, a nonlinear unary of one)."""
+    else (an offset beside a state term, a product of two state values, a nonlinear unary of one, a state value an
+    assignment converts to a whole number: a whole number of a sum is no sum of whole numbers)."""
+    if isinstance(value, Assign):
+        kind = _homogeneity(value.value, linear)
+        whole = value.dtype is not None and (value.dtype == BOOL or value.dtype.name in INTEGER_NAMES)
+        return None if whole and kind == "linear" else kind
     if isinstance(value, Var):
         return "linear" if value.name in linear else "constant"
     if isinstance(value, Literal):

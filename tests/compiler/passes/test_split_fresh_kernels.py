@@ -643,3 +643,37 @@ def test_projection_distributes_with_a_state_independent_binding(count, expected
 
     body = list(parse_body(f"let f32 count = {count}\nscaled = divide(state, count)\nout[] = scaled"))
     assert projection_distributes(body, ("state",)) is expected
+
+
+@pytest.mark.parametrize("dtype,expected", [("f32", True), ("i32", False), ("i64", False), ("bool", False)])
+def test_a_projection_to_a_whole_number_does_not_distribute(dtype, expected):
+    """The parts of ``x.sum(-1).int()``, each cut to a whole number, do not add up to the sum cut to one."""
+    from emmy.compiler.pipeline.passes.tile._split import projection_distributes
+
+    body = list(parse_body(f"{dtype} whole = state\nf32 back = whole\nout[] = back"))
+    assert projection_distributes(body, ("state",)) is expected
+
+
+@pytest.mark.parametrize(
+    "beside,expected",
+    [
+        ("scaled = multiply(state, count)\nother[] = scaled", True),
+        ("root = sqrt(state)\nother[] = root", False),
+        ("other[] = count", False),
+        ("for i in 0..4:\n  other[i] = state", False),
+    ],
+)
+def test_every_store_of_a_projection_has_to_distribute(beside, expected):
+    from emmy.compiler.pipeline.passes.tile._split import projection_distributes
+
+    body = list(parse_body(f"out[] = state\n{beside}"))
+    assert projection_distributes(body, ("state",)) is expected
+
+
+def test_a_pinned_atomic_split_of_a_sum_stored_whole_is_refused() -> None:
+    from emmy.commands.trace import graph_from_code
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+
+    graph = graph_from_code("torch.randn(4, 1024).sum(-1).int()")[0]
+    with pinned_knobs({"PLACE": "fuse", "REDUCE": "g2a"}), pytest.raises(ValueError, match="must distribute over the add"):
+        compile_with_kernels(graph, ctx=_CTX)
