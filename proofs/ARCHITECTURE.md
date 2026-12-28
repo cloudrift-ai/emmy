@@ -978,7 +978,8 @@ have one key.
 
 **The pairs are a file,** [`stretches.json`](stretches.json), as bodies of the compiler. Lean writes it, and the build
 fails where the two differ (`Core/OpsFile`). It has 41 pairs, and Lean computes all of them: what a pair is from every trip,
-and its keys by the method.
+and its keys by the method. The build also reads each text back, and fails where that is not the kernel Lean computed from
+(`Core/StretchesRead`).
 
 - `two_keys`: 15 pairs of two kernels.
 - `two_keys_or_refused`: 18 pairs of two kernels. The method refuses a loop in eight of them. It tells the other ten apart by
@@ -2761,6 +2762,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/AnyOrder` | A body that runs in the order written, and its table | The same file |
 | `Core/RightSteps` | A body that is reached by right steps computes the table of the kernel | The same file |
 | `Core/StretchesJson` | The trips kept of a loop with tests, on pairs of kernels, and those pairs as a file | Examples only |
+| `Core/StretchesRead` | The text of each pair read back as its kernel | Examples only |
 | `Core/Corners`, `Core/HashCorners`, `Core/HashCornersExamples` | The corners of a set of cells, a fingerprint on them, and kernels with one | The same files |
 | `Core/HashNests`, `Core/HashNestsExamples` | A fingerprint of a few cells of a store and a few trips of a sum, and kernels with one | `Core/HashNests` |
 | `Core/HashTests`, `Core/HashTestsExamples` | Runs of kernels with tests on loaded values, and an index as a line in a named size | `Core/HashTests` |

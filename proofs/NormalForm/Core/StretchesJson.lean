@@ -17,6 +17,7 @@ open Hash Ops.File
 /-- A whole number, from the trip `a` of a loop and the trip `b` of a loop inside it. -/
 inductive Num
   | a | b | lit (z : ℤ) | add (x y : Num) | sub (x y : Num) | mul (x y : Num) | min (x y : Num) | max (x y : Num) | over (x : Num) (k : ℕ) | rest (x : Num) (k : ℕ)
+deriving DecidableEq
 instance (n : ℕ) : OfNat Num n := ⟨.lit n⟩
 instance : Add Num := ⟨.add⟩
 instance : Sub Num := ⟨.sub⟩
@@ -24,12 +25,15 @@ instance : Mul Num := ⟨.mul⟩
 /-- What a trip computes. A test is `x < y`, or `x == y`. A `call` is `X[place]`, written as a call of a subroutine that loads it. -/
 inductive Body
   | load (buffer : ℕ) (place : List Num) | call (place : Num) | number (x : Num) | lit (q : ℚ) | add (x y : Body) | mul (x y : Body) | choose (equal : Bool) (x y : Num) (yes no : Body)
+deriving DecidableEq
 instance : Add Body := ⟨.add⟩
 instance : Mul Body := ⟨.mul⟩
 /-- Loops one after the other, each with a loop of `inner` trips in it where that is not 1, which starts at `low`. All add to one cell, or each
 trip stores at `out`. -/
 structure Loop where (start stop : ℤ) (body : Body) (inner : ℕ := 1) (low : Num := 0)
+deriving DecidableEq
 structure Written where (loops : List Loop) (out : List Num := [])
+deriving DecidableEq
 
 abbrev Trip := ℤ × ℤ
 def Num.at (t : Trip) : Num → ℤ
@@ -358,8 +362,9 @@ def Written.code (K : Written) : String :=
     let a := ["a", "c"].getD k "?"
     let (s, v) := l.body.code a 0
     let b := l.inner ≠ 1
+    let low := (l.low.said a).1
     let pad := if b then "    " else "  "
-    [s!"for {a} in {l.start}..{l.stop}" ++ (if k = 0 then ":" else " seed=false:")] ++ (if b then [s!"  for b in 0..{l.inner}:"] else []) ++ s.map (pad ++ ·) ++
+    [s!"for {a} in {l.start}..{l.stop}" ++ (if k = 0 then ":" else " seed=false:")] ++ (if b then [s!"  for b in {low}..{if low = "0" then "" else low ++ " + "}{l.inner}:"] else []) ++ s.map (pad ++ ·) ++
       if !K.out.isEmpty then [pad ++ cell a "O" K.out ++ " = " ++ v.1]
       else if b then [s!"    t <- add(t, {v.1}) over b", s!"  s <- add(s, t) over {a}"] else [s!"  s <- add(s, {v.1}) over {a}"]
   let sub := if K.loops.any (·.body.calls) then ["sub g(i in 0..1000) -> x:", "  x = load X[i]"] else []
