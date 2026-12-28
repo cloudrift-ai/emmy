@@ -406,6 +406,12 @@ The owner may undo any of the last two kinds. A choice that one entry replaced s
   and `exp(x) / sum(exp(x))` would be one by such a law, and floats keep them apart.
 - **A minimum is a maximum through a minus.** *(the owner)* Asked so, the owner said "Yes". So `min(x, y)` and
   `-max(-x, -y)` are one value, and either may be written.
+- **`fmax` is `maximum` and `fmin` is `minimum`, as the card computes them.** *(the owner)* "Make fmax and fmin second names
+  of maximum and minimum", and asked again beside an earlier "Keep them apart": "Make them one". It rests on this: the code
+  generator emits one instruction for both, so they are one operation as computed. Where one operand is a NaN that
+  instruction gives the other one, and a NaN only where both are. On whether the compiler's own value of a `maximum` has to
+  do the same: "Follow the card". *No proof checks that:* what the compiler folds for `maximum` and for `fmax` has to agree
+  with each other and with the card at a NaN.
 - **A spelled infinity is settled in each run,** *(the owner)* by an exact number beside each hash. "Yes, send it to the
   Lean session". It asks that a loaded value is finite.
 - **A maximum over a loop starts from the lowest finite number of its type.** *(the owner)* "Should we use float max
@@ -1886,10 +1892,11 @@ things of the numbers: a literal has its own, and a product has the product. Wit
 | --- | --- |
 | `x + -inf` is `-inf`, in every run | Yes |
 | `exp(-inf)` is 0 | Yes, from a table for the functions at an infinity. So is `rsqrt(inf)` |
-| `max(-inf, x)` is `x`, for every `x`, and `min(inf, x)` is `x` | Yes |
+| `max(-inf, x)` is `x`, and `min(inf, x)` is `x` | Yes. Where `x` is no number it is false: the card gives the infinity |
+| `max(inf, x)` is `inf`, and `min(-inf, x)` is `-inf`, for every `x` | Yes |
 | `x * -inf` is `-inf`, `inf` or no number, by the sign of `x` in the run | Yes. It is a literal in each run, so the kernel needs runs with a number above, at and below 0 |
 | `0.0 * m` is 0 where `m` is finite, and no number where it is infinite | Yes. So the law `0 * x = 0` asks for an `x` without an infinity in it, and so does `p * x + q * x = (p + q) * x` |
-| `-inf + inf` and `0 * inf` are one constant that takes in everything | Yes, also in a maximum. The card's `max` returns the other operand there |
+| `-inf + inf` and `0 * inf` are one constant that takes in every sum and product | Yes. A maximum gives the other operand, as the card does |
 
 - **The theorem** is for kernels that the laws call equal, in every run. "Two kernels that compute one function" would
   be too much: `x * (y + z)` and `x * y + x * z` are one function, and are kept apart on purpose.
@@ -1907,7 +1914,7 @@ things of the numbers: a literal has its own, and a product has the product. Wit
   folded one a finite one. `X[i] + M[i]` and `max(X[i], M[i])` stay right.
 
 **The walk has no runs,** and compares bodies as they are written. These can be folded for real, with no run: a sum with
-one sign of infinity whose other operands have no infinity in them, a maximum with an infinity (with `inf`, only beside
+one sign of infinity whose other operands have no infinity in them, a maximum with an infinity (with `-inf`, only beside
 such operands), an infinity times a literal that is not 0, and a function of a literal or of an infinity. `-inf + inf`
 and `0 * inf` can be folded to the constant. All else stays as it is written, as `x * -inf` and `0.0 * m` where `m` may
 be infinite. A spelling of those that differs is a missed match.
@@ -2171,32 +2178,32 @@ and seen in the kernels it prints. It is stated here and not proved of the compi
 ### Same computation, two results
 
 The pass gives one result to expressions that are equal by the laws. These pairs compute one number and are not equal by
-the laws, so they get two. `Core/OpsWalls` has them all, 14 pairs, and the build fails if one of them becomes one. A
+the laws, so they get two. `Core/OpsWalls` has them all, 11 pairs, and the build fails if one of them becomes one. A
 program that gives such a pair one result knows a law that is not proved here.
 
 | Why | For example |
 | --- | --- |
 | A minus stays out of a quotient | `(-a) / b` and `-(a / b)` |
 | A multiple and a term stay out of a maximum | `2 * max(a, b)` and `max(2 * a, 2 * b)`; `max(a, b) + c` and `max(a + c, b + c)` |
-| A minimum in a maximum is not taken apart | `max(a, min(a, b))` and `a`; `min(max(a, 0), 1)` and `max(min(a, 1), 0)`; `relu(a)` and `a - min(a, 0)` |
 | No law says that a value is not below zero | `abs(a * a)` and `a * a`; `abs(abs(a))` and `abs(a)`; `square(abs(a))` and `a * a` |
 | No law says that a value is whole | `floor(floor(a))` and `floor(a)`; `a // 2 // 2` and `a // 4` |
 | An opaque function has no law | `sin(-a)` and `-sin(a)`; `(a ^ b) ^ c` and `a ^ (b ^ c)`; not of an "and", and an "or" of two nots |
 
-- **Two pairs look like these and are two values,** so the file has them there. `floor(a + 1)` and `floor(a) + 1` differ
+- **Five pairs look like these and are two values,** so the file has them there. `floor(a + 1)` and `floor(a) + 1` differ
   where `a + 1` is rounded up to a whole number. `a < b` and `a - b < 0` differ where a tiny difference is rounded to
-  zero, as the card does.
+  zero, as the card does. The other three differ where `a` is a NaN: `max(a, min(a, b))` is then `b` and not `a`,
+  `min(max(a, 0), 1)` is 0 and `max(min(a, 1), 0)` is 1, and `relu(a)` is 0 where `a - min(a, 0)` is a NaN.
 - **They are a loss and no error.** Two kernels that are one get two names. The first two rows look the most
   useful as laws of the core. But a search of the repository's goldens found no two stored kernels that they would join.
 - **An exponent that is computed.** `pow(a, 1 + 1)` is `a * a` only if a program folds the literals ahead of looking for
   the row. Here an operation holds its literal, so this cannot be said.
 
-**`fmax` and `fmin` are opaque,** and only have no order. At a nan `fmax` gives the other operand and `maximum` gives the nan.
-Nothing here says that a computed operand is no nan: `sqrt(x)` is one at -1. The compiler has one instruction for both, which
-does what `fmax` says. So on the card the two are one, and keeping them apart loses a match and no more. Its own folding of
-literals gives `maximum` the nan.
+**What a maximum means at a NaN.** It gives the other operand, and a NaN only where all operands are one. That is what the
+card computes, for `maximum` and for `fmax`, and the compiler has to fold a literal the same way. The laws of the head hold
+with a NaN among the operands too: no order, no nesting, and an operand counts once (`has_laws` in `Core/HashInfinite`). So
+no row has a condition for it. A minimum is a maximum through a minus, and has the same.
 
-**What is opaque.** Of the 94 operations with a row, 8 are heads, 31 have a text, 51 are opaque, and 4 are opaque unless
+**What is opaque.** Of the 94 operations with a row, 9 are heads, 32 have a text, 49 are opaque, and 4 are opaque unless
 an operand is a literal: a power, the two shifts, and the bitwise "and". Among the opaque ones are `exp`,
 the logarithms, the roots and the trigonometric functions; the roundings to a whole number but `ceil`; the comparisons
 `<`, `<=` and `==`; the operations on bits; `where`; `fma`; the packed types; and every fast form but `sigmoid_fast`.

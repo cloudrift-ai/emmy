@@ -19,9 +19,6 @@ def walls : List Wall := [
   -- A maximum is a set of operands: nothing goes in or out.
   { why := "a multiple and a maximum", left := l 2 * max2 a b, right := max2 (l 2 * a) (l 2 * b) },
   { why := "a term and a maximum", left := max2 a b + c, right := max2 (a + c) (b + c) },
-  { why := "a minimum in a maximum", left := max2 a (min2 a b), right := a },
-  { why := "a clamp in its two orders", left := min2 (max2 a (l 0)) (l 1), right := max2 (min2 a (l 1)) (l 0) },
-  { why := "relu as a difference", left := .one .relu a, right := a - min2 a (l 0) },
   -- No law says that a value is not below zero.
   { why := "a square is not below zero", left := .one .abs (a * a), right := a * a },
   { why := "an absolute value is not below zero", left := .one .abs (.one .abs a), right := .one .abs a },

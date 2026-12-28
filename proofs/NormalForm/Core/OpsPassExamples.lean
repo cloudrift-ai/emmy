@@ -63,7 +63,10 @@ def differ : List (String × Extended × Extended) := [
   ("an instruction of its own", e .rsqrt a, l 1 / f "sqrt" a),
   ("a function of its own", f "expm1" a, e .exp a - l 1),
   ("nan", bin "less_equal" a b, l 1 - bin "less" b a),
-  ("nan", com "fmax" a b, max2 a b),
+  -- A maximum and a minimum give the other operand where one is a nan.
+  ("nan in a minimum in a maximum", max2 a (min2 a b), a),
+  ("nan in a clamp in its two orders", min2 (max2 a (l 0)) (l 1), max2 (min2 a (l 1)) (l 0)),
+  ("nan in relu as a difference", .one .relu a, a - min2 a (l 0)),
   ("a sum is rounded, up to a whole number too", f "floor" (a + l 1), f "floor" a + l 1),
   ("a tiny difference is rounded to zero", bin "less" a b, bin "less" (a - b) (l 0)),
   ("a float is not cut to a whole number first", .two .remainder (l (7/2)) (l 2), l 1),
