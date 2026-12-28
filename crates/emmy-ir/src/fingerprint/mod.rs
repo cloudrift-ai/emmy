@@ -739,6 +739,41 @@ mod tests {
         assert_ne!(inner("10 * a + j"), inner("a + 100 * j"));
     }
 
+    /// Two more ways one key stood for two kernels, found by the proofs' session on this code. A range that follows
+    /// a kept loop slides past the cut of its own test, so the kept trips of the outer loop all lie on one side of
+    /// two different cuts. And an index with a product of two loops is no sum of either.
+    #[test]
+    fn a_range_that_slides_past_its_own_cut_and_a_product_of_two_loops_are_refused() {
+        let slides = |cut: usize| {
+            format!(
+                "for a in 0..80:\n  for b in a..a + 20:\n    x = load X[b]\n    y = load Y[b]\n    \
+                 v = b < {cut} ? x : y\n    s <- add(s, v) over b\n  O[a] = s\n"
+            )
+        };
+        for cut in [40, 50] {
+            let refused = kept_refused(&slides(cut));
+            assert!(
+                refused.ends_with("a range that follows a kept loop, with a test of its own"),
+                "{refused}"
+            );
+        }
+        // A range that follows a kept loop and has no test of its own is read as before.
+        kept("for a in 0..80:\n  for b in a..a + 20:\n    x = load X[b]\n    s <- add(s, x) over b\n  O[a] = s\n")
+            .unwrap();
+        let product = |index: &str| {
+            format!(
+                "for a in 0..12:\n  for b in 0..12:\n    x = load X[{index}]\n    O[a, b] = x\n"
+            )
+        };
+        for index in ["11 * a + (111 - 2 * a) * b", "110 * a + (111 - 20 * a) * b"] {
+            let refused = kept_refused(&product(index));
+            assert!(
+                refused.ends_with("a product of two loops in an index"),
+                "{refused}"
+            );
+        }
+    }
+
     /// Between the cuts of its tests a loop reads its trip as a whole-number sum in an index, or is refused by
     /// name: the trip as a number in the value or times itself, and more than three loads of one buffer that
     /// move by different steps.
@@ -1002,8 +1037,9 @@ mod tests {
             key(&text)
         };
         assert_eq!(tied("a", "b"), tied("b", "a"));
-        // A labelling that is refused is a label of its own, and the kernel is told.
-        key("for i in 0..K:\n  x = load X[i + 100 // (N - M)]\n  O[i] = x\n");
+        // A kernel that divides by the difference of two sizes has no key: one run takes every size equal.
+        let divides = "for i in 0..K:\n  x = load X[i + 100 // (N - M)]\n  O[i] = x\n";
+        assert!(super::key(&parse_body(divides).unwrap(), 1_000_000).is_err());
     }
 
     /// A name nothing binds is a size where a place reads it. Read as a value alone it is refused: it would be

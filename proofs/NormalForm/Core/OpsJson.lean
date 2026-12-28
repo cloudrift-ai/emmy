@@ -14,7 +14,7 @@ def nameAt (k : ℕ) : String := names.getD k "?"
 /-- The first name that the table has for an operation. -/
 def nameOf : Op → String
   | .call (.other k) | .ordered k | .unordered k | .three k => nameAt k
-  | .power _ => "pow" | .shiftLeft _ => "left_shift" | .shiftRight _ => "right_shift" | .lowBits _ => "bitwise_and"
+  | .shiftLeft _ => "left_shift" | .shiftRight _ => "right_shift" | .lowBits _ => "bitwise_and"
   | o => ((table.find? (·.op = o)).map Row.name).getD "?"
 
 /-- A number as a decimal, or as a quotient where it has none. -/
@@ -70,7 +70,8 @@ def spoken : Extended → Said
   | .two o a b => callOf (nameOf o) [spoken a, spoken b]
   | .three o a b c => callOf (nameOf o) [spoken a, spoken b, spoken c]
 where last : Op → List Said
-  | .power k | .shiftLeft k | .shiftRight k => [(toString k, 9)]
+  | .shiftLeft k | .shiftRight k => [(toString k, 9)]
+  | .secondPower => [("2.0", 9)]
   | .lowBits k => [(toString (2 ^ k - 1), 9)]
   | .halfPower => [("0.5", 9)]
   | .minusHalfPower => [("-0.5", 7)]
@@ -95,41 +96,44 @@ def row (r : Row) : String := object <|
 
 /-- The operations that are read as their text only for whole numbers. -/
 def onlyWhole : Op → Bool
-  | .fmod | .bitwiseNot | .shiftLeft _ | .shiftRight _ | .lowBits _ => true
+  | .floorDivide | .truncDivide | .remainder | .fmod | .bitwiseNot | .shiftLeft _ | .shiftRight _ | .lowBits _ => true
   | .unordered k => (nameAt k).startsWith "bitwise"
   | _ => false
 def wholes : Extended → Bool
-  | .lit _ | .cell _ => false
+  | .lit _ | .cell _ | .two _ (.lit _) (.lit _) => false
   | .one o a => onlyWhole o || wholes a
   | .two o a b => onlyWhole o || wholes a || wholes b
   | .three o a b c => onlyWhole o || wholes a || wholes b || wholes c
 /-- The type of the loads of a case. -/
 def loadsOf (ts : List Extended) : String := if ts.any wholes then "i32" else "f32"
-/-- A text over loads of a type. A literal among whole numbers is one. -/
-def over (loads : String) (s : Said) : String := if loads = "i32" then s.1.replace ".0" "" else s.1
+/-- A literal among whole numbers is one. -/
+def typed (loads : String) (s : Said) : String := if loads = "i32" then s.1.replace ".0" "" else s.1
+/-- A text over loads of a type. Among whole numbers `floor(a / b)` is said as `a // b`: Lean reads `/` as a fraction. -/
+def over (loads : String) (t : Extended) : String :=
+  typed loads <| spoken <| if loads = "i32" then written ((rules.filter (·.1.startsWith "floor(a / b)")).map Prod.snd) t else t
 
 def group (why loads : String) (texts : List String) (result : String) : String :=
   object [("why", str why), ("loads", str loads), ("texts", array (texts.dedup.map str)), ("result", str result)]
 def alike (why : String) (ts : List Extended) : String :=
-  let say t := over (loadsOf ts) (spoken t); group why (loadsOf ts) (ts.map say) (say (pass (ts.headD a)))
-def apart (why : String) (s t : Extended) (needs := "") : String :=
-  let loads := loadsOf [s, t]; let say (ts : List Extended) := array (ts.map fun t => str (over loads (spoken t)))
-  object <| [("why", str why), ("loads", str loads), ("texts", say [s, t]), ("results", say [pass s, pass t])] ++
-    if needs = "" then [] else [("needs", str needs)]
+  let say := over (loadsOf ts); group why (loadsOf ts) (ts.map say) (say (passAt (ts.any wholes) (ts.headD a)))
+def apart (why : String) (s t : Extended) : String :=
+  let loads := loadsOf [s, t]; let say (ts : List Extended) := array (ts.map fun t => str (over loads t))
+  let results := [s, t].map (passAt ([s, t].any wholes))
+  object [("why", str why), ("loads", str loads), ("texts", say [s, t]), ("results", say results)]
 
-/-- The operation of a row by the name of the row, and the text it is read as. An operation that stands for itself has none, and
-neither has one that needs an operand that is not nan, which no type says. -/
+/-- The operation of a row by the name of the row, and the text it is read as. An operation that stands for itself has none. -/
 def ofRow (r : Row) : Option String :=
   let o : Op := match r.op with | .shiftLeft _ => .shiftLeft 4 | .shiftRight _ => .shiftRight 4 | .lowBits _ => .lowBits 4 | o => o
   let held := spoken.last o
   let t : Extended := match r.operands - held.length with | 1 => .one o a | 2 => .two o a b | _ => .three o a b c
   let loads := if onlyWhole o then "i32" else if r.needs = "truth values" then "bool" else "f32"
-  -- Lean reads an operation of several operands as one of their maximum, and a quotient of whole numbers is no fraction.
-  let kept := rules.filter fun q => q.1 = "an operation of several operands" || onlyWhole o && q.1 = "floor(a / b) is a // b"
+  -- Lean reads an operation of several operands as one of their maximum.
+  let kept := rules.filter (·.1 = "an operation of several operands")
   let text := written (kept.map Prod.snd) (back (expand t))
-  if r.op.kind ≠ .text && r.name = nameOf r.op || r.needs = "no operand is nan" then none else
+  if r.op.kind ≠ .text && r.name = nameOf r.op then none else
   some <| group s!"the row of {r.name}" loads
-    [over loads (callOf r.name (([a, b, c].take (r.operands - held.length)).map spoken ++ held)), over loads (spoken text)] (over loads (spoken (pass t)))
+    [typed loads (callOf r.name (([a, b, c].take (r.operands - held.length)).map spoken ++ held)), over loads text]
+    (over loads (passAt (onlyWhole o) t))
 
 def same : List String :=
   together.map (fun (why, ts) => alike why ts) ++ table.filterMap ofRow ++
@@ -142,7 +146,7 @@ def file : String := "{\n" ++ ",\n".intercalate [
   lines "outside" [object [("name", str "bitcast"), ("why", str "it reads the bits of a value")]],
   lines "rules" (rules.map (str ·.1)),
   lines "one_result" same,
-  lines "two_results" (walls.map fun w => apart w.why w.left w.right w.needs),
+  lines "two_results" (walls.map fun w => apart w.why w.left w.right),
   lines "two_values" (differ.map fun (why, s, t) => apart why s t)] ++ "\n}\n"
 
 end NormalForm.Core.Ops.File

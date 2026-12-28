@@ -70,9 +70,15 @@ fn one_kernel(pairs: &[(String, String, String)]) {
     }
 }
 
-/// How many pairs of `pairs` get one key: of pairs the proofs let a key tell apart.
+/// How many pairs of `pairs` get one key: of pairs the proofs let a key tell apart. Each that does not is named.
 fn found_one(pairs: &[(String, String, String)]) -> usize {
-    let one = |(_, one, other): &&(String, String, String)| told(one, other) == Told::One;
+    let one = |(why, one, other): &&(String, String, String)| {
+        let found = told(one, other) == Told::One;
+        if !found {
+            println!("one kernel, no one key: {why}");
+        }
+        found
+    };
     pairs.iter().filter(one).count()
 }
 
@@ -191,13 +197,13 @@ fn the_pairs_of_the_proofs_are_one_kernel_or_two_as_they_say() {
         }
     }
     close(part, &mut held, &mut kernel, &why, &mut pairs);
-    // Loop IR computes a float operation at f32 unless every operand is f16 (`dtype::promote`), so a pair that is
-    // two kernels only by an operation at f64 is one kernel here: an f64 holds what the f32 operation gave.
-    let read = pairs.len();
-    pairs.retain(|(_, kernel, other, same)| {
-        *same || !(kernel.contains("f64") || other.contains("f64"))
-    });
-    let no_f64 = read - pairs.len();
+    // A pair the file itself says no run of the table of sizes tells is two kernels a key joins: a limit of any
+    // fixed list of sizes, stated by the proofs. The replay holds none of them and says how many it tells.
+    let (limits, pairs): (Vec<_>, Vec<_>) =
+        (pairs.into_iter()).partition(|(why, ..)| why.contains("no run of sizes.json tells it"));
+    let told_all_the_same = (limits.iter())
+        .filter(|(_, kernel, other, _)| told(kernel, other) != Told::One)
+        .count();
     let of = |same: bool| -> Vec<(String, String, String)> {
         let kept = pairs.iter().filter(|pair| pair.3 == same);
         kept.map(|(why, one, other, _)| (why.clone(), one.clone(), other.clone()))
@@ -207,17 +213,24 @@ fn the_pairs_of_the_proofs_are_one_kernel_or_two_as_they_say() {
     assert!(!same.is_empty() && !apart.is_empty(), "no pair was read");
     let refused = two_kernels(&apart);
     let (mut one, mut two, mut none) = (0, 0, 0);
-    for (_, kernel, other) in &same {
+    for (why, kernel, other) in &same {
         match told(kernel, other) {
             Told::One => one += 1,
-            Told::Two => two += 1,
-            Told::Refused(_) => none += 1,
+            Told::Two => {
+                two += 1;
+                println!("one kernel, two keys: {why}");
+            }
+            Told::Refused(refused) => {
+                none += 1;
+                println!("one kernel, refused ({refused}): {why}");
+            }
         }
     }
     println!(
-        "one or two: {} pairs of two kernels, {refused} refused, and {no_f64} left out as apart by f64 arithmetic \
-         alone; of {} pairs of one kernel {one} one key, {two} two keys, {none} refused",
+        "one or two: {} pairs of two kernels, {refused} refused; {told_all_the_same} of {} that no list of sizes \
+         tells are told all the same; of {} pairs of one kernel {one} one key, {two} two keys, {none} refused",
         apart.len(),
+        limits.len(),
         same.len()
     );
 }

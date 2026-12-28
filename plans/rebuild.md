@@ -1039,6 +1039,48 @@ two loops, are one kernel. A range cut into more than 64 stretches is refused, a
 trip and another loop that takes kept trips; a loop around that runs every trip is one number at a time, and its
 test cuts the inner range afresh at each trip.
 
+**The lost matches of the replay, by name, with the reading that would bring each back.** A lost match is one
+kernel with two keys, or a refusal: it costs a duplicate and never a wrong body.
+
+| Pair of the proofs | What the key does | What would bring it back |
+| --- | --- | --- |
+| A quotient as a fresh value: `X[i % 1, i // 1]` and `X[0, i]`, `i` loaded | two keys | The laws of a quotient and a remainder on a loaded whole number; the run draws one |
+| A quotient that belongs to its divisor: `i // 4 // 8` and `i // 32` | two keys | The same |
+| A mark that the operation sets: f16 `x + y - y` by way of f32, and `x` | two keys | A rounding to f16 of an f32 value that is an f16 value, dropped |
+| The same at i16: `i16` through `f32` and back | refused | The conversion from f32 to i16 read as a rounding |
+| A minus or a maximum that is rounded: f16 `maximum(x, -y)` by way of f32 | two keys | An operation that picks an operand rounds nothing at any type |
+| A factor that both arms share: `t ? a * c : b * c` and `(t ? a : b) * c` | two keys | A choice read in one form, which the second run writes |
+| A test under itself: `t ? a : (t ? b : c)` and `t ? a : c` | two keys | The same |
+| Two stores under opposite tests | two keys | The same |
+| A row that cannot be: `x < 1 ? a : (x < 2 ? b : c)` in its two nestings | two keys | Tests on a loaded value decided together |
+| One comparison spelled in two ways: `x + 1 < y + 2` and `x < y + 1`, loaded | two keys | A comparison of loaded values read as their difference |
+
+Still to come from the proofs and not built: the sample reading one fold for each summand, which brings back three
+more that will show as two keys until then; and the number of kept trips chosen from the piece.
+
+**The table of sizes is the proofs' file now** (`proofs/sizes.json`, held to the crate's table by a crate test). One
+run takes every size equal and three take sizes in the middle, in place of four prime runs, so a test that two
+sizes are equal and a test of a size against a literal in the middle are told. A kernel that divides by the
+difference of two sizes has no key. The file of pairs marks 12 pairs that no fixed list of sizes tells (a clamp or
+a test between two sizes of the list, a remainder in the middle, a divisor that does not divide 430,080); the
+replay holds none of them and says how many are told all the same: 6.
+
+**Two more refusals of the sample,** each a way one key stood for two kernels, found by the proofs' session and
+mended with its pair as a test first: a range that follows a kept loop and has a test of its own, since it slides
+past its cut and every kept trip of the outer loop lies on one side of two different cuts; and an index with a
+product of two loops. On the stored kernels the first costs 2 and the second none: 1,089 are read (173 over every
+cell, 916 by kept cells alone), and only the two right joins share a key. Eleven do not answer in 150 s.
+
+**One table of operations, step 1** (the owner, relayed by the analysis session: "Send the op design to Solve
+Fixes, so it can start working on it after current turn"; the design is `plans/op-table-design.md` on
+`claude/ir-against-theory-e67024`). A crate test holds each row of `proofs/ops.json` to the crate's table and
+replays its cases, and what differs today is a checked-in list held strictly (`crates/emmy-ir/tests/ops.rs`,
+`ops_not_yet.txt`). Today: 49 rows differ, 44 in the reading alone; 76 of 129 groups of one value do not get one
+key; no pair of two values gets one key; the simplifier writes two pairs of two values as one text, the remainder
+and the floor quotient of two floats. Step 2 mends those two. Decided on the way and to build with step 3: `fmax`
+and `fmin` are second names of `maximum` and `minimum` ("Make them one"), and the host's value of a maximum
+follows the card at a NaN ("Follow the card"), so `-inf` is no neutral element a reader may drop.
+
 **Then three more wrong joins, each found by the proofs' sessions on this code and mended with its kernels as
 tests first.**
 
