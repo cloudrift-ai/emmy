@@ -86,9 +86,12 @@ pub fn stored_values_in_place(_body: &Body) -> Result<Body> {
     not_built("a kernel with its stored values in place")
 }
 
-/// `body`, a Kernel IR body, with every exact simplification taken and every value computed once.
-pub fn optimize_body(_body: &Body) -> Result<Body> {
-    not_built("the optimized form of a Kernel IR body")
+/// `body`, a Kernel IR body, with every expression simplified and each value computed once ([`once`]). It is small
+/// and exact: two computations are one value where they are the same statement on the same values with nothing
+/// between them that could change what they read, compared in the written order. Nothing is moved, joined or
+/// reordered, and a value nothing reads stays.
+pub fn optimize_body(body: &Body) -> Result<Body> {
+    Ok(once::each_value_once(&simplify_body(body)?))
 }
 
 /// `body` with each subroutine call expanded.
@@ -122,6 +125,7 @@ mod cases;
 mod definitions;
 mod levels;
 mod names;
+mod once;
 mod simplify;
 mod states;
 mod stores;

@@ -314,6 +314,27 @@ log, the wide rule, the loop tree always exact over every legal order.
   leave the class and are refused as written, a clamp in an index, a triangle with its loops the other way, flat
   indices before digits.
 
+## Built: the optimizer of a Kernel IR body, small and exact
+
+`optimize_body` answers again: the simplifier that survived, on every expression, and then each value computed
+once (`normalize/once.rs`). Two statements are one value when they are the same load, assignment, constant or
+choice on the same values, their names bound nowhere else in the kernel, with no store to a buffer they load and no
+new binding or update of a name they read in between. A block changes, where it starts and where it ends, all it
+may change inside. A barrier, and any statement with an effect other than a plain store, changes every buffer the
+kernel stores to. The later statement goes and its readers read the earlier one's names. Nothing is moved, joined,
+reordered or dropped for being unread.
+
+Against the stored cases under `optimized/`, which hold what the old optimizer made: 26 comparisons differ, all for
+things these words do not cover. Sorted roughly: operands or names spelled another way 12 (`multiply(zeta, alpha)`
+was written `alpha * zeta`, and of two equal loads the old one kept the later name); a value nothing reads dropped
+2; a value moved out of the loop that repeats it 3; several of these at once 8; one unsorted. By file:
+`values_shared` 11, `values_moved` 5, `accumulators` 3, `conditions_and_indices` 3, `names_and_order` 3,
+`loops_joined` 1. The architecture test of the optimizer expects a value nothing reads to be dropped.
+
+To put to the owner, each a step of its own: dropping a value nothing reads; moving a value out of a loop that
+repeats it; one order of the operands; joining two loops of one walk. Until he says, the stored cases stay as they
+are and the crate's replay of them stays red.
+
 ## Built: the loops of a store and of a sum, checked on the way back
 
 `normalize::loops_read`, bound as `emmy_ir.loops_read(body)`. It reads a body as it is given, with no call into
@@ -346,7 +367,9 @@ loops of a sum"):**
   exact key, which is a restamp. The order comes from a fingerprint taken before the order is applied, and the check
   of the written body uses other numbers.
 
-**Relayed after, and waiting for his word here:**
+**Decided after, confirmed by him here ("Yes, optimizer next. Confirm all four and build the optimizer now"): the
+optimizer small and exact, the four choices on repeated work, the tie-breaks of the loop tree, a loop the body has
+is kept.**
 
 - **`optimize_body`, for Kernel IR bodies: "Small and exact. Simplify expressions and compute each value once,
   compared exactly in written order".** The simplifier that survived the deletion on every expression, and two
