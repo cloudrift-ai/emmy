@@ -4,7 +4,7 @@
 
 use emmy_ir::Result;
 use emmy_ir::elementwise::{ElementwiseOp, Operation};
-use emmy_ir::expr::{Builtin, Expr, Expression, Interval, Num, SimplifyCtx, apply_binop, wrapping};
+use emmy_ir::expr::{Builtin, Expr, Expression, Interval, Num, SimplifyCtx, wrapping};
 use emmy_ir::fragment::volta_slab_index;
 
 use super::memory::Buffer;
@@ -493,17 +493,12 @@ impl Lowerer {
         let (Some(a), Some(b)) = (a.op.int(), b.op.int()) else {
             return Ok(None);
         };
-        let value = match op {
-            Operation::Minimum => a.min(b),
-            Operation::Maximum => a.max(b),
-            Operation::TruncDivide if b != 0 => a.wrapping_div(b),
-            Operation::Fmod if b != 0 => a.wrapping_rem(b),
-            op => match wrapping(op, Num::Int(a), Num::Int(b)) {
-                Some(kept) => kept,
-                None => apply_binop(op, Num::Int(a), Num::Int(b))?.as_int()?,
-            },
+        // A sum, a difference and a product keep their low bits past 64, as the simplifier folds them.
+        let value = match wrapping(op, Num::Int(a), Num::Int(b)) {
+            Some(kept) => Some(kept),
+            None => op.on_whole(&[a, b])?,
         };
-        Ok(Some(Val::int(value)))
+        Ok(value.map(Val::int))
     }
 
     /// A sum, a difference, a product or a bitwise operation: the low bits of the result depend on the low bits

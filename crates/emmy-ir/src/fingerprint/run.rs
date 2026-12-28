@@ -2224,32 +2224,19 @@ fn answered(run: u64, asked: Asked, x: &Value, y: &Value) -> bool {
     mix(4000 + run, &words).is_multiple_of(2)
 }
 
-/// `op` on whole numbers, as an index computes it; `None` where it is no operation of whole numbers.
+/// `op` on whole numbers, as the one evaluator has it: a truth value where it is a comparison.
 fn whole_numbers(op: Operation, given: &[Typed]) -> Result<Option<Typed>> {
-    use Operation as O;
-    let numbers: Option<Vec<i64>> = given
-        .iter()
+    let numbers: Option<Vec<i64>> = (given.iter())
         .map(|operand| operand.value.as_whole())
         .collect();
     let Some(numbers) = numbers else {
         return Ok(None);
     };
-    let bool_ = |holds: bool| Typed::of(Value::whole(holds.into()), Ty::Of(DType::Bool));
-    Ok(match (op, numbers.as_slice()) {
-        (O::Negative, [x]) => Some(Typed::whole(-x)),
-        (O::Abs | O::Absolute, [x]) => Some(Typed::whole(x.abs())),
-        (O::Square, [x]) => Some(Typed::whole(x * x)),
-        (O::Maximum, [_, ..]) => Some(Typed::whole(*numbers.iter().max().expect("an operand"))),
-        (O::Minimum, [_, ..]) => Some(Typed::whole(*numbers.iter().min().expect("an operand"))),
-        (O::Add | O::Sum, [_, ..]) => Some(Typed::whole(numbers.iter().sum())),
-        (O::Multiply | O::Prod, [_, ..]) => Some(Typed::whole(numbers.iter().product())),
-        (_, [x, y]) if op.infix().is_some() => match apply_binop(op, Num::Int(*x), Num::Int(*y))? {
-            Num::Int(value) => Some(Typed::whole(value)),
-            Num::Bool(holds) => Some(bool_(holds)),
-            Num::Float(_) => None,
-        },
-        _ => None,
-    })
+    let truth = op.is_comparison() || matches!(op, Operation::LogicalAnd | Operation::LogicalOr);
+    Ok(op.on_whole(&numbers)?.map(|value| match truth {
+        true => Typed::of(Value::whole(value), Ty::Of(DType::Bool)),
+        false => Typed::whole(value),
+    }))
 }
 
 /// The value of `op` on the literal `of`, where the laws give it one: zero is the one argument with a rational value

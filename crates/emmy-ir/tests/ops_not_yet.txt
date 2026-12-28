@@ -1,7 +1,8 @@
 # What differs today between proofs/ops.json and the crate, one line a row or a case. The test beside this file
 # holds the list strictly: a line that differs no more is taken out, and a difference that is not here is a failure.
 # "row": a column of the row is not the crate's. "one result": texts of one value that do not get one key.
-# "two values, one text simplified": two values the simplifier writes as one text, which is a wrong value.
+# "two values, one key" and "two values, one text simplified": two values a key or the simplifier joins, which is
+# a wrong kernel. None today.
 one result a neutral element goes | a | a + 0.0 | 1.0 * a | -(-a) | positive(a)
 one result a quotient and its remainder | a | b * (a // b) + a % b
 one result a quotient rounded up | -floor(-a / 8.0) | ceil(a / 8.0)
@@ -127,5 +128,3 @@ row to_f8e4m3: no such operation
 row to_f8e5m2: no such operation
 row true_divide: reading
 row trunc_divide: reading
-two values, one text simplified a float is not cut to a whole number first | -0.5 // 1.0 | 0.0
-two values, one text simplified a float is not cut to a whole number first | 3.5 % 2.0 | 1.0

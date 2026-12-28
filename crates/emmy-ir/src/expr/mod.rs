@@ -236,6 +236,25 @@ pub fn apply_binop(op: Operation, left: Num, right: Num) -> Result<Num> {
         Operation::Divide if !(left.is_integral() && right.is_integral()) => {
             Ok(Num::Float(left.as_f64() / right.as_f64()))
         }
+        // A floor quotient and a remainder of floats are floats: the quotient floored, and what it leaves, which
+        // has the sign of the divisor.
+        Operation::FloorDivide | Operation::Remainder
+            if !(left.is_integral() && right.is_integral()) =>
+        {
+            let (a, b) = (left.as_f64(), right.as_f64());
+            if b == 0.0 {
+                return Err(Error::ZeroDivision);
+            }
+            let left_over = a % b;
+            let left_over = match left_over != 0.0 && ((left_over < 0.0) != (b < 0.0)) {
+                true => left_over + b,
+                false => left_over,
+            };
+            Ok(Num::Float(match op {
+                Operation::Remainder => left_over,
+                _ => ((a - left_over) / b).round(),
+            }))
+        }
         Operation::Divide | Operation::FloorDivide => {
             Ok(Num::Int(floor_div(left.as_int()?, right.as_int()?)?))
         }
