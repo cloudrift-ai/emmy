@@ -22,7 +22,7 @@ abbrev Reading := Expr ℕ
 /-- The operations. Those with a number hold a literal, and the last three are opaque, by the number of a function. -/
 inductive Op
   | add | sub | neg | mul | max | div | call (f : Function)
-  | same | min | abs | relu | square | power (n : ℕ) | halfPower | minusHalfPower | reciprocal | fma
+  | same | min | abs | relu | square | secondPower | halfPower | minusHalfPower | reciprocal
   | sigmoid | sigmoidFast | silu | softplus | gelu | geluTanh
   | floorDivide | truncDivide | remainder | fmod | ceil
   | logicalAnd | logicalOr | notEqual | greater | greaterEqual
@@ -37,8 +37,8 @@ def names : List String := ["first", "second", "third",
   "log2", "log10", "log1p", "rint", "sign", "bitwise_count",
   "exp_fast", "log_fast", "sin_fast", "cos_fast", "tanh_fast", "sqrt_fast", "reciprocal_fast",
   "from_f8e4m3", "from_f8e5m2", "from_f4e2m1", "to_f8e4m3", "to_f8e5m2", "to_f4e2m1",
-  "less", "less_equal", "divide_fast", "divide_rn_f32", "pow", "pow_fast", "left_shift", "right_shift",
-  "equal", "bitwise_and", "bitwise_or", "bitwise_xor", "where"]
+  "less", "less_equal", "divide_fast", "divide_rn_f32", "pow", "power", "pow_fast", "left_shift", "right_shift",
+  "equal", "bitwise_and", "bitwise_or", "bitwise_xor", "where", "fma"]
 def number (name : String) : ℕ := names.idxOf name
 
 section
@@ -50,9 +50,6 @@ def least (a b : Expr α) : Expr α := minus (.max (minus a) (minus b))
 def pair (name : ℕ) (a b : Expr α) : Expr α := named name (.max (named 0 a) (named 1 b))
 def either (name : ℕ) (a b : Expr α) : Expr α := named name (.max (named 0 a) (named 0 b))
 def triple (name : ℕ) (a b c : Expr α) : Expr α := named name (.max (.max (named 0 a) (named 1 b)) (named 2 c))
-/-- `k` times `a` as a factor. -/
-def product (a : Expr α) : ℕ → Expr α
-  | 0 => .lit 1 | 1 => a | k + 2 => .mul (product a (k + 1)) a
 end
 
 /-- **What each operation is read as.** -/
@@ -61,10 +58,10 @@ def Op.read : Op → Reading :=
   let f (name : String) := named (number name)
   fun
   | add => .add x y | mul => .mul x y | max => .max x y | div => .div x y | call f => .call f x
-  | sub => .add x (minus y) | neg => minus x | same => x | fma => .add (.mul x y) z
+  | sub => .add x (minus y) | neg => minus x | same => x
   | min | logicalAnd => least x y | logicalOr => .max x y
   | abs => .max x (minus x) | relu => .max (.lit 0) x
-  | square => .mul x x | power k => product x k | halfPower => f "sqrt" x | minusHalfPower => .call .rsqrt x
+  | square | secondPower => .mul x x | halfPower => f "sqrt" x | minusHalfPower => .call .rsqrt x
   | reciprocal => .div (.lit 1) x
   | sigmoid => .div (.lit 1) (.add (.lit 1) (.call .exp (minus x)))
   | sigmoidFast => f "reciprocal_fast" (.add (.lit 1) (f "exp_fast" (minus x)))
@@ -72,7 +69,7 @@ def Op.read : Op → Reading :=
   | softplus => .add (.max x (.lit 0)) (f "log" (.add (.lit 1) (.call .exp (minus (.max x (minus x))))))
   | gelu => .mul (.mul x (.lit (1 / 2))) (.add (.lit 1) (f "erf" (.mul x (.lit (282842712474619 / 400000000000000)))))
   | geluTanh => .mul (.mul x (.lit (1 / 2))) (.add (.lit 1) (f "tanh"
-      (.mul (.add x (.mul (product x 3) (.lit (8943 / 200000)))) (.lit (3989422804014327 / 5000000000000000)))))
+      (.mul (.add x (.mul (.mul (.mul x x) x) (.lit (8943 / 200000)))) (.lit (3989422804014327 / 5000000000000000)))))
   | floorDivide => f "floor" (.div x y) | truncDivide => f "trunc" (.div x y)
   | remainder => .add x (minus (.mul y (f "floor" (.div x y)))) | fmod => .add x (minus (.mul y (f "trunc" (.div x y))))
   | ceil => minus (f "floor" (minus x))
@@ -123,14 +120,16 @@ structure Row where
   literal : String := ""
 
 /-- **The table.** Who adds a row has two things to judge, since no proof here does. The text has to be the one the operation is
-computed by, or take the same roundings: `silu(x)` is `x / (1 + exp(-x))` and not `x * sigmoid(x)`, which rounds once more. And
-`needs` is a sentence: it has to be enough, as whole numbers are for a shift. A text that rounds more than once needs `f32` or
-wider: at `f16` the compiler computes a `sigmoid` at `f32` and rounds once, and its text would round at each operation. A
-condition stands with its reason, since `ops.json` has it for the compiler. -/
+computed by, or take the same roundings: `silu(x)` is `x / (1 + exp(-x))` and not `x * sigmoid(x)`, which rounds once more. Read
+that in a compiled kernel, and not in what the operation is for: `pow(x, 3)` is no `x * x * x`, since the compiler keeps the power
+function. And `needs` is a sentence: it has to be enough, as whole numbers are for a shift. A `sigmoid` of an `f16` value is
+computed at `f32` and rounded once, and its text would round at each operation. A condition stands with its reason, since
+`ops.json` has it for the compiler. -/
 def table : List Row :=
   let whole := "whole numbers"; let other := "none of the above"
   let wide := "f32 or wider: the compiler computes an f16 one at f32 and rounds once, and the text rounds at each operation"
-  let exact := whole ++ ", or " ++ wide
+  let mixed := "f32 or wider: of an f16 one the compiler computes the cube and what follows at f32, with its constants rounded to f16"
+  let exact := whole ++ ": at a float type the compiler has no code for it"
   let typed := "its type is stated: with none, x * x and pow(x, y) of f16 values are f32 in the compiler, and square(x) is f16"
   let each (names : List String) (operands : ℕ) (op : ℕ → Op) := names.map fun s => Row.mk s operands (op (number s)) "" ""
   [{ name := "add", operands := 2, op := .add }, { name := "sum", operands := 2, op := .add },
@@ -138,21 +137,19 @@ def table : List Row :=
    { name := "maximum", operands := 2, op := .max }, { name := "amax", operands := 2, op := .max },
    { name := "divide", operands := 2, op := .div }, { name := "true_divide", operands := 2, op := .div },
    { name := "subtract", operands := 2, op := .sub }, { name := "sub", operands := 2, op := .sub },
-   { name := "negative", operands := 1, op := .neg }, { name := "fma", operands := 3, op := .fma, needs := wide },
+   { name := "negative", operands := 1, op := .neg },
    { name := "square", operands := 1, op := .square, needs := typed },
-   { name := "pow", operands := 2, op := .power 2, needs := typed, literal := "y is 2" },
-   { name := "pow", operands := 2, op := .power 3, needs := typed, literal := "y is 3" },
+   { name := "pow", operands := 2, op := .secondPower, needs := typed, literal := "y is 2" },
    { name := "pow", operands := 2, op := .halfPower, needs := typed, literal := "y is 0.5" },
    { name := "pow", operands := 2, op := .minusHalfPower, needs := typed, literal := "y is -0.5" },
    { name := "pow", operands := 2, op := .ordered (number "pow"), literal := other },
-   { name := "power", operands := 2, op := .ordered (number "pow"), literal := "as pow" },
    { name := "minimum", operands := 2, op := .min }, { name := "fmax", operands := 2, op := .max, needs := "no operand is nan" },
    { name := "fmin", operands := 2, op := .min, needs := "no operand is nan" },
    { name := "abs", operands := 1, op := .abs }, { name := "absolute", operands := 1, op := .abs }, { name := "fabs", operands := 1, op := .abs },
    { name := "relu", operands := 1, op := .relu }, { name := "reciprocal", operands := 1, op := .reciprocal },
    { name := "sigmoid", operands := 1, op := .sigmoid, needs := wide }, { name := "sigmoid_fast", operands := 1, op := .sigmoidFast, needs := wide },
-   { name := "silu", operands := 1, op := .silu, needs := wide }, { name := "softplus", operands := 1, op := .softplus, needs := wide },
-   { name := "gelu", operands := 1, op := .gelu, needs := wide }, { name := "gelu_tanh", operands := 1, op := .geluTanh, needs := wide },
+   { name := "silu", operands := 1, op := .silu, needs := wide }, { name := "softplus", operands := 1, op := .softplus },
+   { name := "gelu", operands := 1, op := .gelu }, { name := "gelu_tanh", operands := 1, op := .geluTanh, needs := mixed },
    { name := "positive", operands := 1, op := .same }, { name := "pad", operands := 1, op := .same },
    { name := "copy", operands := 1, op := .same, needs := "the type stays" },
    { name := "greater", operands := 2, op := .greater }, { name := "greater_equal", operands := 2, op := .greaterEqual },
@@ -176,8 +173,8 @@ def table : List Row :=
     "log2", "log10", "log1p", "rint", "sign", "bitwise_count", "exp_fast", "log_fast", "sin_fast", "cos_fast", "tanh_fast",
     "sqrt_fast", "reciprocal_fast", "from_f8e4m3", "from_f8e5m2", "from_f4e2m1", "to_f8e4m3", "to_f8e5m2", "to_f4e2m1"] 1
     (.call <| .other ·) ++
-  each ["less", "less_equal", "divide_fast", "divide_rn_f32", "pow_fast"] 2 .ordered ++
-  each ["equal", "bitwise_or", "bitwise_xor"] 2 .unordered ++ each ["where"] 3 .three
+  each ["less", "less_equal", "divide_fast", "divide_rn_f32", "power", "pow_fast"] 2 .ordered ++
+  each ["equal", "bitwise_or", "bitwise_xor"] 2 .unordered ++ each ["where", "fma"] 3 .three
 
 /-! ### Extended expressions -/
 

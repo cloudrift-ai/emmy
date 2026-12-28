@@ -1998,7 +1998,7 @@ expression of the core over its operands. An expression with such operations mea
 (`expand`). So nothing in the core changes for a new operation, and two expressions are one value where the core says so.
 
 - **A head** is an operation of the core with laws: a sum, a product, a maximum, a quotient.
-- **A text** is an expression of the core: `abs(x)` is `maximum(x, -x)`, and `x // y` is `floor(x / y)`.
+- **A text** is an expression of the core: `abs(x)` is `maximum(x, -x)`, and `x // y` of whole numbers is `floor(x / y)`.
 - **An opaque operation** is a function that nothing is known of. With two operands it is that function of their maximum,
   each under a mark of its place: `x < y` is `less(maximum(first(x), second(y)))`. A maximum has no order, so the marks
   keep the two apart (`ordered_apart`). With one mark for both, the operands have no order, as for `==`
@@ -2013,10 +2013,20 @@ neutral element, and is not, does not build. `false` claims nothing: `!=` is com
   roundings. A sum is one collection rounded once, and so is a product. A sign, a maximum and a multiple by a power of
   two round nothing. So `silu(x)` is `x / (1 + exp(-x))`, and not `x * sigmoid(x)`, which rounds once more: on a card the
   two often differ in the last digit. The wrong text would build, and would make two results one kernel.
+  **Read it in a compiled kernel.** The row of `pow(x, 3)` was wrong: it said `x * x * x`, judged from the numbers, and the
+  compiler keeps the power function, up to ten roundings apart. It was found while measuring rounding errors, in the
+  compiler's output. Every row with a text was then held to that output, or to the code that writes it where no traced
+  program has the operation. `fma` was wrong in the same way.
 - **What the row needs of its operands** (`needs`). It is a sentence and not a proof. A shift is a product only for whole
   numbers. Where the condition does not hold, or no one can tell, the operation is opaque.
-  **A text that rounds more than once needs `f32` or wider.** The compiler computes a `sigmoid` of an `f16` value at `f32`
-  and rounds once. Its text at `f16` rounds at each operation.
+  **See at which type each step is computed.** The compiler computes a `sigmoid` of an `f16` value at `f32` and rounds
+  once, and its text at `f16` rounds at each operation, so the row needs `f32` or wider. A `softplus` of an `f16` value
+  rounds at each operation in the compiler too, so its row needs nothing. `//` and `%` are for whole numbers alone: at a
+  float type the compiler has no code for them.
+
+**`pow` with a literal exponent** is what the frontend makes of it: `x * x` for 2, `sqrt(x)` for 0.5 and `rsqrt(x)` for
+-0.5. With any other exponent, 1 and -1 too, it stays the power function and is opaque. So is `power`, which the frontend
+does not take apart. `fma` rounds once and `a * b + c` twice, so it is opaque.
 
 The core has a `silu` with no law, and no row uses it.
 
@@ -2061,6 +2071,9 @@ the operations that rules prefer: `-maximum(-a, -b)` is written `minimum(a, b)`,
 - **What the rules do decide** is how the result is written. For a sum, a multiple and a remainder they write what the
   compiler writes. `x * x` stays a product: where no type is stated, the compiler makes that text of `f16` values an
   `f32`, and `square(x)` an `f16`.
+- **The rules that write `//` and `%` are for whole numbers** (`passAt`). At a float type `floor(a / b)` stays as it is.
+  *A limit:* the core divides in fractions, so the pass writes `(a + 1) // 2` as `floor(0.5 * a + 0.5)`. No case in the file
+  has that. A program keeps a quotient of whole numbers as one operation.
 - **Equal is by the laws.** `abs(a * a)` and `a * a` compute one thing, no law here says so, and they have two results.
 - **As written it is not a fast program.** It lists an operand each time it is read, and `abs` reads its operand twice. A
   program keeps each spelled value once.
@@ -2092,10 +2105,10 @@ program that gives such a pair one result knows a law that is not proved here.
 - **An exponent that is computed.** `pow(a, 1 + 1)` is `a * a` only if a program folds the literals ahead of looking for
   the row. Here an operation holds its literal, so this cannot be said.
 
-**What is opaque.** Of the 94 operations with a row, 9 are heads, 33 have a text, 48 are opaque, and 4 are opaque unless
+**What is opaque.** Of the 94 operations with a row, 9 are heads, 32 have a text, 49 are opaque, and 4 are opaque unless
 an operand is a literal: a power, the two shifts, and the bitwise "and". Among the opaque ones are `exp`,
 the logarithms, the roots and the trigonometric functions; the roundings to a whole number but `ceil`; the comparisons
-`<`, `<=` and `==`; the operations on bits; `where`; the packed types; and every fast form but `sigmoid_fast`.
+`<`, `<=` and `==`; the operations on bits; `where`; `fma`; the packed types; and every fast form but `sigmoid_fast`.
 `bitcast` has no row.
 
 ### A kernel that loads a buffer it stores
