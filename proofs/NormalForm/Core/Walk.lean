@@ -1,4 +1,5 @@
 import NormalForm.Core.HashLimits
+import NormalForm.Core.HashTests
 import NormalForm.Core.NestedFinds
 
 /-!
@@ -39,7 +40,8 @@ def Text.at : Text → Point → List ℤ
   | .own _ extra, ⟨_, x⟩ => x.list.drop extra
   | _, _ => []
 
-inductive Op | sum | product | maximum | divide | call (f : Function) | store | kernel
+/-- `choose` has four operands: the two sides of its comparison, and its two arms. `Core/WalkChoices` says what it means. -/
+inductive Op | sum | product | maximum | divide | call (f : Function) | store | kernel | choose (whole : Bool) (is : Hash.Compare)
   deriving DecidableEq
 /-- The operands have no order. -/
 def Op.free : Op → Bool | .sum | .product | .maximum | .kernel => true | _ => false
@@ -79,13 +81,14 @@ variable {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) (trips : Text 
 
 /-- The maximum of values. -/
 def joinAll : List V → V | [] => 0 | a :: l => l.foldl A.join a
-/-- An operation on the values of its operands. -/
+/-- An operation on the values of its operands. A model has no answer to a test, so a choice is nothing here. -/
 def combine (op : Op) (c : ℚ) (l : List (List V)) : V := match op with
   | .sum | .kernel => l.flatten.sum + c • A.one
   | .product => l.flatten.foldl A.times A.one
   | .maximum => joinAll A l.flatten
   | .divide | .store => if l.map List.length = [1, 1] then A.over ((l.map List.sum).getD 0 0) ((l.map List.sum).getD 1 0) else 0
   | .call f => if l.map List.length = [1] then A.call f ((l.map List.sum).getD 0 0) else 0
+  | .choose .. => 0
 mutual
 /-- The values of an operand at a trip, one for each trip of its own loops. With fewer `trips` it is a shrunk fingerprint. -/
 def values : Node → Point → List V
@@ -152,14 +155,14 @@ def named (g : Buffer → Buffer) : Model V := { A with load := fun c => A.load 
 private theorem times_perm {l m : List V} (h : l.Perm m) : l.foldl A.times A.one = m.foldl A.times A.one :=
   have : RightCommutative A.times := ⟨fun a b c => by rw [A.times_assoc, A.times_comm b, ← A.times_assoc]⟩
   h.foldl_eq _
-private theorem times_append (l m : List V) :
+theorem times_append (l m : List V) :
     (l ++ m).foldl A.times A.one = A.times (l.foldl A.times A.one) (m.foldl A.times A.one) := by
   rw [List.foldl_append]
   generalize l.foldl A.times A.one = a
   induction m using List.reverseRecOn with
   | nil => rw [List.foldl_nil, List.foldl_nil, A.times_comm, A.times_one]
   | append_singleton m b ih => simp only [List.foldl_append, List.foldl_cons, List.foldl_nil, ih, A.times_assoc]
-private theorem join_perm {l m : List V} (h : l.Perm m) : joinAll A l = joinAll A m := by
+theorem join_perm {l m : List V} (h : l.Perm m) : joinAll A l = joinAll A m := by
   have : RightCommutative A.join := ⟨fun a b c => by rw [A.join_assoc, A.join_comm b, ← A.join_assoc]⟩
   induction h with
   | nil => rfl
@@ -167,7 +170,7 @@ private theorem join_perm {l m : List V} (h : l.Perm m) : joinAll A l = joinAll 
   | swap a b l => simp only [joinAll, List.foldl_cons, A.join_comm]
   | trans _ _ h k => exact h.trans k
 
-private theorem combine_congr (op : Op) (c : ℚ) {l m : List (List V)} (h : List.Forall₂ List.Perm l m) :
+theorem combine_congr (op : Op) (c : ℚ) {l m : List (List V)} (h : List.Forall₂ List.Perm l m) :
     combine A op c l = combine A op c m := by
   have flat : l.flatten.Perm m.flatten := by
     induction h with
@@ -183,7 +186,7 @@ private theorem combine_congr (op : Op) (c : ℚ) {l m : List (List V)} (h : Lis
     | cons h _ ih => simp [h.sum_eq, ih]
   cases op <;> simp only [combine, size, sums, flat.sum_eq, times_perm A flat]
   exact join_perm A flat
-private theorem combine_free {op : Op} (free : op.free) (c : ℚ) {l m : List (List V)} (h : l.Perm m) :
+theorem combine_free {op : Op} (free : op.free) (c : ℚ) {l m : List (List V)} (h : l.Perm m) :
     combine A op c l = combine A op c m := by
   cases op <;> simp only [Op.free, Bool.false_eq_true] at free <;> simp only [combine, h.flatten.sum_eq, times_perm A h.flatten]
   exact join_perm A h.flatten
@@ -196,6 +199,55 @@ private theorem single_length (here : ∀ x, trips .here x = [x]) : ∀ s : Node
   | .many q r s, h, x => by
     simp only [Node.single, Bool.and_eq_true, decide_eq_true_eq] at h
     simp [values, h.1, here, single_length here s h.2]
+
+/-- **One operation on operands that match.** `u` and `v` give the values of the two operands of a pair. -/
+theorem combine_alike {op : Op} {c d r : ℚ} (k : List (ℚ × Node × Node)) (u v : ℚ × Node × Node → List V)
+    (one : ∀ t ∈ k, t.2.1.single → (u t).length = 1) (ih : ∀ t ∈ k, (u t).Perm ((v t).map (t.1 • ·))) (fit : ratio op c d k = some r) :
+    combine A op c (k.map u) = r • combine A op d (k.map v) := by
+  have plain (h : c = d ∧ ∀ t ∈ k, t.1 = 1) : combine A op c (k.map u) =
+      (1 : ℚ) • combine A op d (k.map v) := by
+    rw [one_smul, h.1]
+    refine combine_congr A op d (List.forall₂_map_left_iff.2 (List.forall₂_map_right_iff.2 (List.forall₂_same.2 fun t ht => ?_)))
+    simpa [h.2 t ht] using ih t ht
+  have others (no : op ≠ .sum) (no' : op ≠ .product) : combine A op c (k.map u) =
+      r • combine A op d (k.map v) := by
+    have : (if c = d ∧ ∀ t ∈ k, t.1 = 1 then some (1 : ℚ) else none) = some r := by cases op <;> first | contradiction | exact fit
+    split at this <;> cases this; exact plain ‹_›
+  cases op
+  case sum =>
+    have h : c = r * d ∧ ∀ t ∈ k, t.1 = r := by
+      simp only [ratio] at fit; generalize (k.head?.map (·.1)).getD _ = q at fit
+      split at fit <;> cases fit; assumption
+    obtain ⟨e, h⟩ := h
+    simp only [combine, smul_add, smul_smul, ← e]
+    refine congrArg (· + _) ?_
+    clear one e fit plain others
+    induction k with
+    | nil => simp
+    | cons t k more =>
+      have := (ih t (by simp)).sum_eq
+      rw [h t (by simp), ← List.smul_sum] at this
+      simp only [List.map_cons, List.flatten_cons, List.sum_append, smul_add, this]
+      exact congrArg _ (more (fun t ht => ih t (by simp [ht])) fun t ht => h t (by simp [ht]))
+  case product =>
+    simp only [ratio] at fit; split at fit <;> cases fit
+    rename_i h; obtain ⟨-, h⟩ := h
+    simp only [combine]
+    clear plain others
+    induction k with
+    | nil => simp
+    | cons t k more =>
+      have rest := more (fun t ht => one t (by simp [ht])) (fun t ht => ih t (by simp [ht])) fun t ht => h t (by simp [ht])
+      have first : (u t).foldl A.times A.one = t.1 • (v t).foldl A.times A.one := by
+        have now := ih t (by simp)
+        rcases h t (by simp) with e | e
+        · rw [times_perm A now, e]; simp
+        · have len := one t (by simp) e
+          obtain ⟨w, hv⟩ := List.length_eq_one_iff.1 ((List.length_map _).symm.trans (now.length_eq.symm.trans len))
+          rw [times_perm A now, hv]; simp [A.times_one]
+      simp only [List.map_cons, List.flatten_cons, times_append, List.prod_cons] at rest ⊢
+      rw [first, rest, A.times_scale, A.times_comm, A.times_scale, smul_smul, A.times_comm]
+  all_goals exact others (by simp) (by simp)
 
 /-- **Alike graphs say the same,** in every model and on whatever trips are kept. So two alike kernels have one fingerprint, shrunk or
 not, where a load reads no name. -/
@@ -219,50 +271,7 @@ theorem alike_values (here : ∀ x, trips .here x = [x]) {g : Buffer → Buffer}
       · rw [← order, List.map_map]; rfl
     have left (c : ℚ) (l) : combine (named A g) op c l = combine A op c l := by cases op <;> rfl
     rw [right, left]
-    have plain (h : c = d ∧ ∀ t ∈ k, t.1 = 1) : combine A op c (k.map ((values (named A g) trips · x) ∘ (·.2.1))) =
-        (1 : ℚ) • combine A op d (k.map fun t => values A trips t.2.2 x) := by
-      rw [one_smul, h.1]
-      refine combine_congr A op d (List.forall₂_map_left_iff.2 (List.forall₂_map_right_iff.2 (List.forall₂_same.2 fun t ht => ?_)))
-      simpa [h.2 t ht] using ih t ht x
-    have others (no : op ≠ .sum) (no' : op ≠ .product) : combine A op c (k.map ((values (named A g) trips · x) ∘ (·.2.1))) =
-        r • combine A op d (k.map fun t => values A trips t.2.2 x) := by
-      have : (if c = d ∧ ∀ t ∈ k, t.1 = 1 then some (1 : ℚ) else none) = some r := by cases op <;> first | contradiction | exact fit
-      split at this <;> cases this; exact plain ‹_›
-    cases op
-    case sum =>
-      have h : c = r * d ∧ ∀ t ∈ k, t.1 = r := by
-        simp only [ratio] at fit; generalize (k.head?.map (·.1)).getD _ = q at fit
-        split at fit <;> cases fit; assumption
-      obtain ⟨e, h⟩ := h
-      simp only [combine, smul_add, smul_smul, ← e]
-      refine congrArg (· + _) ?_
-      clear al e fit order right plain others
-      induction k with
-      | nil => simp
-      | cons t k more =>
-        have := (ih t (by simp) x).sum_eq
-        rw [h t (by simp), ← List.smul_sum] at this
-        simp only [List.map_cons, List.flatten_cons, List.sum_append, smul_add, Function.comp, this]
-        exact congrArg _ (more (fun t ht => ih t (by simp [ht])) fun t ht => h t (by simp [ht]))
-    case product =>
-      simp only [ratio] at fit; split at fit <;> cases fit
-      rename_i h; obtain ⟨-, h⟩ := h
-      simp only [combine]
-      clear al order right plain others
-      induction k with
-      | nil => simp
-      | cons t k more =>
-        have rest := more (fun t ht => ih t (by simp [ht])) fun t ht => h t (by simp [ht])
-        have first : (values (named A g) trips t.2.1 x).foldl A.times A.one = t.1 • (values A trips t.2.2 x).foldl A.times A.one := by
-          have now := ih t (by simp) x
-          rcases h t (by simp) with e | e
-          · rw [times_perm A now, e]; simp
-          · have len := single_length (named A g) trips here _ e x
-            obtain ⟨v, hv⟩ := List.length_eq_one_iff.1 ((List.length_map _).symm.trans (now.length_eq.symm.trans len))
-            rw [times_perm A now, hv]; simp [A.times_one]
-        simp only [List.map_cons, List.flatten_cons, times_append, List.prod_cons, Function.comp_def] at rest ⊢
-        rw [first, rest, A.times_scale, A.times_comm, A.times_scale, smul_smul, A.times_comm]
-    all_goals exact others (by simp) (by simp)
+    exact combine_alike A k _ _ (fun t _ e => single_length _ trips here _ e x) (fun t ht => ih t ht x) fit
 
 end
 
@@ -280,7 +289,7 @@ private theorem meet_sound {m m' : Names} {b c : Buffer} (h : meet m b c = some 
   · cases h; exact ⟨List.Subset.refl _, id, ‹_›⟩
   · split at h <;> cases h
     exact ⟨List.subset_cons_self _ _, fun one => ⟨List.nodup_cons.2 ⟨‹_ ∧ _›.1, one.1⟩, List.nodup_cons.2 ⟨‹_ ∧ _›.2, one.2⟩⟩, by simp⟩
-private theorem picks_perm : ∀ {l : List Node} {p}, p ∈ picks l → (p.1 :: p.2).Perm l
+theorem picks_perm : ∀ {l : List Node} {p}, p ∈ picks l → (p.1 :: p.2).Perm l
   | t :: l, p, h => by
     rcases List.mem_cons.1 h with rfl | h; · rfl
     obtain ⟨q, hq, rfl⟩ := List.mem_map.1 h

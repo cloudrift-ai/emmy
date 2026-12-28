@@ -47,6 +47,8 @@ import NormalForm.Core.Tokens
 import NormalForm.Core.TokensExamples
 import NormalForm.Core.Values
 import NormalForm.Core.Walk
+import NormalForm.Core.WalkChoices
+import NormalForm.Core.WalkChoicesExamples
 import NormalForm.Core.WalkExamples
 import NormalForm.Core.Writing
 import NormalForm.Cover
