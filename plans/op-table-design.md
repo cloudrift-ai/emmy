@@ -220,6 +220,35 @@ a column apart from `definition`. `Definition` writes one text for both, where t
 rule holds in effect: a text that is only read is never computed. It fails for an operation that needs two
 different texts, and none does today.
 
+## Answers from the proofs session (2026-12-28)
+
+Asked four things. It answered two as facts and sent two to the Lean session that owns the table.
+
+- **Which `ops.json`: the one on `main`.** Since #1824 and #1827 it is the newer one. Checked at `85b3be747`: 101
+  rows, 16 rules, 132 groups of one result, 16 pairs of two results, 11 pairs of two values, 26 rows with a need.
+  A branch of the compiler brings in `main` and nothing from the notes. The audit's counts above were taken on
+  the same content.
+- **The file will move once more.** `pow` with a literal exponent becomes opaque but where the frontend really
+  expands it: the compiler keeps the power function for `pow(x, 3)`, up to ten roundings from `x * x * x`. Every
+  other row with a text is being checked against compiled output for the same fault. So the row of `pow` in "The
+  design" above follows the file as it comes out, and the crate test is written so that a changed row shows as one
+  failing row.
+- **A column for rounding: none today, one planned.** It comes from other work: two theories of rounding error, a
+  strict one and one for FAST_MATH, ending in a checked-in file with a row for each rewriting and a column for
+  each theory. Until that is on `main`, keeping the crate's `rounds` column is right. So `rounds` stays, against
+  "What the one column takes in" above.
+- **A fact for the design.** Loop IR computes a float operation at `f16` when every operand is `f16` and at `f32`
+  otherwise. The rounding an operation takes is that type, not the declared type of its result.
+- **One text for "read as" and "computed by": not answered, sent on.** Its own view: the design keeps the rule,
+  since a `Text` never reaches the code generator. The rule behind the rule, learnt from `pow(x, 3)`: a text may
+  stand for an operation only if the operation is computed by it, or if it takes the same roundings. `Definition`
+  is the first case and `Text` the second. A `Text` whose roundings differ from the operation's is the fault to
+  guard against.
+- **`fmax` and `fmin`: not answered, and not the proofs' to answer.** "A loaded value is finite" does not give "no
+  operand is a NaN": a computed value can be one, as `sqrt(x)` at `x = -1`. If the code generator emits one
+  instruction for `fmax` and `maximum`, they are one operation as computed, and it is the host's fold of
+  `maximum` that differs from the card. That is a disagreement inside the compiler, and the owner's.
+
 ## For the owner and the proofs to rule on
 
 | Question | Whose | The agent's recommendation |
@@ -231,4 +260,4 @@ different texts, and none does today.
 | `softplus` by `log1p` or by `log(1 + …)` | owner | `log(1 + …)`: it is what kernels run today |
 | The bitwise operations commutative | nobody | Yes: proved, so mend the columns |
 | The `cluster` column: does it go? | owner | **Decided, 2026-12-28: "It goes".** The building session had kept it, since `plans/clean-slate.md` on its branch keeps the table for a clustered fingerprint. The column, `OP_CLUSTERS` and `cluster_representative` go |
-| The `rounds` column: does it go? | proofs | The design drops it: nothing reads it, and `ops.json` has no such column. The building session kept it for the pass, expecting one |
+| The `rounds` column: does it go? | proofs | **Answered: it stays** until the file of rounding theories is on `main`. `ops.json` has no such column today |
