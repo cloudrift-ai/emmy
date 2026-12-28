@@ -323,7 +323,7 @@ Three rules were ruled out:
 
 ## Decisions
 
-What the form is, where more than one answer would be consistent. The first five are the owner's, in their words where
+What the form is, where more than one answer would be consistent. The first six are the owner's, in their words where
 they are quoted. The last two were picked under the owner's instruction "Pick simplest decisions that lead to the most
 of the cleanup", and the owner may overrule them.
 
@@ -334,6 +334,9 @@ of the cleanup", and the owner may overrule them.
 - **Sharing is by levels.** Nests with the same loop share it when they are on one level. A load never lowers the level,
   a load that forbids sharing raises it, and each nest takes the least level its loads allow. A sum follows the same
   rule as any other nest.
+- **The loops of a reduction join the order of the axes.** "Join the order." They stand among the loops of the cell that
+  the reduction stores, and not always inside them. In `N[t, p] = sum over k of V[k, p] * W[t, k]` the loop `k` can stand
+  outside `p`, where it is shared with the nest of `W`. The reader of shared loops keeps them inside for now.
 - **The start of a maximum is `-1e30`,** an operand like any other, and not an infinity.
 - **A named size is at least 1.** "Named sizes can't be 0, keep it." So two kernels with a named size are one
   computation when they agree at every size from 1 on.

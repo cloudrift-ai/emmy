@@ -13,8 +13,9 @@ namespace NormalForm.Examples
 abbrev Stored := String × String × String × List (String × String)
 
 /-- The nests in the order of the rule: the letters of each from the outermost, and the axis of each letter, as its least
-coordinate. The second loop on an axis has a mark. `inner` keeps the loops of a reduction inside. No theorem reads this. -/
-def inOrder (buffers : String) (nests : List Stored) (inner := false) : List (String × String × List String) := Id.run do
+coordinate. The second loop on an axis has a mark. The loops of a reduction stand
+among the others. No theorem reads this. -/
+def inOrder (buffers : String) (nests : List Stored) : List (String × String × List String) := Id.run do
   let names := (buffers.splitOn " ").toArray
   let at_ (b : String) (place : ℕ) : ℕ := 9 * names.idxOf b + place
   let mut axis := Array.range (9 * names.size)
@@ -32,9 +33,8 @@ def inOrder (buffers : String) (nests : List Stored) (inner := false) : List (St
   let outside (x y : (ℕ × ℕ) × Char) : Bool := match all.find? fun z => covers x.1 z != covers y.1 z with
     | some z => covers x.1 z
     | none => toLex x.1 ≤ toLex y.1
-  return (nests.zip loops).map fun ((b, own, _), _, on) =>
-    let sorted := if inner then (on.take own.length).mergeSort outside ++ (on.drop own.length).mergeSort outside
-      else on.mergeSort outside
+  return (nests.zip loops).map fun ((b, _), _, on) =>
+    let sorted := on.mergeSort outside
     (b, .ofList (sorted.map (·.2)), sorted.map fun ((a, n), _) => s!"{names[a / 9]!}{a % 9}{"".pushn '\'' n}")
 
 /-- Given in either order, the nests stand so. -/
@@ -106,16 +106,11 @@ def decoder : List Stored := [("s28", "t", "w", [("X", "tw")]), ("N27", "t", "",
 
 def layerBuffers := "X G1 Wq Wk Wv Wo G2 W1 W2 O " ++ " ".intercalate (decoder.dropLast.map (·.1))
 
-/-- The letters of each nest, from the outermost. -/
-def letters (inner : Bool) : List String := (inOrder layerBuffers decoder inner).map (·.2.1)
-
 -- Width before head size: the coordinate `X1` is the least of the three. `N16` leaves the loop `p` of `N18`, and shares both
--- loops with `s42`. The head size of `Wv` and that of `Wk` and `Wq` are two axes, and `N26` still has the ranges of `N25`.
-#guard letters false = ["tw", "t", "twp", "twp", "twp", "tkp", "tkp", "tk", "t", "tk", "tk", "tk", "tkp", "twp", "twp", "tw", "tw",
-  "t", "tw", "t", "tw"]
--- With the loops of a reduction kept inside, `N26`, `N25`, `N24` and `N18` differ. `N18` no longer shares `k` with `N19`.
-#guard letters true = ["tw", "t", "tpw", "tpw", "tpw", "tkp", "tkp", "tk", "t", "tk", "tk", "tk", "tpk", "twp", "twp", "tw", "tw",
-  "t", "tw", "t", "tw"]
+-- loops with `s42`. The loop `k` of the sum `N18` stands outside its `p`, so it is that of `N19`. The head size of `Wv` and
+-- that of `Wk` and `Wq` are two axes, and `N26` still has the ranges of `N25`.
+#guard (inOrder layerBuffers decoder).map (·.2.1) = ["tw", "t", "twp", "twp", "twp", "tkp", "tkp", "tk", "t", "tk", "tk", "tk",
+  "tkp", "twp", "twp", "tw", "tw", "t", "tw", "t", "tw"]
 #guard inOrder layerBuffers decoder.reverse = (inOrder layerBuffers decoder).reverse
 
 end NormalForm.Examples
