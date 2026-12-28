@@ -27,6 +27,8 @@ marked once, above it.
 8. **The name of a size is no part of a kernel** [owner]. So a row may no longer file its sizes by name, as it does
    today. See Part 2.
 
+Part 8 is a count for another question: for how many kernels the accesses alone force the loop tree.
+
 # Part 1: where identity is used
 
 ## What a kernel's identity has to give
@@ -674,6 +676,117 @@ identities of `test_db.py`. [code]
 
 **What would stop it:** a wrong value from a body that was taken; the loops of a sum read differently in more than a
 few spellings; a walk that says "no" for a pair that is one more than now and then.
+
+# Part 8: how many loop trees are forced
+
+[owner], on the order and the sharing of loops: "Count first. Count on the goldens how many kernels have a forced
+tree, and what the rest look like". Every number here was counted by a script over the stored bodies [scratch], unless
+marked. It read 1,610 kernels of the RTX 5090 golden and 1,399 of the H100. It leaves out 32 of each that hold a
+recurrence.
+
+**About three of four trees are forced. The rest are ordinary kernels, and the loops shared by range alone are mostly
+those of kernels with several outputs.**
+
+## What was counted
+
+- *A statement* is a store, or a sum or maximum over a loop. Its loops are those around it that it reads, and those it
+  runs over. Two copies of one reduction in one place are one.
+- *A tie* joins loops of two statements with one range: both have their variable alone, at one coordinate of one
+  buffer. A digit, a clamp, a test, a variable plus a number and a loaded number are no tie. Also counted was "the
+  same expression of loops at the coordinate". With it 1,170 are forced on the RTX 5090 in place of 1,169, and 1,158
+  written out.
+- *A value is a tie too* [mine]. Where a statement reads a sum that the kernel computes, the sum is a table over the
+  loops it depends on, and it is read at the reader's loops. The proofs also take a sum as a cell that is stored.
+  Without this tie nothing joins a sum to its reader, and the test is empty: 1,598 of the 1,610 pass.
+- *An axis* is what ties join. *Forced:* the sets of statements of any two axes are nested or apart, and no axis has
+  two loops of one statement.
+
+No kernel read here loads a buffer that it stores, and none of the 64 left out does. So a tie through a stored buffer
+never occurs. What a kernel computes and reads again is a value.
+
+## How many are forced
+
+| | RTX 5090 | H100 |
+| --- | ---: | ---: |
+| kernels read | 1,610 | 1,399 |
+| **forced** | **1,169**, 73% | **1,010**, 72% |
+| of these with one statement only | 135 | 118 |
+| not forced: two sets overlap | 404 | 348 |
+| not forced: an axis with two loops of one statement | 28 | 31 |
+| not forced: both | 9 | 10 |
+
+**Reads settle a few more.** In 42 of the 441 (H100: 43 of 389) one side of every conflict cannot be shared anyway,
+since a statement needs the whole loop of the other. That leaves 399 and 346 with a real choice, a quarter of all.
+
+**What overlaps** [mine, by reading; counted by script]:
+
+- *A sum over an axis of a value computed in the kernel,* 226 of the 413 on the RTX 5090. Attention is one. The score
+  has the key and no output column, the store has the column and no key, and the last sum has both.
+- *Two products over one input,* such as gate and up: the other 187, of which I read only a few. The products share
+  the loop they sum over, and each shares its column with its own store.
+
+## Does the body share what the ties say?
+
+Two readings: the body as stored, and the body written out, which is what the Tile lift reads. Writing out groups the
+loops again, in 246 kernels of the RTX 5090.
+
+| Forced kernels | RTX 5090, stored | written out | H100, stored | written out |
+| --- | ---: | ---: | ---: | ---: |
+| exactly the ties | 785 | 804 | 679 | 697 |
+| more: a loop shared without a tie | 85 | 102 | 64 | 82 |
+| less: a tie in two loops | 285 | 247 | 253 | 213 |
+| both | 14 | 16 | 14 | 18 |
+
+*Why less,* by kernel, RTX 5090 written out: in 236 a load needs the whole loop, as where a row is normalized and then
+read. In 87 the two loops stand under different outer loops. In 30 the loops stand side by side and I see nothing in
+the way: two sums over one input, in kernel 1024.
+
+**The loops that two or more statements share, over all kernels:**
+
+| What ties all their statements | RTX 5090, stored | written out | H100, stored | written out |
+| --- | ---: | ---: | ---: | ---: |
+| all shared loops | 6,039 | 5,917 | 5,382 | 5,398 |
+| values alone: a sum inside its reader | 5,299, 88% | 3,926, 66% | 4,735, 88% | 3,550, 66% |
+| a stored buffer | 0 | 0 | 0 | 0 |
+| a common input is needed | 322, 5% | 1,082, 18% | 283, 5% | 1,123, 21% |
+| **not all are tied** | **418, 7%** | **909, 15%** | **364, 7%** | **725, 13%** |
+
+So "most of what real kernels share is not tied by any index" does not hold once a value counts as a tie. Of the loops
+that values alone do not tie, about half have no tie: 56% as stored, 46% written out. By indexes alone, with no value,
+it does hold: 6% of the shared loops are tied throughout and 17% in part.
+
+**Where range alone decides is the kernel with several outputs.** 446 kernels of the RTX 5090 have two or more stores,
+and 418 of them have a loop around every store. In 141 no such loop is tied, in 150 some are, in 127 all. H100: 350 of
+376, and 109, 122, 119. Of the loops that are not all tied, 336 of 418 as stored, and 694 of 909 written out, join
+parts that each store. Typical are the queries, keys and values of one layer, each normalized from a buffer of its
+own.
+
+**Size.** The median kernel has 2 statements and 3 axes. The most are 699 statements, in 1619, and 55 axes, in 678.
+Copies of a value in several places are counted there. Written out it is 527 and 43, both in 678.
+
+## What the lowering needs
+
+[code] unless marked.
+
+- **It needs one loop.** The grid is peeled off a single chain of loops: where two nests stand side by side, peeling
+  stops (`_peel`). After that only an axis on the path of *every* store joins the grid (`promoted_sweep`), and it is
+  compared by name. Loops of two nests get two names.
+- **It has that one loop because the lift writes the body out first.** That is the normal form again, and it pairs
+  loops left without a tie by their range. So today a stored body could keep them apart, and the lift would join them.
+  If the normal form stopped that, nothing else would.
+- **One place finds a common sweep itself,** `_align_owned_sweeps`, from equal ranges and equal loads. It serves the
+  piece of a cut that is formed again, with one store for each region, and not a whole kernel.
+- **What would get slower** [mine, not run]: the 141 kernels would have no loop in common, so no grid, and would run
+  in one block. The code says of a like case, a sweep it refuses to share, "slow, and correct". The 150 would keep a
+  smaller grid. A cut that gives each output a kernel of its own still helps, at the price of more launches.
+
+## What follows
+
+[mine] The ties cannot replace the pick. A quarter of the kernels have a real choice, and in about a quarter of the
+forced ones some tie is not one loop, mostly since a load forbids it. They can go first: where the tree is forced and
+every load allows it, there is nothing to search. For loops of one range and no tie there are two ways. The form pairs
+them, as today, and needs a rule for which pairs. Or the form leaves them apart, and the lift pairs them for the grid.
+The second takes the choice out of identity, and needs `_align_owned_sweeps` to serve whole kernels.
 
 # Closed, and open
 
