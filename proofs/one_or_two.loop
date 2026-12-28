@@ -131,6 +131,214 @@ i32 i = load I[0]
 f32 v0 = load X[i // 32]
 O[0] = v0
 
+# Two sizes that are never equal. Computed in Lean.
+# kernel
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = M == N ? a : b
+O[0] = v
+# apart
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N < 0 ? a : b
+O[0] = v
+
+# Two sizes that are never equal. Computed in Lean.
+# kernel
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = M == N ? a : b
+O[0] = v
+# apart
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = M == N + 100 ? a : b
+O[0] = v
+
+# Two sizes that are never equal. Computed in Lean.
+# kernel
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = M < N ? a : b
+O[0] = v
+# apart
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = M <= N ? a : b
+O[0] = v
+
+# No size in the middle. Computed in Lean.
+# kernel
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N < 100 ? a : b
+O[0] = v
+# apart
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N < 50 ? a : b
+O[0] = v
+
+# No size in the middle. Computed in Lean.
+# kernel
+f32 v = load X[minimum(N, 100) - minimum(N, 50)]
+O[0] = v
+# apart
+f32 v = load X[minimum(N, 90) - minimum(N, 40)]
+O[0] = v
+
+# A test between two sizes of the list, and no run of sizes.json tells it. Computed in Lean.
+# kernel
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N < 100 ? a : b
+O[0] = v
+# apart
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N < 90 ? a : b
+O[0] = v
+
+# A test between two sizes of the list, and no run of sizes.json tells it. Computed in Lean.
+# kernel
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N == 100 ? a : b
+O[0] = v
+# apart
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N < 0 ? a : b
+O[0] = v
+
+# A test between two sizes of the list, and no run of sizes.json tells it. Computed in Lean.
+# kernel
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = M < 5 * N ? a : b
+O[0] = v
+# apart
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = M < 6 * N ? a : b
+O[0] = v
+
+# A clamp between two sizes of the list, and no run of sizes.json tells it. Computed in Lean.
+# kernel
+f32 v = load X[minimum(4 * N, 100)]
+O[0] = v
+# apart
+f32 v = load X[minimum(minimum(4 * N, N + 60), 100)]
+O[0] = v
+
+# A clamp above the list, and no run of sizes.json tells it. Computed in Lean.
+# kernel
+f32 v = load X[minimum(N, 20000000)]
+O[0] = v
+# apart
+f32 v = load X[N]
+O[0] = v
+
+# A remainder in the middle, and no run of sizes.json tells it. Computed in Lean.
+# kernel
+f32 v = load X[(N + 7) // 16]
+O[0] = v
+# apart
+f32 v = load X[(N + 8) // 16]
+O[0] = v
+
+# A remainder in the middle, and no run of sizes.json tells it. Computed in Lean.
+# kernel
+f32 v = load X[N % 16 // 4]
+O[0] = v
+# apart
+f32 v = load X[3 * (N % 16 // 8)]
+O[0] = v
+
+# A remainder in the middle, and no run of sizes.json tells it. Computed in Lean.
+# kernel
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N % 16 == 7 ? a : b
+O[0] = v
+# apart
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N < 0 ? a : b
+O[0] = v
+
+# A remainder in the middle, and no run of sizes.json tells it. Computed in Lean.
+# kernel
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N % 16 == 0 ? a : b
+O[0] = v
+# apart
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N % 32 == 0 ? a : b
+O[0] = v
+
+# A divisor that does not divide 430080, and no run of sizes.json tells it. Computed in Lean.
+# kernel
+f32 v = load X[(N + 8) // 9]
+O[0] = v
+# apart
+f32 v = load X[N // 9 + 1]
+O[0] = v
+
+# A divisor that does not divide 430080, and no run of sizes.json tells it. Computed in Lean.
+# kernel
+f32 v = load X[(N + 8191) // 8192]
+O[0] = v
+# apart
+f32 v = load X[N // 8192 + 1]
+O[0] = v
+
+# A divisor that does not divide 430080, and no run of sizes.json tells it. Computed in Lean.
+# kernel
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N % 9 == 0 ? a : b
+O[0] = v
+# apart
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N < 0 ? a : b
+O[0] = v
+
+# Sizes that are compared by their text. Computed in Lean.
+# kernel
+f32 v = load X[2 * N]
+O[0] = v
+# same
+f32 v = load X[N + N]
+O[0] = v
+
+# Sizes that are compared by their text. Computed in Lean.
+# kernel
+f32 v = load X[N // 32 // 2]
+O[0] = v
+# same
+f32 v = load X[N // 64]
+O[0] = v
+
+# Sizes that are compared by their text. Computed in Lean.
+# kernel
+f32 v = load X[minimum(M, N) + maximum(M, N)]
+O[0] = v
+# same
+f32 v = load X[M + N]
+O[0] = v
+
+# Sizes that are compared by their text. Computed in Lean.
+# kernel
+f32 v = load X[minimum(2 * N, 100)]
+O[0] = v
+# same
+f32 v = load X[minimum(minimum(2 * N, N + 95), 100)]
+O[0] = v
+
 # Float tests answered with numbers. Computed in Lean, for a model that stands beside this text.
 # kernel
 f32 x = load X[0]
