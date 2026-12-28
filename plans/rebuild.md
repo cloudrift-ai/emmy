@@ -367,13 +367,13 @@ computation: it fills the registers that the load ahead of it declared.
 **The stored cases are rewritten to what was decided, each change read:** 19 groups in five files. Operands keep the
 order written, of two equal values the earlier name stays, the quotient keeps its place in the sum, the two loops of
 `loops_joined.kernel` stay two and its heading says so, and three fragments that stored nothing got a store. The
-replay holds all but two comparisons.
+replay holds.
 
-**Left red, to put to the owner:** two cases of `values_moved.kernel` in which a whole loop, or a whole branch,
-that computes a sum is moved out of the loop around it. This build moves plain computations alone. A sum over a
-loop is a value by his own rule, so it reads as covered by "move", but it needs its own conditions: the block
-stores nothing, seeds what it folds, and nothing else in the loop updates that. The two expectations are as they
-were.
+**A whole loop or branch that computes a value moves too, by his word ("Yes, build it. Move a whole loop or branch
+that computes a value, under its own exact conditions").** The block stores nothing and holds only plain
+computations, folds, seeds, loops and branches; every name it gives the statements beside it is seeded inside it,
+bound nowhere outside it and read by nothing ahead of it in the loop; it reads nothing the loop binds or updates
+and loads no buffer the loop may change; and where it holds a load, the loop takes a trip for sure.
 
 ## Built: the loops of a store and of a sum, checked on the way back
 

@@ -281,6 +281,8 @@ pub(crate) fn moved_out(body: &Body) -> (Body, HashSet<Name>) {
                 .is_some(),
             };
             let mut stays = Vec::with_capacity(held.len());
+            // What the statements ahead of a candidate in the loop read.
+            let mut read_ahead: HashSet<Name> = HashSet::new();
             for candidate in held.stmts() {
                 let names = candidate.defines();
                 let leaves = plain(candidate)
@@ -291,15 +293,26 @@ pub(crate) fn moved_out(body: &Body) -> (Body, HashSet<Name>) {
                         Statement::Load(load) => trips && !stores.contains(&load.input),
                         _ => true,
                     };
-                match leaves {
-                    true => {
+                // A whole loop or branch that computes a value leaves as a value does.
+                let block = (!leaves)
+                    .then(|| value_block(candidate, bound, &binds, &stores, trips, &read_ahead))
+                    .flatten();
+                reads_deep(candidate, &mut read_ahead);
+                match (leaves, block) {
+                    (true, _) => {
                         for name in &names {
                             binds.remove(name);
                             moved.insert(*name);
                         }
                         out.push(candidate.clone());
                     }
-                    false => stays.push(candidate.clone()),
+                    (false, Some(own)) => {
+                        for name in &own {
+                            binds.remove(name);
+                        }
+                        out.push(candidate.clone());
+                    }
+                    (false, None) => stays.push(candidate.clone()),
                 }
             }
             out.push(with_bodies(stmt, vec![held.rebuilt(stays)]));
@@ -309,6 +322,100 @@ pub(crate) fn moved_out(body: &Body) -> (Body, HashSet<Name>) {
     let mut moved = HashSet::new();
     let out = scope(body, &bound, &stored, &mut moved);
     (out, moved)
+}
+
+/// The names `stmt` reads, at any depth.
+fn reads_deep(stmt: &Arc<Statement>, out: &mut HashSet<Name>) {
+    out.extend(reads(stmt));
+    for inner in stmt.nested() {
+        inner.stmts().iter().for_each(|stmt| reads_deep(stmt, out));
+    }
+}
+
+/// Whether `block`, a loop or a branch in a loop, is a value that may stand ahead of that loop, and if so the names
+/// that only it binds. `binds` and `stores` are what the loop binds and may change, `trips` whether it takes a trip
+/// for sure, and `read_ahead` what the statements ahead of the block in the loop read.
+///
+/// It is one value at every trip where it stores nothing and holds only plain computations, folds, seeds, loops and
+/// branches; where every name it gives the statements beside it is seeded inside it, bound nowhere outside it and
+/// read by nothing ahead of it; where it reads nothing the loop binds or updates and loads no buffer the loop may
+/// change; and where it loads at all, only out of a loop that takes a trip.
+fn value_block(
+    block: &Arc<Statement>,
+    bound: &HashMap<Name, usize>,
+    binds: &HashSet<Name>,
+    stores: &HashSet<Name>,
+    trips: bool,
+    read_ahead: &HashSet<Name>,
+) -> Option<Vec<Name>> {
+    /// Whether every statement of `body` computes and none has an effect on memory, and the buffers it loads.
+    fn computes(body: &Body, loads: &mut Vec<Name>, seeded: &mut HashSet<Name>) -> bool {
+        body.stmts().iter().all(|stmt| match &**stmt {
+            Statement::Load(load) => {
+                loads.push(load.input);
+                plain(stmt)
+            }
+            Statement::Assign(_)
+            | Statement::Let(_)
+            | Statement::Select(_)
+            | Statement::Accum(_) => true,
+            Statement::Init(init) => {
+                seeded.insert(init.name);
+                true
+            }
+            Statement::Loop(_) | Statement::Cond(_) => stmt
+                .nested()
+                .iter()
+                .all(|inner| computes(inner, loads, seeded)),
+            _ => false,
+        })
+    }
+    let (mut loads, mut seeded) = (Vec::new(), HashSet::new());
+    match &**block {
+        Statement::Loop(l) => {
+            // A loop that seeds starts every fold that leaves it.
+            if !l.seed
+                || l.step
+                    .as_ref()
+                    .is_some_and(|step| step.int_literal() != Some(1))
+            {
+                return None;
+            }
+            seeded.extend(l.body.escaping_states());
+        }
+        Statement::Cond(_) => {}
+        _ => return None,
+    }
+    if !block
+        .nested()
+        .iter()
+        .all(|inner| computes(inner, &mut loads, &mut seeded))
+    {
+        return None;
+    }
+    // What the block binds, and what of it the statements beside it see.
+    let inside = Body::new(vec![block.clone()]);
+    let (mut own, mut none) = (HashMap::new(), HashSet::new());
+    counted(&inside, &mut own, &mut none);
+    let given = crate::body::ordered_sibling_defs(block);
+    let seeded_here = given.iter().all(|name| seeded.contains(name));
+    let bound_here = given.iter().all(|name| bound.get(name) == own.get(name));
+    let unread = given.iter().all(|name| !read_ahead.contains(name));
+    // What it reads from around it: nothing the loop binds, the block's own names aside.
+    let mut read = HashSet::new();
+    reads_deep(block, &mut read);
+    let axes: HashSet<Name> = inside.axis_names().iter().copied().collect();
+    let from_around =
+        (read.iter()).filter(|name| !own.contains_key(*name) && !axes.contains(*name));
+    let free = from_around.clone().all(|name| !binds.contains(name));
+    let loads_hold =
+        loads.iter().all(|buffer| !stores.contains(buffer)) && (loads.is_empty() || trips);
+    (seeded_here && bound_here && unread && free && loads_hold).then(|| {
+        (own.iter())
+            .filter(|(name, count)| bound.get(*name) == Some(*count))
+            .map(|(name, _)| *name)
+            .collect()
+    })
 }
 
 /// `body` without the values nothing reads.
@@ -559,12 +666,6 @@ pub(crate) fn restored(body: &Body, stands_for: &HashMap<Name, Name>) -> Body {
 /// test and no other side, and the first changes nothing the test reads. The names of a side stand in the scope
 /// around it afterwards, so a side is taken out only where nothing behind it reads one of them.
 pub(crate) fn conditions(body: &Body) -> Body {
-    fn reads_deep(stmt: &Arc<Statement>, out: &mut HashSet<Name>) {
-        out.extend(reads(stmt));
-        for inner in stmt.nested() {
-            inner.stmts().iter().for_each(|stmt| reads_deep(stmt, out));
-        }
-    }
     fn bound_deep(body: &Body) -> HashSet<Name> {
         let (mut bound, mut stored) = (HashMap::new(), HashSet::new());
         counted(body, &mut bound, &mut stored);
@@ -713,5 +814,26 @@ mod tests {
         // Where nothing reads the first behind it, the later binding keeps the name it was written with.
         let branches = "if p:\n  v = load X[0]\n  O[0] = v\nelse:\n  v = load Y[0]\n  O[0] = v";
         assert_eq!(optimized(branches), branches);
+    }
+
+    /// A whole loop that computes a value leaves the loop around it, and one that does more stays.
+    #[test]
+    fn a_loop_that_computes_a_value_leaves_the_loop_around_it() {
+        let sum = "for a in 0..4:\n  for b in 0..8:\n    x = load X[b]\n    acc <- add(acc, x)\n  v = exp(acc)\n  O[a] = v";
+        assert_eq!(
+            optimized(sum),
+            "for b in 0..8:\n  x = load X[b]\n  acc <- add(acc, x)\nv = exp(acc)\nfor a in 0..4:\n  O[a] = v"
+        );
+        // One that reads the loop around it stays, and so does one that stores.
+        let reads = "for a in 0..4:\n  for b in 0..8:\n    x = load X[a, b]\n    acc <- add(acc, x)\n  O[a] = acc";
+        assert_eq!(optimized(reads), reads);
+        let stores = "for a in 0..4:\n  for b in 0..8:\n    x = load X[b]\n    acc <- add(acc, x)\n    P[b] = acc\n  O[a] = acc";
+        assert_eq!(optimized(stores), stores);
+        // One that goes on from a sum seeded ahead of it stays: its value is another at every trip.
+        let carried = "init f32 acc = 0\nfor a in 0..4:\n  for b in 0..8 seed=false:\n    x = load X[b]\n    acc <- add(acc, x)\n  O[a] = acc";
+        assert_eq!(optimized(carried), carried);
+        // One that loads what the loop around it stores stays.
+        let changed = "for a in 0..4:\n  for b in 0..8:\n    x = load O[b]\n    acc <- add(acc, x)\n  O[a] = acc";
+        assert_eq!(optimized(changed), changed);
     }
 }
