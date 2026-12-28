@@ -143,9 +143,11 @@ Each is a question with the proofs session: what a load of a stored buffer reads
 rounding, infinities, a named size, a minimum, a function on a literal, integer laws on loaded integers, and the
 order of two folds into one sum. Not yet done: a run on a few trips of each loop, which needs the loops of a sum.
 
-## Relayed since, and waiting for the owner's word here
+## Decided by the owner, 2026-12-27
 
-All from the proofs session on 2026-12-27, each given as the owner's words to it. None is built to yet.
+Relayed by the proofs session as his words to it, and confirmed by him in this session the same day: "Yes, all of
+them. Build to all, and reverse the identity case on the order of two folds". The points under "Not his yet" are
+not decisions.
 
 - **What a load of a stored cell reads: "By value".** It reads what the kernel stores there, wherever the store
   stands, so the order of two nests or of the trips of a loop is no part of the meaning. One sentence was added
@@ -169,7 +171,7 @@ All from the proofs session on 2026-12-27, each given as the owner's words to it
   construction. A row stays with the body it was measured on.
 - **Two folds into one sum in two orders: "The law. One kernel whatever the order of the two updates; the test is
   reversed".** In `identity/one_kernel_or_two.loop` that block would go from `# apart` to `# same`. The case after it,
-  a read of an accumulator behind the updates it reads, is untouched. The file is not changed until he says so here.
+  a read of an accumulator behind the updates it reads, is untouched. Done: the block is `# same`.
 - **A buffer no stored cell depends on is no buffer of the kernel:** the proofs session agrees and is having it
   stated by the table, a buffer being one whose load is in a stored term after the laws. The code tests it by the
   mark: a buffer whose mark does not move the fingerprint is left out, which also leaves out `X[i] - X[i]`. The

@@ -141,8 +141,10 @@ pub(crate) struct Run<'a> {
     /// The buffers the kernel stores to.
     stores: HashSet<Name>,
     pub stored: HashMap<Cell, Value>,
-    /// The cells of those buffers that were loaded before anything was stored to them.
-    came_in: HashSet<Cell>,
+    /// What the pass before stored: what a load ahead of the store of its cell reads.
+    before: HashMap<Cell, Value>,
+    /// The cells of those buffers that this pass loaded before it stored them.
+    ahead: HashSet<Cell>,
     called: HashMap<(usize, usize, Vec<i64>), Typed>,
     types: HashMap<usize, Types>,
     /// How many statements the run may still take.
@@ -164,14 +166,37 @@ impl<'a> Run<'a> {
             seed,
             stores,
             stored: HashMap::new(),
-            came_in: HashSet::new(),
+            before: HashMap::new(),
+            ahead: HashSet::new(),
             called: HashMap::new(),
             types: HashMap::new(),
             left: limit,
         };
         let types = Arc::new(value_types(body));
-        run.body(body, &mut Env::new(), &types, None)?;
-        Ok(run)
+        // A load of a cell the kernel stores reads what the kernel stores there, wherever the store stands. A
+        // pass gives a load that stands ahead of its store what the pass before stored, and the passes go on
+        // until one stores what the one before did: then every load has read what the kernel stores. Each pass
+        // settles one more of the cells loaded ahead, where none depends on itself.
+        let mut passes = 0;
+        loop {
+            run.body(body, &mut Env::new(), &types, None)?;
+            run.ahead.retain(|cell| run.stored.contains_key(cell));
+            let settled = (run.stored.iter()).all(|(cell, value)| {
+                run.before
+                    .get(cell)
+                    .is_some_and(|before| before.word == value.word)
+            });
+            if run.ahead.is_empty() || settled {
+                return Ok(run);
+            }
+            passes += 1;
+            if passes > run.ahead.len() + 1 {
+                return outside("a cell that depends on itself");
+            }
+            run.before = std::mem::take(&mut run.stored);
+            run.ahead.clear();
+            run.called.clear();
+        }
     }
 
     fn read(&mut self, env: &Env, name: &Name) -> Result<Typed> {
@@ -587,8 +612,11 @@ impl<'a> Run<'a> {
                         (_, Some(stored)) => *stored,
                         (false, None) => self.model.load(seed, &cell.1),
                         (true, None) => {
-                            let value = self.model.load(seed, &cell.1);
-                            self.came_in.insert(cell);
+                            let value = match self.before.get(&cell) {
+                                Some(stored) => *stored,
+                                None => self.model.load(seed, &cell.1),
+                            };
+                            self.ahead.insert(cell);
                             value
                         }
                     }
@@ -628,9 +656,6 @@ impl<'a> Run<'a> {
             }
             let cell = (write.output, place);
             let value = self.read(env, name)?.value;
-            if self.came_in.contains(&cell) {
-                return outside("a load ahead of the store of its cell");
-            }
             if self.stored.insert(cell, value).is_some() {
                 return outside("a cell stored twice");
             }

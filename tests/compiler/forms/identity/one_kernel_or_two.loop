@@ -127,7 +127,7 @@ for row in 0..4:
     result = multiply(left, right)
     output[row, column] = result
 
-# Two values folded into one accumulator keep the order given where the two are told apart.
+# Two values folded into one accumulator are one sum, whatever the order of the two updates: a sum has no order.
 # kernel
 for reduce in 0..4:
   x = load X[reduce]
@@ -137,7 +137,7 @@ for reduce in 0..4:
   total <- add(total, absolute) over reduce
   total <- add(total, exponential) over reduce
 O[] = total
-# apart
+# same
 for reduce in 0..4:
   x = load X[reduce]
   y = load Y[reduce]

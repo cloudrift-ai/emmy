@@ -301,7 +301,7 @@ mod tests {
     fn what_is_not_covered_is_refused_by_name() {
         let ahead =
             "for i in 0..4:\n  x = load B[0]\n  y = load X[3 - i]\n  v = x + y\n  B[3 - i] = v\n";
-        assert!(refused(ahead).ends_with("a load ahead of the store of its cell"));
+        assert!(refused(ahead).ends_with("a cell that depends on itself"));
         let twice = "for i in 0..4:\n  x = load X[i]\n  O[0] = x\n";
         assert!(refused(twice).ends_with("a cell stored twice"));
         let scattered = "for i in 0..4:\n  i32 at = load I[i]\n  x = load X[i]\n  O[at] = x\n";
@@ -312,6 +312,32 @@ mod tests {
         assert!(refused(sized).contains("a named size"));
         let long = "for i in 0..4096:\n  x = load X[i]\n  O[i] = x\n";
         assert!(fingerprint(&parse_body(long).unwrap(), &by_name, 100).is_err());
+    }
+
+    /// A load reads what the kernel stores at its cell, wherever the store stands: the order of two nests, and of
+    /// the trips of a loop, is no part of what is stored.
+    #[test]
+    fn a_load_reads_what_the_kernel_stores_wherever_the_store_stands() {
+        let total = "for i in 0..4:\n  for k in 0..3:\n    s = load S[i, k]\n    acc <- add(acc, s) over k\n  T[i] = acc\n";
+        let reader = "for i in 0..4:\n  for k in 0..3:\n    s = load S[i, k]\n    t = load T[i]\n    r = s / t\n    R[i, k] = r\n";
+        assert_eq!(
+            of(&format!("{total}{reader}")).unwrap(),
+            of(&format!("{reader}{total}")).unwrap()
+        );
+        // A state whose steps are written last to first is the state.
+        let seed = "for i in 0..2:\n  x = load X[i]\n  S[0, i] = x\n";
+        let step = |t: &str| {
+            format!(
+                "for t in 0..3:\n  for i in 0..2:\n    s = load S[{t}, i]\n    v = exp(s)\n    S[{t} + 1, i] = v\n"
+            )
+        };
+        assert_eq!(
+            of(&format!("{seed}{}", step("t"))).unwrap(),
+            of(&format!("{}{seed}", step("2 - t"))).unwrap()
+        );
+        let in_place =
+            "for i in 0..4:\n  b = load B[i]\n  x = load X[i]\n  v = b + x\n  B[i] = v\n";
+        assert!(refused(in_place).ends_with("a cell that depends on itself"));
     }
 
     /// A state read a step back is what the step before stored.
