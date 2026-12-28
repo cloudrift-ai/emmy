@@ -59,10 +59,11 @@ pub fn inner_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> SimplifyCtx {
         .fold(ctx.clone(), |inner, axis| extend_simplify_ctx(&inner, axis))
 }
 
-/// The normal form of `body`: the kernel as it came, with its expressions simplified ([`plain`]). No step of the
-/// writer is in it yet.
+/// The normal form of `body`: the kernel as it came, written out ([`plain`]). Every plain value is computed where it
+/// is read and every expression simplified; a recurrence's call stays. No step of the writer is in it yet: nothing
+/// is turned, joined, shared or named.
 pub fn normalize_body(body: &Body) -> Result<Body> {
-    simplify_body(body)
+    plain::written_out(body)
 }
 
 /// The normal form of `body`'s operations, its calls as they are.
