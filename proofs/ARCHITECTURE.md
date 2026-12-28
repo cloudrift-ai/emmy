@@ -55,6 +55,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | And with an infinity that is spelled, or a function of a literal? | `Value.has_laws`: yes, for every table of values. The start of a maximum drops beside a loaded value | A loaded value is finite, and each hash has an exact number in the run |
 | What is an operation that the core does not have? | `heads`, `opaques`: a sum, a product, a maximum, a quotient, a function with no law, or an expression of these. Its columns: `commutes`, `associates`, `repeats`, `drops` | One float type. What a row needs of its operands is given |
 | When are two expressions with such operations equal? | `same_iff`: exactly where their expansions have one spelling. The table adds no law to the core: `same_core` | The same |
+| Does a pass give equal expressions one result? | `pass_iff`: yes, whatever rules it writes with. The value stays: `pass_same`. A second pass changes nothing: `pass_twice` | The same |
 | Does an operation with no law keep its operands apart? | `ordered_apart`, `three_apart`, and `unordered_apart` for one such as `==` | Nothing more |
 | Is a minimum a maximum? | `least_laws`: yes, `-max(-x, -y)`, with all the laws | A float type |
 | What is a product over a loop? | `trips`: a product with a factor for each trip, in any order. A factor that is the same on each trip is a power, and in a sum a multiple | Nothing more |
@@ -1829,11 +1830,38 @@ neutral element, and is not, does not build. `false` claims nothing: `!=` is com
 
 The core has a `silu` with no law, and no row uses it.
 
+**The table is also a file,** [`ops.json`](ops.json), in the grammar of the compiler, for a program to be held to. Lean
+writes it (`Core/OpsJson`), and the build fails where the two differ (`Core/OpsFile`, which says how to write it again).
+Nothing here reads the compiler, so a test of the compiler has to compare its own table with the file. The file has:
+
+- `ops`: the rows, with what each is read as and its columns. `literal` says that a row is for a literal last operand.
+- `outside`: `bitcast`, which reads the bits of its operand.
+- `rules`: the names of the rules of the pass below.
+- `one_result`: groups of texts that are one value. The pass gives each group one result.
+- `two_values`: pairs that are two values. A pass that gives such a pair one result writes a wrong kernel.
+
+Compare the results of a group with each other and not with the text in the file: the order of operands is free.
+
 **The laws of the table are the laws of the core** (`Core/OpsLaws`). `Same` says when two expressions are equal by the
 table alone: an operation is what it is read as, each column is a law, and the core's few laws between two operations
 hold. Two expressions are equal so exactly where their expansions are equal in the core (`same_equal`), and so exactly
 where those are spelled as one tree (`same_iff`). For the core's own terms nothing changes (`same_core`). So a program
 decides it: expand, spell, compare.
+
+**A pass that writes one result for equal expressions** (`Core/OpsPass`). It has two walks. The first expands every
+operation and spells the result, which forgets how the expression was written. The second writes the spelling back, with
+the operations that rules prefer: `-maximum(-a, -b)` is written `minimum(a, b)`, and `a - b * (a // b)` is `a % b`.
+
+- **Two expressions have one result exactly where they are equal by the table** (`pass_iff`). The result has the value of
+  what came in (`pass_same`), and a second pass changes nothing (`pass_twice`).
+- **That holds for every list of rules, in any order.** A rule only proposes a text. It is taken where it has the
+  spelling of what it replaces, and that is checked each time. So no rule has a proof of its own, no two rules have to
+  be compared, and a wrong rule can cost a shorter text and never a value. In a program the check is that the new text
+  has the hash of the old one.
+- **What the rules do decide** is how short the result is. That a result is the shortest is not claimed.
+- **Equal is by the laws.** `abs(a * a)` and `a * a` compute one thing, no law here says so, and they have two results.
+- **As written it is not a fast program.** It lists an operand each time it is read, and `abs` reads its operand twice. A
+  program keeps each spelled value once.
 
 **`==` as a value and `==` as a test.** Here `x == y` is a value inside an expression. A choice on a loaded value holds
 its two sides itself, and each run answers it from them ("A choice, compared and written"). So the table does not reach
@@ -2161,8 +2189,10 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashLabels` | How few runs a key needs: first labels, ties, and runs side by side | The same file |
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
 | `Core/HashTyped`, `Core/HashInfinite` | A fingerprint with types, with infinities, a minimum and a product over a loop | The same files |
+| `Core/OpsFile`, `Core/OpsJson` | The table as a file, and the check that they agree | The same files |
 | `Core/Ops`, `Core/OpsExamples` | The table of operations: what each is read as, and its columns | The same file |
 | `Core/OpsLaws` | When two expressions are equal by that table | The same file |
+| `Core/OpsPass`, `Core/OpsPassExamples` | The pass that writes one result for equal expressions, its rules, and what each writes | The same file |
 | `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell: marks, links, the term of a cell, and kernels with a cycle | The same file |
 | `Core/AnyOrder` | A body that runs in the order written, and its table | The same file |
 | `Core/RightSteps` | A body that is reached by right steps computes the table of the kernel | The same file |
