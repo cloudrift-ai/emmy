@@ -3,10 +3,8 @@ import NormalForm.AxisTies
 import NormalForm.Check
 import NormalForm.Core.Box
 import NormalForm.Core.Clamp
-import NormalForm.Core.ClampExamples
 import NormalForm.Core.Corners
 import NormalForm.Core.Examples
-import NormalForm.Core.FoldExamples
 import NormalForm.Core.Hash
 import NormalForm.Core.HashCorners
 import NormalForm.Core.HashCornersExamples
@@ -27,12 +25,9 @@ import NormalForm.Core.Listed
 import NormalForm.Core.NamesExamples
 import NormalForm.Core.Nest
 import NormalForm.Core.Nested
-import NormalForm.Core.NestedDigits
 import NormalForm.Core.NestedExamples
 import NormalForm.Core.NestedFinds
-import NormalForm.Core.NestedFold
 import NormalForm.Core.NestedNames
-import NormalForm.Core.NestedShare
 import NormalForm.Core.OneSize
 import NormalForm.Core.Partition
 import NormalForm.Core.Parts
@@ -41,13 +36,10 @@ import NormalForm.Core.Repeats
 import NormalForm.Core.RepeatsExamples
 import NormalForm.Core.Roll
 import NormalForm.Core.RollExamples
-import NormalForm.Core.ShareExamples
 import NormalForm.Core.Sizes
 import NormalForm.Core.Solve
 import NormalForm.Core.Steps
 import NormalForm.Core.Ties
-import NormalForm.Core.Tokens
-import NormalForm.Core.TokensExamples
 import NormalForm.Core.Values
 import NormalForm.Core.Walk
 import NormalForm.Core.WalkChoices
@@ -68,7 +60,6 @@ import NormalForm.Examples.Flat
 import NormalForm.Examples.Forced
 import NormalForm.Examples.Irregular
 import NormalForm.Examples.Kernels
-import NormalForm.Examples.Kinds
 import NormalForm.Examples.LevelSets
 import NormalForm.Examples.Notation
 import NormalForm.Examples.OneVariable
@@ -83,7 +74,6 @@ import NormalForm.Forced
 import NormalForm.Formula
 import NormalForm.InDigits
 import NormalForm.Index
-import NormalForm.Kinds
 import NormalForm.LeastWriting
 import NormalForm.LevelSets
 import NormalForm.Main

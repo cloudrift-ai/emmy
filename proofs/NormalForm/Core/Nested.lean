@@ -11,8 +11,8 @@ They are read off the cells that its operands load, one coordinate at a time: wh
 its runs are the trips of a loop. Every integer is a whole-number sum of the loops around it, and so is every range, or a
 clamp of such sums where a way allows one.
 
-A *way* puts computed coordinates ahead of those of the cell: the steps along the sides of a box here, digits in
-`NestedDigits`. The reader does not change with the ways.
+A *way* puts computed coordinates ahead of those of the cell: the steps along the sides of a box here, clamps in `Clamp`.
+The reader does not change with the ways.
 -/
 
 namespace NormalForm.Core
