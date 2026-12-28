@@ -373,6 +373,14 @@ What the other three do badly: outward doubles with each token. Inward pairs the
 to do with each other, `(c ? a : e) + (c ? b : d)`, and takes a gated step apart where every row is an `f`. The least
 node writes an operation twice when one token matters to two of its arguments.
 
+**One sentence, with no exception,** comes close: an operation is written once where every row has it at that place, and
+otherwise the choice stands there. In `c ? f(S, x) : S` one row has no `f` at the top, so the choice stands outside by
+the sentence itself. The two differ only where every row is an `f` and one row is a part of another. That is so when the
+first step has no gate, or when the seed is an `f`. For `c ? f(f(s, x), y) : f(s, x)` *with steps* writes just this, and
+the sentence writes `f(c ? f(s, x) : s, c ? y : x)`. Both say the table, but in the second the step is gone. It is back
+when the earlier state is a load before anything is written, `c ? f(S[1], y) : S[1]`, and the reader of states puts such
+loads in first. This was tried on the kernels of `Core/TokensExamples`, and is not in the files.
+
 - **A gated step** keeps the earlier state as one node of the later one. Put a load in its place, and the step is there.
   As one flat list of branches it is not: the earlier state is then a tail of the list.
 - **The order of the tokens** decides only between tokens that change the same node. The last one stands outside. So a
@@ -473,6 +481,9 @@ to decide?". The owner may overrule them.
   every row has it, with the choices in its arguments. The exception is where one side is a part of the other, as in
   `c ? f(S, x) : S`. That is a step that is skipped, and its choice stays outside. "A choice on a loaded value" has
   the other three beside it.
+  What is the same is the table, and no rule decides it. The writing only picks a text for the table, since an identity
+  is taken from a text. Once the tokens and the possible rows are given, a corner case can make a text longer. It never
+  gives a second form or a wrong value. So a long text is accepted, and no rule is added for it.
 - **No test on a size stands in a form** *(delegated)*. The rule for named sizes stays, though a choice on a size could
   be written. The digits of `0..N` by 4 are no ground to reopen it, since a clamp in the inner range is right at every
   size. `f(X[i % 1024])`, which repeats only where `N > 1024`, would be one, should a count show that it matters.
