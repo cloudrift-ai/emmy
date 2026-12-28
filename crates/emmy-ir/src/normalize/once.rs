@@ -325,7 +325,7 @@ pub(crate) fn moved_out(body: &Body) -> (Body, HashSet<Name>) {
 }
 
 /// The names `stmt` reads, at any depth.
-fn reads_deep(stmt: &Arc<Statement>, out: &mut HashSet<Name>) {
+pub(super) fn reads_deep(stmt: &Arc<Statement>, out: &mut HashSet<Name>) {
     out.extend(reads(stmt));
     for inner in stmt.nested() {
         inner.stmts().iter().for_each(|stmt| reads_deep(stmt, out));

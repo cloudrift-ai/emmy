@@ -426,7 +426,13 @@ pub(super) fn reductions_outlined(body: &Body) -> Result<Body> {
     fn scope(body: &Body, around: &mut Vec<Loop>, ahead: &mut Vec<Arc<Statement>>) -> Result<Body> {
         let held = ahead.len();
         let mut out = Vec::with_capacity(body.len());
-        for stmt in body.stmts() {
+        let stmts = body.stmts();
+        // The statements that went into a subroutine: the one reader of a total, where it only converts it.
+        let mut taken: HashSet<usize> = HashSet::new();
+        for (at, stmt) in stmts.iter().enumerate() {
+            if taken.contains(&at) {
+                continue;
+            }
             match &**stmt {
                 Statement::Loop(l) if is_reduction(l) => {
                     // The totals in the order the loop folds them.
@@ -444,6 +450,34 @@ pub(super) fn reductions_outlined(body: &Body) -> Result<Body> {
                     with_loop.push(stmt.clone());
                     let whole = Body::new(with_loop);
                     for total in totals {
+                        // A total its one reader only converts is the value that reader holds: the subroutine
+                        // gives it converted, as the reader takes it.
+                        let readers: Vec<usize> = (at + 1..stmts.len())
+                            .filter(|later| {
+                                let mut read = HashSet::new();
+                                super::once::reads_deep(&stmts[*later], &mut read);
+                                read.contains(&total)
+                            })
+                            .collect();
+                        let converted =
+                            match (&readers[..], readers.first().map(|one| &*stmts[*one])) {
+                                ([one], Some(Statement::Assign(held)))
+                                    if held.dtype.is_some()
+                                        && held.value.as_var() == Some(&total) =>
+                                {
+                                    Some((*one, held.name))
+                                }
+                                _ => None,
+                            };
+                        let (total, whole) = match converted {
+                            Some((one, name)) => {
+                                taken.insert(one);
+                                let mut with_reader = whole.stmts().to_vec();
+                                with_reader.push(stmts[one].clone());
+                                (name, Body::new(with_reader))
+                            }
+                            None => (total, whole.clone()),
+                        };
                         let cone = whole.cone(&[total])?;
                         let axes: Vec<Arc<Axis>> = (around.iter())
                             .filter(|l| cone.free().contains(&l.axis.name))
