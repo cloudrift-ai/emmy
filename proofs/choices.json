@@ -8,7 +8,8 @@
     {"why": "equal arms", "kernels": [["x < 100 ? a : a"], ["a"]]},
     {"why": "what both arms share", "kernels": [["x < 100 ? a + c : b + c"], ["(x < 100 ? a : b) + c"]]},
     {"why": "a test under itself", "kernels": [["x < 100 ? a : (x < 100 ? b : c)"], ["x < 100 ? a : c"]]},
-    {"why": "a test as a value", "kernels": [["x < 100 ? a : 0.0"], ["(x < 100 ? 1.0 : 0.0) * a"]]}
+    {"why": "a test as a value", "kernels": [["x < 100 ? a : 0.0"], ["(x < 100 ? 1.0 : 0.0) * a"]]},
+    {"why": "two stores under opposite tests", "kernels": [["x < 100 ? (x < 100 ? a : c) : b"], ["x < 100 ? a : b"]]}
   ],
   "one_and_told_apart": [
     {"why": "a row that cannot be", "kernels": [["x < 1 ? a : (x < 2 ? b : c)"], ["x < 2 ? (x < 1 ? a : b) : c"]]},

@@ -892,6 +892,7 @@ and both arms, in their order, and `x == y` is `y == x`. It answers no test. All
 | `p ? a + c : b + c` and `(p ? a : b) + c` | What both arms share goes outside (`join`) |
 | `p ? a : (p ? b : c)` and `p ? a : c` | A test under itself is settled (`written`) |
 | `p ? a : 0` and `m * a`, with `m` the test as a value | The test is settled, and then `1 * a` and `0 * a` (`written`) |
+| `if t: O = x; if !t: O = y`, in either order, and `O = t ? x : y` | "Not `t`" read as the choice on `t` with its arms swapped. Then a test under itself is settled (`written`). Read as a test on `1 - t`, the laws have to compute a test of two numbers as well. Read as the opposite comparison: nothing |
 | `x < 1 ? a : (x < 2 ? b : c)` and `x < 2 ? (x < 1 ? a : b) : c` | Nothing: a row that cannot be |
 | `1 < 2 ? a : b` and `a` | Nothing in the step. The laws may compute a test of two literals |
 | On whole numbers, `x < y ? a : b` and `y <= x ? b : a`, or `x + 1 < y + 2` and `x < y + 1` | Nothing, unless comparisons have one spelling |
@@ -2121,8 +2122,11 @@ This is where they rest on trust.
 - **What Lean proves.** That the answer to the check is the answer to the question. For comparisons of two coordinates
   and a number it also proves the procedure itself (`Difference`).
 - **What it does not.** That the procedure of the normalizer answers rightly.
-- **What is missing.** No test holds the procedure to listed values yet. It should: small sets, each question answered
-  by the procedure and by listing the points.
+- **What holds it.** The procedure of the compiler comes with a test that asks it and a listing of the points the same
+  questions: `the_decision_tells_what_a_listing_of_values_tells`. It has 108 points of three loops, 15 written and 3,000
+  random tests, and 3,000 random polyhedra.
+- **What is missing.** That test has no named size, and it does not reach the answer that is given once the budget of
+  steps is used up.
 
 A wrong "empty" can join what is not one loop. A "not told" costs a longer form, and never a wrong one.
 

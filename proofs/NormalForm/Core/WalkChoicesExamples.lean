@@ -119,6 +119,10 @@ def faithful (s : Hash.Gated) : Bool := ((List.range 12).map drawn).all fun R =>
 -- **The second hash needs this step ahead of it.** The pairs that it would tell apart are one body each: equal arms are one value, what both
 -- arms share goes outside, a test under itself is settled, and `1 * a` and `0 * a` are done in the settled arms.
 #guard Hash.oneWritten.all fun (_, s, s') => faithful s ∧ faithful s' ∧ one [⟨true, .less, first 0, .apply .sum 100 []⟩] (ofGated s) (ofGated s')
+-- The other order of two stores under opposite tests. With "not `x < 100`" read as `100 <= x` they stay two.
+#guard let t : Ask := ⟨true, .less, first 0, .apply .sum 100 []⟩; let u : Ask := ⟨true, .most, .apply .sum 100 [], first 0⟩
+  let (a, b, c) := (first 3, first 4, first 5)
+  one [t] (t.choose a (t.choose c b)) (t.choose a b) ∧ !one [t, u] (u.choose b (t.choose a c)) (t.choose a b)
 -- **Kernels that the set of the arms not taken joins** are two, whatever their buffers and outputs are called.
 #guard Hash.joinedBySet.all fun (_, K, L) => let kernel (K : List Hash.Gated) := Node.apply .kernel 0 (K.map ofGated)
   (K ++ L).all faithful ∧ matchings every (kernel K) (kernel K) ≠ [] ∧ matchings every (kernel K) (kernel L) = []

@@ -89,7 +89,8 @@ def oneWritten : List (String × Gated × Gated) := [
   ("equal arms", p a a, a),
   ("what both arms share", p (a + c) (b + c), p a b + c),
   ("a test under itself", p a (p b c), p a c),
-  ("a test as a value", p a 0, p 1 0 * a)]
+  ("a test as a value", p a 0, p 1 0 * a),
+  ("two stores under opposite tests", p (p a c) b, p a b)]
 /-- Such values that no step makes one. -/
 def leftApart : List (String × Gated × Gated) := [
   ("a row that cannot be", .choose true .less x 1 a (.choose true .less x 2 b c), .choose true .less x 2 (.choose true .less x 1 a b) c),
@@ -97,6 +98,10 @@ def leftApart : List (String × Gated × Gated) := [
   ("a comparison and its opposite", .choose true .less x y a b, .choose true .most y x b a),
   ("one comparison spelled in two ways", .choose true .less (x + 1) (y + 2) a b, .choose true .less x (y + 1) a b)]
 #guard (oneWritten ++ leftApart).all fun (_, s, t) => agree s t ∧ second s ≠ second t
+-- **Two stores under opposite tests,** in either order, against one store of `p ? a : b`. `c` is what the cell held. A store under "not p" is
+-- best read as the choice on `p` with its arms swapped, as in the list. Read as a test on the value `1 - p` it asks for more: with `p` settled
+-- a test of two numbers is left, and the laws have to compute it.
+#guard [[(p 1 0, a), (1 - p 1 0, b)], [(1 - p 1 0, b), (p 1 0, a)]].all fun l => agree (held c l) (p a b) ∧ second (held c l) ≠ second (p a b)
 #guard second (.choose false .equal x y a b) = second (.choose false .equal y x a b)
 
 /-! ### A test as a value, a store under a test, and a named size -/
