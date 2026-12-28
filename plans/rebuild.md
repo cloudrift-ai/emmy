@@ -101,8 +101,8 @@ nothing, so it stays as a step of the writer.
 
 **Checked:** the whole suite on the cut against the run before it. Of 17,665 tests both finished, 1,229 red before
 and 1,230 now; the one more is a time limit of 240 s (a placement export off a golden program), and one compile of
-a golden program hit the same limit a run earlier. The time limits went 62, 64, 72 over the last three runs, on a
-VM other jobs share; both tests are being timed alone.
+a golden program hit the same limit a run earlier. Alone both pass, in 243 s and 207 s: they stand at the limit,
+on a VM other jobs share. The time limits went 62, 64, 72 over the last three runs.
 
 **Reversed by this, and rewritten to the refusal:** the form case of a reader given ahead of its store (gone; its
 other order is a plain body), the dead load ahead of a store in the case of a read behind its store, and the
