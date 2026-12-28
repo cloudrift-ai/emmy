@@ -24,8 +24,8 @@ few trips of each sum, so two kernels that differ can share one.
   wrong one.
 - The key holds two things for each stored cell: its value in the runs, and a second hash that takes no side of a choice.
   A run takes one arm, and the other may differ unseen. With one second hash both arms are the same, whatever the tests
-  answer (`both_arms`). Choices are read in one form ahead of the key (`written`), since the second hash does not know
-  the laws of a choice.
+  answer (`both_arms`). A comparison is a value in it, and nothing is drawn. Choices are read in one form ahead of the
+  key (`written`), since the second hash knows only some of the laws of a choice.
 
 **A walk decides** (`Core/Walk`). It goes through two kernels side by side and matches their buffers. Where it says yes,
 they are the same kernel (`kernels_same`).

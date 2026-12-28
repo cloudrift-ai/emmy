@@ -2,19 +2,26 @@
   "two_kernels": [
     {"why": "which choice an arm is of", "kernels": [["x < 100 ? a : b", "y < 100 ? c : z", "a * b"], ["x < 100 ? a : z", "y < 100 ? c : b", "a * b"]]},
     {"why": "where a choice is used", "kernels": [["(x < 100 ? a : b) * c", "a"], ["a * c", "x < 100 ? a : b"]]},
-    {"why": "which test a choice has", "kernels": [["x < 100 ? a : b"], ["x < 200 ? a : b"]]}
+    {"why": "which test a choice has", "kernels": [["x < 100 ? a : b"], ["x < 200 ? a : b"]]},
+    {"why": "the side of a test is no number that was drawn", "kernels": [["maximum(x, -100000) < -200000 ? a : b"], ["x < -200000 ? a : b"]]},
+    {"why": "a number that is tested is no flag", "kernels": [["x < 100 ? b : (x == 0 ? b : a)"], ["x < 100 ? b : b + x * (a - b)"]]},
+    {"why": "the opposite of a comparison that a NaN fails", "kernels": [["x < 100 ? c : (a <= b ? c : z)"], ["x < 100 ? c : (b < a ? z : c)"]]}
+  ],
+  "one_key": [
+    {"why": "equal arms", "kernels": [["x < 100 ? a : a"], ["a"]]},
+    {"why": "a term that both arms share", "kernels": [["x < 100 ? a + c : b + c"], ["(x < 100 ? a : b) + c"]]},
+    {"why": "a test as a value", "kernels": [["x < 100 ? a : 0.0"], ["(x < 100 ? 1.0 : 0.0) * a"]]},
+    {"why": "a test in a test", "kernels": [["x < 100 ? (y < 100 ? a : b) : b"], ["(x < 100 ? 1.0 : 0.0) * (y < 100 ? 1.0 : 0.0) * (a - b) + b"]]},
+    {"why": "a comparison and its opposite", "kernels": [["x < y ? a : b"], ["y <= x ? b : a"]]}
   ],
   "one_when_written": [
-    {"why": "equal arms", "kernels": [["x < 100 ? a : a"], ["a"]]},
-    {"why": "what both arms share", "kernels": [["x < 100 ? a + c : b + c"], ["(x < 100 ? a : b) + c"]]},
+    {"why": "a factor that both arms share", "kernels": [["x < 100 ? a * c : b * c"], ["(x < 100 ? a : b) * c"]]},
     {"why": "a test under itself", "kernels": [["x < 100 ? a : (x < 100 ? b : c)"], ["x < 100 ? a : c"]]},
-    {"why": "a test as a value", "kernels": [["x < 100 ? a : 0.0"], ["(x < 100 ? 1.0 : 0.0) * a"]]},
     {"why": "two stores under opposite tests", "kernels": [["x < 100 ? (x < 100 ? a : c) : b"], ["x < 100 ? a : b"]]}
   ],
   "one_and_told_apart": [
     {"why": "a row that cannot be", "kernels": [["x < 1 ? a : (x < 2 ? b : c)"], ["x < 2 ? (x < 1 ? a : b) : c"]]},
     {"why": "a test that always holds", "kernels": [["1 < 2 ? a : b"], ["a"]]},
-    {"why": "a comparison and its opposite", "kernels": [["x < y ? a : b"], ["y <= x ? b : a"]]},
     {"why": "one comparison spelled in two ways", "kernels": [["x + 1 < y + 2 ? a : b"], ["x < y + 1 ? a : b"]]}
   ]
 }

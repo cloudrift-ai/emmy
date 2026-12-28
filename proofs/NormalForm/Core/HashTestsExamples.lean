@@ -56,11 +56,11 @@ def masked (l : List ℤ) (f : ℤ → Gated) : Gated := (l.map f).foldl (· + �
 
 /-! ### The arm that no run takes -/
 
-/-- A choice as an operation, made of its test and both arms. For `x == y` it does not see the order. -/
-def picked (w : Bool) (is : Compare) (u v a b : Word) : Word :=
-  let sides := match is with | .equal => [mix 1 (list u) + mix 1 (list v)] | _ => list u ++ list v
-  word (6000 + (if w then 10 else 0) + match is with | .less => 0 | .most => 1 | .equal => 2) (sides ++ list a ++ list b)
-def second (t : Gated) : List ℚ := list (t.second model picked)
+/-- A comparison as a value of its own, made of the hashes of its sides. For `x == y` it does not see the order. -/
+def flagged (w : Bool) (is : Compare) (u v : Word) : Word :=
+  word (6000 + (if w then 10 else 0) + match is with | .less => 0 | .most => 1 | .equal => 2)
+    (match is with | .equal => [mix 1 (list u) + mix 1 (list v)] | _ => list u ++ list v)
+def second (t : Gated) : List ℚ := list (t.second model flagged)
 /-- The values of the arms that a run does not take. -/
 def Run.left (R : Run Word) : Gated → List Word
   | .plain _ => []
@@ -83,24 +83,39 @@ def joinedBySet : List (String × List Gated × List Gated) := [
   ("where a choice is used", [p a b * c, a], [a * c, p a b]),
   ("which test a choice has", [p a b], [.choose true .less x 200 a b])]
 #guard joinedBySet.all fun (_, K, L) => oneSet K L ∧ K.map second ≠ L.map second
+/-- The larger of two numbers, and a number so small that no run draws less. -/
+def larger (x y : Gated) : Gated := .apply (.max (.leaf 0) (.leaf 1)) ![x, y]
+def small : Gated := .plain (.lit (-100000))
+/-- Kernels that a second hash joins if it is built in another way. -/
+def joinedOtherwise : List (String × List Gated × List Gated) := [
+  ("the side of a test is no number that was drawn", [.choose true .less (larger x small) (.plain (.lit (-200000))) a b],
+    [.choose true .less x (.plain (.lit (-200000))) a b]),
+  ("a number that is tested is no flag", [p b (.choose true .equal x 0 b a)], [p b (b + x * (a - b))]),
+  ("the opposite of a comparison that a NaN fails", [p c (.choose false .most a b c z)], [p c (.choose false .less b a z c)])]
+#guard joinedOtherwise.all fun (_, K, L) => K.map second ≠ L.map second
+-- No run tells them apart, since `p` hides the second and the third pair.
+#guard joinedOtherwise.all fun (_, K, L) => (K.zip L).all fun (s, t) => agree s t
+/-- **The laws of a choice that the second hash has.** Each pair has one, with no step ahead of it. -/
+def oneAtOnce : List (String × Gated × Gated) := [
+  ("equal arms", p a a, a),
+  ("a term that both arms share", p (a + c) (b + c), p a b + c),
+  ("a test as a value", p a 0, p 1 0 * a),
+  ("a test in a test", p (q a b) b, p 1 0 * q 1 0 * (a - b) + b),
+  ("a comparison and its opposite", .choose true .less x y a b, .choose true .most y x b a)]
+#guard oneAtOnce.all fun (_, s, t) => agree s t ∧ second s = second t
 /-- **What the second hash costs:** values that are one in every run and have two of them. The step that writes choices makes each pair one
 body. -/
 def oneWritten : List (String × Gated × Gated) := [
-  ("equal arms", p a a, a),
-  ("what both arms share", p (a + c) (b + c), p a b + c),
+  ("a factor that both arms share", p (a * c) (b * c), p a b * c),
   ("a test under itself", p a (p b c), p a c),
-  ("a test as a value", p a 0, p 1 0 * a),
   ("two stores under opposite tests", p (p a c) b, p a b)]
 /-- Such values that no step makes one. -/
 def leftApart : List (String × Gated × Gated) := [
   ("a row that cannot be", .choose true .less x 1 a (.choose true .less x 2 b c), .choose true .less x 2 (.choose true .less x 1 a b) c),
   ("a test that always holds", .choose true .less 1 2 a b, a),
-  ("a comparison and its opposite", .choose true .less x y a b, .choose true .most y x b a),
   ("one comparison spelled in two ways", .choose true .less (x + 1) (y + 2) a b, .choose true .less x (y + 1) a b)]
 #guard (oneWritten ++ leftApart).all fun (_, s, t) => agree s t ∧ second s ≠ second t
--- **Two stores under opposite tests,** in either order, against one store of `p ? a : b`. `c` is what the cell held. A store under "not p" is
--- best read as the choice on `p` with its arms swapped, as in the list. Read as a test on the value `1 - p` it asks for more: with `p` settled
--- a test of two numbers is left, and the laws have to compute it.
+-- **Two stores under opposite tests,** in either order, against one store of `p ? a : b`. `c` is what the cell held.
 #guard [[(p 1 0, a), (1 - p 1 0, b)], [(1 - p 1 0, b), (p 1 0, a)]].all fun l => agree (held c l) (p a b) ∧ second (held c l) ≠ second (p a b)
 #guard second (.choose false .equal x y a b) = second (.choose false .equal y x a b)
 
