@@ -22,6 +22,10 @@ few trips of each sum, so two kernels that differ can share one.
 - The trips of a sum's loop and the steps of a state are sampled after the steps on loops (`shrunk_same`, `few_steps`).
   So two spellings that those steps bring to one range meet, and two that they do not are a lost match and never a
   wrong one.
+- The key holds two things for each stored cell: its value in the runs, and a second hash that takes no side of a choice.
+  A run takes one arm, and the other may differ unseen. With one second hash both arms are the same, whatever the tests
+  answer (`both_arms`). Choices are read in one form ahead of the key (`written`), since the second hash does not know
+  the laws of a choice.
 
 **A walk decides** (`Core/Walk`). It goes through two kernels side by side and matches their buffers. Where it says yes,
 they are the same kernel (`kernels_same`).
@@ -69,7 +73,7 @@ A law that the fingerprint knows and the walk does not is a pair that is propose
 | A multiple goes through a sum and a product | yes | yes, the one law it knows |
 | Rounding, infinity, a minimum as a maximum | yes | no |
 | A stored cell is read as its value, and on a cycle in the written order | yes | compares the mark |
-| A choice on a loaded value | takes one branch in each run | compares it as it stands |
+| A choice on a loaded value | takes one branch in each run, and in the second hash has both as they stand | compares it as it stands |
 | The names of buffers and sizes | reads none | matches them |
 
 ## 5. The choices

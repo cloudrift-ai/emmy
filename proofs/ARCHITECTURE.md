@@ -37,6 +37,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | May a fingerprint take a few cells of a store and a few trips of a sum? | `shrunk_same`: yes, where both are chosen by the table. With named sizes: `read_same` | Nothing more. Where no nest is read, every trip runs |
 | How does a fingerprint answer tests on loaded values? | `one_row`, `runs_same`: each run has possible answers, and one computation has one fingerprint. A test as a value: `flag_says`. A store under a test: `held_says` | Whole numbers do not wrap |
 | How many runs are enough for that? | `runs_miss`: no number is, for every kernel | Nothing more |
+| How is an arm seen that no run takes? | By a second hash that takes no side: with one second hash, two values are one whatever the tests answer (`both_arms`) | Choices are written in one form ahead of it |
 | May a run pick a number for each named size and each loaded whole number? | `one_input`: yes, kernels that are one at every input agree in every run. With a few trips too | For a few trips, the loops in one form |
 | How large does such a size have to be? | `one_size`: as large as the lines of the indices say, not as large as the literals | No quotient of the size. For one, no size is large enough |
 | Do prime sizes help? | `prime_sizes`: a product of sizes is then no other product. Not for sums, and not for `N % 2` | A different prime for each size, above the multiples |
@@ -464,6 +465,9 @@ Rules that were tried and refuted, each with the kernel that did it. Do not prop
   old `A`. With the value of `A` passed on to `C` it is the new one. So one computation has two tables.
 - *A test on floats is answered from drawn floats.* It joins `x * (y + z) < c` and `x * y + x * z < c`, which round in
   two ways.
+- *The arms not taken go into the key as a set, beside the values.* With `p` and `q` two tests that hold in every run,
+  the cells `p ? a : b` and `q ? c : d` get the key of `p ? a : d` and `q ? c : b`. The set does not say which choice an
+  arm is of. See "With tests on loaded values".
 - *The labels of a key come from the text around each load, or from a derivative of the fingerprint.* By the text
   `X + 2 * X` and `3 * X` get two labels. A maximum has no derivative: the first operand counts a quarter in
   `max(max(x, x), x)` and a half in `max(x, max(x, x))`.
@@ -865,6 +869,33 @@ share.
 
 A miss is a collision, and the walk catches it. Since no number of runs is enough, for kernels with tests the walk
 carries the proof. "A choice, compared and written" says how it reads one.
+
+**The arm that no run takes.** Where a test comes out one way in every run, the other arm is in no value. Then a choice
+and the arm that is taken have one fingerprint. The compiler joined two kernels so: the number that the test read was
+never drawn negative. More runs make that rare and never end it. So the key is to have a **second hash** for each stored
+cell, beside its value in the runs. A choice is an operation of its own there: a function of the comparison, both sides
+and both arms, in their order, and `x == y` is `y == x`. It answers no test. All other operations are as they were.
+
+- **It is enough** (`both_arms`). With symbols for values, two cells with one second hash are one by the laws, however
+  the tests come out, as long as equal sides get one answer. With numbers that is so up to a chance, as for every hash.
+  The values in the runs then add nothing to the key. They still say something: two kernels with one value in every run
+  and two second hashes are a match that may be missed, and go to the log.
+- **It costs matches.** The laws of a choice hold row by row, and a hash that takes no row does not know them. Each pair
+  in the table below is one computation, and has two second hashes. **So choices are written in one form ahead of the
+  key,** by the step of "A choice, compared and written".
+- **It costs none that the walk would find.** The walk compares a choice as it stands too, so what it matches has one
+  second hash. That is argued.
+
+| One computation, with two second hashes | What makes it one body |
+| --- | --- |
+| `p ? a : a` and `a` | Arms that are the same value are that value (`join`) |
+| `p ? a + c : b + c` and `(p ? a : b) + c` | What both arms share goes outside (`join`) |
+| `p ? a : (p ? b : c)` and `p ? a : c` | A test under itself is settled (`written`) |
+| `p ? a : 0` and `m * a`, with `m` the test as a value | The test is settled, and then `1 * a` and `0 * a` (`written`) |
+| `x < 1 ? a : (x < 2 ? b : c)` and `x < 2 ? (x < 1 ? a : b) : c` | Nothing: a row that cannot be |
+| `1 < 2 ? a : b` and `a` | Nothing in the step. The laws may compute a test of two literals |
+| On whole numbers, `x < y ? a : b` and `y <= x ? b : a`, or `x + 1 < y + 2` and `x < y + 1` | Nothing, unless comparisons have one spelling |
+| `sum of (t ? X[i] : Y[i])` and `t ? sum of X[i] : sum of Y[i]` | Nothing: the step takes no test out of a loop |
 
 **A comparison as a value** is the choice between 1 and 0 (`flag`). `m * x` is then `m ? x : 0` by the laws, and
 `m != 0` is the comparison again (`flag_says`). So "and" is a product, "or" is a maximum and "not" is `1 - m`, and no

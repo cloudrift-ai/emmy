@@ -103,6 +103,10 @@ def same (x y yes no : Node) : Node := choice false .equal x y yes no
 #guard writes [t, u] (t.choose a b + u.choose c d) (t.choose a b + u.choose c d)
 -- A choice with equal arms is its arm, and a test under itself is settled.
 #guard one [t] (t.choose (x + y) (y + x)) (x + y) ∧ one [t] (t.choose (t.choose a b) c) (t.choose a c)
+-- **The second hash needs this step ahead of it.** The four pairs that it would tell apart are one body each: equal arms are one value, what
+-- both arms share goes outside, a test under itself is settled, and `1 * a` and `0 * a` are done in the settled arms.
+#guard [(t.choose a a, a), (t.choose (a + c) (b + c), t.choose a b + c), (t.choose a (t.choose b c), t.choose a c),
+  (t.choose a 0, t.choose 1 0 * a)].all fun (s, s') => one [t] s s'
 -- **A comparison as a value,** and **a store under a test,** which keeps what the cell held.
 #guard one [t] (t.choose 1 0 * a) (t.choose a 0) ∧ writes [t] (t.choose (c + a) c) (t.choose (c + a) c)
 

@@ -121,6 +121,45 @@ theorem runs_miss (runs : List (Run V)) {a b c : Cell} (ab : a ≠ b) (cb : c �
     have := (exact s).one_hash h
     simp [Gated.at, Compare.on, exact, Model.hash, Model.eval, s, ab, cb] at this
 
+/-! ### A hash that takes no side -/
+
+/-- **The second hash.** A choice is an operation of its own here: `pick` makes a value of the comparison, both sides and both arms. No
+test is answered. -/
+def Gated.second (A : Model V) (pick : Bool → Compare → V → V → V → V → V) : Gated → V
+  | .plain t => A.hash t
+  | .apply e parts => A.eval (fun i => (parts i).second A pick) e
+  | .choose w is x y a b => pick w is (x.second A pick) (y.second A pick) (a.second A pick) (b.second A pick)
+
+/-- A row that answers by value, possible or not: equal sides have one answer, and `x == y` is `y == x`. -/
+def Truth.Fair (r : Truth) : Prop :=
+  (∀ w is a a' b b', Equal a a' → Equal b b' → r w is a b = r w is a' b') ∧ ∀ w a b, r w .equal a b = r w .equal b a
+
+theorem Possible.fair {may : (Cell → ℤ) → Prop} {r : Truth} (h : Possible may r) : r.Fair := by
+  obtain ⟨⟨s, -, whole⟩, other, swap⟩ := h
+  refine ⟨fun w is a a' b b' ha hb => ?_, fun w a b => ?_⟩ <;> cases w
+  exacts [other _ _ _ _ _ ha hb, by rw [whole, whole, (exact s).one_hash ha, (exact s).one_hash hb], swap a b,
+    by simp only [whole, Compare.on, eq_comm]]
+
+/-- **One second hash, one computation, whatever the tests answer.** With symbols for the values and any `pick` that does not see the
+order of `x == y`: two terms with one second hash are equal by the laws in every fair row. So no arm goes unseen, and no draw of numbers
+is part of it. The rows that are possible are fair, and so is the row of each run: a value in a run says nothing that this does not. -/
+theorem both_arms {s t : Gated} (one : ∀ pick, (∀ w x y a b, pick w .equal x y a b = pick w .equal y x a b) →
+    s.second symbols pick = t.second symbols pick) {r : Truth} (fair : r.Fair) : Equal (s.at r) (t.at r) := by
+  classical
+  let yes w is (x y : Terms.Meaning) : Prop := ∃ p q, symbols.hash p = x ∧ symbols.hash q = y ∧ r w is p q
+  have swap w x y : yes w .equal x y ↔ yes w .equal y x := by
+    constructor <;> exact fun ⟨p, q, hp, hq, h⟩ => ⟨q, p, hq, hp, fair.2 w p q ▸ h⟩
+  have at_row (u : Gated) : u.second symbols (fun w is x y a b => if yes w is x y then a else b) = symbols.hash (u.at r) := by
+    induction u with
+    | plain => rfl
+    | apply e parts ih => simp only [Gated.second, Gated.at, Model.hash, Model.eval_fill] at ih ⊢; simp only [ih]
+    | choose w is x y a b hx hy ha hb =>
+      have : yes w is (symbols.hash (x.at r)) (symbols.hash (y.at r)) ↔ r w is (x.at r) (y.at r) := by
+        refine ⟨fun ⟨p, q, hp, hq, h⟩ => ?_, fun h => ⟨_, _, rfl, rfl, h⟩⟩
+        rwa [fair.1 w is _ _ _ _ ((symbols_exact ..).1 hp) ((symbols_exact ..).1 hq)] at h
+      simp only [Gated.second, Gated.at, hx, hy, ha, hb, this]; split <;> rfl
+  exact (symbols_exact ..).1 (by rw [← at_row, ← at_row, one _ fun w x y a b => by simp only [swap w x y]])
+
 /-! ### A test as a value, and a store under a test -/
 
 def Gated.times (x y : Gated) : Gated := .apply (.mul (.leaf 0) (.leaf 1)) ![x, y]

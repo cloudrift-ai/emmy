@@ -54,6 +54,43 @@ def masked (l : List ℤ) (f : ℤ → Gated) : Gated := (l.map f).foldl (· + �
 -- **A miss.** `x == 3` is met in some run, and `x == 1000` in none. Then the choice and its other side have one fingerprint.
 #guard [3, 1000].map (fun n => agree (.choose true .equal x (.plain (.lit n)) a b) b) = [false, true]
 
+/-! ### The arm that no run takes -/
+
+/-- A choice as an operation, made of its test and both arms. For `x == y` it does not see the order. -/
+def picked (w : Bool) (is : Compare) (u v a b : Word) : Word :=
+  let sides := match is with | .equal => [mix 1 (list u) + mix 1 (list v)] | _ => list u ++ list v
+  word (6000 + (if w then 10 else 0) + match is with | .less => 0 | .most => 1 | .equal => 2) (sides ++ list a ++ list b)
+def second (t : Gated) : List ℚ := list (t.second model picked)
+/-- The values of the arms that a run does not take. -/
+def Run.left (R : Run Word) : Gated → List Word
+  | .plain _ => []
+  | .apply (n := n) _ parts => (List.finRange n).flatMap fun i => R.left (parts i)
+  | .choose w is x y a b => R.left x ++ R.left y ++ R.left a ++ R.left b ++
+      [if R.answer w is (R.value x) (R.value y) then (R.value b).1 else (R.value a).1]
+/-- Two kernels, by what each cell stores: one value at each cell, and one set of arms not taken, in each of 12 runs. -/
+def oneSet (K L : List Gated) : Bool := ((List.range 12).map drawn).all fun R =>
+  let key (K : List Gated) := (K.map fun t => list (R.value t).1, ((K.flatMap R.left).map list).dedup)
+  (key K).1 = (key L).1 ∧ (key K).2.Perm (key L).2
+/-- Tests that hold in every run. -/
+def p (a b : Gated) : Gated := .choose true .less x 100 a b
+def q (a b : Gated) : Gated := .choose true .less y 100 a b
+
+-- **The fault:** no run tells `p ? a : b` from `a`. The arms not taken do, as a set, and so does the second hash.
+#guard agree (p a b) a ∧ !oneSet [p a b] [a] ∧ second (p a b) ≠ second a
+-- **The set is refuted.** It does not say which choice an arm is of, nor which cell the choice is at, nor which test it has.
+#guard [([p a b, q c z], [p a z, q c b]), ([p a b, a], [a, p a b]), ([p a b], [q a b])].all fun (K, L) =>
+  oneSet K L ∧ K.map second ≠ L.map second
+-- **What the second hash costs.** These are one in every run and have two of them. The step that writes choices makes each pair one body.
+#guard [(p a a, a), (p (a + c) (b + c), p a b + c), (p a (p b c), p a c), (p a 0, p 1 0 * a)].all fun (s, t) =>
+  agree s t ∧ second s ≠ second t
+-- No step does it for a row that cannot be, a test that always holds, or a comparison of whole numbers that is spelled in two ways.
+#guard [(.choose true .less x 1 a (.choose true .less x 2 b c), .choose true .less x 2 (.choose true .less x 1 a b) c),
+  (.choose true .less 1 2 a b, a), (.choose true .less x y a b, .choose true .most y x b a),
+  (.choose true .less (x + 1) (y + 2) a b, .choose true .less x (y + 1) a b)].all fun (s, t) => agree s t ∧ second s ≠ second t
+#guard second (.choose false .equal x y a b) = second (.choose false .equal y x a b)
+
+/-! ### A test as a value, a store under a test, and a named size -/
+
 -- **A comparison as a value:** `m = x > 0; y = m * a`. As a test it is the comparison, and its opposite is `1 - m`.
 def m : Gated := flag true .less 0 x
 #guard agree (m * a) (.choose true .less 0 x a 0) ∧ agree (m.when a b) (.choose true .less 0 x a b)
