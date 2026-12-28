@@ -147,7 +147,7 @@ fn value_canonical(
     if affine_node(op, args, class) {
         let form = affine_terms(&e, class);
         // A sum of a type the body does not say is spelled as one whose types are not known.
-        let typed = Some(types).filter(|_| class == ExprClass::Value);
+        let typed = (class == ExprClass::Value).then_some(types);
         return match typed.and_then(|types| Some((types, said.or_else(|| type_under(&e, types))?)))
         {
             Some((types, sum)) => {
