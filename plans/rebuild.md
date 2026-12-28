@@ -544,19 +544,6 @@ a start and a stride of its own; an extent that moves is a range inside the wide
 that did not end: one recurrence of five steps, written out in four hundredths of a second, and the written body
 has the fingerprint of the body as it came.
 
-**Why it is not on this branch:** a whole run with it has 1,246 red where 1,243 were. 26 run past their time
-where 33 did and ten tests of the roll pass, but thirteen tests are red that were not:
-
-- Two hold that a chain of one function taken four times, `tanh(tanh(tanh(tanh(x))))`, "derives no state" and
-  fuses with no recurrence. The roll as the note states it makes it a recurrence of three steps. Whether a chain
-  each link of which reads the one before at its own cell alone is a state is a decision the note does not hold.
-- Seven run past their time that did not: the chunk loop of the gated delta rule and its kin. One was looked at:
-  it stops in fusion where the joined region is written out, as the old slow tests did, and on the pull request's
-  branch it ended. So the likely cause is the roll's own search: to compare two candidate steps it writes out what
-  stands between a subroutine and the nearest state of its parameters, and where that state is far, this is as
-  long as writing the kernel out. Not confirmed by a profile.
-- Four pick the one kernel of a kind and find none, of the family already red.
-
 **Answered by the owner, relayed by the proofs session (2026-12-28):** is a chain each link of which reads the
 one before only at its own cell a recurrence? His words as relayed: "Roll every chain, one rule with no corner". It
 was said in the proofs session's window and not in this one, so it stands here as relayed. What follows:
@@ -574,16 +561,79 @@ was said in the proofs session's window and not in this one, so it stands here a
   and the number.
 - The roll comes to this branch when a whole run with it is no worse than with the first slice.
 
-**Not built of the roll: its search by fingerprint.** The proofs session's fix for the seven, argued from #1790: the
-search should ask a fingerprint first. Take the fingerprint of each subroutine once, as a small kernel with its
-parameters labelled by where they stand. Two subroutines can be states of one chain only where those are equal, so the
-candidates are the groups of equal fingerprints, found with nothing written out; what stands between two states is
-written out only for a pair a group proposes, once a pair, and the text then decides as now. The profile that confirms
-the cause is still owed.
+**The owner then chose, in this window: "Fix the seven first. Make the roll's search not write each candidate
+out, then decide."** Done on the side branch, and the decision on bringing the roll over is his.
 
-**Not built of the roll besides:** the ends (the first copies of the row loop stay outside, their number having left
-their text); the first link where it loads the seed's buffer; the kernel's own nest as the last link; operands of one
-sum; and the counts the proofs session asked for (rolls of two trips, rolls where the seed first gives two loops).
+**What the profile showed, in the order found.** The guess above was half right.
+
+1. The first sample put all the roll's time in one question: does every read of the state before fall in a cell
+   that state has. It takes the exact range of each argument, which goes to the Presburger decision, and it was
+   asked of every candidate. It is asked now of the links whose texts are one step alone.
+2. With that gone, the time was the writing out of candidates. Every subroutine was written out down to the nearest
+   state of its parameters, and for the subroutines of a chunk that are no links that state is the same far one:
+   at four chunks 247 candidates, the costly ones three times the cost of the one before. The search now settles
+   its chains from the calls alone (which state each subroutine stands on, and the chains of one link on one
+   state), and writes out only the links of a chain of two or more, each once.
+3. With that gone, the time was in the placement of stores built that night, not in the roll: the walk that
+   finds which loads feed a store read every loop's body twice, so two to the depth of the nest. It reads a body
+   a second time only where a statement reads a fold carried over that loop.
+
+The chunk rule of four chunks fuses in 5 s where it took 21 s, to the same text; of eight chunks in 7 s. With the
+first slice four chunks do not fuse in nine minutes.
+
+**No fingerprint is asked by the search.** The proofs session's proposal was a fingerprint of each subroutine to
+propose pairs. The calls alone were enough to stop writing out what is no link, so nothing proposes by a hash.
+Put to the proofs session.
+
+**The count of the night before was unfair, and why.** A test stuck in a native call is not stopped by the time
+limit, which waits for Python; it never ends, and a run stopped by hand does not record it. Tests queued behind it
+never run. So "seven run past their time that did not" was wrong: with the first slice those tests never ended
+and were not counted, and with the roll they reach Python and are counted. The runs now record every test that
+finishes, and two runs are compared on the tests both finished.
+
+| run | finished | red | stuck at the end | past their time |
+| --- | --- | --- | --- | --- |
+| first slice, run again | 17,713 | 1,249 | 21 | 34 |
+| the roll, before the search was mended | 17,726 | 1,244 | 15 | 20 |
+| the roll, the search mended | 17,747 | 1,253 | 8 | 14 |
+
+Among the 17,708 tests the first slice and the mended roll both finished: 1,242 red with the first slice, 1,229
+with the roll. No test both finished is red with the roll and green with the first slice; 13 are green that were
+red. 39 tests finish with the roll alone, 24 of them red and 15 green, which is why its red count is higher. Five
+finish with the first slice alone; none of them is stuck with the roll, they stood in the queue of a stuck worker.
+Stuck with the mended roll: seven programs of the golden and the host run of the chunk rule.
+
+**Of the seven:** five now end and are red on picking the one kernel of a kind, the family already red; one runs
+past its time; the chunk rule compiles and its host run does not end.
+
+**The chunk rule's host run, not of the roll:** the body as it came computes a value where it is read, and the
+loops of the chunk nest thirteen deep. That is repeated work, the step not built. The chain of states from chunk to
+chunk is also not rolled yet: the kernel of eight chunks is 44,777 lines where that of four is 2,633.
+
+**What the roll writes for the two tests that held "derives no state".** Rewritten to the recurrence, not marked.
+
+- `tanh(tanh(tanh(tanh(x))))`: seed `tanh(x)`, a recurrence of two steps, and the fourth `tanh` in the kernel's
+  own nest, since the copy the kernel stores is no link yet. The test holds three steps, the decided form, and is
+  red by one step until the kernel's own nest is the last link.
+- The GELU, `0.5*x*(1+tanh(0.797*(x+0.044*x*x*x)))`: the chain is the cube. Seed `x * 0.044`, then two steps
+  `before * x`. The test holds two steps and passes. Open, put to the proofs session: with the operands of a
+  product in one order the seed is the constant and the steps are three.
+- `tanh(tanh(x))` alone is not rolled: fusion's join writes it as statements of the kernel, with no subroutine.
+
+**The count of rolls over the RTX 5090 golden's programs.** 467 programs lower in five minutes each, to 533
+kernels; 21 do not (the chunk rule's family and programs 428 to 434). The roll fires once: program 436, two steps,
+the step `before - 1`. Three recurrences are given by the trace, of 256 steps. The count is low for two reasons
+that are not built: the copy a kernel stores is no link, and a chain the join wrote as statements holds no
+subroutine to roll. So it says little yet of how many ops applied twice will become a loop of two trips.
+
+**For lowering, found in the whole run with the roll:** `Lambda body must be pure` where a piece is lifted (a call
+of a recurrence where a pointwise value stood), one test; two realization cases re-keyed. The three tests looked at
+by hand (a piece that becomes its target, a coordinate walked by its digits, the rotary cache store) are red with
+the first slice too.
+
+**Not built of the roll:** the copy a kernel stores as the last link; the ends (the first copies of the row loop
+stay outside, their number having left their text); the first link where it loads the seed's buffer; the chain of
+the chunk rule's states; operands of one sum; a chain the join wrote as statements.
 
 **The crate:** 189 tests pass and 9 are red, each of a planned step; the replay is red on what the fingerprint
 refuses and on the one spelling of a test. `emmy-ptx` and `emmy-pure` pass.
