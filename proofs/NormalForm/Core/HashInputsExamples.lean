@@ -7,7 +7,7 @@ import NormalForm.Core.HashInputs
 Kernels with a named size and with loaded whole numbers, run at picked numbers, and pairs that one pick tells apart and another does not.
 -/
 
-namespace NormalForm.Core.Hash
+namespace NormalForm.Core.Hash.Inputs
 
 /-- `O[i] = X[e]` for `i` in `0..N`. -/
 def along (e : Index → Index → Index) (N : ℕ) : Kernel := kernel [(0, [N])] [(1, [N])] do
@@ -54,4 +54,4 @@ def draws : List ℤ := [-4097, -4096, -33, -8, -3, -1, 0, 1, 2, 7, 31, 32, 4095
 def pool : List ℤ := (List.range 8).map fun n => (n : ℤ) - 3
 #guard ((pool.product pool).filter fun (n, m) => n % 2 = m % 2).length = 32 ∧ (pool.filter (· ≠ 3)).length = 7
 
-end NormalForm.Core.Hash
+end NormalForm.Core.Hash.Inputs
