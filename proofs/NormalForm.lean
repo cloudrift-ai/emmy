@@ -1,6 +1,7 @@
 import NormalForm.Check
 import NormalForm.Core.AnyOrder
 import NormalForm.Core.Box
+import NormalForm.Core.ChoicesJson
 import NormalForm.Core.Clamp
 import NormalForm.Core.Corners
 import NormalForm.Core.Examples

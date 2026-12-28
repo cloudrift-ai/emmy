@@ -466,8 +466,8 @@ Rules that were tried and refuted, each with the kernel that did it. Do not prop
 - *A test on floats is answered from drawn floats.* It joins `x * (y + z) < c` and `x * y + x * z < c`, which round in
   two ways.
 - *The arms not taken go into the key as a set, beside the values.* With `p` and `q` two tests that hold in every run,
-  the cells `p ? a : b` and `q ? c : d` get the key of `p ? a : d` and `q ? c : b`. The set does not say which choice an
-  arm is of. See "With tests on loaded values".
+  the cells `p ? a : b`, `q ? c : d` and `a * b` get the key of `p ? a : d`, `q ? c : b` and `a * b`. The set does not
+  say which choice an arm is of. See "With tests on loaded values".
 - *The labels of a key come from the text around each load, or from a derivative of the fingerprint.* By the text
   `X + 2 * X` and `3 * X` get two labels. A maximum has no derivative: the first operand counts a quarter in
   `max(max(x, x), x)` and a half in `max(x, max(x, x))`.
@@ -896,6 +896,16 @@ and both arms, in their order, and `x == y` is `y == x`. It answers no test. All
 | `1 < 2 ? a : b` and `a` | Nothing in the step. The laws may compute a test of two literals |
 | On whole numbers, `x < y ? a : b` and `y <= x ? b : a`, or `x + 1 < y + 2` and `x < y + 1` | Nothing, unless comparisons have one spelling |
 | `sum of (t ? X[i] : Y[i])` and `t ? sum of X[i] : sum of Y[i]` | Nothing: the step takes no test out of a loop |
+
+**The pairs are also a file,** [`choices.json`](choices.json), for a program to be held to. A kernel in it is the list
+of what its cells store, in the grammar of the compiler. Lean writes it from the lists that its examples check
+(`Core/ChoicesJson`), and the build fails where the two differ (`Core/OpsFile`). It has:
+
+- `two_kernels`: a program has to give the two different keys. The set of the arms not taken joins them. They are two
+  whatever their buffers and outputs are called, which the walk says.
+- `one_when_written`: one key for the two, after the step that writes choices.
+- `one_and_told_apart`: the rows of the table with "Nothing", but for the loop. One kernel, and two keys. A program that
+  gives them one knows something that the second hash does not.
 
 **A comparison as a value** is the choice between 1 and 0 (`flag`). `m * x` is then `m ? x : 0` by the laws, and
 `m != 0` is the comparison again (`flag_says`). So "and" is a product, "or" is a maximum and "not" is `1 - m`, and no
@@ -2251,7 +2261,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashLabels` | How few runs a key needs: first labels, ties, and runs side by side | The same file |
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
 | `Core/HashTyped`, `Core/HashInfinite` | A fingerprint with types, with infinities, a minimum and a product over a loop | The same files |
-| `Core/OpsFile`, `Core/OpsJson` | The table as a file, and the check that they agree | The same files |
+| `Core/OpsFile`, `Core/OpsJson`, `Core/ChoicesJson` | The table and the pairs with a choice as files, and the check that they agree | The same files |
 | `Core/Ops`, `Core/OpsExamples` | The table of operations: what each is read as, and its columns | The same file |
 | `Core/OpsLaws` | When two expressions are equal by that table | The same file |
 | `Core/OpsWalls` | Pairs that compute one number and get two results | Examples only |

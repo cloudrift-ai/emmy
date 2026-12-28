@@ -77,16 +77,26 @@ def q (a b : Gated) : Gated := .choose true .less y 100 a b
 
 -- **The fault:** no run tells `p ? a : b` from `a`. The arms not taken do, as a set, and so does the second hash.
 #guard agree (p a b) a ∧ !oneSet [p a b] [a] ∧ second (p a b) ≠ second a
--- **The set is refuted.** It does not say which choice an arm is of, nor which cell the choice is at, nor which test it has.
-#guard [([p a b, q c z], [p a z, q c b]), ([p a b, a], [a, p a b]), ([p a b], [q a b])].all fun (K, L) =>
-  oneSet K L ∧ K.map second ≠ L.map second
--- **What the second hash costs.** These are one in every run and have two of them. The step that writes choices makes each pair one body.
-#guard [(p a a, a), (p (a + c) (b + c), p a b + c), (p a (p b c), p a c), (p a 0, p 1 0 * a)].all fun (s, t) =>
-  agree s t ∧ second s ≠ second t
--- No step does it for a row that cannot be, a test that always holds, or a comparison of whole numbers that is spelled in two ways.
-#guard [(.choose true .less x 1 a (.choose true .less x 2 b c), .choose true .less x 2 (.choose true .less x 1 a b) c),
-  (.choose true .less 1 2 a b, a), (.choose true .less x y a b, .choose true .most y x b a),
-  (.choose true .less (x + 1) (y + 2) a b, .choose true .less x (y + 1) a b)].all fun (s, t) => agree s t ∧ second s ≠ second t
+/-- **The set is refuted:** kernels that it joins, by what each cell stores. No renaming makes a pair one (`Core/WalkChoicesExamples`). -/
+def joinedBySet : List (String × List Gated × List Gated) := [
+  ("which choice an arm is of", [p a b, q c z, a * b], [p a z, q c b, a * b]),
+  ("where a choice is used", [p a b * c, a], [a * c, p a b]),
+  ("which test a choice has", [p a b], [.choose true .less x 200 a b])]
+#guard joinedBySet.all fun (_, K, L) => oneSet K L ∧ K.map second ≠ L.map second
+/-- **What the second hash costs:** values that are one in every run and have two of them. The step that writes choices makes each pair one
+body. -/
+def oneWritten : List (String × Gated × Gated) := [
+  ("equal arms", p a a, a),
+  ("what both arms share", p (a + c) (b + c), p a b + c),
+  ("a test under itself", p a (p b c), p a c),
+  ("a test as a value", p a 0, p 1 0 * a)]
+/-- Such values that no step makes one. -/
+def leftApart : List (String × Gated × Gated) := [
+  ("a row that cannot be", .choose true .less x 1 a (.choose true .less x 2 b c), .choose true .less x 2 (.choose true .less x 1 a b) c),
+  ("a test that always holds", .choose true .less 1 2 a b, a),
+  ("a comparison and its opposite", .choose true .less x y a b, .choose true .most y x b a),
+  ("one comparison spelled in two ways", .choose true .less (x + 1) (y + 2) a b, .choose true .less x (y + 1) a b)]
+#guard (oneWritten ++ leftApart).all fun (_, s, t) => agree s t ∧ second s ≠ second t
 #guard second (.choose false .equal x y a b) = second (.choose false .equal y x a b)
 
 /-! ### A test as a value, a store under a test, and a named size -/
