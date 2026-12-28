@@ -82,6 +82,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | **Repeated work** | | |
 | Is this value repeated work? | `injOn_pi`, `work_by_coordinates`, `coordinate_by_values` | The trips are a box. For whole-number sums of several loops: the decision procedure |
 | Is this value repeated work, asked of a run on hashes? | `repeats_hash`: two places repeat exactly where every run gives them one hash; how often a value is used: `found_by_hash` | Nothing more. For the count: no two values of the kernel collide |
+| Is one value a multiple of another? | `multiples_hash`: exactly where its hash is that multiple in every run. What the name of both holds: `one_core` | Neither is a number |
 | May the two be one subroutine? | `call_right`: yes, where the walk matches them, and the matching is the arguments. What proposes a pair: `proposed` | The walk said yes. For what proposes: loads that read no name |
 | May an argument be replaced by its digits? | `same_partition`, `injOn_of_partition`, with `flat_injOn` or `digits_injective` | The parts fit their ranges |
 | **Places** | | |
@@ -600,16 +601,16 @@ anything else to decide?".
   range is right at every size. `f(X[i % 1024])`, which repeats only where `N > 1024`, would be one, should a count show
   that it matters.
 
-**Open, for the owner.** The body written from repeated work does the first of each pair, as the forms before it do.
+- **What gets a name.** Four choices were put to the owner with a pick for each: "Your picks. As built, except a sum and
+  its multiple become one value with a multiple".
+  - *A part that two sums share* has no name. `a + b + c` and `a + b + d` add `a + b` twice.
+  - *A sum and its multiple,* `x + y` and `2 * (x + y)`, are one value, and the second is that with a multiple.
+  - *A repeat in some runs only* is refused. `exp(t ? a + 1 : b)` and `exp(a + 1)` compute twice where `t` holds.
+  - *A kind that its loaded cells do not tell apart* stays written out. For running sums the reader of states is the
+    answer, and not a buffer with numbers for its index.
 
-- *A part that two sums share* has no name, or has one. With none, `a + b + c` and `a + b + d` add `a + b` twice. With
-  one, parts that overlap need a rule that picks.
-- *A sum and its multiple,* `x + y` and `2 * (x + y)`, are two values, or one with a multiple. As two, both sums are
-  computed. As one, a name holds one of the two, and a rule says which.
-- *A repeat in some runs only* is refused, or gets a name. Refused, `exp(t ? a + 1 : b)` and `exp(a + 1)` compute twice
-  where `t` holds. With a name, the value is computed ahead of the test, also where no one reads it, or under it.
-- *A kind that its loaded cells do not tell apart* stays written out, or is numbered in the order of its values. Written
-  out it is computed at each use. Numbered, it has a buffer whose index says nothing about the loads.
+**Open, for the owner: a loop that two sums share.** By the first of these choices it has no name, and runs once for each
+sum. "A sum, its multiple, and its loops" says what would make it a value, what that makes equal, and what it leaves.
 
 [`THEORY.md`](NormalForm/Core/THEORY.md) says more on the two under the first instruction.
 
@@ -1504,9 +1505,39 @@ outside that loop (`repeats_loop`, by `out_of_loop`).
 
 **What gets a name.** Count the uses of each value: one for a stored cell that holds it, and one for each other value
 that reads it, however often that one is computed. A value with two uses gets a name, and so does each value of its
-kind. A load and a number are no work. A factor taken twice is one use. That is all of the rule, and it asks for no
+kind. A load, a number and a multiple are no work. A factor taken twice is one use. That is all of the rule, and it asks for no
 order, so two values of one size are no tie. It can be asked of the hashes (`found_by_hash`). On the kernels of
 "Repeated work" in the examples it names what `NestedNames` names, which takes the largest first.
+
+**A sum, its multiple, and its loops.** A sum and its multiples are one value (`core`). The name holds the sum in which
+the first operand has the multiple 1, and each use has its own multiple: `exp(2 * N[i])`. The first operand is found by the
+numbers of the buffers and without its multiple, as for the factors of a product. So two values have one core exactly
+where one is a multiple of the other (`one_core`), and one table still gives one body.
+
+- *Asked of hashes.* A value is `q` times another exactly where its hash is so in every run. Divide each hash by its first
+  number that is not zero. Then two hashes are one exactly where one is a multiple of the other (`multiples_hash`).
+- *A minus* is the multiple -1. So `x - y` and `y - x` are one value. No value but 0 is a multiple of its own negation by
+  anything but -1, and 0 is a number.
+- *A first multiple that is zero* does not occur: the laws drop such an operand. A hash that is all zero, by chance,
+  cannot be divided. Leave that value as it is.
+- *A number in the sum* goes along: `x + 1` and `2 * x + 2` are one value, `x + 1` and `2 * x + 1` are two.
+- *A multiple of a load* is no work. So `2 * x` has no name, and is multiplied at each use.
+- *A rounding.* `3 * x + y` and `6 * x + 2 * y` share `x + y / 3`, and no float is `1 / 3`. Numbers are exact in the
+  proof. A product has the same factor today.
+- *A loop can split.* `exp(A[i] - A[3 - i])` at `i` is -1 times that at `3 - i`. So half of the values have a name, and the
+  loop becomes two: one loads the name, the other loads it turned around with a minus. The same for `x[i] - x[j]` over all
+  pairs.
+
+*A loop that two sums share runs twice.* `(sum over j of C[j]) + A[i]` and the same with `B[i]` are two flat sums, and the
+trips of the loop are operands like any other. So the loop is a part, and has no name. As a factor of a product it is a
+value and has one. What would make it a value: the operands of a sum with one multiple and one kind, two or more, are a
+term of their own, with the multiple taken out. The table has these groups, so it is a function of the table, and no two
+overlap. Then every two sums with an equal group share it. It would also take in a window as short as `C[i] + C[i + 1]`.
+
+It would not help where the other operand is itself a trip of the loop. `A[i] - (sum over j of A[j]) / 4` has the multiple
+3/4 at `A[i]` and -1/4 at the others. The loop has a gap there, another one for each `i`, and the readers find no nest at
+all. That is each value less its mean, as in a layer normalization. For it a reader would have to guess the whole loop and
+write what is left beside it, as the guess of a state does.
 
 **The values are those of the table.** They are not those that a text computes on its way. `(2 * x) * y` computes `x * y`
 nowhere, and the table has it there. `(x + y) + z` computes `x + y`, and `x + (y + z)` does not. So a program that
