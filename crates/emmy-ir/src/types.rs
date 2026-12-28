@@ -79,8 +79,8 @@ pub fn promoted<E>(
 
 /// The type an assignment that says none computes at: what its operands give it ([`promoted`]), but `f32` where that
 /// is `f16` and the value holds a square or a power, either of which passes what `f16` holds at operands it holds (the
-/// squares of a norm). The compiler stamps this type, and the normal form reads it; the tile lift, which types the
-/// values a cut stores, reads [`promoted`] alone.
+/// squares of a norm). The compiler stamps this type, and the normal form reads it; the type a buffer of the value holds
+/// ([`held_type`]) and the tile lift read [`promoted`] alone.
 pub fn assigned<E>(
     value: &Expression,
     of: &mut dyn FnMut(&Name) -> std::result::Result<Option<DType>, E>,
@@ -651,6 +651,57 @@ mod tests {
             let types = value_types(&parse_body(&text).unwrap());
             assert_eq!(types.get(&Name::new("x")).copied(), held, "{text}");
         }
+    }
+
+    /// A buffer of a value holds the type its source gives it; the compiler computes a square of `f16` values and a sum
+    /// of them at `f32`.
+    #[test]
+    fn a_buffer_holds_the_type_the_source_gives_where_the_compiler_computes_wider() {
+        for (step, computed, held) in [
+            ("v = a * a", DType::F32, DType::F16),
+            ("v = a + a", DType::F16, DType::F16),
+            ("f32 v = a * a", DType::F32, DType::F32),
+            ("v <- add(v, a) over k", DType::F32, DType::F16),
+        ] {
+            let text = format!(
+                "sub f(i in 0..4) -> v:\n  for k in 0..4:\n    f16 a = load A[i, k]\n    {step}\nfor i in 0..4:\n  x = call f[A](i)\n  O[i] = x"
+            );
+            let sub = called(&parse_body(&text).unwrap(), "f");
+            assert_eq!(returned_type(&sub), Some(computed), "{step}");
+            assert_eq!(held_type(&sub, None), Some(held), "{step}");
+        }
+    }
+
+    /// A value of a step has no type of its own where it reads the state: the recurrence its call names gives it.
+    #[test]
+    fn a_value_of_a_step_has_the_type_its_recurrence_gives_it() {
+        let text = "sub start() -> z:\n  f16 z = load Z[0]\nsub gain(t in 0..3) -> u:\n  p = recur(t - 1)\n  u = p + p\n\
+                    sub walk(t in 0..3) -> s seed start[Z]:\n  u = call gain[](t)\n  f16 a = load A[t]\n  s = u + a\n\
+                    for t in 0..3:\n  u = call gain[](t) recur walk[Z, A]\n  O[t] = u";
+        let body = parse_body(text).unwrap();
+        let mut found = None;
+        body.walk(&mut |here| {
+            if let Statement::Call(call) = &**here.stmt()
+                && let Some(recurrence) = &call.recur
+            {
+                found = Some((call.target.0.clone(), recurrence.0.clone()));
+            }
+        });
+        let (gain, walk) = found.unwrap();
+        assert_eq!(held_type(&gain, None), None);
+        assert_eq!(held_type(&gain, Some(&walk)), Some(DType::F16));
+    }
+
+    fn called(body: &Body, name: &str) -> Arc<Subroutine> {
+        let mut found = None;
+        body.walk(&mut |here| {
+            if let Statement::Call(call) = &**here.stmt()
+                && call.target.0.name == Name::new(name)
+            {
+                found = Some(call.target.0.clone());
+            }
+        });
+        found.unwrap()
     }
 
     #[test]

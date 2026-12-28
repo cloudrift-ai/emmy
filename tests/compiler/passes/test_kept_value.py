@@ -487,7 +487,7 @@ def test_where_a_value_can_be_kept_is_read_off_the_kernel_as_building_the_kept_k
     for tile in kernels():
         for target in definitions(tile.loop.body):
             if target.seed is None:
-                assert _can_keep(tile, target, {}) == _kept_and_owned(tile, target), target.name
+                assert _can_keep(tile, target) == _kept_and_owned(tile, target), target.name
                 checked += 1
     assert checked
 

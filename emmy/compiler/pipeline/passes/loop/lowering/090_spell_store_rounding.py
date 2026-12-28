@@ -20,7 +20,8 @@ same boundary can appear one node later when a decomposition writes the accumula
 shape buffer and a pass-through LoopOp copies it to the public buffer. The transient never stored,
 so that direct load still carries the accumulator's width and the public copy performs the source
 program's rounding. An ``Assign`` chain already carries its inputs' width, so narrowing it here
-would introduce a rounding the reference never performed.
+would introduce a rounding the reference never performed. No load of a kernel says its buffer's
+type this early (fusion writes it), so the pass takes an accumulator that says none as f32.
 
 **Which stores need it spelled.** Only one whose buffer something READS. The rounding has to
 survive fusion, and fusion is what deletes the store — but a buffer with no consumer is never

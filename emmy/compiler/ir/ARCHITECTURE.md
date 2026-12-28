@@ -711,7 +711,8 @@ promotion, each `Accum` the type its fold holds (`folded_dtype`: a max or a min 
 widest of their kind, i64 for an integer and f32 for a float, as torch sums), and each `Assign` by the crate's rule
 for an assignment (`assigned_dtype`): the promotion, but f32 for an f16 square or power, which the normal form reads as
 well. A call has the type of the value its subroutine returns (`Subroutine.dtype`), a recurrence the promotion of its
-seed and its step. The tile lift alone reads the promotion of a square, to type the values a cut stores.
+seed and its step. A buffer of a value holds the type its source gives it (`Subroutine.held_dtype`): the same reading,
+with an f16 square and a sum of f16 values at f16, as a tensor of them is. The cut types its workspaces by it.
 `explicit_conversions` then makes every operation take its operands at the dtype it computes at: natively at f16 where
 the target has the operation there (`target.native_f16_ops`) and every operand is f16, as integers where the operation
 has an integer meaning and every operand is a whole number (the crate's `dtype::promote`: a maximum, an abs, a bitwise
