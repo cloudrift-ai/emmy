@@ -30,6 +30,9 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | The same at every named size? | `enough_sizes`; terms with a fixed number of operands: `enough_trips`. In general no bound can be computed: `no_bound` | For the first, the numbers of both are lines from some size on, and from there tell two kernels apart |
 | May a fingerprint be taken with smaller numbers? | `no_shrink`: no replacement of numbers serves every kernel | Nothing more |
 | May a fingerprint take a few trips of each loop? | `shrunk_same`: yes, of the loops that the nested form has. With named sizes: `read_same` | Nothing more. Where no nest is read, every trip runs |
+| How does a fingerprint answer tests on loaded values? | `one_row`, `runs_same`: each run has possible answers, and one computation has one fingerprint. A test as a value: `flag_says`. A store under a test: `held_says` | Whole numbers do not wrap |
+| How many runs are enough for that? | `runs_miss`: no number is, for every kernel | Nothing more |
+| What is the cell of a load with a named size in its index? | `one_cell`: the index as a line in the size | From a computed size on, and a quotient leaves a line |
 | What has to be in one form for that? | `loops_only`: the loops, and not what stands inside them | Named values, one after the other |
 | What do a few trips miss? | `two_trips`: no index that is a sum. A clamp can be missed | Every loop takes a trip wherever it is reached |
 | Are two kernels with one fingerprint the same, up to the names of their buffers? | `kernels_same`: yes, where the walk matches them. No fingerprint is trusted for it | Both have a nested form, and the second is well-formed |
@@ -39,6 +42,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | May this loop be rewritten so? | `step_keeps`, with `moved`, `swapped`, `in_digits`, and `solved_keeps` for an index; an operand that does not read the loop: `out_of_loop` | The old trips and the new ones match one to one, and each does the same |
 | Is this the nest of the kernel, with no trip listed? | `settled_read`; computed from an index: `solved_back` | One nest for each computation, and each nest is settled |
 | Has a range one writing? | `ends_one`; the least of sums: `min_one`; a size alone: `size_one` | No range is empty, and a loop that is read takes two trips. For a least: enough trips |
+| What does a load of a stored cell read? | `one_value`: once it is said which of two things, the laws hold and no order matters. The two readings are in "A kernel that loads a buffer it stores" | Which reading: open |
 | Do the names of the buffers move a fingerprint? | `names_free`, with `fingerprint_renamed`: no | Seeds by the labels |
 | Has a kernel a normal form, and how many? | `existence` | The same |
 | Which nests of loops say what a kernel stores? | `nested_says` | A nested form was found |
@@ -938,9 +942,10 @@ loop is turned, split or joined.
   (`forgets`). So the set of the operands has to be kept, in a table from the value of a maximum to its operands. The
   laws hold as long as the table gives back what was put in (`sets_lawful`). A set beside the value would not do:
   `(max(a, b) + c) - c` is `max(a, b)`.
-- **A choice on a loaded value** is taken row by row, as in "A choice on a loaded value". A row resolves the tests,
-  and what is left is a kernel of the opset. The rows have to be possible ones. `I[0] < n` without `I[0] < n + 1` is
-  no row, and a fingerprint that counts it splits one computation in two.
+- **A choice on a loaded value** is taken row by row, as in "A choice on a loaded value". A row resolves the tests, and
+  what is left is a kernel of the opset. The rows have to be possible ones. `I[0] < n` without `I[0] < n + 1` is no
+  row, and a fingerprint that counts it splits one computation in two. "With tests on loaded values" has how a run
+  finds a possible row.
 - **Other names.** Each buffer has a label: the fingerprint of the kernel with that buffer marked and the others under
   the labels they have, again until no more are told apart. The key is the least fingerprint over the numberings in
   the order of the labels. It does not move with the names, and a renaming that keeps the kernel gives one fingerprint
@@ -1017,11 +1022,11 @@ and two halves, and with two trips for each loop these are four different sums. 
 - **An operand that reads nothing of its trip.** In a sum it is one operand with a multiple, which the hash takes
   exactly. In a product it is a loop over equal operands, and its range is in the hash. In a maximum its number of
   trips means nothing, and the table has it once.
-- **A named size.** The size is a loop variable around everything, and `0..N` goes into the hash with `N` in it. The run
-  takes the same trips at every `N` from `few` on. `N` and `max(N, 3)` differ by the text of the range, and no small
-  size has to be tried. One fingerprint then says: the ranges are written alike, and what was kept agrees. It says
-  nothing of the other trips, or of a size below `few`. An index that reads `N` needs a value for it, or `N` in the
-  hash.
+- **A named size.** The size is a loop variable around everything, and `0..N` goes into the hash with `N` in it. The
+  run takes the same trips at every `N` from `few` on. `N` and `max(N, 3)` differ by the text of the range, and no
+  small size has to be tried. One fingerprint then says: the ranges are written alike, and what was kept agrees. It
+  says nothing of the other trips, or of a size below `few`. An index that reads `N` is in "With a named size in an
+  index".
 - **What is assumed there.** `read_same` says that any reader gives one fingerprint, also one for all sizes, as
   `everySize`. It takes for granted that a range has one writing. For known sizes `solve` sees to that. For named
   sizes the normalizer has to: `max(N, 1)` is `N`, since a size is at least 1.
@@ -1054,9 +1059,10 @@ the stored cells (`operands_kept`).
 A load of a cell that the kernel stores reads the stored value, wherever the store stands. So the order of the trips is
 no part of what is computed, and nothing is asked of such a load. The exception is a cell that depends on itself through
 its loads, as in `B[i] = B[i] + X[i]`. A load of it is read in the order written, so a loop that loads one keeps the
-order of its trips. That meaning is taken as given here. A written body still puts every load behind its store: where
-only one direction of a loop does that, the one structure has that direction. Where a fact fails, the step is not taken
-and the loops stay as they were, with the same table.
+order of its trips. That meaning is the reading "by value" of "A kernel that loads a buffer it stores", with the order
+kept for a cell that has no value otherwise, and it is taken as given here. A written body still puts every load behind
+its store: where only one direction of a loop does that, the one structure has that direction. Where a fact fails, the
+step is not taken and the loops stay as they were, with the same table.
 
 The last step is not a match of trips, since the number of operands changes. It is a law of the terms: a sum over `n`
 trips of `X[j] + c` is the sum of `X[j]` and `n * c`, and a product takes `c` to the power `n`. Whether the operand reads
@@ -1101,6 +1107,118 @@ and the join is missed. That is the case to count in the code.
   `min(2 * i, i + 2)` agree for `i` below 4. The greatest of sums is the same with the signs turned.
 - *A size alone.* Two ranges are equal at every size from 1 on exactly where their forms at `N + 1` are (`size_one`). So
   `N` and `max(N, 1)` are one end, and `max(N, 3)` is another.
+
+### With tests on loaded values
+
+`M[i] > 0 ? X[i] : Y[i]` has a test that the run has to answer (`Core/HashTests`). **One run gives every load two
+things: a hash, and a whole number.** Both follow the computation. Where a test on whole numbers comes, the run
+compares the two numbers and takes one side. So a loop with 4,096 trips and a test in each is one run with 4,096
+answers, and not `2 ^ 4096` rows.
+
+- **A test on whole numbers** compares exact numbers. The number of a load is drawn, and the number of a sum, a product
+  or a maximum is computed. So `x < 3` and `x < 4` get the answers of one `x`.
+- **Any other test** is answered by a function of the two hashes, such as a coin made of them. Two spellings of one
+  side have one hash, so they get one answer. `x > y` is read as `y < x`, and `x == y` gets a function that does not
+  see the order. `y <= x` is a function of its own, since with a NaN it is not the opposite of `x < y`.
+- **Every run is a possible row** (`one_row`), and what is computed is what the kernel of that row gives with its tests
+  resolved. So kernels that the laws call equal in every possible row, the laws of a choice included, agree in every
+  run (`runs_same`).
+- **Nothing is rounded.** Numbers are compared only where they are whole, and plain numbers have the laws, so another
+  order gives the same number. The other tests see hashes, and a hash is exact. What is given up are facts on other
+  values that are not in the laws: `x < 3` gives `x < 4` for floats too, and two kernels that are one only by that have
+  two fingerprints. A drawn float would have that, but it would join `x * (y + z) < c` and `x * y + x * z < c`, which
+  round in two ways.
+
+**How many runs.** The fingerprint of a kernel is the list of its runs. The runs are drawn once, for all kernels. No
+number of them is enough: for any list of runs there is an `n` so that `x < n ? a : b` and `a` agree in all of them
+(`runs_miss`). A row that comes up with a chance of `q` is missed by `k` runs with a chance of `(1 - q) ^ k`. In the
+examples 12 runs meet `x == 3` and not `x == 1000`. Drawn from 0 to 7 they never had `x > 0` fail, so the numbers need
+both sides of 0. They must not be taken from the numbers in the kernel's text, which `x < 7` and `x + 1 < 8` do not
+share.
+
+A miss is a collision, and "Two kernels compared by a walk" catches those. But the walk there reads no test on a loaded
+value. Until it does, one fingerprint of two kernels with such tests is no proof that they are one.
+
+**A comparison as a value** is the choice between 1 and 0 (`flag`). `m * x` is then `m ? x : 0` by the laws, and
+`m != 0` is the comparison again (`flag_says`). So "and" is a product, "or" is a maximum and "not" is `1 - m`, and no
+rule is needed for them. The product is proved.
+
+**A store under a test** is a choice between the new value and what the buffer held ahead of the kernel, which is a
+load of the stored cell itself (`held`). In a row a cell holds the one store whose test holds, and that load where none
+does (`held_says`). Two stores under opposite tests are then `t ? x : y`, in either order. That each cell is stored at
+most once has to hold in each row.
+
+### With a named size in an index
+
+`X[N - 1 - i]` and `X[min(i, N - 3)]` need a cell. **The cell is the index as a line `a * N + b`,** once the trip has
+its place (`far`). No number is put in for `N`.
+
+- **The one writing.** From some size on every index of sums, clamps and multiples is a line, and `far` gives that size
+  with it. Two loads are one cell exactly when their lines are one. Else they are two cells at every such size
+  (`one_cell`). So the hash of a load is made of the buffer and of its pairs `(a, b)`.
+- **The first few trips** of a range from a line are that line and the ones after it: `N - 3` and `N - 2`. The last few
+  are taken from the other end: `N - 2` and `N - 1`. Both have to run. `min(i, N - 3)` is `i` at the first two trips,
+  and only the last two tell them apart. A range has all its trips where the ends are a small number apart (`ends`).
+- **What the fingerprint says.** From a size on that is read off the numbers of both (those sizes, and `|b - b'|` for
+  any two cells that ran), the two agree at the trips that ran, and the ranges are written alike. It says nothing of
+  the trips between, nor of a smaller size: `min(N, 3) - 1` and `2` are one line, and two cells at the sizes 1 and 2.
+  To say it of every size, run the sizes below a fixed `B` with numbers as well, and refuse a kernel whose own size is
+  above `B`.
+- **A quotient or a remainder** of `N` by a number that does not divide its multiple is no line. It is one for
+  `N = m * n + r`, a line in `n` for each remainder `r`, so `m` runs and still no number for `N`. All kernels need the
+  same `m`. Until a count shows such kernels, refuse them.
+
+### The two methods, for a program
+
+**A run of a kernel with tests.**
+
+1. Fix the list of runs once, for example 16. For run `k`, the whole number of a load is a fixed mix of `k`, the role
+   of its buffer and its cell. A boolean load is 0 or 1. Draw half of the others from -3 to 4, and half from a power of
+   two, give or take one, with either sign. The hashes may be the same in every run.
+2. Carry a pair for each value: its hash, and its exact whole number, or none. A whole literal has its number. A sum, a
+   difference, a product, a maximum and a minimum have one where all operands do. A comparison has 1 or 0 as its number
+   and as its hash.
+3. Answer a test. If its operands are of a whole type, compare the numbers. Else mix the two hashes with `k` and with
+   the comparison, and take one bit. Swap `>` and `>=` first. For `==` mix the sum of two separate mixes. `!=` is `==`
+   with the sides swapped.
+4. A select takes one side. A condition that is a boolean is read as `!= 0`. A `Cond` block runs its body or its other
+   body.
+5. At the end each output cell adds its value. A cell that was not stored in this run adds the load of itself.
+6. The fingerprint is the list of the runs' sums.
+
+The powers of two in step 1, for thresholds such as an extent of 4,096, and the last refusal below are advice, and were
+not run.
+
+**It refuses, by name:** a test on whole numbers with an operand that has none (a call, a quotient, a cast from a
+float); a number that leaves the machine's integer, since the proof has no wrap; a load or a store at a loaded place; a
+`Cond` with anything but stores and the values they read; two stores of one cell in one run; and a test that took one
+side alone in all runs, which is how a threshold that was never met shows. The last one can refuse one spelling and not
+another. That loses a match and never makes a wrong one.
+
+**A load with a named size.**
+
+1. Give each name a line: `N` has `(1, 0)`, and a loop has the line of the trip that runs.
+2. Compute the index on lines. Of two lines the smaller one has the smaller `a`, and with one `a` the smaller `b`. Keep
+   the largest `|b - b'|` of all the clamps as the size from which on it holds. Answer a test on loops and `N` in the
+   same way.
+3. Run the first two and the last two trips of each range, and hash the range as it is written.
+4. Hash the buffer and the pairs `(a, b)`. An index without `N` is `(0, b)`, so nothing else changes. Where `N` is used
+   as a value, it is a load from a buffer of its own.
+
+**It refuses, by name:** a product of `N` with a line that has an `N` in it; a quotient or a remainder that is no line;
+a range that is empty at large sizes; and two named sizes in one clamp, which have no order.
+
+| A test for the program | One or two | What it catches |
+| --- | --- | --- |
+| `x < 1 ? a : (x < 2 ? b : c)` and `x < 2 ? (x < 1 ? a : b) : c`, whole | One | A coin for each test |
+| `x + 1 < y + 2` and `x < y + 1`, whole | One | A number drawn for a computed value |
+| `x < y ? a : b` and `y <= x ? b : a` | One whole, two for floats | A float test turned around |
+| `x * (y + z) < c` and `x * y + x * z < c`, floats | Two | Float tests answered with numbers |
+| `x == 3 ? a : b` and `b` | Two | Too few runs, or numbers from too far |
+| `if t: O[i] = x` and `O[i] = t ? x : 0` | Two | A cell that is not stored counted as 0 |
+| `if t: O = x; if !t: O = y` and `O = t ? x : y` | One | Order of stores, or the opposite of a flag |
+| `X[min(i, N - 3)]` and `X[i]` over `0..N` | Two | The last trips left out |
+| `X[N - 1 - i]` over `0..N` stored at `i`, and `X[i]` stored at `N - 1 - i` | One, with one form of the loops | A cell that is text and no line |
 
 ### Two kernels compared by a walk
 
@@ -1168,6 +1286,62 @@ loop, 20,493 pairs of random terms that are the same up to names were all matche
 was. With the loops of this reader 10 of 7,032 were missed. The four that were looked at were missed for the two
 reasons above.
 
+### A kernel that loads a buffer it stores
+
+A load of a cell that the kernel stores can mean two things, and which one is **open: it is the owner's to choose**. The
+opset needs no new statement for either. A buffer that is stored and loaded stands under the inputs and under the
+outputs, and the kernel runs as before. Only `WellFormed`, which asks for each buffer once, has to let that through.
+
+- **By value** (`byValue`). The load is what the kernel stores in the cell, wherever that store stands.
+- **In order** (`inOrderOf`). The load is what the cell holds at that moment: the stored value where the store ran ahead
+  of the load, and otherwise what came in.
+
+| Kernel | By value | In order |
+| --- | --- | --- |
+| The state `S[t+1] = exp(S[t] + X[t])` and the same with the value passed on | one | one |
+| That state with its trips turned round | the same kernel | another one: each trip reads what came in |
+| A reader nest behind the nest that stores, and ahead of it | one | two |
+| `B[3-i] = B[0] + X[3-i]`, and turned round | outside: `B[0]` depends on itself | two |
+| `B[i] = B[i] + X[i]`, and turned round | outside: every cell depends on itself | one |
+
+`Core/HashLoadsExamples` runs every row.
+
+**What holds for both.** A reading marks each load of a table as what came in or as a link to a stored cell, and nothing
+else is different. For any table with such marks:
+
+- The laws hold, whatever value a link stands for (`Model.linked` is a model like any other).
+- Where no cell depends on itself the cells have values, and `solve_solves` computes them.
+- Two tables with the same cells and equal terms, a link being a load like any other, have the same values
+  (`one_value`). So all that the order of a kernel can say is which of the two a load reads. In order, two spellings
+  that keep every load on its side of the store are one computation.
+
+`turns_run` ties the run in order to `Kernel.run`: where a load does not ask what is stored, they are the same.
+
+**What each reading asks for.** This part is argued and not proved.
+
+| | By value | In order |
+| --- | --- | --- |
+| A kernel is well formed | where no cell depends on itself | always: a link goes to an earlier store |
+| The order of two nests, the direction of a loop | say nothing | are in the meaning where they move a load across the store of its cell |
+| Bringing a nest to its one form | as before | a loop may be turned, split or moved only where every load stays on its side |
+| Which trips to keep | the first few, in the direction of the links | the first few in the order of the kernel, never the last |
+| The walk | as before, on the terms with every link written out | the same, and what came in is compared apart from what is stored |
+
+- **Few trips do not make a chain short.** The value of the last step of a state needs all steps ahead of it, in both
+  readings. A kernel that stores every step has a short fingerprint. One that stores the last step alone needs the
+  recurrence as a loop of its own first (see "States").
+- **A link has to be written out for the value passed on to be found.** With links as loads the hash is cheap, but the
+  state that is loaded back and the one that is passed on are then two.
+- **The mark of a load is no name.** A walk that keeps links compares the mark as text and matches the buffer. With two
+  numbers for one buffer, as in the file, it could match the two apart.
+
+**Where the readings agree.** Where every store is ahead of all loads of its cell, both give one and the same table.
+They differ only on a kernel that loads a cell ahead of its store. A machine that runs such a kernel as it is written
+gives what came in. So by value it computes something else than the kernel says, unless the store is moved ahead of
+the load. A rule that puts such a kernel outside the theory would make the choice unnecessary. It would refuse the
+update in place, and the reader that is written ahead of its store. None of the 4,752 different loop bodies in the
+golden files loads a buffer that it stores, so today that rule would refuse none of them.
+
 ### The chance that two kernels have one
 
 This is argued and not proved. Take values of words modulo a prime `p`, and mixing functions that act as random ones.
@@ -1216,7 +1390,8 @@ A wrong "empty" can join what is not one loop. A "not told" costs a longer form,
   itself, and a sum could no longer be its coefficients.
 - A kernel that loads what it stores, a window, a subroutine, and a second float type. For the first, see "Decisions":
   such a load stands for a value, so it changes what a form may hold and not the meaning. A form can hold a recurrence:
-  see "States".
+  see "States". What such a load reads where it stands ahead of the store is open: see "A kernel that loads a buffer it
+  stores".
 
 **In a kernel as nests.** A kernel without a nested form: cells with a gap that does not repeat, a `min` or `max` of
 another clamp, a clamp of a quotient or a remainder, and loads that change places half way. Nothing falls back to the
@@ -1242,6 +1417,11 @@ have one fingerprint. `enough_trips` speaks of one variable and of no reduction 
 not proved. It needs a maximum. Whether sums alone have a bound is not known here. `sets_lawful` asks that the table
 gives back every set. No finite set of values can do that for all sets, so it is meant for the values that one
 comparison meets, and nothing here proves that a table filled on the way does it.
+
+**In a fingerprint with tests.** Terms have tests there, and the statements of a kernel do not: that the statements of
+a row run as `run_hash` says holds for each row, and that a program with a `Cond` gives those terms is not proved. A
+load at a loaded place, whole numbers that wrap, and a reduction under a test have no reading. That the first and the
+last trips tell two clamps apart is not proved, and is wrong for one that turns in the middle.
 
 **In an index.**
 
@@ -1351,10 +1531,12 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/NestedFold`, `Core/FoldExamples` | The same with states, and kernels in it as text | `Core/NestedFold` |
 | `Core/Hash`, `Core/HashExamples` | A fingerprint of what a kernel computes, with no form, and a model of it with numbers | `Core/Hash` |
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
+| `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell in two readings, and four kernels in both | The same file |
 | `Core/HashNests`, `Core/HashNestsExamples` | A fingerprint of a few trips of each loop, and kernels with one | `Core/HashNests` |
 | `Core/Steps` | Steps on the loops of a kernel, and what each asks | The same file |
 | `Core/Listed`, `Core/Solve` | The nest that the steps reach, and the one computed from an index | The same files |
 | `Core/Writing` | One writing for a range | The same file |
+| `Core/HashTests`, `Core/HashTestsExamples` | Runs of kernels with tests on loaded values, and an index with a named size | `Core/HashTests` |
 | `Core/Walk`, `Core/WalkExamples` | Two kernels compared by a walk that matches names, and a table of kernels | `Core/Walk` |
 
 `Examples` holds one file for each topic. They show the definitions at work and run in every build. `Rebuild` computes
