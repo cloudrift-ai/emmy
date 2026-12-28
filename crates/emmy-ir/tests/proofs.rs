@@ -219,11 +219,10 @@ fn the_pairs_of_the_proofs_are_one_kernel_or_two_as_they_say() {
         marked.map(|(_, pair)| pair.clone()).collect()
     };
     let [same, apart, either] = MARKS.map(of);
-    // Until the mark is in the file, such a pair is an `apart` whose comment says so.
-    let limit = |(why, ..): &Pair| why.contains("no run of sizes.json tells it");
-    let (stated, apart): (Vec<Pair>, Vec<Pair>) = apart.into_iter().partition(limit);
-    let either: Vec<Pair> = either.into_iter().chain(stated).collect();
-    assert!(!same.is_empty() && !apart.is_empty(), "no pair was read");
+    assert!(
+        !same.is_empty() && !apart.is_empty() && !either.is_empty(),
+        "no pair was read"
+    );
     println!("one or two, two kernels: {}", two_kernels(&apart));
     println!(
         "one or two, two kernels no list of sizes tells: {}",
