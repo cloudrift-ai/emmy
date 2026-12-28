@@ -4,7 +4,7 @@ import NormalForm.Core.Corners
 # A fingerprint on the cells at the corners
 
 The cells that are kept are a function of the set of stored cells, and so of the table. Here is that function for a kernel, that no
-loop order is in it, and what it keeps of a box.
+loop order is in it, what it keeps of a box, and what is kept of a loop with tests.
 -/
 
 namespace NormalForm.Core.Corners
@@ -102,5 +102,33 @@ theorem kept_main {s t : Fin n → ℤ} (some_ : ∀ k, s k < t k) {S : Finset (
     exact ⟨hp k, by omega⟩
   · refine fun h => ⟨fun k => (h k).1, fun k => if p k < s k + 2 then s k else t k - 1, (at_ _).2 fun k => by split_ifs <;> simp, fun k => ?_⟩
     have := h k; dsimp only; split_ifs <;> rw [abs_le] <;> omega
+
+/-! ### A loop with tests
+
+Its trips are cut into stretches, on each of which every test answers one way. -/
+
+/-- **Each stretch by itself.** Two kernels have the indices `v i ⬝ᵥ p + a i` and `w i ⬝ᵥ p + b i` on the stretch `S i`. Where these agree at
+the corners of every stretch, they agree at every trip. On a stretch each index has to be one sum, so a clamp, a quotient and a remainder
+count as tests. -/
+theorem stretches_tell {ι : Type} {P : Finset ι} {S : ι → Finset (Fin n → ℤ)} {v w : ι → Fin n → ℤ} {a b : ι → ℤ}
+    (h : ∀ i ∈ P, ∀ c ∈ corners (S i), v i ⬝ᵥ c + a i = w i ⬝ᵥ c + b i) : ∀ i ∈ P, ∀ p ∈ S i, v i ⬝ᵥ p + a i = w i ⬝ᵥ p + b i :=
+  fun i hi => corners_tell (h i hi)
+
+/-- The trips `s..t` of one loop. -/
+def trips (s t : ℤ) : Finset (Fin 1 → ℤ) := (Ico s t).image fun a _ => a
+/-- **Taken together the stretches lose their inner ends.** The corners of `s..m` and `m..t` as one set are trips at the ends of `s..t`. So
+`corners_of_parts` does not give the sample of a loop with tests. -/
+theorem inner_ends_lost {s m t : ℤ} (hs : s ≤ m) (ht : m ≤ t) : ∀ c ∈ corners (trips s m ∪ trips m t), c 0 = s ∨ c 0 = t - 1 := fun c hc => by
+  rw [trips, trips, ← image_union, Ico_union_Ico_eq_Ico hs ht] at hc
+  obtain ⟨mem, w, least⟩ := mem_corners.1 hc
+  obtain ⟨a, ha, rfl⟩ := mem_image.1 mem
+  have ha := mem_Ico.1 ha
+  by_contra no
+  have no : a ≠ s ∧ a ≠ t - 1 := not_or.1 no
+  have step (d : ℤ) (hd : d = 1 ∨ d = -1) := least (fun _ => a + d) (mem_image.2 ⟨a + d, mem_Ico.2 (by omega), rfl⟩)
+    fun e => by have : a + d = a := congrFun e 0; omega
+  have up := step 1 (.inl rfl); have down := step (-1) (.inr rfl)
+  simp only [dotProduct, univ_unique, sum_singleton] at up down
+  linarith
 
 end NormalForm.Core.Corners

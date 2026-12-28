@@ -87,7 +87,7 @@ owner)* were settled under the owner's word "Make simple decisions for me", and 
 | 5 | A stored cell is read as its value | the meaning |
 | 6 | Outputs are renamed by role, as inputs are | which kernels are one |
 | 7 | A loop that the body has is a value, and is not merged into the sum that reads it | what is read, so how often two spellings meet |
-| 8 | A fingerprint keeps the corners of a buffer's stored cells with their neighbours, and the first two and last two trips of a sum's loop *(decided for the owner)* | how often a walk is needed |
+| 8 | A fingerprint keeps the corners of a buffer's stored cells with their neighbours, and the first two and last two trips of a sum's loop *(decided for the owner)*, taken on each stretch where its tests answer one way *(still to be put to the owner)* | how often a walk is needed |
 | 9 | The sizes it runs: multiples of 430,080, large primes, and 1, 2 and 3 *(decided for the owner)* | how often a walk is needed |
 | 10 | It takes 16 runs, with a fixed way to draw the numbers *(decided for the owner)* | how often a walk is needed |
 | 11 | The check in a compile takes a sample of the cells | how often a fault is seen |
@@ -97,6 +97,8 @@ owner)* were settled under the owner's word "Make simple decisions for me", and 
 A refusal costs a match or a faster body, and never a value. The kernel is then compiled as it came.
 
 - A store at a loaded place, and two stores that may fill one cell. There the order of execution is the meaning.
+- A loop that a sample can not speak for, as one with a test on two loops. "A loop with tests" in
+  [`ARCHITECTURE.md`](../../ARCHITECTURE.md) has the sentence.
 - A step on loops whose question is not answered with yes, and a large loop for which no structure is found.
 - A run that has no answer, as a quotient by 0.
 
