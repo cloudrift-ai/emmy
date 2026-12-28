@@ -547,29 +547,30 @@ mod tests {
     /// eight by six, whatever order its loops stand in, and a kernel that differs at a corner alone is another.
     #[test]
     fn the_kept_cells_of_a_box_are_its_ends_along_each_coordinate() {
-        let rows = "for i in 0..8:\n  for j in 0..6:\n    x = load X[i, j]\n    O[i, j] = x\n";
-        let columns = "for j in 0..6:\n  for i in 0..8:\n    x = load X[i, j]\n    O[i, j] = x\n";
+        let rows = "for i in 0..16:\n  for j in 0..12:\n    x = load X[i, j]\n    O[i, j] = x\n";
+        let columns = "for j in 0..12:\n  for i in 0..16:\n    x = load X[i, j]\n    O[i, j] = x\n";
         let turned =
-            "for i in 0..8:\n  for j in 0..6:\n    x = load X[7 - i, j]\n    O[7 - i, j] = x\n";
+            "for i in 0..16:\n  for j in 0..12:\n    x = load X[15 - i, j]\n    O[15 - i, j] = x\n";
         let found = kept(rows).unwrap();
         assert_eq!(found.cells, 16);
         assert_eq!(found, kept(columns).unwrap());
         assert_eq!(found, kept(turned).unwrap());
-        let other = "for i in 0..8:\n  for j in 0..6:\n    x = load X[i, 5 - j]\n    O[i, j] = x\n";
+        let other =
+            "for i in 0..16:\n  for j in 0..12:\n    x = load X[i, 11 - j]\n    O[i, j] = x\n";
         assert_ne!(found.key, kept(other).unwrap().key);
         // No fingerprint of the kept cells is one of every cell.
         assert_ne!(found.text(), of(rows).unwrap());
-        // A box of four along a coordinate is kept whole.
-        let small = "for i in 0..4:\n  for j in 0..3:\n    x = load X[i, j]\n    O[i, j] = x\n";
-        assert_eq!(kept(small).unwrap().cells, 12);
+        // A loop of eight trips or fewer is kept whole: two at each end tell too little of a short range.
+        let small = "for i in 0..8:\n  for j in 0..3:\n    x = load X[i, j]\n    O[i, j] = x\n";
+        assert_eq!(kept(small).unwrap().cells, 24);
     }
 
     /// A coordinate that two loops give in digits keeps the two cells at each end of it, as the same coordinate
     /// under one loop does.
     #[test]
     fn a_coordinate_in_digits_keeps_the_cells_at_its_ends() {
-        let digits = "for i in 0..8:\n  for q in 0..8:\n    for r in 0..4:\n      x = load X[i, 4 * q + r]\n      O[i, 4 * q + r] = x\n";
-        let whole = "for i in 0..8:\n  for j in 0..32:\n    x = load X[i, j]\n    O[i, j] = x\n";
+        let digits = "for i in 0..16:\n  for q in 0..8:\n    for r in 0..4:\n      x = load X[i, 4 * q + r]\n      O[i, 4 * q + r] = x\n";
+        let whole = "for i in 0..16:\n  for j in 0..32:\n    x = load X[i, j]\n    O[i, j] = x\n";
         let found = kept(digits).unwrap();
         assert_eq!(found.cells, 16);
         assert_eq!(found, kept(whole).unwrap());
@@ -581,28 +582,63 @@ mod tests {
     /// A fold takes the first two and the last two trips of its range, and is no sum of four terms written out.
     #[test]
     fn a_fold_over_its_kept_trips_is_no_sum_of_those_terms_written_out() {
-        let folded = "for i in 0..4:\n  for k in 0..8:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
-        let spelled = "for i in 0..4:\n  a = load X[i, 0]\n  b = load X[i, 1]\n  c = load X[i, 6]\n  d = load X[i, 7]\n  s = a + b + c + d\n  O[i] = s\n";
-        let longer = folded.replace("0..8", "0..9");
+        let folded = "for i in 0..4:\n  for k in 0..16:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
+        let spelled = "for i in 0..4:\n  a = load X[i, 0]\n  b = load X[i, 1]\n  c = load X[i, 14]\n  d = load X[i, 15]\n  s = a + b + c + d\n  O[i] = s\n";
+        let longer = folded.replace("0..16", "0..17");
         let found = kept(folded).unwrap();
         assert_ne!(found.key, kept(spelled).unwrap().key);
         assert_ne!(found.key, kept(&longer).unwrap().key);
         // The order of the trips of a sum is no part of it.
-        let turned = folded.replace("X[i, k]", "X[i, 7 - k]");
+        let turned = folded.replace("X[i, k]", "X[i, 15 - k]");
         assert_eq!(found, kept(&turned).unwrap());
-        // The count of trips is told where the terms taken do not tell it: a term that does not read the trip, one
-        // that reads it through a quotient, and one that reads it through a clamp.
-        for (term, fewer, more) in [
-            ("X[i, 0]", "0..8", "0..100"),
-            ("X[i, k / 4]", "0..99", "0..100"),
-            ("X[i, min(k, 5)]", "0..50", "0..100"),
+        // The count of trips is told where the term does not read the trip.
+        let still = |range: &str| {
+            let text = folded.replace("X[i, k]", "X[i, 0]").replace("0..16", range);
+            kept(&text).unwrap().key
+        };
+        assert_ne!(still("0..16"), still("0..100"));
+    }
+
+    /// Two trips at each end tell an index that is a sum of the loop variables and nothing else, so a loop that
+    /// reads its trip another way is refused by name: through a quotient, a remainder or a clamp, as a number in
+    /// the value, in a test, in the end of an inner loop, or at two loads of one buffer. The proofs' session ran
+    /// each on the sample as first built, which joined it with another kernel.
+    #[test]
+    fn a_loop_that_does_not_read_its_trip_as_a_sum_is_refused_by_name() {
+        let folded = "for i in 0..4:\n  for k in 0..80:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
+        let no_sum = "its trip through what is no sum";
+        for (index, why) in [
+            ("X[i, k / 40]", no_sum),
+            ("X[i, k % 7]", no_sum),
+            ("X[i, min(k, 5)]", no_sum),
+            ("X[i, k < 18 ? k : 0]", no_sum),
         ] {
-            let of = |range: &str| {
-                let text = folded.replace("X[i, k]", term).replace("0..8", range);
-                kept(&text).unwrap().key
-            };
-            assert_ne!(of(fewer), of(more), "{term}");
+            let refused = kept_refused(&folded.replace("X[i, k]", index));
+            assert!(refused.ends_with(why), "{index}: {refused}");
         }
+        let number = folded.replace("s <- add(s, x)", "v = k * x\n    s <- add(s, v)");
+        assert!(kept_refused(&number).ends_with("a number in a value or a test"));
+        let tested = folded.replace("s <- add(s, x)", "v = k < 18 ? x : 0.0\n    s <- add(s, v)");
+        assert!(kept_refused(&tested).ends_with("a number in a value or a test"));
+        // One term of up to three loads of a buffer is told; a sum of two loads inside a sum over the trips is not.
+        let product = "y = load X[i, 79 - k]\n    v = x * y\n    s <- add(s, v)";
+        assert!(kept(&folded.replace("s <- add(s, x)", product)).is_ok());
+        let sum = "y = load X[i, 79 - k]\n    v = x + y\n    s <- add(s, v)";
+        let refused = kept_refused(&folded.replace("s <- add(s, x)", sum));
+        assert!(
+            refused.ends_with("combines two loads of one buffer as the fold does"),
+            "{refused}"
+        );
+        let four = "y = load X[i, 79 - k]\n    z = load X[i, k + 1]\n    w = load X[i, k + 2]\n    v = x * y * z * w\n    s <- add(s, v)";
+        let refused = kept_refused(&folded.replace("s <- add(s, x)", four));
+        assert!(refused.ends_with("more than three times"), "{refused}");
+        let inner = "for i in 0..80:\n  for k in 0..i + 1:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
+        assert!(kept_refused(inner).ends_with("an inner range follows"));
+        // Eight trips run whole, whatever they read.
+        let short = folded
+            .replace("0..80", "0..8")
+            .replace("X[i, k]", "X[i, k / 4]");
+        assert!(kept(&short).is_ok());
     }
 
     /// What the kept cells are not told for is refused by name, and never sampled another way.
@@ -672,6 +708,55 @@ mod tests {
         }
     }
 
+    /// Six pairs the second run joined wrongly while something in it was a number of the run and no hash: the
+    /// side of a flag, a loaded mask, a maximum of loaded whole numbers, a number used as a test, `<=` of floats
+    /// read as one less `<`, and a choice at the type of its first arm. Found by the proofs' session on this code.
+    #[test]
+    fn the_second_run_takes_no_side_of_anything_loaded() {
+        let key = |text: &str| key(&parse_body(text).unwrap(), 1_000_000).unwrap().key;
+        let head = "i32 r = load R[0]\nbool p = r < 100000\nx = load X[0]\ny = load Y[0]\na = load A[0]\nb = load B[0]\n";
+        let pairs = [
+            (
+                "i32 m = minimum(r, 100000)\nbool t = m < 200000\nv = where(t, a, b)\nO[0] = v\n",
+                "bool t = r < 200000\nv = where(t, a, b)\nO[0] = v\n",
+            ),
+            (
+                "bool m = load M[7]\nv = where(m, a, b)\nO[0] = v\n",
+                "O[0] = a\n",
+            ),
+            (
+                "for i in 0..4:\n  i32 e = load R[i]\n  m <- maximum(m, e) over i\nbool t = m < 100000\nv = where(t, a, b)\nO[0] = v\n",
+                "O[0] = a\n",
+            ),
+            (
+                "w = where(r, a, b)\nv = where(p, b, w)\nO[0] = v\n",
+                "w = b + r * (a - b)\nv = where(p, b, w)\nO[0] = v\n",
+            ),
+            (
+                "w = where(x, a, b)\nv = where(p, b, w)\nO[0] = v\n",
+                "w = b + x * (a - b)\nv = where(p, b, w)\nO[0] = v\n",
+            ),
+            (
+                "s = sqrt(x)\nbool t = s <= y\nw = where(t, a, b)\nv = where(p, a, w)\nO[0] = v\n",
+                "s = sqrt(x)\nbool u = y < s\ni32 g = 1 - u\nw = where(g, a, b)\nv = where(p, a, w)\nO[0] = v\n",
+            ),
+            (
+                "f16 h = load H[0]\nf32 w = where(p, h, a)\nO[0] = w\n",
+                "f16 h = load H[0]\nf16 w = where(p, h, a)\nO[0] = w\n",
+            ),
+        ];
+        for (one, other) in pairs {
+            let (first, second) = (format!("{head}{one}"), format!("{head}{other}"));
+            assert_ne!(key(&first), key(&second), "{one}");
+        }
+        // The opposite test with the arms swapped is the same choice, and so are the two sides of a test.
+        let chosen = format!("{head}v = where(p, a, b)\nO[0] = v\n");
+        let turned = format!("{head}bool q = r >= 100000\nv = where(q, b, a)\nO[0] = v\n");
+        assert_eq!(key(&chosen), key(&turned));
+        let sides = format!("{head}if p:\n  O[0] = a\nelse:\n  O[0] = b\n");
+        assert_eq!(key(&chosen), key(&sides));
+    }
+
     /// A store rounds to the type its buffer is declared at, written in the body or not: a sum stored in an f16
     /// buffer is one kernel with the conversion written ahead of the store and without it.
     #[test]
@@ -719,19 +804,9 @@ mod tests {
         let key = |text: &str| key(&parse_body(text).unwrap(), 1_000_000).unwrap().key;
         let copy = "for i in 0..N:\n  x = load X[i]\n  O[i] = x\n";
         assert_eq!(key(copy), key(&copy.replace('N', "M")));
-        // Read from its other end, and through a clamp that the small sizes do not show.
-        assert_ne!(
-            key(copy),
-            key("for i in 0..N:\n  x = load X[N - 1 - i]\n  O[i] = x\n")
-        );
-        assert_ne!(
-            key(copy),
-            key("for i in 0..N:\n  x = load X[min(i, N - 3)]\n  O[i] = x\n")
-        );
-        assert_ne!(
-            key(copy),
-            key("for i in 0..N:\n  x = load X[min(i, 5)]\n  O[i] = x\n")
-        );
+        // Read from its other end.
+        let turned = "for i in 0..N:\n  x = load X[N - 1 - i]\n  O[i] = x\n";
+        assert_ne!(key(copy), key(turned));
         // A size that is a number is another kernel.
         assert_ne!(key(copy), key(&copy.replace('N', "8")));
         // Two sizes are told by where they stand: their names may be swapped, and one size for both is another.
@@ -759,6 +834,8 @@ mod tests {
         };
         let halves = "for i in 0..N:\n  x = load X[i]\n  O[i] = x\nfor i in N..2 * N:\n  x = load X[i]\n  O[i] = x\n";
         assert!(refused(halves).ends_with("a buffer that several statements store"));
+        let clamped = "for i in 0..N:\n  x = load X[min(i, N - 3)]\n  O[i] = x\n";
+        assert!(refused(clamped).ends_with("its trip through what is no sum"));
         let many = "for i in 0..A + B + C + D + E + F + G:\n  x = load X[i]\n  O[i] = x\n";
         assert!(refused(many).ends_with("more than 6 named sizes"));
     }
@@ -1128,9 +1205,10 @@ mod tests {
                 format!("for a in 0..8:\n  i32 i = load I[a]\n  x = load X[{index}]\n  O[a] = x\n");
             of(&text).unwrap()
         };
-        assert_eq!(gather("i % 1, i // 1"), gather("0, i"));
-        assert_eq!(gather("0, (i // 4) // 8"), gather("0, i // 32"));
+        // A quotient of a loaded whole number has no law where the run takes no side, so `(i // 4) // 8` is not
+        // told to be `i // 32`: it is another kernel or it is not, and here it is another.
         assert_ne!(gather("0, i // 2"), gather("0, i"));
+        assert_eq!(gather("0, i + 1 + 1"), gather("0, 2 + i"));
         // A byte sum wraps.
         let bytes = |value: &str| {
             let text = format!(

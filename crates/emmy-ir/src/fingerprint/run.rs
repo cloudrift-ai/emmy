@@ -330,8 +330,12 @@ pub(crate) struct Run<'a> {
     /// both its arms, and a comparison of loaded values a value of its two sides. Such a run gives each stored cell
     /// its second hash, which does not follow what a test answered.
     no_side: bool,
-    /// The tests on loaded values the statements now running stand under, each with the side they are on.
-    under: Vec<(Value, bool)>,
+    /// The flags the run made, each by its words: a test that is one less a flag is that flag with the arms of
+    /// its choice swapped.
+    flags: HashSet<super::model::Word>,
+    /// What the sides of the tests on loaded values now running have stored: the cells of the innermost side
+    /// last. A side stores nothing for good; its test leaves each cell the choice between its two sides.
+    sides: Vec<HashMap<Cell, Value>>,
     /// The coordinates in digits of each store of a run of the kept cells, by the store's place in memory.
     digits: HashMap<usize, Vec<Digits>>,
     /// The number each named size of the kernel is in this run.
@@ -340,6 +344,137 @@ pub(crate) struct Run<'a> {
 
 /// The trips a run of the kept cells takes at each end of a range.
 const ENDS: i64 = 2;
+
+/// The most trips a loop takes whole in a run of the kept cells. Two at each end tell an index that is a sum from
+/// six trips on, and not at five, so a short loop runs every trip.
+const WHOLE: i64 = 8;
+
+/// Whether the loop over `axis` with `body` may take its kept trips alone: its trip is read as a whole-number sum
+/// in an index, an argument of a call or nowhere; no buffer is loaded at the trip more than three times; and where
+/// the loop folds, its term does not combine two loads of one buffer the way the fold combines its trips. Else the
+/// refusal, by name.
+///
+/// Two trips at each end of a range tell an index that is a sum of the loop variables, and nothing else. A test of
+/// the trip, a clamp, a quotient or a remainder of it bends inside the range where no kept trip looks; a trip that
+/// is a number in the value is no place at all; and the end of an inner loop that follows the trip can be empty in
+/// the middle. Two at each end tell one term of up to three loads of a buffer. They do not tell a sum of two
+/// loads inside a sum over the trips, since the kept terms of one load can stand in for those of the other, and
+/// the same holds for a product in a product and a maximum in a maximum.
+fn plain_in_its_trip(body: &Body, axis: Name) -> Result<()> {
+    #[derive(Default)]
+    struct Read {
+        /// How often each buffer is loaded at the trip.
+        loaded: HashMap<Name, usize>,
+        /// The operations the statements reached apply.
+        applied: HashSet<Operation>,
+        subs: HashSet<(usize, usize)>,
+    }
+    fn within(body: &Body, axis: Name, found: &mut Read) -> Result<()> {
+        // Whether `index` reads the trip, and then as a sum with it.
+        let read = |index: &Expression| -> Result<bool> {
+            if !index.free_vars().contains(&axis) {
+                return Ok(false);
+            }
+            match crate::expr::affine_form(index, &|name| name == axis) {
+                Some((rest, _)) if !rest.free_vars().contains(&axis) => Ok(true),
+                _ => outside("kept trips of a loop that reads its trip through what is no sum"),
+            }
+        };
+        for stmt in body.iter_stmts() {
+            match &*stmt {
+                Statement::Load(load) => {
+                    let mut reads = false;
+                    for index in load.index.iter() {
+                        reads |= read(index)?;
+                    }
+                    if reads {
+                        *found.loaded.entry(load.input).or_default() += load.names.len();
+                    }
+                }
+                Statement::Write(write) => {
+                    for index in write.index.iter() {
+                        read(index)?;
+                    }
+                }
+                Statement::Call(call) => {
+                    for (at, arg) in call.args.iter().enumerate() {
+                        let sub = &call.target.0;
+                        if read(arg)? && found.subs.insert((object(sub), at)) {
+                            let params = sub.params();
+                            let Some(param) = params.get(at) else {
+                                return outside(
+                                    "kept trips of a loop that steps a recurrence by its trip",
+                                );
+                            };
+                            within(&sub.body, *param, found)?;
+                        }
+                    }
+                }
+                Statement::Loop(inner) => {
+                    let ends = match &inner.range {
+                        Some((first, last)) => vec![first.clone(), last.clone()],
+                        None => vec![inner.axis.extent.expression.clone()],
+                    };
+                    if ends.iter().any(|end| end.free_vars().contains(&axis)) {
+                        return outside("kept trips of a loop whose trip an inner range follows");
+                    }
+                }
+                other => {
+                    let mut names = other.deps();
+                    for expression in other.own_expressions() {
+                        names.extend(expression.free_vars());
+                        // The operations of a value: those of an index are whole-number sums of places.
+                        for term in expression.subterms() {
+                            if let Expr::Apply(op, _) = &*term
+                                && let Some(op) = op.known()
+                            {
+                                found.applied.insert(op);
+                            }
+                        }
+                    }
+                    if names.contains(&axis) {
+                        return outside(
+                            "kept trips of a loop whose trip is a number in a value or a test",
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut found = Read::default();
+    within(body, axis, &mut found)?;
+    if found.loaded.values().any(|times| *times > 3) {
+        return outside(
+            "kept trips of a loop that loads one buffer at its trip more than three times",
+        );
+    }
+    // What the loop folds by, and the operations that combine as that fold does.
+    use Operation as O;
+    let twice = found.loaded.values().any(|times| *times > 1);
+    for stmt in body.iter_stmts() {
+        let Statement::Accum(accum) = &*stmt else {
+            continue;
+        };
+        if !(accum.axes.is_empty() || accum.axes.contains(&axis)) {
+            continue;
+        }
+        let alike: &[Operation] = match accum.op.known() {
+            Some(O::Add | O::Sum) => &[O::Add, O::Sum, O::Subtract, O::Sub],
+            Some(O::Multiply | O::Prod) => {
+                &[O::Multiply, O::Prod, O::Square, O::Divide, O::TrueDivide]
+            }
+            Some(O::Maximum | O::Minimum) => &[O::Maximum, O::Minimum],
+            _ => &[],
+        };
+        if twice && alike.iter().any(|op| found.applied.contains(op)) {
+            return outside(
+                "kept trips of a fold whose term combines two loads of one buffer as the fold does",
+            );
+        }
+    }
+    Ok(())
+}
 
 /// Whether the kept cells of `body` are what the first two and the last two trips of each of its loops store, and
 /// a fold over those trips is the fold of its kept trips: else the refusal, by name.
@@ -441,6 +576,15 @@ fn kept_cells_told(body: &Body, stores: &HashSet<Name>) -> Result<HashMap<usize,
 
         fn nest(&mut self, l: &Loop, loops: &mut Vec<Around>, tested: bool) -> Result<()> {
             let axis = l.axis.name;
+            // A loop that may take more trips than it runs whole reads its trip plainly, or is refused.
+            let short = l.range.is_none()
+                && l.axis
+                    .extent
+                    .as_static()
+                    .is_some_and(|trips| trips <= WHOLE);
+            if !short {
+                plain_in_its_trip(&l.body, axis)?;
+            }
             let folded = |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Accum(a) if a.axes.is_empty() || a.axes.contains(&axis));
             if l.body.writes().is_empty() {
                 if crate::normalize::reads_a_fold_of(&l.body, axis) {
@@ -538,7 +682,8 @@ impl<'a> Run<'a> {
             kept,
             buffers: kernel.buffers,
             no_side,
-            under: Vec::new(),
+            flags: HashSet::new(),
+            sides: Vec::new(),
             digits,
             sizes: (kernel.places.iter())
                 .map(|(size, place)| {
@@ -634,18 +779,71 @@ impl<'a> Run<'a> {
         })
     }
 
+    /// Whether an operation at `dtype` is the exact one and then a rounding to it. A narrow whole type wraps, which
+    /// is computed where its operands are numbers; where the run takes no side they are none, and the wrap is a
+    /// rounding like any other: a sum at such a type is one collection, wrapped once.
+    fn rounds(&self, dtype: DType) -> bool {
+        rounds(dtype) || (self.no_side && dtype.is_whole())
+    }
+
     /// The choice by `test` between `yes` and `no` where the run takes no side: `no` and, as often as the test
     /// holds, what `yes` is more. With the test a flag that is the choice by the laws of a sum and a product, so
     /// equal arms are that arm, and what both arms share stands outside.
-    fn chosen(&mut self, test: &Typed, yes: Typed, no: Typed) -> Typed {
+    fn chosen(&mut self, test: &Typed, yes: Typed, no: Typed) -> Result<Typed> {
         self.tested.set(true);
-        let more = self.model.times(&test.value, &yes.value.minus(&no.value));
+        let (mut yes, mut no) = (yes, no);
+        let held: Vec<DType> = [yes.ty, no.ty]
+            .iter()
+            .filter_map(|ty| match ty {
+                Ty::Of(d) => Some(*d),
+                _ => None,
+            })
+            .collect();
+        if !held.is_empty() {
+            let mut held = held;
+            if held.iter().all(|d| d.is_whole()) && (yes.ty == Ty::Float || no.ty == Ty::Float) {
+                held.push(DType::F32);
+            }
+            let ty = promote(None, &held);
+            yes = self.converted(yes, ty)?;
+            no = self.converted(no, ty)?;
+        }
+        let test_value = self.flag(test);
+        let value = self.pick(&test_value, &yes.value, &no.value);
         let reads = self.reads.join(yes.reads, no.reads);
-        Typed {
+        Ok(Typed {
             drawn: true,
             reads: self.reads.join(reads, test.reads),
-            ..Typed::of(no.value.plus(&more), yes.ty)
+            ..Typed::of(value, yes.ty)
+        })
+    }
+
+    /// The test as a value that is one or nought.
+    fn flag(&mut self, test: &Typed) -> Value {
+        match test.ty {
+            Ty::Of(DType::Bool) => test.value,
+            _ => {
+                let known = Value::whole(1).minus(&test.value).word;
+                if self.flags.contains(&test.value.word) || self.flags.contains(&known) {
+                    return test.value;
+                }
+                let mut sides = [test.value, Value::whole(0)];
+                sides.sort_by_key(|side| side.word);
+                let equal = self.model.applied(Code::of("equal"), &sides);
+                self.flags.insert(equal.word);
+                Value::whole(1).minus(&equal)
+            }
         }
+    }
+
+    /// The choice by a flag, or by one less a flag with the arms swapped.
+    fn pick(&mut self, test: &Value, yes: &Value, no: &Value) -> Value {
+        let opposite = Value::whole(1).minus(test);
+        let (flag, yes, no) = match self.flags.contains(&opposite.word) {
+            true => (opposite, no, yes),
+            false => (*test, yes, no),
+        };
+        no.plus(&self.model.times(&flag, &yes.minus(no)))
     }
 
     /// `typed` as a value of `to`: a rounding to `to`, which does nothing where `to` holds every value of the
@@ -680,7 +878,9 @@ impl<'a> Run<'a> {
                 reads: 0,
             });
         }
-        match !from.is_whole() && rounds(to) {
+        // A whole number that is no number, as every loaded one is where the run takes no side, is converted as a
+        // float is rounded: to a value of what it was and of the type.
+        match (!from.is_whole() && rounds(to)) || (from.is_whole() && self.no_side) {
             true => Ok(self.rounded(typed.value, to, None)),
             false => outside(format!("a conversion from {from} to {to}")),
         }
@@ -704,7 +904,7 @@ impl<'a> Run<'a> {
                 if self.no_side && on_a_loaded_value(&test) {
                     let yes = self.eval(yes, env, top)?;
                     let no = self.eval(no, env, top)?;
-                    return Ok(self.chosen(&test, yes, no));
+                    return self.chosen(&test, yes, no);
                 }
                 let taken = if self.truth(&test)? { yes } else { no };
                 let mut out = self.eval(taken, env, top)?;
@@ -745,7 +945,7 @@ impl<'a> Run<'a> {
             if self.no_side && on_a_loaded_value(&test) {
                 let yes = self.eval(&operands[1], env, top)?;
                 let no = self.eval(&operands[2], env, top)?;
-                return Ok(self.chosen(&test, yes, no));
+                return self.chosen(&test, yes, no);
             }
             let taken = if self.truth(&test)? { 1 } else { 2 };
             let mut out = self.eval(&operands[taken], env, top)?;
@@ -860,16 +1060,23 @@ impl<'a> Run<'a> {
                 // less the product gives.
                 if self.no_side && (!literal || drawn) {
                     let one = Value::whole(1);
-                    let less = |x: Value, y: Value| model.applied(Code::of("less"), &[x, y]);
+                    let flags = &mut self.flags;
+                    let mut told = |name: &str, x: Value, y: Value| {
+                        let flag = model.applied(Code::of(name), &[x, y]);
+                        flags.insert(flag.word);
+                        flag
+                    };
                     let flag = match op {
-                        O::Less => less(value(0), value(1)),
-                        O::Greater => less(value(1), value(0)),
-                        O::LessEqual => one.minus(&less(value(1), value(0))),
-                        O::GreaterEqual => one.minus(&less(value(0), value(1))),
+                        O::Less => told("less", value(0), value(1)),
+                        O::Greater => told("less", value(1), value(0)),
+                        O::LessEqual if whole => one.minus(&told("less", value(1), value(0))),
+                        O::GreaterEqual if whole => one.minus(&told("less", value(0), value(1))),
+                        O::LessEqual => told("most", value(0), value(1)),
+                        O::GreaterEqual => told("most", value(1), value(0)),
                         O::Equal | O::NotEqual => {
                             let mut sides = [value(0), value(1)];
                             sides.sort_by_key(|side| side.word);
-                            let equal = model.applied(Code::of("equal"), &sides);
+                            let equal = told("equal", sides[0], sides[1]);
                             match op {
                                 O::Equal => equal,
                                 _ => one.minus(&equal),
@@ -970,7 +1177,7 @@ impl<'a> Run<'a> {
         if exact_here {
             return Ok(Typed::of(out, ty));
         }
-        if !rounds(dtype) {
+        if !self.rounds(dtype) {
             return outside(format!("an operation computed at {dtype}"));
         }
         // The exact operation, then a rounding to its type. A sum at one type is one collection in any order,
@@ -1104,25 +1311,39 @@ impl<'a> Run<'a> {
             Statement::Cond(cond) => {
                 let test = self.eval(&cond.cond, env, None)?;
                 if self.no_side && on_a_loaded_value(&test) {
-                    // Both sides run, each under the test: a store keeps the test and what the cell held, and a
-                    // fold is the choice between what each side leaves.
-                    let mut sides = Vec::with_capacity(2);
-                    for (side, body) in [(true, &cond.body), (false, &cond.else_body)] {
+                    // Both sides run from the same cells and names. Each cell one of them stores is then the choice
+                    // between what the two sides leave in it, and so is each fold.
+                    let flag = self.flag(&test);
+                    let mut left = Vec::with_capacity(2);
+                    for body in [&cond.body, &cond.else_body] {
                         let mut beside = env.clone();
-                        self.under.push((test.value, side));
+                        self.sides.push(HashMap::new());
                         let ran = self.body(body, &mut beside, types, walk);
-                        self.under.pop();
+                        let stored = self.sides.pop().expect("the side that ran");
                         ran?;
-                        sides.push(beside);
+                        left.push((beside, stored));
+                    }
+                    let mut cells: Vec<Cell> = left
+                        .iter()
+                        .flat_map(|(_, stored)| stored.keys().cloned())
+                        .collect();
+                    cells.sort();
+                    cells.dedup();
+                    for cell in cells {
+                        let held = self.holds(&cell);
+                        let yes = left[0].1.get(&cell).copied().unwrap_or(held);
+                        let no = left[1].1.get(&cell).copied().unwrap_or(held);
+                        let chosen = self.pick(&flag, &yes, &no);
+                        self.keep(cell, chosen, 0, true)?;
                     }
                     let mut folds = cond.body.escaping_states();
                     folds.extend(cond.else_body.escaping_states());
                     let mut folds: Vec<Name> = folds.into_iter().collect();
                     folds.sort();
                     for name in folds {
-                        let both = (self.read(&sides[0], &name), self.read(&sides[1], &name));
+                        let both = (self.read(&left[0].0, &name), self.read(&left[1].0, &name));
                         if let (Ok(yes), Ok(no)) = both {
-                            let chosen = self.chosen(&test, yes, no);
+                            let chosen = self.chosen(&test, yes, no)?;
                             env.insert(name, Slot::Value(chosen));
                         }
                     }
@@ -1169,7 +1390,7 @@ impl<'a> Run<'a> {
                     taken = open.pop().map(|(_, value)| value);
                 }
                 while let (Some(behind), Some((test, value))) = (taken, open.pop()) {
-                    taken = Some(self.chosen(&test, value, behind));
+                    taken = Some(self.chosen(&test, value, behind)?);
                 }
                 let Some(mut typed) = taken else {
                     return Err(Error::Value(format!(
@@ -1280,7 +1501,7 @@ impl<'a> Run<'a> {
         let scope = Scope::of(&l.body, env);
         let around = env.get(&l.axis.name).cloned();
         // The kept trips of a range: its first two and its last two.
-        let skipped = self.kept && last - first > 2 * ENDS;
+        let skipped = self.kept && last - first > WHOLE;
         let mut trip = first;
         while trip < last {
             if skipped && trip == first + ENDS {
@@ -1343,7 +1564,7 @@ impl<'a> Run<'a> {
     /// in a run, so a loaded one is a number the buffer and the cell decide, in the range of its type: one of a
     /// signed type has its sign drawn like the rest of it.
     fn came_in(&self, seed: u64, place: &[i64], dtype: DType) -> Value {
-        if !dtype.is_whole() {
+        if !dtype.is_whole() || self.no_side {
             return self.model.load(seed, place);
         }
         self.tested.set(true);
@@ -1460,34 +1681,41 @@ impl<'a> Run<'a> {
             if let Some(declared) = self.buffers.get(&write.output) {
                 stored = self.converted(stored, *declared)?;
             }
-            // Under a test on a loaded value the cell holds the new value where the test holds, and else what it
-            // held.
-            let tested = !self.under.is_empty();
-            for (test, side) in self.under.clone().into_iter().rev() {
-                let held = match self.stored.get(&cell) {
-                    Some(held) => *held,
-                    None => {
-                        let seed = mix(105, &[(self.seed)(cell.0), self.run]);
-                        let dtype = self.buffers.get(&cell.0).copied();
-                        self.came_in(seed, &cell.1, dtype.unwrap_or(DType::F32))
-                    }
-                };
-                // The choice between the new value and what the cell held, by the test or by its opposite.
-                let flag = match side {
-                    true => test,
-                    false => Value::whole(1).minus(&test),
-                };
-                let more = self.model.times(&flag, &stored.value.minus(&held));
-                stored.value = held.plus(&more);
-            }
-            let known = self.cells.len() as u32 + 1;
-            let number = *self.cells.entry(cell.clone()).or_insert(known);
-            self.read_by.insert(number, stored.reads);
-            if self.stored.insert(cell, stored.value).is_some() && !tested {
-                return outside("a cell stored twice");
-            }
+            self.keep(cell, stored.value, stored.reads, false)?;
         }
         Ok(())
+    }
+
+    /// What `cell` holds now: what a side now running stored in it, the innermost first, else what the kernel
+    /// stored, else what came in.
+    fn holds(&self, cell: &Cell) -> Value {
+        let sides = self.sides.iter().rev().find_map(|side| side.get(cell));
+        match sides.or(self.stored.get(cell)) {
+            Some(held) => *held,
+            None => {
+                let seed = mix(105, &[(self.seed)(cell.0), self.run]);
+                let dtype = self.buffers.get(&cell.0).copied();
+                self.came_in(seed, &cell.1, dtype.unwrap_or(DType::F32))
+            }
+        }
+    }
+
+    /// Stores `value` in `cell`: in the side of a test now running, or for good. `chosen` is a cell a test leaves
+    /// as the choice between its sides, which may stand over what the cell held.
+    fn keep(&mut self, cell: Cell, value: Value, reads: u32, chosen: bool) -> Result<()> {
+        if let Some(side) = self.sides.last_mut() {
+            return match side.insert(cell, value).is_some() && !chosen {
+                true => outside("a cell stored twice"),
+                false => Ok(()),
+            };
+        }
+        let known = self.cells.len() as u32 + 1;
+        let number = *self.cells.entry(cell.clone()).or_insert(known);
+        self.read_by.insert(number, reads);
+        match self.stored.insert(cell, value).is_some() && !chosen {
+            true => outside("a cell stored twice"),
+            false => Ok(()),
+        }
     }
 
     fn update(&mut self, accum: &Accum, env: &mut Env, types: &Types) -> Result<()> {
@@ -1549,7 +1777,7 @@ impl<'a> Run<'a> {
             Some(O::Multiply | O::Prod) => Some(Collection::Product),
             _ => None,
         };
-        if let (Some(kind), Some(stated)) = (kind, stated.filter(|stated| rounds(*stated))) {
+        if let (Some(kind), Some(stated)) = (kind, stated.filter(|stated| self.rounds(*stated))) {
             let ty = Ty::Of(stated);
             let (left, right) = (held.part(ty, kind), term.part(ty, kind));
             let exact = match kind {
