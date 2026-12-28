@@ -654,10 +654,11 @@ def test_a_projection_to_a_whole_number_does_not_distribute(dtype, expected):
     assert projection_distributes(body, ("state",)) is expected
 
 
-def test_every_store_of_a_projection_has_to_distribute():
+@pytest.mark.parametrize("beside", ["root = sqrt(state)\nother[] = root", "for i in 0..4:\n  other[i] = count"])
+def test_every_store_of_a_projection_has_to_distribute(beside):
     from emmy.compiler.pipeline.passes.tile._split import projection_distributes
 
-    body = list(parse_body("root = sqrt(state)\nout[] = state\nother[] = root"))
+    body = list(parse_body(f"out[] = state\n{beside}"))
     assert not projection_distributes(body, ("state",))
 
 
