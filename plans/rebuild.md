@@ -212,12 +212,20 @@ and `read_in_a_loop_that_stores_its_buffer`, which also stores one cell on every
 
 ## Order of work
 
-1. Merge the deletion (`plans/clean-slate.md`, another session's branch), after reading its inventory and its list
-   of corners. The old code stays runnable: commit `399c18741`, kept on the VM as `~/emmy-old`.
-2. The loops of a sum, beside the old code, counted.
-3. The fingerprint on the two readers, held to the old identity on the form cases and the goldens: one fingerprint
-   wherever the old identity is one, and every difference read.
-4. The exact comparison.
-5. The body: terms built, the loop tree, the order. Entry points come back in the order that brings back the most
-   tests.
-6. Restamp, record, refit.
+Done: the deletion merged; the run on hash values with its key; loads by value; types as roundings; the identity
+case on two folds reversed.
+
+1. **The exact key of a body:** its text with every name replaced by the order of first use, no size hint, and each
+   buffer's type by role. It is what `canonicalize_identity` and a kernel's name come back on. Open before it is
+   built: his words are "Key with an exact hash of the stored body", the fingerprint with that hash, and the plan
+   session would keep the body's hash alone and take a fingerprint only for a lookup.
+2. **The clustered identity out,** in one change: the `structural` argument is read in 561 places of 169 files.
+3. **The loops of a sum,** counted beside the old code (`~/emmy-old` on the VM), then the run on the first two and
+   the last two trips of each loop, the range hashed as written and a size told by where it stands.
+4. **Each refusal as its method arrives from the proofs:** a cell that depends on itself, the mark of a window, a
+   name read ahead of its definition, a test on loaded values, an infinity, bytes, a function on a literal.
+5. **A kernel constructed from its stored text as it stands,** and the lookup: text, types and shapes, fingerprint,
+   the walk. The walk is not built.
+6. **The body:** terms built, the loop tree by the proved pick (#1779), the order. With it `normalize_body` and the
+   entry points behind it come back, in the order of `plans/clean-slate.md`.
+7. Restamp, record, refit.
