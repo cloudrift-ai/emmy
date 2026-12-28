@@ -238,6 +238,13 @@ From the proofs session, 2026-12-27, each as his words to it. None is built to.
   round nothing; whether a product of f16 values is one collection rounded once is put to the owner; the mark of a
   window goes into the hash wherever the range of its loop goes, as the flag and the axis it is a slice of told by
   where it stands; bytes are whole numbers and computed.
+- **A product at a type that rounds: "Yes, like a sum. A product at any type is one collection in any order,
+  rounded once".** So `(a * b) * c` and `a * (b * c)` at f16 are one kernel. The run rounds after each product
+  today.
+- **A name read and defined nowhere in the body** is an input, and the proofs session would label it as a buffer is
+  labelled and never by its name. Argued. Only fragments among the form cases have one.
+- **For the next merge of `main`:** #1776 changes the check in `_split.py` that the passes audit replaced; that
+  session says to keep the audit's version and the tests of both.
 - **Not decisions:** a product over a loop as the product of its trips; a value that does not read its loop has to
   leave the loop before trips are dropped, or `4096 * c` gets another fingerprint than the loop.
 
