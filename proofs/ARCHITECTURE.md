@@ -52,6 +52,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | What is a product over a loop? | `trips`: a product with a factor for each trip, in any order. A factor that is the same on each trip is a power, and in a sum a multiple | Nothing more |
 | What does a load of a stored cell read? | `demand`: the stored value, and for a cell on a cycle, or one that leads to a cycle, what its place in the order says. Then `one_table`: no order is left. `passed_on`: loaded back or passed on, the same cells | That a mark is of a store that stands ahead: argued |
 | Does a body that runs in its written order compute its table? | `any_order`, `run_solves`: yes, where every load stands behind the store of its cell. Every such order gives one table | No cell is stored twice. A cell that is loaded ahead of its store is not covered |
+| Is the body that a writer reaches right, with no run and no check? | `steps_right`: yes, where each step is right and every load is behind its store | No cell of the kernel depends on itself, and no value has a test on a loaded number |
 | Are these two bodies one? | `written_once`: yes, where they are written from one table alone. The writer that is built keeps the loops of a body, and can give two; the walk is right for bodies with names: `named_right` | One reader for both |
 | And under other names? | `one_text`: one text, where each is written after a renaming with the least writing | All that is written is a function of the table, the tree too |
 | Does a written body do what its kernel does? | `checked`: yes, where the two have one hash at each cell | Every trip runs, no two values collide, and the numbers are not those that guided the writer |
@@ -1844,6 +1845,50 @@ laws, *with the load of the state in it as a load like any other*. A form that i
 link only to a value that it had inside it, so what the new link leads to, the step led to before. That a program finds
 all copies. That the readers give two spellings one step text.
 
+### A body that is right at every size
+
+A kernel with a named size is compiled once and served at every size. So the body a writer keeps has to be right at
+every size, and a check at a few sizes does not say that. **A body that is reached from the kernel by right steps is
+right, and no run is needed** (`steps_right`).
+
+*What makes a step right* (`Step`). Each old term is, by the laws, what the new one means. A part of the new term may be
+a load of a cell that the new body stores with that meaning. New cells may be there. The statements may stand in any
+order.
+
+*What is asked of the last body.* No cell is stored twice. Every load of a stored cell stands behind the store. No load
+asks for what a cell held before its store. The places of the loads and the stores answer this, and no value does.
+
+The statement has no size in it. It speaks of a kernel and a body at one size, and it holds at each. So a step that is
+right at every size has a yes for every size to its question. That each step below is a `Step` is argued from the
+theorem beside it.
+
+| Step of the writer | Is it right at every size? |
+| --- | --- |
+| A loop is moved, turned, cut into digits, or changes places; two loops become one | Yes, where the facts of `step_keeps` hold at every size. The new nest has the same cells with the same terms |
+| An operand is taken out of a loop | Yes, by a law (`out_of_loop`). Its multiple is the number of trips, written as the range is |
+| Copies become a loop | Yes, at every number of copies (`copies`, `stores`, `operands`) |
+| A prefix sum becomes a state | Yes (`running`). It is one step for each cell, and the last cell comes first |
+| A value gets a name | Yes, where the walk says yes and the cell of the name has every loop that the value reads |
+| A named sum is written without its multiple | Yes, whichever operand is the first: each use is that multiple of the load, by a law |
+| The operands of a set are put in order | Yes, by a law |
+| Statements are put in order, and nests share a loop | Yes, where every load is still behind its store at every size |
+
+**What this does not cover.**
+
+- *A repeat that is taken on its hash alone.* It is not right in general. Two values can have one hash by chance, or at
+  the sizes and trips of the run only. The run may propose the pair, and the walk has to say yes.
+- *The loops of a name.* The writer in `Core/Repeats` takes those that tell the values apart in a table, and a table is
+  of one size. So this is only checked. To close it, ask for every size that the value reads none of the loops left out.
+- *Loops that are read off a table.* They are right at the size of the table, and only checked at others. The writer
+  that is built keeps the loops of the body, so it needs no such step.
+- *A value with a test on a loaded number.* `written_says` is right in every run and at any ranges, but `Step` is about
+  terms without a choice. The two are not put together.
+- *The walk with a size in an index.* Its yes is proved right for any meaning of the ranges (`alike_gives`,
+  `walk_choices`), and `named_right` reads the ranges as numbers. In an index no size stands in the proof. The argument:
+  the two texts are one, so they are one at each size.
+- *The numbers of the buffers.* The body has the names of the kernel here. With other numbers it is the kernel renamed.
+- *A cell that is loaded ahead of its own store, a type, and a window.*
+
 ### With types
 
 The owner on this model: "Yes, this model makes sense to me". Numbers are exact, and a type is a set of numbers with a
@@ -2350,11 +2395,10 @@ another clamp, a clamp of a quotient or a remainder, and loads that change place
 one-loop form there. The reader lists every trip, so it is for small kernels.
 
 **With a named size.** That a reader for every size gives one form is proved, and when it finds one. Not proved: that
-the readers of a box and of a nest find one for a given kernel, and the check at every size. **And nothing proves that
-the body a writer keeps is right at every size.** Each step on loops is, where its question is answered for every size,
-and so is a choice that is written once. The names, the loop tree and all steps together are only checked: `checked`
-speaks of one choice of numbers, and a compile checks the sizes it picks and a sample of cells. A kernel with a named
-size is compiled once and then served at every size.
+the readers of a box and of a nest find one for a given kernel, and the check at every size. **That the body a writer
+keeps is right at every size** is proved where every step is right at every size (`steps_right`). "A body that is right
+at every size" lists the steps for which that is not proved. `checked` speaks of one choice of numbers, and a compile
+checks the sizes it picks and a sample of cells.
 
 **In a fingerprint of a few trips.** That the loops a normalizer finds are settled, outside the class that `Core/Solve`
 computes. That a clamp with both a least and a greatest has one writing. What the trips that do not run hold. The reader
@@ -2504,6 +2548,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashTyped`, `Core/HashInfinite` | A fingerprint with types, with infinities, a minimum and a product over a loop | The same files |
 | `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell: marks, links, the term of a cell, and kernels with a cycle | The same file |
 | `Core/AnyOrder` | A body that runs in the order written, and its table | The same file |
+| `Core/RightSteps` | A body that is reached by right steps computes the table of the kernel | The same file |
 | `Core/Corners`, `Core/HashCorners`, `Core/HashCornersExamples` | The corners of a set of cells, a fingerprint on them, and kernels with one | The same files |
 | `Core/HashNests`, `Core/HashNestsExamples` | A fingerprint of a few cells of a store and a few trips of a sum, and kernels with one | `Core/HashNests` |
 | `Core/HashTests`, `Core/HashTestsExamples` | Runs of kernels with tests on loaded values, and an index as a line in a named size | `Core/HashTests` |
