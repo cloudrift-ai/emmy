@@ -7,8 +7,8 @@ import NormalForm.Core.Rounding
 
 What the laws of the proofs call equal has one exact value, so by the one rule it differs, as computed, by at most the errors of
 both sides. `laws_cost` says this for every rewriting by the laws. Then the cases with a better answer: the rewritings that cost
-nothing, because a rounding to the nearest number goes through them, and a sum grouped another way. The last part is what is
-refused, a choice by a computed number, with the margin that makes it safe.
+nothing, because a rounding to the nearest number goes through them, and a sum grouped another way. The last part is a
+choice by a computed number, which has no bound: it says when such a choice is the exact one.
 -/
 namespace NormalForm.Core.Rounding
 
@@ -191,7 +191,7 @@ theorem groupings_cost (t' : Precision K) (f' : α → Rounded K β) (o o' : Gro
 
 end Grouping
 
-/-! ### A choice by a computed number: refused, but with a margin -/
+/-! ### When a choice by a computed number is the exact one -/
 
 /-- **A comparison** of two computed numbers is the exact one, where the two differ by more than both errors. -/
 theorem Rounded.decides {α : Type} (F : Function → K → K) (v : α → K) (s t : Rounded K α) (hs : s.Fits F v) (ht : t.Fits F v)

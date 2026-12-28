@@ -7,7 +7,7 @@ import NormalForm.Core.RoundingTypes
 # The strict theory on numbers
 
 That its assumptions can hold: the real functions agree with the laws, and a type of a card rounds to the nearest number. Then a
-bound for each rewriting of the pass that has one of its own, and the choices that are refused.
+bound for each rewriting of the pass that has one of its own, and a choice that is exact at one input and not at another.
 -/
 namespace NormalForm.Core.Rounding.StrictExamples
 
@@ -112,7 +112,7 @@ example (o o' : Grouping (ℕ × ℕ)) (perm : o.leaves.Perm o'.leaves) (F : Fun
 example : ¬ (rounded (0, 0)).Fits (fun _ x => x) (fun _ => 300) := by
   simp only [rounded, Rounded.Fits, true_and]; decide +kernel
 
-/-! ### Refused: a choice by a computed number -/
+/-! ### A choice by a computed number: no bound, and exact where the margin holds -/
 
 /-- `x / 41` and `x * (1 / 41)`. At 41 the floors are 1 and 0, and the exact value is on the edge, so no error is below the margin. -/
 def over : Rounded ℚ ℕ := .round f32 (.div (.leaf 0) (.lit 41))

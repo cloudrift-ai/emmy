@@ -400,6 +400,10 @@ The owner may undo any of the last two kinds. A choice that one entry replaced s
 - **An error is measured against the size of the terms, and not of the result** *(decided for the owner)*. The size is the
   value with every minus made a plus. That bound holds for `(a + b) - b` written as `a`, and it composes. None against the
   result does. A bound against the result asks how much a sum cancels, which is an assumption on the inputs.
+- **Rewriting under a floor or a comparison stays, with no bound.** *(the owner, 2026-12-28)* "Keep rewriting under floor,
+  it's fine as is". The compiler does it with FAST_MATH on and off, and neither theory takes it in. In the goldens it occurs
+  only where a mixture of experts ranks its experts, in 7 of 34 files. Measured there, 8 of 256 experts against the exact
+  scores: sums at `f32` change the choice in none of 300 rows, and sums at `f16` in chunks of 64 in 4 of 300.
 - **Expressions have a normal form over a table of operations. Loops, names and rolls have none.** *(the owner)* "Do it
   on a best effort basis. The core theory should be proven, but uses the reduced opset. The add-on theory extends the
   opset, adds mathematical relationships between operations, proves that these mathematical relationships are enough to
@@ -2152,10 +2156,10 @@ card rounds: someone has to read it.
   Written `u` for a unit, `e` for the error of `exp`, `d` for the depth and `n` for the number of scores, the sum of
   the weights is off by about `d * (e + 2 * u) + n * u` of itself, whatever the scores are. A sum of weighted values is
   off by as much of its size.
-- *A choice by a computed number is refused,* a comparison and a floor alike *(decided for the owner)*. A small change
-  flips it: at `x = 41` the floor of `x / 41` is 1, and that of `x * (1 / 41)` is 0. With a margin it is safe: a
-  comparison is the exact one where the two sides differ by more than both errors (`decides`), and a floor where no
-  whole number is within the error (`floors`).
+- *A choice by a computed number has no bound,* a comparison and a floor alike. A small change flips it: at `x = 41` the
+  floor of `x / 41` is 1, and that of `x * (1 / 41)` is 0. Two theorems say when it is exact: a comparison where the two
+  sides differ by more than both errors (`decides`), and a floor where no whole number is within the error (`floors`).
+  They do not say when such a rewriting is allowed: see "Decisions".
 
 | Equal by the laws, at `f32` | Roundings of the two sides |
 | --- | --- |
