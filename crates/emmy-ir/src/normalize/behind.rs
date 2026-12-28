@@ -310,10 +310,26 @@ fn fed(body: &Body) -> HashMap<usize, HashSet<usize>> {
                     for inner in &nested {
                         let mut within = bound.clone();
                         walk(inner, &mut within, out);
-                        // A trip of a loop reads what the trip before it folded: read again where a statement
-                        // reads such a fold, and once where none does.
+                        // A trip of a loop reads what the trips before it folded. Where a statement reads such a
+                        // fold the body is read again until no set grows: a value carried through three folds
+                        // arrives on the third reading. Where none does, one reading says everything.
                         if axis.is_some_and(|axis| reads_a_fold_of(inner, axis)) {
-                            walk(inner, &mut within, out);
+                            let held = |within: &Bound, out: &HashMap<usize, HashSet<usize>>| {
+                                within
+                                    .values()
+                                    .chain(out.values())
+                                    .map(HashSet::len)
+                                    .sum::<usize>()
+                            };
+                            let mut before = held(&within, out);
+                            loop {
+                                walk(inner, &mut within, out);
+                                let after = held(&within, out);
+                                if after == before {
+                                    break;
+                                }
+                                before = after;
+                            }
                         }
                         for state in inner.defined_states() {
                             if let Some(held) = within.get(state) {
@@ -521,6 +537,27 @@ mod tests {
     fn behind(given: &str) -> std::result::Result<String, String> {
         let read = loads_behind_stores(&body(given)).map_err(|refused| refused.to_string())?;
         Ok(body_text(&read).unwrap())
+    }
+
+    /// A value carried through three folds of one loop reaches the store that reads the first: a trip reads what
+    /// the trips before it folded, however many trips the value takes to arrive.
+    #[test]
+    fn a_value_carried_through_several_folds_feeds_the_store_that_reads_the_last() {
+        let given = body(
+            "for t in 0..8:\n  a <- add(a, b) over t\n  b <- add(b, c) over t\n  x = load X[t]\n  \
+             c <- add(c, x) over t\nO[0] = a",
+        );
+        let stmts = given.iter_stmts();
+        let at = |wanted: fn(&Statement) -> bool| {
+            let found = stmts
+                .iter()
+                .find(|stmt| wanted(stmt))
+                .expect("the statement");
+            Arc::as_ptr(found) as usize
+        };
+        let store = at(|stmt| matches!(stmt, Statement::Write(_)));
+        let load = at(|stmt| matches!(stmt, Statement::Load(_)));
+        assert!(fed(&given)[&store].contains(&load));
     }
 
     /// A state read a step back, an update in place and a store ahead of its reader stand as they are.
