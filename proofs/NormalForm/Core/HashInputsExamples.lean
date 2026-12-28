@@ -27,6 +27,16 @@ def back (e : Index → Index → Index) (N : ℕ) : Kernel := kernel [(0, [N])]
 def size (e : Index) (n : ℤ) : Option ℤ := e.eval [(1, n)]
 #guard [5039, 5040, 5041].map (fun n => size (.mul 4 (.div N 4)) n == size N n) = [false, true, false]
 #guard [5039, 5040, 5041].map (fun n => size (.min (.mod N 4) 1) n == some 1) = [true, false, true]
+-- **A prime is never a whole number of blocks,** so a last block that is cut off shows: four at a time is all of `0..N` at 8 and not at 7.
+def blocks (count : ℕ → ℕ) (N : ℕ) : Kernel := kernel [(0, [N])] [(1, [N])] do
+  loop (count N) fun q => loop 4 fun r => do let i := .add (.mul 4 q) r; emit (.write 1 [i] (← load 0 [i]))
+#guard [8, 7].map (fun N => fp (blocks (· / 4) N) == fp (along (fun i _ => i) N)) = [true, false]
+-- **Primes alone are not enough.** All but 2 are odd: `N % 2` is 1, and `(N + 1) // 2 * 2` is `N + 1`. An even size tells them apart.
+#guard [430081, 2150399, 430080].map (fun n => size (.mod N 2) n == some 1) = [true, true, false]
+#guard [430081, 2150399, 430080].map (fun n => size (.mul 2 (.div (.add N 1) 2)) n == size (.add N 1) n) = [true, true, false]
+-- **A size that cannot be:** with the blocks rounded up the kernel stores outside of its buffer at 7. It gives nothing there, and 0 is
+-- the fingerprint of nothing. So such a run says nothing, and those at 4 and 8 have to.
+#guard [4, 7, 8].map (fun N => fp (blocks (fun N => (N + 3) / 4) N) == 0) = [false, true, false]
 -- A small size has to run too: `min(N, 3) - 1` is not 2 at the sizes 1 and 2.
 #guard [1, 2, 3, 5040].map (fun n => size (.sub (.min N 3) 1) n == some 2) = [false, false, true, true]
 /-- `O[0] = sum of X[0] over 0..n`, and `exp` of the same over `0..m`: no buffer has either size as an extent. -/
