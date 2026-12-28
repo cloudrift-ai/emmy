@@ -57,7 +57,6 @@ import NormalForm.Examples.Axes
 import NormalForm.Examples.Choices
 import NormalForm.Examples.Differences
 import NormalForm.Examples.Digits
-import NormalForm.Examples.Fewest
 import NormalForm.Examples.Flat
 import NormalForm.Examples.Forced
 import NormalForm.Examples.Irregular
@@ -68,7 +67,6 @@ import NormalForm.Examples.Several
 import NormalForm.Examples.ShareLevels
 import NormalForm.Examples.Work
 import NormalForm.Fewest
-import NormalForm.FewestOverAll
 import NormalForm.Flat
 import NormalForm.Forced
 import NormalForm.Formula

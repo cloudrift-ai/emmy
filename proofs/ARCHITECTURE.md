@@ -54,8 +54,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | What does a load of a stored cell read? | `demand`: the stored value, and for a cell on a cycle, or one that leads to a cycle, what its place in the order says. Then `one_table`: no order is left. `passed_on`: loaded back or passed on, the same cells | That a mark is of a store that stands ahead: argued |
 | Does a body that runs in its written order compute its table? | `any_order`, `run_solves`: yes, where every load stands behind the store of its cell. Every such order gives one table | No cell is stored twice. A cell that is loaded ahead of its store is not covered |
 | Is the body that a writer reaches right, with no run and no check? | `steps_right`: yes, where each step is right and every load is behind its store | No cell of the kernel depends on itself, and no value has a test on a loaded number |
-| Are these two bodies one? | `written_once`: yes, where they are written from one table alone. The writer that is built keeps the loops of a body, and can give two; the walk is right for bodies with names: `named_right` | One reader for both |
-| And under other names? | `one_text`: one text, where each is written after a renaming with the least writing | All that is written is a function of the table, the tree too |
+| Are these two bodies one? | The walk, for bodies with names too: `named_right`. A body is found the same as itself: `found_itself` | The walk says yes. For itself: no operand has the multiple zero |
 | Does a written body do what its kernel does? | `checked`: yes, where the two have one hash at each cell | Every trip runs, no two values collide, and the numbers are not those that guided the writer |
 | May this loop be rewritten so? | `step_keeps`, with `moved`, `swapped`, `in_digits`, and `solved_keeps` for an index; an operand that does not read the loop: `out_of_loop` | The old trips and the new ones match one to one, and each does the same |
 | Is this the nest of the kernel, with no trip listed? | `settled_read`; computed from an index: `solved_back` | One nest for each computation, and each nest is settled |
@@ -68,7 +67,6 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | When is a nested form found? | `nested_finds` | The cells are nests, and the loads tell the loops of each reduction apart |
 | Does the walk compare two choices rightly? | `walk_choices`: a match is right in every run, whatever answers the tests | A choice is compared as it stands |
 | Does an operation written outside of a choice say the same? | `join_says`, and `written_says` for all tests of a value: yes, in every run | The laws done in a settled arm are right |
-| Is it one body, wherever the choices stood? | `one_written`: yes, where the two are written alike in every row | One list of tests, in one order, for both. A row that cannot be counts as a row |
 | Can that body be written without all rows? | `quick_right`: yes, by parts that the laws keep apart | "Kept apart" and "not read" are never a yes by mistake. A part that is not split still costs all its rows |
 | **Every form** | | |
 | Why does a thing have one form? | `Reader.one_form`; a longer list of guesses changes no form: `first_grows` | The reader sees the meaning alone |
@@ -88,7 +86,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Are these copies one loop? | `copies`: yes, where the walk matches each with the body at its trip, and each argument is at the cell for that trip. As statements: `stores`. As operands: `operands` | The copies stand in the body as written |
 | Is this chain one loop with a state? | A case of `stores`: each copy loads the result of the one before. For a flat prefix sum: `rolled` | The same. For `rolled`: no load of the rolled body leads back to its own cell |
 | Is a prefix sum a state? | `running`: yes, at every size. In general a collection that grows by some operands: `collected` | A sum, a product or a maximum |
-| One step at a time, or several? | `together`: one table. The pick: `pick_one` | The chains of a table are given |
+| One step at a time, or several? | `together`: one table, so either may be written | Nothing more |
 | May a state be cut to a few steps? | `few_steps`: yes, in one form, with a value of its own for the load of the step before. From a reader of the table: `read_same` | The seed is kept. Each step is one by the laws with that load in it |
 | May an argument be replaced by its digits? | `same_partition`, `injOn_of_partition`, with `flat_injOn` or `digits_injective` | The parts fit their ranges |
 | Which trip of the writer stored what this trip loads? | `tie`: one function on trips | The writer stores no cell twice |
@@ -99,9 +97,9 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Do two nests pass the same points? | `nest_points`, `closure_unique` | Ranges of the kind `x - y <= c` |
 | The same nest or box at every named size? | `everySize`, `everySize_finds` | The reader finds it from some size on; the check: the decision procedure |
 | **Sharing** | | |
-| In what order do a kernel's loops stand? | `axes_exist`, `axes_ordered`, `axes_read_once`; what it shares: `axes_share` | Which coordinates are tied, and an order of the coordinates |
-| Which loop tree of a kernel has the fewest loops, and which of several? | `legal_one`; what a legal order is: `legal_exactly`; against the level rule: `legal_early`, `legal_agrees`; what need not be tried: `legal_groups`, `legal_swap` | Finitely many nests; the ends and the loads are given |
-| Is the loop tree of this kernel forced? | `forced_tree`, `groups_least`; which coordinates are tied: `ties_meaning`; which nests may run in one loop: `may_sound`; against the search: `forced_pick` | Of two groups of nests that meet, one holds the other; the groups can stand in one order; only tied loops are shared |
+| In what order do a kernel's loops stand? | `axes_exist`, `axes_ordered`; what it shares: `axes_share` | Which coordinates are tied, and an order of the coordinates |
+| Which orders and sharings of the nests are legal? | `legal_exactly`: those with each load behind its store. The level rule gives one: `levels_legal` | The loads and the trips that they compare are given |
+| Is the loop tree of this kernel forced? | `forced_tree`, `groups_least`; which coordinates are tied: `ties_meaning`; which nests may run in one loop: `may_sound` | Of two groups of nests that meet, one holds the other; the groups can stand in one order; only tied loops are shared |
 | Which sharing is a decision? | `larger_outside`: where two groups overlap, every tree divides one of them | The same relation of which nests may run in one loop |
 | When have the digits that several stores want of one axis a common cut? | `cuts_common` | Whole blocks |
 | Do the nests alone fix the body in which every loop is shared? | `shared_unique`: yes, up to the order of the statements | "The same loop" is read off each loop alone, and no loop is empty |
@@ -574,59 +572,21 @@ alike `c` without `a` being alike `c`.
   stores. It exists exactly when of any two sizes one divides the other (`cuts_common`). For 16 by 128 and 32 by 64 it
   is 16 by 2 by 64. `/ 2` and `/ 3` over 6 have none. Each digit is then a coordinate of its own.
 
-**The loop tree with the fewest loops** (`Fewest`, `FewestOverAll`). Often no index ties the loops that nests share. So
-the question is asked of the ends alone. Each nest takes its loops in some order and a place behind its loads, and nests
-share all they then can. Of all such trees, take one with the fewest loops. The order of the axes is the tied case of
-this question.
+**What a legal order is** (`legal_exactly`). Any order of the loops in each nest, and any places of the nests with every
+load behind its store. The order of two nests is no part of the meaning, so this is the only duty, and a writer may
+share loops in any way that keeps it. A cell on a cycle, or one that leads to a cycle, is read in the written order. So
+a load that finds it stored stays behind the store, and a load of what came in stays ahead of it. The second is given as
+a load with the two nests exchanged, without the trip of the storing statement itself.
 
-- **Which of several.** `8 x 256`, `8 x 16` and `256 x 16` with nothing tied have six trees of five loops, and none of
-  fewer. First comes the tree that would have the fewest loops if only tied ones were shared. Then the least order of
-  the loops, nest by nest, by their places. It reads each nest by what it stores, and not in which order the statements
-  are listed.
-- **What need not be tried.** Two loops with the same ends in one nest, which no tie, load or range tells apart, can be
-  swapped, and the tree has as many loops (`legal_swap`). So the pick has them in the order of their places. Where
-  several nests have both, that is proved for the first of these nests.
-- **How long the search is.** Without a bound it tries, for each nest, every order of its ranges: `n!` for `n` loops,
-  divided by `m!` for each range that `m` untied loops have. No fast way is known in general. Read nests of two loops
-  as the edges of a graph: the tree has one loop for each nest, and one for each corner of a set that touches every
-  edge. To find the smallest such set is the vertex cover problem. This is an argument and has no proof here.
-- **No cut.** `64 x 4 x 18 x 256` beside `64 x 4 x 3 x 6 x 256` keeps its 18 and has six loops. With 18 cut into 3 by
-  6 there would be five. The digits of a nest are those its own indices ask for.
-- **On a decoder layer** the order of the axes has the fewest loops: 13.
-  Three orders have 13, or ten where the width is the size of a head, and the ties pick this one. That none has fewer
-  was found by a search outside Lean.
+**How few loops a tree can have** is a question for the writer alone, and nothing here answers it.
 
-**Over every legal order.** The level rule puts each nest as early as it can. In the pick a nest may stand later where
-that saves a loop.
-
-- **An example.** `T` is a total over 8, `B` over 16 loads it, and `C` over 16 loads nothing. By the level rule `C`
-  stands first and alone, in three loops. Behind `T` it shares the loop of `B`, in two. No kernel of two nests gains: of
-  two nests, the level rule shares each loop that a legal order can share.
-- **What a legal order is.** Any order of the loops in each nest, and any places of the nests with every load behind its
-  store (`legal_exactly`). The order of two nests is no part of the meaning, so this is the only duty. A cell on a
-  cycle, or one that leads to a cycle, is read in the written order. So a load that finds it stored stays behind the
-  store, and a load of what came in stays ahead of it. The second is given as a load with the two nests exchanged,
-  without the trip of the storing statement itself.
-- **What is compared, in this order.** The loops. The loops if only tied ones were shared. The order of the loops, nest
-  by nest, by place. The places of the nests, from the outermost body inwards, the earlier the better. There is one pick
-  for exactly the kernels that some legal order can write (`legal_one`).
-- **It stands by the level rule where nothing is gained.** Among the trees with the same orders of the loops, the level
-  rule gives the earliest (`legal_early`). Where no later place saves a loop, the pick is one of its trees
-  (`legal_agrees`). That is a test of each order of the loops (`NoGain`): the tree of the level rule has the fewest
-  loops of all legal trees with that order, and of those with as many, the fewest if only tied ones were shared.
-- **It can change a tree and save nothing,** where only some orders of the loops gain by a later place. `T` is a total,
-  `B[h]` loads it, and `C[h, m]` and `D[m]` load nothing. `C` can share `m` with `D` at once, as the level rule has it,
-  or `h` with `B` behind `T`. Both have four loops, and the least order says `h`.
-- **Why the places are not compared first.** They would keep that tree, but then the agreement is lost. In `U[a]`, `S[h,
-  a] = U[a]`, `T[h, a] = S[h, 7 - a]` no nest gains by a later place, and by the level rule `S` shares `h` with `T`. The
-  earliest places would share `a` with `U` instead, with as many loops.
-- **What a search tries.** For each nest an order of its loops, and at each depth which nests share. The places follow:
-  they are the least that keep together what shares (`legal_groups`). So a nest that shares with none stands where its
-  loads put it. Two nests can share only where no way along loads between them passes one that forbids sharing. A nest
-  with no such partner on a later level is late only where a nest that it waits for is.
-- **What it reads.** The nests, the ends of their loops, the loads, the ties, and an order of the nests and of the
-  coordinates. That order has to come from the labels of the key. If it came from the text, two spellings of one kernel
-  could get two trees.
+- **The level rule can miss one.** `T` is a total over 8, `B` over 16 loads it, and `C` over 16 loads nothing. By the
+  level rule `C` stands first and alone, in three loops. Behind `T` it shares the loop of `B`, in two.
+- **Several trees can have as few.** `8 x 256`, `8 x 16` and `256 x 16` with nothing tied have six trees of five loops.
+- **No fast way to the fewest is known.** Read nests of two loops as the edges of a graph: the tree has one loop for
+  each nest, and one for each corner of a set that touches every edge. To find the smallest such set is the vertex cover
+  problem. This is an argument and has no proof here.
+- **On a decoder layer** the order of the axes has 13 loops. That none has fewer was found by a search outside Lean.
 
 **The level rule says which nests share a loop** (`ShareLevels`). Nests with the same loop share it when they are on one
 level. A load never lowers the level, a load that forbids sharing raises it, and each nest has the least level its loads
@@ -658,9 +618,8 @@ test and its two arms.
 
 ### Where the loop tree is forced
 
-`FewestOverAll` searches, and breaks ties. `AxisTies` and `Forced` ask how far one gets without that. The set of nests
-over an axis is part of what the kernel computes. Where of two such sets that meet one always holds the other, they are
-a forest, and that is the tree.
+`AxisTies` and `Forced` ask how far one gets without a search. The set of nests over an axis is part of what the kernel
+computes. Where of two such sets that meet one always holds the other, they are a forest, and that is the tree.
 
 **Which coordinates are tied** (`AxisTies`). It is read off the table, where each stored cell has its term. A coordinate
 `x` of a stored buffer is tied to a coordinate `y` of a loaded one when each cell at `x = u` loads a cell at `y = u`,
@@ -690,7 +649,7 @@ cell there is one group for each axis.
   one order. With no load of a stored cell they can (`forced_tree`).
 - **Not forced.** What stands outside has the larger group. So where two groups overlap, every tree divides one of them
   (`larger_outside`). With `A` over `p`, `B` over `p, q` and `C` over `q` two trees have three loops, and to rename the
-  kernel takes one to the other. The count can still decide between them.
+  kernel takes one to the other.
 - **Three more ways to fail.** The relation need not be an equivalence: `T[i]` loads `S[3 - i]`, and `U[i]` can join
   either. It can be one, and the groups have no order: `B` waits for the total `C`, and `D` for the total `A`, where `A`
   and `B` are on one axis and `C` and `D` on another. And a flagged axis has two loops in one nest.
@@ -700,10 +659,8 @@ cell there is one group for each axis.
 - **The order of two axes with one group** is free as long as no load is involved. In `T[i, j] = S[i - 1, 3 - j]` both
   have the group of `S` and `T`, and only `i` outside can share them.
 
-**Against the search.** Where no two axes have one range and each group can run in one loop, the pick over all legal
-orders has them so (`forced_pick`). A tree by the level rule alone can miss it: for `B[h]` that waits for a total, and
-`C[h]` that waits for nothing, it has three loops, and the forced tree has two. Where two axes that nothing ties have
-one range, the pick can have fewer loops and divide a group for it: one of the examples has four for five.
+**Against the level rule.** For `B[h]` that waits for a total, and `C[h]` that waits for nothing, the level rule has
+three loops, and the forced tree has two.
 
 **A decoder layer is not forced.** The tokens stand outside in all 21 nests. Below them the groups of the width and of a
 head size overlap in 8 nests, and the scores have a flag for the tokens and the keys. The layer has 11 groups. Its
@@ -1321,12 +1278,10 @@ written says what the choice says, in every run (`join_says`).
 nothing to do. `t ? f(a) + f(b) : f(c) + f(d)` has two sums with no operand in common, so it stays too. These are one
 computation and two bodies. So the writer first takes the tests out: it settles a test in the whole value, once as true
 and once as false, does the laws in each of the two, goes on with the next test, and joins on the way back (`written`).
-Both spellings above are then the second one.
+Both spellings above are then the second one here. That is so for every two values that are written alike in every row,
+since the text of the rows is all that the joins read.
 
 - **It says what the value says** (`written_says`), in every run and at every trip, for any list of tests.
-- **It is one body** (`one_written`). If two values are the same text in every row, their bodies are the same text,
-  wherever the choices stood. The text in a row has no test left. So this asks of the laws only what they do for a
-  kernel with no test. If the texts of a row differ in the order of a sum, so may the bodies.
 - **It ends.** Each test of the list is settled once, and each join goes to smaller arms. `k` tests are `2 ^ k` rows. The
   next part is about writing the same body without listing them.
 
@@ -1433,13 +1388,13 @@ where one is a multiple of the other (`one_core`), and in this writer one table 
   loop becomes two: one loads the name, the other loads it turned around with a minus. The same for `x[i] - x[j]` over all
   pairs.
 
-**The writer that is built keeps its loops.** The writer of this section reads a flat table, and there a loop inside a
-longer collection is lost. `(sum over j of C[j]) + A[i]` and the same with `B[i]` are two flat sums, so the loop that
-they share runs twice. In a value less its mean, `A[i]` is one of the trips of the mean and gets another multiple, so no
-nest is found at all. So the writer that is built reads the body as written. A loop of a sum, a product or a maximum is
-a value of its own there, and it has a name when it is used twice. `written_once` is about the writer of this section
-and does not say that the one that is built gives one body for one table. Where it gives two, the walk refuses the pair,
-and the pair goes to the log. The pairs, each with one table:
+**The writer that is built keeps its loops.** The writer of this section (`write`, `body`) reads a flat table, and there
+a loop inside a longer collection is lost. `(sum over j of C[j]) + A[i]` and the same with `B[i]` are two flat sums, so
+the loop that they share runs twice. In a value less its mean, `A[i]` is one of the trips of the mean and gets another
+multiple, so no nest is found at all. So the writer that is built reads the body as written. A loop of a sum, a product
+or a maximum is a value of its own there, and it has a name when it is used twice. Where a
+kernel comes in with other loops than its twin, the walk refuses the pair, and the pair goes to the log. Such pairs, each
+with one table:
 
 - a mean written as a loop, and the same with its operands written out;
 - `sum over j of (A[j] + C[j])`, and the sum of the two loops;
@@ -1456,26 +1411,16 @@ hashes the operations of a text misses the first repeat, and finds the second by
 sum as one sum, the same for products and maxima, take the multiples out of a product, and drop a sum of one operand. A
 loop is the exception: it stays a value.
 
-**What is written follows from the table** (`write`, `body`). So one table gives one body, and the walk finds the two
-alike with each name as it is (`written_once`). For each thing that the writer reads:
+**A body is found the same as itself,** with each name as it is (`found_itself`). So the walk misses no kernel that
+comes in a second time, written the same. It asks that no operand has the multiple zero, and the laws drop such an
+operand.
 
-| It reads | A function of the table? |
-| --- | --- |
-| Which values repeat | Yes: the rule above |
-| The order of the names, and their buffers | Yes: a name stands on the first level behind all that it reads, and the names of one level are a set (`inLevels`). Not the order in which they are found |
-| The coordinates of a name | Yes: those that tell its values apart (`Partition`). A kind that they do not tell apart is refused |
-| How a value is spelled | Yes: from its operands after the laws. As a value was first met it is not: `a * 2` and `a + a` have one hash, and the walk refuses the two texts |
-| The loops of a nest | Yes, by the one reader. Two readers can differ |
-| Which loops are shared | Assumed: the tree is a function of the table. Several trees can have the fewest loops, so it takes a pick |
-| The order of a set | Yes, by fingerprint under one numbering of the buffers, see "The order of a set" |
-| A part of a sum | It has no name. `a + b` and `b + c` in `a + b + c` overlap, so a rule that names parts needs a pick |
-| Which tests hold | No: `exp(t ? a + 1 : b)` and `exp(a + 1)` repeat where `t` holds, and only there. The rule is for one run. So what repeats in every run is a repeat, and what repeats in some is refused. The same for the number that a run picks for a named size |
-| Whether the check passes | Yes: one table has one body and one fingerprint, so of two spellings both pass or both are refused. But then each is compiled as it came, and the two bodies differ |
-| The names of the inputs | It depends on them. In `exp(A[i] * B[j])` the first load decides which coordinate is first. With `A` and `B` renamed the walk does not match the two bodies. So number the buffers first, see "The order of a set" |
+**A repeat that not every run has** is refused. `exp(t ? a + 1 : b)` and `exp(a + 1)` repeat where `t` holds, and only
+there. The same for the number that a run picks for a named size.
 
 **The order of a set.** The statements of a level, sibling loops, and the operands of a sum, a product or a maximum are
 sets. They are written in the order of their fingerprints, under fixed constants of the hash (`ordered`). The names of
-one level are such a set. Members with different fingerprints then have one order (first part of `one_text`). What is
+one level are such a set. Members with different fingerprints then have one order (`sortBy_unique` in `Terms`). What is
 left is a tie. **Under the labels of the key a tie is not always a symmetry, and a symmetry is not enough:**
 
 - *No symmetry.* `A*B + B*C + C*A + D*E + E*F + F*G + G*D` is a triangle and a square. Each input is in two products, so
@@ -1491,15 +1436,14 @@ left is a tie. **Under the labels of the key a tie is not always a symmetry, and
 then each buffer of a tie in turn, and the least fingerprint. Take the fingerprints of the members under the numbers
 that it found. Two buffers have two numbers then, so two members tie only by chance or by trips that do not run. Behind
 the fingerprint compare the members as they are written. That two members with one fingerprint are one is not proved, so
-this second comparison stays. Several numberings can be the least. They give one text, and a renamed kernel gives it too
-(second part of `one_text`). Nothing about collisions is assumed there, as long as the writing of the whole table stands
-behind its fingerprint in the same way. This also settles the coordinates of a name. The constants are part of the
-format: with other constants every body has another text.
+this second comparison stays. Several numberings can be the least. They give one text, and a renamed kernel gives it
+too, as they are the least writings of `key_right`. Nothing about collisions is assumed there, as long as the writing of
+the whole table stands behind its fingerprint in the same way. This also settles the coordinates of a name. The
+constants are part of the format: with other constants every body has another text.
 
 **A check holds the writer, and no proof of its steps.** The fingerprint of the body is compared with that of the kernel
 as it came in, and where they differ the body is refused (`checked`). So the writer may guess, and a tie may be settled
-by any fixed pick that reads no text. The check cannot see that two spellings got two bodies. That is what the table
-above is for.
+by any fixed pick that reads no text. The check cannot see that two spellings got two bodies.
 
 **What the check may not share with the run that guided the writer.** A run is blind to what it proposed itself: where
 two values have one hash in it, one can stand for the other in any text, and each hash above stays (second part of
@@ -1607,25 +1551,17 @@ inside another value. A part that two sums share has no name, as before.
 **A recurrence of the frontend** (`recur`) says `run`, a loop that carries a value, and the rolled body stores those
 values (first part of `together`).
 
-**One form: the smallest step.** Eight copies are one loop of eight, and not one of four over pairs. One step at a time and
-two at a time have one table (`together`), so either may be written. A writer that wants one of them can take `pick_one`:
-the smallest seed, then the most steps, then the least code. It is a function of the candidates, in whatever order they are found.
+**Which chain is taken is the writer's.** Eight copies are one loop of eight, or one of four over pairs. One step at a
+time and two at a time have one table (`together`), so either may be written. The walk compares two kernels as they are
+read, ahead of the roll, so the choice costs no match. Where a kernel comes in with other loops than its twin, the walk
+says no and the pair is counted. More than one chain is there in these:
 
-The two comparisons stand together so: any other chain has a later seed, or the same seed and no more steps. Taking `k`
-steps at a time from one seed gives fewer steps, so it is never picked where the chain of single steps is found. A chain of
-longer steps can win by its seed alone. `b a a a b a a a` is two steps `b a a a`, and the `a` roll inside the step.
-
-Copies without an order have no seed: operands, and statements that load no result of one another. There the seed is 0
-for all in `pick_one`, so it is the most copies, then the least code, where the start comes first.
-
-- `a a b a a b` has two steps `a` from its first call, and two steps `a a b`. That is a tie, and the shorter step is
-  taken. The fingerprint may not decide it, since the two are other loops and not another order.
-- `g (f g)^3` fits the steps `f g` and `g f` three times each. The smallest seed settles it.
-- Two copies that differ only in whole numbers always have a stride. So `f` on `X[5]` and then on `X[0]` to `X[7]` gives a
-  chain of two and one of seven. So does a copy with a loop of 3 trips ahead of eight with a loop of 4. The most steps first
-  would give the eight. This is the cost of the seed first.
+- `a a b a a b` has two steps `a` from its first call, or two steps `a a b`.
+- `g (f g)^3` fits the steps `f g` and `g f` three times each.
+- Two copies that differ only in whole numbers always have a stride. So `f` on `X[5]` and then on `X[0]` to `X[7]` can
+  be a chain of two and one of seven, or one alone and a chain of eight.
 - A kernel that is written two steps at a time has the value between inside its step. The finer chain is found only there.
-- A grid of copies rolls twice: the copies of a row, and then the rows. Which loop stands outside is for the loop tree.
+- A grid of copies rolls twice: the copies of a row, and then the rows.
 
 **The text of a step is not fixed by the values.** Two spellings of one computation still get two forms here:
 
@@ -2167,18 +2103,15 @@ or solves an end with a `min`. A named size: a run picks its number first.
 form that reads no name. A kernel with no nested form has no graph here. Its loops can be compared as they are written,
 and then a spelling with other loops is missed. What the graph leaves out is in "What a yes covers".
 
-**In a choice that is compared or written.** A reader from a kernel with tests to a graph. That the laws done in a
-settled arm give one text: `written` takes them as a step from outside. That the tests of a value and their order are
-one for two spellings. That the check for operands kept apart, as the examples do it, is never a yes by mistake: it is
-run on small values. The number of joins, which is counted and argued. Which rows are possible, which the step does not
-ask. A choice in a loop whose test does not read the loop.
+**In a choice that is compared or written.** A reader from a kernel with tests to a graph. The laws done in a settled
+arm: `written` takes them as a step from outside. That the check for operands kept apart, as the examples do it, is
+never a yes by mistake: it is run on small values. The number of joins, which is counted and argued. Which rows are
+possible, which the step does not ask. A choice in a loop whose test does not read the loop.
 
 **In a body written from repeated work.** That it computes no value twice, see there. The writer that is built keeps its
-loops, and no statement here is about it. The writer here takes the names as they are, so a kernel under other names can
-get another body from it. `one_text` says what to do ahead of it, and no example runs that. That the tree is a function
-of the table is assumed. Where a sum of one operand stands beside longer ones, the whole body has no names, though only
-that kind is in the way. That a check of a few trips finds a wrong body. The rule is for one run without tests, and for
-sizes that are numbers.
+loops, and no statement here is about it. Where a sum of one operand stands beside longer ones, the whole body has no
+names, though only that kind is in the way. That a check of a few trips finds a wrong body. The rule is for one run
+without tests, and for sizes that are numbers.
 
 **In copies and chains.** How a program finds them, and that a step has one text: see "Copies that walk are one loop". A step
 that reads the result of two steps before. A chain whose number of steps is a named size: it arrives as a recurrence.
@@ -2237,10 +2170,7 @@ than another order would. In `S[i, j] = X[i, j]`, `T[i, j] = S[3 - i, j]` the lo
 with `j` outside the two would share it. What ties two coordinates is given there; `AxisTies` derives it from the table.
 That every nest can be written in the order is given: a range that reads another loop may have to be turned.
 
-How long the exact search takes is not bounded: `n!` orders for each nest, times the ways to share. It counts the loops
-as they are written, and not how often they run. The ends of a loop inside others, and the trips that a load compares,
-are given for each order and not derived. No reader finds the pick. The program of the examples tries every order, so it
-is for a few small nests.
+The trips that a load compares are given for each order of the loops and not derived.
 
 **In what is forced.** The nests, their axes and the compared trips are given to `Forced`, and that they are those of
 the table is not proved. `AxisTies` speaks of the axes only. `May` is sound and can be too generous: then a group cannot
@@ -2283,10 +2213,9 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Difference` | Comparisons of two loops and a number, and nests of them | `Tightest` |
 | `Work` | Repeated work | `OneToOne` |
 | `Share` | Bodies that share every loop | `Merge` |
-| `ShareLevels` | Which nests share a loop | The same file |
+| `ShareLevels` | Which nests share a loop, and what a legal order is | The same file |
 | `Axes` | The order of the loops of a kernel, and the common cut of an axis | The same file |
-| `Fewest` | The loop trees of a kernel, and how many loops each has | `FewestOverAll` |
-| `FewestOverAll` | The loop tree with the fewest loops, over every legal order of the nests | The same file |
+| `Fewest` | The loop trees of a kernel, and which of them are legal | `Forced` |
 | `AxisTies` | Which coordinates are tied, read off the table | The same file |
 | `Forced` | Where the loop tree is forced, and what is left to decide | The same file |
 | `LeastWriting` | A key that no renaming of buffers moves | The same file |

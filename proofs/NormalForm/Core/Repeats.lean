@@ -3,7 +3,6 @@ import NormalForm.Core.HashNests
 import NormalForm.Core.NestedNames
 import NormalForm.Core.Steps
 import NormalForm.Core.Walk
-import NormalForm.LeastWriting
 
 /-!
 # Repeated work found by a fingerprint, and a body written from it
@@ -243,11 +242,6 @@ def body (mark : List Tree → ℤ) (ways : List Way) (T : Cells) : NormalForm.C
 /-- All nests of a body, as the graph that is walked. -/
 def nestsOf (F : NormalForm.Core.Form) : Node := graph (F.names ++ F.cells)
 
-private theorem putAll_map (f : Tree → Option Tree) (g : List Tree) : putAll f g = g.map (put f) := by
-  induction g <;> simp_all [putAll]
-private theorem putGroups_map (f : Tree → Option Tree) (l : List (List Tree)) :
-    putGroups f l = l.map fun g => sortBy Tree.code (g.map (put f)) := by induction l <;> simp_all [putGroups, putAll_map]
-
 /-- **The check that holds the writer.** Where each cell has one hash in what a body says and in the table of the kernel, the two are one
 table by the laws, unless two of their values collide. So a writer may guess. But a run is blind to what it proposed itself: put a value
 `g a` for `a` in any text `t`, because the two have one hash under these numbers and at this trip (`hash`), and `t` keeps its hash. So the
@@ -267,18 +261,13 @@ theorem checked (A : Model V) :
       exact ⟨⟨e.1.1, Terms.spell_congr (no s (by simp) t (by simp) e.1.2)⟩,
         ih (fun s h t h' => no s (by simp [h]) t (by simp [h'])) e.2⟩
 
-/-! ### One table, one body -/
+/-! ### One body, read twice -/
 
 /-- No operand has the multiple zero. -/
 inductive Whole : Node → Prop
   | cell (b p) : Whole (.cell b p)
   | many {q r s} : q ≠ 0 → Whole s → Whole (.many q r s)
   | apply {op c l} : (∀ s ∈ l, Whole s) → Whole (.apply op c l)
-/-- In no sum a group has the multiple zero, or none. -/
-inductive Fine : Tree → Prop
-  | cell (b p) : Fine (.cell b p)
-  | apply {h l} : (∀ q c, h = .sum q c → q.length = l.length ∧ 0 ∉ q) → (∀ g ∈ l, ∀ t ∈ g, Fine t) → Fine (.apply h l)
-
 private theorem alike_self {s : Node} (h : Whole s) : Alike id 1 s s := by
   induction h with
   | cell b p => exact .cell b p
@@ -288,143 +277,11 @@ private theorem alike_self {s : Node} (h : Whole s) : Alike id 1 s s := by
       (by cases op <;> cases l <;> simp [ratio, Function.comp_def]) (by simp [Function.comp_def])
     simpa [Function.comp_def] using this
 
-private theorem fine_spelled (t : Tree) : Spelled t → Fine t := by
-  induction t using Terms.Tree.induct with
-  | cell b p => exact fun _ => .cell b p
-  | apply h l ih =>
-    intro sp
-    obtain ⟨head, all⟩ := Terms.spelled_apply.1 sp
-    exact .apply (by rintro q c rfl; exact ⟨head.2.1, head.2.2.1⟩) fun g hg t ht => ih g hg t ht (all g hg t ht)
-private theorem fine_leading {t : Tree} (h : Fine t) : t.leading ≠ 0 := by
-  have all : ∀ p ∈ t.asSum.1, p.1 ≠ 0 := by
-    intro p hp
-    rcases h with _ | ⟨head, -⟩
-    · simp [Tree.asSum] at hp; simp [hp]
-    · rename_i h l
-      rcases h with ⟨q, c⟩ | _ | _ | _ | _ <;> simp only [Tree.asSum, List.mem_singleton] at hp
-      all_goals simp [hp]
-      obtain ⟨⟨a, g⟩, hg, hp⟩ := List.mem_flatMap.1 hp
-      obtain ⟨u, -, rfl⟩ := List.mem_map.1 hp
-      exact fun e => (head q c rfl).2 (e ▸ (List.of_mem_zip hg).1)
-  unfold Tree.leading
-  rcases e : sortBy (fun p : ℚ × Tree => p.2.code) t.asSum.1 with _ | ⟨p, l⟩
-  · simp
-  · exact all p ((Terms.sortBy_perm _ _).mem_iff.1 (e ▸ List.mem_cons_self))
-private theorem fine_load (N : Tree → Bool) (cell : Tree → Cell) {t u : Tree} (h : Fine t) (e : asLoad N cell t = some u) : Fine u := by
-  have ne := fine_leading h
-  simp only [asLoad] at e
-  split_ifs at e <;> cases e
-  · exact .apply (by rintro q c ⟨rfl, rfl⟩; simpa using ne.symm) (by simpa using .cell ..)
-  · exact .cell ..
-private theorem fine_put (N : Tree → Bool) (cell : Tree → Cell) {t : Tree} (h : Fine t) :
-    Fine (put (asLoad N cell) t) ∧ Fine (inside (asLoad N cell) t) := by
-  induction h with
-  | cell b p =>
-    refine ⟨?_, .cell b p⟩
-    rw [put]; cases e : asLoad N cell (.cell b p)
-    exacts [.cell .., fine_load N cell (.cell b p) e]
-  | @apply h l head all ih =>
-    have in_ : Fine (inside (asLoad N cell) (.apply h l)) := by
-      rw [inside, putGroups_map]
-      refine .apply (by simpa using head) (List.forall_mem_map.2 fun g hg t ht => ?_)
-      obtain ⟨u, hu, rfl⟩ := List.mem_map.1 ((Terms.sortBy_perm _ _).mem_iff.1 ht)
-      exact (ih g hg u hu).1
-    refine ⟨?_, in_⟩
-    rw [put]; cases e : asLoad N cell (.apply h l)
-    exacts [in_, fine_load N cell (.apply head all) e]
-
-section
-variable (ways : List Way)
-private theorem firstRight_all {ι β : Type} {P : β → Prop} {l : List ι} {guess : ι → β} {right : β → Prop} [DecidablePred right] {d : β}
-    (all : ∀ w, P (guess w)) (none_ : P d) : P (firstRight l guess right d) := by
-  unfold firstRight
-  induction l with
-  | nil => exact none_
-  | cons w l ih => rw [List.findSome?_cons]; dsimp only; split_ifs; exacts [all w, ih]
-private theorem whole_loops {q : ℚ} (ne : q ≠ 0) (most : ℕ) {body : ∀ {m}, List (Trip m × Tree) → Body m}
-    (all : ∀ {m} F, Whole (ofBody (body (m := m) F))) : ∀ (c : ℕ) {n : ℕ} (F : List (Trip n × List (List ℤ × Tree))),
-      Whole (ofLoops q (readLoops most body c F))
-  | 0, _, F => by unfold readLoops level; split_ifs <;> simp only [ofLoops] <;> first | exact .many ne (all _) | exact .many one_ne_zero (.many ne (all _))
-  | c + 1, _, F => by
-    unfold readLoops level; split_ifs
-    · exact whole_loops ne most all c _
-    · exact .many one_ne_zero (whole_loops ne most all c _)
-mutual
-private theorem whole_body : ∀ (t : Tree), Fine t → ∀ {n : ℕ} (F : List (Trip n × Tree)), Whole (ofBody (readBody ways t F))
-  | .cell b p, _, _, _ => by rw [readBody, ofBody]; exact .cell ..
-  | .apply h l, .apply head all, _, F => by
-    rcases h with ⟨q, c⟩ | _ | _ | _ | f <;> rw [readBody, ofBody] <;> refine .apply (whole_groups l all _ _ ?_ ?_ _)
-    · exact .inr (head q c rfl).1.ge
-    · exact (head q c rfl).2
-    all_goals simp
-private theorem whole_groups : ∀ (l : List (List Tree)), (∀ g ∈ l, ∀ t ∈ g, Fine t) → ∀ (other : ℚ) (q : List ℚ),
-    other ≠ 0 ∨ l.length ≤ q.length → 0 ∉ q → ∀ {n : ℕ} (F : List (Trip n × List (List Tree))), ∀ s ∈ ofGroups other q (readGroups ways l F), Whole s
-  | [], _, _, _, _, _, _, _ => by simp [readGroups, ofGroups]
-  | g :: l, all, other, q, long, no, _, F => by
-    rw [readGroups, ofGroups]
-    refine List.forall_mem_cons.2 ⟨whole_group g (all g (by simp)) ?_ _, whole_groups l (fun g hg => all g (by simp [hg])) _ _ ?_ ?_ _⟩
-    all_goals cases q <;> simp_all
-    exact Ne.symm no.1
-private theorem whole_group : ∀ (g : List Tree), (∀ t ∈ g, Fine t) → ∀ {q : ℚ}, q ≠ 0 → ∀ {n : ℕ} (F : List (Trip n × List Tree)),
-    Whole (ofLoops q (readGroup ways g F))
-  | [], _, _, ne, _, _ => by rw [readGroup, ofLoops]; exact .many ne (.cell ..)
-  | t :: _, all, _, ne, _, _ => by
-    rw [readGroup]
-    exact firstRight_all (P := fun l => Whole (ofLoops _ l)) (fun w => whole_loops ne _ (fun F => whole_body t (all t (by simp)) F) _ _) (.many ne (.cell ..))
-end
-private theorem whole_stored {p : List (Cell × Tree)} (h : ∀ e ∈ p, Fine e.2) : Whole (ofStored (readStored ways p)) := by
-  have store (N : Stored) (h : Whole (ofBody N.body)) : Whole (ofStored N) :=
-    .many one_ne_zero (.apply (by simpa using ⟨.cell .., h⟩))
-  refine store _ (firstRight_all (P := fun N : Stored => Whole (ofBody N.body)) (fun w => ?_) (by exact .cell ..))
-  refine whole_body ways _ ?_ _
-  cases p with
-  | nil => exact .apply (by rintro q c h; cases h; simp) (by simp)
-  | cons e p => exact h e (by simp)
-end
-
-/-- **One table is written to one body,** whatever the fingerprint is, and the walk finds the two alike with every name as it is. It needs no
-law here. -/
-theorem written_once {K L : Kernel} (h : NormalForm.table K = NormalForm.table L) (mark : List Tree → ℤ) (ways : List Way) {near : Node → Node → Bool}
-    (yes : ∀ g r s t, Alike g r s t → near s t) :
-    let body (K : Kernel) := body mark ways (NormalForm.table K)
-    body K = body L ∧ ∃ m : Walk.Names, (m, 1) ∈ walk near (nestsOf (body K)) (nestsOf (body L)) [] ∧ m.Of id := by
-  intro body
-  have same : body K = body L := by simp only [body, h]
-  rw [← same]
-  refine ⟨rfl, walk_complete Function.injective_id (yes id) (alike_self (.apply ?_)) [] (by simp [Names.Of])⟩
-  have fine : ∀ e ∈ NormalForm.table K, Spelled e.2 := fun e he => by
-    obtain ⟨e', -, rfl⟩ := List.mem_map.1 ((Terms.sortBy_perm _ _).mem_iff.1 he); exact (spell_spelled _).2
-  have part {T : Cells} (h : ∀ e ∈ T, Fine e.2) : ∀ N ∈ (parts T).map (readStored ways), Whole (ofStored N) := by
-    simp only [List.forall_mem_map]
-    intro p hp
-    obtain ⟨c, -, rfl⟩ := List.mem_map.1 hp
-    exact whole_stored ways fun e he => h e (List.mem_filter.1 he).1
-  rw [List.forall_mem_map]
-  intro N hN
-  simp only [body, Repeats.body] at hN
-  split_ifs at hN
-  · rcases List.mem_append.1 hN with hN | hN
-    · obtain ⟨T, hT, hN⟩ := List.mem_flatMap.1 hN
-      refine part (fun e he => ?_) N hN
-      obtain ⟨k, -, rfl⟩ := List.mem_map.1 hT
-      obtain ⟨t, ht, rfl⟩ := List.mem_map.1 he
-      exact (fine_put _ _ (fine_spelled _ (distinct_spelled fine _ (List.mem_filter.1 (List.mem_filter.1 ht).1).1))).2
-    · exact part (List.forall_mem_map.2 fun e he => (fine_put _ _ (fine_spelled _ (fine e he))).1) N hN
-  · exact part (fun e he => fine_spelled _ (fine e he)) N (by simpa using hN)
-
-/-- **The order of a set, and the names.** Members that fingerprint and text together tell apart have one order, whatever order they came
-in. A kernel `x` and the same one renamed, `g • x`, are each written after a renaming with the least writing. Then they are one text,
-whichever of the least ones is taken. `text` is all that is written from the table: names, the order of each set, and the tree, as long as
-the tree is a function of the table. `sign` is the fingerprint, with a writing of the table behind it where two could collide. -/
-theorem one_text : (∀ {α : Type} {mark : α → ℤ} {code : α → List ℤ} {l m : List α}, l.Perm m →
-      (∀ a ∈ l, ∀ b ∈ l, mark a = mark b → code a = code b → a = b) → ordered mark code l = ordered mark code m) ∧
-    ∀ {G X W T : Type} [Group G] [Fintype G] [MulAction G X] [LinearOrder W] {sign : X → W} (_ : sign.Injective)
-      {search : X → Finset G} (_ : ReadsNoName search) (text : X → T) {x : X} {g a b : G},
-      sign (a • x) = leastWriting sign search x → sign (b • g • x) = leastWriting sign search (g • x) → text (a • x) = text (b • g • x) :=
-  ⟨fun p inj => Terms.sortBy_unique ((Terms.sortBy_perm _ _).trans p.symm) (Terms.sortBy_sorted _ _) fun a ha b hb e =>
-      inj a ha b hb (List.cons.inj e).1 (List.cons.inj e).2,
-    fun {G X W _ _ _ _ _ sign} inj {_} names text {x g _ _} ha hb => congrArg text (inj (WithTop.coe_injective
-      (ha.trans ((((NormalForm.key_right G X W sign inj).2 _ names x (g • x)).2 ⟨g, rfl⟩).trans hb.symm))))⟩
+/-- **A body is found the same as itself,** with every name as it is, whatever guides the walk. It needs no law. The walk says no
+where an operand has the multiple zero, so there is none in it. -/
+theorem found_itself {s : Node} (h : Whole s) {near : Node → Node → Bool} (yes : ∀ r s t, Alike id r s t → near s t) :
+    ∃ m : Walk.Names, (m, 1) ∈ walk near s s [] ∧ m.Of id :=
+  walk_complete Function.injective_id yes (alike_self h) [] (by simp [Names.Of])
 
 /-! ### The walk confirms, and gives the arguments -/
 

@@ -1,5 +1,5 @@
 import NormalForm.AxisTies
-import NormalForm.Examples.Fewest
+import NormalForm.Examples.Axes
 import NormalForm.Forced
 
 /-! # Which loop trees are forced, on small kernels and on one decoder layer -/
@@ -69,18 +69,12 @@ def forced (buffers : String) (nests : List Stored) : List String × ℕ × List
 #guard (forced "X S T U" [("S", "i", "", [("X", "i")]), ("T", "i", "", [("X", "i"), ("S", "-")]), ("U", "i", "", [("X", "i")])]).2.2 =
   ["S U on X0", "T U on X0"] ∧ (forced "X Y A B C D" [("A", "", "i", [("X", "i")]), ("C", "", "j", [("Y", "j")]),
     ("B", "i", "", [("X", "i"), ("C", "")]), ("D", "j", "", [("Y", "j"), ("A", "")])]).2.2 = ["no order in 0 loops"]
--- `p: {A, B}`, `q: {B, C}`: two trees of 3 loops, and to rename `A` to `C` and `p` to `q` takes one to the other.
+-- `p: {A, B}`, `q: {B, C}`: neither holds the other, and to rename `A` to `C` and `p` to `q` takes one to the other.
 #guard let nests := [("A", "p", "", [("X", "p-")]), ("B", "pq", "", [("X", "pq")]), ("C", "q", "", [("X", "-q")])]
-  (forced "X A B C" nests).2.2 = ["B: p q"] ∧ picked "X A B C" nests = (3, 3, 2, ["p", "pq", "q"])
--- **An overlap that the count decides:** `q` and `r` outside have 4 loops, and `p` outside 5. The two trees found have `q` and `r` swapped.
-#guard let nests := [("P", "p", "", [("X", "p--")]), ("Q", "pqr", "", [("X", "pqr")]), ("R", "qr", "", [("X", "-qr")])]
-  (forced "X P Q R" nests).2.2 = ["Q: p q", "Q: p r"] ∧ picked "X P Q R" nests = (4, 4, 2, ["p", "qrp", "qr"])
--- **Range alone.** `i` and `j` are of 256, `m` and `n` of 512. The search puts the tied `a` inside, to share both with `C`: 4 loops for 5.
-#guard let nests := [("A", "aim", "", [("X", "aim")]), ("B", "a", "", [("X", "a--")]), ("C", "jn", "", [])]
-  forced "X A B C" nests = (["aim", "a", "jn"], 5, []) ∧ picked "X A B C" nests = (4, 6, 2, ["ima", "a", "jn"])
--- `B` waits for a total and `C` for nothing. The forced tree has them in one loop, as the pick over all orders. The level rule has not.
+  (forced "X A B C" nests).2.2 = ["B: p q"]
+-- `B` waits for a total and `C` for nothing. The forced tree has them in one loop. The level rule has not.
 #guard let nests := [("T", "", "a", [("Z", "a")]), ("B", "h", "", [("X", "h"), ("T", "")]), ("C", "h", "", [("X", "h")])]
-  forced "Z X T B C" nests = (["a", "h", "h"], 2, []) ∧ (picked "Z X T B C" nests).1 = 3 ∧ (overAll "Z X T B C" nests).1 = 2
+  forced "Z X T B C" nests = (["a", "h", "h"], 2, [])
 -- **One group, and the order is not free:** `T[i, j]` loads `S[i - 1, 3 - j]`. With `i` outside both loops are shared, with `j` none.
 #guard Gives [("S", ["i", "j"], []), ("T", ["i", "j"], [("S", [.lt, .lt]), ("S", [.lt, .gt])])] [("S", [0, 0, 0]), ("T", [0, 0, 0])] ∧
   Gives [("S", ["j", "i"], []), ("T", ["j", "i"], [("S", [.lt, .lt]), ("S", [.gt, .lt])])] [("S", [0, 0, 0]), ("T", [1, 0, 0])]

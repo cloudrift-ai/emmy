@@ -1,10 +1,10 @@
 import Mathlib.SetTheory.Cardinal.NatCard
-import NormalForm.FewestOverAll
+import NormalForm.Fewest
 
 /-!
 # Where the loop tree of a kernel is forced
 
-`FewestOverAll` searches for a loop tree and breaks ties. Here nothing is searched. For each axis take the nests that
+Nothing is searched here. For each axis take the nests that
 run over it. That set is part of the meaning (`AxisTies`). Where two such sets that meet are always one inside the other, the
 tree is forced: the axis with more nests stands outside. Where they are not, nothing in the sets picks a tree.
 
@@ -118,13 +118,6 @@ def forced_tree : Prop :=
   ∀ (α ν : Type) [LinearOrder α] [WellFoundedLT α] [Finite ν] (K : OnAxes α ν) (may : α → ν → ν → Prop), K.Divides may → K.Nested may →
     ∃! order, Orders K.loops order ∧ (∀ a, (order a).Pairwise (Before may a)) ∧ (K.loads = [] → ∃ place, K.InOrder may order place) ∧
       ∀ place, K.InOrder may order place → (K.sets id).IsLegal (order, place) ∧ Whole may (order, place)
-
-/-- **Against the search.** Let no two axes have the same range. If every group can run in one loop, the pick over all legal
-orders has them so. -/
-def forced_pick : Prop :=
-  ∀ (α ρ ν : Type) [LinearOrder α] [LinearOrder ν] [Finite ν] (K : OnAxes α ν) (may : α → ν → ν → Prop) (range : α → ρ),
-    range.Injective → K.Divides may → K.Sound may →
-      (∃ u, (K.sets range).IsLegal u ∧ Whole may u) → ∀ t, (K.sets range).Best t → Whole may t
 
 end Statement
 
@@ -301,21 +294,5 @@ theorem forced_tree : Statement.forced_tree := fun α ν _ _ _ K may div nested 
     exact (h d).1.2 y x ⟨(tog d _ _).1 t, l, hl, r, w, s, bar.imp_right fun no h => no (loop h)⟩
   refine funext fun a => List.Perm.eq_of_pairwise (le := Before may a) (fun x y _ _ h h' => ?_) (h.2.1 a) (sorted a) (h.1.perm ho a)
   rcases h with h | h <;> rcases h' with h' | h'; exacts [(h.asymm h').elim, (h.ne h'.1.symm).elim, (h'.ne h.1.symm).elim, (h.2.asymm h'.2).elim]
-
-theorem forced_pick : Statement.forced_pick := fun α ρ ν _ _ _ K may range inj div sound => by
-  have legal t : (K.sets range).IsLegal t ↔ (K.sets id).IsLegal t := by
-    have tog p : ((K.sets range).written t.1).Together p = ((K.sets id).written t.1).Together p :=
-      funext₃ fun _ _ _ => propext ((together inj).trans (together Function.injective_id).symm)
-    refine and_congr_right' (((legal_exactly _ _ _ _).trans ?_).trans (legal_exactly _ _ _ _).symm); rw [tog]; rfl
-  have size t : (K.sets range).size t = (K.sets id).tiedSize t := by
-    rw [LoopSets.size, LoopSets.tiedSize, ← places_map (inj.prodMap (g := (id : ℕ → ℕ)) Function.injective_id)]
-    exact congrArg (places · |>.ncard) (funext fun a => List.ext_getElem? fun i => by
-      simp [Nests.path, LoopSets.written, sets, List.getElem?_mapIdx, Function.comp_def])
-  have least {t u} (ht : (K.sets range).IsLegal t) (hu : (K.sets range).IsLegal u ∧ Whole may u)
-      (le : (K.sets range).size t ≤ (K.sets range).size u) : Whole may t := by
-    have ht' := groups_least α ν K may div sound t ((legal t).1 ht); rw [size, size] at le
-    exact ht'.2.1 (ht'.1.antisymm (((groups_least α ν K may div sound u ((legal u).1 hu.1)).2.2 hu.2) ▸ le))
-  have fst {β γ} [Preorder β] [Preorder γ] {x y : β ×ₗ γ} (h : x ≤ y) := Prod.Lex.monotone_fst _ _ h
-  exact fun ⟨u, hu⟩ t ht => least ht.1 hu (fst (fst (fst (ht.2 u hu.1))))
 
 end NormalForm

@@ -45,16 +45,6 @@ def asWritten (rolled : Bool) : Node := .apply .sum 0 <| if rolled then
   else (List.range 8).map fun k => .many 1 .here (.cell 0 (.place 0 [{ sum := (k : ℤ) }]))
 -- One table, and as they are written the walk refuses the pair.
 #guard NormalForm.table (mean true) = NormalForm.table (mean false) ∧ matchings every (asWritten true) (asWritten false) = []
-/-- The copies among operands that load `A[i]` for the `i` of `l`: where they start, the stride, and how many. -/
-def walks (l : List ℤ) : List (ℤ × ℤ × ℕ) := l.flatMap fun a => (l.filter (a < ·)).map fun b =>
-  (a, b - a, ((List.range (l.length + 1)).takeWhile fun k : ℕ => a + k * (b - a) ∈ l).length)
-def pickedOf (l : List ℤ) : Option (ℤ × ℤ × ℕ) := pick (fun _ => 0) (·.2.2) (fun r => [r.1, r.2.1]) (walks l)
--- **The smallest step:** one loop of eight, and not of four, in whatever order the operands stand.
-#guard pickedOf [3, 1, 0, 2, 7, 5, 6, 4] = some (0, 1, 8) ∧ (0, 2, 4) ∈ walks [0, 1, 2, 3, 4, 5, 6, 7]
--- **Two loops that overlap:** `A[0], A[1], A[2]`, or `A[0], A[2], A[4]`. Both have three copies from 0, and the smaller stride is taken.
-#guard pickedOf [0, 1, 2, 4] = some (0, 1, 3) ∧ (0, 2, 3) ∈ walks [0, 1, 2, 4]
--- **The smallest start is not put first here.** Beside a copy at 0 the eight from 2 to 9 would be two loops over every second one.
-#guard pickedOf [0, 2, 3, 4, 5, 6, 7, 8, 9] = some (2, 1, 8) ∧ (0, 2, 5) ∈ walks [0, 2, 3, 4, 5, 6, 7, 8, 9]
 
 /-! ### Copies in a chain -/
 
@@ -149,36 +139,6 @@ def prefixes (n : ℕ) (op : Expr Name → Expr Name → Expr Name) (start : ℚ
 -- **Two at a time** give every second value of the same chain.
 #guard (told (roll (several 2 (fun _ _ => expRoll) 0 2 []) 2)).map (·.2) =
   ((told (roll expRoll 4)).filter fun e => (e.1.place.headD 0) % 2 = 0).map (·.2)
-
-/-- The chains among calls, the innermost first. Each call has a function and the index that it loads. A chain is where it starts, how long
-its step is, and how many steps it has. -/
-def runs (w : List (Char × ℤ)) : List (ℕ × ℕ × ℕ) := (List.range w.length).flatMap fun i => (List.range w.length).filterMap fun p =>
-  let block k := (w.drop (i + k * (p + 1))).take (p + 1)
-  let trip (k : ℕ) := List.zipWith (fun (a b : Char × ℤ) => (a.1, a.2 + (k : ℤ) * (b.2 - a.2))) (block 0) (block 1)
-  let n := ((List.range w.length).takeWhile fun k => block k = trip k ∧ (block k).length = p + 1).length
-  if 2 ≤ n then some (i, p + 1, n) else none
-/-- The whole chain rolled from the seed forward: the length of each step, and how many there are. A call alone is one step. -/
-def cut : ℕ → List (Char × ℤ) → List (ℕ × ℕ)
-  | 0, _ => []
-  | fuel + 1, w => match pick (·.1) (·.2.2) (fun r => [r.1, r.2.1]) (runs w) with
-    | some (i, p, n) => List.replicate i (1, 1) ++ (p, n) :: cut fuel (w.drop (i + p * n))
-    | none => List.replicate w.length (1, 1)
-def cutWord (w : String) : List (ℕ × ℕ) := cut w.length (w.toList.map (·, 0))
-def cutLoads (l : List ℤ) : List (ℕ × ℕ) := cut l.length (l.map ('f', ·))
--- **One at a time** is picked over two and four, and the seed settles `g (f g)^3`.
-#guard cutWord "aaaaaaaa" = [(1, 8)] ∧ (0, 2, 4) ∈ runs ("aaaaaaaa".toList.map (·, 0)) ∧ cutWord "gfgfgfg" = [(2, 3), (1, 1)]
--- **From the seed forward:** `(a b)^3 b^4` is three steps `a b` and four `b`, though five `b` stand there. It is not always the
--- fewest pieces: `b^4 (b a)^3` gives five `b`, two steps `a b`, and an `a`.
-#guard cutWord "abababbbbb" = [(2, 3), (1, 4)] ∧ (5, 1, 5) ∈ runs ("abababbbbb".toList.map (·, 0))
-#guard cutWord "bbbbbababa" = [(1, 5), (2, 2), (1, 1)]
--- **A longer step can have the smaller seed.** Then the chain of single steps is inside it.
-#guard cutWord "baaabaaa" = [(4, 2)]
--- **At a tie the shorter step:** from its first call `a a b a a b` has two steps `a`, and two steps `a a b`.
-#guard [(0, 1, 2), (0, 3, 2)].all (· ∈ runs ("aabaab".toList.map (·, 0))) ∧ (cutWord "aabaab").head? = some (1, 2)
--- **Two calls that differ only in whole numbers always have a stride.** So a call ahead of eight takes the first of them with it.
-#guard cutLoads [0, 1, 2, 3, 4, 5, 6, 7] = [(1, 8)] ∧ cutLoads [5, 0, 1, 2, 3, 4, 5, 6, 7] = [(1, 2), (1, 7)]
--- So does one ahead of eight that are equal: loops of 3 trips, and then 4 each time.
-#guard cutLoads [3, 4, 4, 4, 4, 4, 4, 4, 4] = [(1, 2), (1, 7)]
 
 /-! ### A few steps -/
 

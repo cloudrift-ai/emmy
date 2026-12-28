@@ -71,14 +71,6 @@ def axes_ordered : Prop :=
     IsStrictTotalOrder α (Outside (Covers loops)) ∧
     ∀ x y, Covers loops x y → (Covers loops y x → x < y) → Outside (Covers loops) x y
 
-/-- **No pair of nests is tried.** The order reads which loop covers which, and nothing else of the nests. So it is the same
-in whichever order they are given, and however often. -/
-def axes_read_once : Prop :=
-  ∀ (α ν μ : Type) [LinearOrder α] (loops : ν → Finset α),
-    (∀ again : μ → Finset α, (∀ x y, Covers loops x y ↔ Covers again x y) →
-      Outside (Covers loops) = Outside (Covers again)) ∧
-    ∀ given : μ → ν, given.Surjective → Outside (Covers (loops ∘ given)) = Outside (Covers loops)
-
 /-- **When nothing is lost.** Every nest has one list of its loops in this order. Two nests that are chains share all loops
 they have in common. And where some way to write the nests, each in an order of its own, does that for every two nests, every
 nest is a chain. So the rule shares all there is to share whenever any way does. -/
@@ -129,12 +121,6 @@ theorem axes_ordered : Statement.axes_ordered := fun α _ _ _ loops =>
   ⟨@instIsStrictTotalOrderLt α (byKey loops), fun _ _ => outside_of_covers⟩
 
 end Order
-
-theorem axes_read_once : Statement.axes_read_once := fun α _ μ _ loops => by
-  have same (again : μ → Finset α) (h : ∀ x y, Covers loops x y ↔ Covers again x y) :
-      Outside (Covers loops) = Outside (Covers again) := by
-    rw [show Covers loops = Covers again from funext₂ fun x y => propext (h x y)]
-  exact ⟨same, fun given onto => (same _ fun x y => onto.forall).symm⟩
 
 /-- Where the loops in common stand outside all others of both nests, they are a run of both. -/
 theorem run_of_first [LinearOrder α] {s t : Finset α} {l : List α} (hl : l.Pairwise (· < ·)) (mem : ∀ x, x ∈ l ↔ x ∈ s)
