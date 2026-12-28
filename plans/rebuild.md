@@ -288,6 +288,12 @@ From the proofs session, 2026-12-27, each as his words to it. None is built to.
   that can write the kernel, one with the fewest loops; among those, the fewest if only tied loops were shared;
   among those, the least order by the places of the loops (#1779). No budget and no fallback. The search reads
   nothing of the text. To count when it runs: the states and the time for each golden kernel, and the worst ones.
+  **Widened after: "Yes, fewest over all. Fewest loops over every legal order; as early as possible only breaks
+  ties".** So a nest may stand later than its earliest level where that saves a loop. Three layers: every load
+  stands behind the store of its cell; then the search over every order of the nests that keeps that, and of the
+  loops in each nest, for the fewest loops, then the fewest with only tied loops shared, then each nest as early as
+  its loads allow, then the least order by place; inside one level the statements are a set, and how they are
+  ordered there is proposed and not decided. How often this differs from the old pick has not been counted.
 - **The mark of a window,** from the plan session's reading of the code: it goes into the hash of the reduction its
   loop folds, as the flag `partition` and the extent of the parent axis, and nothing else. All 219 marked loops of
   the two goldens are loops of a reduction with no store inside.
