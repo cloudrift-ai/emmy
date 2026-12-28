@@ -362,9 +362,10 @@ Three rules were ruled out:
 
 ## Decisions
 
-What the form is, where more than one answer would be consistent. All but the last two are the owner's, in their words
-where they are quoted. The last two were picked under the owner's instruction "Pick simplest decisions that lead to the
-most of the cleanup", and the owner may overrule them.
+What the form is, where more than one answer would be consistent. All but the last four are the owner's, in their words
+where they are quoted. Those four were picked for the owner, who may overrule them: two under the instruction "Pick
+simplest decisions that lead to the most of the cleanup", and two under a later one, "Pick your decision, anything else
+to decide?".
 
 - **Digits come first.** "Keep the rule; quotients and remainders of a box come from the box lemma." A quotient and a
   remainder that are the digits of a box are read as the coordinates of that box, before any other form is looked for.
@@ -399,8 +400,16 @@ most of the cleanup", and the owner may overrule them.
   sum is a sum of its own for each cell, unless a reader finds the step again, as that of states does.
 - **Named sizes: guess at large sizes, check at every size** *(under the instruction)*. No least size is part of a form.
   The cost: a shape that is one description only from some size on has only the long form.
+- **Outputs are renamed by role too** *(under the later instruction)*. One rule for every buffer: an identity reads the
+  name of none. So `P = exp(A), Q = sin(B)` and `Q = exp(A), P = sin(B)` are one kernel. The cost: the caller has to
+  pass the outputs by role, as it does the inputs.
+- **The order of the loops breaks its ties by the least writing** *(under the later instruction)*. The rule of the axes
+  stays, and reads the number of a buffer where its nests do not decide. So number the buffers by their labels first.
+  Where labels are equal, try each numbering, order the axes under it, and keep the least writing. The cost: as many
+  numberings to try as the ties allow. The labels must come from a reading that uses no names and no order of the axes.
+  This is not proved for the axes yet.
 
-[`THEORY.md`](NormalForm/Core/THEORY.md) says more on the last two.
+[`THEORY.md`](NormalForm/Core/THEORY.md) says more on the two under the first instruction.
 
 ## An integer read from loops
 
@@ -738,6 +747,7 @@ this failing gives a kernel two identities. The other gives two kernels one, whi
 
 The key is that of the form it is given. A step ahead of it that reads a name, such as the least coordinate of an axis,
 can give two forms to one kernel. Such a step has to be taken again for each renaming, with the writing at its end.
+"Decisions" says how, for the order of the axes.
 
 ## The decision procedure
 
