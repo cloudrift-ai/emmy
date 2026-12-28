@@ -468,7 +468,7 @@ pub(crate) fn unread_dropped(body: &Body) -> Body {
 }
 
 /// `stmt` with each name it reads that `by` holds replaced by what `by` gives. A name it binds stays.
-fn reading_by(stmt: &Arc<Statement>, by: &HashMap<Name, Name>) -> Arc<Statement> {
+pub(super) fn reading_by(stmt: &Arc<Statement>, by: &HashMap<Name, Name>) -> Arc<Statement> {
     if by.is_empty() {
         return stmt.clone();
     }

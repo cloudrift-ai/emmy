@@ -23,7 +23,7 @@ fn plain_value(sub: &Subroutine) -> bool {
     sub.seed.is_none() && sub.open.is_none()
 }
 
-/// Every name `body` holds, and those of the subroutines it reaches.
+/// Every name `body` holds.
 fn names_in(body: &Body, out: &mut HashSet<Name>) {
     out.extend(body.defined().iter().copied());
     out.extend(body.free().iter().copied());
@@ -34,6 +34,9 @@ struct Expansion {
     taken: HashSet<Name>,
     count: usize,
 }
+
+/// The values already written out where the walk stands: a subroutine at its arguments, and the name that holds it.
+type Written = HashMap<(usize, Vec<Expression>), Name>;
 
 impl Expansion {
     fn fresh(&mut self, name: Name) -> Name {
@@ -46,19 +49,32 @@ impl Expansion {
         }
     }
 
-    fn scope(&mut self, body: &Body) -> Result<Body> {
+    /// `body` with its calls expanded. A subroutine is written out once at each place it is called at: a second
+    /// call of it at the same arguments reads the value of the first, whose name `written` holds and `instead`
+    /// gives in place of the second call's. A layer reads one producer along many paths, and written out once a
+    /// path it would be longer than any budget holds. The statements of an expanded body wait in a list and are
+    /// taken in turn, so a chain of calls however long is no deeper than its loops.
+    fn scope(
+        &mut self,
+        body: &Body,
+        written: &Written,
+        instead: &HashMap<Name, Name>,
+    ) -> Result<Body> {
+        let (mut written, mut instead) = (written.clone(), instead.clone());
         let mut out = Vec::with_capacity(body.len());
-        for stmt in body.stmts() {
+        let mut waiting: Vec<Arc<Statement>> = body.stmts().iter().rev().cloned().collect();
+        while let Some(stmt) = waiting.pop() {
+            let stmt = super::once::reading_by(&stmt, &instead);
             let nested = stmt.nested();
             if !nested.is_empty() {
                 let mut bodies = Vec::with_capacity(nested.len());
                 for inner in &nested {
-                    bodies.push(self.scope(inner)?);
+                    bodies.push(self.scope(inner, &written, &instead)?);
                 }
-                out.push(with_bodies(stmt, bodies));
+                out.push(with_bodies(&stmt, bodies));
                 continue;
             }
-            let Statement::Call(call) = &**stmt else {
+            let Statement::Call(call) = &*stmt else {
                 out.push(stmt.clone());
                 continue;
             };
@@ -67,6 +83,12 @@ impl Expansion {
                 out.push(stmt.clone());
                 continue;
             }
+            let key = (Arc::as_ptr(sub) as usize, call.args.to_vec());
+            if let Some(held) = written.get(&key) {
+                instead.insert(call.name, *held);
+                continue;
+            }
+            written.insert(key, call.name);
             // The body of the subroutine under names of its own, its result under the call's name, at the
             // arguments of the call.
             let mut own: HashMap<Name, Name> = HashMap::new();
@@ -83,12 +105,9 @@ impl Expansion {
             let at: HashMap<Name, Expression> = (sub.params().into_iter())
                 .zip(call.args.iter().cloned())
                 .collect();
-            let placed: Vec<Arc<Statement>> = (sub.body.stmts().iter())
-                .map(|inner| Statement::substitute(&Statement::rename(inner, &own), &at))
-                .collect();
-            // What it calls in turn is expanded the same way.
-            let placed = self.scope(&Body::new(placed))?;
-            out.extend(placed.stmts().iter().cloned());
+            for inner in sub.body.stmts().iter().rev() {
+                waiting.push(Statement::substitute(&Statement::rename(inner, &own), &at));
+            }
         }
         Ok(body.rebuilt(out))
     }
@@ -97,14 +116,11 @@ impl Expansion {
 /// `body` with each call of a plain value expanded: the body of the subroutine in place of the call, at the call's
 /// arguments. A recurrence's call stays, since its steps are a loop.
 pub(super) fn expand_calls(body: &Body) -> Result<Body> {
+    // The names of an expanded body are all new but its result's, which is the call's: only the names the kernel
+    // has itself can meet them.
     let mut taken = HashSet::new();
     names_in(body, &mut taken);
-    body.map_reached(&mut |sub| {
-        names_in(&sub.body, &mut taken);
-        taken.insert(sub.name);
-        Ok::<_, crate::Error>(sub)
-    })?;
-    Expansion { taken, count: 0 }.scope(body)
+    Expansion { taken, count: 0 }.scope(body, &HashMap::new(), &HashMap::new())
 }
 
 /// `body` with every plain value computed where it is read, and its expressions simplified.
@@ -387,5 +403,25 @@ mod tests {
             body_text(&reductions_outlined(&body(stores)).unwrap()).unwrap(),
             stores
         );
+    }
+
+    /// A subroutine called twice at one place is written out once, and a chain of calls however long is expanded.
+    #[test]
+    fn a_call_at_the_same_place_is_written_out_once() {
+        let twice = "sub s(p in 0..4) -> v:\n  x = load X[p]\n  v = exp(x)\nfor i in 0..4:\n  a = call s[X](i)\n  b = call s[X](i)\n  c = call s[X](3 - i)\n  d = a + b\n  e = d + c\n  O[i] = e";
+        let out = body_text(&expand_calls(&body(twice)).unwrap()).unwrap();
+        assert_eq!(out.matches("load X").count(), 2, "{out}");
+        assert!(out.contains("d = a + a"), "{out}");
+        // Two thousand subroutines, each calling the one before.
+        let mut chain = String::from("sub s0(p in 0..4) -> v:\n  x = load X[p]\n  v = exp(x)\n");
+        for n in 1..2000 {
+            chain += &format!(
+                "sub s{n}(p in 0..4) -> v:\n  x = call s{}[X](p)\n  v = exp(x)\n",
+                n - 1
+            );
+        }
+        chain += "for i in 0..4:\n  y = call s1999[X](i)\n  O[i] = y";
+        let out = expand_calls(&body(&chain)).unwrap();
+        assert_eq!(out.stmts().len(), 1);
     }
 }
