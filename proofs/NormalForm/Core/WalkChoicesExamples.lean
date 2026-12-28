@@ -45,7 +45,7 @@ def tidy : Node → Node
       | [s] => s
       | l => if l.any (equal · 0) then 0 else .apply .product 0 l
     | op => .apply op c l
-def body (ts : List Ask) (s : Node) : Node := written equal tidy 9 ts (tidy s)
+def body (ts : List Ask) (s : Node) : Node := written equal id tidy 9 ts (tidy s)
 /-- The body of `s` is `e`. -/
 def writes (ts : List Ask) (s e : Node) : Bool := equal (body ts s) (tidy e)
 /-- One value in each of 12 runs, by its hash. -/

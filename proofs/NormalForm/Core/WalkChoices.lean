@@ -117,7 +117,7 @@ structure Ask where
   (whole : Bool) (is : Compare) (left right : Node)
 /-- The test with its two arms. -/
 def Ask.choose (t : Ask) (a b : Node) : Node := choice t.whole t.is t.left t.right a b
-variable (same : Node → Node → Bool)
+variable (same : Node → Node → Bool) (sort : List Node → List Node)
 
 /-- The operands that two collections share, as the first has them, and what is left of each. -/
 def common : List Node → List Node → List Node × List Node × List Node
@@ -129,8 +129,12 @@ def common : List Node → List Node → List Node × List Node × List Node
 def rest (op : Op) (c : ℚ) : List Node → Node
   | [x] => if c = 0 ∧ x.single then x else .apply op c [x]
   | l => .apply op c l
+/-- Two choices are one operation where their tests are one. -/
+def oneTest : Op → List Node → List Node → Bool
+  | .choose .., x :: y :: _, x' :: y' :: _ => same x x' && same y y' | .choose .., _, _ => false | _, _, _ => true
 /-- **Two arms written as one value,** from the outside in. An operation that both have is written once, and the step goes on in
-its operands. Of two collections the shared operands are written once, and it goes on in what is left. Else the choice stands. -/
+its operands. Of two collections the shared operands are written once, and it goes on in what is left. Else the choice stands.
+`sort` puts a set in its order. -/
 def join (t : Ask) : ℕ → Node → Node → Node
   | 0, a, b => t.choose a b
   | n + 1, a, b =>
@@ -142,9 +146,9 @@ def join (t : Ask) : ℕ → Node → Node → Node
       else if op = .sum ∨ op = .product ∨ op = .maximum then
         let k := common same l m; let e := if c = d then c else 0
         if (k.1 ≠ [] ∨ e ≠ 0) ∧ (op = .maximum → k.2.1.any (·.single) ∧ k.2.2.any (·.single)) then
-          .apply op e (k.1 ++ [join t n (rest op (c - e) k.2.1) (rest op (d - e) k.2.2)])
+          .apply op e (sort (k.1 ++ [join t n (rest op (c - e) k.2.1) (rest op (d - e) k.2.2)]))
         else stands
-      else if c = d ∧ l.length = m.length ∧ l.all (·.single) ∧ m.all (·.single) then .apply op c (List.zipWith (join t n) l m)
+      else if oneTest same op l m ∧ c = d ∧ l.length = m.length ∧ l.all (·.single) ∧ m.all (·.single) then .apply op c (List.zipWith (join t n) l m)
       else stands
     | _, _ => stands
 
@@ -163,7 +167,7 @@ def Ask.set (t : Ask) (v : Bool) : Node → Node
 settled arm: a sum in a sum is one sum, 0 times a value is 0, and a collection has its order. -/
 def written (tidy : Node → Node) (n : ℕ) : List Ask → Node → Node
   | [], s => s
-  | t :: ts, s => join same t n (written tidy n ts (tidy (t.set same true s))) (written tidy n ts (tidy (t.set same false s)))
+  | t :: ts, s => join same sort t n (written tidy n ts (tidy (t.set same true s))) (written tidy n ts (tidy (t.set same false s)))
 /-- The value in one row: every test settled. -/
 def settled (tidy : Node → Node) : List (Ask × Bool) → Node → Node
   | [], s => s
@@ -176,7 +180,7 @@ local notation "W" => val A ask trips
 /-- The answer to the test at a trip. -/
 def Ask.holds (t : Ask) (x : Point) : Bool := ask t.whole t.is (W t.left x) (W t.right x)
 
-variable {same} (here : ∀ x, trips .here x = [x]) (right : ∀ s t, same s t → Alike id 1 s t) (t : Ask) (x : Point)
+variable {same sort} (perm : ∀ l, (sort l).Perm l) (here : ∀ x, trips .here x = [x]) (right : ∀ s t, same s t → Alike id 1 s t) (t : Ask) (x : Point)
 include here
 include right in
 private theorem same_gives {s t : Node} (h : same s t) : (G s x).Perm (G t x) := by
@@ -184,7 +188,7 @@ private theorem same_gives {s t : Node} (h : same s t) : (G s x).Perm (G t x) :=
   simp only [one_smul, List.map_id'] at this; exact this
 
 omit here in
-private theorem common_says (P : Node → Node → Prop) (refl : ∀ s, P s s) (h : ∀ s t, same s t → P s t) : ∀ l m : List Node,
+theorem common_says (P : Node → Node → Prop) (refl : ∀ s, P s s) (h : ∀ s t, same s t → P s t) : ∀ l m : List Node,
     ((common same l m).1 ++ (common same l m).2.1).Perm l ∧
       ∃ m', m'.Perm m ∧ List.Forall₂ P ((common same l m).1 ++ (common same l m).2.2) m'
   | [], m => ⟨.refl _, m, .refl _, List.forall₂_same.2 fun s _ => refl s⟩
@@ -223,10 +227,10 @@ private theorem take_rest {op : Op} (free : op = .sum ∨ op = .product ∨ op =
     | nil => simp [joinAll]
     | cons a w => simp [joinAll, List.foldl_append, assoc]
 
-include right
+include right perm
 /-- **The step keeps the meaning,** in every model and with whatever answers: the written value is the arm that the test takes. -/
 theorem join_says : ∀ (n : ℕ) (a b : Node), a.single → b.single →
-    (join same t n a b).single ∧ W (join same t n a b) x = if t.holds A ask trips x then W a x else W b x := by
+    (join same sort t n a b).single ∧ W (join same sort t n a b) x = if t.holds A ask trips x then W a x else W b x := by
   have stands (a b : Node) : (t.choose a b).single ∧
       W (t.choose a b) x = if t.holds A ask trips x then W a x else W b x :=
     ⟨rfl, by simp only [val, Ask.choose, choice, gives, take, List.map_cons, List.map_nil, List.sum_singleton]; rfl⟩
@@ -257,7 +261,7 @@ theorem join_says : ∀ (n : ℕ) (a b : Node), a.single → b.single →
         split
         · next h =>
           refine ⟨rfl, ?_⟩
-          obtain ⟨one, m', perm, two⟩ := common_says (same := same) (fun s t => (G s x).Perm (G t x)) (fun _ => .refl _)
+          obtain ⟨one, m', back, two⟩ := common_says (same := same) (fun s t => (G s x).Perm (G t x)) (fun _ => .refl _)
             (fun s t e => same_gives A ask trips here right x e) l m
           generalize common same l m = k at *
           have sr (c l) : (rest op c l).single := by unfold rest; split <;> [split; skip] <;> simp_all [Node.single]
@@ -265,7 +269,7 @@ theorem join_says : ∀ (n : ℕ) (a b : Node), a.single → b.single →
           have flat (c l) : take A ask op c l = combine A op c l := by rcases free with rfl | rfl | rfl <;> rfl
           have move (c) {l m : List Node} (p : l.Perm m) : take A ask op c (l.map (G · x)) = take A ask op c (m.map (G · x)) := by
             rw [flat, flat]; exact combine_free A (by rcases free with rfl | rfl | rfl <;> rfl) c (p.map _)
-          rw [top, top, top, List.map_append, List.map_singleton, gives_one here _ s, arms, ← move c one, ← move d perm,
+          rw [top, top, top, move e (perm _), List.map_append, List.map_singleton, gives_one here _ s, arms, ← move c one, ← move d back,
             ← take_congr A ask op d (List.forall₂_map_left_iff.2 (List.forall₂_map_right_iff.2 two)),
             take_rest A ask trips here x free c _ _ _ fun o => (h.2 o).1, take_rest A ask trips here x free d _ _ _ fun o => (h.2 o).2]
           split <;> rfl
@@ -273,10 +277,10 @@ theorem join_says : ∀ (n : ℕ) (a b : Node), a.single → b.single →
       · split
         · next h =>
           refine ⟨rfl, ?_⟩
-          obtain ⟨rfl, len, one, two⟩ := h
+          obtain ⟨-, rfl, len, one, two⟩ := h
           rw [top, top, top]
           have (l m : List Node) (len : l.length = m.length) (one : l.all (·.single)) (two : m.all (·.single)) :
-              (List.zipWith (join same t n) l m).map (G · x) = if t.holds A ask trips x then l.map (G · x) else m.map (G · x) := by
+              (List.zipWith (join same sort t n) l m).map (G · x) = if t.holds A ask trips x then l.map (G · x) else m.map (G · x) := by
             induction l generalizing m with
             | nil => cases m <;> simp_all
             | cons a l more =>
@@ -290,14 +294,15 @@ theorem join_says : ∀ (n : ℕ) (a b : Node), a.single → b.single →
         · exact stands ..
     · exact stands ..
 
-omit here right in
-private theorem set_single (t : Ask) (v : Bool) : ∀ s : Node, (t.set same v s).single = s.single
+omit here right perm in
+theorem set_single (t : Ask) (v : Bool) : ∀ s : Node, (t.set same v s).single = s.single
   | .cell .. => by rw [Ask.set]
   | .many q r s => by rw [Ask.set]; split <;> simp [Node.single, set_single t v s]
   | .apply op c l => by
     rw [Ask.set]; dsimp only; generalize l.map (t.set same v ·) = l'; cases e : t.arm same v op l l' with
     | none => rfl
     | some u => unfold Ask.arm at e; split at e <;> [split at e; skip] <;> cases e; cases v <;> simp_all [Node.single]
+omit perm in
 private theorem set_says : ∀ s : Node, G (t.set same (t.holds A ask trips x) s) x = G s x
   | .cell b p => by rw [Ask.set]
   | .many q r s => by
@@ -324,25 +329,25 @@ private theorem set_says : ∀ s : Node, G (t.set same (t.holds A ask trips x) s
 
 /-- **What is written says what the value says,** in every model, at every trip and with whatever answers. `tidy` has to keep both. -/
 theorem written_says {tidy : Node → Node} (keeps : ∀ s, s.single → (tidy s).single ∧ W (tidy s) x = W s x) (n : ℕ) :
-    ∀ (ts : List Ask) (s : Node), s.single → (written same tidy n ts s).single ∧
-      W (written same tidy n ts s) x = W s x
+    ∀ (ts : List Ask) (s : Node), s.single → (written same sort tidy n ts s).single ∧
+      W (written same sort tidy n ts s) x = W s x
   | [], s, one => ⟨one, rfl⟩
   | t :: ts, s, one => by
     have k v := keeps (t.set same v s) ((set_single t v s).trans one)
     have ih v := written_says keeps n ts _ (k v).1
-    obtain ⟨one', e⟩ := join_says A ask trips here right t x n _ _ (ih true).1 (ih false).1
+    obtain ⟨one', e⟩ := join_says A ask trips perm here right t x n _ _ (ih true).1 (ih false).1
     refine ⟨one', e.trans ?_⟩
-    have arm (v) (h : t.holds A ask trips x = v) : W (written same tidy n ts (tidy (t.set same v s))) x = W s x := by
+    have arm (v) (h : t.holds A ask trips x = v) : W (written same sort tidy n ts (tidy (t.set same v s))) x = W s x := by
       rw [(ih v).2, (k v).2, val, ← h, set_says A ask trips here right t x s]; rfl
     split
     exacts [arm _ ‹_›, arm _ (Bool.eq_false_iff.2 ‹_›)]
 end
 
-variable {same} in
+variable {same sort} in
 /-- **One body.** Two values that are written alike in every row are written alike, wherever their choices stood. -/
 theorem one_written {tidy : Node → Node} {n : ℕ} : ∀ {ts : List Ask} {s u : Node},
     (∀ r : List (Ask × Bool), r.map (·.1) = ts → settled same tidy r s = settled same tidy r u) →
-    written same tidy n ts s = written same tidy n ts u
+    written same sort tidy n ts s = written same sort tidy n ts u
   | [], s, u, h => h [] rfl
   | t :: ts, s, u, h => by
     unfold written

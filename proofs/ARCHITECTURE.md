@@ -70,6 +70,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Does the walk compare two choices rightly? | `walk_choices`: a match is right in every run, whatever answers the tests | A choice is compared as it stands |
 | Does an operation written outside of a choice say the same? | `join_says`, and `written_says` for all tests of a value: yes, in every run | The laws done in a settled arm are right |
 | Is it one body, wherever the choices stood? | `one_written`: yes, where the two are written alike in every row | One list of tests, in one order, for both. A row that cannot be counts as a row |
+| Can that body be written without all rows? | `quick_right`: yes, by parts that the laws keep apart | "Kept apart" and "not read" are never a yes by mistake. A part that is not split still costs all its rows |
 | Is a description right at every named size? | `every_size`: it is right in every possible row | The same |
 | **Every form** | | |
 | Why does a thing have one form? | `Reader.one_form`; a longer list of guesses changes no form: `first_grows` | The reader sees the meaning alone |
@@ -556,6 +557,10 @@ anything else to decide?".
   choice; checked by the fingerprint". And on the walk: "Yes, log and count. The walk stays simple; refused pairs are
   logged and counted on the goldens first". So the walk compares a choice as it stands and is taught no law. "A choice,
   compared and written" has the proofs, and the pairs that go to the log.
+- **A limit on the tests of one value is open.** "Check the join first. The Lean session proves the one-test-at-a-time
+  join gives the same body; then no limit". It does not give the same body, so the "then" does not follow. A method that
+  splits a value first does give it, and takes one join for each test in the common case. Where a value can not be split,
+  the work still doubles with each test. "A choice, compared and written" has both, and the limit that is proposed.
 - **A set is written in the order of its fingerprints.** "By fingerprint. One rule for every set; the hash's constants
   are frozen as part of the body format". "The order of a set" shows that the labels of the key are not enough to settle
   a tie, and that the numbering behind the key is.
@@ -1589,9 +1594,12 @@ for one test and its two arms, from the outside in:
 
 1. *The arms are the same value:* that value, and the test is gone.
 2. *Both have one operation whose operands have an order,* as a quotient or a call: the operation once, and the step
-   again for each pair of operands. A choice on another test is such an operation too.
+   again for each pair of operands. Two choices are one operation only where their tests are one. The step once merged
+   the tests of two choices as well, and that made bodies that double with each test.
 3. *Both are a sum, a product or a maximum.* The operands that both have are written once, outside. All that is left of
-   the two is one more operand, and the step goes on in it. An equal constant of two sums goes out too. Nothing left is
+   the two is one more operand, and the step goes on in it. So what is left is not paired one by one: it is one choice
+   between two values. The pairs come from which operands are the same alone, and no text or place is read. The new set
+   is put in its order, the order of the fingerprints. An equal constant of two sums goes out too. Nothing left is
    0 in a sum and 1 in a product. In a maximum nothing left has no value, so there the choice stands.
 4. *Nothing in common, or two operations:* the choice stands around both. `t ? x + 1 : x` stays, since one arm is no
    sum.
@@ -1610,8 +1618,60 @@ Both spellings above are then the second one.
 - **It is one body** (`one_written`). If two values are the same text in every row, their bodies are the same text,
   wherever the choices stood. The text in a row has no test left. So this asks of the laws only what they do for a
   kernel with no test. If the texts of a row differ in the order of a sum, so may the bodies.
-- **It ends.** Each test of the list is settled once, and each join goes to smaller arms. The cost is `2 ^ k` rows for
-  `k` tests. A writer needs a limit, and leaves a value with more tests as it is.
+- **It ends.** Each test of the list is settled once, and each join goes to smaller arms. `k` tests are `2 ^ k` rows. The
+  next part is about writing the same body without listing them.
+
+**One test at a time gives other bodies.** The idea was to settle one test and join at once, and to go on with the next
+test in the joined value. That would take `k` joins. It is refuted. With the tests `t` and `u`, all rows write both of
+these as the second, and one test at a time leaves each as it stands, in either order of the tests:
+
+```text
+u ? (t ? a + b : a * b) : a + c        t ? a + (u ? b : c) : (u ? a * b : a + c)
+```
+
+Joining `t` alone finds a sum and a product, and stops. That `a` can go out of the choice on `u` is seen only in the row
+where `t` holds. So this method loses `one_written`. Of 1,600 small values on two tests, 28 come out as another body.
+
+**A test settled only in the smallest part that holds it** gives another body with one test already. `x + (t ? x : y)`
+is `t ? 2 * x : x + y` by all rows, and the part `t ? x : y` alone never meets the `x` beside it. The laws act between
+the parts. That is what the right method has to ask about.
+
+**The right method** (`quick`, `Core/WalkJoin`). For a value and the list of tests:
+
+1. *A test that the value does not read* is skipped.
+2. *An operation whose operands the laws keep apart in every row* is written once, and each operand is written on its
+   own, with all the tests. For a sum, a product or a maximum that means: no test is read by two operands, two operands
+   or more are left in every row, and no law acts between them. A multiple of a value is passed through the same way.
+3. *Else* one test is settled in this part, both ways, and the two are joined.
+
+It writes the body of all rows (`quick_right`), for every value and every list of tests. The proof asks that two texts
+are the same only if they are one, that a set has one order, and that the laws keep what is nothing and keep one operand
+one. It also asks that the answers "not read" and "kept apart" are never yes by mistake (`Apart`, `Passes`). A no by
+mistake costs time alone. The examples answer the two without a row, from what each operand can be once its outer tests
+are settled. That those answers are never yes by mistake is not proved. All 1,600 small values above come out right.
+
+**What it costs.** The joins of the parts add up. A part that is not split costs at most `2 ^ j - 1` joins, for the `j`
+tests it reads. That is argued and counted in the examples.
+
+| Value, with `k` tests | Joins | All rows |
+| --- | --- | --- |
+| Sum of `t_i ? a_i : b_i` | `k`: 10 for 10 tests, 40 for 40 | `2 ^ k - 1` |
+| Sum of `t_i ? x : b_i`, with one `x` that all read | `2 ^ k - 1` | `2 ^ k - 1` |
+
+So there is no bound without `2 ^ k` for every value. In the second row two true tests give `2 * x`, so the operands are
+not apart, and this body is still small: 56 operations for 7 tests. It is the work that grows there. The operands of a
+sum with an arm `0`, `t_i ? a_i : 0`, are apart as soon as two operands beside them are never `0`.
+
+**A body can be large as well.** Let `m` tests say which one of `2 ^ m` other tests is read. It is spelled with
+`2 ^ (m + 1)` operations. With the `m` tests first in the order the body is as small. With them last it has 2, 6, 30 and
+384 operations for `m` from 0 to 3. The order comes from fingerprints, so either can happen. That a fixed order can be
+bad for some value is known for ordered decision diagrams.
+
+**So a limit is still needed, and only for one part that is not split.** Such a part with more tests than the limit keeps
+its choices as they are written, and goes to the log. The rest of the value is written as before. The part is then
+written from its spelling, so two spellings of it can stay two bodies, and never a wrong one. A rule without a number,
+keep what is written where the joined body is larger, bounds the body and not the work: the joined body has to be made
+first.
 
 **What is one body so:** a choice inside or outside of an operation, two tests that do not read each other in either
 nesting, a choice with equal arms, a test under itself, and `m * x` with `m` a comparison as a value against
@@ -2241,7 +2301,8 @@ out is in "What a yes covers".
 
 **In a choice that is compared or written.** A reader from a kernel with tests to a graph. That the laws done in a
 settled arm give one text: `written` takes them as a step from outside. That the tests of a value and their order are
-one for two spellings. Which rows are possible, which the step does not ask. A choice in a loop whose test does not
+one for two spellings. That the check for operands kept apart, as the examples do it, is never a yes by mistake: it is
+run on small values. The number of joins, which is counted and argued. Which rows are possible, which the step does not ask. A choice in a loop whose test does not
 read the loop. The rule is stated for the text and the one in `Core/Tokens` for the table: that the two write the same
 is not proved.
 
@@ -2394,6 +2455,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/Writing` | One writing for a range | The same file |
 | `Core/Walk`, `Core/WalkExamples` | Two kernels compared by a walk that matches names, and a table of kernels | `Core/Walk` |
 | `Core/WalkChoices`, `Core/WalkChoicesExamples` | A choice on a loaded value: compared by the walk, and an operation written outside of it | `Core/WalkChoices` |
+| `Core/WalkJoin`, `Core/WalkJoinExamples` | The body of all rows written by parts, the methods that fail, and how large a body gets | `Core/WalkChoices` |
 | `Core/Repeats`, `Core/RepeatsExamples` | Repeated work found by a hash, and the body written from the table | `Core/Repeats` |
 
 `Examples` holds one file for each topic. They show the definitions at work and run in every build. `Rebuild` computes

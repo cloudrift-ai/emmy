@@ -50,6 +50,8 @@ import NormalForm.Core.Walk
 import NormalForm.Core.WalkChoices
 import NormalForm.Core.WalkChoicesExamples
 import NormalForm.Core.WalkExamples
+import NormalForm.Core.WalkJoin
+import NormalForm.Core.WalkJoinExamples
 import NormalForm.Core.Writing
 import NormalForm.Cover
 import NormalForm.Difference

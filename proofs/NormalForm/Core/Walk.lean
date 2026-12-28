@@ -294,7 +294,7 @@ theorem picks_perm : ∀ {l : List Node} {p}, p ∈ picks l → (p.1 :: p.2).Per
     rcases List.mem_cons.1 h with rfl | h; · rfl
     obtain ⟨q, hq, rfl⟩ := List.mem_map.1 h
     exact (List.Perm.swap ..).trans ((picks_perm hq).cons t)
-private theorem picks_finds {t : Node} : ∀ {l l' : List Node}, (t :: l).Perm l' → ∃ rest, (t, rest) ∈ picks l' ∧ l.Perm rest := fun {l l'} h => by
+theorem picks_finds {t : Node} : ∀ {l l' : List Node}, (t :: l).Perm l' → ∃ rest, (t, rest) ∈ picks l' ∧ l.Perm rest := fun {l l'} h => by
   obtain ⟨a, b, rfl⟩ := List.append_of_mem (h.mem_iff.1 List.mem_cons_self)
   refine ⟨a ++ b, ?_, (h.trans List.perm_middle).cons_inv⟩
   clear h; induction a <;> simp_all [picks]
