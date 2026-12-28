@@ -531,7 +531,59 @@ are red where they were not are of the causes above (a stale case, one form, a s
 reach or cut off by time.
 
 **With the roll's first slice a whole run has 1,243 red,** and 33 of them run past their time. One test is red
-that was not, a spelling of a convolution that is not one kernel with the others, of the family already red.
+that was not: a spelling of a convolution that is not one kernel with the others. Its sibling spellings were red
+before the roll for the same cause, the writer's one form for the loops and the names of a kernel, and it is not
+of the roll's doing; the run before cut it off by time.
+
+**The roll for the traced loops is built and kept on a side branch,** `prototype/roll-steps`, one commit on top
+of this branch. Decided by the proofs session as its own ("of your four choices, finish the roll"). A state of a
+chain is found by what a step reaches: the nearest subroutine of its parameters through which alone the step and
+what stands between the two reach anything older. A link is the state written with what stands between expanded.
+Every whole number on a coordinate is a hole (an index, an argument, a test, a range, the extent of a loop), with
+a start and a stride of its own; an extent that moves is a range inside the widest extent. On the traced row loop
+that did not end: one recurrence of five steps, written out in four hundredths of a second, and the written body
+has the fingerprint of the body as it came.
+
+**Why it is not on this branch:** a whole run with it has 1,246 red where 1,243 were. 26 run past their time
+where 33 did and ten tests of the roll pass, but thirteen tests are red that were not:
+
+- Two hold that a chain of one function taken four times, `tanh(tanh(tanh(tanh(x))))`, "derives no state" and
+  fuses with no recurrence. The roll as the note states it makes it a recurrence of three steps. Whether a chain
+  each link of which reads the one before at its own cell alone is a state is a decision the note does not hold.
+- Seven run past their time that did not: the chunk loop of the gated delta rule and its kin. One was looked at:
+  it stops in fusion where the joined region is written out, as the old slow tests did, and on the pull request's
+  branch it ended. So the likely cause is the roll's own search: to compare two candidate steps it writes out what
+  stands between a subroutine and the nearest state of its parameters, and where that state is far, this is as
+  long as writing the kernel out. Not confirmed by a profile.
+- Four pick the one kernel of a kind and find none, of the family already red.
+
+**Answered by the owner, relayed by the proofs session (2026-12-28):** is a chain each link of which reads the
+one before only at its own cell a recurrence? His words as relayed: "Roll every chain, one rule with no corner". It
+was said in the proofs session's window and not in this one, so it stands here as relayed. What follows:
+
+- Every chain of copies is one recurrence. Nothing is asked of whether something moves, or of where a link reads
+  the one before. `tanh(tanh(tanh(tanh(x))))` is a recurrence of three steps on the seed `tanh(x)`.
+- The test "a chain that derives no state fuses without carried state" held a requirement that changed. It is
+  rewritten to the new form, the same two kernels held to the recurrence; not deleted and not marked.
+- Two links are a chain, so an op applied twice in a row is a loop of two trips. The count is owed: rolls of two
+  trips over the suite and over the goldens' kernels, and which ops they are.
+- Unchanged: seed first; a first or last copy that differs stays outside; the pick's order; a loop of one trip
+  written as that trip, with its three limits.
+- For lowering, to watch and report and not to mend by a rule in the form: a short recurrence at one cell where a
+  pointwise expression stood. Where the Tile lift or a schedule handles it worse, that is a finding with the kernel
+  and the number.
+- The roll comes to this branch when a whole run with it is no worse than with the first slice.
+
+**Not built of the roll: its search by fingerprint.** The proofs session's fix for the seven, argued from #1790: the
+search should ask a fingerprint first. Take the fingerprint of each subroutine once, as a small kernel with its
+parameters labelled by where they stand. Two subroutines can be states of one chain only where those are equal, so the
+candidates are the groups of equal fingerprints, found with nothing written out; what stands between two states is
+written out only for a pair a group proposes, once a pair, and the text then decides as now. The profile that confirms
+the cause is still owed.
+
+**Not built of the roll besides:** the ends (the first copies of the row loop stay outside, their number having left
+their text); the first link where it loads the seed's buffer; the kernel's own nest as the last link; operands of one
+sum; and the counts the proofs session asked for (rolls of two trips, rolls where the seed first gives two loops).
 
 **The crate:** 189 tests pass and 9 are red, each of a planned step; the replay is red on what the fingerprint
 refuses and on the one spelling of a test. `emmy-ptx` and `emmy-pure` pass.
