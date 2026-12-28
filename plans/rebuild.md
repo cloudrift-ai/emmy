@@ -331,9 +331,25 @@ was written `alpha * zeta`, and of two equal loads the old one kept the later na
 `values_shared` 11, `values_moved` 5, `accumulators` 3, `conditions_and_indices` 3, `names_and_order` 3,
 `loops_joined` 1. The architecture test of the optimizer expects a value nothing reads to be dropped.
 
-To put to the owner, each a step of its own: dropping a value nothing reads; moving a value out of a loop that
-repeats it; one order of the operands; joining two loops of one walk. Until he says, the stored cases stay as they
-are and the crate's replay of them stays red.
+Put to the owner, each a step of its own. His answer: "Drop and move". So a value nothing reads is dropped and a
+value is moved out of the loop that repeats it; one order of the operands and the joining of two loops stay out.
+
+**Both steps are built.** A plain computation leaves a loop where it reads nothing the loop binds or updates and
+loads no buffer the loop may change; a load leaves only a loop that takes a trip for sure; its names are bound
+nowhere else in the kernel. A plain computation that no statement of the kernel reads goes, and a loop or a branch
+left empty goes with it.
+
+**The stored cases found two faults in the first build, both mended and tested:** a barrier was not taken as a
+change of what the kernel stores to, so two loads of a stored buffer on either side of it became one; and a loop's
+own axis was not taken as another value than a name of the same spelling around the loop.
+
+Against the stored cases now: 28 comparisons differ, none of them a wrong value. 21 are names or the order of
+operands alone: of two equal values the old optimizer kept the later name, and it wrote operands in one order. The
+other 7 are things the old one did and this one does not: two branches under one test made one; a test that is a
+number resolved (`if 1:`); a quotient given a statement of its own; two loops joined; a value moved out under a new
+name where two sibling loops bind one name; a name bound twice shared under a new name; and a body with no store
+that vanishes here, since nothing reads it. The stored cases are unchanged and their replay stays red until they
+are rewritten to what was decided.
 
 ## Built: the loops of a store and of a sum, checked on the way back
 
@@ -419,7 +435,8 @@ is kept.**
   its multiple may merge a loop into its reader. The tie-breaks of the loop tree are four in the end: "then place"
   is dropped.
 
-**Relayed after, and waiting for his word here:**
+**Decided after, confirmed by him here ("Drop and move. Confirm the two relayed; add dropping unread values and
+moving values out of loops"):**
 
 - **The roll, in general: "Yes, state it in general. One statement for copies with a fixed stride; chains and prefix
   sums become uses of it".** Copies of one computation whose arguments walk through their buffers with a fixed

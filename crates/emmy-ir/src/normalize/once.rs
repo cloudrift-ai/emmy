@@ -118,10 +118,19 @@ impl Once {
                 let shell = self.reading(stmt);
                 let (seen, instead) = (self.seen.clone(), self.instead.clone());
                 let mut bodies = Vec::with_capacity(nested.len());
+                // An axis the block binds is another value inside it than a name of the same spelling around it.
+                let axes = stmt.binds_axes();
+                // A branch runs once and in order, so what it changes has not changed where it starts. Any other
+                // block may run its body again, and a store late in it stands ahead of a load early in the next trip.
+                let once_through = matches!(&**stmt, Statement::Cond(_));
                 for inner in &nested {
-                    self.changed_inside(inner);
+                    axes.iter().for_each(|axis| self.changed(*axis));
+                    if !once_through {
+                        self.changed_inside(inner);
+                    }
                     bodies.push(self.scope(inner));
                     self.changed_inside(inner);
+                    axes.iter().for_each(|axis| self.changed(*axis));
                     (self.seen, self.instead) = (seen.clone(), instead.clone());
                 }
                 for name in stmt.defines().into_iter().chain(stmt.updates()) {
@@ -147,7 +156,7 @@ impl Once {
             }
             match &*stmt {
                 Statement::Write(write) => self.changed(write.output),
-                other if other.has_side_effects() => {
+                other if untold(other) => {
                     for name in self.stored.clone() {
                         self.changed(name);
                     }
@@ -181,13 +190,233 @@ impl Once {
     }
 }
 
-/// Whether `scope` holds, at any depth, a statement with an effect other than a plain store.
+/// Whether what `stmt` does to memory is not told here. A plain computation does nothing to it, a fold and a read
+/// of a recurrence neither, and a plain store says which buffer it changes. Every other statement, a barrier
+/// first of all, may leave any buffer the kernel stores to holding another value: across a barrier another thread
+/// has stored.
+fn untold(stmt: &Statement) -> bool {
+    !matches!(
+        stmt,
+        Statement::Load(_)
+            | Statement::Assign(_)
+            | Statement::Let(_)
+            | Statement::Select(_)
+            | Statement::Write(_)
+            | Statement::Accum(_)
+            | Statement::Init(_)
+            | Statement::Recur(_)
+            | Statement::Call(_)
+    )
+}
+
+/// Whether `scope` holds, at any depth, a statement whose effect on memory is not told ([`untold`]).
 fn has_untold_effect(scope: &Body) -> bool {
     scope.stmts().iter().any(|stmt| {
         let nested = stmt.nested();
         match nested.is_empty() {
-            true => !matches!(&**stmt, Statement::Write(_)) && stmt.has_side_effects(),
+            true => untold(stmt),
             false => nested.iter().any(has_untold_effect),
         }
     })
+}
+
+/// The names `stmt` reads: those of its fields and those of its expressions.
+fn reads(stmt: &Statement) -> Vec<Name> {
+    let mut read = stmt.deps();
+    for expression in stmt.own_expressions() {
+        read.extend(expression.free_vars());
+    }
+    read
+}
+
+/// Whether `stmt` is a plain computation: a load, an assignment, a constant or a choice. It has no effect, so it
+/// may go where nothing reads it, and it may stand ahead of a loop that repeats it.
+fn plain(stmt: &Statement) -> bool {
+    matches!(
+        stmt,
+        Statement::Load(_) | Statement::Assign(_) | Statement::Let(_) | Statement::Select(_)
+    )
+}
+
+/// `body` with each value moved out of the loop that repeats it.
+///
+/// A plain computation in a loop is one value at every trip where it reads nothing the loop binds or updates and
+/// loads no buffer the loop may change. It then stands ahead of the loop, in the order it had, and may leave the
+/// loop around that one the same way. Its names are bound nowhere else in the kernel, so they mean the same where
+/// they stand now. A load leaves only a loop that takes a trip for sure: where the loop takes none, the load may
+/// read where no value is.
+pub(crate) fn moved_out(body: &Body) -> Body {
+    let mut bound: HashMap<Name, usize> = HashMap::new();
+    let mut stored: HashSet<Name> = HashSet::new();
+    counted(body, &mut bound, &mut stored);
+    fn scope(body: &Body, bound: &HashMap<Name, usize>, kernel_stores: &HashSet<Name>) -> Body {
+        let mut out = Vec::with_capacity(body.len());
+        for stmt in body.stmts() {
+            let nested = stmt.nested();
+            if nested.is_empty() {
+                out.push(stmt.clone());
+                continue;
+            }
+            let inner: Vec<Body> = (nested.iter())
+                .map(|inner| scope(inner, bound, kernel_stores))
+                .collect();
+            let Statement::Loop(l) = &**stmt else {
+                out.push(with_bodies(stmt, inner));
+                continue;
+            };
+            let held = &inner[0];
+            // What the loop binds or updates, and the buffers it may change.
+            let mut binds: HashMap<Name, usize> = HashMap::new();
+            let mut stores: HashSet<Name> = HashSet::new();
+            counted(held, &mut binds, &mut stores);
+            let mut binds: HashSet<Name> = binds.into_keys().collect();
+            binds.insert(l.axis.name);
+            binds.extend(held.axis_names().iter().copied());
+            if has_untold_effect(held) {
+                stores.extend(kernel_stores.iter().copied());
+            }
+            let trips = match &l.range {
+                None => l.axis.extent.as_static().is_some_and(|extent| extent >= 1),
+                Some((start, end)) => (crate::axis::Range {
+                    start: start.clone(),
+                    end: end.clone(),
+                })
+                .trips()
+                .is_some(),
+            };
+            let mut stays = Vec::with_capacity(held.len());
+            for candidate in held.stmts() {
+                let names = candidate.defines();
+                let leaves = plain(candidate)
+                    && !names.is_empty()
+                    && names.iter().all(|name| bound.get(name) == Some(&1))
+                    && reads(candidate).iter().all(|name| !binds.contains(name))
+                    && match &**candidate {
+                        Statement::Load(load) => trips && !stores.contains(&load.input),
+                        _ => true,
+                    };
+                match leaves {
+                    true => {
+                        for name in &names {
+                            binds.remove(name);
+                        }
+                        out.push(candidate.clone());
+                    }
+                    false => stays.push(candidate.clone()),
+                }
+            }
+            out.push(with_bodies(stmt, vec![held.rebuilt(stays)]));
+        }
+        body.rebuilt(out)
+    }
+    scope(body, &bound, &stored)
+}
+
+/// `body` without the values nothing reads.
+///
+/// Only a plain computation goes, never a statement with an effect, and it goes where no statement of the kernel
+/// reads one of its names, at any depth. A loop or a branch left with nothing in it goes too. What goes may leave
+/// another value unread, so it is taken again until nothing more goes.
+pub(crate) fn unread_dropped(body: &Body) -> Body {
+    fn read_in(body: &Body, read: &mut HashSet<Name>) {
+        for stmt in body.stmts() {
+            read.extend(reads(stmt));
+            for inner in stmt.nested() {
+                read_in(&inner, read);
+            }
+        }
+    }
+    fn scope(body: &Body, read: &HashSet<Name>) -> Body {
+        let mut out = Vec::with_capacity(body.len());
+        for stmt in body.stmts() {
+            let nested = stmt.nested();
+            if nested.is_empty() {
+                let names = stmt.defines();
+                let unread = plain(stmt)
+                    && !names.is_empty()
+                    && names.iter().all(|name| !read.contains(name));
+                if !unread {
+                    out.push(stmt.clone());
+                }
+                continue;
+            }
+            let inner: Vec<Body> = nested.iter().map(|inner| scope(inner, read)).collect();
+            let empty = inner.iter().all(Body::is_empty);
+            if empty && matches!(&**stmt, Statement::Loop(_) | Statement::Cond(_)) {
+                continue;
+            }
+            out.push(with_bodies(stmt, inner));
+        }
+        body.rebuilt(out)
+    }
+    let mut body = body.clone();
+    loop {
+        let mut read = HashSet::new();
+        read_in(&body, &mut read);
+        let next = scope(&body, &read);
+        if next == body {
+            return next;
+        }
+        body = next;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::normalize::optimize_body;
+    use crate::normalize::testing::body;
+    use crate::text::print::body_text;
+
+    fn optimized(given: &str) -> String {
+        body_text(&optimize_body(&body(given)).unwrap()).unwrap()
+    }
+
+    /// A value is computed once only where nothing between could change what it reads.
+    #[test]
+    fn a_value_is_computed_once_where_nothing_between_changes_it() {
+        // Two loads of one cell are one, and what read the second reads the first.
+        let twice = "a = load X[0]\nb = load X[0]\nc = a + b\nO[0] = c";
+        assert_eq!(optimized(twice), "a = load X[0]\nc = a + a\nO[0] = c");
+        // A store between them, and a barrier where the kernel stores to the buffer, keep them two.
+        let stored = "a = load O[0]\nO[0] = one\nb = load O[0]\nP[0] = a\nQ[0] = b";
+        assert_eq!(optimized(stored), stored);
+        let barrier = "O[0] = one\na = load O[0]\nSync\nb = load O[0]\nP[0] = a\nQ[0] = b";
+        assert_eq!(optimized(barrier), barrier);
+        // A barrier says nothing of a buffer nobody stores to.
+        let read_only = "a = load X[0]\nSync\nb = load X[0]\nP[0] = a\nQ[0] = b";
+        assert_eq!(
+            optimized(read_only),
+            "a = load X[0]\nSync\nP[0] = a\nQ[0] = a"
+        );
+        // An axis that a loop binds is another value than a name of the same spelling around the loop.
+        let shadowed = "a = exp(k)\nP[0] = a\nfor k in 0..4:\n  b = exp(k)\n  O[k] = b";
+        assert_eq!(optimized(shadowed), shadowed);
+        // A branch has no trip before it: a load in it is the one ahead of it until the branch stores.
+        let branch = "a = load X[0]\nK[0] = a\nif p:\n  b = load X[0]\n  O[0] = b\n  X[0] = r\n  c = load X[0]\n  P[0] = c";
+        assert_eq!(
+            optimized(branch),
+            "a = load X[0]\nK[0] = a\nif p:\n  O[0] = a\n  X[0] = r\n  c = load X[0]\n  P[0] = c"
+        );
+        // A name bound again is another value.
+        let again = "x = load X[0]\ny = exp(x)\nO[0] = y\nx = load Y[0]\nz = exp(x)\nP[0] = z";
+        assert_eq!(optimized(again), again);
+    }
+
+    /// A value leaves the loop that repeats it, and a value nothing reads goes.
+    #[test]
+    fn a_value_leaves_its_loop_and_an_unread_one_goes() {
+        let given = "for k in 0..16:\n  s = load S[0]\n  t = load T[k]\n  u = s * t\n  dead = exp(t)\n  O[k] = u";
+        assert_eq!(
+            optimized(given),
+            "s = load S[0]\nfor k in 0..16:\n  t = load T[k]\n  u = s * t\n  O[k] = u"
+        );
+        // A load of a buffer the loop stores to stays, and so does one in a loop that may take no trip.
+        let stays = "for k in 0..16:\n  s = load O[0]\n  O[k] = s";
+        assert_eq!(optimized(stays), stays);
+        let no_trip = "for k in 0..n:\n  s = load S[0]\n  O[k] = s";
+        assert_eq!(optimized(no_trip), no_trip);
+        // A statement with an effect never goes, and a loop left empty does.
+        let unread = "x = load X[0]\nfor k in 0..4:\n  y = exp(x)\nO[0] = x";
+        assert_eq!(optimized(unread), "x = load X[0]\nO[0] = x");
+    }
 }
