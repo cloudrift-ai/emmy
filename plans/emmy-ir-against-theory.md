@@ -549,8 +549,8 @@ This is the cheapest tie, and it reaches the whole crate today.
 - *Cost:* small in Rust, perhaps 200 lines moved and 100 new. The Lean side is the real work.
 
 **Target 2: the walk.** It is not written. It is what decides, and the only part whose yes may let one kernel run
-in place of another. In Lean it is small: `Node`, `Op`, `Fits`, `meet`, `picks`, `walk`, `walkAll`, about 60 lines
-of definitions in `Core/Walk`.
+in place of another. In Lean it is small: `Node`, `Op`, `Fits`, `meet`, `picks`, `walk` and `walkAll` all
+stand in the first 180 lines of `Core/Walk`.
 
 - *The theorem it would carry:* `walk_sound`: where the Rust walk says yes, the Lean `Alike` holds under the
   renaming it returns, and so `kernels_same`.
