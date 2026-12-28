@@ -34,6 +34,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Which nests share a loop in this form, and is every load behind its store? | `joined_by_rule`; no form is lost: `joined_keeps` | A form with shared loops was found |
 | Does a form with a state do more than one step for each trip? | `folded_once`: no; no form is lost: `folded_keeps` | A form with states was found |
 | Does a clamp in an index change a form without one? | `inClamps_keeps`: no | A form with sums was found |
+| Do these two choices on loaded values say the same? | `one_form` (`Core/Tokens`), with `write_says` | Which truth values are possible together: the decision procedure |
 | **Every form** | | |
 | Why does a thing have one form? | `Reader.one_form`; a longer list of guesses changes no form: `first_grows` | The reader sees the meaning alone |
 | **An index or a test of loops** | | |
@@ -315,6 +316,54 @@ cells 0, 2, 3 and 5 are a box with the sides 2 and 3, and the Hermite form of th
 the cells have gaps. Reading one coordinate after another is the part that is like it: both bring the loops into
 echelon form. Mathlib has the Smith normal form of a submodule and no Hermite form of a matrix.
 
+### A choice on a loaded value
+
+`O[i] = M[i] > 0 ? X[i] : Y[i]` has a test that no size resolves, so the choice stays in the value. `Core/Tokens` says
+what such a choice is, in a small language of terms of its own. The proved opset does not have it, and no reader above
+uses it.
+
+A test on a loaded value is a **token**: an opaque truth value. A *row* gives every token a truth value, and what a term
+says is its *table*: for each row a term with no choice. So no law speaks of tests. Two equal rows are one row, a token
+is asked once (`choice_once`), two tokens may be asked in either order (`choice_swap`), and an operation on a choice is
+the choice of the operations (`choice_out`).
+
+- **Rows that cannot happen.** `I[i] < n` implies `I[i] < n + 1`. So the table has the possible rows only, and these are
+  given. In a row scatter `S[r, col]` where `row == r` is `S[row, col]`, since an index is read in its row. The two
+  branches are then one.
+- **One form.** The writing is computed from the table alone, and it says the table (`write_says`). So each of the
+  writings below exists for every table and gives one form (`one_form`).
+
+**Where a choice stands** is a decision, and not taken yet. *Outward* is one table at the top of the cell. The others
+write an operation once where every row has it, with the choices in its arguments, and take out of a sum what is in
+every row. *Inward* always does so. *At the least node* does so when no token matters to two of the arguments. *With
+steps* does so then, and also when no row is a part of the row with one token turned. Such a pair is a step that may be
+skipped, `c ? f(S, x) : S`. The numbers are the operations and choices that are computed, with equal values computed
+once:
+
+| Term | Outward | Inward | Least node | With steps |
+| --- | --- | --- | --- | --- |
+| `c ? a + 1 : b + 1`, or `(c ? a : b) + 1` | 3 | 2 | 2 | 2 |
+| A sum of 3 gated operands, of 4 | 11, 26 | 12, 26 | 4, 5 | 4, 5 |
+| `f(g(c ? x : y), c ? u : v)` | 5 | 4 | 5 | 4 |
+| 3 gated steps of `S = c ? f(S, x) : S`, or 4 | 14, 30 | 6, 8 | 6, 8 | 6, 8 |
+
+The one *with steps* is recommended. Outward doubles with each token. Inward pairs the operands of two sums that have
+nothing to do with each other, `(c ? a : e) + (c ? b : d)`, and takes a gated step apart where every row is an `f`. The
+least node writes an operation twice when one token matters to two of its arguments.
+
+- **A gated step** keeps the earlier state as one node of the later one. Put a load in its place, and the step is there.
+  As one flat list of branches it is not: the earlier state is then a tail of the list.
+- **The order of the tokens** decides only between tokens that change the same node. The last one stands outside. So a
+  token that is loaded once for the kernel, which is like a named size, comes last in the order.
+- **A name carries its rows.** In `O[i] = I[i] < n ? f(X[I[i]]) : 0` the name `f(X[I[i]])` would be loaded where the
+  test fails. A form with names is right when it says the table and loads nothing in a row where the term does not
+  (`Named.right`). The name `I[i] < n ? f(X[I[i]]) : 0` is.
+- **One token for one test** (`token`, shown on small values and not proved). A comparison of whole-number sums goes to
+  one side, `0 < b - a`. It is divided by what divides all multiples, and the first multiple is made positive, which
+  turns the token around. So `a < b`, `b > a`, `a + 16 < b + 16`, `a <= b - 1` and the opposite `b <= a` are one token.
+  For other values nothing of this holds: with a NaN `not a < b` is not `b <= a`. There only `a < b` and `b > a` are
+  one.
+
 ### What the readers do not read
 
 This was found by running the readers on small kernels. None of it is proved. The reader of shared loops is run with
@@ -322,9 +371,13 @@ sums and the sides of a box as indices. The two paddings below were tried with c
 
 - **A state with a literal factor.** In `s = s / 2 + x` the factor is spread over the sum, so no earlier cell is a part
   of a later one. To find it, a constant would have to be taken out of a part of a sum. That also changes the rounding.
-- **A step with a gate on a loaded value.** The opset has a choice on loops only. It would need one whose test reads a
-  value, with a law for equal tests. Nested choices are then one list of branches, and whether a step is in it is the
-  same question as whether a sum is a part of a longer one.
+- **A step with a gate on a loaded value,** and any other choice on one. The opset has a choice on loops only. "A choice
+  on a loaded value" says what one means and how a gated step can be read, but no reader has tokens yet.
+- **A token beside an operand of a sum and inside it,** as when two layers in one kernel read one mask. The operands of
+  a sum have no places, so nothing tells which operands of two rows belong together. The form then grows with the number
+  of rows: 32 for a kernel that computes 19 values with 3 tokens, and 86 for 29 with 4.
+- **A gated step that reads nothing else of its trip,** where the trips run down. All its tokens change the same nodes,
+  so the order of the tokens decides, and the earlier state is not a node.
 - **A state with loops of other ends.** In a ring the state takes 3 steps and the values that wait on it 4 trips. They
   wait on each other, so no loop is shared and the nests stand apart. A state that runs down also stands apart, since
   loops only run up.
@@ -790,6 +843,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/Clamp`, `Core/ClampExamples` | A clamp of sums, read off its values, and kernels with one | `Core/Clamp` |
 | `Core/NestedNames` | The same with names for what is computed more than once | `Core/NestedNames` |
 | `Core/NestedShare`, `Core/ShareExamples` | The same with shared loops, and kernels in it as text | `Core/NestedShare` |
+| `Core/Tokens`, `Core/TokensExamples` | A choice on a loaded value, and kernels with one | `Core/Tokens` |
 | `Core/NestedFold`, `Core/FoldExamples` | The same with states, and kernels in it as text | `Core/NestedFold` |
 
 `Examples` holds one file for each topic. They show the definitions at work and run in every build. `Rebuild` computes

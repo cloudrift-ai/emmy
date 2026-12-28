@@ -25,6 +25,8 @@ import NormalForm.Core.Reader
 import NormalForm.Core.ShareExamples
 import NormalForm.Core.Sizes
 import NormalForm.Core.Ties
+import NormalForm.Core.Tokens
+import NormalForm.Core.TokensExamples
 import NormalForm.Core.Values
 import NormalForm.Cover
 import NormalForm.Difference
