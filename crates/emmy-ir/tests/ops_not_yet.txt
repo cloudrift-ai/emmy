@@ -1,0 +1,131 @@
+# What differs today between proofs/ops.json and the crate, one line a row or a case. The test beside this file
+# holds the list strictly: a line that differs no more is taken out, and a difference that is not here is a failure.
+# "row": a column of the row is not the crate's. "one result": texts of one value that do not get one key.
+# "two values, one text simplified": two values the simplifier writes as one text, which is a wrong value.
+one result a neutral element goes | a | a + 0.0 | 1.0 * a | -(-a) | positive(a)
+one result a quotient and its remainder | a | b * (a // b) + a % b
+one result a quotient rounded up | -floor(-a / 8.0) | ceil(a / 8.0)
+one result a reciprocal square root as a power | rsqrt(a) | pow(a, -0.5)
+one result a reciprocal | reciprocal(a) | 1.0 / a
+one result a remainder | a % b | a - b * (a // b)
+one result a shift to the right | a >> 4 | a // 16
+one result a square root as a power | sqrt(a) | pow(a, 0.5)
+one result a square | a * a | square(a) | pow(a, 2.0)
+one result a stored case of the compiler | -1 * (a % 8) + a | 8 * (a // 8)
+one result a stored case of the compiler | 3 * a - 3 * (a % 4) | 12 * (a // 4)
+one result a stored case of the compiler | a * 12288 + b // 512 * 512 + b % 512 | b + 12288 * a
+one result a stored case of the compiler | a * 16 % 128 | 16 * (a % 8)
+one result a stored case of the compiler | a * 2 % 4 | 2 * (a % 2)
+one result a stored case of the compiler | a * 2 % 8 | 2 * (a % 4)
+one result a stored case of the compiler | a * 4 % 16 | 4 * (a % 4)
+one result a stored case of the compiler | a * 8 % 64 | 8 * (a % 8)
+one result a stored case of the compiler | a * 8 // 64 | a // 8
+one result a stored case of the compiler | a + b - a % 8 | 8 * (a // 8) + b
+one result a stored case of the compiler | a - 4 * (a // 4) < 2 | a % 4 < 2
+one result a stored case of the compiler | a - a % 8 | 8 * (a // 8)
+one result a stored case of the compiler | a // 2 * 2 + a % 2 | a
+one result a stored case of the compiler | a // 24 * 12288 + a % 24 * 512 | 512 * a
+one result a stored case of the compiler | a // 512 * 512 + a % 512 | a
+one result a stored case of the compiler | a // 64 * 128 + a % 64 * 2 | 2 * a
+one result a stored case of the compiler | a // 8 * 64 + a % 8 * 8 | 8 * a
+one result an absolute difference | abs(a - b) | abs(b - a) | maximum(a - b, b - a)
+one result an absolute value | abs(a) | maximum(a, -a) | abs(-a)
+one result equal operands of a sum are a multiple | a + a | 2 * a | 3 * a - a | a << 1
+one result gelu | gelu(a) | 0.5 * a * (erf(0.7071067811865475 * a) + 1.0)
+one result inequality | a != b | b != a | 1.0 - (a == b)
+one result relu | relu(a) | maximum(a, 0.0) | maximum(0.0, relu(a))
+one result sigmoid | sigmoid(a) | 1.0 / (1.0 + exp(-a))
+one result silu | silu(a) | a / (1.0 + exp(-a))
+one result softplus | softplus(a) | maximum(a, 0.0) + log(1.0 + exp(-abs(a)))
+one result the low bits | a & 15 | a % 16 | a - 16 * (a >> 4)
+one result the row of abs | abs(a) | maximum(a, -1.0 * a)
+one result the row of absolute | absolute(a) | maximum(a, -1.0 * a)
+one result the row of amax | amax(a, b) | maximum(a, b)
+one result the row of bitwise_and | a & 15 | a + -1 * (16 * (a // 16))
+one result the row of bitwise_not | bitwise_not(a) | -1 * a + -1
+one result the row of ceil | ceil(a) | -1.0 * floor(-1.0 * a)
+one result the row of fabs | fabs(a) | maximum(a, -1.0 * a)
+one result the row of fmax | fmax(a, b) | maximum(a, b)
+one result the row of fmin | fmin(a, b) | -1.0 * maximum(-1.0 * a, -1.0 * b)
+one result the row of fmod | fmod(a, b) | a + -1 * (b * trunc_divide(a, b))
+one result the row of gelu | gelu(a) | a * 0.5 * (1.0 + erf(a * 0.7071067811865475))
+one result the row of gelu_tanh | gelu_tanh(a) | a * 0.5 * (1.0 + tanh((a + a * a * a * 0.044715) * 0.7978845608028654))
+one result the row of left_shift | a << 4 | 16 * a
+one result the row of logical_and | a && b | -1.0 * maximum(-1.0 * a, -1.0 * b)
+one result the row of logical_or | a || b | maximum(a, b)
+one result the row of mod | mod(a, b) | a + -1 * (b * (a // b))
+one result the row of not_equal | a != b | 1.0 + -1.0 * (a == b)
+one result the row of pad | pad(a) | a
+one result the row of positive | positive(a) | a
+one result the row of pow | pow(a, -0.5) | rsqrt(a)
+one result the row of pow | pow(a, 0.5) | sqrt(a)
+one result the row of pow | pow(a, 2.0) | a * a
+one result the row of reciprocal | reciprocal(a) | 1.0 / a
+one result the row of relu | relu(a) | maximum(0.0, a)
+one result the row of remainder | a % b | a + -1 * (b * (a // b))
+one result the row of right_shift | a >> 4 | a // 16
+one result the row of round | round(a) | rint(a)
+one result the row of sigmoid | sigmoid(a) | 1.0 / (1.0 + exp(-1.0 * a))
+one result the row of sigmoid_fast | sigmoid_fast(a) | reciprocal_fast(1.0 + exp_fast(-1.0 * a))
+one result the row of silu | silu(a) | a / (1.0 + exp(-1.0 * a))
+one result the row of softplus | softplus(a) | maximum(a, 0.0) + log(1.0 + exp(-1.0 * maximum(a, -1.0 * a)))
+one result what a rule writes | -floor(-a) | ceil(a)
+one result what a rule writes | 1.0 - (a == b) | a != b
+one result what a rule writes | 1.0 / (1.0 + exp(-a)) | sigmoid(a)
+one result what a rule writes | 1.0 / a | reciprocal(a)
+one result what a rule writes | a - b * (a // b) | a % b
+one result what a rule writes | a - b * trunc_divide(a, b) | fmod(a, b)
+one result what a rule writes | maximum(a, -a) | abs(a)
+one result what a rule writes | maximum(a, 0.0) | relu(a)
+one result what a rule writes | reciprocal_fast(1.0 + exp_fast(-a)) | sigmoid_fast(a)
+row abs: reading
+row absolute: reading
+row amax: reading
+row bitwise_and where n is y + 1, a power of two: reading
+row bitwise_and where none of the above: commutative, reading
+row bitwise_not: reading
+row bitwise_or: commutative
+row bitwise_xor: commutative
+row ceil: reading
+row fabs: reading
+row floor_divide: reading
+row fmax: commutative, associative, reading
+row fmin: commutative, associative, reading
+row fmod: reading
+row from_f4e2m1: no such operation
+row from_f8e4m3: no such operation
+row from_f8e5m2: no such operation
+row gelu: reading
+row gelu_tanh: reading
+row greater: reading
+row greater_equal: reading
+row left_shift where n is 2 to the y: reading
+row left_shift where none of the above: reading
+row logical_and: reading
+row logical_or: reading
+row maximum: reading
+row minimum: reading
+row mod: reading
+row not_equal: reading
+row pad: reading
+row positive: reading
+row pow where none of the above: reading
+row pow where y is -0.5: reading
+row pow where y is 0.5: reading
+row pow where y is 2: reading
+row prod: reading
+row relu: reading
+row remainder: reading
+row right_shift where n is 2 to the y: reading
+row right_shift where none of the above: reading
+row silu: reading
+row softplus: reading
+row sub: reading
+row sum: reading
+row to_f4e2m1: no such operation
+row to_f8e4m3: no such operation
+row to_f8e5m2: no such operation
+row true_divide: reading
+row trunc_divide: reading
+two values, one text simplified a float is not cut to a whole number first | -0.5 // 1.0 | 0.0
+two values, one text simplified a float is not cut to a whole number first | 3.5 % 2.0 | 1.0
