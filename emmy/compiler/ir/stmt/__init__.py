@@ -47,6 +47,7 @@ loops_in_their_digits = _ir.loops_in_their_digits
 in_store_order = _ir.in_store_order
 state_step = _ir.state_step
 NotTold = _ir.NotTold
+NotBuilt = _ir.NotBuilt
 canonical_subroutine = _ir.canonical_subroutine
 optimize_body = _ir.optimize_body
 check_types = _ir.check_types
@@ -100,6 +101,7 @@ __all__ = [
     "in_store_order",
     "state_step",
     "NotTold",
+    "NotBuilt",
     "canonical_subroutine",
     "normalize_lambda_body",
     "optimize_body",
