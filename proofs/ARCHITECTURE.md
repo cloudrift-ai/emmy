@@ -49,6 +49,8 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | What do the types keep apart? | `kept_apart`: a rounding, and one sum at two types | Nothing more |
 | May a sum of literals be rounded? | `rounded_sums`: no, or all values are one | A sum has no order |
 | And with an infinity that is spelled, or a function of a literal? | `Value.has_laws`: yes, for every table of values. The start of a maximum drops beside a loaded value | A loaded value is finite, and each hash has an exact number in the run |
+| What is an operation that the core does not have? | `heads`, `opaques`: a sum, a product, a maximum, a quotient, a function with no law, or an expression of these. Its columns: `commutes`, `associates`, `repeats`, `drops` | One float type. What a row needs of its operands is given |
+| Does an operation with no law keep its operands apart? | `ordered_apart`, `three_apart`, and `unordered_apart` for one such as `==` | Nothing more |
 | Is a minimum a maximum? | `least_laws`: yes, `-max(-x, -y)`, with all the laws | A float type |
 | What is a product over a loop? | `trips`: a product with a factor for each trip, in any order. A factor that is the same on each trip is a power, and in a sum a multiple | Nothing more |
 | What does a load of a stored cell read? | `demand`: the stored value, and for a cell on a cycle, or one that leads to a cycle, what its place in the order says. Then `one_table`: no order is left. `passed_on`: loaded back or passed on, the same cells | That a mark is of a store that stands ahead: argued |
@@ -127,8 +129,11 @@ A kernel is a Loop IR body over buffers of fixed sizes, with one float type and 
 - **In an index.** Loop coordinates and integer literals, `+`, `-`, `*` by a literal, `/` and `%` by a positive literal,
   and the minimum and the maximum of two indices, which clamp one: `X[max(i - 1, 0)]`.
 - **In a value.** `add`, `subtract`, `negative`, `multiply` and `maximum`, whose laws the proof knows, `divide`, of
-  which it knows two, and the opaque `exp`, `rsqrt`, `silu`, `sin` and `cos`, of which it knows only the operands. A
-  literal is a rational number: no infinity.
+  which it knows two, and the opaque `exp`, `rsqrt`, `silu`, `sin` and `cos`, of which it knows only the operands. Any
+  other function of one operand is opaque too, and has a number for a name (`other`). A literal is a rational number: no
+  infinity.
+
+Every other operation of the compiler is read as an expression of these: see "A table of operations".
 
 A choice is `v = i <= j ? x : y`, where `i` and `j` are two indices. So its test reads loop coordinates and literals,
 never a buffer. The one comparison is enough: `i < j` is `i + 1 <= j`, and `i = j` is a choice in the arm of another. A
@@ -1885,6 +1890,34 @@ The trips have no order, and a product of products is flat.
 parameter, and each name of the body is a new one for each call. *Refuse:* a body that stores, or that calls itself.
 *Test:* a kernel with a call and the same one written out are one, with two calls whose bodies use one name.
 
+### A table of operations
+
+`Core/Ops` has a row for each operation of the compiler but `bitcast`. A row says what the operation is **read as**: an
+expression of the core over its operands. An expression with such operations means what it is when each one is put in
+(`expand`). So nothing in the core changes for a new operation, and two expressions are one value where the core says so.
+
+- **A head** is an operation of the core with laws: a sum, a product, a maximum, a quotient.
+- **A text** is an expression of the core: `abs(x)` is `maximum(x, -x)`, and `x // y` is `floor(x / y)`.
+- **An opaque operation** is a function that nothing is known of. With two operands it is that function of their maximum,
+  each under a mark of its place: `x < y` is `less(maximum(first(x), second(y)))`. A maximum has no order, so the marks
+  keep the two apart (`ordered_apart`). With one mark for both, the operands have no order, as for `==`
+  (`unordered_apart`). Neither gets any other law.
+
+**The columns are proved, not trusted.** A row that claims to be commutative, associative or idempotent, or to have a
+neutral element, and is not, does not build. `false` claims nothing: `!=` is commutative because its text is.
+
+**Which text a row may have.** The one the operation is computed by, or one that takes the same roundings. A sum is one
+collection rounded once, and so is a product. A sign, a maximum and a multiple by a power of two round nothing. So
+`silu(x)` is `x / (1 + exp(-x))`, and not `x * sigmoid(x)`: on a card those two often differ in the last digit. Lean
+does not check this: a person who adds a row does. The core has a `silu` with no law, and no row uses it.
+
+**What a row needs of its operands** is a sentence in the row, and nothing here checks it. A shift is a product only for
+whole numbers. Where the condition does not hold, or no one can tell, the operation is opaque.
+
+**`==` as a value and `==` as a test.** Here `x == y` is a value inside an expression. A choice on a loaded value holds
+its two sides itself, and each run answers it from them ("A choice, compared and written"). So the table does not reach
+that test, and the walk has to know its order by itself.
+
 ### A kernel that loads a buffer it stores
 
 A stored buffer has two values in a run: what came in, and what the kernel stores. **The rule** (see "Decisions"):
@@ -2227,6 +2260,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashLabels` | How few runs a key needs: first labels, ties, and runs side by side | The same file |
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
 | `Core/HashTyped`, `Core/HashInfinite` | A fingerprint with types, with infinities, a minimum and a product over a loop | The same files |
+| `Core/Ops`, `Core/OpsExamples` | The table of operations: what each is read as, and its columns | The same file |
 | `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell: marks, links, the term of a cell, and kernels with a cycle | The same file |
 | `Core/AnyOrder` | A body that runs in the order written, and its table | The same file |
 | `Core/RightSteps` | A body that is reached by right steps computes the table of the kernel | The same file |
@@ -2291,8 +2325,8 @@ The **Tests** workflow runs the same target on a pull request into `main` that c
 
 - **A change to how normalization spells a form** changes nothing here.
 - **A new law, one taken away, or a change to a statement or an operation of the opset** changes `Opset` or `Meaning` in
-  the same PR, with the proofs that rest on them, and the opset above. Another operation with no law costs little: it
-  joins the opaque ones.
+  the same PR, with the proofs that rest on them, and the opset above.
+- **An operation that the core does not have** is a row in `Core/Ops`: with a text, or opaque. The core stays as it is.
 - **Where a proof no longer goes through**, the change is wrong or the proved opset is too large. Fix the change, or
   take the statement or the operation out of the opset, here and in `Opset`. Never weaken a definition to make a proof
   pass.
