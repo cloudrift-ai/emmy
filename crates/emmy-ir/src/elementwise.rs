@@ -50,8 +50,6 @@ pub struct OperationInfo {
     /// read through. `positive` and `pad` also return their operand and are not aliases: marking them would move
     /// identities.
     pub copies: bool,
-    /// The operation rounds its operand to a whole number, so over one it is its operand, at that type.
-    pub rounds: bool,
     /// The operation chooses one of its operands (the max/min family) rather than accumulate a magnitude, so an
     /// accumulation over it may stay in the input dtype.
     pub selecting: bool,
@@ -75,7 +73,6 @@ impl OperationInfo {
         neutral: None,
         integer: false,
         copies: false,
-        rounds: false,
         selecting: false,
         affine: None,
         eval: Eval::None,
@@ -165,11 +162,11 @@ operations! {
     Arctan = "arctan" { eval: Eval::Unary(f32::atan) },
     Arcsin = "arcsin" { eval: Eval::Unary(f32::asin) },
     Arccos = "arccos" { eval: Eval::Unary(f32::acos) },
-    Floor = "floor" { integer: true, rounds: true, eval: Eval::Unary(f32::floor) },
-    Ceil = "ceil" { integer: true, rounds: true, eval: Eval::Unary(f32::ceil) },
-    Trunc = "trunc" { integer: true, rounds: true, eval: Eval::Unary(f32::trunc) },
-    Rint = "rint" { integer: true, rounds: true, eval: Eval::Unary(libm::rintf) },
-    Round = "round" { integer: true, rounds: true, eval: Eval::Unary(libm::rintf) },
+    Floor = "floor" { integer: true, eval: Eval::Unary(f32::floor) },
+    Ceil = "ceil" { integer: true, eval: Eval::Unary(f32::ceil) },
+    Trunc = "trunc" { integer: true, eval: Eval::Unary(f32::trunc) },
+    Rint = "rint" { integer: true, eval: Eval::Unary(libm::rintf) },
+    Round = "round" { integer: true, eval: Eval::Unary(libm::rintf) },
     Sigmoid = "sigmoid" { eval: Eval::Unary(|x| 1.0 / (1.0 + (-x).exp())), definition: Some("1.0 / (1.0 + exp(-x))") },
     SigmoidFast = "sigmoid_fast" { eval: Eval::Unary(|x| 1.0 / (1.0 + (-x).exp())), definition: Some("reciprocal_fast(1.0 + exp_fast(-x))") },
     Silu = "silu" { eval: Eval::Unary(|x| x / (1.0 + (-x).exp())) },

@@ -1079,6 +1079,10 @@ computed once, which takes 3 or 16 runs off each. What a run spends its 2 s on i
 kernels the recount lists as not answering in 150 s are refused at once on their kept cells: it is their run over
 every cell that is slow.
 
+**Step 4 of the operations table is done:** the cluster column went earlier, and the `rounds` column is gone
+now. Nothing read it, and the proofs withdrew their word to keep it: their file of rounding is a row for each
+rewriting and no column of an operation. Every table the crate still exports to Python has a reader.
+
 **Which keys may name a kernel.** A key over every cell. A key over the kept cells of a kernel with one sampled
 loop and no loop inside it: the statements for that are proved. For a sampled loop inside another the count of
 loads is argued, and its last three versions were each broken by a new pair; there a kept-cells key only proposes
