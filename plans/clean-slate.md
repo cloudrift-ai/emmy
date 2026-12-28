@@ -9,8 +9,8 @@ The deletion rebuilds nothing. Every entry point other code calls keeps its name
 error, "not built: ...". The tree builds, and it does not lower a kernel.
 
 **The last commit with the old normalizer whole is `399c18741`.** Its code is the same as at `d3819253f`, where this
-branch was cut. Check it out to hold the rebuild against what the old code did: once the deletion is merged, it is the
-last commit on the branch that still lowers every program.
+branch was cut. Check it out to hold the rebuild against what the old code did: the commits between it and the
+deletion change plans alone, and after the deletion no commit lowers a program until the rebuild does.
 
 The session that owns `prototype/subroutine-three-steps` merges the deletion at the owner's word and rebuilds from the
 worklist at the end.
