@@ -8,6 +8,29 @@ The design below is as the proofs session sent it, at the owner's word there ("s
 session"). His words are in quotes. **It is relayed, and waits for his word here as the thing to build to.** What was
 measured on this branch is in `plans/solver.md`; the readers' order in `plans/straight-line.md`.
 
+## Where the fingerprint stands (2026-12-28, evening)
+
+**No key of the kept cells names a kernel yet.** The proofs' sessions ran the sample and the second run as they
+were built that day and found each joining different kernels; both are mended as far as their notes ask
+(`tests/second-run-breaks.md` and `corners/stretches.md` in the proofs session's notes), but the statements
+behind the mends are argued and not on `main`, and the corners session writes: "I would not name a kernel by such
+a key until the walk is there". The counts below are counts of kernels the run ends on and tells apart from the
+others in the golden, not of kernels told for good. No compile calls the fingerprint.
+
+| Of the 1,642 stored kernels of the RTX 5090 golden | |
+| --- | ---: |
+| Read over every cell | 174 |
+| Read by kept cells alone | 643 |
+| Read in all | 817 |
+
+Counted before the sample was held to what is argued: 1,316. The difference is what the sample refuses by name:
+260 kernels read a trip through a clamp, a quotient or a remainder; 209 load one buffer at a trip more than three
+times; 68 use a trip as a number in a value or a test; 15 others. Cutting a range at its tests ("stretches"),
+with a count for each stretch and a mark for each summand, is the way back for the first group and is not built.
+
+Two groups share a key and both are right joins: one f16 matmul over differently named sizes (24, 962, 1615), and
+one f16 linear written two ways (748, 1614). The three rotary kernels that were joined wrongly are refused.
+
 ## The design, in four lines
 
 1. Bring every nest of a kernel to one structure.
@@ -882,6 +905,33 @@ the proofs name for a short fingerprint (a test that holds only in the middle lo
 is to catch, and the walk is not built. Two ways put to the proofs session: keep, of a loop whose body tests its
 trip, the two trips at each end of every stretch where the tests answer one way (found by running the tests alone
 over the range); or refuse such a loop by name until the walk is there.
+
+### The second run and the sample, held to what the proofs' sessions found by running them
+
+**The second run joined six pairs wrongly** (`tests/second-run-breaks.md`, shown on this code). Each time
+something in it was a number of the run and no hash. Mended after that session's sketch: where the run takes no
+side, every load is a hash, of a whole type too; a test that is no mask and no flag is asked whether it is
+nought; `<=` of floats is a flag of its own, since a float can be no number; a choice converts both arms to the
+type they share; a test that is one less a flag is that flag with the arms swapped; a statement under such a test
+runs both sides from the same cells and each cell is the choice between what the two sides leave. A conversion
+and an operation at a narrow whole type are roundings there. The six pairs are a crate test, two keys each; the
+opposite test with its arms swapped, and two sides of a test against one `where`, are one key each.
+Lost by it, and allowed: the laws of a quotient of a loaded whole number (`(i // 4) // 8` against `i // 32`).
+
+**The sample joined kernels that differ in the middle of a range** (`corners/stretches.md`, shown), with no test
+in the loop at all. Two trips at each end tell an index that is a whole-number sum of the loop variables, and one
+term of up to three loads of a buffer; nothing else. Built from its refusal:
+
+- a loop of up to eight trips runs whole (five trips already fail with two at each end);
+- a loop that takes its kept trips reads its trip as a whole-number sum, in an index or an argument of a call;
+  through a clamp, a quotient, a remainder or a choice it is refused by name;
+- the trip as a number in a value or in a test is refused; so is an inner range that follows the trip;
+- more than three loads of one buffer at the trip are refused; so is a fold whose term combines two loads of one
+  buffer the way the fold combines its trips (a sum in a sum, a product in a product, a maximum in a maximum).
+
+Not built of that note: cutting a range at its tests into stretches, each with its own count; a mark for each
+summand of a fold; a limit on the number of stretches; a test that reads two loop variables (refused today with
+every test of a trip).
 
 ### A named size, built
 
