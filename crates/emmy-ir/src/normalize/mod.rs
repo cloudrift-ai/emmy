@@ -110,10 +110,9 @@ pub fn optimize_body(body: &Body) -> Result<Body> {
     Ok(held)
 }
 
-/// `body` with each reduction a subroutine: what the cut reads. No reduction is made one yet, so the cut is offered
-/// the kernel whole.
+/// `body` with each reduction a subroutine: what the cut reads ([`plain`]).
 pub fn reductions_outlined(body: &Body) -> Result<Body> {
-    Ok(body.clone())
+    plain::reductions_outlined(body)
 }
 
 /// `body` with each loop its reads divide written as the loops of its digits: what the Tile lift reads. A kernel as

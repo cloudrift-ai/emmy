@@ -223,6 +223,98 @@ pub(super) fn stored_subroutine(
     Ok(Some((target, at.into())))
 }
 
+/// Whether `l` is a reduction that can stand as a value: a loop that seeds what it folds, stores nothing and holds
+/// only plain computations, folds, seeds, loops, branches and calls.
+fn is_reduction(l: &Loop) -> bool {
+    fn computes(body: &Body) -> bool {
+        body.stmts().iter().all(|stmt| match &**stmt {
+            Statement::Load(_)
+            | Statement::Assign(_)
+            | Statement::Let(_)
+            | Statement::Select(_)
+            | Statement::Accum(_)
+            | Statement::Init(_)
+            | Statement::Call(_) => true,
+            Statement::Loop(_) | Statement::Cond(_) => stmt.nested().iter().all(computes),
+            _ => false,
+        })
+    }
+    l.seed && l.step.is_none() && !l.body.escaping_states().is_empty() && computes(&l.body)
+}
+
+/// `body` with each reduction a subroutine: what the cut reads. A reduction is a loop that seeds what it folds and
+/// stores nothing; each total it gives is a subroutine of the loops around it that it reads, named by its content,
+/// and the loop is a call of it.
+pub(super) fn reductions_outlined(body: &Body) -> Result<Body> {
+    fn scope(body: &Body, around: &mut Vec<Loop>, ahead: &mut Vec<Arc<Statement>>) -> Result<Body> {
+        let held = ahead.len();
+        let mut out = Vec::with_capacity(body.len());
+        for stmt in body.stmts() {
+            match &**stmt {
+                Statement::Loop(l) if is_reduction(l) => {
+                    // The totals in the order the loop folds them.
+                    let mut totals: Vec<Name> = Vec::new();
+                    let leaving = l.body.escaping_states();
+                    for held in l.body.accums() {
+                        if let Statement::Accum(accum) = &**held.stmt()
+                            && leaving.contains(&accum.name)
+                            && !totals.contains(&accum.name)
+                        {
+                            totals.push(accum.name);
+                        }
+                    }
+                    let mut with_loop = ahead.clone();
+                    with_loop.push(stmt.clone());
+                    let whole = Body::new(with_loop);
+                    for total in totals {
+                        let cone = whole.cone(&[total])?;
+                        let axes: Vec<Arc<Axis>> = (around.iter())
+                            .filter(|l| cone.free().contains(&l.axis.name))
+                            .map(|l| l.axis.clone())
+                            .collect();
+                        let args: Exprs = axes
+                            .iter()
+                            .map(|axis| Expression::var(&axis.name))
+                            .collect();
+                        let made =
+                            Subroutine::new(Name::new("_sum"), axes.into(), cone, total, None)?;
+                        let call = Arc::new(Statement::Call(Call {
+                            name: total,
+                            target: crate::field::SubroutineRef(super::canonical_subroutine(
+                                &made,
+                            )?),
+                            args,
+                            recur: None,
+                        }));
+                        out.push(call.clone());
+                        ahead.push(call);
+                    }
+                }
+                Statement::Loop(l) => {
+                    around.push(l.clone());
+                    let inner = scope(&l.body, around, ahead)?;
+                    around.pop();
+                    out.push(with_bodies(stmt, vec![inner]));
+                }
+                other if !other.nested().is_empty() => {
+                    let mut bodies = Vec::new();
+                    for inner in other.nested() {
+                        bodies.push(scope(&inner, around, ahead)?);
+                    }
+                    out.push(with_bodies(stmt, bodies));
+                }
+                _ => {
+                    out.push(stmt.clone());
+                    ahead.push(stmt.clone());
+                }
+            }
+        }
+        ahead.truncate(held);
+        Ok(body.rebuilt(out))
+    }
+    scope(body, &mut Vec::new(), &mut Vec::new())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,6 +354,38 @@ mod tests {
         assert_eq!(
             out,
             "for i in 0..4:\n  x__c1 = load X[3 - i]\n  y = exp(x__c1)\n  O[i] = y"
+        );
+    }
+
+    /// A reduction is a subroutine of the loops around it that it reads, and its loop a call of it.
+    #[test]
+    fn a_reduction_is_a_subroutine_and_its_loop_a_call() {
+        let given = "for i in 0..4:\n  for k in 0..8:\n    x = load X[i, k]\n    acc <- add(acc, x) over k\n  y = exp(acc)\n  O[i] = y";
+        let out = body_text(&reductions_outlined(&body(given)).unwrap()).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(
+            lines[0].starts_with("sub s_") && lines[0].ends_with("(i in 0..4) -> acc:"),
+            "{out}"
+        );
+        assert_eq!(
+            lines[1..4],
+            [
+                "  for k in 0..8:",
+                "    x = load X[i, k]",
+                "    acc <- add(acc, x) over k"
+            ]
+        );
+        assert_eq!(lines[4], "for i in 0..4:");
+        assert!(
+            lines[5].starts_with("  acc = call s_") && lines[5].ends_with("[X](i)"),
+            "{out}"
+        );
+        assert_eq!(lines[6..], ["  y = exp(acc)", "  O[i] = y"]);
+        // A loop that stores is no reduction to cut out.
+        let stores = "for i in 0..4:\n  for k in 0..8:\n    x = load X[i, k]\n    acc <- add(acc, x) over k\n    P[i, k] = acc\n  O[i] = acc";
+        assert_eq!(
+            body_text(&reductions_outlined(&body(stores)).unwrap()).unwrap(),
+            stores
         );
     }
 }
