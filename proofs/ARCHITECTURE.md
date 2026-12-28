@@ -1086,14 +1086,19 @@ decide about `N`. The fingerprint is a list of such runs (`Core/HashInputs`).
   is looked up.
 - **The sizes 1, 2 and 3 as well.** `min(N, 3) - 1` is 2 from size 3 on. These runs are short, and a named size is at
   least 1.
-- **Two sizes get two numbers in each large run,** or a swap of them is not seen. That is not enough: `min(M, N)` is
-  `M` in every run where `M` is the smaller one. So each of two sizes has to be the larger one in some run. Their
-  numbers should also be no multiple of each other.
+- **Two sizes get two numbers in each run past the small ones,** except in the equal run below, or a swap of them is not
+  seen. That is not enough: `min(M, N)` is `M` in every run where `M` is the smaller one. So each of two sizes has to be
+  the larger one in some run. Their numbers should also be no multiple of each other.
+- **One equal run and three middle runs.** The equal run gives all sizes one large number, so that `M == N` is not
+  `false` and `M < N` is not `M <= N`, and the middle runs start at 67, 1,021 and 16,381, so that `N < 100` is not
+  `N < 50`. No list closes the middle in general: `N < 100` and `N < 90` still agree in every run, and only
+  the walk tells them.
 
 **The list is fixed,** as data in `Core/SizeRuns` and as a file, [`sizes.json`](sizes.json), for a program to read or
-copy. It has 16 runs: three small ones, two of multiples, one of sizes that are 2 more than a multiple of 4, and ten of
-primes. What the rules above ask of the primes, of the multiples, of the small sizes and of two sizes is proved there for
-this list. That the numbers are far above what kernels hold is not. The build fails where the file is not the list
+copy. It has 16 runs: three small ones, two of multiples, one of sizes that are 2 more than a multiple of 4, six of large
+primes, three in the middle and one with all sizes equal. What the rules above ask of each kind is proved there for this
+list. That two sizes differ, and that neither divides the other, is proved for all but the small runs and the equal one.
+That the large numbers are far above what kernels hold is not proved. The build fails where the file is not the list
 (`Core/SizesFile`). A change to a number changes the fingerprint of the kernels with a named size. Each run has numbers for
 six sizes, and what to do with a kernel that has more is open.
 
@@ -1173,8 +1178,9 @@ says it must. A collision costs a walk.
 **A run** gives each named size a number, each loaded whole number a number, and every other load a hash.
 
 1. Fix the list of runs once, for all kernels. Some have the sizes 1, 2 and 3. Two have large multiples of 430,080, one
-   has sizes that are 2 more than a multiple of 4, and the others have large primes. In a large run each size has its
-   own number, and each of two sizes is the larger one in some run. The 16 runs are in [`sizes.json`](sizes.json).
+   has sizes that are 2 more than a multiple of 4, six have large primes, and three have primes in the middle. In these
+   each size has its own number, and each of two sizes is the larger one in some run. One more run gives all sizes one
+   large number. The 16 runs are in [`sizes.json`](sizes.json).
 2. Give each buffer and each size a label, as above. The number of a size is that of its place in the order of the
    labels.
 3. A load of a whole type is a fixed mix of the run, the label of its buffer and its cell. A boolean is 0 or 1. Draw
@@ -1187,19 +1193,20 @@ says it must. A collision costs a walk.
    first. For `==` mix the sum of two separate mixes. `!=` is `==` with the sides swapped.
 7. A select takes one side. A condition that is a boolean is read as `!= 0`. A `Cond` block runs its body or its other
    body.
-8. At a large size take the first two and the last two trips of each stretch, each hashed with its place ("A loop with
-   tests"), and hash the two ends as numbers. At a small size take every trip of a range that has a named size in it.
+8. At a large or a middle size take the first two and the last two trips of each stretch, each hashed with its place ("A
+   loop with tests"), and hash the two ends as numbers. At a small size take every trip of a range that has a named size
+   in it.
 9. At the end each output cell adds its value. A cell that was not stored in this run adds the load of itself. The
    fingerprint is the list of the runs' sums.
 
 The powers of two in step 3 and the 16 runs are advice, and were not run.
 
-**It refuses, by name:** a quotient or a remainder by 0 in some run; a number that leaves 128 bits where its type does
-not wrap; a store at a loaded place, since a trip that is left out can store the same cell; a `Cond` with anything but
-stores and the values they read; two stores of one cell in one run; a loop over a large size for which no structure was
-found, since it would run every trip; and a kernel that leaves its buffers in every large run. A refusal has to follow
-from what is computed (see "Decisions", with the two breaches). The loop with no structure can refuse one spelling and
-not another. That loses a match and never makes a wrong one.
+**It refuses, by name:** a quotient or a remainder by 0 in some run, as one by `N - M` in the equal run; a number that
+leaves 128 bits where its type does not wrap; a store at a loaded place, since a trip that is left out can store the
+same cell; a `Cond` with anything but stores and the values they read; two stores of one cell in one run; a loop over a
+large size for which no structure was found, since it would run every trip; and a kernel that leaves its buffers in
+every large run. A refusal has to follow from what is computed (see "Decisions", with the two breaches). The loop with
+no structure can refuse one spelling and not another. That loses a match and never makes a wrong one.
 
 **It splits, and does not refuse,** two kernels that are one only for the numbers that somebody knows: `X[i]` and
 `X[min(i, 9)]` where `i` is said to be below 10. A drawn number is not held to such a range, and a load outside of a
@@ -1230,9 +1237,10 @@ buffer is a load like any other.
 **These pairs are also a file,** [`one_or_two.loop`](one_or_two.loop), with those of the table in "With types" and those
 under "Ruled out", in the text of the compiler. `# same` is one kernel in another spelling, and has one key. `# apart` is
 another kernel, and has another key. Lean writes it (`Core/OneOrTwo`), and the build fails where the file differs
-(`Core/OneOrTwoFile`). Where a program answers otherwise, the fault is in the program.
+(`Core/OneOrTwoFile`). Where a program answers otherwise, the fault is in the program, unless the pair says that no run
+tells it.
 
-- **Each pair says who answers it.** Of 31 pairs, Lean computes 14 from the kernels that are printed. It computes 5 for a
+- **Each pair says who answers it.** Of 52 pairs, Lean computes 35 from the kernels that are printed. It computes 5 for a
   model that stands beside a text written by hand. It proves 6 of what is printed. For 5 it has `kept_apart`, on a pair
   of the same shape. One is stated, and nothing checks it: that two roundings are not one.
 - **Five pairs of the table above are left out.** Each is one computation. But a key that also reads the arm that no run
@@ -1240,6 +1248,8 @@ another kernel, and has another key. Lean writes it (`Core/OneOrTwo`), and the b
   the two stores under `t` and `!t`, and `m * x`. The last two are one once choices are written in one form.
 - **They say nothing of a sample of trips.** Lean runs every trip of these kernels. So a program that gives all the right
   answers here can still join two kernels by the trips that it leaves out.
+- **21 pairs try the list of sizes.** Lean also runs them at the 16 runs. Of the 17 that are two kernels the runs tell 5.
+  The other 12 say in the file that no run tells them: a program may give them one key until the walk is there.
 - **One pair is changed.** `N % 2` as a range has no trip at an even size, and is no kernel there. The file has
   `N % 2 + 1` and `2`.
 
@@ -2451,6 +2461,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/TestSets` | When a key of a few values tells two functions apart, for any function | The same file |
 | `Core/Steps` | Steps on the loops of a kernel, and what each asks | The same file |
 | `Core/Listed`, `Core/Solve` | The nest that the steps reach, and the one computed from an index | The same files |
+| `Core/OneForm` | One form for the body of a loop, however its loads are spelled | The same file |
 | `Core/Writing` | One writing for a range | The same file |
 | `Core/Walk`, `Core/WalkExamples` | Two kernels compared by a walk that matches names, and a table of kernels | `Core/Walk` |
 | `Core/WalkChoices`, `Core/WalkChoicesExamples` | A choice on a loaded value: compared by the walk, and an operation written outside of it | `Core/WalkChoices` |
