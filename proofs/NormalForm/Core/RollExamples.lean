@@ -164,7 +164,6 @@ def cut : ℕ → List (Char × ℤ) → List (ℕ × ℕ)
     | some (i, p, n) => List.replicate i (1, 1) ++ (p, n) :: cut fuel (w.drop (i + p * n))
     | none => List.replicate w.length (1, 1)
 def cutWord (w : String) : List (ℕ × ℕ) := cut w.length (w.toList.map (·, 0))
-def cutLoads (l : List ℤ) : List (ℕ × ℕ) := cut l.length (l.map ('f', ·))
 -- **One at a time** is picked over two and four, and the seed settles `g (f g)^3`.
 #guard cutWord "aaaaaaaa" = [(1, 8)] ∧ (0, 2, 4) ∈ runs ("aaaaaaaa".toList.map (·, 0)) ∧ cutWord "gfgfgfg" = [(2, 3), (1, 1)]
 -- **From the seed forward:** `(a b)^3 b^4` is three steps `a b` and four `b`, though five `b` stand there. It is not always the
@@ -175,10 +174,25 @@ def cutLoads (l : List ℤ) : List (ℕ × ℕ) := cut l.length (l.map ('f', ·)
 #guard cutWord "baaabaaa" = [(4, 2)]
 -- **At a tie the shorter step:** from its first call `a a b a a b` has two steps `a`, and two steps `a a b`.
 #guard [(0, 1, 2), (0, 3, 2)].all (· ∈ runs ("aabaab".toList.map (·, 0))) ∧ (cutWord "aabaab").head? = some (1, 2)
--- **Two calls that differ only in whole numbers always have a stride.** So a call ahead of eight takes the first of them with it.
-#guard cutLoads [0, 1, 2, 3, 4, 5, 6, 7] = [(1, 8)] ∧ cutLoads [5, 0, 1, 2, 3, 4, 5, 6, 7] = [(1, 2), (1, 7)]
--- So does one ahead of eight that are equal: loops of 3 trips, and then 4 each time.
-#guard cutLoads [3, 4, 4, 4, 4, 4, 4, 4, 4] = [(1, 2), (1, 7)]
+/-! ### Where a chain is cut -/
+
+/-- Copies that differ in one whole number. Those from `i` on are one loop where the number moves by one stride. -/
+def moves (l : List ℤ) (i k : ℕ) : Bool := (List.range k).all fun t => l.getD (i + t) 0 = l.getD i 0 + t * (l.getD (i + 1) 0 - l.getD i 0)
+/-- The pieces of the pick. -/
+def pieces (l : List ℤ) : Option (List ℕ) := picked (moves l) 0 l.length
+-- **The fewest loops of the fewest pieces:** a copy with a loop of 3 trips ahead of eight with 4. Two copies always have a stride, so loops of
+-- two and seven are a cover too. The pick writes the first copy out. The same for a load of `X[5]` ahead of `X[0]` to `X[7]`.
+#guard pieces [3, 4, 4, 4, 4, 4, 4, 4, 4] = some [1, 8] ∧ [2, 7] ∈ covers (moves [3, 4, 4, 4, 4, 4, 4, 4, 4]) 0 9
+#guard pieces [5, 0, 1, 2, 3, 4, 5, 6, 7] = some [1, 8]
+-- **Two copies are one loop,** as in `tanh(tanh(x))`. Nothing moves there. One loop is one piece, and two copies written out are two.
+#guard pieces [0, 0] = some [2] ∧ pieces [0, 0, 0, 0] = some [4]
+-- **Then the smaller seed, and more steps from it:** 3, 4 and 5 ahead of six with 5. Loops of two and seven have as many pieces and loops.
+#guard pieces [3, 4, 5, 5, 5, 5, 5, 5, 5] = some [3, 6] ∧ [2, 7] ∈ covers (moves [3, 4, 5, 5, 5, 5, 5, 5, 5]) 0 9
+-- **Fewer pieces come ahead of fewer loops:** two loops of two, and not one loop with a copy on each side.
+#guard pieces [3, 4, 6, 9] = some [2, 2] ∧ [1, 2, 1] ∈ covers (moves [3, 4, 6, 9]) 0 4
+-- **A step is one copy here.** With a step of four copies the first eight of these nine are two trips, `3 4 4 4` and `4 4 4 4`. That is one
+-- loop from the seed 0 and one copy, so it would win over the loop of eight. And a part of such a loop is no loop.
+#guard (0, 4, 2) ∈ runs ([3, 4, 4, 4, 4, 4, 4, 4, 4].map ('f', ·))
 
 /-! ### A few steps -/
 

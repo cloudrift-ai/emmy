@@ -79,7 +79,7 @@ one body is written in place of another that computes the same.
 | 14 | The first operand of a named sum has the multiple 1 | the text and the rounding |
 | 15 | A factor taken twice gets no name for that, and the power is written | the text |
 | 16 | When one value is named, all of its kind are | the speed |
-| 17 | Every chain of two links or more is one recurrence, whether or not anything moves. It starts at the smallest seed, and then takes the most steps | the speed and the text |
+| 17 | Every chain of two links or more is one recurrence, whether or not anything moves. Where its copies are not all one loop, it is cut into the fewest pieces, then the fewest loops, then from the smallest seed with the most steps | the speed and the text |
 | 18 | At a tie, the first start and then the shortest step or the least stride | the text, seldom the speed |
 | 19 | A sum that is multiplied at each step is a state | the speed and the rounding |
 | 20 | A state is cut at its seed, and a seed without a cell is written as the seed | the text |

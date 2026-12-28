@@ -217,29 +217,143 @@ theorem together (load : Cell → V) (step : ℕ → ι → Expr (Arg ι)) :
     funext x
     rw [run, ih]; exact inner k x
 
-/-- **The pick:** the smallest seed, then the most steps, and then the least code. Operands have no order and so no seed: there `seed` is 0
+/-- **The pick:** the least `seed`, then the most `steps`, and then the least code. Operands have no order and so no seed: there `seed` is 0
 for all. -/
 def pick {C : Type} (seed steps : C → ℕ) (code : C → List ℤ) (found : List C) : Option C :=
   (sortBy (fun c => (seed c : ℤ) :: -(steps c : ℤ) :: code c) found).head?
-/-- **It is a function of the chains that a table has,** in whatever order they are found. Any other one has a later seed, or the same seed
-and no more steps. So a chain that takes several steps at a time is not picked where the one of single steps is found from its seed. -/
+/-- **It is a function of what a table has,** in whatever order that is found. Any other one has a later seed, or the same seed and fewer
+steps, or as many and no less code. So a chain that takes several steps at a time is not picked where the one of single steps is found from
+its seed. -/
 theorem pick_one {C : Type} {seed steps : C → ℕ} {code : C → List ℤ} {found found' : List C} (same : found.Perm found')
     (apart : ∀ c ∈ found, ∀ d ∈ found, code c = code d → c = d) : pick seed steps code found = pick seed steps code found' ∧
-      ∀ c ∈ pick seed steps code found, ∀ d ∈ found, seed c < seed d ∨ seed c = seed d ∧ steps d ≤ steps c := by
+      ∀ c ∈ pick seed steps code found, ∀ d ∈ found,
+        seed c < seed d ∨ seed c = seed d ∧ (steps d < steps c ∨ steps d = steps c ∧ code c ≤ code d) := by
   refine ⟨congrArg List.head? (Repeats.one_text.1 same fun c hc d hd _ e => apart c hc d hd (List.cons.inj e).2), fun c hc d hd => ?_⟩
   have sorted := Terms.sortBy_sorted (fun c => (seed c : ℤ) :: -(steps c : ℤ) :: code c) found
   obtain ⟨l, hl⟩ := List.head?_eq_some_iff.1 hc
   have mem := (Terms.sortBy_perm (fun c => (seed c : ℤ) :: -(steps c : ℤ) :: code c) found).mem_iff.2 hd
   rw [hl] at sorted mem
   rcases List.mem_cons.1 mem with rfl | mem
-  · exact .inr ⟨rfl, le_rfl⟩
+  · exact .inr ⟨rfl, .inr ⟨rfl, List.le_refl _⟩⟩
   · have := (List.pairwise_cons.1 sorted).1 d mem
     by_contra less
     refine List.not_lt.2 this (List.cons_lt_cons_iff.2 ?_)
     rcases lt_trichotomy (seed c) (seed d) with h | h | h
     · exact absurd (.inl h) less
-    · exact .inr ⟨by rw [h], List.cons_lt_cons_iff.2 (.inl (by omega))⟩
+    · refine .inr ⟨by rw [h], List.cons_lt_cons_iff.2 ?_⟩
+      rcases lt_trichotomy (steps c) (steps d) with k | k | k
+      · exact .inl (by omega)
+      · exact .inr ⟨by rw [k], List.not_le.1 fun le => less (.inr ⟨h, .inr ⟨k.symm, le⟩⟩)⟩
+      · exact absurd (.inr ⟨h, .inl k⟩) less
     · exact .inl (by omega)
+
+/-! ### Where a chain is cut
+
+The copies of a chain stand in a row, and `roll i k` says that the `k` copies from copy `i` on are the trips of one loop. A **cover** cuts the
+row into *pieces*: a loop of two copies or more, or one copy written out. Each cover is right in value (`stores`), so one has to be picked. -/
+
+/-- `l` has the lengths of the pieces from copy `i` on. -/
+def Cover (roll : ℕ → ℕ → Bool) : ℕ → List ℕ → Prop
+  | _, [] => True
+  | i, k :: l => 0 < k ∧ (k = 1 ∨ roll i k) ∧ Cover roll (i + k) l
+/-- All covers of `n` copies from copy `i` on. -/
+def covers (roll : ℕ → ℕ → Bool) (i : ℕ) : ℕ → List (List ℕ)
+  | 0 => [[]]
+  | n + 1 => (List.range (n + 1)).flatMap fun k =>
+      if k = 0 ∨ roll i (k + 1) then (covers roll (i + k + 1) (n - k)).map ((k + 1) :: ·) else []
+termination_by n => n
+theorem mem_covers {roll : ℕ → ℕ → Bool} {i n : ℕ} {l : List ℕ} : l ∈ covers roll i n ↔ Cover roll i l ∧ l.sum = n := by
+  induction n using Nat.strong_induction_on generalizing i l with | _ n ih => ?_
+  match n, l with
+  | 0, [] => simp [covers, Cover]
+  | 0, k :: l => simp only [covers, Cover, List.mem_singleton, List.sum_cons, reduceCtorEq, false_iff]; omega
+  | n + 1, [] => simp [covers]
+  | n + 1, k :: l =>
+    have rest (j : ℕ) := ih (n - j) (by omega) (i := i + j + 1) (l := l)
+    simp only [covers, List.mem_flatMap, List.mem_range, List.mem_ite_nil_right, List.mem_map, List.cons.injEq, Cover, List.sum_cons]
+    constructor
+    · rintro ⟨j, hj, h, _, m, rfl, rfl⟩
+      obtain ⟨c, s⟩ := (rest j).1 m
+      exact ⟨⟨by omega, h.imp (by omega) id, c⟩, by omega⟩
+    · rintro ⟨⟨pos, h, c⟩, s⟩
+      obtain ⟨k, rfl⟩ := Nat.exists_eq_succ_of_ne_zero pos.ne'
+      exact ⟨k, by omega, h.imp (by omega) id, l, (rest k).2 ⟨c, by omega⟩, rfl, rfl⟩
+
+/-- The copies of a cover that are written out. -/
+def alone (l : List ℕ) : ℕ := l.count 1
+/-- The lengths of the pieces, so that the longer one comes first. -/
+def lengths (l : List ℕ) : List ℤ := l.map fun k : ℕ => -(k : ℤ)
+/-- **The pick of a cover:** the fewest pieces, then the fewest loops, which is the most copies written out, and then the longest pieces from
+the left on. A loop is longer than one copy, so of two covers the one whose loop has the smaller seed comes first, and then the one whose loop
+has more steps. -/
+def picked (roll : ℕ → ℕ → Bool) (i n : ℕ) : Option (List ℕ) := pick List.length alone lengths (covers roll i n)
+private theorem lengths_inj : Function.Injective lengths := List.map_injective_iff.2 fun a b h => by simpa using h
+/-- **It is one cover, and a function of `roll` alone.** It is a use of `pick_one`, with the pieces for the seed. -/
+theorem picked_one (roll : ℕ → ℕ → Bool) (i n : ℕ) : ∃ c, picked roll i n = some c ∧ Cover roll i c ∧ c.sum = n ∧
+    ∀ d, Cover roll i d → d.sum = n → c.length < d.length ∨ c.length = d.length ∧
+      (alone d < alone c ∨ alone d = alone c ∧ lengths c ≤ lengths d) := by
+  have ones n : ∀ i, Cover roll i (List.replicate n 1) := by
+    induction n with
+    | zero => exact fun _ => trivial
+    | succ n ih => exact fun i => ⟨one_pos, .inl rfl, ih _⟩
+  have perm := Terms.sortBy_perm (fun c => (c.length : ℤ) :: -(alone c : ℤ) :: lengths c) (covers roll i n)
+  obtain ⟨c, l, h⟩ := List.exists_cons_of_ne_nil (List.ne_nil_of_mem (perm.mem_iff.2 (mem_covers.2 ⟨ones n i, by simp⟩)))
+  have hc : picked roll i n = some c := by rw [picked, pick, h]; rfl
+  have mem := mem_covers.1 (perm.mem_iff.1 (h ▸ List.mem_cons_self))
+  exact ⟨c, hc, mem.1, mem.2, fun d hd s =>
+    (pick_one (.refl _) fun _ _ _ _ e => lengths_inj e).2 c (Option.mem_def.2 hc) d (mem_covers.2 ⟨hd, s⟩)⟩
+/-- **Behind its first piece the pick is the pick of the rest.** So a program finds it from the last copy back: for each start it tries every
+first piece, with the pick that it has for the rest. -/
+theorem picked_rest {roll : ℕ → ℕ → Bool} {i n k : ℕ} {l : List ℕ} (h : picked roll i n = some (k :: l)) :
+    picked roll (i + k) (n - k) = some l := by
+  obtain ⟨c, hc, cover, sum, least⟩ := picked_one roll i n
+  obtain rfl := Option.some_inj.1 (hc.symm.trans h)
+  obtain ⟨m, hm, cover', sum', least'⟩ := picked_one roll (i + k) (n - k)
+  rw [List.sum_cons] at sum
+  have one := least (k :: m) ⟨cover.1, cover.2.1, cover'⟩ (by rw [List.sum_cons]; omega)
+  have two := least' l cover.2.2 (by omega)
+  simp only [alone, lengths, List.length_cons, List.count_cons, List.map_cons, List.cons_le_cons_iff, lt_irrefl, true_and, false_or] at one two
+  rw [hm, lengths_inj (List.le_antisymm (two.resolve_left (by omega) |>.2.resolve_left (by omega)).2
+    (one.resolve_left (by omega) |>.2.resolve_left (by omega)).2)]
+
+/-- Whole numbers that move by one stride each from copy to copy, over the `k` copies from `i` on. -/
+def Even (at_ : ℕ → ι → ℤ) (i k : ℕ) : Prop := ∃ d : ι → ℤ, ∀ t < k, ∀ x, at_ (i + t) x = at_ i x + t * d x
+/-- **What rolls, rolls in part.** So each part of a loop could be a loop. -/
+theorem Even.part {at_ : ℕ → ι → ℤ} {i k : ℕ} (h : Even at_ i k) {a b : ℕ} (le : a + b ≤ k) : Even at_ (i + a) b := by
+  obtain ⟨d, h⟩ := h
+  refine ⟨d, fun t ht x => ?_⟩
+  rw [add_assoc, h _ (by omega) x, h a (by omega) x]
+  push_cast; ring
+
+/-- A cover that takes the longest loop at each place, from the left on. -/
+def Longest (roll : ℕ → ℕ → Bool) : ℕ → List ℕ → Prop
+  | _, [] => True
+  | i, k :: l => (∀ m, k < m → m ≤ k + l.sum → roll i m = false) ∧ Longest roll (i + k) l
+/-- **One pass from the left finds how few pieces there can be.** It need not find the pick: of the covers with as many pieces another one can
+have fewer loops. It uses that each part of what rolls does. A step of several copies has parts that do not, and then this fails. -/
+theorem one_pass {roll : ℕ → ℕ → Bool} (part : ∀ i k a b, roll i k → a + b ≤ k → roll (i + a) b) {g c : List ℕ}
+    (hg : Cover roll 0 g) (longest : Longest roll 0 g) (hc : Cover roll 0 c) (same : g.sum = c.sum) : g.length ≤ c.length := by
+  -- `c` starts no later than `g`, and both end at one place
+  suffices ∀ (c g : List ℕ) (i j : ℕ), j ≤ i → Cover roll i g → Longest roll i g → Cover roll j c → i + g.sum = j + c.sum →
+      g.length ≤ c.length from this c g 0 0 le_rfl hg longest hc (by omega)
+  intro c
+  induction c with
+  | nil =>
+    rintro (_ | ⟨m, g⟩) i j le hg - - same
+    · exact le_rfl
+    · have := hg.1
+      simp only [List.sum_cons, List.sum_nil] at same
+      omega
+  | cons k c ih =>
+    rintro (_ | ⟨m, g⟩) i j le hg longest hc same
+    · exact Nat.zero_le _
+    simp only [List.sum_cons] at same
+    refine Nat.succ_le_succ (ih g (i + m) (j + k) ?_ hg.2.2 longest.2 hc.2.2 (by omega))
+    by_contra past
+    have pos := hg.1
+    have run := part j k (i - j) (j + k - i) (hc.2.1.resolve_left (by omega)) (by omega)
+    rw [Nat.add_sub_cancel' le, longest.1 _ (by omega) (by omega)] at run
+    cases run
 
 /-! ### A few steps -/
 

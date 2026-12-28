@@ -88,6 +88,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Is this chain one loop with a state? | A case of `stores`: each copy loads the result of the one before. For a flat prefix sum: `rolled` | The same. For `rolled`: no load of the rolled body leads back to its own cell |
 | Is a prefix sum a state? | `running`: yes, at every size. In general a collection that grows by some operands: `collected` | A sum, a product or a maximum |
 | One step at a time, or several? | `together`: one table. The pick: `pick_one` | The chains of a table are given |
+| Where is a chain cut into loops? | `picked_one`: one cover, with the fewest pieces and then the fewest loops. How to find it: `picked_rest`, and the number of pieces: `one_pass` | A step is one copy. For `one_pass`: each part of what rolls does, as `Even.part` says of strides |
 | May a state be cut to a few steps? | `few_steps`: yes, in one form, with a value of its own for the load of the step before. From a reader of the table: `read_same` | The seed is kept. Each step is one by the laws with that load in it |
 | May an argument be replaced by its digits? | `same_partition`, `injOn_of_partition`, with `flat_injOn` or `digits_injective` | The parts fit their ranges |
 | Which trip of the writer stored what this trip loads? | `tie`: one function on trips | The writer stores no cell twice |
@@ -470,19 +471,27 @@ The owner may undo any of the last two kinds. A choice that one entry replaced s
   one body in every case. "The writer that is built keeps its loops" has the pairs.
   - *Not taken:* to find such a value in the table, as the operands of a sum that share a multiple and a kind. It would
     also name windows as short as `C[i] + C[i + 1]`, and it does not help a value less its mean.
-- **A chain is rolled from the smallest seed, and then with the most copies.** *(the owner)* "Seed first, a state. Roll
-  from the seed forward, as the reader on main does; s = s/2 + x is a state", and for operands: "most copies first in a
-  sum". These are one rule *(as one rule: decided for the owner)*: copies that have no order, as operands of one sum or
-  as statements that load no result of one another, have the seed 0.
-  - *Two chains that overlap:* the one from the smallest seed is taken, and of those the one with the most copies. In
-    `(a b)^3 b^4`, the innermost first, that is `a b` three times and then four `b`. The cost: it is not always the
-    fewest pieces. `b^4 (b a)^3` gives five `b`, `a b` twice, and an `a`. No kernel is joined or parted by it.
-  - *Copies with no order:* `A[0]` beside `A[2] + ... + A[9]` gives the loop of eight. With the smallest start first
-    there would be two loops over every second one.
-  - *A multiple at each step* of a sum, `s = s / 2 + x`, is a state: one step is written for each cell, and the state
-    can be cut to a few steps. The flat sum of each cell from the start is not written. This concerns a literal factor
-    alone: a computed gate is an operand of a product, and nothing is spread. Which of the two is written decides how
-    the card rounds the result. The table is the same, and so is a fingerprint that runs every step.
+- **A chain is cut into the fewest pieces, then the fewest loops, then from the smallest seed.** *(the owner)* "fewest
+  loops, then the smallest seed", and on what comes ahead of it: "Your reading is right, keep loops of three and six". A
+  piece is one loop, or one copy written out. This replaces "Seed first, a state. Roll from the seed forward". The other
+  half of that answer stays: "s = s/2 + x is a state".
+  - *A copy with a loop of 3 trips, then eight with a loop of 4:* the first copy written out, and one loop of eight. Loops
+    of two and seven are two pieces as well, and one loop more.
+  - *`tanh(tanh(x))`:* one loop of two trips. That is one piece, and two copies written out are two.
+  - *Copies with loops of 3, 4 and 5 trips, then six with 5:* loops of three and six. Loops of two and seven are as many
+    pieces and as many loops, with the same seed, and the first loop has fewer steps.
+  - *What it does not settle.* A step is one copy there. Which operations make up one copy is picked before that, with
+    the whole numbers left out, and by the old order: the smallest seed, then the most steps. `(a b)^3 b^4`, the
+    innermost first, is `a b` three times and then four `b`. `b^4 (b a)^3` is five `b`, `a b` twice, and an `a`. That
+    is not the fewest pieces. Whether the new order should hold there too is open.
+- **Copies with no order: the most copies first.** *(the owner)* "most copies first in a sum". Statements that load no
+  result of one another have no order either, so it holds for them too *(this part: decided for the owner)*.
+  - *An example:* `A[0]` beside `A[2] + ... + A[9]` gives the loop of eight. With the smallest start first there would
+    be two loops over every second one.
+- **A multiple at each step of a sum is a state.** *(the owner)* "s = s/2 + x is a state". One step is written for each
+  cell, and the state can be cut to a few steps. The flat sum of each cell from the start is not written. This concerns
+  a literal factor alone: a computed gate is an operand of a product, and nothing is spread. Which of the two is written
+  decides how the card rounds the result. The table is the same, and so is a fingerprint that runs every step.
 - **Every chain of copies is one recurrence.** *(the owner)* "Roll every chain, one rule with no corner". So two links
   are enough, and it does not matter whether anything moves from one link to the next. Three kernels had to be answered
   by one rule:
@@ -1660,8 +1669,9 @@ inside another value. A part that two sums share has no name, as before.
 values (first part of `together`).
 
 **One form: the smallest step.** Eight copies are one loop of eight, and not one of four over pairs. One step at a time and
-two at a time have one table (`together`), so a pick is needed (`pick_one`). For a chain it is the smallest seed, then the
-most steps, then the least code. It is a function of the candidates, in whatever order they are found.
+two at a time have one table (`together`), so a pick is needed (`pick_one`). It says which operations make up one copy, and
+reads the chain with its whole numbers left out. It is the smallest seed, then the most steps, then the least code. It is a
+function of the candidates, in whatever order they are found.
 
 The two comparisons stand together so: any other chain has a later seed, or the same seed and no more steps. Taking `k`
 steps at a time from one seed gives fewer steps, so it is never picked where the chain of single steps is found. A chain of
@@ -1674,11 +1684,24 @@ pick (see "Decisions").
 - `a a b a a b` has two steps `a` from its first call, and two steps `a a b`. That is a tie, and the shorter step is
   taken. The fingerprint may not decide it, since the two are other loops and not another order.
 - `g (f g)^3` fits the steps `f g` and `g f` three times each. The smallest seed settles it.
-- Two copies that differ only in whole numbers always have a stride. So `f` on `X[5]` and then on `X[0]` to `X[7]` gives a
-  chain of two and one of seven. So does a copy with a loop of 3 trips ahead of eight with a loop of 4. The most steps first
-  would give the eight. This is the cost of the seed first.
 - A kernel that is written two steps at a time has the value between inside its step. The finer chain is found only there.
 - A grid of copies rolls twice: the copies of a row, and then the rows. Which loop stands outside is for the loop tree.
+
+**Where the chain is cut** (`picked_one`). The copies then stand in a row, and their whole numbers say which
+neighbours are one loop. A *cover* cuts the row into pieces: a loop of two copies or more, or one copy written out.
+Every cover is right in value. The pick is the fewest pieces, then the fewest loops, then the longest pieces from the
+left on. The last is the smallest seed, and the most steps from it.
+
+- *Two picks, one statement.* The order here is another than for operands, so there are two picks. Both are uses of
+  `pick_one`, which says of any such order that it gives one answer. Here the number of pieces takes the place of the seed,
+  and the copies written out that of the steps.
+- *How to find it.* Behind its first piece the pick is the pick of the rest (`picked_rest`). So go from the last copy back,
+  and at each start try every first piece.
+- *One pass from the left* that takes the longest loop at each place finds how few pieces there are (`one_pass`), and not
+  always the pick. A copy with a loop of 3 trips ahead of eight with 4 gives it loops of two and seven, since two copies
+  always have a stride.
+- *A step is one copy.* With a step of four copies, the first eight of those nine are two trips, `3 4 4 4` and `4 4 4 4`.
+  That is one loop from the seed 0 with one copy left over, and it would win over the loop of eight.
 
 **The text of a step is not fixed by the values.** Two spellings of one computation still get two forms here:
 
