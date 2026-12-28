@@ -13,9 +13,9 @@ compiler can not list every cell, so the design has three parts.
 ## 2. The three parts
 
 1. **A fingerprint proposes** (`Core/Hash`). It is a hash of the table, and its combining steps follow the laws. It is
-   taken on a few inputs and a few trips of each loop. Equal kernels have one fingerprint (`same_fingerprint`). With a
-   few trips this asks that their loops are first brought to one structure (`shrunk_same`). Two that differ can share
-   one, by chance or because of what was left out.
+   taken on a few inputs, the cells at the corners of a store, and a few trips of a sum. Equal kernels have one
+   fingerprint (`same_fingerprint`). With a few trips this asks that their loops are first brought to one structure
+   (`shrunk_same`). Two that differ can share one, by chance or because of what was left out.
 2. **A walk decides** (`Core/Walk`). It goes through two kernels side by side and matches their buffers. Where it says
    yes, they are the same kernel (`kernels_same`). Where it says no, they may still be: the pair is logged.
 3. **A writer writes one body** (`Core/Repeats`, `Core/Roll`, `Core/Steps`, `FewestOverAll`). It brings the loops to one

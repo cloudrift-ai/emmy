@@ -3,10 +3,11 @@ import NormalForm.Core.NestedFinds
 import NormalForm.Core.Sizes
 
 /-!
-# A fingerprint of a few trips of each loop
+# A fingerprint of a few cells of a store and a few trips of a sum
 
-A loop that is read off the cells it loads or stores has the same trips however the kernel was written. So a rule that keeps some
-of its trips keeps the same operands. The range goes into the hash as it is written in the nest.
+The loops of a sum that are read off the cells it loads have the same trips however the kernel was written. So a rule that keeps
+some of those trips keeps the same operands. The range goes into the hash as it is written in the nest. Of a store the cells at the
+corners are kept (`Core/HashCorners`), and no range is in the hash: each cell is hashed with its place.
 -/
 
 namespace NormalForm.Core.Hash
@@ -27,34 +28,18 @@ def keep (few : ℕ) (number : Bool) (m : ℕ) : List ℕ := (List.range m).filt
 def keptOperands (few : ℕ) : {n : ℕ} → Loops n → Trip n → List Tree
   | _, .one b, x => [b.at x]
   | _, .loop c l, x => (keep few (isNumber c) (c.at x).toNat).flatMap fun a : ℕ => keptOperands few l (x.more a)
-/-- The trips of the loops around a store that are kept. -/
-def keptTrips (few : ℕ) : {n : ℕ} → Ends n → List (Trip n)
-  | 0, _ => [()]
-  | _ + 1, (outer, s, t) => (keptTrips few outer).flatMap fun x =>
-      (keep few (isNumber s && isNumber t) (t.at x - s.at x).toNat).map fun a : ℕ => x.more (s.at x + a)
-def textEnds : {n : ℕ} → Ends n → List (List ℤ)
-  | 0, _ => []
-  | _ + 1, (outer, s, t) => textEnds outer ++ text s ++ text t
-
-/-- **What is kept are operands and cells of the table,** in their order. -/
-theorem kept_operands (few : ℕ) : (∀ {n : ℕ} (l : Loops n) (x : Trip n), (keptOperands few l x).Sublist (l.at x)) ∧
-    ∀ N : Stored, ((keptTrips few N.nest).map N.entry).Sublist N.entries := by
+/-- **What is kept are operands of the table,** in their order. -/
+theorem kept_operands (few : ℕ) {n : ℕ} (l : Loops n) (x : Trip n) : (keptOperands few l x).Sublist (l.at x) := by
   have flat {α β : Type} {f g : α → List β} {l m : List α} (h : l.Sublist m) (k : ∀ a, (f a).Sublist (g a)) :
       (l.flatMap f).Sublist (m.flatMap g) := by
     induction h with
     | slnil => exact .slnil
     | cons a _ ih => exact ih.trans (List.sublist_append_right ..)
     | cons_cons a _ ih => exact (k a).append ih
-  refine ⟨fun l x => ?_, fun N => .map _ ?_⟩
-  · induction l using Loops.rec (motive_1 := fun _ _ => True) (motive_2 := fun _ _ => True) with
-    | one b => rw [keptOperands, Loops.at]
-    | loop c l ih => rw [keptOperands, Loops.at]; exact flat List.filter_sublist fun a => ih _
-    | _ => trivial
-  · have (n : ℕ) (E : Ends n) : (keptTrips few E).Sublist E.list := by
-      induction n with
-      | zero => exact .refl _
-      | succ n ih => exact flat (ih E.1) fun x => List.filter_sublist.map _
-    exact this _ _
+  induction l using Loops.rec (motive_1 := fun _ _ => True) (motive_2 := fun _ _ => True) with
+  | one b => rw [keptOperands, Loops.at]
+  | loop c l ih => rw [keptOperands, Loops.at]; exact flat List.filter_sublist fun a => ih _
+  | _ => trivial
 
 /-! ### The run on what is kept -/
 
@@ -85,20 +70,20 @@ def looped (h : Head) : {n : ℕ} → Loops n → Trip n → V
   | _, .loop c l, x => mark (text c) (fold A h ((keep few (isNumber c) (c.at x).toNat).map fun a : ℕ => looped h l (x.more a)))
 end
 
-variable {W : Type} [AddCommMonoid W] (place : Cell → V → W) (ways : List Way)
+variable {W : Type} [AddCommMonoid W] (place : Cell → V → W) (ways : List Way) (chosen : List (Cell × Tree) → Cell → Bool)
 
-/-- **The shrunk fingerprint of a table.** The cells of each computation are read as a nest, and a few trips of each loop run. Where
-no nest is read, every cell runs whole. -/
+/-- **The shrunk fingerprint of a table.** The cells of each computation are read as a nest. Of those the `chosen` cells run, with a few
+trips of each loop of a sum. The choice reads the table: `atCorners` is the one in force. Where no nest is read, every cell runs whole. -/
 def shrunk (T : List (Cell × Tree)) : W := ((parts T).map fun p =>
   let N := readStored ways p
   if N.entries.Perm p then
-    ((keptTrips few N.nest).map fun x => place (N.entry x).1 (mark (textEnds N.nest) (value A few mark N.body x))).sum
+    ((N.nest.list.filter fun x => chosen T (N.entry x).1).map fun x => place (N.entry x).1 (value A few mark N.body x)).sum
   else (p.map fun e => place e.1 (A.hash (term e.2))).sum).sum
 
 /-- **Two kernels with one table have one shrunk fingerprint,** and the same parts of both are refused. Nothing of a kernel is read
 but its table. That is all there is to prove, and the work is in the reader. -/
 theorem shrunk_same {K L : Kernel} (h : NormalForm.table K = NormalForm.table L) :
-    shrunk A few mark place ways (NormalForm.table K) = shrunk A few mark place ways (NormalForm.table L) ∧
+    shrunk A few mark place ways chosen (NormalForm.table K) = shrunk A few mark place ways chosen (NormalForm.table L) ∧
       (parts (NormalForm.table K)).filter (fun p => ¬ (readStored ways p).entries.Perm p) =
         (parts (NormalForm.table L)).filter fun p => ¬ (readStored ways p).entries.Perm p := by rw [h]; exact ⟨rfl, rfl⟩
 
