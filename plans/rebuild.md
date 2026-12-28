@@ -1,0 +1,108 @@
+# The rebuild of the normal form and the identity
+
+The working plan of the rebuild on `prototype/subroutine-three-steps`. The owner, 2026-12-27, in the solver
+session: "Yes, rebuild here. Merge the deletion when its pull request is ready, then rebuild from its worklist".
+Done is "green CI", with "full restamp, refit and rebuild" of the goldens, the priors and the stores.
+
+The design below is as the proofs session sent it, at the owner's word there ("send this design to solver
+session"). His words are in quotes. **It is relayed, and waits for his word here as the thing to build to.** What was
+measured on this branch is in `plans/solver.md`; the readers' order in `plans/straight-line.md`.
+
+## The design, in four lines
+
+1. Bring every nest of a kernel to one structure.
+2. Take a fingerprint: a hash whose combining steps follow the algebra, run on a few trips of each loop.
+3. The fingerprint is a hash and may collide; an exact comparison of the two graphs decides.
+4. Nothing else decides what is the same. What is left of the normal form only writes a body that runs.
+
+## 1. One structure for the loops
+
+- The loops around a store are the coordinates of the stored buffer. Built and counted: `normalize/stores.rs`,
+  one reading from every spelling in all 95 form cases, 96% agreement with the old form on the goldens.
+- The loops of a sum are read off the cells its operands load. **Not built, and never counted.**
+- Each loop runs forward from its first cell.
+- Parts of a loop are fused into one: "image of the fused loop should be equal in volume to the sum of volumes of
+  images of the loops to fuse", the fused loop found by solving each index for its loops. Built for parts in a row
+  along one coordinate only.
+- Which statements share which loop is one question for the whole kernel: "put all loop polyhedrons into a solver
+  and find minimal parametrization regardless of whether they're tied or not". One loop tree in which each
+  statement's loops lie on a path from the root, with the fewest loops. A tie between two coordinates is a
+  constraint, an equal range a permission, and the loads say what stands ahead of what. Where several trees are
+  best, a fixed pick. A loop is not cut to fit a neighbour nothing ties it to. A search past its bound is an error
+  that is raised and counted. Counted in its first form on this branch (`normalize/levels.rs`): 1,948 of 2,060 golden
+  kernels agree with the old form, 17 lost to pairing by position.
+
+## 2. The fingerprint
+
+"give tokens some random values and then apply operations that have the same properties as edges, e.g.
+commutative, associative". Each load gets a value that belongs to its buffer and its cell, and the kernel is run
+statement by statement on hash values: a sum with multiples is a linear combination, a product is scrambled,
+multiplied and scrambled back, a maximum carries its operands, an operation that does not commute is an ordered
+scramble, a choice on a loaded value is computed at each sampled row. Proved in Lean: two kernels equal by the laws
+have one fingerprint with no normal form taken.
+
+- **Cost:** "we just need to ensure that the loop nest structure matches, and we should do that by loop fusion".
+  With the loops in one form each range is shrunk to a few trips and the range as written goes into the hash, ends
+  included. A named size is hashed as `0..N` and never given a value. Where no nest is read the loop runs every
+  trip. Only the loops need one form; the operands may be spelled any way the laws allow.
+- **Names:** seeds go to buffers by labels read off how they are used; where labels tie, the least over the
+  assignments.
+- **What it names:** "Fingerprint can replace exact. The clustered identity can be easily derived using the same
+  algorithm, it just makes some of the operations equivalent"; "Subroutines are just like kernels and should be
+  able to use the same fingerprint"; "Loops and Tile paths should use the fingerprint too"; and for a stored row's
+  keys, "i think we can derive site fingerprint from text and retain format".
+- **Outliers:** "Maybe just a text hash or something simple. We don't have many of those kernels, so it is ok if
+  they'll be unique." A kernel with a store at a loaded index, a store a loop repeats at one cell, two stores that
+  may fill one cell, a loop over a window, or a launched kernel is keyed by a hash of its text. "xfail outlier tests,
+  we'll resolve later": to be asked for here at the first such test.
+
+## 3. A hash, and an exact comparison behind it
+
+"I suppose we just use fingerprint as a hash. It can collide. To disambiguate we do structural comparison which is
+optimization that tries to match names." The fingerprint finds candidates and a walk of the two graphs decides: the
+children in order where an operation does not commute, paired up at a sum, a product or a maximum with the
+children's fingerprints saying which to pair first, the two buffers matched at a load and kept matched, a loop by
+its range as written. Matching the names is the only search.
+
+- A collision can never merge two kernels. It costs a comparison.
+- A body has to be stored beside every stored fingerprint.
+- Where two bodies stand under one fingerprint, what a kernel's name and a row's key are is open.
+
+## 4. What is left of the normal form
+
+For identity, nothing. What writes the body is three constructions and no list of rules: the loop tree with the
+fewest loops, the order the loads ask for, and the graph of terms in which each equal value stands once by the way
+terms are built. A subroutine is taken from the exact graph, never from a fingerprint that kept a few trips; the
+fingerprint only gives it the name a stored row finds it by.
+
+## What this session adds from the code
+
+- **The fingerprint does not need the loop tree.** Each loop is shrunk on its own, so which statements share a
+  loop changes nothing in the hash. Identity needs the nests of the stores and the loops of a sum, the two parts in
+  the best shape. The tree, the part with open questions, is for the body alone.
+- **Order is part of the meaning for a kernel that loads a buffer it stores.** A load ahead of its cell's store
+  reads the cell as it came in. The statement-by-statement run of the fingerprint has to give such a load the
+  incoming value, and the body has to keep the store behind it. The old code gets this wrong
+  (`plans/solver.md`, "Two faults found").
+- **The loops of a sum are the unmeasured part.** They are to be built and counted beside the old code first.
+- **The schedule is the cost of step 3.** A stored row names parts of one body, so where two bodies share a
+  fingerprint a row of one does not fit the other until a site is named by its own fingerprint.
+
+## Not settled
+
+- What a route (`REDUCE@<route>`) and a Tile path become as fingerprints, and the cost at real sizes: being worked
+  out in `plans/fingerprint-as-identity.md` by another session.
+- The fixed pick among the best loop trees, and the pairing of loops that no index ties.
+- Roles follow how the loops are written in 4 form cases of 95, so labels have to be read off the meaning.
+
+## Order of work
+
+1. Merge the deletion (`plans/clean-slate.md`, another session's branch), after reading its inventory and its list
+   of corners. The old code stays runnable: commit `399c18741`, kept on the VM as `~/emmy-old`.
+2. The loops of a sum, beside the old code, counted.
+3. The fingerprint on the two readers, held to the old identity on the form cases and the goldens: one fingerprint
+   wherever the old identity is one, and every difference read.
+4. The exact comparison.
+5. The body: terms built, the loop tree, the order. Entry points come back in the order that brings back the most
+   tests.
+6. Restamp, record, refit.
