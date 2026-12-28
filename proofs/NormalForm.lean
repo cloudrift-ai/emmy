@@ -13,8 +13,12 @@ import NormalForm.Core.Hash
 import NormalForm.Core.HashExamples
 import NormalForm.Core.HashInfinite
 import NormalForm.Core.HashLimits
+import NormalForm.Core.HashLoads
+import NormalForm.Core.HashLoadsExamples
 import NormalForm.Core.HashNests
 import NormalForm.Core.HashNestsExamples
+import NormalForm.Core.HashTests
+import NormalForm.Core.HashTestsExamples
 import NormalForm.Core.HashTyped
 import NormalForm.Core.NamesExamples
 import NormalForm.Core.Nest
