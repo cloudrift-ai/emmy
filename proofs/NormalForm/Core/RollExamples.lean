@@ -119,8 +119,8 @@ def tested (n : ℕ) : Kernel := kernel [(0, [16])] [(2, [n + 1, 4])] do Hash.lo
 /-- One step, with the test `x <= last t`. -/
 def testedRoll (n : ℕ) (last : ℕ → ℤ) : Linked := rows S (fun _ => [[0], [1], [2], [3]]) (fun _ => .lit 1) (fun t x =>
   if x.headD 0 ≤ last t then .call .exp (.add (s x) (X 0)) else .mul (.lit (1 / 2)) (s x)) (List.range n)
--- **A test on the trip** in a chain. With the test of the first step at every step it is another table. The last of five steps has no test
--- left, since it holds for every cell. It is still that trip.
+-- **A test on the trip** in a chain. With the test of the first step at every step it is another table. The last two of five steps
+-- have no test left, since it holds for every cell. They are still trips.
 #guard [3, 5].all fun n => told (testedRoll n (↑·)) = NormalForm.table (tested n) ∧ told (testedRoll n fun _ => 0) ≠ NormalForm.table (tested n)
 /-- The sum of `A[x]` for `x` below `extent`, as it is written. -/
 def grown (extent : ℤ) : Node := .apply .sum 0 [.many 1 (.count 0 { sum := extent })
