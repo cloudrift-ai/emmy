@@ -152,11 +152,7 @@ The term holds no call. A fold over several loops is first the fold over the fla
 a map over that loop, which the lift reads as a loop beside the fold (`stores_beside_folds`): the exact identity does
 not say which loops a fold and a store share, so the two spellings are one term and are offered one schedule space. A
 store that reads the state stays with its fold (a scan), and a loop that loads back what it stored a round before stays
-whole. A loop the normal form cut by region stands in parts, each over its range of the loop's coordinate. A term has
-one axis a coordinate, from zero over its whole extent, so the lift reads each part as a loop over its own trips
-(`parts_over_their_trips`): `for a in 3..7` is `for a in 0..4`, and what read `a` reads `a + 3`. The kernel then
-stores one buffer from several loops, as a concatenation does. A fold keeps its range, and a part whose range reads a
-loop around it is no axis and stands as it is. On that body the conversion is:
+whole. On that body the conversion is:
 
 1. recursively lift nested reductions in place;
 2. remove the current loop's `Accum` statements from its step body;

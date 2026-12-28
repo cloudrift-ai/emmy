@@ -236,8 +236,9 @@ Each step is committed alone, with the tree green where it was green before.
    **The order of the axes,** tried in `levels.rs` and counted again. It passes where the 218 kernels come back or
    are explained one class at a time, none of the 1,760 that agree is lost, every spelling still gives one reading,
    and the roles of the buffers are shown not to read the loops, on the form cases with several spellings.
-6. **The cut by region out of today's normal form,** with the join of a buffer stored in parts and the lift's
-   reading of a part, which were built on it. It needs no other step.
+6. **Done:** the cut by region is out of today's normal form, with the join of a buffer stored in parts and the
+   lift's reading of a part, which were built on it. It broke one test: a product read through a clamp takes no
+   tensor-core tile. In `plans/solver.md`, "Step 6 of the straight line".
 7. **Names counted again:** a kind told with its numbers apart, a coordinate as the index of the loaded cell, a
    kind refused where its cells are no nest, and the count on a fresh lowering of the goldens' programs.
 8. **The roll as a reader,** by what the proofs session's trial finds.

@@ -45,7 +45,6 @@ fusion must keep the spelling the splicer composes through.
 
 from __future__ import annotations
 
-from emmy.compiler.dim import Dim
 from emmy.compiler.ir.address import split_pair
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import (
@@ -222,31 +221,6 @@ def one_loop_a_fold(body: Body) -> Body:
         return tuple(out)
 
     return Body(tuple(each for stmt in body for each in joined(stmt)))
-
-
-def parts_over_their_trips(body: Body, around: frozenset[str] = frozenset()) -> Body:
-    """``body`` with every part of a loop a loop over its own trips: ``for a in 3..7`` of a loop of seven is ``for a
-    in 0..4``, and what read ``a`` reads ``a + 3``.
-
-    The normal form cuts a loop where a choice in an index of its body turns, and each part runs over its range of the
-    loop's coordinate. A term has one axis a coordinate, from zero over its whole extent, so the lift reads a part as
-    a loop of its own, and the kernel as one that stores a buffer from several loops, as a concatenation does. A fold
-    keeps its range, which a term's reduce has. A part whose range reads a loop ``around`` it takes another count of
-    trips in each round of that loop, and is no axis: it stands as it is."""
-    out: list[Statement] = []
-    for stmt in body:
-        inner = around | {stmt.axis.name} if isinstance(stmt, Loop) else around
-        if nested := stmt.nested():
-            stmt = stmt.with_bodies(tuple(parts_over_their_trips(child, inner) for child in nested))
-        if isinstance(stmt, Loop) and stmt.range is not None and not stmt.is_reduce and stmt.axis.window is None:
-            start, end = stmt.range
-            if not (start.free_vars() | end.free_vars()) & around:
-                axis = Var(stmt.axis.name)
-                sigma = Sigma({stmt.axis.name: BinaryExpression("+", axis, start)})
-                trips = Axis(stmt.axis.name, Dim(end) - Dim(start))
-                (stmt,) = simplify_body((stmt.replace(axis=trips, range=None, body=Body(tuple(s.substitute(sigma) for s in stmt.body))),))
-        out.append(stmt)
-    return Body(tuple(out))
 
 
 def stores_beside_folds(body: Body) -> Body:

@@ -1807,7 +1807,7 @@ mod tests {
     use crate::expr::SimplifyCtx;
     use crate::identity::canonicalize_identity;
     use crate::normalize::testing::*;
-    use crate::normalize::{digits, normalize_body, regions, written_out};
+    use crate::normalize::{digits, normalize_body, written_out};
     use crate::statement::Statement;
 
     /// `given` with `name` outlined, as text, beside `given` written out; the outlined body written out again is
@@ -1976,15 +1976,11 @@ mod tests {
       O[i, h, g] = t",
         );
         let normal = normalize_body(&given).unwrap();
-        // The normal form writes the kernel's loops its own way, which the kernel written out does not: the same two
-        // steps are taken of the kernel written out, with no subroutine made of it.
+        // The normal form writes the kernel's loops its own way, which the kernel written out does not: the same
+        // step is taken of the kernel written out, with no subroutine made of it.
         let mut plain = written_out(&given).unwrap();
         loop {
-            let joined = digits::nests_as_one_loop(&plain, &SimplifyCtx::empty()).unwrap();
-            let next = match joined == plain {
-                true => regions::by_region(&plain).unwrap(),
-                false => joined,
-            };
+            let next = digits::nests_as_one_loop(&plain, &SimplifyCtx::empty()).unwrap();
             if next == plain {
                 break;
             }

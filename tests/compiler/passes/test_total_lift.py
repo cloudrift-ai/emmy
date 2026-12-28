@@ -604,11 +604,9 @@ def test_a_size_only_an_output_carries_lifts_as_an_extent() -> None:
     assert [spec.write.output for spec in tile.output_specs] == ["out"]
 
 
-def test_a_loop_cut_by_region_lifts_as_loops_over_their_own_trips() -> None:
-    """A row read one place to the left, kept inside its buffer at both ends: the normal form cuts the loop where the
-    index turns, into parts over ranges of its coordinate. A term has one axis a coordinate, from zero over its whole
-    extent, so the lift reads each part as a loop over its own trips, and the lifted kernel stores what the kernel
-    does."""
+def test_a_read_kept_inside_its_buffer_lifts_as_one_loop_with_the_clamp_in_its_index() -> None:
+    """A row read one place to the left, kept inside its buffer at both ends: the normal form keeps one loop and the
+    clamp in the index, and cuts no loop where the index bends. The lifted kernel stores what the kernel does."""
     body = parse_body(
         """
         for j in 0..8:
@@ -618,7 +616,7 @@ def test_a_loop_cut_by_region_lifts_as_loops_over_their_own_trips() -> None:
             out[j] = v
         """
     )
-    assert sum(isinstance(stmt, Loop) and stmt.range is not None for stmt in LoopOp(body=body).body) == 2  # two parts are loops
+    assert not any(isinstance(stmt, Loop) and stmt.range is not None for stmt in LoopOp(body=body).body.iter())
     graph = Graph()
     graph.add_node(InputOp(), [], Tensor("x", (6,)), node_id="x")
     graph.add_node(InputOp(), [], Tensor("y", (8,)), node_id="y")

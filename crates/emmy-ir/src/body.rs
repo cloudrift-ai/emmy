@@ -942,8 +942,8 @@ impl Body {
     }
 
     /// The indexes of this body, and of every subroutine it reaches, that are outside the form of an index
-    /// ([`IndexForm`]): a load's that is no sum and no one choice between two, and a store's that is no sum. Each is
-    /// told by its statement, its buffer and its text.
+    /// ([`IndexForm`]): a load's that is no sum, no one choice between two and no clamp, and a store's that is no sum.
+    /// Each is told by its statement, its buffer and its text.
     pub fn indexes_outside_the_form(&self) -> Vec<String> {
         fn read(body: &Body, out: &mut Vec<String>) {
             for stmt in body.iter_stmts() {

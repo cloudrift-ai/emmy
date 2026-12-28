@@ -131,6 +131,13 @@ pub enum IndexForm {
         sum: QuasiAffine,
         end: i64,
     },
+    /// A sum held between two numbers, `minimum(most, maximum(least, sum))` or the other way round: a read kept
+    /// inside its buffer at both ends. The form keeps the clamp in the index and cuts no loop where it bends.
+    Between {
+        sum: QuasiAffine,
+        least: i64,
+        most: i64,
+    },
 }
 
 impl IndexForm {
@@ -175,10 +182,27 @@ impl IndexForm {
             (_, Some(end)) => (end, one),
             _ => return None,
         };
-        Some(IndexForm::Held {
-            held,
+        if let Some(sum) = sum(of) {
+            return Some(IndexForm::Held { held, sum, end });
+        }
+        // A clamp on both sides: the other of the two inside, against a number.
+        let (inner @ (Operation::Minimum | Operation::Maximum), [one, other]) = of.operation()?
+        else {
+            return None;
+        };
+        let (other_end, of) = match (one.int_literal(), other.int_literal()) {
+            (Some(end), _) => (end, other),
+            (_, Some(end)) => (end, one),
+            _ => return None,
+        };
+        let (least, most) = match held {
+            Operation::Minimum => (other_end, end),
+            _ => (end, other_end),
+        };
+        (inner != held).then_some(IndexForm::Between {
             sum: sum(of)?,
-            end,
+            least,
+            most,
         })
     }
 }
@@ -241,6 +265,17 @@ mod tests {
             read("minimum(30, 8 * p0 + p1)"),
             Some(IndexForm::Held { end: 30, .. })
         ));
+        // A read kept inside its buffer at both ends.
+        for both in [
+            "minimum(5, maximum(0, p0 - 1))",
+            "maximum(0, minimum(p0 - 1, 5))",
+        ] {
+            let Some(IndexForm::Between { least, most, .. }) = read(both) else {
+                panic!("{both}");
+            };
+            assert_eq!((least, most), (0, 5), "{both}");
+        }
+        assert!(read("minimum(5, minimum(0, p0 - 1))").is_none());
         // A quotient and a remainder by a number, of a name and of a sum.
         for quotient in ["m / 8", "a1 % 2", "(2 * a0 + a1) / 3"] {
             assert!(
