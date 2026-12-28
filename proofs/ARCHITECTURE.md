@@ -1314,9 +1314,9 @@ buffer is a load like any other.
 
 **These pairs are also a file,** [`one_or_two.loop`](one_or_two.loop), with those of the table in "With types" and those
 under "Ruled out", in the text of the compiler. `# same` is one kernel in another spelling, and has one key. `# apart` is
-another kernel, and has another key. Lean writes it (`Core/OneOrTwo`), and the build fails where the file differs
-(`Core/OneOrTwoFile`). Where a program answers otherwise, the fault is in the program, unless the pair says that no run
-tells it.
+another kernel, and has another key. `# apart or one key` is another kernel too, but no run of the list of sizes tells it.
+There one key is no fault, and neither are two keys. Lean writes the file (`Core/OneOrTwo`), and the build fails where it
+differs (`Core/OneOrTwoFile`). Where a program answers otherwise, the fault is in the program.
 
 - **Each pair says who answers it.** Of 52 pairs, Lean computes 36 from the kernels that are printed. It computes 7 for a
   model that stands beside the text: for two of these it rounds one number. It proves 6 of what is printed. For 3 it has
@@ -1329,7 +1329,9 @@ tells it.
 - **They say nothing of a sample of trips.** Lean runs every trip of these kernels. So a program that gives all the right
   answers here can still join two kernels by the trips that it leaves out.
 - **22 pairs try the list of sizes.** Lean also runs them at the 16 runs. Of the 18 that are two kernels the runs tell 6.
-  The other 12 say in the file that no run tells them: a program may give them one key until the walk is there.
+  The other 12 have the mark `# apart or one key`: a program may give them one key until the walk is there. A kernel with
+  one size takes the first number of each run, and one with two takes the first two. At other places of a run 5 of the 12
+  would be told, but no kernel here has its size there.
 - **One pair is changed.** `N % 2` as a range has no trip at an even size, and is no kernel there. The file has
   `N % 2 + 1` and `2`.
 
