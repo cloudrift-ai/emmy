@@ -139,6 +139,27 @@ them no kernel has two keys. 8 are refused. One pair that the file calls two ker
 into one sum in two orders ("keep the order given where the two are told apart"). By the laws a sum has no order.
 That is a decided case against a proved law, and a question, not something this session settles.
 
+**Built to the owner's decisions of 2026-12-27, counted the same way:**
+
+| Step | One fingerprint | Split | Another form | Refused |
+| --- | ---: | ---: | ---: | ---: |
+| As first built | 270 | 0 | 2 | 38 |
+| A load of a stored cell reads by value | 277 | 0 | 2 | 31 |
+| A type is a rounding | 280 | 0 | 2 | 28 |
+
+- **By value:** a pass gives a load that stands ahead of its store what the pass before stored, until a pass stores
+  what the one before did. Seven of the nine cases with a load ahead of its store are read; one has a cell that
+  depends on itself and is refused by that name until the method for it is proved; one stores a cell on every trip.
+- **Types:** each value carries the narrowest type known to hold it. A conversion to a type that holds it does
+  nothing, a narrowing of a float is a rounding, an operation at f16 or bf16 is the exact one and then a rounding,
+  and a sum at one such type is one collection rounded once. Still refused: an operation at a narrow whole type, a
+  float cut to a whole number, a whole number made a float.
+- **Identity cases:** 27 of 35 groups read, none against the file, with the case on two folds reversed.
+
+What is left of the refusals: a test on loaded values 5, a minimum 2, a cell stored twice 2, a window 2, a run past
+its limit 2, u8 1, i32 to bf16 1, an infinity 1, a cell that depends on itself 1, and 14 a named size or a name read
+ahead of the statement that defines it.
+
 Each is a question with the proofs session: what a load of a stored buffer reads, a test on loaded values, types and
 rounding, infinities, a named size, a minimum, a function on a literal, integer laws on loaded integers, and the
 order of two folds into one sum. Not yet done: a run on a few trips of each loop, which needs the loops of a sum.

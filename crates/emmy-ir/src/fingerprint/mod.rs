@@ -340,6 +340,48 @@ mod tests {
         assert!(refused(in_place).ends_with("a cell that depends on itself"));
     }
 
+    /// A type is a rounding: one to a type that already holds the value does nothing, and any other is kept.
+    #[test]
+    fn a_rounding_to_a_type_that_holds_the_value_does_nothing() {
+        let halves = |value: &str| {
+            let text = format!(
+                "for i in 0..4:\n  f16 x = load X[i]\n  f16 y = load Y[i]\n  f16 z = load Z[i]\n  f32 a = load A[i]\n{value}\n  O[i] = v\n"
+            );
+            of(&text).unwrap()
+        };
+        let plain = halves("  f16 v = copy(x)");
+        // A conversion to the type a value has, a widening, a widening and the narrowing back.
+        assert_eq!(halves("  f32 v = copy(x)"), plain);
+        assert_eq!(halves("  f32 w = copy(x)\n  f16 v = copy(w)"), plain);
+        // Rounding twice is rounding once, and a narrowing with the widening back is no copy.
+        let narrowed = halves("  f16 v = copy(a)");
+        assert_eq!(halves("  f16 r = copy(a)\n  f16 v = copy(r)"), narrowed);
+        assert_eq!(halves("  f16 r = copy(a)\n  f32 v = copy(r)"), narrowed);
+        assert_ne!(narrowed, halves("  f32 v = copy(a)"));
+        // One operation at two types is two computations.
+        let narrow = halves("  f16 s = x + y\n  f32 v = copy(s)");
+        assert_ne!(
+            narrow,
+            halves("  f32 p = copy(x)\n  f32 q = copy(y)\n  f32 v = p + q")
+        );
+        // A sum at one type is one collection in any order, rounded once, and an operand of a sum at another.
+        let sum = halves("  f16 s = x + y\n  f16 v = s + z");
+        assert_eq!(halves("  f16 s = z + y\n  f16 v = x + s"), sum);
+        assert_ne!(
+            halves("  f16 s = x + y\n  f32 v = s + a"),
+            halves("  f32 p = copy(x)\n  f32 s = p + y\n  f32 v = s + a")
+        );
+        let folded = |ty: &str| {
+            let text = format!(
+                "for i in 0..2:\n  for k in 0..4:\n    f16 x = load X[i, k]\n    {ty} s <- add(s, x) over k\n  O[i] = s\n"
+            );
+            of(&text).unwrap()
+        };
+        let backwards = "for i in 0..2:\n  for k in 0..4:\n    f16 x = load X[i, 3 - k]\n    f16 s <- add(s, x) over k\n  O[i] = s\n";
+        assert_eq!(folded("f16"), of(backwards).unwrap());
+        assert_ne!(folded("f16"), folded("f32"));
+    }
+
     /// A state read a step back is what the step before stored.
     #[test]
     fn a_load_behind_the_store_of_its_cell_reads_what_was_stored() {

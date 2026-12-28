@@ -42,19 +42,52 @@ impl Ty {
     }
 }
 
+/// A value with its type. Numbers are exact and a type is a rounding: an operation at a type is the exact operation
+/// and then a rounding to that type, and a rounding to a type that already holds the value does nothing.
 #[derive(Clone, Copy, Debug)]
 struct Typed {
     value: Value,
     ty: Ty,
+    /// The narrowest type known to hold the value.
+    held: Option<DType>,
+    /// The sum this value is the rounding of, where it is a sum at its type: a sum at one type is one collection,
+    /// rounded once.
+    sum: Option<Value>,
 }
 
 impl Typed {
-    fn whole(value: i64) -> Typed {
+    fn of(value: Value, ty: Ty) -> Typed {
+        let held = match ty {
+            Ty::Of(dtype) => Some(dtype),
+            Ty::Whole | Ty::Float => None,
+        };
         Typed {
-            value: Value::whole(value),
-            ty: Ty::Whole,
+            value,
+            ty,
+            held,
+            sum: None,
         }
     }
+
+    fn whole(value: i64) -> Typed {
+        Typed::of(Value::whole(value), Ty::Whole)
+    }
+
+    /// What it adds to a sum at `ty`: the sum it rounds where it is one at that type, else itself.
+    fn part(&self, ty: Ty) -> Value {
+        match self.sum {
+            Some(sum) if self.ty == ty => sum,
+            _ => self.value,
+        }
+    }
+}
+
+/// Whether a value at `dtype` is a rounding of the number: a float narrower than 32 bits.
+fn rounds(dtype: DType) -> bool {
+    matches!(
+        dtype,
+        DType::F16 | DType::BF16 | DType::F8E4M3 | DType::F8E5M2
+    )
 }
 
 /// What a name holds: a value, or a maximum that is still taking operands.
@@ -202,10 +235,7 @@ impl<'a> Run<'a> {
     fn read(&mut self, env: &Env, name: &Name) -> Result<Typed> {
         match env.get(name) {
             Some(Slot::Value(typed)) => Ok(*typed),
-            Some(Slot::Maximum(operands, ty)) => Ok(Typed {
-                value: self.model.packed(operands),
-                ty: *ty,
-            }),
+            Some(Slot::Maximum(operands, ty)) => Ok(Typed::of(self.model.packed(operands), *ty)),
             None => outside(format!("a named size, or a name with no value: {name}")),
         }
     }
@@ -225,22 +255,32 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// `typed` as a value of `to`.
+    /// `typed` as a value of `to`: a rounding to `to`, which does nothing where `to` holds every value of the
+    /// narrowest type known to hold it.
     fn converted(&self, typed: Typed, to: DType) -> Result<Typed> {
-        let out = Typed {
-            value: typed.value,
-            ty: Ty::Of(to),
-        };
         if typed.value.is_literal() {
             return match to.holds(typed.value.number) {
-                true => Ok(out),
+                true => Ok(Typed::of(typed.value, Ty::Of(to))),
                 false => outside(format!("a number that {to} does not hold")),
             };
         }
-        match typed.ty {
-            Ty::Of(from) if widens(from, to) => Ok(out),
-            Ty::Of(from) => outside(format!("a conversion from {from} to {to}")),
-            Ty::Whole | Ty::Float => Ok(out),
+        let from = match typed.ty {
+            Ty::Of(from) => from,
+            Ty::Whole => DType::I32,
+            Ty::Float => DType::F32,
+        };
+        let held = typed.held.unwrap_or(from);
+        if widens(held, to) {
+            return Ok(Typed {
+                value: typed.value,
+                ty: Ty::Of(to),
+                held: Some(held),
+                sum: typed.sum.filter(|_| from == to),
+            });
+        }
+        match !from.is_whole() && rounds(to) {
+            true => Ok(self.rounded(typed.value, to, None)),
+            false => outside(format!("a conversion from {from} to {to}")),
         }
     }
 
@@ -251,14 +291,10 @@ impl<'a> Run<'a> {
             Expr::Var(name) => self.read(env, name),
             Expr::Literal(literal) => match literal.value {
                 Num::Int(value) => Ok(Typed::whole(value)),
-                Num::Bool(value) => Ok(Typed {
-                    value: Value::whole(value.into()),
-                    ty: Ty::Of(DType::Bool),
-                }),
-                Num::Float(value) if value.is_finite() => Ok(Typed {
-                    value: Value::literal(value),
-                    ty: Ty::Float,
-                }),
+                Num::Bool(value) => Ok(Typed::of(Value::whole(value.into()), Ty::Of(DType::Bool))),
+                Num::Float(value) if value.is_finite() => {
+                    Ok(Typed::of(Value::literal(value), Ty::Float))
+                }
                 Num::Float(_) => outside("a spelled infinity"),
             },
             Expr::Ternary(test, yes, no) => {
@@ -272,10 +308,10 @@ impl<'a> Run<'a> {
                     return outside(format!("a cast to {target}"));
                 };
                 match inner.value.is_literal() && to.is_whole() && !inner.ty.is_whole() {
-                    true => Ok(Typed {
-                        value: Value::whole(to.wrapped(inner.value.number.trunc() as i64)),
-                        ty: Ty::Of(to),
-                    }),
+                    true => Ok(Typed::of(
+                        Value::whole(to.wrapped(inner.value.number.trunc() as i64)),
+                        Ty::Of(to),
+                    )),
                     false => self.converted(inner, to),
                 }
             }
@@ -356,10 +392,7 @@ impl<'a> Run<'a> {
                 let holds =
                     apply_binop(op, Num::Float(value(0).number), Num::Float(value(1).number))?
                         .truthy();
-                return Ok(Typed {
-                    value: Value::whole(holds.into()),
-                    ty: Ty::Of(DType::Bool),
-                });
+                return Ok(Typed::of(Value::whole(holds.into()), Ty::Of(DType::Bool)));
             }
             _ => match (known, given.as_slice()) {
                 (Some(op), [one]) if let Some(value) = literal_value(model, op, one) => value,
@@ -381,7 +414,7 @@ impl<'a> Run<'a> {
                 true => Ty::Whole,
                 false => Ty::Float,
             };
-            return Ok(Typed { value: out, ty });
+            return Ok(Typed::of(out, ty));
         }
         if held.iter().all(|dtype| dtype.is_whole())
             && given.iter().any(|operand| operand.ty == Ty::Float)
@@ -397,14 +430,40 @@ impl<'a> Run<'a> {
         if dtype == DType::F16 && top.is_some_and(|top| top != DType::F16) {
             dtype = top.expect("a stated type");
         }
-        let picks = known.is_some_and(|op| op.info().selecting);
-        if !exact(dtype) && !picks && !out.is_literal() {
+        let ty = Ty::Of(dtype);
+        // An operation that picks one of its operands rounds nothing, and neither does one at a type that holds
+        // what the laws compute with.
+        if out.is_literal() || exact(dtype) || known.is_some_and(|op| op.info().selecting) {
+            return Ok(Typed::of(out, ty));
+        }
+        if !rounds(dtype) {
             return outside(format!("an operation computed at {dtype}"));
         }
-        Ok(Typed {
-            value: out,
+        // The exact operation, then a rounding to its type. A sum at one type is one collection, rounded once.
+        let part = |at: usize| given[at].part(ty);
+        let sum = match known {
+            Some(O::Add | O::Sum) => {
+                Some((1..given.len()).fold(part(0), |sum, at| sum.plus(&part(at))))
+            }
+            Some(O::Subtract | O::Sub) if given.len() == 2 => Some(part(0).minus(&part(1))),
+            Some(O::Negative) if given.len() == 1 => Some(part(0).negated()),
+            _ => None,
+        };
+        Ok(self.rounded(sum.unwrap_or(out), dtype, sum))
+    }
+
+    /// `exact` rounded to `dtype`, where `sum` is the sum it is, if it is one.
+    fn rounded(&self, exact: Value, dtype: DType, sum: Option<Value>) -> Typed {
+        if exact.is_literal() {
+            return Typed::of(exact, Ty::Of(dtype));
+        }
+        let code = Code::of(&format!("round to {dtype}"));
+        Typed {
+            value: self.model.applied(code, &[exact]),
             ty: Ty::Of(dtype),
-        })
+            held: Some(dtype),
+            sum,
+        }
     }
 
     fn body(
@@ -498,10 +557,7 @@ impl<'a> Run<'a> {
                 if !identity.is_finite() {
                     return outside("a spelled infinity");
                 }
-                let typed = Typed {
-                    value: Value::literal(identity),
-                    ty: Ty::Of(init.dtype),
-                };
+                let typed = Typed::of(Value::literal(identity), Ty::Of(init.dtype));
                 env.insert(init.name, Slot::Value(typed));
             }
             other => {
@@ -552,10 +608,7 @@ impl<'a> Run<'a> {
                     .map_or(Ty::Float, |dtype| Ty::Of(*dtype));
                 let slot = match accum.op.known() {
                     Some(Operation::Maximum) => Slot::Maximum(started(start), ty),
-                    _ => Slot::Value(Typed {
-                        value: Value::literal(start),
-                        ty,
-                    }),
+                    _ => Slot::Value(Typed::of(Value::literal(start), ty)),
                 };
                 env.insert(accum.name, slot);
             }
@@ -578,10 +631,7 @@ impl<'a> Run<'a> {
         let around = env.get(&l.axis.name).cloned();
         for trip in first..last {
             scope.closed(env);
-            let at = Typed {
-                value: Value::whole(trip),
-                ty: Ty::Of(DType::I32),
-            };
+            let at = Typed::of(Value::whole(trip), Ty::Of(DType::I32));
             env.insert(l.axis.name, Slot::Value(at));
             self.body(&l.body, env, types, walk)?;
         }
@@ -635,10 +685,7 @@ impl<'a> Run<'a> {
                 .dtype
                 .or(types.get(name).copied())
                 .unwrap_or(DType::F32);
-            let typed = Typed {
-                value,
-                ty: Ty::Of(dtype),
-            };
+            let typed = Typed::of(value, Ty::Of(dtype));
             env.insert(*name, Slot::Value(typed));
         }
         Ok(())
@@ -686,6 +733,18 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         let held = self.read(env, &from)?;
+        // A sum at a type that rounds is one collection, rounded once.
+        if let (Some(O::Add | O::Sum), Some(stated)) =
+            (accum.op.known(), stated.filter(|stated| rounds(*stated)))
+        {
+            let ty = Ty::Of(stated);
+            let sum = held.part(ty).plus(&term.part(ty));
+            env.insert(
+                accum.name,
+                Slot::Value(self.rounded(sum, stated, Some(sum))),
+            );
+            return Ok(());
+        }
         let value = match accum.op.known() {
             Some(O::Add | O::Sum) => held.value.plus(&term.value),
             Some(O::Multiply | O::Prod) => self.model.times(&held.value, &term.value),
@@ -694,7 +753,7 @@ impl<'a> Run<'a> {
                 .model
                 .applied(Code::of(accum.op.name()), &[held.value, term.value]),
         };
-        let folded = Typed { value, ty: term.ty };
+        let folded = Typed::of(value, term.ty);
         let typed = match stated {
             // A sum holds what its terms are at the type it folds at; a narrower one rounds at every update.
             Some(stated) if exact(stated) || value.is_literal() => {
@@ -736,10 +795,7 @@ impl<'a> Run<'a> {
             .clone();
         let mut env: Env = (sub.params().into_iter().zip(place))
             .map(|(param, at)| {
-                let at = Typed {
-                    value: Value::whole(*at),
-                    ty: Ty::Of(DType::I32),
-                };
+                let at = Typed::of(Value::whole(*at), Ty::Of(DType::I32));
                 (param, Slot::Value(at))
             })
             .collect();
@@ -760,10 +816,7 @@ fn whole_numbers(op: Operation, given: &[Typed]) -> Result<Option<Typed>> {
     let Some(numbers) = numbers else {
         return Ok(None);
     };
-    let bool_ = |holds: bool| Typed {
-        value: Value::whole(holds.into()),
-        ty: Ty::Of(DType::Bool),
-    };
+    let bool_ = |holds: bool| Typed::of(Value::whole(holds.into()), Ty::Of(DType::Bool));
     Ok(match (op, numbers.as_slice()) {
         (O::Negative, [x]) => Some(Typed::whole(-x)),
         (O::Abs | O::Absolute, [x]) => Some(Typed::whole(x.abs())),
