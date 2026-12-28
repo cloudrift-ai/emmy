@@ -143,6 +143,43 @@ Each is a question with the proofs session: what a load of a stored buffer reads
 rounding, infinities, a named size, a minimum, a function on a literal, integer laws on loaded integers, and the
 order of two folds into one sum. Not yet done: a run on a few trips of each loop, which needs the loops of a sum.
 
+## Relayed since, and waiting for the owner's word here
+
+All from the proofs session on 2026-12-27, each given as the owner's words to it. None is built to yet.
+
+- **What a load of a stored cell reads: "By value".** It reads what the kernel stores there, wherever the store
+  stands, so the order of two nests or of the trips of a loop is no part of the meaning. One sentence was added
+  after: where a cell would depend on itself, a load ahead of that cell's store reads what came in, in the order
+  written ("I mean just use this trick for hash computation and comparison"). So `B[i] = B[i] + X[i]` hashes as
+  `Bout[i] = Bin[i] + X[i]`, and "a cell that depends on itself" is no refusal. Such a kernel has the written order in
+  its hash, and a loop that holds such a load is not turned, not moved and not cut to a few trips. Argued, being
+  proved.
+- **Types: "Yes, this model makes sense to me".** Numbers are exact and a type is a rounding. An operation at a type
+  is the exact operation and then a rounding to that type, a conversion is a rounding to its target, and a rounding
+  to a type that already holds the value does nothing: each value carries one tag, the narrowest type known to hold
+  it. Being proved; a float cut to a whole number and a function on a literal are open in it.
+- **"Take all four. Windows inside, clustered identity dropped, size names out, first and last two trips".** A loop
+  over a window is inside the theory, its range and its mark hashed as written. The clustered identity is not
+  rebuilt. The name of a size is no part of a kernel. The trips kept of each loop are the first two and the last two,
+  the last two only where both ends of the range are numbers.
+- **A stored schedule: "Yes, take the stored body as it stands"**, and "Key with an exact hash of the stored body".
+  A kernel is found by its own text, then types and shapes, then the fingerprint, then the walk, which alone
+  decides and gives the renaming. On a match the stored body, renamed, is compiled in place of the live one, and its
+  rows, cuts and routes apply as spelled. This changes the rule that every Loop IR body takes the normal form at
+  construction. A row stays with the body it was measured on.
+- **Not his yet:** a test on a loaded value and an infinity by one idea (each loaded value has a number beside its
+  hash, a run is one possible input, several rows side by side); a function on a literal as the rounding of its
+  exact value; whole-number laws on a loaded whole number.
+- **Proved, for the body alone** (#1779): of all loop trees the fewest loops, then the most tied loops together,
+  then the least order by place; one tree always wins. The search is hard in general, so a bound and an error.
+- **Found by the plan session:** a measured row files its sizes by name (296 of the 1,420 rows of the RTX 5090
+  golden), so with size names out of the key two kernels of one key can still miss each other's rows.
+
+**The nine form cases with a load written ahead of its store, read by hand under "By value":** seven are plain (the
+store's term is found and nothing depends on itself). Two have a cell that depends on itself:
+`sum_beside_one_that_reads_the_state` (at step 0 each cell of the state reads the whole first row, itself included)
+and `read_in_a_loop_that_stores_its_buffer`, which also stores one cell on every trip.
+
 ## Order of work
 
 1. Merge the deletion (`plans/clean-slate.md`, another session's branch), after reading its inventory and its list
