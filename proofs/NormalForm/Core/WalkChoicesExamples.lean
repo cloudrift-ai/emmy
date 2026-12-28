@@ -93,6 +93,8 @@ def u : Ask := ⟨false, .less, y, 1⟩
 -- Two tests that do not read each other, in either order of nesting. Both spellings use one order of the tests.
 #guard one [t, u] (t.choose (u.choose a b) (u.choose c d)) (u.choose (t.choose a c) (t.choose b d))
 #guard one [t, u] (t.choose (u.choose a b) c) (u.choose (t.choose a c) (t.choose b c))
+-- Taking the tests out does not leave the operands of a sum multiplied out: each choice is back at its own operand.
+#guard writes [t, u] (t.choose a b + u.choose c d) (t.choose a b + u.choose c d)
 -- A choice with equal arms is its arm, and a test under itself is settled.
 #guard one [t] (t.choose (x + y) (y + x)) (x + y) ∧ one [t] (t.choose (t.choose a b) c) (t.choose a c)
 -- **A comparison as a value,** and **a store under a test,** which keeps what the cell held.

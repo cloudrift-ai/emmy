@@ -67,6 +67,9 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Does a form with a state do more than one step for each trip? | `folded_once`: no; no form is lost: `folded_keeps` | A form with states was found |
 | Does a clamp in an index change a form without one? | `inClamps_keeps`: no | A form with sums was found |
 | Do these two choices on loaded values say the same? | `one_form` (`Core/Tokens`), with `write_says` | Which truth values are possible together: the decision procedure |
+| Does the walk compare two choices rightly? | `walk_choices`: a match is right in every run, whatever answers the tests | A choice is compared as it stands |
+| Does an operation written outside of a choice say the same? | `join_says`, and `written_says` for all tests of a value: yes, in every run | The laws done in a settled arm are right |
+| Is it one body, wherever the choices stood? | `one_written`: yes, where the two are written alike in every row | One list of tests, in one order, for both. A row that cannot be counts as a row |
 | Is a description right at every named size? | `every_size`: it is right in every possible row | The same |
 | **Every form** | | |
 | Why does a thing have one form? | `Reader.one_form`; a longer list of guesses changes no form: `first_grows` | The reader sees the meaning alone |
@@ -549,6 +552,10 @@ anything else to decide?".
 - **A written body is always checked.** "Yes, always check. The writer may guess; a body whose fingerprint differs is
   refused". The kernel is then compiled as it came. "Repeated work, and the body written from it" says what the check may
   not share with the writer. The cost: two spellings of a refused kernel keep two bodies.
+- **A choice is placed by the tokens rule.** "Yes, tokens rule. What every branch has is written once outside the
+  choice; checked by the fingerprint". And on the walk: "Yes, log and count. The walk stays simple; refused pairs are
+  logged and counted on the goldens first". So the walk compares a choice as it stands and is taught no law. "A choice,
+  compared and written" has the proofs, and the pairs that go to the log.
 - **A set is written in the order of its fingerprints.** "By fingerprint. One rule for every set; the hash's constants
   are frozen as part of the body format". "The order of a set" shows that the labels of the key are not enough to settle
   a tie, and that the numbering behind the key is.
@@ -1247,8 +1254,8 @@ examples 12 runs meet `x == 3` and not `x == 1000`. Drawn from 0 to 7 they never
 both sides of 0. They must not be taken from the numbers in the kernel's text, which `x < 7` and `x + 1 < 8` do not
 share.
 
-A miss is a collision, and "Two kernels compared by a walk" catches those. But the walk there reads no test on a loaded
-value. Until it does, one fingerprint of two kernels with such tests is no proof that they are one.
+A miss is a collision, and the walk catches it. Since no number of runs is enough, for kernels with tests the walk
+carries the proof. "A choice, compared and written" says how it reads one.
 
 **A comparison as a value** is the choice between 1 and 0 (`flag`). `m * x` is then `m ? x : 0` by the laws, and
 `m != 0` is the comparison again (`flag_says`). So "and" is a product, "or" is a maximum and "not" is `1 - m`, and no
@@ -1527,7 +1534,7 @@ argued, and the examples run rows 2, 4 and 5.
 | The start of a maximum | Yes. The start is an operand of the maximum | Keep it an operand, with its type, also where it comes from the type. The walk never leaves it out. At a float type `-inf` is below it, so it drops only beside a value known to be finite, and that is for the fingerprint to know. A minimum is the same |
 | The written order, for a cell on a cycle or one that leads to a cycle | Yes, for the graph of the written-out table: the order is in the terms there (`one_table`) | If links are kept as loads: which of the two values is read, compared as text beside the buffer. The stored and the old value are one buffer to match |
 | A named size | No. The proof has no size | Sizes matched as buffers are: one for one, and for the whole walk. A range, an index and a declared size are then compared with the sizes in their matched names, in an order of terms that reads no name. What is stated of a size, as a bound, is compared where the two are matched |
-| A test on a loaded value | No. A graph has no test: it is of a kernel whose tests are resolved | An operation named by the comparison and the type of its operands, with the two sides and the two arms in order, each with the multiple 1. `x < y` and not `y <= x` are two names. As a call it is any function of its operands, so the proof covers it like one |
+| A test on a loaded value | Yes, with `walk_choices`: a match is right in every run. See "A choice, compared and written" | A choice as an operation of its own, named by the comparison and the type of its sides, with the two sides and the two arms in order, each with the multiple 1 |
 
 Four more:
 
@@ -1540,6 +1547,84 @@ Four more:
   So a body is stored without its dead loads.
 - **Anything else that the graph gets,** as a load at a loaded index, a recurrence, or a reduction with a base, needs
   a name that says all of it, its operands in order, and the multiple 1. What has no such name is refused.
+
+### A choice, compared and written
+
+`test ? a : b` on loaded values is a node of the graph: an operation with four operands, the two sides of the test and
+the two arms (`Core/WalkChoices`). The operation has the comparison in it, `<`, `<=` or `==`, of whole numbers or of
+others.
+
+- **The walk is the one that was there.** `Op` in `Core/Walk` has one operation more, and no statement there has
+  changed. A choice has no free order, so its operands are compared each in its place.
+- **A match is right in every run** (`walk_choices`). A graph with choices is read in a run of `Core/HashTests`: a hash
+  and a number for each node, and an answer at each test. If the walk matches two graphs, they have one hash and one
+  number in every run, at every trip, with whatever answers. A run is a possible row, and with symbols for values one
+  hash is one computation. The same statement says that a choice in the graph says what the choice of a run says. The
+  other operations are read as `Core/Walk` reads them. No reader from a body with tests to a graph is written.
+- **Complete for graphs that are alike.** `walk_complete` is about any graph, and holds for one with choices as it
+  stands. It does not say that two kernels with one meaning have such graphs.
+
+**What is compared strictly:**
+
+- *Another comparison is another node.* `x < y ? a : b` and `y <= x ? b : a` stay apart. With a NaN they differ, so for
+  floats that is right. For whole numbers they are one, and the pair goes to the log unless the writer has one spelling
+  for both.
+- *A test and its swap are one node by a fixed writing.* `x > y` is written `y < x` ahead of the walk, and `x != y` is
+  written `x == y` with the arms swapped.
+- *`x == y` and `y == x` are two nodes.* The two sides are a set, so the writer puts them in the order of their
+  fingerprints. The walk does not try both ways.
+- *Whole numbers and others.* `x < y` on one and on the other are two operations.
+
+**The step.** An operation is written once where every row has it, and otherwise the choice stands. `join` does that
+for one test and its two arms, from the outside in:
+
+1. *The arms are the same value:* that value, and the test is gone.
+2. *Both have one operation whose operands have an order,* as a quotient or a call: the operation once, and the step
+   again for each pair of operands. A choice on another test is such an operation too.
+3. *Both are a sum, a product or a maximum.* The operands that both have are written once, outside. All that is left of
+   the two is one more operand, and the step goes on in it. An equal constant of two sums goes out too. Nothing left is
+   0 in a sum and 1 in a product. In a maximum nothing left has no value, so there the choice stands.
+4. *Nothing in common, or two operations:* the choice stands around both. `t ? x + 1 : x` stays, since one arm is no
+   sum.
+
+Which operands are the same is a question for the walk, with every name as it is. A fingerprint may propose the pairs.
+`t ? x + 1 : y + 1` is so written `(t ? x : y) + 1`, and `t ? a * x * y : b * x` is `x * (t ? a * y : b)`. What is
+written says what the choice says, in every run (`join_says`).
+
+**The step alone does not give one body.** `f(t ? a : c) + f(t ? b : d)` has no operation inside a choice, so there is
+nothing to do. `t ? f(a) + f(b) : f(c) + f(d)` has two sums with no operand in common, so it stays too. These are one
+computation and two bodies. So the writer first takes the tests out: it settles a test in the whole value, once as true
+and once as false, does the laws in each of the two, goes on with the next test, and joins on the way back (`written`).
+Both spellings above are then the second one.
+
+- **It says what the value says** (`written_says`), in every run and at every trip, for any list of tests.
+- **It is one body** (`one_written`). If two values are the same text in every row, their bodies are the same text,
+  wherever the choices stood. The text in a row has no test left. So this asks of the laws only what they do for a
+  kernel with no test. If the texts of a row differ in the order of a sum, so may the bodies.
+- **It ends.** Each test of the list is settled once, and each join goes to smaller arms. The cost is `2 ^ k` rows for
+  `k` tests. A writer needs a limit, and leaves a value with more tests as it is.
+
+**What is one body so:** a choice inside or outside of an operation, two tests that do not read each other in either
+nesting, a choice with equal arms, a test under itself, and `m * x` with `m` a comparison as a value against
+`m ? x : 0`. A store under a test is a choice between the new value and the load of the cell, and the step treats it as
+any other: `t ? c + a : c` stays, since one arm is no sum.
+
+**What stays two bodies, and goes to the log:**
+
+- *A row that cannot be.* `x < 1 ? a : (x < 2 ? b : c)` and `x < 2 ? (x < 1 ? a : b) : c` differ in the row where
+  `x < 1` and not `x < 2`. No order of the tests mends that. The decision procedure would have to drop the row, for
+  whole numbers only.
+- *A test that always holds,* `1 < 2 ? a : b` against `a`, for the same reason. A test of two literals can be computed
+  by the laws, ahead of the step.
+- *A choice in a loop.* `sum of (t ? X[i] : Y[i])` and `t ? sum of X[i] : sum of Y[i]`, where `t` does not read `i`. A
+  test in a loop can have another answer at each trip, so the step does not take it out of the loop. It is run on the
+  body of the loop as a value of its own.
+- *Another order of the tests* gives another body, so the order has to be fixed, by the fingerprints of the tests. Two
+  tests with one fingerprint that are not the same are a tie as in any other set.
+- *A test that reads a choice,* `(t ? x : y) < 1`, is settled only if the list has it as it stands once `t` is settled:
+  `x < 1` and `y < 1`, both after `t`. Otherwise it stays as an operation, and the step still writes one body for the
+  pair in the examples.
+- *Two spellings of one test,* as `x < y` and `x + 1 < y + 1`, unless the laws give both one text.
 
 ### Repeated work, and the body written from it
 
@@ -2144,6 +2229,12 @@ form that reads no name. It was tried and not proved. A kernel with no nested fo
 compared as they are written, and then a spelling with other loops is missed. What the graph leaves
 out is in "What a yes covers".
 
+**In a choice that is compared or written.** A reader from a kernel with tests to a graph. That the laws done in a
+settled arm give one text: `written` takes them as a step from outside. That the tests of a value and their order are
+one for two spellings. Which rows are possible, which the step does not ask. A choice in a loop whose test does not
+read the loop. The rule is stated for the text and the one in `Core/Tokens` for the table: that the two write the same
+is not proved.
+
 **In a body written from repeated work.** That it computes no value twice, see there. The writer that is built keeps its
 loops, and no statement here is about it. The writer here takes the names as they are, so a kernel under other names can
 get another body from it. `one_text` says what to do ahead of it, and no example runs that. That the tree is a function
@@ -2292,6 +2383,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/Listed`, `Core/Solve` | The nest that the steps reach, and the one computed from an index | The same files |
 | `Core/Writing` | One writing for a range | The same file |
 | `Core/Walk`, `Core/WalkExamples` | Two kernels compared by a walk that matches names, and a table of kernels | `Core/Walk` |
+| `Core/WalkChoices`, `Core/WalkChoicesExamples` | A choice on a loaded value: compared by the walk, and an operation written outside of it | `Core/WalkChoices` |
 | `Core/Repeats`, `Core/RepeatsExamples` | Repeated work found by a hash, and the body written from the table | `Core/Repeats` |
 
 `Examples` holds one file for each topic. They show the definitions at work and run in every build. `Rebuild` computes
