@@ -72,6 +72,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Do these cells hold the same kind of value? | `kinds_right`, `kinds_once`; one result: `kinds_by_relation`, `kinds_again`; one description for all: `kinds_one` | Finitely many cells and descriptions, and an answer to "is this description right at this cell" |
 | **Sharing** | | |
 | In what order do a kernel's loops stand? | `axes_exist`, `axes_ordered`, `axes_read_once`; what it shares: `axes_share` | Which coordinates are tied, and an order of the coordinates |
+| Which loop tree of a kernel has the fewest loops, and which of several? | `fewest_one`; what need not be tried: `fewest_swap`; where only tied loops have the same ends: `fewest_tied` | Finitely many nests; the ends and the loads are given |
 | When have the digits that several stores want of one axis a common cut? | `cuts_common` | Whole blocks |
 | Does the order in which loops are shared matter? | `merge_one_result`, `relation_two_results` | "The same loop" is read off each loop alone |
 | May these nests share a loop? | `levels_by_depth`, `levels_legal`, `levels_shared`; at one depth `levels_exist`, `levels_between` | Finitely many nests, each kept whole; the trips of each load are compared |
@@ -468,6 +469,12 @@ anything else to decide?".
 - **The loops of a reduction join the order of the axes.** "Join the order." They stand among the loops of the cell that
   the reduction stores, and not always inside them. In `N[t, p] = sum over k of V[k, p] * W[t, k]` the loop `k` can stand
   outside `p`, where it is shared with the nest of `W`. The reader of shared loops keeps them inside for now.
+- **The loop tree with the fewest loops, whether loops are tied or not.** "Can't we just put all loop polyhedrons into a
+  solver and find minimal parametrization regardless of whether they're tied or not?" The answer was yes, and then:
+  "Yes, have the Lean session state it that way". "Sharing loops" has the statement. The form still cuts no loop to fit
+  another nest, and the order of the axes is the case where only tied loops have the same ends.
+- **The fewest loops come first, and ties choose among those trees.** "Yes, fewest first." Tied loops cannot always be at
+  one place, so a tie forbids no tree. The cost: two tied loops can stand apart where that saves a loop.
 - **The start of a maximum is `-1e30`,** an operand like any other, and not an infinity.
 - **A named size is at least 1.** "Named sizes can't be 0, keep it." So two kernels with a named size are one
   computation when they agree at every size from 1 on.
@@ -768,6 +775,35 @@ rule gives one order of the axes for the whole kernel, and every nest takes its 
 - **With the levels.** The axes order the loops, and the levels then say which nests stand in one. "The same loop" is
   still asked of the two ends, and not of the axis. In a decoder layer nothing ties the head size of the values to that
   of the keys, and their projections share both loops all the same.
+
+**The loop tree with the fewest loops** (`Fewest`). Often no index ties the loops that nests share. So the question is
+asked of the ends alone. Each nest takes its loops in some order, the levels follow from the loads, and nests share
+all they then can. Of all such trees, take one with the fewest loops. The order of the axes is the tied case of this
+question.
+
+- **Which of several.** `8 x 256`, `8 x 16` and `256 x 16` with nothing tied have six trees of five loops, and none of
+  fewer. First comes the tree that would have the fewest loops if only tied ones were shared. Then the least order of
+  the loops, nest by nest, by their places. That is one tree, for exactly the kernels that some order can write
+  (`fewest_one`). It reads each nest by what it stores, and not in which order the statements are listed.
+- **A tie is a wish and not a rule.** Tied loops cannot always be at one place: with nests over `a`, over `b` and over
+  both, they cannot (`fewest_tied`, as `axes_share` before it). So ties only choose among trees with the fewest loops.
+- **The tied case.** Let no load be of a stored cell and no two axes have the same ends. A tree has at least one loop
+  for each axis, and one has no more exactly when in each nest, of any two axes one covers the other. Then the order
+  of the axes is the pick (`fewest_tied`). Where that fails it can have more loops: with nests over `p`, over `p, q,
+  r` and over `q, r` it puts `p` outside and has five, and four are enough.
+- **What need not be tried.** Two loops with the same ends in one nest, which no tie, load or range tells apart, can
+  be swapped, and the tree has as many loops. So the pick has them in the order of their places (`fewest_swap`). Where
+  several nests have both, that is proved for the first of these nests.
+- **How long the search is.** Without a bound it tries, for each nest, every order of its ranges: `n!` for `n` loops,
+  divided by `m!` for each range that `m` untied loops have. No fast way is known in general. Read nests of two loops
+  as the edges of a graph: the tree has one loop for each nest, and one for each corner of a set that touches every
+  edge. To find the smallest such set is the vertex cover problem. This is an argument and has no proof here. Where a
+  search would pass its bound, the answer has to be an error that is counted, and never another tree.
+- **No cut.** `64 x 4 x 18 x 256` beside `64 x 4 x 3 x 6 x 256` keeps its 18 and has six loops. With 18 cut into 3 by
+  6 there would be five. The digits of a nest are those its own indices ask for.
+- **On a decoder layer** the order of the axes has the fewest loops: 13, where the reader of shared loops has 15.
+  Three orders have 13, or ten where the width is the size of a head, and the ties pick this one. That none has fewer
+  was found by a search outside Lean.
 
 **The legal depths are `0..=D` for one `D`** (`legal_depths`). A dependence is a trip that stores a cell and a trip that
 loads it. Where `d + 1` loops may be shared, so may `d` (`legal_outward`). So trying one loop after another and stopping
@@ -1104,6 +1140,11 @@ nests to have the loops in question, matched trip to trip, with the first ahead 
 three nests: where the first stores `S[i]`, the second loads `S[3 - i]` and the third does not touch `S`, the third may
 share with either and the first two may not share.
 
+The tree with the fewest loops is the fewest by the level rule, which itself can share less than is legal. It counts the
+loops as they are written, and not how often they run. The ends of a loop inside others, and the trips that a load
+compares, are given for each order and not derived. No reader finds the pick. The program of the examples tries every
+order, so it is for a few small nests.
+
 **In the order of statements and in names.** That a form has a run is not proved, nor that a text, run one statement
 after another, is one. No reader gives a `LevelSets` yet. How long the search for the least writing takes is not
 bounded. It tries every order of the buffers that the labels leave tied: 720 for the hexagon, of which 12 keep the form.
@@ -1141,6 +1182,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `ShareLevels` | Which nests share a loop | The same file |
 | `Kinds` | Which cells hold the same kind of value | The same file |
 | `Axes` | The order of the loops of a kernel, and the common cut of an axis | The same file |
+| `Fewest` | The loop tree with the fewest loops, and the order of the axes as a case of it | The same file |
 | `LevelSets` | A form whose levels are sets, and its runs | The same file |
 | `LeastWriting` | A key that no renaming of buffers moves | The same file |
 | `Rules` | Rules that join points, legal depths | `Facts` |

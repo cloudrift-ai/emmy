@@ -44,6 +44,7 @@ import NormalForm.Examples.Boxes
 import NormalForm.Examples.Choices
 import NormalForm.Examples.Differences
 import NormalForm.Examples.Digits
+import NormalForm.Examples.Fewest
 import NormalForm.Examples.Flat
 import NormalForm.Examples.Irregular
 import NormalForm.Examples.Kernels
@@ -59,6 +60,7 @@ import NormalForm.Examples.ShareLevels
 import NormalForm.Examples.Siblings
 import NormalForm.Examples.Work
 import NormalForm.Facts
+import NormalForm.Fewest
 import NormalForm.Flat
 import NormalForm.Formula
 import NormalForm.InDigits
