@@ -672,6 +672,31 @@ statements.
   order of the form with names. The names there are a list too, and so are the operands of a sum, in an order that reads
   the numbers of the buffers.
 
+**The operands of a sum, a product or a maximum are a collection with counts.** This paragraph has examples and no
+proof. A sum is a map from a term to its multiple, a product one from a factor to how often it is taken, and a maximum
+holds a term once. Two such operations are equal when their maps are.
+
+- **The table has these maps today**, written as lists in one order. `K[a, b] * 2` and `2 * K[a, b]` are one tree: a
+  literal factor is the multiple in the sum around it. The key needs nothing new, only a writing of a statement that
+  tells two of them apart, and the least writing of a map is one.
+- **A count is no part of which computation a cell is.** A product keeps to that, so all cells of `X[i] * X[j]` are one
+  computation. A sum does not: `X[i] + X[j]` is `2 * X[i]` where `i = j`, and that is another one. A power kept as a
+  multiple is kept would split products in the same way, and it would change what a tree is. So a product stays as it is.
+- **What it takes to read alike operands.** The reader writes them as one body under a loop, whose trip is the position
+  in the sorted list. So they have to differ by a constant step. `X[i] * X[i + 2]` is read. `X[i] + X[3 - i]`,
+  `X[i] * X[j]` and `X[i] * X[2 * i]` are refused. As a collection of two bodies `{X[i], X[3 - i]}` is right at every
+  trip. One coordinate at a time stays right inside each body. Ahead of it the reader would have to follow an operand
+  from cell to cell, and its place would be the body it belongs to.
+- **One table can have two such collections on a short range.** Over two trips `{X[i], X[1 - i]}` is `{X[0], X[1]}`, and
+  over three `{i, i + 2, 4 - 2i}` is `{2 - i, 4 - i, 2i}`. There a rule has to choose, such as the least one. Where the
+  indices are whole-number sums and each loop of a box has more trips than there are bodies, there is one.
+- **What stays ordered.** In a term only the quotient: a subtraction is a multiple of -1, but `x / y` and `x * (1 / y)`
+  are two terms by the laws, so a quotient is no power. In a kernel also a choice, with the two sides of its test and its
+  two arms, and in an index the quotient and the remainder by a number.
+- **A choice for the owner.** In `v * v` the factor `v` has two places today and gets a name. In `v + v`, which is
+  `2 * v`, it has one and gets none. If a place is an entry of the map, `v * v` gives no name either, and the form has to
+  write the power, since `v` written twice is computed twice. In `v * silu(v)` it has two places either way.
+
 **A rule that ignores the order of the columns cannot choose between two groups that a swap exchanges**
 (`ignores_image`). Of the points `(0, 0)`, `(1, 0)` and `(0, 1)` it joins the first two exactly when it joins the first
 and the last (`bend_sides`), so where groups may share no point it joins neither. It can still join `(1, 0)` and
