@@ -34,6 +34,9 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | The same at every named size? | `enough_sizes`; terms with a fixed number of operands: `enough_trips`. In general no bound can be computed: `no_bound` | For the first, the numbers of both are lines from some size on, and from there tell two kernels apart |
 | May a fingerprint be taken with smaller numbers? | `no_shrink`: no replacement of numbers serves every kernel | Nothing more |
 | Which cells does a fingerprint keep, with no loop asked? | `no_order`: those at the corners of what is stored in a buffer, one set for one table. On a box the first two and the last two along each coordinate: `kept_main`. No index that is a sum is missed: `corners_tell` | That it is computed from a body: ends and indices that are sums, `nest_corners`; parts together, `corners_of_parts` |
+| When do a few places tell two functions apart? | `one_key`: exactly where the cut is told and the places are a test set. No fixed list of places: `fixed_misses` | Condition by condition, see "The rules as one statement" |
+| Has the body of a loop one form, however its loads are spelled? | `one_form`, and there is one: `form_exists` | One loop. The indices as formulas in its trip |
+| How many trips are kept? | `trips_tell`: one more than the loads of one buffer and the degree of the number | One product. Each summand is folded by itself |
 | Which trips are kept of a loop with tests? | Two at each end of every stretch where all tests answer one way: `stretches_tell`. The stretches as one set lose their inner ends: `inner_ends_lost`. How many loads that tells: `more_trips_than_loads`, `one_step_told` | Each index is one sum on a stretch, and a trip is compared with the same trip |
 | May a fingerprint take a few cells of a store and a few trips of a sum? | `shrunk_same`: yes, where both are chosen by the table. With named sizes: `read_same` | Nothing more. Where no nest is read, every trip runs |
 | How does a fingerprint answer tests on loaded values? | `one_row`, `runs_same`: each run has possible answers, and one computation has one fingerprint. A test as a value: `flag_says`. A store under a test: `held_says` | Whole numbers do not wrap |
@@ -671,6 +674,51 @@ loop is turned, split or joined.
 one. A schedule names the loops of the body it was measured on. So where kernels are matched by a fingerprint and have
 two bodies, a schedule has to go with its own body, or both have to get one form.
 
+### The rules as one statement
+
+Each rule below keeps a few places of a large domain. `Core/TestSets` states once when that is right. A kernel is read as a
+**cut** of its domain into pieces, and a **function** on it. The key has a mark for the cut, and at each kept place the
+hash of the place and of the value there. The kept places are chosen from the cut.
+
+`one_key`: two readings have one key exactly where they have one cut and one function, if
+
+1. the mark and the kept places tell the cut;
+2. the kept places are a **test set** (`Tells`): two functions of the class that agree there agree everywhere;
+3. the hash at a place tells the values there. With random numbers that is so up to a chance, and is argued.
+
+A test set for each piece is one for the whole (`pieces_tell`). And **no fixed list of places does**, where a test may
+turn anywhere: it tells all thresholds only if every place is on the list (`fixed_misses`). So the places come from the cut.
+
+| Rule | Places, and the class of functions | What is kept | Condition 2 | It asks for |
+| --- | --- | --- | --- | --- |
+| Corners of a store | Cells; an index that is one sum | The cells at the corners, and next to them | `corners_tell` | The set of cells is told by its kept cells, as for a box. A hole in the middle is not |
+| Stretches of a loop with tests | Trips; one sum on each stretch | Trips at both ends of each stretch, and its count | `stretches_tell` | No test on two loops |
+| How many trips | Trips of a stretch; a number that depends on the trip, times loads | One more than the loads of one buffer and the degree, never fewer than four | `trips_tell`, and `kept_key` for the key | One product, so each summand by itself |
+| Loads that move by one step | The same | Two more than the degree | `steps_tell` | One step for each buffer |
+| A choice on a loaded value | Answers of the tests; the value of the arm | A second hash that takes no side | `both_arms` | Choices in one form ahead of it |
+| A dead buffer | The kernel, and the same with the buffer marked | **All that the key keeps**, with every other label told apart | That of the key itself | One run alone is a smaller set, and can miss it |
+| Named sizes | Sizes from 1 | A fixed list | `one_size`, `prime_sizes`, each for its own class | By `fixed_misses`, a test on a size is told only where it turns between two sizes of the list |
+
+The proofs of these rules do not go through `one_key`, but for `kept_key`. Each is condition 2 as it stands. What the one
+statement adds is the list of what to ask of a new rule, and `fixed_misses`.
+
+**One kernel, two cuts.** A cut that is read off the text can differ for one computation, and then a match is lost. For
+the body of a loop there is a form that can not (`Core/OneForm`). From some trip on, the trips fall into classes, and on
+each class every index is a start and a step. With the least number of classes, two bodies have one form exactly where they
+are equal at every trip (`form_exists`, `one_form`). So `X[a]` and `X[a / 4 * 4 + a % 4]` have one form. How a program finds
+the least number of classes is not proved.
+
+**What the statement does not cover.**
+
+- *The names of buffers.* `short_search` says that a key reads no name. Nothing is sampled there.
+- *Values that a kernel never meets.* A size below 1 is outside the domain, so a run with one proves nothing.
+- *A trip as a number in a sum under a product,* or inside a quotient or a call. No count of trips is proved for it.
+- *Loads that cancel* inside a product or a call, as `exp(X[a] - X[3])`. The theorems speak of loads and not of weights.
+- *A test on two loops.* It would need stretches of the outer loop on which every inner stretch ends at one sum. That is
+  argued, and the loop is refused.
+- *Loops in another order,* or two loops for one. That is the matter of the steps on loops, and a lost match without them.
+- *That a program computes the cut rightly.*
+
 ### With smaller sizes
 
 The run takes every trip. So the question is whether a kernel with loops of 4,096 can be told from another at a
@@ -1184,8 +1232,9 @@ says it must. A collision costs a walk.
    first. For `==` mix the sum of two separate mixes. `!=` is `==` with the sides swapped.
 7. A select takes one side. A condition that is a boolean is read as `!= 0`. A `Cond` block runs its body or its other
    body.
-8. At a large size take the first two and the last two trips of each stretch, each hashed with its place ("A loop with
-   tests"), and hash the two ends as numbers. At a small size take every trip of a range that has a named size in it.
+8. At a large size fold each summand by itself. Take trips at both ends of each stretch, as many as the summand asks for
+   and never fewer than four, each hashed with its place ("A loop with tests"), and hash the two ends as numbers. At a
+   small size take every trip of a range that has a named size in it.
 9. At the end each output cell adds its value. A cell that was not stored in this run adds the load of itself. The
    fingerprint is the list of the runs' sums.
 
