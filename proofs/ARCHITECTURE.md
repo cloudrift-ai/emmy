@@ -981,6 +981,13 @@ decide about `N`. The fingerprint is a list of such runs (`Core/HashInputs`).
   `M` in every run where `M` is the smaller one. So each of two sizes has to be the larger one in some run. Their
   numbers should also be no multiple of each other.
 
+**The list is fixed,** as data in `Core/SizeRuns` and as a file, [`sizes.json`](sizes.json), for a program to read or
+copy. It has 16 runs: three small ones, two of multiples, one of sizes that are 2 more than a multiple of 4, and ten of
+primes. What the rules above ask of the primes, of the multiples, of the small sizes and of two sizes is proved there for
+this list. That the numbers are far above what kernels hold is not. The build fails where the file is not the list
+(`Core/SizesFile`). A change to a number changes the fingerprint of the kernels with a named size. Each run has numbers for
+six sizes, and what to do with a kernel that has more is open.
+
 **A size that cannot be.** A kernel can be meant for multiples of 4 alone. Its text does not say so, and by the decision
 on named sizes every size from 1 on is an input. So a kernel can load or store outside of a buffer at some sizes. **Do
 not read that off to pick the sizes,** and keep the list. A kernel gives nothing at such a size, two equal kernels both
@@ -1058,7 +1065,7 @@ says it must. A collision costs a walk.
 
 1. Fix the list of runs once, for all kernels. Some have the sizes 1, 2 and 3. Two have large multiples of 430,080, one
    has sizes that are 2 more than a multiple of 4, and the others have large primes. In a large run each size has its
-   own number, and each of two sizes is the larger one in some run. Take 16 runs in all.
+   own number, and each of two sizes is the larger one in some run. The 16 runs are in [`sizes.json`](sizes.json).
 2. Give each buffer and each size a label, as above. The number of a size is that of its place in the order of the
    labels.
 3. A load of a whole type is a fixed mix of the run, the label of its buffer and its cell. A boolean is 0 or 1. Draw
@@ -1900,11 +1907,20 @@ Nothing here reads the compiler, so a test of the compiler has to compare its ow
 - `ops`: the rows, with what each is read as and its columns. `literal` says that a row is for a literal last operand.
 - `outside`: `bitcast`, which reads the bits of its operand.
 - `rules`: the names of the rules of the pass below.
-- `one_result`: groups of texts that are one value. The pass gives each group one result.
+- `one_result`: groups of texts that are one value, with the `result` of the pass. There is one for each law, for each
+  row that has a text, for what each rule writes, and for each pair of the compiler's own tests that the table decides.
 - `two_results`: pairs that compute one number and get two results. See "Same computation, two results".
 - `two_values`: pairs that are two values. A pass that gives such a pair one result writes a wrong kernel.
 
-Compare the results of a group with each other and not with the text in the file: the order of operands is free.
+**A program that has the pass is held to these cases.** Lean computes them, so where the program answers otherwise the fault
+is in the program, and the file is never changed by hand: the build fails if it is. `loads` is the type of the loads,
+since some rows are for whole numbers only.
+
+- The texts of a group get one result, and the two texts of a pair get two.
+- Two texts of different groups have one result exactly where their `result` is the same text. This is for `f32` loads. Of
+  whole numbers a program may know more than the table.
+- The result is the text in the file, up to the order of the operands of a sum, a product, a maximum, a minimum and `==`.
+  One group is free in more: whether `abs(a - b)` or `abs(b - a)` is written goes by the order of the names.
 
 **The laws of the table are the laws of the core** (`Core/OpsLaws`). `Same` says when two expressions are equal by the
 table alone: an operation is what it is read as, each column is a law, and the core's few laws between two operations
@@ -2288,6 +2304,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashLabels` | How few runs a key needs: first labels, ties, and runs side by side | The same file |
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
 | `Core/HashTyped`, `Core/HashInfinite` | A fingerprint with types, with infinities, a minimum and a product over a loop | The same files |
+| `Core/SizeRuns`, `Core/SizesFile` | The sizes that the runs take, what holds of them, and the check of the file | The same files |
 | `Core/OpsFile`, `Core/OpsJson` | The table as a file, and the check that this file and `stretches.json` are what Lean writes | The same files |
 | `Core/Ops`, `Core/OpsExamples` | The table of operations: what each is read as, and its columns | The same file |
 | `Core/OpsLaws` | When two expressions are equal by that table | The same file |

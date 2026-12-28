@@ -1,11 +1,11 @@
 import Lean.Data.Json
-import NormalForm.Core.OpsWalls
+import NormalForm.Core.OpsCases
 
 /-!
 # The table of operations as a file
 
-`proofs/ops.json` has the table, the names of the rules, and the groups of texts of `Core/OpsPassExamples` and
-`Core/OpsWalls` with their results. This file writes it, in the grammar of the compiler, and `Core/OpsFile` holds the two together.
+`proofs/ops.json` has the table, the names of the rules, and groups of texts with the results of the pass: those of
+`Core/OpsPassExamples`, `Core/OpsCases` and `Core/OpsWalls`, and one for each row of the table. This file writes it, in the grammar of the compiler, and `Core/OpsFile` holds the two together.
 -/
 namespace NormalForm.Core.Ops.File
 open Lean Examples
@@ -79,7 +79,6 @@ where last : Op → List Said
 /-! ### The file -/
 
 def str (s : String) : String := (Json.str s).compress
-def text (t : Extended) : String := str (spoken t).1
 def object (fields : List (String × String)) : String := "{" ++ ", ".intercalate (fields.map fun (k, v) => str k ++ ": " ++ v) ++ "}"
 def array (l : List String) : String := "[" ++ ", ".intercalate l ++ "]"
 def lines (name : String) (l : List String) : String := "  " ++ str name ++ ": [\n" ++ ",\n".intercalate (l.map ("    " ++ ·)) ++ "\n  ]"
@@ -91,18 +90,58 @@ def row (r : Row) : String := object <|
     ("commutative", toString r.op.commutative), ("associative", toString r.op.associative),
     ("neutral", (r.op.neutral.map decimal).getD "null"), ("idempotent", toString r.op.idempotent)] ++
   (if r.literal = "" then [] else [("literal", str r.literal)]) ++ if r.needs = "" then [] else [("needs", str r.needs)]
-def group (why : String) (ts : List Extended) : String :=
-  object [("why", str why), ("texts", array (ts.map text)), ("result", text (pass (ts.headD a)))]
-def apart (why : String) (s t : Extended) (needs := "") : String := object <|
-  [("why", str why), ("texts", array [text s, text t]), ("results", array [text (pass s), text (pass t)])] ++
-  if needs = "" then [] else [("needs", str needs)]
+
+/-! ### The cases -/
+
+/-- The operations that are read as their text only for whole numbers. -/
+def onlyWhole : Op → Bool
+  | .fmod | .bitwiseNot | .shiftLeft _ | .shiftRight _ | .lowBits _ => true
+  | .unordered k => (nameAt k).startsWith "bitwise"
+  | _ => false
+def wholes : Extended → Bool
+  | .lit _ | .cell _ => false
+  | .one o a => onlyWhole o || wholes a
+  | .two o a b => onlyWhole o || wholes a || wholes b
+  | .three o a b c => onlyWhole o || wholes a || wholes b || wholes c
+/-- The type of the loads of a case. -/
+def loadsOf (ts : List Extended) : String := if ts.any wholes then "i32" else "f32"
+/-- A text over loads of a type. A literal among whole numbers is one. -/
+def over (loads : String) (s : Said) : String := if loads = "i32" then s.1.replace ".0" "" else s.1
+
+def group (why loads : String) (texts : List String) (result : String) : String :=
+  object [("why", str why), ("loads", str loads), ("texts", array (texts.dedup.map str)), ("result", str result)]
+def alike (why : String) (ts : List Extended) : String :=
+  let say t := over (loadsOf ts) (spoken t); group why (loadsOf ts) (ts.map say) (say (pass (ts.headD a)))
+def apart (why : String) (s t : Extended) (needs := "") : String :=
+  let loads := loadsOf [s, t]; let say (ts : List Extended) := array (ts.map fun t => str (over loads (spoken t)))
+  object <| [("why", str why), ("loads", str loads), ("texts", say [s, t]), ("results", say [pass s, pass t])] ++
+    if needs = "" then [] else [("needs", str needs)]
+
+/-- The operation of a row by the name of the row, and the text it is read as. An operation that stands for itself has none, and
+neither has one that needs an operand that is not nan, which no type says. -/
+def ofRow (r : Row) : Option String :=
+  let o : Op := match r.op with | .shiftLeft _ => .shiftLeft 4 | .shiftRight _ => .shiftRight 4 | .lowBits _ => .lowBits 4 | o => o
+  let held := spoken.last o
+  let t : Extended := match r.operands - held.length with | 1 => .one o a | 2 => .two o a b | _ => .three o a b c
+  let loads := if onlyWhole o then "i32" else if r.needs = "truth values" then "bool" else "f32"
+  -- Lean reads an operation of several operands as one of their maximum, and a quotient of whole numbers is no fraction.
+  let kept := rules.filter fun q => q.1 = "an operation of several operands" || onlyWhole o && q.1 = "floor(a / b) is a // b"
+  let text := written (kept.map Prod.snd) (back (expand t))
+  if r.op.kind ≠ .text && r.name = nameOf r.op || r.needs = "no operand is nan" then none else
+  some <| group s!"the row of {r.name}" loads
+    [over loads (callOf r.name (([a, b, c].take (r.operands - held.length)).map spoken ++ held)), over loads (spoken text)] (over loads (spoken (pass t)))
+
+def same : List String :=
+  together.map (fun (why, ts) => alike why ts) ++ table.filterMap ofRow ++
+  (writes.filter fun (s, t) => s ≠ t).map (fun (s, t) => alike "what a rule writes" [s, t]) ++
+  stored.map fun (s, t) => alike "a stored case of the compiler" [s, t]
 
 /-- **The file.** -/
 def file : String := "{\n" ++ ",\n".intercalate [
   lines "ops" (table.map row),
   lines "outside" [object [("name", str "bitcast"), ("why", str "it reads the bits of a value")]],
   lines "rules" (rules.map (str ·.1)),
-  lines "one_result" (together.map fun (why, ts) => group why ts),
+  lines "one_result" same,
   lines "two_results" (walls.map fun w => apart w.why w.left w.right w.needs),
   lines "two_values" (differ.map fun (why, s, t) => apart why s t)] ++ "\n}\n"
 
