@@ -239,8 +239,10 @@ Each step is committed alone, with the tree green where it was green before.
 6. **Done:** the cut by region is out of today's normal form, with the join of a buffer stored in parts and the
    lift's reading of a part, which were built on it. It broke one test: a product read through a clamp takes no
    tensor-core tile. In `plans/solver.md`, "Step 6 of the straight line".
-7. **Names counted again:** a kind told with its numbers apart, a coordinate as the index of the loaded cell, a
-   kind refused where its cells are no nest, and the count on a fresh lowering of the goldens' programs.
+7. **Done:** names counted again, with a kind told with its numbers apart, a coordinate as the index of the loaded
+   cell, a kind refused where its cells are no nest, on a fresh lowering of the RTX 5090 golden's programs. The two
+   rules agree on a third of the kernels, and the rest is the rules and not the reader. In `plans/solver.md`,
+   "Step 7 of the straight line".
 8. **The roll as a reader,** by what the proofs session's trial finds.
 9. **Read again.** Only then the writer and the switch, a restart at a time: shared loops by levels in place of the
    joins; names in place of the rule, its parameters and the copies; the sum read whole in place of its parts; the

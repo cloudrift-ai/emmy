@@ -9,16 +9,21 @@
 //!
 //! The coordinates of a value are what it reads of the loops around it, each entry of an index and each test taken as
 //! the sum of those loops in it, in the order of the innermost place each has in an index. One that is a sum of
-//! those ahead of it is none. Every value of one kind is a cell of one name, and the name stands over their
-//! coordinates' ranges ([`solve`]).
+//! those ahead of it is none. A coordinate is the index of the cell loaded: its range is taken by what the index
+//! takes the sum by, from the number the index adds, so `X[2 * i + 3]` stands at every second cell from the third.
+//!
+//! Every value of one kind is a cell of one name, and the name stands over their coordinates' ranges ([`solve`]). A
+//! kind is told with the numbers of its indexes apart: values that differ by those numbers alone are one kind at
+//! cells that lie so far apart, a coordinate more of the name where the numbers step by one amount from each value
+//! to the next. Where they do not, the cells are no nest, and the kind is left as it is written, with no name.
 //!
 //! No step of the normal form calls it. It is read beside the subroutines of the normal form
 //! ([`subroutines_of_form`]), on the same kernels.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::stores::{StoreNest, Stores, in_rows, kind_at, solve, sum};
+use super::stores::{StoreNest, Stores, in_rows, kind_apart, solve, sum};
 use super::{loops_in_their_digits, written_out};
 use crate::body::{Body, Seed, Subroutine};
 use crate::expr::{Expression, affine_form};
@@ -130,7 +135,7 @@ fn takes_trips(l: &Loop) -> bool {
 /// What `node` reads of the loops around it, as coordinates: the sum of those loops in each entry of an index and
 /// in each other expression its value is computed from, each once, in the order of the innermost place it has in
 /// an index.
-fn coordinates(node: &Node) -> Result<Vec<Expression>> {
+fn coordinates(node: &Node) -> Result<Vec<(Expression, (i64, i64))>> {
     let outside = |name: Name| node.around.iter().any(|l| l.axis.name == name);
     // A node that defines nothing, the update of a reduction, is told by what it reads.
     let roots = match node.defines.is_empty() {
@@ -140,30 +145,33 @@ fn coordinates(node: &Node) -> Result<Vec<Expression>> {
         false => node.defines.clone(),
     };
     let cone = Body::new((*node.values).clone()).cone(&roots)?;
-    let mut found: Vec<(String, usize, Expression)> = Vec::new();
+    // Each coordinate with the innermost place it has, and what the first entry that reads it takes it by and
+    // adds to it: the coordinate is the index of the cell loaded, `X[2 * i + 3]` at every second cell from the third.
+    let mut found: Vec<(String, usize, Expression, (i64, i64))> = Vec::new();
     let mut take = |entry: &Expression, place: usize| {
-        let read: Vec<Expression> = match affine_form(entry, &outside) {
+        let read: Vec<(Expression, (i64, i64))> = match affine_form(entry, &outside) {
             Some((_, taken)) if taken.is_empty() => Vec::new(),
-            Some((_, taken)) => {
+            Some((rest, taken)) => {
                 // The sum with no common factor, its first loop taken forward: `64 * i` reads the loop `i`.
                 let common = taken.values().fold(0i64, |held, by| gcd(held, by.abs()));
                 let turn = taken.values().next().map_or(1, |by| by.signum());
                 let terms: Vec<String> = (taken.iter())
                     .map(|(name, by)| format!("{} * {name}", by / common * turn))
                     .collect();
-                vec![sum(&terms.join(" + "))]
+                let scale = (common * turn, rest.int_literal().unwrap_or(0));
+                vec![(sum(&terms.join(" + ")), scale)]
             }
             // No sum of the loops: each loop it reads is a coordinate of its own.
             None => (entry.free_vars().into_iter())
                 .filter(|name| outside(*name))
-                .map(|name| Expression::var(name.as_ref()))
+                .map(|name| (Expression::var(name.as_ref()), (1, 0)))
                 .collect(),
         };
-        for coordinate in read {
+        for (coordinate, scale) in read {
             let text = coordinate.text();
             match found.iter_mut().find(|held| held.0 == text) {
                 Some(held) => held.1 = held.1.max(place),
-                None => found.push((text, place, coordinate)),
+                None => found.push((text, place, coordinate, scale)),
             }
         }
     };
@@ -185,7 +193,20 @@ fn coordinates(node: &Node) -> Result<Vec<Expression>> {
         }
     });
     found.sort_by_key(|held| held.1);
-    Ok(found.into_iter().map(|held| held.2).collect())
+    Ok(found.into_iter().map(|held| (held.2, held.3)).collect())
+}
+
+/// One value over its coordinates: whether it stands at two places, how, the range and the step of each coordinate,
+/// its kind with the numbers of its indexes left out, and those numbers.
+struct Read {
+    named: bool,
+    how: Name,
+    /// The ranges of its coordinates as the loops give them, which values of one kind a number apart have alike.
+    plain: String,
+    ranges: Vec<(Expression, Expression)>,
+    steps: Vec<i64>,
+    kind: String,
+    numbers: Vec<i64>,
 }
 
 /// How many places a value stands at, read off its readers.
@@ -282,16 +303,18 @@ pub fn names_of_values(body: &Body) -> Result<Stores> {
     let mut out = Stores::default();
     let label = Name::new("name");
     let mut rows: Vec<Vec<Expression>> = Vec::with_capacity(held.len());
+    let mut scales: Vec<Vec<(i64, i64)>> = Vec::with_capacity(held.len());
     let mut gives: Vec<HashSet<Name>> = Vec::with_capacity(held.len());
     for node in &held {
-        let row = match &*node.stmt {
-            Statement::Write(write) => write.index.to_vec(),
+        let (row, scale): (Vec<Expression>, Vec<(i64, i64)>) = match &*node.stmt {
+            Statement::Write(write) => (write.index.to_vec(), vec![(1, 0); write.index.len()]),
             _ => {
                 // Where the sums of loops a value reads are no coordinates, the loops themselves are: a flat index
                 // whose parts leave gaps says only which loops the value follows.
-                let row = coordinates(node)?;
+                let read = coordinates(node)?;
+                let row: Vec<Expression> = read.iter().map(|held| held.0.clone()).collect();
                 match solve(&row, &node.around) {
-                    Ok(_) => row,
+                    Ok(_) => (row, read.iter().map(|held| held.1).collect()),
                     Err(_) => {
                         let outside =
                             |name: &Name| node.around.iter().any(|l| l.axis.name == *name);
@@ -302,11 +325,13 @@ pub fn names_of_values(body: &Body) -> Result<Stores> {
                                 apart.push(alone);
                             }
                         }
-                        apart
+                        let whole = vec![(1, 0); apart.len()];
+                        (apart, whole)
                     }
                 }
             }
         };
+        scales.push(scale);
         let all = || node.around.iter().map(|l| l.axis.name).collect();
         gives.push(match solve(&row, &node.around) {
             Ok(solved) => (node.around.iter().map(|l| l.axis.name))
@@ -324,8 +349,7 @@ pub fn names_of_values(body: &Body) -> Result<Stores> {
         computes: &computes,
         memo: HashMap::new(),
     };
-    type Read = (Name, Vec<(Expression, Expression)>, String);
-    let mut read: Vec<(bool, Read)> = Vec::new();
+    let mut read: Vec<Read> = Vec::new();
     let (serves, shared) = (Name::new("name"), Name::new("shared"));
     for (at, node) in held.iter().enumerate() {
         if !computes(node) {
@@ -345,27 +369,56 @@ pub fn names_of_values(body: &Body) -> Result<Stores> {
                     continue;
                 }
             };
-            let kept: Vec<Expression> = (rows[at].iter().zip(&first.ranges))
-                .filter(|(_, range)| range.is_some())
-                .map(|(entry, _)| entry.clone())
+            let kept: Vec<usize> = (0..rows[at].len())
+                .filter(|place| first.ranges[*place].is_some())
                 .collect();
-            let solved =
-                solve(&kept, &node.around).expect("the coordinates kept solve as they did");
+            let row: Vec<Expression> = kept.iter().map(|place| rows[at][*place].clone()).collect();
+            let solved = solve(&row, &node.around).expect("the coordinates kept solve as they did");
             let store = Write {
                 output: label,
-                index: kept.clone().into(),
+                index: row.clone().into(),
                 values: Arc::from([*name]),
                 value_dtype: None,
                 atomic: false,
                 swizzle: Name::from("NONE"),
             };
-            match kind_at(&node.values, &solved, &store)? {
-                Ok(kind) => {
-                    let ranges = solved.ranges.iter().flatten().cloned().collect();
+            match kind_apart(&node.values, &solved, &store)? {
+                Ok((kind, numbers)) => {
+                    // The range of a coordinate is that of the cells loaded: taken by what the index takes it by,
+                    // from the number the index adds.
+                    let plain: Vec<String> = (solved.ranges.iter().flatten())
+                        .map(|(start, end)| format!("{}..{}", start.text(), end.text()))
+                        .collect();
+                    let mut ranges = Vec::new();
+                    let mut steps = Vec::new();
+                    for (range, place) in solved.ranges.iter().flatten().zip(&kept) {
+                        let ((start, end), (by, add)) = (range, scales[at][*place]);
+                        let (start, end) = (start.text(), end.text());
+                        ranges.push(match by {
+                            1 if add == 0 => range.clone(),
+                            by if by > 0 => (
+                                sum(&format!("{by} * ({start}) + {add}")),
+                                sum(&format!("{by} * (({end}) - 1) + {add} + 1")),
+                            ),
+                            by => (
+                                sum(&format!("{by} * (({end}) - 1) + {add}")),
+                                sum(&format!("{by} * ({start}) + {add} + 1")),
+                            ),
+                        });
+                        steps.push(by.abs());
+                    }
                     // A value two statements read at its own trips is shared; one that serves several trips is a
                     // name.
                     let how = if across { serves } else { shared };
-                    read.push((stands >= 2, (how, ranges, kind)));
+                    read.push(Read {
+                        named: stands >= 2,
+                        how,
+                        plain: plain.join(", "),
+                        ranges,
+                        steps,
+                        kind,
+                        numbers,
+                    });
                 }
                 Err(why) if stands >= 2 => out.untold.push((label, why)),
                 Err(_) => {}
@@ -373,23 +426,51 @@ pub fn names_of_values(body: &Body) -> Result<Stores> {
         }
     }
     // Every value of a kind that is named is a cell of the name, and the kind serves several trips where one of
-    // its values does.
-    let mut kinds: HashMap<&String, Name> = HashMap::new();
-    for (named, (how, _, kind)) in &read {
-        if *named {
-            let said = kinds.entry(kind).or_insert(*how);
-            if *how == serves {
-                *said = serves;
-            }
-        }
+    // its values does. Values of a kind that stand at cells a number apart are a coordinate more: the numbers their
+    // indexes add step by one amount from each to the next. Where they do not, the cells are no nest, and the kind is
+    // left as it is written.
+    let mut kinds: BTreeMap<&String, Vec<&Read>> = BTreeMap::new();
+    for held in &read {
+        kinds.entry(&held.kind).or_default().push(held);
     }
-    let mut seen: HashSet<(String, Vec<(Expression, Expression)>)> = HashSet::new();
     let mut nests = Vec::new();
-    for (_, (_, ranges, kind)) in &read {
-        if let Some(how) = kinds.get(kind)
-            && seen.insert((kind.clone(), ranges.clone()))
-        {
-            nests.push(StoreNest::of(*how, ranges.clone(), kind.clone()));
+    for (kind, values) in kinds {
+        if !values.iter().any(|held| held.named) {
+            continue;
+        }
+        let across = values.iter().any(|held| held.named && held.how == serves);
+        let how = if across { serves } else { shared };
+        let mut over: BTreeMap<&String, Vec<&Read>> = BTreeMap::new();
+        for held in values {
+            over.entry(&held.plain).or_default().push(held);
+        }
+        for cells in over.into_values() {
+            let apart: BTreeSet<&Vec<i64>> = cells.iter().map(|held| &held.numbers).collect();
+            let apart: Vec<&Vec<i64>> = apart.into_iter().collect();
+            let step = |pair: &[&Vec<i64>]| -> Vec<i64> {
+                pair[1]
+                    .iter()
+                    .zip(pair[0])
+                    .map(|(next, held)| next - held)
+                    .collect()
+            };
+            // The name stands where its least value does.
+            let least =
+                (cells.iter().min_by_key(|held| &held.numbers)).expect("a kind holds a value");
+            let mut nest = StoreNest::of(how, least.ranges.clone(), kind.clone());
+            nest.steps = least.steps.clone();
+            if apart.len() > 1 {
+                let steps: BTreeSet<Vec<i64>> = apart.windows(2).map(step).collect();
+                if steps.len() != 1 {
+                    let why = "values of one kind stand at cells that are no nest";
+                    out.refused.push(why.to_string());
+                    continue;
+                }
+                nest.ranges
+                    .push((Expression::int(0), Expression::int(apart.len() as i64)));
+                nest.steps.push(1);
+            }
+            nests.push(nest);
         }
     }
     out.nests = in_rows(nests);
@@ -516,6 +597,26 @@ mod tests {
     fn a_value_two_statements_read_is_named() {
         let both = "for i in 0..4:\n  x = load X[i]\n  y = exp(x)\n  z = tanh(y)\n  O[i] = z\n  P[i] = y\n";
         assert_eq!(read(both), "shared: c0 in 0..4");
+    }
+
+    #[test]
+    fn values_of_one_kind_a_number_apart_are_one_name_over_one_coordinate_more() {
+        // The sums of rows `64 * a` and `64 * a + 1`, each read at every column: one kind, at two rows a block.
+        let rows = "for a in 0..8:\n  for k in 0..8:\n    x0 = load A[64 * a, k]\n    x1 = load A[64 * a + 1, k]\n    s0 <- add(s0, x0) over k\n    s1 <- add(s1, x1) over k\n  for j in 0..4:\n    y = load B[a, j]\n    v = y * s0\n    w = y * s1\n    O[a, j] = v\n    P[a, j] = w\n";
+        assert_eq!(read(rows), "name: c0 in 0..449 by 64, c1 in 0..2");
+        // Rows 0, 1 and 3 of a block step by no one amount: no nest, and no name.
+        let gap = "for a in 0..8:\n  for k in 0..8:\n    x0 = load A[64 * a, k]\n    x1 = load A[64 * a + 1, k]\n    x3 = load A[64 * a + 3, k]\n    s0 <- add(s0, x0) over k\n    s1 <- add(s1, x1) over k\n    s3 <- add(s3, x3) over k\n  for j in 0..4:\n    y = load B[a, j]\n    v = y * s0\n    w = y * s1\n    u = y * s3\n    O[a, j] = v\n    P[a, j] = w\n    Q[a, j] = u\n";
+        assert_eq!(
+            read(gap),
+            "refused: values of one kind stand at cells that are no nest"
+        );
+    }
+
+    #[test]
+    fn a_coordinate_is_the_index_of_the_cell_loaded() {
+        // The value reads the one sum `i + k + 2`: a name over the cells 2 to 7, which the trips of two loops share.
+        let sum = "for i in 0..4:\n  for k in 0..3:\n    x = load X[i + k + 2]\n    y = exp(x)\n    w = load W[i, k]\n    v = y * w\n    O[i, k] = v\n";
+        assert_eq!(read(sum), "name: c0 in 2..8");
     }
 
     #[test]

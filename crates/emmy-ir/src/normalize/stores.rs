@@ -38,6 +38,9 @@ pub struct StoreNest {
     pub(super) loads: Vec<(Name, Vec<Expression>)>,
     /// The digits of each coordinate its value reads apart: a load that divides a coordinate by a number cuts it.
     pub(super) digits: Vec<Option<Digits>>,
+    /// How far apart the values of each coordinate stand, where that is not one: a name's coordinate is the index
+    /// of the cell it loads, and `X[2 * i]` is loaded at every second cell.
+    pub(super) steps: Vec<i64>,
 }
 
 impl StoreNest {
@@ -53,6 +56,7 @@ impl StoreNest {
             kind,
             loads: Vec::new(),
             digits: Vec::new(),
+            steps: Vec::new(),
         }
     }
 }
@@ -62,6 +66,8 @@ impl StoreNest {
 pub struct Stores {
     pub nests: Vec<StoreNest>,
     pub untold: Vec<(Name, String)>,
+    /// What is read and left as it is written, with why: a kind of value whose cells are no nest is given no name.
+    pub refused: Vec<String>,
 }
 
 impl Stores {
@@ -70,7 +76,13 @@ impl Stores {
     pub fn text(&self) -> String {
         let nest = |held: &StoreNest| {
             let ranges: Vec<String> = (held.ranges.iter().enumerate())
-                .map(|(at, (start, end))| format!("c{at} in {}..{}", start.text(), end.text()))
+                .map(|(at, (start, end))| {
+                    let range = format!("c{at} in {}..{}", start.text(), end.text());
+                    match held.steps.get(at) {
+                        Some(by) if *by != 1 => format!("{range} by {by}"),
+                        _ => range,
+                    }
+                })
                 .collect();
             match ranges.is_empty() {
                 true => format!("{}: one cell", held.buffer),
@@ -80,6 +92,7 @@ impl Stores {
         let mut lines: Vec<String> = self.nests.iter().map(nest).collect();
         lines
             .extend((self.untold.iter()).map(|(buffer, why)| format!("{buffer}: not read, {why}")));
+        lines.extend(self.refused.iter().map(|why| format!("refused: {why}")));
         lines.sort();
         lines.join("\n")
     }
@@ -376,26 +389,13 @@ pub(super) fn solve(row: &[Expression], around: &[Loop]) -> std::result::Result<
     })
 }
 
-/// What the store of `value` at the cell `c0`, `c1`, … of `output` holds, as a text: the statements `values` at the
-/// loops `solved` gives, cut to what the store reads, in the one form of their operations.
-pub(super) fn kind_at(
-    values: &[Arc<Statement>],
-    solved: &Solved,
-    write: &Write,
-) -> Result<std::result::Result<String, String>> {
-    Ok(value_at(values, solved, write)?.map(|(kind, _, _)| kind))
-}
-
 /// What a store holds at its cell: its text, the cells it loads, each a buffer and its index over the coordinates,
 /// and the statements themselves.
 type Value = (String, Vec<(Name, Vec<Expression>)>, Body);
 
-/// [`kind_at`], with the cells the value loads: each a buffer and its index over the coordinates.
-fn value_at(
-    values: &[Arc<Statement>],
-    solved: &Solved,
-    write: &Write,
-) -> Result<std::result::Result<Value, String>> {
+/// The statements `values` at the loops `solved` gives, cut to what the store of `write` at the cell `c0`, `c1`, …
+/// reads.
+fn at_the_cell(values: &[Arc<Statement>], solved: &Solved, write: &Write) -> Result<Body> {
     let cell: Vec<Expression> = (0..write.index.len())
         .map(|at| Expression::var(&format!("c{at}")))
         .collect();
@@ -405,6 +405,55 @@ fn value_at(
         ..write.clone()
     })));
     let at_the_cell = Body::new(held).substitute(&solved.loops).pruned(&[])?;
+    Ok(at_the_cell)
+}
+
+/// What a value holds at its cell with the numbers of its indexes apart: the text with each number a load adds to an entry of its index
+/// left out, and those numbers in the order they stand. Two values with one such text are one kind at cells that
+/// lie those numbers apart: the sum of row `64 * c0` and of row `64 * c0 + 1`.
+pub(super) fn kind_apart(
+    values: &[Arc<Statement>],
+    solved: &Solved,
+    write: &Write,
+) -> Result<std::result::Result<(String, Vec<i64>), String>> {
+    let at_the_cell = at_the_cell(values, solved, write)?;
+    let mut numbers: Vec<i64> = Vec::new();
+    let apart = at_the_cell.map_stmts(&mut |stmt| {
+        let Statement::Load(load) = &**stmt else {
+            return Some(stmt.clone());
+        };
+        let index: Vec<Expression> = (load.index.iter())
+            .map(|entry| {
+                let number = affine_form(entry, &|_| true).and_then(|(rest, _)| rest.int_literal());
+                let Some(number) = number else {
+                    return entry.clone();
+                };
+                let place = format!("_n{}", numbers.len());
+                numbers.push(number);
+                sum(&format!("({}) - {number} + {place}", entry.text()))
+            })
+            .collect();
+        Some(Arc::new(Statement::Load(Load {
+            index: index.into(),
+            ..load.clone()
+        })))
+    });
+    Ok(
+        match operations(&apart).and_then(|formed| body_text(&formed)) {
+            Ok(text) => Ok((text, numbers)),
+            Err(error) => Err(format!("its value has no form at the cell: {error}")),
+        },
+    )
+}
+
+/// What the store of `write` holds at its cell `c0`, `c1`, …: the statements `values` at the loops `solved` gives,
+/// in the one form of their operations, with the cells the value loads.
+fn value_at(
+    values: &[Arc<Statement>],
+    solved: &Solved,
+    write: &Write,
+) -> Result<std::result::Result<Value, String>> {
+    let at_the_cell = at_the_cell(values, solved, write)?;
     let mut loads = Vec::new();
     at_the_cell.walk(&mut |here| {
         if let Statement::Load(load) = &**here.stmt() {
@@ -485,6 +534,7 @@ fn nest(
         kind,
         loads,
         digits,
+        steps: Vec::new(),
     }))
 }
 
