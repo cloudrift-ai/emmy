@@ -1847,11 +1847,20 @@ Nothing here reads the compiler, so a test of the compiler has to compare its ow
 - `ops`: the rows, with what each is read as and its columns. `literal` says that a row is for a literal last operand.
 - `outside`: `bitcast`, which reads the bits of its operand.
 - `rules`: the names of the rules of the pass below.
-- `one_result`: groups of texts that are one value. The pass gives each group one result.
+- `one_result`: groups of texts that are one value, with the `result` of the pass. There is one for each law, for each
+  row that has a text, for what each rule writes, and for each pair of the compiler's own tests that the table decides.
 - `two_results`: pairs that compute one number and get two results. See "Same computation, two results".
 - `two_values`: pairs that are two values. A pass that gives such a pair one result writes a wrong kernel.
 
-Compare the results of a group with each other and not with the text in the file: the order of operands is free.
+**A program that has the pass is held to these cases.** Lean computes them, so where the program answers otherwise the fault
+is in the program, and the file is never changed by hand: the build fails if it is. `loads` is the type of the loads,
+since some rows are for whole numbers only.
+
+- The texts of a group get one result, and the two texts of a pair get two.
+- Two texts of different groups have one result exactly where their `result` is the same text. This is for `f32` loads. Of
+  whole numbers a program may know more than the table.
+- The result is the text in the file, up to the order of the operands of a sum, a product, a maximum, a minimum and `==`.
+  One group is free in more: whether `abs(a - b)` or `abs(b - a)` is written goes by the order of the names.
 
 **The laws of the table are the laws of the core** (`Core/OpsLaws`). `Same` says when two expressions are equal by the
 table alone: an operation is what it is read as, each column is a law, and the core's few laws between two operations
