@@ -1930,6 +1930,36 @@ So stage 4 does have a verdict now: it is a different rule and not a different s
 re-keys two thirds of the kernels with a subroutine and changes which values a cut can store. That is a decision
 about the form, not a thing a count can settle.
 
+## Two faults found while checking the proofs session's notes, 2026-12-27
+
+Neither is fixed. Both were on the branch before today's steps.
+
+**A wrong value: a loop that stores a buffer and loads a fixed cell of it is run in another order.** `reads_back`
+says a loop reads its own store back only where a load of the stored buffer reads the loop's coordinate at the
+store's place. A load at a fixed cell is not seen, so the loop counts as one whose trips may be taken in any order,
+and the normal form turns it. Run statement by statement, with a load reading what was stored before it:
+
+```
+for i in 0..4:                   as written : 1001, 1008, 1015, 1022
+  x = load B[0]                  normal form: 1001, 1009, 1016, 1023
+  y = load X[3 - i]
+  v = x + y
+  B[3 - i] = v
+```
+
+The loop walks from the end, so `B[0]` is stored last and every trip reads it as it was. The normal form walks from
+the start, stores `B[0]` first, and the other trips read the new value. The same with a nest stored in another
+order than its loops, reading `B[1, 0]`. The answer tests cannot see it: their runner gives a load a number made
+from the buffer's name and the place, and never what the kernel stored (`tests/compiler/forms/kernels.py`, `Run`).
+Whether a lowering writes such a kernel is not known. Found by the proofs session's read-only audit of the passes,
+confirmed here.
+
+**An identity that follows the names of the buffers.** A sum of six products around a hexagon,
+`X1*X2 + X2*X3 + X3*X4 + X4*X5 + X5*X6 + X6*X1`, and the same hexagon with its inputs under other names have two
+identities. The hexagon and two triangles have two as well, which is right. Every input of the hexagon is used
+alike, so their roles tie, and what breaks the tie reads a name. A measured row of one spelling is then no evidence
+for the other. The proofs session's test, run here.
+
 ## Open
 
 These are the user's to decide.
