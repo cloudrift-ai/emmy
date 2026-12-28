@@ -37,7 +37,8 @@ end
 
 mutual
 
-/-- The tree and all the trees in it, one for each place. -/
+/-- The tree and all the trees in it, one for each place. Operands of one operation that are alike are at one place: `v * v` is a power
+of `v`. -/
 def places : Tree → List Tree
   | .cell b place => [.cell b place]
   | .apply h groups => .apply h groups :: placesGroups groups
@@ -48,7 +49,7 @@ def placesGroups : List (List Tree) → List Tree
 
 def placesAll : List Tree → List Tree
   | [] => []
-  | t :: rest => places t ++ placesAll rest
+  | t :: rest => (if t ∈ rest then [] else places t) ++ placesAll rest
 
 end
 

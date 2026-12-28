@@ -66,7 +66,10 @@ def named (T : Cells) : List Tree :=
   all.filter fun t => let like := all.filter (·.kind = t.kind); (∃ s ∈ like, 2 ≤ read.count s) ∧ (like.map Tree.key).Nodup
 
 private theorem mem_places {s : Tree} : ∀ {t : Tree}, s ∈ places t ↔ s = t ∨ ∃ g ∈ t.groups, ∃ u ∈ g, s ∈ places u := by
-  have all (g : List Tree) : s ∈ placesAll g ↔ ∃ u ∈ g, s ∈ places u := by induction g <;> simp_all [placesAll]
+  have all (g : List Tree) : s ∈ placesAll g ↔ ∃ u ∈ g, s ∈ places u := by
+    induction g with
+    | nil => simp [placesAll]
+    | cons u g ih => rw [placesAll, List.mem_append, ih]; split <;> simp_all; exact fun h => ⟨_, ‹_›, h⟩
   have groups (l : List (List Tree)) : s ∈ placesGroups l ↔ ∃ g ∈ l, ∃ u ∈ g, s ∈ places u := by
     induction l <;> simp_all [placesGroups]
   rintro (_ | ⟨h, l⟩) <;> simp [places, Tree.groups, groups]

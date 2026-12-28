@@ -44,8 +44,9 @@ def inCells := pair fun i => do let (a, b) := (← load 0 [i], ← load 1 [i]); 
   some (Examples.names (bodyOf K)) = Examples.named K
 -- **No name:** a load, a number, and the factor of `v * v`, which is one operand.
 #guard names (pair fun i => do let a ← load 0 [i]; return (a * exp a, 3 * a + 3)) = []
-#guard [(· * ·), fun v w => v * sin w].map (fun f => names (pair fun i => do let v := (← load 0 [i]) + (← load 1 [i]); return (exp (f v v), 0)))
-  = [[], ["for i in 0..4: N[i] = A[i] + B[i]"]]
+#guard let used (f : Expr Name → Expr Name → Expr Name) := pair fun i => do let v := (← load 0 [i]) + (← load 1 [i]); return (exp (f v v), 0)
+  [(· * ·), fun v w => v * sin w].map (names <| used ·) = [[], ["for i in 0..4: N[i] = A[i] + B[i]"]] ∧ small (used (· * ·)) ∧
+    (Examples.named (used (· * ·))).map (·.length) = some 2
 
 /-! ### A sum and its multiple -/
 

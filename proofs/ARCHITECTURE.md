@@ -423,8 +423,7 @@ The owner may undo any of the last two kinds. A choice that one entry replaced s
   Cut where the seed stands by itself, all steps are alike and nothing of a step is left outside the loop.
 - **A factor taken twice is at one place.** *(the owner)* "I think we can treat commutative op arguments as sets and
   allow either order." So `v * v` alone gives `v` no name, as `v + v` gives it none, and the form writes the power. In
-  `v * silu(v)` the term `v` is at two places and gets one. `Core/NestedNames` still counts both factors of `v * v`, and
-  is to follow this.
+  `v * silu(v)` the term `v` is at two places and gets one.
 - **A stored cell is read as its value.** *(the owner)* "By value." A load of a cell that the kernel stores stands for
   the term of that cell, wherever the store stands. So the meaning is the table of the proof. The cost: a running sum is
   a sum of its own for each cell, unless its steps are rolled into a state.
@@ -1715,9 +1714,8 @@ trips whether two loads read one cell, and so whether a loop moves a value (`end
 is missed. `exp(A[max(0, min(i - 4, 3))])` does not move at either end, and does between: the walk has to refuse it.
 
 **What is not proved** is that a written body computes no value twice. The argument: a value with no name has one use.
-So one value or one cell reads it, and by induction from the largest down that one is written once. A refused kind is
-an exception, and so is what stands inside one. The examples check it on each kernel, but for `v * v`, where the reader
-counts both factors.
+So one value or one cell reads it, and by induction from the largest down that one is written once. A refused kind is an
+exception, and so is what stands inside one. The examples check it on each kernel.
 
 ### Copies that walk are one loop
 
