@@ -1873,6 +1873,18 @@ neutral element, and is not, does not build. `false` claims nothing: `!=` is com
 
 The core has a `silu` with no law, and no row uses it.
 
+**The table is also a file,** [`ops.json`](ops.json), in the grammar of the compiler, for a program to be held to. Lean
+writes it (`Core/OpsJson`), and the build fails where the two differ (`Core/OpsFile`, which says how to write it again).
+Nothing here reads the compiler, so a test of the compiler has to compare its own table with the file. The file has:
+
+- `ops`: the rows, with what each is read as and its columns. `literal` says that a row is for a literal last operand.
+- `outside`: `bitcast`, which reads the bits of its operand.
+- `rules`: the names of the rules of the pass below.
+- `one_result`: groups of texts that are one value. The pass gives each group one result.
+- `two_values`: pairs that are two values. A pass that gives such a pair one result writes a wrong kernel.
+
+Compare the results of a group with each other and not with the text in the file: the order of operands is free.
+
 **The laws of the table are the laws of the core** (`Core/OpsLaws`). `Same` says when two expressions are equal by the
 table alone: an operation is what it is read as, each column is a law, and the core's few laws between two operations
 hold. Two expressions are equal so exactly where their expansions are equal in the core (`same_equal`), and so exactly
@@ -2229,6 +2241,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashLabels` | How few runs a key needs: first labels, ties, and runs side by side | The same file |
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
 | `Core/HashTyped`, `Core/HashInfinite` | A fingerprint with types, with infinities, a minimum and a product over a loop | The same files |
+| `Core/OpsFile`, `Core/OpsJson` | The table as a file, and the check that they agree | The same files |
 | `Core/Ops`, `Core/OpsExamples` | The table of operations: what each is read as, and its columns | The same file |
 | `Core/OpsLaws` | When two expressions are equal by that table | The same file |
 | `Core/OpsPass`, `Core/OpsPassExamples` | The pass that writes one result for equal expressions, its rules, and what each writes | The same file |
