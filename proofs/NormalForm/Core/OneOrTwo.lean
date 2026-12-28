@@ -111,7 +111,7 @@ def through (why : String) (one : Bool) (shape : List ℕ) (e f : Index → List
 def sizes : List Pair := [
   sized "An index that is text" true (along fun i N => .sub (.sub N 1) i) fun (N, n) _ => kernel [(0, [n])] [(1, [n])] do
     loop n fun i => do emit (.write 1 [.sub (.sub N 1) i] (← load 0 [i])),
-  sized "The last trips left out" false (along fun i N => .min i (.sub N 3)) (along fun i _ => i),
+  sized "A clamp that starts near the end of the loop" false (along fun i N => .min i (.sub N 3)) (along fun i _ => i),
   sized "Small sizes alone" false (along fun i _ => .min i 5) (along fun i _ => i),
   sized "Large sizes alone" false (ranged fun N _ => .min N 3) (ranged fun _ _ => 3),
   sized "Multiples of 4 alone" false (ranged fun N _ => .mul 4 (.div N 4)) (ranged fun N _ => N),

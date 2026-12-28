@@ -11,7 +11,7 @@ for a0 in 0..N:
   f32 v1 = load X[a0]
   O[N - 1 - a0] = v1
 
-# The last trips left out. Computed in Lean.
+# A clamp that starts near the end of the loop. Computed in Lean.
 # kernel
 for a0 in 0..N:
   f32 v1 = load X[minimum(a0, N - 3)]

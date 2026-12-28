@@ -1068,6 +1068,8 @@ another kernel, and has another key. Lean writes it (`Core/OneOrTwo`), and the b
 - **Five pairs of the table above are left out.** Each is one computation. But a key that also reads the arm that no run
   takes has a choice as it is written, and can tell the two apart. They are the first two, the third for whole numbers,
   the two stores under `t` and `!t`, and `m * x`. The last two are one once choices are written in one form.
+- **They say nothing of a sample of trips.** Lean runs every trip of these kernels. So a program that gives all the right
+  answers here can still join two kernels by the trips that it leaves out.
 - **One pair is changed.** `N % 2` as a range has no trip at an even size, and is no kernel there. The file has
   `N % 2 + 1` and `2`.
 
