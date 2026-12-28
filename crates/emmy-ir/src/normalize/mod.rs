@@ -225,13 +225,7 @@ fn normalize_uncached(body: &Body) -> Result<Body> {
                 return written_out(&one).map(Some);
             }
         }
-        // PROTOTYPE: and last, a loop is cut where a choice in an index of its body turns. What its values hold has
-        // been rolled by now, so a walk or the copies of a sum are cut by the loop they leave.
-        let parted = regions::by_region(written)?;
-        match parted.ptr_eq(written) {
-            true => Ok(None),
-            false => written_out(&parted).map(Some),
-        }
+        Ok(None)
     })?;
     if ruled.ptr_eq(&written) {
         return Ok(written);

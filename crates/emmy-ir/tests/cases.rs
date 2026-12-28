@@ -607,7 +607,7 @@ fn the_optimized_cases_hold() {
 // --- the form of an index ---------------------------------------------------------------------------------------------
 
 /// The decided forms hold their indices to the form of an index (`IndexForm`): a store writes at a sum, and a load
-/// reads at a sum or at one choice between two.
+/// reads at a sum, at one choice between two, or at a sum kept between numbers.
 #[test]
 fn the_decided_forms_read_and_write_at_indexes_of_the_form() {
     let mut outside = Vec::new();

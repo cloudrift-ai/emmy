@@ -1854,6 +1854,37 @@ read off the kernel written out, differs between spellings in `divisors_that_do_
 `two_taps_of_a_window_as_one_sum`. So the tie-break rests on an order that a spelling can move. No reading of those
 four cases moved with it here, but nothing forbids it.
 
+## Step 6 of the straight line: the cut by region out of the normal form, 2026-12-27
+
+**Done.** The step that cut a loop where a choice in an index of its body turns is gone from the normal form
+(`normalize_uncached`), with what only it used in `regions.rs`, which keeps the reading of a loop's range (475 lines
+to 190). A choice, a minimum or a maximum of coordinates in an index stays in the index. The join of a buffer
+stored in parts and the lift's reading of a part as a loop over its own trips, built on the cut the same morning,
+are gone too: after the removal no form case and no corpus kernel has a normal form that stores under a loop over a
+part. The form of an index (`IndexForm`) takes a sum kept between two numbers, a clamp on both sides, which a
+recorded form now holds.
+
+Four form cases stated the cut as their decision and state the clamp now: `choice_of_two_in_an_index`,
+`sum_beside_one_that_reads_the_state`, and the two of a buffer stored in parts, renamed
+`read_kept_inside_its_buffer_joined_with_its_reader` and `read_kept_inside_at_both_ends_joined_with_its_reader`.
+Each gives one form from every spelling, joined kernels included.
+
+**Measured.** Form, settle and answer cases: 83 failed of 1,499 (84 before), none newly red. The whole suite on the
+VM: 278 failed, 10,658 passed (278 and 10,622 before). Mended: a padded read stored at the promotion of its
+branches, the seam the cut had taken; a seam inside a cut reduction; a pick that cuts the steps of a kernel with a
+grid; a reviewed kernel of the answers. One corpus case restamped (`recurrence-step-convolution`); the 16 refused
+cases are the same 16.
+
+**What it broke.** `test_two_tiles_over_the_sweep_take_fragments_of_their_own`: a walk of four steps whose state
+update reads its operands at `16 * (a3 < 3 ? a3 : 2) + a6`, the last step kept inside. Under the cut the loop of the
+steps stood in two parts with plain indexes, and both products took a tensor-core tile. With the clamp in the index
+the pinned tiles are not taken, and not refused: the kernel lowers with no `mma` at all. So a product whose operand
+is read through a clamp takes no tensor-core tile today, and a schedule that cuts a loop by region, which the
+decision leaves to the schedule, does not exist yet. One test; no corpus case lost its rows to it.
+
+Two more tests are red in this run and were green in the last: a kept value's barrier, red in five of the seven
+runs before, and a pinned row on forked workers, which passes when run alone.
+
 ## Open
 
 These are the user's to decide.

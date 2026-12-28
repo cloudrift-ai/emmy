@@ -1,0 +1,25 @@
+# A kernel whose index holds a choice by its coordinate keeps the choice in the index and stores its buffer from one
+# loop: `T[j]` from `X[j < 4 ? j : 0]`. A kernel that reads `T` joined with it is the one kernel that reads `X` so.
+# body
+for j in 0..8:
+  f32 x = load X[j < 4 ? j : 0]
+  f32 y = load Y[j]
+  v = x * y
+  O[j] = v
+# kernels
+for j in 0..8:
+  f32 x = load X[j < 4 ? j : 0]
+  T[j] = x
+for j in 0..8:
+  f32 t = load T[j]
+  f32 y = load Y[j]
+  v = t * y
+  O[j] = v
+# form
+sub s_4b4608c51eae(p0 in 0..8) -> v0:
+  f32 in0 = load X[p0 < 4 ? p0 : 0]
+  f32 in1 = load Y[p0]
+  v0 = in0 * in1
+for a0 in 0..8:
+  v0 = call s_4b4608c51eae[X, Y](a0)
+  O[a0] = v0

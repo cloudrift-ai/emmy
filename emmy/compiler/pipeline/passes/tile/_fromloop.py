@@ -55,7 +55,7 @@ from emmy.compiler.ir.stmt import (
 )
 from emmy.compiler.ir.tile import Placement, TileOp, extract_output_specs
 from emmy.compiler.ir.tile.ir import guarded_store, loaded_buffers
-from emmy.compiler.pipeline.passes.tile._free_axes import one_loop_a_fold, parts_over_their_trips, stores_beside_folds
+from emmy.compiler.pipeline.passes.tile._free_axes import one_loop_a_fold, stores_beside_folds
 from emmy.compiler.structural import digest
 
 
@@ -983,7 +983,6 @@ def peeled_steps(body: Body, *, launched: bool = False) -> tuple[dict[str, State
     before (``_read_a_step_back``), and each state starts from a buffer or a number, which a launch reads at any
     step (``read_whole``). That loop is the serial axis. ``None`` where the
     kernel is no such loop."""
-    body = parts_over_their_trips(body)
     if launched:
         plain, states = stored_form(body)
         free, serial, cell = _peel(stores_beside_folds(one_loop_a_fold(plain)), states)
