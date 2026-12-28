@@ -965,9 +965,19 @@ term of up to three loads of a buffer; nothing else. Built from its refusal:
 - more than three loads of one buffer at the trip are refused; so is a fold whose term combines two loads of one
   buffer the way the fold combines its trips (a sum in a sum, a product in a product, a maximum in a maximum).
 
-Not built of that note: cutting a range at its tests into stretches, each with its own count; a mark for each
-summand of a fold; a limit on the number of stretches; a test that reads two loop variables (refused today with
-every test of a trip).
+**Then built: the range cut at the tests of its trip** (the note's "build it, with five changes"). Everything on
+the trip that is no sum is a test: a comparison, a minimum or a maximum, a choice, a quotient, a remainder, an
+inner range that may be empty, in an index too. The range is cut where a test changes its answer. Each test is of
+a whole-number sum of the trip, so its answer changes one way along the range and the cuts are found by halving,
+with no run of every trip; a test of what another test cuts is refused for that reason. A stretch of up to eight
+trips runs whole. A longer one keeps two trips at each end, and what the loop folds over it is folded from
+nothing, marked with its own count, and folded into the total, so a loop and the same loop turned, or written as
+two loops, are one kernel. A range cut into more than 64 stretches is refused, and so is a test that reads the
+trip and another loop that takes kept trips; a loop around that runs every trip is one number at a time, and its
+test cuts the inner range afresh at each trip.
+
+Not built of that note: a mark for each summand of a fold (a sum of two loads of one buffer inside a sum is
+refused instead); the net of two more trips inside a long stretch; a test inside a subroutine called at the trip.
 
 ### A named size, built
 
