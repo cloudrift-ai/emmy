@@ -20,13 +20,16 @@ others in the golden, not of kernels told for good. No compile calls the fingerp
 | Of the 1,642 stored kernels of the RTX 5090 golden | |
 | --- | ---: |
 | Read over every cell | 174 |
-| Read by kept cells alone | 643 |
-| Read in all | 817 |
+| Read by kept cells alone | 798 |
+| Read in all | 972 |
 
-Counted before the sample was held to what is argued: 1,316. The difference is what the sample refuses by name:
-260 kernels read a trip through a clamp, a quotient or a remainder; 209 load one buffer at a trip more than three
-times; 68 use a trip as a number in a value or a test; 15 others. Cutting a range at its tests ("stretches"),
-with a count for each stretch and a mark for each summand, is the way back for the first group and is not built.
+Counted before the sample was held to what is argued: 1,316; with the refusals alone, before a range was cut at
+its tests: 817. What the sample still refuses by name: 251 kernels load one buffer at a trip more than three
+times; 73 use a trip as a number in a value or a test; 21 sum two loads of one buffer inside a sum; 13 are cut
+into more than 64 stretches; 10 test what a test cuts; 9 test a trip against another loop; 14 are too long on
+their kept cells too. On the 155 read both ways the short and the full key give the same 155 groups. A run of the
+kept cells of a too long kernel: median under 0.01 s, 95th percentile 4 s, worst 34 s; its key: 95th percentile
+21 s, worst 109 s.
 
 Two groups share a key and both are right joins: one f16 matmul over differently named sizes (24, 962, 1615), and
 one f16 linear written two ways (748, 1614). The three rotary kernels that were joined wrongly are refused.
