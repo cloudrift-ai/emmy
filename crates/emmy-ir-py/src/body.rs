@@ -1157,14 +1157,18 @@ pub fn state_step<'py>(
     Ok((changed, found.seeded.iter().map(Name::to_string).collect()))
 }
 
-/// The fingerprint of a kernel (`emmy_ir::fingerprint`), its buffers told by their names, as 32 hex digits. A
-/// kernel the run does not cover raises `NotTold`, which names what it met.
+/// The fingerprint of a kernel (`emmy_ir::fingerprint`) as 32 hex digits: with `named`, its buffers told by their
+/// names, else its key, which follows no name. A kernel the run does not cover raises `NotTold`, which names what
+/// it met.
 #[pyfunction]
-pub fn fingerprint(body: &Bound<'_, PyAny>, limit: u64) -> PyResult<String> {
+pub fn fingerprint(body: &Bound<'_, PyAny>, limit: u64, named: bool) -> PyResult<String> {
+    use emmy_ir::fingerprint::{by_name, fingerprint, key};
     let body = PyBody::from_iterable(body)?;
-    let found =
-        emmy_ir::fingerprint::fingerprint(&body, &emmy_ir::fingerprint::by_name, limit).py()?;
-    Ok(found.text())
+    let found = match named {
+        true => fingerprint(&body, &by_name, limit),
+        false => key(&body, limit),
+    };
+    Ok(found.py()?.text())
 }
 
 /// The nests of a kernel's stores, read off what it stores (`emmy_ir::normalize::nests_of_stores`), as text: one

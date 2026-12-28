@@ -61,6 +61,101 @@ pub fn fingerprint(body: &Body, seed: &dyn Fn(Name) -> u64, limit: u64) -> Resul
     })
 }
 
+/// The fingerprint of `body` that does not follow the names of its buffers: its key.
+///
+/// A buffer is told by a label, and all start under one. The label of a buffer is the fingerprint with that buffer
+/// marked and the others under theirs, taken again until no more buffers are told apart. Where buffers still tie,
+/// each of the least tied label in turn gets a label of its own, and the key is the least fingerprint of them: a
+/// renaming that keeps the kernel gives one fingerprint in every such numbering, so a tie needs no care.
+pub fn key(body: &Body, limit: u64) -> Result<Fingerprint> {
+    // The buffers, as a run names them.
+    let seen = std::cell::RefCell::new(Vec::new());
+    fingerprint(
+        body,
+        &|buffer| {
+            let mut seen = seen.borrow_mut();
+            if !seen.contains(&buffer) {
+                seen.push(buffer);
+            }
+            0
+        },
+        limit,
+    )?;
+    // A buffer that no stored cell depends on is no buffer of the kernel: marking it moves nothing.
+    let unmarked = |_: Name| model::mix(700, &[0, 0]);
+    let plain = fingerprint(body, &unmarked, limit)?;
+    let mut labels: Vec<(Name, u64)> = Vec::new();
+    for buffer in seen.into_inner() {
+        let marked = |other: Name| model::mix(700, &[0, u64::from(other == buffer)]);
+        if fingerprint(body, &marked, limit)? != plain {
+            labels.push((buffer, 0));
+        }
+    }
+    least(body, limit, labels.len(), labels)
+}
+
+fn under(labels: &[(Name, u64)], buffer: Name) -> u64 {
+    (labels.iter().find(|(held, _)| *held == buffer)).map_or(0, |(_, label)| *label)
+}
+
+fn distinct(labels: &[(Name, u64)]) -> usize {
+    let found: std::collections::BTreeSet<u64> = labels.iter().map(|(_, label)| *label).collect();
+    found.len()
+}
+
+/// `labels` with each buffer under the fingerprint that marks it, until that tells no more buffers apart.
+fn refined(body: &Body, limit: u64, labels: Vec<(Name, u64)>) -> Result<Vec<(Name, u64)>> {
+    let mut labels = labels;
+    for _ in 0..labels.len() {
+        let mut next = Vec::with_capacity(labels.len());
+        for (buffer, _) in &labels {
+            let marked = |other: Name| {
+                model::mix(700, &[under(&labels, other), u64::from(other == *buffer)])
+            };
+            let found = fingerprint(body, &marked, limit)?;
+            next.push((
+                *buffer,
+                model::mix(701, &[found.key as u64, (found.key >> 64) as u64]),
+            ));
+        }
+        if distinct(&next) == distinct(&labels) {
+            break;
+        }
+        labels = next;
+    }
+    Ok(labels)
+}
+
+/// The least fingerprint over the numberings of the buffers that tie, at most `depth` buffers deep.
+fn least(body: &Body, limit: u64, depth: usize, labels: Vec<(Name, u64)>) -> Result<Fingerprint> {
+    let plain = |labels: &[(Name, u64)]| fingerprint(body, &|buffer| under(labels, buffer), limit);
+    if depth == 0 {
+        return plain(&labels);
+    }
+    let labels = refined(body, limit, labels)?;
+    let tied = (labels.iter())
+        .map(|(_, label)| *label)
+        .filter(|label| labels.iter().filter(|(_, other)| other == label).count() >= 2)
+        .min();
+    let Some(tied) = tied else {
+        return plain(&labels);
+    };
+    let mut best: Option<Fingerprint> = None;
+    for (buffer, _) in labels.iter().filter(|(_, label)| *label == tied) {
+        let own: Vec<(Name, u64)> = (labels.iter())
+            .map(|(other, label)| match other == buffer {
+                true => (*other, model::mix(800, &[*label])),
+                false => (*other, *label),
+            })
+            .collect();
+        let found = least(body, limit, depth - 1, own)?;
+        if best.is_none_or(|best| found.key < best.key) {
+            best = Some(found);
+        }
+    }
+    Ok(best.expect("a tied buffer"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,6 +239,60 @@ mod tests {
         assert_ne!(
             hexagon,
             pairs(&[(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3)])
+        );
+    }
+
+    /// The key does not follow the names of the buffers, and still tells two kernels apart.
+    #[test]
+    fn the_key_does_not_follow_names() {
+        let key = |text: &str| key(&parse_body(text).unwrap(), 1_000_000).unwrap().text();
+        let pairs = |names: [&str; 6], pairs: &[(usize, usize)]| {
+            let loads: String = (0..6)
+                .map(|n| format!("x{n} = load {}[0]\n", names[n]))
+                .collect();
+            let products: String = (pairs.iter().enumerate())
+                .map(|(n, (a, b))| format!("p{n} = x{a} * x{b}\n"))
+                .collect();
+            let sum = (0..pairs.len())
+                .map(|n| format!("p{n}"))
+                .collect::<Vec<_>>()
+                .join(" + ");
+            key(&format!("{loads}{products}v = {sum}\nO[0] = v\n"))
+        };
+        let (plain, other) = (
+            ["A", "B", "C", "D", "E", "F"],
+            ["q", "Zed", "a", "M", "B", "k9"],
+        );
+        let hexagon = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0)];
+        let triangles = [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3)];
+        assert_eq!(pairs(plain, &hexagon), pairs(other, &hexagon));
+        assert_eq!(
+            pairs(plain, &hexagon),
+            pairs(plain, &[(3, 0), (0, 4), (4, 1), (1, 5), (5, 2), (2, 3)])
+        );
+        assert_ne!(pairs(plain, &hexagon), pairs(plain, &triangles));
+        // Two outputs exchanged are one kernel under other names, and two kernels under their names.
+        let two = |p: &str, q: &str| {
+            format!(
+                "a = load A[0]\nb = load B[0]\nx = exp(a)\ny = sin(b)\n{p}[0] = x\n{q}[0] = y\n"
+            )
+        };
+        assert_eq!(key(&two("P", "Q")), key(&two("Q", "P")));
+        assert_ne!(of(&two("P", "Q")).unwrap(), of(&two("Q", "P")).unwrap());
+        assert_ne!(
+            key(&two("P", "Q")),
+            key("a = load A[0]\nb = load B[0]\nx = exp(a)\ny = exp(b)\nP[0] = x\nQ[0] = y\n")
+        );
+    }
+
+    /// A buffer that is loaded and that no stored value depends on does not move the key.
+    #[test]
+    fn a_buffer_nothing_stored_depends_on_is_no_buffer_of_the_kernel() {
+        let key = |text: &str| key(&parse_body(text).unwrap(), 1_000_000).unwrap().text();
+        let read = "for i in 0..8:\n  v = load x[i]\n  s = load y[i]\n  z = s - s\n  u = exp(z)\n  O[i] = u\n";
+        assert_eq!(
+            key(read),
+            key("let f32 one = 1.0\nfor i in 0..8:\n  O[i] = one\n")
         );
     }
 

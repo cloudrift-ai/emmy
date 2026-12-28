@@ -128,9 +128,20 @@ on loaded values 5, a conversion from f32 to f16 4, a minimum 2, a loop over a w
 1, a conversion from i32 to bf16 1, a spelled infinity 1, a cell stored twice 1, a run past two million statements 1,
 and 16 a named size or a name the kernel reads and does not define.
 
+**The key, which follows no buffer name** (`fingerprint::key`, the proofs' `refine` and `least`): a buffer's label
+is the fingerprint with it marked, taken until no more buffers are told apart, and the key is the least fingerprint
+over the buffers that still tie. A buffer that no stored cell depends on is left out, since the form drops a load
+nothing reads. The hexagon of six products under other names has one key and the two triangles another, which the
+old identity got wrong. The form cases count the same under the key: 270, 0, 2, 38.
+
+Over the 35 groups of the identity cases (`one_kernel_or_two.loop`, `names_and_orders.loop`): 27 are read, and in
+them no kernel has two keys. 8 are refused. One pair that the file calls two kernels has one key: two values folded
+into one sum in two orders ("keep the order given where the two are told apart"). By the laws a sum has no order.
+That is a decided case against a proved law, and a question, not something this session settles.
+
 Each is a question with the proofs session: what a load of a stored buffer reads, a test on loaded values, types and
-rounding, infinities, a named size, a minimum, a function on a literal, and integer laws on loaded integers. Not yet
-done: buffers told by role and not by name (proved, `names_free`), and a run on a few trips of each loop.
+rounding, infinities, a named size, a minimum, a function on a literal, integer laws on loaded integers, and the
+order of two folds into one sum. Not yet done: a run on a few trips of each loop, which needs the loops of a sum.
 
 ## Order of work
 
