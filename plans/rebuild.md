@@ -348,6 +348,25 @@ loops of a sum"):**
 
 **Reported by the proofs session, drafts it had not yet rebuilt:**
 
+- **A correction to the fixed pick by fingerprint** (#1790): two members with one fingerprint under the key's labels
+  are not always swapped by a symmetry, so a tie does need a rule. Products along a triangle and a square all tie;
+  in `exp(A) * exp(B) + sin(A) * sin(B)` each product settles its tie alone and two texts come out. What is proved
+  to give one text: fix first the one numbering of the buffers that the key looks for, a least numbering, and take
+  every member's fingerprint under it, for every set of the body.
+- **The check of a written body, as proved:** it needs its own numbers and its own trips and reads the kernel as it
+  was written; and with a few trips kept one fingerprint does not say one table, so the check runs every trip, at
+  small sizes.
+- **The writer's repeats** are found by the hashes and confirmed by the walk, whose renaming is the argument list.
+  Four choices are left to the owner, each built as the first of its pair for now: a part two sums share has no
+  name; `x + y` and `2 * (x + y)` are two values; a repeat in some runs only is refused; a kind its loaded cells do
+  not tell apart stays written out.
+- **The kernels outside the theory, counted by the plan session:** 62 of the 1,642 of the RTX 5090 golden, 57 of
+  them a store at a loaded index. They hold about 0.9% of the known time, so the text hash for them costs little.
+- **The loop tree over every legal order** (#1791): a nest is late only to share a loop, so the search tries which
+  nests share. **Open with the owner: the order of two tie-breaks,** each nest as early as its loads allow against
+  the order of the loops. Not to be fixed in code until he has said.
+
+
 - **Which numbers a run picks for a named size** (#1788): one fixed list for all kernels, never read off the
   literals of a kernel, since two spellings hold different literals. A few runs at 1, 2 and 3, two at large
   multiples of 430,080, one at 2 more than a multiple of 4, the rest at large primes 1 above or below such a
