@@ -228,6 +228,13 @@ pub fn returned_type(sub: &Arc<Subroutine>) -> Option<DType> {
     returned(sub, &mut Returned::new())
 }
 
+/// The type of what `sub`, a value of a step, returns to a call that names `recurrence`.
+pub fn returned_in(sub: &Arc<Subroutine>, recurrence: &Arc<Subroutine>) -> Option<DType> {
+    let mut made = Returned::new();
+    let state = returned(recurrence, &mut made);
+    returns(sub, state, &mut made)
+}
+
 /// The type of what `sub` returns, read once. A recurrence is its seed or what its step returns, so it has the promotion
 /// of the two, the step reading it at that type: a count of i64 values from an integer zero is an i64, and none where no
 /// one type is both.
