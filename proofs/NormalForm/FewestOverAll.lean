@@ -5,8 +5,8 @@ import NormalForm.Fewest
 # The loop tree with the fewest loops, over every legal order of the nests
 
 `Fewest` places each nest as early as the level rule does. Here a nest may stand later where that saves a loop. The
-fewest loops come first. Then comes what `Fewest` compares next: the loops if only tied ones were shared. Then each nest
-stands as early as it may, and last comes the least order of the loops.
+fewest loops come first. Then comes what `Fewest` compares next: the loops if only tied ones were shared, and the least
+order of the loops. Last, each nest stands as early as it may.
 
 The order of two nests is no part of the meaning. The only duty is that each load finds its cell stored. A load of what
 came in, where the kernel stores that cell later, is given with the two nests exchanged: the store has to find it done.
@@ -27,21 +27,13 @@ def IsLegal (t : LoopTree α ν) : Prop := Orders K.loops t.1 ∧ (K.written t.1
 /-- The loops, and then the loops if only tied ones were shared. -/
 noncomputable def few (t : LoopTree α ν) : ℕ ×ₗ ℕ := toLex (K.size t, K.tiedSize t)
 
-/-- What is compared, from left to right: the loops, tied or not, the places of the nests from the outermost body inwards, and
-the orders of the loops. -/
-noncomputable def cost (t : LoopTree α ν) : ((ℕ ×ₗ ℕ) ×ₗ Lex (ℕ → Lex (ν → ℕ))) ×ₗ Lex (ν → List α) :=
-  toLex (toLex (K.few t, toLex fun d => toLex (t.2 d)), toLex t.1)
-
-/-- The same with the last two exchanged: the orders of the loops first, and then the places. -/
-noncomputable def costByOrder (t : LoopTree α ν) : ((ℕ ×ₗ ℕ) ×ₗ Lex (ν → List α)) ×ₗ Lex (ℕ → Lex (ν → ℕ)) :=
+/-- What is compared, from left to right: the loops, tied or not, the orders of the loops, and the places of the nests from the
+outermost body inwards. -/
+noncomputable def cost (t : LoopTree α ν) : ((ℕ ×ₗ ℕ) ×ₗ Lex (ν → List α)) ×ₗ Lex (ℕ → Lex (ν → ℕ)) :=
   toLex (toLex (K.few t, toLex t.1), toLex fun d => toLex (t.2 d))
 
 /-- **The pick over all legal orders.** -/
 def Best [LinearOrder α] [LinearOrder ν] (t : LoopTree α ν) : Prop := K.IsLegal t ∧ ∀ u, K.IsLegal u → K.cost t ≤ K.cost u
-
-/-- **The other pick:** the least orders of the loops first. Which of the two is written is open. -/
-def BestByOrder [LinearOrder α] [LinearOrder ν] (t : LoopTree α ν) : Prop :=
-  K.IsLegal t ∧ ∀ u, K.IsLegal u → K.costByOrder t ≤ K.costByOrder u
 
 /-- **No later place saves a loop:** for each order of the loops, the tree of the level rule has the fewest, tied or not, of all
 legal trees with that order. A search can test it, one order after another. -/
@@ -66,22 +58,15 @@ def legal_one : Prop :=
   ∀ (α ρ ν : Type) [LinearOrder α] [LinearOrder ν] [Finite ν] (K : LoopSets α ρ ν), (∃ t, K.IsLegal t) ↔ ∃! t, K.Best t
 
 /-- **The level rule is the earliest.** Its tree is legal, and of all legal trees with the same orders of the loops it has the
-earliest places. Where no later place saves a loop, the pick stands by the level rule. -/
+earliest places. -/
 def legal_early : Prop :=
-  ∀ (α ρ ν : Type) [LinearOrder α] [LinearOrder ν] [Finite ν] (K : LoopSets α ρ ν),
-    (∀ t, K.IsTree t → K.IsLegal t ∧ ∀ place, K.IsLegal (t.1, place) →
-      toLex (fun d => toLex (t.2 d)) ≤ toLex fun d => toLex (place d)) ∧
-    (K.NoGain → ∀ t, K.Best t → K.IsTree t)
+  ∀ (α ρ ν : Type) [LinearOrder α] [LinearOrder ν] [Finite ν] (K : LoopSets α ρ ν) (t : LoopTree α ν), K.IsTree t →
+    K.IsLegal t ∧ ∀ place, K.IsLegal (t.1, place) → toLex (fun d => toLex (t.2 d)) ≤ toLex fun d => toLex (place d)
 
-/-- **One pick with the orders first,** for the same kernels. -/
-def by_order_one : Prop :=
-  ∀ (α ρ ν : Type) [LinearOrder α] [LinearOrder ν] [Finite ν] (K : LoopSets α ρ ν), (∃ t, K.IsLegal t) ↔ ∃! t, K.BestByOrder t
-
-/-- **With the orders first, the pick is that of `Fewest` exactly when it stands by the level rule.** Where no later place saves
-a loop it always does. For `Best` that is not so: see the kernel `S T U` of the examples. -/
-def by_order_agrees : Prop :=
+/-- **The pick is that of `Fewest` exactly when it stands by the level rule.** Where no later place saves a loop it always does. -/
+def legal_agrees : Prop :=
   ∀ (α ρ ν : Type) [LinearOrder α] [LinearOrder ν] [Finite ν] (K : LoopSets α ρ ν),
-    (∀ t, K.BestByOrder t → (K.Pick t ↔ K.IsTree t)) ∧ (K.NoGain → ∀ t, K.BestByOrder t ↔ K.Pick t)
+    (∀ t, K.Best t → (K.Pick t ↔ K.IsTree t)) ∧ (K.NoGain → ∀ t, K.Best t ↔ K.Pick t)
 
 /-- **The places follow from who shares.** In the pick, the places at each depth are the least that the loads allow and that keep
 together what shares a loop there. So a nest is late only to share, and a search tries which nests share, and no places. -/
@@ -202,19 +187,12 @@ theorem legal_groups : Statement.legal_groups := fun α ρ ν _ _ _ K t ht d => 
   obtain ⟨r, legal, out, at_, stay⟩ := ht.1.2.moved low fun a b h => congrArg₂ min (h d d.lt_succ_self).2 (keep a b h)
   have few := K.no_more stay
   by_contra no
-  refine (ht.2 (t.1, r) ⟨ht.1.1, legal⟩).not_gt (Prod.Lex.toLex_lt_toLex.2 (.inl ?_))
-  refine Prod.Lex.toLex_strictMono (Prod.mk_lt_mk.2 (.inr ⟨Prod.Lex.toLex_mono few, d, fun j hj => congrArg toLex (out j hj), ?_⟩))
+  refine (ht.2 (t.1, r) ⟨ht.1.1, legal⟩).not_gt (Prod.Lex.toLex_strictMono (Prod.mk_lt_mk.2 (.inr
+    ⟨Prod.Lex.toLex_mono ⟨Prod.Lex.toLex_mono few, le_rfl⟩, d, fun j hj => congrArg toLex (out j hj), ?_⟩)))
   exact Pi.toLex_strictMono (at_.trans_lt (lt_of_le_of_ne inf_le_left fun e => no (inf_eq_left.1 e)))
 
-theorem legal_early : Statement.legal_early := fun α ρ ν _ _ _ K => by
-  have first t (ht : K.IsTree t) : K.IsLegal t ∧ ∀ place, K.IsLegal (t.1, place) →
-      toLex (fun d => toLex (t.2 d)) ≤ toLex fun d => toLex (place d) := ⟨⟨ht.1, fun d => (ht.2 d).1⟩, fun _ h =>
-    not_lt.1 fun ⟨_, same, lt⟩ => lt.not_ge (Pi.toLex_monotone ((ht.2 _).2 (Nests.at_congr (fun j hj => (same j hj).symm) ▸ h.2 _)))⟩
-  refine ⟨first, fun few t ht => ?_⟩
-  obtain ⟨level, rule, _⟩ := (levels_by_depth ρ ν _).1 ⟨t.2, ht.1.2⟩
-  have le : K.cost (t.1, level) ≤ K.cost t := Prod.Lex.toLex_mono
-    ⟨Prod.Lex.toLex_mono ⟨few _ t ⟨ht.1.1, rule⟩ ht.1 rfl, (first (t.1, level) ⟨ht.1.1, rule⟩).2 t.2 ht.1⟩, le_rfl⟩
-  exact ⟨ht.1.1, (congrArg (fun r => (ofLex (ofLex r).1).2) (le.antisymm (ht.2 _ (first (t.1, level) ⟨ht.1.1, rule⟩).1)) : level = t.2) ▸ rule⟩
+theorem legal_early : Statement.legal_early := fun _ _ _ _ _ _ _ _ ht => ⟨⟨ht.1, fun d => (ht.2 d).1⟩, fun _ h =>
+  not_lt.1 fun ⟨_, same, lt⟩ => lt.not_ge (Pi.toLex_monotone ((ht.2 _).2 (Nests.at_congr (fun j hj => (same j hj).symm) ▸ h.2 _)))⟩
 
 /-- For one order of the loops there are least places. -/
 theorem least_places [LinearOrder ν] [Finite ν] {K : LoopSets α ρ ν} {o : ν → List α} (some : ∃ q, K.IsLegal (o, q)) :
@@ -253,35 +231,31 @@ theorem one_least {γ : Type} [LinearOrder γ] [LinearOrder ν] [Finite ν] (K :
   exact ⟨_, ⟨hp o ho, all⟩, fun u hu => inj ((hu.2 _ (hp o ho)).antisymm (all u hu.1))⟩
 
 theorem legal_one : Statement.legal_one := fun _ _ _ _ _ _ K => one_least K K.cost
-  (fun _ _ e => Prod.ext (congrArg (fun r => (ofLex r).2) e) (congrArg (fun r => (ofLex (ofLex r).1).2) e))
-  fun _ _ _ le => Prod.Lex.toLex_mono ⟨le, le_rfl⟩
-
-theorem by_order_one : Statement.by_order_one := fun _ _ _ _ _ _ K => one_least K K.costByOrder
   (fun _ _ e => Prod.ext (congrArg (fun r => (ofLex (ofLex r).1).2) e) (congrArg (fun r => (ofLex r).2) e))
   fun _ _ _ le => Prod.Lex.toLex_le_toLex.2 ((Prod.Lex.toLex_le_toLex.1 le).imp (fun lt => Prod.Lex.toLex_lt_toLex.2 (.inl lt))
     fun ⟨e, le⟩ => ⟨congrArg (fun n => toLex (n, _)) e, le⟩)
 
-theorem by_order_agrees : Statement.by_order_agrees := fun α ρ ν _ _ _ K => by
-  have first := (legal_early α ρ ν K).1
-  have fewer t (ht : K.BestByOrder t) (tree : K.IsTree t) : K.Pick t := ⟨tree, fun u hu => by
+theorem legal_agrees : Statement.legal_agrees := fun α ρ ν _ _ _ K => by
+  have first := legal_early α ρ ν K
+  have fewer t (ht : K.Best t) (tree : K.IsTree t) : K.Pick t := ⟨tree, fun u hu => by
     have := (Prod.Lex.toLex_le_toLex.1 (ht.2 u (first u hu).1)).elim le_of_lt (·.1.le)
     simp only [LoopSets.rank, LoopSets.few, Prod.Lex.toLex_le_toLex, Prod.Lex.toLex_lt_toLex, EmbeddingLike.apply_eq_iff_eq, Prod.mk.injEq] at this ⊢
     tauto⟩
   refine ⟨fun t ht => ⟨(·.1), fewer t ht⟩, fun gain => ?_⟩
-  have by_rule t (ht : K.BestByOrder t) : K.Pick t := fewer t ht (by
+  have by_rule t (ht : K.Best t) : K.Pick t := fewer t ht (by
     obtain ⟨level, rule, _⟩ := (levels_by_depth ρ ν _).1 ⟨t.2, ht.1.2⟩
     have tree : K.IsTree (t.1, level) := ⟨ht.1.1, rule⟩
-    have le : K.costByOrder (t.1, level) ≤ K.costByOrder t := Prod.Lex.toLex_mono
+    have le : K.cost (t.1, level) ≤ K.cost t := Prod.Lex.toLex_mono
       ⟨Prod.Lex.toLex_mono ⟨gain _ t tree ht.1 rfl, le_rfl⟩, (first _ tree).2 t.2 ht.1⟩
     exact ⟨ht.1.1, (congrArg (fun r => (ofLex r).2) (le.antisymm (ht.2 _ (first _ tree).1)) : level = t.2) ▸ rule⟩)
   refine fun t => ⟨by_rule t, fun h => ?_⟩
-  obtain ⟨u, hu, _⟩ := (by_order_one α ρ ν K).1 ⟨t, (first t h.1).1⟩
+  obtain ⟨u, hu, _⟩ := (legal_one α ρ ν K).1 ⟨t, (first t h.1).1⟩
   exact ((fewest_one α ρ ν K).1 ⟨t.1, h.1.1, t.2, fun d => (h.1.2 d).1⟩).unique (by_rule u hu) h ▸ hu
 
 theorem legal_swap : Statement.legal_swap := fun α ρ ν _ _ _ K x y => by
   intro swap both ends loads t ht lt a first sub
   obtain ⟨orders, same, s, s'⟩ := K.swapped both ends loads t ht.1.1
-  refine (ht.2 (swap t.1, t.2) ⟨orders, same ▸ ht.1.2⟩).not_gt (Prod.Lex.toLex_lt_toLex.2 (.inr ⟨?_, ht.1.1.swap_less both lt first sub⟩))
-  exact congrArg₂ (fun n m => toLex (toLex (n, m), toLex fun d => toLex (t.2 d))) s s'
+  refine (ht.2 (swap t.1, t.2) ⟨orders, same ▸ ht.1.2⟩).not_gt (Prod.Lex.toLex_lt_toLex.2 (.inl (Prod.Lex.toLex_lt_toLex.2
+    (.inr ⟨congrArg₂ (fun n m => toLex (n, m)) s s', ht.1.1.swap_less both lt first sub⟩))))
 
 end NormalForm

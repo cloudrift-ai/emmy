@@ -95,7 +95,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | **Sharing** | | |
 | In what order do a kernel's loops stand? | `axes_exist`, `axes_ordered`, `axes_read_once`; what it shares: `axes_share` | Which coordinates are tied, and an order of the coordinates |
 | Which loop tree of a kernel has the fewest loops, and which of several? | `fewest_one`; what need not be tried: `fewest_swap`; where only tied loops have the same ends: `fewest_tied` | Finitely many nests; the ends and the loads are given |
-| The same, where a nest may stand later than its loads ask? | `legal_one`; what a legal order is: `legal_exactly`; against the level rule: `legal_early`; with the orders of the loops compared before the places: `by_order_one`, `by_order_agrees`; what need not be tried: `legal_groups`, `legal_swap` | The same |
+| The same, where a nest may stand later than its loads ask? | `legal_one`; what a legal order is: `legal_exactly`; against the level rule: `legal_early`, `legal_agrees`; what need not be tried: `legal_groups`, `legal_swap` | The same |
 | When have the digits that several stores want of one axis a common cut? | `cuts_common` | Whole blocks |
 | Does the order in which loops are shared matter? | `merge_one_result`, `relation_two_results` | "The same loop" is read off each loop alone |
 | May these nests share a loop? | `levels_by_depth`, `levels_legal`, `levels_shared`; at one depth `levels_exist`, `levels_between` | Finitely many nests, each kept whole; the trips of each load are compared |
@@ -502,11 +502,10 @@ anything else to decide?".
   other two ways were a search with a budget, and the order of the axes alone.
 - **The fewest loops are taken over every legal order of the nests.** "Yes, fewest over all. Fewest loops over every
   legal order; as early as possible only breaks ties". This replaces the least level as the first rule for a nest.
-  - *Open:* what breaks a tie first, the earliest places (`Best`) or the least order of the loops (`BestByOrder`). The
-    choice is the owner's: "Prove it first. The Lean session proves the exchanged order agrees, then you choose". It is
-    proved. With the order of the loops first, a kernel in which no later place saves a loop keeps the tree it has by
-    the level rule. With the places first, it can get another one with as many loops. But where only some orders of the
-    loops gain by a later place, it is the exchanged pick that can leave the old tree for one with as many loops.
+- **The order of the loops breaks a tie before the places do.** "Order of loops first. Agreement with the old pick is a
+  proved rule; other kernels may change tree". So a kernel in which no later place saves a loop keeps the tree it has by
+  the level rule. The cost, which he accepted: another kernel can get another tree with as many loops. "Sharing loops"
+  has one.
 - **A maximum over a loop starts from the lowest finite number of its type.** "Should we use float max instead of +1e30?
   Just for clarity.", and "we can take inf and say that float32(inf) = float32_max; float16(inf) = float16_max". It was
   put back to the owner as a rule for the start alone, with a conversion that keeps an infinity, and the answer was
@@ -887,23 +886,20 @@ now taken over more: a nest may stand later where that saves a loop.
   cycle, or one that leads to a cycle, is read in the written order. So a load that finds it stored stays behind the
   store, and a load of what came in stays ahead of it. The second is given as a load with the two nests exchanged,
   without the trip of the storing statement itself.
-- **What is compared, in this order.** The loops. The loops if only tied ones were shared. The places of the nests, from
-  the outermost body inwards, the earlier the better. The order of the loops by place. There is one pick for exactly the
-  kernels that some legal order can write (`legal_one`).
-- **The level rule breaks ties.** Among the trees with the same orders of the loops it is the earliest. Where in no order
-  a later place saves a loop, the pick stands by it (`legal_early`).
-- **It can still be another tree than that of `Fewest`,** with as many loops. In `U[a]`, `S[h, a] = U[a]`, `T[h, a] =
-  S[h, 7 - a]` the nest `S` shares `a` with `U` or `h` with `T`, and no nest gains by a later place. The least order says
-  `h`, and the earliest places say `a`.
-- **With the last two comparisons exchanged,** the order of the loops comes before the places. That is one pick too, for
-  the same kernels (`by_order_one`). It is the pick of `Fewest` wherever no later place saves a loop, and in general
-  exactly when it stands by the level rule (`by_order_agrees`). In the kernel above it says `h`. "No later place saves a
-  loop" (`NoGain`) is a test of each order of the loops: the tree of the level rule has the fewest loops of all legal
-  trees with that order, and of those with as many, the fewest if only tied ones were shared.
-- **Each of the two can leave the tree of `Fewest` and save nothing.** The exchanged one does so where some other order
-  of the loops gains by a later place. `T` is a total, `B[h]` loads it, and `C[h, m]` and `D[m]` load nothing. `C` can
-  share `m` with `D` at once, or `h` with `B` behind `T`, in four loops both. The least order says `h`, and the earliest
-  places keep `m`, as `Fewest` has it. Which of the two picks is written is open: see "Decisions".
+- **What is compared, in this order.** The loops. The loops if only tied ones were shared. The order of the loops, nest
+  by nest, by place. The places of the nests, from the outermost body inwards, the earlier the better. There is one pick
+  for exactly the kernels that some legal order can write (`legal_one`).
+- **It agrees with `Fewest` where nothing is gained.** Among the trees with the same orders of the loops, the level rule
+  gives the earliest (`legal_early`). The pick is the tree of `Fewest` exactly when it stands by the level rule, and so
+  wherever no later place saves a loop (`legal_agrees`). That is a test of each order of the loops (`NoGain`): the tree
+  of the level rule has the fewest loops of all legal trees with that order, and of those with as many, the fewest if
+  only tied ones were shared.
+- **It can change a tree and save nothing,** where only some orders of the loops gain by a later place. `T` is a total,
+  `B[h]` loads it, and `C[h, m]` and `D[m]` load nothing. `C` can share `m` with `D` at once, as in `Fewest`, or `h`
+  with `B` behind `T`. Both have four loops, and the least order says `h`.
+- **Why the places are not compared first.** They would keep that tree, but then the agreement is lost. In `U[a]`,
+  `S[h, a] = U[a]`, `T[h, a] = S[h, 7 - a]` no nest gains by a later place, and `S` shares `h` with `T` in `Fewest`. The
+  earliest places would share `a` with `U` instead, with as many loops.
 - **What a search tries.** For each nest an order of its loops, and at each depth which nests share. The places follow:
   they are the least that keep together what shares (`legal_groups`). So a nest that shares with none stands where its
   loads put it. Two nests can share only where no way along loads between them passes one that forbids sharing
