@@ -458,12 +458,13 @@ and his word here was "let lean session decide when uncertain". None of these is
   label is now asked again with the buffers told apart, the ones that moved by what marking them gave and the
   others by their place among themselves; and a new label holds the label it replaces. The first label of a buffer
   from its declared type, its shape and whether the kernel stores it is not built: the run is not given the types.
-- **The Tile lift's placement, looked at and not built.** The proofs session's pick: the writer does not take the
-  lift's order, the lift places for itself. The lift already has two placements, one that puts a kernel's stores
-  back among its other statements and one that orders a kernel by its stores, and takes a kernel only where they
-  agree. On a paging kernel that keeps a state they do not: the first puts every other statement ahead of the
-  state's first store, the second leaves that store where it stood. Which of the two is the lift's placement is to
-  be settled before the 13 tests move.
+- **The Tile lift places for itself: decided by the proofs session as its own, and built.** The lift took a
+  kernel only where putting its stores back gave the statements in the order it met them. On a paging kernel that
+  keeps a state the two differed in where plain statements stand beside the state's first store, and the lift
+  refused. Its words: "the lift takes the put-back order as its own and the comparison of its two placements goes",
+  with a check over pairs of whole statements. So the lift now takes a kernel where every statement that reads a
+  buffer the kernel stores stands on the same side of each store of it once the stores are put back. The paging
+  tests pass (14, where 9 failed), and no test of the Tile lift that passed fails.
 
 **Tests of the deleted rounds, removed from the crate:** a chain deeper than any number of rounds settles; a body
 whose statements wait on each other is refused. The second is about names, not buffers: `w` reads `y` and `z` ahead

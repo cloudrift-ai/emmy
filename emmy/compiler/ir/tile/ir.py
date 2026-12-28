@@ -52,7 +52,7 @@ from emmy.compiler.ir.schedule.views import (
     NodeId,
     contraction_facts,
 )
-from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, OutputSpec, Statement, Subroutine, Write, in_store_order, written_out
+from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, OutputSpec, Statement, Subroutine, Write, free_names, written_out
 from emmy.compiler.ir.tile.boundary import apply_output_specs
 from emmy.compiler.ir.tile.normalize import normalize_fold_tree
 from emmy.compiler.ir.tile.ops import Sched, carries_partition, chain_members, kernel_roots, loaded_buffers, refused_roots
@@ -232,17 +232,52 @@ def _parted(stmts, path: tuple = ()) -> tuple[list[Statement], list[OutputSpec]]
     return pure, stores
 
 
+def _sides(stmts, outside) -> dict:
+    """For each statement of a kernel that reads a buffer the kernel stores, and each store of that buffer, whether the
+    reader stands ahead of the store. A statement is taken as the lift parts it (:func:`_parted`): one that stores
+    nothing whole, a store, and the statements of an output loop each. Equal statements are told by their number."""
+    units = []
+
+    def walk(scope) -> None:
+        for stmt in scope:
+            if stmt.pure or isinstance(stmt, Write) or guarded_store(stmt) is not None or not isinstance(stmt, Loop):
+                units.append(stmt)
+            else:
+                walk(stmt.body)
+
+    walk(stmts)
+    counts: dict = {}
+    keys, stores = [], []
+    for at, unit in enumerate(units):
+        write = unit if isinstance(unit, Write) else guarded_store(unit)
+        key = ("store", write.output, write.index) if write is not None else ("reads", str(unit))
+        counts[key] = counts.get(key, 0) + 1
+        keys.append((*key, counts[key]))
+        if write is not None:
+            stores.append((at, write.output))
+    stored = {buffer for _, buffer in stores}
+    sides = {}
+    for at, unit in enumerate(units):
+        read = set(Body((unit,)).buffers[0]) | {buffer for name in free_names(unit) for buffer in (outside or {}).get(name, ())}
+        for place, buffer in stores:
+            if place != at and buffer in read & stored:
+                sides[keys[at], keys[place]] = at < place
+    return sides
+
+
 def extract_output_specs(stmts, outside=None) -> tuple[tuple[Statement, ...], tuple[OutputSpec, ...]] | None:
     """Split an effectful projection stmt stream into ``(pure stmts, OutputSpec decorations)`` — the conversion-side
-    inverse of :func:`apply_output_specs`, valid only where putting the stores back gives the stream again, each scope
-    in the order of its stores (``in_store_order``); ``None`` otherwise. A store is a plain spec, one under output
-    loops a ``sweep`` spec over their axis path (:func:`_parted`). An already pure stream returns ``(stmts, ())``.
-    ``outside`` maps each value the stream reads that it does not compute, a fold's edge, to the buffers it loads: a
-    statement that reads one stands behind the stores of those buffers, as one that loads them does."""
+    inverse of :func:`apply_output_specs`. Putting the stores back places the statements anew, every statement that
+    reads no stored buffer first; a kernel computes the same in any order of its statements that keeps each load
+    on its side of the store of its buffer, so the split is valid where every statement that reads a buffer the
+    kernel stores stands on the same side of each store of it once the stores are put back (:func:`_sides`), and
+    ``None`` otherwise. A store is a plain spec, one under output loops a ``sweep`` spec over their axis path
+    (:func:`_parted`). An already pure stream returns ``(stmts, ())``. ``outside`` maps each value the stream reads
+    that it does not compute, a fold's edge, to the buffers it loads: a statement that reads one reads them."""
     if (parted := _parted(stmts)) is None:
         return None
     pure, stores = parted
-    if apply_output_specs(pure, stores, outside=outside) != in_store_order(stmts, [spec.write for spec in stores], outside):
+    if stores and _sides(apply_output_specs(pure, stores, outside=outside), outside) != _sides(stmts, outside):
         return None
     return tuple(pure), tuple(stores)
 
