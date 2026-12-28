@@ -419,6 +419,19 @@ is kept.**
   its multiple may merge a loop into its reader. The tie-breaks of the loop tree are four in the end: "then place"
   is dropped.
 
+**Relayed after, and waiting for his word here:**
+
+- **The roll, in general: "Yes, state it in general. One statement for copies with a fixed stride; chains and prefix
+  sums become uses of it".** Copies of one computation whose arguments walk through their buffers with a fixed
+  stride are one loop. That they are one computation is the walk's answer, its renaming the argument list, and the
+  stride arithmetic on the indices. Three uses: copies as statements, copies as operands of one sum, product or
+  maximum, and copies in a chain, which is a state. It works on the body as written and comes first in the writer.
+  A first or last copy that differs is no part of it. Not proved yet.
+- **Keep the loop, for all three: "Yes, all three".** A sum, a product or a maximum over a loop is a value of its
+  own where the body has one, never merged into a longer one that reads it, and named when it stands at two
+  places. For a maximum its start stays with the loop. Taking an operand out of a loop leaves the loop closed:
+  `sum over j of (C[j] + a)` becomes the loop over `C[j]` plus `count * a`.
+
 **Reported by the proofs session, drafts it had not yet rebuilt:**
 
 - **A correction to the fixed pick by fingerprint** (#1790): two members with one fingerprint under the key's labels
