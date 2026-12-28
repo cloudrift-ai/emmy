@@ -196,46 +196,6 @@ theorem multiples_hash (q : ℚ) (s t : Term) :
   · rintro ⟨q, hq, rfl⟩
     rw [goes, smul_smul, mul_inv_rev, mul_assoc, inv_mul_cancel₀ hq, mul_one]
 
-/-! ### Names on levels -/
-
-/-- **The one order of every set:** by fingerprint, `mark`, and where two are one by what is written, `code`. Two members with one fingerprint
-need not be one, so the second comparison stays behind the first. -/
-def ordered {α : Type} (mark : α → ℤ) (code : α → List ℤ) : List α → List α := sortBy fun a => mark a :: code a
-
-/-- The level of a kind: 0 where it reads no other one, and else one more than the highest that it reads. No chain is longer than `fuel`. -/
-def depth (reads : List ℤ → List (List ℤ)) : (fuel : ℕ) → List ℤ → ℕ
-  | 0, _ => 0
-  | fuel + 1, k => ((reads k).map fun l => depth reads fuel l + 1).foldr max 0
-/-- **The names in their order.** A kind stands on the first level behind all that it reads, so a name is ahead of its uses. The kinds of one
-level are a set, in the one order. `mark` is the fingerprint of the values of a kind. -/
-def inLevels (mark : List Tree → ℤ) (named : List Tree) : List (List ℤ) :=
-  let all := (named.map Tree.kind).dedup
-  let holds (k : List ℤ) := named.filter (·.kind = k)
-  let reads (k : List ℤ) := all.filter fun l => l ≠ k ∧ ∃ t ∈ holds k, ∃ s ∈ places t, core s ∈ named ∧ (core s).kind = l
-  let level := depth reads all.length
-  (List.range (all.length + 1)).flatMap fun n => ordered (fun k => mark (holds k)) id (all.filter (level · = n))
-/-- No name is dropped by the levels, and none stands there twice. -/
-theorem all_named (mark : List Tree → ℤ) (named : List Tree) : (inLevels mark named).Perm (named.map Tree.kind).dedup := by
-  have low (reads : List ℤ → List (List ℤ)) : ∀ fuel k, depth reads fuel k ≤ fuel := by
-    intro fuel
-    induction fuel with
-    | zero => exact fun _ => le_rfl
-    | succ fuel ih =>
-      intro k; rw [depth]
-      generalize reads k = l
-      induction l with
-      | nil => simp
-      | cons a l h => simpa using ⟨ih a, h⟩
-  unfold inLevels
-  dsimp only
-  refine (List.Perm.flatMap_left _ fun n _ => Terms.sortBy_perm _ _).trans (List.perm_iff_count.2 fun a => ?_)
-  rw [List.count_flatMap]
-  generalize (named.map Tree.kind).dedup = all
-  generalize hf : depth _ all.length = f
-  have hn : f a ∈ List.range (all.length + 1) := by simpa [← hf, Nat.lt_succ_iff] using low _ _ a
-  rw [List.sum_map_eq_nsmul_single (f a) _ fun n ne _ => ?_, List.count_eq_one_of_mem List.nodup_range hn, one_smul]
-  · simp [List.count_filter]
-  · exact List.count_eq_zero.2 fun h => ne (by simpa [eq_comm] using (List.mem_filter.1 h).2)
 /-! ### The check -/
 
 /-- **The check that holds the writer.** Where each cell has one hash in what a body says and in the table of the kernel, the two are one
