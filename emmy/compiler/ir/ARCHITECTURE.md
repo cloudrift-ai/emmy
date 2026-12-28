@@ -1256,11 +1256,12 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   kernel written out, as the Tile lift, the reference and the CPU backend take it, stands in those loops, the join
   reads a kernel of a region in them to say which cells its store covers, and the seams of a lifted kernel are read
   off the normal form in them.
-- `state_step` — what a step does with the state it carries: the cells it changes, each as a test and the value stored,
-  and the loads of the state that still find its seed. It is a reading and no step of the normal form, for a pass that
-  asks what a step does. A branch keeps its cells where it loads the cell it stores, one step back, wherever it is
-  taken. That is asked of the decision of whole-number tests, so the number of branches and the spelling of an index say
-  nothing. A question the decision leaves open is raised as `NotTold`, never taken as a no.
+- `state_step` and `seeded_loads` — what a step does with the state it carries: the cells it changes, each as a test and
+  the value stored, and the loads of the state that still find its seed. They are readings and no step of the normal
+  form, for a pass that asks what a step does. A branch keeps its cells where it loads the cell it stores, one step
+  back, wherever it is taken. That is asked of the decision of whole-number tests, so the number of branches, a copy of
+  a value and the spelling of an index say nothing. They read a state launched once a step, and one whose first slot
+  holds the seed. A question the decision leaves open is raised as `NotTold`, never taken as a no.
 - A condition takes the spelling of its integer polyhedron (GLOSSARY), as a sum takes its affine form:
   `canonicalize_expressions` collects the comparisons of loop coordinates a condition joins with `&&` a constraint at a
   time and spells them back. Two bounds on one sum are the tighter, two that meet are the equality they are (`i < s + 3

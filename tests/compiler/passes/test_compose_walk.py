@@ -17,10 +17,11 @@ import pytest
 from emmy.compiler.dtype import F32
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
+from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Body, NotTold, Write, parse_body
+from emmy.compiler.ir.stmt import Body, NotTold, Select, Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline.passes.tile import _compose_walk as compose_walk
 from emmy.compiler.pipeline.passes.tile._fromloop import State, buffer_seed, carried, stored_form
@@ -331,6 +332,22 @@ def test_a_traced_row_loop_composes_with_no_kernel_that_carries_a_state(rows: in
     want = module(torch.from_numpy(arrays["a"].copy())).numpy()
     (out,) = composed.outputs
     np.testing.assert_allclose(_run(composed, arrays, out).reshape(want.shape), want, rtol=1e-4, atol=1e-5)
+
+
+def test_a_traced_row_loop_s_step_loads_the_rows_above_and_the_cell_it_keeps() -> None:
+    """The traced step chooses between three values, two of them the cell it keeps, and reads the row it defines, which
+    is the seed's. Lifted, it chooses between two, and the row it defines is read from the seed: the state's column is
+    no coordinate the step mixes."""
+    _, node, _ = _walk(16)
+    tile = one_step(node.op) or node.op
+    body, states = carried(tile)
+    ((name, state),) = states.items()
+
+    (choice,) = (stmt for stmt in body.iter() if isinstance(stmt, Select))
+    row, column = state.cells[1:]
+    assert len(choice.branches) == 2
+    assert sorted(str(load.index[2]) == str(Var(row)) for load in body.loads if load.input == name) == [False, True]
+    assert (tile.state_roles.mixed, tile.state_roles.rows) == ((row,), (column,))
 
 
 def test_the_split_fork_offers_a_traced_row_loop_its_steps_composed() -> None:

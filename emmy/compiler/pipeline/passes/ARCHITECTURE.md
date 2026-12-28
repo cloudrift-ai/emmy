@@ -93,34 +93,37 @@ post-decomposition Python source file for known format names.
 the normal form's one sum, is one node) and an accumulation a name or a literal to sum (the lift names the literal),
 which is the granularity of the tile IR's nodes, so a body and its chain spelling lift to the same Fold tree and the
 cones, the edges between them and the seams `030_cut` offers do not depend on how a program was spelled
-(`test_total_lift.py` pins it). `010_lift` reads a kernel's recurrences from its storing kernel, and holds every
-kernel fusion makes: a recurrence inside the step of another, one a reader calls at a step of its choice, one that
-feeds another, a seed a producer computes. It runs every recurrence itself (`peeled_steps`): each state's steps are a
-loop of the term, ordered because the kernel loads there what it stored at the round before (`Loop.reads_back`), and
-the state a buffer of the kernel's own whose first slot holds the seed (`seeded`), so a step loads the slot at its own
-coordinate and stores the next one. The buffer has a slot for the seed and for every step in the term, its identity,
-the host runner and the CPU's kernel: a kernel stores each cell once. Launching such a kernel once a step is a
-schedule term of it, offered where one outermost loop is the steps of every state and nothing reads a state at another
-step than the one before (`_row.launched`, which the IR `ARCHITECTURE.md` describes). Kernel IR keeps the fewest slots
-the steps allow (`in_fewest_slots`, which reads that off the term where it is lowered and where shared memory is sized
-for it). A state whose step loads no slot but its own and the one it stores, and which is read after the steps at the
-last step alone, needs two: each step stores over the slot two steps back. It needs one where, besides, no load of a
-step reads a cell that step changes, its own cell included: threads that run the same round twice then store the same
-values over what no one reads again. The step stores the cells it changes and copies none. A forward substitution is
-one: step `k` stores row `k + 1` and reads the rows up to `k`. A step that reads a neighbour's cell of the same step
-keeps two. Nothing chooses the slots: it is no knob. Such a buffer, and a value the kernel keeps, is one of the kernel's
-own buffers (`TileOp.own_buffers`): the node owns it as a port and its launch keeps it live. The nests such a kernel
-holds share the loops the normal form gives them (`nests_over_shared_loops`, which the IR `ARCHITECTURE.md` describes). A
-nest that walks a state shares its outermost loops in its own order, the steps among them. Every grid axis of the kernel
-is bound around the whole term: a round of it holds every nest, in order. A loop may stand around the steps while a step
-reads its state at another position of it, such as column 0 from every column, which is an earlier round of each. The
-lift moves it inside them (`steps_outside`), where every load inside it of a buffer it stores is at the store's position along it, or of the state one step back, or of the seed stored ahead of the
-steps in the state's first slot, which no step stores. Each step then runs its columns side by side, and they wait
-on each other once a step. The statements beside the steps take a loop of their own each, the seed's ahead of them;
-where a value one of them defines is read in another, the loop stays, and runs its rounds in order. It is the one
-place the lift moves a loop inside another the normal form left outside it: the normal form's order reads no cost, both
-orders are readings of the same body, and which one a kernel runs is a matter of barriers, which Loop IR does not
-have.
+(`test_total_lift.py` pins it). `010_lift` reads a kernel's recurrences from its storing kernel, and holds every kernel
+fusion makes: a recurrence inside the step of another, one a reader calls at a step of its choice, one that feeds
+another, a seed a producer computes. It runs every recurrence itself (`peeled_steps`): each state's steps are a loop of
+the term, ordered because the kernel loads there what it stored at the round before (`Loop.reads_back`), and the state a
+buffer of the kernel's own whose first slot holds the seed (`seeded`), so a step loads the slot at its own coordinate
+and stores the next one. A step is lifted as what it does, asked of the step (`state_step`, `seeded_loads`) and not read
+off its spelling: it chooses between the value of a cell it changes and the cell a step back, and it reads the seed from
+where the seed comes from wherever no earlier step changed the cell. A seed that folds is still loaded from the state,
+which holds it already. The buffer has a slot for the seed and for every step in the term, its identity, the host runner
+and the CPU's kernel: a kernel stores each cell once. Launching such a kernel once a step is a schedule term of it,
+offered where one outermost loop is the steps of every state and nothing reads a state at another step than the one
+before (`_row.launched`, which the IR `ARCHITECTURE.md` describes). Kernel IR keeps the fewest slots the steps allow
+(`in_fewest_slots`, which reads that off the term where it is lowered and where shared memory is sized for it). A state
+whose step loads no slot but its own and the one it stores, and which is read after the steps at the last step alone,
+needs two: each step stores over the slot two steps back. It needs one where, besides, no load of a step reads a cell
+that step changes, its own cell included: threads that run the same round twice then store the same values over what no
+one reads again. The step stores the cells it changes and copies none. A forward substitution is one: step `k` stores
+row `k + 1` and reads the rows up to `k`. A step that reads a neighbour's cell of the same step keeps two. Nothing
+chooses the slots: it is no knob. Such a buffer, and a value the kernel keeps, is one of the kernel's own buffers
+(`TileOp.own_buffers`): the node owns it as a port and its launch keeps it live. The nests such a kernel holds share the
+loops the normal form gives them (`nests_over_shared_loops`, which the IR `ARCHITECTURE.md` describes). A nest that
+walks a state shares its outermost loops in its own order, the steps among them. Every grid axis of the kernel is bound
+around the whole term: a round of it holds every nest, in order. A loop may stand around the steps while a step reads
+its state at another position of it, such as column 0 from every column, which is an earlier round of each. The lift
+moves it inside them (`steps_outside`), where every load inside it of a buffer it stores is at the store's position
+along it, or of the state one step back, or of the seed stored ahead of the steps in the state's first slot, which no
+step stores. Each step then runs its columns side by side, and they wait on each other once a step. The statements
+beside the steps take a loop of their own each, the seed's ahead of them; where a value one of them defines is read in
+another, the loop stays, and runs its rounds in order. It is the one place the lift moves a loop inside another the
+normal form left outside it: the normal form's order reads no cost, both orders are readings of the same body, and which
+one a kernel runs is a matter of barriers, which Loop IR does not have.
 
 A kernel runs the steps of a recurrence in a nest of their own, and the nest merge puts that nest into the loop its
 readers share where there is one (the output of a chunk loop reads the state the chunk before left). The loop may run

@@ -475,6 +475,24 @@ itself.
   before. `seeds.rs` keeps its two branches, since a change there changes the form.
 - No form, identity or corpus case moved in the tests run. The whole suite was not run.
 
+## Step 2, done in part 2026-12-27
+
+- **The lift writes a step as what it does.** `cells_kept` leaves one branch for the cells a step keeps, and
+  `from_the_seed` reads the seed where a load still finds it. Every reader behind the lift then meets one spelling.
+- `state_step` is two questions now, `state_step` and `seeded_loads`, so an answer to one is not lost with the other. It
+  looks through copies, and reads a kernel that holds the seed in its first slot.
+- **Row 18, the slot of a triangular solve:** one slot again. It was the third branch and the row read as the state's.
+- **Row 36, the cells by what a step does:** a traced row loop's column is no longer read as one the step mixes, because
+  its coefficients come from the seed. The function is as it was. Register fragments decline that step all the same: its
+  sum walks a triangle.
+- **Row 17 is no reader's fault.** The kernel that reads the state for a second output takes a slot a step (6 for 2),
+  because the form stands that output's loops outside the steps. It waits for the loop tree, step 8, as do the grids of
+  `test_shared_carry` and of the loops that run in order.
+- **Not moved: rows 12 to 15, 50 to 52, 55, 59 to 61.** They read indexes our own code writes one way, `s - 1` and
+  `s + 1`, and no fault of theirs is known. Moving them mends nothing. The same rows of `test_kept_value` stay red for
+  the seams they count, which is step 7.
+- A program of the tests read a row no step had written, where it meant the row an earlier step wrote. It is mended.
+
 ## Go or no-go
 
 **Go for steps 1 to 4.** The state is asked for by the most means, it misses silently, it holds the open fault, and it
