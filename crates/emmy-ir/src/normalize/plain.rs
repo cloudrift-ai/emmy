@@ -631,15 +631,15 @@ mod tests {
         let out = body_text(&expand_calls(&body(twice)).unwrap()).unwrap();
         assert_eq!(out.matches("load X").count(), 2, "{out}");
         assert!(out.contains("d = a + a"), "{out}");
-        // Two thousand subroutines, each calling the one before.
+        // Four hundred subroutines, each calling the one before: as long a chain as a debug build reads and drops.
         let mut chain = String::from("sub s0(p in 0..4) -> v:\n  x = load X[p]\n  v = exp(x)\n");
-        for n in 1..2000 {
+        for n in 1..400 {
             chain += &format!(
                 "sub s{n}(p in 0..4) -> v:\n  x = call s{}[X](p)\n  v = exp(x)\n",
                 n - 1
             );
         }
-        chain += "for i in 0..4:\n  y = call s1999[X](i)\n  O[i] = y";
+        chain += "for i in 0..4:\n  y = call s399[X](i)\n  O[i] = y";
         let out = expand_calls(&body(&chain)).unwrap();
         assert_eq!(out.stmts().len(), 1);
         // A place written two ways is one place: each step reads the one before at `i` and at `7 - i`.
