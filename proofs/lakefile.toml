@@ -11,11 +11,16 @@ rev = "v4.37.1"
 [[lean_lib]]
 name = "NormalForm"
 # `Core/OpsFile`, `Core/SizesFile` and `Core/OneOrTwoFile` compare them with what Lean has, so a change to one builds again.
-needs = ["ops", "sizes", "one_or_two"]
+needs = ["ops", "choices", "sizes", "one_or_two"]
 
 [[input_file]]
 name = "ops"
 path = "ops.json"
+text = true
+
+[[input_file]]
+name = "choices"
+path = "choices.json"
 text = true
 
 [[input_file]]
