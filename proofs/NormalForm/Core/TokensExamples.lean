@@ -20,10 +20,10 @@ def Term.work : Term → List String
 
 def rows (n : ℕ) : List Row := (List.range n).foldl (fun R _ => R.flatMap fun r => [r ++ [true], r ++ [false]]) [[]]
 def written (way : Place) (n : ℕ) (t : Term) : Term := ((form way (List.range n) (rows n)).read (table (rows n) t)).getD t
-def text (t : Term) (n := 2) : String := (written .step n t).text
-/-- What each writing computes: outward, inward, at the least node, and with steps. -/
+def text (t : Term) (n := 2) : String := (written .once n t).text
+/-- What each writing computes: outward, inward, at the least node, and once. -/
 def sizes (n : ℕ) (t : Term) : List ℕ :=
-  (outward t.at (List.range n) (rows n) :: [.inward, .least, .step].map (written · n t)).map (·.work.dedup.length)
+  (outward t.at (List.range n) (rows n) :: [.inward, .least, .once].map (written · n t)).map (·.work.dedup.length)
 
 instance : Coe String Term := ⟨fun s => .plain (.node (.leaf s) [])⟩
 def sum (args : List Term) : Term := .node .sum args
@@ -40,7 +40,7 @@ def t1 := Term.choose 1
 #guard [t0 (sum ["a", "1"]) (sum ["b", "1"]), sum [t0 "a" "b", "1"]].map text = ["(1 + (t0 ? a : b))", "(1 + (t0 ? a : b))"]
 #guard text (t0 (t1 "a" "b") (t1 "d" "e")) = text (t1 (t0 "a" "d") (t0 "b" "e"))
 -- With nothing in both rows the choice is around the sums. Inward it pairs unrelated operands.
-#guard [.step, .inward].map (fun w => (written w 1 (t0 (sum ["a", "b"]) (sum ["e", "d"]))).text) =
+#guard [.once, .inward].map (fun w => (written w 1 (t0 (sum ["a", "b"]) (sum ["e", "d"]))).text) =
   ["(t0 ? (a + b) : (d + e))", "((t0 ? a : d) + (t0 ? b : e))"]
 -- Gated operands of one sum. Outward and inward the size doubles with each more.
 def gated (n : ℕ) : Term := sum ((List.range n).map fun i => .choose i s!"x{i}" zero)
@@ -55,29 +55,28 @@ def inside : Term := sum [t0 (g (sum [t0 "a" zero, t1 "b" zero])) zero, t1 (g (s
 
 /-! ### A gated step -/
 
-/-- `S[t] = token t ? f(S[t - 1], x[t]) : S[t - 1]`, where the first `free` steps have no gate. -/
-def state (free : ℕ) : ℕ → Term
+/-- `S[t] = gate t ? f(S[t - 1], x[t]) : S[t - 1]`, where the first `free` steps have no gate. -/
+def state (free : ℕ) (t : ℕ) (gate : ℕ → ℕ := id) : Term := match t with
   | 0 => "s"
-  | t + 1 => let s := f (state free t) s!"x{t}"; if t < free then s else .choose t s (state free t)
-/-- The term with a load of `S` wherever the text of a node is `value`. -/
-def Term.put (value : String) (t : Term) : Term := if t.text = value then "S" else match t with
-  | .choose c a b => .choose c (a.put value) (b.put value)
-  | .node k args => .node k (args.map (Term.put value))
-  | t => t
-/-- Nested choices as one list of branches. -/
-def Term.branches : Term → List (String × Term)
-  | .choose c a b => (s!"t{c}", a) :: b.branches
-  | t => [("else", t)]
--- The earlier state is one node of the later one, so the step is read off by loading it.
-def step (way : Place) (free t : ℕ) : Term := (written way t (state free t)).put (written way t (state free (t - 1))).text
-#guard [2, 3, 4].map (fun t => (step .step 0 t).text) = ["(t1 ? f(S, x1) : S)", "(t2 ? f(S, x2) : S)", "(t3 ? f(S, x3) : S)"]
+  | t + 1 => let s := f (state free t gate) s!"x{t}"; if t < free then s else .choose (gate t) s (state free t gate)
+/-- The term with a load of `S` wherever `v` stands. -/
+def Plain.put (v : Plain) : Plain → Plain
+  | .node k args => if .node k args = v then .node (.leaf "S") [] else .make k (args.map (put v))
+/-- The state after 2 or 3 steps, where in each row the value that the earlier state has there is loaded first. -/
+def step (free t : ℕ) (gate : ℕ → ℕ := id) : Option String := ((form .once [0, 1, 2] (rows 3)).read
+  ((rows 3).map fun r => ((state free (t - 1) gate).at r).put ((state free t gate).at r))).map Term.text
+#guard [step 0 2, step 0 3, step 1 2, step 1 3] = ["(t1 ? f(S, x1) : S)", "(t2 ? f(S, x2) : S)", "(t1 ? f(S, x1) : S)", "(t2 ? f(S, x2) : S)"]
+-- Also where the trips run down, so that the last gate is the first token.
+#guard step 0 3 (2 - ·) = "(t0 ? f(S, x2) : S)"
 #guard (sizes 3 (state 0 3), sizes 4 (state 0 4), sizes 1 twice) = ([14, 6, 6, 6], [30, 8, 8, 8], [5, 4, 5, 4])
--- In a list of branches it is one only under the test: the branches of the earlier state are a tail of the list.
-#guard (written .step 3 (state 0 3)).branches.map (fun b => (b.1, (b.2.put (written .step 3 (state 0 2)).text).text)) =
-  [("t2", "f(S, x2)"), ("t1", "f((t0 ? f(s, x0) : s), x1)"), ("t0", "f(s, x0)"), ("else", "s")]
--- Where every row is an `f`, inward takes the step apart.
-#guard ((step .step 1 3).text, (step .inward 1 3).text) =
-  ("(t2 ? f(S, x2) : S)", "f((t2 ? S : (t1 ? f(s, x0) : s)), (t2 ? x2 : (t1 ? x1 : x0)))")
+-- Without the load, where every row is an `f`, the form is right and the step is gone.
+#guard text (state 1 2) = "f((t1 ? f(s, x0) : s), (t1 ? x1 : x0))"
+/-- Nested choices as one list of branches. -/
+def Term.branches : Term → List String
+  | .choose c a b => s!"t{c}: {a.text}" :: b.branches
+  | t => [t.text]
+-- In such a list the earlier state is no node. It is the tail.
+#guard (written .once 3 (state 0 3)).branches.tail = (written .once 3 (state 0 2)).branches
 -- A sum with a gate is a sum of gated operands.
 #guard text (t0 (sum ["S", "x"]) "S") = "(S + (t0 ? x : 0))"
 
@@ -92,7 +91,7 @@ def implied : List Row := [[true, true], [false, true], [false, false]]
 def scatter (row col : ℕ) : List (Row × Plain) := ((List.range 5).map fun r => ([row == r, decide (col < r)],
   .node (.leaf (if row = r ∧ col < r then "new" else if row = r then s!"S[{r},{col}]" else s!"S[{row},{col}]")) [])).dedup
 -- The branches `S[r, col]` and `S[row, col]` are one row, and `col < r` is no test any more.
-#guard [scatter 2 1, scatter 1 2].map (fun x => ((form .step [0, 1] (x.map (·.1))).read (x.map (·.2))).map Term.text) =
+#guard [scatter 2 1, scatter 1 2].map (fun x => ((form .once [0, 1] (x.map (·.1))).read (x.map (·.2))).map Term.text) =
   [some "(t0 ? new : S[2,1])", some "S[1,2]"]
 -- `t3` is loaded once and `ti` at trip `i`: one form at every trip, with the token of the kernel outside.
 #guard (List.range 3).map (fun i => text (.choose i (.choose 3 s!"X{i}" s!"Y{i}") s!"Y{i}") 4) =

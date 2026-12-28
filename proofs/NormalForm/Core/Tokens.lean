@@ -87,15 +87,15 @@ theorem choice_out (k : Kind) (l m : List Term) : table R (.node k (l ++ .choose
 
 /-! ### Writing a table -/
 
-/-- When an operation that is in every row is written once, with the choices in its arguments. -/
+/-- **An operation is written once where every row has it at that place, and otherwise the choice stands there.** That is
+`once`. The other two are beside it to compare. -/
 inductive Place
-  /-- Always. And two sums are taken operand by operand. -/
+  | once
+  /-- The same, and two sums are taken operand by operand. -/
   | inward
-  /-- When no token matters to two arguments. So a choice is at the least node that holds all its token changes. -/
+  /-- An operation is written once only when no token matters to two of its arguments. So a choice is at the least node that
+  holds all its token changes. -/
   | least
-  /-- Then, and also when no row is a part of the row with one token turned. Such a pair is a step that may be skipped,
-  `t ? f(S, x) : S`, and its choice stays outside `f`. -/
-  | step
   deriving DecidableEq
 variable (way : Place) (cs : List ℕ) (R : List Row) (T : Row → Plain)
 
@@ -110,10 +110,8 @@ def Plain.arg (p : Plain) (i : ℕ) : Plain := p.args.getD i p
 
 /-- Turning a token changes this very node, and not only something in it. Of two sums an operand in both is out first. -/
 def here (p q : Plain) : Bool :=
-  p ≠ q ∧ if like p q
-    then if way = .least then 2 ≤ ((List.range p.args.length).filter fun i => p.arg i ≠ q.arg i).length
-      else p ∈ q.parts ∨ q ∈ p.parts
-    else p.operands.bagInter q.operands = []
+  p ≠ q ∧ if like p q then way = .least ∧ 2 ≤ ((List.range p.args.length).filter fun i => p.arg i ≠ q.arg i).length
+  else p.operands.bagInter q.operands = []
 
 /-- The token to choose on first: one that changes this node in every row, else one that does in some row, else any. Of
 several it is the last. -/
@@ -157,8 +155,7 @@ def write : ℕ → List Row → (Row → Plain) → Term
     let args := List.range p.args.length
     if ∀ r ∈ R, T r = p then .plain p
     else if (∀ r ∈ R, like p (T r)) ∧
-        (way = .inward ∨ (∀ c ∈ cs, (args.filter fun i => matters cs R (fun r => (T r).arg i) c).length ≤ 1) ∨
-          way = .step ∧ ∀ c ∈ cs, ∀ p ∈ pairs cs R c, ¬ here way (T p.1) (T p.2)) then
+        (way = .least → ∀ c ∈ cs, (args.filter fun i => matters cs R (fun r => (T r).arg i) c).length ≤ 1) then
       .node p.kind (args.map fun i => write n R fun r => (T r).arg i)
     else match (cuts way cs R T).find? fun (common, parts) => (common ≠ [] ∨ 2 ≤ parts.length) ∧
         ∀ r ∈ R, T r = .make .sum (common ++ parts.map fun part => .make .sum (part r)) with
