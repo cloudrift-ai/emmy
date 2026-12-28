@@ -131,7 +131,7 @@ def prefixes (n : ℕ) (op : Expr Name → Expr Name → Expr Name) (start : ℚ
 #guard told (roll (.add (.mul (.lit (1 / 2)) s) (X 0)) 4 (.lit 0)) = NormalForm.table (prefixes 4 (fun v x => .lit (1 / 2) * v + x) 0)
 -- Only a literal is spread. With a loaded factor, here `X[8 + t]`, the value of step 1 stands inside that of step 2.
 #guard [.lit (1 / 2), X 8].map (fun q => match told (roll (.add (.mul q s) (X 0)) 2) with
-  | [_, one, two] => decide (one.2 ∈ NormalForm.Core.places two.2)
+  | [_, one, two] => decide (one.2 ∈ Repeats.places two.2)
   | _ => false) = [false, true]
 
 /-! ### One step at a time, or two -/

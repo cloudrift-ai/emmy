@@ -1,4 +1,3 @@
-import NormalForm.Axes
 import NormalForm.Check
 import NormalForm.Core.AnyOrder
 import NormalForm.Core.Box
@@ -22,12 +21,10 @@ import NormalForm.Core.HashTests
 import NormalForm.Core.HashTestsExamples
 import NormalForm.Core.HashTyped
 import NormalForm.Core.Listed
-import NormalForm.Core.NamesExamples
 import NormalForm.Core.Nest
 import NormalForm.Core.Nested
 import NormalForm.Core.NestedExamples
 import NormalForm.Core.NestedFinds
-import NormalForm.Core.NestedNames
 import NormalForm.Core.OneSize
 import NormalForm.Core.Ops
 import NormalForm.Core.OpsExamples
@@ -55,7 +52,6 @@ import NormalForm.Core.Writing
 import NormalForm.Difference
 import NormalForm.Digits
 import NormalForm.Examples.Attention
-import NormalForm.Examples.Axes
 import NormalForm.Examples.Choices
 import NormalForm.Examples.Differences
 import NormalForm.Examples.Digits
