@@ -369,6 +369,20 @@ mod tests {
         assert_eq!(kept(small).unwrap().cells, 12);
     }
 
+    /// A coordinate that two loops give in digits keeps the two cells at each end of it, as the same coordinate
+    /// under one loop does.
+    #[test]
+    fn a_coordinate_in_digits_keeps_the_cells_at_its_ends() {
+        let digits = "for i in 0..8:\n  for q in 0..8:\n    for r in 0..4:\n      x = load X[i, 4 * q + r]\n      O[i, 4 * q + r] = x\n";
+        let whole = "for i in 0..8:\n  for j in 0..32:\n    x = load X[i, j]\n    O[i, j] = x\n";
+        let found = kept(digits).unwrap();
+        assert_eq!(found.cells, 16);
+        assert_eq!(found, kept(whole).unwrap());
+        // A digit that is no whole block of the one before leaves cells out, and is refused.
+        let gaps = digits.replace("4 * q + r", "5 * q + r");
+        assert!(kept_refused(&gaps).ends_with("not one loop a coordinate"));
+    }
+
     /// A fold takes the first two and the last two trips of its range, and is no sum of four terms written out.
     #[test]
     fn a_fold_over_its_kept_trips_is_no_sum_of_those_terms_written_out() {

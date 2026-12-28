@@ -837,6 +837,32 @@ one pair joined; 54 keys of kernels read by kept cells moved. The form cases: 82
 whole run and one that had not run then and was red before. The crate's replay of the stored cases says the same
 as before these changes, line for line.
 
+### A coordinate in digits, and a wrong join the sample makes
+
+Nearly all the stored kernels refused for their index store at `O[a, 16 * q + r]`: one coordinate that two loops
+give in digits. Where each loop of such a coordinate is a whole block of the one before, its cells are one range.
+The loops take their kept trips and the store keeps the two cells at each end of the coordinate, so the kept cells
+are those of the same coordinate under one loop. A digit that leaves cells out is refused as before.
+
+| | Before | With digits |
+| --- | ---: | ---: |
+| Too long for every cell | 910 | 910 |
+| of them read by their kept cells | 690 | 865 |
+| Read in all, of 1,642 | 869 | 1,044 |
+
+The 45 too long and not read: 23 too long on their kept cells too, 8 a conversion from a float to a whole number,
+8 a store under a test, 4 an index the kept cells are not told for, 2 a number its type does not hold. No key of
+a kernel read before moved. The split test on 175 read both ways: 175 groups by each key.
+
+**A wrong join, of three kernels (1427, 1428, 1429), not mended.** They are the rotary kernels of 204, 180 and
+156 lines: one loads `sine` and `cosine`, the next `sine` alone. Each holds a loop of 80 trips whose body chooses
+by the trip (`a < 18`, `(a < 36 ? 0 : a - 36) < 18`). The kept trips are 0, 1, 78 and 79, so the trips where the
+other branches are taken never run, the buffer they load looks unread, and the three get one key. It is the limit
+the proofs name for a short fingerprint (a test that holds only in the middle looks like no test), which the walk
+is to catch, and the walk is not built. Two ways put to the proofs session: keep, of a loop whose body tests its
+trip, the two trips at each end of every stretch where the tests answer one way (found by running the tests alone
+over the range); or refuse such a loop by name until the walk is there.
+
 **Not built of a named size, and what it needs first:** the proofs' document gives the kinds of sizes a run
 takes (large primes one more and one less than a multiple of 430,080, two runs at multiples of it, one at sizes two
 more than a multiple of 4, and the sizes 1, 2 and 3; sixteen runs as advice) and says a size is labelled as a
