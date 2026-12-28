@@ -58,6 +58,8 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Is this the nest of the kernel, with no trip listed? | `settled_read`; computed from an index: `solved_back` | One nest for each computation, and each nest is settled |
 | Has a range one writing? | `ends_one`; the least of sums: `min_one`; a size alone: `size_one` | No range is empty, and a loop that is read takes two trips. For a least: enough trips |
 | Do the names of the buffers move a fingerprint? | `names_free`, with `fingerprint_renamed`: no | Seeds by the labels |
+| May the first labels come from what is declared, and may only tied buffers be marked? | `short_search`, `round_follows`: yes. It also covers the short search that is built | What is declared moves with its buffer, and dead buffers are out |
+| May one pass over a kernel give several runs? | `side_by_side`: yes, a component for each | All of them take the trips, cells and branches of one run |
 | Has a kernel a normal form, and how many? | `existence` | The same |
 | Which nests of loops say what a kernel stores? | `nested_says` | A nested form was found |
 | When is a nested form found? | `nested_finds`; with digits `inDigits_finds` | The cells are nests, and the loads tell the loops of each reduction apart |
@@ -1165,8 +1167,8 @@ loop is turned, split or joined.
   the order of the labels. It does not move with the names, and a renaming that keeps the kernel gives one fingerprint
   in every numbering, so a tie needs no care (`names_free`). That rests on one fact on kernels: a renamed kernel
   gives, with the seeds renamed, what the kernel gave (`fingerprint_renamed`). The examples search less: each buffer
-  of the first tie gets a label of its own in turn. That is 12 tries for the hexagon and not 720. The proof is about
-  the longer search.
+  of the first tie gets a label of its own in turn. That is 12 tries for the hexagon and not 720. `short_search` has
+  that search, and "How few runs a key needs" has what it may leave out.
 
 `Core/HashExamples` has a model whose values are 32 numbers, and runs kernels in it: other loops, other orders, gated
 steps, other names, and one decoder layer in two spellings.
@@ -2432,16 +2434,71 @@ dropped: it is in no table. Two kernels that differ in such inputs then have one
 apart, since it compares the declared inputs, so the arguments of the kernel are matched beside the key.
 
 *Is a buffer dead if marking it does not move the fingerprint?* A dead buffer never moves it, in any model, since the
-hash follows the laws (`one_hash`). A live one can look dead for three reasons, and only the first is chance:
+hash follows the laws (`one_hash`). A live one can look dead for four reasons, and only the first is chance:
 
 - Two hashes are equal.
 - It is loaded only in trips that are not kept, by a test inside a loop.
 - It is loaded only in a branch that no run took, or only by a test.
+- Other buffers have equal labels in that run, see the next section. So this is asked with all labels different.
 
-All three are the same in every spelling, if the loops are in one form and the outcome of a test follows from the
+The first three are the same in every spelling, if the loops are in one form and the outcome of a test follows from the
 value it reads and not from how it is written. So the key does not split. But two different kernels can get one key:
 `I[0] < 5 ? X[0] : Y[0]` looks like `X[0]` where no run takes the second branch. So the walk has to go over all
 buffers that the body loads, and not over those of the key.
+
+### How few runs a key needs
+
+A key is the cost of one run, times the runs that tell its buffers apart. `Core/HashLabels` has what may be left out.
+
+**The first label is what is declared:** the type of the buffer, its shape with one placeholder for every size that is
+not a number, and whether the kernel stores it. The key still reads no name, and two kernels that are one under a
+renaming have one key (`short_search`).
+
+- *What a renaming has to respect.* A buffer goes to one with the same first label. A renaming that moves the
+  declarations with the buffers does so by itself. Two kernels that are one only when a buffer of 8 cells is matched
+  with one of 16 get two keys, and the walk has to refuse that pair too. So a first label may read whatever the walk
+  compares when it matches two buffers, and nothing more. To read less is always right and costs runs.
+- *Whether it is loaded is no first label.* `A = X; B = A` loads `A` and `A = X; B = X` does not, and they have one
+  table. `B - B` loads a buffer that no term has. That a buffer is stored is in the table.
+- *The label goes into the seed, as it is.* A place among the labels would move with a dead buffer.
+
+**Dead buffers go out before the ties are counted.** Take `2 * A` and `2 * A + (B - B)`. In the second `A` ties with the
+dead `B` and gets a new label, and in the first it keeps its own. That would be two keys. An example runs it. A size
+that no cell depends on goes out too, since the sizes get their numbers in the order of their labels.
+
+**The first round is only half of the test for that.** A buffer that moves the fingerprint is live. One that does not
+may still be live: with equal labels `(A - B) * (C - D)` is `0 * 0`, and a mark of one buffer leaves the other 0. This
+is no chance, and it would give this kernel the key of 0. So a buffer that did not move is asked again, in a run of its
+own where all labels differ. Its name will do as a label there, since only yes or no is kept. That answer may not hang
+on which branch a run took. So in that run a test is a value like any other, made of its two sides and both arms. A
+choice with two equal arms then keeps the buffers of its test, which costs runs and can miss a match. A buffer that is
+alone under its label need not be asked. If it is dead, its label reaches no run.
+
+**A round marks the tied buffers alone** (`round_follows`). A round splits ties and makes none, if the new label holds
+the old one. Without the old one it can join two buffers. So the search stops as soon as no two labels are equal, and
+where the first labels all differ there is no round and the key is one run. It also stops where a round splits nothing.
+When to stop is free, as long as it is read off the labels: any such rule gives a key without names.
+
+**The runs of a round can share one pass** (`side_by_side`). A value has one component with no mark and one for each
+buffer that is marked, and every operation is done on each. This is right for *one* kernel with its trips, cells and
+branches settled. The proof has nothing else to ask.
+
+- *Who settles them.* The component with no mark, for all. Its numbers follow the computation, so all components are
+  runs of one possible row, and the labels stay right also where a mark would have changed a range, an index or a test.
+- *What is lost.* A buffer that is read only by an index, a range or a test moves nothing then, and stays tied. So does
+  a named size. For the ties that are left, mark one at a time in a run of its own, numbers too, until that splits
+  nothing. For other buffers such a run gives nothing new.
+- *What may not be shared.* All that is decided by a value and not by the trip: whether it is a literal, its exact
+  number, whether it is infinite, the operands of a maximum. `A - B + 2` is a literal under equal labels, and is none
+  with `A` marked. A value that is found again by its hash is found by all components.
+
+**No shortcut from how the body is written.** A pass from the stores down that hashes what stands around each load gives
+`X + 2 * X` and `3 * X` two labels, and so it does for two groupings of one sum. The version that follows the laws is a
+derivative: run the kernel once, and go back once for how the fingerprint changes with each seed. There the two
+occurrences of `X` add up to 3. *Argued, for sums and products with polynomial scrambles.* A maximum has none. By its
+laws both operands of `max(x, x)` would count a half. Then the first of three counts a quarter in `max(max(x, x), x)`
+and a half in `max(x, max(x, x))`. A sum that cancels to a literal and a test have none either. So it is no method for
+all kernels.
 
 ### The chance that two kernels have one
 
@@ -2669,6 +2726,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/NestedFold`, `Core/FoldExamples` | The same with states, and kernels in it as text | `Core/NestedFold` |
 | `Core/Hash`, `Core/HashExamples` | A fingerprint of what a kernel computes, with no form, and a model of it with numbers | `Core/Hash` |
 | `Core/HashInputs`, `Core/HashInputsExamples` | A run that picks its numbers: named sizes and loaded whole numbers, and which numbers to pick | `Core/HashInputs` |
+| `Core/HashLabels` | How few runs a key needs: first labels, ties, and runs side by side | The same file |
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
 | `Core/HashTyped`, `Core/HashInfinite` | A fingerprint with types, with infinities, a minimum and a product over a loop | The same files |
 | `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell: marks, links, the term of a cell, and kernels with a cycle | The same file |
