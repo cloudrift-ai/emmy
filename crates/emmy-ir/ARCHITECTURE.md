@@ -184,6 +184,16 @@ is a trip of the loops written. `loops_read` says, as text, what is read of each
 why none is: a store under a test, an index that is no sum of its loops, a coordinate the loops leave gaps in, a
 range that follows a loop the row does not name. No step of the writer calls it yet.
 
+**One requirement on a body: every load stands behind the store of its cell** (`normalize/behind.rs`). A load of a
+cell the kernel stores reads what the kernel stores there. Run in the order written, that holds where the store of
+the cell is a step ahead of the load, a step being one trip of one statement; then the kernel by value and the
+kernel as it runs are one. The written-out form asks the decision of whole-number tests for each load and each
+store of one buffer, and refuses by name a kernel that fails. It mends none: no loop is turned and no statement
+is moved. So whoever makes a body puts it in order. An update in place meets the requirement as it stands: its
+load reads what came in, in the same step as its store. A loop of one trip is still written as that trip, which
+mends nothing: the kind of a kernel and the cuts it is offered are read off its loops, and a batch of one is no
+loop to them.
+
 ## Kernel IR bodies
 
 The optimizing steps a kernel body takes at construction (`optimize_body`) are gone with the rounds they were a part of,

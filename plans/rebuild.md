@@ -74,12 +74,54 @@ this one is open).
 for a clustered fingerprint, or go?": "It goes". Gone with it: `cluster_representative` in the crate and in
 Python, the `OP_CLUSTERS` export and the test of the table.
 
-**Asked for next, not started** (the owner, relayed by the proofs session: "Send this information to Solver Fixes
-session. Let it clean it up"): one requirement on a body as fusion's join gives it, that every load stands behind
-the store of its cell, checked once where the body is made and refused by name; and with it gone from the writer:
-the turning of a loop with its three conditions, the reading of a cell on a cycle with the error for a longer
-one, and a loop of one trip written as that trip unless something behind the writer needs it. To count first:
-how many bodies the join emits, over the goldens' programs and the suite, that fail the requirement.
+**The writer mends no body** (the owner, relayed by the proofs session: "Send this information to Solver Fixes
+session. Let it clean it up"; and here, to "cleanup or the suite first": "Cleanup now"). One requirement on a body:
+every load stands behind the store of its cell, trip by trip. The written-out form checks it once and refuses by
+name a kernel that fails; it turns no loop and moves no statement.
+
+Counted first, over one whole run of the suite, which writes a body out 1,664,482 times:
+
+| What the writer did to a body | Times |
+| --- | ---: |
+| Turned a loop to put a load behind its store | 0 |
+| Refused it, loads and stores that wait on each other | 8 bodies, all written in tests |
+| Put its statements in another order, which mended it | 120, of 26 bodies |
+| Wrote a loop of one trip as its trip | 78,912 |
+
+So the turning of a loop mended nothing real, and is gone with its three conditions and its tests. Of the 26
+bodies whose statements were moved, 3 are written in tests and 23 are the storing kernel of recurrences, whose
+nests are handed out in no order: the seed of one state loads the last step of another ahead of the nest that
+stores it. That maker now puts its nests in order itself (`_behind_their_stores` in `loop/assembly.py`), and the
+writer's own reorder is gone with the reading of an update in place it needed.
+
+**Kept, with what needs it: a loop of one trip written as that trip.** With it gone 13 tests go red, none by a
+wrong value: the kind of a kernel and the cuts it is offered are read off its loops, so a matrix product with a
+batch of one came out as a contraction and a pointwise kernel, and a sum over one row as a row reduction. It mends
+nothing, so it stays as a step of the writer.
+
+**Checked:** the whole suite on the cut against the run before it. Of 17,665 tests both finished, 1,229 red before
+and 1,230 now; the one more is a time limit of 240 s (a placement export off a golden program), and one compile of
+a golden program hit the same limit a run earlier. The time limits went 62, 64, 72 over the last three runs, on a
+VM other jobs share; both tests are being timed alone.
+
+**Reversed by this, and rewritten to the refusal:** the form case of a reader given ahead of its store (gone; its
+other order is a plain body), the dead load ahead of a store in the case of a read behind its store, and the
+runner test that held both orders of two nests to one answer. A load that nothing reads is refused like any
+other.
+
+**The decision procedure's questions, counted in the same run** (each distinct question once a process):
+
+| Kind | Questions | Steps in all | Largest | Asked by |
+| --- | ---: | ---: | ---: | --- |
+| Equal on the piece | 1,975,303 | 680 million | past the budget (1,820 times) | the simplifier of expressions |
+| A comparison on the piece | 1,842,256 | 730 million | past the budget (1,820 times) | the simplifier, a choice |
+| Two indices meet | 1,715 | 155,443 | 493 | the check of loads behind stores (1,692), the states (23) |
+
+Of the 488 distinct questions of two indices meeting, 442 have each index one loop and a number, 5 are one
+equation whose multiples divide one another, 29 read a clamp of one loop and 12 a quotient or a remainder of one
+loop. None has two free numbers with multiples that do not divide. So the search and its budget are not needed for
+that kind on anything the suite compiles. Not counted: the pieces that several tests on two loops cut a kernel
+into.
 
 **Waiting, not part of this cleanup:** the old value numbering, about 2,150 lines, goes with the walk (the owner,
 relayed: "Yes, lambdas are told by a fingerprint too", and "Wait for the walk"); the two lists of texts with
