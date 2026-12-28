@@ -1014,6 +1014,16 @@ tests first.**
   call of a subroutine, and those of an inner loop as often as it runs them. More than three loads of one buffer
   are refused only where they move by different steps; the refusal of a sum in a sum is gone.
 
+**Argued here and checked by nobody yet** (the proofs session has sent both to the session that owns the
+stretches): that the cuts of a range may be found by halving, since each test is of whole-number sums of the trip
+and so answers one way along the range; and that a loop around which runs every trip lets its test cut the inner
+range afresh at each of its trips.
+
+**The time of a key, by cause, to judge the next change by:** sixteen runs for a kernel with a named size; a second
+run of each where a test on a loaded value is met; the rounds of labels, each a run, and the whole fingerprint
+again for each buffer that does not move in one run; and every trip of each stretch of up to eight. The worst key
+is 135 s and seven kernels do not answer in 150 s.
+
 Not built of the notes: the net of two more trips inside a long stretch; a test inside a subroutine called at the
 trip; trying one order of sizes that are alike, to make a key of many tied sizes cheap.
 
