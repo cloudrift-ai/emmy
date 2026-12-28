@@ -14,6 +14,8 @@ import NormalForm.Core.HashExamples
 import NormalForm.Core.HashLimits
 import NormalForm.Core.HashNests
 import NormalForm.Core.HashNestsExamples
+import NormalForm.Core.HashTests
+import NormalForm.Core.HashTestsExamples
 import NormalForm.Core.NamesExamples
 import NormalForm.Core.Nest
 import NormalForm.Core.Nested
