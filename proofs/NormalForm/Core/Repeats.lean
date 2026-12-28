@@ -138,7 +138,7 @@ def write (T : Cells) : NormalForm.Core.Names :=
   let cell (t : Tree) : Cell := let n := kinds.idxOf t.kind; ⟨first + n, (kept.getD n []).map (t.key.getD · 0)⟩
   let load := asLoad (· ∈ named) cell
   ⟨kinds.map fun k => (named.filter (·.kind = k)).map fun t => (cell t, inside load t), T.map fun e => (e.1, put load e.2), []⟩
-/-- **The body:** its nests, or those without names where these do not say the table. -/
+/-- **The body:** its nests, or those without names where these do not say the table. This check is `checked` with symbols for numbers. -/
 def body (ways : List Way) (T : Cells) : NormalForm.Core.Form :=
   let F := (write T).form ways
   if F.says = T then F else ⟨[], (parts T).map (readStored ways)⟩
@@ -150,36 +150,24 @@ private theorem putAll_map (f : Tree → Option Tree) (g : List Tree) : putAll f
 private theorem putGroups_map (f : Tree → Option Tree) (l : List (List Tree)) :
     putGroups f l = l.map fun g => sortBy Tree.code (g.map (put f)) := by induction l <;> simp_all [putGroups, putAll_map]
 
-/-- **Nothing is lost,** whichever values `N` get a name. `hold` gives for the cell of a name the value it stands for, and nothing for a cell
-that was there before. So no two names may have one cell: where the coordinates do not tell two values apart, their kind is refused. -/
-theorem written_says {N : Tree → Bool} {cell : Tree → Cell} {hold : Tree → Option Tree}
-    (gives : ∀ t, N t → hold (.cell (cell t).buffer (cell t).place) = some t) (only : ∀ h l, hold (.apply h l) = none)
-    (t : Tree) : Spelled t → (∀ b p, .cell b p ∈ places t → hold (.cell b p) = none) →
-      put hold (put (asLoad N cell) t) = t ∧ put hold (inside (asLoad N cell) t) = t := by
-  induction t using Terms.Tree.induct with
-  | cell b p =>
-    intro _ fresh
-    have no := fresh b p (by simp [places])
-    refine ⟨?_, by simp [inside, put, no]⟩
-    by_cases n : N (.cell b p) <;> simp [put, asLoad, n, gives, no]
-  | apply h l ih =>
-    intro sp fresh
-    have in_ : put hold (inside (asLoad N cell) (.apply h l)) = .apply h l := by
-      simp only [inside, put, only, putGroups_map, List.map_map]
-      refine congrArg _ ((List.map_congr_left fun g hg => ?_).trans (List.map_id _))
-      have back : ((sortBy Tree.code (g.map (put (asLoad N cell)))).map (put hold)).Perm g := by
-        refine ((Terms.sortBy_perm _ _).map _).trans (.of_eq ?_)
-        rw [List.map_map]
-        refine (List.map_congr_left fun u hu => ?_).trans (List.map_id _)
-        exact (ih g hg u hu ((Terms.spelled_apply.1 sp).2 g hg u hu) fun b p hp => fresh b p (mem_places.2 (.inr ⟨g, hg, u, hu, hp⟩))).1
-      have ok := (Terms.spelled_apply.1 sp).2 g hg
-      exact Terms.sortBy_unique back.symm (((Terms.spelled_apply.1 sp).1.1 g hg).2.imp (·.2)) fun a ha b hb =>
-        Terms.code_injective (ok a (back.mem_iff.1 ha)) (ok b (back.mem_iff.1 hb))
-    refine ⟨?_, in_⟩
-    by_cases n : N (.apply h l)
-    · simp [put, asLoad, n, gives]
-    · have : put (asLoad N cell) (.apply h l) = inside (asLoad N cell) (.apply h l) := by simp [put, inside, asLoad, n]
-      rw [this, in_]
+/-- **The check that holds the writer.** Where each cell has one hash in what a body says and in the table of the kernel, the two are one
+table by the laws, unless two of their values collide. So a writer may guess. But a run is blind to what it proposed itself: put a value
+`g a` for `a` in any text `t`, because the two have one hash under these numbers and at this trip (`hash`), and `t` keeps its hash. So the
+check takes other numbers and other trips. -/
+theorem checked (A : Model V) :
+    (∀ {S T : Cells}, (∀ s ∈ S, ∀ t ∈ T, A.hash (term s.2) = A.hash (term t.2) → Equal (term s.2) (term t.2)) →
+      S.map (fun e => (e.1, A.hash (term e.2))) = T.map (fun e => (e.1, A.hash (term e.2))) →
+        S.map (fun e => (e.1, spell (term e.2))) = T.map fun e => (e.1, spell (term e.2))) ∧
+    ∀ {α : Type} (hash : α → V) (g : α → α) (t : Expr α), (∀ a, hash (g a) = hash a) → A.eval hash (Hash.map g t) = A.eval hash t := by
+  refine ⟨fun {S} => ?_, fun hash g t h => by induction t <;> simp only [Hash.map, Model.eval, *]⟩
+  induction S with
+  | nil => intro T _ e; cases T <;> simp_all
+  | cons s S ih =>
+    rintro (_ | ⟨t, T⟩) no e
+    · simp at e
+    · simp only [List.map_cons, List.cons.injEq, Prod.mk.injEq] at e ⊢
+      exact ⟨⟨e.1.1, Terms.spell_congr (no s (by simp) t (by simp) e.1.2)⟩,
+        ih (fun s h t h' => no s (by simp [h]) t (by simp [h'])) e.2⟩
 
 /-! ### One table, one body -/
 

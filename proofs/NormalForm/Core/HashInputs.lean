@@ -129,4 +129,19 @@ theorem one_size {names : List (Name × Line)} {i j : Index} {p q : Line} {m k N
     i.eval (at_ N) = j.eval (at_ N) ↔ i.eval (at_ M) = j.eval (at_ M) :=
   (one_cell hi hj hN).2.trans (one_cell hi hj (hN.trans hM)).2.symm
 
+/-- **Prime sizes keep products of sizes apart.** Take a different prime for each size. Two products of sizes, each with a multiple below
+all of the primes, are one number only where they are one product. -/
+theorem prime_sizes {σ : Type} [Fintype σ] {p : σ → ℕ} (prime : ∀ i, (p i).Prime) (inj : p.Injective) {c d : ℕ}
+    (hc : 0 < c ∧ ∀ i, c < p i) (hd : 0 < d ∧ ∀ i, d < p i) (e f : σ → ℕ) :
+    c * ∏ i, p i ^ e i = d * ∏ i, p i ^ f i ↔ c = d ∧ e = f := by
+  classical
+  have some_ (e : σ → ℕ) : ∏ i, p i ^ e i ≠ 0 := Finset.prod_ne_zero_iff.2 fun i _ => pow_ne_zero _ (prime i).ne_zero
+  have times {c : ℕ} (hc : 0 < c ∧ ∀ i, c < p i) (e : σ → ℕ) (j : σ) : (c * ∏ i, p i ^ e i).factorization (p j) = e j := by
+    rw [Nat.factorization_mul hc.1.ne' (some_ e), Nat.factorization_prod fun i _ => pow_ne_zero _ (prime i).ne_zero]
+    simp [Nat.factorization_eq_zero_of_lt (hc.2 j), (prime _).factorization, Finsupp.single_apply, inj.eq_iff]
+  refine ⟨fun h => ?_, fun ⟨a, b⟩ => a ▸ b ▸ rfl⟩
+  have same : e = f := funext fun j => by rw [← times hc e j, h, times hd f j]
+  subst same
+  exact ⟨Nat.eq_of_mul_eq_mul_right (Nat.pos_of_ne_zero (some_ e)) h, rfl⟩
+
 end NormalForm.Core.Hash

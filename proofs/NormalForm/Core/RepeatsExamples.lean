@@ -106,5 +106,8 @@ def repeated (v : ℤ → Term) : List (ℕ × ℕ) × List (ℕ × ℕ) :=
 #guard repeated (fun i => .mul (.leaf ⟨0, [min i 5]⟩) (.leaf ⟨1, [max i 7]⟩)) = ([(5, 6), (5, 7), (6, 7)], [])
 -- **Seen at both ends, and wrong between:** `exp(A[max(0, min(i - 4, 3))])` does not move at either end.
 #guard let r := repeated fun i => .call .exp (.leaf ⟨0, [max 0 (min (i - 4) 3)]⟩); r.2 = [(0, 1), (10, 11)] ∧ (4, 5) ∉ r.1
+-- **What the check must not share.** Two values are one at the trips that were kept, so a check at those trips lets one stand for the other.
+#guard let v (k i : ℤ) : Term := .call .exp (.leaf ⟨0, [max 0 (min (i - k) 3)]⟩); let same (i : ℕ) := Hash.one (v 4 i) (v 5 i)
+  (keep 2 true 12).all same ∧ !(List.range 12).all same
 
 end NormalForm.Core.Repeats
