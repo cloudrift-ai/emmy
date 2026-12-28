@@ -43,6 +43,8 @@ fn index_sum(index: &Expression, ranges: &crate::expr::SimplifyCtx) -> Expressio
 struct Expansion {
     taken: HashSet<Name>,
     count: usize,
+    /// A subroutine whose calls stay, where one is asked to.
+    kept: Option<usize>,
 }
 
 /// The values already written out where the walk stands: a subroutine at its arguments, and the name that holds it.
@@ -89,7 +91,10 @@ impl Expansion {
                 continue;
             };
             let sub = &call.target.0;
-            if call.recur.is_some() || !plain_value(sub) {
+            if call.recur.is_some()
+                || !plain_value(sub)
+                || self.kept == Some(Arc::as_ptr(sub) as usize)
+            {
                 out.push(stmt.clone());
                 continue;
             }
@@ -144,7 +149,25 @@ pub(super) fn expand_calls(body: &Body) -> Result<Body> {
     // has itself can meet them.
     let mut taken = HashSet::new();
     names_in(body, &mut taken);
-    Expansion { taken, count: 0 }.scope(body, &HashMap::new(), &HashMap::new())
+    let expansion = Expansion {
+        taken,
+        count: 0,
+        kept: None,
+    };
+    { expansion }.scope(body, &HashMap::new(), &HashMap::new())
+}
+
+/// [`expand_calls`] but for the calls of `kept`, which stay: a step of a chain written with what stands between
+/// it and the step before, and its reads of that step left as calls.
+pub(super) fn expand_calls_but(body: &Body, kept: &Arc<Subroutine>) -> Result<Body> {
+    let mut taken = HashSet::new();
+    names_in(body, &mut taken);
+    let expansion = Expansion {
+        taken,
+        count: 0,
+        kept: Some(Arc::as_ptr(kept) as usize),
+    };
+    { expansion }.scope(body, &HashMap::new(), &HashMap::new())
 }
 
 /// `body` with each loop of one trip written as that trip: its statements where the loop stood, at the first value
