@@ -90,10 +90,13 @@ fingerprint only gives it the name a stored row finds it by.
 
 ## Not settled
 
-- What a route (`REDUCE@<route>`) and a Tile path become as fingerprints, and the cost at real sizes: being worked
-  out in `plans/fingerprint-as-identity.md` by another session.
-- The fixed pick among the best loop trees, and the pairing of loops that no index ties.
-- Roles follow how the loops are written in 4 form cases of 95, so labels have to be read off the meaning.
+Settled since this was written, each further down: a route and a Tile path stay as written, since a live kernel
+that matches a stored one compiles the stored body, renamed, and every key of its rows applies as spelled; the pick
+among the loop trees is the exact search with its four tie-breaks; and the labels of buffers come from the
+fingerprint's key, which follows no name.
+
+Still open: the limit on the tests in one part of a value that cannot be split; how many runs a named size gets;
+cheaper labels for the key; the kept cells by the corners of the stored cells; the unpacking of packed fp4.
 
 ## The owner's rule for the rebuild
 
@@ -561,6 +564,21 @@ then rewrite the stored cases, each reviewed"):**
   smallest part of the value that holds every place it stands in. Nothing of the writer's step for a choice is built
   until the proof is there, and no limit is picked here. The walk's reading of a choice can be built from #1795
   when the walk is. Still wanted: the count of tests in one value on the goldens, a test in a loop counted once.
+
+**Relayed after, and waiting for his word here: "Take your four picks. Keep the search; most copies first in a sum;
+a sampled check; fewest minus signs".**
+
+- **The loop tree keeps the search.** The writer does not share only what is forced. The forced tree is the first
+  step of the search: where the groups that meet are nested and some legal tree shares every group, that tree is the
+  pick with no search, about three kernels in four. Sharing by range alone stays, and the lowering needs it for the
+  launch grid.
+- **The roll where there is no seed: the most copies first,** for the operands of one sum and for statements that
+  load no result of one another. "Seed first" is for a chain.
+- **The check of a written body is a sample of cells in every compile:** the corners and a handful of cells chosen
+  from the body's key, each computed on demand in both bodies, with numbers of its own; every cell where it
+  finishes, in the suite and nightly on the goldens. A refusal is logged as a fault of the writer.
+- **A minimum is written with the fewer minus signs:** `min(x, y)` and not `-max(-x, -y)`. Where the two writings
+  have as many, the proofs session would take the maximum; he has not said.
 
 **Reported later by the proofs session; no decision in them:**
 
