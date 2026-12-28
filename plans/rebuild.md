@@ -562,6 +562,27 @@ then rewrite the stored cases, each reviewed"):**
   until the proof is there, and no limit is picked here. The walk's reading of a choice can be built from #1795
   when the walk is. Still wanted: the count of tests in one value on the goldens, a test in a loop counted once.
 
+**Reported later by the proofs session; no decision in them:**
+
+- **Placing choices** (#1795): settling one test at a time and joining does not always give the body of all rows,
+  and what was relayed as the owner's "then no limit" rested on it. Proved instead: split the value first, skip a
+  test it does not read, write each operand alone where the laws keep the operands apart in every row, else settle
+  one test in that part and join. The cost has no bound short of `2^k`. A limit on the tests in one part that cannot
+  be split is recommended, the number the owner's after a count on the goldens. Not to be picked here.
+- **The forced loop tree** (#1796): the set of nests over each axis, with ties read from the table, forces the tree
+  wherever the groups that meet are nested. It does not settle a real decoder layer. Counted by the plan session on
+  the stored bodies: the accesses force the tree in 1,169 of 1,610 kernels of the RTX 5090 and 399 have a real
+  choice. Read from the code and not run: the lowering needs one loop around every store for the launch grid, so a
+  body that shared only what is forced would leave 141 kernels with several outputs and no grid. Whether the
+  writer shares only what is forced is the owner's, and his three decisions on the search stand.
+- **The kept cells of the short fingerprint:** the owner asked to have them stated by the corners of the stored
+  cells in place of the trips of loops, since a triangle stored by rows and by columns keeps different cells by
+  trips. His pick of the first two and last two trips stands until that reports; on a box the two are the same.
+- **The labels of the key, argued and sent to be proved:** no one run labels all buffers. Three savings keep it a
+  run: a first label from the declared type, shape and use of each buffer, so that only buffers that tie are
+  refined; the marked variants carried side by side in one pass, where the pass does not depend on the mark; and
+  the two wastes of this build, a first round run twice and a last round that only confirms.
+
 **Reported by the proofs session, drafts it had not yet rebuilt:**
 
 - **Choices in the walk and the writer** (#1795, draft): a choice is one more operation of the graph, its
