@@ -40,7 +40,7 @@ a fourth place.
 | --- | --- | --- | --- |
 | The operands of a sum, a product and a maximum have no order | yes | sorts them | pairs them in any order |
 | Equal operands: a multiple, a power, once in a maximum | yes | writes it so | compares what is written |
-| A multiple goes through a product | yes | the first operand of a named sum has 1 | yes, the one law it knows |
+| A multiple goes through a sum and a product | yes | the first operand of a named sum has 1 | yes, the one law it knows |
 | Rounding, infinity, a minimum as a maximum | yes | fewest minus signs | no |
 | A stored cell is read as its value, and on a cycle in the written order | yes | yes | compares the mark |
 | A value outside its loop, digits, the order of loops, rolled chains | no | yes | no |
