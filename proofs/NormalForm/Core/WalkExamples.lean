@@ -1,4 +1,4 @@
-import NormalForm.Core.HashNestsExamples
+import NormalForm.Core.HashLoadsExamples
 import NormalForm.Core.Walk
 
 /-!
@@ -83,6 +83,27 @@ def keys (l : List Kernel) : List (List (List ℚ) × List String) :=
 -- stores that met them in the other order have two keys for them, with one fingerprint.
 #guard let (K, L) := (scaled 0 1 2 false, scaled 3 5 4 true); let (k, l) := (keys [K, L], keys [L, K])
   k[0]! = k[1]! ∧ l[0]! = l[1]! ∧ k[0]! ≠ l[0]! ∧ k[0]!.1 = l[0]!.1
+
+/-! ### What a yes covers -/
+
+-- **The declared sizes are in no graph.** `O[i] = X[i, 0]` with `X` 8 or 16 wide: the walk says yes, and the cells lie apart in memory.
+def wide' (n : ℕ) : Kernel := kernel [(0, [4, n])] [(1, [4])] do loop 4 fun i => do emit (.write 1 [i] (← load 0 [i, 0]))
+#guard found (wide' 8) (wide' 16) = [[(0, 0), (1, 1)]] ∧ (wide' 8).inputs ≠ (wide' 16).inputs
+/-- The maximum of two cells, as a reduction with its start, or written out with the start `q` or none. -/
+def most (q : Option ℚ) : Kernel := long do
+  let m := Expr.max (← load 0 [0]) (← load 0 [1]); return match q with | some q => .max (.lit q) m | none => m
+def reduced : Kernel := long (reduce .maximum 2 fun i => load 0 [i])
+-- **The start of a maximum is an operand,** so the walk compares it.
+#guard [some maximumStart, some (2 * maximumStart), none].map (fun q => (found reduced (most q)).length) = [1, 0, 0]
+/-- The matchings of two kernels that load what they store, by their written-out tables. -/
+def foundIn (K L : Kernel) : List Names :=
+  let read K := graph (((nested [plain, boxed, clamps]).read (tab K)).getD []); matchings every (read K) (read L)
+/-- `B[i] + X[i]` stored in `B`, or in `C`. -/
+def place (b : Buffer) : Kernel := kernel [(0, [4]), (1, [4])] [(b, [4])] do loop 4 fun i => do
+  emit (.write b [i] ((← load 1 [i]) + (← load 0 [i])))
+-- **An order that is in the meaning is in the table,** so the walk compares it. And no update in place is one into another buffer.
+#guard [(first false, first false), (first true, first true), (first false, first true), (place 1, place 1), (place 1, place 2),
+  (place 2, place 1)].map (fun (K, L) => (foundIn K L).length) = [1, 1, 0, 1, 0, 0]
 
 -- **The loops have to be in one form.** This reader takes the loops of a sum in an order that the names decide. So here it reads two
 -- nests for one computation, and the walk misses it.
