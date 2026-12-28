@@ -1,6 +1,7 @@
 import NormalForm.Axes
 import NormalForm.AxisTies
 import NormalForm.Check
+import NormalForm.Core.AnyOrder
 import NormalForm.Core.Box
 import NormalForm.Core.Clamp
 import NormalForm.Core.Corners
