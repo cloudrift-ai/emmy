@@ -81,7 +81,7 @@ def writes : List (Extended × Extended) := [
   (max2 a (-a), .one .abs a), (max2 a (l 0), .one .relu a), (l 1 / (l 1 + e .exp (-a)), .one .sigmoid a),
   (f "reciprocal_fast" (l 1 + f "exp_fast" (-a)), .one .sigmoidFast a), (l 1 / a, .one .reciprocal a),
   (f "floor" (a / b), .two .floorDivide a b), (f "floor" (a / l 16), .two .floorDivide a (l 16)), (f "trunc" (a / b), .two .truncDivide a b),
-  (a - b * f "floor" (a / b), .two .remainder a b), (a - b * f "trunc" (a / b), .two .fmod a b),
+  (a - b * f "floor" (a / b), .two .remainder a b), (a - b * .two .truncDivide a b, .two .fmod a b),
   (bin "less" a b, bin "less" a b), (com "equal" b a, com "equal" a b), (com "equal" a a, com "equal" a a),
   (.three (.three (number "where")) a b c, .three (.three (number "where")) a b c), (l 1 - com "equal" a b, .two .notEqual a b)]
 #guard writes.filter (fun (s, t) => pass s ≠ t) = []

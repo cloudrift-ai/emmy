@@ -29,6 +29,7 @@ import NormalForm.Core.OneSize
 import NormalForm.Core.OneOrTwo
 import NormalForm.Core.OneOrTwoFile
 import NormalForm.Core.Ops
+import NormalForm.Core.OpsCases
 import NormalForm.Core.OpsExamples
 import NormalForm.Core.OpsFile
 import NormalForm.Core.OpsJson
