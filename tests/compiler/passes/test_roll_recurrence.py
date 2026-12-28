@@ -5,8 +5,9 @@ earlier state. The fusion stage reads the chain of states instead: one step betw
 steps one body at a stride, and replaces them with a recurrence. A recurrence is a value like any other, so the
 kernel that holds it merges with what it reads and what reads it.
 The lift holds that kernel whole, each recurrence a loop of its term; cut out, a recurrence is the kernel of its
-own steps. The numerics are checked against eager PyTorch. Steps that are not one body at a stride, and chains
-that re-derive no state when fused whole, stay available for ordinary fusion.
+own steps. The numerics are checked against eager PyTorch. Steps that are not one body at a stride stay available
+for ordinary fusion. A chain of copies is a recurrence whatever its links read: one function taken again and again
+rolls like a state carried across chunks.
 """
 
 from __future__ import annotations
@@ -117,19 +118,24 @@ def _steps_read(kernel: LoopOp) -> list[int]:
 
 
 @pytest.mark.parametrize(
-    ("expression", "want"),
+    ("expression", "steps", "want"),
     [
-        ("0.5*x*(1+torch.tanh(0.797*(x+0.044*x*x*x)))", lambda x: 0.5 * x * (1 + np.tanh(0.797 * (x + 0.044 * x * x * x)))),
-        ("torch.tanh(torch.tanh(torch.tanh(torch.tanh(x))))", lambda x: np.tanh(np.tanh(np.tanh(np.tanh(x))))),
+        # The chain is the cube: ``0.044 * x`` taken times ``x`` twice.
+        ("0.5*x*(1+torch.tanh(0.797*(x+0.044*x*x*x)))", 2, lambda x: 0.5 * x * (1 + np.tanh(0.797 * (x + 0.044 * x * x * x)))),
+        # Three steps on the seed ``tanh(x)``: the copy the kernel stores is a link like the others.
+        ("torch.tanh(torch.tanh(torch.tanh(torch.tanh(x))))", 3, lambda x: np.tanh(np.tanh(np.tanh(np.tanh(x))))),
     ],
 )
-def test_a_chain_that_re_derives_no_state_fuses_without_carried_state(expression: str, want) -> None:
+def test_a_chain_each_link_of_which_reads_its_own_cell_is_one_recurrence(expression: str, steps: int, want) -> None:
+    """Every chain of copies is one recurrence: nothing is asked of whether a number moves from link to link, or of
+    where a link reads the one before."""
     from emmy.compiler.backend.numpy import NumpyBackend
 
     graph, _, _ = graph_from_code(f"x=torch.randn(8);{expression}")
     fused = Pipeline.build(LOOP_PASSES).run(graph)
-    kernels = [node.op for node in fused.nodes.values() if isinstance(node.op, LoopOp)]
-    assert len(kernels) == 1 and not _carriers(fused)
+    (kernel,) = (node.op for node in fused.nodes.values() if isinstance(node.op, LoopOp))
+    (state,) = _recurrences(kernel.body)
+    assert state.axes[0].extent.as_static() == steps
 
     x = np.linspace(-2, 2, 8, dtype=np.float32)
     backend = NumpyBackend()

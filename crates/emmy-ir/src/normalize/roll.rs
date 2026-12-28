@@ -301,7 +301,8 @@ fn reach(
 }
 
 /// The state ahead of `sub`, where it is a step of a chain: the nearest subroutine of its parameters through which
-/// alone `sub` and what stands between the two reach anything older. With it, `sub` written as a link.
+/// alone `sub` and what stands between the two reach anything older. With it, `sub` written as a link. Whether the
+/// link reads cells that state has is not asked here.
 fn state_before(
     sub: &Arc<Subroutine>,
     found: &Called,
@@ -340,7 +341,7 @@ fn state_before(
             continue;
         }
         let written = super::plain::expand_calls_but(&sub.body, state).ok()?;
-        return reads_its_cells(sub, &written, state).then(|| (state.clone(), written));
+        return Some((state.clone(), written));
     }
     None
 }
@@ -363,6 +364,7 @@ fn longest(body: &Body) -> Option<Run> {
         }
     }
     let mut best: Option<(usize, Run)> = None;
+    let mut cells: HashMap<usize, bool> = HashMap::new();
     for start in &subs {
         // The links from `start` on, each the one link that stands on the one before it.
         let mut links: Vec<(Arc<Subroutine>, Body)> = Vec::new();
@@ -397,6 +399,21 @@ fn longest(body: &Body) -> Option<Run> {
                     break;
                 }
                 upto += 1;
+            }
+            // A link that reads a cell its state does not have is no link: the chain ends ahead of it, and one
+            // starts on it. Asked of the links whose texts are one step alone, since the range of an index is the
+            // costly question here.
+            let mut within = |at: usize| {
+                *cells.entry(key(&links[at].0)).or_insert_with(|| {
+                    let before = match at {
+                        0 => start,
+                        at => &links[at - 1].0,
+                    };
+                    reads_its_cells(&links[at].0, &links[at].1, before)
+                })
+            };
+            if upto - from >= 2 {
+                upto = (from..upto).find(|at| !within(*at)).unwrap_or(upto);
             }
             let count = upto - from;
             if count >= 2 && best.as_ref().is_none_or(|(held, _)| count > *held) {
