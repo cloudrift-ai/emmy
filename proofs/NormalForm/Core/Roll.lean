@@ -214,29 +214,29 @@ theorem together (load : Cell → V) (step : ι → Expr (Arg ι)) :
     funext x
     rw [run, ih]; exact inner k x
 
-/-- **The pick:** the smallest seed, then the most steps, and then the least code. Operands have no order and so no seed: there `seed` is 0
-for all. -/
-def pick {C : Type} (seed steps : C → ℕ) (code : C → List ℤ) (found : List C) : Option C :=
-  (sortBy (fun c => (seed c : ℤ) :: -(steps c : ℤ) :: code c) found).head?
+/-- **The pick:** the smallest seed, and then the most steps. Those that tie are a set, and the first in its one order is taken: by the
+fingerprint `mark`, and then by what is written. Operands have no order and so no seed: there `seed` is 0 for all. -/
+def pick {C : Type} (seed steps : C → ℕ) (mark : C → ℤ) (code : C → List ℤ) (found : List C) : Option C :=
+  (Repeats.ordered mark code (found.filter fun c => ∀ d ∈ found, seed c < seed d ∨ seed c = seed d ∧ steps d ≤ steps c)).head?
 /-- **It is a function of the chains that a table has,** in whatever order they are found. Any other one has a later seed, or the same seed
 and no more steps. So a chain that takes several steps at a time is not picked where the one of single steps is found from its seed. -/
-theorem pick_one {C : Type} {seed steps : C → ℕ} {code : C → List ℤ} {found found' : List C} (same : found.Perm found')
-    (apart : ∀ c ∈ found, ∀ d ∈ found, code c = code d → c = d) : pick seed steps code found = pick seed steps code found' ∧
-      ∀ c ∈ pick seed steps code found, ∀ d ∈ found, seed c < seed d ∨ seed c = seed d ∧ steps d ≤ steps c := by
-  refine ⟨congrArg List.head? ((Repeats.one_text).1 same fun c hc d hd e => apart c hc d hd (by simp_all)), fun c hc d hd => ?_⟩
-  have sorted := Terms.sortBy_sorted (fun c => (seed c : ℤ) :: -(steps c : ℤ) :: code c) found
-  obtain ⟨l, hl⟩ := List.head?_eq_some_iff.1 hc
-  have mem := (Terms.sortBy_perm (fun c => (seed c : ℤ) :: -(steps c : ℤ) :: code c) found).mem_iff.2 hd
-  rw [hl] at sorted mem
-  rcases List.mem_cons.1 mem with rfl | mem
-  · exact .inr ⟨rfl, le_rfl⟩
-  · have := (List.pairwise_cons.1 sorted).1 d mem
-    by_contra less
-    refine List.not_lt.2 this (List.cons_lt_cons_iff.2 ?_)
-    rcases lt_trichotomy (seed c) (seed d) with h | h | h
-    · exact absurd (.inl h) less
-    · exact .inr ⟨by rw [h], List.cons_lt_cons_iff.2 (.inl (by omega))⟩
-    · exact .inl (by omega)
+theorem pick_one {C : Type} {seed steps : C → ℕ} {mark : C → ℤ} {code : C → List ℤ} {found found' : List C} (same : found.Perm found')
+    (apart : ∀ c ∈ found, ∀ d ∈ found, mark c = mark d → code c = code d → c = d) :
+    pick seed steps mark code found = pick seed steps mark code found' ∧ ((pick seed steps mark code found).isNone → found = []) ∧
+      ∀ c ∈ pick seed steps mark code found, c ∈ found ∧ ∀ d ∈ found, seed c < seed d ∨ seed c = seed d ∧ steps d ≤ steps c := by
+  have mem {c} (h : c ∈ pick seed steps mark code found) := List.mem_filter.1 ((Terms.sortBy_perm _ _).mem_iff.1 (List.mem_of_head? h))
+  refine ⟨congrArg List.head? ((Repeats.one_text.1 (same.filter _) fun c hc d hd => apart c (List.mem_filter.1 hc).1 d (List.mem_filter.1 hd).1).trans ?_),
+    fun none_ => ?_, fun c hc => ⟨(mem hc).1, by simpa using (mem hc).2⟩⟩
+  · simp only [same.mem_iff]
+  · classical
+    by_contra some_
+    obtain ⟨c, hc, least⟩ := found.toFinset.exists_min_image (fun c => toLex (seed c, OrderDual.toDual (steps c))) (by simpa using some_)
+    have : c ∈ found.filter fun c => ∀ d ∈ found, seed c < seed d ∨ seed c = seed d ∧ steps d ≤ steps c := by
+      refine List.mem_filter.2 ⟨by simpa using hc, by simpa [Prod.Lex.toLex_le_toLex] using least⟩
+    simp only [pick, Option.isNone_iff_eq_none, List.head?_eq_none_iff] at none_
+    have := (Terms.sortBy_perm (fun c => mark c :: code c) _).mem_iff.2 this
+    unfold Repeats.ordered at none_
+    simp [none_] at this
 
 /-! ### A few steps -/
 

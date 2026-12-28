@@ -1489,7 +1489,7 @@ alike with each name as it is (`written_once`). For each thing that the writer r
 | It reads | A function of the table? |
 | --- | --- |
 | Which values repeat | Yes: the rule above |
-| The order of the names, and their buffers | Yes: the kinds in order, the shortest first. Not the order in which they are found |
+| The order of the names, and their buffers | Yes: a name stands on the first level behind all that it reads, and the names of one level are a set (`inLevels`). Not the order in which they are found |
 | The coordinates of a name | Yes: those that tell its values apart (`Partition`). A kind that they do not tell apart is refused |
 | How a value is spelled | Yes: from its operands after the laws. As a value was first met it is not: `a * 2` and `a + a` have one hash, and the walk refuses the two texts |
 | The loops of a nest | Yes, by the one reader. Two readers can differ |
@@ -1501,9 +1501,10 @@ alike with each name as it is (`written_once`). For each thing that the writer r
 | The names of the inputs | It depends on them. In `exp(A[i] * B[j])` the first load decides which coordinate is first. With `A` and `B` renamed the walk does not match the two bodies. So number the buffers first, see "The order of a set" |
 
 **The order of a set.** The statements of a level, sibling loops, and the operands of a sum, a product or a maximum are
-sets. They are written in the order of their fingerprints, under fixed constants of the hash. Members with different
-fingerprints then have one order (first part of `one_text`). What is left is a tie. **Under the labels of the key a tie is
-not always a symmetry, and a symmetry is not enough:**
+sets. They are written in the order of their fingerprints, under fixed constants of the hash (`ordered`). The names of
+one level are such a set, and so are chains that tie. Members with different fingerprints then have one order (first
+part of `one_text`). What is left is a tie. **Under the labels of the key a tie is not always a symmetry, and a symmetry
+is not enough:**
 
 - *No symmetry.* `A*B + B*C + C*A + D*E + E*F + F*G + G*D` is a triangle and a square. Each input is in two products, so
   all seven have one label, and all products have one fingerprint. No renaming that keeps the kernel takes `A*B` to
@@ -1515,12 +1516,13 @@ not always a symmetry, and a symmetry is not enough:**
   `Core/WalkExamples`. No constants help there.
 
 **So number the buffers first, and once for the whole kernel.** The key already looks for that numbering: the labels,
-then each buffer of a tie in turn, and the least fingerprint. Take the fingerprints of the members under the numbers that
-it found. Two buffers have two numbers then, so two members tie only by chance or by trips that do not run. Behind the
-fingerprint compare the members as they are written. Several numberings can be the least. They give one text, and a
-renamed kernel gives it too (second part of `one_text`). Nothing about collisions is assumed there, as long as the
-writing of the whole table stands behind its fingerprint in the same way. This also settles the coordinates of a name.
-The constants are part of the format: with other constants every body has another text.
+then each buffer of a tie in turn, and the least fingerprint. Take the fingerprints of the members under the numbers
+that it found. Two buffers have two numbers then, so two members tie only by chance or by trips that do not run. Behind
+the fingerprint compare the members as they are written. That two members with one fingerprint are one is not proved, so
+this second comparison stays. Several numberings can be the least. They give one text, and a renamed kernel gives it too
+(second part of `one_text`). Nothing about collisions is assumed there, as long as the writing of the whole table stands
+behind its fingerprint in the same way. This also settles the coordinates of a name. The constants are part of the
+format: with other constants every body has another text.
 
 **A check holds the writer, and no proof of its steps.** The fingerprint of the body is compared with that of the kernel
 as it came in, and where they differ the body is refused (`checked`). So the writer may guess, and a tie may be settled
@@ -1623,18 +1625,21 @@ inside another value. A part that two sums share has no name, as before.
 **A recurrence of the frontend** (`recur`) says `run`, a loop that carries a value, and the rolled body stores those
 values (first part of `together`).
 
-**One form: the smallest step.** Eight copies are one loop of eight, and not one of four over pairs. One step at a time and
-two at a time have one table (`together`), so a pick is needed (`pick_one`). For a chain it is the smallest seed, then the
-most steps, then the least code. It is a function of the candidates, in whatever order they are found.
+**One form: the most steps.** Eight copies are one loop of eight, and not one of four over pairs. One step at a time and
+two at a time have one table (`together`), so a pick is needed (`pick_one`). For a chain it is the smallest seed, and
+then the most steps. What ties there is a set, and the first in the order of the fingerprints is taken. The pick is a
+function of the candidates, in whatever order they are found.
 
 The two comparisons stand together so: any other chain has a later seed, or the same seed and no more steps. Taking `k`
 steps at a time from one seed gives fewer steps, so it is never picked where the chain of single steps is found. A chain of
 longer steps can win by its seed alone. `b a a a b a a a` is two steps `b a a a`, and the `a` roll inside the step.
 
 Copies without an order have no seed: operands, and statements that load no result of one another. There the seed is 0
-for all in `pick_one`, so it is the most copies, then the least code, where the start comes first. That is the owner's
-pick (see "Decisions").
+for all in `pick_one`, so it is the most copies, and then the fingerprint. That the most copies come first is the
+owner's pick (see "Decisions").
 
+- `a a b a a b` has two steps `a` from its first call, and two steps `a a b`. That is a tie, so the fingerprint decides
+  it, and the loops that are written follow from it. No shorter step or smaller stride is preferred.
 - `g (f g)^3` fits the steps `f g` and `g f` three times each. The smallest seed settles it.
 - Two calls of one function always have a stride. So `f` on `X[5]` and then on `X[0]` to `X[7]` gives a chain of two and one
   of seven. The most steps first would give the eight. This is the cost of the seed first.

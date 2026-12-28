@@ -48,11 +48,16 @@ def asWritten (rolled : Bool) : Node := .apply .sum 0 <| if rolled then
 /-- The copies among operands that load `A[i]` for the `i` of `l`: where they start, the stride, and how many. -/
 def walks (l : List ℤ) : List (ℤ × ℤ × ℕ) := l.flatMap fun a => (l.filter (a < ·)).map fun b =>
   (a, b - a, ((List.range (l.length + 1)).takeWhile fun k : ℕ => a + k * (b - a) ∈ l).length)
-def pickedOf (l : List ℤ) : Option (ℤ × ℤ × ℕ) := pick (fun _ => 0) (·.2.2) (fun r => [r.1, r.2.1]) (walks l)
+/-- The fingerprint of the copies: that of the sum of what they load. -/
+def markOf (r : ℤ × ℤ × ℕ) : ℤ := mix 700 (list (model.hash (((List.range r.2.2).map fun k : ℕ => Expr.leaf ⟨0, [r.1 + k * r.2.1]⟩).foldr .add (.lit 0))))
+def pickedOf (l : List ℤ) : Option (ℤ × ℤ × ℕ) := pick (fun _ => 0) (·.2.2) markOf (fun r => [r.1, r.2.1]) (walks l)
 -- **The smallest step:** one loop of eight, and not of four, in whatever order the operands stand.
 #guard pickedOf [3, 1, 0, 2, 7, 5, 6, 4] = some (0, 1, 8) ∧ (0, 2, 4) ∈ walks [0, 1, 2, 3, 4, 5, 6, 7]
--- **Two loops that overlap:** `A[0], A[1], A[2]`, or `A[0], A[2], A[4]`. Both have three copies from 0, and the smaller stride is taken.
-#guard pickedOf [0, 1, 2, 4] = some (0, 1, 3) ∧ (0, 2, 3) ∈ walks [0, 1, 2, 4]
+-- **Two loops that overlap:** `A[0], A[1], A[2]`, or `A[0], A[2], A[4]`. Both have three copies, so the fingerprint says which is taken. It
+-- is one of the two, in whatever order the operands stand. Where both have one fingerprint, what is written says it.
+#guard [(0, 1, 3), (0, 2, 3)].all (· ∈ walks [0, 1, 2, 4]) ∧ pickedOf [0, 1, 2, 4] ∈ [some (0, 1, 3), some (0, 2, 3)] ∧
+  pickedOf [4, 1, 0, 2] = pickedOf [0, 1, 2, 4]
+#guard [[0, 1, 2, 4], [4, 1, 0, 2]].all fun l => pick (fun _ => 0) (·.2.2) (fun _ => 0) (fun r => [r.1, r.2.1]) (walks l) = some (0, 1, 3)
 -- **The smallest start is not put first here.** Beside a copy at 0 the eight from 2 to 9 would be two loops over every second one.
 #guard pickedOf [0, 2, 3, 4, 5, 6, 7, 8, 9] = some (2, 1, 8) ∧ (0, 2, 5) ∈ walks [0, 2, 3, 4, 5, 6, 7, 8, 9]
 
@@ -123,10 +128,12 @@ def runs (w : List (Char × ℤ)) : List (ℕ × ℕ × ℕ) := (List.range w.le
   let trip (k : ℕ) := List.zipWith (fun (a b : Char × ℤ) => (a.1, a.2 + (k : ℤ) * (b.2 - a.2))) (block 0) (block 1)
   let n := ((List.range w.length).takeWhile fun k => block k = trip k ∧ (block k).length = p + 1).length
   if 2 ≤ n then some (i, p + 1, n) else none
+/-- The fingerprint of a chain: that of the calls in it, one after the other. -/
+def markIn (w : List (Char × ℤ)) (r : ℕ × ℕ × ℕ) : ℤ := mix 700 (((w.drop r.1).take (r.2.1 * r.2.2)).flatMap fun c => [(c.1.toNat : ℚ), (c.2 : ℚ)])
 /-- The whole chain rolled from the seed forward: the length of each step, and how many there are. A call alone is one step. -/
 def cut : ℕ → List (Char × ℤ) → List (ℕ × ℕ)
   | 0, _ => []
-  | fuel + 1, w => match pick (·.1) (·.2.2) (fun r => [r.1, r.2.1]) (runs w) with
+  | fuel + 1, w => match pick (·.1) (·.2.2) (markIn w) (fun r => [r.1, r.2.1]) (runs w) with
     | some (i, p, n) => List.replicate i (1, 1) ++ (p, n) :: cut fuel (w.drop (i + p * n))
     | none => List.replicate w.length (1, 1)
 def cutWord (w : String) : List (ℕ × ℕ) := cut w.length (w.toList.map (·, 0))
@@ -139,6 +146,8 @@ def cutLoads (l : List ℤ) : List (ℕ × ℕ) := cut l.length (l.map ('f', ·)
 #guard cutWord "bbbbbababa" = [(1, 5), (2, 2), (1, 1)]
 -- **A longer step can have the smaller seed.** Then the chain of single steps is inside it.
 #guard cutWord "baaabaaa" = [(4, 2)]
+-- **A tie:** from its first call `a a b a a b` has two steps `a`, and two steps `a a b`. The fingerprint says which, and not the shorter step.
+#guard [(0, 1, 2), (0, 3, 2)].all (· ∈ runs ("aabaab".toList.map (·, 0))) ∧ cutWord "aabaab" = [(3, 2)]
 -- **Two calls of one function always have a stride.** So a call ahead of eight takes the first of them with it.
 #guard cutLoads [0, 1, 2, 3, 4, 5, 6, 7] = [(1, 8)] ∧ cutLoads [5, 0, 1, 2, 3, 4, 5, 6, 7] = [(1, 2), (1, 7)]
 
