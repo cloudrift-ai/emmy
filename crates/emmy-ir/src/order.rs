@@ -500,44 +500,6 @@ pub fn topological_sort(body: &Body) -> Result<Body> {
     Ok(sorted)
 }
 
-/// `body` with each statement behind the ones of its scope that store what it loads, in every scope. A kernel stores
-/// each cell once, and a load of a buffer the kernel stores reads what the kernel stores there: which of the two the
-/// body was given first says nothing. The statements stand as they were given wherever that asks nothing, and a
-/// scope where two wait on each other stays as it is.
-pub fn stores_ahead_of_loads(body: &Body) -> Result<Body> {
-    let body = body.try_map_each(&mut |stmt| {
-        let nested = stmt.nested();
-        if nested.is_empty() {
-            return Ok(stmt.clone());
-        }
-        let bodies: Result<Vec<Body>> = nested.iter().map(stores_ahead_of_loads).collect();
-        Ok(Statement::rebuild_bodies(stmt, bodies?))
-    })?;
-    Ok(scope_in_store_order(&body).unwrap_or(body))
-}
-
-/// The statements of one scope, each behind the ones that define what it reads and behind the ones that store what it
-/// loads ([`stores_ahead_of_loads`]), as given wherever that asks nothing. `None` where two wait on each other.
-pub fn scope_in_store_order(body: &Body) -> Option<Body> {
-    body.topological_order(&store_order(body)).ok()
-}
-
-/// The statements each statement of a scope stands behind: the ones that define what it reads and the ones that store
-/// what it loads.
-fn store_order(body: &Body) -> Vec<HashSet<usize>> {
-    let touched: Vec<Body> = (body.stmts().iter())
-        .map(|stmt| Body::new(vec![stmt.clone()]))
-        .collect();
-    let mut incoming = ordering_constraints(body, false);
-    for (reader, waits) in incoming.iter_mut().enumerate() {
-        let loads = &touched[reader].buffers().0;
-        let stores = |held: &Body| held.buffers().1.iter().any(|name| loads.contains(name));
-        let ahead = (0..touched.len()).filter(|at| *at != reader && stores(&touched[*at]));
-        waits.extend(ahead);
-    }
-    incoming
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

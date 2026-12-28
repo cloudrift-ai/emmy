@@ -9,10 +9,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::dtype::DType;
 use crate::expr::{Expression, IndexForm, Lit, Num};
 use crate::field::{Axes, AxisRef, Exprs, Names, Visitor};
-use crate::hash::{WordMap, WordSet};
-use crate::numbering::{
-    Apart, Key, Number, Site, expression_key, spelled_key, subroutine_apart, subroutine_number,
-};
+use crate::hash::WordSet;
+use crate::numbering::{Key, Number, expression_key, subroutine_number};
 use crate::order::updates_ahead;
 use crate::statement::{Roles, Statement, StatementType};
 use crate::{Error, Name, Result, infallible, locked};
@@ -92,23 +90,11 @@ pub struct BodyData {
     axis_names: OnceLock<HashSet<Name>>,
     ssa_uses: OnceLock<HashSet<Name>>,
     defined: OnceLock<Vec<Name>>,
-    defining: OnceLock<WordMap<Name, Vec<usize>>>,
-    reads: OnceLock<Vec<OnceLock<Vec<Name>>>>,
     free: OnceLock<Vec<Name>>,
     buffers: OnceLock<(Vec<Name>, Vec<Name>)>,
     by_type: Mutex<HashMap<Vec<StatementType>, Vec<StmtRef>>>,
     exact: OnceLock<u64>,
-    normalized: OnceLock<Normalized>,
     sorted: OnceLock<()>,
-    apart: OnceLock<Apart>,
-}
-
-/// What a body knows of its normal form once it was taken: that it is its own, or which body it is. Never the body's
-/// own `Arc`, which would keep it alive forever.
-#[derive(Clone)]
-enum Normalized {
-    Itself,
-    Other(Body),
 }
 
 /// A body as a memo key: equal to another when the statements are equal and so is everything body equality leaves
@@ -245,15 +231,11 @@ impl Body {
             axis_names: OnceLock::new(),
             ssa_uses: OnceLock::new(),
             defined: OnceLock::new(),
-            defining: OnceLock::new(),
-            reads: OnceLock::new(),
             free: OnceLock::new(),
             buffers: OnceLock::new(),
             by_type: Mutex::new(HashMap::new()),
             exact: OnceLock::new(),
-            normalized: OnceLock::new(),
             sorted: OnceLock::new(),
-            apart: OnceLock::new(),
         }))
     }
 
@@ -301,12 +283,6 @@ impl Body {
         Ok(out)
     }
 
-    /// The body with its integers apart, its buffers by their names, taken once: what [`crate::numbering::same`]
-    /// compares two bodies by. The places of its integers are nodes of this body, and live as long as it does.
-    pub fn apart(&self) -> &Apart {
-        self.0.apart.get_or_init(|| Apart::of(self, &spelled_key))
-    }
-
     /// What the memo key compares beyond equality, collected from the whole subtree.
     fn exact_material(&self) -> Material {
         let mut material = Material::default();
@@ -324,32 +300,6 @@ impl Body {
             self.exact_material().hash(&mut hasher);
             hasher.finish()
         })
-    }
-
-    /// The normal form this body already knows: itself, or the body normalization gave it.
-    pub(crate) fn normal_form(&self) -> Option<Body> {
-        self.0.normalized.get().map(|normal| match normal {
-            Normalized::Itself => self.clone(),
-            Normalized::Other(normal) => normal.clone(),
-        })
-    }
-
-    /// Remember `normal` as this body's normal form, and `normal` as its own.
-    pub(crate) fn remember_normal_form(&self, normal: &Body) {
-        normal.mark_normal();
-        if !normal.ptr_eq(self) {
-            let _ = self.0.normalized.set(Normalized::Other(normal.clone()));
-        }
-    }
-
-    /// Whether this body is known to be its own normal form.
-    pub(crate) fn is_normal(&self) -> bool {
-        matches!(self.0.normalized.get(), Some(Normalized::Itself))
-    }
-
-    /// Record that this body is its own normal form.
-    pub(crate) fn mark_normal(&self) {
-        let _ = self.0.normalized.set(Normalized::Itself);
     }
 
     /// Whether every scope of this body is known to be in dependency order, so the stable dependency sort
@@ -443,13 +393,6 @@ impl Body {
         let mut out = Vec::new();
         self.walk(&mut |here| out.push(here.stmt().clone()));
         out
-    }
-
-    /// How many statements the body holds, nested ones included: the weight a memo gives it.
-    pub fn statement_count(&self) -> usize {
-        let mut count = 0;
-        self.walk(&mut |_| count += 1);
-        count
     }
 
     /// `f` applied to each statement; this body itself when every statement comes back as it was.
@@ -689,20 +632,6 @@ impl Body {
             .get_or_init(|| unique(self.stmts().iter().flat_map(|stmt| exposed_defines(stmt))))
     }
 
-    /// The places of the statements of this scope that define `name`, at any depth of each, in order.
-    pub(crate) fn defining(&self, name: &Name) -> &[usize] {
-        let defining = self.0.defining.get_or_init(|| {
-            let mut places: WordMap<Name, Vec<usize>> = WordMap::default();
-            for (place, stmt) in self.stmts().iter().enumerate() {
-                for name in exposed_defines(stmt) {
-                    places.entry(name).or_default().push(place);
-                }
-            }
-            places
-        });
-        defining.get(name).map_or(&[], Vec::as_slice)
-    }
-
     /// Every name this body reads from the scope around it — SSA reads and index coordinates — less what it defines
     /// or binds, each once, in first-read order. A name the body defines anywhere is not free, wherever it is read.
     pub fn free(&self) -> &[Name] {
@@ -750,37 +679,6 @@ impl Body {
     /// writes.
     pub fn cone(&self, roots: &[Name]) -> Result<Body> {
         self.cut(&mut roots.iter().copied().collect(), &mut Vec::new(), false)
-    }
-
-    /// [`Body::cone`] of the statements ahead of the place `end`. What the scope says of its statements is read once
-    /// for every value of it: the others are left out before the cone is cut.
-    pub(crate) fn cone_ahead(&self, end: usize, roots: &[Name]) -> Result<Body> {
-        let reads =
-            (self.0.reads).get_or_init(|| self.stmts().iter().map(|_| OnceLock::new()).collect());
-        let (mut open, mut asked) = (roots.to_vec(), WordSet::default());
-        let mut places: Vec<usize> = Vec::new();
-        while let Some(name) = open.pop() {
-            if !asked.insert(name) {
-                continue;
-            }
-            for &place in self
-                .defining(&name)
-                .iter()
-                .take_while(|place| **place < end)
-            {
-                let stmt = &self.stmts()[place];
-                open.extend(reads[place].get_or_init(|| {
-                    let ahead = Some(stmt).filter(|stmt| !stmt.nested().is_empty());
-                    let ahead = ahead.into_iter().flat_map(|stmt| updates_ahead(stmt));
-                    free_names(stmt).into_iter().chain(ahead).collect()
-                }));
-                places.push(place);
-            }
-        }
-        places.sort_unstable();
-        places.dedup();
-        let stmts = places.into_iter().map(|place| self.stmts()[place].clone());
-        Body::new(stmts.collect()).cone(roots)
     }
 
     /// [`Body::pruned`] to what `needed` holds, which gains what the kept statements read; `stores` says a statement
@@ -1250,13 +1148,10 @@ pub struct Subroutine {
     /// step. Its body holds a `Recur`, or calls a value of a step with no recurrence named. The recurrence is the
     /// one its call names (`Call::recur`), or the one whose step holds the call.
     pub open: Option<usize>,
-    /// The digest of its content where this is the canonical form of it, what a normal form calls: its definition
-    /// with the buffers as placeholders.
+    /// What tells its content where this is the canonical form of it, what a normal form calls.
     pub canonical: Option<Arc<str>>,
     /// What the subroutine is, whatever its buffers are called ([`Subroutine::number`]).
     pub(crate) number: OnceLock<Number>,
-    /// What the subroutine is once its integers are left out, and those integers ([`Subroutine::apart`]).
-    pub(crate) apart: OnceLock<(Number, Vec<Site>)>,
 }
 
 impl std::fmt::Debug for Subroutine {
@@ -1272,29 +1167,6 @@ impl Subroutine {
         body: Body,
         result: Name,
         seed: Option<Seed>,
-    ) -> Result<Arc<Subroutine>> {
-        Subroutine::formed(name, axes, body, result, seed, None)
-    }
-
-    /// A subroutine normalization formed: named by its content, its body in normal form.
-    pub(crate) fn canonical(
-        name: Name,
-        axes: Axes,
-        body: Body,
-        result: Name,
-        seed: Option<Seed>,
-        content: Arc<str>,
-    ) -> Result<Arc<Subroutine>> {
-        Subroutine::formed(name, axes, body, result, seed, Some(content))
-    }
-
-    fn formed(
-        name: Name,
-        axes: Axes,
-        body: Body,
-        result: Name,
-        seed: Option<Seed>,
-        canonical: Option<Arc<str>>,
     ) -> Result<Arc<Subroutine>> {
         if body.stmts().iter().any(|stmt| stmt.has_side_effects()) {
             return Err(Error::Value("a fusion subroutine must be read-only".into()));
@@ -1363,18 +1235,9 @@ impl Subroutine {
             seed,
             buffers,
             open,
-            canonical,
+            canonical: None,
             number: OnceLock::new(),
-            apart: OnceLock::new(),
         }))
-    }
-
-    /// The cell its parameters name, as the arguments of a call of it.
-    pub fn its_cell(&self) -> Exprs {
-        self.axes
-            .iter()
-            .map(|axis| Expression::var(axis.name.as_ref()))
-            .collect()
     }
 
     /// This subroutine over `axes` with `body` and `seed` its own: itself where they are what it holds.
@@ -1435,13 +1298,6 @@ impl Subroutine {
         self.number.get_or_init(number).clone()
     }
 
-    /// What this computes once its integers are left out, and those integers, its own and those of what it calls:
-    /// what a call of it is numbered by where a body is read with its integers apart, so that two bodies that call
-    /// one computation at two places are one block at two places.
-    pub(crate) fn apart(&self) -> &(Number, Vec<Site>) {
-        self.apart.get_or_init(|| subroutine_apart(self))
-    }
-
     pub fn params(&self) -> Vec<Name> {
         self.axes.iter().map(|axis| axis.name).collect()
     }
@@ -1477,8 +1333,6 @@ impl Subroutine {
                 true => self.number.clone(),
                 false => OnceLock::new(),
             },
-            // The integers are told by where they are written, and this body is another object.
-            apart: OnceLock::new(),
         });
         if renamed.canonical.is_some() {
             crate::normalize::subroutines::interned(renamed)

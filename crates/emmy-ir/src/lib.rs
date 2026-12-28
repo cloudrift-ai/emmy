@@ -39,6 +39,9 @@ pub enum Error {
     /// A question about a kernel that its reader cannot answer, named: neither a yes nor a no. The Python side raises
     /// `NotTold`.
     NotTold(String),
+    /// What the caller asked for is gone and its replacement is not written: the text says what it was
+    /// ([`not_built`]). The Python side raises `NotBuilt`.
+    NotBuilt(String),
 }
 
 impl std::fmt::Display for Error {
@@ -48,7 +51,8 @@ impl std::fmt::Display for Error {
             | Error::Type(m)
             | Error::NotImplemented(m)
             | Error::Recursion(m)
-            | Error::NotTold(m) => f.write_str(m),
+            | Error::NotTold(m)
+            | Error::NotBuilt(m) => f.write_str(m),
             Error::Key(m) => write!(f, "{m:?}"),
             Error::ZeroDivision => f.write_str("integer division or modulo by zero"),
         }
@@ -65,6 +69,11 @@ pub fn infallible<T>(result: std::result::Result<T, std::convert::Infallible>) -
         Ok(value) => value,
         Err(never) => match never {},
     }
+}
+
+/// The answer of an entry point whose code is gone and whose replacement is not written: `what` it was.
+pub(crate) fn not_built<T>(what: &str) -> Result<T> {
+    Err(Error::NotBuilt(format!("not built: {what}")))
 }
 
 pub fn value_error(message: impl Into<String>) -> Error {

@@ -288,7 +288,7 @@ fn a_kernel_is_one_whatever_its_names_and_its_order() {
     let work = || {
         while let Some((name, given, spellings)) = given.get(next.fetch_add(1, Ordering::Relaxed)) {
             // Bound once each and ahead of what reads it, a name says which value a statement waits on.
-            let first = distinct_names(&topological_sort(&body(given)).unwrap());
+            let first = distinct_names(&topological_sort(&body(given)).unwrap()).unwrap();
             let normal = |given: &Body| normalize_body(given).map(|form| text(&form)).ok();
             let form = normal(&first);
             let keys = form.as_ref().map(|_| identities(&first));

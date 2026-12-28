@@ -1,263 +1,27 @@
-//! The canonical order: sequential names, a dependency-valid statement order with commutative operand order from the
-//! value numbering, and integer expressions canonicalized by lexical binding order.
+//! The order of a pure fragment's statements, the one spelling of a value under names as they stand, and the affine
+//! form of a sum. What ordered and named a whole kernel, so that its form could be hashed, is gone.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::definitions::fresh;
-use super::simplify::sides_turned;
-use super::{refilled, with_bodies};
-use crate::body::{Body, free_names, unique};
+use super::with_bodies;
+use crate::body::Body;
 use crate::dtype::DType;
 use crate::elementwise::{AffineRole, Operation};
-use crate::expr::{
-    Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, LitType, true_quotient,
-};
+use crate::expr::{Expr, ExprClass, Expression, LitType, true_quotient};
 use crate::field::Rewriter;
-use crate::numbering::{Chains, Key, Numbering, role_key, roles, spelled_key, value_numbers};
+use crate::numbering::{Key, Numbering, spelled_key, value_numbers};
 use crate::order::ordering_constraints_within;
 use crate::statement::*;
 use crate::types::{computes, type_under, value_types};
-use crate::{Name, Result};
-
-// --- sequential names -----------------------------------------------------------------------------------
-
-fn ssa_prefix(stmt: &Statement) -> &'static str {
-    match stmt {
-        Statement::Load(_) => "in",
-        Statement::Accum(_) | Statement::Init(_) => "acc",
-        _ => "v",
-    }
-}
-
-struct Counters {
-    counts: HashMap<Name, usize>,
-    reserved: HashSet<Name>,
-    /// The spellings taken so far where binders keep their names ([`distinct_names`]); `None` names sequentially.
-    kept: Option<HashSet<Name>>,
-}
-
-impl Counters {
-    /// The name of a new binder spelled `old`: the next sequential name under `prefix`, or, where binders keep their
-    /// names, `old` itself for the first binder of the spelling and `old_1`, `old_2`, … for the later ones.
-    fn fresh(&mut self, old: &Name, prefix: &'static str) -> Name {
-        let Some(taken) = &mut self.kept else {
-            loop {
-                let count = self.counts.entry(Name::from(prefix)).or_insert(0);
-                let name: Name = format!("{prefix}{count}").into();
-                *count += 1;
-                if !self.reserved.contains(&name) {
-                    return name;
-                }
-            }
-        };
-        if !self.reserved.contains(old) && taken.insert(*old) {
-            return *old;
-        }
-        loop {
-            let count = self.counts.entry(*old).or_insert(0);
-            *count += 1;
-            let name: Name = format!("{old}_{count}").into();
-            if !self.reserved.contains(&name) && taken.insert(name) {
-                return name;
-            }
-        }
-    }
-
-    /// The name of an axis a statement binds: sequential, or, where binders keep their names, its own unless a
-    /// statement around it or a value in scope holds the spelling. Sibling loops over one axis keep the one name.
-    fn fresh_axis(&mut self, old: &Name, shadows: bool) -> Name {
-        match &mut self.kept {
-            Some(taken) if !shadows && !self.reserved.contains(old) => {
-                taken.insert(*old);
-                *old
-            }
-            _ => self.fresh(old, "a"),
-        }
-    }
-}
-
-/// Mutable state for one lexical scope of sequential renaming.
-struct SequentialScope {
-    ssa: HashMap<Name, Name>,
-    sources: HashMap<Name, Name>,
-    inherited_axes: HashMap<Name, Name>,
-    owned: HashSet<Name>,
-    fixed: HashSet<Name>,
-}
-
-impl SequentialScope {
-    fn allocate(&mut self, counters: &mut Counters, old: &Name, prefix: &'static str) {
-        if self.owned.contains(old) || self.fixed.contains(old) {
-            return;
-        }
-        self.ssa.insert(*old, counters.fresh(old, prefix));
-        self.owned.insert(*old);
-    }
-
-    /// Every name in scope to its sequential name: the values, the window parents and the axes.
-    fn names(&self, axes: &HashMap<Name, Name>) -> HashMap<Name, Name> {
-        let mut names = self.ssa.clone();
-        names.extend(self.sources.iter().map(|(k, v)| (*k, *v)));
-        names.extend(axes.iter().map(|(k, v)| (*k, *v)));
-        names
-    }
-
-    /// Rename one next statement and advance this scope's allocation state.
-    fn step(&mut self, counters: &mut Counters, stmt: &Arc<Statement>) -> Arc<Statement> {
-        let children = stmt.nested();
-        // A scalar accumulator is declared beside its own reduce loop, not beside every ancestor loop.
-        let mut exported: Vec<Name> = Vec::new();
-        for child in &children {
-            let scalar = child.escaping_states();
-            for here in child.of_types(&[StatementType::Accum]) {
-                if let Statement::Accum(a) = &**here.stmt()
-                    && scalar.contains(&a.name)
-                {
-                    exported.push(a.name);
-                }
-            }
-        }
-        let exported = unique(exported);
-        if children.is_empty() {
-            // The reads take the names in scope before the statement, the definitions the names after it: a second
-            // binding of a name this scope owns (motion can put two lexical bindings in one scope) is a value of its
-            // own, and a first binding that reads an outer name of its spelling reads the outer value. One rename reads
-            // the role of each name, so a definition spelled like another's sequential name is no clash.
-            let defines = stmt.defines();
-            let ahead: Vec<Option<Name>> = (defines.iter())
-                .map(|name| self.ssa.get(name).copied())
-                .collect();
-            let mut defined: HashMap<Name, Name> = HashMap::new();
-            let updates = stmt.updates();
-            for name in defines.iter().copied() {
-                // Storage updated in place keeps the name it has in scope: its field reads and defines it. Where
-                // binders keep their names, so does storage no statement in scope declares (one element of a
-                // fragment family a loop indexes): an update binds nothing.
-                if updates.contains(&name)
-                    && (self.ssa.contains_key(&name) || counters.kept.is_some())
-                {
-                    continue;
-                }
-                if stmt.is_pure() && self.owned.contains(&name) {
-                    self.ssa
-                        .insert(name, counters.fresh(&name, ssa_prefix(stmt)));
-                } else {
-                    self.allocate(counters, &name, ssa_prefix(stmt));
-                }
-                if let Some(new) = self.ssa.get(&name) {
-                    defined.insert(name, *new);
-                }
-            }
-            let renamed = Statement::rename_roles(stmt, &|roles, name| {
-                let definition = if roles.contains_any(DEFINES) {
-                    defined.get(&name).copied()
-                } else {
-                    None
-                };
-                definition
-                    .or_else(|| self.inherited_axes.get(&name).copied())
-                    .or_else(|| self.sources.get(&name).copied())
-                    .or_else(|| match defines.iter().position(|own| *own == name) {
-                        Some(at) => ahead[at],
-                        None => self.ssa.get(&name).copied(),
-                    })
-            });
-            return renamed;
-        }
-        for name in &exported {
-            self.allocate(counters, name, "acc");
-        }
-        let mut axes = self.inherited_axes.clone();
-        for old in stmt.binds_axes() {
-            let shadows = axes.contains_key(&old) || self.ssa.values().any(|name| *name == old);
-            axes.insert(old, counters.fresh_axis(&old, shadows));
-        }
-        for axis in stmt.bound_axes() {
-            for source in axis.sources() {
-                self.sources
-                    .entry(source.name)
-                    .or_insert_with(|| counters.fresh(&source.name, "p"));
-            }
-        }
-        let names = self.names(&axes);
-        let shell = with_bodies(stmt, children.iter().map(|_| Body::empty()).collect());
-        let renamed = Statement::rename(&shell, &names);
-        let mut renamed_children = Vec::new();
-        for child in &children {
-            let mut scope = SequentialScope {
-                ssa: self.ssa.clone(),
-                sources: self.sources.clone(),
-                inherited_axes: axes.clone(),
-                owned: HashSet::new(),
-                fixed: exported.iter().cloned().collect(),
-            };
-            let members: Vec<Arc<Statement>> = child
-                .stmts()
-                .iter()
-                .map(|member| scope.step(counters, member))
-                .collect();
-            self.sources.extend(scope.sources);
-            renamed_children.push(child.rebuilt(members));
-        }
-        refilled(stmt, &renamed, renamed_children)
-    }
-}
-
-/// Canonicalize names in a fused body: axes to `a0, a1, …`, window parents to `p0, …`, loads to `in0, …`,
-/// accumulators to `acc0, …`, every other definition to `v0, …`, in definition order. Each nested body is a lexical
-/// scope, while its assigned names remain globally unique.
-pub fn rename_ssa_sequential(body: &Body) -> Body {
-    renamed(body, None)
-}
-
-/// `body` with every binding under a name of its own, the names as they stand wherever they already are: the first
-/// binder of a spelling keeps it and a later one takes it with a number. Motion needs it (two lexical bindings of one
-/// name can land in one scope) and it is all the naming a body no identity reads takes.
-pub fn distinct_names(body: &Body) -> Body {
-    renamed(body, Some(HashSet::new()))
-}
-
-fn renamed(body: &Body, kept: Option<HashSet<Name>>) -> Body {
-    let mut reserved: HashSet<Name> = HashSet::new();
-    for stmt in body.stmts() {
-        reserved.extend(free_names(stmt));
-    }
-    for name in body.definitions().keys() {
-        reserved.remove(name);
-    }
-    let mut counters = Counters {
-        counts: HashMap::new(),
-        reserved,
-        kept,
-    };
-    let mut scope = SequentialScope {
-        ssa: HashMap::new(),
-        sources: HashMap::new(),
-        inherited_axes: HashMap::new(),
-        owned: HashSet::new(),
-        fixed: HashSet::new(),
-    };
-    body.rebuilt(
-        body.stmts()
-            .iter()
-            .map(|stmt| scope.step(&mut counters, stmt))
-            .collect(),
-    )
-}
+use crate::{Name, Result, not_built};
 
 // --- the canonical order --------------------------------------------------------------------------------
 
 /// `body` with every scope's members in the canonical order: dependency-valid, then by the sibling's category and by
 /// what it gives under each of `numberings` in turn. `outer` are the names the scope around the body
-/// binds, and `types` the kernel's value types, under which updates of one accumulator may commute
-/// (`ordering_constraints_within`).
-fn ordered(
-    body: &Body,
-    numberings: &[Numbering],
-    outer: &HashSet<Name>,
-    types: Option<&HashMap<Name, DType>>,
-) -> Result<Body> {
+/// binds.
+fn ordered(body: &Body, numberings: &[Numbering], outer: &HashSet<Name>) -> Result<Body> {
     let rebuilt = body.try_map_each(&mut |stmt| {
         let nested = stmt.nested();
         if nested.is_empty() {
@@ -265,7 +29,7 @@ fn ordered(
         }
         let bodies: Result<Vec<Body>> = nested
             .iter()
-            .map(|child| ordered(child, numberings, &HashSet::new(), types))
+            .map(|child| ordered(child, numberings, &HashSet::new()))
             .collect();
         Ok(with_bodies(stmt, bodies?))
     })?;
@@ -282,7 +46,7 @@ fn ordered(
             [category].into_iter().chain(trees).collect()
         })
         .collect();
-    let incoming = ordering_constraints_within(&rebuilt, true, outer, types);
+    let incoming = ordering_constraints_within(&rebuilt, true, outer, None);
     let order =
         rebuilt.topological_permutation(&incoming, Some(&|index| priorities[index].clone()))?;
     Ok(rebuilt.rebuilt(
@@ -302,44 +66,15 @@ pub fn fragment_order(body: &Body, outer: &HashSet<Name>) -> Result<Body> {
     if body.len() < 2 {
         return Ok(body.clone());
     }
-    let unnamed = value_numbers(body, &|_| Key::None, Chains::Flat);
-    let named = value_numbers(body, &spelled_key, Chains::Flat);
-    ordered(body, &[unnamed, named], outer, None)
-}
-
-pub(super) fn canonical_order(body: &Body) -> Result<Body> {
-    let role = roles(body, None);
-    let by_role = role_key(&role);
-    let mut numberings = vec![value_numbers(body, &by_role, Chains::Flat)];
-    // What tells two statements apart by the buffers alone, where those fill one role, is how the buffers are called.
-    if role.values().collect::<HashSet<_>>().len() < role.len() {
-        numberings.push(value_numbers(body, &spelled_key, Chains::Flat));
-    }
-    let types = value_types(body);
-    let placed = ordered(body, &numberings, &HashSet::new(), Some(&types))?;
-    let result = rename_ssa_sequential(&placed);
-    let defined = result.definitions();
-    let operand = |name: &Name| match defined.contains_key(name) {
-        true => Key::tuple([Key::Int(0)]),
-        false => unranked(),
-    };
-    let canonical = canonical_under(&result, &[], &|name, _| operand(name), true);
-    canonical.mark_sorted();
-    Ok(canonical)
+    let unnamed = value_numbers(body, &|_| Key::None);
+    let named = value_numbers(body, &spelled_key);
+    ordered(body, &[unnamed, named], outer)
 }
 
 /// Every expression of `stmt` in canonical form, each in the coefficient domain its field's class declares
-/// (`Index`: integer coefficients, exact over coordinates; `Value`: float), its operands ranked by `rank`, and its
-/// conditions over the coordinates `coordinate` knows, where it is given.
-fn canonical_fields(
-    stmt: &Arc<Statement>,
-    rank: &dyn Fn(&Name) -> Key,
-    coordinate: Option<Coordinate>,
-    types: &HashMap<Name, DType>,
-) -> Arc<Statement> {
+/// (`Index`: integer coefficients, exact over coordinates; `Value`: float), its operands ranked by their names.
+fn canonical_fields(stmt: &Arc<Statement>, types: &HashMap<Name, DType>) -> Arc<Statement> {
     struct Canonical<'a> {
-        rank: &'a dyn Fn(&Name) -> Key,
-        coordinate: Option<Coordinate<'a>>,
         types: &'a HashMap<Name, DType>,
         said: Option<DType>,
     }
@@ -347,14 +82,7 @@ fn canonical_fields(
         fn expression(&mut self, roles: Roles, expression: &Expression) -> Expression {
             let class = class_of(roles).unwrap_or(ExprClass::Value);
             let said = self.said.filter(|_| class == ExprClass::Value);
-            value_canonical(
-                expression,
-                self.rank,
-                class,
-                self.coordinate,
-                Some(self.types),
-                said,
-            )
+            value_canonical(expression, class, self.types, said)
         }
     }
     // An assignment that says its type may compute its outermost operation at it ([`computes`]).
@@ -362,19 +90,7 @@ fn canonical_fields(
         Statement::Assign(assign) => computes(assign, types),
         _ => None,
     };
-    let mut new = stmt.rewrite_fields(&mut Canonical {
-        rank,
-        coordinate,
-        types,
-        said,
-    });
-    if let Statement::Select(select) = &new
-        && let [one, other] = &select.branches[..]
-        && other.select.is_truthy()
-        && let Some(end) = turned(&one.select, ExprClass::Value, coordinate)
-    {
-        new = Statement::Select(sides_turned(select.name, [one, other], end));
-    }
+    let new = stmt.rewrite_fields(&mut Canonical { types, said });
     if new.same(stmt) {
         stmt.clone()
     } else {
@@ -382,75 +98,39 @@ fn canonical_fields(
     }
 }
 
-/// Where an axis is bound, counted from the outermost, for a name that is one: the integer coordinates a condition
-/// is read over.
-type Coordinate<'a> = &'a dyn Fn(Name) -> Option<usize>;
-
 /// The test that holds where `test` fails, where `test` is the start of a range of an integer: a choice of two reads
 /// the end of a range, never the start of the rest, so `3 <= i ? b : a` is `i < 3 ? a : b`. A test of two floats has no
-/// such complement.
-fn turned(
-    test: &Expression,
-    class: ExprClass,
-    coordinate: Option<Coordinate>,
-) -> Option<Expression> {
+/// such complement, so only an index is read so.
+fn turned(test: &Expression, class: ExprClass) -> Option<Expression> {
     let (Operation::LessEqual, [start, i]) = test.operation()? else {
         return None;
     };
-    let integer = |side: &Expression| match coordinate {
-        Some(coordinate) => integer_depth(side, coordinate).is_some(),
-        None => class == ExprClass::Index,
-    };
-    (integer(start) && integer(i))
+    (class == ExprClass::Index)
         .then(|| Expression::apply(Operation::Less, vec![i.clone(), start.clone()]))
-}
-
-/// Whether `e` compares two integers of coordinates, or is a quotient of two that reads one: it is an index's wherever
-/// it stands, and stays one where its coordinates leave it. `(j + 3 - j) / 2` is 1.
-fn integers(e: &Expression, coordinate: Option<Coordinate>) -> bool {
-    let (Some((op, args)), Some(coordinate)) = (e.operation(), coordinate) else {
-        return false;
-    };
-    (op.is_comparison() || (op == Operation::Divide && !e.free_vars().is_empty()))
-        && (args.iter()).all(|arg| integer_depth(arg, coordinate).is_some())
 }
 
 /// A value's canonical form: comparisons as `<` and `<=`, a commutative node's operands by rank, every sum in
 /// affine form — its terms `coefficient * operand` collected through additions, subtractions, negations and literal
 /// factors or divisors, like terms merged, zero terms dropped, the terms by the rank of their operands and the
-/// literal offset last — and, where the coordinates are given, every condition as its integer polyhedron spells it
-/// ([`condition_canonical`]). The reassociation of a sum is the exactness every reduce schedule already takes; a
+/// literal offset last. The reassociation of a sum is the exactness every reduce schedule already takes; a
 /// literal divisor becomes its reciprocal only where that is exact, since a division's rounding is the division
 /// knob's.
-pub(crate) fn value_canonical(
+fn value_canonical(
     e: &Expression,
-    rank: &dyn Fn(&Name) -> Key,
     class: ExprClass,
-    coordinate: Option<Coordinate>,
-    types: Option<&HashMap<Name, DType>>,
+    types: &HashMap<Name, DType>,
     said: Option<DType>,
 ) -> Expression {
-    let class = if integers(e, coordinate) {
-        ExprClass::Index
-    } else {
-        class
-    };
-    let e =
-        e.map_children(&mut |child| value_canonical(child, rank, class, coordinate, types, None));
+    let rank = &|name: &Name| Key::Str(*name);
+    let e = e.map_children(&mut |child| value_canonical(child, class, types, None));
     if let Expr::Ternary(test, if_true, if_false) = &*e
-        && let Some(end) = turned(test, class, coordinate)
+        && let Some(end) = turned(test, class)
     {
         return Expression::new(Expr::Ternary(end, if_false.clone(), if_true.clone()));
     }
     let Some((op, args)) = e.operation() else {
         return e;
     };
-    if let Some(coordinate) = coordinate
-        && (op == Operation::LogicalAnd || op.is_comparison())
-        && let Some(condition) = condition_canonical(&e, rank, coordinate)
-    {
-        return condition;
-    }
     // A quotient of two integer literals that does not divide exactly is the class's to fold, ahead of the affine
     // form that would carry it as a term: an index floors it, a value computes it as the float the promotion makes
     // it (`(x - x + 3) / 2` over f32 is `1.5`).
@@ -467,7 +147,7 @@ pub(crate) fn value_canonical(
     if affine_node(op, args, class) {
         let form = affine_terms(&e, class);
         // A sum of a type the body does not say is spelled as one whose types are not known.
-        let typed = types.filter(|_| class == ExprClass::Value);
+        let typed = Some(types).filter(|_| class == ExprClass::Value);
         return match typed.and_then(|types| Some((types, said.or_else(|| type_under(&e, types))?)))
         {
             Some((types, sum)) => {
@@ -510,230 +190,6 @@ pub(crate) fn value_canonical(
         return Expression::apply(op, vec![left, right]);
     }
     e
-}
-
-/// A condition's canonical form, which is to a conjunction what [`affine_sum`] is to a sum. The comparisons of
-/// integer coordinates it joins with `&&` are collected into its integer polyhedron a constraint at a time, so two
-/// bounds on one sum are the tighter, two that meet are the equality they are, and two that leave no point are
-/// `0`. It is spelled back with each constraint once, in one spelling ([`constraint_spelled`]): the equalities
-/// ahead of the bounds, each group by the coordinates it names from the outermost, a start ahead of an end. The
-/// tests that are no constraint on coordinates follow, each once, by rank. `None` for one test alone that is no
-/// constraint.
-fn condition_canonical(
-    e: &Expression,
-    rank: &dyn Fn(&Name) -> Key,
-    coordinate: Coordinate,
-) -> Option<Expression> {
-    // An integer a test compares that is no sum of coordinates (a clamp, a quotient of a coordinate) stands in its
-    // constraint as a coordinate does, so a test has one spelling whether it compares a coordinate or what a
-    // subroutine's parameter stands for: `clamp + 1 < 4` is `clamp < 3`, as `p + 1 < 4` is `p < 3`.
-    let mut compared: Vec<(Expression, usize)> = Vec::new();
-    compared_integers(e, coordinate, &mut compared);
-    compared.sort_by_cached_key(|(integer, _)| ranked(integer, rank));
-    let stands = stand_ins(compared, e.free_vars());
-    // Where each name of a constraint is bound: a compared integer inside the innermost coordinate it reads.
-    let bound = |name: Name| {
-        coordinate(name).map(|depth| 2 * depth).or_else(|| {
-            let held = stands.iter().find(|(stand, _, _)| *stand == name);
-            held.map(|(_, _, depth)| 2 * depth + 1)
-        })
-    };
-    let named = with_stand_ins(e, &stands);
-    let (held, mut rest) = IntegerPolyhedron::of(&named, &|name| bound(name).is_some());
-    if held.is_empty() {
-        return Some(Expression::int(0));
-    }
-    let joined = matches!(e.operation(), Some((Operation::LogicalAnd, _)));
-    if held.constraints().is_empty() && !joined {
-        return None;
-    }
-    let mut constraints: Vec<_> = held
-        .constraints()
-        .iter()
-        .map(|constraint| constraint_spelled(constraint, rank, &bound))
-        .collect();
-    constraints.sort_by(|(a, _), (b, _)| a.cmp(b));
-    rest.sort_by_cached_key(|test| ranked(test, rank));
-    let back = stood_for(&stands);
-    constraints
-        .into_iter()
-        .map(|(_, spelled)| spelled)
-        .chain(rest)
-        .reduce(|held, next| Expression::apply(Operation::LogicalAnd, vec![held, next]))
-        .map(|spelled| spelled.substitute(&back))
-}
-
-/// The integers of coordinates the comparisons of the condition `e` compare that are no sum of coordinates, each
-/// once, with how deep the innermost coordinate it reads is bound: they join `out`.
-fn compared_integers(e: &Expression, coordinate: Coordinate, out: &mut Vec<(Expression, usize)>) {
-    for conjunct in e.chain(Operation::LogicalAnd) {
-        if let Some((op, [left, right])) = conjunct.operation()
-            && op.is_comparison()
-        {
-            integers_compared(left, coordinate, out);
-            integers_compared(right, coordinate, out);
-        }
-    }
-}
-
-/// The parts of the sum `side` that are integers of coordinates and no sum of them, each once, with how deep the
-/// innermost coordinate it reads is bound: what a comparison of `side` compares beside coordinates.
-fn integers_compared(
-    side: &Expression,
-    coordinate: Coordinate,
-    out: &mut Vec<(Expression, usize)>,
-) {
-    if matches!(**side, Expr::Var(_) | Expr::Literal(_)) {
-        return;
-    }
-    match side.operation() {
-        Some((Operation::Add | Operation::Subtract, [left, right])) => {
-            integers_compared(left, coordinate, out);
-            integers_compared(right, coordinate, out);
-        }
-        Some((Operation::Negative, [inner])) => integers_compared(inner, coordinate, out),
-        Some((Operation::Multiply, [left, right]))
-            if left.int_literal().is_some() || right.int_literal().is_some() =>
-        {
-            integers_compared(left, coordinate, out);
-            integers_compared(right, coordinate, out);
-        }
-        _ => {
-            if let Some(depth) = integer_depth(side, coordinate)
-                && !out.iter().any(|(held, _)| held == side)
-            {
-                out.push((side.clone(), depth));
-            }
-        }
-    }
-}
-
-/// How deep the innermost coordinate `e` reads is bound, where `e` is an integer of coordinates alone: built of
-/// them and integers by the operations that keep integers whole and by selects. A quotient of two such integers is
-/// one, in a value as in an index: the integer rules hold wherever the operands are integers.
-fn integer_depth(e: &Expression, coordinate: Coordinate) -> Option<usize> {
-    match &**e {
-        Expr::Var(name) => coordinate(*name),
-        Expr::Literal(lit) => (lit.dtype == LitType::Int).then_some(0),
-        Expr::Ternary(test, if_true, if_false) => {
-            let read = test.free_vars().into_iter().map(coordinate);
-            let test = read.collect::<Option<Vec<usize>>>()?.into_iter().max();
-            let branches =
-                integer_depth(if_true, coordinate)?.max(integer_depth(if_false, coordinate)?);
-            Some(test.map_or(branches, |test| test.max(branches)))
-        }
-        _ => {
-            let (op, args) = e.operation()?;
-            let whole = op.info().integer || op == Operation::Divide;
-            let depths = args.iter().map(|arg| integer_depth(arg, coordinate));
-            let deepest = depths.collect::<Option<Vec<usize>>>()?.into_iter().max();
-            deepest.filter(|_| whole)
-        }
-    }
-}
-
-/// An integer a test compares under the name that stands for it, with how deep it is bound.
-type StandIn = (Name, Expression, usize);
-
-/// Each of the integers `compared` under a name that is none of `taken`, the names in their order.
-fn stand_ins(compared: Vec<(Expression, usize)>, taken: Vec<Name>) -> Vec<StandIn> {
-    let mut taken: HashSet<Name> = taken.into_iter().collect();
-    let named = compared
-        .into_iter()
-        .enumerate()
-        .map(|(place, (integer, depth))| {
-            let stand = fresh(&Name::new(&format!("t{place:03}")), &mut taken);
-            (stand, integer, depth)
-        });
-    named.collect()
-}
-
-/// What each name of `stands` stands for.
-fn stood_for(stands: &[StandIn]) -> HashMap<Name, Expression> {
-    let stood = stands.iter().map(|(stand, held, _)| (*stand, held.clone()));
-    stood.collect()
-}
-
-/// `e` with each compared integer of `stands` the name that stands for it.
-fn with_stand_ins(e: &Expression, stands: &[StandIn]) -> Expression {
-    if stands.is_empty() {
-        return e.clone();
-    }
-    match stands.iter().find(|(_, integer, _)| integer == e) {
-        Some((stand, _, _)) => Expression::var(stand),
-        None => e.map_children(&mut |child| with_stand_ins(child, stands)),
-    }
-}
-
-/// Where a constraint stands in its condition: an equality ahead of a bound, then by the coordinates it names from
-/// the outermost, a start ahead of an end, then by its coefficients. It reads no name, no spelling and no constant.
-type ConstraintPlace = (bool, Vec<usize>, std::cmp::Reverse<i64>, Vec<i64>);
-
-/// The one spelling of a constraint, and where it stands. A constraint is read as one on its innermost coordinate,
-/// with each side holding the coordinates that are positive there. A bound that holds it from below is an inclusive
-/// start (`s + 2 <= i`, `0 <= i`) and one that holds it from above an exclusive end (`i < s + 3`, `i < 4`), so a
-/// range reads `start <= i && i < end`, as a loop's does. An equality has it on the right (`s + 2 == i`, `3 == i`).
-/// The constant stands on the other side, whatever its sign. Nothing of the shape reads the constant, so one test at
-/// another offset is the same test with another integer.
-fn constraint_spelled(
-    constraint: &Constraint,
-    rank: &dyn Fn(&Name) -> Key,
-    coordinate: Coordinate,
-) -> (ConstraintPlace, Expression) {
-    let mut terms: Vec<(usize, Name, i64)> = constraint
-        .sum
-        .terms
-        .iter()
-        .map(|(name, coefficient)| {
-            // A constraint names coordinates alone.
-            (coordinate(*name).unwrap_or(usize::MAX), *name, *coefficient)
-        })
-        .collect();
-    terms.sort_by_key(|(bound, _, _)| *bound);
-    let mut constant = constraint.sum.constant;
-    let innermost = |terms: &[(usize, Name, i64)]| terms.last().map_or(0, |term| term.2);
-    // An equality is its sum or the sum negated: the one that holds the innermost coordinate positive.
-    if constraint.equality && innermost(&terms) < 0 {
-        terms
-            .iter_mut()
-            .for_each(|(_, _, coefficient)| *coefficient = -*coefficient);
-        constant = -constant;
-    }
-    let start = innermost(&terms) > 0;
-    let side = |sign: i64, offset: i64| {
-        let terms = terms
-            .iter()
-            .filter(|(_, _, coefficient)| coefficient.signum() == sign)
-            .map(|(_, name, coefficient)| (coefficient.abs() as f64, Expression::var(name)))
-            .collect();
-        affine_sum(
-            AffineTerms {
-                terms,
-                offset: offset as f64,
-                float: false,
-            },
-            rank,
-        )
-    };
-    // `upper - lower + constant` is zero, or at least zero.
-    let (op, lower, upper) = match (constraint.equality, start) {
-        (true, _) => (Operation::Equal, -constant, 0),
-        (false, true) => (Operation::LessEqual, -constant, 0),
-        (false, false) => (Operation::Less, 0, constant + 1),
-    };
-    let place = (
-        !constraint.equality,
-        terms.iter().map(|(bound, _, _)| *bound).collect(),
-        std::cmp::Reverse(innermost(&terms)),
-        terms
-            .iter()
-            .map(|(_, _, coefficient)| *coefficient)
-            .collect(),
-    );
-    (
-        place,
-        Expression::apply(op, vec![side(-1, lower), side(1, upper)]),
-    )
 }
 
 /// The key of a name no statement of the body defines: after every defined one.
@@ -1045,179 +501,36 @@ fn spelled_sum(
 /// Every value expression of `body`'s statements in its canonical spelling under the names as they stand (see
 /// [`value_canonical`]): what a hand-written program and a derived one compare by once their names agree.
 pub fn canonical_values(body: &Body) -> Body {
-    let types = known_types(body, &[]);
+    // A value the body reads from outside has a type the body does not know.
+    let mut types = value_types(body);
+    for name in body.free() {
+        types.remove(name);
+    }
     Body::new(
         body.stmts()
             .iter()
             // A fragment binds no axis: its names are values, and it holds no condition over coordinates.
-            .map(|stmt| canonical_fields(stmt, &|name: &Name| Key::Str(*name), None, &types))
+            .map(|stmt| canonical_fields(stmt, &types))
             .collect(),
     )
 }
 
-/// Every expression of `body` in canonical form, under the `axes` its reader binds: a bound axis ranks by its
-/// binding, as the index rules order it, and a value by its name until the order ranks it. `conditions` says
-/// whether a condition takes the spelling of its integer polyhedron. A Loop IR body's does: the spelling is part of
-/// its identity. A kernel body keeps the tests its passes wrote, as it keeps its loops: no identity reads it, and a
-/// test spelled another way is other code under a measured schedule.
-///
-/// The names a store outside every loop is indexed by are coordinates nothing in the body binds, the parameters of a
-/// subroutine: a test over one is spelled as under the loop that binds it.
-pub fn canonicalize_expressions(body: &Body, axes: &[Name], conditions: bool) -> Result<Body> {
-    Ok(canonical_under(body, axes, &by_binding, conditions))
+/// Every expression of `body` in its one spelling under the `axes` its reader binds, its conditions too where
+/// `conditions` asks.
+pub fn canonicalize_expressions(_body: &Body, _axes: &[Name], _conditions: bool) -> Result<Body> {
+    not_built("the one spelling of a kernel's expressions")
 }
 
-/// `body` with every whole number that stands beside a float value written as a float: `2 * x` of a float `x` is
-/// `2.0 * x`. A literal gives an operation no type where another operand has one, so the two are one computation, and
-/// the form spells it one way. Beside whole operands alone the two differ (`0.5 * code` is a float and `2 * code` is
-/// not), and a number stays as it was written. So does one the operand's type may round.
-pub(crate) fn whole_numbers_with_a_point(body: &Body) -> Body {
-    let types = value_types(body);
-    body.map_stmts(&mut |stmt| {
-        let pointed = match &**stmt {
-            Statement::Assign(a) => {
-                let value = with_a_point(&a.value, &types);
-                (value != a.value)
-                    .then(|| Arc::new(Statement::Assign(Assign { value, ..a.clone() })))
-            }
-            Statement::Accum(a) => {
-                let value = with_a_point(&a.value, &types);
-                (value != a.value).then(|| Arc::new(Statement::Accum(Accum { value, ..a.clone() })))
-            }
-            _ => None,
-        };
-        Some(pointed.unwrap_or_else(|| stmt.clone()))
-    })
-}
-
-/// [`whole_numbers_with_a_point`] of one value.
-fn with_a_point(value: &Expression, types: &HashMap<Name, DType>) -> Expression {
-    let value = value.map_children(&mut |child| with_a_point(child, types));
-    let Some((op, args)) = value.operation() else {
-        return value;
-    };
-    let sums = matches!(
-        op,
-        Operation::Add
-            | Operation::Subtract
-            | Operation::Multiply
-            | Operation::Maximum
-            | Operation::Minimum
-    );
-    let float = (args.iter())
-        .filter(|operand| operand.as_literal().is_none())
-        .find_map(|operand| type_under(operand, types).filter(|dtype| dtype.is_float()));
-    let (true, Some(float)) = (sums, float) else {
-        return value;
-    };
-    let whole = |operand: &Expression| {
-        operand
-            .as_literal()
-            .filter(|lit| lit.dtype == LitType::Int && float.holds(lit.value.as_f64()))
-            .map(|lit| Expression::float(lit.value.as_f64()))
-    };
-    if !args.iter().any(|operand| whole(operand).is_some()) {
-        return value;
-    }
-    let args = (args.iter())
-        .map(|operand| whole(operand).unwrap_or_else(|| operand.clone()))
-        .collect();
-    Expression::apply(op, args)
-}
-
-/// The rank of a name as [`canonicalize_expressions`] orders it.
-fn by_binding(name: &Name, bound: Option<usize>) -> Key {
-    match bound {
-        Some(index) => Key::tuple([Key::Int(0), Key::Int(index as i64)]),
-        None => Key::tuple([Key::Int(1), Key::Str(*name)]),
-    }
-}
-
-/// The names the stores of `body` outside every loop are indexed by.
-fn stored_at(body: &Body) -> Vec<Name> {
-    let mut names = Vec::new();
-    for stmt in body.stmts() {
-        if let Statement::Write(write) = &**stmt {
-            names.extend(
-                write
-                    .index
-                    .iter()
-                    .filter_map(|entry| entry.as_var().copied()),
-            );
-        }
-    }
-    names
-}
-
-/// Every expression of `body` in canonical form with its names ranked by `rank`, which is told where a name that is
-/// an axis is bound; `axes` are the ones bound around the body, from the outermost.
-fn canonical_under(
-    body: &Body,
-    axes: &[Name],
-    rank: &dyn Fn(&Name, Option<usize>) -> Key,
-    conditions: bool,
-) -> Body {
-    let parameters = match axes {
-        [] => stored_at(body),
-        _ => Vec::new(),
-    };
-    let axes = [axes, &parameters].concat();
-    let types = known_types(body, &axes);
-    typed_under(body, &axes, rank, conditions, &types)
-}
-
-/// The types of `body`'s values as far as the body says them: a coordinate of `axes` or of a loop is an integer, and
-/// a value the body reads from outside has a type the body does not know.
-pub(crate) fn known_types(body: &Body, axes: &[Name]) -> HashMap<Name, DType> {
-    let mut types = value_types(body);
-    for name in body.free() {
-        if !axes.contains(name) {
-            types.remove(name);
-        }
-    }
-    types
-}
-
-/// [`canonical_under`] with the `types` of the body's values.
-fn typed_under(
-    body: &Body,
-    axes: &[Name],
-    rank: &dyn Fn(&Name, Option<usize>) -> Key,
-    conditions: bool,
-    types: &HashMap<Name, DType>,
-) -> Body {
-    let coordinate = |name: Name| axes.iter().rposition(|axis| *axis == name);
-    let out: Vec<Arc<Statement>> = body
-        .stmts()
-        .iter()
-        .map(|stmt| {
-            let rewritten = canonical_fields(
-                stmt,
-                &|name: &Name| rank(name, coordinate(*name)),
-                conditions.then_some(&coordinate),
-                types,
-            );
-            let nested = rewritten.nested();
-            if nested.is_empty() {
-                return rewritten;
-            }
-            let mut bound: Vec<Name> = axes.to_vec();
-            bound.extend(stmt.bound_axes().iter().map(|axis| axis.name));
-            let bodies = nested
-                .iter()
-                .map(|child| typed_under(child, &bound, rank, conditions, types))
-                .collect();
-            with_bodies(&rewritten, bodies)
-        })
-        .collect();
-    body.rebuilt(out)
+/// `body` with every binding under a name of its own, the names as they stand wherever they already are.
+pub fn distinct_names(_body: &Body) -> Result<Body> {
+    not_built("a body with every binding under a name of its own")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::normalize::normalize_body;
     use crate::normalize::testing::*;
-    use crate::normalize::{normalize_body, normalize_uncached};
 
     /// The names of `given`'s statements in the fragment order, `outer` bound by its reader.
     fn fragment_names(given: &str, outer: &[&str]) -> Result<Vec<String>> {
@@ -1307,65 +620,11 @@ for r in 0..4:
         assert!(normal.is_ok(), "{normal:?}");
     }
 
-    #[test]
-    fn nested_loop_updates_keep_their_enclosing_seed() {
-        for strided in [false, true] {
-            for seed in [false, true] {
-                for conditional in [false, true] {
-                    let inner_loop = format!(
-                        "for k in 0..4{}{}:",
-                        if strided { " step 1" } else { "" },
-                        if seed { "" } else { " seed=false" }
-                    );
-                    let wrapper = if conditional {
-                        "if enabled:"
-                    } else {
-                        "for i in 0..2:"
-                    };
-                    let renamed = rename_ssa_sequential(&body(&format!(
-                        "
-            init f32 total = 0
-            {wrapper}
-              {inner_loop}
-                value = load x[k]
-                total <- add(total, value) over k
-            out[] = total
-                        "
-                    )));
-                    let [ref initial] = renamed.of_types(&[StatementType::Init])[..] else {
-                        panic!("one init")
-                    };
-                    let [ref update] = renamed.of_types(&[StatementType::Accum])[..] else {
-                        panic!("one update")
-                    };
-                    let [ref output] = renamed.of_types(&[StatementType::Write])[..] else {
-                        panic!("one write")
-                    };
-                    let (
-                        Statement::Init(initial),
-                        Statement::Accum(update),
-                        Statement::Write(output),
-                    ) = (&**initial.stmt(), &**update.stmt(), &**output.stmt())
-                    else {
-                        unreachable!()
-                    };
-                    assert_eq!(strs(&output.values), [&*initial.name]);
-                    assert_eq!(
-                        update.name == initial.name,
-                        !seed,
-                        "strided={strided} seed={seed} conditional={conditional}"
-                    );
-                    assert_eq!(rename_ssa_sequential(&renamed), renamed);
-                }
-            }
-        }
-    }
-
     /// A tree combine reads the coordinates that index its slab: they follow the axes they name.
     #[test]
     fn a_tree_combine_follows_the_axes_that_index_its_slab() {
         let normal = text(
-            &normalize_uncached(&body(
+            &normalize_body(&body(
                 "
         Tile(axes=(b in 0..2, k_co in 0..4, n_ln in 0..32), block_threads=128):
           for k in k_co..256 step 4:

@@ -20,7 +20,7 @@ use super::stores::{StoreNest, sum};
 use super::{loops_in_their_digits, nests_of_stores, written_out};
 use crate::body::Body;
 use crate::expr::{Affine, Expression, Interval, SimplifyCtx, affine_form};
-use crate::numbering::{Chains, digest};
+use crate::identity::canonicalize_identity;
 use crate::solver::digits::{cut, in_their_digits};
 use crate::statement::*;
 use crate::{Name, Result};
@@ -483,7 +483,7 @@ fn shared(items: Vec<&Item>, depth: usize) -> Vec<Tree> {
 pub fn loops_of_stores(body: &Body) -> Result<String> {
     let stores = nests_of_stores(body, true)?;
     let written = loops_in_their_digits(&written_out(body)?)?;
-    let (_, buffers) = digest(&written, None, Chains::Flat);
+    let buffers = canonicalize_identity(&written, false, None)?.arguments;
     let roles: HashMap<Name, usize> = (buffers.iter().enumerate())
         .map(|(role, name)| (*name, role))
         .collect();
