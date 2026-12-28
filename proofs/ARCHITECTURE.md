@@ -293,9 +293,12 @@ checked, and where it is wrong the form is the one without states (`folded_keeps
   sum, a product or a maximum are operands of a longer one. So `sum j in 0..i+1` over rows is a running sum. This moves
   forms without a state too: an output that another output holds is loaded from there. Only what a cell holds is looked
   for as a part. No multiple is spread for it, and nothing is put back.
-- **The seed** is a cell of the same buffer, one before the first step: `O[-1] = B[0]`. No kernel stores it, so the
-  description lists it apart. The later cells show the step, and the first ones join where it is right there. The seed
-  is 0, 1 or a term in the first value. Steps are counted from 0, and a state that starts elsewhere says where.
+- **The seed** is a cell of the same buffer, one before the first step. In a buffer that the reader makes it is cell 0,
+  and step `t` is cell `t + 1`: `N[t + 1] = f(N[t], x[t])`. A kernel that stores its seed ahead of the states reads the
+  same way, in its own cells. One that stores step `t` in `O[t]` has no cell for the seed. There the seed is written
+  `O[-1]`, and the form lists it as no cell of the kernel. Nothing else has an index below 0. The later cells show the
+  step, and the first ones join where it is right there. The seed is 0, 1 or a term in the first value. Steps are
+  counted from 0, and the form says at which cell of its buffer the first one is.
 - **A state that no buffer stores** gets one. Values inside one another, each with the same around the next, are a
   chain. It starts at the smallest value and takes the shortest step that repeats. So a step of two stages,
   `exp(y * sin(x + s))`, is cut after `exp`, where the seed is `s` itself. Cut after `sin`, the first step would be
