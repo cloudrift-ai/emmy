@@ -1071,6 +1071,14 @@ past its cut and every kept trip of the outer loop lies on one side of two diffe
 product of two loops. On the stored kernels the first costs 2 and the second none: 1,089 are read (173 over every
 cell, 916 by kept cells alone), and only the two right joins share a key. Eleven do not answer in 150 s.
 
+**Where the time of a slow key goes** (timed on the fifteen slowest kept keys, 72 to 138 s each). One run of the
+kept cells takes 1.5 to 2 s on them, and a key is 45 to 74 runs: one run for each buffer marked (11 to 15), two
+rounds of labels at a run a buffer (20 to 28), and the fingerprint itself, which was computed twice (6 runs, or 32
+with a named size). None takes a second run, and none asks a buffer again over every run. The fingerprint is now
+computed once, which takes 3 or 16 runs off each. What a run spends its 2 s on is not split. Three of the eleven
+kernels the recount lists as not answering in 150 s are refused at once on their kept cells: it is their run over
+every cell that is slow.
+
 **One table of operations, step 1** (the owner, relayed by the analysis session: "Send the op design to Solve
 Fixes, so it can start working on it after current turn"; the design is `plans/op-table-design.md` on
 `claude/ir-against-theory-e67024`). A crate test holds each row of `proofs/ops.json` to the crate's table and

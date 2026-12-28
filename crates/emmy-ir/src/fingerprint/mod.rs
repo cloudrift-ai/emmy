@@ -433,8 +433,8 @@ pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
             }
         }
     }
-    let (_, labels) = least(kernel, labels.len(), labels)?;
-    fingerprint_of(kernel, &|buffer| under(&labels, buffer))
+    // The least fingerprint over the numberings of the tied buffers is the key.
+    Ok(least(kernel, labels.len(), labels)?.0)
 }
 
 /// The key of a kernel with the named sizes `named`. A size is labelled as a buffer is: by the fingerprint with its
