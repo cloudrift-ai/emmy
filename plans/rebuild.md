@@ -820,6 +820,23 @@ again: 248 and 265 are apart, and the one pair left among the 841 read by kept c
 now meets a whole number that bf16 does not hold and is refused by name. The 46 red nodes of the form cases are
 the same 46 as before.
 
+**The draw could not be the whole mend, so the arm not taken is in the key** (the proofs session, its own,
+argued; a statement that such a key never joins two kernels that differ in an arm is owed by the proofs). No draw
+makes every test take both sides: `r < 100000` and `r == 7` are never split by a sign. So each run tells what it
+would have computed on the other side of every choice it took on a loaded value: the other arm of a `where` and
+of a select, and for a statement under such a test the cells it would have stored and what it would have folded.
+These go into the key as a set. A choice by a loop is no such choice. The sign of a loaded whole number is drawn
+like the rest of it, with no run set aside.
+
+Known lost matches of it, allowed: `where(t, a, a)` against `a`, and `where(t, a + b, a + c)` against
+`a + where(t, b, c)`. A choice with its test negated and its arms swapped stays one key. Not counted on the
+stored kernels yet.
+
+Counted again: read in all 869 as before, the same 151 groups each way on those read both ways, 748 with 1614 the
+one pair joined; 54 keys of kernels read by kept cells moved. The form cases: 82 red of 2,503, the 81 of the last
+whole run and one that had not run then and was red before. The crate's replay of the stored cases says the same
+as before these changes, line for line.
+
 **Not built of a named size, and what it needs first:** the proofs' document gives the kinds of sizes a run
 takes (large primes one more and one less than a multiple of 430,080, two runs at multiples of it, one at sizes two
 more than a multiple of 4, and the sizes 1, 2 and 3; sixteen runs as advice) and says a size is labelled as a
