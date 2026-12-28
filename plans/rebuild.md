@@ -466,6 +466,29 @@ and his word here was "let lean session decide when uncertain". None of these is
   buffer the kernel stores stands on the same side of each store of it once the stores are put back. The paging
   tests pass (14, where 9 failed), and no test of the Tile lift that passed fails.
 
+- **The roll, first slice: decided by the proofs session as the next step, with a method that needs no walk.**
+  Its words: "build the roll next"; propose by the fingerprint, confirm by the text, "and take no proposal on the
+  hash alone". Built (`normalize/roll.rs`): a chain of subroutines, as fusion's join leaves them, where each calls
+  the one before it and nothing else. Two links are one step where their bodies are the same text once names are
+  replaced by the order they are first met in, the call of the link before by a read of the recurrence, and every
+  whole number in the index of a load by a hole whose numbers move by one stride. The text decides and no hash is
+  asked. The longest run of two links or more is one recurrence, its seed the subroutine ahead of the run. A chain
+  of 400 links is one recurrence of 398 steps in 1.3 seconds; the first link and the kernel's own nest are not
+  rolled.
+- **None of the tests that run past their time ends with it.** A traced row loop has steps of nine subroutines, its
+  extents grow by the step, and its tests and arguments name the step. The proofs session's answer, argued and not
+  proved: copies are one loop where they are one body with one whole number in it, wherever the number stands, so
+  every whole number on a coordinate is a hole (an index, an extent, a test, a whole-number argument; not a float,
+  a type or a buffer); a step of several subroutines is compared with what stands between two states expanded;
+  an extent that is a sum of the step is a range inside the fixed extent. Its cautions: two links fix any stride,
+  so more pairs will look like a loop of two trips, which the decided pick orders and no rule of mine may bar, and
+  the number of such rolls is owed to the owner; and the guards carry it until the proof is in. Not built.
+  **Proved since (#1811 on `main`):** the step and the cells it stores may depend on the trip. **A trap to build
+  around:** the number can leave the text at an end of a roll (a test on the trip decided away at the last trips,
+  a growing extent whose first copy has one trip and so no loop). So the body is taken from two copies that still
+  show the number, and a copy at an end is held to that body with its trip put in and simplified, not to its
+  neighbour's text. The pick's code holds the start and the stride of every place the trip stands.
+
 **Tests of the deleted rounds, removed from the crate:** a chain deeper than any number of rounds settles; a body
 whose statements wait on each other is refused. The second is about names, not buffers: `w` reads `y` and `z` ahead
 of both, and `y` is bound twice. The owner's decision on a name bound twice reads such a body in the written order,
@@ -507,7 +530,10 @@ the first writer alone, 4,035.
 are red where they were not are of the causes above (a stale case, one form, a seam), tests the run before did not
 reach or cut off by time.
 
-**The crate:** 188 tests pass and 9 are red, each of a planned step; the replay is red on what the fingerprint
+**With the roll's first slice a whole run has 1,243 red,** and 33 of them run past their time. One test is red
+that was not, a spelling of a convolution that is not one kernel with the others, of the family already red.
+
+**The crate:** 189 tests pass and 9 are red, each of a planned step; the replay is red on what the fingerprint
 refuses and on the one spelling of a test. `emmy-ptx` and `emmy-pure` pass.
 
 **Not done, in the order the proofs session would build:** the roll; a value read twice named; the loops. Each

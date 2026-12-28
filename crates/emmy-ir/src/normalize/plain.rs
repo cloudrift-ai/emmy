@@ -304,7 +304,10 @@ fn stores_first(body: &Body) -> Body {
 /// stays, a recurrence and what its steps and its start read, is named by its content: one object for one content,
 /// so a kernel read back from its text is the kernel it was.
 pub(super) fn written_out(body: &Body) -> Result<Body> {
-    let out = simplify_body(&single_trips(&expand_calls(body)?))?;
+    // A chain of subroutines that are one step is one recurrence before anything is written out: written out, a
+    // chain that reads the link before at two cells doubles at every link.
+    let rolled = super::roll::chains_rolled(body)?;
+    let out = simplify_body(&single_trips(&expand_calls(&rolled)?))?;
     let out = super::behind::loads_behind_stores(&stores_first(&out))?;
     out.map_reached(&mut |kept| super::subroutines::canonical_subroutine(&kept))
 }

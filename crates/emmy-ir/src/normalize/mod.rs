@@ -155,6 +155,7 @@ mod levels;
 mod names;
 mod once;
 mod plain;
+mod roll;
 mod simplify;
 mod states;
 mod stores;
