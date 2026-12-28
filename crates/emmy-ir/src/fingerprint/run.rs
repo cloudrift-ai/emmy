@@ -1,0 +1,775 @@
+//! A kernel run on the values of the model: every stored cell with what it holds.
+//!
+//! The run takes the statements as they are given and every trip of every loop. A call is the body of its subroutine
+//! at the place it passes, and a recurrence is its step at the step before. What the proofs do not cover is refused
+//! by name and never guessed: see [`outside`].
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use super::model::{Code, Model, Operands, Value, started};
+use crate::body::{Body, Seed, Subroutine};
+use crate::dtype::{DType, promote};
+use crate::elementwise::{ElementwiseOp, Operation};
+use crate::expr::{CastTarget, Expr, Expression, LitType, Num, apply_binop};
+use crate::statement::*;
+use crate::types::value_types;
+use crate::{Error, Name, Result};
+
+/// The answer for a kernel the run does not cover: `what` it met.
+fn outside<T>(what: impl AsRef<str>) -> Result<T> {
+    Err(Error::NotTold(format!(
+        "the fingerprint is not told: {}",
+        what.as_ref()
+    )))
+}
+
+/// The type a value is of: a literal has none of its own, a whole one apart from a float.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ty {
+    Whole,
+    Float,
+    Of(DType),
+}
+
+impl Ty {
+    fn is_whole(self) -> bool {
+        match self {
+            Ty::Whole => true,
+            Ty::Float => false,
+            Ty::Of(dtype) => dtype.is_whole(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Typed {
+    value: Value,
+    ty: Ty,
+}
+
+impl Typed {
+    fn whole(value: i64) -> Typed {
+        Typed {
+            value: Value::whole(value),
+            ty: Ty::Whole,
+        }
+    }
+}
+
+/// What a name holds: a value, or a maximum that is still taking operands.
+#[derive(Clone)]
+enum Slot {
+    Value(Typed),
+    Maximum(Operands, Ty),
+}
+
+type Env = HashMap<Name, Slot>;
+type Types = Arc<HashMap<Name, DType>>;
+type Cell = (Name, Vec<i64>);
+
+/// The names a body binds for itself, each with what it held around the body: a name defined inside a loop or a
+/// branch is not seen outside it, and each trip binds it anew. A reduction is seen: it crosses with its value.
+struct Scope(Vec<(Name, Option<Slot>)>);
+
+impl Scope {
+    fn of(body: &Body, env: &Env) -> Scope {
+        let crossing = body.escaping_states();
+        Scope(
+            (body.defined().iter())
+                .filter(|name| !crossing.contains(*name))
+                .map(|name| (*name, env.get(name).cloned()))
+                .collect(),
+        )
+    }
+
+    /// `env` with the body's own names as they were around it.
+    fn closed(&self, env: &mut Env) {
+        for (name, around) in &self.0 {
+            match around {
+                Some(slot) => env.insert(*name, slot.clone()),
+                None => env.remove(name),
+            };
+        }
+    }
+}
+
+/// Whether an operation at `dtype` gives the number the laws compute with: a float of 32 bits or more, or an integer
+/// of 32 bits or more, which no index passes.
+fn exact(dtype: DType) -> bool {
+    matches!(dtype, DType::F32 | DType::F64 | DType::I32 | DType::I64)
+}
+
+/// Whether every value of `from` is a value of `to` as it is.
+fn widens(from: DType, to: DType) -> bool {
+    use DType::*;
+    if from == to {
+        return true;
+    }
+    match (from, to) {
+        (F16 | BF16 | F8E4M3 | F8E5M2, F32 | F64) | (F32, F64) => true,
+        _ if from.is_whole() && to.is_integer() => {
+            let (bits, signed) = (from.width(), from.signed());
+            let (least, most) = match signed {
+                true => (-(2f64.powi(bits - 1)), 2f64.powi(bits - 1) - 1.0),
+                false => (0.0, 2f64.powi(bits) - 1.0),
+            };
+            to.holds(least) && to.holds(most)
+        }
+        _ => false,
+    }
+}
+
+fn cast_dtype(target: &CastTarget) -> Option<DType> {
+    match target {
+        CastTarget::Known(LitType::Int) => Some(DType::I32),
+        CastTarget::Known(LitType::Float) => Some(DType::F32),
+        CastTarget::Known(LitType::Bool) => Some(DType::Bool),
+        CastTarget::Other(name) if name.as_str() == "long long" => Some(DType::I64),
+        CastTarget::Other(name) => name.as_str().parse().ok(),
+    }
+}
+
+/// The address of a shared object, which tells it from every other while it lives.
+fn object<T>(shared: &Arc<T>) -> usize {
+    Arc::as_ptr(shared) as usize
+}
+
+pub(crate) struct Run<'a> {
+    model: Model,
+    seed: &'a dyn Fn(Name) -> u64,
+    /// The buffers the kernel stores to.
+    stores: HashSet<Name>,
+    pub stored: HashMap<Cell, Value>,
+    /// The cells of those buffers that were loaded before anything was stored to them.
+    came_in: HashSet<Cell>,
+    called: HashMap<(usize, usize, Vec<i64>), Typed>,
+    types: HashMap<usize, Types>,
+    /// How many statements the run may still take.
+    left: u64,
+}
+
+impl<'a> Run<'a> {
+    pub fn of(body: &Body, seed: &'a dyn Fn(Name) -> u64, limit: u64) -> Result<Run<'a>> {
+        let stores = body
+            .writes()
+            .iter()
+            .filter_map(|held| match &**held.stmt() {
+                Statement::Write(write) => Some(write.output),
+                _ => None,
+            })
+            .collect();
+        let mut run = Run {
+            model: Model::default(),
+            seed,
+            stores,
+            stored: HashMap::new(),
+            came_in: HashSet::new(),
+            called: HashMap::new(),
+            types: HashMap::new(),
+            left: limit,
+        };
+        let types = Arc::new(value_types(body));
+        run.body(body, &mut Env::new(), &types, None)?;
+        Ok(run)
+    }
+
+    fn read(&mut self, env: &Env, name: &Name) -> Result<Typed> {
+        match env.get(name) {
+            Some(Slot::Value(typed)) => Ok(*typed),
+            Some(Slot::Maximum(operands, ty)) => Ok(Typed {
+                value: self.model.packed(operands),
+                ty: *ty,
+            }),
+            None => outside(format!("a named size, or a name with no value: {name}")),
+        }
+    }
+
+    /// The whole number `e` is.
+    fn place(&mut self, e: &Expression, env: &Env, what: &str) -> Result<i64> {
+        match self.eval(e, env, None)?.value.as_whole() {
+            Some(at) => Ok(at),
+            None => outside(what),
+        }
+    }
+
+    fn truth(&self, test: &Typed) -> Result<bool> {
+        match test.value.is_literal() {
+            true => Ok(test.value.number != 0.0),
+            false => outside("a test on loaded values"),
+        }
+    }
+
+    /// `typed` as a value of `to`.
+    fn converted(&self, typed: Typed, to: DType) -> Result<Typed> {
+        let out = Typed {
+            value: typed.value,
+            ty: Ty::Of(to),
+        };
+        if typed.value.is_literal() {
+            return match to.holds(typed.value.number) {
+                true => Ok(out),
+                false => outside(format!("a number that {to} does not hold")),
+            };
+        }
+        match typed.ty {
+            Ty::Of(from) if widens(from, to) => Ok(out),
+            Ty::Of(from) => outside(format!("a conversion from {from} to {to}")),
+            Ty::Whole | Ty::Float => Ok(out),
+        }
+    }
+
+    /// The value of `e`. `top` is the type its statement says, where it is the whole value of one: an `f16`
+    /// operation computes at that type then.
+    fn eval(&mut self, e: &Expression, env: &Env, top: Option<DType>) -> Result<Typed> {
+        match &**e {
+            Expr::Var(name) => self.read(env, name),
+            Expr::Literal(literal) => match literal.value {
+                Num::Int(value) => Ok(Typed::whole(value)),
+                Num::Bool(value) => Ok(Typed {
+                    value: Value::whole(value.into()),
+                    ty: Ty::Of(DType::Bool),
+                }),
+                Num::Float(value) if value.is_finite() => Ok(Typed {
+                    value: Value::literal(value),
+                    ty: Ty::Float,
+                }),
+                Num::Float(_) => outside("a spelled infinity"),
+            },
+            Expr::Ternary(test, yes, no) => {
+                let test = self.eval(test, env, None)?;
+                let taken = if self.truth(&test)? { yes } else { no };
+                self.eval(taken, env, top)
+            }
+            Expr::Cast(target, inner) => {
+                let inner = self.eval(inner, env, None)?;
+                let Some(to) = cast_dtype(target) else {
+                    return outside(format!("a cast to {target}"));
+                };
+                match inner.value.is_literal() && to.is_whole() && !inner.ty.is_whole() {
+                    true => Ok(Typed {
+                        value: Value::whole(to.wrapped(inner.value.number.trunc() as i64)),
+                        ty: Ty::Of(to),
+                    }),
+                    false => self.converted(inner, to),
+                }
+            }
+            Expr::Apply(op, operands) => self.applied(op, operands, env, top),
+            Expr::Builtin(_) => outside("a built-in of a launched kernel"),
+            Expr::FlatIndex(..) => outside("a flat index"),
+        }
+    }
+
+    fn applied(
+        &mut self,
+        op: &ElementwiseOp,
+        operands: &[Expression],
+        env: &Env,
+        top: Option<DType>,
+    ) -> Result<Typed> {
+        use Operation as O;
+        let known = op.known();
+        if known == Some(O::Where) && operands.len() == 3 {
+            let test = self.eval(&operands[0], env, None)?;
+            let taken = if self.truth(&test)? { 1 } else { 2 };
+            return self.eval(&operands[taken], env, top);
+        }
+        let mut given = Vec::with_capacity(operands.len());
+        for operand in operands {
+            given.push(self.eval(operand, env, None)?);
+        }
+        if op.copies() && given.len() == 1 {
+            return Ok(given[0]);
+        }
+        let literal = given.iter().all(|operand| operand.value.is_literal());
+        let whole = given.iter().all(|operand| operand.ty.is_whole());
+        // Whole numbers alone compute as an index does.
+        if let (true, true, Some(op)) = (literal, whole, known)
+            && let Some(out) = whole_numbers(op, &given)?
+        {
+            return Ok(out);
+        }
+        let value = |at: usize| given[at].value;
+        let model = &mut self.model;
+        let out = match known {
+            Some(O::Add | O::Sum) => {
+                (given.iter().skip(1)).fold(value(0), |sum, term| sum.plus(&term.value))
+            }
+            Some(O::Subtract | O::Sub) if given.len() == 2 => value(0).minus(&value(1)),
+            Some(O::Negative) if given.len() == 1 => value(0).negated(),
+            Some(O::Multiply | O::Prod) => (given.iter().skip(1))
+                .fold(value(0), |product, factor| {
+                    model.times(&product, &factor.value)
+                }),
+            Some(O::Square) if given.len() == 1 => model.times(&value(0), &value(0)),
+            Some(O::Maximum) => {
+                (given.iter().skip(1)).fold(value(0), |most, other| model.join(&most, &other.value))
+            }
+            Some(O::Minimum) if literal => *(given.iter().map(|operand| &operand.value))
+                .min_by(|one, other| one.number.total_cmp(&other.number))
+                .expect("an operand"),
+            Some(O::Minimum) => return outside("a minimum"),
+            Some(O::Divide | O::TrueDivide) if given.len() == 2 && !whole => {
+                match model.over(&value(0), &value(1)) {
+                    Some(quotient) => quotient,
+                    None => return outside("a quotient by zero"),
+                }
+            }
+            Some(
+                op @ (O::Less
+                | O::LessEqual
+                | O::Greater
+                | O::GreaterEqual
+                | O::Equal
+                | O::NotEqual
+                | O::LogicalAnd
+                | O::LogicalOr),
+            ) if given.len() == 2 => {
+                if !literal {
+                    return outside("a test on loaded values");
+                }
+                let holds =
+                    apply_binop(op, Num::Float(value(0).number), Num::Float(value(1).number))?
+                        .truthy();
+                return Ok(Typed {
+                    value: Value::whole(holds.into()),
+                    ty: Ty::Of(DType::Bool),
+                });
+            }
+            _ => match (known, given.as_slice()) {
+                (Some(op), [one]) if let Some(value) = literal_value(model, op, one) => value,
+                _ => {
+                    let values: Vec<Value> = given.iter().map(|operand| operand.value).collect();
+                    model.applied(Code::of(op.name()), &values)
+                }
+            },
+        };
+        // The type the operands give it, as the promotion of types has it.
+        let mut held: Vec<DType> = (given.iter())
+            .filter_map(|operand| match operand.ty {
+                Ty::Of(dtype) => Some(dtype),
+                _ => None,
+            })
+            .collect();
+        if held.is_empty() {
+            let ty = match whole && known.is_some_and(|op| op.info().integer) {
+                true => Ty::Whole,
+                false => Ty::Float,
+            };
+            return Ok(Typed { value: out, ty });
+        }
+        if held.iter().all(|dtype| dtype.is_whole())
+            && given.iter().any(|operand| operand.ty == Ty::Float)
+        {
+            held.push(DType::F32);
+        }
+        if held.iter().all(|dtype| *dtype == DType::Bool)
+            && given.iter().any(|operand| operand.ty == Ty::Whole)
+        {
+            held.push(DType::I32);
+        }
+        let mut dtype = promote(known, &held);
+        if dtype == DType::F16 && top.is_some_and(|top| top != DType::F16) {
+            dtype = top.expect("a stated type");
+        }
+        let picks = known.is_some_and(|op| op.info().selecting);
+        if !exact(dtype) && !picks && !out.is_literal() {
+            return outside(format!("an operation computed at {dtype}"));
+        }
+        Ok(Typed {
+            value: out,
+            ty: Ty::Of(dtype),
+        })
+    }
+
+    fn body(
+        &mut self,
+        body: &Body,
+        env: &mut Env,
+        types: &Types,
+        walk: Option<&Arc<Subroutine>>,
+    ) -> Result<()> {
+        for stmt in body.stmts() {
+            if self.left == 0 {
+                return outside("a run longer than its limit of statements");
+            }
+            self.left -= 1;
+            self.statement(stmt, env, types, walk)?;
+        }
+        Ok(())
+    }
+
+    fn statement(
+        &mut self,
+        stmt: &Statement,
+        env: &mut Env,
+        types: &Types,
+        walk: Option<&Arc<Subroutine>>,
+    ) -> Result<()> {
+        match stmt {
+            Statement::Loop(l) => self.trips(l, env, types, walk)?,
+            Statement::Cond(cond) => {
+                let test = self.eval(&cond.cond, env, None)?;
+                let taken = if self.truth(&test)? {
+                    &cond.body
+                } else {
+                    &cond.else_body
+                };
+                let scope = Scope::of(taken, env);
+                self.body(taken, env, types, walk)?;
+                scope.closed(env);
+            }
+            Statement::Load(load) => self.load(load, env, types)?,
+            Statement::Assign(Assign { name, value, .. })
+            | Statement::Let(Let { name, value, .. }) => {
+                let stated = types.get(name).copied();
+                let mut typed = self.eval(value, env, stated)?;
+                if let Some(stated) = stated {
+                    typed = self.converted(typed, stated)?;
+                }
+                env.insert(*name, Slot::Value(typed));
+            }
+            Statement::Select(select) => {
+                let mut taken = None;
+                for branch in select.branches.iter() {
+                    let test = self.eval(&branch.select, env, None)?;
+                    if self.truth(&test)? {
+                        taken = Some(self.read(env, &branch.value)?);
+                        break;
+                    }
+                }
+                let Some(mut typed) = taken else {
+                    return Err(Error::Value(format!(
+                        "no branch of {} is taken",
+                        select.name
+                    )));
+                };
+                if let Some(stated) = types.get(&select.name) {
+                    typed = self.converted(typed, *stated)?;
+                }
+                env.insert(select.name, Slot::Value(typed));
+            }
+            Statement::Accum(accum) => self.update(accum, env, types)?,
+            Statement::Write(write) => self.store(write, env)?,
+            Statement::Call(call) => {
+                let place = self.places(&call.args, env, "a call at a loaded place")?;
+                let walk = match &call.recur {
+                    Some(recur) => Some(&recur.0),
+                    None => walk,
+                };
+                let value = self.call(&call.target.0, &place, walk)?;
+                env.insert(call.name, Slot::Value(value));
+            }
+            Statement::Recur(recur) => {
+                let Some(walk) = walk else {
+                    return Err(Error::Value("a step reads a recurrence".into()));
+                };
+                let place = self.places(&recur.args, env, "a step read at a loaded place")?;
+                let value = self.call(walk, &place, None)?;
+                env.insert(recur.name, Slot::Value(value));
+            }
+            Statement::Init(init) => {
+                let identity = init.identity.0;
+                if !identity.is_finite() {
+                    return outside("a spelled infinity");
+                }
+                let typed = Typed {
+                    value: Value::literal(identity),
+                    ty: Ty::Of(init.dtype),
+                };
+                env.insert(init.name, Slot::Value(typed));
+            }
+            other => {
+                return outside(format!(
+                    "a statement of a launched kernel: {}",
+                    other.ty().name()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn places(&mut self, index: &[Expression], env: &Env, what: &str) -> Result<Vec<i64>> {
+        index.iter().map(|e| self.place(e, env, what)).collect()
+    }
+
+    fn trips(
+        &mut self,
+        l: &Loop,
+        env: &mut Env,
+        types: &Types,
+        walk: Option<&Arc<Subroutine>>,
+    ) -> Result<()> {
+        if l.step.is_some() {
+            return outside("a loop that steps");
+        }
+        if l.axis.window.is_some() {
+            return outside("a loop over a window");
+        }
+        // A loop that seeds starts every reduction that escapes its body, each from what folding nothing gives.
+        if l.seed {
+            let started_here = l.body.escaping_states();
+            for held in l.body.accums() {
+                let Statement::Accum(accum) = &**held.stmt() else {
+                    continue;
+                };
+                if !started_here.contains(&accum.name) {
+                    continue;
+                }
+                let Some(start) = accum.op.seed() else {
+                    return outside(format!(
+                        "a fold by {} with nothing to start from",
+                        accum.op.name()
+                    ));
+                };
+                let ty = types
+                    .get(&accum.name)
+                    .map_or(Ty::Float, |dtype| Ty::Of(*dtype));
+                let slot = match accum.op.known() {
+                    Some(Operation::Maximum) => Slot::Maximum(started(start), ty),
+                    _ => Slot::Value(Typed {
+                        value: Value::literal(start),
+                        ty,
+                    }),
+                };
+                env.insert(accum.name, slot);
+            }
+        }
+        let (first, last) = match &l.range {
+            Some((first, last)) => (
+                self.place(first, env, "a range that reads a loaded value")?,
+                self.place(last, env, "a range that reads a loaded value")?,
+            ),
+            None => (
+                0,
+                self.place(
+                    &l.axis.extent.expression,
+                    env,
+                    "a size that reads a loaded value",
+                )?,
+            ),
+        };
+        let scope = Scope::of(&l.body, env);
+        let around = env.get(&l.axis.name).cloned();
+        for trip in first..last {
+            scope.closed(env);
+            let at = Typed {
+                value: Value::whole(trip),
+                ty: Ty::Of(DType::I32),
+            };
+            env.insert(l.axis.name, Slot::Value(at));
+            self.body(&l.body, env, types, walk)?;
+        }
+        scope.closed(env);
+        match around {
+            Some(slot) => env.insert(l.axis.name, slot),
+            None => env.remove(&l.axis.name),
+        };
+        Ok(())
+    }
+
+    fn load(&mut self, load: &Load, env: &mut Env, types: &Types) -> Result<()> {
+        let seed = (self.seed)(load.input);
+        let mut index = Vec::with_capacity(load.index.len());
+        for e in load.index.iter() {
+            index.push(self.eval(e, env, None)?.value);
+        }
+        let place: Option<Vec<i64>> = index.iter().map(Value::as_whole).collect();
+        for (nth, name) in load.names.iter().enumerate() {
+            let value = match &place {
+                Some(place) => {
+                    let mut place = place.clone();
+                    if let Some(last) = place.last_mut() {
+                        *last += nth as i64;
+                    }
+                    let cell = (load.input, place);
+                    match (self.stores.contains(&load.input), self.stored.get(&cell)) {
+                        (_, Some(stored)) => *stored,
+                        (false, None) => self.model.load(seed, &cell.1),
+                        (true, None) => {
+                            let value = self.model.load(seed, &cell.1);
+                            self.came_in.insert(cell);
+                            value
+                        }
+                    }
+                }
+                None if self.stores.contains(&load.input) => {
+                    return outside("a load at a loaded index of a buffer the kernel stores");
+                }
+                // A cell that a loaded value picks is told by the buffer and that value.
+                None => {
+                    let mut operands = index.clone();
+                    operands.push(Value::whole(nth as i64));
+                    self.model.applied(Code(seed), &operands)
+                }
+            };
+            let dtype = load
+                .dtype
+                .or(types.get(name).copied())
+                .unwrap_or(DType::F32);
+            let typed = Typed {
+                value,
+                ty: Ty::Of(dtype),
+            };
+            env.insert(*name, Slot::Value(typed));
+        }
+        Ok(())
+    }
+
+    fn store(&mut self, write: &Write, env: &Env) -> Result<()> {
+        if write.atomic {
+            return outside("a store that adds to its cell");
+        }
+        let place = self.places(&write.index, env, "a store at a loaded index")?;
+        for (nth, name) in write.values.iter().enumerate() {
+            let mut place = place.clone();
+            if let Some(last) = place.last_mut() {
+                *last += nth as i64;
+            }
+            let cell = (write.output, place);
+            let value = self.read(env, name)?.value;
+            if self.came_in.contains(&cell) {
+                return outside("a load ahead of the store of its cell");
+            }
+            if self.stored.insert(cell, value).is_some() {
+                return outside("a cell stored twice");
+            }
+        }
+        Ok(())
+    }
+
+    fn update(&mut self, accum: &Accum, env: &mut Env, types: &Types) -> Result<()> {
+        use Operation as O;
+        let term = self.eval(&accum.value, env, None)?;
+        let from = accum.base.unwrap_or(accum.name);
+        let stated = types.get(&accum.name).copied();
+        if accum.op.known() == Some(O::Maximum) {
+            let (mut operands, ty) = match env.get(&from) {
+                Some(Slot::Maximum(operands, ty)) => (operands.clone(), *ty),
+                _ => {
+                    let held = self.read(env, &from)?;
+                    let mut operands = Operands::default();
+                    self.model.joined(&mut operands, &held.value);
+                    (operands, held.ty)
+                }
+            };
+            self.model.joined(&mut operands, &term.value);
+            env.insert(
+                accum.name,
+                Slot::Maximum(operands, stated.map_or(ty, Ty::Of)),
+            );
+            return Ok(());
+        }
+        let held = self.read(env, &from)?;
+        let value = match accum.op.known() {
+            Some(O::Add | O::Sum) => held.value.plus(&term.value),
+            Some(O::Multiply | O::Prod) => self.model.times(&held.value, &term.value),
+            Some(O::Minimum) => return outside("a minimum"),
+            _ => self
+                .model
+                .applied(Code::of(accum.op.name()), &[held.value, term.value]),
+        };
+        let folded = Typed { value, ty: term.ty };
+        let typed = match stated {
+            // A sum holds what its terms are at the type it folds at; a narrower one rounds at every update.
+            Some(stated) if exact(stated) || value.is_literal() => {
+                self.converted(folded, stated)?
+            }
+            Some(stated) => return outside(format!("a fold computed at {stated}")),
+            None => folded,
+        };
+        env.insert(accum.name, Slot::Value(typed));
+        Ok(())
+    }
+
+    /// The value of `sub` at `place`, where `walk` is the recurrence it reads if it is a value of a step.
+    fn call(
+        &mut self,
+        sub: &Arc<Subroutine>,
+        place: &[i64],
+        walk: Option<&Arc<Subroutine>>,
+    ) -> Result<Typed> {
+        if let Some(seed) = &sub.seed
+            && place.first().is_some_and(|step| *step < 0)
+        {
+            return match seed {
+                Seed::Value(seed) => self.call(seed, &place[1..], None),
+                Seed::Number(literal) => self.eval(
+                    &Expression::literal(literal.value, literal.dtype),
+                    &Env::new(),
+                    None,
+                ),
+            };
+        }
+        let walk = if sub.seed.is_none() { walk } else { Some(sub) };
+        let key = (object(sub), walk.map_or(0, object), place.to_vec());
+        if let Some(value) = self.called.get(&key) {
+            return Ok(*value);
+        }
+        let types = (self.types.entry(object(sub)))
+            .or_insert_with(|| Arc::new(value_types(&sub.body)))
+            .clone();
+        let mut env: Env = (sub.params().into_iter().zip(place))
+            .map(|(param, at)| {
+                let at = Typed {
+                    value: Value::whole(*at),
+                    ty: Ty::Of(DType::I32),
+                };
+                (param, Slot::Value(at))
+            })
+            .collect();
+        self.body(&sub.body, &mut env, &types, walk)?;
+        let value = self.read(&env, &sub.result)?;
+        self.called.insert(key, value);
+        Ok(value)
+    }
+}
+
+/// `op` on whole numbers, as an index computes it; `None` where it is no operation of whole numbers.
+fn whole_numbers(op: Operation, given: &[Typed]) -> Result<Option<Typed>> {
+    use Operation as O;
+    let numbers: Option<Vec<i64>> = given
+        .iter()
+        .map(|operand| operand.value.as_whole())
+        .collect();
+    let Some(numbers) = numbers else {
+        return Ok(None);
+    };
+    let bool_ = |holds: bool| Typed {
+        value: Value::whole(holds.into()),
+        ty: Ty::Of(DType::Bool),
+    };
+    Ok(match (op, numbers.as_slice()) {
+        (O::Negative, [x]) => Some(Typed::whole(-x)),
+        (O::Abs | O::Absolute, [x]) => Some(Typed::whole(x.abs())),
+        (O::Square, [x]) => Some(Typed::whole(x * x)),
+        (O::Maximum, [_, ..]) => Some(Typed::whole(*numbers.iter().max().expect("an operand"))),
+        (O::Minimum, [_, ..]) => Some(Typed::whole(*numbers.iter().min().expect("an operand"))),
+        (O::Add | O::Sum, [_, ..]) => Some(Typed::whole(numbers.iter().sum())),
+        (O::Multiply | O::Prod, [_, ..]) => Some(Typed::whole(numbers.iter().product())),
+        (_, [x, y]) if op.infix().is_some() => match apply_binop(op, Num::Int(*x), Num::Int(*y))? {
+            Num::Int(value) => Some(Typed::whole(value)),
+            Num::Bool(holds) => Some(bool_(holds)),
+            Num::Float(_) => None,
+        },
+        _ => None,
+    })
+}
+
+/// The value of `op` on the literal `of`, where the laws give it one: zero is the one argument with a rational value
+/// for these functions, but for the reciprocal root, which has one at every square.
+fn literal_value(model: &Model, op: Operation, of: &Typed) -> Option<Value> {
+    use Operation as O;
+    if !of.value.is_literal() {
+        return None;
+    }
+    let number = of.value.number;
+    match op {
+        O::Exp | O::Cos if number == 0.0 => Some(Value::whole(1)),
+        O::Sin | O::Silu if number == 0.0 => Some(Value::whole(0)),
+        O::Rsqrt if number > 0.0 && number.sqrt().powi(2) == number => {
+            model.over(&Value::whole(1), &Value::literal(number.sqrt()))
+        }
+        _ => None,
+    }
+}

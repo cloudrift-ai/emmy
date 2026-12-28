@@ -1,0 +1,461 @@
+//! The values a kernel is run on, and the operations on them.
+//!
+//! A value is four numbers modulo a prime. Sums and multiples by a literal are the plain ones, so a sum is a linear
+//! combination and a literal `q` is `q` in every place. A product is the plain one seen through a scramble that reads
+//! ratios, so a multiple goes through it and it does not distribute over a sum. A maximum keeps its operands in a
+//! table, since a value of fixed size cannot hold them. These are the operations the proofs call lawful: two terms
+//! the laws call equal get one value, whatever the loads are.
+
+use std::collections::{BTreeSet, HashMap};
+
+/// The prime every number is taken modulo: `2^61 - 1`.
+const P: u64 = (1 << 61) - 1;
+
+fn reduce(x: u128) -> u64 {
+    let folded = (x & P as u128) + (x >> 61);
+    let folded = (folded & P as u128) as u64 + (folded >> 61) as u64;
+    if folded >= P { folded - P } else { folded }
+}
+
+fn add(a: u64, b: u64) -> u64 {
+    let sum = a + b;
+    if sum >= P { sum - P } else { sum }
+}
+
+fn neg(a: u64) -> u64 {
+    if a == 0 { 0 } else { P - a }
+}
+
+fn sub(a: u64, b: u64) -> u64 {
+    add(a, neg(b))
+}
+
+fn mul(a: u64, b: u64) -> u64 {
+    reduce(u128::from(a) * u128::from(b))
+}
+
+fn power(mut base: u64, mut exponent: u64) -> u64 {
+    let mut out = 1;
+    while exponent > 0 {
+        if exponent & 1 == 1 {
+            out = mul(out, base);
+        }
+        base = mul(base, base);
+        exponent >>= 1;
+    }
+    out
+}
+
+fn inverse(a: u64) -> u64 {
+    power(a, P - 2)
+}
+
+/// One step of a hash of words that is the same in every process.
+fn stir(state: u64, word: u64) -> u64 {
+    let mut z = (state ^ word).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// A hash of `words` under `seed`.
+pub(crate) fn mix(seed: u64, words: &[u64]) -> u64 {
+    let start = stir(0x243f_6a88_85a3_08d3, seed);
+    stir(
+        words.iter().fold(start, |state, word| stir(state, *word)),
+        words.len() as u64,
+    )
+}
+
+/// The `at`-th number of the prime's field that `hash` gives.
+fn number(hash: u64, at: u64) -> u64 {
+    stir(hash, at) % P
+}
+
+/// The four numbers of a value: the first two are scrambled by the last two.
+pub(crate) type Word = [u64; 4];
+
+/// A value, and beside it the number its literal part is, as a float. The float follows sums and multiples exactly
+/// as far as a float does, and is read only to order two literals.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Value {
+    pub word: Word,
+    pub number: f64,
+}
+
+/// The number `value` is modulo the prime: a float is a whole number times a power of two.
+fn embedded(value: f64) -> u64 {
+    if value == 0.0 {
+        return 0;
+    }
+    let bits = value.to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as i64;
+    let fraction = bits & 0x000f_ffff_ffff_ffff;
+    let (whole, by) = match exponent {
+        0 => (fraction << 1, -1075),
+        _ => (fraction | 0x0010_0000_0000_0000, exponent - 1075),
+    };
+    // Two to the 61 is one modulo the prime.
+    let field = mul(whole % P, power(2, by.rem_euclid(61) as u64));
+    if value < 0.0 { neg(field) } else { field }
+}
+
+impl Value {
+    /// The literal `value`, which is finite.
+    pub fn literal(value: f64) -> Value {
+        Value {
+            word: [embedded(value); 4],
+            number: value,
+        }
+    }
+
+    /// The whole number `value`.
+    pub fn whole(value: i64) -> Value {
+        let field = (value.rem_euclid(P as i64)) as u64;
+        Value {
+            word: [field; 4],
+            number: value as f64,
+        }
+    }
+
+    /// Whether it is a literal: the same number in every place.
+    pub fn is_literal(&self) -> bool {
+        self.word.iter().all(|place| *place == self.word[0])
+    }
+
+    /// The whole number it is, where it is a literal that is one.
+    pub fn as_whole(&self) -> Option<i64> {
+        (self.is_literal() && self.number.fract() == 0.0 && self.number.abs() < 9.0e15)
+            .then_some(self.number as i64)
+    }
+
+    pub fn is_zero(&self) -> bool {
+        self.word == [0; 4]
+    }
+
+    pub fn plus(&self, other: &Value) -> Value {
+        Value {
+            word: std::array::from_fn(|at| add(self.word[at], other.word[at])),
+            number: self.number + other.number,
+        }
+    }
+
+    pub fn negated(&self) -> Value {
+        Value {
+            word: self.word.map(neg),
+            number: -self.number,
+        }
+    }
+
+    pub fn minus(&self, other: &Value) -> Value {
+        self.plus(&other.negated())
+    }
+
+    /// This value times the literal `by`.
+    fn scaled(&self, by: &Value) -> Value {
+        Value {
+            word: self.word.map(|place| mul(place, by.word[0])),
+            number: self.number * by.number,
+        }
+    }
+}
+
+/// The first of the last two numbers that differs from the one ahead of it, as the difference: none for a literal,
+/// and a multiple of a value has that multiple of it.
+fn lead(word: &Word) -> u64 {
+    sub(word[3], word[2])
+}
+
+/// `word` through the scramble of a product: a function of the ratios of its last two numbers is added to its first
+/// two, `times` its lead, and nothing for a literal. `back` undoes it.
+fn scrambled(word: &Word, back: bool) -> Word {
+    let lead = lead(word);
+    if lead == 0 {
+        return *word;
+    }
+    let over = inverse(lead);
+    let hash = mix(200, &[mul(word[2], over), mul(word[3], over)]);
+    let moved = |at: usize| {
+        let by = mul(lead, number(hash, at as u64));
+        if back {
+            sub(word[at], by)
+        } else {
+            add(word[at], by)
+        }
+    };
+    [moved(0), moved(1), word[2], word[3]]
+}
+
+/// The operands of a maximum: the values that are no literals, and the largest literal.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Operands {
+    values: BTreeSet<Word>,
+    literal: Option<Value>,
+}
+
+/// What an operation that has no law is told apart by: its code, the same in every process.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Code(pub u64);
+
+impl Code {
+    /// The code of the operation spelled `name`.
+    pub fn of(name: &str) -> Code {
+        let words: Vec<u64> = name.bytes().map(u64::from).collect();
+        Code(mix(300, &words))
+    }
+}
+
+/// The operations, with the table of the maxima taken so far.
+#[derive(Default)]
+pub(crate) struct Model {
+    maxima: HashMap<Word, Operands>,
+}
+
+impl Model {
+    /// What the cell of the buffer under `seed` at `place` holds when the kernel starts.
+    pub fn load(&self, seed: u64, place: &[i64]) -> Value {
+        let words: Vec<u64> = std::iter::once(seed)
+            .chain(place.iter().map(|at| *at as u64))
+            .collect();
+        self.made(100, &words)
+    }
+
+    /// A value no law reads, from `words`.
+    fn made(&self, seed: u64, words: &[u64]) -> Value {
+        let hash = mix(seed, words);
+        Value {
+            word: std::array::from_fn(|at| number(hash, at as u64)),
+            number: 0.0,
+        }
+    }
+
+    /// The product: the plain one seen through the scramble.
+    pub fn times(&self, x: &Value, y: &Value) -> Value {
+        if x.is_literal() {
+            return y.scaled(x);
+        }
+        if y.is_literal() {
+            return x.scaled(y);
+        }
+        let (x, y) = (scrambled(&x.word, false), scrambled(&y.word, false));
+        let product: Word = std::array::from_fn(|at| mul(x[at], y[at]));
+        Value {
+            word: scrambled(&product, true),
+            number: 0.0,
+        }
+    }
+
+    /// The operands `value` is the maximum of: itself where it is none.
+    fn known(&self, value: &Value) -> Operands {
+        if let Some(operands) = self.maxima.get(&value.word) {
+            return operands.clone();
+        }
+        match value.is_literal() {
+            true => Operands {
+                values: BTreeSet::new(),
+                literal: Some(*value),
+            },
+            false => Operands {
+                values: BTreeSet::from([value.word]),
+                literal: None,
+            },
+        }
+    }
+
+    /// `operands` and those of `value` together.
+    pub fn joined(&self, operands: &mut Operands, value: &Value) {
+        let more = self.known(value);
+        operands.values.extend(more.values);
+        operands.literal = match (operands.literal, more.literal) {
+            (Some(one), Some(other)) => Some(if other.number > one.number {
+                other
+            } else {
+                one
+            }),
+            (one, other) => one.or(other),
+        };
+    }
+
+    /// The value of the maximum of `operands`, which holds one at least.
+    pub fn packed(&mut self, operands: &Operands) -> Value {
+        match (operands.values.len(), operands.literal) {
+            (0, Some(literal)) => literal,
+            (1, None) => Value {
+                word: *operands.values.iter().next().expect("one operand"),
+                number: 0.0,
+            },
+            _ => {
+                // The operands have no order, so their hashes are added.
+                let sum = operands.values.iter().fold([0u64; 2], |sum, word| {
+                    let hash = mix(900, word);
+                    [
+                        sum[0].wrapping_add(hash),
+                        sum[1].wrapping_add(stir(hash, 1)),
+                    ]
+                });
+                let literal = operands
+                    .literal
+                    .map_or([0, 0], |literal| [1, literal.word[0]]);
+                let value = self.made(901, &[sum[0], sum[1], literal[0], literal[1]]);
+                self.maxima.insert(value.word, operands.clone());
+                value
+            }
+        }
+    }
+
+    /// The maximum of two values.
+    pub fn join(&mut self, x: &Value, y: &Value) -> Value {
+        let mut operands = self.known(x);
+        self.joined(&mut operands, y);
+        self.packed(&operands)
+    }
+
+    /// The quotient. Zero over a value is zero, a quotient of literals is its number, and a quotient by a literal
+    /// whose reciprocal is exact is the product by it. Any other is told apart by its two operands in their order.
+    pub fn over(&self, x: &Value, y: &Value) -> Option<Value> {
+        if x.is_zero() {
+            return Some(*x);
+        }
+        if y.is_literal() {
+            if y.is_zero() {
+                // A number over nothing is no number.
+                return None;
+            }
+            if x.is_literal() || exact_reciprocal(y.number) {
+                return Some(Value {
+                    word: x.word.map(|place| mul(place, inverse(y.word[0]))),
+                    number: x.number / y.number,
+                });
+            }
+        }
+        Some(self.applied(Code(400), &[*x, *y]))
+    }
+
+    /// An operation with no law, on its operands in their order.
+    pub fn applied(&self, code: Code, operands: &[Value]) -> Value {
+        let words: Vec<u64> = std::iter::once(code.0)
+            .chain(operands.iter().flat_map(|operand| operand.word))
+            .collect();
+        self.made(500, &words)
+    }
+}
+
+/// Whether the reciprocal of `q` is exact: `q` is a power of two, with either sign, from `2^-126` to `2^126`.
+fn exact_reciprocal(q: f64) -> bool {
+    let bits = q.abs().to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as i64 - 1023;
+    bits & 0x000f_ffff_ffff_ffff == 0 && (-126..=126).contains(&exponent)
+}
+
+/// The operands of a maximum that starts from the literal `start`.
+pub(crate) fn started(start: f64) -> Operands {
+    Operands {
+        values: BTreeSet::new(),
+        literal: Some(Value::literal(start)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn values() -> (Model, Value, Value, Value) {
+        let model = Model::default();
+        let load = |at| model.load(7, &[at]);
+        let (x, y, z) = (load(0), load(1), load(2));
+        (model, x, y, z)
+    }
+
+    /// The laws of a sum, a product and a quotient, and what they must not have.
+    #[test]
+    fn the_operations_have_the_laws_and_no_more() {
+        let (model, x, y, z) = values();
+        let lit = Value::literal;
+        // A sum is a linear combination, and a literal is its number.
+        assert_eq!(x.plus(&y).word, y.plus(&x).word);
+        assert!(x.minus(&x).is_zero());
+        assert_eq!(lit(0.5).plus(&lit(0.25)).word, lit(0.75).word);
+        assert_eq!(
+            lit(0.1).plus(&lit(0.2)).plus(&lit(0.3)).word,
+            lit(0.1).plus(&lit(0.2).plus(&lit(0.3))).word
+        );
+        assert_eq!(model.times(&lit(2.0), &x).word, x.plus(&x).word);
+        // A product has no order and no nesting, one is neutral, and a multiple goes through it.
+        assert_eq!(model.times(&x, &y).word, model.times(&y, &x).word);
+        assert_eq!(
+            model.times(&model.times(&x, &y), &z).word,
+            model.times(&x, &model.times(&y, &z)).word
+        );
+        assert_eq!(model.times(&lit(1.0), &x).word, x.word);
+        assert_eq!(
+            model.times(&model.times(&lit(3.0), &x), &y).word,
+            model.times(&lit(3.0), &model.times(&x, &y)).word
+        );
+        assert_eq!(
+            model.times(&x.negated(), &y).word,
+            model.times(&x, &y).negated().word
+        );
+        // It does not distribute over a sum.
+        assert_ne!(
+            model.times(&x, &y.plus(&z)).word,
+            model.times(&x, &y).plus(&model.times(&x, &z)).word
+        );
+        // A quotient by four is a product, one by three or by a value is not.
+        let quarter = model.over(&x, &lit(4.0)).unwrap();
+        assert_eq!(quarter.word, model.times(&lit(0.25), &x).word);
+        let third = model.over(&x, &lit(3.0)).unwrap();
+        assert_ne!(
+            third.word,
+            model
+                .times(&x, &model.over(&lit(1.0), &lit(3.0)).unwrap())
+                .word
+        );
+        assert_ne!(
+            model.over(&x, &y).unwrap().word,
+            model.times(&x, &model.over(&lit(1.0), &y).unwrap()).word
+        );
+        assert!(model.over(&lit(0.0), &y).unwrap().is_zero());
+        assert_eq!(
+            model
+                .over(&lit(1.0), &lit(3.0))
+                .unwrap()
+                .plus(&model.over(&lit(2.0), &lit(3.0)).unwrap())
+                .word,
+            lit(1.0).word
+        );
+        assert!(model.over(&x, &lit(0.0)).is_none());
+    }
+
+    /// A maximum has no order, holds an operand once, computes with literals and forgets none of its operands.
+    #[test]
+    fn a_maximum_keeps_its_operands() {
+        let (mut model, x, y, _) = values();
+        let lit = Value::literal;
+        let (xy, yx) = (model.join(&x, &y), model.join(&y, &x));
+        assert_eq!(xy.word, yx.word);
+        assert_eq!(model.join(&x, &x).word, x.word);
+        assert_eq!(model.join(&xy, &y).word, xy.word);
+        assert_eq!(model.join(&lit(2.0), &lit(5.0)).word, lit(5.0).word);
+        let (low, high) = (model.join(&x, &lit(-1e30)), model.join(&x, &lit(0.0)));
+        assert_ne!(low.word, x.word);
+        assert_eq!(model.join(&low, &lit(0.0)).word, high.word);
+        // The operand that a maximum in the order of numbers can forget.
+        let (yy, xy) = (model.times(&y, &y), model.times(&x, &y));
+        let inner = model.join(&yy, &xy);
+        assert_ne!(model.join(&y, &inner).word, inner.word);
+        assert_eq!(model.join(&yy, &inner).word, inner.word);
+    }
+
+    /// A float is embedded as the number it is.
+    #[test]
+    fn a_literal_is_its_number() {
+        let lit = Value::literal;
+        assert_eq!(lit(3.0).word, Value::whole(3).word);
+        assert_eq!(lit(-3.0).word, Value::whole(-3).word);
+        assert_eq!(lit(0.5).plus(&lit(0.5)).word, Value::whole(1).word);
+        assert_eq!(lit(1e30).plus(&lit(-1e30)).word, Value::whole(0).word);
+        assert_eq!(lit(5e-324).plus(&lit(5e-324)).word, lit(1e-323).word);
+        assert_eq!(Value::whole(6).as_whole(), Some(6));
+        assert!(exact_reciprocal(-0.125) && exact_reciprocal(4.0) && !exact_reciprocal(3.0));
+    }
+}

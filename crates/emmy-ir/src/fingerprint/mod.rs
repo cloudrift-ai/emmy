@@ -1,0 +1,175 @@
+//! The fingerprint of a kernel: one number for what it stores, whatever way it is written.
+//!
+//! The kernel is run on hash values ([`run`]). Every load gets a value made of its buffer and its cell, every
+//! operation is replaced by one on such values that has the laws of the operation ([`model`]), and each stored cell
+//! ends with the value of what it holds. The fingerprint is the sum, over the stored cells, of a hash of the cell
+//! and its value. No form is taken: two kernels that store equal terms in equal cells have one fingerprint, since
+//! equal terms have one value. Two that differ have two, but for a collision of the hash.
+//!
+//! No compile calls this yet. What the run does not cover it refuses by name, as [`Error::NotTold`]: a load ahead of
+//! the store of its cell, a cell stored twice, a store at a loaded index, a test on loaded values, an operation that
+//! rounds, a spelled infinity, a named size, a minimum, a loop over a window, and the statements of a launched kernel.
+//! A buffer is told by the seed its name is given, so two kernels over other names have two fingerprints here.
+
+mod model;
+mod run;
+
+use crate::body::Body;
+use crate::{Error, Name, Result};
+
+/// What a kernel stores, as one number, and how many cells that is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fingerprint {
+    pub key: u128,
+    pub cells: usize,
+}
+
+impl Fingerprint {
+    pub fn text(&self) -> String {
+        format!("{:032x}", self.key)
+    }
+}
+
+/// The seed of a buffer by its name.
+pub fn by_name(buffer: Name) -> u64 {
+    let words: Vec<u64> = buffer.as_str().bytes().map(u64::from).collect();
+    model::mix(700, &words)
+}
+
+/// The fingerprint of `body`, each buffer under the seed `seed` gives it, in at most `limit` statements run.
+pub fn fingerprint(body: &Body, seed: &dyn Fn(Name) -> u64, limit: u64) -> Result<Fingerprint> {
+    let run = run::Run::of(body, seed, limit)?;
+    if run.stored.is_empty() {
+        return Err(Error::NotTold(
+            "the fingerprint is not told: a kernel that stores no cell".into(),
+        ));
+    }
+    let key = run
+        .stored
+        .iter()
+        .fold(0u128, |sum, ((buffer, place), value)| {
+            let words: Vec<u64> = std::iter::once(seed(*buffer))
+                .chain(place.iter().map(|at| *at as u64))
+                .chain(value.word)
+                .collect();
+            let (low, high) = (model::mix(600, &words), model::mix(601, &words));
+            sum.wrapping_add(u128::from(high) << 64 | u128::from(low))
+        });
+    Ok(Fingerprint {
+        key,
+        cells: run.stored.len(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::parse_body;
+
+    fn of(text: &str) -> Result<String> {
+        fingerprint(&parse_body(text)?, &by_name, 1_000_000).map(|found| found.text())
+    }
+
+    fn refused(text: &str) -> String {
+        match of(text) {
+            Err(Error::NotTold(why)) => why,
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    /// Loops the other way round, one split in two, one walked backwards, and a literal on either side.
+    #[test]
+    fn one_computation_has_one_fingerprint_however_its_loops_are_written() {
+        let plain = of("for a in 0..2:\n  for b in 0..4:\n    x = load K[a, b]\n    y = 2 * x\n    O[a, b] = y\n").unwrap();
+        let spellings = [
+            "for b in 0..4:\n  for a in 0..2:\n    x = load K[a, b]\n    y = x * 2\n    O[a, b] = y\n",
+            "for a in 0..2:\n  for b in 0..1:\n    x = load K[a, b]\n    y = x + x\n    O[a, b] = y\n  for b in 0..3:\n    x = load K[a, b + 1]\n    y = 2.0 * x\n    O[a, b + 1] = y\n",
+            "for a in 0..2:\n  for b in 0..4:\n    x = load K[1 - a, 3 - b]\n    y = 4 * x\n    z = y / 2\n    O[1 - a, 3 - b] = z\n",
+            "for c in 0..8:\n  x = load K[c / 4, c % 4]\n  y = x + x\n  O[c / 4, c % 4] = y\n",
+        ];
+        for spelling in spellings {
+            assert_eq!(of(spelling).unwrap(), plain, "{spelling}");
+        }
+        let other = of("for a in 0..2:\n  for b in 0..4:\n    x = load K[a, b]\n    y = 3 * x\n    O[a, b] = y\n").unwrap();
+        assert_ne!(other, plain);
+    }
+
+    /// A sum in two parts and in the other order is the sum, and a maximum holds its start.
+    #[test]
+    fn a_reduction_is_its_operation_over_its_trips() {
+        let sum = "for i in 0..2:\n  for k in 0..4:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
+        let parts = "for i in 0..2:\n  for k in 0..1:\n    x = load X[i, 3 - k]\n    s <- add(s, x) over k\n  for k in 0..3:\n    y = load X[i, k]\n    t <- add(t, y) over k\n  u = t + s\n  O[i] = u\n";
+        assert_eq!(of(sum).unwrap(), of(parts).unwrap());
+        let most = "for i in 0..2:\n  for k in 0..4:\n    x = load X[i, k]\n    m <- maximum(m, x) over k\n  O[i] = m\n";
+        let backwards = "for i in 0..2:\n  for k in 0..4:\n    x = load X[i, 3 - k]\n    m <- maximum(m, x) over k\n  O[i] = m\n";
+        let one_less = "for i in 0..2:\n  for k in 0..3:\n    x = load X[i, k]\n    m <- maximum(m, x) over k\n  O[i] = m\n";
+        assert_eq!(of(most).unwrap(), of(backwards).unwrap());
+        assert_ne!(of(most).unwrap(), of(one_less).unwrap());
+        assert_ne!(of(most).unwrap(), of(sum).unwrap());
+    }
+
+    /// A product does not distribute, and the hexagon of six products is no pair of triangles.
+    #[test]
+    fn what_the_laws_tell_apart_has_two_fingerprints() {
+        let scalar = |value: &str| {
+            of(&format!(
+                "x = load X[0]\ny = load Y[0]\nz = load Z[0]\n{value}\nO[0] = v\n"
+            ))
+            .unwrap()
+        };
+        assert_ne!(
+            scalar("s = y + z\nv = x * s"),
+            scalar("a = x * y\nb = x * z\nv = a + b")
+        );
+        assert_eq!(
+            scalar("a = x * y\nv = a * z"),
+            scalar("a = z * y\nv = x * a")
+        );
+        let pairs = |pairs: &[(usize, usize)]| {
+            let loads: String = (0..6).map(|n| format!("x{n} = load X{n}[0]\n")).collect();
+            let products: String = (pairs.iter().enumerate())
+                .map(|(n, (a, b))| format!("p{n} = x{a} * x{b}\n"))
+                .collect();
+            let sum = (0..pairs.len())
+                .map(|n| format!("p{n}"))
+                .collect::<Vec<_>>()
+                .join(" + ");
+            of(&format!("{loads}{products}v = {sum}\nO[0] = v\n")).unwrap()
+        };
+        let hexagon = pairs(&[(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0)]);
+        assert_eq!(
+            hexagon,
+            pairs(&[(5, 0), (3, 2), (1, 0), (4, 5), (2, 1), (4, 3)])
+        );
+        assert_ne!(
+            hexagon,
+            pairs(&[(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3)])
+        );
+    }
+
+    /// What the run does not cover is refused by name.
+    #[test]
+    fn what_is_not_covered_is_refused_by_name() {
+        let ahead =
+            "for i in 0..4:\n  x = load B[0]\n  y = load X[3 - i]\n  v = x + y\n  B[3 - i] = v\n";
+        assert!(refused(ahead).ends_with("a load ahead of the store of its cell"));
+        let twice = "for i in 0..4:\n  x = load X[i]\n  O[0] = x\n";
+        assert!(refused(twice).ends_with("a cell stored twice"));
+        let scattered = "for i in 0..4:\n  i32 at = load I[i]\n  x = load X[i]\n  O[at] = x\n";
+        assert!(refused(scattered).ends_with("a store at a loaded index"));
+        let tested = "for i in 0..4:\n  x = load X[i]\n  y = x < 0.0 ? 0.0 : x\n  O[i] = y\n";
+        assert!(refused(tested).ends_with("a test on loaded values"));
+        let sized = "for i in 0..N:\n  x = load X[i]\n  O[i] = x\n";
+        assert!(refused(sized).contains("a named size"));
+        let long = "for i in 0..4096:\n  x = load X[i]\n  O[i] = x\n";
+        assert!(fingerprint(&parse_body(long).unwrap(), &by_name, 100).is_err());
+    }
+
+    /// A state read a step back is what the step before stored.
+    #[test]
+    fn a_load_behind_the_store_of_its_cell_reads_what_was_stored() {
+        let state = "for i in 0..4:\n  x = load X[i]\n  S[0, i] = x\nfor t in 0..3:\n  for i in 0..4:\n    s = load S[t, i]\n    w = load W[i]\n    v = s * w\n    S[t + 1, i] = v\n";
+        let other = "for i in 0..4:\n  x = load X[i]\n  S[0, i] = x\nfor t in 0..3:\n  for i in 0..4:\n    s = load S[t, i]\n    w = load W[i]\n    v = w * s\n    S[t + 1, 3 - i + 2 * i - 3] = v\n";
+        assert_eq!(of(state).unwrap(), of(other).unwrap());
+    }
+}

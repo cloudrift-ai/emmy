@@ -95,6 +95,43 @@ fingerprint only gives it the name a stored row finds it by.
 - The fixed pick among the best loop trees, and the pairing of loops that no index ties.
 - Roles follow how the loops are written in 4 form cases of 95, so labels have to be read off the meaning.
 
+## The owner's rule for the rebuild
+
+2026-12-27, in this session: "If you run into problems, instead of introducing workarounds - send questions to lean
+session, so we can work out proven methods". So a piece is built to what is proved, what the proofs do not cover is
+refused by name and counted, and each such place goes to the proofs session as a question.
+
+## Built: a kernel run on hash values
+
+`crates/emmy-ir/src/fingerprint`, bound for Python as `emmy_ir.fingerprint(body, limit)`. No compile calls it. It is
+the model of `proofs/NormalForm/Core/Hash.lean` and `HashExamples.lean`: four numbers modulo `2^61 - 1`, a sum as a
+linear combination, a product through a scramble that reads ratios, a maximum as a table of operand sets, a quotient
+and a call as the laws have them. A kernel is run as given, every trip, calls and recurrences by their definition,
+and a load of a buffer the kernel stores reads what was stored. It is also the runner the answer tests lack: one
+that reads back what a kernel stored.
+
+Over the 310 form cases that have a body, each body and the form run:
+
+| Result | Cases |
+| --- | ---: |
+| every body and the form have one fingerprint | 270 |
+| two bodies of one case have two fingerprints | 0 |
+| the bodies have one and the form another | 2 |
+| something is refused | 38 |
+
+The two with another form are places where the old form used a law the proofs do not have:
+`test_that_never_holds` (the form has `sigmoid(0.0)` as `0.5`) and `digits_by_one_of_a_gather_index` (a loaded
+integer's remainder by one is zero).
+
+What was refused, by what the run met (a case counts once for each): a load ahead of the store of its cell 9, a test
+on loaded values 5, a conversion from f32 to f16 4, a minimum 2, a loop over a window 2, an operation computed at u8
+1, a conversion from i32 to bf16 1, a spelled infinity 1, a cell stored twice 1, a run past two million statements 1,
+and 16 a named size or a name the kernel reads and does not define.
+
+Each is a question with the proofs session: what a load of a stored buffer reads, a test on loaded values, types and
+rounding, infinities, a named size, a minimum, a function on a literal, and integer laws on loaded integers. Not yet
+done: buffers told by role and not by name (proved, `names_free`), and a run on a few trips of each loop.
+
 ## Order of work
 
 1. Merge the deletion (`plans/clean-slate.md`, another session's branch), after reading its inventory and its list

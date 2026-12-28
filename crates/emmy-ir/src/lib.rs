@@ -8,6 +8,7 @@ pub mod dtype;
 pub mod elementwise;
 pub mod expr;
 pub mod field;
+pub mod fingerprint;
 pub mod fragment;
 mod hash;
 pub mod identity;

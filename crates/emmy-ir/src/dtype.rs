@@ -85,7 +85,7 @@ impl DType {
         }
     }
 
-    fn signed(self) -> bool {
+    pub(crate) fn signed(self) -> bool {
         matches!(self, DType::I16 | DType::I32 | DType::I64)
     }
 

@@ -1157,6 +1157,16 @@ pub fn state_step<'py>(
     Ok((changed, found.seeded.iter().map(Name::to_string).collect()))
 }
 
+/// The fingerprint of a kernel (`emmy_ir::fingerprint`), its buffers told by their names, as 32 hex digits. A
+/// kernel the run does not cover raises `NotTold`, which names what it met.
+#[pyfunction]
+pub fn fingerprint(body: &Bound<'_, PyAny>, limit: u64) -> PyResult<String> {
+    let body = PyBody::from_iterable(body)?;
+    let found =
+        emmy_ir::fingerprint::fingerprint(&body, &emmy_ir::fingerprint::by_name, limit).py()?;
+    Ok(found.text())
+}
+
 /// The nests of a kernel's stores, read off what it stores (`emmy_ir::normalize::nests_of_stores`), as text: one
 /// line a nest and one a store that is not read. `joined` says whether stores of one kind in a row are one nest.
 #[pyfunction]
@@ -1372,6 +1382,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(stored_values_in_place, m)?)?;
     m.add_function(wrap_pyfunction!(loops_in_their_digits, m)?)?;
     m.add_function(wrap_pyfunction!(state_step, m)?)?;
+    m.add_function(wrap_pyfunction!(fingerprint, m)?)?;
     m.add_function(wrap_pyfunction!(nests_of_stores, m)?)?;
     m.add_function(wrap_pyfunction!(names_of_values, m)?)?;
     m.add_function(wrap_pyfunction!(loops_of_stores, m)?)?;
