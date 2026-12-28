@@ -60,7 +60,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | What does it cost to group a sum another way? | `groupings_cost`: for each side its depth in roundings, times the size of the terms | As for a computed value |
 | And a softmax in one pass? | `streamed_near`, `weights_near`: a factor for each level, and one unit for each score | No weight falls below the smallest normal number, and `exp` has the error stated for it |
 | What does a matrix product with less precision cost? | `operands_cost`: two roundings of the coarser type; `chunks_cost`: the depth of one chunk | As for a computed value |
-| And on average over the signs of the weights? | `average_cost`: about two units of the coarser type, of the mean square of the output, at any length | Each sign is as likely as the other, no operand is below the smallest normal number, and the sum is exact |
+| And on average over the signs of the weights? | `average_cost`: a root mean square of about two units of the coarser type, of that of the output, at any length | Each sign is as likely as the other, no operand is below the smallest normal number, and the sum is exact |
 | What does an error in the scores do to a softmax? | `weight_moved`: an error of `t` moves each weight by at most `exp(2 * t) - 1` of itself | The softmax itself is exact |
 | When is a choice by a computed number the exact one? | `decides`, `floors`: where the margin is more than the error | As for a computed value |
 | May a sum of literals be rounded? | `rounded_sums`: no, or all values are one | A sum has no order |
