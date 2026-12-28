@@ -298,9 +298,14 @@ checked, and where it is wrong the form is the one without states (`folded_keeps
   sum, a product or a maximum are operands of a longer one. So `sum j in 0..i+1` over rows is a running sum. This moves
   forms without a state too: an output that another output holds is loaded from there. Only what a cell holds is looked
   for as a part. No multiple is spread for it, and nothing is put back.
-- **The seed** is a cell of the same buffer, one before the first step: `O[-1] = B[0]`. No kernel stores it, so the
-  description lists it apart. The later cells show the step, and the first ones join where it is right there. The seed
-  is 0, 1 or a term in the first value. Steps are counted from 0, and a state that starts elsewhere says where.
+- **The seed** is what the first step reads. In a buffer that the reader makes it is cell 0, and step `t` is cell
+  `t + 1`: `N[t + 1] = f(N[t], x[t])`. A kernel that stores its seed ahead of the states reads the same way, in its own
+  cells. One that stores step `t` in `O[t]` has no cell for the seed, and the step is `O[t] = f(O[1 before t], x[t])`.
+  That is the cell before, or the seed where there is none. The seed itself is written `O[seed 0]`. In the description
+  it has the place -1, where no kernel has a cell. A state that runs down has its seed past the last cell, and reads
+  `O[1 after t]`: `t` is the number of a cell, so "before" would be the wrong side. The later cells show the step, and
+  the first ones join where it is right there. The seed is 0, 1 or a term in the first value. Steps are counted from 0,
+  and the form says at which cell of its buffer the first one is.
 - **A state that no buffer stores** gets one. Values inside one another, each with the same around the next, are a
   chain. It starts at the smallest value and takes the shortest step that repeats. So a step of two stages,
   `exp(y * sin(x + s))`, is cut after `exp`, where the seed is `s` itself. Cut after `sin`, the first step would be
@@ -441,10 +446,10 @@ Three rules were ruled out:
 
 ## Decisions
 
-What the form is, where more than one answer would be consistent. All but the last six are the owner's, in their words
-where they are quoted. Those six were picked for the owner, who may overrule them: two under the instruction "Pick
-simplest decisions that lead to the most of the cleanup", and four under a later one, "Pick your decision, anything else
-to decide?".
+What the form is, where more than one answer would be consistent. All but the last seven are the owner's, in their
+words where they are quoted. Those seven were picked for the owner, who may overrule them: two under the instruction
+"Pick simplest decisions that lead to the most of the cleanup", and five under a later one, "Pick your decision,
+anything else to decide?".
 
 - **Digits come first.** "Keep the rule; quotients and remainders of a box come from the box lemma." A quotient and a
   remainder that are the digits of a box are read as the coordinates of that box, before any other form is looked for.
@@ -479,6 +484,10 @@ to decide?".
   sum is a sum of its own for each cell, unless a reader finds the step again, as that of states does.
 - **Named sizes: guess at large sizes, check at every size** *(under the instruction)*. No least size is part of a form.
   The cost: a shape that is one description only from some size on has only the long form.
+- **A seed without a cell is written as the seed** *(under the later instruction)*. This is about a kernel that stores
+  step `t` in `O[t]`. The step reads the cell before, or the seed where there is none. All steps stay alike and `O`
+  stays the name of its value. Two other forms were possible. A buffer of its own for the state would need a copy into
+  `O`, so `O` would not be the name of its value. With the first step apart, the step would be written twice.
 - **Outputs are renamed by role too** *(under the later instruction)*. One rule for every buffer: an identity reads the
   name of none. So `P = exp(A), Q = sin(B)` and `Q = exp(A), P = sin(B)` are one kernel. The cost: the caller has to
   pass the outputs by role, as it does the inputs.

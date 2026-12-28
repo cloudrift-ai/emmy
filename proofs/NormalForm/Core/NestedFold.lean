@@ -132,7 +132,7 @@ def descend (terms : List (Tree × ℕ)) (around : List ℤ) (step : ℕ) : ℕ 
 
 /-- The values of a state that is only inside the cells of `U`, in the buffer `b`: in each cell the chain of two steps or more
 that starts with the smallest value, and of these the longest, so the one with the shortest step. A chain that is inside a
-longer one is part of that. -/
+longer one is part of that. The values start at cell 1, since cell 0 is for the seed. -/
 def chains (U : Cells) (b : Buffer) : Cells :=
   let longest (e : Cell × Tree) : List Tree :=
     let terms := (subterms e.2.code.length [e.2]).dedup.map fun t => (t, (places t).length)
@@ -142,7 +142,7 @@ def chains (U : Cells) (b : Buffer) : Cells :=
         [descend terms (context u.1 v.1) (u.2 - v.2) terms.length u] else []
     (sortBy (fun l => [((l.getLastD (.lit 0)).code.length : ℤ), -(l.length : ℤ)]) (all.filter (3 ≤ ·.length))).headD []
   let found := (sortBy (fun p => [-(p.2.length : ℤ)]) (U.map fun e => (e.1.place, longest e))).flatMap fun p =>
-    p.2.dropLast.reverse.mapIdx fun k t => ((⟨b, k :: p.1⟩ : Cell), term (fun _ => none) t)
+    p.2.dropLast.reverse.mapIdx fun k t => ((⟨b, (k + 1) :: p.1⟩ : Cell), term (fun _ => none) t)
   let found := found.filter fun e => (found.find? (·.2 = e.2)).map Prod.fst = some e.1
   let kept := coordinates (found.map (·.1.place.tail))
   found.map fun e => (⟨b, e.1.place.headD 0 :: kept.map (e.1.place.tail.getD · 0)⟩, e.2)
@@ -183,8 +183,9 @@ def move (moved : List (Buffer × List ℤ)) (way : ℤ) (U : Cells) : Cells :=
 
 /-! ### The description and its reader -/
 
-/-- Nests that may load what they store. `moved` says which cell of its buffer the cell 0 of each state is, and `seeds` which
-cells the kernel does not store: seeds, and values that only the steps read. -/
+/-- Nests that may load what they store. `moved` says which cell of its buffer the cell 0 of each state is, and `seeds` what
+the kernel does not store: the seeds, and values that only the steps read. A seed below 0 or past the last cell of
+a kernel's buffer has no cell there: the first step reads it where the others read the cell of the step before. -/
 structure Folded where
   moved : List (Buffer × List ℤ)
   seeds : List Cell

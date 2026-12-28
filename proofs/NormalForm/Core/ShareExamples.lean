@@ -16,12 +16,24 @@ open NormalForm.Examples Stmt
 
 def showRat (q : ℚ) : String := if q.den = 1 then toString q.num else s!"{q.num}/{q.den}"
 
+/-- The sum with `k` added, where each loop is counted from 0 and not from its start. -/
+def shifted (starts : List ℤ) (k : ℤ) : {n : ℕ} → Sum n → Sum n
+  | 0, (c : ℤ) => c + k
+  | n + 1, (e, c) => (shifted starts (k + c * starts.getD n 0) e, c)
+
+/-- The same for a clamp, as text. -/
+def showClamp {n : ℕ} (starts : List ℤ) (k : ℤ) (c : Clamp n) : String :=
+  textClamp { c with sum := shifted starts k c.sum, low := c.low.map (shifted starts k), high := c.high.map (shifted starts k) }
+
+/-- How a cell is written in a nest whose loops have these starts, where it is `stored` and where it is loaded. -/
+abbrev Show := {n : ℕ} → (stored : Bool) → List ℤ → Buffer → List (Clamp n) → String
+
 mutual
 /-- An expression on one line. -/
-def showBody (name : Buffer → String) : {n : ℕ} → Body n → String
-  | _, .cell b place => name b ++ (if place = [] then "" else s!"[{", ".intercalate (place.map textClamp)}]")
+def showBody (show_ : Show) (starts : List ℤ) : {n : ℕ} → Body n → String
+  | _, .cell b place => show_ false starts b place
   | _, .apply h groups =>
-    let parts := showGroups name groups
+    let parts := showGroups show_ starts groups
     match h with
     | .sum cs c =>
       let terms := (cs.zip parts).map fun (q, t) => if q = 1 then t else s!"{showRat q} * {t}"
@@ -31,35 +43,68 @@ def showBody (name : Buffer → String) : {n : ℕ} → Body n → String
     | .divide => " / ".intercalate parts
     | .maximum => s!"maximum({", ".intercalate parts})"
     | .call f => s!"{((reprStr f).splitOn ".").getLastD ""}({", ".intercalate parts})"
-def showGroups (name : Buffer → String) : {n : ℕ} → Groups n → List String
+def showGroups (show_ : Show) (starts : List ℤ) : {n : ℕ} → Groups n → List String
   | _, .none => []
-  | _, .more l rest => showLoops name l :: showGroups name rest
-def showLoops (name : Buffer → String) : {n : ℕ} → Loops n → String
-  | _, .one b => showBody name b
-  | _, .loop c l => s!"{showLoops name l}^{textClamp c}"
+  | _, .more l rest => showLoops show_ starts l :: showGroups show_ starts rest
+def showLoops (show_ : Show) (starts : List ℤ) : {n : ℕ} → Loops n → String
+  | _, .one b => showBody show_ starts b
+  | _, .loop c l => s!"{showLoops show_ starts l}^{showClamp starts 0 c}"
 end
 
-/-- The first line of each loop. -/
-def showEnds : {n : ℕ} → Ends n → List String
+/-- Where each loop starts, for those that start below 0, or past the last cell of a buffer of these sizes. -/
+def startsOf (sizes : List ℤ) : {n : ℕ} → Ends n → List ℤ
   | 0, _ => []
-  | n + 1, (outer, s, t) => showEnds outer ++ [s!"for {loop n} in {textClamp s}..{textClamp t}:"]
+  | n + 1, (outer, s, _) =>
+    let first := s.at (Trip.of n [])
+    startsOf sizes outer ++ [if first < 0 ∨ ∃ size ∈ sizes[n]?, size ≤ first then first else 0]
+
+/-- The first line of each loop. -/
+def showEnds (starts : List ℤ) : {n : ℕ} → Ends n → List String
+  | 0, _ => []
+  | n + 1, (outer, s, t) =>
+    let from_ := showClamp starts (-starts.getD n 0)
+    showEnds starts outer ++ [s!"for {loop n} in {from_ s}..{from_ t}:"]
 
 /-- The lines of a statement, or of a loop: its first line is that of any nest in it. -/
-def showLines (nests : List Stored) (name : Buffer → String) (d : ℕ) : NormalForm.Body (Key × ℕ) ℕ → List String
+def showLines (nests : List Stored) (show_ : Show) (sizes : Buffer → List ℤ) (d : ℕ) : NormalForm.Body (Key × ℕ) ℕ → List String
   | .done => []
   | .store a rest => (nests[a]?.map fun N =>
-      let cell := showBody name (.cell N.buffer (((loopIndices N.loops).drop N.extra).map (↑)) : Body N.loops)
-      let what := showBody name N.whole.2.2
+      let starts := startsOf (sizes N.buffer) N.whole.2.1
+      let cell := show_ true starts N.buffer (((loopIndices N.loops).drop N.extra).map (↑) : List (Clamp N.loops))
+      let what := showBody show_ starts N.whole.2.2
       "".pushn ' ' (2 * d) ++ match N.body.fold? with
         | some (h, _) => s!"{cell} <- {match h with | .sum .. => "add" | .product => "multiply" | _ => "maximum"}({cell}, {what})"
-        | none => s!"{cell} = {what}").toList ++ showLines nests name d rest
+        | none => s!"{cell} = {what}").toList ++ showLines nests show_ sizes d rest
   | .loop _ inside rest =>
-    let head := (inside.nests.head?.bind (nests[·.2]?)).bind fun N => (showEnds N.whole.2.1)[d]?
-    ("".pushn ' ' (2 * d) ++ head.getD "?") :: showLines nests name (d + 1) inside ++ showLines nests name d rest
+    let head := (inside.nests.head?.bind (nests[·.2]?)).bind fun N => (showEnds (startsOf (sizes N.buffer) N.whole.2.1) N.whole.2.1)[d]?
+    ("".pushn ' ' (2 * d) ++ head.getD "?") :: showLines nests show_ sizes (d + 1) inside ++ showLines nests show_ sizes d rest
 
-/-- A form as text. The buffers in `inputs` have their names, `named` those of the form with names. -/
+/-- Cells as text. The buffers in `inputs` have their names, and `named` those of the form with names. A buffer in `moved`
+is written with the cells that it has, and not with those of the nests. One in `seeds` has no cell for its seeds. They are
+`O[seed 0]` and on, and `O[1 before i]` is the cell before `O[i]`, or the last seed where there is none. Where the seeds are past
+the last cell it is `O[1 after i]`, and the first seed. -/
+def showCell (inputs : List String) (named : ℕ) (moved : List (Buffer × List ℤ)) (seeds : List Cell)
+    (sizes : Buffer → List ℤ) : Show := fun stored starts b place =>
+  let by_ := ((moved.find? (·.1 = b)).map Prod.snd).getD []
+  let place := place.mapIdx fun i c =>
+    let k := by_.getD i 0
+    let ofSeeds := (seeds.filter (·.buffer = b)).map (·.place.getD i 0)
+    let first := ofSeeds.foldl min 0
+    let least := (shifted starts k c.sum).at (Trip.of _ [])
+    let loops := showClamp starts (k - least) c
+    let seed (from_ : ℤ) := s!"seed {showClamp starts (k - from_) c}"
+    if first < 0 ∧ least < 0 then if stored ∨ loops = "0" then seed first else s!"{-least} before {loops}"
+    else match (sizes b)[i]? with
+      | some size => if ofSeeds.any (size ≤ ·) ∧ 0 < least then
+            if size ≤ least then seed size else if loops = "0" then showClamp starts k c else s!"{least} after {loops}"
+          else showClamp starts k c
+      | none => showClamp starts k c
+  inputs.getD b (if b < inputs.length + named then s!"N{b}" else s!"s{b}") ++
+    if place = [] then "" else s!"[{", ".intercalate place}]"
+
+/-- A form as text. -/
 def linesOf (J : Joined) (inputs : List String) (named : ℕ) : List String :=
-  showLines J.all (fun b => inputs.getD b (if b < inputs.length + named then s!"N{b}" else s!"s{b}")) 0 J.body
+  showLines J.all (showCell inputs named [] [] fun _ => []) (fun _ => []) 0 J.body
 
 /-- The form with shared loops, or none where the nests stay apart. -/
 def shared (K : Kernel) : Option (List String) := do
