@@ -550,9 +550,19 @@ where 33 did and ten tests of the roll pass, but thirteen tests are red that wer
 - Two hold that a chain of one function taken four times, `tanh(tanh(tanh(tanh(x))))`, "derives no state" and
   fuses with no recurrence. The roll as the note states it makes it a recurrence of three steps. Whether a chain
   each link of which reads the one before at its own cell alone is a state is a decision the note does not hold.
-- Seven run past their time that did not: the chunk loop of the gated delta rule and its kin get further and stop
-  somewhere else. Not looked at.
+- Seven run past their time that did not: the chunk loop of the gated delta rule and its kin. One was looked at:
+  it stops in fusion where the joined region is written out, as the old slow tests did, and on the pull request's
+  branch it ended. So the likely cause is the roll's own search: to compare two candidate steps it writes out what
+  stands between a subroutine and the nearest state of its parameters, and where that state is far, this is as
+  long as writing the kernel out. Not confirmed by a profile.
 - Four pick the one kernel of a kind and find none, of the family already red.
+
+**The question for the owner, which the proofs session does not pick:** is a chain each link of which reads the
+one before only at its own cell a recurrence? Three decided things pull on it: the test that `tanh` taken four
+times derives no state; the owner's word that `s = s/2 + x[t]` is a state, though each link reads the one before
+only at its own cell; and the chain of 400 links that read the one before at `i` and `7 - i`, one recurrence
+though the step's number stands nowhere in it. Either a rule with a corner, or every chain of copies is a
+recurrence and the test changes.
 
 **Not built of the roll:** the ends (the first copies of the row loop stay outside, their number having left their
 text); the first link where it loads the seed's buffer; the kernel's own nest as the last link; operands of one
