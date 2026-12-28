@@ -10,6 +10,13 @@ rev = "v4.37.1"
 
 [[lean_lib]]
 name = "NormalForm"
+# `Core/OpsFile` compares it with the table, so a change to it builds again.
+needs = ["ops"]
+
+[[input_file]]
+name = "ops"
+path = "ops.json"
+text = true
 
 # Reads a kernel and prints its table: `lake build check`, then `.lake/build/bin/check < kernel.json`.
 [[lean_exe]]

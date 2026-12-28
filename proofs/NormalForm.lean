@@ -31,6 +31,8 @@ import NormalForm.Core.NestedNames
 import NormalForm.Core.OneSize
 import NormalForm.Core.Ops
 import NormalForm.Core.OpsExamples
+import NormalForm.Core.OpsFile
+import NormalForm.Core.OpsJson
 import NormalForm.Core.OpsLaws
 import NormalForm.Core.OpsPass
 import NormalForm.Core.OpsPassExamples
