@@ -599,27 +599,62 @@ mod tests {
         assert_ne!(still("0..16"), still("0..100"));
     }
 
-    /// Two trips at each end tell an index that is a sum of the loop variables and nothing else, so a loop that
-    /// reads its trip another way is refused by name: through a quotient, a remainder or a clamp, as a number in
-    /// the value, in a test, in the end of an inner loop, or at two loads of one buffer. The proofs' session ran
-    /// each on the sample as first built, which joined it with another kernel.
+    /// A range is cut where a test of its trip changes its answer, and each stretch keeps its own ends and its own
+    /// count: a comparison, a clamp, a quotient and a remainder of the trip are such tests. The proofs' session
+    /// ran each pair on the sample as first built, which joined it.
+    #[test]
+    fn a_range_is_cut_at_the_tests_of_its_trip() {
+        let folded = "for i in 0..4:\n  for k in 0..80:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
+        let key = |text: &str| kept(text).unwrap().key;
+        let with = |index: &str| key(&folded.replace("X[i, k]", index));
+        // An index that bends in the middle of the range, where no end of the whole range looks.
+        assert_ne!(with("X[i, min(k, 5)]"), with("X[i, min(k, 7)]"));
+        assert_ne!(with("X[i, k % 7]"), with("X[i, k % 11]"));
+        assert_ne!(with("X[i, k / 40]"), with("X[i, k / 41]"));
+        assert_ne!(with("X[i, k < 18 ? k : 0]"), with("X[i, k < 20 ? k : 0]"));
+        // A value chosen by the trip: another buffer in the middle, and a cut at another trip.
+        let chosen = |test: &str| {
+            let term = format!("y = load Y[i, k]\n    v = {test} ? x : y\n    s <- add(s, v)");
+            key(&folded.replace("s <- add(s, x)", &term))
+        };
+        assert_ne!(chosen("k < 18"), key(folded));
+        assert_ne!(chosen("k < 18"), chosen("k < 20"));
+        // The loop turned, and the loop written as two, are the same kernel.
+        let still =
+            "y = load Y[i, 0]\n    z = load Z[i, 0]\n    v = k < 18 ? y : z\n    s <- add(s, v)";
+        let turned = "y = load Y[i, 0]\n    z = load Z[i, 0]\n    v = 79 - k < 18 ? y : z\n    s <- add(s, v)";
+        let one = key(&folded.replace("x = load X[i, k]\n    s <- add(s, x)", still));
+        assert_eq!(
+            one,
+            key(&folded.replace("x = load X[i, k]\n    s <- add(s, x)", turned))
+        );
+        let two = "for i in 0..4:\n  for k in 0..18:\n    y = load Y[i, 0]\n    s <- add(s, y) over k\n  for k in 18..80 seed=false:\n    z = load Z[i, 0]\n    s <- add(s, z) over k\n  O[i] = s\n";
+        assert_eq!(one, key(two));
+        // A test of the trip against another loop that takes its kept trips is refused, and so is a range cut
+        // into more stretches than the limit.
+        let against = "for i in 0..80:\n  for k in 0..80:\n    x = load X[i, k]\n    y = load Y[i, k]\n    v = k < i ? x : y\n    s <- add(s, v) over k\n  O[i] = s\n";
+        assert!(kept_refused(against).ends_with("a test that reads two loops"));
+        let many = folded
+            .replace("0..80", "0..800")
+            .replace("X[i, k]", "X[i, k % 7]");
+        assert!(kept_refused(&many).ends_with("more than 64 stretches"));
+    }
+
+    /// Between the cuts of its tests a loop reads its trip as a whole-number sum in an index, or is refused by
+    /// name: the trip as a number in the value or times itself, more than three loads of a buffer, and a sum of
+    /// two loads of one buffer inside a sum over the trips.
     #[test]
     fn a_loop_that_does_not_read_its_trip_as_a_sum_is_refused_by_name() {
         let folded = "for i in 0..4:\n  for k in 0..80:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
-        let no_sum = "its trip through what is no sum";
-        for (index, why) in [
-            ("X[i, k / 40]", no_sum),
-            ("X[i, k % 7]", no_sum),
-            ("X[i, min(k, 5)]", no_sum),
-            ("X[i, k < 18 ? k : 0]", no_sum),
-        ] {
-            let refused = kept_refused(&folded.replace("X[i, k]", index));
-            assert!(refused.ends_with(why), "{index}: {refused}");
-        }
+        let refused = kept_refused(&folded.replace("X[i, k]", "X[i, k * k]"));
+        assert!(
+            refused.ends_with("its trip through what is no sum"),
+            "{refused}"
+        );
+        let refused = kept_refused(&folded.replace("X[i, k]", "X[i, min(k / 4, 5)]"));
+        assert!(refused.ends_with("a test of what a test cuts"), "{refused}");
         let number = folded.replace("s <- add(s, x)", "v = k * x\n    s <- add(s, v)");
         assert!(kept_refused(&number).ends_with("a number in a value or a test"));
-        let tested = folded.replace("s <- add(s, x)", "v = k < 18 ? x : 0.0\n    s <- add(s, v)");
-        assert!(kept_refused(&tested).ends_with("a number in a value or a test"));
         // One term of up to three loads of a buffer is told; a sum of two loads inside a sum over the trips is not.
         let product = "y = load X[i, 79 - k]\n    v = x * y\n    s <- add(s, v)";
         assert!(kept(&folded.replace("s <- add(s, x)", product)).is_ok());
@@ -632,12 +667,10 @@ mod tests {
         let four = "y = load X[i, 79 - k]\n    z = load X[i, k + 1]\n    w = load X[i, k + 2]\n    v = x * y * z * w\n    s <- add(s, v)";
         let refused = kept_refused(&folded.replace("s <- add(s, x)", four));
         assert!(refused.ends_with("more than three times"), "{refused}");
-        let inner = "for i in 0..80:\n  for k in 0..i + 1:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
-        assert!(kept_refused(inner).ends_with("an inner range follows"));
         // Eight trips run whole, whatever they read.
         let short = folded
             .replace("0..80", "0..8")
-            .replace("X[i, k]", "X[i, k / 4]");
+            .replace("X[i, k]", "X[i, k * k]");
         assert!(kept(&short).is_ok());
     }
 
@@ -807,6 +840,15 @@ mod tests {
         // Read from its other end.
         let turned = "for i in 0..N:\n  x = load X[N - 1 - i]\n  O[i] = x\n";
         assert_ne!(key(copy), key(turned));
+        // Read through a clamp that the small sizes do not show.
+        assert_ne!(
+            key(copy),
+            key("for i in 0..N:\n  x = load X[min(i, N - 3)]\n  O[i] = x\n")
+        );
+        assert_ne!(
+            key(copy),
+            key("for i in 0..N:\n  x = load X[min(i, 5)]\n  O[i] = x\n")
+        );
         // A size that is a number is another kernel.
         assert_ne!(key(copy), key(&copy.replace('N', "8")));
         // Two sizes are told by where they stand: their names may be swapped, and one size for both is another.
@@ -834,8 +876,6 @@ mod tests {
         };
         let halves = "for i in 0..N:\n  x = load X[i]\n  O[i] = x\nfor i in N..2 * N:\n  x = load X[i]\n  O[i] = x\n";
         assert!(refused(halves).ends_with("a buffer that several statements store"));
-        let clamped = "for i in 0..N:\n  x = load X[min(i, N - 3)]\n  O[i] = x\n";
-        assert!(refused(clamped).ends_with("its trip through what is no sum"));
         let many = "for i in 0..A + B + C + D + E + F + G:\n  x = load X[i]\n  O[i] = x\n";
         assert!(refused(many).ends_with("more than 6 named sizes"));
     }
