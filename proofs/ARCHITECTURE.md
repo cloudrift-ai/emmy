@@ -53,6 +53,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | What names a kernel? | `enter_right`: an exact hash of its stored body. The fingerprint finds the candidates; one key for a kernel in one store | The same, and an exact hash that is one for one body only |
 | Have kernels with several types one fingerprint? | `Typed.same_fingerprint`: yes. That a conversion does nothing where it can do nothing, and that a minus and a maximum go through a widening: `facts` | The loops have run. The other way is not proved |
 | What do the types keep apart? | `kept_apart`: a rounding, and one sum at two types | Nothing more |
+| How far is a computed value from the exact one, and two ways to compute it from each other? | `computed_near`, `rewriting`: at most a growth less one, times the size of the terms | The inputs keep every value inside its type, no divisor is lost, and each function has the error stated for it |
 | May a sum of literals be rounded? | `rounded_sums`: no, or all values are one | A sum has no order |
 | And with an infinity that is spelled, or a function of a literal? | `Value.has_laws`: yes, for every table of values. The start of a maximum drops beside a loaded value | A loaded value is finite, and each hash has an exact number in the run |
 | What is an operation that the core does not have? | `heads`, `opaques`: a sum, a product, a maximum, a quotient, a function with no law, or an expression of these. Its columns: `commutes`, `associates`, `repeats`, `drops` | One float type. What a row needs of its operands is given |
@@ -390,6 +391,9 @@ The owner may undo any of the last two kinds. A choice that one entry replaced s
   the one place where the words that were confirmed had to be changed: inside a type a sum of literals is not rounded.
 - **A product at a type is rounded once.** *(the owner)* "Yes, like a sum. A product at any type is one collection in
   any order, rounded once".
+- **An error is measured against the size of the terms, and not of the result** *(decided for the owner)*. The size is the
+  value with every minus made a plus. That bound holds for `(a + b) - b` written as `a`, and it composes. None against the
+  result does. A bound against the result asks how much a sum cancels, which is an assumption on the inputs.
 - **Expressions have a normal form over a table of operations. Loops, names and rolls have none.** *(the owner)* "Do it
   on a best effort basis. The core theory should be proven, but uses the reduced opset. The add-on theory extends the
   opset, adds mathematical relationships between operations, proves that these mathematical relationships are enough to
@@ -2069,6 +2073,34 @@ the operations that rules prefer: `-maximum(-a, -b)` is written `minimum(a, b)`,
 its two sides itself, and each run answers it from them ("A choice, compared and written"). So the table does not reach
 that test, and the walk has to know its order by itself.
 
+### How far a rewriting moves a result
+
+Floats do not have the laws exactly. `Core/Rounding` bounds what a rewriting costs. It is a theory beside the others, and
+nothing else rests on it.
+
+**The model.** An expression is as before, with one more operation: the rounding at a type. All others are exact. So a sum
+rounded once, a sum rounded at each step, and a multiply and an add rounded together differ only in where they round. A
+type has three numbers: `unit`, half a unit in the last place of 1, `small`, its smallest normal number, and its largest. A
+rounding moves `x` by at most `unit * (|x| + small)`. That is an assumption on a type, and `binary` proves it for `f32`, `f16` and `bf16`, small numbers
+included, where a tie goes up. A tie to the even digit is as near, and has no proof here.
+
+**The rule.** Each expression has a size, its value with every minus made a plus, and a growth, about one unit for each
+rounding on the way. Computed and exact differ by at most `(growth - 1) * size` (`computed_near`). Two ways to compute one
+value differ by at most both bounds added (`rewriting`). Nothing is proved for one shape of kernel at a time.
+
+**What it asks of the inputs** (`Fits`), and each is a hypothesis:
+
+- *No value passes the largest of its type.* The check is `growth * size`, so it can refuse a sum that would have cancelled.
+- *A divisor is off by at most half of itself.* `1 / ((1 + a) - 1)` at `a = 2 ^ -25` is refused: the computed divisor is
+  nought.
+- *A function has the error and the slope that are stated for it,* wherever its computed operand may be.
+- *Against the result,* that the size is at most `k` times the result (`relative`). It fails where a sum cancels.
+
+| At `f32` | Exact | Computed | Bound |
+| --- | --- | --- | --- |
+| `(a + b) - b`, with `a = 1` and `b = 2 ^ 25` | 1 | 0 | 8, and a little |
+| `a * (1 / b)` against `a / b`, both 41 | 1 | `1 - 2 ^ -24` against 1 | `3 * 2 ^ -24`, and a little |
+
 ### Same computation, two results
 
 The pass gives one result to expressions that are equal by the laws. These pairs compute one number and are not equal by
@@ -2349,6 +2381,10 @@ to the numbers the type has: this is what a type means, and it was tried on numb
 theorems: the one on infinities has one float type and no quotient. That a hash can have the tables, among them that of
 a maximum which drops its start. A call of a subroutine.
 
+**In the error of a rewriting.** What a sum costs by its number of terms, and which rewritings a compiler may take, are not
+stated yet. A comparison and a floor have no place in the rule: a small change flips them. A value that is not a number, how
+a card rounds, and the error of `exp` itself: that error is a hypothesis.
+
 **In a fingerprint with tests.** Terms have tests there, and the statements of a kernel do not: that the statements of
 a row run as `run_hash` says holds for each row, and that a program with a `Cond` gives those terms is not proved. A
 store at a loaded place and a reduction under a test have no reading. That the first and the last trips tell two clamps
@@ -2434,6 +2470,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/OpsLaws` | When two expressions are equal by that table | The same file |
 | `Core/OpsWalls` | Pairs that compute one number and get two results | Examples only |
 | `Core/OpsPass`, `Core/OpsPassExamples` | The pass that writes one result for equal expressions, its rules, and what each writes | The same file |
+| `Core/Rounding`, `Core/RoundingExamples` | How far a computed value is from the exact one: types, sizes, growths and the one rule | The same file |
 | `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell: marks, links, the term of a cell, and kernels with a cycle | The same file |
 | `Core/AnyOrder` | A body that runs in the order written, and its table | The same file |
 | `Core/RightSteps` | A body that is reached by right steps computes the table of the kernel | The same file |
