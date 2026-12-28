@@ -32,6 +32,9 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | May a fingerprint take a few trips of each loop? | `shrunk_same`: yes, of the loops that the nested form has. With named sizes: `read_same` | Nothing more. Where no nest is read, every trip runs |
 | What has to be in one form for that? | `loops_only`: the loops, and not what stands inside them | Named values, one after the other |
 | What do a few trips miss? | `two_trips`: no index that is a sum. A clamp can be missed | Every loop takes a trip wherever it is reached |
+| Are two kernels with one fingerprint the same, up to the names of their buffers? | `kernels_same`: yes, where the walk matches them. No fingerprint is trusted for it | Both have a nested form, and the second is well-formed |
+| Does the walk find every such match? | `walk_complete`: yes, whatever fingerprint guides it | The loops of both are in one form, whatever the names are |
+| Does a lookup by fingerprint, then walk, find a stored kernel? | `lookup_right`: exactly where the same one is stored; `key_same`: the fingerprint of a few trips is a key | The same |
 | Do the names of the buffers move a fingerprint? | `names_free`, with `fingerprint_renamed`: no | Seeds by the labels |
 | Has a kernel a normal form, and how many? | `existence` | The same |
 | Which nests of loops say what a kernel stores? | `nested_says` | A nested form was found |
@@ -486,6 +489,11 @@ anything else to decide?".
   no replacement of its numbers is safe for every kernel. The owner on that: "I believe we only need to replace number
   in loop ranges, other numbers can stay", and "we just need to ensure that the loop nest structure matches, and we
   should do that by loop fusion". "With a few trips of each loop" has the proof.
+- **The fingerprint is a hash, and a structural comparison decides.** "I suppose we just use fingerprint as a hash. It
+  can collide. To disambiguate we do structural comparison which is optimization that tries to match names. After names
+  matched, we can probably do the structural comparison the way we compute the fingerprint by comparing graph walks,
+  right?" "Two kernels compared by a walk" has the proof. What names a kernel where two bodies stand under one
+  fingerprint is open, and is the owner's to choose. That section has the options.
   - *Outside the theory:* a store at a loaded index, a store that a loop repeats at one cell, and two stores that may
     fill one cell. There the order of execution is the meaning. Such a store is carried through as it is written, and
     worked out apart. About 3 in 100 kernels of the golden files have one, nearly all of them the write of a cache at a
@@ -1016,6 +1024,62 @@ In Lean the nest is read off the listed table, so nothing is saved there. The ga
 loops without listing trips. What it finds has to be the same for every spelling, and that is not proved here. Where it
 is not, one computation has two fingerprints, as it would have two forms.
 
+### Two kernels compared by a walk
+
+A fingerprint can be one for two kernels, by chance or because few trips were kept. So it only proposes. A walk
+through both kernels decides (`Core/Walk`), and a collision costs one comparison.
+
+- **The graph.** The kernel is read as nests. A node is a load or an operation. Its operands are a list, each with its
+  multiple and its loop. The top node holds the stores.
+- **The walk** goes through two graphs from the stores. At a sum, a product, a maximum and the top it pairs the
+  operands in any order, and elsewhere in their order. A range and an index are compared as they are written. A load
+  matches the two buffers, and they stay matched. It gives all matchings of the names, or none.
+- **A multiple goes through a product.** `(x + 2 * y) * z` is `2 * (y + x / 2) * z`, and which of the two is written
+  depends on the names. No rule on names can choose: `x - y` with the names changed is `-1` times itself. So two
+  operands are compared up to a multiple. In a sum all multiples have to be one, in a product they are multiplied, and
+  everywhere else they are 1.
+- **It is right where it says yes** (`walk_sound`, `kernels_same`). There is a renaming that does what the matching
+  says, and the first kernel under it has the table of the second. No fingerprint is assumed to be right.
+- **It says yes where it should** (`walk_complete`). Where a renaming makes the graphs alike, some run finds a part of
+  it that names every load. A run chooses which operands of an unordered node to pair, and nothing else. The names
+  follow.
+- **A fingerprint guides it.** Only operands with one fingerprint are paired. That loses no matching, as long as
+  operands that are alike have one: `near` is any such question. So the fingerprint of an operand may read no name,
+  and has to be taken up to a multiple. The examples have a guide that is not, and it misses the kernel above.
+- **What it costs.** Where the operands of each node have different fingerprints, each has one partner, and the walk
+  is one pass. Where `k` operands of a node have one fingerprint there can be `k!` pairings, less those that the names
+  stop. This is argued. In Lean all matchings are listed: 12 for the hexagon, one for each of its symmetries. A
+  program stops at the first.
+
+**A table of kernels** has a fingerprint for its key and the bodies with that fingerprint under it. A lookup takes the
+bodies under the key and walks each. It finds one exactly where the same kernel is stored (`lookup_right`). The key
+has to be one for kernels that are the same. A fingerprint whose loads read no name is, on all trips or on a few
+(`key_same`).
+
+**Inside one kernel** two values are one subroutine where the walk matches them. The matching says which buffers are
+its arguments. A shared fingerprint never decides that. Two sums over 12 trips that differ at the trips 5 to 7 have
+one fingerprint, with two trips kept at each end, and the walk keeps them apart.
+
+**What names a kernel then.** A fingerprint alone does not, once two bodies stand under it. There are two options.
+
+- *The fingerprint and the place of the body under it.* It is short. It depends on the order in which kernels were
+  stored, so two stores can give one kernel two names.
+- *The fingerprint and an exact hash of the stored body.* It does not depend on the order. But a kernel that is the
+  same under other names has another text, so its name is that of the body that was stored first. Two stores agree
+  only if they hold the same body.
+
+**What "in one form" asks.** The form of the loops may not depend on the names of the buffers. The reader here does
+not keep to that. It orders the loops of a sum by the first cells that its factors load, and the names decide which
+factor is first. `sum of A[i, j] * B[j, i]` is so read with `i` outside under one naming and `j` outside under
+another, and the walk misses it. That is a missed match, and never a wrong one. In a product that is written as a loop
+a factor may have no multiple but 1. The opset has no such reduction, so only the reader here writes one.
+
+**What is not proved** is the step from the laws to the graphs: that where a kernel is another one renamed, up to the
+laws, and the loops are in one form, the graphs are alike. It was tried. With every trip written out, so without a
+loop, 20,493 pairs of random terms that are the same up to names were all matched, and none of the 10,207 other pairs
+was. With the loops of this reader 10 of 7,032 were missed. The four that were looked at were missed for the two
+reasons above.
+
 ### The chance that two kernels have one
 
 This is argued and not proved. Take values of words modulo a prime `p`, and mixing functions that act as random ones.
@@ -1077,6 +1141,11 @@ the readers of a box and of a nest find one for a given kernel, and the check at
 **In a fingerprint of a few trips.** That the loops a normalizer finds are the ones of the nested form. What the trips
 that do not run hold. The reader for all named sizes with a range of a clamp is a statement about any reader, and none
 is written here.
+
+**In the walk.** That kernels which are the same by the laws have graphs that are alike, once their loops are in one
+form that reads no name. It was tried and not proved. A kernel with no nested form has no graph here. Its loops can be
+compared as they are written, and then a spelling with other loops is missed. The declared sizes of the buffers are in
+no graph, so they have to be compared apart.
 
 **In a fingerprint.** The chance that two different kernels have one, with numbers for values: it is argued above and
 not proved. A row that is seldom possible may not be among those tried, and then two kernels that differ there alone
@@ -1195,6 +1264,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/Hash`, `Core/HashExamples` | A fingerprint of what a kernel computes, with no form, and a model of it with numbers | `Core/Hash` |
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
 | `Core/HashNests`, `Core/HashNestsExamples` | A fingerprint of a few trips of each loop, and kernels with one | `Core/HashNests` |
+| `Core/Walk`, `Core/WalkExamples` | Two kernels compared by a walk that matches names, and a table of kernels | `Core/Walk` |
 
 `Examples` holds one file for each topic. They show the definitions at work and run in every build. `Rebuild` computes
 the normal form of a kernel for them and decides whether a kernel is normal. That no short spelling exists is decided by

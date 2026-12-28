@@ -33,6 +33,8 @@ import NormalForm.Core.Ties
 import NormalForm.Core.Tokens
 import NormalForm.Core.TokensExamples
 import NormalForm.Core.Values
+import NormalForm.Core.Walk
+import NormalForm.Core.WalkExamples
 import NormalForm.Cover
 import NormalForm.Difference
 import NormalForm.Digits
