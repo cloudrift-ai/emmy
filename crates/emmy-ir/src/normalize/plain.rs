@@ -206,13 +206,62 @@ pub(super) fn stored_subroutine(
             _ => return Ok(None),
         }
     }
-    if around.iter().any(|l| !named.contains(&l.axis.name)) {
-        return Ok(None);
-    }
     let cone = Body::new(ahead.clone()).cone(&[*value])?;
     if cone.has_side_effects() || !cone.definitions().contains_key(value) {
         return Ok(None);
     }
+    // After the cell come the other loops around the store that the value reads, as they stand: the store is
+    // taken again at every trip of such a loop, and the caller reads the value at the trip it means.
+    let mut at: Vec<Expression> = write.index.to_vec();
+    for l in around.iter().filter(|l| !named.contains(&l.axis.name)) {
+        if cone.free().contains(&l.axis.name) {
+            axes.push(l.axis.clone());
+            at.push(Expression::var(&l.axis.name));
+        }
+    }
     let target = Subroutine::new(Name::new("_stored"), axes.into(), cone, *value, None)?;
-    Ok(Some((target, write.index.clone())))
+    Ok(Some((target, at.into())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::normalize::testing::body;
+    use crate::text::print::body_text;
+
+    /// The value a store writes is a subroutine of its cell, a sum over a loop inside it among them.
+    #[test]
+    fn a_stored_value_is_a_subroutine_of_its_cell() {
+        let sum = "for a1 in 0..4:\n  for k in 0..8:\n    x = load X[a1, k]\n    acc <- add(acc, x) over k\n  S[0, a1, 0] = acc";
+        let (target, at) = stored_subroutine(&body(sum), Name::new("S"))
+            .unwrap()
+            .expect("a subroutine");
+        assert_eq!(at.len(), 3);
+        assert_eq!(target.params().len(), 3);
+        assert_eq!(
+            body_text(&target.body).unwrap(),
+            "for k in 0..8:\n  x = load X[a1, k]\n  acc <- add(acc, x) over k"
+        );
+    }
+
+    /// A loop the cell does not name is a parameter behind the cell where the value reads it.
+    #[test]
+    fn a_loop_the_cell_does_not_name_stands_behind_the_cell() {
+        let over = "for a0 in 0..1:\n  for a1 in 0..4:\n    x = load X[a0, a1]\n    S[0, a1] = x";
+        let (target, at) = stored_subroutine(&body(over), Name::new("S"))
+            .unwrap()
+            .expect("a subroutine");
+        assert_eq!((target.params().len(), at.len()), (3, 3));
+    }
+
+    /// A call of a plain value is the body of its subroutine at the call's arguments.
+    #[test]
+    fn a_call_is_the_body_of_its_subroutine() {
+        let called = "sub s(p in 0..4) -> v:\n  x = load X[p]\n  v = exp(x)\nfor i in 0..4:\n  y = call s[X](3 - i)\n  O[i] = y";
+        let out = body_text(&expand_calls(&body(called)).unwrap()).unwrap();
+        assert_eq!(
+            out,
+            "for i in 0..4:\n  x__c1 = load X[3 - i]\n  y = exp(x__c1)\n  O[i] = y"
+        );
+    }
 }
