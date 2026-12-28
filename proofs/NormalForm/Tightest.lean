@@ -294,11 +294,6 @@ theorem implies_iff : Statement.implies_iff := by
       exact WithTop.coe_le_coe.2 (h x hx)
   · exact WithTop.coe_le_coe.1 ((hold_closure.2 hx.2 a b).trans (h ⟨x, hx⟩))
 
-theorem derives_complete : Statement.derives_complete := by
-  refine fun n S solvable a b c => ⟨fun h => ?_, fun ⟨d, le, h⟩ x hx => (h.sound hx).trans le⟩
-  obtain ⟨d, eq, le⟩ := WithTop.le_coe_iff.1 ((implies_iff n S a b c).1 h solvable)
-  exact ⟨d, le, derives_closure eq⟩
-
 /-! ### The normal form -/
 
 theorem closure_unique : Statement.closure_unique := by
@@ -311,25 +306,9 @@ theorem closure_unique : Statement.closure_unique := by
   funext a b
   exact (le hS hT same a b).antisymm (le hT hS (fun x => (same x).symm) a b)
 
-theorem solutions_unique : Statement.solutions_unique := by
-  intro n S T
-  have none_iff (S : System n) : S.normal = none ↔ ¬ S.Solvable := by simp [System.normal, solvable_computed n S]
-  refine ⟨?_, none_iff S⟩
-  by_cases hS : S.Solvable <;> by_cases hT : T.Solvable
-  · rw [closure_unique n S T hS hT, System.normal, System.normal, ite_eq_left ((solvable_computed n S).1 hS),
-      ite_eq_left ((solvable_computed n T).1 hT), Option.some_inj]
-  · rw [(none_iff T).2 hT, none_iff]
-    exact iff_of_false (fun same => hT (hS.imp fun x => (same x).1)) (not_not.2 hS)
-  · rw [(none_iff S).2 hS, eq_comm, none_iff]
-    exact iff_of_false (fun same => hS (hT.imp fun x => (same x).2)) (not_not.2 hT)
-  · rw [(none_iff S).2 hS, (none_iff T).2 hT]
-    exact iff_of_true (fun x => iff_of_false (fun h => hS ⟨x, h⟩) fun h => hT ⟨x, h⟩) rfl
-
 instance System.decidableSolvable (S : System n) : Decidable S.Solvable := decidable_of_iff _ (solvable_computed n S).symm
 instance System.decidableImplies (S : System n) (a b : Fin (n + 1)) (c : ℤ) : Decidable (S.Implies a b c) :=
   decidable_of_iff _ (implies_iff n S a b c).symm
-instance System.decidableSame (S T : System n) : Decidable (S.Same T) := decidable_of_iff _ (solutions_unique n S T).1.symm
-
 /-! ### Tests -/
 
 theorem test_cases : Statement.test_cases := by
@@ -379,12 +358,6 @@ theorem test_decided : Statement.test_decided := by
 instance DifferenceTest.decidableIs (t : DifferenceTest n) (value : Bool) (domain : System n) :
     Decidable (t.Is value domain) :=
   decidable_of_iff _ (test_decided n t value domain).symm
-
-theorem test_mixed : Statement.test_mixed := by
-  intro n t domain
-  simp only [DifferenceTest.Is, System.Solvable, not_forall, Bool.not_eq_true, Bool.not_eq_false, exists_prop]
-  refine ⟨and_comm, fun ⟨h, h'⟩ ⟨x, hx⟩ => ?_, fun h => ⟨fun x hx => (h ⟨x, hx⟩).elim, fun x hx => (h ⟨x, hx⟩).elim⟩⟩
-  simpa [h x hx] using h' x hx
 
 /-! ### Nests -/
 

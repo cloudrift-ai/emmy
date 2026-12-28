@@ -1,21 +1,18 @@
-import Mathlib.Algebra.BigOperators.Fin
 import Mathlib.Algebra.Order.BigOperators.Group.Finset
-import Mathlib.Tactic.FinCases
 import NormalForm.OnRange
 import NormalForm.Several
 
 /-!
 # An integer expression of several loop variables
 
-With every variable but one a number, an expression is one of one variable, and all that is proved of those holds. A
-function that splits is fixed by its axes, so its parts have a form each. Where no comparison mixes variables, the shape
-in one variable does not depend on the others, and that makes a grid of values enough.
+With every variable but one a number, an expression is one of one variable, and all that is proved of those holds. Where
+no comparison mixes variables, the shape in one variable does not depend on the others, and that makes a grid of values
+enough.
 -/
 
 namespace NormalForm
 
-variable {n : ℕ} {f g : (Fin n → ℕ) → ℤ} {c : ℤ} {p : Fin n → ℕ → ℤ} {r : Fin n → ℕ} {s : Fin n → Shape}
-  {S T : SplitForm n}
+variable {n : ℕ} {f g : (Fin n → ℕ) → ℤ} {s : Fin n → Shape}
 
 /-! ### One variable at a time -/
 
@@ -45,64 +42,6 @@ theorem test_along (i : Fin n) (x : Fin n → ℕ) (t : ℕ) :
     simp only [MultiTest.along, MultiTest.eval, Test.eval, test_along i x t u, test_along i x t v]
 
 end
-
-theorem along_eval : Statement.along_eval := fun _ e i x t => formula_along i x t e
-
-/-! ### A function that splits is fixed by its axes -/
-
-/-- On the axis of `i` every other part is zero. -/
-theorem sum_single (zero : ∀ i, p i 0 = 0) (i : Fin n) (t : ℕ) : ∑ j, p j ((Pi.single i t : Fin n → ℕ) j) = p i t := by
-  rw [Finset.sum_eq_single i (fun j _ ne => by simp [ne, zero]) (by simp), Pi.single_eq_same]
-
-theorem part_zero (f : (Fin n → ℕ) → ℤ) (i : Fin n) : part f i 0 = 0 := by simp [part]
-
-theorem box_split_unique : Statement.box_split_unique := by
-  intro n f r c p pos h
-  have origin : f 0 = c := by simpa [h.zero] using h.sum 0 pos
-  refine ⟨origin.symm, fun i t ht => ?_⟩
-  have axis := h.sum (Pi.single i t) fun j => by
-    by_cases e : j = i
-    · subst e; simpa using ht
-    · simpa [e] using pos j
-  rw [sum_single h.zero] at axis
-  rw [part, axis, origin]
-  ring
-
-/-- A function splits exactly when it splits on every box. -/
-theorem SplitsAs.on (h : SplitsAs f c p) (r : Fin n → ℕ) : SplitsOnAs f r c p := ⟨h.zero, fun x _ => h.sum x⟩
-
-theorem split_unique : Statement.split_unique := fun n f c p h =>
-  have fixed (t : ℕ) := box_split_unique n f (fun _ => t + 1) c p (fun _ => t.succ_pos) (h.on _)
-  ⟨(fixed 0).1, funext fun i => funext fun t => (fixed t).2 i t t.lt_succ_self⟩
-
-theorem splits_iff : Statement.splits_iff := by
-  refine fun n f => ⟨fun ⟨c, p, h⟩ => ?_, fun h => ⟨f 0, part f, part_zero f, h⟩⟩
-  obtain ⟨rfl, rfl⟩ := split_unique n f c p h
-  exact h.sum
-
-theorem box_splits_iff : Statement.box_splits_iff := by
-  refine fun n f r => ⟨fun ⟨c, p, h⟩ x hx => ?_, fun h => ⟨f 0, part f, part_zero f, h⟩⟩
-  obtain ⟨rfl, fixed⟩ := box_split_unique n f r c p (fun i => (Nat.zero_le _).trans_lt (hx i)) h
-  rw [h.sum x hx, Finset.sum_congr rfl fun i _ => fixed i (x i) (hx i)]
-
-instance (f : (Fin n → ℕ) → ℤ) (r : Fin n → ℕ) : Decidable (SplitsOn f r) := decidable_of_iff _ (box_splits_iff n f r).symm
-
-theorem split_by_axes : Statement.split_by_axes := by
-  refine fun n f g hf hg => ⟨fun h => ⟨h 0, fun i t => h _⟩, fun ⟨origin, axes⟩ x => ?_⟩
-  rw [(splits_iff n f).1 hf, (splits_iff n g).1 hg]
-  simp only [part, origin, axes]
-
-theorem same_by_axes : Statement.same_by_axes := by
-  intro n a b ha hb
-  refine (split_by_axes n _ _ ha hb).trans (and_congr_right fun _ => forall_congr' fun i => ?_)
-  have h := (formula_by_values (a.along i 0) (b.along i 0)).1
-  simp only [Formula.Same, formula_along] at h
-  exact h
-
-/-! ### The normal form -/
-
-theorem part_eval : Statement.part_eval := fun _ e i =>
-  funext fun t => congrArg (· - e.eval 0) (formula_along i 0 t e)
 
 /-! ### The shape in one variable does not depend on the others -/
 
@@ -232,46 +171,7 @@ theorem same_by_grid : Statement.same_by_grid := by
   · subst e; simpa using ht.trans_lt (hx j)
   · simpa [e] using hx j
 
-/-- A sum of parts is straight in each variable as its part is. -/
-theorem StraightIn.sum (h : StraightIn f s) : StraightIn (fun x => f 0 + ∑ i, part f i (x i)) s := by
-  intro i x
-  have one (t : ℕ) : f 0 + ∑ j, part f j (Function.update x i t j) =
-      f (Function.update 0 i t) + ∑ j ∈ Finset.univ.erase i, part f j (x j) := by
-    rw [← Finset.add_sum_erase _ _ (Finset.mem_univ i), Finset.sum_congr rfl fun j hj => by
-      rw [Function.update_of_ne (Finset.ne_of_mem_erase hj)], Function.update_self]
-    simp only [part, Pi.single]
-    ring
-  simp only [one]
-  exact ⟨(h i 0).pos, fun t ht => by linear_combination (h i 0).step t ht⟩
-
-theorem splits_by_grid : Statement.splits_by_grid := fun n e he =>
-  have h := multi_straight n e he
-  ⟨fun ⟨c, p, hp⟩ => ⟨c, p, hp.on _⟩, fun hs => (splits_iff n _).2 fun x =>
-    h.agree (Q := fun _ => True) h.sum (fun _ _ _ _ _ => trivial)
-      (fun x _ => (box_splits_iff n _ _).1 hs x) x trivial⟩
-
 instance (a b : MultiFormula n) [ha : Fact (a.mixes = false)] [hb : Fact (b.mixes = false)] : Decidable (a.Same b) :=
   decidable_of_iff _ (same_by_grid n a b ha.out hb.out).1.symm
-
-instance (e : MultiFormula n) [he : Fact (e.mixes = false)] : Decidable (Splits e.eval) :=
-  decidable_of_iff _ (splits_by_grid n e he.out).symm
-
-/-! ### The limit -/
-
-/-- With the other variable at `past + period`, the first step past the threshold rises by `period` and the next one by
-nothing. -/
-theorem min_mixes : Statement.min_mixes := by
-  refine ⟨by decide, fun i past period h => ?_, fun h => ?_⟩
-  · have h := h fun _ => past + period
-    have pos := h.pos
-    have step := h.step past le_rfl
-    fin_cases i <;> simp [MultiFormula.eval, Function.update] at step <;> omega
-  · have := (splits_iff 2 _).1 h fun _ => 1
-    simp [MultiFormula.eval, part, Fin.sum_univ_two] at this
-
-/-! ### On a box -/
-
-theorem box_form_settles : Statement.box_form_settles := fun _ _ _ ⟨p, h, forms⟩ r long =>
-  ⟨p, h.on r, fun i => range_settles _ _ (forms i) _ (long i)⟩
 
 end NormalForm

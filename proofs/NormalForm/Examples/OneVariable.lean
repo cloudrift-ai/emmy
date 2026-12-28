@@ -60,11 +60,4 @@ example : (∀ n < 6, (x.min 5).eval n = x.eval n) ∧ (x.min 5).eval 6 ≠ x.ev
 -- The stored values grow with the threshold: a clamp at 100 stores 102.
 #guard ((x - 100).max 0).form.values.length = 102
 
-/-! ### Integer functions on a fixed range
-
-The same expressions in a loop `0..n`. `formOn` computes their form there. -/
-
-/-- `x % 2 == 0 ? x : 9 - 2 * x`, with the values `0, 7, 2, 3, 4, -1` -/
-def twoLines : Formula := .choose (is (x % (2 : ℕ+)) 0) x (9 - (2 : ℤ) * x)
-
 end NormalForm.Examples

@@ -125,7 +125,4 @@ theorem flat_digit : Statement.flat_digit := fun m r y j h low high => by
   rw [hq]
   exact (Int.add_mul_emod_self_left ..).trans (Int.emod_eq_of_lt low high)
 
-theorem quotient_of_sum : Statement.quotient_of_sum := fun D a b h =>
-  ⟨by rw [add_comm, Int.add_mul_ediv_left _ _ h.ne', add_comm], by rw [add_comm, Int.add_mul_emod_self_left]⟩
-
 end NormalForm

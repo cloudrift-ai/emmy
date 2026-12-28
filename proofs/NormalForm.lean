@@ -48,11 +48,9 @@ import NormalForm.Core.WalkJoin
 import NormalForm.Core.WalkJoinExamples
 import NormalForm.Core.Writing
 import NormalForm.Difference
-import NormalForm.Digits
 import NormalForm.Examples.Attention
 import NormalForm.Examples.Choices
 import NormalForm.Examples.Differences
-import NormalForm.Examples.Digits
 import NormalForm.Examples.Flat
 import NormalForm.Examples.Irregular
 import NormalForm.Examples.Kernels
@@ -63,7 +61,7 @@ import NormalForm.Examples.ShareLevels
 import NormalForm.Examples.Work
 import NormalForm.Flat
 import NormalForm.Formula
-import NormalForm.InDigits
+import NormalForm.Grid
 import NormalForm.Index
 import NormalForm.LeastWriting
 import NormalForm.Main
@@ -78,7 +76,6 @@ import NormalForm.Rebuild
 import NormalForm.Roll
 import NormalForm.Several
 import NormalForm.ShareLevels
-import NormalForm.Split
 import NormalForm.Statements
 import NormalForm.Straight
 import NormalForm.Terms

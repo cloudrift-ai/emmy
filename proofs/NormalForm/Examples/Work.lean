@@ -20,9 +20,6 @@ example : ¬ WorkRepeats (tripsOf ![6, 8, 1]) (formulaArguments (clamped (n := 1
 example : ¬ WorkRepeats (tripsOf ![0, 8, 2]) (formulaArguments (clamped (n := 1))) := by decide
 example : RepeatsBelow 2 fun k : {k // (clamped (n := 1) k).1 = 2} => fun v => (clamped (n := 1) k).2.eval v := by decide
 
-/-- `x / 96`, `x / 12 % 8` and `x % 12` -/
-def threeDigits : Fin 3 → Formula := ![x / (96 : ℕ+), x / (12 : ℕ+) % (8 : ℕ+), x % (12 : ℕ+)]
-
 /-- The trips of `for i in 0..2: for k in 0..i + 1`: `(0, 0)`, `(1, 0)` and `(1, 1)`. -/
 def lowerTrips : Set (Fin 2 → ℕ) := {v | v 0 < 2 ∧ v 1 < v 0 + 1}
 
