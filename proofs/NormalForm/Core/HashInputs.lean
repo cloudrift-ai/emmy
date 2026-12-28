@@ -81,7 +81,7 @@ theorem same_index {f : Read → Read} (h : ∀ r, SameRead ok r (f r)) (e : Exp
     · rw [h input allowed]
   induction e with
   | leaf r => exact one r
-  | _ => simp_all [map, Expr.subst]
+  | _ => simp_all [map, fill, Expr.subst]
 
 /-- **What holds for digits,** two divisors at once included, and for a sum that wraps: it may wrap at any step. -/
 theorem digits_same (i j : Index) {a b : ℕ} (ha : 0 < a) (hb : 0 < b) : SameIndex ok (.div i 1) i ∧ SameIndex ok (.mod i 1) (.sub i i) ∧

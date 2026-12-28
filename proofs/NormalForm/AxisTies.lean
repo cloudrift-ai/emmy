@@ -50,14 +50,9 @@ def Statement.ties_meaning : Prop := ∀ (T U : Entries) (name : Equiv.Perm Buff
   (∀ x y, Tie T x y ↔ Tie U (put x) (put y)) ∧ (∀ x y, EqvGen (Tie T) x y ↔ EqvGen (Tie U) (put x) (put y)) ∧
     (∀ x, over U (put x) = name '' over T x) ∧ ∀ b, Flagged T b ↔ Flagged U (name b)
 
-theorem equal_under (f : Cell → Cell) {s t : Term} (h : Equal s t) : Equal (map f s) (map f t) := by
-  let A : Model Terms.Meaning := { symbols with load := fun c => .mk (.leaf (f c)) }
-  have self (t : Term) : A.hash t = symbols.hash (map f t) := by unfold Model.hash; induction t <;> simp_all [map, Model.eval, A]; rfl
-  exact (symbols_exact _ _).1 (by rw [← self, ← self]; exact A.one_hash h)
+theorem map_under (name : Equiv.Perm Buffer) (t : Term) : map (under name) (map (under name.symm) t) = t := by induction t <;> simp_all [map, fill, under]
 
-theorem map_under (name : Equiv.Perm Buffer) (t : Term) : map (under name) (map (under name.symm) t) = t := by induction t <;> simp_all [map, under]
-
-theorem mem_under {f : Cell → Cell} {c : Cell} : ∀ {t : Term}, c ∈ leaves t → f c ∈ leaves (map f t) := by intro t; induction t <;> simp_all [map, leaves] <;> tauto
+theorem mem_under {f : Cell → Cell} {c : Cell} : ∀ {t : Term}, c ∈ leaves t → f c ∈ leaves (map f t) := by intro t; induction t <;> simp_all [map, fill, leaves] <;> tauto
 
 theorem ties_meaning : Statement.ties_meaning := fun T U name there back => by
   have cell {T U name} (h : Within name T U) {x u c} (a : At T x u c) : At U (name x.1, x.2) u (under name c) := by
@@ -66,7 +61,7 @@ theorem ties_meaning : Statement.ties_meaning := fun T U name there back => by
   have reads {T U name} (h : Within name T U) {c x u} (r : Reads T c x u) : Reads U (under name c) (name x.1, x.2) u := by
     obtain ⟨t, ht, d, need, b, p⟩ := r; obtain ⟨t', ht', eq⟩ := h _ ht
     refine ⟨t', ht', under name d, fun s hs => ?_, congrArg name b, p⟩
-    have := need _ ((map_under name.symm t ▸ equal_under (under name.symm) (eq.symm.trans hs) :))
+    have := need _ ((map_under name.symm t ▸ equal_map (under name.symm) (eq.symm.trans hs) :))
     simpa [map_under] using mem_under (f := under name) this
   have tie {T U name} (h : Within name T U) (h' : Within name.symm U T) {x y} (t : Tie T x y) : Tie U (name x.1, x.2) (name y.1, y.2) := by
     obtain ⟨⟨u, c, a⟩, own⟩ := t

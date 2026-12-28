@@ -21,7 +21,7 @@ def two : Text → Point → List Point
   | .nest n e, _ => (keptTrips 2 e).map (⟨n, ·⟩)
   | _, x => [x]
 /-- The shrunk fingerprint of a node, with one name for all buffers. -/
-def sign (s : Node) (x : Point := ⟨0, ()⟩) : List (List ℚ) := (values (model fun _ => 0) two s x).map list
+def sign (s : Node) (x : Point := ⟨0, ()⟩) : List (List ℚ) := (gives (model fun _ => 0) never two s x).map list
 def key (K : Kernel) := sign (graph (nests K))
 
 /-! ### Names -/

@@ -12,14 +12,14 @@ The roll reads the body as it is written. It lists no trip, and finds no loop in
 namespace NormalForm.Core.Roll
 open Hash Walk
 open NormalForm.Statement (term)
-open private equal_map map_map from NormalForm.Core.HashLimits
+open private map_map from NormalForm.Core.HashLimits
 
 attribute [-instance] List.LE' List.instLinearOrder
 
 variable {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) {ι α : Type}
 
 private theorem eval_map {α β : Type} (f : β → V) (g : α → β) (t : Expr α) : A.eval f (map g t) = A.eval (f ∘ g) t := by
-  induction t <;> simp_all [map, Model.eval]
+  induction t <;> simp_all [map, fill, Model.eval]
 private theorem eval_congr {α : Type} {f g : α → V} {t : Expr α} (h : ∀ a ∈ leaves t, f a = g a) : A.eval f t = A.eval g t := by
   induction t <;> simp_all [leaves, Model.eval, or_imp, forall_and]
 
@@ -174,21 +174,11 @@ def hold (load : Cell → V) (s : ι → V) (t : ℕ) : Arg ι → V
 def run (load : Cell → V) (step : ι → Expr (Arg ι)) (first : ι → V) : ℕ → ι → V
   | 0 => first
   | t + 1 => fun x => A.eval (hold load (run load step first t) t) (step x)
-/-- A text for each leaf. -/
-def plug {α β : Type} (f : α → Expr β) : Expr α → Expr β
-  | .lit q => .lit q
-  | .leaf a => f a
-  | .add x y => .add (plug f x) (plug f y)
-  | .sub x y => .sub (plug f x) (plug f y)
-  | .neg x => .neg (plug f x)
-  | .mul x y => .mul (plug f x) (plug f y)
-  | .max x y => .max (plug f x) (plug f y)
-  | .div x y => .div (plug f x) (plug f y)
-  | .call g x => .call g (plug f x)
+
 /-- `j` steps written into one another, as the text of a step of a loop that takes `k` at a time. -/
 def several (k : ℕ) (step : ι → Expr (Arg ι)) : ℕ → ι → Expr (Arg ι)
   | 0, x => .leaf (.state x)
-  | j + 1, x => plug (fun | .state y => several k step j y | .walk c d => .leaf (.walk (walked c d j) (d.map (k * ·)))) (step x)
+  | j + 1, x => fill (fun | .state y => several k step j y | .walk c d => .leaf (.walk (walked c d j) (d.map (k * ·)))) (step x)
 
 /-- **One chain.** Whatever follows step by step is what the loop carries. And `k` steps at a time give every `k`-th value of the
 chain of single steps, with `k` times the strides. So both are written from one table, and only a pick tells them apart. -/
@@ -205,15 +195,13 @@ theorem together (load : Cell → V) (step : ι → Expr (Arg ι)) :
   induction t with
   | zero => rfl
   | succ t ih =>
-    have plugged {α β : Type} (f : β → V) (g : α → Expr β) (u : Expr α) : A.eval f (plug g u) = A.eval (fun a => A.eval f (g a)) u := by
-      induction u <;> simp_all [plug, Model.eval]
     have inner : ∀ j x, A.eval (hold load (run A load step first (k * t)) t) (several k step j x) = run A load step first (k * t + j) x := by
       intro j
       induction j with
       | zero => exact fun _ => rfl
       | succ j ih =>
         intro x
-        rw [several, plugged, ← add_assoc, run]
+        rw [several, A.eval_fill, ← add_assoc, run]
         refine eval_congr A fun a _ => ?_
         cases a with
         | state y => exact ih y
