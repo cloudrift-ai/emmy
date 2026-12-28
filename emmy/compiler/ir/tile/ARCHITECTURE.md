@@ -464,7 +464,7 @@ The fused shared-A form and a carrier of plain statistics on one domain stay who
 
 Every "are these two kernels the same?" question is answered by ONE function — `Op.identity_key`
 (`ir/base.py`), a lattice over the canonical Loop-IR body with one flag per additional fact
-(`structural` cluster-collapse, `with_io`, `with_knobs`). `TileOp`'s contribution is `loop_body` —
+(`with_io`, `with_knobs`). `TileOp`'s contribution is `loop_body` —
 the complete schedule-free Loop-IR body the kernel executes, derived from the term: the closed
 program `Fold.lower` spells with nothing bound and the boundary stores handed in, where the term
 binds every free coordinate with its own loops and places each store after the term defining its

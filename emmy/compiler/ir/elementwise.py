@@ -25,7 +25,7 @@ import numpy as np
 
 from emmy.compiler.dtype import DataType, decode_f4, decode_f8, encode_f4, encode_f8, held
 from emmy.compiler.wire import Wire
-from emmy.emmy_ir import ASSOCIATIVE_OPS, COMMUTATIVE_OPS, OP_ALIASES, OP_CLUSTERS, OP_IDENTITY, SELECTING_OPS
+from emmy.emmy_ir import ASSOCIATIVE_OPS, COMMUTATIVE_OPS, OP_ALIASES, OP_IDENTITY, SELECTING_OPS
 
 
 # Names whose callable isn't a plain ``getattr(np, name)`` — non-numpy
@@ -321,48 +321,3 @@ def reduce_spelling(op) -> ReduceSpelling:
     for non-reduce / unknown ops — matches ``Accum``'s render's legacy fallback.
     Accepts an op name or ``ElementwiseImpl``."""
     return _REDUCE_SPELLING.get(reduce_canon(_op_name(op)), _REDUCE_SPELLING["add"])
-
-
-# ---------------------------------------------------------------------------
-# Op clustering — used by ``Body.structural_key()`` (opt-in) to collapse
-# ops that share a GPU functional unit so two kernels that differ only by
-# the *kind* of cheap-FMA op (or expensive-SFU op) at the same position
-# hash equal. The cluster representative is just one ``ElementwiseImpl``
-# name per group — the choice is arbitrary, only equality matters.
-# ---------------------------------------------------------------------------
-
-
-# Maps each known op name → its cluster representative.
-#
-# Clusters are picked by the GPU compute unit that issues the op:
-#
-# - **fma** (rep ``add``) — cheap ALU (~1-2 cycle): add / sub / multiply /
-#   negative / abs / fma. ``sum`` and ``prod`` are reduce aliases of
-#   add / multiply and land here too.
-# - **compare** (rep ``maximum``) — predicate / select ALU: min / max /
-#   amax / sign.
-# - **sfu_div** (rep ``divide``) — integer / float division SFU path:
-#   divide / true_divide / floor_divide / remainder / mod / reciprocal.
-# - **sfu_trans** (rep ``exp``) — MUFU transcendental path (~10-30x cycle
-#   cost): sqrt / rsqrt / exp / log / sin / cos / tanh / sigmoid /
-#   silu / erf / gelu* / pow / relu. (relu joins the SFU bucket only
-#   because composite activations live here and a position that *might*
-#   carry one of them dominates the perf signal; bucketing the cheap
-#   max(0, x) implementation alongside doesn't lose meaningful
-#   information for the search.)
-# - **copy** (rep ``copy``) — passthrough; its own bucket so a no-op
-#   doesn't get collapsed with arithmetic.
-_OP_CLUSTERS: dict[str, str] = dict(OP_CLUSTERS)
-
-
-def cluster_representative(op: ElementwiseImpl) -> ElementwiseImpl:
-    """Return the canonical op for ``op``'s compute-unit cluster.
-
-    Unknown op names pass through unchanged — the mapping is best-effort
-    and a missing entry is treated as "stand-alone cluster". Callers
-    that want to detect coverage gaps can ``assert op.name in
-    _OP_CLUSTERS``."""
-    rep = _OP_CLUSTERS.get(op.name)
-    if rep is None or rep == op.name:
-        return op
-    return ElementwiseImpl(rep)

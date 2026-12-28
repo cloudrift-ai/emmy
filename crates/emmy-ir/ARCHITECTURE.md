@@ -99,13 +99,13 @@ and `identity.rs`. Every file imports what it uses by name; no child module take
   operations are one declaration (`operations!` in `elementwise.rs`): each variant with its spelling and its
   properties, which generates the enum, its `Display`/`FromStr` pair and the table `OPS` the enum indexes, one
   `OperationInfo` row per operation
-  (commutative, associative, the neutral element, the cluster representative, integer arithmetic, whether it copies or
+  (commutative, associative, the neutral element, integer arithmetic, whether it copies or
   selects its operand, its affine role, its host evaluator, its infix spelling and precedence, and for a composite
   function its definition in primitive operations, which `Operation::definition` gives over an operand and kernel
   lowering writes into a body). An approximate instruction is an operation of its own, named after the exact one
   (`exp_fast`, `divide_fast`, `sqrt_fast`, …): the same function and the same host value, a faster instruction with a
   documented error on a device. Every reader of an operation's nature (the affine fold, the alias reads of placement
-  and the ties, the dtype promotion, the clustered identity, the Python tables) reads a property; none matches a name.
+  and the ties, the dtype promotion, the Python tables) reads a property; none matches a name.
   The neutral element is the real one (`-inf` for a maximum) and `seed` is what a kernel initializes with, the bounded
   stand-in `±1e30`. A string of any of these sets exists where the text is read or written, at the Python boundary,
   and nowhere else.

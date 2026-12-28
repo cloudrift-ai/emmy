@@ -45,13 +45,6 @@ fn elementwise_tables(m: &Bound<'_, PyModule>) -> PyResult<()> {
         }
     }
     m.add("OP_IDENTITY", identity)?;
-    let clusters = PyDict::new(py);
-    for op in Operation::ALL {
-        if let Some(representative) = op.info().cluster {
-            clusters.set_item(op.text(), representative.text())?;
-        }
-    }
-    m.add("OP_CLUSTERS", clusters)?;
     let aliases = PyDict::new(py);
     for (alias, canonical) in ALIASES {
         aliases.set_item(alias, canonical.text())?;
