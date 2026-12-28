@@ -483,6 +483,16 @@ The owner may undo any of the last two kinds. A choice that one entry replaced s
     can be cut to a few steps. The flat sum of each cell from the start is not written. This concerns a literal factor
     alone: a computed gate is an operand of a product, and nothing is spread. Which of the two is written decides how
     the card rounds the result. The table is the same, and so is a fingerprint that runs every step.
+- **Every chain of copies is one recurrence.** *(the owner)* "Roll every chain, one rule with no corner". So two links
+  are enough, and it does not matter whether anything moves from one link to the next. Three kernels had to be answered
+  by one rule:
+  - `tanh(tanh(tanh(tanh(x))))`: nothing moves, and each link reads the one before once, at its own cell. A test in the
+    repository held it to no state, written out. It is a recurrence of four steps from `x`.
+  - `s = s / 2 + x[t]`: each link reads the one before at its own cell alone, and the owner had called it a state.
+  - A chain of 400 links that each read the one before at `i` and at `7 - i`: the number of the trip stands nowhere in
+    it. Written out it doubles at every link.
+  - *Not taken:* a rule with a corner, which writes a chain out only where nothing moves and each link is read once, at
+    its own cell.
 - **A refusal follows from what is computed, never from how it is written** *(decided for the owner)*. This is the rule
   for every refusal. Two spellings of one kernel are then refused together or not at all. So the refusal of a test that
   took one side in every run is gone. One breach is known and stays listed: a loop over a large size for which the steps
@@ -1577,10 +1587,11 @@ exception, and so is what stands inside one. The examples check it on each kerne
 
 ### Copies that walk are one loop
 
-*Copies* are one computation written out several times, with one whole number in it that counts the copies. They are the
-trips of one loop: trip `t` is the body with `t` put in wherever the coordinate stands. That can be an index, the extent of
-a loop inside, a test on a coordinate or a whole-number argument, and never a float literal, a type or a buffer. The *roll*
-writes that loop (`Core/Roll`). It has three uses:
+*Copies* are one computation written out several times, with one whole number in it that counts the copies. They are
+the trips of one loop: trip `t` is the body with `t` put in wherever the coordinate stands. That can be an index, the
+extent of a loop inside, a test on a coordinate or a whole-number argument, and never a float literal, a type or a
+buffer. In a chain it can also stand nowhere, and then every trip has the same text. The *roll* writes that loop
+(`Core/Roll`). It has three uses:
 
 | Copies | As written | Rolled |
 | --- | --- | --- |
@@ -1602,6 +1613,11 @@ one structure: those then turn, fuse and cut the new loop like any other.
 With these, copy `t` is trip `t` of one body. The statements can stand in any order and between others (`stores`), and so
 can the operands (`operands`). `stores` holds for cells that are read in the written order too, once the loads are marked.
 
+**Every chain of two links or more is one recurrence,** whether or not anything moves (see "Decisions"). With every
+stride 0 each step is still the body with its trip put in, so `stores`, `rolled` and `few_steps` hold as they are. The
+number of steps goes into the hash, which tells four links from five. The laws come first: `x / 2 / 2` is `x / 4`, and
+`x + y + y` is `x + 2 * y`. Those are one term and no chain.
+
 **A chain needs no argument of its own.** A copy may load what another copy stores, and that load walks like any other. So
 the chain is `stores`, with one argument in the buffer of the state. If the results are only passed on, each first gets a
 cell. The loop starts at the first real copy, and the *seed* is what that copy takes for the state. So the kernel says where
@@ -1619,6 +1635,7 @@ So ask all of them.
 | The copies load `X[0]`, `X[1]`, `X[3]` | The first two roll. No stride has all three |
 | Something else reads the result of step 2 | It rolls. Every step has a cell, so the reader loads `S[2]` |
 | A test on a loaded value in a copy | The facts have to hold in every run. What holds in some runs only is refused |
+| Two links of a chain, `exp(exp(x))` | One loop of two trips |
 | One copy alone | No loop. Any operation is a copy of itself |
 
 **Which pairs this closes.** A loop, and the same written out, are one body then. A mean written as eight operands gets
