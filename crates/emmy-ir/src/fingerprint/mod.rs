@@ -672,6 +672,55 @@ mod tests {
         }
     }
 
+    /// Six pairs the second run joined wrongly while something in it was a number of the run and no hash: the
+    /// side of a flag, a loaded mask, a maximum of loaded whole numbers, a number used as a test, `<=` of floats
+    /// read as one less `<`, and a choice at the type of its first arm. Found by the proofs' session on this code.
+    #[test]
+    fn the_second_run_takes_no_side_of_anything_loaded() {
+        let key = |text: &str| key(&parse_body(text).unwrap(), 1_000_000).unwrap().key;
+        let head = "i32 r = load R[0]\nbool p = r < 100000\nx = load X[0]\ny = load Y[0]\na = load A[0]\nb = load B[0]\n";
+        let pairs = [
+            (
+                "i32 m = minimum(r, 100000)\nbool t = m < 200000\nv = where(t, a, b)\nO[0] = v\n",
+                "bool t = r < 200000\nv = where(t, a, b)\nO[0] = v\n",
+            ),
+            (
+                "bool m = load M[7]\nv = where(m, a, b)\nO[0] = v\n",
+                "O[0] = a\n",
+            ),
+            (
+                "for i in 0..4:\n  i32 e = load R[i]\n  m <- maximum(m, e) over i\nbool t = m < 100000\nv = where(t, a, b)\nO[0] = v\n",
+                "O[0] = a\n",
+            ),
+            (
+                "w = where(r, a, b)\nv = where(p, b, w)\nO[0] = v\n",
+                "w = b + r * (a - b)\nv = where(p, b, w)\nO[0] = v\n",
+            ),
+            (
+                "w = where(x, a, b)\nv = where(p, b, w)\nO[0] = v\n",
+                "w = b + x * (a - b)\nv = where(p, b, w)\nO[0] = v\n",
+            ),
+            (
+                "s = sqrt(x)\nbool t = s <= y\nw = where(t, a, b)\nv = where(p, a, w)\nO[0] = v\n",
+                "s = sqrt(x)\nbool u = y < s\ni32 g = 1 - u\nw = where(g, a, b)\nv = where(p, a, w)\nO[0] = v\n",
+            ),
+            (
+                "f16 h = load H[0]\nf32 w = where(p, h, a)\nO[0] = w\n",
+                "f16 h = load H[0]\nf16 w = where(p, h, a)\nO[0] = w\n",
+            ),
+        ];
+        for (one, other) in pairs {
+            let (first, second) = (format!("{head}{one}"), format!("{head}{other}"));
+            assert_ne!(key(&first), key(&second), "{one}");
+        }
+        // The opposite test with the arms swapped is the same choice, and so are the two sides of a test.
+        let chosen = format!("{head}v = where(p, a, b)\nO[0] = v\n");
+        let turned = format!("{head}bool q = r >= 100000\nv = where(q, b, a)\nO[0] = v\n");
+        assert_eq!(key(&chosen), key(&turned));
+        let sides = format!("{head}if p:\n  O[0] = a\nelse:\n  O[0] = b\n");
+        assert_eq!(key(&chosen), key(&sides));
+    }
+
     /// A store rounds to the type its buffer is declared at, written in the body or not: a sum stored in an f16
     /// buffer is one kernel with the conversion written ahead of the store and without it.
     #[test]
@@ -1128,9 +1177,10 @@ mod tests {
                 format!("for a in 0..8:\n  i32 i = load I[a]\n  x = load X[{index}]\n  O[a] = x\n");
             of(&text).unwrap()
         };
-        assert_eq!(gather("i % 1, i // 1"), gather("0, i"));
-        assert_eq!(gather("0, (i // 4) // 8"), gather("0, i // 32"));
+        // A quotient of a loaded whole number has no law where the run takes no side, so `(i // 4) // 8` is not
+        // told to be `i // 32`: it is another kernel or it is not, and here it is another.
         assert_ne!(gather("0, i // 2"), gather("0, i"));
+        assert_eq!(gather("0, i + 1 + 1"), gather("0, 2 + i"));
         // A byte sum wraps.
         let bytes = |value: &str| {
             let text = format!(
