@@ -336,10 +336,12 @@ The owner may undo any of the last two kinds. A choice that one entry replaced s
     also name windows as short as `C[i] + C[i + 1]`, and it does not help a value less its mean.
 - **Which cells of a store and which trips of a sum a fingerprint keeps.** For the cells of a store: those at the
   corners of what is stored *(decided for the owner)*. For a sum: "First and last two trips" *(the owner)*. On a box the
-  two are the same cells.
-  - *Refined, and still to be put to the owner.* The two trips are kept at each end of every stretch of a loop, and not of
-    the loop alone, each is hashed with its place, and some loops are refused. "A loop with tests" has the method and the
-    kernels that ask for it.
+  two are the same cells. The entry on stretches, next, replaced the trips of a sum.
+  - *Two trips at each end of every stretch.* *(the owner)* "Confirm the refinement of first and last two trips", on
+    2026-12-28. A stretch is a longest run of trips on which the loop's tests answer one way. Each has its own count, and
+    each kept trip is hashed with its place, counted from both ends. The first and last two trips of the whole loop gave one
+    key to different kernels. "A loop with tests" has the method, those kernels, and the loops that are refused since no
+    such sample can speak for them.
   - *Why corners.* "I feel that loop ordering is the weak spot. Is there some geometric or graph invariant can we use?",
     and then: "Isn't there some geometric order to walk the polyhedron faces? Like clockwise in 2D?" A set of cells has
     no such order: the plane has a handedness and a set of cells has none. It has corners, and a sample needs no order.
