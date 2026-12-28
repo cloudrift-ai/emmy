@@ -2,13 +2,15 @@ import NormalForm.Core.HashInputsExamples
 import NormalForm.Core.HashLoadsExamples
 import NormalForm.Core.HashTyped
 import NormalForm.Core.OpsJson
+import NormalForm.Core.SizeRuns
 
 /-!
 # Pairs of kernels that are one, or two
 
 A program that gives kernels a key is held to `proofs/one_or_two.loop`: each pair in it has one key or two. The pairs are the rows of
-the tables "A test for the program" in `ARCHITECTURE.md` and those under "Ruled out" there. This file has them as data, answers each
-where a definition of the proofs can, and writes them in the text of the compiler. `Core/OneOrTwoFile` holds the two together.
+the tables "A test for the program" in `ARCHITECTURE.md`, those under "Ruled out" there, and pairs that try the list of sizes. This file
+has them as data, answers each where a definition of the proofs can, and writes them in the text of the compiler. `Core/OneOrTwoFile`
+holds the two together.
 -/
 namespace NormalForm.Core.OneOrTwo
 open Hash Ops.File
@@ -19,7 +21,6 @@ inductive How
   /-- The same, for a model of the pair. The text stands beside it and is written by hand. -/ | modelled
   /-- It is a theorem on the expressions that are printed. -/ | proved
   /-- It is a theorem on a pair of the same shape, with a wide and a narrow type (`Typed.kept_apart`). -/ | shape
-  /-- Nothing here checks it. -/ | stated
   deriving DecidableEq
 
 structure Pair where
@@ -36,8 +37,9 @@ def sizeN : Index := .axis 100
 def sizeM : Index := .axis 101
 /-- A loaded whole number in an index. -/
 def loadedI : Index := .axis 102
+def sizeK : Index := .axis 103
 /-- What the marks above stand for in a text. As an extent the mark is the number itself: a loop that stores has no range. -/
-def marks : List (ℕ × String) := [(100, "N"), (101, "M"), (102, "i")]
+def marks : List (ℕ × String) := [(100, "N"), (101, "M"), (102, "i"), (103, "K")]
 def ofIndex : Index → Said
   | .lit n => (toString n, if n < 0 then 7 else 9)
   | .axis a => ((marks.lookup a).getD s!"a{a}", 9)
@@ -125,6 +127,73 @@ def sizes : List Pair := [
   through "A quotient as a fresh value" true [1, 64] (fun i => [.mod i 1, .div i 1]) fun i => [0, i],
   through "A quotient that belongs to its divisor" true [64] (fun i => [.div (.div i 4) 8]) fun i => [.div i 32]]
 
+/-! ### The list of sizes, on pairs
+
+Each of these reads up to three sizes and gives one number: the place of a load, or 1 where a test holds and 0 where it fails. So the answer is
+computed from the indices that are printed. A pair that no run of `Core/SizeRuns` tells apart says so: there a key is not enough. -/
+
+/-- `N` first, and a third size is 7. All sizes up to 130, `M` equal, five times as large or running down, and a few far away. -/
+def manySizes : List (ℕ × ℕ) :=
+  (List.range 130).flatMap (fun n => [(n + 1, n + 1), (n + 1, 5 * (n + 1)), (n + 1, 130 - n)]) ++ [(8192, 1), (30000000, 1)]
+abbrev AtSizes := List (ℕ × ℤ) → Option ℤ
+/-- Some run tells the two apart. One size takes the first number of a run, two take the first two and three the first three. The order
+of the labels is not known, so each order has to have such a run. -/
+def told (x y : AtSizes) : Bool :=
+  let reads (l : List ℕ) := let s := l.map (·, (1 : ℤ)); (x s).isSome && (y s).isSome
+  let marks := ([[100], [100, 101], [100, 101, 103]].find? reads).getD []
+  (List.range marks.length).permutations.all fun order => Sizes.runs.any fun (_, r) =>
+    let s : List (ℕ × ℤ) := marks.zip (order.map fun i => (r.getD i 0 : ℤ)); x s ≠ y s
+def onSizes (why : String) (one : Bool) (x y : AtSizes) (left right : List String) : Pair where
+  why := if one || told x y then why else why ++ ", and no run of sizes.json tells it"
+  one; how := .computed; left; right
+  holds :=
+    let l := manySizes.map fun (n, m) => let s : List (ℕ × ℤ) := [(100, n), (101, m), (103, 7)]; (x s, y s)
+    l.all (fun v => v.1.isSome && v.2.isSome) && one = l.all fun v => v.1 = v.2
+/-- `O[0] = X[e]`, where `e` reads the sizes alone. -/
+def placed (why : String) (one : Bool) (e f : Index) : Pair :=
+  let text (e : Index) := [s!"f32 v = load X[{(ofIndex e).1}]", "O[0] = v"]
+  onSizes why one (Index.eval · e) (Index.eval · f) (text e) (text f)
+/-- `O[0]` is `a` where the test holds, and else `b`. -/
+def asked (why : String) (t u : Compare × Index × Index) : Pair :=
+  let sign : Compare → String | .less => "<" | .most => "<=" | .equal => "=="
+  let text (t : Compare × Index × Index) := ["f32 a = load A[0]", "f32 b = load B[0]",
+    s!"f32 v = {(ofIndex t.2.1).1} {sign t.1} {(ofIndex t.2.2).1} ? a : b", "O[0] = v"]
+  let value (t : Compare × Index × Index) : AtSizes := fun s => do
+    let (i, j) := (← t.2.1.eval s, ← t.2.2.eval s); some (if t.1.on i j then 1 else 0)
+  onSizes why false (value t) (value u) (text t) (text u)
+
+def listed : List Pair :=
+  let (N, M) := (sizeN, sizeM); let never : Compare × Index × Index := (.less, N, .lit 0)
+  let up (k : ℤ) (n : ℕ) : Index := .div (.add N (.lit k)) n
+  let two (k l : ℤ) : Index := .sub (.min N (.lit k)) (.min N (.lit l))
+  [ asked "Two sizes that are never equal" (.equal, M, N) never,
+    asked "Two sizes that are never equal" (.equal, M, N) (.equal, M, .add N (.lit 100)),
+    asked "Two sizes that are never equal" (.less, M, N) (.most, M, N),
+    asked "No size in the middle" (.less, N, .lit 100) (.less, N, .lit 50),
+    placed "No size in the middle" false (two 100 50) (two 90 40),
+    -- `N % 3 = 1` and `N % 4 = 1`, each as 1 or 0. The other two sizes are there so that `N` can be the third.
+    placed "Two remainders that go together at every prime of one place" false (.add (.mod (.mod N 3) 2) (.add M (.mul 2 sizeK)))
+      (.add (.mod (.mod (.mod N 4) 3) 2) (.add M (.mul 2 sizeK))),
+    asked "A test between two sizes of the list" (.less, N, .lit 100) (.less, N, .lit 90),
+    asked "A test between two sizes of the list" (.equal, N, .lit 100) never,
+    asked "A test between two sizes of the list" (.less, M, .mul 5 N) (.less, M, .mul 6 N),
+    placed "A clamp between two sizes of the list" false (.min (.mul 4 N) (.lit 100))
+      (.min (.min (.mul 4 N) (.add N (.lit 60))) (.lit 100)),
+    placed "A clamp above the list" false (.min N (.lit 20000000)) N,
+    placed "A remainder in the middle" false (up 7 16) (up 8 16),
+    placed "A remainder in the middle" false (.div (.mod N 16) 4) (.mul 3 (.div (.mod N 16) 8)),
+    asked "A remainder in the middle" (.equal, .mod N 16, .lit 7) never,
+    asked "A remainder in the middle" (.equal, .mod N 16, .lit 0) (.equal, .mod N 32, .lit 0),
+    placed "A divisor that does not divide 430080" false (up 8 9) (.add (.div N 9) (.lit 1)),
+    placed "A divisor that does not divide 430080" false (up 8191 8192) (.add (.div N 8192) (.lit 1)),
+    asked "A divisor that does not divide 430080" (.equal, .mod N 9, .lit 0) never,
+    placed "Sizes that are compared by their text" true (.mul 2 N) (.add N N),
+    placed "Sizes that are compared by their text" true (.div (.div N 32) 2) (.div N 64),
+    placed "Sizes that are compared by their text" true (.add (.min M N) (.max M N)) (.add M N),
+    placed "Sizes that are compared by their text" true (.min (.mul 2 N) (.lit 100)) (.min (.min (.mul 2 N) (.add N (.lit 95))) (.lit 100))]
+-- The pairs above that the runs tell apart: the first six of those that are two.
+#guard (listed.filter (!·.one)).map (fun p => !p.why.endsWith "tells it") = List.replicate 6 true ++ List.replicate 12 false
+
 /-! ### Tests on loaded values
 
 Five pairs of the table are left out. Each is one computation, and a key that has both arms of a choice in it tells the two apart: always
@@ -160,16 +229,17 @@ def tests : List Pair := [
 section Types
 open Typed (Sig Base Facts)
 
-inductive Width | f16 | f32 | f64 | i16 | i32
+inductive Width | f16 | bf16 | f32 | i16 | i32
   deriving DecidableEq
 def Width.name : Width → String
-  | .f16 => "f16" | .f32 => "f32" | .f64 => "f64" | .i16 => "i16" | .i32 => "i32"
-/-- Types with a maximum and conversions. Which has every number of which is as in the table of "With types". -/
+  | .f16 => "f16" | .bf16 => "bf16" | .f32 => "f32" | .i16 => "i16" | .i32 => "i32"
+/-- Types with a maximum and conversions. Which has every number of which is as in the table of "With types". There is no `f64`:
+the compiler computes nothing at that type, so two kernels that only an operation at `f64` tells apart are one to it. -/
 def widths : Sig := {
   Ty := Width, Op := Empty, Lit _ := ℚ, Pick _ := Unit, pick _ := max, Place := nofun, takes := nofun, gives := nofun
   infinite := nofun
-  Way := Unit, float t := t ∈ [.f16, .f32, .f64], same _ _ := True, cast _ _ _ := none, value := nofun
-  holds s r := s = r ∨ (s, r) ∈ [(.f32, .f16), (.f32, .i16), (.f64, .f16), (.f64, .f32), (.f64, .i16), (.f64, .i32), (.i32, .i16)] }
+  Way := Unit, float t := t ∈ [.f16, .bf16, .f32], same _ _ := True, cast _ _ _ := none, value := nofun
+  holds s r := s = r ∨ (s, r) ∈ [(.f32, .f16), (.f32, .bf16), (.f32, .i16), (.i32, .i16)] }
 abbrev Of (t : Width) := Typed.Expr widths ℕ t
 def input (t : Width) (n : ℕ) : Of t := .leaf (S := widths) (t := t) n
 def num {t : Width} (q : ℚ) : Of t := .lit (S := widths) (t := t) q
@@ -219,6 +289,14 @@ theorem taken {t : Width} (x y : Of t) (h : y.Finite) : Alike (.add (.add x y) (
 theorem literals {t : Width} (x : Of t) {p q r : ℚ} (h : p + q = r) : Alike (.add (.add x (num p)) (num q)) (.add x (num r)) :=
   .trans (law (.add_assoc ..)) (.add (.refl x) (h ▸ law (.add_lit (S := widths) (t := t) p q)))
 
+/-- A whole number that is not negative, rounded to `digits` binary digits: to the nearest, and from the middle to the even one. An `f32`
+has 24, an `f16` 11 and a `bf16` 8. -/
+def nearest (digits n : ℕ) : ℕ :=
+  let unit := 2 ^ (n.size - digits); let (q, r) := (n / unit, n % unit)
+  unit * if unit < 2 * r ∨ 2 * r = unit ∧ q % 2 = 1 then q + 1 else q
+#guard [(24, 2 ^ 24 + 1), (24, 2 ^ 24 + 3), (11, 4113), (8, 4113), (8, 4112)].map (fun (d, n) => nearest d n) =
+  [2 ^ 24, 2 ^ 24 + 4, 4112, 4128, 4096]
+
 def types : List Pair := [
   proved "No table of what a value came from" .f16 1
     (into .f16 (into .f32 (input .f16 0))) (input .f16 0) (wider _ (by simp [widths])),
@@ -228,10 +306,10 @@ def types : List Pair := [
   apartBy .shape "A rounding that is dropped" .f32 1 (into .f32 (into .f16 (input .f32 0))) (input .f32 0),
   apartBy .shape "An operation without its type" .f16 2 (into .f32 (.add (input .f16 0) (input .f16 1)))
     (.add (into .f32 (input .f16 0)) (into .f32 (input .f16 1))),
-  apartBy .shape "An operation without its type" .f32 2 (into .f64 (.add (input .f32 0) (input .f32 1)))
-    (.add (into .f64 (input .f32 0)) (into .f64 (input .f32 1))),
-  apartBy .shape "An f32 that rounds nothing in a conversion" .f64 1 (into .f64 (into .f32 (input .f64 0))) (input .f64 0),
-  apartBy .shape "A table of types that is too kind, or a run on small numbers" .i32 1
+  { apartBy .modelled "An operation without its type, and an f32 that rounds nothing" .i32 2
+      (into .f32 (.add (input .i32 0) (input .i32 1))) (.add (into .f32 (input .i32 0)) (into .f32 (input .i32 1))) with
+    holds := let r := nearest 24; let (i, j) := (2 ^ 24 + 1, 1); r (i + j) ≠ r (r i + r j) },
+  apartBy .shape "An f32 that rounds nothing in a conversion, a table of types that is too kind, or a run on small numbers" .i32 1
     (into .i32 (into .f32 (input .i32 0))) (input .i32 0),
   proved "The same at i16, which f32 has" .i16 1 (into .i16 (into .f32 (input .i16 0))) (input .i16 0) (wider _ (by simp [widths])),
   proved "A rounding behind each factor" .f16 3 (.mul (.mul (input .f16 0) (input .f16 1)) (input .f16 2))
@@ -242,7 +320,8 @@ def types : List Pair := [
     (.trans (.conv _ _ (.trans (.pick _ (.refl _)
       (.symm (fact (.sign (S := widths) (r := .f16) (t := .f32) () _ (by simp [widths]) (by simp [widths]) (by simp [widths])))))
       (.symm (fact (.pick (S := widths) (r := .f16) (t := .f32) () () () _ _ (by simp [widths]) trivial))))) (wider _ (by simp [widths]))),
-  apartBy .stated "Two roundings made one" .f64 1 (into .f16 (into .f32 (input .f64 0))) (into .f16 (input .f64 0)),
+  { apartBy .modelled "Two roundings made one" .f32 1 (into .bf16 (into .f16 (input .f32 0))) (into .bf16 (input .f32 0)) with
+    holds := nearest 8 (nearest 11 4113) ≠ nearest 8 4113 },
   proved "Literals that are rounded" .f32 1 (.add (.add (input .f32 0) (num (1 + 1 / 2 ^ 24 : ℚ))) (num (1 / 2 ^ 24 : ℚ)))
     (.add (input .f32 0) (num (1 + 1 / 2 ^ 23 : ℚ)))
     (literals _ (by norm_num))]
@@ -264,19 +343,21 @@ def ruledOut : List Pair :=
 
 /-! ### The file -/
 
-def pairs : List Pair := sizes ++ tests ++ types ++ ruledOut
+def pairs : List Pair := sizes ++ listed ++ tests ++ types ++ ruledOut
 -- Every answer that Lean can give is the one that is stated, and every kernel has a text.
 #guard pairs.all fun p => p.holds ∧ (p.left ++ p.right).all fun l => !(l.replace " ? " "").contains '?'
 -- How many answers have which ground.
-#guard [How.computed, .modelled, .proved, .shape, .stated].map (fun h => (pairs.filter (·.how = h)).length) = [14, 5, 6, 5, 1]
+#guard [How.computed, .modelled, .proved, .shape].map (fun h => (pairs.filter (·.how = h)).length) = [36, 7, 6, 3]
 
 def How.text : How → String
   | .computed => "Computed in Lean." | .modelled => "Computed in Lean, for a model that stands beside this text."
   | .proved => "Proved in Lean." | .shape => "Proved in Lean for a pair of this shape, with a wide and a narrow type."
-  | .stated => "Stated. Lean does not check it."
 def file : String := "\n".intercalate (
   ["# Pairs of kernels: `same` is one kernel in another spelling and has one key, `apart` is another kernel and has another.",
-   "# Lean writes this file and never a person: see proofs/NormalForm/Core/OneOrTwo.lean."] ++
+   "# Lean writes this file and never a person: see proofs/NormalForm/Core/OneOrTwo.lean.",
+   "# The type of a line is that of its value. A float operation is computed at f16 where all its operands and its value are f16, and at",
+   "# f32 everywhere else. Then it is converted to the type of the line. An operation on whole numbers alone is computed at their common",
+   "# type, or at the type of the line where that is a wider whole type. Nothing is computed at f64 or bf16."] ++
   pairs.flatMap fun p => ["", s!"# {p.why}. {p.how.text}", "# kernel"] ++ p.left ++
     [if p.one then "# same" else "# apart"] ++ p.right) ++ "\n"
 
