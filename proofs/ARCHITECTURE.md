@@ -313,7 +313,7 @@ anything else to decide?".
   rule as any other nest.
 - **The loops of a reduction join the order of the axes.** "Join the order." They stand among the loops of the cell that
   the reduction stores, and not always inside them. In `N[t, p] = sum over k of V[k, p] * W[t, k]` the loop `k` can stand
-  outside `p`, where it is shared with the nest of `W`. The reader of shared loops keeps them inside for now.
+  outside `p`, where it is shared with the nest of `W`.
 - **The loop tree with the fewest loops, whether loops are tied or not.** "Can't we just put all loop polyhedrons into a
   solver and find minimal parametrization regardless of whether they're tied or not?" The answer was yes, and then:
   "Yes, have the Lean session state it that way". "Sharing loops" has the statement. The form still cuts no loop to fit
