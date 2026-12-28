@@ -1778,6 +1778,21 @@ kernels each time, which is why the totals differ. The stores reader, counted ag
   told by its text here, so values that differ by a number in an index are several names where today's form has one
   over one more parameter.
 
+**The proofs session's answers, after the count.** The five questions came back the same day, checked against the
+Lean reader on small kernels. The reading above matches the rule, with three things to carry into step 4:
+
+- **A value read twice inside one term is a name** where it computes and the laws keep it: `v * v` and
+  `(v + 1) * (v * 2)` name `v`; `v + v` does not, since a sum merges equal operands; and a `v` that dissolves into
+  what holds it (a product inside a product, a sum inside a sum) is not there to count. So the `shared` values are
+  names by the line's rule, and the kernels that agree but for them are differences: 22 form spellings, 45 golden
+  kernels.
+- **A coordinate is the index of the loaded cell, not the sum of loops in it.** `X[i + k + 2]` is a name over
+  `2..8`, and `X[2 * (i + k)]` keeps its step. The reader here drops the number and the common factor, so its boxes
+  start at nought and have no step. It names the same values; the ranges differ.
+- **A kind whose cells do not read as a nest is not named** and stays written out, and so does one whose naming
+  would turn some operands of a sum into loads and leave others. The reader here says "not read" for the first and
+  does not test the second.
+
 **What the levels count says.**
 
 - **Where the reader has fewer loops, today's form cuts a loop by region** and the reader keeps it whole, as in
