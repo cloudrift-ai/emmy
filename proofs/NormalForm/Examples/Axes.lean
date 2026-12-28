@@ -89,7 +89,7 @@ example : ¬ ∃ C : Set ℕ, (∀ s : Bool, (if s then {2} else {3} : Set ℕ) 
 #guard Gives [("S", ["j", "i"], []), ("T", ["j", "i"], [("S", [.eq, .lt]), ("S", [.eq, .gt])]),
   ("U", ["i"], [("T", [])])] [("S", [0, 0, 0]), ("T", [0, 1, 0]), ("U", [1, 0])]
 
-/-! ### One decoder layer, its nests as `NestedShare` lists them -/
+/-! ### One decoder layer -/
 
 /-- `t` is the token of the row, `k` that of a key, `w` the width and `p` the size of a head. `s..` are reductions. -/
 def decoder : List Stored := [("s28", "t", "w", [("X", "tw")]), ("N27", "t", "", [("s28", "t")]),
