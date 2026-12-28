@@ -51,7 +51,8 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Is a minimum a maximum? | `least_laws`: yes, `-max(-x, -y)`, with all the laws | A float type |
 | What is a product over a loop? | `trips`: a product with a factor for each trip, in any order. A factor that is the same on each trip is a power, and in a sum a multiple | Nothing more |
 | What does a load of a stored cell read? | `demand`: the stored value, and for a cell on a cycle, or one that leads to a cycle, what its place in the order says. Then `one_table`: no order is left. `passed_on`: loaded back or passed on, the same cells | That a mark is of a store that stands ahead: argued |
-| Are these two bodies one? | `written_once`: yes, where they are written from one table; the walk is right for bodies with names: `named_right` | One reader for both. The body depends on the names of the buffers, see "What is written follows from the table" |
+| Are these two bodies one? | `written_once`: yes, where they are written from one table; the walk is right for bodies with names: `named_right` | One reader for both |
+| And under other names? | `one_text`: one text, where each is written after a renaming with the least writing | All that is written is a function of the table, the tree too |
 | Does a written body do what its kernel does? | `checked`: yes, where the two have one hash at each cell | Every trip runs, no two values collide, and the numbers are not those that guided the writer |
 | May this loop be rewritten so? | `step_keeps`, with `moved`, `swapped`, `in_digits`, and `solved_keeps` for an index; an operand that does not read the loop: `out_of_loop` | The old trips and the new ones match one to one, and each does the same |
 | Is this the nest of the kernel, with no trip listed? | `settled_read`; computed from an index: `solved_back` | One nest for each computation, and each nest is settled |
@@ -538,6 +539,9 @@ anything else to decide?".
 - **A written body is always checked.** "Yes, always check. The writer may guess; a body whose fingerprint differs is
   refused". The kernel is then compiled as it came. "Repeated work, and the body written from it" says what the check may
   not share with the writer. The cost: two spellings of a refused kernel keep two bodies.
+- **A set is written in the order of its fingerprints.** "By fingerprint. One rule for every set; the hash's constants
+  are frozen as part of the body format". "The order of a set" shows that the labels of the key are not enough to settle
+  a tie, and that the numbering behind the key is.
 - **What names a kernel.** "Key with an exact hash of the stored body." So a key is the fingerprint together with that
   hash. A kernel that is the same as a stored one gets the key of the stored one. A key then depends on what is stored,
   and the same section says what that means for two stores.
@@ -1510,8 +1514,8 @@ hashes the operations of a text misses the first repeat, and finds the second by
 a sum as one sum, the same for products and maxima, take the multiples out of a product, and drop a sum of one operand.
 
 **What is written follows from the table** (`write`, `body`). It takes no text, no order of statements and no hash. So
-one table gives one body, the walk finds the two alike with each name as it is, and the tree with the fewest loops is
-one too (`written_once`). For each thing that the writer reads:
+one table gives one body, and the walk finds the two alike with each name as it is (`written_once`). For each thing that
+the writer reads:
 
 | It reads | A function of the table? |
 | --- | --- |
@@ -1520,11 +1524,34 @@ one too (`written_once`). For each thing that the writer reads:
 | The coordinates of a name | Yes: those that tell its values apart (`Partition`). A kind that they do not tell apart is refused |
 | How a value is spelled | Yes: from its operands after the laws. As a value was first met it is not: `a * 2` and `a + a` have one hash, and the walk refuses the two texts |
 | The loops of a nest | Yes, by the one reader. Two readers can differ |
-| Which loops are shared | Yes, by one pick among the trees with the fewest loops. Without a pick there can be several |
+| Which loops are shared | Assumed: the tree is a function of the table. Several trees can have the fewest loops, so it takes a pick |
+| The order of a set | Yes, by fingerprint under one numbering of the buffers, see "The order of a set" |
 | A part of a sum | It has no name. `a + b` and `b + c` in `a + b + c` overlap, so a rule that names parts needs a pick |
 | Which tests hold | No: `exp(t ? a + 1 : b)` and `exp(a + 1)` repeat where `t` holds, and only there. The rule is for one run. So what repeats in every run is a repeat, and what repeats in some is refused. The same for the number that a run picks for a named size |
 | Whether the check passes | Yes: one table has one body and one fingerprint, so of two spellings both pass or both are refused. But then each is compiled as it came, and the two bodies differ |
-| The names of the inputs | It depends on them. In `exp(A[i] * B[j])` the first load decides which coordinate is first. With `A` and `B` renamed the table is that of the renamed kernel, and the walk does not match the two bodies |
+| The names of the inputs | It depends on them. In `exp(A[i] * B[j])` the first load decides which coordinate is first. With `A` and `B` renamed the walk does not match the two bodies. So number the buffers first, see "The order of a set" |
+
+**The order of a set.** The statements of a level, sibling loops, and the operands of a sum, a product or a maximum are
+sets. They are written in the order of their fingerprints, under fixed constants of the hash. Members with different
+fingerprints then have one order (first part of `one_text`). What is left is a tie. **Under the labels of the key a tie is
+not always a symmetry, and a symmetry is not enough:**
+
+- *No symmetry.* `A*B + B*C + C*A + D*E + E*F + F*G + G*D` is a triangle and a square. Each input is in two products, so
+  all seven have one label, and all products have one fingerprint. No renaming that keeps the kernel takes `A*B` to
+  `D*E`. With the names in the order of first use, triangle first and square first are two texts.
+- *A symmetry, and still two texts.* `exp(A) * exp(B) + sin(A) * sin(B)` stays as it is with `A` and `B` swapped. But
+  each product settles its own tie. One text begins `exp(0) * exp(1)`, `sin(0) * sin(1)`, and the other ends in
+  `sin(1) * sin(0)`. A symmetry moves all sets at once, and the ties are settled one by one.
+- *No names in it.* Two sums that differ only at trips that do not run have one fingerprint, as `twoSums` in
+  `Core/WalkExamples`. No constants help there.
+
+**So number the buffers first, and once for the whole kernel.** The key already looks for that numbering: the labels,
+then each buffer of a tie in turn, and the least fingerprint. Take the fingerprints of the members under the numbers that
+it found. Two buffers have two numbers then, so two members tie only by chance or by trips that do not run. Behind the
+fingerprint compare the members as they are written. Several numberings can be the least. They give one text, and a
+renamed kernel gives it too (second part of `one_text`). Nothing about collisions is assumed there, as long as the
+writing of the whole table stands behind its fingerprint in the same way. This also settles the coordinates of a name.
+The constants are part of the format: with other constants every body has another text.
 
 **A check holds the writer, and no proof of its steps.** The fingerprint of the body is compared with that of the kernel
 as it came in, and where they differ the body is refused (`checked`). So the writer may guess, and a tie may be settled
@@ -2018,8 +2045,9 @@ form that reads no name. It was tried and not proved. A kernel with no nested fo
 compared as they are written, and then a spelling with other loops is missed. What the graph leaves
 out is in "What a yes covers".
 
-**In a body written from repeated work.** That it computes no value twice, see there. That the same kernel under other
-names gets the same body: it does not, for the order of the coordinates of a name. Where a sum of one operand stands
+**In a body written from repeated work.** That it computes no value twice, see there. The writer here takes the names as
+they are, so a kernel under other names can get another body from it. `one_text` says what to do ahead of it, and no
+example runs that. That the tree is a function of the table is assumed. Where a sum of one operand stands
 beside longer ones, the whole body has no names, though only that kind is in the way. That a check of a few trips finds
 a wrong body. The rule is for one run without
 tests, and for sizes that are numbers.

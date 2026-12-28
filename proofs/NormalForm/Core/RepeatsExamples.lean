@@ -41,8 +41,8 @@ def inCells := pair fun i => do let (a, b) := (← load 0 [i], ← load 1 [i]); 
   some (Examples.names (bodyOf K)) = Examples.named K
 -- **No name:** a load, a number, and the factor of `v * v`, which is one operand.
 #guard names (pair fun i => do let a ← load 0 [i]; return (a * exp a, 3 * a + 3)) = []
-#guard names (pair fun i => do let v := (← load 0 [i]) + (← load 1 [i]); return (exp (v * v), 0)) = []
-#guard names (pair fun i => do let v := (← load 0 [i]) + (← load 1 [i]); return (exp (v * sin v), 0)) ≠ []
+#guard [(· * ·), fun v w => v * sin w].map (fun f => names (pair fun i => do let v := (← load 0 [i]) + (← load 1 [i]); return (exp (f v v), 0)))
+  = [[], ["for i in 0..4: N[i] = A[i] + B[i]"]]
 
 /-! ### Not the values that a text computes on its way -/
 
@@ -58,11 +58,9 @@ def onTheWay : Term → List Term
   | .max x y => .max x y :: (onTheWay x ++ onTheWay y)
   | .div x y => .div x y :: (onTheWay x ++ onTheWay y)
 def has (t s : Term) : Bool := (onTheWay t).any fun u => Hash.one u s
-def x : Term := .leaf ⟨0, [0]⟩
-def y : Term := .leaf ⟨1, [0]⟩
-def z : Term := .leaf ⟨2, [0]⟩
 -- **A miss:** `(2 * x) * y` is `2 * (x * y)`, and computes `x * y` nowhere. **By the text:** `x + y` is in one grouping of a sum.
-#guard !has (.mul (.mul (.lit 2) x) y) (.mul x y) ∧ has (.add (.add x y) z) (.add x y) ∧ !has (.add x (.add y z)) (.add x y)
+#guard let (x, y, z) : Term × Term × Term := (.leaf ⟨0, [0]⟩, .leaf ⟨1, [0]⟩, .leaf ⟨2, [0]⟩)
+  !has (.mul (.mul (.lit 2) x) y) (.mul x y) ∧ has (.add (.add x y) z) (.add x y) ∧ !has (.add x (.add y z)) (.add x y)
 -- The table has the first repeat, and not the second, which is a part of a sum.
 def scaledProduct := pair fun i => do let (a, b) := (← load 0 [i], ← load 1 [i]); return (exp ((2 * a) * b), sin (a * b))
 #guard names scaledProduct = ["for i in 0..4: N[i] = A[i]*B[i]"] ∧ small scaledProduct
@@ -71,7 +69,6 @@ def scaledProduct := pair fun i => do let (a, b) := (← load 0 [i], ← load 1 
                                return (exp (a + b) + exp (b + c), a + b + c)) = []
 
 /-! ### The walk -/
-
 -- **Arguments.** `softmax(A)` and `softmax(B)`: the sums are one subroutine, called with `A`, and with `B` for `A`.
 instance : Inhabited Node := ⟨.cell 0 .here⟩
 def softmaxes := kernel [(0, [4]), (1, [4])] [(4, [4]), (5, [4])] do
@@ -82,7 +79,6 @@ def softmaxes := kernel [(0, [4]), (1, [4])] [(4, [4]), (5, [4])] do
 -- from the table they are one, above. So a value is written by its operands after the laws, and never as it was first met.
 #guard let a := Node.cell 0 (.place 1 [{ sum := ((0 : ℤ), (1 : ℤ)) }]); let sum l := Node.apply .sum 0 (l.map (.many · .here a))
   sign (sum [2]) ⟨1, ((), 0)⟩ = sign (sum [1, 1]) ⟨1, ((), 0)⟩ ∧ matchings every (sum [2]) (sum [1, 1]) = []
-
 -- **Under other names it is not one body.** The coordinates of a name follow its first load, and the numbers of the buffers say which is
 -- first. So with `A` and `B` renamed the name is written with its loops the other way round, and the walk misses it.
 def outer (a b : Buffer) := kernel [(0, [2]), (1, [2])] [(5, [2, 2])] do loop 2 fun i => loop 2 fun j => do
@@ -91,6 +87,24 @@ def outer (a b : Buffer) := kernel [(0, [2]), (1, [2])] [(5, [2, 2])] do loop 2 
   [["for i in 0..2: for j in 0..2: Q[i, j] = N[i]*R[i, j]*R[i, j]"], ["for i in 0..2: for j in 0..2: Q[i, j] = N[i]*R[j, i]*R[j, i]"]]
 #guard NormalForm.table (renameKernel (Equiv.swap 0 1) (outer 0 1)) = NormalForm.table (outer 1 0) ∧ small (outer 0 1) ∧
   matchings every (nestsOf (bodyOf (outer 0 1))) (nestsOf (bodyOf (outer 1 0))) = []
+
+/-! ### Two members of a set with one fingerprint -/
+
+/-- One cell from the first cells of `n` inputs. The label of each input, made in rounds as for the key. -/
+def cell (n : ℕ) (m : (Buffer → Expr Name) → Expr Name) : Kernel := kernel ((List.range n).map (·, [1])) [(n, [1])] do
+  loop 1 fun i => do let l ← (List.range n).mapM (load · [i]); emit (.write n [i] (m (l.getD · 0)))
+def labels (n : ℕ) (K : Kernel) : List ℚ := ((refine K (n + 1) ((List.range (n + 1)).map (·, 0))).take n).map (·.2)
+/-- A text with its names in the order of their first use. All that differs between two orders of tied members is the names. -/
+def firstUse (l : List Buffer) : List ℕ := l.map (l.eraseDups.idxOf ·)
+-- **Swapped by a symmetry, and still two texts:** `exp(A) * exp(B) + sin(A) * sin(B)`. Each of the products settles its tie alone.
+def twice := cell 2 fun a => exp (a 0) * exp (a 1) + sin (a 0) * sin (a 1)
+#guard (labels 2 twice).dedup.length = 1 ∧ NormalForm.table (renameKernel (Equiv.swap 0 1) twice) = NormalForm.table twice ∧
+  firstUse [0, 1, 0, 1] ≠ firstUse [0, 1, 1, 0]
+-- **No symmetry at all:** the products along a triangle and a square. All inputs have one label, and each symmetry keeps the triangle.
+def edges : List (Buffer × Buffer) := [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 6), (6, 3)]
+#guard (labels 7 (cell 7 fun a => (edges.map fun e => a e.1 * a e.2).sum)).dedup.length = 1 ∧ (List.range 7).permutations.all fun g =>
+  (edges.all fun e => let (a, b) := (g.getD e.1 0, g.getD e.2 0); (a, b) ∈ edges ∨ (b, a) ∈ edges) → g.getD 0 0 < 3
+#guard let text l := firstUse (l.flatMap fun (e : Buffer × Buffer) => [e.1, e.2]); text edges ≠ text (edges.rotate 3)
 
 /-! ### What one run sees -/
 

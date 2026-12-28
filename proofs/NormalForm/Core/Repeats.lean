@@ -3,7 +3,7 @@ import NormalForm.Core.HashNests
 import NormalForm.Core.NestedNames
 import NormalForm.Core.Steps
 import NormalForm.Core.Walk
-import NormalForm.Fewest
+import NormalForm.LeastWriting
 
 /-!
 # Repeated work found by a fingerprint, and a body written from it
@@ -262,18 +262,14 @@ private theorem whole_stored {p : List (Cell × Tree)} (h : ∀ e ∈ p, Fine e.
   | cons e p => exact h e (by simp)
 end
 
-/-- **One table is written to one body,** and the walk finds the two alike with every name as it is. So for written kernels it needs no law.
-Whatever says from the form which loops there are, the tree with the fewest is one too. -/
+/-- **One table is written to one body,** and the walk finds the two alike with every name as it is. It needs no law here. -/
 theorem written_once {K L : Kernel} (h : NormalForm.table K = NormalForm.table L) (ways : List Way) {near : Node → Node → Bool}
-    (yes : ∀ g r s t, Alike g r s t → near s t) {α ρ ν : Type} [LinearOrder α] [LinearOrder ν] [Finite ν]
-    (loops : NormalForm.Core.Form → LoopSets α ρ ν) :
+    (yes : ∀ g r s t, Alike g r s t → near s t) :
     let body (K : Kernel) := body ways (NormalForm.table K)
-    body K = body L ∧ (∃ m : Walk.Names, (m, 1) ∈ walk near (nestsOf (body K)) (nestsOf (body L)) [] ∧ m.Of id) ∧
-      ∀ t u, (loops (body K)).Pick t → (loops (body L)).Pick u → t = u := by
+    body K = body L ∧ ∃ m : Walk.Names, (m, 1) ∈ walk near (nestsOf (body K)) (nestsOf (body L)) [] ∧ m.Of id := by
   intro body
   have same : body K = body L := by simp only [body, h]
-  refine ⟨same, same ▸ walk_complete Function.injective_id (yes id) (alike_self (.apply ?_)) [] (by simp [Names.Of]), fun t u ht hu =>
-    ((fewest_one α ρ ν _).1 ⟨t.1, ht.1.1, t.2, fun d => (ht.1.2 d).1⟩).unique ht (same ▸ hu)⟩
+  refine ⟨same, same ▸ walk_complete Function.injective_id (yes id) (alike_self (.apply ?_)) [] (by simp [Names.Of])⟩
   have fine : ∀ e ∈ NormalForm.table K, Spelled e.2 := fun e he => by
     obtain ⟨e', -, rfl⟩ := List.mem_map.1 ((Terms.sortBy_perm _ _).mem_iff.1 he); exact (spell_spelled _).2
   have part {T : Cells} (h : ∀ e ∈ T, Fine e.2) : ∀ N ∈ (parts T).map (readStored ways), Whole (ofStored N) := by
@@ -294,6 +290,19 @@ theorem written_once {K L : Kernel} (h : NormalForm.table K = NormalForm.table L
       exact (fine_put _ _ (fine_spelled _ (places_spelled _ (fine e he) hp))).2
     · exact part (List.forall_mem_map.2 fun e he => (fine_put _ _ (fine_spelled _ (fine e he))).1) N hN
   · exact part (fun e he => fine_spelled _ (fine e he)) N (by simpa using hN)
+
+/-- **The order of a set, and the names.** Members that a code tells apart have one order, whatever order they came in. A kernel `x` and the
+same one renamed, `g • x`, are each written after a renaming with the least writing. Then they are one text, whichever of the least ones is
+taken. `text` is all that is written from the table: names, the order of each set, and the tree, as long as the tree is a function of the
+table. `sign` is the fingerprint, with a writing of the table behind it where two could collide. -/
+theorem one_text : (∀ {α : Type} {code : α → List ℤ} {l m : List α}, l.Perm m →
+      (∀ a ∈ l, ∀ b ∈ l, code a = code b → a = b) → sortBy code l = sortBy code m) ∧
+    ∀ {G X W T : Type} [Group G] [Fintype G] [MulAction G X] [LinearOrder W] {sign : X → W} (_ : sign.Injective)
+      {search : X → Finset G} (_ : ReadsNoName search) (text : X → T) {x : X} {g a b : G},
+      sign (a • x) = leastWriting sign search x → sign (b • g • x) = leastWriting sign search (g • x) → text (a • x) = text (b • g • x) :=
+  ⟨fun p inj => Terms.sortBy_unique ((Terms.sortBy_perm _ _).trans p.symm) (Terms.sortBy_sorted _ _) inj,
+    fun {G X W _ _ _ _ _ sign} inj {_} names text {x g _ _} ha hb => congrArg text (inj (WithTop.coe_injective
+      (ha.trans ((((NormalForm.key_right G X W sign inj).2 _ names x (g • x)).2 ⟨g, rfl⟩).trans hb.symm))))⟩
 
 /-- **A yes is right for bodies with names.** The first body stores what the second does, whatever value each load has. So values of the
 names that fit the second fit the first. -/
