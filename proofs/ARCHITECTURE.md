@@ -84,7 +84,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Is this value repeated work, asked of a run on hashes? | `repeats_hash`: two places repeat exactly where every run gives them one hash; how often a value is used: `found_by_hash` | Nothing more. For the count: no two values of the kernel collide |
 | Is one value a multiple of another? | `multiples_hash`: exactly where its hash is that multiple in every run. What the name of both holds: `one_core` | Neither is a number |
 | May the two be one subroutine? | `call_right`: yes, where the walk matches them, and the matching is the arguments. What proposes a pair: `proposed` | The walk said yes. For what proposes: loads that read no name |
-| Are these copies one loop? | `copies`: yes, where the walk finds them alike and each argument walks by a fixed stride. As statements: `stores`. As operands: `operands` | The copies stand in the body as written |
+| Are these copies one loop? | `copies`: yes, where the walk matches each with the body at its trip, and each argument is at the cell for that trip. As statements: `stores`. As operands: `operands` | The copies stand in the body as written |
 | Is this chain one loop with a state? | A case of `stores`: each copy loads the result of the one before. For a flat prefix sum: `rolled` | The same. For `rolled`: no load of the rolled body leads back to its own cell |
 | Is a prefix sum a state? | `running`: yes, at every size. In general a collection that grows by some operands: `collected` | A sum, a product or a maximum |
 | One step at a time, or several? | `together`: one table. The pick: `pick_one` | The chains of a table are given |
@@ -1577,8 +1577,10 @@ exception, and so is what stands inside one. The examples check it on each kerne
 
 ### Copies that walk are one loop
 
-*Copies* are one computation written out several times, where what it reads moves by a fixed stride from copy to copy. They
-are the trips of one loop. The *roll* writes that loop (`Core/Roll`). It has three uses:
+*Copies* are one computation written out several times, with one whole number in it that counts the copies. They are the
+trips of one loop: trip `t` is the body with `t` put in wherever the coordinate stands. That can be an index, the extent of
+a loop inside, a test on a coordinate or a whole-number argument, and never a float literal, a type or a buffer. The *roll*
+writes that loop (`Core/Roll`). It has three uses:
 
 | Copies | As written | Rolled |
 | --- | --- | --- |
@@ -1592,7 +1594,8 @@ one structure: those then turn, fuse and cut the new loop like any other.
 
 **The facts** (`copies`), with each load of a copy made an argument:
 
-1. *One computation.* The walk matches each copy with the first one. The renaming that it returns is the list of arguments.
+1. *One computation.* The walk matches copy `t` with the body, with `t` put in. The renaming that it returns is the list of
+   arguments. Where only indices move, that body is the first copy.
 2. *The strides.* Each argument is at cell `a + t * d` of one buffer in copy `t`, and `d` can be 0. Each has its own `a` and
    `d`. If the copies are statements, the cells they store are asked the same.
 
@@ -1654,8 +1657,9 @@ pick (see "Decisions").
 - `a a b a a b` has two steps `a` from its first call, and two steps `a a b`. That is a tie, and the shorter step is
   taken. The fingerprint may not decide it, since the two are other loops and not another order.
 - `g (f g)^3` fits the steps `f g` and `g f` three times each. The smallest seed settles it.
-- Two calls of one function always have a stride. So `f` on `X[5]` and then on `X[0]` to `X[7]` gives a chain of two and one
-  of seven. The most steps first would give the eight. This is the cost of the seed first.
+- Two copies that differ only in whole numbers always have a stride. So `f` on `X[5]` and then on `X[0]` to `X[7]` gives a
+  chain of two and one of seven. So does a copy with a loop of 3 trips ahead of eight with a loop of 4. The most steps first
+  would give the eight. This is the cost of the seed first.
 - A kernel that is written two steps at a time has the value between inside its step. The finer chain is found only there.
 - A grid of copies rolls twice: the copies of a row, and then the rows. Which loop stands outside is for the loop tree.
 
@@ -1678,7 +1682,8 @@ laws, *with the load of the state in it as a load like any other*. A form that i
   fingerprint holds for any pick. For telling two kernels apart, the first two show the strides. The number of steps goes
   into the hash as written.
 - *A miss.* `s + (X[t] - X[0]) * (X[t] - X[1]) * (X[t] - X[4]) * (X[t] - X[5])` is `s` at the four steps that are kept
-  of 6. No state is needed for such a miss: any loop has it. The walk finds it.
+  of 6. So is a step with a test that holds only at trip 3. No state is needed for such a miss: any loop has it. The walk
+  finds it.
 
 **What is not proved.** That a rolled prefix sum has no cycle where the written kernel had none. The argument: a step adds a
 link only to a value that it had inside it, so what the new link leads to, the step led to before. That a program finds
