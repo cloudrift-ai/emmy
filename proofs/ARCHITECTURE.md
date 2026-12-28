@@ -65,7 +65,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Has a kernel a normal form, and how many? | `existence` | The same |
 | Which nests of loops say what a kernel stores? | `nested_says` | A nested form was found |
 | When is a nested form found? | `nested_finds` | The cells are nests, and the loads tell the loops of each reduction apart |
-| Does the walk compare two choices rightly? | `walk_choices`: a match is right in every run, whatever answers the tests | A choice is compared as it stands |
+| Does the walk compare two choices rightly? | `walk_choices`: a match is right in every run. `x == y` matches `y == x` (`take_fits`) | A choice is compared as it stands. `x == y` and `y == x` have one answer |
 | Does an operation written outside of a choice say the same? | `join_says`, and `written_says` for all tests of a value: yes, in every run | The laws done in a settled arm are right |
 | Can that body be written without all rows? | `quick_right`: yes, by parts that the laws keep apart | "Kept apart" and "not read" are never a yes by mistake. A part that is not split still costs all its rows |
 | **Every form** | | |
@@ -394,6 +394,15 @@ The owner may undo any of the last two kinds. A choice that one entry replaced s
   the one place where the words that were confirmed had to be changed: inside a type a sum of literals is not rounded.
 - **A product at a type is rounded once.** *(the owner)* "Yes, like a sum. A product at any type is one collection in
   any order, rounded once".
+- **Expressions have a normal form over a table of operations. Loops, names and rolls have none.** *(the owner)* "Do it
+  on a best effort basis. The core theory should be proven, but uses the reduced opset. The add-on theory extends the
+  opset, adds mathematical relationships between operations, proves that these mathematical relationships are enough to
+  express all that the opset can express, proves that a normalization pass ensures that no same computation leads to two
+  different normal form. When we hit a wall, just document it." For expressions the laws say when two are one, so a
+  normal form can be held against them. For loops, names and rolls nothing does, and no body is asked for.
+- **`exp` stays opaque.** *(the owner)* "Keep exp opaque; add "read as" rules for ops to make more kernels equal". There
+  is no law for `exp`, nor for `log` against it. The kernel for it is the softmax: `exp(x - max) / sum(exp(x - max))`
+  and `exp(x) / sum(exp(x))` would be one by such a law, and floats keep them apart.
 - **A minimum is a maximum through a minus.** *(the owner)* Asked so, the owner said "Yes". So `min(x, y)` and
   `-max(-x, -y)` are one value, and either may be written.
 - **A spelled infinity is settled in each run,** *(the owner)* by an exact number beside each hash. "Yes, send it to the
@@ -1159,6 +1168,9 @@ through both kernels decides (`Core/Walk`), and a collision costs one comparison
   everywhere else they are 1.
 - **It is right where it says yes** (`walk_sound`, `kernels_same`). There is a renaming that does what the matching
   says, and the first kernel under it has the table of the second. No fingerprint is assumed to be right.
+- **Which operands are tried in any order follows from the operation** (`Op.loose`, `Fits`). Where it is commutative and
+  associative its operands are one set, and all of them are tried. Where it is only commutative there are two, and both
+  orders of the two are tried. `x == y` is the one such operation. Any other operand keeps its place.
 - **It says yes where it should** (`walk_complete`). Where a renaming makes the graphs alike, some run finds a part of
   it that names every load. A run chooses which operands of an unordered node to pair, and nothing else. The names
   follow.
@@ -1214,7 +1226,7 @@ that is. Everything in its last column is argued, and the examples run rows 2, 4
 | The start of a maximum | Yes. The start is an operand of the maximum | Keep it an operand, with its type, also where it comes from the type. The walk never leaves it out. At a float type `-inf` is below it, so it drops only beside a value known to be finite, and that is for the fingerprint to know. A minimum is the same |
 | The written order, for a cell on a cycle or one that leads to a cycle | Yes, for the graph of the written-out table: the order is in the terms there (`one_table`) | If links are kept as loads: which of the two values is read, compared as text beside the buffer. The stored and the old value are one buffer to match |
 | A named size | No. The proof has no size | Sizes matched as buffers are: one for one, and for the whole walk. A range, an index and a declared size are then compared with the sizes in their matched names, in an order of terms that reads no name. What is stated of a size, as a bound, is compared where the two are matched |
-| A test on a loaded value | Yes, with `walk_choices`: a match is right in every run. See "A choice, compared and written" | A choice as an operation of its own, named by the comparison and the type of its sides, with the two sides and the two arms in order, each with the multiple 1 |
+| A test on a loaded value | Yes, with `walk_choices`: a match is right in every run. See "A choice, compared and written" | A choice as an operation of its own, named by the comparison and the type of its sides, with the two sides and the two arms in order, each with the multiple 1. The two sides of `==` are tried in both orders |
 
 Four more:
 
@@ -1236,13 +1248,17 @@ others.
 
 - **A match is right in every run** (`walk_choices`). A graph with choices is read in a run of `Core/HashTests`: a hash
   and a number for each node, and an answer at each test. If the walk matches two graphs, they have one hash and one
-  number in every run, at every trip, with whatever answers. A run is a possible row, and with symbols for values one
-  hash is one computation. No reader from a body with tests to a graph is written.
+  number in every run, at every trip, as long as `x == y` and `y == x` get one answer. That is so in every run. A run is
+  a possible row, and with symbols for values one hash is one computation. No reader from a body with tests to a graph
+  is written.
 - **Complete for graphs that are alike.** `walk_complete` is about any graph, and holds for one with choices as it
   stands. It does not say that two kernels with one meaning have such graphs.
 
 **No kernel with tests is covered yet.** `alike_gives` and `walk_choices` hold for a graph with choices. `key_same` and
 `kernels_same` are about graphs made from stored nests, and a nest has no choice in it.
+
+**`x == y` is `y == x`,** and the walk tries both. It is commutative and not associative: `(x == y) == z` and
+`x == (y == z)` stay two.
 
 **What is compared strictly:**
 
@@ -1251,8 +1267,6 @@ others.
   for both.
 - *A test and its swap are one node by a fixed writing.* `x > y` is written `y < x` ahead of the walk, and `x != y` is
   written `x == y` with the arms swapped.
-- *`x == y` and `y == x` are two nodes.* The two sides are a set, so the writer puts them in the order of their
-  fingerprints. The walk does not try both ways.
 - *Whole numbers and others.* `x < y` on one and on the other are two operations.
 
 **The step.** An operation is written once where every row has it, and otherwise the choice stands. `join` does that

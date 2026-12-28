@@ -64,10 +64,16 @@ def u : Ask := ⟨false, .less, y, 1⟩
 #guard equal (less (x + y) 1 a (b * c)) (less (y + x) 1 a (c * b))
 -- **Strict.** Another comparison, other arms, or a whole number in place of another number make another node.
 #guard !equal (less x y a b) (most x y a b) ∧ !equal (less x y a b) (less x y b a) ∧ !equal (less x y a b) (choice true .less x y a b)
--- `x < y ? a : b` and `y <= x ? b : a` differ at a NaN. `x == y` and `y == x` are two nodes: the writer puts the sides in their order.
+-- `x < y ? a : b` and `y <= x ? b : a` differ at a NaN.
 #guard !equal (less x y a b) (most y x b a) ∧ !agree (less x y a b) (most y x b a)
-#guard !equal (choice false .equal x y a b) (choice false .equal y x a b) ∧
-  agree (choice false .equal x y a b) (choice false .equal y x a b)
+-- `x == y` is `y == x`. The arms keep their places, and so do the sides of `x < y`.
+def same (x y yes no : Node) : Node := choice false .equal x y yes no
+#guard equal (same x y a b) (same y x a b) ∧ equal (same (x + y) 1 a b) (same 1 (y + x) a b)
+#guard !equal (same x y a b) (same y x b a) ∧ !equal (same x y a b) (same a y x b) ∧ !equal (less x y a b) (less y x a b)
+-- It has no groups: `(x == y) == z` and `x == (y == z)` are two, each with a test as the value 1 or 0.
+#guard !equal (same (same x y 1 0) z a b) (same x (same y z 1 0) a b) ∧ !agree (same (same x y 1 0) z a b) (same x (same y z 1 0) a b)
+-- Both orders are tried, so a name can settle which one it is.
+#guard matchings every (same x y a a) (same y x a a) = [[(0, 1), (1, 0), (3, 3)], [(0, 0), (1, 1), (3, 3)]]
 -- **A collision that no number of runs ends.** `x == 1000 ? a : b` and `b` have one fingerprint, and the walk says no.
 #guard agree (choice true .equal x (.apply .sum 1000 []) a b) b ∧ !equal (choice true .equal x (.apply .sum 1000 []) a b) b
 
