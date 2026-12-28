@@ -332,6 +332,8 @@ pub(crate) struct Run<'a> {
     pub untaken: std::collections::BTreeSet<Vec<u64>>,
     /// Whether the statements run on the side of a test that was not taken: they store nothing.
     aside: bool,
+    /// The coordinates in digits of each store of a run of the kept cells, by the store's place in memory.
+    digits: HashMap<usize, Vec<Digits>>,
 }
 
 /// The trips a run of the kept cells takes at each end of a range.
@@ -347,14 +349,19 @@ const ENDS: i64 = 2;
 /// test. A kept cell that loads a cell the kernel stores asks for that cell, kept or not, which this run does not
 /// compute, so that is refused too. A fold takes the first two and the last two trips of its range where no
 /// other statement of its loop reads it: a value carried from trip to trip is no fold of its trips.
-fn kept_cells_told(body: &Body, stores: &HashSet<Name>) -> Result<()> {
+fn kept_cells_told(body: &Body, stores: &HashSet<Name>) -> Result<HashMap<usize, Vec<Digits>>> {
+    /// A loop around a store: its coordinate, and the count of its trips where it starts at nought and the count
+    /// is a number.
+    type Around = (Name, Option<i64>);
+    const NOT_ONE: &str = "kept cells of a store at an index that is not one loop a coordinate";
     struct Told<'a> {
         stores: &'a HashSet<Name>,
         written: HashSet<Name>,
         subs: HashSet<usize>,
+        digits: HashMap<usize, Vec<Digits>>,
     }
     impl Told<'_> {
-        fn body(&mut self, body: &Body, loops: &mut Vec<Name>, tested: bool) -> Result<()> {
+        fn body(&mut self, body: &Body, loops: &mut Vec<Around>, tested: bool) -> Result<()> {
             for stmt in body.stmts() {
                 match &**stmt {
                     Statement::Load(load) if self.stores.contains(&load.input) => {
@@ -373,7 +380,7 @@ fn kept_cells_told(body: &Body, stores: &HashSet<Name>) -> Result<()> {
             Ok(())
         }
 
-        fn store(&mut self, write: &Write, loops: &[Name], tested: bool) -> Result<()> {
+        fn store(&mut self, write: &Write, loops: &[Around], tested: bool) -> Result<()> {
             if tested {
                 return outside("kept cells of a store under a test");
             }
@@ -384,36 +391,53 @@ fn kept_cells_told(body: &Body, stores: &HashSet<Name>) -> Result<()> {
                 return outside("kept cells of a buffer that several statements store");
             }
             // One loop a coordinate, one trip apart from cell to cell: the box of the loops is the box of the cells.
-            let looped = |name: Name| loops.contains(&name);
+            // Or a coordinate in the digits of several loops, each a whole block of the one before: its cells are
+            // one range too, and the store keeps the two at each end of it ([`Digits`]).
+            let looped = |name: Name| loops.iter().any(|(held, _)| *held == name);
+            let trips = |name: Name| {
+                let around = loops.iter().find(|(held, _)| *held == name);
+                around.and_then(|(_, trips)| *trips)
+            };
             let mut taken: HashSet<Name> = HashSet::new();
+            let mut digits: Vec<Digits> = Vec::new();
             for at in write.index.iter() {
-                let own: Vec<(Name, i64)> = match crate::expr::affine_form(at, &looped) {
-                    Some((_, held)) => held.into_iter().filter(|(_, by)| *by != 0).collect(),
-                    None => {
-                        return outside(
-                            "kept cells of a store at an index that is no sum of its loops",
-                        );
-                    }
+                let Some((_, held)) = crate::expr::affine_form(at, &looped) else {
+                    return outside(
+                        "kept cells of a store at an index that is no sum of its loops",
+                    );
                 };
+                let mut own: Vec<(Name, i64)> =
+                    held.into_iter().filter(|(_, by)| *by != 0).collect();
+                if !own.iter().all(|(name, _)| taken.insert(*name)) {
+                    return outside(NOT_ONE);
+                }
                 match own[..] {
                     [] => {}
-                    [(name, by)] if by.abs() == 1 && taken.insert(name) => {}
+                    [(_, by)] if by.abs() == 1 => {}
+                    [_] => return outside(NOT_ONE),
                     _ => {
-                        return outside(
-                            "kept cells of a store at an index that is not one loop a coordinate",
-                        );
+                        own.sort_by_key(|(_, by)| *by);
+                        let mut block = 1;
+                        for (name, by) in &own {
+                            let Some(count) = trips(*name).filter(|_| *by == block) else {
+                                return outside(NOT_ONE);
+                            };
+                            block *= count;
+                        }
+                        digits.push((own, block));
                     }
                 }
             }
-            match taken.len() == loops.len() {
-                true => Ok(()),
-                false => {
-                    outside("kept cells of a store at an index that is not one loop a coordinate")
-                }
+            if taken.len() != loops.len() {
+                return outside(NOT_ONE);
             }
+            if !digits.is_empty() {
+                self.digits.insert(write as *const Write as usize, digits);
+            }
+            Ok(())
         }
 
-        fn nest(&mut self, l: &Loop, loops: &mut Vec<Name>, tested: bool) -> Result<()> {
+        fn nest(&mut self, l: &Loop, loops: &mut Vec<Around>, tested: bool) -> Result<()> {
             let axis = l.axis.name;
             let folded = |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Accum(a) if a.axes.is_empty() || a.axes.contains(&axis));
             if l.body.writes().is_empty() {
@@ -428,13 +452,18 @@ fn kept_cells_told(body: &Body, stores: &HashSet<Name>) -> Result<()> {
                 Some((first, last)) => vec![first.clone(), last.clone()],
                 None => vec![l.axis.extent.expression.clone()],
             };
-            if (ends.iter()).any(|end| end.free_vars().iter().any(|name| loops.contains(name))) {
+            let follows = |name: &Name| loops.iter().any(|(held, _)| held == name);
+            if (ends.iter()).any(|end| end.free_vars().iter().any(follows)) {
                 return outside("kept cells of a store in a range that follows an outer loop");
             }
             if l.body.iter_stmts().iter().any(folded) {
                 return outside("kept cells of a loop that stores and folds");
             }
-            loops.push(axis);
+            let count = match l.range {
+                None => l.axis.extent.as_static(),
+                Some(_) => None,
+            };
+            loops.push((axis, count));
             let told = self.body(&l.body, loops, tested);
             loops.pop();
             told
@@ -455,9 +484,16 @@ fn kept_cells_told(body: &Body, stores: &HashSet<Name>) -> Result<()> {
         stores,
         written: HashSet::new(),
         subs: HashSet::new(),
+        digits: HashMap::new(),
     };
-    told.body(body, &mut Vec::new(), false)
+    told.body(body, &mut Vec::new(), false)?;
+    Ok(told.digits)
 }
+
+/// A coordinate of a store that several loops give in digits: each loop with the cells one trip of it is apart,
+/// and the count of cells along the coordinate. The loops take their kept trips, which reach more cells than the
+/// two at each end of the coordinate, so the store keeps those alone.
+type Digits = (Vec<(Name, i64)>, i64);
 
 impl<'a> Run<'a> {
     pub fn of(
@@ -475,9 +511,10 @@ impl<'a> Run<'a> {
                 _ => None,
             })
             .collect();
-        if kept {
-            kept_cells_told(body, &stores)?;
-        }
+        let digits = match kept {
+            true => kept_cells_told(body, &stores)?,
+            false => HashMap::new(),
+        };
         let mut run = Run {
             model: Model::default(),
             seed,
@@ -499,6 +536,7 @@ impl<'a> Run<'a> {
             buffers: kernel.buffers,
             untaken: Default::default(),
             aside: false,
+            digits,
         };
         let types = Arc::new(value_types(body));
         // A load of a cell the kernel stores reads what the kernel stores there, wherever the store stands. A
@@ -1299,6 +1337,19 @@ impl<'a> Run<'a> {
     fn store(&mut self, write: &Write, env: &Env) -> Result<()> {
         if write.atomic {
             return outside("a store that adds to its cell");
+        }
+        // A coordinate in digits keeps the two cells at each end of it.
+        if let Some(digits) = self.digits.get(&(write as *const Write as usize)).cloned() {
+            for (loops, cells) in &digits {
+                let mut at = 0;
+                for (name, by) in loops {
+                    let trip = self.read(env, name)?.value.as_whole();
+                    at += by * trip.expect("a loop is at a whole number");
+                }
+                if at >= ENDS && at < cells - ENDS {
+                    return Ok(());
+                }
+            }
         }
         let place = self.places(&write.index, env, "a store at a loaded index")?;
         for (nth, name) in write.values.iter().enumerate() {
