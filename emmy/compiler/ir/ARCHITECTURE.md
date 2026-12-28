@@ -751,6 +751,8 @@ not infer a storage dtype from the Python literal. Cuts and schedules consume th
 Fragment epilogues retain these bindings through the PTX compiler, including their coordinate substitution and
 storage dtype. An atomic split's projection may use a binding independent of the carried state;
 binding a state-dependent expression does not by itself prove that the projection distributes over addition.
+A conversion of the state to a whole number does not distribute: the parts, each cut to one, do not add up to the
+sum cut to one.
 
 Dependence cones: `Body.backward_cone(roots)` builds a `Cone` —
 the subset of the body's immediate stmts closed under SSA dependence (a wrapper joins as a unit; internally-bound
