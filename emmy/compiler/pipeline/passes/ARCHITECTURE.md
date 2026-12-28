@@ -110,7 +110,7 @@ values over what no one reads again. The step stores the cells it changes and co
 one: step `k` stores row `k + 1` and reads the rows up to `k`. A step that reads a neighbour's cell of the same step
 keeps two. Nothing chooses the slots: it is no knob. Such a buffer, and a value the kernel keeps, is one of the kernel's
 own buffers (`TileOp.own_buffers`): the node owns it as a port and its launch keeps it live. The nests such a kernel
-holds share the loops the normal form gives them (`nests_over_shared_loops`, which the IR `ARCHITECTURE.md` describes). A
+holds share the loops the normal form gives them. A
 nest that walks a state shares its outermost loops in its own order, the steps among them. Every grid axis of the kernel
 is bound around the whole term: a round of it holds every nest, in order. A loop may stand around the steps while a step
 reads its state at another position of it, such as column 0 from every column, which is an earlier round of each. The
@@ -880,7 +880,7 @@ evidence, not a schedule view or shape matcher, and it widens the catalog rather
 choices stay beside the fragment ones the bound row makes reachable. Decode attention is the standing case — one query
 row per head, whose score would otherwise be re-contracted once per output channel.
 
-Which loops the regions of a kernel share is the normal form's answer (`nests_over_shared_loops`), so the grid, the
+Which loops the regions of a kernel share is the normal form's answer, so the grid, the
 hoisting and the sweeps of the lift all follow from what the regions read and store. In the GDN decode recurrence on an
 `[H, K, V]` state, the output `o[h, v]` and the new state both read `S[h, ·, v]`, so they share `h` and `v` and the
 state store sweeps `k`. An output over `(h // 3, h % 3, v)` is a nest over the two digits of `h`, which

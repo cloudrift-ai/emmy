@@ -73,14 +73,13 @@ prologue.
 layer reads through them. The composition context publishes the schedule-facing API (`node`, `site`, `operand`,
 `producer`, `incident_edges`, the key spellings) and does not re-export the kernel's structural members under second
 names. A contraction view belongs to a node site and expresses its operand roles as edge positions, and is not
-another Fold node. A concrete codec alone translates integer and tuple sites to wire spellings, and the route it spells is the site
-record's own.
+another Fold node. A concrete codec alone translates integer and tuple sites to wire spellings.
 
-The node list is the one walk, `ir/tile/path.sites`, deduplicated by object identity. That walk yields a `Site` per
-node — the term, the axes in scope, the segment path — so the schedule's integer ids, the tree-path codec's segments,
-and the cut pass's scopes are all readings of one traversal and cannot drift. Operands are visited in stored order,
-which formation orients (a contraction's A first), and a route spells the stored position taken at each departure;
-an ambiguous node family spells its site by that route (`TILE@map.1/twist.1/inner`), the one grammar `PLACE` uses.
+The node list is the one walk, `ir/tile/path.sites`, deduplicated by object identity. That walk yields a `Site` per node
+— the term, the axes in scope, the departures that reach it — so the schedule's integer ids and the cut pass's scopes
+are all readings of one traversal and cannot drift. Operands are visited in stored order, which formation orients (a
+contraction's A first). The route that spelled an ambiguous site is gone: a place in the tree is replaced by the
+fingerprint of what the node computes, and a name of a site raises `NotBuilt` until then.
 
 **Every derivation memoizes on the ROOT, not on the wrapper**: several `TileOp`s exist over one term across a
 lowering, and a cache on the wrapper silently re-derives per wrapper. `schedule_nodes`, `schedule_views` and

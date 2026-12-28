@@ -1,8 +1,8 @@
-//! A place read in its digits: the one way the solver reads what a place passes.
+//! A place read in its digits.
 //!
-//! A place passes integer expressions of its own coordinates. One it reads through a quotient or a remainder by a
-//! number is the sum of its digits there ([`in_their_digits`]), so what the solver is given is a sum of digits and no
-//! quotient. The cut of one coordinate by its divisors ([`cut`]) is the same for a place and for the loops of a nest.
+//! A coordinate read through a quotient or a remainder by a number is the sum of its digits there
+//! ([`in_their_digits`]), so what a reader is given is a sum of digits and no quotient. The cut of one coordinate by its
+//! divisors ([`cut`]) is the same for a place and for the loops of a nest.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -84,8 +84,7 @@ pub(crate) struct InDigits {
 /// What `read` holds, with each coordinate it reads through a quotient or a remainder by a number in its digits, as
 /// the loops of a nest are ([`digits_of`]): it is then a sum of them and no quotient, `x / 8` the block and `x / 4`
 /// twice the block and the half of it. With `short` a coordinate the divisor does not divide is cut all the same,
-/// its last block short. This is the one way a place is read in its digits: the solver reads every place of a table
-/// so, and a nest the loops another nest may share.
+/// its last block short.
 pub(crate) fn in_their_digits(read: &[Expression], ctx: &SimplifyCtx, short: bool) -> InDigits {
     let (mut ctx, mut at, mut found) = (ctx.clone(), HashMap::new(), BTreeMap::new());
     let names: BTreeSet<Name> = read.iter().flat_map(|held| held.free_vars()).collect();

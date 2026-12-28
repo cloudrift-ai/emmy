@@ -3,17 +3,18 @@
 What the comparison the subroutine rule makes says of the values of one body, kept as data. A case is a body and what
 the comparison must say of some of its values: that they are calls of one subroutine, with what each passes for
 each parameter of it, or that none is a call of another. The crate test `normalize::cases::the_comparison_cases_hold`
-replays every case file under `cases/`. It reads no golden, needs no GPU, and runs in a few seconds.
+replays every case file under `cases/`. It reads no golden, needs no GPU, and runs in a few seconds. The comparison is
+gone and the readers of a kernel's meaning replace it, so the test fails with "not built" until they answer it.
 
 ## The comparison
 
-Two values are calls of one subroutine where they are one block once their integers are left out (`by_value` in
-`normalize/outline.rs` of the `emmy-ir` crate). Each value is read with every expression of the coordinates around it an
-argument, and an integer that is not the same at each value is one more. What multiplies a coordinate a value folds over, a loop's extent and a constant of a value are no arguments. The
+Two values are calls of one subroutine where they are one block once their integers are left out. Each value is read
+with every expression of the coordinates around it an argument, and an integer that is not the same at each value is one
+more. What multiplies a coordinate a value folds over, a loop's extent and a constant of a value are no arguments. The
 parameters are the ones the rule gives the subroutine: of the arguments and their digits, those of the smallest box
-every argument is computed from (the `solver` module). A verdict is asked with each buffer going with itself. One that
-says `over other buffers` is asked as the rule groups its values: a buffer goes with another, and values over other
-buffers are calls of one subroutine only where theirs stands over one box.
+every argument is computed from. A verdict is asked with each buffer going with itself. One that says `over other
+buffers` is asked as the rule groups its values: a buffer goes with another, and values over other buffers are calls of
+one subroutine only where theirs stands over one box.
 
 ## What earns a case
 
