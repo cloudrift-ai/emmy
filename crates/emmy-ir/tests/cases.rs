@@ -325,13 +325,6 @@ fn a_kernel_is_one_whatever_its_names_and_its_order() {
                     continue;
                 }
             };
-            // What the writer makes of a kernel stores what the kernel stores.
-            let own = |given: &Body| {
-                let found = fingerprint::fingerprint(given, &fingerprint::by_name, LIMIT);
-                found
-                    .map(|found| found.key)
-                    .map_err(|refused| refused.to_string())
-            };
             let written = match normalize_body(&first) {
                 Ok(written) => written,
                 Err(refused) => {
@@ -339,7 +332,16 @@ fn a_kernel_is_one_whatever_its_names_and_its_order() {
                     continue;
                 }
             };
-            match (own(&first), own(&written)) {
+            // What the writer makes of a kernel stores what the kernel stores: the two over the same cells.
+            let own =
+                fingerprint::alike(&[&first, &written], &Default::default(), LIMIT, &|kernel| {
+                    fingerprint::fingerprint_of(kernel, &fingerprint::by_name)
+                });
+            let own = |at: usize| match &own[at] {
+                Ok(found) => Ok(found.key),
+                Err(refused) => Err(refused.to_string()),
+            };
+            match (own(0), own(1)) {
                 (Ok(given), Ok(kept)) if given == kept => {}
                 (Ok(_), Ok(_)) => said("written, it stores another value", &text(&written)),
                 (_, Err(refused)) | (Err(refused), _) => said(&format!("written: {refused}"), ""),

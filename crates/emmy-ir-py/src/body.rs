@@ -1201,6 +1201,31 @@ pub fn fingerprint(
     Ok(found.py()?.text())
 }
 
+/// The fingerprints of several kernels taken over the same cells (`emmy_ir::fingerprint::alike`): every cell where
+/// every run ends, else the kept cells. What a comparison of two kernels reads. With `named`, the buffers are told
+/// by their names, else each kernel by its key.
+#[pyfunction]
+pub fn fingerprints_alike(
+    bodies: Vec<Bound<'_, PyAny>>,
+    limit: u64,
+    named: bool,
+) -> PyResult<Vec<String>> {
+    use emmy_ir::fingerprint::{Kernel, alike, by_name, fingerprint_of, key_of};
+    let bodies: Vec<_> = (bodies.iter())
+        .map(PyBody::from_iterable)
+        .collect::<PyResult<_>>()?;
+    let held: Vec<&emmy_ir::body::Body> = bodies.iter().collect();
+    let told = |kernel: Kernel| match named {
+        true => fingerprint_of(kernel, &by_name),
+        false => key_of(kernel),
+    };
+    let found = alike(&held, &HashMap::new(), limit, &told);
+    found
+        .into_iter()
+        .map(|found| Ok(found.py()?.text()))
+        .collect()
+}
+
 /// The loops of a kernel as its cells say them (`emmy_ir::normalize::loops_read`), as text: a line for each store
 /// and each sum, with its nest or why none is read.
 #[pyfunction]
@@ -1424,6 +1449,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(loops_in_their_digits, m)?)?;
     m.add_function(wrap_pyfunction!(state_step, m)?)?;
     m.add_function(wrap_pyfunction!(fingerprint, m)?)?;
+    m.add_function(wrap_pyfunction!(fingerprints_alike, m)?)?;
     m.add_function(wrap_pyfunction!(loops_read, m)?)?;
     m.add_function(wrap_pyfunction!(nests_of_stores, m)?)?;
     m.add_function(wrap_pyfunction!(names_of_values, m)?)?;
