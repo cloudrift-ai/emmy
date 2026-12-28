@@ -9,6 +9,9 @@ import NormalForm.Core.Clamp
 import NormalForm.Core.ClampExamples
 import NormalForm.Core.Examples
 import NormalForm.Core.FoldExamples
+import NormalForm.Core.Hash
+import NormalForm.Core.HashExamples
+import NormalForm.Core.HashLimits
 import NormalForm.Core.NamesExamples
 import NormalForm.Core.Nest
 import NormalForm.Core.Nested
