@@ -777,8 +777,43 @@ worst 37 s.
 - *The pass over a table of ops is new code,* not a mending of the simplifier, which is local rules from the
   leaves up. Planned after the named size, from `opset/for-the-normalizer.md`.
 
-**Order from here:** buffer types into the run; a number for a named size (324 kernels); the second stage of the
-kept cells (181 and the halves); the pass over ops; the walk.
+**Order from here:** a number for a named size (324 kernels); the second stage of the kept cells (185 and the
+halves); the pass over ops; the walk.
+
+### Buffer types in the run, and the count again
+
+The run is given the type each buffer is declared at. A cell is loaded at that type, and a load that states
+another converts it; a store rounds to the buffer's type, written in the body or not. A buffer starts under a
+label of its type and whether the kernel stores it. With no types given, a cell is read at the type its load
+states, as before, so the form cases and the crate's replay are unchanged. The shape of a buffer is not in the
+label yet.
+
+Counted again on the 1,642 stored kernels, each with the types of its buffers from the golden:
+
+| | Before types | With types |
+| --- | ---: | ---: |
+| Read over every cell | 166 | 179 |
+| Too long for every cell | 910 | 914 |
+| of them read by their kept cells | 691 | 691 |
+| Read in all | 857 | 870 |
+
+No kernel that was read is refused now. The thirteen newly read met a conversion from a float to a whole number
+before; 19 more now stop at a store at a loaded index instead of at that conversion.
+
+**The seven pairs and 1544 with 1563 are all apart now.** Each pair was a kernel over f32 buffers against one over
+f16 buffers (or f16 against bf16), which the run could not see.
+
+**The split test, on 151 read both ways:** 150 groups by each key, none joined one way and split the other.
+
+**Two pairs share a key among the 842 read by kept cells:**
+
+- 748 and 1614, a right join the types made: an f16 linear that stores its f32 sum, against the same with
+  `f16 v1 = acc0` written before the store. The store rounds to f16 either way.
+- 248 and 265, a WRONG join: `where(0 <= r, images[max(r, 0), a], hidden[0, a])` with `r` a loaded whole number,
+  against a plain gather `rows[r, a]`. A run draws a loaded whole number from nought to 32,767, so the test
+  `0 <= r` holds in every run and the other branch is never taken. The run's own note says a loaded whole number
+  is drawn in the range of its type, and a signed type has negative numbers. Put to the proofs session; not
+  mended. It is the kind of pair the walk is to refuse, and the walk is not built.
 
 ## Counted on the real kernels: the stored bodies of the RTX 5090 golden
 
