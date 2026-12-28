@@ -102,7 +102,7 @@ fn power_of_two(value: i64) -> Option<i64> {
 /// the true quotient by less than `1 / d`.
 fn magic(d: u32) -> (u32, u32) {
     let l = 32 - (d - 1).leading_zeros();
-    let m = ((1u64 << (31 + l)) + u64::from(d) - 1) / u64::from(d);
+    let m = (1u64 << (31 + l)).div_ceil(u64::from(d));
     (m as u32, l - 1)
 }
 

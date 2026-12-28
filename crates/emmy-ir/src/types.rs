@@ -380,12 +380,13 @@ impl Scope<'_> {
             }
             Statement::Assign(assign) => self.value(&assign.value, declared(assign.dtype)?)?,
             Statement::Accum(accum) => self.operand(&accum.value, declared(accum.dtype)?)?,
-            Statement::Let(binding) => {
-                // An index with no dtype is an integer whose width the flat-index step decides.
-                if binding.dtype.is_none() && binding.value.as_literal().is_some() {
-                    return Err("a literal binding carries no dtype".into());
-                }
+            // An index with no dtype is an integer whose width the flat-index step decides.
+            Statement::Let(binding)
+                if binding.dtype.is_none() && binding.value.as_literal().is_some() =>
+            {
+                return Err("a literal binding carries no dtype".into());
             }
+            Statement::Let(_) => {}
             Statement::Select(select) => {
                 let Some(first) = select.branches.first() else {
                     return Ok(());

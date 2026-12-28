@@ -249,7 +249,7 @@ impl Lambda {
                 args.iter().map(|arg| arg.as_var().copied()).collect();
             let straight = operands == [Some(pair.0), Some(pair.1)];
             let swapped = operands == [Some(pair.1), Some(pair.0)];
-            if !straight && !(op.commutative() && swapped) {
+            if !(straight || op.commutative() && swapped) {
                 return None;
             }
             ops.push(op.clone());

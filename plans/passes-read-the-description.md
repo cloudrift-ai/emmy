@@ -361,10 +361,10 @@ One object with the same fields, made by one function and kept on the kernel as 
 fact is computed, never stored: that rule of the repository holds here.
 
 ```python
-found = described(kernel)            # LoopOp or TileOp; one reading per kernel
-state = found.state(name)            # KeyError is a bug in the caller
+found = described(kernel)  # LoopOp or TileOp; one reading per kernel
+state = found.state(name)  # KeyError is a bug in the caller
 state.changed, state.loads, state.seed
-found.nest_of(output)                # raises NotTold for a store carried through
+found.nest_of(output)  # raises NotTold for a store carried through
 ```
 
 A launched tile gives the description of its kernel, with its states as recurrences (`TileOp.loop_body`). So the walk
