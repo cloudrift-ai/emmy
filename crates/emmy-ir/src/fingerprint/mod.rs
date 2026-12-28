@@ -620,11 +620,18 @@ mod tests {
         assert!(kept_refused(&number).ends_with("a number in a value or a test"));
         let tested = folded.replace("s <- add(s, x)", "v = k < 18 ? x : 0.0\n    s <- add(s, v)");
         assert!(kept_refused(&tested).ends_with("a number in a value or a test"));
-        let twice = folded.replace(
-            "s <- add(s, x)",
-            "y = load X[i, 79 - k]\n    v = x * y\n    s <- add(s, v)",
+        // One term of up to three loads of a buffer is told; a sum of two loads inside a sum over the trips is not.
+        let product = "y = load X[i, 79 - k]\n    v = x * y\n    s <- add(s, v)";
+        assert!(kept(&folded.replace("s <- add(s, x)", product)).is_ok());
+        let sum = "y = load X[i, 79 - k]\n    v = x + y\n    s <- add(s, v)";
+        let refused = kept_refused(&folded.replace("s <- add(s, x)", sum));
+        assert!(
+            refused.ends_with("combines two loads of one buffer as the fold does"),
+            "{refused}"
         );
-        assert!(kept_refused(&twice).ends_with("loads one buffer at its trip twice"));
+        let four = "y = load X[i, 79 - k]\n    z = load X[i, k + 1]\n    w = load X[i, k + 2]\n    v = x * y * z * w\n    s <- add(s, v)";
+        let refused = kept_refused(&folded.replace("s <- add(s, x)", four));
+        assert!(refused.ends_with("more than three times"), "{refused}");
         let inner = "for i in 0..80:\n  for k in 0..i + 1:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
         assert!(kept_refused(inner).ends_with("an inner range follows"));
         // Eight trips run whole, whatever they read.

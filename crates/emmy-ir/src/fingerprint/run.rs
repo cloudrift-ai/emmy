@@ -350,20 +350,26 @@ const ENDS: i64 = 2;
 const WHOLE: i64 = 8;
 
 /// Whether the loop over `axis` with `body` may take its kept trips alone: its trip is read as a whole-number sum
-/// in an index, an argument of a call or nowhere, and no buffer is loaded at the trip more than once. Else the
+/// in an index, an argument of a call or nowhere; no buffer is loaded at the trip more than three times; and where
+/// the loop folds, its term does not combine two loads of one buffer the way the fold combines its trips. Else the
 /// refusal, by name.
 ///
 /// Two trips at each end of a range tell an index that is a sum of the loop variables, and nothing else. A test of
 /// the trip, a clamp, a quotient or a remainder of it bends inside the range where no kept trip looks; a trip that
-/// is a number in the value is no place at all; the end of an inner loop that follows the trip can be empty in
-/// the middle; and of two loads of one buffer, the kept terms of one can stand in for those of the other.
+/// is a number in the value is no place at all; and the end of an inner loop that follows the trip can be empty in
+/// the middle. Two at each end tell one term of up to three loads of a buffer. They do not tell a sum of two
+/// loads inside a sum over the trips, since the kept terms of one load can stand in for those of the other, and
+/// the same holds for a product in a product and a maximum in a maximum.
 fn plain_in_its_trip(body: &Body, axis: Name) -> Result<()> {
-    fn within(
-        body: &Body,
-        axis: Name,
-        loaded: &mut HashSet<Name>,
-        seen: &mut HashSet<(usize, usize)>,
-    ) -> Result<()> {
+    #[derive(Default)]
+    struct Read {
+        /// How often each buffer is loaded at the trip.
+        loaded: HashMap<Name, usize>,
+        /// The operations the statements reached apply.
+        applied: HashSet<Operation>,
+        subs: HashSet<(usize, usize)>,
+    }
+    fn within(body: &Body, axis: Name, found: &mut Read) -> Result<()> {
         // Whether `index` reads the trip, and then as a sum with it.
         let read = |index: &Expression| -> Result<bool> {
             if !index.free_vars().contains(&axis) {
@@ -381,10 +387,8 @@ fn plain_in_its_trip(body: &Body, axis: Name) -> Result<()> {
                     for index in load.index.iter() {
                         reads |= read(index)?;
                     }
-                    if reads && !loaded.insert(load.input) {
-                        return outside(
-                            "kept trips of a loop that loads one buffer at its trip twice",
-                        );
+                    if reads {
+                        *found.loaded.entry(load.input).or_default() += load.names.len();
                     }
                 }
                 Statement::Write(write) => {
@@ -395,14 +399,14 @@ fn plain_in_its_trip(body: &Body, axis: Name) -> Result<()> {
                 Statement::Call(call) => {
                     for (at, arg) in call.args.iter().enumerate() {
                         let sub = &call.target.0;
-                        if read(arg)? && seen.insert((object(sub), at)) {
+                        if read(arg)? && found.subs.insert((object(sub), at)) {
                             let params = sub.params();
                             let Some(param) = params.get(at) else {
                                 return outside(
                                     "kept trips of a loop that steps a recurrence by its trip",
                                 );
                             };
-                            within(&sub.body, *param, loaded, seen)?;
+                            within(&sub.body, *param, found)?;
                         }
                     }
                 }
@@ -419,6 +423,14 @@ fn plain_in_its_trip(body: &Body, axis: Name) -> Result<()> {
                     let mut names = other.deps();
                     for expression in other.own_expressions() {
                         names.extend(expression.free_vars());
+                        // The operations of a value: those of an index are whole-number sums of places.
+                        for term in expression.subterms() {
+                            if let Expr::Apply(op, _) = &*term
+                                && let Some(op) = op.known()
+                            {
+                                found.applied.insert(op);
+                            }
+                        }
                     }
                     if names.contains(&axis) {
                         return outside(
@@ -430,7 +442,38 @@ fn plain_in_its_trip(body: &Body, axis: Name) -> Result<()> {
         }
         Ok(())
     }
-    within(body, axis, &mut HashSet::new(), &mut HashSet::new())
+    let mut found = Read::default();
+    within(body, axis, &mut found)?;
+    if found.loaded.values().any(|times| *times > 3) {
+        return outside(
+            "kept trips of a loop that loads one buffer at its trip more than three times",
+        );
+    }
+    // What the loop folds by, and the operations that combine as that fold does.
+    use Operation as O;
+    let twice = found.loaded.values().any(|times| *times > 1);
+    for stmt in body.iter_stmts() {
+        let Statement::Accum(accum) = &*stmt else {
+            continue;
+        };
+        if !(accum.axes.is_empty() || accum.axes.contains(&axis)) {
+            continue;
+        }
+        let alike: &[Operation] = match accum.op.known() {
+            Some(O::Add | O::Sum) => &[O::Add, O::Sum, O::Subtract, O::Sub],
+            Some(O::Multiply | O::Prod) => {
+                &[O::Multiply, O::Prod, O::Square, O::Divide, O::TrueDivide]
+            }
+            Some(O::Maximum | O::Minimum) => &[O::Maximum, O::Minimum],
+            _ => &[],
+        };
+        if twice && alike.iter().any(|op| found.applied.contains(op)) {
+            return outside(
+                "kept trips of a fold whose term combines two loads of one buffer as the fold does",
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Whether the kept cells of `body` are what the first two and the last two trips of each of its loops store, and
