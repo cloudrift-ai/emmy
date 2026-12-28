@@ -229,13 +229,13 @@ It also keeps the size-one axes the kernel's placement holds (the
 row the lift binds back, a matvec's unit row) at their place among the placement's axes, so a piece that computes what a
 program's kernel computes stores it in that kernel's shape and is that kernel. A sum of products whose parameters only
 index its loads is laid out in the contraction's own coordinates and keeps none. A reduction's workspace holds the f32
-carrier, an i64 one for integers. Any other value is stored at the dtype its source gives it (`held_dtype`), the way
-the lift types a term's results, so a later output encode cannot choose an earlier value's type. A reduction its reader rounds is such a
-value: the piece rounds it once and stores the narrower dtype, and a 16-bit workspace is one a warp atom's copy
-transports can stage. Each piece is a Loop kernel like any other: its normal form says what stays a subroutine in it, so
-a further cut is the same rewrite of its own body; it is lifted once, from its own body, through the same entry as
-`010_lift`, and its sites are the ones that body earns. A recurrence the kernel carries stays a recurrence in the rest:
-a subroutine its step calls is cut like any other, and the step reads the workspace.
+carrier, an i64 one for integers. Any other value is stored at the dtype its source gives it (`held_dtype`), the way the
+lift types a term's results, so a later output encode cannot choose an earlier value's type. A reduction its reader
+rounds is such a value: the piece rounds it once and stores the narrower dtype, and a 16-bit workspace is one a warp
+atom's copy transports can stage. Each piece is a Loop kernel like any other: its normal form says what stays a
+subroutine in it, so a further cut is the same rewrite of its own body; it is lifted once, from its own body, through
+the same entry as `010_lift`, and its sites are the ones that body earns. A recurrence the kernel carries stays a
+recurrence in the rest: a subroutine its step calls is cut like any other, and the step reads the workspace.
 
 A structural arm carries the redirect of the kernel's buffers onto its fragment's outputs as data
 (`DeferredFork.output`), set where the arm is enumerated and applied to the match by the engine when the arm is
