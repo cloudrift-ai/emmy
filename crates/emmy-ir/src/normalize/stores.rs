@@ -16,9 +16,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use super::digits::divisors;
 use super::{loops_in_their_digits, operations, written_out};
 use crate::body::Body;
-use crate::expr::{ExprClass, Expression, SimplifyCtx, affine_form, parse};
+use crate::expr::{ExprClass, Expression, Interval, SimplifyCtx, affine_form, parse};
+use crate::solver::digits::cut;
 use crate::statement::*;
 use crate::text::print::body_text;
 use crate::{Name, Result};
@@ -32,6 +34,27 @@ pub struct StoreNest {
     pub parts: usize,
     /// What a cell holds, as the text of its computation at the cell: two stores are one kind where this is one text.
     kind: String,
+    /// The cells its value loads, each a buffer and its index over the coordinates of this nest.
+    pub(super) loads: Vec<(Name, Vec<Expression>)>,
+    /// The digits of each coordinate its value reads apart: a load that divides a coordinate by a number cuts it.
+    pub(super) digits: Vec<Option<Digits>>,
+}
+
+impl StoreNest {
+    pub(super) fn of(
+        buffer: Name,
+        ranges: Vec<(Expression, Expression)>,
+        kind: String,
+    ) -> StoreNest {
+        StoreNest {
+            buffer,
+            ranges,
+            parts: 1,
+            kind,
+            loads: Vec::new(),
+            digits: Vec::new(),
+        }
+    }
 }
 
 /// The nests of a kernel's stores, and each store that is not read with why.
@@ -49,7 +72,10 @@ impl Stores {
             let ranges: Vec<String> = (held.ranges.iter().enumerate())
                 .map(|(at, (start, end))| format!("c{at} in {}..{}", start.text(), end.text()))
                 .collect();
-            format!("{}: {}", held.buffer, ranges.join(", "))
+            match ranges.is_empty() {
+                true => format!("{}: one cell", held.buffer),
+                false => format!("{}: {}", held.buffer, ranges.join(", ")),
+            }
         };
         let mut lines: Vec<String> = self.nests.iter().map(nest).collect();
         lines
@@ -117,146 +143,355 @@ fn parts(
 }
 
 /// `text` read as an integer expression and simplified.
-fn sum(text: &str) -> Expression {
+pub(super) fn sum(text: &str) -> Expression {
     let read = parse(text).unwrap_or_else(|_| Expression::var(text));
     let simple = read.simplify_as(&SimplifyCtx::empty(), ExprClass::Index);
     simple.unwrap_or(read)
 }
 
-/// The store `write` under the loops `around` as a nest over the coordinates of its buffer, or why it is none.
+/// A sum of whole multiples of names and what is left of it, written out.
+#[derive(Clone)]
+struct Sum {
+    by: BTreeMap<Name, i64>,
+    rest: String,
+}
+
+impl Sum {
+    /// The sum and `times` of `other`.
+    fn plus(&mut self, other: &Sum, times: i64) {
+        for (name, by) in &other.by {
+            let held = self.by.entry(*name).or_insert(0);
+            *held += times * by;
+            if *held == 0 {
+                self.by.remove(name);
+            }
+        }
+        self.rest = format!("{} + {times} * ({})", self.rest, other.rest);
+    }
+
+    fn text(&self) -> String {
+        let terms = self.by.iter().map(|(name, by)| format!(" + {by} * {name}"));
+        format!("({}){}", self.rest, terms.collect::<String>())
+    }
+}
+
+/// What a row of whole-number sums says of the loops around it, the sums taken as coordinates in their order.
+pub(super) struct Solved {
+    /// The range of each coordinate, over the coordinates ahead of it; `None` for one that is a sum of those ahead
+    /// of it and so no coordinate of its own.
+    pub ranges: Vec<Option<(Expression, Expression)>>,
+    /// Each loop the coordinates give, as what it is of them (`c0`, `c1`, …). A loop they leave open reads as its
+    /// first trip.
+    pub loops: HashMap<Name, Expression>,
+    /// The loops the coordinates leave open: two trips of one stand at one row.
+    pub open: Vec<Name>,
+}
+
+/// The digits of one coordinate, the one that steps furthest first: each one's step and how many values it takes.
+pub(super) type Digits = Vec<(i64, i64)>;
+
+/// The loops `around` solved from the coordinates `row`, each entry a sum of them, or why they are not.
 ///
-/// The coordinates are taken in the order of the buffer. Each is a sum of loops: those a coordinate ahead has already
-/// given stand in it as what they are of those coordinates, and what is left says the range. One loop left, taken
-/// once, gives its own range moved by the rest of the sum. Several left are one coordinate where they are its
-/// digits: each takes as many trips as the one above it steps by. No loop left is one cell.
-fn nest(
-    write: &Write,
-    around: &[Loop],
-    values: &[Arc<Statement>],
-) -> Result<std::result::Result<StoreNest, String>> {
-    let [value] = &write.values[..] else {
-        return Ok(Err("it stores several values".into()));
-    };
+/// The entries are taken in order. Each is a sum of loops: those an entry ahead has already given stand in it as
+/// what they are of the coordinates, and what is left says the range. One loop left, taken once, gives its own
+/// range moved by the rest of the sum. Several left that are the digits of one number, each taking as many trips as
+/// the one above it steps by, are one coordinate over that number. Several left taken once each are one coordinate
+/// over their sum, and stay open until an entry behind gives them. No loop left is one cell of a store, and no
+/// coordinate of a value.
+pub(super) fn solve(row: &[Expression], around: &[Loop]) -> std::result::Result<Solved, String> {
     let range = |l: &Loop| match &l.range {
         Some((start, end)) => (start.clone(), end.clone()),
         None => (Expression::int(0), l.axis.extent.expression.clone()),
     };
     let looped = |name: Name| around.iter().any(|l| l.axis.name == name);
-    let mut solved: HashMap<Name, Expression> = HashMap::new();
-    let mut ranges = Vec::with_capacity(write.index.len());
-    for (at, entry) in write.index.iter().enumerate() {
+    let held = |name: &Name| around.iter().find(|l| l.axis.name == *name);
+    let mut solved: HashMap<Name, Sum> = HashMap::new();
+    let mut ranges = Vec::with_capacity(row.len());
+    for (at, entry) in row.iter().enumerate() {
         let Some((anchor, taken)) = affine_form(entry, &looped) else {
-            return Ok(Err(format!("`{}` is no sum of its loops", entry.text())));
+            return Err(format!("`{}` is no sum of its loops", entry.text()));
         };
-        let cell = format!("c{at}");
-        let mut base = format!("({})", anchor.text());
-        let mut open: Vec<(i64, &Loop)> = Vec::new();
+        let cell = Name::new(&format!("c{at}"));
+        let mut left = Sum {
+            by: BTreeMap::new(),
+            rest: anchor.text(),
+        };
         for (name, by) in &taken {
             match solved.get(name) {
-                Some(given) => base.push_str(&format!(" + {by} * ({})", given.text())),
-                None => {
-                    let held = around.iter().find(|l| l.axis.name == *name);
-                    open.push((*by, held.expect("a loop around the store")));
-                }
+                Some(given) => left.plus(&given.clone(), *by),
+                None => left.plus(
+                    &Sum {
+                        by: BTreeMap::from([(*name, 1)]),
+                        rest: "0".into(),
+                    },
+                    *by,
+                ),
             }
         }
-        // The loops left, the one that steps furthest first.
+        // The loops left, the one that steps furthest first, and the sum without them.
+        let mut open: Vec<(i64, &Loop)> = (left.by.iter())
+            .filter_map(|(name, by)| Some((*by, held(name)?)))
+            .collect();
         open.sort_by_key(|(by, _)| std::cmp::Reverse(by.abs()));
-        let follows = |bound: &Expression, solved: &HashMap<Name, Expression>| {
-            bound
-                .free_vars()
-                .iter()
-                .any(|name| looped(*name) && !solved.contains_key(name))
+        let mut base = left.clone();
+        base.by.retain(|name, _| !looped(*name));
+        let base = base.text();
+        // A bound over the coordinates, where it reads no loop that is still open.
+        // A bound over the coordinates. Where it follows a loop no coordinate gives, it is the furthest that loop
+        // takes it: the row is the same at every trip of that loop, and stands over all of them.
+        let placed = |bound: &Expression, solved: &HashMap<Name, Sum>, end: bool| {
+            let given: HashMap<Name, Expression> = (solved.iter())
+                .map(|(name, given)| (*name, sum(&given.text())))
+                .collect();
+            let mut placed = bound.substitute(&given);
+            for _ in 0..around.len() {
+                let Some(open) = placed.free_vars().into_iter().find(|name| looped(*name)) else {
+                    break;
+                };
+                let (_, taken) = affine_form(&placed, &|name| name == open)?;
+                let (from, to) = range(held(&open)?);
+                let rises = taken.get(&open).copied().unwrap_or(0) > 0;
+                let furthest = match rises == end {
+                    true => sum(&format!("({}) - 1", to.text())),
+                    false => from,
+                };
+                placed = placed.substitute(&HashMap::from([(open, furthest)]));
+            }
+            let follows = placed.free_vars().iter().any(|name| looped(*name));
+            (!follows).then(|| placed.text())
         };
-        let placed = |bound: &Expression, solved: &HashMap<Name, Expression>| {
-            bound.substitute(solved).text()
+        let follows = || "a range follows a loop the row does not name".to_string();
+        let gaps = || format!("the loops leave gaps along coordinate {at}");
+        // A loop is `times` of the coordinate less the rest of the sum.
+        let given = |times: i64, less: &Sum| {
+            let mut given = Sum {
+                by: BTreeMap::from([(cell, times)]),
+                rest: "0".into(),
+            };
+            given.plus(less, -times);
+            given
         };
-        let (start, end) = match &open[..] {
-            [] => (base.clone(), format!("{base} + 1")),
+        let bounds = match &open[..] {
+            [] => None,
             [(by, l)] if by.abs() == 1 => {
                 let (from, to) = range(l);
-                if follows(&from, &solved) || follows(&to, &solved) {
-                    return Ok(Err("a range follows a loop the store does not name".into()));
-                }
-                let (from, to) = (placed(&from, &solved), placed(&to, &solved));
-                match *by {
-                    1 => {
-                        solved.insert(l.axis.name, sum(&format!("{cell} - ({base})")));
-                        (format!("{base} + ({from})"), format!("{base} + ({to})"))
-                    }
-                    _ => {
-                        solved.insert(l.axis.name, sum(&format!("{base} - {cell}")));
-                        (
-                            format!("{base} - ({to}) + 1"),
-                            format!("{base} - ({from}) + 1"),
-                        )
-                    }
-                }
+                let from = placed(&from, &solved, false).ok_or_else(follows)?;
+                let to = placed(&to, &solved, true).ok_or_else(follows)?;
+                let mut rest = left.clone();
+                rest.by.remove(&l.axis.name);
+                solved.insert(l.axis.name, given(*by, &rest));
+                Some(match *by {
+                    1 => (format!("{base} + ({from})"), format!("{base} + ({to})")),
+                    _ => (
+                        format!("{base} - ({to}) + 1"),
+                        format!("{base} - ({from}) + 1"),
+                    ),
+                })
             }
-            [(first, outer), rest @ ..] if *first > 0 => {
+            [(first, outer), rest @ ..] if *first > 1 => {
                 // Digits: each loop under the first takes as many trips, from nought, as the one above it steps
                 // by, and the last steps by one.
                 let mut above = *first;
                 for (by, l) in rest {
                     let trips = l.axis.extent.as_static().filter(|_| l.range.is_none());
                     if *by < 1 || trips.and_then(|trips| by.checked_mul(trips)) != Some(above) {
-                        return Ok(Err(format!("the loops leave gaps along coordinate {at}")));
+                        return Err(gaps());
                     }
                     let digit = format!("({cell} - ({base})) / {by} % {}", above / by);
-                    solved.insert(l.axis.name, sum(&digit));
+                    let digit = Sum {
+                        by: BTreeMap::new(),
+                        rest: digit,
+                    };
+                    solved.insert(l.axis.name, digit);
                     above = *by;
                 }
                 if above != 1 {
-                    return Ok(Err(format!("the loops leave gaps along coordinate {at}")));
+                    return Err(gaps());
                 }
                 let (from, to) = range(outer);
-                if follows(&from, &solved) || follows(&to, &solved) {
-                    return Ok(Err("a range follows a loop the store does not name".into()));
-                }
-                let (from, to) = (placed(&from, &solved), placed(&to, &solved));
-                solved.insert(
-                    outer.axis.name,
-                    sum(&format!("({cell} - ({base})) / {first}")),
-                );
-                (
+                let from = placed(&from, &solved, false).ok_or_else(follows)?;
+                let to = placed(&to, &solved, true).ok_or_else(follows)?;
+                let digit = Sum {
+                    by: BTreeMap::new(),
+                    rest: format!("({cell} - ({base})) / {first}"),
+                };
+                solved.insert(outer.axis.name, digit);
+                Some((
                     format!("{base} + {first} * ({from})"),
                     format!("{base} + {first} * ({to})"),
-                )
+                ))
             }
-            _ => return Ok(Err(format!("the loops leave gaps along coordinate {at}"))),
+            several if several.iter().all(|(by, _)| *by == 1) => {
+                // Loops taken once each: the coordinate is their sum, and the first of them is the coordinate
+                // less the others, which stay open.
+                let (mut start, mut end) = (base.clone(), base.clone());
+                for (_, l) in several {
+                    let (from, to) = range(l);
+                    let from = placed(&from, &solved, false).ok_or_else(follows)?;
+                    let to = placed(&to, &solved, true).ok_or_else(follows)?;
+                    start.push_str(&format!(" + ({from})"));
+                    end.push_str(&format!(" + ({to}) - 1"));
+                }
+                let pivot = several[0].1.axis.name;
+                let mut rest = left.clone();
+                rest.by.remove(&pivot);
+                solved.insert(pivot, given(1, &rest));
+                Some((start, format!("{end} + 1")))
+            }
+            _ => return Err(gaps()),
         };
-        ranges.push((sum(&start), sum(&end)));
+        // With every loop of the entry given, it is one value of the coordinates ahead and no range of its own.
+        ranges.push(bounds.map(|(start, end)| (sum(&start), sum(&end))));
     }
-    if around.iter().any(|l| !solved.contains_key(&l.axis.name)) {
-        return Ok(Err("a loop repeats it at one cell".into()));
+    // What a loop is of the coordinates once every loop given behind it stands in: one left open reads as nought.
+    let open: Vec<Name> = (around.iter().map(|l| l.axis.name))
+        .filter(|name| !solved.contains_key(name))
+        .collect();
+    let mut loops: HashMap<Name, Expression> = HashMap::new();
+    for l in around {
+        let name = l.axis.name;
+        let mut given = match solved.get(&name) {
+            Some(given) => given.clone(),
+            None => {
+                loops.insert(name, range(l).0);
+                continue;
+            }
+        };
+        for _ in 0..around.len() {
+            let Some(inner) = given.by.keys().copied().find(|inner| looped(*inner)) else {
+                break;
+            };
+            let by = given.by.remove(&inner).unwrap_or(0);
+            if let Some(of) = solved.get(&inner) {
+                given.plus(&of.clone(), by);
+            }
+        }
+        given.by.retain(|inner, _| !looped(*inner));
+        loops.insert(name, sum(&given.text()));
     }
-    // What a cell holds: the values around the store at the cell, in the one form of their operations.
+    Ok(Solved {
+        ranges,
+        loops,
+        open,
+    })
+}
+
+/// What the store of `value` at the cell `c0`, `c1`, … of `output` holds, as a text: the statements `values` at the
+/// loops `solved` gives, cut to what the store reads, in the one form of their operations.
+pub(super) fn kind_at(
+    values: &[Arc<Statement>],
+    solved: &Solved,
+    write: &Write,
+) -> Result<std::result::Result<String, String>> {
+    Ok(value_at(values, solved, write)?.map(|(kind, _, _)| kind))
+}
+
+/// What a store holds at its cell: its text, the cells it loads, each a buffer and its index over the coordinates,
+/// and the statements themselves.
+type Value = (String, Vec<(Name, Vec<Expression>)>, Body);
+
+/// [`kind_at`], with the cells the value loads: each a buffer and its index over the coordinates.
+fn value_at(
+    values: &[Arc<Statement>],
+    solved: &Solved,
+    write: &Write,
+) -> Result<std::result::Result<Value, String>> {
     let cell: Vec<Expression> = (0..write.index.len())
         .map(|at| Expression::var(&format!("c{at}")))
         .collect();
     let mut held = values.to_vec();
     held.push(Arc::new(Statement::Write(Write {
         index: cell.into(),
-        values: Arc::from([*value]),
         ..write.clone()
     })));
-    let at_the_cell = Body::new(held).substitute(&solved).pruned(&[])?;
-    let kind = match operations(&at_the_cell).and_then(|formed| body_text(&formed)) {
-        Ok(text) => text,
-        Err(error) => return Ok(Err(format!("its value has no form at the cell: {error}"))),
+    let at_the_cell = Body::new(held).substitute(&solved.loops).pruned(&[])?;
+    let mut loads = Vec::new();
+    at_the_cell.walk(&mut |here| {
+        if let Statement::Load(load) = &**here.stmt() {
+            loads.push((load.input, load.index.to_vec()));
+        }
+    });
+    Ok(
+        match operations(&at_the_cell).and_then(|formed| body_text(&formed)) {
+            Ok(text) => Ok((text, loads, at_the_cell)),
+            Err(error) => Err(format!("its value has no form at the cell: {error}")),
+        },
+    )
+}
+
+/// The digits of each coordinate of `ranges` that `at_the_cell`, a value over the coordinates, reads apart: a
+/// coordinate over a number of values from nought that a load divides by a number.
+fn digits_read(at_the_cell: &Body, ranges: &[(Expression, Expression)]) -> Vec<Option<Digits>> {
+    let whole = |(start, end): &(Expression, Expression)| {
+        end.int_literal().filter(|_| start.int_literal() == Some(0))
     };
+    let mut ctx = SimplifyCtx::empty();
+    for (at, range) in ranges.iter().enumerate() {
+        if let Some(extent) = whole(range) {
+            let held = Interval::new(0, i128::from(extent) - 1);
+            ctx = ctx.extend(&format!("c{at}"), held, Some(Expression::int(extent)));
+        }
+    }
+    (ranges.iter().enumerate())
+        .map(|(at, range)| {
+            let name = Name::new(&format!("c{at}"));
+            let by = divisors(at_the_cell, name, &ctx);
+            let cut = cut(name, whole(range)?, &by, false)?;
+            Some(
+                cut.iter()
+                    .rev()
+                    .map(|digit| (digit.by, digit.extent))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// The store `write` under the loops `around` as a nest over the coordinates of its buffer, or why it is none.
+fn nest(
+    write: &Write,
+    around: &[Loop],
+    values: &[Arc<Statement>],
+) -> Result<std::result::Result<StoreNest, String>> {
+    if write.values.len() != 1 {
+        return Ok(Err("it stores several values".into()));
+    }
+    let solved = match solve(&write.index, around) {
+        Ok(solved) => solved,
+        Err(why) => return Ok(Err(why)),
+    };
+    if !solved.open.is_empty() {
+        return Ok(Err("a loop repeats it at one cell".into()));
+    }
+    let (kind, loads, at_the_cell) = match value_at(values, &solved, write)? {
+        Ok(read) => read,
+        Err(why) => return Ok(Err(why)),
+    };
+    // A coordinate that is one value of those ahead is the cell there alone.
+    let ranges: Vec<(Expression, Expression)> = (solved.ranges.iter().zip(write.index.iter()))
+        .map(|(range, entry)| match range {
+            Some(range) => range.clone(),
+            None => {
+                let at = entry.substitute(&solved.loops);
+                (sum(&at.text()), sum(&format!("{} + 1", at.text())))
+            }
+        })
+        .collect();
+    let digits = digits_read(&at_the_cell, &ranges);
     Ok(Ok(StoreNest {
         buffer: write.output,
         ranges,
         parts: 1,
         kind,
+        loads,
+        digits,
     }))
 }
 
 /// `nests` with those of one buffer and one kind that stand in a row along one coordinate one nest: every other
 /// range is theirs alike, and along that one each starts where another ends. Taken again until none is left, so a
 /// grid of parts is one nest whichever coordinate is joined first.
-fn in_rows(nests: Vec<StoreNest>) -> Vec<StoreNest> {
+pub(super) fn in_rows(nests: Vec<StoreNest>) -> Vec<StoreNest> {
     let mut groups: BTreeMap<(Name, String), Vec<StoreNest>> = BTreeMap::new();
     for held in nests {
         let key = (held.buffer, held.kind.clone());
@@ -290,6 +525,9 @@ fn pair_in_a_row(group: &[StoreNest]) -> Option<(usize, usize, StoreNest)> {
             {
                 let mut joined = one.clone();
                 joined.ranges[at].1 = other.ranges[at].1.clone();
+                if let Some(held) = joined.digits.get_mut(at) {
+                    *held = None;
+                }
                 joined.parts += other.parts;
                 return Some((first, second, joined));
             }

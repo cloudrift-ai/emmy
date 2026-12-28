@@ -1725,6 +1725,72 @@ What this first step is not, so that the count is read rightly:
   meet, something missing) are not asked.
 - The kernel written out is the first layer of today's form, which joins some parts itself.
 
+## The second and third counts of the straight line, 2026-12-27
+
+The owner: "Do these steps in order, then stop: 2. Names beside today's code: which values are named, over what,
+compared the same way. 3. Levels beside today's code: which statements share which loop, and their order". Step 4,
+reading the counts and keeping, changing or dropping the plan, is his and is not taken here.
+
+**Built:** `normalize/names.rs` (`names_of_values`, and `subroutines_of_form` for today's side) and
+`normalize/levels.rs` (`loops_of_stores`, and `loops_of_form`). Both stand on the store reader's solving of loops from
+coordinates (`stores.rs`, `solve`), which now also takes several loops taken once each as one coordinate over their
+sum, and lets a range span every trip of a loop the row does not read. No step of the normal form calls either.
+
+**The naming rule is this session's reading**, sent to the proofs session as five questions that were not answered
+before the count: a value is a statement that computes, never a load alone or a number; it is named where two
+statements read it (`shared`), or where a reader's coordinates give a loop that the value's leave open, so that one
+value serves several trips (`name`); a reader read once and not named passes its places on; the update of a
+reduction stands where its total does; a stored value is not named, since its buffer is its name; every value of one
+kind is one name; the coordinates are what the value reads of its loops, each entry of an index as the sum of loops
+in it, falling back to the loops themselves where those sums leave gaps.
+
+| Names | Kernels | Agree | Agree but for a shared value | Other |
+| --- | ---: | ---: | ---: | ---: |
+| Form cases, spellings | 446 | 307 | 22 | 117 |
+| Corpus, stored kernels | 270 | 152 | 2 | 116 |
+| RTX 5090 and H100 goldens, stored kernels | 2,000 | 779 | 45 | 1,176 |
+
+| Shared loops | Kernels | Agree | Today's form shares more | The reader has fewer loops | Shared another way | Not read |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Form cases, spellings | 446 | 403 | 13 | 11 | 7 | 12 |
+| Corpus, stored kernels | 270 | 249 | 6 | 3 | 1 | 11 |
+| RTX 5090 and H100 goldens, stored kernels | 2,060 | 1,760 | 218 | 5 | 3 | 74 |
+
+The goldens were counted for seven minutes a reading in 40 parts; two or three parts were cut short on slow
+kernels each time, which is why the totals differ. The stores reader, counted again after the shared work: 1,980 of
+2,060 agree, as before. Each reader gives one reading from every spelling in all 95 form cases with several.
+
+**What the names count says.** The two rules are far apart on real kernels, and for reasons that are decisions:
+
+- **Today's form names a state, the reader has none** (40 form spellings, 44 golden kernels): no roll, as known.
+- **The reader names a value that serves several trips and today's form computes it where it is read** (34 form
+  spellings name a value where today's form names none; 219 golden kernels where the reader has every name of
+  today's and more). A constant sum read under two loops, a row's statistic, a weight scaled once: today's form
+  repeats the work in each trip and leaves it to a later cut, as the fusion rule says. The reader names it.
+- **Today's form names a value at one place** (21 form spellings, 96 golden kernels where the reader names
+  nothing): the owner's "Every box" of this plan. The reader's rule names nothing that stands once.
+- **`shared`, a value two statements read at its own trips** (22 form spellings and 45 golden kernels agree but for
+  these): `acc * sigmoid(acc)`, a sum two outputs read. Today's form computes it once inside one subroutine. Whether
+  that is a name is the third question put to the proofs session.
+- **Other boxes** (10 form spellings, 67 corpus and 716 golden kernels): today's parameters are digits and
+  arguments chosen for the smallest box (`2 x 1088 x 8 x 16`); the reader's coordinates are whole (`16 x 17408`),
+  and a triangle is a range over the coordinate ahead (`c2 in 0..c1 + 1`) where today's box is square. And a kind is
+  told by its text here, so values that differ by a number in an index are several names where today's form has one
+  over one more parameter.
+
+**What the levels count says.**
+
+- **Where the reader has fewer loops, today's form cuts a loop by region** and the reader keeps it whole, as in
+  the first count.
+- **Where today's form shares more, it walks a buffer's coordinates in another order, or in digits, to share a
+  loop with another store** (218 golden kernels, 11%): `view_4` stored under loops of 256 then 4 where its buffer
+  is 4 by 256, or a store over 2,048 read as 16 by 128 beside one that is 16 by 128. The reader takes the loops
+  around a store to be the coordinates of its buffer in their order, as the plan says, and so shares a loop only
+  where the outer coordinates are the same. On these kernels that is less fusion than today's form has, which
+  the rule "fusion is maximal" does not allow. This is the main thing the third count found.
+- **The order in a trip is not counted.** Levels fix an order only along a load, which today's form has to keep in
+  any case, and stores on one level have no order to compare.
+
 ## Open
 
 These are the user's to decide.

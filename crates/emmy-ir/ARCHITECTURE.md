@@ -228,16 +228,30 @@ run in step (`in_step`). A
 loop of reductions alone is a nest of its one loop, and shares it with another that walks alike and that it does not
 wait on, so there is no merge of reduce loops beside this. A nest that reads its own stores back shares no loop.
 
-**The nests of the stores, read off what a kernel stores** (`normalize/stores.rs`, `nests_of_stores`). A reading
-beside the normal form, which no step of it calls. It takes the kernel written out and gives, for each buffer, its
-nests: a loop for each coordinate of the buffer, the range of each read level by level, over the coordinates ahead of
-it. A store's index is solved for the loops around it, coordinate by coordinate, so how the loops were written
-decides nothing: one loop or a nest, in any order, from the first trip or the last. What a cell holds is the store's
-value written at the cell, in the form of its operations, and stores of one buffer that hold one such value and
-stand in a row along one coordinate are one nest. What it does not read it says, with the reason: a store under a
-test, an index that is no sum of its loops, a coordinate the loops leave gaps in, a range that follows a loop the
-store does not name, a store a loop repeats at one cell. It exists to be compared with the normal form on the same
-kernels, store by store.
+**Three readings beside the normal form** (`normalize/stores.rs`, `names.rs`, `levels.rs`). No step of the normal
+form calls them. Each takes the kernel written out and says one thing of it from what it stores and computes, so
+that how the kernel was written decides nothing, and each is paired with the same thing read off a normal form, to
+be compared kernel by kernel.
+
+- `nests_of_stores` gives, for each buffer, its nests: a loop for each coordinate of the buffer, the range of each
+  read level by level, over the coordinates ahead of it. A store's index is solved for the loops around it
+  (`solve`), coordinate by coordinate: one loop taken once, the digits of one number, or several loops taken once
+  each, which are one coordinate over their sum. What a cell holds is the store's value written at the cell, in the
+  form of its operations, and stores of one buffer that hold one such value and stand in a row along one coordinate
+  are one nest. A coordinate a load divides by a number is read in those digits.
+- `names_of_values` gives the values that stand at two places, each over the ranges of its coordinates. A value
+  two statements read is `shared`. A value a reader takes across the trips of a loop, because the reader's own
+  coordinates give a loop the value's leave open, is a `name`. A reader that is read once and not named passes its
+  places on, and the update of a reduction stands where its total does. The coordinates are what the value reads
+  of its loops, each entry of an index as the sum of loops in it. Every value of one kind is a cell of one name.
+  `subroutines_of_form` is the pair: a normal form's subroutines, less the one a store writes at its own cell.
+- `loops_of_stores` gives which stores share which loop, as a tree. Nests share a loop where it is the same loop
+  on one level, outermost first, and the level of a nest is the least its loads allow: one higher than a nest whose
+  cell it loads from a later trip. `loops_of_form` is the pair: a normal form's loops in their digits.
+
+What a reading does not tell it says, with the reason: a store under a test, an index that is no sum of its loops,
+a coordinate the loops leave gaps in, a range that follows a loop the row does not name, a store a loop repeats at
+one cell. A kind is told by its text, so two values that differ by a number in an index are two kinds.
 
 **The rule** (`normalize/repeated.rs`) puts the values of one computation in groups, each the values that are
 one subroutine (`by_value`), and asks each group whether it is repeated work. A value is read as a `Site` of

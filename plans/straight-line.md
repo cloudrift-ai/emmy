@@ -5,6 +5,8 @@ and the solver session, 2026-12-27, and corrected the same day by the solver ses
 **Confirmed by the owner in the solver session, 2026-12-27:** "Start the straight line. Confirm the proofs' list; build
 its first step beside today's code and count agreement". So the list under "For the owner" stands as decided, and
 step 1 is built: `normalize/stores.rs`. Its count is in `plans/solver.md`, "The first count of the straight line".
+Steps 2 and 3 are built too, at his word the same day (`normalize/names.rs`, `normalize/levels.rs`), with their
+counts in `plans/solver.md`, "The second and third counts of the straight line". Step 4, reading the counts, is his.
 
 ## Why
 
