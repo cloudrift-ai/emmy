@@ -355,6 +355,14 @@ loops of a sum"):**
   put to him as a third step if the cases under `optimized/` need it: joining two loops of one walk that load a cell
   in common. 976 tests wait on it.
 
+- **What is repeated work, four choices: "Your picks. As built, except a sum and its multiple become one value with
+  a multiple".** A part that two sums share has no name (`a + b + c` and `a + b + d` add `a + b` twice). A sum and
+  its multiple are one value, each use carrying its multiple; nothing is built on this until the proofs say which of
+  the two the name holds. A repeat in some runs only is refused. A kind that its loaded cells do not tell apart
+  stays written out, and for prefix sums the fix is the reader of states. Two counts on the goldens are asked for
+  when the readers can give them: how often two sums share a whole loop, and how often a prefix sum is not read as a
+  state.
+
 **Reported by the proofs session, drafts it had not yet rebuilt:**
 
 - **A correction to the fixed pick by fingerprint** (#1790): two members with one fingerprint under the key's labels
