@@ -60,6 +60,8 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Do two nests pass the same points? | `nest_points`, `closure_unique` | Ranges of the kind `x - y <= c` |
 | The same nest or box at every named size? | `everySize`, `everySize_finds` | The reader finds it from some size on; the check: the decision procedure |
 | **Sharing** | | |
+| In what order do a kernel's loops stand? | `axes_exist`, `axes_ordered`, `axes_read_once`; what it shares: `axes_share` | Which coordinates are tied, and an order of the coordinates |
+| When have the digits that several stores want of one axis a common cut? | `cuts_common` | Whole blocks |
 | Does the order in which loops are shared matter? | `merge_one_result`, `relation_two_results` | "The same loop" is read off each loop alone |
 | May these nests share a loop? | `levels_by_depth`, `levels_legal`, `levels_shared`; at one depth `levels_exist`, `levels_between` | Finitely many nests, each kept whole; the trips of each load are compared |
 
@@ -535,6 +537,29 @@ different depths or in different bodies stay apart. This asks two things of the 
 one order before any is shared, and "the same loop" is read off each loop by itself. A relation between two nests, such
 as a buffer both read, can give two results (`relation_two_results`).
 
+**The axes say in what order the loops stand** (`Axes`). Each cell is stored once, so the loops around a store may stand
+in any order. `O[i, j] = f(A[i, j])` and `P[j, i] = g(A[i, j])` share both loops when `P` is written with `i` outside. An
+*axis* is a class of coordinates that the indices tie: here the first of `O`, the first of `A` and the second of `P`. The
+rule gives one order of the axes for the whole kernel, and every nest takes its loops in it. No reader uses it yet.
+
+- **One order.** The classes of a tie are one result (`axes_exist`). An axis covers another when every nest that has the
+  second has the first too. It then stands outside. In general, take the least axis that only one of the two covers: the
+  one that covers it stands outside (`axes_ordered`). An axis is compared by its least coordinate. "By inclusion, and
+  else by the lesser coordinate" is no order: with four nests it can have a cycle, and one of the
+  examples is such a kernel.
+- **No pair is tried.** The order reads which axis covers which, and nothing else of the nests (`axes_read_once`).
+- **When nothing is lost.** Two nests share all the axes they have in common when, in each of the two, of any two axes
+  one covers the other. Where that fails in some nest, no way to write the kernel shares all, whatever order each nest
+  takes (`axes_share`). With nests over `a`, over `b` and over both, the third can share with one of the others. The
+  lesser coordinate says which.
+- **Two loops on one axis**, as in `A[i] * A[j]`, are its first and its second loop, in the order of their places.
+- **Digits.** A store that reads an axis in digits cuts it into blocks. The common cut is all the block sizes of all
+  stores. It exists exactly when of any two sizes one divides the other (`cuts_common`). For 16 by 128 and 32 by 64 it
+  is 16 by 2 by 64. `/ 2` and `/ 3` over 6 have none. Each digit is then a coordinate of its own.
+- **With the levels.** The axes order the loops, and the levels then say which nests stand in one. "The same loop" is
+  still asked of the two ends, and not of the axis. In a decoder layer nothing ties the head size of the values to that
+  of the keys, and their projections share both loops all the same.
+
 **The legal depths are `0..=D` for one `D`** (`legal_depths`). A dependence is a trip that stores a cell and a trip that
 loads it. Where `d + 1` loops may be shared, so may `d` (`legal_outward`). So trying one loop after another and stopping
 at the first that is not legal finds `D`.
@@ -642,10 +667,14 @@ the trips are given in, so it does not find a triangle in another direction.
 
 **In sharing.** `merge_one_result` has no nest that reads what another stores. Such a read can forbid a sharing or force
 one, and then the largest sharing need not be the only one. The level rule picks one that is legal, and not always the
-largest: a nest that could share only with a later one stays early, and shares with none. It does not say how the loops
-of a nest are ordered or cut into parts. `legal_depths` takes both nests to have the loops in question, matched trip to
-trip, with the first ahead in the body, and does not extend to three nests: where the first stores `S[i]`, the second
-loads `S[3 - i]` and the third does not touch `S`, the third may share with either and the first two may not share.
+largest: a nest that could share only with a later one stays early, and shares with none. It takes the order of the
+loops in a nest as given. The order of the axes reads no load of a stored cell, so a load that forbids sharing can make
+it share less than another order would. In `S[i, j] = X[i, j]`, `T[i, j] = S[3 - i, j]` the loop `i` stands outside and
+forbids, and with `j` outside the two would share it. What ties two coordinates is given and not derived, and so is that
+every nest can be written in the order: a range that reads another loop may have to be turned. `legal_depths` takes both
+nests to have the loops in question, matched trip to trip, with the first ahead in the body, and does not extend to
+three nests: where the first stores `S[i]`, the second loads `S[3 - i]` and the third does not touch `S`, the third may
+share with either and the first two may not share.
 
 ## What a person reviews
 
@@ -678,6 +707,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Cover` | Sibling loops of one index map | `OneLoop` |
 | `Share` | Bodies that share loops | `Merge` |
 | `ShareLevels` | Which nests share a loop | The same file |
+| `Axes` | The order of the loops of a kernel, and the common cut of an axis | The same file |
 | `Rules` | Rules that join points, legal depths | `Facts` |
 | `Core/Nested`, `Core/NestedDigits` | A kernel as nests of loops, and its digits | `Core/NestedFinds`, `Core/NestedDigits` |
 | `Core/Clamp`, `Core/ClampExamples` | A clamp of sums, read off its values, and kernels with one | `Core/Clamp` |

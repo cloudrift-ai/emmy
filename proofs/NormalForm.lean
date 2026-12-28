@@ -1,3 +1,4 @@
+import NormalForm.Axes
 import NormalForm.Bends
 import NormalForm.Bent
 import NormalForm.Box
@@ -28,6 +29,7 @@ import NormalForm.Difference
 import NormalForm.Digits
 import NormalForm.Edges
 import NormalForm.Examples.Attention
+import NormalForm.Examples.Axes
 import NormalForm.Examples.Bends
 import NormalForm.Examples.Boxes
 import NormalForm.Examples.Choices
