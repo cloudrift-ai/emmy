@@ -810,10 +810,20 @@ f16 buffers (or f16 against bf16), which the run could not see.
 - 748 and 1614, a right join the types made: an f16 linear that stores its f32 sum, against the same with
   `f16 v1 = acc0` written before the store. The store rounds to f16 either way.
 - 248 and 265, a WRONG join: `where(0 <= r, images[max(r, 0), a], hidden[0, a])` with `r` a loaded whole number,
-  against a plain gather `rows[r, a]`. A run draws a loaded whole number from nought to 32,767, so the test
-  `0 <= r` holds in every run and the other branch is never taken. The run's own note says a loaded whole number
-  is drawn in the range of its type, and a signed type has negative numbers. Put to the proofs session; not
-  mended. It is the kind of pair the walk is to refuse, and the walk is not built.
+  against a plain gather `rows[r, a]`. A run drew a loaded whole number from nought to 32,767, so the test
+  `0 <= r` held in every run and the other branch was never taken.
+
+**Mended: a loaded whole number of a signed type is on both sides of nought.** The proofs' document asks for it
+("the numbers need both sides of 0"). Such a number is on one side in a run and on the other in the next. Counted
+again: 248 and 265 are apart, and the one pair left among the 841 read by kept cells is the right join of 748 and
+1614. The split test on 151 read both ways: 151 groups by each key. Read in all: 869, one fewer, since kernel 258
+now meets a whole number that bf16 does not hold and is refused by name. The 46 red nodes of the form cases are
+the same 46 as before.
+
+**Not built of a named size, and what it needs first:** the proofs' document gives the kinds of sizes a run
+takes (large primes one more and one less than a multiple of 430,080, two runs at multiples of it, one at sizes two
+more than a multiple of 4, and the sizes 1, 2 and 3; sixteen runs as advice) and says a size is labelled as a
+buffer is, in the same rounds. The numbers themselves are not listed. Asked of the proofs session.
 
 ## Counted on the real kernels: the stored bodies of the RTX 5090 golden
 
