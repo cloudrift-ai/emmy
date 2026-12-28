@@ -1057,6 +1057,22 @@ buffer is a load like any other.
 | `(a + b) // 2` in a byte, and in 32 bits | Two | A sum that does not wrap |
 | `m = i > 0; y = m * x` and `i > 0 ? x : 0`, `i` loaded | One | A comparison that is hashed |
 
+**These pairs are also a file,** [`one_or_two.loop`](one_or_two.loop), with those of the table in "With types" and those
+under "Ruled out", in the text of the compiler. `# same` is one kernel in another spelling, and has one key. `# apart` is
+another kernel, and has another key. Lean writes it (`Core/OneOrTwo`), and the build fails where the file differs
+(`Core/OneOrTwoFile`). Where a program answers otherwise, the fault is in the program.
+
+- **Each pair says who answers it.** Of 31 pairs, Lean computes 14 from the kernels that are printed. It computes 5 for a
+  model that stands beside a text written by hand. It proves 6 of what is printed. For 5 it has `kept_apart`, on a pair
+  of the same shape. One is stated, and nothing checks it: that two roundings are not one.
+- **Five pairs of the table above are left out.** Each is one computation. But a key that also reads the arm that no run
+  takes has a choice as it is written, and can tell the two apart. They are the first two, the third for whole numbers,
+  the two stores under `t` and `!t`, and `m * x`. The last two are one once choices are written in one form.
+- **They say nothing of a sample of trips.** Lean runs every trip of these kernels. So a program that gives all the right
+  answers here can still join two kernels by the trips that it leaves out.
+- **One pair is changed.** `N % 2` as a range has no trip at an even size, and is no kernel there. The file has
+  `N % 2 + 1` and `2`.
+
 ### Two kernels compared by a walk
 
 A fingerprint can be one for two kernels, by chance or because few trips were kept. So it only proposes. A walk
@@ -2240,6 +2256,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashLabels` | How few runs a key needs: first labels, ties, and runs side by side | The same file |
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
 | `Core/HashTyped`, `Core/HashInfinite` | A fingerprint with types, with infinities, a minimum and a product over a loop | The same files |
+| `Core/OneOrTwo`, `Core/OneOrTwoFile` | Pairs of kernels that are one or two, and the check of the file | The same files |
 | `Core/SizeRuns`, `Core/SizesFile` | The sizes that the runs take, what holds of them, and the check of the file | The same files |
 | `Core/OpsFile`, `Core/OpsJson` | The table as a file, and the check that they agree | The same files |
 | `Core/Ops`, `Core/OpsExamples` | The table of operations: what each is read as, and its columns | The same file |
