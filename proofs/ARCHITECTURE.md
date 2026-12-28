@@ -107,6 +107,8 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | In what order do a kernel's loops stand? | `axes_exist`, `axes_ordered`, `axes_read_once`; what it shares: `axes_share` | Which coordinates are tied, and an order of the coordinates |
 | Which loop tree of a kernel has the fewest loops, and which of several? | `fewest_one`; what need not be tried: `fewest_swap`; where only tied loops have the same ends: `fewest_tied` | Finitely many nests; the ends and the loads are given |
 | The same, where a nest may stand later than its loads ask? | `legal_one`; what a legal order is: `legal_exactly`; against the level rule: `legal_early`, `legal_agrees`; what need not be tried: `legal_groups`, `legal_swap` | The same |
+| Is the loop tree of this kernel forced? | `forced_tree`, `groups_least`; which coordinates are tied: `ties_meaning`; which nests may run in one loop: `may_sound`; against the search: `forced_pick` | Of two groups of nests that meet, one holds the other; the groups can stand in one order; only tied loops are shared |
+| Which sharing is a decision? | `larger_outside`: where two groups overlap, every tree divides one of them | The same relation of which nests may run in one loop |
 | When have the digits that several stores want of one axis a common cut? | `cuts_common` | Whole blocks |
 | Does the order in which loops are shared matter? | `merge_one_result`, `relation_two_results` | "The same loop" is read off each loop alone |
 | May these nests share a loop? | `levels_by_depth`, `levels_legal`, `levels_shared`; at one depth `levels_exist`, `levels_between` | Finitely many nests, each kept whole; the trips of each load are compared |
@@ -518,6 +520,16 @@ anything else to decide?".
   proved rule; other kernels may change tree". So a kernel in which no later place saves a loop keeps the tree it has by
   the level rule. The cost, which he accepted: another kernel can get another tree with as many loops. "Sharing loops"
   has one.
+- **Open: does the writer share only what is forced?** It is the owner's to choose. "I feel that loop ordering is the
+  weak spot. Is there some geometric or graph invariant can we use?" There is one, and "Where the loop tree is forced"
+  says how far it goes. The three decisions above stand until he says otherwise.
+  - *Yes, only what is forced.* A forced kernel needs no search. The exact pick is then asked only where groups overlap,
+    and the writer reports these places. That the loops are the fewest is then a result, for tied loops, and no rule.
+    The order of the loops has nothing left to decide but two axes with one group. The cost: loops that agree in their
+    range alone are no longer shared, as those of the head sizes in a decoder layer.
+  - *No, all that saves a loop.* The three decisions stay as they are. The forced tree is then the answer without a
+    search only where no two axes have one range. Elsewhere it is a tree to compare with. The cost: the search stays,
+    and a range that happens to be equal can move a tied loop.
 - **A maximum over a loop starts from the lowest finite number of its type.** "Should we use float max instead of +1e30?
   Just for clarity.", and "we can take inf and say that float32(inf) = float32_max; float16(inf) = float16_max". It was
   put back to the owner as a rule for the start alone, with a conversion that keeps an infinity, and the answer was
@@ -1024,6 +1036,62 @@ holds a term once. Two such operations are equal when their maps are.
 (`ignores_image`). Of the points `(0, 0)`, `(1, 0)` and `(0, 1)` it joins the first two exactly when it joins the first
 and the last (`bend_sides`), so where groups may share no point it joins neither. It can still join `(1, 0)` and
 `(0, 1)` (`bend_diagonal`).
+
+### Where the loop tree is forced
+
+`Fewest` and `FewestOverAll` search, and break ties. `AxisTies` and `Forced` ask how far one gets with neither. The set
+of nests over an axis is part of what the kernel computes. Where of two such sets that meet one always holds the other,
+they are a forest, and that is the tree.
+
+**Which coordinates are tied** (`AxisTies`). It is read off the table, where each stored cell has its term. A coordinate
+`x` of a stored buffer is tied to a coordinate `y` of a loaded one when each cell at `x = u` loads a cell at `y = u`,
+however its term is written, and for some cell that load is gone at another `x`. An axis is a class of tied coordinates,
+as in `Axes`. Two kernels with one table, up to the laws and the names of buffers, have the same ties, the same axes
+with the same buffers over each, and the same flags (`ties_meaning`).
+
+- **What ties nothing.** A coordinate and a number (`X[i + 1]`), a clamp, a total, and a sum up to the coordinate. A
+  quotient or a remainder ties only once it is a coordinate of its own. A window `X[q] + X[q + 1]` does tie.
+- **Two readers of one input** need no rule of their own: each is tied to the input, so they are in one class.
+- **A flag.** Two coordinates of one buffer can be on one axis, as in `S[t, k] = X[t] * X[k]`. One of them can be shared
+  with a loop of another nest, and not both. Nothing in the ties says which.
+
+**Which nests may run in one loop** (`May`). Two nests that have an axis may still be unable to share it. A load *waits*
+when on no axis that the two may share the writer's trip is an earlier one. Then its writer stands ahead. Such a load
+bars an axis when the writer's trip of it is a later one, or one of the two nests does not have it. Two nests may run in
+one loop of an axis when both have it, and no way along waiting loads between them passes one that bars it. What waits
+depends on what may be shared. So start with all that have the axis, and repeat until nothing changes. Each round is
+sound: no legal tree shares more (`may_sound`).
+
+**The groups.** Where this relation divides the nests of each axis, each class is a *group*. With no load of a stored
+cell there is one group for each axis.
+
+- **The fewest.** A legal tree that shares only tied loops has at least one loop for each group. It has no more exactly
+  when each group runs in one loop, so two such trees share the same loops (`groups_least`).
+- **Forced.** Where of two groups that meet one holds the other, each nest has one order of its loops: the larger group
+  outside. Two axes with one group can stand either way. Each group then runs in one loop, if the groups can stand in
+  one order. With no load of a stored cell they can (`forced_tree`).
+- **Not forced.** What stands outside has the larger group. So where two groups overlap, every tree divides one of them
+  (`larger_outside`). With `A` over `p`, `B` over `p, q` and `C` over `q` two trees have three loops, and to rename the
+  kernel takes one to the other. With `P` over `p`, `Q` over `p, q, r` and `R` over `q, r` the count does decide: `q`
+  and `r` outside have four loops, and `p` outside has five. So an overlap is a decision, and not always a tie.
+- **Three more ways to fail.** The relation need not be an equivalence: `T[i]` loads `S[3 - i]`, and `U[i]` can join
+  either. It can be one, and the groups have no order: `B` waits for the total `C`, and `D` for the total `A`, where `A`
+  and `B` are on one axis and `C` and `D` on another. And a flagged axis has two loops in one nest.
+- **What is left to decide** is one short list: the flagged nests, the pairs that keep an axis from being divided, the
+  overlapping pairs of axes in each nest, and the depths at which the groups have no order. It is empty where the tree
+  is forced. The program of the examples prints it.
+- **The order of two axes with one group** is free as long as no load is involved. In `T[i, j] = S[i - 1, 3 - j]` both
+  have the group of `S` and `T`, and only `i` outside can share them.
+
+**Against the search.** Where no two axes have one range and each group can run in one loop, the pick over all legal
+orders has them so. For the pick of `Fewest` the level rule has to allow it too (`forced_pick`). For `B[h]` that waits
+for a total, and `C[h]` that waits for nothing, it does not: three loops there, and two in the forced tree. Where two
+axes that nothing ties have one range, the pick can have fewer loops and divide a group for it: one of the examples has
+four for five.
+
+**A decoder layer is not forced.** The tokens stand outside in all 21 nests. Below them the groups of the width and of a
+head size overlap in 8 nests, and the scores have a flag for the tokens and the keys. The layer has 11 groups. Its
+simple shape is forced: a value over tokens and width, a norm of it, and a value that reads both.
 
 ## The same kernel under other names
 
@@ -2362,11 +2430,11 @@ one, and then the largest sharing need not be the only one. The level rule picks
 largest: a nest that could share only with a later one stays early, and shares with none. It takes the order of the
 loops in a nest as given. The order of the axes reads no load of a stored cell, so a load that forbids sharing can make
 it share less than another order would. In `S[i, j] = X[i, j]`, `T[i, j] = S[3 - i, j]` the loop `i` stands outside and
-forbids, and with `j` outside the two would share it. What ties two coordinates is given and not derived, and so is that
-every nest can be written in the order: a range that reads another loop may have to be turned. `legal_depths` takes both
-nests to have the loops in question, matched trip to trip, with the first ahead in the body, and does not extend to
-three nests: where the first stores `S[i]`, the second loads `S[3 - i]` and the third does not touch `S`, the third may
-share with either and the first two may not share.
+forbids, and with `j` outside the two would share it. What ties two coordinates is given there; `AxisTies` derives it
+from the table. That every nest can be written in the order is given: a range that reads another loop may have to be
+turned. `legal_depths` takes both nests to have the loops in question, matched trip to trip, with the first ahead in the
+body, and does not extend to three nests: where the first stores `S[i]`, the second loads `S[3 - i]` and the third does
+not touch `S`, the third may share with either and the first two may not share.
 
 The tree of `Fewest` has the fewest loops by the level rule, which itself can share less than is legal. That of
 `FewestOverAll` has the fewest of all. How often the two differ on real kernels is not counted here. How long the exact
@@ -2374,6 +2442,15 @@ search takes is not bounded: `n!` orders for each nest, times the ways to share.
 written, and not how often they run. The ends of a loop inside others, and the trips that a load
 compares, are given for each order and not derived. No reader finds the pick. The program of the examples tries every
 order, so it is for a few small nests.
+
+**In what is forced.** The nests, their axes and the compared trips are given to `Forced`, and that they are those of
+the table is not proved. `AxisTies` speaks of the axes only. `May` is sound and can be too generous: then a group cannot
+run in one loop, and the groups have no order. That a tree with every group in one loop always gives such an order is
+not proved. Nor is it said how to choose where the tree is not forced. The groups can have an order for one order of two
+axes with one group and none for the other, so both have to be tried. A range that reads another loop is not covered.
+Two nests that store into one buffer are one statement in the table. A load of a fixed cell can hide a tie: beside
+`X[0]`, the coordinate of `X[q]` ties nothing, since the cell at `q = 0` is loaded at every trip. How many real kernels
+are forced is not counted.
 
 **In the order of statements and in names.** That a form has a run is not proved, nor that a text, run one statement
 after another, is one. No reader gives a `LevelSets` yet. How long the search for the least writing takes is not
@@ -2414,6 +2491,8 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Axes` | The order of the loops of a kernel, and the common cut of an axis | The same file |
 | `Fewest` | The loop tree with the fewest loops, and the order of the axes as a case of it | The same file |
 | `FewestOverAll` | The same over every legal order of the nests | The same file |
+| `AxisTies` | Which coordinates are tied, read off the table | The same file |
+| `Forced` | Where the loop tree is forced, and what is left to decide | The same file |
 | `LevelSets` | A form whose levels are sets, and its runs | The same file |
 | `LeastWriting` | A key that no renaming of buffers moves | The same file |
 | `Rules` | Rules that join points, legal depths | `Facts` |

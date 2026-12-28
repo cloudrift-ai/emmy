@@ -1,4 +1,5 @@
 import NormalForm.Axes
+import NormalForm.AxisTies
 import NormalForm.Bends
 import NormalForm.Bent
 import NormalForm.Box
@@ -64,6 +65,7 @@ import NormalForm.Examples.Differences
 import NormalForm.Examples.Digits
 import NormalForm.Examples.Fewest
 import NormalForm.Examples.Flat
+import NormalForm.Examples.Forced
 import NormalForm.Examples.Irregular
 import NormalForm.Examples.Kernels
 import NormalForm.Examples.Kinds
@@ -81,6 +83,7 @@ import NormalForm.Facts
 import NormalForm.Fewest
 import NormalForm.FewestOverAll
 import NormalForm.Flat
+import NormalForm.Forced
 import NormalForm.Formula
 import NormalForm.InDigits
 import NormalForm.Index
