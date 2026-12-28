@@ -388,6 +388,183 @@ pub(super) fn solve(row: &[Expression], around: &[Loop]) -> std::result::Result<
     })
 }
 
+/// [`solve`], with what it gives checked on the way back: a range is a guess until every trip of the loops stands at a
+/// cell of the nest, every cell of the nest at a trip of the loops, and each way undoes the other. A bound that
+/// follows a loop the coordinates do not give in that order (a triangle with its loops the other way round, a
+/// coordinate that is a sum of two loops) fails the check and is refused. So is a loop the coordinates leave open:
+/// two trips of it stand at one cell.
+pub(crate) fn solved(row: &[Expression], around: &[Loop]) -> std::result::Result<Solved, String> {
+    use crate::elementwise::Operation as O;
+    use crate::expr::presburger::decided_where;
+    let found = solve(row, around)?;
+    if let Some(open) = found.open.first() {
+        return Err(format!("the loop {open} is no part of the cell"));
+    }
+    let range = |l: &Loop| match &l.range {
+        Some((start, end)) => (start.clone(), end.clone()),
+        None => (Expression::int(0), l.axis.extent.expression.clone()),
+    };
+    let coordinate = |at: usize| Name::new(&format!("c{at}"));
+    // No interval is given: every bound is a test that must not fail.
+    let wide = Interval::new(-(1 << 40), 1 << 40);
+    let mut ctx = SimplifyCtx::default();
+    for name in (around.iter().map(|l| l.axis.name)).chain((0..row.len()).map(coordinate)) {
+        ctx = ctx.extend(&name, wide, None);
+    }
+    let outside = |at: Expression, (start, end): &(Expression, Expression)| {
+        [
+            Expression::binary(O::Less, at.clone(), start.clone()),
+            Expression::binary(O::GreaterEqual, at, end.clone()),
+        ]
+    };
+    // Where a trip is no trip of the loops, and where a cell is no cell of the nest.
+    let no_trip: Vec<Expression> = (around.iter())
+        .flat_map(|l| outside(Expression::var(&l.axis.name), &range(l)))
+        .collect();
+    let no_cell: Vec<Expression> = (found.ranges.iter().enumerate())
+        .filter_map(|(at, range)| Some(outside(Expression::var(&coordinate(at)), range.as_ref()?)))
+        .flatten()
+        .collect();
+    let forth: HashMap<Name, Expression> = (row.iter().enumerate())
+        .map(|(at, entry)| (coordinate(at), entry.clone()))
+        .collect();
+    let back = &found.loops;
+    let holds =
+        |test: Expression, failed: &[Expression]| decided_where(&test, failed, &ctx) == Some(true);
+    let inside = |at: &Expression,
+                  (start, end): &(Expression, Expression),
+                  by: &HashMap<Name, Expression>,
+                  failed: &[Expression]| {
+        holds(
+            Expression::binary(O::LessEqual, start.substitute(by), at.clone()),
+            failed,
+        ) && holds(
+            Expression::binary(O::Less, at.clone(), end.substitute(by)),
+            failed,
+        )
+    };
+    for (at, range) in found.ranges.iter().enumerate() {
+        let Some(range) = range else { continue };
+        if !inside(&row[at], range, &forth, &no_trip) {
+            return Err(format!("a trip stands outside the range of c{at}"));
+        }
+        let again = row[at].substitute(back);
+        if !holds(
+            Expression::binary(O::Equal, again, Expression::var(&coordinate(at))),
+            &no_cell,
+        ) {
+            return Err(format!("c{at} is not what its cell gives back"));
+        }
+    }
+    for l in around {
+        let (name, at) = (l.axis.name, &back[&l.axis.name]);
+        if !inside(at, &range(l), back, &no_cell) {
+            return Err(format!("a cell of the nest stands at no trip of {name}"));
+        }
+        if !holds(
+            Expression::binary(O::Equal, at.substitute(&forth), Expression::var(&name)),
+            &no_trip,
+        ) {
+            return Err(format!("{name} is not what its trip gives back"));
+        }
+    }
+    Ok(found)
+}
+
+/// The loops of `body` as its cells say them, read off the body as it is given: a line for each store, with the nest
+/// of the cells it stores, and a line for each sum, with the nest of the cells its operands load. Each is a guess
+/// checked on the way back ([`solved`]), and a line says why where nothing is read.
+///
+/// The loops around a store are the coordinates of the buffer it stores. The loops of a sum are read the same way
+/// off the indices of the loads under them, one load after another in the order given, the loops around the sum
+/// standing in them as numbers.
+pub fn loops_read(body: &Body) -> Result<String> {
+    fn line(what: String, row: &[Expression], around: &[Loop]) -> String {
+        match solved(row, around) {
+            Ok(found) => {
+                let ranges: Vec<String> = (found.ranges.iter().enumerate())
+                    .filter_map(|(at, range)| {
+                        let (start, end) = range.as_ref()?;
+                        Some(format!("c{at} in {}..{}", start.text(), end.text()))
+                    })
+                    .collect();
+                format!("{what}: {}", ranges.join(", "))
+            }
+            Err(why) => format!("{what}: refused: {why}"),
+        }
+    }
+    fn loads(scope: &Body, out: &mut Vec<Expression>) {
+        for stmt in scope.stmts() {
+            match &**stmt {
+                Statement::Load(load) => out.extend(load.index.iter().cloned()),
+                other => other.nested().iter().for_each(|inner| loads(inner, out)),
+            }
+        }
+    }
+    fn read(
+        scope: &Body,
+        around: &mut Vec<Loop>,
+        seen: &mut Vec<(Name, Name)>,
+        out: &mut Vec<String>,
+    ) {
+        for stmt in scope.stmts() {
+            match &**stmt {
+                Statement::Write(write) => {
+                    out.push(line(
+                        format!("store {}", write.output),
+                        &write.index,
+                        around,
+                    ));
+                }
+                Statement::Accum(accum) => {
+                    // The loops it folds over: those it names, or the one it stands in.
+                    let folded: Vec<Loop> = match accum.axes.is_empty() {
+                        true => around.last().cloned().into_iter().collect(),
+                        false => (around.iter())
+                            .filter(|l| accum.axes.contains(&l.axis.name))
+                            .cloned()
+                            .collect(),
+                    };
+                    let Some(outer) = folded.first() else {
+                        continue;
+                    };
+                    if seen.contains(&(accum.name, outer.axis.name)) {
+                        continue;
+                    }
+                    seen.push((accum.name, outer.axis.name));
+                    let mut row = Vec::new();
+                    loads(&outer.body, &mut row);
+                    let reads = |entry: &Expression| {
+                        (entry.free_vars().iter())
+                            .any(|name| folded.iter().any(|l| l.axis.name == *name))
+                    };
+                    row.retain(reads);
+                    let over: Vec<String> =
+                        folded.iter().map(|l| l.axis.name.to_string()).collect();
+                    out.push(line(
+                        format!("sum {} over {}", accum.name, over.join(", ")),
+                        &row,
+                        &folded,
+                    ));
+                }
+                Statement::Loop(l) => {
+                    around.push(l.clone());
+                    read(&l.body, around, seen, out);
+                    around.pop();
+                }
+                other => {
+                    for inner in other.nested() {
+                        read(&inner, around, seen, out);
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    read(body, &mut Vec::new(), &mut Vec::new(), &mut out);
+    Ok(out.join("\n"))
+}
+
 /// What a store holds at its cell: its text, the cells it loads, each a buffer and its index over the coordinates,
 /// and the statements themselves.
 type Value = (String, Vec<(Name, Vec<Expression>)>, Body);
@@ -637,6 +814,82 @@ mod tests {
         assert_eq!(read(cells, true), "O: c0 in 0..7");
         let kinds = "for i in 0..3 of 7:\n  x = load X[i]\n  O[i] = x\nfor i in 3..7 of 7:\n  x = load Y[i]\n  O[i] = x\n";
         assert_eq!(read(kinds, true), "O: c0 in 0..3\nO: c0 in 3..7");
+    }
+
+    /// A range is a guess until it is checked on the way back.
+    #[test]
+    fn a_range_that_does_not_hold_on_the_way_back_is_refused() {
+        let of = |text: &str| {
+            let body = parse_body(text).unwrap();
+            let mut around = Vec::new();
+            let mut scope = body.clone();
+            loop {
+                let stmts = scope.stmts().to_vec();
+                match &*stmts[0] {
+                    Statement::Loop(l) => {
+                        around.push(l.clone());
+                        scope = l.body.clone();
+                    }
+                    Statement::Write(write) => {
+                        return solved(&write.index, &around).map(|found| {
+                            let ranges: Vec<String> = (found.ranges.iter())
+                                .map(|range| match range {
+                                    Some((start, end)) => {
+                                        format!("{}..{}", start.text(), end.text())
+                                    }
+                                    None => "-".into(),
+                                })
+                                .collect();
+                            ranges.join(", ")
+                        });
+                    }
+                    _ => scope = Body::new(stmts[1..].to_vec()),
+                }
+            }
+        };
+        assert_eq!(
+            of("for i in 0..4:\n  for j in 0..3:\n    O[i, j] = z\n").unwrap(),
+            "0..4, 0..3"
+        );
+        assert_eq!(
+            of("for j in 0..3:\n  for i in 0..4:\n    O[3 - i, j + 1] = z\n").unwrap(),
+            "0..4, 1..4"
+        );
+        // A flat index is read by its digits only once the loop is a nest of them: that step is not built.
+        assert!(of("for a in 0..12:\n  O[a / 3, a % 3] = z\n").is_err());
+        // A triangle with its loops in the order of its coordinates is read, and the other way round refused.
+        assert_eq!(
+            of("for i in 0..4:\n  for j in 0..i + 1:\n    O[i, j] = z\n").unwrap(),
+            "0..4, 0..c0 + 1"
+        );
+        assert!(of("for j in 0..4:\n  for i in j..4:\n    O[i, j] = z\n").is_err());
+        assert!(of("for i in 0..4:\n  for j in 0..3:\n    O[i + j, j] = z\n").is_err());
+        // A loop that is no part of the cell stores it again.
+        assert!(of("for i in 0..4:\n  for j in 0..3:\n    O[i] = z\n").is_err());
+    }
+
+    /// The loops of a sum are read off the cells its operands load.
+    #[test]
+    fn the_loops_of_a_sum_are_read_off_its_loads() {
+        let of = |text: &str| loops_read(&parse_body(text).unwrap()).unwrap();
+        let product = "for i in 0..4:\n  for j in 0..5:\n    for k in 0..8:\n      x = load X[i, k]\n      w = load W[k, j]\n      p = x * w\n      s <- add(s, p) over k\n    O[i, j] = s\n";
+        assert_eq!(
+            of(product),
+            "sum s over k: c0 in 0..8\nstore O: c0 in 0..4, c1 in 0..5"
+        );
+        let backwards = "for i in 0..4:\n  for k in 0..8:\n    x = load X[i, 7 - k]\n    s <- add(s, x) over k\n  O[i] = s\n";
+        assert_eq!(
+            of(backwards),
+            "sum s over k: c0 in 0..8\nstore O: c0 in 0..4"
+        );
+        let two = "for k in 0..8:\n  for m in 0..3 seed=false:\n    x = load X[m, k]\n    s <- add(s, x) over k, m\nO[0] = s\n";
+        assert_eq!(
+            of(two),
+            "sum s over k, m: c0 in 0..3, c1 in 0..8\nstore O: "
+        );
+        // A sum whose operand does not read its loop, and one whose loads change places half way, are refused.
+        let counted = "for k in 0..8:\n  x = load X[0]\n  s <- add(s, x) over k\nO[0] = s\n";
+        assert!(of(counted).starts_with("sum s over k: refused"));
     }
 
     #[test]

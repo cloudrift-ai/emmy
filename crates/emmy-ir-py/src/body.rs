@@ -1171,6 +1171,13 @@ pub fn fingerprint(body: &Bound<'_, PyAny>, limit: u64, named: bool) -> PyResult
     Ok(found.py()?.text())
 }
 
+/// The loops of a kernel as its cells say them (`emmy_ir::normalize::loops_read`), as text: a line for each store
+/// and each sum, with its nest or why none is read.
+#[pyfunction]
+pub fn loops_read(body: &Bound<'_, PyAny>) -> PyResult<String> {
+    emmy_ir::normalize::loops_read(&PyBody::from_iterable(body)?).py()
+}
+
 /// The nests of a kernel's stores, read off what it stores (`emmy_ir::normalize::nests_of_stores`), as text: one
 /// line a nest and one a store that is not read. `joined` says whether stores of one kind in a row are one nest.
 #[pyfunction]
@@ -1387,6 +1394,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(loops_in_their_digits, m)?)?;
     m.add_function(wrap_pyfunction!(state_step, m)?)?;
     m.add_function(wrap_pyfunction!(fingerprint, m)?)?;
+    m.add_function(wrap_pyfunction!(loops_read, m)?)?;
     m.add_function(wrap_pyfunction!(nests_of_stores, m)?)?;
     m.add_function(wrap_pyfunction!(names_of_values, m)?)?;
     m.add_function(wrap_pyfunction!(loops_of_stores, m)?)?;

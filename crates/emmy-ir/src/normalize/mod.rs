@@ -136,7 +136,7 @@ pub use levels::{loops_of_form, loops_of_stores};
 pub use names::{names_of_values, subroutines_of_form};
 pub use simplify::simplify_body;
 pub use states::{Changed, StateStep, state_step};
-pub use stores::{StoreNest, Stores, nests_of_stores};
+pub use stores::{StoreNest, Stores, loops_read, nests_of_stores};
 pub use subroutines::{canonical_contents, canonical_subroutine, with_content, with_contents};
 
 #[cfg(test)]

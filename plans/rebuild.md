@@ -314,7 +314,29 @@ log, the wide rule, the loop tree always exact over every legal order.
   leave the class and are refused as written, a clamp in an index, a triangle with its loops the other way, flat
   indices before digits.
 
-**Relayed after the four, and waiting for his word here:**
+## Built: the loops of a store and of a sum, checked on the way back
+
+`normalize::loops_read`, bound as `emmy_ir.loops_read(body)`. It reads a body as it is given, with no call into
+the deleted normal form.
+
+- **The fault in `solve` is mended** by `solved`: what `solve` gives is a guess until the decision procedure says
+  that every trip stands at a cell of the nest, every cell at a trip, and each way undoes the other. The triangle
+  `for j in 0..4: for i in j..4: O[i, j]` and `O[i + j, j]` are refused; a triangle with its loops in the order of
+  its coordinates reads as `c0 in 0..4, c1 in 0..c0 + 1`. A loop that is no part of the cell is refused.
+- **The loops of a sum**, built and counted for the first time: the indices of the loads under the loops it folds
+  over, one load after another in the order given, solved and checked the same way.
+
+Over the 432 bodies of the form cases: 388 have every loop read, 44 have a refusal. Stores: 578 read, 9 refused.
+Sums: 230 read, 49 refused. Why a sum is refused: an index that is no sum of its loops, a clamp, digits or a choice
+(19); a loop that no load reads, so the operand is one value at every trip (15); a guess that fails the check (13);
+gaps along a coordinate (2).
+
+Not built on it yet: the step that reads a flat index by its digits, the step that takes a value out of a loop it
+does not read, a fixed order of the loads that reads no text, and the run on the first two and the last two trips.
+The comparison with a listing of every trip at a small size, the test the proofs session proposed, is not run.
+
+**Decided after the four, confirmed by him here ("Yes, go on. Confirm it; mend the reader of stores, then build the
+loops of a sum"):**
 
 - **The writer's fixed pick: "By fingerprint. One rule for every set; the hash's constants are frozen as part of the
   body format".** Wherever the writer meets a set, the statements of one level, sibling loops, the operands of a
