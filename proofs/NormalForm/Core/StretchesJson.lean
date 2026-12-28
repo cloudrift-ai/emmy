@@ -104,12 +104,13 @@ theorem Body.summands_add (t : Trip) : ∀ x : Body, (x.summands.map fun p => p.
   | case3 q => simp [Body.value]
   | case4 x => simp
 
-/-- The loads of a trip, each its buffer and its step to the next trip of the outer loop. A call is counted each time it is made. -/
-def Body.loads : Body → List (ℕ × List ℤ)
-  | .load k p => [(k, p.map fun x => x.at (1, 0) - x.at (0, 0))]
-  | .call x => [(0, [x.at (1, 0) - x.at (0, 0)])]
+/-- The loads at the trip `b` of the loop inside, each its buffer and its step to the next trip of the outer loop. A call is counted each
+time it is made. -/
+def Body.loads (b : ℤ := 0) : Body → List (ℕ × List ℤ)
+  | .load k p => [(k, p.map fun x => x.at (1, b) - x.at (0, b))]
+  | .call x => [(0, [x.at (1, b) - x.at (0, b)])]
   | .number _ | .lit _ => []
-  | .add x y | .mul x y | .choose _ _ _ x y => x.loads ++ y.loads
+  | .add x y | .mul x y | .choose _ _ _ x y => x.loads b ++ y.loads b
 /-- The degree of a whole number in the trip, on a stretch. A quotient is one number there. -/
 def Num.degree : Num → ℕ
   | .a | .b => 1 | .lit _ | .over .. => 0
@@ -117,15 +118,15 @@ def Num.degree : Num → ℕ
 def Body.degree : Body → ℕ
   | .number x => x.degree | .load .. | .call _ | .lit _ => 0
   | .add x y | .choose _ _ _ x y => Max.max x.degree y.degree | .mul x y => x.degree + y.degree
-/-- **How many trips a summand asks for** (`Core/KeptTrips`): one more than its loads of one buffer and the degree of its number. Where
-all loads of each buffer move by one step, one load counts for all. A loop inside that runs whole has its loads once for each of its
-trips, and one that keeps some can be turned, so it has them twice. -/
+/-- **How many trips a summand asks for** (`Core/KeptTrips`): one more than its loads of one buffer and the degree of its number. The loads
+are counted with every call and every short loop inside written out, so a load in a loop of 8 trips is 8 loads. A loop inside that keeps
+some of its trips can be turned, so it has its loads twice. Where all loads of each buffer move by one step, one load counts for all. -/
 def Body.need (whole inner : ℕ) (x : Body) : ℕ :=
-  let times := if inner ≤ whole then inner else 2
-  let of k := (x.loads.filter (·.1 = k)).map (·.2)
-  let one := x.loads.all fun (k, _) => (of k).dedup.length ≤ 1
-  let most := (x.loads.map fun (k, _) => (of k).length).foldl Max.max 0
-  Max.max 4 ((if one then Min.min most 1 else most * times) + x.degree + 1)
+  let loads := (List.range (if inner ≤ whole then inner else 2)).flatMap fun b => x.loads b
+  let of k := (loads.filter (·.1 = k)).map (·.2)
+  let most := (loads.map fun (k, _) => (of k).length).foldl Max.max 0
+  let one := loads.all fun (k, _) => (of k).dedup.length ≤ 1
+  Max.max 4 ((if one then Min.min most 1 else most) + x.degree + 1)
 
 /-- The first and the last trips of a stretch, `n` in all. -/
 def Rule.keep (r : Rule) (l : List ℤ) (n : ℕ := 4) : List ℤ :=
@@ -254,6 +255,9 @@ def joins (r : Rule) (p : Pair) : Bool := key r p.2.1 = key r p.2.2
 #guard (apart.all fun p => !joins { whole := 4 } p) ∧ (apart.filter (joins { places := false })).length < (apart.filter (joins { places := false, whole := 4 })).length
 -- **Four trips are too few** for the number of a trip and for six loads, where a stretch is long.
 #guard counted.map (joins { chosen := false }) = [false, false, false, true] ∧ counted.map (joins { chosen := false, summands := false }) = [false, false, true, true]
+-- **A short loop inside is written out.** `X[a * b]` with `b` in `0..8` is 8 loads that move by different steps, so 9 trips are kept, and
+-- `X[a, b]` is 8 loads that move by one step. Read as it stands, each is one load.
+#guard [X [a * b], X [a, b]].map (Body.need 8 8) = [9, 4] ∧ (X [a * b]).loads.length = 1
 -- **Without a fold for each summand** the last three matches are lost.
 #guard together.map (joins { summands := false }) = [true, true, true, true, false, false, false]
 -- **Why it says no.** Without that a test on two loops joins two kernels.
