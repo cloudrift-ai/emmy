@@ -270,7 +270,8 @@ subroutines with one name (one content bound to other buffers) keep the order of
   (`-inf` in Rust, none in the file).
 - Six conversions to and from the packed float types have a row in the file and none in Rust. The file has rows
   for a literal last operand (`pow` by 2, by 3, by a half; the shifts) and Rust has none.
-- `cluster` serves the clustered identity, which is dropped. `rounds` has no reader.
+- `cluster` serves the clustered identity, which is dropped. Python still reads it (`OP_CLUSTERS`), so it goes
+  with the `structural` argument. `rounds` has no reader.
 - No test compares the table with the file, and `proofs/` is not on this branch. The file's own text says a test
   of the compiler has to do this.
 
@@ -328,10 +329,15 @@ is gone. Under it, each part of the crate is one of five things. Line counts inc
 | `normalize/stores.rs` without `solve` and `solved` | about 650 | Nests of stores as text, parts in a row, digits. Readers of the one form of the loops around a store, which a fingerprint no longer needs (`no_order`) |
 | `order.rs`: the branch under `types = Some`, `may_store_one_cell`, `stores_of` | about 130 | Every caller passes `None` |
 | `order.rs::topological_sort`, `canonical.rs::distinct_names`, `canonicalize_expressions` (answers "not built") | about 25 | Called by `tests/cases.rs` alone |
-| `steps_written_out`, `stored_values_in_place`, `loops_in_their_digits` | 3 bodies | Each returns the body it was given. The names and the comments say otherwise |
 
 That is about 2,000 lines. Deleting them breaks their own unit tests, six Python bindings with no caller, and a
-mention in the crate's `ARCHITECTURE.md` (survey).
+section of the crate's `ARCHITECTURE.md` ("Three readings of a kernel"). Checked at `87efabc80`: no file under
+`emmy/`, `tests/` or `scripts/` names one of the six bindings.
+
+Not dead, and not what their names say: `steps_written_out`, `stored_values_in_place` and `loops_in_their_digits`
+each return the body they were given. Python calls all three (the Loop IR assembly, the cut, the Tile lift). They
+stand for readings that the writer of today makes unnecessary. Whether they go, or come back when a writer names
+values again, is the builder's call.
 
 ### The old identity, alive for one caller
 
@@ -623,9 +629,9 @@ unless it says otherwise.
 | # | Change | Removes or adds | Depends on |
 | --- | --- | --- | --- |
 | 8 | Decide the arms not taken (note 4): take the set out, or put the second hash in its place once it is proved on a branch. The owner's and the proofs session's call | removes about 60, or changes about 150 | nothing |
-| 9 | Delete what has no caller: `levels.rs`, `names.rs`, `stores.rs` but `solve` and `solved`, the dead branch of `order.rs`, the three entry points that return their input, their bindings | removes about 2,000 | the owner's word |
+| 9 | Delete what has no caller: `levels.rs`, `names.rs`, `stores.rs` but `solve` and `solved`, the dead branch of `order.rs`, the test-only helpers, the six bindings | removes about 2,000 | the owner's word, given on 2026-12-28 |
 | 10 | Rewrite the tests that hold one text: the two lists and the ratchet around them. A form case holds a key, and a written body its own fingerprint and its answers | removes about 950 lines of lists; many tests change | the owner's confirmation, as the plan says |
-| 11 | Drop the `cluster` argument and `structural` | a mechanical change in 561 places | nothing |
+| 11 | Drop the `cluster` argument, `structural`, and the `cluster` column with `OP_CLUSTERS` | a mechanical change: the plan counts 561 places; the word `structural` stands 443 times in 149 files at `87efabc80` | nothing |
 | 12 | Decide how a Pure IR lambda is told. With a fingerprint: `numbering/values.rs`, `block.rs`, the ordering half of `canonical.rs`, `definitions.rs` and `commuting_runs` go, and `fuse.rs::alike` is mended | removes about 2,150 | the owner's decision; 5 and 14 |
 | 13 | The roll takes the first run in the order of the input, from a list and not from a map by address (note 14) | about 30 changed | nothing |
 
