@@ -1079,6 +1079,12 @@ decide about `N`. The fingerprint is a list of such runs (`Core/HashInputs`).
   `N < 50`. No list closes the middle in general: `N < 100` and `N < 90` still agree in every run, and only
   the walk tells them.
 
+**What the list tells** (`Core/SizesTold`). Take two functions of one size that both have one period `p` up to 4: from size
+4 on, `p` more in the size adds one fixed number. `N`, `N / 2`, `(N + 3) / 4` and `N % 3` are such functions. If two of one
+period agree in the runs, they agree at every size from 1 on (`periods_told`). It is not so for two periods: for the third
+size `N % 3 == 1` and `N % 4 == 1` come out alike in every run. Every prime there is 1 more than a multiple of 3 and of 4,
+or 1 less than both.
+
 **The list is fixed,** as data in `Core/SizeRuns` and as a file, [`sizes.json`](sizes.json), for a program to read or
 copy. It has 16 runs: three small ones, two of multiples, one of sizes that are 2 more than a multiple of 4, six of large
 primes, three in the middle and one with all sizes equal. What the rules above ask of each kind is proved there for this
@@ -2428,6 +2434,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
 | `Core/HashTyped`, `Core/HashInfinite` | A fingerprint with types, with infinities, a minimum and a product over a loop | The same files |
 | `Core/OneOrTwo`, `Core/OneOrTwoFile` | Pairs of kernels that are one or two, and the check of the file | The same files |
+| `Core/SizesTold` | Which functions of a size the list tells apart, and pairs that it joins | The same files |
 | `Core/SizeRuns`, `Core/SizesFile` | The sizes that the runs take, what holds of them, and the check of the file | The same files |
 | `Core/OpsFile`, `Core/OpsJson`, `Core/ChoicesJson` | The table and the pairs with a choice as files, and the check that these and `stretches.json` are what Lean writes | The same files |
 | `Core/Ops`, `Core/OpsExamples` | The table of operations: what each is read as, and its columns | The same file |
