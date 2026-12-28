@@ -48,9 +48,11 @@ a fourth place.
 | Names, the loop tree, the order of a set | no | yes | matches names only |
 | A few trips, a few sizes | yes | no | no |
 
-**One order for every set.** Operands, statements, sibling loops, tests and buffers are sets. Each is written in the
-order of its fingerprints, under one numbering of the buffers (`one_text`, `key_right`). The order of the loops follows
-it too wherever a tie is free *(decided for the owner)*. No set needs a rule of its own.
+**One order for every set.** Operands, statements, names, sibling loops, tests and buffers are sets. Each is written in
+the order of its fingerprints, under one numbering of the buffers (`one_text`, `key_right`). The order of the loops
+follows it too wherever a tie is free *(decided for the owner)*. No set needs a rule of its own. This rule puts members
+in order and never chooses between two structures: a tie between two structures, as two ways to roll a chain, is one of
+the choices below.
 
 ## 4. The choices
 
@@ -78,7 +80,7 @@ one body is written in place of another that computes the same.
 | 15 | A factor taken twice gets no name for that, and the power is written | the text |
 | 16 | When one value is named, all of its kind are | the speed |
 | 17 | A chain starts at the smallest seed, and then takes the most steps | the speed and the text |
-| 18 | At a tie, the first start and the least stride | the text |
+| 18 | At a tie, the first start and then the shortest step or the least stride | the text, seldom the speed |
 | 19 | A sum that is multiplied at each step is a state | the speed and the rounding |
 | 20 | A state is cut at its seed, and a seed without a cell is written as the seed | the text |
 | 21 | An operation that every branch of a choice has is written once, outside | the speed and the text |

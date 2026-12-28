@@ -180,6 +180,10 @@ theorem multiples_hash (q : ℚ) (s t : Term) :
 
 /-! ### The writer -/
 
+/-- **The one order of every set:** by fingerprint, `mark`, and where two are one by what is written, `code`. Two members with one fingerprint
+need not be one, so the second comparison stays behind the first. -/
+def ordered {α : Type} (mark : α → ℤ) (code : α → List ℤ) : List α → List α := sortBy fun a => mark a :: code a
+
 /-- A value that gets a name is a load of its cell, a sum with its multiple. -/
 def asLoad (N : Tree → Bool) (cell : Tree → Cell) (t : Tree) : Option Tree :=
   let load : Tree := .cell (cell (core t)).buffer (cell (core t)).place
@@ -188,19 +192,53 @@ def asLoad (N : Tree → Bool) (cell : Tree → Cell) (t : Tree) : Option Tree :
 def inside (f : Tree → Option Tree) : Tree → Tree
   | .cell b p => .cell b p
   | .apply h groups => .apply h (putGroups f groups)
-/-- **The table with names.** It takes no text of a body, no order of statements and no hash. Each kind has one buffer, by the order of the
-kinds. The shortest come first, so a name is ahead of its uses. The coordinates are those that tell its values apart, as in `NestedNames`. -/
-def write (T : Cells) : NormalForm.Core.Names :=
+/-- The level of a kind: 0 where it reads no other one, and else one more than the highest that it reads. No chain is longer than `fuel`. -/
+def depth (reads : List ℤ → List (List ℤ)) : (fuel : ℕ) → List ℤ → ℕ
+  | 0, _ => 0
+  | fuel + 1, k => ((reads k).map fun l => depth reads fuel l + 1).foldr max 0
+/-- **The names in their order.** A kind stands on the first level behind all that it reads, so a name is ahead of its uses. The kinds of one
+level are a set, in the one order. `mark` is the fingerprint of the values of a kind. -/
+def inLevels (mark : List Tree → ℤ) (named : List Tree) : List (List ℤ) :=
+  let all := (named.map Tree.kind).dedup
+  let holds (k : List ℤ) := named.filter (·.kind = k)
+  let reads (k : List ℤ) := all.filter fun l => l ≠ k ∧ ∃ t ∈ holds k, ∃ s ∈ places t, core s ∈ named ∧ (core s).kind = l
+  let level := depth reads all.length
+  (List.range (all.length + 1)).flatMap fun n => ordered (fun k => mark (holds k)) id (all.filter (level · = n))
+/-- No name is dropped by the levels, and none stands there twice. -/
+theorem all_named (mark : List Tree → ℤ) (named : List Tree) : (inLevels mark named).Perm (named.map Tree.kind).dedup := by
+  have low (reads : List ℤ → List (List ℤ)) : ∀ fuel k, depth reads fuel k ≤ fuel := by
+    intro fuel
+    induction fuel with
+    | zero => exact fun _ => le_rfl
+    | succ fuel ih =>
+      intro k; rw [depth]
+      generalize reads k = l
+      induction l with
+      | nil => simp
+      | cons a l h => simpa using ⟨ih a, h⟩
+  unfold inLevels
+  dsimp only
+  refine (List.Perm.flatMap_left _ fun n _ => Terms.sortBy_perm _ _).trans (List.perm_iff_count.2 fun a => ?_)
+  rw [List.count_flatMap]
+  generalize (named.map Tree.kind).dedup = all
+  generalize hf : depth _ all.length = f
+  have hn : f a ∈ List.range (all.length + 1) := by simpa [← hf, Nat.lt_succ_iff] using low _ _ a
+  rw [List.sum_map_eq_nsmul_single (f a) _ fun n ne _ => ?_, List.count_eq_one_of_mem List.nodup_range hn, one_smul]
+  · simp [List.count_filter]
+  · exact List.count_eq_zero.2 fun h => ne (by simpa [eq_comm] using (List.mem_filter.1 h).2)
+/-- **The table with names.** It takes no text of a body and no order of statements. Each kind has one buffer, in the order of `inLevels`. The
+coordinates are those that tell its values apart, as in `NestedNames`. -/
+def write (mark : List Tree → ℤ) (T : Cells) : NormalForm.Core.Names :=
   let named := named T
-  let kinds := sortBy (fun kind => (kind.length : ℤ) :: kind) (named.map Tree.kind).dedup
+  let kinds := inLevels mark named
   let first := 1 + (T.flatMap fun e => e.1.buffer :: (places e.2).map fun | .cell b _ => b | _ => 0).foldr max 0
   let kept := kinds.map fun k => coordinates ((named.filter (·.kind = k)).map Tree.key)
   let cell (t : Tree) : Cell := let n := kinds.idxOf t.kind; ⟨first + n, (kept.getD n []).map (t.key.getD · 0)⟩
   let load := asLoad (· ∈ named) cell
   ⟨kinds.map fun k => (named.filter (·.kind = k)).map fun t => (cell t, inside load t), T.map fun e => (e.1, put load e.2), []⟩
 /-- **The body:** its nests, or those without names where these do not say the table. This check is `checked` with symbols for numbers. -/
-def body (ways : List Way) (T : Cells) : NormalForm.Core.Form :=
-  let F := (write T).form ways
+def body (mark : List Tree → ℤ) (ways : List Way) (T : Cells) : NormalForm.Core.Form :=
+  let F := (write mark T).form ways
   if F.says.map (fun e => (e.1, spell (term e.2))) = T then F else ⟨[], (parts T).map (readStored ways)⟩
 /-- All nests of a body, as the graph that is walked. -/
 def nestsOf (F : NormalForm.Core.Form) : Node := graph (F.names ++ F.cells)
@@ -344,14 +382,16 @@ private theorem whole_stored {p : List (Cell × Tree)} (h : ∀ e ∈ p, Fine e.
   | cons e p => exact h e (by simp)
 end
 
-/-- **One table is written to one body,** and the walk finds the two alike with every name as it is. It needs no law here. -/
-theorem written_once {K L : Kernel} (h : NormalForm.table K = NormalForm.table L) (ways : List Way) {near : Node → Node → Bool}
+/-- **One table is written to one body,** whatever the fingerprint is, and the walk finds the two alike with every name as it is. It needs no
+law here. -/
+theorem written_once {K L : Kernel} (h : NormalForm.table K = NormalForm.table L) (mark : List Tree → ℤ) (ways : List Way) {near : Node → Node → Bool}
     (yes : ∀ g r s t, Alike g r s t → near s t) :
-    let body (K : Kernel) := body ways (NormalForm.table K)
+    let body (K : Kernel) := body mark ways (NormalForm.table K)
     body K = body L ∧ ∃ m : Walk.Names, (m, 1) ∈ walk near (nestsOf (body K)) (nestsOf (body L)) [] ∧ m.Of id := by
   intro body
   have same : body K = body L := by simp only [body, h]
-  refine ⟨same, same ▸ walk_complete Function.injective_id (yes id) (alike_self (.apply ?_)) [] (by simp [Names.Of])⟩
+  rw [← same]
+  refine ⟨rfl, walk_complete Function.injective_id (yes id) (alike_self (.apply ?_)) [] (by simp [Names.Of])⟩
   have fine : ∀ e ∈ NormalForm.table K, Spelled e.2 := fun e he => by
     obtain ⟨e', -, rfl⟩ := List.mem_map.1 ((Terms.sortBy_perm _ _).mem_iff.1 he); exact (spell_spelled _).2
   have part {T : Cells} (h : ∀ e ∈ T, Fine e.2) : ∀ N ∈ (parts T).map (readStored ways), Whole (ofStored N) := by
@@ -372,16 +412,17 @@ theorem written_once {K L : Kernel} (h : NormalForm.table K = NormalForm.table L
     · exact part (List.forall_mem_map.2 fun e he => (fine_put _ _ (fine_spelled _ (fine e he))).1) N hN
   · exact part (fun e he => fine_spelled _ (fine e he)) N (by simpa using hN)
 
-/-- **The order of a set, and the names.** Members that a code tells apart have one order, whatever order they came in. A kernel `x` and the
-same one renamed, `g • x`, are each written after a renaming with the least writing. Then they are one text, whichever of the least ones is
-taken. `text` is all that is written from the table: names, the order of each set, and the tree, as long as the tree is a function of the
-table. `sign` is the fingerprint, with a writing of the table behind it where two could collide. -/
-theorem one_text : (∀ {α : Type} {code : α → List ℤ} {l m : List α}, l.Perm m →
-      (∀ a ∈ l, ∀ b ∈ l, code a = code b → a = b) → sortBy code l = sortBy code m) ∧
+/-- **The order of a set, and the names.** Members that fingerprint and text together tell apart have one order, whatever order they came
+in. A kernel `x` and the same one renamed, `g • x`, are each written after a renaming with the least writing. Then they are one text,
+whichever of the least ones is taken. `text` is all that is written from the table: names, the order of each set, and the tree, as long as
+the tree is a function of the table. `sign` is the fingerprint, with a writing of the table behind it where two could collide. -/
+theorem one_text : (∀ {α : Type} {mark : α → ℤ} {code : α → List ℤ} {l m : List α}, l.Perm m →
+      (∀ a ∈ l, ∀ b ∈ l, mark a = mark b → code a = code b → a = b) → ordered mark code l = ordered mark code m) ∧
     ∀ {G X W T : Type} [Group G] [Fintype G] [MulAction G X] [LinearOrder W] {sign : X → W} (_ : sign.Injective)
       {search : X → Finset G} (_ : ReadsNoName search) (text : X → T) {x : X} {g a b : G},
       sign (a • x) = leastWriting sign search x → sign (b • g • x) = leastWriting sign search (g • x) → text (a • x) = text (b • g • x) :=
-  ⟨fun p inj => Terms.sortBy_unique ((Terms.sortBy_perm _ _).trans p.symm) (Terms.sortBy_sorted _ _) inj,
+  ⟨fun p inj => Terms.sortBy_unique ((Terms.sortBy_perm _ _).trans p.symm) (Terms.sortBy_sorted _ _) fun a ha b hb e =>
+      inj a ha b hb (List.cons.inj e).1 (List.cons.inj e).2,
     fun {G X W _ _ _ _ _ sign} inj {_} names text {x g _ _} ha hb => congrArg text (inj (WithTop.coe_injective
       (ha.trans ((((NormalForm.key_right G X W sign inj).2 _ names x (g • x)).2 ⟨g, rfl⟩).trans hb.symm))))⟩
 

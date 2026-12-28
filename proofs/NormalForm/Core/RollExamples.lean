@@ -139,6 +139,8 @@ def cutLoads (l : List ℤ) : List (ℕ × ℕ) := cut l.length (l.map ('f', ·)
 #guard cutWord "bbbbbababa" = [(1, 5), (2, 2), (1, 1)]
 -- **A longer step can have the smaller seed.** Then the chain of single steps is inside it.
 #guard cutWord "baaabaaa" = [(4, 2)]
+-- **At a tie the shorter step:** from its first call `a a b a a b` has two steps `a`, and two steps `a a b`.
+#guard [(0, 1, 2), (0, 3, 2)].all (· ∈ runs ("aabaab".toList.map (·, 0))) ∧ (cutWord "aabaab").head? = some (1, 2)
 -- **Two calls of one function always have a stride.** So a call ahead of eight takes the first of them with it.
 #guard cutLoads [0, 1, 2, 3, 4, 5, 6, 7] = [(1, 8)] ∧ cutLoads [5, 0, 1, 2, 3, 4, 5, 6, 7] = [(1, 2), (1, 7)]
 

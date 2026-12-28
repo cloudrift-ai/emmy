@@ -15,7 +15,9 @@ def pair (m : Index → M (Expr Name × Expr Name)) : Kernel :=
     let (p, q) ← m i; emit (.write 4 [i] p); emit (.write 5 [i] q)
 def exp (x : Expr Name) : Expr Name := .call .exp x
 def sin (x : Expr Name) : Expr Name := .call .sin x
-def bodyOf (K : Kernel) : NormalForm.Core.Form := body [plain, boxed, clamps] (NormalForm.table K)
+/-- The fingerprint of the values of a kind, with the numbers of the buffers as they are. Their order does not count. -/
+def mark (l : List Tree) : ℤ := (l.map fun t => mix 700 (list (model.hash (Statement.term t)))).sum
+def bodyOf (K : Kernel) (by_ : List Tree → ℤ := mark) : NormalForm.Core.Form := body by_ [plain, boxed, clamps] (NormalForm.table K)
 /-- The names of a body. The calls are not in the text. -/
 def names (K : Kernel) : List String := (bodyOf K).names.map (Examples.textStored ["A", "B", "C", "D", "P", "Q", "N", "R", "S", "T"])
 def cells (K : Kernel) : List String := (bodyOf K).cells.map (Examples.textStored ["A", "B", "C", "D", "P", "Q", "N", "R", "S", "T"])
@@ -47,6 +49,16 @@ def inCells := pair fun i => do let (a, b) := (← load 0 [i], ← load 1 [i]); 
 #guard let used (f : Expr Name → Expr Name → Expr Name) := pair fun i => do let v := (← load 0 [i]) + (← load 1 [i]); return (exp (f v v), 0)
   [(· * ·), fun v w => v * sin w].map (names <| used ·) = [[], ["for i in 0..4: N[i] = A[i] + B[i]"]] ∧ small (used (· * ·)) ∧
     (Examples.named (used (· * ·))).map (·.length) = some 2
+
+-- **The order of the names.** `a * b` and `c + d` read no other name, so they are a set: with every fingerprint turned to its negative they
+-- change places. The exponential of `c + d` reads one, and stands behind both.
+def three := pair fun i => do
+  let (a, b, c, d) := (← load 0 [i], ← load 1 [i], ← load 2 [i], ← load 3 [i])
+  return (exp (c + d) * sin (a * b) + exp (a * b), sin (c + d) + sin (exp (c + d) * 3))
+#guard let text N := Examples.textStored ["A", "B", "C", "D", "P", "Q", "N", "R", "S"] N
+  let order by_ := (bodyOf three by_).names.map fun N => ["A[i]*B[i]", "C[i] + D[i]"].findIdx ((text N).endsWith ·)
+  let (up, down) := (order mark, order fun l => -mark l)
+  small three ∧ up ≠ down ∧ [up, down].all (· ∈ [[0, 1, 2], [1, 0, 2]])
 
 /-! ### A sum and its multiple -/
 

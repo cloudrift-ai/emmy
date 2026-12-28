@@ -223,7 +223,7 @@ and no more steps. So a chain that takes several steps at a time is not picked w
 theorem pick_one {C : Type} {seed steps : C → ℕ} {code : C → List ℤ} {found found' : List C} (same : found.Perm found')
     (apart : ∀ c ∈ found, ∀ d ∈ found, code c = code d → c = d) : pick seed steps code found = pick seed steps code found' ∧
       ∀ c ∈ pick seed steps code found, ∀ d ∈ found, seed c < seed d ∨ seed c = seed d ∧ steps d ≤ steps c := by
-  refine ⟨congrArg List.head? ((Repeats.one_text).1 same fun c hc d hd e => apart c hc d hd (by simp_all)), fun c hc d hd => ?_⟩
+  refine ⟨congrArg List.head? (Repeats.one_text.1 same fun c hc d hd _ e => apart c hc d hd (List.cons.inj e).2), fun c hc d hd => ?_⟩
   have sorted := Terms.sortBy_sorted (fun c => (seed c : ℤ) :: -(steps c : ℤ) :: code c) found
   obtain ⟨l, hl⟩ := List.head?_eq_some_iff.1 hc
   have mem := (Terms.sortBy_perm (fun c => (seed c : ℤ) :: -(steps c : ℤ) :: code c) found).mem_iff.2 hd
