@@ -26,6 +26,8 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | --- | --- | --- |
 | **Kernels** | | |
 | Do two kernels compute the same thing? | `uniqueness_by_laws`, `uniqueness` | Well-formed kernels of the opset below |
+| Are these two kernels the same computation, with no form taken? | `same_fingerprint`: the same gives one fingerprint; with symbols also the other way: `fingerprint_exact` | For the other way, well-formed kernels and symbols for values. With numbers it holds up to a chance |
+| The same at every named size? | `enough_sizes` | The numbers of both are lines from some size on, and from there tell two kernels apart |
 | Has a kernel a normal form, and how many? | `existence` | The same |
 | Which nests of loops say what a kernel stores? | `nested_says` | A nested form was found |
 | When is a nested form found? | `nested_finds`; with digits `inDigits_finds` | The cells are nests, and the loads tell the loops of each reduction apart |
@@ -849,6 +851,46 @@ The key is that of the form it is given. A step ahead of it that reads a name, s
 can give two forms to one kernel. Such a step has to be taken again for each renaming, with the writing at its end.
 "Decisions" says how, for the order of the axes.
 
+## A fingerprint, with no form taken
+
+Whether two kernels are the same computation can be asked without a normal form (`Core/Hash`). Every load gets a value,
+every operation is replaced by one on such values, and the kernel is run. The fingerprint is the sum, over the stored
+cells, of one value made of the cell and of what it holds. No term is written out, sorted or merged, and no loop is
+turned, split or joined.
+
+- **What makes it right.** The operations on values have the laws of the proofs (`Model`). So two terms that the laws
+  call equal have one hash (`one_hash`). Running a kernel on hashes gives the hashes of the terms it stores
+  (`run_hash`), so kernels with one table have one fingerprint (`same_fingerprint`). This holds in every model, whatever
+  its loads are.
+- **The other way** depends on the values. With symbols for values the hash is the normal form of the term again, and
+  the fingerprint is one exactly where the normal forms are one (`symbols_exact`, `fingerprint_exact`). With random
+  numbers it is so up to a chance. That is argued and not proved.
+- **A sum** is a sum of values, and a literal factor is a multiple. **A product** and **a maximum** are a plain product
+  and maximum of scrambled values, scrambled back. They need a scramble that can be undone: `(x * y) * z` has to see the
+  factors of `x * y` again. **A quotient** and **a call** are any function, but where the laws compute them.
+- **What it does not add.** Distribution is no law, and the scramble is what keeps it out: with plain numbers
+  `a * (b + c)` would be `a * b + a * c`. `x / 3` and `x * (1 / 3)` stay two, and so do `x / y` and `x * (1 / y)`, and
+  `max(-1e30, x)` and `x`.
+- **What a value of fixed size gets wrong.** A maximum in the order of numbers can forget an operand. In the model of
+  the examples `max(y, y * y, x * y)` and `max(y * y, x * y)` have one hash, and the laws tell them apart. A value of
+  fixed size cannot hold a set. So where this matters a maximum has to carry the set of its operands.
+- **A choice on a loaded value** is taken row by row, as in "A choice on a loaded value". A row resolves the tests, and
+  what is left is a kernel of the opset. The rows have to be possible ones. `I[0] < n` without `I[0] < n + 1` is no row,
+  and a fingerprint that counts it splits one computation in two.
+- **Other names.** Each buffer has a label: the fingerprint of the kernel with that buffer marked and the others under
+  the labels they have, again until no more are told apart. So a label is made of what the kernel computes. Where labels
+  tie, each buffer of the first tie gets a label of its own in turn, and the least fingerprint counts. The hexagon above
+  takes 12 tries. That this does not move with the names is argued: every step takes all buffers of one label.
+- **A named size.** No finite set of sizes serves every kernel: `N` and `min(N, M)` agree up to `M`. For two given
+  kernels there is such a set (`enough_sizes`).
+
+`Core/HashExamples` has a model whose values are 32 numbers, and runs kernels in it: other loops, other orders, gated
+steps, other names, and one decoder layer in two spellings.
+
+**A fingerprint is no body.** It says that two kernels are one, and not how to write either. The readers above write
+one. A schedule names the loops of the body it was measured on. So where kernels are matched by a fingerprint and have
+two bodies, a schedule has to go with its own body, or both have to get one form.
+
 ## The decision procedure
 
 Each reader ends in a check. Of a function on a range the values are listed. Every other check asks whether a set of
@@ -886,6 +928,14 @@ trip, so it is for small kernels. "What the readers do not read" has the kernels
 
 **With a named size.** That a reader for every size gives one form is proved, and when it finds one. Not proved: that
 the readers of a box and of a nest find one for a given kernel, and the check at every size.
+
+**In a fingerprint.** The chance that two different kernels have one, with numbers for values: no bound is proved. Two
+different computations have one hash where a random point is a root of their difference. So the chance falls with the
+number of digits, and grows with the square of the number of kernels compared. A maximum that forgets an operand is not
+covered by that. A row that is seldom possible may not be among those tried, and then two kernels that differ there
+alone have one fingerprint. `enough_sizes` asks for numbers that tell two kernels apart from some size on, and nothing
+gives such numbers for a kernel. The run takes every trip, so at the sizes of a model it costs what the kernel costs. To
+run it with smaller loops is to run another kernel, and that this tells the same kernels apart is not proved.
 
 **In an index.**
 
@@ -987,6 +1037,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/NestedShare`, `Core/ShareExamples` | The same with shared loops, and kernels in it as text | `Core/NestedShare` |
 | `Core/Tokens`, `Core/TokensExamples` | A choice on a loaded value, and kernels with one | `Core/Tokens` |
 | `Core/NestedFold`, `Core/FoldExamples` | The same with states, and kernels in it as text | `Core/NestedFold` |
+| `Core/Hash`, `Core/HashExamples` | A fingerprint of what a kernel computes, with no form, and a model of it with numbers | `Core/Hash` |
 
 `Examples` holds one file for each topic. They show the definitions at work and run in every build. `Rebuild` computes
 the normal form of a kernel for them and decides whether a kernel is normal. That no short spelling exists is decided by
