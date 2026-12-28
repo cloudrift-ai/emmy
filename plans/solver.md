@@ -1871,8 +1871,9 @@ Each gives one form from every spelling, joined kernels included.
 
 **Measured.** Form, settle and answer cases: 83 failed of 1,499 (84 before), none newly red. The whole suite on the
 VM: 278 failed, 10,658 passed (278 and 10,622 before). Mended: a padded read stored at the promotion of its
-branches, the seam the cut had taken; a seam inside a cut reduction; a pick that cuts the steps of a kernel with a
-grid; a reviewed kernel of the answers. One corpus case restamped (`recurrence-step-convolution`); the 16 refused
+branches, the seam the cut had taken; a pick that cuts the steps of a kernel with a grid; a reviewed kernel of the
+answers. A seam inside a cut reduction was green in that run alone and is red on the same code run by itself, so
+it was not mended. One corpus case restamped (`recurrence-step-convolution`); the 16 refused
 cases are the same 16.
 
 **What it broke.** `test_two_tiles_over_the_sweep_take_fragments_of_their_own`: a walk of four steps whose state
@@ -1966,6 +1967,32 @@ that is missing, to add before the mend, is a runner that gives a load what the 
 identities. The hexagon and two triangles have two as well, which is right. Every input of the hexagon is used
 alike, so their roles tie, and what breaks the tie reads a name. A measured row of one spelling is then no evidence
 for the other. The proofs session's test, run here.
+
+## The walk reader merged, 2026-12-27
+
+The owner: "Review the walk fix. Read the other branch's change, run its tests and the suite, then merge it here if
+sound". Merged from `claude/nf-passes-audit-7e376d` (`bd1739104`) as `eac6197e7`.
+
+**What it is.** A reader of a state's step, `normalize/states.rs` (`state_step`): the cells a step changes, each a
+test and the value stored, and the loads of the state that still find its seed. A branch keeps its cells where it
+loads the cell it stores, one step back, wherever it is taken, which is asked of the decision of whole-number tests.
+So the three-branch step of a traced row loop is the walk it always was, with no select rule put back into the
+normal form. The walk reader uses it. A `REDUCE` pin that asks for a split where the step allows none raises why,
+and a question the decision leaves open is an error of its own (`NotTold`). The normal form is untouched and no
+kernel is re-keyed.
+
+**This closes the pin that was not taken and not refused,** open since the first three faults: 7 tests
+(`test_compose_walk`).
+
+**Read and run here.** The reader errs to the safe side: a branch whose value is no plain load of the state counts
+as changed, and a load is said to find the seed only where no earlier step can have changed its cell. A pin on a
+kernel that carries a state and is no walk raised nothing before and raises now. Crate tests 206 of 207. The whole
+suite on the VM: 266 failed, 10,650 passed (278 and 10,658 before; the count of skipped tests moves by about 30
+between runs). Nothing broke: the one test red in this run and green in the last fails the same way on the code
+before the merge.
+
+**Not in it:** the wrong value of a loop that loads a fixed cell of a buffer it stores, and the identity that
+follows names. Its plan, `plans/passes-read-the-description.md`, came with it; its later steps are not started.
 
 ## Open
 
