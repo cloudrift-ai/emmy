@@ -2,13 +2,15 @@ import NormalForm.Core.HashInputsExamples
 import NormalForm.Core.HashLoadsExamples
 import NormalForm.Core.HashTyped
 import NormalForm.Core.OpsJson
+import NormalForm.Core.SizeRuns
 
 /-!
 # Pairs of kernels that are one, or two
 
 A program that gives kernels a key is held to `proofs/one_or_two.loop`: each pair in it has one key or two. The pairs are the rows of
-the tables "A test for the program" in `ARCHITECTURE.md` and those under "Ruled out" there. This file has them as data, answers each
-where a definition of the proofs can, and writes them in the text of the compiler. `Core/OneOrTwoFile` holds the two together.
+the tables "A test for the program" in `ARCHITECTURE.md`, those under "Ruled out" there, and pairs that try the list of sizes. This file
+has them as data, answers each where a definition of the proofs can, and writes them in the text of the compiler. `Core/OneOrTwoFile`
+holds the two together.
 -/
 namespace NormalForm.Core.OneOrTwo
 open Hash Ops.File
@@ -124,6 +126,69 @@ def sizes : List Pair := [
       let run (K : Sized) := (fp (K.at 5 3), fp (K.at 3 5)); run L = (run bothSizes).swap ∧ (run L).1 ≠ (run L).2 },
   through "A quotient as a fresh value" true [1, 64] (fun i => [.mod i 1, .div i 1]) fun i => [0, i],
   through "A quotient that belongs to its divisor" true [64] (fun i => [.div (.div i 4) 8]) fun i => [.div i 32]]
+
+/-! ### The list of sizes, on pairs
+
+Each of these reads two sizes and gives one number: the place of a load, or 1 where a test holds and 0 where it fails. So the answer is
+computed from the indices that are printed. A pair that no run of `Core/SizeRuns` tells apart says so: there a key is not enough. -/
+
+/-- `N` first. All sizes up to 130, `M` equal, five times as large or running down, and a few far away. -/
+def manySizes : List (ℕ × ℕ) :=
+  (List.range 130).flatMap (fun n => [(n + 1, n + 1), (n + 1, 5 * (n + 1)), (n + 1, 130 - n)]) ++ [(8192, 1), (30000000, 1)]
+abbrev AtSizes := List (ℕ × ℤ) → Option ℤ
+/-- Some run tells the two apart. A size that is alone takes the first number of a run. Two take the first two, in either order. -/
+def told (x y : AtSizes) : Bool :=
+  let some_ (at_ : List ℕ → List (ℕ × ℤ)) := Sizes.runs.any fun (_, r) => x (at_ r) ≠ y (at_ r)
+  let alone := (x [(100, 1)]).isSome && (y [(100, 1)]).isSome
+  if alone then some_ fun r => [(100, r.getD 0 0)] else
+    some_ (fun r => [(100, r.getD 0 0), (101, r.getD 1 0)]) && some_ fun r => [(100, r.getD 1 0), (101, r.getD 0 0)]
+def onSizes (why : String) (one : Bool) (x y : AtSizes) (left right : List String) : Pair where
+  why := if one || told x y then why else why ++ ", and no run of sizes.json tells it"
+  one; how := .computed; left; right
+  holds :=
+    let l := manySizes.map fun (n, m) => let s : List (ℕ × ℤ) := [(100, n), (101, m)]; (x s, y s)
+    l.all (fun v => v.1.isSome && v.2.isSome) && one = l.all fun v => v.1 = v.2
+/-- `O[0] = X[e]`, where `e` reads the sizes alone. -/
+def placed (why : String) (one : Bool) (e f : Index) : Pair :=
+  let text (e : Index) := [s!"f32 v = load X[{(ofIndex e).1}]", "O[0] = v"]
+  onSizes why one (Index.eval · e) (Index.eval · f) (text e) (text f)
+/-- `O[0]` is `a` where the test holds, and else `b`. -/
+def asked (why : String) (t u : Compare × Index × Index) : Pair :=
+  let sign : Compare → String | .less => "<" | .most => "<=" | .equal => "=="
+  let text (t : Compare × Index × Index) := ["f32 a = load A[0]", "f32 b = load B[0]",
+    s!"f32 v = {(ofIndex t.2.1).1} {sign t.1} {(ofIndex t.2.2).1} ? a : b", "O[0] = v"]
+  let value (t : Compare × Index × Index) : AtSizes := fun s => do
+    let (i, j) := (← t.2.1.eval s, ← t.2.2.eval s); some (if t.1.on i j then 1 else 0)
+  onSizes why false (value t) (value u) (text t) (text u)
+
+def listed : List Pair :=
+  let (N, M) := (sizeN, sizeM); let never : Compare × Index × Index := (.less, N, .lit 0)
+  let up (k : ℤ) (n : ℕ) : Index := .div (.add N (.lit k)) n
+  let two (k l : ℤ) : Index := .sub (.min N (.lit k)) (.min N (.lit l))
+  [ asked "Two sizes that are never equal" (.equal, M, N) never,
+    asked "Two sizes that are never equal" (.equal, M, N) (.equal, M, .add N (.lit 100)),
+    asked "Two sizes that are never equal" (.less, M, N) (.most, M, N),
+    asked "No size in the middle" (.less, N, .lit 100) (.less, N, .lit 50),
+    placed "No size in the middle" false (two 100 50) (two 90 40),
+    asked "A test between two sizes of the list" (.less, N, .lit 100) (.less, N, .lit 90),
+    asked "A test between two sizes of the list" (.equal, N, .lit 100) never,
+    asked "A test between two sizes of the list" (.less, M, .mul 5 N) (.less, M, .mul 6 N),
+    placed "A clamp between two sizes of the list" false (.min (.mul 4 N) (.lit 100))
+      (.min (.min (.mul 4 N) (.add N (.lit 60))) (.lit 100)),
+    placed "A clamp above the list" false (.min N (.lit 20000000)) N,
+    placed "A remainder in the middle" false (up 7 16) (up 8 16),
+    placed "A remainder in the middle" false (.div (.mod N 16) 4) (.mul 3 (.div (.mod N 16) 8)),
+    asked "A remainder in the middle" (.equal, .mod N 16, .lit 7) never,
+    asked "A remainder in the middle" (.equal, .mod N 16, .lit 0) (.equal, .mod N 32, .lit 0),
+    placed "A divisor that does not divide 430080" false (up 8 9) (.add (.div N 9) (.lit 1)),
+    placed "A divisor that does not divide 430080" false (up 8191 8192) (.add (.div N 8192) (.lit 1)),
+    asked "A divisor that does not divide 430080" (.equal, .mod N 9, .lit 0) never,
+    placed "Sizes that are compared by their text" true (.mul 2 N) (.add N N),
+    placed "Sizes that are compared by their text" true (.div (.div N 32) 2) (.div N 64),
+    placed "Sizes that are compared by their text" true (.add (.min M N) (.max M N)) (.add M N),
+    placed "Sizes that are compared by their text" true (.min (.mul 2 N) (.lit 100)) (.min (.min (.mul 2 N) (.add N (.lit 95))) (.lit 100))]
+-- The pairs above that the runs tell apart: the first five of those that are two.
+#guard (listed.filter (!·.one)).map (fun p => !p.why.endsWith "tells it") = List.replicate 5 true ++ List.replicate 12 false
 
 /-! ### Tests on loaded values
 
@@ -264,11 +329,11 @@ def ruledOut : List Pair :=
 
 /-! ### The file -/
 
-def pairs : List Pair := sizes ++ tests ++ types ++ ruledOut
+def pairs : List Pair := sizes ++ listed ++ tests ++ types ++ ruledOut
 -- Every answer that Lean can give is the one that is stated, and every kernel has a text.
 #guard pairs.all fun p => p.holds ∧ (p.left ++ p.right).all fun l => !(l.replace " ? " "").contains '?'
 -- How many answers have which ground.
-#guard [How.computed, .modelled, .proved, .shape, .stated].map (fun h => (pairs.filter (·.how = h)).length) = [14, 5, 6, 5, 1]
+#guard [How.computed, .modelled, .proved, .shape, .stated].map (fun h => (pairs.filter (·.how = h)).length) = [35, 5, 6, 5, 1]
 
 def How.text : How → String
   | .computed => "Computed in Lean." | .modelled => "Computed in Lean, for a model that stands beside this text."
