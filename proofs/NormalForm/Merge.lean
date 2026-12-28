@@ -1,10 +1,10 @@
 import NormalForm.Share
 
 /-!
-# Sharing every loop has one result
+# The nests fix the body in which every loop is shared
 
-A step of sharing keeps two things: the nests, and which loops there are, each named by its key and the keys of the
-loops around it (`paths`). In a body where every loop is shared these fix it up to order: the first statement of one is
+Take the nests of a body, and which loops there are, each named by its key and the keys of the loops around it
+(`paths`). In a body where every loop is shared these fix it up to order: the first statement of one is
 found in the other, and what is inside it and what is after it have the same nests and the same loops again. Where no
 loop is empty, the nests alone say which loops there are.
 -/
@@ -26,11 +26,6 @@ def Alike (F G : Body κ α) : Prop := F.nests.Perm G.nests ∧ ∀ p, p ∈ F.p
 
 /-! ### One body and then another -/
 
-@[simp] theorem then_done : ∀ F : Body κ α, F.then_ done = F
-  | done => rfl
-  | store _ r => by rw [then_, then_done r]
-  | loop _ _ r => by rw [then_, then_done r]
-
 @[simp] theorem nests_then (G : Body κ α) : ∀ F : Body κ α, (F.then_ G).nests = F.nests ++ G.nests
   | done => rfl
   | store _ r => by simp [then_, nests, nests_then G r]
@@ -46,22 +41,11 @@ def Alike (F G : Body κ α) : Prop := F.nests.Perm G.nests ∧ ∀ p, p ∈ F.p
   | store _ r => by simp [then_, keys, keys_then G r]
   | loop _ _ r => by simp [then_, keys, keys_then G r]
 
-@[simp] theorem loops_then (G : Body κ α) : ∀ F : Body κ α, (F.then_ G).loops = F.loops + G.loops
-  | done => by simp [then_, loops]
-  | store _ r => by simp [then_, loops, loops_then G r]
-  | loop _ _ r => by simp only [then_, loops, loops_then G r]; omega
-
 theorem shared_then (G : Body κ α) :
     ∀ F : Body κ α, (F.then_ G).Shared ↔ F.Shared ∧ G.Shared ∧ ∀ k ∈ F.keys, k ∉ G.keys
   | done => by simp [then_, Shared, keys]
   | store _ r => by simp [then_, Shared, keys, shared_then G r]
   | loop _ _ r => by simp [then_, Shared, keys, shared_then G r]; tauto
-
-theorem noEmptyLoop_then (G : Body κ α) :
-    ∀ F : Body κ α, (F.then_ G).NoEmptyLoop ↔ F.NoEmptyLoop ∧ G.NoEmptyLoop
-  | done => by simp [then_, NoEmptyLoop]
-  | store _ r => by simp [then_, NoEmptyLoop, noEmptyLoop_then G r]
-  | loop _ _ r => by simp [then_, NoEmptyLoop, noEmptyLoop_then G r, and_assoc]
 
 /-! ### The loops of a body -/
 
@@ -127,8 +111,6 @@ theorem mem_paths : ∀ {F : Body κ α}, F.NoEmptyLoop → ∀ p, p ∈ F.paths
       · exact .inr (.inr h)
 
 /-! ### Another order of the statements -/
-
-theorem Alike.symm {F G : Body κ α} (h : F.Alike G) : G.Alike F := ⟨h.1.symm, fun p => (h.2 p).symm⟩
 
 theorem Alike.trans {F G H : Body κ α} (h : F.Alike G) (h' : G.Alike H) : F.Alike H :=
   ⟨h.1.trans h'.1, fun p => (h.2 p).trans (h'.2 p)⟩
@@ -254,65 +236,6 @@ theorem reordered_of_alike : ∀ {F G : Body κ α}, F.Shared → G.Shared → F
 
 /-! ### Merging -/
 
-theorem Merge.alike {F G : Body κ α} (h : F.Merge G) : F.Alike G := by
-  induction h with
-  | here k F between G rest =>
-    refine ⟨?_, fun p => by
-      simp only [paths, paths_then, List.map_append, List.cons_append, List.mem_cons, List.mem_append]
-      tauto⟩
-    simp only [nests, nests_then, List.map_append, List.append_assoc]
-    refine .append_left _ ?_
-    rw [← List.append_assoc, ← List.append_assoc]
-    exact List.perm_append_comm.append_right _
-  | afterStore a _ h => exact ⟨h.1.cons _, h.2⟩
-  | afterLoop k b _ h => exact ⟨h.1.append_left _, fun p => by simp [paths, h.2]⟩
-  | inside k r _ h => exact ⟨(h.1.map _).append_right _, fun p => by simp [paths, h.2]⟩
-
-theorem Merges.alike {F G : Body κ α} (h : F.Merges G) : F.Alike G := by
-  induction h with
-  | refl => exact (Reordered.refl F).alike
-  | tail _ h h' => exact h'.trans h.alike
-
-theorem Merge.noEmptyLoop {F G : Body κ α} (h : F.Merge G) : F.NoEmptyLoop → G.NoEmptyLoop := by
-  induction h with
-  | here k F between G rest =>
-    simp only [NoEmptyLoop, noEmptyLoop_then]
-    rintro ⟨hF, hF', hb, _, hG', hr⟩
-    exact ⟨by cases F <;> simp_all [then_], ⟨hF', hG'⟩, hb, hr⟩
-  | afterStore a _ h => exact h
-  | afterLoop k b _ h => exact fun ⟨hb, hb', hF⟩ => ⟨hb, hb', h hF⟩
-  | inside k r m h => exact fun ⟨_, hF, hr⟩ => ⟨by cases m <;> simp, h hF, hr⟩
-
-theorem Merges.noEmptyLoop {F G : Body κ α} (h : F.Merges G) (hF : F.NoEmptyLoop) : G.NoEmptyLoop := by
-  induction h with
-  | refl => exact hF
-  | tail _ m h => exact m.noEmptyLoop h
-
-/-- The body up to its loop with the key `k`, and what is after that loop. -/
-theorem split_at {k : κ} : ∀ {F : Body κ α}, k ∈ F.keys → ∃ (A b r : Body κ α), F = A.then_ (loop k b r)
-  | store a r, h => by
-    obtain ⟨A, b, r', rfl⟩ := split_at (F := r) h
-    exact ⟨store a A, b, r', rfl⟩
-  | loop j c r, h => by
-    rcases List.mem_cons.1 h with rfl | h
-    · exact ⟨done, c, r, rfl⟩
-    · obtain ⟨A, b, r', rfl⟩ := split_at h
-      exact ⟨loop j c A, b, r', rfl⟩
-
-theorem shared_of_no_merge : ∀ {F : Body κ α}, (¬ ∃ G, F.Merge G) → F.Shared
-  | done, _ => trivial
-  | store a r, h => shared_of_no_merge (F := r) fun ⟨_, m⟩ => h ⟨_, .afterStore a m⟩
-  | loop k b r, h =>
-    ⟨fun hk => by obtain ⟨A, c, s, rfl⟩ := split_at hk; exact h ⟨_, .here k b A c s⟩,
-      shared_of_no_merge fun ⟨_, m⟩ => h ⟨_, .inside k r m⟩, shared_of_no_merge fun ⟨_, m⟩ => h ⟨_, .afterLoop k b m⟩⟩
-
-theorem Merge.not_shared {F G : Body κ α} (h : F.Merge G) : ¬ F.Shared := by
-  induction h with
-  | here k F between G rest => simp [Shared, keys]
-  | afterStore a _ h => exact h
-  | afterLoop k b _ h => exact fun s => h s.2.2
-  | inside k r _ h => exact fun s => h s.2.1
-
 end Body
 
 open Body
@@ -322,56 +245,10 @@ def apart {κ α : Type} : List (List κ × α) → Body κ α
   | [] => done
   | (keys, a) :: rest => (keys.foldr (fun k F => loop k F done) (store a done)).then_ (apart rest)
 
-theorem nests_apart {κ α : Type} : ∀ N : List (List κ × α), (apart N).nests = N
-  | [] => rfl
-  | (keys, a) :: N => by
-    have : ∀ keys : List κ, (keys.foldr (fun k F => loop k F done) (store a done)).nests = [(keys, a)] := fun keys => by
-      induction keys with
-      | nil => rfl
-      | cons k keys h => simp [nests, h]
-    rw [apart, nests_then, this, nests_apart N, List.singleton_append]
-
-theorem noEmptyLoop_apart {κ α : Type} : ∀ N : List (List κ × α), (apart N).NoEmptyLoop
-  | [] => trivial
-  | (keys, a) :: N => by
-    refine (noEmptyLoop_then _ _).2 ⟨?_, noEmptyLoop_apart N⟩
-    induction keys with
-    | nil => trivial
-    | cons k keys h => exact ⟨by cases keys <;> simp, h, trivial⟩
-
 /-! ### The theorems -/
-
-theorem merge_nests : Statement.merge_nests := fun _ _ _ _ h => h.alike.1
-
-theorem merge_loops : Statement.merge_loops := fun _ _ _ _ h => by
-  induction h <;> simp only [loops, loops_then] at * <;> omega
-
-theorem merge_done : Statement.merge_done := fun _ _ _ => ⟨fun h ⟨_, m⟩ => m.not_shared h, shared_of_no_merge⟩
-
-theorem merge_reaches {κ α : Type} (F : Body κ α) : ∃ G, F.Merges G ∧ G.Shared := by
-  by_cases h : ∃ G, F.Merge G
-  · obtain ⟨G, m⟩ := h
-    have := merge_loops _ _ _ _ m
-    obtain ⟨H, hG, hH⟩ := merge_reaches G
-    exact ⟨H, .head m hG, hH⟩
-  · exact ⟨F, .refl, shared_of_no_merge h⟩
-termination_by F.loops
-
-theorem merge_one_result : Statement.merge_one_result := fun _ _ F =>
-  ⟨merge_reaches F, fun _ _ hG hH sG sH => reordered_of_alike sG sH (hG.alike.symm.trans hH.alike)⟩
 
 theorem shared_unique : Statement.shared_unique := fun _ _ F G sF sG eF eG =>
   ⟨fun h => reordered_of_alike sF sG ⟨h, fun p => by simp only [mem_paths eF, mem_paths eG, h.mem_iff]⟩,
     fun h => h.alike.1⟩
-
-theorem shared_exists : Statement.shared_exists := fun _ _ N => by
-  obtain ⟨G, m, s⟩ := merge_reaches (apart N)
-  exact ⟨G, s, m.noEmptyLoop (noEmptyLoop_apart N), by simpa [nests_apart] using m.alike.1.symm⟩
-
-theorem relation_two_results : Statement.relation_two_results := by
-  intro ν alike refl symm a b c ab bc ac
-  have ne : a ≠ b := by rintro rfl; exact ac bc
-  have ne' : a ≠ c := by rintro rfl; exact ac (refl a)
-  simp [NothingLeftToShare, refl, ab, bc, ac, symm _ _ ab, symm _ _ bc, ne, ne.symm, ne']
 
 end NormalForm

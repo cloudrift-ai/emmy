@@ -60,11 +60,9 @@ import NormalForm.Examples.Flat
 import NormalForm.Examples.Forced
 import NormalForm.Examples.Irregular
 import NormalForm.Examples.Kernels
-import NormalForm.Examples.LevelSets
 import NormalForm.Examples.Notation
 import NormalForm.Examples.OneVariable
 import NormalForm.Examples.Several
-import NormalForm.Examples.Share
 import NormalForm.Examples.ShareLevels
 import NormalForm.Examples.Work
 import NormalForm.Fewest
@@ -75,7 +73,6 @@ import NormalForm.Formula
 import NormalForm.InDigits
 import NormalForm.Index
 import NormalForm.LeastWriting
-import NormalForm.LevelSets
 import NormalForm.Main
 import NormalForm.Meaning
 import NormalForm.Merge

@@ -62,7 +62,6 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Has a kernel a normal form, and how many? | `existence` | The same |
 | Which nests of loops say what a kernel stores? | `nested_says` | A nested form was found |
 | When is a nested form found? | `nested_finds` | The cells are nests, and the loads tell the loops of each reduction apart |
-| Is anything in this form computed twice? | `names_once`; no form is lost by naming: `names_keep` | A form with names was found, and the kind of the term was not refused |
 | Does the walk compare two choices rightly? | `walk_choices`: a match is right in every run, whatever answers the tests | A choice is compared as it stands |
 | Does an operation written outside of a choice say the same? | `join_says`, and `written_says` for all tests of a value: yes, in every run | The laws done in a settled arm are right |
 | Is it one body, wherever the choices stood? | `one_written`: yes, where the two are written alike in every row | One list of tests, in one order, for both. A row that cannot be counts as a row |
@@ -97,14 +96,13 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | The same nest or box at every named size? | `everySize`, `everySize_finds` | The reader finds it from some size on; the check: the decision procedure |
 | **Sharing** | | |
 | In what order do a kernel's loops stand? | `axes_exist`, `axes_ordered`, `axes_read_once`; what it shares: `axes_share` | Which coordinates are tied, and an order of the coordinates |
-| Which loop tree of a kernel has the fewest loops, and which of several? | `fewest_one`; what need not be tried: `fewest_swap`; where only tied loops have the same ends: `fewest_tied` | Finitely many nests; the ends and the loads are given |
+| Which loop tree of a kernel has the fewest loops, and which of several? | `fewest_one` | Finitely many nests; the ends and the loads are given |
 | The same, where a nest may stand later than its loads ask? | `legal_one`; what a legal order is: `legal_exactly`; against the level rule: `legal_early`, `legal_agrees`; what need not be tried: `legal_groups`, `legal_swap` | The same |
 | Is the loop tree of this kernel forced? | `forced_tree`, `groups_least`; which coordinates are tied: `ties_meaning`; which nests may run in one loop: `may_sound`; against the search: `forced_pick` | Of two groups of nests that meet, one holds the other; the groups can stand in one order; only tied loops are shared |
 | Which sharing is a decision? | `larger_outside`: where two groups overlap, every tree divides one of them | The same relation of which nests may run in one loop |
 | When have the digits that several stores want of one axis a common cut? | `cuts_common` | Whole blocks |
-| Does the order in which loops are shared matter? | `merge_one_result`, `relation_two_results` | "The same loop" is read off each loop alone |
-| May these nests share a loop? | `levels_by_depth`, `levels_legal`, `levels_shared`; at one depth `levels_exist`, `levels_between` | Finitely many nests, each kept whole; the trips of each load are compared |
-| In what order do the statements of a body stand? | None on one level: `level_by_level`, `listed_once`; the table is the same: `any_order` | Each cell is stored once, and every load is behind its store. By the levels it is: `loads_behind` |
+| Do the nests alone fix the body in which every loop is shared? | `shared_unique`: yes, up to the order of the statements | "The same loop" is read off each loop alone, and no loop is empty |
+| May these nests share a loop? | `levels_by_depth`, `levels_legal`, `levels_shared` | Finitely many nests, each kept whole; the trips of each load are compared |
 | **Names** | | |
 | Is this the same kernel under other names? | `key_right`; a shorter search: `labels_right`; the order of the arguments: `ties_harmless` | A form can be written down, and the search reads no name |
 
@@ -286,9 +284,9 @@ others not. That comes from a sum of one operand. It is that operand, so it is n
 of the longer sums. Where such sums stand in a call under one more sum, naming the longer ones would leave it behind.
 
 The reader checks that a form with names says the table, computes nothing twice and has no name without a cell that is
-loaded twice, and otherwise takes the form without. So `names_once` holds of what it returns, and that the rule always
-passes the check is not proved. A part that two sums share is no term, so it has no name, and a sum with a scale is
-another term than the sum. A cell of the table whose value has a name is a copy of it.
+loaded twice, and otherwise takes the form without. That the rule always passes the check is not proved. A part that two
+sums share is no term, so it has no name, and a sum with a scale is another term than the sum. A cell of the table whose
+value has a name is a copy of it.
 
 **Three steps are statements about maps.** Stack the indices of all loads of a value into one map of the loops. Its
 kernel is the directions along which the value is computed again: the partition of `Partition`, and no work repeats
@@ -618,25 +616,12 @@ its arguments is not one-to-one. An argument is any integer function of a trip.
 
 ## Sharing loops
 
-**Sharing every loop has one result** (`Share`, `merge_one_result`). Two stores can stand under one loop, or each under
-a loop of its own. A step takes two loops of one body that have the same key and makes them one. Merging until nothing
-is left has one result, whatever is merged first, up to the order of the statements. No nest is lost, gained or changed
-(`merge_nests`), and the nests alone fix the result (`shared_unique`), where no loop is empty. Loops with one key at
-different depths or in different bodies stay apart. This asks two things of the normalizer: the loops of a nest stand in
-one order before any is shared, and "the same loop" is read off each loop by itself. A relation between two nests, such
-as a buffer both read, can give two results (`relation_two_results`).
+**A body that shares every loop is fixed by its nests** (`Share`, `shared_unique`), up to the order of the statements,
+where no loop is empty. Loops with one key at different depths or in different bodies stay apart. This asks two things
+of the normalizer: the loops of a nest stand in one order before any is shared, and "the same loop" is read off each
+loop by itself. A relation between two nests, such as a buffer both read, is not enough: `a` can be alike `b` and `b`
+alike `c` without `a` being alike `c`.
 
-**The axes say in what order the loops stand** (`Axes`). Each cell is stored once, so the loops around a store may stand
-in any order. `O[i, j] = f(A[i, j])` and `P[j, i] = g(A[i, j])` share both loops when `P` is written with `i` outside. An
-*axis* is a class of coordinates that the indices tie: here the first of `O`, the first of `A` and the second of `P`. The
-rule gives one order of the axes for the whole kernel, and every nest takes its loops in it. No reader uses it yet.
-
-- **One order.** The classes of a tie are one result (`axes_exist`). An axis covers another when every nest that has the
-  second has the first too. It then stands outside. In general, take the least axis that only one of the two covers: the
-  one that covers it stands outside (`axes_ordered`). An axis is compared by its least coordinate. "By inclusion, and
-  else by the lesser coordinate" is no order: with four nests it can have a cycle, and one of the
-  examples is such a kernel.
-- **No pair is tried.** The order reads which axis covers which, and nothing else of the nests (`axes_read_once`).
 - **When nothing is lost.** Two nests share all the axes they have in common when, in each of the two, of any two axes
   one covers the other. Where that fails in some nest, no way to write the kernel shares all, whatever order each nest
   takes (`axes_share`). With nests over `a`, over `b` and over both, the third can share with one of the others. The
@@ -659,14 +644,10 @@ question.
   the loops, nest by nest, by their places. That is one tree, for exactly the kernels that some order can write
   (`fewest_one`). It reads each nest by what it stores, and not in which order the statements are listed.
 - **A tie is a wish and not a rule.** Tied loops cannot always be at one place: with nests over `a`, over `b` and over
-  both, they cannot (`fewest_tied`, as `axes_share` before it). So ties only choose among trees with the fewest loops.
-- **The tied case.** Let no load be of a stored cell and no two axes have the same ends. A tree has at least one loop
-  for each axis, and one has no more exactly when in each nest, of any two axes one covers the other. Then the order
-  of the axes is the pick (`fewest_tied`). Where that fails it can have more loops: with nests over `p`, over `p, q,
-  r` and over `q, r` it puts `p` outside and has five, and four are enough.
-- **What need not be tried.** Two loops with the same ends in one nest, which no tie, load or range tells apart, can
-  be swapped, and the tree has as many loops. So the pick has them in the order of their places (`fewest_swap`). Where
-  several nests have both, that is proved for the first of these nests.
+  both, they cannot (`axes_share`). So ties only choose among trees with the fewest loops.
+- **What need not be tried.** Two loops with the same ends in one nest, which no tie, load or range tells apart, can be
+  swapped, and the tree has as many loops (`legal_swap`, for the pick over every legal order). So the pick has them in
+  the order of their places. Where several nests have both, that is proved for the first of these nests.
 - **How long the search is.** Without a bound it tries, for each nest, every order of its ranges: `n!` for `n` loops,
   divided by `m!` for each range that `m` untied loops have. No fast way is known in general. Read nests of two loops
   as the edges of a graph: the tree has one loop for each nest, and one for each corner of a set that touches every
@@ -705,10 +686,8 @@ now taken over more: a nest may stand later where that saves a loop.
   earliest places would share `a` with `U` instead, with as many loops.
 - **What a search tries.** For each nest an order of its loops, and at each depth which nests share. The places follow:
   they are the least that keep together what shares (`legal_groups`). So a nest that shares with none stands where its
-  loads put it. Two nests can share only where no way along loads between them passes one that forbids sharing
-  (`levels_between`). A nest with no such partner on a later level is late only where a nest that it waits for is.
-- **Which facts still hold.** `fewest_swap` does, as `legal_swap`. `fewest_tied` is about kernels with no load of a
-  stored cell. There every nest can stand first, later places save nothing, and the two picks are one.
+  loads put it. Two nests can share only where no way along loads between them passes one that forbids sharing. A nest
+  with no such partner on a later level is late only where a nest that it waits for is.
 - **What it reads.** The nests, the ends of their loops, the loads, the ties, and an order of the nests and of the
   coordinates. That order has to come from the labels of the key. If it came from the text, two spellings of one kernel
   could get two trees.
@@ -717,12 +696,12 @@ now taken over more: a nest may stand later where that saves a loop.
 level. A load never lowers the level, a load that forbids sharing raises it, and each nest has the least level its loads
 allow.
 
-- **One result.** The levels exist exactly when no cycle of loads passes through one that forbids sharing, and then they
-  are unique (`levels_exist`). A kernel with such a cycle cannot be written with each nest whole, shared or not.
+- **One result.** The levels exist for exactly the kernels that can be written with each nest whole, shared or not, and
+  then there is one choice of them (`levels_by_depth`). A cycle of loads through one that forbids sharing allows none.
 - **An equivalence.** The level goes into the key beside the loop. So sharing has one result, in whichever order the
   nests are given (`levels_shared`).
-- **Legal.** Each load is behind its store (`levels_legal`), and nothing between two nests of one level forbids sharing
-  (`levels_between`).
+- **Legal.** Each load is behind its store (`levels_legal`). Nothing between two nests of one level forbids sharing,
+  since no load lowers a level and one that forbids sharing raises it.
 - **Inner loops.** The rule goes from the outermost loop inwards. At each depth it reads only the nests that already
   share the loops outside, and only the loads in one trip of those loops. All depths together have one result
   (`levels_by_depth`).
@@ -734,19 +713,8 @@ A load between two nests with different loops forbids sharing too. Otherwise two
 that has to stand between them. The rule reads loads and nothing else: a stored cell that is read as a cell gives one,
 and a cell that is read as its value gives none.
 
-**A level is a set** (`LevelSets`). Two statements on one level have no order, so the form gives them none. It is the
-levels of each body in order, and each level is a set of stores and loops. This takes the place of an order for the
-statements.
-
-- **One form.** Two texts that share every loop have equal forms exactly when they are one up to the order of their
-  statements (`listed_once`). Equal is equal here, and not "up to an order".
-- **One table.** Run the levels in order, and a level in any order, also with the trips of two loops mixed. Every such
-  run gives one table (`any_order`). The levels of `ShareLevels` put every load behind its store (`loads_behind`).
-- **What keeps an order.** The levels, by the loads. The loops around a store, by the axes. The trips of a loop. The
-  operands of an operation that does not commute, as in a quotient.
-- **What is a list today and need not be.** The nests of the reader with shared loops stand by level and then in the
-  order of the form with names. The names there are a list too, and so are the operands of a sum, in an order that reads
-  the numbers of the buffers.
+**Statements on one level have no order that matters.** None loads what another stores in the same trip. The order in
+which they are written is that of their fingerprints, see "The order of a set".
 
 **The operands of a sum, a product or a maximum are a collection with counts.** This paragraph has examples and no
 proof. A sum is a map from a term to its multiple, a product one from a factor to how often it is taken, and a maximum
@@ -2425,14 +2393,13 @@ loops, no theorem takes the question apart. The values of one loop are listed up
 are whole-number sums: a quotient, as from the guard `2 * j <= i`, is no such end. It keeps the order of the loops that
 the trips are given in, so it does not find a triangle in another direction.
 
-**In sharing.** `merge_one_result` has no nest that reads what another stores. Such a read can forbid a sharing or force
-one, and then the largest sharing need not be the only one. The level rule picks one that is legal, and not always the
-largest: a nest that could share only with a later one stays early, and shares with none. It takes the order of the
-loops in a nest as given. The order of the axes reads no load of a stored cell, so a load that forbids sharing can make
-it share less than another order would. In `S[i, j] = X[i, j]`, `T[i, j] = S[3 - i, j]` the loop `i` stands outside and
-forbids, and with `j` outside the two would share it. What ties two coordinates is given there; `AxisTies` derives it
-from the table. That every nest can be written in the order is given: a range that reads another loop may have to be
-turned.
+**In sharing.** A load of a stored cell can forbid a sharing or force one, and then the largest sharing need not be the
+only one. The level rule picks one that is legal, and not always the largest: a nest that could share only with a later
+one stays early, and shares with none. It takes the order of the loops in a nest as given. The order of the axes reads
+no load of a stored cell, so a load that forbids sharing can make it share less than another order would. In `S[i, j] =
+X[i, j]`, `T[i, j] = S[3 - i, j]` the loop `i` stands outside and forbids, and with `j` outside the two would share it.
+What ties two coordinates is given there; `AxisTies` derives it from the table. That every nest can be written in the
+order is given: a range that reads another loop may have to be turned.
 
 The tree of `Fewest` has the fewest loops by the level rule, which itself can share less than is legal. That of
 `FewestOverAll` has the fewest of all. How often the two differ on real kernels is not counted here. How long the exact
@@ -2450,9 +2417,9 @@ Two nests that store into one buffer are one statement in the table. A load of a
 `X[0]`, the coordinate of `X[q]` ties nothing, since the cell at `q = 0` is loaded at every trip. "Decisions" has a
 count of the real kernels that are forced, taken outside Lean.
 
-**In the order of statements and in names.** That a form has a run is not proved, nor that a text, run one statement
-after another, is one. No reader gives a `LevelSets` yet. How long the search for the least writing takes is not
-bounded. It tries every order of the buffers that the labels leave tied: 720 for the hexagon, of which 12 keep the form.
+**In the order of statements and in names.** That the statements of one level give one table in any order has no proof
+here. How long the search for the least writing takes is not bounded. It tries every order of the buffers that the
+labels leave tied: 720 for the hexagon, of which 12 keep the form.
 
 ## What a person reviews
 
@@ -2479,14 +2446,13 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Flat` | A flat index and its parts | `Parts` |
 | `Difference` | Comparisons of two loops and a number, and nests of them | `Tightest` |
 | `Work` | Repeated work | `OneToOne` |
-| `Share` | Bodies that share loops | `Merge` |
+| `Share` | Bodies that share every loop | `Merge` |
 | `ShareLevels` | Which nests share a loop | The same file |
 | `Axes` | The order of the loops of a kernel, and the common cut of an axis | The same file |
 | `Fewest` | The loop tree with the fewest loops, and the order of the axes as a case of it | The same file |
 | `FewestOverAll` | The same over every legal order of the nests | The same file |
 | `AxisTies` | Which coordinates are tied, read off the table | The same file |
 | `Forced` | Where the loop tree is forced, and what is left to decide | The same file |
-| `LevelSets` | A form whose levels are sets, and its runs | The same file |
 | `LeastWriting` | A key that no renaming of buffers moves | The same file |
 | `Core/Nested` | A kernel as nests of loops | `Core/NestedFinds` |
 | `Core/Clamp` | A clamp of sums, read off its values | `Core/Clamp` |
