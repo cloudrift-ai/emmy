@@ -183,8 +183,9 @@ def move (moved : List (Buffer × List ℤ)) (way : ℤ) (U : Cells) : Cells :=
 
 /-! ### The description and its reader -/
 
-/-- Nests that may load what they store. `moved` says which cell of its buffer the cell 0 of each state is, and `seeds` which
-cells the kernel does not store: seeds, and values that only the steps read. -/
+/-- Nests that may load what they store. `moved` says which cell of its buffer the cell 0 of each state is, and `seeds` what
+the kernel does not store: the seeds, and values that only the steps read. A seed at a place below 0 has no cell in its buffer:
+the first step reads it where the others read the cell before. -/
 structure Folded where
   moved : List (Buffer × List ℤ)
   seeds : List Cell

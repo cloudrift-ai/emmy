@@ -293,12 +293,14 @@ checked, and where it is wrong the form is the one without states (`folded_keeps
   sum, a product or a maximum are operands of a longer one. So `sum j in 0..i+1` over rows is a running sum. This moves
   forms without a state too: an output that another output holds is loaded from there. Only what a cell holds is looked
   for as a part. No multiple is spread for it, and nothing is put back.
-- **The seed** is a cell of the same buffer, one before the first step. In a buffer that the reader makes it is cell 0,
-  and step `t` is cell `t + 1`: `N[t + 1] = f(N[t], x[t])`. A kernel that stores its seed ahead of the states reads the
-  same way, in its own cells. One that stores step `t` in `O[t]` has no cell for the seed. There the seed is written
-  `O[-1]`, and the form lists it as no cell of the kernel. Nothing else has an index below 0. The later cells show the
-  step, and the first ones join where it is right there. The seed is 0, 1 or a term in the first value. Steps are
-  counted from 0, and the form says at which cell of its buffer the first one is.
+- **The seed** is what the first step reads. In a buffer that the reader makes it is cell 0, and step `t` is cell
+  `t + 1`: `N[t + 1] = f(N[t], x[t])`. A kernel that stores its seed ahead of the states reads the same way, in its own
+  cells. One that stores step `t` in `O[t]` has no cell for the seed, and the step is `O[t] = f(O[1 before t], x[t])`.
+  That is the cell before, or the seed where there is none. The seed itself is written `O[seed 0]`. In the description
+  it has the place -1, where no kernel has a cell. A state that runs down has its seed one past its last cell, and that
+  is written as a cell. The later cells show the step, and the first ones join where it is right there. The seed is 0,
+  1 or a term in the first value. Steps are counted from 0, and the form says at which cell of its buffer the first one
+  is.
 - **A state that no buffer stores** gets one. Values inside one another, each with the same around the next, are a
   chain. It starts at the smallest value and takes the shortest step that repeats. So a step of two stages,
   `exp(y * sin(x + s))`, is cut after `exp`, where the seed is `s` itself. Cut after `sin`, the first step would be
@@ -360,9 +362,9 @@ Three rules were ruled out:
 
 ## Decisions
 
-What the form is, where more than one answer would be consistent. The first six are the owner's, in their words where
-they are quoted. The last two were picked under the owner's instruction "Pick simplest decisions that lead to the most
-of the cleanup", and the owner may overrule them.
+What the form is, where more than one answer would be consistent. The first seven are the owner's, in their words where
+they are quoted. The last three were picked under the owner's instruction, and the owner may overrule them: "Pick
+simplest decisions that lead to the most of the cleanup", and for the last one "Pick your decision".
 
 - **Digits come first.** "Keep the rule; quotients and remainders of a box come from the box lemma." A quotient and a
   remainder that are the digits of a box are read as the coordinates of that box, before any other form is looked for.
@@ -384,8 +386,12 @@ of the cleanup", and the owner may overrule them.
   sum is a sum of its own for each cell, unless a reader finds the step again, as that of states does.
 - **Named sizes: guess at large sizes, check at every size** *(under the instruction)*. No least size is part of a form.
   The cost: a shape that is one description only from some size on has only the long form.
+- **A seed without a cell is written as the seed** *(under the instruction)*. This is about a kernel that stores step
+  `t` in `O[t]`. The step reads the cell before, or the seed where there is none. All steps stay alike and `O` stays
+  the name of its value. Two other forms were possible. A buffer of its own for the state would need a copy into `O`,
+  so `O` would not be the name of its value. With the first step apart, the step would be written twice.
 
-[`THEORY.md`](NormalForm/Core/THEORY.md) says more on the last two.
+[`THEORY.md`](NormalForm/Core/THEORY.md) says more on the two before the last.
 
 ## An integer read from loops
 

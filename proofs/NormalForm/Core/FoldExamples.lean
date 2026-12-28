@@ -6,7 +6,7 @@ import NormalForm.Core.ShareExamples
 
 A cell is written with the place that it has in its buffer, and every loop that starts below 0 is counted from 0. A buffer that
 no kernel stores is `N` with its number. Its cell 0 is the seed. A kernel that stores step `i` in `O[i]` has no cell for the
-seed. There the seed is `O[-1]`, and the form lists it as no cell of the kernel.
+seed. There the seed is written `O[seed 0]`, and `O[1 before i]` is the cell before `O[i]`, or the seed where there is none.
 -/
 
 namespace NormalForm.Core.Examples
@@ -18,7 +18,7 @@ def states (K : Kernel) : Option (List String) := do
   match ← (folded [plain, boxed]).read (NormalForm.table K) with
   | .inr _ => none
   | .inl D =>
-    let lines (nests : List Stored) := showLines nests (showCell ["A", "B", "O"] 99 D.moved) 0
+    let lines (nests : List Stored) := showLines nests (showCell ["A", "B", "O"] 99 D.moved D.seeds) 0
     some <| match D.form with
       | .inl J => lines J.all J.body
       | .inr F => (F.names ++ F.cells).flatMap fun N => lines [N] (Joined.insert 0 (N.whole.2.1.keys.map (·, 0)) .done)
@@ -45,16 +45,17 @@ def withSeed (step : Expr Name → Expr Name → Expr Name) := steps (fun _ => s
 
 -- The buffer has a cell for the seed.
 #guard states (withSeed expStep) = some ["for i in 0..1:", "  O[i] = B[0]", "for i in 0..4:", "  O[1+i] = exp((A[i] + O[i]))"]
--- It has none, so the seed is one cell before the first step.
-#guard states (each fun _ => expStep) = some ["for i in 0..1:", "  O[-1+i] = B[0]", "for i in 0..4:", "  O[i] = exp((A[i] + O[-1+i]))"]
+-- It has none, and the first step loads the seed.
+#guard states (each fun _ => expStep) = some ["for i in 0..1:", "  O[seed i] = B[0]",
+  "for i in 0..4:", "  O[i] = exp((A[i] + O[1 before i]))"]
 -- A running sum: the earlier cell is a part of the sum.
-#guard states running = some ["for i in 0..1:", "  O[-1+i] = 0", "for i in 0..3:", "  O[i] = (O[-1+i] + A[i] * B[i])"]
+#guard states running = some ["for i in 0..1:", "  O[seed i] = 0", "for i in 0..3:", "  O[i] = (O[1 before i] + A[i] * B[i])"]
 -- A step with a gate.
 #guard states (each fun _ s x => x * s + x) =
-  some ["for i in 0..1:", "  O[-1+i] = B[0]", "for i in 0..4:", "  O[i] = (A[i] + A[i] * O[-1+i])"]
+  some ["for i in 0..1:", "  O[seed i] = B[0]", "for i in 0..4:", "  O[i] = (A[i] + A[i] * O[1 before i])"]
 -- A value that the step reads twice is computed once in each trip.
-#guard states (each fun _ s x => expStep s x * expStep s x + expStep s x) = some ["for i in 0..1:", "  O[-1+i] = B[0]",
-  "for i in 0..4:", "  N3[i] = exp((A[i] + O[-1+i]))", "  O[i] = (N3[i] + N3[i]^2)"]
+#guard states (each fun _ s x => expStep s x * expStep s x + expStep s x) = some ["for i in 0..1:", "  O[seed i] = B[0]",
+  "for i in 0..4:", "  N3[i] = exp((A[i] + O[1 before i]))", "  O[i] = (N3[i] + N3[i]^2)"]
 -- A step that is another one from trip 2 on: two loops over one buffer.
 #guard states (each fun t s x => if t < 2 then expStep s x else .call .sin (s * x)) = some [
   "for i in 0..1:", "  O[i] = exp((A[0] + B[0]))", "for i in 0..1:", "  O[1+i] = exp((A[1] + O[0]))",
