@@ -112,6 +112,9 @@ pub(super) fn written_out(body: &Body) -> Result<Body> {
     simplify_body(&expand_calls(body)?)
 }
 
+/// A store with the loops around it and the statements ahead of it at each level.
+type Store = (Write, Vec<Loop>, Vec<Arc<Statement>>);
+
 /// The value `body` stores to `output`, as a subroutine of the cell, and the cell it is stored at. `None` where
 /// `body` does not store `output` once under plain loops, one loop for each coordinate of the cell: an index that
 /// is no loop and no number, a loop the index does not name, and a store under a test are not read here.
@@ -125,7 +128,7 @@ pub(super) fn stored_subroutine(
         output: Name,
         around: &mut Vec<Loop>,
         ahead: &mut Vec<Arc<Statement>>,
-        found: &mut Vec<(Write, Vec<Loop>, Vec<Arc<Statement>>)>,
+        found: &mut Vec<Store>,
         plain: &mut bool,
     ) {
         let held = ahead.len();
