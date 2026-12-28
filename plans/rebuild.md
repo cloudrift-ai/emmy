@@ -146,6 +146,7 @@ That is a decided case against a proved law, and a question, not something this 
 | As first built | 270 | 0 | 2 | 38 |
 | A load of a stored cell reads by value | 277 | 0 | 2 | 31 |
 | A type is a rounding | 280 | 0 | 2 | 28 |
+| A minimum, a product rounded once, names by value, whole numbers computed | 285 | 0 | 2 | 23 |
 
 - **By value:** a pass gives a load that stands ahead of its store what the pass before stored, until a pass stores
   what the one before did. Seven of the nine cases with a load ahead of its store are read; one has a cell that
@@ -154,11 +155,21 @@ That is a decided case against a proved law, and a question, not something this 
   nothing, a narrowing of a float is a rounding, an operation at f16 or bf16 is the exact one and then a rounding,
   and a sum at one such type is one collection rounded once. Still refused: an operation at a narrow whole type, a
   float cut to a whole number, a whole number made a float.
+- **A minimum** is the maximum of its operands negated, negated, with the maximum's table. **A product** at a type
+  that rounds is one collection rounded once, like a sum, and a negation rounds nothing.
+- **A name** that one statement of a body binds is read by value: a statement that reads it runs behind the one that
+  binds it. A name bound twice is read where it stands, and a read ahead of both bindings reads the first, as the
+  case `read_given_ahead_of_two_bindings` decided. A name that holds a value where the body starts, a running sum,
+  is read where it stands.
+- **A whole number is computed:** a loaded one is a number that its buffer and cell decide, in the range of its type,
+  and every whole-number operation is done on numbers in the width of its type. A store, a range or a call at a
+  place that reads such a number is still refused: a store at a loaded index is outside the theory.
+- **Not built of the six:** what a maximum starts from, since `-1e30` is in the compiler's operation table and in
+  the form cases; and a named size, which waits for the run on a few trips.
 - **Identity cases:** 27 of 35 groups read, none against the file, with the case on two folds reversed.
 
-What is left of the refusals: a test on loaded values 5, a minimum 2, a cell stored twice 2, a window 2, a run past
-its limit 2, u8 1, i32 to bf16 1, an infinity 1, a cell that depends on itself 1, and 14 a named size or a name read
-ahead of the statement that defines it.
+What is left of the refusals: a test on loaded values 5, a cell stored twice 2, a window 2, a run past its limit 2,
+a number bf16 does not hold 1, an infinity 1, a cell that depends on itself 1, and 9 a name read and defined nowhere.
 
 Each is a question with the proofs session: what a load of a stored buffer reads, a test on loaded values, types and
 rounding, infinities, a named size, a minimum, a function on a literal, integer laws on loaded integers, and the
@@ -210,9 +221,12 @@ store's term is found and nothing depends on itself). Two have a cell that depen
 `sum_beside_one_that_reads_the_state` (at step 0 each cell of the state reads the whole first row, itself included)
 and `read_in_a_loop_that_stores_its_buffer`, which also stores one cell on every trip.
 
-## Relayed after his confirmation, and waiting for his word here
+## Decided by the owner later the same day
 
-From the proofs session, 2026-12-27, each as his words to it. None is built to.
+Relayed by the proofs session as his words to it, and confirmed by him here: "All, body hash. Confirm all six; the
+key is the body's exact hash, fingerprint only for lookup". The six: a minimum through a maximum, the start of a
+maximum, a named size, whole numbers, a name read ahead of its definition, a product at a type that rounds. So a
+kernel's key is the exact hash of its body, and a fingerprint is taken only to look a kernel up.
 
 - **A minimum: "Yes"** to "Do you take the minimum as the maximum through a minus?" So `min(x, y) = -max(-x, -y)`,
   no operation of its own. Open on the written side: one value then has two writings.
@@ -257,9 +271,8 @@ Done: the deletion merged; the run on hash values with its key; loads by value; 
 case on two folds reversed.
 
 1. **The exact key of a body:** its text with every name replaced by the order of first use, no size hint, and each
-   buffer's type by role. It is what `canonicalize_identity` and a kernel's name come back on. Open before it is
-   built: his words are "Key with an exact hash of the stored body", the fingerprint with that hash, and the plan
-   session would keep the body's hash alone and take a fingerprint only for a lookup.
+   buffer's type by role. It is what `canonicalize_identity` and a kernel's name come back on. Decided: the key is
+   this hash alone.
 2. **The clustered identity out,** in one change: the `structural` argument is read in 561 places of 169 files.
 3. **The loops of a sum,** counted beside the old code (`~/emmy-old` on the VM), then the run on the first two and
    the last two trips of each loop, the range hashed as written and a size told by where it stands.

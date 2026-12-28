@@ -382,6 +382,99 @@ mod tests {
         assert_ne!(folded("f16"), folded("f32"));
     }
 
+    /// A minimum is the maximum through a minus, and a product at a type that rounds is one collection.
+    #[test]
+    fn a_minimum_is_a_maximum_and_a_product_is_rounded_once() {
+        let scalar = |value: &str| {
+            of(&format!(
+                "x = load X[0]\ny = load Y[0]\nz = load Z[0]\n{value}\nO[0] = v\n"
+            ))
+            .unwrap()
+        };
+        let least = scalar("v = minimum(x, y)");
+        assert_eq!(scalar("v = minimum(y, x)"), least);
+        assert_eq!(scalar("a = -x\nb = -y\nm = maximum(a, b)\nv = -m"), least);
+        assert_ne!(scalar("v = maximum(x, y)"), least);
+        let fold = |op: &str| {
+            let text = format!(
+                "for i in 0..2:\n  for k in 0..4:\n    x = load X[i, 3 - k]\n    m <- {op}(m, x) over k\n  O[i] = m\n"
+            );
+            of(&text).unwrap()
+        };
+        let forwards = "for i in 0..2:\n  for k in 0..4:\n    x = load X[i, k]\n    m <- minimum(m, x) over k\n  O[i] = m\n";
+        assert_eq!(fold("minimum"), of(forwards).unwrap());
+        assert_ne!(fold("minimum"), fold("maximum"));
+        let halves = |value: &str| {
+            let text = format!(
+                "for i in 0..4:\n  f16 x = load X[i]\n  f16 y = load Y[i]\n  f16 z = load Z[i]\n{value}\n  O[i] = v\n"
+            );
+            of(&text).unwrap()
+        };
+        let product = halves("  f16 p = x * y\n  f16 v = p * z");
+        assert_eq!(halves("  f16 p = z * y\n  f16 v = x * p"), product);
+        assert_ne!(
+            halves("  f16 p = x * y\n  f32 q = copy(p)\n  f32 v = q * z"),
+            product
+        );
+        // A negation rounds nothing.
+        assert_eq!(
+            halves("  f16 n = -x\n  f16 v = -n"),
+            halves("  f16 v = copy(x)")
+        );
+    }
+
+    /// A name one statement binds is that value wherever it is read, and one bound twice is read where it stands.
+    #[test]
+    fn a_name_bound_once_is_its_value_wherever_it_is_read() {
+        let behind = "for i in 0..4:\n  for k in 0..3:\n    x = load X[i, k]\n    m <- maximum(m, x) over k\n  O[i] = m\n";
+        let ahead = "for i in 0..4:\n  O[i] = m\n  for k in 0..3:\n    x = load X[i, k]\n    m <- maximum(m, x) over k\n";
+        assert_eq!(of(ahead).unwrap(), of(behind).unwrap());
+        // A running sum read ahead of its update is the sum before the update.
+        let before =
+            "for i in 0..4:\n  x = load X[i]\n  p = copy(s)\n  s <- add(s, x) over i\n  O[i] = p\n";
+        let after =
+            "for i in 0..4:\n  x = load X[i]\n  s <- add(s, x) over i\n  p = copy(s)\n  O[i] = p\n";
+        assert_ne!(of(before).unwrap(), of(after).unwrap());
+        let twice =
+            "for i in 0..4:\n  x = load X[i]\n  y = exp(x)\n  O[i] = y\n  y = -y\n  P[i] = y\n";
+        let named =
+            "for i in 0..4:\n  x = load X[i]\n  y = exp(x)\n  O[i] = y\n  z = -y\n  P[i] = z\n";
+        assert_eq!(of(twice).unwrap(), of(named).unwrap());
+        // A read ahead of every binding of a name bound twice reads the first, and stays ahead of the second.
+        let first = "w = y + z\ny = load A[0]\ny = -y\nz = load B[0]\nO[0] = w\nQ[0] = y\n";
+        let spelled = "a = load A[0]\nz = load B[0]\nw = a + z\ny = -a\nO[0] = w\nQ[0] = y\n";
+        assert_eq!(of(first).unwrap(), of(spelled).unwrap());
+    }
+
+    /// A whole number is computed: a loaded one is a number in the run, and an index of it is a cell.
+    #[test]
+    fn a_whole_number_is_computed() {
+        let gather = |index: &str| {
+            let text =
+                format!("for a in 0..8:\n  i32 i = load I[a]\n  x = load X[{index}]\n  O[a] = x\n");
+            of(&text).unwrap()
+        };
+        assert_eq!(gather("i % 1, i // 1"), gather("0, i"));
+        assert_eq!(gather("0, (i // 4) // 8"), gather("0, i // 32"));
+        assert_ne!(gather("0, i // 2"), gather("0, i"));
+        // A byte sum wraps, and a test on whole numbers is computed.
+        let bytes = |value: &str| {
+            let text = format!(
+                "for a in 0..64:\n  u8 p = load P[a]\n  u8 q = load Q[a]\n{value}\n  O[a] = v\n"
+            );
+            of(&text).unwrap()
+        };
+        assert_eq!(
+            bytes("  u8 s = p + q\n  u8 v = s + q"),
+            bytes("  u8 s = q + q\n  u8 v = p + s")
+        );
+        assert_ne!(
+            bytes("  u8 v = p + q"),
+            bytes("  i32 w = copy(p)\n  i32 v = w + q")
+        );
+        assert_eq!(bytes("  v = p < q ? p : q"), bytes("  v = minimum(q, p)"));
+    }
+
     /// A state read a step back is what the step before stored.
     #[test]
     fn a_load_behind_the_store_of_its_cell_reads_what_was_stored() {

@@ -7,8 +7,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::model::{Code, Model, Operands, Value, started};
-use crate::body::{Body, Seed, Subroutine};
+use super::model::{Code, Model, Operands, Value, mix, started};
+use crate::body::{Body, Seed, Subroutine, free_names, ordered_sibling_defs};
 use crate::dtype::{DType, promote};
 use crate::elementwise::{ElementwiseOp, Operation};
 use crate::expr::{CastTarget, Expr, Expression, LitType, Num, apply_binop};
@@ -50,9 +50,11 @@ struct Typed {
     ty: Ty,
     /// The narrowest type known to hold the value.
     held: Option<DType>,
-    /// The sum this value is the rounding of, where it is a sum at its type: a sum at one type is one collection,
-    /// rounded once.
-    sum: Option<Value>,
+    /// The sum or the product this value is the rounding of, where it is one at its type: a sum at one type is
+    /// one collection in any order, rounded once, and so is a product.
+    collected: Option<(Collection, Value)>,
+    /// Whether it reads a whole number that was loaded: a number of this run, and no number of the kernel.
+    drawn: bool,
 }
 
 impl Typed {
@@ -65,7 +67,8 @@ impl Typed {
             value,
             ty,
             held,
-            sum: None,
+            collected: None,
+            drawn: false,
         }
     }
 
@@ -73,13 +76,20 @@ impl Typed {
         Typed::of(Value::whole(value), Ty::Whole)
     }
 
-    /// What it adds to a sum at `ty`: the sum it rounds where it is one at that type, else itself.
-    fn part(&self, ty: Ty) -> Value {
-        match self.sum {
-            Some(sum) if self.ty == ty => sum,
+    /// What it gives a collection of `kind` at `ty`: the collection it rounds where it is one of that kind at that
+    /// type, else itself.
+    fn part(&self, ty: Ty, kind: Collection) -> Value {
+        match self.collected {
+            Some((held, exact)) if self.ty == ty && held == kind => exact,
             _ => self.value,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Collection {
+    Sum,
+    Product,
 }
 
 /// Whether a value at `dtype` is a rounding of the number: a float narrower than 32 bits.
@@ -90,16 +100,19 @@ fn rounds(dtype: DType) -> bool {
     )
 }
 
-/// What a name holds: a value, or a maximum that is still taking operands.
+/// What a name holds: a value, or a maximum or a minimum that is still taking operands. A minimum is the maximum
+/// of its operands negated, negated: it holds them negated.
 #[derive(Clone)]
 enum Slot {
     Value(Typed),
     Maximum(Operands, Ty),
+    Minimum(Operands, Ty),
 }
 
 type Env = HashMap<Name, Slot>;
 type Types = Arc<HashMap<Name, DType>>;
 type Cell = (Name, Vec<i64>);
+type Waits = Arc<Vec<(usize, usize, Name)>>;
 
 /// The names a body binds for itself, each with what it held around the body: a name defined inside a loop or a
 /// branch is not seen outside it, and each trip binds it anew. A reduction is seen: it crosses with its value.
@@ -180,6 +193,9 @@ pub(crate) struct Run<'a> {
     ahead: HashSet<Cell>,
     called: HashMap<(usize, usize, Vec<i64>), Typed>,
     types: HashMap<usize, Types>,
+    /// For each body, by its place in memory, the statements that have to run in another order than written for a
+    /// name read ahead of its binding: the one that runs first, the one that runs behind it, and the name.
+    waits: HashMap<usize, Waits>,
     /// How many statements the run may still take.
     left: u64,
 }
@@ -203,6 +219,7 @@ impl<'a> Run<'a> {
             ahead: HashSet::new(),
             called: HashMap::new(),
             types: HashMap::new(),
+            waits: HashMap::new(),
             left: limit,
         };
         let types = Arc::new(value_types(body));
@@ -236,15 +253,19 @@ impl<'a> Run<'a> {
         match env.get(name) {
             Some(Slot::Value(typed)) => Ok(*typed),
             Some(Slot::Maximum(operands, ty)) => Ok(Typed::of(self.model.packed(operands), *ty)),
+            Some(Slot::Minimum(operands, ty)) => {
+                Ok(Typed::of(self.model.packed(operands).negated(), *ty))
+            }
             None => outside(format!("a named size, or a name with no value: {name}")),
         }
     }
 
     /// The whole number `e` is.
     fn place(&mut self, e: &Expression, env: &Env, what: &str) -> Result<i64> {
-        match self.eval(e, env, None)?.value.as_whole() {
-            Some(at) => Ok(at),
-            None => outside(what),
+        let at = self.eval(e, env, None)?;
+        match at.value.as_whole() {
+            Some(place) if !at.drawn => Ok(place),
+            _ => outside(what),
         }
     }
 
@@ -258,6 +279,12 @@ impl<'a> Run<'a> {
     /// `typed` as a value of `to`: a rounding to `to`, which does nothing where `to` holds every value of the
     /// narrowest type known to hold it.
     fn converted(&self, typed: Typed, to: DType) -> Result<Typed> {
+        let mut out = self.rounded_to(typed, to)?;
+        out.drawn = typed.drawn;
+        Ok(out)
+    }
+
+    fn rounded_to(&self, typed: Typed, to: DType) -> Result<Typed> {
         if typed.value.is_literal() {
             return match to.holds(typed.value.number) {
                 true => Ok(Typed::of(typed.value, Ty::Of(to))),
@@ -275,7 +302,8 @@ impl<'a> Run<'a> {
                 value: typed.value,
                 ty: Ty::Of(to),
                 held: Some(held),
-                sum: typed.sum.filter(|_| from == to),
+                collected: typed.collected.filter(|_| from == to),
+                drawn: false,
             });
         }
         match !from.is_whole() && rounds(to) {
@@ -300,7 +328,9 @@ impl<'a> Run<'a> {
             Expr::Ternary(test, yes, no) => {
                 let test = self.eval(test, env, None)?;
                 let taken = if self.truth(&test)? { yes } else { no };
-                self.eval(taken, env, top)
+                let mut out = self.eval(taken, env, top)?;
+                out.drawn |= test.drawn;
+                Ok(out)
             }
             Expr::Cast(target, inner) => {
                 let inner = self.eval(inner, env, None)?;
@@ -333,12 +363,28 @@ impl<'a> Run<'a> {
         if known == Some(O::Where) && operands.len() == 3 {
             let test = self.eval(&operands[0], env, None)?;
             let taken = if self.truth(&test)? { 1 } else { 2 };
-            return self.eval(&operands[taken], env, top);
+            let mut out = self.eval(&operands[taken], env, top)?;
+            out.drawn |= test.drawn;
+            return Ok(out);
         }
         let mut given = Vec::with_capacity(operands.len());
         for operand in operands {
             given.push(self.eval(operand, env, None)?);
         }
+        let mut out = self.operated(op, known, &given, top)?;
+        out.drawn |= given.iter().any(|operand| operand.drawn);
+        Ok(out)
+    }
+
+    /// The operation `op` on the values `given`.
+    fn operated(
+        &mut self,
+        op: &ElementwiseOp,
+        known: Option<Operation>,
+        given: &[Typed],
+        top: Option<DType>,
+    ) -> Result<Typed> {
+        use Operation as O;
         if op.copies() && given.len() == 1 {
             return Ok(given[0]);
         }
@@ -346,9 +392,18 @@ impl<'a> Run<'a> {
         let whole = given.iter().all(|operand| operand.ty.is_whole());
         // Whole numbers alone compute as an index does.
         if let (true, true, Some(op)) = (literal, whole, known)
-            && let Some(out) = whole_numbers(op, &given)?
+            && let Some(out) = whole_numbers(op, given)?
         {
-            return Ok(out);
+            // In the width of its type, so a byte sum wraps.
+            let held: Vec<DType> = given.iter().filter_map(|operand| operand.held).collect();
+            return Ok(match (out.ty, out.value.as_whole()) {
+                (Ty::Whole, Some(number)) if !held.is_empty() => {
+                    // The whole type its operands have in common: a quotient of whole numbers is one too.
+                    let dtype = promote(Some(O::Add), &held);
+                    Typed::of(Value::whole(dtype.wrapped(number)), Ty::Of(dtype))
+                }
+                _ => out,
+            });
         }
         let value = |at: usize| given[at].value;
         let model = &mut self.model;
@@ -366,10 +421,12 @@ impl<'a> Run<'a> {
             Some(O::Maximum) => {
                 (given.iter().skip(1)).fold(value(0), |most, other| model.join(&most, &other.value))
             }
-            Some(O::Minimum) if literal => *(given.iter().map(|operand| &operand.value))
-                .min_by(|one, other| one.number.total_cmp(&other.number))
-                .expect("an operand"),
-            Some(O::Minimum) => return outside("a minimum"),
+            // A minimum is the maximum through a minus.
+            Some(O::Minimum) => (given.iter().skip(1))
+                .fold(value(0).negated(), |most, other| {
+                    model.join(&most, &other.value.negated())
+                })
+                .negated(),
             Some(O::Divide | O::TrueDivide) if given.len() == 2 && !whole => {
                 match model.over(&value(0), &value(1)) {
                     Some(quotient) => quotient,
@@ -394,7 +451,7 @@ impl<'a> Run<'a> {
                         .truthy();
                 return Ok(Typed::of(Value::whole(holds.into()), Ty::Of(DType::Bool)));
             }
-            _ => match (known, given.as_slice()) {
+            _ => match (known, given) {
                 (Some(op), [one]) if let Some(value) = literal_value(model, op, one) => value,
                 _ => {
                     let values: Vec<Value> = given.iter().map(|operand| operand.value).collect();
@@ -431,29 +488,62 @@ impl<'a> Run<'a> {
             dtype = top.expect("a stated type");
         }
         let ty = Ty::Of(dtype);
-        // An operation that picks one of its operands rounds nothing, and neither does one at a type that holds
-        // what the laws compute with.
-        if out.is_literal() || exact(dtype) || known.is_some_and(|op| op.info().selecting) {
+        // An operation that picks one of its operands or turns its sign rounds nothing, and neither does one at a
+        // type that holds what the laws compute with.
+        let exact_here = matches!(
+            known,
+            Some(O::Maximum | O::Minimum | O::Negative | O::Abs | O::Absolute | O::Fabs)
+        ) || known.is_some_and(|op| op.info().selecting);
+        if out.is_literal() || exact(dtype) {
+            return Ok(Typed::of(out, ty));
+        }
+        if known == Some(O::Negative) && given.len() == 1 && given[0].ty == ty {
+            // The negation of a collection is that collection negated.
+            let collected = given[0]
+                .collected
+                .map(|(kind, exact)| (kind, exact.negated()));
+            return Ok(Typed {
+                collected,
+                ..Typed::of(out, ty)
+            });
+        }
+        if exact_here {
             return Ok(Typed::of(out, ty));
         }
         if !rounds(dtype) {
             return outside(format!("an operation computed at {dtype}"));
         }
-        // The exact operation, then a rounding to its type. A sum at one type is one collection, rounded once.
-        let part = |at: usize| given[at].part(ty);
-        let sum = match known {
-            Some(O::Add | O::Sum) => {
-                Some((1..given.len()).fold(part(0), |sum, at| sum.plus(&part(at))))
+        // The exact operation, then a rounding to its type. A sum at one type is one collection in any order,
+        // rounded once, and so is a product.
+        let part = |at: usize, kind| given[at].part(ty, kind);
+        let collected = match known {
+            Some(O::Add | O::Sum) => Some((
+                Collection::Sum,
+                (1..given.len()).fold(part(0, Collection::Sum), |sum, at| {
+                    sum.plus(&part(at, Collection::Sum))
+                }),
+            )),
+            Some(O::Subtract | O::Sub) if given.len() == 2 => Some((
+                Collection::Sum,
+                part(0, Collection::Sum).minus(&part(1, Collection::Sum)),
+            )),
+            Some(O::Multiply | O::Prod) => Some((
+                Collection::Product,
+                (1..given.len()).fold(part(0, Collection::Product), |product, at| {
+                    self.model.times(&product, &part(at, Collection::Product))
+                }),
+            )),
+            Some(O::Square) if given.len() == 1 => {
+                let factor = part(0, Collection::Product);
+                Some((Collection::Product, self.model.times(&factor, &factor)))
             }
-            Some(O::Subtract | O::Sub) if given.len() == 2 => Some(part(0).minus(&part(1))),
-            Some(O::Negative) if given.len() == 1 => Some(part(0).negated()),
             _ => None,
         };
-        Ok(self.rounded(sum.unwrap_or(out), dtype, sum))
+        Ok(self.rounded(collected.map_or(out, |(_, exact)| exact), dtype, collected))
     }
 
-    /// `exact` rounded to `dtype`, where `sum` is the sum it is, if it is one.
-    fn rounded(&self, exact: Value, dtype: DType, sum: Option<Value>) -> Typed {
+    /// `exact` rounded to `dtype`, where `collected` says the sum or the product it is, if it is one.
+    fn rounded(&self, exact: Value, dtype: DType, collected: Option<(Collection, Value)>) -> Typed {
         if exact.is_literal() {
             return Typed::of(exact, Ty::Of(dtype));
         }
@@ -462,7 +552,8 @@ impl<'a> Run<'a> {
             value: self.model.applied(code, &[exact]),
             ty: Ty::Of(dtype),
             held: Some(dtype),
-            sum,
+            collected,
+            drawn: false,
         }
     }
 
@@ -473,14 +564,71 @@ impl<'a> Run<'a> {
         types: &Types,
         walk: Option<&Arc<Subroutine>>,
     ) -> Result<()> {
-        for stmt in body.stmts() {
+        let order = self.order(body, env)?;
+        for at in 0..body.stmts().len() {
             if self.left == 0 {
                 return outside("a run longer than its limit of statements");
             }
             self.left -= 1;
-            self.statement(stmt, env, types, walk)?;
+            let at = order.as_ref().map_or(at, |order| order[at]);
+            self.statement(&body.stmts()[at], env, types, walk)?;
         }
         Ok(())
+    }
+
+    /// The order to run the statements of `body` in, where it is not the one written. A name that one statement of
+    /// a body binds is that value wherever it is read, so a statement that reads it runs behind the one that binds
+    /// it. A name bound more than once, or one that holds a value where the body starts, is read where it stands.
+    fn order(&mut self, body: &Body, env: &Env) -> Result<Option<Vec<usize>>> {
+        let stmts = body.stmts();
+        let waits = (self.waits.entry(stmts.as_ptr() as usize))
+            .or_insert_with(|| {
+                let mut binders: HashMap<Name, Vec<usize>> = HashMap::new();
+                for (at, stmt) in stmts.iter().enumerate() {
+                    for name in ordered_sibling_defs(stmt) {
+                        binders.entry(name).or_default().push(at);
+                    }
+                }
+                let mut out = Vec::new();
+                for (at, stmt) in stmts.iter().enumerate() {
+                    for name in free_names(stmt) {
+                        match binders.get(&name).map(Vec::as_slice) {
+                            // Bound once: the reader runs behind the binding.
+                            Some([binder]) if *binder > at => out.push((*binder, at, name)),
+                            // Bound again: a reader ahead of every binding reads the first, and stays ahead of
+                            // the second.
+                            Some([first, second, ..]) if *first > at => {
+                                out.push((*first, at, name));
+                                out.push((at, *second, name));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Arc::new(out)
+            })
+            .clone();
+        let live: Vec<(usize, usize)> = (waits.iter())
+            .filter(|(_, _, name)| !env.contains_key(name))
+            .map(|(first, behind, _)| (*first, *behind))
+            .collect();
+        if live.is_empty() {
+            return Ok(None);
+        }
+        // The first statement, in the order written, that waits on none still to run.
+        let mut ran = vec![false; stmts.len()];
+        let mut order = Vec::with_capacity(stmts.len());
+        while order.len() < stmts.len() {
+            let next = (0..stmts.len()).find(|at| {
+                !ran[*at] && (live.iter()).all(|(first, behind)| behind != at || ran[*first])
+            });
+            let Some(next) = next else {
+                return outside("names that wait on each other");
+            };
+            ran[next] = true;
+            order.push(next);
+        }
+        Ok(Some(order))
     }
 
     fn statement(
@@ -518,7 +666,9 @@ impl<'a> Run<'a> {
                 for branch in select.branches.iter() {
                     let test = self.eval(&branch.select, env, None)?;
                     if self.truth(&test)? {
-                        taken = Some(self.read(env, &branch.value)?);
+                        let mut value = self.read(env, &branch.value)?;
+                        value.drawn |= test.drawn;
+                        taken = Some(value);
                         break;
                     }
                 }
@@ -608,6 +758,7 @@ impl<'a> Run<'a> {
                     .map_or(Ty::Float, |dtype| Ty::Of(*dtype));
                 let slot = match accum.op.known() {
                     Some(Operation::Maximum) => Slot::Maximum(started(start), ty),
+                    Some(Operation::Minimum) => Slot::Minimum(started(-start), ty),
                     _ => Slot::Value(Typed::of(Value::literal(start), ty)),
                 };
                 env.insert(accum.name, slot);
@@ -643,6 +794,23 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
+    /// What the cell `place` of the buffer under `seed` holds when the kernel starts. A whole number is computed
+    /// in a run, so a loaded one is a number the buffer and the cell decide, in the range of its type.
+    fn came_in(&self, seed: u64, place: &[i64], dtype: DType) -> Value {
+        if !dtype.is_whole() {
+            return self.model.load(seed, place);
+        }
+        let words: Vec<u64> = std::iter::once(seed)
+            .chain(place.iter().map(|at| *at as u64))
+            .collect();
+        let below = match dtype {
+            DType::Bool => 2,
+            DType::U8 => 256,
+            _ => 32768,
+        };
+        Value::whole((mix(102, &words) % below) as i64)
+    }
+
     fn load(&mut self, load: &Load, env: &mut Env, types: &Types) -> Result<()> {
         let seed = (self.seed)(load.input);
         let mut index = Vec::with_capacity(load.index.len());
@@ -651,6 +819,10 @@ impl<'a> Run<'a> {
         }
         let place: Option<Vec<i64>> = index.iter().map(Value::as_whole).collect();
         for (nth, name) in load.names.iter().enumerate() {
+            let dtype = load
+                .dtype
+                .or(types.get(name).copied())
+                .unwrap_or(DType::F32);
             let value = match &place {
                 Some(place) => {
                     let mut place = place.clone();
@@ -660,11 +832,11 @@ impl<'a> Run<'a> {
                     let cell = (load.input, place);
                     match (self.stores.contains(&load.input), self.stored.get(&cell)) {
                         (_, Some(stored)) => *stored,
-                        (false, None) => self.model.load(seed, &cell.1),
+                        (false, None) => self.came_in(seed, &cell.1, dtype),
                         (true, None) => {
                             let value = match self.before.get(&cell) {
                                 Some(stored) => *stored,
-                                None => self.model.load(seed, &cell.1),
+                                None => self.came_in(seed, &cell.1, dtype),
                             };
                             self.ahead.insert(cell);
                             value
@@ -674,6 +846,9 @@ impl<'a> Run<'a> {
                 None if self.stores.contains(&load.input) => {
                     return outside("a load at a loaded index of a buffer the kernel stores");
                 }
+                None if dtype.is_whole() => {
+                    return outside("a whole number loaded at an index that is no whole number");
+                }
                 // A cell that a loaded value picks is told by the buffer and that value.
                 None => {
                     let mut operands = index.clone();
@@ -681,11 +856,8 @@ impl<'a> Run<'a> {
                     self.model.applied(Code(seed), &operands)
                 }
             };
-            let dtype = load
-                .dtype
-                .or(types.get(name).copied())
-                .unwrap_or(DType::F32);
-            let typed = Typed::of(value, Ty::Of(dtype));
+            let mut typed = Typed::of(value, Ty::Of(dtype));
+            typed.drawn = dtype.is_whole();
             env.insert(*name, Slot::Value(typed));
         }
         Ok(())
@@ -715,45 +887,62 @@ impl<'a> Run<'a> {
         let term = self.eval(&accum.value, env, None)?;
         let from = accum.base.unwrap_or(accum.name);
         let stated = types.get(&accum.name).copied();
-        if accum.op.known() == Some(O::Maximum) {
+        // A maximum takes one more operand, and a minimum the same operand negated.
+        if let Some(least) = match accum.op.known() {
+            Some(O::Maximum) => Some(false),
+            Some(O::Minimum) => Some(true),
+            _ => None,
+        } {
+            let signed = |value: Value| if least { value.negated() } else { value };
             let (mut operands, ty) = match env.get(&from) {
-                Some(Slot::Maximum(operands, ty)) => (operands.clone(), *ty),
+                Some(Slot::Maximum(operands, ty)) if !least => (operands.clone(), *ty),
+                Some(Slot::Minimum(operands, ty)) if least => (operands.clone(), *ty),
                 _ => {
                     let held = self.read(env, &from)?;
                     let mut operands = Operands::default();
-                    self.model.joined(&mut operands, &held.value);
+                    self.model.joined(&mut operands, &signed(held.value));
                     (operands, held.ty)
                 }
             };
-            self.model.joined(&mut operands, &term.value);
-            env.insert(
-                accum.name,
-                Slot::Maximum(operands, stated.map_or(ty, Ty::Of)),
-            );
+            self.model.joined(&mut operands, &signed(term.value));
+            let ty = stated.map_or(ty, Ty::Of);
+            let slot = if least {
+                Slot::Minimum(operands, ty)
+            } else {
+                Slot::Maximum(operands, ty)
+            };
+            env.insert(accum.name, slot);
             return Ok(());
         }
         let held = self.read(env, &from)?;
-        // A sum at a type that rounds is one collection, rounded once.
-        if let (Some(O::Add | O::Sum), Some(stated)) =
-            (accum.op.known(), stated.filter(|stated| rounds(*stated)))
-        {
+        // A sum at a type that rounds is one collection, rounded once, and so is a product.
+        let kind = match accum.op.known() {
+            Some(O::Add | O::Sum) => Some(Collection::Sum),
+            Some(O::Multiply | O::Prod) => Some(Collection::Product),
+            _ => None,
+        };
+        if let (Some(kind), Some(stated)) = (kind, stated.filter(|stated| rounds(*stated))) {
             let ty = Ty::Of(stated);
-            let sum = held.part(ty).plus(&term.part(ty));
+            let (left, right) = (held.part(ty, kind), term.part(ty, kind));
+            let exact = match kind {
+                Collection::Sum => left.plus(&right),
+                Collection::Product => self.model.times(&left, &right),
+            };
             env.insert(
                 accum.name,
-                Slot::Value(self.rounded(sum, stated, Some(sum))),
+                Slot::Value(self.rounded(exact, stated, Some((kind, exact)))),
             );
             return Ok(());
         }
         let value = match accum.op.known() {
             Some(O::Add | O::Sum) => held.value.plus(&term.value),
             Some(O::Multiply | O::Prod) => self.model.times(&held.value, &term.value),
-            Some(O::Minimum) => return outside("a minimum"),
             _ => self
                 .model
                 .applied(Code::of(accum.op.name()), &[held.value, term.value]),
         };
-        let folded = Typed::of(value, term.ty);
+        let mut folded = Typed::of(value, term.ty);
+        folded.drawn = held.drawn || term.drawn;
         let typed = match stated {
             // A sum holds what its terms are at the type it folds at; a narrower one rounds at every update.
             Some(stated) if exact(stated) || value.is_literal() => {
