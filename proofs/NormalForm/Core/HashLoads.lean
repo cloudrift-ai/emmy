@@ -149,8 +149,11 @@ end Model
 /-- The term of `a` loads the stored cell `b`, wherever the store of `b` stands. -/
 def Loads (T : Linked) (a b : Cell) : Prop := b ∈ T.map Prod.fst ∧ ∃ t, (a, t) ∈ T ∧ (came b ∈ leaves t ∨ back b ∈ leaves t)
 
+/-- A cell on a cycle of such loads, or one that leads to a cycle. **The rule** reads these cells in the written order. -/
+def Endless (T : Linked) (c : Cell) : Prop := ∃ d, Relation.ReflTransGen (Loads T) c d ∧ Relation.TransGen (Loads T) d d
+
 /-- **The rule.** A load of a stored cell reads the stored value. A cell in `C` is read as its mark says: what came in, where its store has
-not run. The owner's rule has in `C` the cells that depend on themselves. With no cell in `C` it is "by value", and with all it is "in order". -/
+not run. The rule has in `C` the cells that are `Endless`. With no cell in `C` it is "by value", and with all it is "in order". -/
 def link (C : Cell → Bool) (T : Linked) : Linked := T.map fun e => (e.1, map (fun l =>
   let c : Cell := ⟨((l.buffer : ℕ) / 2 : ℕ), l.place⟩; if (l.buffer : ℕ) % 2 = 0 ∧ c ∈ T.map Prod.fst ∧ C c = false then back c else l) e.2)
 
@@ -200,7 +203,7 @@ private theorem back_inj {b c : Cell} (h : back b = back c) : b = c := by
   obtain ⟨b, p⟩ := b; obtain ⟨c, q⟩ := c
   simp only [back, Cell.mk.injEq] at h ⊢; exact ⟨by have := h.1; change (2 * b + 1 : ℕ) = 2 * c + 1 at this; exact Nat.mul_left_cancel two_pos (Nat.succ_inj.1 this), h.2⟩
 
-/-- **The rule is legal, and evaluation on demand gives the terms.** Let `C` hold every cell that depends on itself. Then the terms with their
+/-- **The rule is legal, and evaluation on demand gives the terms.** Let `C` hold every cell on a cycle, as the rule has it. Then the terms with their
 links written out are there: each is its own term with those of the cells it loads. And a hash that asks for the hash of a stored cell
 where it meets a link is the hash of that term. -/
 theorem demand {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) {T : Linked} (one : (T.map Prod.fst).Nodup) (ahead : Ahead T)
@@ -266,6 +269,53 @@ theorem demand {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) {T : Lin
       induction t with
       | leaf l => simp only [put, Model.eval, Model.linked]; split <;> [rfl; exact ih _]
       | _ => simp_all [put, Model.eval, Model.linked]
+
+/-- Cells that each load another of them are endless. -/
+private theorem endless_of {T : Linked} {S : Cell → Prop} (next : ∀ a, S a → ∃ b, Loads T a b ∧ S b) : ∀ c, S c → Endless T c := by
+  classical
+  let rank (c : Cell) := ((T.map Prod.fst).toFinset.filter (Relation.TransGen (Loads T) c)).card
+  suffices h : ∀ n c, rank c < n → S c → Endless T c from fun c => h _ c (Nat.lt_succ_self _)
+  intro n
+  induction n with
+  | zero => intro _ h; omega
+  | succ n ih =>
+    intro c h hc
+    obtain ⟨d, hd, sd⟩ := next c hc
+    by_cases cyc : Relation.TransGen (Loads T) d d
+    · exact ⟨d, .single hd, cyc⟩
+    have less : rank d < rank c := Finset.card_lt_card <| (Finset.ssubset_iff_of_subset fun x hx => by
+      simp only [Finset.mem_filter] at hx ⊢; exact ⟨hx.1, .head hd hx.2⟩).2
+        ⟨d, Finset.mem_filter.2 ⟨List.mem_toFinset.2 hd.1, .single hd⟩, fun h => cyc (Finset.mem_filter.1 h).2⟩
+    obtain ⟨x, path, cyc⟩ := ih d (by omega) sd
+    exact ⟨x, path.head hd, cyc⟩
+private theorem endless_next {T : Linked} {c : Cell} (h : Endless T c) : ∃ b, Loads T c b ∧ Endless T b := by
+  obtain ⟨d, path, cyc⟩ := h
+  rcases path.cases_head with rfl | ⟨b, hb, path⟩
+  · obtain ⟨b, hb, path⟩ := Relation.TransGen.head'_iff.1 cyc; exact ⟨b, hb, c, path, cyc⟩
+  · exact ⟨b, hb, d, path, cyc⟩
+
+/-- **A value loaded back or passed on:** the same cells are read in order. In `T` the term of `e` loads `d`, and in `U` it has the term of
+`d` in that place. So `e` loads there what `d` loads, unless the laws cancel it, which `into` and `kept` rule out. -/
+theorem passed_on {T U : Linked} {d e : Cell} (ne : d ≠ e) (back : Loads T e d) (other : ∀ a ≠ e, ∀ b, Loads U a b ↔ Loads T a b)
+    (kept : ∀ b, Loads T e b → b = d ∨ Loads U e b) (into : ∀ b, Loads T d b → Loads U e b)
+    (only : ∀ b, Loads U e b → Loads T e b ∨ Loads T d b) (c : Cell) : Endless T c ↔ Endless U c := by
+  constructor
+  · refine endless_of (S := Endless T) (fun a ha => ?_) c
+    obtain ⟨b, hb, end_⟩ := endless_next ha
+    by_cases h : a = e
+    · subst h
+      rcases kept b hb with rfl | hb
+      · obtain ⟨x, hx, end_⟩ := endless_next end_; exact ⟨x, into x hx, end_⟩
+      · exact ⟨b, hb, end_⟩
+    · exact ⟨b, (other a h b).2 hb, end_⟩
+  · refine endless_of (S := Endless U) (fun a ha => ?_) c
+    obtain ⟨b, hb, end_⟩ := endless_next ha
+    by_cases h : a = e
+    · subst h
+      rcases only b hb with hb | hb
+      · exact ⟨b, hb, end_⟩
+      · obtain ⟨x, path, cyc⟩ := end_; exact ⟨d, back, x, path.head ((other d ne b).2 hb), cyc⟩
+    · exact ⟨b, (other a h b).1 hb, end_⟩
 
 /-- **The table of a kernel under the rule.** The laws come first, so a load that they cancel is none. No link is left, so it is a table of
 the main proof. -/
