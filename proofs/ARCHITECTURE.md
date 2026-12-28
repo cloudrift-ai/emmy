@@ -34,6 +34,8 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Which nests share a loop in this form, and is every load behind its store? | `joined_by_rule`; no form is lost: `joined_keeps` | A form with shared loops was found |
 | Does a form with a state do more than one step for each trip? | `folded_once`: no; no form is lost: `folded_keeps` | A form with states was found |
 | Does a clamp in an index change a form without one? | `inClamps_keeps`: no | A form with sums was found |
+| Do these two choices on loaded values say the same? | `one_form` (`Core/Tokens`), with `write_says` | Which truth values are possible together: the decision procedure |
+| Is a description right at every named size? | `every_size`: it is right in every possible row | The same |
 | **Every form** | | |
 | Why does a thing have one form? | `Reader.one_form`; a longer list of guesses changes no form: `first_grows` | The reader sees the meaning alone |
 | **An index or a test of loops** | | |
@@ -318,6 +320,79 @@ cells 0, 2, 3 and 5 are a box with the sides 2 and 3, and the Hermite form of th
 the cells have gaps. Reading one coordinate after another is the part that is like it: both bring the loops into
 echelon form. Mathlib has the Smith normal form of a submodule and no Hermite form of a matrix.
 
+### A choice on a loaded value
+
+`O[i] = M[i] > 0 ? X[i] : Y[i]` has a test that no size resolves, so the choice stays in the value. `Core/Tokens` says
+what such a choice is, in a small language of terms of its own. The proved opset does not have it, and no reader above
+uses it.
+
+A test on a loaded value is a **token**: an opaque truth value. A *row* gives every token a truth value, and what a term
+says is its *table*: for each row a term with no choice. So no law speaks of tests. Two equal rows are one row, a token
+is asked once, two tokens may be asked in either order (`choice_laws`), and an operation on a choice is the choice of
+the operations (`choice_out`).
+
+- **Rows that cannot happen.** `I[i] < n` implies `I[i] < n + 1`. So the table has the possible rows only, and these are
+  given. In a row scatter `S[r, col]` where `row == r` is `S[row, col]`, since an index is read in its row. The two
+  branches are then one.
+- **One form.** The writing is computed from the table alone, and it says the table (`write_says`). So each of the
+  writings below exists for every table and gives one form (`one_form`).
+
+**A named size is such a value too,** with no trip in it. Every question about it is a token: `i + 1 <= N`, `N % 4 = 0`,
+`N > 1024`. A row is possible when some size from 1 on has it. "Right at every size" is then "right in every possible
+row" (`every_size`). A size differs from a loaded value in two ways.
+
+- **It is not opaque.** It stands in ranges and indices, so the decision procedure can settle a token for every trip.
+  Under `i < N`, `i + 1 <= N` always holds, and no token is left. A test on data is settled only by other tests.
+- **A row is a family.** `N` still varies among the multiples of 4. So tokens cut the sizes into finitely many classes,
+  and inside a class the form still has `N` in it.
+
+Some tokens on a size are not settled. Then two rules are possible. *One form* is the one picked: no choice on a size
+stands in a form. The form is a description that is right in every row, and where there is none the kernel keeps the
+long form. *Versions* keeps the token, as a choice at the top of the kernel. The examples on sizes are checked from 1 to
+40, with 16 for 1024, and not proved for all sizes.
+
+| | One form | Versions |
+| --- | --- | --- |
+| Digits of `0..N` by 4 | Whole blocks are right only for a multiple of 4, so they are refused. A clamp in the inner range, `min(4, N - 4 * q)`, is right at every size. A reader that does not guess it has the one loop, or no form | `N % 4 = 0 ? two loops : one loop` |
+| `f(X[i % 1024])` for `i < N` | It repeats only where `N > 1024`. Written out it is right at every size, and computed again in the larger ones. A name is right too, but is used once in the smaller ones, so the check of names refuses it | `N > 1024 ? named : written out` |
+| What it costs | A refusal, or work that is done again at some sizes | A kernel in two versions, and up to twice as many for each more token |
+| "No size, cost or count decides a form" | Kept as it stands: no size is asked | One form still holds for all sizes, and the size decides which part of it runs. The rule would have to say so. Which tokens may be asked has to follow from the meaning, or two spellings get two forms |
+
+**Where a choice stands** is a decision (see "Decisions"). The rule is one sentence: an operation is written once where
+every row has it at that place, and otherwise the choice stands there. An operand that every row has in a sum is written
+once too, and what is left of the sum is one part for each group of tokens that belong together. The table has this rule
+as *once*, beside three others. *Outward* is one table at the top of the cell. *Inward* is the rule, but takes two sums
+operand by operand. *At the least node* writes an operation once only when no token matters to two of its arguments. The
+numbers are the operations and choices that are computed, with equal values computed once:
+
+| Term | Outward | Inward | Least node | Once |
+| --- | --- | --- | --- | --- |
+| `c ? a + 1 : b + 1`, or `(c ? a : b) + 1` | 3 | 2 | 2 | 2 |
+| A sum of 3 gated operands, of 4 | 11, 26 | 12, 26 | 4, 5 | 4, 5 |
+| `f(g(c ? x : y), c ? u : v)` | 5 | 4 | 5 | 4 |
+| 3 gated steps of `S = c ? f(S, x) : S`, or 4 | 14, 30 | 6, 8 | 6, 8 | 6, 8 |
+
+What the other three do badly: outward doubles with each token. Inward pairs the operands of two sums that have nothing
+to do with each other, `(c ? a : e) + (c ? b : d)`. The least node writes an operation twice when one token matters to
+two of its arguments.
+
+- **A gated step** needs no rule of its own. In `c ? f(S, x) : S` one row has no `f` at the top, so the choice stands
+  outside. Loads go in ahead of the writing, as the reader of states does it: a stored state by its cell, and a state
+  that no buffer stores by its name. In each row, the value that the earlier state has there becomes the load. With
+  tokens only stored states were tried. Without the load a step can be lost, where every row is an `f`:
+  `c ? f(f(s, x), y) : f(s, x)` is written `f(c ? f(s, x) : s, c ? y : x)`. In one flat list of branches the earlier
+  state is no node, but a tail of the list.
+- **The order of the tokens** decides only between tokens that change the same node. The last one stands outside. So a
+  token that is loaded once for the kernel, which is like a named size, comes last in the order.
+- **A name carries its rows.** In `O[i] = I[i] < n ? f(X[I[i]]) : 0` the name `f(X[I[i]])` would be loaded where the
+  test fails. A form with names is right when it says the table and loads nothing in a row where the term does not
+  (`Named.right`). The name `I[i] < n ? f(X[I[i]]) : 0` is.
+- **One token for one test** (`token`, shown on small values and not proved). A comparison of whole-number sums goes to
+  one side, `0 < b - a`. It is divided by what divides all multiples, and the first multiple is made positive, which
+  turns the token around. So `a < b`, `b > a`, `a + 16 < b + 16`, `a <= b - 1` and the opposite `b <= a` are one token.
+  For other values nothing of this holds: with a NaN `not a < b` is not `b <= a`. There only `a < b` and `b > a` are
+  one.
+
 ### What the readers do not read
 
 This was found by running the readers on small kernels. None of it is proved. The reader of shared loops is run with
@@ -325,9 +400,13 @@ sums and the sides of a box as indices. The two paddings below were tried with c
 
 - **A state with a literal factor.** In `s = s / 2 + x` the factor is spread over the sum, so no earlier cell is a part
   of a later one. To find it, a constant would have to be taken out of a part of a sum. That also changes the rounding.
-- **A step with a gate on a loaded value.** The opset has a choice on loops only. It would need one whose test reads a
-  value, with a law for equal tests. Nested choices are then one list of branches, and whether a step is in it is the
-  same question as whether a sum is a part of a longer one.
+- **A step with a gate on a loaded value,** and any other choice on one. The opset has a choice on loops only. "A choice
+  on a loaded value" says what one means and how a gated step can be read, but no reader has tokens yet.
+- **A token beside an operand of a sum and inside it,** as when two layers in one kernel read one mask. The operands of
+  a sum have no places, so nothing tells which operands of two rows belong together. The form then grows with the number
+  of rows: 32 for a kernel that computes 19 values with 3 tokens, and 86 for 29 with 4.
+- **A gated state that no buffer stores.** It has to get its name before anything is written, or its step can be lost as
+  above. How to find such a chain in a table with tokens was not tried.
 - **A state with loops of other ends.** In a ring the state takes 3 steps and the values that wait on it 4 trips. They
   wait on each other, so no loop is shared and the nests stand apart. A state that runs down also stands apart, since
   loops only run up.
@@ -362,9 +441,9 @@ Three rules were ruled out:
 
 ## Decisions
 
-What the form is, where more than one answer would be consistent. All but the last four are the owner's, in their words
-where they are quoted. Those four were picked for the owner, who may overrule them: two under the instruction "Pick
-simplest decisions that lead to the most of the cleanup", and two under a later one, "Pick your decision, anything else
+What the form is, where more than one answer would be consistent. All but the last six are the owner's, in their words
+where they are quoted. Those six were picked for the owner, who may overrule them: two under the instruction "Pick
+simplest decisions that lead to the most of the cleanup", and four under a later one, "Pick your decision, anything else
 to decide?".
 
 - **Digits come first.** "Keep the rule; quotients and remainders of a box come from the box lemma." A quotient and a
@@ -408,6 +487,18 @@ to decide?".
   Where labels are equal, try each numbering, order the axes under it, and keep the least writing. The cost: as many
   numberings to try as the ties allow. The labels must come from a reading that uses no names and no order of the axes.
   This is not proved for the axes yet.
+- **An operation is written once where every row has it at that place, and otherwise the choice stands there** *(under
+  the later instruction)*. There was an exception for a step that is skipped, `c ? f(S, x) : S`, and the owner took it
+  out: "Drop it." "A choice on a loaded value" has the other writings beside it. What is the same is the table, and no
+  rule decides it. The writing only picks a text for the table, since an identity is taken from a text. Once the tokens
+  and the possible rows are given, a corner case can make a text longer. It never gives a second form or a wrong value.
+  A test that is read as two tokens, or an impossible row that is left in, can still give two forms. That is for the
+  token's one spelling and for the decision procedure, and not for the writing. So a long text is accepted, and no rule
+  is added for it.
+- **No test on a size stands in a form** *(under the later instruction)*. The rule for named sizes stays, though a
+  choice on a size could be written. The digits of `0..N` by 4 are no ground to reopen it, since a clamp in the inner
+  range is right at every size. `f(X[i % 1024])`, which repeats only where `N > 1024`, would be one, should a count show
+  that it matters.
 
 [`THEORY.md`](NormalForm/Core/THEORY.md) says more on the two under the first instruction.
 
@@ -885,6 +976,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/Clamp`, `Core/ClampExamples` | A clamp of sums, read off its values, and kernels with one | `Core/Clamp` |
 | `Core/NestedNames` | The same with names for what is computed more than once | `Core/NestedNames` |
 | `Core/NestedShare`, `Core/ShareExamples` | The same with shared loops, and kernels in it as text | `Core/NestedShare` |
+| `Core/Tokens`, `Core/TokensExamples` | A choice on a loaded value, and kernels with one | `Core/Tokens` |
 | `Core/NestedFold`, `Core/FoldExamples` | The same with states, and kernels in it as text | `Core/NestedFold` |
 
 `Examples` holds one file for each topic. They show the definitions at work and run in every build. `Rebuild` computes
