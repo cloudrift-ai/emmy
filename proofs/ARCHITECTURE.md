@@ -28,8 +28,8 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Are these two kernels the same computation, with no form taken? | `same_fingerprint`: the same gives one fingerprint; with symbols also the other way: `fingerprint_exact` | For the other way, well-formed kernels and symbols for values. With numbers it holds up to a chance |
 | The same at every named size? | `enough_sizes`; terms with a fixed number of operands: `enough_trips`. In general no bound can be computed: `no_bound` | For the first, the numbers of both are lines from some size on, and from there tell two kernels apart |
 | May a fingerprint be taken with smaller numbers? | `no_shrink`: no replacement of numbers serves every kernel | Nothing more |
-| Which cells does a fingerprint keep, with no loop asked? | `no_order`: those at the corners of what is stored in a buffer, one set for one table. On a box the first two and the last two: `kept_main`. No index that is a sum is missed: `corners_tell` | That it is computed from a body: ends and indices that are sums, `nest_corners`; parts together, `corners_of_parts` |
-| May a fingerprint take a few trips of each loop? | `shrunk_same`: yes, of the loops that the nested form has. With named sizes: `read_same` | Nothing more. Where no nest is read, every trip runs |
+| Which cells does a fingerprint keep, with no loop asked? | `no_order`: those at the corners of what is stored in a buffer, one set for one table. On a box the first two and the last two along each coordinate: `kept_main`. No index that is a sum is missed: `corners_tell` | That it is computed from a body: ends and indices that are sums, `nest_corners`; parts together, `corners_of_parts` |
+| May a fingerprint take a few cells of a store and a few trips of a sum? | `shrunk_same`: yes, where both are chosen by the table. With named sizes: `read_same` | Nothing more. Where no nest is read, every trip runs |
 | How does a fingerprint answer tests on loaded values? | `one_row`, `runs_same`: each run has possible answers, and one computation has one fingerprint. A test as a value: `flag_says`. A store under a test: `held_says` | Whole numbers do not wrap |
 | How many runs are enough for that? | `runs_miss`: no number is, for every kernel | Nothing more |
 | May a run pick a number for each named size and each loaded whole number? | `one_input`: yes, kernels that are one at every input agree in every run. With a few trips too | For a few trips, the loops in one form |
@@ -335,9 +335,11 @@ The owner may undo any of the last two kinds. A choice that one entry replaced s
   over every legal order; as early as possible only breaks ties". This replaces the least level as the first rule for a
   nest. Where no later place saves a loop, the pick stands by the level rule.
 - **The order of the loops breaks a tie before the places do.** *(the owner)* "Order of loops first. Agreement with the
-  old pick is a proved rule; other kernels may change tree". So a kernel in which no later place saves a loop keeps the
-  tree it has by the level rule. That is the agreement, said without the old pick *(this reading: decided for the
-  owner)*. The cost, which he accepted: another kernel can get another tree with as many loops. "Sharing loops" has one.
+  old pick is a proved rule; other kernels may change tree". Said without the old pick, that is: where no later place
+  saves a loop, the tree of the pick stands by the level rule (`legal_agrees`) *(this reading: decided for the owner)*.
+  This is less than was proved before. Then the pick was the very tree that the old pick took. Now it is one of the
+  trees by the level rule, and no statement says that it is the old one. The cost of the decision: another kernel can
+  get another tree with as many loops. "Sharing loops" has one.
 - **The writer does not share only what is forced.** *(the owner)* "I feel that loop ordering is the weak spot. Is there
   some geometric or graph invariant can we use?" There is one: see "Where the loop tree is forced". Asked whether it
   takes the place of the search: "Take your four picks. Keep the search". So the three decisions above stand, and the
@@ -935,20 +937,22 @@ and two halves, and with two trips for each loop these are four different sums. 
   runs are the trips. Parts of a loop are one loop there, since the reader sees only their cells together. Whether
   given parts make up the loop that was found is what `judged` and `two_of_three` say: each part is inside it, and of
   "no two overlap", "none is missing" and "the counts add up" two are enough.
-- **What is kept** is read off the range: the first few trips, and the last few where both ends are numbers. A range
-  that reads a loop around it, or a named size, keeps the first few of each row. What is kept are operands and cells
-  of the table (`kept_operands`). The range goes into the hash as it is written in the nest, so `0..4095` and
-  `0..4096` differ though the trips that run are alike.
+- **What is kept of a sum** is read off the range: the first few trips, and the last few where both ends are numbers. A
+  range that reads a loop around it, or a named size, keeps the first few of each row. What is kept are operands of the
+  table (`kept_operands`). The range goes into the hash as it is written in the nest, so `0..4095` and `0..4096` differ
+  though the trips that run are alike.
+- **What is kept of a store** are the cells at the corners of what is stored (`atCorners`), see the next section. No
+  range of a loop around a store is in the hash.
 - **Why it is right.** The nest, what is kept and the hash are all computed from the table. So kernels with one table
   have one shrunk fingerprint, and the same parts of both are refused (`shrunk_same`). A part that is refused runs
   whole, beside parts that do not. Nothing is asked of the reader but that it reads the table and no spelling.
 - **Only the loops have to be in one form** (`loops_only`). Two kernels with the same loops, whose operands are equal by
   the laws at the trips that are kept, leave the same in every cell. So the run still does what a form of the operands
   would have to do: orders, signs, factors and names that are written out.
-- **What two trips miss.** Two indices that are whole-number sums and agree on the first two trips of each loop agree
-  on all (`two_trips`). A clamp can turn in the middle. `max(0, min(i - 4, 3))` and `max(0, min(i - 5, 3))` agree on
-  the first and the last two of 12 trips, and two sums that differ there alone have one fingerprint. So the numbers of
-  a clamp should go into the hash as well.
+- **What two trips miss.** Two indices that are whole-number sums and agree on the first two trips of each loop agree on
+  all (`two_trips`). For the cells at the corners `corners_tell` says the same. A clamp can turn in the middle. On the
+  first and the last two of 12 trips `max(0, min(i - 4, 3))` and `max(0, min(i - 5, 3))` agree, and two sums that differ
+  there alone have one fingerprint. So the numbers of a clamp should go into the hash as well.
 - **Where a whole nest is read, no trip has to run.** Two such nests say one table exactly where they are one, as they
   are written (`nest_exact`). The trips are for a normalizer that brings the loops to one form and not the operands.
 - **An operand that reads nothing of its trip.** In a sum it is one operand with a multiple, which the hash takes
@@ -966,18 +970,20 @@ it is not, one computation has two fingerprints, as it would have two forms.
 
 ### With the cells at the corners
 
-The trips that are kept depend on how a nest is written. Take a triangle, `T[i, j]` for `0 <= j <= i < 6`, and keep the
-first two and the last two trips of each loop as written. By rows that keeps `(4, 3)` and not `(2, 1)`, and by columns
-`(2, 1)` and not `(4, 3)`. The reader above lists the cells, so it gives both one nest. A normalizer that lists nothing
-has to bring them to one nest first, and `swapped` refuses there. The cells themselves have no order, but they have
-corners. So the sample can be taken from the shape (`Core/Corners`, `Core/HashCorners`).
+Of a store the trips could be kept too, but which trips those are depends on how a nest is written. Take a triangle,
+`T[i, j]` for `0 <= j <= i < 6`, and keep the first two and the last two trips of each loop as written. By rows that
+keeps `(4, 3)` and not `(2, 1)`, and by columns `(2, 1)` and not `(4, 3)`. The reader above lists the cells, so it gives
+both one nest. A normalizer that lists nothing has to bring them to one nest first, and `swapped` refuses there. The
+cells themselves have no order, but they have corners. So the sample is taken from the shape (`Core/Corners`,
+`Core/HashCorners`).
 
 - **A corner** of a set of cells is the only cell where some sum of whole multiples of the coordinates is least. **Kept**
   are the corners, and every cell that is one step or less from a corner in every coordinate. The set is what a kernel
   stores in one buffer, by all its statements, in the coordinates of the buffer. For the triangle that is ten cells.
 - **It is a function of the set.** Another order of the coordinates, a coordinate turned round or moved, takes the kept
   cells along (`kept_moves`). A set with a cell has a corner: every sum is least at one (`corner_below`). On a box the
-  kept cells are the first two and the last two along each coordinate, as today (`kept_main`).
+  kept cells are the first two and the last two along each coordinate (`kept_main`). So there it is what the first two
+  and the last two trips of each loop store.
 - **So no loop order is needed** (`no_order`). Two kernels with one table keep the same cells and have one fingerprint on
   them. The hash of a kept cell is computed on demand, with every stored cell it loads. Nothing is asked of the loops.
   This is a case of `one_table`: what reads the table alone is one for both.
@@ -989,10 +995,10 @@ Two simpler samples fail:
 | Corners by sums with signs alone, `i + j`, `i - j` and so on | In a cross of five cells each such sum is least at two cells, so there is no corner. With a multiple 0 allowed, the same for a square of 4 by 4 without its corners |
 | The two least and the two greatest values of each coordinate | It keeps nothing of `abs(i) + abs(j) <= 3`, and misses two corners of `O[i + j, j]` over a box |
 
-**What it sees.** Two indices that are sums and agree at the corners agree at every cell (`corners_tell`). So a stride or
-an offset that differs is seen. That needs no neighbour, and there may be none: `O[2 * i]` has no cell one step from
-its corner. The neighbours are kept for the pick of today, and for what changes near an edge. The extents are seen too,
-since the corner is hashed with its place. So a store needs no text of its ranges in the hash.
+**What it sees.** Two indices that are sums and agree at the corners agree at every cell (`corners_tell`). So a stride
+or an offset that differs is seen. That needs no neighbour, and there may be none: `O[2 * i]` has no cell one step from
+its corner. The neighbours are kept for what changes near an edge. The extents are seen too, since the corner is hashed
+with its place. So a store needs no text of its ranges in the hash.
 
 **What it misses.** Anything that differs in the middle alone, which the walk has to find:
 
@@ -1027,13 +1033,12 @@ program solves such an end, or it refuses the cut kernel too.
 sample gives its kept operands with no loop order (`sample_perm`). For `A[i, k] * B[k, j]` the place is `(i, k, k, j)`:
 both buffers decide together, and the first two and the last two `k` are kept. What stands in the way is the body as
 written. The operands of the table are those after the laws. In `sum over i in 0..8 of X[i]`, less `X[7]`, the last
-operand is gone, and in `sum over i and j of X[i + j]` one operand is many trips. The corners of the written operands are
-then not those of the table. A program has to know that no two trips give like operands. So sums stay with their trips,
+operand is gone, and in `sum over i and j of X[i + j]` one operand is many trips. The corners of the written operands
+are then not those of the table. A program has to know that no two trips give like operands. So sums keep their trips,
 their loops in one form and the range in the hash as written.
 
-**Of the statements on trips** `kept_operands` and `two_trips` speak of the nest and its trips, and stay true of those.
-`corners_tell` takes the place of `two_trips` here. `loops_only` holds for any list of cells, so also for the kept ones,
-and still asks for the loops of the sums. `nest_exact` reads whole nests and keeps no trip.
+**The other statements.** `kept_operands` and `two_trips` speak of the trips of a sum. `loops_only` holds for any list
+of cells, and still asks for the loops of the sums. `nest_exact` reads whole nests and keeps no trip.
 
 ### The loops in their one form, with no trip listed
 
@@ -2193,10 +2198,10 @@ one loop").
 are two values of one buffer: the walk compares which of the two is read as text, and matches the buffer. With links
 left as loads it would miss that a value passed on is the value loaded back.
 
-**Which trips are kept** does not matter to `shrunk_same`. It holds for any pick that is a function of the nested
-form, so for the first two and the last two trips. `kept_operands` holds for any pick that keeps the order, and
-`loops_only` for any pick that both kernels have. `two_trips` alone asks for something: the first two trips of each
-loop have to be among those kept. More trips do no harm.
+**Which cells and trips are kept** does not matter to `shrunk_same`. It holds for any choice of cells that reads the
+table, and for any pick of trips that is a function of the nested form. `kept_operands` holds for any pick that keeps
+the order, and `loops_only` for any pick that both kernels have. `two_trips` alone asks for something: the first two
+trips of each loop have to be among those kept. More trips do no harm.
 
 **Why not the narrow rule.** It read in order only the cells on a cycle. Take `E = A; A = C + X; C = 2 * A`. `A` is on
 a cycle, so `E` is the old `A`. With the value of `A` passed on to `C`, only `C` is on a cycle, and `E` is the new
@@ -2499,7 +2504,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell: marks, links, the term of a cell, and kernels with a cycle | The same file |
 | `Core/AnyOrder` | A body that runs in the order written, and its table | The same file |
 | `Core/Corners`, `Core/HashCorners`, `Core/HashCornersExamples` | The corners of a set of cells, a fingerprint on them, and kernels with one | The same files |
-| `Core/HashNests`, `Core/HashNestsExamples` | A fingerprint of a few trips of each loop, and kernels with one | `Core/HashNests` |
+| `Core/HashNests`, `Core/HashNestsExamples` | A fingerprint of a few cells of a store and a few trips of a sum, and kernels with one | `Core/HashNests` |
 | `Core/HashTests`, `Core/HashTestsExamples` | Runs of kernels with tests on loaded values, and an index as a line in a named size | `Core/HashTests` |
 | `Core/Steps` | Steps on the loops of a kernel, and what each asks | The same file |
 | `Core/Listed`, `Core/Solve` | The nest that the steps reach, and the one computed from an index | The same files |

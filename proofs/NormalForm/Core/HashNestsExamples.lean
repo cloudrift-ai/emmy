@@ -3,9 +3,10 @@ import NormalForm.Core.HashNests
 import NormalForm.Core.NestedExamples
 
 /-!
-# Fingerprints of a few trips
+# Fingerprints of a few cells and a few trips
 
-In the model with numbers. Two trips are kept at each end of a loop, or two at its start where its range is no number.
+In the model with numbers. Two trips are kept at each end of a loop of a sum, or two at its start where its range is no number. Of a
+store the cells at the corners are kept.
 -/
 
 namespace NormalForm.Core.Hash
@@ -14,8 +15,13 @@ open NormalForm.Core.Examples (crossing gaps)
 def clamps : Way := { plain with range := 3, index := 3 }
 /-- A range is mixed into the value. -/
 def marked (r : List (List ℤ)) (v : Word) : Word := word 800 (r.flatMap (fun l => (l.length : ℚ) :: l.map Int.cast) ++ list v)
+/-- The first two and the last two values along each coordinate. What is stored is a box in these examples, and there these are the cells
+at the corners (`Corners.kept_main`). -/
+def ofBox (all : List (List ℤ)) (p : List ℤ) : Bool := p.zipIdx.all fun (a, k) =>
+  let on := all.map (·.getD k 0); a < on.foldl min a + 2 || on.foldl max a < a + 2
+def boxOf (T : List (Cell × Tree)) (c : Cell) : Bool := ofBox ((T.filter (·.1.buffer = c.buffer)).map (·.1.place)) c.place
 def few (K : Kernel) (mark := marked) (trips := 2) : ℚ := shrunk (model) trips mark
-  (fun c v => (mix 600 ((c.buffer : ℚ) :: c.place.map Int.cast ++ list v) : ℚ)) [plain, boxed, clamps] (NormalForm.table K)
+  (fun c v => (mix 600 ((c.buffer : ℚ) :: c.place.map Int.cast ++ list v) : ℚ)) [plain, boxed, clamps] (if trips = 2 then boxOf else fun _ _ => true) (NormalForm.table K)
 /-- No range in the hash. -/
 def bare (_ : List (List ℤ)) (v : Word) : Word := v
 def isRead (K : Kernel) : Bool := (nested [plain, boxed, clamps]).read (NormalForm.table K) |>.isSome
@@ -47,7 +53,7 @@ def middle (k : ℕ) : Kernel := long (reduce .add 12 fun i => do
   return (← load 0 [i]) * (← load 1 [.max 0 (.min (.sub i (.lit k)) 3)]))
 #guard few (middle 4) = few (middle 5) ∧ fp (middle 4) ≠ fp (middle 5) ∧ isRead (middle 4) ∧ isRead (middle 5)
 
--- With every trip kept and no range in the hash it is the fingerprint of the whole kernel.
+-- With every cell and every trip kept and no range in the hash it is the fingerprint of the whole kernel.
 #guard [range 40, triangle 5, middle 4].all fun K => few K bare 48 = fp K
 
 -- **No nest is read:** the loads change places half way, or the cells have a gap. All cells run, and two spellings are one.

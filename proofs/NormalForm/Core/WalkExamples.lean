@@ -15,10 +15,10 @@ def matchings (near : Node → Node → Bool) (s t : Node) : List Names :=
   ((walk near s t []).filter (·.2 = 1)).map fun u => u.1.mergeSort fun a b => a.1 ≤ b.1
 def found (K L : Kernel) (near := every) : List Names := matchings near (graph (nests K)) (graph (nests L))
 
-/-- Two trips are kept of each loop, and two at each end where the range is a number. -/
+/-- Two trips are kept of each loop of a sum, and two at each end where the range is a number. Of a store the cells at the corners are. -/
 def two : Text → Point → List Point
   | .count n c, ⟨m, x⟩ => if h : m = n then (keep 2 (isNumber c) (c.at (h ▸ x)).toNat).map fun a : ℕ => ⟨n + 1, (h ▸ x : Trip n).more a⟩ else []
-  | .nest n e, _ => (keptTrips 2 e).map (⟨n, ·⟩)
+  | .nest n e, _ => (e.list.filter fun x => ofBox (e.list.map (·.list)) x.list).map (⟨n, ·⟩)
   | _, x => [x]
 /-- The shrunk fingerprint of a node, with one name for all buffers. -/
 def sign (s : Node) (x : Point := ⟨0, ()⟩) : List (List ℚ) := (gives (model fun _ => 0) never two s x).map list
