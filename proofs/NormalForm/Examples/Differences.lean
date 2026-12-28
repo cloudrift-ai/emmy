@@ -29,7 +29,7 @@ def rowSystem : System 2 := byRow.flatMap DifferenceLoop.range
 def columnSystem : System 2 := byColumn.flatMap DifferenceLoop.range
 
 -- The bounds on `x a - x b`, row `a`. The last row says `j <= 7` and `j <= i`, and the first `-i <= 0` and `-j <= 0`.
-#guard rowSystem.normal = some ![![0, 0, 0], ![7, 0, 7], ![7, 0, 0]]
+#guard rowSystem.closure = ![![0, 0, 0], ![7, 0, 7], ![7, 0, 0]]
 -- As written the first nest has no bound of `j` by a number. Tightening through `i` finds it.
 #guard rowSystem.written 2 0 = ⊤ ∧ columnSystem.written 2 0 = 7
 example : rowSystem.Implies 2 0 7 ∧ ¬ rowSystem.Implies 2 0 6 := by decide
@@ -55,15 +55,15 @@ example : (below 2 1 3).Is true windowSystem ∧ (atMost 2 0 9).Is true windowSy
 -- `i < j`, `j < k` and `k <= i + 1` go round a cycle with the sum -1, so no point has all three. With `k <= i + 2` the
 -- three are one apart, and nothing bounds them by a number: `⊤`.
 example : ¬ System.Solvable (n := 3) [⟨1, 2, -1⟩, ⟨2, 3, -1⟩, ⟨3, 1, 1⟩] := by decide
-#guard System.normal (n := 3) [⟨1, 2, -1⟩, ⟨2, 3, -1⟩, ⟨3, 1, 1⟩] = none
 -- Two systems with no solution have the same solutions, none, and need not have the same closure.
-example : System.Same (n := 1) [⟨0, 0, -1⟩] [⟨1, 1, -1⟩] := by decide
+example : ¬ System.Solvable (n := 1) [⟨0, 0, -1⟩] ∧ ¬ System.Solvable (n := 1) [⟨1, 1, -1⟩] := by decide
 #guard System.closure (n := 1) [⟨0, 0, -1⟩] ≠ System.closure (n := 1) [⟨1, 1, -1⟩]
 example : System.Implies (n := 3) [⟨1, 2, -1⟩, ⟨2, 3, -1⟩, ⟨3, 1, 2⟩] 2 1 1 := by decide
 #guard System.closure (n := 3) [⟨1, 2, -1⟩, ⟨2, 3, -1⟩, ⟨3, 1, 2⟩] 1 0 = ⊤
 
 -- Two systems for `i = j = k`, each with three constraints and no one to spare: they go round the other way. So the
 -- fewest constraints for a set of points are not unique, and the closure is.
-example : System.Same (n := 3) [⟨1, 2, 0⟩, ⟨2, 3, 0⟩, ⟨3, 1, 0⟩] [⟨2, 1, 0⟩, ⟨3, 2, 0⟩, ⟨1, 3, 0⟩] := by decide
+example : System.Same (n := 3) [⟨1, 2, 0⟩, ⟨2, 3, 0⟩, ⟨3, 1, 0⟩] [⟨2, 1, 0⟩, ⟨3, 2, 0⟩, ⟨1, 3, 0⟩] :=
+  (closure_unique 3 _ _ (by decide) (by decide)).2 (by decide)
 
 end NormalForm.Examples

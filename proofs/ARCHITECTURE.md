@@ -80,10 +80,9 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Why does a thing have one form? | `Reader.one_form`; a longer list of guesses changes no form: `first_grows` | The reader sees the meaning alone |
 | **An index or a test of loops** | | |
 | Are two expressions equal? One loop | `formula_by_values`, `form_unique` | Nothing more |
-| The same, several loops | `same_by_grid`; `same_by_axes`, `split_by_axes` | No comparison of two loops; both are sums of one part for each loop |
+| The same, several loops | `same_by_grid` | No comparison of two loops |
 | Is this test always true? One loop | `test_by_values` | Nothing more |
 | The same, comparing two loops | `test_decided`, `implies_iff` | Each comparison is `x - y <= c`, also those of the ranges |
-| What is an index in the digits of its loop? | `digit_table`, `digit_least` | It compares nothing |
 | What is a quotient or a remainder of a flat index? | `flat_quotient`, `flat_remainder`, `flat_digit` | Each part but the first is below its range |
 | Are two numbers with a named size equal at every size? | `same_sizes` | Each is a function of that size alone |
 | **Repeated work** | | |
@@ -486,24 +485,17 @@ theorems. This section says what each file speaks of.
   threshold, and the values below that threshold plus two periods.
 - **One loop, on its range** (`Range`). On a short range two forms can be one function: `min(x, 5)` and `x` agree on
   `0..6`. The form with no size is the one on the range as soon as the range is long enough (`range_settles`).
-- **Several loops** (`Several`). `8 * i + k` *splits*: it is a number plus one function of each loop. `(i + j) / 2` does
-  not. The parts of a function that splits are fixed, so two are compared one loop at a time. A comparison is *mixed*
-  when it reads two loops or more. An expression without a mixed one is fixed by its values on a grid: in every loop the
-  points below the threshold plus two periods.
-- **One loop in its digits** (`Digits`). The digits of `x` for `L` are `x / L` and `x % L`. An expression that compares
-  nothing is a multiple of `x / L` plus a table of `x % L`: `x / 2 + x / 3` is `5 * (x / 6)` plus the table
-  `0, 0, 1, 2, 3, 3`. The least `L` is fixed by the function. On whole periods the pairs of digits are a box, and the
-  function splits there. A table may split again by a divisor of `L`, in more than one order.
+- **Several loops** (`Several`). A comparison is *mixed* when it reads two loops or more. An expression without a mixed
+  one is fixed by its values on a grid: in every loop the points below the threshold plus two periods.
 - **A flat index and its parts** (`Flat`). `40 * i + 4 * j + k` multiplies each part by the product of the ranges after
   it. The parts *fit* when each but the first is at least 0 and below its range. Then the sum says every part, and a
-  quotient or a remainder by the weight of a part is a flat sum again: `(40 * i + 4 * j + k) / 4 % 10` is `j`. Where a
-  part does not fit, `(D * a + b) / D` is `a + b / D`, and the remainder is `b % D`. Whether the parts fit is a question
-  for the decision procedure.
+  quotient or a remainder by the weight of a part is a flat sum again: `(40 * i + 4 * j + k) / 4 % 10` is `j`. Whether
+  the parts fit is a question for the decision procedure.
 - **Comparisons of two loops and a number** (`Difference`). A constraint is `x a - x b <= c`, and variable 0 stands for
   nought. The closure of a system is the tightest bound on every pair, found by the shortest path algorithm of Floyd and
   Warshall. It is a normal form of the set of solutions, and it decides whether a test holds everywhere, nowhere or
-  somewhere. So two nests with such ranges pass the same points exactly when their closures are the same:
-  `for i in 0..8: for j in 0..i + 1` is `for j in 0..8: for i in j..8`.
+  somewhere. So two nests with such ranges, each with a trip, pass the same points exactly when their closures are the
+  same: `for i in 0..8: for j in 0..i + 1` is `for j in 0..8: for i in j..8`.
 
 ## Sets of trips and cells
 
@@ -2173,18 +2165,13 @@ and is not one theorem.
 **In an index.**
 
 - *One loop:* the stored values grow with the threshold and the period: `max(x - 4096, 0)` stores 4,098. A form is no
-  expression, and how to write one back as one is not decided. `formOn` and `form_computed` say that a form can be
-  computed, and are no advice on how. A test has no shorter form of its own.
+  expression, and how to write one back as one is not decided. `form_computed` says that a form can be
+  computed, and is no advice on how. A test has no shorter form of its own.
 - *Several loops:* a mixed comparison is outside the grid test. `min(i, j)` turns flat at `j`, so no threshold serves
-  every `j`, and it does not split (`min_mixes`). The grid of `max(min(i, j) - 5, 0)` holds only zeros, and it is 1 at
-  `(6, 6)`. What is mixed is read off the expression as written: `min(i + j, i + 5)` is, and equals `i + min(j, 5)`,
-  which is not. The grid is a product of its sides, so it can be large, and its sides are not the least that would do.
-  What does not split has no form here.
-- *Digits:* a table need not be a line. `(x + 3) / 8` leaves a comparison of the trailing digit (`digit_shift`). A
-  choice can give two slopes (`digit_choice`), a threshold gives no digits at all (`digit_threshold`), and a short last
-  block is no box (`digit_short`, `digit_no_box`). It is not proved which digits several indices of one nest should
-  agree on, nor that one nest results in whatever order they are put in, nor that the digits of a box and the form on a
-  range never disagree.
+  every `j`. The grid of `max(min(i, j) - 5, 0)` holds only zeros, and it is 1 at `(6, 6)`. What is mixed is read off
+  the expression as written: `min(i + j, i + 5)` is, and equals `i + min(j, 5)`, which is not. The grid is a product of
+  its sides, so it can be large, and its sides are not the least that would do. No form of such an expression is given
+  here.
 - *Flat sums:* nothing finds the parts of an argument or rewrites it.
 - *Comparisons:* a sum of two loops (`i + j <= c`), a multiple (`2 * i <= j`) and a quotient are outside. The failures
   of a test can be exponentially many. The closure is a set of bounds, and how to write it as ranges is not decided. The
@@ -2233,8 +2220,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Statements` | The steps to the main theorems, and these | `Terms`, `Index`, `Roll`, `Main` |
 | `Formula` | An index or a test of one loop, with no size | `Straight` |
 | `Range` | The same on a range | `OnRange` |
-| `Several` | An index of several loops | `Split` |
-| `Digits` | An index in the digits of its loop | `InDigits` |
+| `Several` | An index of several loops | `Grid` |
 | `Flat` | A flat index and its parts | `Parts` |
 | `Difference` | Comparisons of two loops and a number, and nests of them | `Tightest` |
 | `Work` | Repeated work | `OneToOne` |
