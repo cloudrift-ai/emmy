@@ -1078,7 +1078,6 @@ decide about `N`. The fingerprint is a list of such runs (`Core/HashInputs`).
   `false` and `M < N` is not `M <= N`, and the middle runs start at 67, 1,024 and 16,381, so that `N < 100` is not
   `N < 50`. No list closes the middle in general: `N < 100` and `N < 90` still agree in every run, and only
   the walk tells them.
-
 - **One middle run has multiples of 4 that 3 does not divide,** and the other two have primes. Every size of the other
   runs that 4 divides, 3 divides too. So with primes alone `N % 3 == 1` and `N % 4 == 1` came out alike in every run for
   the third size. What the primes are for, a product of sizes that is no other product, the other runs still show.
@@ -2456,6 +2455,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/TestSets` | When a key of a few values tells two functions apart, for any function | The same file |
 | `Core/Steps` | Steps on the loops of a kernel, and what each asks | The same file |
 | `Core/Listed`, `Core/Solve` | The nest that the steps reach, and the one computed from an index | The same files |
+| `Core/OneForm` | One form for the body of a loop, however its loads are spelled | The same file |
 | `Core/Writing` | One writing for a range | The same file |
 | `Core/Walk`, `Core/WalkExamples` | Two kernels compared by a walk that matches names, and a table of kernels | `Core/Walk` |
 | `Core/WalkChoices`, `Core/WalkChoicesExamples` | A choice on a loaded value: compared by the walk, and an operation written outside of it | `Core/WalkChoices` |
