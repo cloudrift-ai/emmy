@@ -1,0 +1,232 @@
+# One model of an operation: audit and design
+
+Asked by the owner on 2026-12-28: "Run an agent to audit and come up with the best design. Changing the current is
+fine, as long as the new design is cleaner." An agent read every place in Rust and Python that says what an
+operation is, and held them to `proofs/ops.json`. This file has its audit and design, and under "Checked and
+changed" what the session that started it verified and where it disagrees. No code was changed.
+
+**How it was checked.** The agent read the code at `b249d25ad`. It also built a small program outside the
+repository that links `emmy-ir` and replays the newer `ops.json` of the proofs session's notes. "Ran" below means
+that program. No test suite was run.
+
+## The verdict
+
+Keep one Rust table and the Python trait class, and redesign the row. One column, what the operation is read as,
+takes the place of four of today's columns. Second names of an operation stop being rows. Python loses most of its
+own tables. `ops.json` is held by a test and generates nothing. The estimate is about 540 fewer lines in `crates/`
+and `emmy/`.
+
+## What the audit found
+
+**The fingerprint against `ops.json` (ran).** Only 57 of the 132 groups of texts that are one value get one
+fingerprint today. All 11 pairs that are two values stay apart. 2 of the 16 pairs with two results are joined:
+nested `^` on whole numbers, which a run computes, and "not of and", which a run answers.
+
+**Where an operation is stated.** Paths: `I` is `crates/emmy-ir/src`, `X` is `crates/emmy-ptx/src/lower`, `C` is
+`emmy/compiler`. Line counts are rough.
+
+| Place | What it states | Lines | From one table? |
+| --- | --- | ---: | --- |
+| `I/elementwise.rs:39-218` | the table | 180 | it is the table |
+| `I/fingerprint/run.rs:724-790, 831, 857-879` | laws, which operations round nothing | 90 | yes, but the six heads and the tests |
+| `run.rs:1123, 1338, 1386, 1403` | folds | 25 | in part |
+| `run.rs:1498-1541` | values on whole numbers, exact values at a literal | 44 | the first, yes |
+| `I/expr/mod.rs:167-275` `apply_binop` | values on `i64` and `f64` | 108 | the `i64` half |
+| `I/expr/mod.rs:1273-1431`, `simplify.rs:687-732, 861-914`, `axis.rs:242` | ranges of whole numbers | 250 | no |
+| `quasi_affine.rs:138-152`, `presburger.rs:237-270, 344-367`, `polyhedron.rs:109`, `X/int.rs:117` | readers of an index | 90 | no |
+| `I/normalize/canonical.rs:248-360` | the form of a sum | 110 | reads the table already |
+| `I/dtype.rs:112-140`, `types.rs:88, 288` | type rules | 35 | `integer` is read; the rest stay |
+| `X/value.rs:69-83` | which operations round nothing, a second time | 15 | yes |
+| `X/value.rs`, `int.rs:415-487`, `math.rs:786-805` | which instruction | 250 | no |
+| `X/int.rs:490-506` | values on whole numbers, a third time | 16 | yes |
+| `crates/emmy-pure/src/readings.rs:79-92` | a Rust copy of Python's `reduce_canon` and `distributes_over` | 14 | yes |
+| `C/ir/elementwise.py` | 12 tables or views, 10 properties | 368 | mostly |
+| `C/ir/loop/render.py:117-215`, `runner.py:49-66` | C++ spellings | 115 | about half |
+| `C/backend/cpu/codegen.py:33, 480-535` | the start of a fold, 8 composites | 60 | yes |
+| `C/backend/torch_ref.py:156-208` | reference values | 52 | no: independent on purpose |
+| the frontend passes `020`, `025`, `030`, `160`, `170` | definitions of composites as graph code | 294 | yes |
+| `tests/compiler/forms/unroll.py:160-242` | the laws, independently | 80 | keep as a second opinion |
+
+Columns with no use: `rounds` has no reader. `cluster` is only exported to Python. `neutral` is read through
+`seed()` and "is there one" alone.
+
+**Two places that disagree.**
+
+1. **A wrong value.** `3.5 % 2.0` folds to `1` and the table's own `eval` says `1.5`. `-0.5 // 1.0` folds to `0`
+   and `eval` says `-1` (ran). `apply_binop` cuts a float to a whole number first.
+2. `fmax` and `fmin`: `reduce_canon` reads them as `maximum` and `minimum`, in Python and in `emmy-pure`. The
+   table says not commutative, no neutral element, not selecting.
+3. `bitwise_and`, `bitwise_or`, `bitwise_xor` are commutative in `ops.json` and not in the table.
+4. A maximum starts from `-inf` in the CPU generator and from `-1e30` everywhere else.
+5. "Rounds nothing" has `relu` and `fmax` in `emmy-ptx` and not in the fingerprint.
+6. `silu` at `f16` is computed at `f32` and rounded once. `softplus`, `gelu` and `gelu_tanh` are computed at the
+   output type, so an `f16` one rounds at each step. What `ops.json` says they need says otherwise.
+7. `softplus` is `log1p` in `eval` and the CPU generator, and `log(1 + …)` in the frontend and `ops.json`.
+8. The CPU generator knows `power`, and the tracer emits `pow`, so `pow` has no code there.
+9. `sum`, `sub`, `prod` and `amax` are rows with no `eval` and no rule in the code generator.
+
+## The design
+
+**A row.** Eight columns where there are twelve.
+
+```rust
+pub enum Reads {
+    Sum, Difference, Negation, Product, Quotient, Maximum,   // the heads: laws the evaluator has
+    Text(&'static str),          // read as this expression of other operations
+    Definition(&'static str),    // read as this, and computed by it
+    AtLiteral(fn(f64) -> Option<(&'static str, f64)>),   // by a literal last operand; else opaque
+    Opaque,                      // the default: a function with no law
+}
+
+pub struct OperationInfo {
+    reads: Reads,
+    needs: Needs,                // Nothing | Wide | Whole | Truth: what the reading asks of its operands
+    commutative: bool,
+    associative: bool,
+    neutral: Option<f64>,
+    integer: bool,
+    eval: Eval,
+    infix: Option<(&'static str, u8)>,
+}
+```
+
+**Registration** stays the one list in `elementwise.rs`:
+
+```rust
+Add     = "add"     { reads: Sum, commutative: true, associative: true, neutral: Some(0.0), integer: true, eval: …, infix: Some(("+", 5)) },
+Maximum = "maximum" { reads: Maximum, commutative: true, associative: true, neutral: Some(NEG_INFINITY), integer: true, eval: … },
+Minimum = "minimum" { reads: Text("-maximum(-x, -y)"), commutative: true, associative: true, neutral: Some(INFINITY), integer: true, eval: … },
+Abs     = "abs"     { reads: Text("maximum(x, -x)"), integer: true, eval: … },
+Silu    = "silu"    { reads: Definition("x / (1.0 + exp(-x))"), needs: Wide },
+Exp     = "exp"     { eval: … },
+Pow     = "pow"     { reads: AtLiteral(power), eval: … },    // 2: "x * x"; 3; 0.5: "sqrt(x)"; -0.5: "rsqrt(x)"
+Less    = "less"    { infix: Some(("<", 4)) },
+Greater = "greater" { reads: Text("y < x"), infix: Some((">", 4)) },
+// ALIASES: ("sum", Add), ("prod", Multiply), ("amax", Maximum), ("absolute", Abs), ("power", Pow), …
+```
+
+**What the one column takes in.**
+
+- `affine`: its five roles are the first five heads.
+- `copies`: an operation that returns its operand reads as `Text("x")`.
+- `definition`: a text that is both read and computed is written once, as `Definition`. A text that is only read,
+  as the one of `minimum`, is a `Text`, and the code generator never sees it.
+- `cluster` and `rounds` go.
+- "Holds an operand once" gets no column. Nothing would read it: the evaluator of a maximum has that law, and a
+  text has what its expansion has.
+
+**Second names are no rows.** `ElementwiseOp::new` resolves four today. With `sum`, `sub`, `prod`, `amax`,
+`absolute`, `fabs`, `true_divide`, `mod`, `power`, `round` and `positive` resolved there too, 89 rows become about
+76, and both copies of `reduce_canon` go.
+
+**An unknown name stays** `ElementwiseOp::Other`, with one meaning: a function only a code generator knows, always
+opaque. The six conversions of the packed float types work so and need no row.
+
+**What a reader calls.** The texts are parsed once.
+
+```rust
+fn reads_as(self, last: Option<f64>, at: Option<DType>) -> Option<&'static Expression>;
+    // None: a head, an opaque operation, or a need that is not known to hold
+fn computed_as(self) -> Option<&'static Expression>;      // a Definition only
+fn rounds_nothing(self) -> bool;                          // from the reading
+fn on_whole(self, operands: &[i64]) -> Result<Option<i64>>;   // the one evaluator on whole numbers
+fn evaluate_f32(self, operands: &[f32]) -> Option<f32>;   // a Definition is evaluated by its text
+```
+
+| Reader | Afterwards |
+| --- | --- |
+| The fingerprint | Matches the heads and the tests. Else it evaluates `reads_as` with the operands bound. Else opaque. Its arms for a square, a minimum and "rounds nothing" go |
+| The simplifier of today | `on_whole` and `evaluate_f32` for literals. Nothing else changes |
+| The proved pass, later | `reads_as` by substitution, then it spells |
+| The walk | The same `reads_as` |
+| The readers of an index | Unchanged: they match a few names of whole-number operations |
+| The type rules | `integer`, and whether it is a comparison. `promote` stays in `dtype.rs` |
+| `emmy-ptx` | Its instruction first, then `computed_as`. `rounds_nothing` and `on_whole` replace two copies |
+| The Python traits | One exported row an operation, read by `ElementwiseImpl` |
+| The host runner | One call by name, with a map of C++ names |
+| The torch reference | Unchanged but for the second names |
+| The frontend decompositions | One rule that writes `computed_as` as graph nodes at `f32`, and `pow` through `reads_as` |
+
+**What Python keeps:** the numpy callables of the primitives and the packed types, the arity of what numpy does not
+know, the decode map, and the two scheduling traits `semiring_product` and `distributes_over`. The table of reduce
+spellings goes: numpy's own `ufunc.reduce` and `accumulate` gave the same values and types as `np.sum`,
+`np.cumsum` and the rest on `u8`, `bool` and `f16` (ran).
+
+**`ops.json` is held by a test.** A crate test finds each row of the file by `ElementwiseOp::new(name)`, which
+checks the second names on the way. It compares the two readings after expanding both, then the columns of laws,
+then replays the lists of cases through the fingerprint. Generating the table from the file would be a second
+mechanism beside the list, since the file has no `eval`, no infix and no type rule.
+
+**What stays outside the table.** Facts of whole numbers under ranges, which depend on the ranges. The scheduling
+traits, since the theory has no law that a product goes through a sum. Which instruction, native `f16`, cost and
+the fast forms, which are facts of a card. The exact values at a literal (`exp(0)`), six lines in the fingerprint.
+
+## Why it is cleaner
+
+| | Before | After |
+| --- | ---: | ---: |
+| Columns of a row | 12 | 8 |
+| Rows | 89 | about 76 |
+| Tables in `elementwise.py` | 12 | 3 |
+| Tables the crate exports to Python | 6 | 2 |
+| Copies of "second name to first" | 3 | 1 |
+| Evaluators on whole numbers, outside tests | 3 | 1 |
+| Files that define a composite | 8 | 1, and the torch reference |
+
+Lines, as estimated by the agent: about 810 removed and 270 added in `crates/` and `emmy/`. The largest parts are
+`elementwise.py` (215 removed, 15 added), the five decomposition passes made one (294 removed, 85 added), and the
+fingerprint (65 removed, 20 added). Tests lose about 180.
+
+Not changed: the list and its macro, the Python trait class, `Operation` and `ElementwiseOp`, `promote`, the
+readers of an index, the torch reference.
+
+## The order, one pull request each
+
+1. **Red tests.** Bring `proofs/ops.json` to the branch. Add the check of the rows and the replay of the cases,
+   with today's differences as strict expected failures. Add cases for `3.5 % 2.0` and `-0.5 // 1.0`. Removes
+   nothing.
+2. **One evaluator on whole numbers, and the float `%` and `//` mended.** Removes `whole_numbers` in the
+   fingerprint and the copy in `emmy-ptx`.
+3. **Second names resolved at construction.** Removes about 13 rows, both `reduce_canon`, the reduce spellings.
+   Two traps: whether a name is an elementwise operation has to be asked before the alias is applied, or a traced
+   `prod` reduction becomes a multiply; and 152 places in the stored files spell `amax`, which a restamp rewrites.
+4. **The dead columns.** `cluster` with the `structural` argument, `rounds`, the six exports.
+5. **`reads` and `needs: Wide`, and the fingerprint reads them.** Removes `affine`, `copies`, `selecting`,
+   `definition` and two lists of what rounds nothing. The expected failures of step 1 turn green. Fingerprints
+   move here. Needs 3 and 4.
+6. **One rule for the decompositions.** Removes five passes and the CPU generator's composites. `gelu` and
+   `softplus` at `f16` change value and kernel, so it needs a restamp and a record run. Needs 5.
+7. **`needs: Whole` and `Truth`,** with the rows for the shifts and masks, in the pull request that brings the
+   proved pass. Nothing reads them before, since a run computes whole numbers.
+
+## Checked and changed by the session that started the agent
+
+**Verified by reading.** The wrong value is real: `Num::as_int` cuts a finite float toward nought, and the
+remainder and the floor quotient call it (`expr/mod.rs:45`, `:239-242`). `ALIASES` holds four second names today
+(`elementwise.rs:213`).
+
+**Changed against the agent's report: the start of a fold is no column.** The agent proposed `start` in place of
+`neutral`, with `-1e30` for a maximum, and `-1e30` everywhere. That goes against a decision of the owner: a
+maximum over a loop starts from the lowest finite number of its accumulator's type. The start depends on the
+type, so the row keeps the neutral element (`-inf` for a maximum) and the start is computed from it and the type,
+as Python's `seed(dtype)` already does. `SEED_BOUND` goes with the step that builds that decision.
+
+**Kept as a column until shown equal: `selecting`.** The agent derives it as "associative and rounds nothing".
+That would also call the logical "and" and "or" selecting, which they are not today. Derive it only if the set
+comes out as it is.
+
+**A departure from what the proofs session asked, to be ruled on.** It asked that what an operation is read as be
+a column apart from `definition`. `Definition` writes one text for both, where the two are the same text. The
+rule holds in effect: a text that is only read is never computed. It fails for an operation that needs two
+different texts, and none does today.
+
+## For the owner and the proofs to rule on
+
+| Question | Whose | The agent's recommendation |
+| --- | --- | --- |
+| Is Rust or `ops.json` the place of registration? | owner | Rust. A new operation is a row in each, and the test is red until they agree |
+| `fmax` and `fmin` | owner, with the proofs | Second names of `maximum` and `minimum`: the code generator emits one instruction for both, so a row of its own promises a difference at a NaN that no kernel has |
+| One text for "read as" and "computed by" | proofs | Yes, see above |
+| `gelu`, `softplus`, `gelu_tanh` at `f16`: at `f32` with one rounding, as `silu`? | owner | Yes. Otherwise what `ops.json` says they need is wrong. It changes those kernels |
+| `softplus` by `log1p` or by `log(1 + …)` | owner | `log(1 + …)`: it is what kernels run today |
+| The bitwise operations commutative | nobody | Yes: proved, so mend the columns |
