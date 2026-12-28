@@ -38,6 +38,8 @@ import NormalForm.Core.Parts
 import NormalForm.Core.Reader
 import NormalForm.Core.Repeats
 import NormalForm.Core.RepeatsExamples
+import NormalForm.Core.Roll
+import NormalForm.Core.RollExamples
 import NormalForm.Core.ShareExamples
 import NormalForm.Core.Sizes
 import NormalForm.Core.Solve
