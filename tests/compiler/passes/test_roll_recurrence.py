@@ -5,8 +5,9 @@ earlier state. The fusion stage reads the chain of states instead: one step betw
 steps one body at a stride, and replaces them with a recurrence. A recurrence is a value like any other, so the
 kernel that holds it merges with what it reads and what reads it.
 The lift holds that kernel whole, each recurrence a loop of its term; cut out, a recurrence is the kernel of its
-own steps. The numerics are checked against eager PyTorch. Steps that are not one body at a stride, and chains
-that re-derive no state when fused whole, stay available for ordinary fusion.
+own steps. The numerics are checked against eager PyTorch. Steps that are not one body at a stride stay available
+for ordinary fusion. A chain of one function taken again and again may be written out or rolled: either is a right
+body, and it is held to its values alone.
 """
 
 from __future__ import annotations
@@ -123,13 +124,14 @@ def _steps_read(kernel: LoopOp) -> list[int]:
         ("torch.tanh(torch.tanh(torch.tanh(torch.tanh(x))))", lambda x: np.tanh(np.tanh(np.tanh(np.tanh(x))))),
     ],
 )
-def test_a_chain_that_re_derives_no_state_fuses_without_carried_state(expression: str, want) -> None:
+def test_a_chain_of_one_function_fuses_into_one_kernel_and_keeps_its_values(expression: str, want) -> None:
+    """No body is owed for the chain: written out or one recurrence, the kernel is held to what it computes."""
     from emmy.compiler.backend.numpy import NumpyBackend
 
     graph, _, _ = graph_from_code(f"x=torch.randn(8);{expression}")
     fused = Pipeline.build(LOOP_PASSES).run(graph)
     kernels = [node.op for node in fused.nodes.values() if isinstance(node.op, LoopOp)]
-    assert len(kernels) == 1 and not _carriers(fused)
+    assert len(kernels) == 1
 
     x = np.linspace(-2, 2, 8, dtype=np.float32)
     backend = NumpyBackend()

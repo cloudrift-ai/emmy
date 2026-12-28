@@ -544,20 +544,8 @@ a start and a stride of its own; an extent that moves is a range inside the wide
 that did not end: one recurrence of five steps, written out in four hundredths of a second, and the written body
 has the fingerprint of the body as it came.
 
-**Why it is not on this branch:** a whole run with it has 1,246 red where 1,243 were. 26 run past their time
-where 33 did and ten tests of the roll pass, but thirteen tests are red that were not:
-
-- Two hold that a chain of one function taken four times, `tanh(tanh(tanh(tanh(x))))`, "derives no state" and
-  fuses with no recurrence. The roll as the note states it makes it a recurrence of three steps. Whether a chain
-  each link of which reads the one before at its own cell alone is a state is a decision the note does not hold.
-- Seven run past their time that did not: the chunk loop of the gated delta rule and its kin. One was looked at:
-  it stops in fusion where the joined region is written out, as the old slow tests did, and on the pull request's
-  branch it ended. So the likely cause is the roll's own search: to compare two candidate steps it writes out what
-  stands between a subroutine and the nearest state of its parameters, and where that state is far, this is as
-  long as writing the kernel out. Not confirmed by a profile.
-- Four pick the one kernel of a kind and find none, of the family already red.
-
-**Answered by the owner, relayed by the proofs session (2026-12-28):** is a chain each link of which reads the
+**Answered by the owner, relayed by the proofs session (2026-12-28), and fallen away the same day** (no body
+is owed, see the decisions of 2026-12-28 below): is a chain each link of which reads the
 one before only at its own cell a recurrence? His words as relayed: "Roll every chain, one rule with no corner". It
 was said in the proofs session's window and not in this one, so it stands here as relayed. What follows:
 
@@ -574,16 +562,82 @@ was said in the proofs session's window and not in this one, so it stands here a
   and the number.
 - The roll comes to this branch when a whole run with it is no worse than with the first slice.
 
-**Not built of the roll: its search by fingerprint.** The proofs session's fix for the seven, argued from #1790: the
-search should ask a fingerprint first. Take the fingerprint of each subroutine once, as a small kernel with its
-parameters labelled by where they stand. Two subroutines can be states of one chain only where those are equal, so the
-candidates are the groups of equal fingerprints, found with nothing written out; what stands between two states is
-written out only for a pair a group proposes, once a pair, and the text then decides as now. The profile that confirms
-the cause is still owed.
+**The owner then chose, in this window: "Fix the seven first. Make the roll's search not write each candidate
+out, then decide."** Done on the side branch, and the decision on bringing the roll over is his.
 
-**Not built of the roll besides:** the ends (the first copies of the row loop stay outside, their number having left
-their text); the first link where it loads the seed's buffer; the kernel's own nest as the last link; operands of one
-sum; and the counts the proofs session asked for (rolls of two trips, rolls where the seed first gives two loops).
+**What the profile showed, in the order found.** The guess above was half right.
+
+1. The first sample put all the roll's time in one question: does every read of the state before fall in a cell
+   that state has. It takes the exact range of each argument, which goes to the Presburger decision, and it was
+   asked of every candidate. It is asked now of the links whose texts are one step alone.
+2. With that gone, the time was the writing out of candidates. Every subroutine was written out down to the nearest
+   state of its parameters, and for the subroutines of a chunk that are no links that state is the same far one:
+   at four chunks 247 candidates, the costly ones three times the cost of the one before. The search now settles
+   its chains from the calls alone (which state each subroutine stands on, and the chains of one link on one
+   state), and writes out only the links of a chain of two or more, each once.
+3. With that gone, the time was in the placement of stores built that night, not in the roll: the walk that
+   finds which loads feed a store read every loop's body twice, so two to the depth of the nest. It reads a body
+   a second time only where a statement reads a fold carried over that loop.
+
+The chunk rule of four chunks fuses in 5 s where it took 21 s, to the same text; of eight chunks in 7 s. With the
+first slice four chunks do not fuse in nine minutes.
+
+**The search is by the calls, and the text decides. No fingerprint is asked.** The proofs session's proposal was
+a fingerprint of each subroutine to propose pairs. The calls alone were enough to stop writing out what is no link.
+The proofs session agreed: for chains of subroutines the calls say everything a fingerprint could propose.
+
+**The walk that finds which loads feed a store reads a loop again until no set grows,** where a statement reads a
+fold that is not its own, and once where none does. Twice, as built that night, was wrong: a value carried through
+three folds of one loop arrives on the third reading. The proofs session's case, held by a crate test.
+
+**The count of the night before was unfair, and why.** A test stuck in a native call is not stopped by the time
+limit, which waits for Python; it never ends, and a run stopped by hand does not record it. Tests queued behind it
+never run. So "seven run past their time that did not" was wrong: with the first slice those tests never ended
+and were not counted, and with the roll they reach Python and are counted. The runs now record every test that
+finishes, and two runs are compared on the tests both finished.
+
+| run | finished | red | stuck at the end | past their time |
+| --- | --- | --- | --- | --- |
+| first slice, run again | 17,713 | 1,249 | 21 | 34 |
+| the roll, before the search was mended | 17,726 | 1,244 | 15 | 20 |
+| the roll, the search mended | 17,747 | 1,253 | 8 | 14 |
+
+Among the 17,708 tests the first slice and the mended roll both finished: 1,242 red with the first slice, 1,229
+with the roll. No test both finished is red with the roll and green with the first slice; 13 are green that were
+red. 39 tests finish with the roll alone, 24 of them red and 15 green, which is why its red count is higher. Five
+finish with the first slice alone; none of them is stuck with the roll, they stood in the queue of a stuck worker.
+Stuck with the mended roll: seven programs of the golden and the host run of the chunk rule.
+
+**Of the seven:** five now end and are red on picking the one kernel of a kind, the family already red; one runs
+past its time; the chunk rule compiles and its host run does not end.
+
+**The chunk rule's host run, not of the roll:** the body as it came computes a value where it is read, and the
+loops of the chunk nest thirteen deep. That is repeated work, the step not built. The chain of states from chunk to
+chunk is also not rolled yet: the kernel of eight chunks is 44,777 lines where that of four is 2,633.
+
+**What the roll writes for the two tests that held "derives no state".** Both are held to their values alone now,
+since no body is owed (see the decisions of 2026-12-28 below); they pass with the roll and without it.
+
+- `tanh(tanh(tanh(tanh(x))))`: seed `tanh(x)`, a recurrence of two steps, and the fourth `tanh` in the kernel's
+  own nest, since the copy the kernel stores is no link.
+- The GELU, `0.5*x*(1+tanh(0.797*(x+0.044*x*x*x)))`: the chain is the cube. Seed `x * 0.044`, then two steps
+  `before * x`.
+- `tanh(tanh(x))` alone is not rolled: fusion's join writes it as statements of the kernel, with no subroutine.
+
+**The count of rolls over the RTX 5090 golden's programs.** 467 programs lower in five minutes each, to 533
+kernels; 21 do not (the chunk rule's family and programs 428 to 434). The roll fires once: program 436, two steps,
+the step `before - 1`. Three recurrences are given by the trace, of 256 steps. The count is low for two reasons
+that are not built: the copy a kernel stores is no link, and a chain the join wrote as statements holds no
+subroutine to roll. So it says little yet of how many ops applied twice will become a loop of two trips.
+
+**For lowering, found in the whole run with the roll:** `Lambda body must be pure` where a piece is lifted (a call
+of a recurrence where a pointwise value stood), one test; two realization cases re-keyed. The three tests looked at
+by hand (a piece that becomes its target, a coordinate walked by its digits, the rotary cache store) are red with
+the first slice too.
+
+**Not built of the roll:** the copy a kernel stores as the last link; the ends (the first copies of the row loop
+stay outside, their number having left their text); the first link where it loads the seed's buffer; the chain of
+the chunk rule's states; operands of one sum; a chain the join wrote as statements.
 
 **The crate:** 189 tests pass and 9 are red, each of a planned step; the replay is red on what the fingerprint
 refuses and on the one spelling of a test. `emmy-ptx` and `emmy-pure` pass.
@@ -597,6 +651,63 @@ cells (corners for a store, trips for a sum), which the named sizes and the limi
 (`order::ordering_constraints`); the store-order check and `may_store_one_cell` build the same question; the two
 lists of texts are a second way to mark an expected failure beside the header mark, and the note on the form cases
 does not say so yet.
+
+## Decided by the owner on 2026-12-28, relayed by the proofs session
+
+All of this was said in the proofs session's window and not in this one. It stands here as relayed, in his words,
+in the order given. A later line replaces an earlier one where they differ.
+
+1. **"Build the walk next, restamp once at the end."** The first half is replaced by 5. The second stands: the 261
+   stale corpus cases stay red until the one restamp. The proofs session reads the list of stale goldens as made
+   for this (its own reading); the nightly fill of golden measurements pauses while that list holds a name, so
+   nothing is put on it before the owner hears that here.
+2. **"Pick your decisions for simple cases. Show me the one most problematic with example."** The proofs session's
+   picks of the night stand as decided for the owner: a load that no turn of a loop puts behind its store is an
+   error by name; a longer cycle is an error in the writer; the Tile lift places for itself with the check over
+   pairs; the decision procedure's budget of 102,100 steps; a named size at the 16 runs of #1788 until timed. New
+   under the same mark: the limit on tests in one value is a budget of the walk's steps, by the rule of the
+   decision procedure's (a hundred times the largest question a finishing test asks), "not told" past it, logged
+   and counted. The walk is built with a counter of steps from the start.
+3. **"fewest loops, then the smallest seed"**, then **"Your reading is right, keep loops of three and six"**: the
+   pick of a chain. It fell away with 4 the same day.
+4. **"Stop requiring one body, remove all rules. Update the theory. Communicate the decision to the Solver
+   Fixes."** What is in force, as the proofs session states it:
+   - Identity is the fingerprint, decided by the walk where two fingerprints meet. The key of a stored kernel is
+     the exact hash of its stored body; lookup is by fingerprint; a live kernel that matches a stored one compiles
+     the stored body as it stands.
+   - The writer owes three things: its body computes the kernel's table (checked always); it is a function of its
+     input and makes no random choice; every load stands behind its store.
+   - The writer owes no particular body. Two spellings of one computation may be written as two bodies, and no
+     test may call that a fault.
+   - Every rule that only chose between bodies of one table is gone: the pick of a chain, the order of a set by
+     fingerprints, most copies first, the fewest minus signs, the order of names, the last ties of the loop tree.
+     Where the writer must choose it takes the first it finds, in the order of its input.
+   - The steps stay as steps the writer may take, each proved right: the roll, a name for a repeated value, loops
+     joined, a value out of a loop. A step is taken where it pays: the roll for the kernels that do not end written
+     out, loops of one level as one loop where the check of loads behind stores needs it.
+   - "Roll every chain" and what hung on it fall away, with the counts asked for under it.
+   - Unchanged: the laws; the fingerprint and its one-run rules; the walk and its one law of a multiple; by value
+     and the wide rule; types as roundings; the check of every written body; errors by name; the budget.
+5. **"Kept cells first."** With no required body, a kernel the fingerprint cannot read has only its text for an
+   identity, and it reads 173 of the 1,642 real kernels of the RTX 5090 golden. The kept cells of a store are the
+   corners of its cells, of a fold the corners of its trips (#1799, #1806). Owed with the build: the coverage
+   before and after by class; every group of kernels the full fingerprint joins and the short one splits, and the
+   other way; the time of the body check on kept cells against every cell on the worst kernels. Then a number for
+   a named size, then the walk.
+6. **On ops,** nothing to build before the kept cells: "do two things: the "read as" for situations when it is
+   just convenient to prove properties add(a, negative(b)); and a normalization pass with a set of rules that
+   replaces operations, i.e. x * x => pow(x, 2) similar to what we have in the code. Then prove that kernels that
+   all ops in the table are normalized to the same thing". And: "Keep exp opaque". The table is one row an op:
+   its algebraic properties, what it is read as, how its value is read. The proofs' note is `opset/` in its
+   folder. Owed from here: the rules the simplifier has today as "from, to", the ops with a definition and where
+   each is used, and for each composite whether the op and its text are one value at the type.
+
+**Carried out here so far:** the chain test holds its values alone; the walk of loads that feed a store.
+
+**Not carried out until the owner confirms 4 in this window,** since it rewrites many tests: a form case held to
+one fingerprint key, each written body to its own fingerprint and to the runner's answers, with no text compared
+and the two checked-in lists of texts gone; each test that holds a kernel to a text of a form rewritten to the
+fingerprint; the documents that say every body takes one canonical form changed at the end of the pull request.
 
 ## Counted on the real kernels: the stored bodies of the RTX 5090 golden
 

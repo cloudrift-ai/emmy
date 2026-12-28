@@ -250,6 +250,29 @@ fn renamed_of(site: &Site) -> HashMap<Name, Expression> {
         .collect()
 }
 
+/// Whether a statement of `body`, at any depth, reads a fold over `axis` that is not its own: a value one trip of
+/// the loop over `axis` leaves for the next.
+fn reads_a_fold_of(body: &Body, axis: Name) -> bool {
+    let stmts = body.iter_stmts();
+    let folds: HashSet<Name> = (stmts.iter())
+        .filter_map(|stmt| match &**stmt {
+            Statement::Accum(a) if a.axes.is_empty() || a.axes.contains(&axis) => Some(a.name),
+            _ => None,
+        })
+        .collect();
+    !folds.is_empty()
+        && stmts.iter().any(|stmt| {
+            let own = match &**stmt {
+                Statement::Accum(a) => Some(a.name),
+                _ => None,
+            };
+            stmt.nested().is_empty()
+                && (stmt.deps().into_iter())
+                    .chain(stmt.own_expressions().iter().flat_map(|e| e.free_vars()))
+                    .any(|name| folds.contains(&name) && Some(name) != own)
+        })
+}
+
 /// The loads the value of each store is computed from, by the statements as they stand: a name is the value bound
 /// last ahead of its reader, and a name bound inside a block ends with the block, but a fold's. A statement is told
 /// by its object.
@@ -280,11 +303,33 @@ fn fed(body: &Body) -> HashMap<usize, HashSet<usize>> {
                     for name in stmt.defines() {
                         bound.insert(name, read.clone());
                     }
+                    let axis = match &**stmt {
+                        Statement::Loop(l) => Some(l.axis.name),
+                        _ => None,
+                    };
                     for inner in &nested {
                         let mut within = bound.clone();
-                        // A trip of a loop reads what the trip before it folded.
-                        for _ in 0..2 {
-                            walk(inner, &mut within, out);
+                        walk(inner, &mut within, out);
+                        // A trip of a loop reads what the trips before it folded. Where a statement reads such a
+                        // fold the body is read again until no set grows: a value carried through three folds
+                        // arrives on the third reading. Where none does, one reading says everything.
+                        if axis.is_some_and(|axis| reads_a_fold_of(inner, axis)) {
+                            let held = |within: &Bound, out: &HashMap<usize, HashSet<usize>>| {
+                                within
+                                    .values()
+                                    .chain(out.values())
+                                    .map(HashSet::len)
+                                    .sum::<usize>()
+                            };
+                            let mut before = held(&within, out);
+                            loop {
+                                walk(inner, &mut within, out);
+                                let after = held(&within, out);
+                                if after == before {
+                                    break;
+                                }
+                                before = after;
+                            }
                         }
                         for state in inner.defined_states() {
                             if let Some(held) = within.get(state) {
@@ -492,6 +537,27 @@ mod tests {
     fn behind(given: &str) -> std::result::Result<String, String> {
         let read = loads_behind_stores(&body(given)).map_err(|refused| refused.to_string())?;
         Ok(body_text(&read).unwrap())
+    }
+
+    /// A value carried through three folds of one loop reaches the store that reads the first: a trip reads what
+    /// the trips before it folded, however many trips the value takes to arrive.
+    #[test]
+    fn a_value_carried_through_several_folds_feeds_the_store_that_reads_the_last() {
+        let given = body(
+            "for t in 0..8:\n  a <- add(a, b) over t\n  b <- add(b, c) over t\n  x = load X[t]\n  \
+             c <- add(c, x) over t\nO[0] = a",
+        );
+        let stmts = given.iter_stmts();
+        let at = |wanted: fn(&Statement) -> bool| {
+            let found = stmts
+                .iter()
+                .find(|stmt| wanted(stmt))
+                .expect("the statement");
+            Arc::as_ptr(found) as usize
+        };
+        let store = at(|stmt| matches!(stmt, Statement::Write(_)));
+        let load = at(|stmt| matches!(stmt, Statement::Load(_)));
+        assert!(fed(&given)[&store].contains(&load));
     }
 
     /// A state read a step back, an update in place and a store ahead of its reader stand as they are.
