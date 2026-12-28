@@ -297,6 +297,42 @@ impl Operation {
         Ok(Some(crate::expr::parse(text)?.substitute(&operand)))
     }
 
+    /// The operation on whole numbers, as an index computes it: the one evaluator every reader folds whole literals
+    /// by. A comparison gives 1 where it holds. `None` where it is no operation of whole numbers at these
+    /// operands, and an error where the value passes 64 bits or a divisor is nought.
+    pub fn on_whole(self, operands: &[i64]) -> Result<Option<i64>> {
+        use Operation as O;
+        let past = || crate::Error::Value("integer overflow".into());
+        let folded = |of: fn(i64, i64) -> Option<i64>| {
+            let (first, rest) = operands.split_first().expect("an operand");
+            rest.iter()
+                .try_fold(*first, |held, next| of(held, *next))
+                .ok_or_else(past)
+                .map(Some)
+        };
+        match (self, operands) {
+            (O::Negative, [x]) => x.checked_neg().ok_or_else(past).map(Some),
+            (O::Abs | O::Absolute, [x]) => x.checked_abs().ok_or_else(past).map(Some),
+            (O::Square, [x]) => x.checked_mul(*x).ok_or_else(past).map(Some),
+            (O::Maximum, [_, ..]) => folded(|a, b| Some(a.max(b))),
+            (O::Minimum, [_, ..]) => folded(|a, b| Some(a.min(b))),
+            (O::Add | O::Sum, [_, ..]) => folded(i64::checked_add),
+            (O::Multiply | O::Prod, [_, ..]) => folded(i64::checked_mul),
+            (O::TruncDivide | O::Fmod, [_, 0]) => Err(crate::Error::ZeroDivision),
+            (O::TruncDivide, [x, y]) => x.checked_div(*y).ok_or_else(past).map(Some),
+            (O::Fmod, [x, y]) => x.checked_rem(*y).ok_or_else(past).map(Some),
+            (_, [x, y]) if self.infix().is_some() => {
+                use crate::expr::{Num, apply_binop};
+                Ok(match apply_binop(self, Num::Int(*x), Num::Int(*y))? {
+                    Num::Int(value) => Some(value),
+                    Num::Bool(holds) => Some(holds.into()),
+                    Num::Float(_) => None,
+                })
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// The op's value on `f32` operands, as NumPy computes it for `np.float32` scalars; `None` for an op with no host
     /// form here (it stays as written), an arity that does not fit, or a result that is not finite.
     pub fn evaluate_f32(self, args: &[f32]) -> Option<f32> {
