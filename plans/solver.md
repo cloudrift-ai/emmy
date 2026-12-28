@@ -1818,6 +1818,42 @@ other coordinates; in 280 the reader has every box of today's and more; and 587 
 box of today's is a whole multiple of one of the reader's, in 300 boxes are multiples of one another both ways, and
 22 hold a triangle. So most of that class is the reader telling a kind by its text, and not a decision.
 
+## Step 5 of the straight line: one order of the axes, 2026-12-27
+
+The owner: "Do these steps in order, then stop: 5. Try one order of axes in the shared-loops reader and count again.
+6. Take the cut by region out of today's normal form. 7. Fix the names reader's three limits and count on fresh
+lowerings".
+
+**Built**, in `levels.rs` (`items`): a nest takes its loops in the one order of the kernel's axes. An axis is a
+class of buffer coordinates the indexes tie; a coordinate a load reads in digits is cut in them, and so is every
+coordinate of its class, and a load at a sum that is the digits of one number cuts the place it loads and ties
+each digit. An axis stands outside another where every nest that has the second has the first, and where a range
+of the second reads the first; else by the lesser coordinate of a buffer in the order of the buffers' roles.
+
+**The proposal alone was not enough.** With ties by indexes only, 20 of the 218 golden kernels came back. The rest
+share loops that no index ties: a store of `T x 16 x 512` beside two of `T x 512`, each loading its own buffer.
+Today's form puts the loop of 512 outside the loop of 16 to share it. So loops no index ties are one axis too where
+they take the same range, the nests taken in the order of their buffers' roles and a loop of a nest being the first
+axis of its range the nest does not have yet. That is a pairing by position, a choice, and not a tie.
+
+| Shared loops, with the order of the axes | Kernels | Agree | Before |
+| --- | ---: | ---: | ---: |
+| Form cases, spellings | 446 | 410 | 403 |
+| Corpus, stored kernels | 270 | 251 | 249 |
+| RTX 5090 and H100 goldens, stored kernels | 2,060 | 1,948 | 1,760 |
+
+Of the 218 golden kernels where today's form shared more, 205 agree now, 8 still share less and 5 have as many
+loops shared another way. **17 kernels that agreed are lost:** 8 with as many loops shared another way (two loops of
+one range in one nest, paired with another nest's the wrong way round), 6 where the reader has more loops, 3 where
+it has fewer. The step's bar was that none is lost, so it is not met: the pairing by position is where it fails.
+Every spelling of a form case still gives one reading, in all 95.
+
+**The roles of the buffers do follow the loops, in 4 form cases of 95.** The order of a kernel's buffers by role,
+read off the kernel written out, differs between spellings in `divisors_that_do_not_nest`,
+`loops_one_reduction_folds_over`, `step_and_value_that_wait_under_shared_loops` and
+`two_taps_of_a_window_as_one_sum`. So the tie-break rests on an order that a spelling can move. No reading of those
+four cases moved with it here, but nothing forbids it.
+
 ## Open
 
 These are the user's to decide.

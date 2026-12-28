@@ -245,9 +245,13 @@ be compared kernel by kernel.
   places on, and the update of a reduction stands where its total does. The coordinates are what the value reads
   of its loops, each entry of an index as the sum of loops in it. Every value of one kind is a cell of one name.
   `subroutines_of_form` is the pair: a normal form's subroutines, less the one a store writes at its own cell.
-- `loops_of_stores` gives which stores share which loop, as a tree. Nests share a loop where it is the same loop
-  on one level, outermost first, and the level of a nest is the least its loads allow: one higher than a nest whose
-  cell it loads from a later trip. `loops_of_form` is the pair: a normal form's loops in their digits.
+- `loops_of_stores` gives which stores share which loop, as a tree. A nest takes its loops in the one order of the
+  kernel's axes, and not in the order of its buffer's coordinates: an axis is a class of coordinates the indexes
+  tie, cut in the digits a load reads it in, and loops no index ties are one axis where they take the same range;
+  an axis stands outside another where every nest that has the second has the first, and else by the lesser
+  coordinate of a buffer in the order of the buffers' roles. Nests share a loop where it is the same loop on one
+  level, outermost first, and the level of a nest is the least its loads allow: one higher than a nest whose cell it
+  loads from a later trip. `loops_of_form` is the pair: a normal form's loops in their digits.
 
 What a reading does not tell it says, with the reason: a store under a test, an index that is no sum of its loops,
 a coordinate the loops leave gaps in, a range that follows a loop the row does not name, a store a loop repeats at

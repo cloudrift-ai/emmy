@@ -231,7 +231,9 @@ Each step is committed alone, with the tree green where it was green before.
 2. **Done.** Names, beside the rounds (`normalize/names.rs`).
 3. **Done.** Levels, beside the rounds (`normalize/levels.rs`).
 4. **Done.** The counts read: above.
-5. **The order of the axes,** tried in `levels.rs` and counted again. It passes where the 218 kernels come back or
+5. **Done, and its bar not met:** 205 of the 218 come back and 17 that agreed are lost; the roles follow the loops
+   in 4 form cases. The count is in `plans/solver.md`, "Step 5 of the straight line". As it was set:
+   **The order of the axes,** tried in `levels.rs` and counted again. It passes where the 218 kernels come back or
    are explained one class at a time, none of the 1,760 that agree is lost, every spelling still gives one reading,
    and the roles of the buffers are shown not to read the loops, on the form cases with several spellings.
 6. **The cut by region out of today's normal form,** with the join of a buffer stored in parts and the lift's
