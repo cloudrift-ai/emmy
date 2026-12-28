@@ -167,6 +167,13 @@ All from the proofs session on 2026-12-27, each given as the owner's words to it
   decides and gives the renaming. On a match the stored body, renamed, is compiled in place of the live one, and its
   rows, cuts and routes apply as spelled. This changes the rule that every Loop IR body takes the normal form at
   construction. A row stays with the body it was measured on.
+- **Two folds into one sum in two orders: "The law. One kernel whatever the order of the two updates; the test is
+  reversed".** In `identity/one_kernel_or_two.loop` that block would go from `# apart` to `# same`. The case after it,
+  a read of an accumulator behind the updates it reads, is untouched. The file is not changed until he says so here.
+- **A buffer no stored cell depends on is no buffer of the kernel:** the proofs session agrees and is having it
+  stated by the table, a buffer being one whose load is in a stored term after the laws. The code tests it by the
+  mark: a buffer whose mark does not move the fingerprint is left out, which also leaves out `X[i] - X[i]`. The
+  first filter of a lookup, types and shapes, has to count the same buffers as the key.
 - **Not his yet:** a test on a loaded value and an infinity by one idea (each loaded value has a number beside its
   hash, a run is one possible input, several rows side by side); a function on a literal as the rounding of its
   exact value; whole-number laws on a loaded whole number.
