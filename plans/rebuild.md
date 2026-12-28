@@ -503,7 +503,11 @@ the first writer alone, 4,035.
 | 4 | A worker crashes on four golden programs (428 to 431) |
 | 416 | The rest, spread over some sixty files: shapes of kernels the writer's steps decide |
 
-**The crate:** 187 tests pass and 8 are red, each of a planned step; the replay is red on what the fingerprint
+**After the Tile lift's change a whole run has 1,247 red:** the nine paging tests pass, and the eight tests that
+are red where they were not are of the causes above (a stale case, one form, a seam), tests the run before did not
+reach or cut off by time.
+
+**The crate:** 188 tests pass and 9 are red, each of a planned step; the replay is red on what the fingerprint
 refuses and on the one spelling of a test. `emmy-ptx` and `emmy-pure` pass.
 
 **Not done, in the order the proofs session would build:** the roll; a value read twice named; the loops. Each
