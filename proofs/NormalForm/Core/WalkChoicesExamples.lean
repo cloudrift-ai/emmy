@@ -107,6 +107,7 @@ def same (x y yes no : Node) : Node := choice false .equal x y yes no
 def ofExpr {α : Type} (f : α → Node) : Expr α → Node
   | .lit q => .apply .sum q [] | .leaf v => f v | .add s t => ofExpr f s + ofExpr f t | .mul s t => ofExpr f s * ofExpr f t
   | .sub s t => ofExpr f s + .apply .product (-1) [ofExpr f t] | .max s t => top (ofExpr f s) (ofExpr f t)
+  | .call g s => .apply (.call g) 0 [ofExpr f s]
   | _ => cell 99
 /-- The load that `at_` is: at the place 0. -/
 def first (b : Buffer) : Node := .cell b (.place 0 [{ sum := (0 : ℤ) }])

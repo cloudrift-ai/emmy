@@ -86,15 +86,21 @@ def joinedBySet : List (String × List Gated × List Gated) := [
 /-- The larger of two numbers, and a number so small that no run draws less. -/
 def larger (x y : Gated) : Gated := .apply (.max (.leaf 0) (.leaf 1)) ![x, y]
 def small : Gated := .plain (.lit (-100000))
+/-- A loaded mask, a load of a narrower type, and the rounding to that type, as an operation that no law knows. -/
+def mask := at_ 6  def h := at_ 7
+def narrow (x : Gated) : Gated := .apply (.call (.other 16) (.leaf 0)) ![x]
 /-- Kernels that a second hash joins if it is built in another way. -/
 def joinedOtherwise : List (String × List Gated × List Gated) := [
   ("the side of a test is no number that was drawn", [.choose true .less (larger x small) (.plain (.lit (-200000))) a b],
     [.choose true .less x (.plain (.lit (-200000))) a b]),
-  ("a number that is tested is no flag", [p b (.choose true .equal x 0 b a)], [p b (b + x * (a - b))]),
-  ("the opposite of a comparison that a NaN fails", [p c (.choose false .most a b c z)], [p c (.choose false .less b a z c)])]
+  ("a number that is tested is no flag", [p b (x.when a b)], [p b (b + x * (a - b))]),
+  ("the opposite of a comparison that a NaN fails", [p c (.choose false .most a b c z)], [p c (.choose false .less b a z c)]),
+  ("the maximum of numbers that were drawn is drawn", [.choose true .less (larger x y) (.plain (.lit 100000)) a b], [a]),
+  ("a mask is not drawn", [mask.when a b], [a]),
+  ("a choice has the type of both its arms", [narrow (p h a)], [p h a])]
 #guard joinedOtherwise.all fun (_, K, L) => K.map second ≠ L.map second
--- No run tells them apart, since `p` hides the second and the third pair.
-#guard joinedOtherwise.all fun (_, K, L) => (K.zip L).all fun (s, t) => agree s t
+-- No run tells the first four apart, since `p` hides the second and the third. A mask is one arm in some runs, and there are no types here.
+#guard (joinedOtherwise.take 4).all fun (_, K, L) => (K.zip L).all fun (s, t) => agree s t
 /-- **The laws of a choice that the second hash has.** Each pair has one, with no step ahead of it. -/
 def oneAtOnce : List (String × Gated × Gated) := [
   ("equal arms", p a a, a),

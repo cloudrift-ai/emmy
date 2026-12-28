@@ -468,6 +468,9 @@ Rules that were tried and refuted, each with the kernel that did it. Do not prop
 - *The arms not taken go into the key as a set, beside the values.* With `p` and `q` two tests that hold in every run,
   the cells `p ? a : b`, `q ? c : d` and `a * b` get the key of `p ? a : d`, `q ? c : b` and `a * b`. The set does not
   say which choice an arm is of. See "With tests on loaded values".
+- *The second hash is taken with drawn whole numbers.* Then `max(x, -100000) < -200000 ? a : b` has the key of
+  `x < -200000 ? a : b`, where no draw is that small: the two sides of the test are one number in every run. And a mask
+  that is drawn takes a side, so `m ? a : b` has the key of `a` where `m` is drawn as 1. The compiler had both.
 - *The labels of a key come from the text around each load, or from a derivative of the fingerprint.* By the text
   `X + 2 * X` and `3 * X` get two labels. A maximum has no derivative: the first operand counts a quarter in
   `max(max(x, x), x)` and a half in `max(x, max(x, x))`.
@@ -888,8 +891,8 @@ are as they were.
   not taken would lose which test each stood under. For a test with two sides the cell, like a sum, is the choice
   between what each side leaves.
 
-**What has to hold.** Each line names two kernels that get one second hash without it. The first, second and fourth pair
-are examples.
+**What has to hold.** Each line names two kernels that get one second hash without it. The
+examples have a pair for each.
 
 | Condition | Without it |
 | --- | --- |
@@ -919,12 +922,13 @@ matches has one second hash. That is argued.
 | `sum of (t ? X[i] : Y[i])` and `t ? sum of X[i] : sum of Y[i]` | Nothing: the step takes no test out of a loop |
 
 **The pairs are also a file,** [`choices.json`](choices.json), for a program to be held to. A kernel in it is the list
-of what its cells store, in the grammar of the compiler. `x` and `y` are loaded 32-bit whole numbers, and the other
-loads are floats. Lean writes it from the lists that its examples check (`Core/ChoicesJson`), and the build fails where
-the two differ (`Core/OpsFile`). It has:
+of what its cells store, in the grammar of the compiler. It says the type of each load. Lean writes it from the lists
+that its examples check (`Core/ChoicesJson`), and the build fails where the two differ (`Core/OpsFile`). It has:
 
-- `two_kernels`: a program has to give the two different keys. Another way to take the key joins them. They are two
-  whatever their buffers and outputs are called, which the walk says.
+- `two_kernels`: a program has to give the two different keys. Another way to take the key joins them: the set of the
+  arms not taken, or a second hash without one of the conditions above. The two are two whatever their buffers and
+  outputs are called, which the walk says. The compiler lost the mark of a drawn number in a maximum over a loop, so a
+  test should write that one as a loop too.
 - `one_key`: one key for the two, with no step ahead of it.
 - `one_when_written`: one key for the two, after the step that writes choices.
 - `one_and_told_apart`: the rows of the table with "Nothing", but for the loop. One kernel, and two keys. A program that
