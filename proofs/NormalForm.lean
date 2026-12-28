@@ -31,6 +31,7 @@ import NormalForm.Core.NestedNames
 import NormalForm.Core.OneSize
 import NormalForm.Core.Ops
 import NormalForm.Core.OpsExamples
+import NormalForm.Core.OpsLaws
 import NormalForm.Core.Partition
 import NormalForm.Core.Parts
 import NormalForm.Core.Reader

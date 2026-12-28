@@ -54,6 +54,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | May a sum of literals be rounded? | `rounded_sums`: no, or all values are one | A sum has no order |
 | And with an infinity that is spelled, or a function of a literal? | `Value.has_laws`: yes, for every table of values. The start of a maximum drops beside a loaded value | A loaded value is finite, and each hash has an exact number in the run |
 | What is an operation that the core does not have? | `heads`, `opaques`: a sum, a product, a maximum, a quotient, a function with no law, or an expression of these. Its columns: `commutes`, `associates`, `repeats`, `drops` | One float type. What a row needs of its operands is given |
+| When are two expressions with such operations equal? | `same_iff`: exactly where their expansions have one spelling. The table adds no law to the core: `same_core` | The same |
 | Does an operation with no law keep its operands apart? | `ordered_apart`, `three_apart`, and `unordered_apart` for one such as `==` | Nothing more |
 | Is a minimum a maximum? | `least_laws`: yes, `-max(-x, -y)`, with all the laws | A float type |
 | What is a product over a loop? | `trips`: a product with a factor for each trip, in any order. A factor that is the same on each trip is a power, and in a sum a multiple | Nothing more |
@@ -1860,13 +1861,22 @@ expression of the core over its operands. An expression with such operations mea
 **The columns are proved, not trusted.** A row that claims to be commutative, associative or idempotent, or to have a
 neutral element, and is not, does not build. `false` claims nothing: `!=` is commutative because its text is.
 
-**Which text a row may have.** The one the operation is computed by, or one that takes the same roundings. A sum is one
-collection rounded once, and so is a product. A sign, a maximum and a multiple by a power of two round nothing. So
-`silu(x)` is `x / (1 + exp(-x))`, and not `x * sigmoid(x)`: on a card those two often differ in the last digit. Lean
-does not check this: a person who adds a row does. The core has a `silu` with no law, and no row uses it.
+**If you add a row, two things are yours to judge. Lean checks neither.**
 
-**What a row needs of its operands** is a sentence in the row, and nothing here checks it. A shift is a product only for
-whole numbers. Where the condition does not hold, or no one can tell, the operation is opaque.
+- **That the text is right for floats.** Take the text the operation is computed by, or one that takes the same
+  roundings. A sum is one collection rounded once, and so is a product. A sign, a maximum and a multiple by a power of
+  two round nothing. So `silu(x)` is `x / (1 + exp(-x))`, and not `x * sigmoid(x)`, which rounds once more: on a card the
+  two often differ in the last digit. The wrong text would build, and would make two results one kernel.
+- **What the row needs of its operands** (`needs`). It is a sentence and not a proof. A shift is a product only for whole
+  numbers. Where the condition does not hold, or no one can tell, the operation is opaque.
+
+The core has a `silu` with no law, and no row uses it.
+
+**The laws of the table are the laws of the core** (`Core/OpsLaws`). `Same` says when two expressions are equal by the
+table alone: an operation is what it is read as, each column is a law, and the core's few laws between two operations
+hold. Two expressions are equal so exactly where their expansions are equal in the core (`same_equal`), and so exactly
+where those are spelled as one tree (`same_iff`). For the core's own terms nothing changes (`same_core`). So a program
+decides it: expand, spell, compare.
 
 **`==` as a value and `==` as a test.** Here `x == y` is a value inside an expression. A choice on a loaded value holds
 its two sides itself, and each run answers it from them ("A choice, compared and written"). So the table does not reach
@@ -2204,6 +2214,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
 | `Core/HashTyped`, `Core/HashInfinite` | A fingerprint with types, with infinities, a minimum and a product over a loop | The same files |
 | `Core/Ops`, `Core/OpsExamples` | The table of operations: what each is read as, and its columns | The same file |
+| `Core/OpsLaws` | When two expressions are equal by that table | The same file |
 | `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell: marks, links, the term of a cell, and kernels with a cycle | The same file |
 | `Core/AnyOrder` | A body that runs in the order written, and its table | The same file |
 | `Core/RightSteps` | A body that is reached by right steps computes the table of the kernel | The same file |

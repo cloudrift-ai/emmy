@@ -122,7 +122,9 @@ structure Row where
   /-- What the last operand is, where the row is for a literal there. `n` is the number it names. -/
   literal : String := ""
 
-/-- **The table.** -/
+/-- **The table.** Who adds a row has two things to judge, since no proof here does. The text has to be the one the operation is
+computed by, or take the same roundings: `silu(x)` is `x / (1 + exp(-x))` and not `x * sigmoid(x)`, which rounds once more. And
+`needs` is a sentence: it has to be enough, as whole numbers are for a shift. -/
 def table : List Row :=
   let whole := "whole numbers"; let other := "none of the above"
   let each (names : List String) (operands : ℕ) (op : ℕ → Op) := names.map fun s => Row.mk s operands (op (number s)) "" ""
@@ -182,8 +184,8 @@ inductive Extended
   | three (o : Op) (x y z : Extended)
   deriving DecidableEq, Repr
 
-/-- A reading with its operands filled in. -/
-def fill (f : ℕ → Term) : Reading → Term
+/-- An expression with its leaves filled in: for a reading, its operands. -/
+def fill {α : Type} (f : α → Term) : Expr α → Term
   | .lit q => .lit q
   | .leaf i => f i
   | .add a b => .add (fill f a) (fill f b)
