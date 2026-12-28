@@ -61,6 +61,50 @@ on the remote).
 
 **One stray file:** `crates/emmy-ir/src/fingerprint/run.rs.orig`, 1,701 lines, came in with `289957bd2`.
 
+## Reconciled with the proofs (2026-12-28, `main` at `d71228487`)
+
+The owner asked the proofs session: "Once proven, reconcile with Lean to Rust". Its message lists what the proofs
+hold on `main` as of #1846. This section sets the report against it. Where a line below disagrees with a section
+further down, this section holds. I checked the files it names on `main`; I did not read the new Lean.
+
+**What the report said and the proofs now have.**
+
+- *A choice on a loaded value* (note 4). The key holds a second hash for each stored cell that takes no side of a
+  choice (`both_arms`), and choices are read in one form ahead of the key (`written`). The crate has the second
+  run. So "no statement" no longer stands for that row.
+- *What a fingerprint keeps* (notes 10 and 11, choice 8). Every rule is one statement: the key tells how the
+  domain is cut, and the kept places tell any two functions of the class apart (`Tells`, `one_key`, `pieces_tell`,
+  `fixed_misses`). Of a sum's loop: the first two and last two trips of each stretch where its tests answer one
+  way, each hashed with its place (`stretches_tell`), and more trips where the loads ask: one more than all the
+  loads of one buffer plus the degree in the trip, never fewer than four, with the number in the key and one fold
+  for each summand. That is proved for one sampled loop.
+- *The table of sizes* (`proofs/sizes.json`): proved to tell two functions of one size with periods up to 4
+  (`two_periods_told`). It does not tell a test of a size against a literal between two sizes of the list.
+- *The table of operations and the pass* (notes 15 and 16): as in `plans/op-table-design.md`.
+- *Rounding* (note 16). `proofs/rewritings.json` has 67 rewritings, each with what a strict theory and a theory
+  for FAST_MATH say it costs, and what the compiler does today. 30 are proved, 17 argued, 17 measured, 3 need the
+  card. So each rule of the simplifier that the report marks as outside the laws has a row to be held to. "What
+  the compiler does today" was read in the code and is checked by nothing.
+- *The type an operation computes at:* stated in Lean, read off the compiler, not proved of it. See the design.
+
+**What only proposes.** A sampled loop inside a sampled loop is argued and not proved, and was broken three times
+by a new pair. 1,504 of the 1,642 stored kernels have that shape. So a key of the kept cells of such a kernel
+proposes and is no identity. The report said that nothing decides until the walk is built (note 12); this is the
+same point with a count, and it is the reason the walk comes before any use of the key.
+
+**What the proofs do not have, as the report said:** `Model` over the words the crate computes with (the owner:
+"Not now"); a statement for a name read ahead of the statement that binds it (`Run::order`); types in the Lean
+terms; the walk for bodies with different loops, where a no is "not told".
+
+**One decision the report does not carry yet.** Relayed as the owner's: one requirement on the input in place of
+the writer's repairs, every load behind the store of its cell, checked once. Section 2 lists `behind.rs` with its
+turn of a loop, and `plain.rs::stores_first`, as needed. Under that decision the check stays and the two repairs
+go. I have asked the proofs session for his words before the report or the code is changed to it.
+
+**Files a crate test replays,** each written or checked by Lean: `ops.json`, `sizes.json`, `choices.json`,
+`stretches.json`, `one_or_two.loop`, `rewritings.json`. The building session replays the first five. One fault is
+open in `stretches.json`: two pairs are printed without the start of an inner range.
+
 ## Summary
 
 1. **The fingerprint follows the theory closely in its algebra, and less in its shape.** The values, the product,

@@ -344,6 +344,23 @@ and no law that a reader may use: nothing may drop `-inf`, or the start of a fol
 other operand is known to be a number. `ops.json` never listed a neutral element for a maximum, so the row check
 compares that column for a sum and a product alone. A fold over operands that are all NaN gives its start.
 
+## Reconciled with the proofs (2026-12-28, `main` at `d71228487`)
+
+The proofs session's reconciling message, set against this file. Checked on `main`:
+
+- `ops.json` has 100 rows, 16 rules, 129 groups of one result, 11 pairs of two results, 21 pairs of two values.
+  The message says 132 groups; the file and the building session's test say 129. Asked.
+- `pow` is read as a text at the exponents 2, 0.5 and -0.5 only, each needing a stated type. `pow(x, 3)` is
+  opaque. So the row of `pow` in "The design" takes three cases from the file.
+- `fmax` and `amax` are name rows with the text of `maximum` and no need, as said above.
+- The type an operation computes at is as corrected above. A crate test over the rows of `ops.json` that state a
+  type is where the code is held to it.
+- The rounding data is `proofs/rewritings.json`: a row a rewriting, not a column of the table of operations. So
+  it gives the crate's `rounds` column no counterpart, and the reason to keep that column until the file is on
+  `main` has run out. Asked whether it may go.
+- No proof checks two things of a row, for whoever adds one: that its text is right for floats, and that its
+  need holds where the row is used.
+
 ## For the owner and the proofs to rule on
 
 | Question | Whose | The agent's recommendation |
