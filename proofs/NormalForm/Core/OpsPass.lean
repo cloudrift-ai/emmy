@@ -84,8 +84,9 @@ def divisor : Extended → List Extended
 
 /-- The rules, each by the text it reads and the one it writes. Those for a sum, for a multiple and for a remainder write what
 the compiler writes. It has no rule for the others. None writes `square(x)`: where no type is stated, the compiler makes `x * x` of
-`f16` values an `f32`, and knows it by that text. -/
-def rules : List (String × Rule) := [
+`f16` values an `f32`, and knows it by that text. The two that write `//` and `%` are for whole numbers: at a float type no code is
+made for these, so there a program leaves the two rules out (`passAt`). -/
+def rules : List (String × Rule) := let whole := " for whole numbers"; [
   ("x + 0 is x", fun | .two .add (.lit _) a => [a] | _ => []),
   ("a literal stands last in a sum", fun
     | .two .add (.lit _) (.lit _) => []
@@ -110,11 +111,11 @@ def rules : List (String × Rule) := [
   ("reciprocal_fast(exp_fast(-x) + 1) is sigmoid_fast(x)", fun
     | .one _ (.two .add (.one _ a) _) => ((opposite a).map (.one .sigmoidFast)).toList | _ => []),
   ("1 / x is reciprocal(x)", fun | .two .div _ a => [.one .reciprocal a] | _ => []),
-  ("floor(a / b) is a // b", fun
+  ("floor(a / b) is a // b" ++ whole, fun
     | .one _ (.two .div a b) => [.two .floorDivide a b, .two .truncDivide a b]
     | .one _ (.two .mul (.lit q) a) => if 0 < q ∧ q < 1 then [.two .floorDivide a (.lit q⁻¹), .two .truncDivide a (.lit q⁻¹)] else []
     | _ => []),
-  ("a - b * (a // b) is a % b", fun
+  ("a - b * (a // b) is a % b" ++ whole, fun
     | .two .sub a (.two .mul b c) => (b :: c :: divisor b ++ divisor c).flatMap fun d => [.two .remainder a d, .two .fmod a d]
     | _ => []),
   ("an operation of several operands", fun
@@ -126,5 +127,8 @@ def rules : List (String × Rule) := [
 
 /-- **The pass.** -/
 def pass : Extended → Extended := passBy (rules.map Prod.snd)
+/-- The pass over loads that are whole numbers, or over others. -/
+def passAt (whole : Bool) : Extended → Extended :=
+  passBy ((rules.filter fun r => whole || !r.1.endsWith "for whole numbers").map Prod.snd)
 
 end NormalForm.Core.Ops
