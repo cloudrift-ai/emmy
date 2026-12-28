@@ -880,6 +880,9 @@ and both arms, in their order, and `x == y` is `y == x`. It answers no test. All
   the tests come out, as long as equal sides get one answer. With numbers that is so up to a chance, as for every hash.
   The values in the runs then add nothing to the key. They still say something: two kernels with one value in every run
   and two second hashes are a match that may be missed, and go to the log.
+- **A store under a test** is a choice in the cell that it stores: the test, the new value, and what the cell held ahead
+  of it (`held`). So its second hash is a part of that cell's, also where no run takes the store. A set of the stores
+  not taken would lose which test each stood under.
 - **It costs matches.** The laws of a choice hold row by row, and a hash that takes no row does not know them. Each pair
   in the table below is one computation, and has two second hashes. **So choices are written in one form ahead of the
   key,** by the step of "A choice, compared and written".
