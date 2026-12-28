@@ -327,6 +327,43 @@ log, the wide rule, the loop tree always exact over every legal order.
   leave the class and are refused as written, a clamp in an index, a triangle with its loops the other way, flat
   indices before digits.
 
+## Counted on the real kernels: the stored bodies of the RTX 5090 golden
+
+The owner's word, relayed and confirmed here: "Take both now. Coverage and joined groups on the stored bodies",
+on the RTX 5090 golden alone. Counted by a run on the VM, the code of `6321a264c`, every trip of every loop, three
+runs a fingerprint, at most two million statements a run. Each kernel is counted by the first thing its run met.
+
+**Coverage, of 1,642 stored kernels:**
+
+| Result | Kernels |
+| --- | ---: |
+| A fingerprint and a key | 173 |
+| A run past two million statements | 900 |
+| A named size (`num_tokens` 220, `cache_tokens` 56, `seq_len` 42, six others) | 324 |
+| A loop over a window | 109 |
+| A conversion that is refused (57 from packed fp4 to i32, 44 from f32 to i32, 4 from f32 to i64) | 105 |
+| A store at a loaded index | 27 |
+| Longer than 150 seconds | 4 |
+
+So one kernel in ten is read, and more than half need the run on a few trips before anything else. The four that
+ran long fold a maximum over 248,320 logits: the run copies the operands of a maximum at every update, which is a
+fault of this build and no property of the method.
+
+**Time, on the 173 that are read:** one run, median 0.11 s, 95th percentile 1.9 s, worst 3.1 s, 67 s in all. The
+key, with its runs for the labels: median 2.2 s, 95th percentile 34 s, worst 65 s, 21 minutes in all. A kernel
+stopped at the limit took 3 to 9 seconds to get there.
+
+**Joined groups, among the 173:** 173 texts, 173 exact keys, 172 fingerprints. One fingerprint holds two exact keys,
+kernels 1544 and 1563: `in0 = load W[a0]; f32 v0 = in0; v1 = v0 + 1.0` against `v0 = in0 + 1.0`. By reading they are
+one computation where the buffer is f32, and its type is what the first filter of a lookup knows. No exact key has
+two fingerprints. Over all 1,642 the golden holds 1,637 different texts and 1,636 exact keys, so inside one golden
+nearly every stored body is alone already, as the plan session expected.
+
+**What it says:** inside one golden the new identity joins almost nothing, since a golden keeps one body for each
+kernel. What it buys shows only between two bodies of one computation: a fresh lowering against a stored body, or a
+golden before and after a restamp. Neither can be counted until the run takes a few trips, since nine in ten
+kernels are not read today.
+
 ## Built: the optimizer of a Kernel IR body, small and exact
 
 `optimize_body` answers again: the simplifier that survived, on every expression, and then each value computed
