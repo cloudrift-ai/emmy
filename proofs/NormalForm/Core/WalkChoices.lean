@@ -113,11 +113,6 @@ settled arm: a sum in a sum is one sum, 0 times a value is 0, and a collection h
 def written (tidy : Node → Node) (n : ℕ) : List Ask → Node → Node
   | [], s => s
   | t :: ts, s => join same sort t n (written tidy n ts (tidy (t.set same true s))) (written tidy n ts (tidy (t.set same false s)))
-/-- The value in one row: every test settled. -/
-def settled (tidy : Node → Node) : List (Ask × Bool) → Node → Node
-  | [], s => s
-  | (t, v) :: r, s => settled tidy r (tidy (t.set same v s))
-
 section
 variable {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) (ask : Bool → Compare → V → V → Bool) (trips : Text → Point → List Point)
 local notation "G" => gives A ask trips
@@ -288,13 +283,4 @@ theorem written_says {tidy : Node → Node} (keeps : ∀ s, s.single → (tidy s
     exacts [arm _ ‹_›, arm _ (Bool.eq_false_iff.2 ‹_›)]
 end
 
-variable {same sort} in
-/-- **One body.** Two values that are written alike in every row are written alike, wherever their choices stood. -/
-theorem one_written {tidy : Node → Node} {n : ℕ} : ∀ {ts : List Ask} {s u : Node},
-    (∀ r : List (Ask × Bool), r.map (·.1) = ts → settled same tidy r s = settled same tidy r u) →
-    written same sort tidy n ts s = written same sort tidy n ts u
-  | [], s, u, h => h [] rfl
-  | t :: ts, s, u, h => by
-    unfold written
-    rw [one_written fun r e => h ((t, true) :: r) (by simp [e]), one_written fun r e => h ((t, false) :: r) (by simp [e])]
 end NormalForm.Core.Walk

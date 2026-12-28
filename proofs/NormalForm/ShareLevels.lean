@@ -101,6 +101,14 @@ def levels_shared : Prop :=
       G.NoEmptyLoop → F.nests.Perm (given.map fun a => (K.path level a, a)) →
         G.nests.Perm (again.map fun a => (K.path level a, a)) → F.Reordered G
 
+/-- **What a legal order is.** The places are a way to write the kernel exactly when each load is behind its store: at some
+depth the two nests share all loops outside, in one trip of them, and there the writer's statement is the earlier one, or
+they share this loop too and the writer's trip of it is the earlier one. -/
+def legal_exactly : Prop :=
+  ∀ (κ ν : Type) (K : Nests κ ν) (place : ℕ → ν → ℕ), K.Written place ↔ ∀ l ∈ K.loads,
+    ∃ d, K.Together place d l.reader l.writer ∧ l.Same d ∧ (place d l.writer < place d l.reader ∨
+      K.Together place (d + 1) l.reader l.writer ∧ l.trip.getD d .eq = .lt)
+
 end Statement
 
 /-! ## The proofs -/
@@ -199,6 +207,18 @@ theorem levels_by_depth : Statement.levels_by_depth := fun κ ν _ K => by
 theorem levels_legal : Statement.levels_legal := fun _ _ K _ h l hl =>
   (h.walk hl ((K.loops l.reader).length + 1)).elim (fun ⟨e, _, r⟩ => ⟨e, r⟩)
     fun ⟨t, _⟩ => absurd (t _ (Nat.lt_succ_self _)).1.1 (lt_irrefl _)
+
+theorem legal_exactly : Statement.legal_exactly := fun κ ν K p => by
+  refine ⟨levels_legal κ ν K p, fun h d => ?_⟩
+  have behind {l} (hl : l ∈ K.loads) (t : K.Together p d l.reader l.writer) (s : l.Same d) : p d l.writer < p d l.reader ∨
+      p d l.writer = p d l.reader ∧ K.SameLoop d l.reader l.writer ∧ l.trip.getD d .eq ≠ .gt := by
+    obtain ⟨e, t', s', r⟩ := h l hl
+    rcases lt_trichotomy e d with lt | rfl | lt
+    · exact (r.elim (fun r => r.ne (t e lt).2.symm) fun r => nomatch (s e lt).symm.trans r.2).elim
+    · exact r.imp_right fun r => ⟨(r.1 e e.lt_succ_self).2.symm, (r.1 e e.lt_succ_self).1, by rw [r.2]; decide⟩
+    · exact .inr ⟨(t' d lt).2.symm, (t' d lt).1, by rw [s' d lt]; decide⟩
+  refine ⟨?_, ?_⟩ <;> rintro _ _ ⟨t, l, hl, rfl, rfl, s⟩
+  exacts [(behind hl t s).elim le_of_lt (·.1.le), (behind hl t s.1).resolve_right fun r => s.2.elim r.2.2 (· r.2.1)]
 
 theorem levels_shared : Statement.levels_shared := by
   refine fun κ ν K level => ⟨fun d a b hd => ?_, fun _ _ F G perm s s' e e' n n' =>
