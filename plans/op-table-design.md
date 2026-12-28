@@ -199,6 +199,33 @@ readers of an index, the torch reference.
 7. **`needs: Whole` and `Truth`,** with the rows for the shifts and masks, in the pull request that brings the
    proved pass. Nothing reads them before, since a run computes whole numbers.
 
+## Built so far
+
+**Step 1, the red tests** (`6ed85c46e` on `prototype/subroutine-three-steps`, by the building session; seen on the
+remote, not run here). `crates/emmy-ir/tests/ops.rs` reads `proofs/ops.json` as on `main` after #1842: 100 rows,
+129 groups of one result, 11 pairs of two results, 21 pairs of two values. It finds each row by
+`ElementwiseOp::new(name)` and compares the columns of laws, the neutral element of a sum and a product, and the
+reading. It replays the groups of one result through the fingerprint, and the pairs of two values through the
+fingerprint and the simplifier. What differs today is one checked-in list, `ops_not_yet.txt`, a line a row or a
+case: a line that differs no more fails until it is taken out, and a difference not on the list fails.
+
+| What the test finds | |
+| --- | ---: |
+| Rows that differ, of 100 | 49 |
+| of them in the reading alone | 44 |
+| Groups of one result that do not get one key, of 129 | 76 |
+| Pairs of two values that get one key, of 21 | 0 |
+| Pairs of two values the simplifier writes as one text | 2 |
+| Pairs of two results that get one key, of 11 | 0 |
+
+The other five rows: the three bitwise operations (commutative in the file), and `fmax` and `fmin` until step 3.
+The two pairs the simplifier joins are `3.5 % 2.0` and `-0.5 // 1.0`, the wrong fold that step 2 mends; they are
+the file's own cases now. The steps are commits on the prototype branch and no pull requests against `main`,
+since the fingerprint exists only there.
+
+**Of step 4,** the `cluster` column, `OP_CLUSTERS`, `cluster_representative` and the `structural` argument are
+gone already (`918adbb2f`).
+
 ## Checked and changed by the session that started the agent
 
 **Verified by reading.** The wrong value is real: `Num::as_int` cuts a finite float toward nought, and the
