@@ -2012,8 +2012,17 @@ From the proofs session, as the owner's words to it. None of it is confirmed her
 - Open with him: which sizes a fingerprint is taken at, and how loops no index ties are paired. The proofs: a
   fingerprint cannot be taken with smaller loops; only some of the stored cells may be skipped.
 
-**The last commit with the old normal form whole** is to be written here before any deletion is merged. Today it
-is `d3819253f`, the tip.
+**Confirmed by the owner here, 2026-12-27:** "Yes, rebuild here. Merge the deletion when its pull request is ready,
+then rebuild from its worklist". So the rebuild is this session's, on this branch. His answers to the six points
+stand as relayed, but for the marking of tests of kernels outside the theory, which goes against the repository's
+rule and waits for his word here.
+
+**The last commit with the old normal form whole is `399c18741`** (its code is the merge `eac6197e7`). A copy of
+that tree with its built extensions is kept on the VM as `~/emmy-old`, and `~/scr/old_run.py SCRIPT` runs a script
+against it in place of the installed tree, so every count of the rebuild can be taken beside the old code.
+
+**The deletion is not pushed yet:** no branch and no pull request against this branch on 2026-12-27. Nothing is
+merged.
 
 ## Open
 
