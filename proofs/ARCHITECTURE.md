@@ -29,6 +29,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Are these two kernels the same computation, with no form taken? | `same_fingerprint`: the same gives one fingerprint; with symbols also the other way: `fingerprint_exact` | For the other way, well-formed kernels and symbols for values. With numbers it holds up to a chance |
 | The same at every named size? | `enough_sizes`; terms with a fixed number of operands: `enough_trips`. In general no bound can be computed: `no_bound` | For the first, the numbers of both are lines from some size on, and from there tell two kernels apart |
 | May a fingerprint be taken with smaller numbers? | `no_shrink`: no replacement of numbers serves every kernel | Nothing more |
+| Which cells does a fingerprint keep, with no loop asked? | `no_order`: those at the corners of what is stored in a buffer, one set for one table. On a box the first two and the last two: `kept_main`. No index that is a sum is missed: `corners_tell` | That it is computed from a body: ends and indices that are sums, `nest_corners`; parts together, `corners_of_parts` |
 | May a fingerprint take a few trips of each loop? | `shrunk_same`: yes, of the loops that the nested form has. With named sizes: `read_same` | Nothing more. Where no nest is read, every trip runs |
 | How does a fingerprint answer tests on loaded values? | `one_row`, `runs_same`: each run has possible answers, and one computation has one fingerprint. A test as a value: `flag_says`. A store under a test: `held_says` | Whole numbers do not wrap |
 | How many runs are enough for that? | `runs_miss`: no number is, for every kernel | Nothing more |
@@ -616,6 +617,15 @@ anything else to decide?".
 - **Which trips a fingerprint keeps.** "First and last two trips", and "size names out": the name of a size is no part
   of a kernel. "Windows inside": a loop over a window that a split over workgroups leaves is in the theory, as a plain
   range with a mark that goes into the hash as written.
+- **Open: does a fingerprint keep the cells at the corners of a store, in place of the trips?** It is the owner's to choose.
+  "I feel that loop ordering is the weak spot. Is there some geometric or graph invariant can we use?", and then: "Isn't
+  there some geometric order to walk the polyhedron faces? Like clockwise in 2D?" A set of cells has no such order: the
+  plane has a handedness and a set of cells has none. It has corners, and a sample needs no order. "With the cells at the
+  corners" has the proof. The entry above stands until he says otherwise.
+  - *Corners.* The loops around a store need no one form. On a box the cells are the same. The cost: a program finds the
+    corners of every set that is no box, and a set has to be refused for every spelling or for none.
+  - *Trips, as now.* The loops around a store are brought to one form first. The cost: a triangle by rows and by columns
+    has two fingerprints wherever that step is refused.
 - **Named sizes: guess at large sizes, check at every size** *(under the instruction)*. No least size is part of a form.
   The cost: a shape that is one description only from some size on has only the long form.
 - **A seed without a cell is written as the seed** *(under the later instruction)*. This is about a kernel that stores
@@ -1247,6 +1257,77 @@ and two halves, and with two trips for each loop these are four different sums. 
 In Lean the nest is read off the listed table, so nothing is saved there. The gain is in a normalizer that finds the
 loops without listing trips. What it finds has to be the same for every spelling: the next section says when it is. Where
 it is not, one computation has two fingerprints, as it would have two forms.
+
+### With the cells at the corners
+
+The trips that are kept depend on how a nest is written. Take a triangle, `T[i, j]` for `0 <= j <= i < 6`, and keep the
+first two and the last two trips of each loop as written. By rows that keeps `(4, 3)` and not `(2, 1)`, and by columns
+`(2, 1)` and not `(4, 3)`. The reader above lists the cells, so it gives both one nest. A normalizer that lists nothing
+has to bring them to one nest first, and `swapped` refuses there. The cells themselves have no order, but they have
+corners. So the sample can be taken from the shape (`Core/Corners`, `Core/HashCorners`).
+
+- **A corner** of a set of cells is the only cell where some sum of whole multiples of the coordinates is least. **Kept**
+  are the corners, and every cell that is one step or less from a corner in every coordinate. The set is what a kernel
+  stores in one buffer, by all its statements, in the coordinates of the buffer. For the triangle that is ten cells.
+- **It is a function of the set.** Another order of the coordinates, a coordinate turned round or moved, takes the kept
+  cells along (`kept_moves`). A set with a cell has a corner: every sum is least at one (`corner_below`). On a box the
+  kept cells are the first two and the last two along each coordinate, as today (`kept_main`).
+- **So no loop order is needed** (`no_order`). Two kernels with one table keep the same cells and have one fingerprint on
+  them. The hash of a kept cell is computed on demand, with every stored cell it loads. Nothing is asked of the loops.
+  This is a case of `one_table`: what reads the table alone is one for both.
+
+Two simpler samples fail:
+
+| Sample | Where it fails |
+| --- | --- |
+| Corners by sums with signs alone, `i + j`, `i - j` and so on | In a cross of five cells each such sum is least at two cells, so there is no corner. With a multiple 0 allowed, the same for a square of 4 by 4 without its corners |
+| The two least and the two greatest values of each coordinate | It keeps nothing of `abs(i) + abs(j) <= 3`, and misses two corners of `O[i + j, j]` over a box |
+
+**What it sees.** Two indices that are sums and agree at the corners agree at every cell (`corners_tell`). So a stride or
+an offset that differs is seen. That needs no neighbour, and there may be none: `O[2 * i]` has no cell one step from
+its corner. The neighbours are kept for the pick of today, and for what changes near an edge. The extents are seen too,
+since the corner is hashed with its place. So a store needs no text of its ranges in the hash.
+
+**What it misses.** Anything that differs in the middle alone, which the walk has to find:
+
+- `O[i] = X[max(0, min(i - 4, 3))]` and the same with `i - 5`, over 12 trips.
+- A computation that is stored only in the middle of a buffer. `sample` takes any kind for a cell, so the corners could be
+  taken for each computation of a buffer and not for the whole buffer. That is as free of the loops, by `sample_perm`.
+- A transposed load behind a flat store. `O[16 * q + 4 * r + s]` from `X[q, r, s]` and from `X[r, q, s]`, each loop of 4,
+  agree at the four cells kept of the flat index. The corners of the digits tell them apart.
+
+**What a program has to know.** The set, as a shape. Each store gives a nest and an index.
+
+- *Ends and index are sums of the loops, and no range is empty* (`nest_corners`). Every corner is stored where each loop is
+  at its first or its last trip, so there are `2 ^ n` cells to try, and no trip is listed. Where the loops can be solved from
+  the coordinates, up to a multiple, all of them are corners. That is so where the index is one to one as a sum. The cells
+  around them are tested: solve for the loops, and compare with the ranges.
+- *Several stores* (`corners_of_parts`). The corners of all candidates together are the corners of the set. Which of a few
+  cells are corners is a question of multiples that exist, for a solver.
+
+| To bring a nest to one form | For the kept cells of a store |
+| --- | --- |
+| Order of the loops | Not needed |
+| A loop turned or moved | Not needed. A cell on a cycle still has its marks from the order written |
+| Parts of a loop fused | Not needed, but the parts have to be taken together. `for i in 0..4` and `for i in 4..8` keep 8 cells one by one, and 4 as one set |
+| Digits of a flat index | Not needed for one fingerprint. Without them the transposed load above is missed |
+| A `min` or `max` in an end | Needed. `for i in 0..8: for j in 0..min(i + 1, 4)` has the corner `(3, 3)`, where `i` is in the middle of its range. Cut at the turn it is two nests of the first kind |
+
+**A refusal has to follow from the set.** Where no corner can be found, every cell is kept. The last row shows the danger:
+written with a `min` the set may be refused, and cut in two it is not. Then one computation has two fingerprints. So a
+program solves such an end, or it refuses the cut kernel too.
+
+**A sum** has operands and no order, and the place of an operand is the integers of all cells it loads. So the same
+sample gives its kept operands with no loop order (`sample_perm`). For `A[i, k] * B[k, j]` the place is `(i, k, k, j)`:
+both buffers decide together, and the first two and the last two `k` are kept. What stands in the way is the body as
+written. The operands of the table are those after the laws. In `sum over i in 0..8 of X[i]`, less `X[7]`, the last
+operand is gone, and in `sum over i and j of X[i + j]` one operand is many trips. The corners of the written operands are
+then not those of the table. A program has to know that no two trips give like operands. So sums stay with their trips,
+their loops in one form and the range in the hash as written.
+
+**Of the statements on trips** `kept_operands` and `two_trips` speak of the nest and its trips, and stay true of those.
+`corners_tell` takes the place of `two_trips` here. `loops_only` holds for any list of cells, so also for the kept ones,
+and still asks for the loops of the sums. `nest_exact` reads whole nests and keeps no trip.
 
 ### The loops in their one form, with no trip listed
 
@@ -2561,6 +2642,10 @@ the readers of a box and of a nest find one for a given kernel, and the check at
 computes. That a clamp with both a least and a greatest has one writing. What the trips that do not run hold. The reader
 for all named sizes with a range of a clamp is a statement about any reader, and none is written here.
 
+**In a fingerprint on the cells at the corners.** That an index which is one to one as a sum can be solved for its loops up to
+a multiple: it is linear algebra, and `nest_corners` takes it as given. How a program tests whether a cell is a corner,
+or solves an end with a `min`. A named size: a run picks its number first.
+
 **In the walk.** That kernels which are the same by the laws have graphs that are alike, once their loops are in one
 form that reads no name. It was tried and not proved. A kernel with no nested form has no graph here. Its loops can be
 compared as they are written, and then a spelling with other loops is missed. What the graph leaves
@@ -2730,6 +2815,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
 | `Core/HashTyped`, `Core/HashInfinite` | A fingerprint with types, with infinities, a minimum and a product over a loop | The same files |
 | `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell: marks, links, the term of a cell, and kernels with a cycle | The same file |
+| `Core/Corners`, `Core/HashCorners`, `Core/HashCornersExamples` | The corners of a set of cells, a fingerprint on them, and kernels with one | The same files |
 | `Core/HashNests`, `Core/HashNestsExamples` | A fingerprint of a few trips of each loop, and kernels with one | `Core/HashNests` |
 | `Core/HashTests`, `Core/HashTestsExamples` | Runs of kernels with tests on loaded values, and an index as a line in a named size | `Core/HashTests` |
 | `Core/Steps` | Steps on the loops of a kernel, and what each asks | The same file |
