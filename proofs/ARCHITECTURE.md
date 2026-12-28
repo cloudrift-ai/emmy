@@ -32,8 +32,11 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | May a fingerprint take a few trips of each loop? | `shrunk_same`: yes, of the loops that the nested form has. With named sizes: `read_same` | Nothing more. Where no nest is read, every trip runs |
 | How does a fingerprint answer tests on loaded values? | `one_row`, `runs_same`: each run has possible answers, and one computation has one fingerprint. A test as a value: `flag_says`. A store under a test: `held_says` | Whole numbers do not wrap |
 | How many runs are enough for that? | `runs_miss`: no number is, for every kernel | Nothing more |
-| What is the cell of a load with a named size in its index? | `one_cell`: the index as a line in the size | From a computed size on, and a quotient leaves a line |
-| How is a quotient or a remainder of a loaded whole number taken? | `whole_laws`: in many draws, where it has every law of whole numbers | A divisor that is a literal above 0, and no wrap |
+| May a run pick a number for each named size and each loaded whole number? | `one_input`: yes, kernels that are one at every input agree in every run. With a few trips too | For a few trips, the loops in one form |
+| How large does such a size have to be? | `one_size`: as large as the lines of the indices say, not as large as the literals | No quotient of the size. For one, no size is large enough |
+| How often do two whole numbers look the same? | `miss`: the share of the numbers where they agree, to the power of the draws | Each draw is a new one |
+| Does a run read the name of a size? | `input_renamed`: no, it is renamed together with the buffers | Its number is made of its label |
+| When are two indices the same? | At every input that is allowed (`SameIndex`). Then one may stand for the other: `same_index` | Nothing more |
 | What has to be in one form for that? | `loops_only`: the loops, and not what stands inside them | Named values, one after the other |
 | What do a few trips miss? | `two_trips`: no index that is a sum. A clamp can be missed | Every loop takes a trip wherever it is reached |
 | Are two kernels with one fingerprint the same, up to the names of their buffers? | `kernels_same`: yes, where the walk matches them. No fingerprint is trusted for it | Both have a nested form, and the second is well-formed |
@@ -499,6 +502,11 @@ anything else to decide?".
   can collide. To disambiguate we do structural comparison which is optimization that tries to match names. After names
   matched, we can probably do the structural comparison the way we compute the fingerprint by comparing graph walks,
   right?" "Two kernels compared by a walk" has the proof.
+- **A run picks numbers.** The owner agreed ("Yes, send it", for each) that a run of a fingerprint picks a number for
+  every named size, assigned by where the size stands, and computes with whole numbers that are loaded and does not
+  hash them. So nothing in a run is symbolic but values that are not whole. The cost: two kernels that differ at other
+  numbers alone have one fingerprint, and a walk tells them apart. "With a named size" and "With a loaded whole number"
+  have the proofs.
 - **What names a kernel.** "Key with an exact hash of the stored body." So a key is the fingerprint together with that
   hash. A kernel that is the same as a stored one gets the key of the stored one. A key then depends on what is stored,
   and the same section says what that means for two stores.
@@ -1020,14 +1028,11 @@ and two halves, and with two trips for each loop these are four different sums. 
 - **An operand that reads nothing of its trip.** In a sum it is one operand with a multiple, which the hash takes
   exactly. In a product it is a loop over equal operands, and its range is in the hash. In a maximum its number of
   trips means nothing, and the table has it once.
-- **A named size.** The size is a loop variable around everything, and `0..N` goes into the hash with `N` in it. The
-  run takes the same trips at every `N` from `few` on. `N` and `max(N, 3)` differ by the text of the range, and no
-  small size has to be tried. One fingerprint then says: the ranges are written alike, and what was kept agrees. It
-  says nothing of the other trips, or of a size below `few`. An index that reads `N` is in "With a named size in an
-  index".
-- **What is assumed there.** `read_same` says that any reader gives one fingerprint, also one for all sizes, as
-  `everySize`. It takes for granted that a range has one writing. For known sizes `solve` sees to that. For named
-  sizes the normalizer has to: `max(N, 1)` is `N`, since a size is at least 1.
+- **A named size.** A run picks a number for it, so both ends of its range are numbers and the first and the last trips
+  are kept. See "With a named size".
+- **For any reader.** `read_same` says that any reader gives one fingerprint, also one for all sizes, as `everySize`.
+  It takes for granted that a range has one writing. For known sizes `solve` sees to that. For named sizes the
+  normalizer has to: `max(N, 1)` is `N`, since a size is at least 1.
 
 In Lean the nest is read off the listed table, so nothing is saved there. The gain is in a normalizer that finds the
 loops without listing trips. What it finds has to be the same for every spelling, and that is not proved here. Where it
@@ -1073,114 +1078,135 @@ load of the stored cell itself (`held`). In a row a cell holds the one store who
 does (`held_says`). Two stores under opposite tests are then `t ? x : y`, in either order. That each cell is stored at
 most once has to hold in each row.
 
-### With a named size in an index
+### With a named size
 
-`X[N - 1 - i]` and `X[min(i, N - 3)]` need a cell. **The cell is the index as a line `a * N + b`,** once the trip has
-its place (`far`). No number is put in for `N`.
+A run of a fingerprint picks a number for each named size. **One run is one possible input, and a size is part of the
+input.** Then `0..N` has two plain ends, `X[N - 1 - i]` and `X[min(i, N - 3)]` are plain cells, and nothing is left to
+decide about `N`. The fingerprint is a list of such runs (`Core/HashInputs`).
 
-- **The one writing.** From some size on every index of sums, clamps and multiples is a line, and `far` gives that size
-  with it. Two loads are one cell exactly when their lines are one. Else they are two cells at every such size
-  (`one_cell`). So the hash of a load is made of the buffer and of its pairs `(a, b)`.
-- **The first few trips** of a range from a line are that line and the ones after it: `N - 3` and `N - 2`. The last few
-  are taken from the other end: `N - 2` and `N - 1`. Both have to run. `min(i, N - 3)` is `i` at the first two trips,
-  and only the last two tell them apart. A range has all its trips where the ends are a small number apart (`ends`).
-- **What the fingerprint says.** From a size on that is read off the numbers of both (those sizes, and `|b - b'|` for
-  any two cells that ran), the two agree at the trips that ran, and the ranges are written alike. It says nothing of
-  the trips between, nor of a smaller size: `min(N, 3) - 1` and `2` are one line, and two cells at the sizes 1 and 2.
-  To say it of every size, run the sizes below a fixed `B` with numbers as well, and refuse a kernel whose own size is
-  above `B`.
-- **A quotient or a remainder** of `N` by a number that does not divide its multiple is no line. It is one for
-  `N = m * n + r`, a line in `n` for each remainder `r`, so `m` runs and still no number for `N`. All kernels need the
-  same `m`. Until a count shows such kernels, refuse them.
+- **Kernels that are one at every size agree in every run** (`one_input`). It is `same_fingerprint` at the number that
+  was picked. On all trips it asks nothing of the nest. On a few trips it asks that both kernels have the same loops at
+  that number. The nested form at the number is read off the table, so there it holds. A program that finds the loops
+  with `N` as a name and puts the number in afterwards has to bring both kernels to one structure with `N` in it. That
+  is not proved here.
+- **A structure can be wrong at a small size.** The loops `0..3` and `3..N` are one loop `0..N` from size 3 on, and at
+  size 1 they are not. So at a small size run every trip of the kernel as it is written, where that is cheap, and take a
+  few trips at the large sizes alone.
+- **What it cannot claim.** Two kernels that agree at the sizes that ran and differ at another have one fingerprint:
+  `N` and `min(N, 10 ** 9)`. Where sums count, no choice of sizes mends that (`no_bound`). The walk compares the ranges
+  and tells them apart. So such a pair costs a walk, and is never a wrong match.
 
-### With a loaded whole number in an index or a quotient
+**Which numbers.**
 
-`X[i % 1, i // 1]` with `i` loaded is `X[0, i]`. A hash has no floor: it is a sum with weights, and a floor needs an
-order. **So a loaded whole number is held as many numbers, one for each of 64 draws, and every operation on whole
-numbers is done in each draw.** There a floor is a floor.
+- **Large enough for the clamps.** `X[min(i, 5)]` is `X[i]` at size 4 and not at 8. From some size on, every index of
+  sums, clamps and multiples is a line `a * N + b`, and `far` gives that size. Above it, and above the difference of
+  the two `b`, one size shows the same as every larger one (`one_size`).
+- **Above the largest literal is not enough,** with any margin. `min(N, 5 + 5)` turns at 10.
+  `min(5 * N, 4 * N + 7 * 5)` turns at 35. It is also not allowed: `x < 7` and `x + 1 < 8` are one test with other
+  literals, so one kernel would get two sizes and two fingerprints. **So take the numbers from a fixed list, the same
+  for all kernels, and far above what kernels hold.**
+- **For digits no size is large enough.** `N // 4 * 4` is `N` at every multiple of 4, and `min(N % 4, 1)` is 1 at all
+  other sizes. So run a size that is a multiple of many numbers, one that is less by 1, and one that is more by 1. A
+  multiple of 430,080, which is `2 ** 12 * 3 * 5 * 7`, serves every divisor of it.
+- **The sizes 1, 2 and 3 as well.** `min(N, 3) - 1` is 2 from size 3 on. These runs are short, and a named size is at
+  least 1.
+- **Two sizes get two numbers in each large run,** or a swap of them is not seen. That is not enough: `min(M, N)` is
+  `M` in every run where `M` is the smaller one. So each of two sizes has to be the larger one in some run. Their
+  numbers should also be no multiple of each other.
 
-- **Its hash** is the sum of its numbers, with a random weight for each draw (`enter`). The weights add up to the value
-  of 1. So a sum, a multiple by a literal and a literal are the same whether they are taken in the draws or on the
-  hashes (`whole_laws`).
-- **The laws it has** are all that hold for every whole number, since each draw is one. `whole_laws` has those of a
-  quotient and a remainder: `i // 1` is `i`, `i % 1` is 0, `d * (i // d) + i % d` is `i`, `(i + d * k) // d` is
-  `i // d + k`, `(i // a) // b` is `i // (a * b)`, `i % (a * b) % a` is `i % a`, and `i % (a * b) // a` is
-  `i // a % b`.
-- **Two divisors** are where fresh values fail. With a fresh value for each quotient and the remainder defined from it,
-  `d * (i // d) + i % d` is `i`. But `(i // 2) // 3`, `(i // 3) // 2` and `i // 6` are three fresh values and have to
-  be one. Values that are fresh for each divisor do not see to that. In the draws it holds by itself.
-- **Why many draws.** `i % 2` and `j % 2` agree in one draw of two. With 64 draws they are one with a chance of
-  `2 ^ -64`. A walk decides then, as for any collision.
-- **A load at a loaded place** has a hash made of the buffer and of all the numbers of each coordinate. A coordinate
-  that is known has one number in all draws, so `X[0, 3]` is one cell in both readings.
-- **The digits of a loop do not carry over.** That a range is a nest over its digits speaks of the trips of a loop, and
-  a load has none. What carries over are the laws above.
+**How a size gets its number with no name.**
 
-**What it lacks on purpose.** A range that somebody knows, as that `i` is below 4,096, so that `i // 4096` is 0. What
-holds only on one side of a test, as `i % 2` where `i % 2 == 0`. A quotient that rounds toward zero is another function
-than a floor, also for a load that is never negative. A quotient by a loaded value is any function of the two values in
-their order, with no law.
+- **A size is labelled as a buffer is.** Its label is the fingerprint with its number changed, and the labels go
+  through the same rounds. A size is a loaded whole number with no place in it, so there is one set of names for
+  buffers and sizes. A renaming of both at once moves no run (`input_renamed`), and `names_free` then gives a key that
+  reads no name.
+- **It has to be done together.** The label of a buffer is a fingerprint, so it needs a number for each size. The
+  number of a size comes from its label. Start with one label for all buffers and one number for all sizes, and let the
+  rounds tell both apart.
+- **The extent of a buffer's axis is not needed as a label,** and would not do. A size can be the bound of a loop and
+  no extent, as in the sum of `X[0]` over `0..N`. Its changed number shows in the fingerprint all the same. A size that
+  shows in no run gets the label of nothing, and it does not matter which number it has there.
+- **A tie** is treated as for buffers: try each order of those that tie, and take the least fingerprint. The numbers of
+  the list then go to the sizes in the order of their labels.
 
-### The methods, for a program
+### With a loaded whole number
 
-**A run of a kernel with tests.**
+`X[i % 1, i // 1]` with `i` loaded is `X[0, i]`. **A whole number is computed in a run and not hashed.** A loaded one
+has the number that the tests on it use, and that number is all it is in that run. So a quotient is a quotient, a load
+at a loaded place is a load of a plain cell, and no law of whole numbers is in the model.
 
-1. Fix the list of runs once, for example 16. For run `k`, the whole number of a load is a fixed mix of `k`, the role
-   of its buffer and its cell. A boolean load is 0 or 1. Draw half of the others from -3 to 4, and half from a power of
-   two, give or take one, with either sign. The hashes may be the same in every run.
-2. Carry a pair for each value: its hash, and the exact whole number that answers tests, or none. A whole literal has
-   its number. A sum, a difference, a product, a maximum and a minimum have one where all operands do. A comparison has
-   1 or 0 as its number and as its hash. "A loaded whole number" below says how the hash of a whole number is made.
-3. Answer a test. If its operands are of a whole type, compare the numbers. Else mix the two hashes with `k` and with
-   the comparison, and take one bit. Swap `>` and `>=` first. For `==` mix the sum of two separate mixes. `!=` is `==`
-   with the sides swapped.
-4. A select takes one side. A condition that is a boolean is read as `!= 0`. A `Cond` block runs its body or its other
+- **Kernels that are one by meaning agree in every run.** This is `one_input` again. A whole-number function gives one
+  number at one input, however it is written. All laws hold, those of two divisors too: `(i // 4) // 8` is `i // 32`,
+  and `(i // 2) // 3` is `(i // 3) // 2`.
+- **Its hash is the literal of its number,** where it is stored or meets a float. Then it makes no difference whether a
+  sum, a product or a maximum is taken on the numbers or on the hashes (`whole_hash`).
+- **Bytes wrap.** The number is brought into the range of its type after each step. A sum that wraps may wrap at any
+  step (`digits_same`), and a quotient of it may not: half of `200 + 100` is 22 for a byte.
+- **No name is read.** The number is made of the label of the buffer, the cell and the run, as a hash is
+  (`input_renamed`). The mark of a buffer changes its label and so its numbers. A small range can give the same number
+  again. Then two buffers tie that could be told apart, which costs tries and is never wrong.
+
+**What is lost.** Two values that draw one number look the same in that cell. Of all ways to draw `k` numbers, two
+functions agree in the share of numbers where they agree, to the power `k` (`miss`). `k` is the number of runs times
+the number of kept cells that load a number of their own. One index for the whole kernel gives one draw for each run.
+
+| Two kernels that differ in | Share where they agree | Draws for a chance of `2 ^ -64` |
+| --- | --- | --- |
+| Two bytes that have nothing to do with each other | 1/256 | 8 |
+| Two numbers from -3 to 4 | 1/8 | 22 |
+| `i % 2` and `j % 2`, or two booleans | 1/2 | 64 |
+| `i == 3 ? a : b` and `b`, `i` from -3 to 4 | 7/8 | 333 |
+| `i == 3 ? a : b` and `b`, `i` a byte drawn evenly | 255/256 | 11,335 |
+| `i == 1000 ? a : b` and `b`, `i` from -3 to 4 | 1 | No number |
+
+**So do not add runs for this.** With 16 runs and four kept cells, `i % 2` and `j % 2` are at 64 draws. With one index
+for the whole kernel they are at 16, a chance of 1 in 65,536. A test on one number stays the weak case, as `runs_miss`
+says it must. A collision costs a walk.
+
+**Whole numbers and floats.**
+
+- **A whole number that becomes a float** is the literal of its number, rounded to the type. After that it is a float.
+- **A float that is cut to a whole number** needs a number. Where the float is a literal in this run, cut the literal.
+  Else make the number from its hash and the run. Equal floats have equal hashes, so they get equal numbers, and no law
+  between the two is claimed. For this a run has to carry, beside a hash, whether the value is a literal and which one:
+  that cannot be read off a hash modulo a prime.
+- **So no conversion is refused.** What is lost: `int(x) < 3` and `x < 3` are answered apart.
+
+### The method, for a program
+
+**A run** gives each named size a number, each loaded whole number a number, and every other load a hash.
+
+1. Fix the list of runs once, for all kernels. Some have the sizes 1, 2 and 3. The others have large sizes: a multiple
+   of 430,080, give or take one, a different one for each size, and each of two sizes is the larger one in some run.
+   Take 16 runs in all.
+2. Give each buffer and each size a label, as above. The number of a size is that of its place in the order of the
+   labels.
+3. A load of a whole type is a fixed mix of the run, the label of its buffer and its cell. A boolean is 0 or 1. Draw
+   half of the others from -3 to 4, and half from a power of two, give or take one, with either sign. Bring each into
+   its type.
+4. Do every operation between whole numbers on the numbers, in the width of the type. A comparison of them is 1 or 0.
+   An index is then a plain place.
+5. Where a whole number is stored or meets a float, its hash is the literal of its number.
+6. Any other test mixes the two hashes with the run and with the comparison, and takes one bit. Swap `>` and `>=`
+   first. For `==` mix the sum of two separate mixes. `!=` is `==` with the sides swapped.
+7. A select takes one side. A condition that is a boolean is read as `!= 0`. A `Cond` block runs its body or its other
    body.
-5. At the end each output cell adds its value. A cell that was not stored in this run adds the load of itself.
-6. The fingerprint is the list of the runs' sums.
+8. At a large size take the first two and the last two trips of each range, and hash the two ends as numbers. At a
+   small size take every trip of a range that has a named size in it.
+9. At the end each output cell adds its value. A cell that was not stored in this run adds the load of itself. The
+   fingerprint is the list of the runs' sums.
 
-The powers of two in step 1, for thresholds such as an extent of 4,096, and the last refusal below are advice, and were
-not run.
+The powers of two in step 3, the 16 runs and the last refusal below are advice, and were not run.
 
-**It refuses, by name:** a test on whole numbers with an operand that has none (a call, or a cast from a float); a
-number that leaves the machine's integer, since the proof has no wrap; a store at a loaded place; a `Cond` with
-anything but stores and the values they read; two stores of one cell in one run; and a test that took one side alone in
-all runs, which is how a threshold that was never met shows. The last one can refuse one spelling and not another. That
-loses a match and never makes a wrong one.
+**It refuses, by name:** a quotient or a remainder by 0 in some run; a number that leaves 128 bits where its type does
+not wrap; a store at a loaded place, since a trip that is left out can store the same cell; a `Cond` with anything but
+stores and the values they read; two stores of one cell in one run; a loop over a large size for which no structure was
+found, since it would run every trip; and a test that took one side alone in all runs. The last one can refuse one
+spelling and not another. That loses a match and never makes a wrong one.
 
-**A load with a named size.**
-
-1. Give each name a line: `N` has `(1, 0)`, and a loop has the line of the trip that runs.
-2. Compute the index on lines. Of two lines the smaller one has the smaller `a`, and with one `a` the smaller `b`. Keep
-   the largest `|b - b'|` of all the clamps as the size from which on it holds. Answer a test on loops and `N` in the
-   same way.
-3. Run the first two and the last two trips of each range, and hash the range as it is written.
-4. Hash the buffer and the pairs `(a, b)`. An index without `N` is `(0, b)`, so nothing else changes. Where `N` is used
-   as a value, it is a load from a buffer of its own.
-
-**It refuses, by name:** a product of `N` with a line that has an `N` in it; a quotient or a remainder that is no line;
-a range that is empty at large sizes; and two named sizes in one clamp, which have no order.
-
-**A loaded whole number.**
-
-1. Fix 64 draws once. In each, a load of a whole type is a fixed mix of the draw, the role of its buffer and its cell,
-   with either sign and about 40 bits. A boolean is 0 or 1.
-2. Do every operation between two whole values on the 64 numbers, with exact integers: sum, difference, product,
-   minimum, maximum, floor quotient, remainder, a quotient toward zero, a shift by a literal. The product too: do not
-   multiply the hashes. A comparison is no such operation. The number that answers tests decides it, and it is then 1
-   or 0 in all draws, as a select is then one side in all draws.
-3. Where the divisor is loaded, the number in a draw is a mix of the two numbers in that draw, first the one that is
-   divided.
-4. Where the value meets another type or is stored, take its hash: the weighted sum modulo the prime. If its numbers
-   are all `n`, it is the literal `n`.
-5. A load at a loaded place hashes the buffer and the 64 numbers of each coordinate. If it loads whole numbers, its
-   number in a draw is the mix for the cell that this draw names.
-6. The number that answers tests is one more draw, one for each run, and follows the same steps. The 64 draws can be
-   the same in every run.
-
-**It refuses, by name:** a quotient or a remainder by 0; a divisor above `2 ^ 20`, since a quotient of most draws would
-be 0 or -1; a number that leaves the machine's integer; an operation on whole numbers that is not in step 2; an index
-with a loaded value and a named size in it; and a store at a loaded place.
+**It splits, and does not refuse,** two kernels that are one only for the numbers that somebody knows: `X[i]` and
+`X[min(i, 9)]` where `i` is said to be below 10. A drawn number is not held to such a range, and a load outside of a
+buffer is a load like any other.
 
 | A test for the program | One or two | What it catches |
 | --- | --- | --- |
@@ -1191,12 +1217,17 @@ with a loaded value and a named size in it; and a store at a loaded place.
 | `x == 3 ? a : b` and `b` | Two | Too few runs, or numbers from too far |
 | `if t: O[i] = x` and `O[i] = t ? x : 0` | Two | A cell that is not stored counted as 0 |
 | `if t: O = x; if !t: O = y` and `O = t ? x : y` | One | Order of stores, or the opposite of a flag |
+| `X[N - 1 - i]` over `0..N` stored at `i`, and `X[i]` stored at `N - 1 - i`, at two sizes | One, with one form of the loops | An index that is text |
 | `X[min(i, N - 3)]` and `X[i]` over `0..N` | Two | The last trips left out |
-| `X[N - 1 - i]` over `0..N` stored at `i`, and `X[i]` stored at `N - 1 - i` | One, with one form of the loops | A cell that is text and no line |
+| `X[min(i, 5)]` and `X[i]` over `0..N` | Two | Small sizes alone |
+| `min(N, 3)` and `3` as a range | Two | Large sizes alone |
+| `N // 4 * 4` and `N` as a range | Two | Multiples of 4 alone |
+| `min(M, N)` and `M` as a range | Two | One order of the two sizes in all runs |
+| One kernel with `M` and `N` named the other way round, neither of them an extent | One | A number by name, or by a buffer alone |
 | `X[i % 1, i // 1]` and `X[0, i]`, `i` loaded | One | A quotient as a fresh value |
-| `X[(i // 2) // 3]` and `X[(i // 3) // 2]`, `i` loaded | One | A quotient that belongs to its divisor |
-| `X[i % 2]` and `X[j % 2]`, both loaded | Two | One draw, or a few |
-| `m = i > 0; y = m * x` and `i > 0 ? x : 0`, `i` loaded | One | A comparison done in each draw |
+| `X[(i // 4) // 8]` and `X[i // 32]`, `i` loaded | One | A quotient that belongs to its divisor |
+| `(a + b) // 2` in a byte, and in 32 bits | Two | A sum that does not wrap |
+| `m = i > 0; y = m * x` and `i > 0 ? x : 0`, `i` loaded | One | A comparison that is hashed |
 
 ### Two kernels compared by a walk
 
@@ -1208,6 +1239,16 @@ through both kernels decides (`Core/Walk`), and a collision costs one comparison
 - **The walk** goes through two graphs from the stores. At a sum, a product, a maximum and the top it pairs the
   operands in any order, and elsewhere in their order. A range and an index are compared as they are written. A load
   matches the two buffers, and they stay matched. It gives all matchings of the names, or none.
+- **Two indices are the same** when they are equal at every input that is allowed (`SameIndex`). The input holds the
+  loops in their ranges, the sizes from 1 on and the loaded whole numbers in their types. One such index may then stand
+  for the other anywhere (`same_index`). A walk has no runs, so this is a question for the decision procedure of the
+  normalizer, the Omega test. A loaded whole number is a variable there. A quotient and a remainder by a literal are
+  inside it, and so is a type that wraps, as a remainder. Two loads are one variable when the walk matches their
+  buffers and their own indices are the same, so compare the inner ones first.
+- **Outside of the procedure** are a product of two loaded whole numbers, a quotient by a loaded one, and a float cut
+  to a whole number. There the walk compares the text, with the parts inside compared as above. Equal text is always
+  right, and other text can miss a match. The walk of `Core/Walk` compares ranges and indices as text only. That it
+  stays right with this question in its place is not proved as one statement.
 - **A multiple goes through a product.** `(x + 2 * y) * z` is `2 * (y + x / 2) * z`, and which of the two is written
   depends on the names. No rule on names can choose: `x - y` with the names changed is `-1` times itself. So two
   operands are compared up to a multiple. In a sum all multiples have to be one, in a product they are multiplied, and
@@ -1398,10 +1439,10 @@ comparison meets, and nothing here proves that a table filled on the way does it
 
 **In a fingerprint with tests.** Terms have tests there, and the statements of a kernel do not: that the statements of
 a row run as `run_hash` says holds for each row, and that a program with a `Cond` gives those terms is not proved. A
-store at a loaded place, whole numbers that wrap, and a reduction under a test have no reading. That the first and the
-last trips tell two clamps apart is not proved, and is wrong for one that turns in the middle. That a kernel whose
-whole numbers are held in draws gives one fingerprint is put together from `whole_laws` and `runs_same`, and is not one
-theorem.
+store at a loaded place and a reduction under a test have no reading. That the first and the last trips tell two clamps
+apart is not proved, and is wrong for one that turns in the middle. `one_input` has whole numbers, sizes and the tests
+on them, and `runs_same` has the other tests. That a kernel with both agrees in every run is put together from the two,
+and is not one theorem.
 
 **In an index.**
 
@@ -1510,10 +1551,11 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/Tokens`, `Core/TokensExamples` | A choice on a loaded value, and kernels with one | `Core/Tokens` |
 | `Core/NestedFold`, `Core/FoldExamples` | The same with states, and kernels in it as text | `Core/NestedFold` |
 | `Core/Hash`, `Core/HashExamples` | A fingerprint of what a kernel computes, with no form, and a model of it with numbers | `Core/Hash` |
+| `Core/HashInputs`, `Core/HashInputsExamples` | A run that picks its numbers: named sizes and loaded whole numbers, and which numbers to pick | `Core/HashInputs` |
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
 | `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell in two readings, and four kernels in both | The same file |
 | `Core/HashNests`, `Core/HashNestsExamples` | A fingerprint of a few trips of each loop, and kernels with one | `Core/HashNests` |
-| `Core/HashTests`, `Core/HashTestsExamples` | Runs of kernels with tests on loaded values, an index with a named size, and loaded whole numbers | `Core/HashTests` |
+| `Core/HashTests`, `Core/HashTestsExamples` | Runs of kernels with tests on loaded values, and an index as a line in a named size | `Core/HashTests` |
 | `Core/Walk`, `Core/WalkExamples` | Two kernels compared by a walk that matches names, and a table of kernels | `Core/Walk` |
 
 `Examples` holds one file for each topic. They show the definitions at work and run in every build. `Rebuild` computes

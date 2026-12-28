@@ -80,27 +80,4 @@ def cells (e : Index) : List (Option Line) := (ends 2 (0, 0) (1, 0)).get!.map fu
 #guard line (0, 0) (.div N 2) = none
 #guard [0, 1].map (fun r => far [(1, (2, r))] (.div (.add N 1) 2)) = [some ((1, 0), 0), some ((1, 1), 0)]
 
-/-! ### Loaded whole numbers -/
-
-/-- A loaded whole number in 64 draws of up to 40 bits, with either sign. -/
-abbrev Whole := Fin 64 → ℤ
-def loaded (b : Buffer) (place : List ℤ) : Whole := fun k => mix (6000 + k) ((b : ℚ) :: place.map Int.cast) % 2 ^ 40 - 2 ^ 39
-def number (n : ℤ) : Whole := fun _ => n
-/-- A load at a loaded place: the place in every draw is in its hash. A place that is known is the same number in each. -/
-def gather (b : Buffer) (place : List Whole) : Word := word 7000 ((b : ℚ) :: place.flatMap fun i => (List.ofFn i).map Int.cast)
-def p := loaded 0 [0]  def q := loaded 0 [1]
-
--- `X[i % 1, i // 1]` is `X[0, i]`, with `i` loaded.
-#guard gather 1 [rest p 1, quot p 1] = gather 1 [number 0, p] ∧ gather 1 [number 0, p] ≠ gather 1 [number 0, q]
--- **Two divisors,** in either order, and digits of a digit.
-#guard quot (quot p 2) 3 = quot (quot p 3) 2 ∧ quot (quot p 2) 2 = quot p 4 ∧ quot (rest p 4) 2 = rest (quot p 2) 2
--- A digit built up again, and a multiple of the divisor beside the operand.
-#guard number 4 * quot p 4 + number 2 * rest (quot p 2) 2 + rest p 2 = p ∧ quot (p + number 4 * q) 4 = quot p 4 + q
--- Other computations stay apart. A quotient that rounds toward zero is another one below 0.
-#guard quot p 2 ≠ quot p 4 ∧ quot (p + number 1) 4 ≠ quot p 4 ∧ (fun k => (p k).tdiv 4) ≠ quot p 4
--- **Why many draws:** `i % 2` and `j % 2` are two values. Of 64 draws they agree in about half, so one draw would join them.
-#guard rest p 2 ≠ rest q 2 ∧ 20 ≤ ((List.finRange 64).filter fun k => rest p 2 k = rest q 2 k).length
--- **A comparison is not done in each draw.** There `p > 0` is 1 in some and 0 in others, which is neither side of a choice.
-#guard let m : Whole := fun k => if 0 < p k then 1 else 0; m ≠ number 1 ∧ m ≠ number 0
-
 end NormalForm.Core.Hash

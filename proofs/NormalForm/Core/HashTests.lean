@@ -264,34 +264,4 @@ theorem one_cell {names : List (Name × Line)} {i j : Index} {p q : Line} {m k N
   simp only [Line.at, Option.some_inj] at e
   rcases lt_trichotomy a c with l | rfl | l; exacts [by nlinarith, Prod.ext rfl (by simpa using e), by nlinarith]
 
-/-! ### Quotients and remainders of a loaded whole number -/
-
-variable {ι : Type} [Fintype ι]
-
-/-- A whole number is held as many numbers, one for each draw of the loads, and an operation on whole numbers is done in each draw.
-This is how it stands among the hashes: the sum of its numbers, with a random weight for each draw. -/
-def enter (w : ι → V) (x : ι → ℤ) : V := ∑ i, (x i : ℚ) • w i
-
-/-- `x // d` and `x % d`, rounded down, in each draw. -/
-def quot (x : ι → ℤ) (d : ℤ) : ι → ℤ := fun i => x i / d
-def rest (x : ι → ℤ) (d : ℤ) : ι → ℤ := fun i => x i % d
-
-/-- **Whole numbers that are computed in each draw have every law of whole numbers,** those of a floor too. The first three say that
-they fit the hashes: a sum, a multiple and a literal are the same in both, where the weights add up to the value of 1. The others are
-the laws of a quotient and a remainder by literals, two divisors at once included. -/
-theorem whole_laws (w : ι → V) (x y : ι → ℤ) (n : ℤ) {a b : ℤ} (ha : 0 < a) :
-    let of (n : ℤ) : ι → ℤ := fun _ => n
-    (enter w (x + y) = enter w x + enter w y ∧ enter w (of n * x) = (n : ℚ) • enter w x ∧
-        enter w (of n) = (n : ℚ) • ∑ i, w i) ∧
-      (quot x 1 = x ∧ rest x 1 = of 0) ∧ of a * quot x a + rest x a = x ∧ quot (x + of a * y) a = quot x a + y ∧
-      quot (quot x a) b = quot x (a * b) ∧ rest (rest x (a * b)) a = rest x a ∧ quot (rest x (a * b)) a = rest (quot x a) b := by
-  refine ⟨⟨?_, ?_, ?_⟩, ⟨funext fun i => Int.ediv_one _, funext fun i => Int.emod_one _⟩,
-    funext fun i => Int.mul_ediv_add_emod _ _, funext fun i => Int.add_mul_ediv_left _ _ ha.ne',
-    funext fun i => Int.ediv_ediv_of_nonneg ha.le, funext fun i => Int.emod_emod_of_dvd _ ⟨b, rfl⟩, funext fun i => ?_⟩
-  · simp [enter, add_smul, Finset.sum_add_distrib]
-  · simp [enter, mul_smul, Finset.smul_sum]
-  · simp [enter, Finset.smul_sum]
-  · change x i % (a * b) / a = x i / a % b
-    rw [Int.emod_def, Int.emod_def, Int.ediv_ediv_of_nonneg ha.le, mul_assoc, Int.sub_mul_ediv_left _ _ ha.ne']
-
 end NormalForm.Core.Hash
