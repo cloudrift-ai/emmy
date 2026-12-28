@@ -36,6 +36,10 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Does the walk find every such match? | `walk_complete`: yes, whatever fingerprint guides it | The loops of both are in one form, whatever the names are |
 | Does a lookup by fingerprint, then walk, find a stored kernel? | `lookup_right`: exactly where the same one is stored; `key_same`: the fingerprint of a few trips is a key | The same |
 | What names a kernel? | `enter_right`: its fingerprint with an exact hash of the stored body; one key for a kernel in one store | The same, and an exact hash that is one for one body only |
+| Have kernels with several types one fingerprint? | `Typed.same_fingerprint`: yes, for every list of laws that the operations on values have | The loops have run. The other way is not proved |
+| And with an infinity that is spelled? | `Value.has_laws`: yes, and what one spelling refuses every spelling refuses | A loaded value is finite, and the sign of a literal can be read off its value |
+| Is a minimum a maximum? | `least_laws`: at a float type it can be, `-max(-x, -y)` | Nothing more |
+| What is a product over a loop? | `trips`: a product with a factor for each trip, in any order | Nothing more |
 | Do the names of the buffers move a fingerprint? | `names_free`, with `fingerprint_renamed`: no | Seeds by the labels |
 | Has a kernel a normal form, and how many? | `existence` | The same |
 | Which nests of loops say what a kernel stores? | `nested_says` | A nested form was found |
@@ -1093,6 +1097,129 @@ loop, 20,493 pairs of random terms that are the same up to names were all matche
 was. With the loops of this reader 10 of 7,032 were missed. The four that were looked at were missed for the two
 reasons above.
 
+### With types, infinities and other operations
+
+What a normalizer needs beside `Core/Hash` to run on kernels with more than one type. Each part ends with what to build,
+what to refuse, and the test that catches a wrong build. A refusal has a name and is counted. "Tried" means computed
+with numpy or a short script, and not proved.
+
+**Types** (`Core/HashTyped`). A value has a type, and an operation is an operation at a type. The laws hold inside one
+type. The literals of a float type are the rational numbers, and those of a whole type are the numbers modulo `2 ^ n`.
+With that, the laws of a sum and a product are the same at both. A conversion is an operation from one type to another,
+with no law of its own. Any list of laws can be added, and the theorem holds for every runner whose operations have
+them.
+
+- **What holds where.** At a whole type every law of a sum and a product is exact. At a float type they are the
+  reassociation that is taken already. The exact reciprocal, `0 / y = 0`, and a minimum by a maximum are for float types
+  alone. `-max(-x, -y)` is wrong at `i8` and at `u8` for 510 of the 65,536 pairs (tried).
+- **"No law crosses a conversion, and none changes a rounding"** is a pick, and not the owner's yet. It is right: it
+  makes no two different kernels one. It is not enough for one fingerprint from every spelling. The laws that are true
+  and that it leaves out are choices:
+
+| Law | True? | Two spellings without it | What the hash needs |
+| --- | --- | --- | --- |
+| A literal that is converted is the literal of the other type, where that type holds it | Yes | `1` at `i32` read by a float sum, and `1.0` | Nothing |
+| A conversion to the type a value has changes nothing | Yes | `f32 b = a` and `a` | A test of two types |
+| A value converted through a type that holds all of its type is converted once. So wider and back is nothing | Yes. Tried on every value: `f16` by `f32`, `u8` by `f32` and by `f16` | `(f16)(f32)x` and `x` | A table |
+| Rounding twice to one type is rounding once | Yes, and it follows from the two above | `(f16)(f32)(f16)y` and `(f16)y` | Nothing more |
+| A whole number made narrower in two steps is made narrower once | Yes | `(u8)(i16)x` and `(u8)x` | The same table |
+| A float made narrower in two steps is made narrower once | **No.** `f64` by `f32` to `f16` gives 1.0 where one step gives 1.001 | They are two kernels | Never add it |
+| A sign goes through a conversion between floats | Yes, but for the sign of a zero | `-(f32)x` and `(f32)(-x)` | A sign taken out first |
+| A maximum goes through a conversion between floats | Yes | `max((f32)x, (f32)y)` and `(f32)max(x, y)` | The table of the maximum |
+
+The first four are needed as far as the laws tell: a kernel gets such a conversion where a value is given a name, or
+where fusion joins a store and a load. The fifth is needed only if kernels spell it. The last two are needed only where
+a rewrite moves an operation over a conversion. One does today. The normalizer takes a sign out of a product, a quotient
+and a sum, also where the operand has another float type than the result. That is a conversion nobody wrote. So the pick
+and that step do not agree: either the step stops there, or the law of the sign is taken. This was read in the code, and
+no kernel was run. The same step takes a sign out of a quotient at one type, and `Core/Hash` has no such law: there
+`(-x) / y` and `-(x / y)` have two hashes.
+
+- **A sum that rounds at every update.** The model takes it as one collection, in any order. At a whole type that costs
+  nothing, and `n` equal operands are exactly `n * x` at the type of the sum. At a float type it is not what the machine
+  computes. 4,096 ones added one after the other at `f16` give 2,048, and added by halves 4,096. `60000 + 60000 - 60000`
+  at `f16` is an infinity in this order, and 60,000 in another (tried). Two kernels whose sums differ by order alone are
+  then one kernel, as they are at `f32` today. To keep them apart, a sum at `f16` has to be a call with its operands in
+  order. Then no order, no like terms and no split of its loop are known for it.
+- **Build:** each value carries its type, and the type goes into the seed of every operation, every load and every
+  stored cell. At a whole type the numbers of a hash and its literals are taken modulo `2 ^ n`, and not modulo a prime.
+  An operand of another type is converted first, by a conversion that is counted as an operation: `x + y` at `u8` wraps,
+  and then meets the float. A sum over a loop converts each operand to the type of the sum. A literal that the other
+  type does not hold is hashed from the number and that type alone, not from the type it had. For the third row keep a
+  table from a converted value to the type and value it came from, and look there before converting again.
+- **A product at a whole type** needs another scramble, since an even number has no inverse modulo `2 ^ n`. Take the
+  differences `d` inside the second half. Let `2 ^ j * a` with `a` odd be the first of those with the fewest factors 2.
+  Add `2 ^ j * a * s(d / (2 ^ j * a))` to the first half, where `s` is a polynomial with whole numbers and no constant
+  term. It keeps the laws and does not distribute: 3,000 random cases each at 8, 16 and 32 bits (tried). Its chance of a
+  collision was not worked out. A number of 8 bits says little, so a hash needs more of them there.
+- **Refuse:** a type whose arithmetic is not stated, a whole operation that overflows where the language leaves the
+  result open, and a float converted to a whole type that may not hold it.
+- **Test:** `(f32)(x + y)` and `(f32)x + (f32)y` with `x`, `y` at `u8` are two kernels: 200 and 100 give 44 and 300. For
+  the third row `(f16)(f32)x` is `x`, and `(f32)(f16)y` is not `y`. For the sixth `(f16)(f32)z` with `z` at `f64` is not
+  `(f16)z`.
+
+**An infinity that is spelled** (`Core/HashInfinite`). It is an operation with no operand, and no literal. A value of
+the runner is a hash, one of the two infinities, or refused. A loaded value is finite, and so is what is computed from
+finite values. The start of a maximum stays the literal `-1e30`.
+
+| Expression | Value |
+| --- | --- |
+| `x + inf`, `x + -inf` for finite `x`; `inf + inf` | That infinity |
+| `inf + -inf` | Refused: it is no number |
+| `q * inf` for a literal `q` that is not 0 | The infinity with the sign of `q` times its own |
+| `0 * inf`; `x * inf` for `x` that is no literal | Refused: no number, and a sign that is not known |
+| `max(-inf, x)` | `x`, for every `x`. `max(-1e30, x)` stays an operation |
+| `max(inf, x)` for finite `x` | `inf` |
+| `exp(-inf)`, `exp(inf)` | `0`, `inf` |
+| Any other function or quotient with an infinity | Refused. `rsqrt(inf)`, `x / inf` and `silu(inf)` have values and could be added |
+
+- **Two laws ask for a finite operand:** `0 * x = 0`, and `p * x + q * x = (p + q) * x`. With `x = -inf`, `p = 2`
+  and `q = -1` the second would give `-inf` for what is no number.
+- **What a refusal is.** Refused with anything is refused, also `0` times it. So one spelling is refused exactly where
+  the other is, and a refusal splits nothing. This rests on one fact: a product of two hashes is a literal other than
+  zero only where both are.
+- **What is a literal** is read off the hash, and not off how it was computed: `x + 1 - x` is 1, so `(x + 1 - x) * inf`
+  is `inf`. One way, not tried: keep beside each hash the exact constant of its sum, 1 for `x + 1`. The value is a
+  literal where the hash less that constant is zero. The conversion of a literal asks the same question.
+- **Build:** a tag beside each hash with four states: finite, `inf`, `-inf`, refused. A choice on loops or on a loaded
+  value is settled for each trip and row, so the tag is always known. The fingerprint of a cell reads the tag. `x / 4`
+  must be taken as `0.25 * x` before the tag is looked at.
+- **Refuse:** the kernel, where a stored cell is refused.
+- **Test:** the sum over `j` of `exp(j <= i ? x : -inf) * y` is the sum of `(j <= i ? exp(x) : 0) * y`. With `-1e30` for
+  `-inf` it is not. `(-inf + inf) * 0` and `0` must not be one.
+
+**Any function of its operands in order.** That `over` and `call` can be any function covers these, with a condition on
+each:
+
+- *A power, a remainder and a floor division of loaded whole numbers:* yes. The operands are converted first, and the
+  type goes into the seed. Where the operands are literals, compute the value in every spelling or in none.
+- *An operation with no order,* as `==`, `!=` and the exclusive or: a function that does not see the order. Any function
+  is safe, but then `a == b` and `b == a` are two. The logical and bitwise `and` and `or` also hold an operand once, so
+  they take the table of a maximum.
+- *A load at a loaded index:* yes, a function of the role of the buffer and the hash of the index. Where the index turns
+  out to be a literal it has to be the value of the plain load of that cell. Only for a buffer that the kernel does not
+  store.
+
+**A minimum.** Two ways, and the choice is the owner's.
+
+- *By the maximum:* `min(x, y)` is `-max(-x, -y)`, and it starts at `1e30`. It has every law of a minimum with one
+  table. It makes `min(x, y)` and `-max(-x, -y)` one kernel. For float types only.
+- *An operation of its own,* with a table of its own. It works at every type. Those two spellings stay two.
+
+Neither makes `max(x, min(x, y))` be `x`. Whole numbers need the second in any case. *Test:* `min(x, y)` and `min(y, x)`
+are one, `min(x, x)` is `x`, and `min(x, 1e30)` is not `x`.
+
+**A product over a loop** is the product with a factor for each trip, and starts at the literal 1. The trips have no
+order. A factor that reads nothing of its trip is taken once for each trip. That is a power and not a multiple: `n`
+trips of `q * x` are `q ^ n` times `n` factors `x`. *Build:* scramble each factor, and multiply in any order. With a few
+trips kept, and with a named size, the range goes into the hash as for a sum, and the loop is not dropped. *Refuse:* a
+product that starts at another value than 1, unless that value is taken as one more factor. *Test:* the product of `x`
+over 3 trips is `x * x * x`, and not `3 * x` and not `x`.
+
+**A call of a subroutine** is its body in its place: each parameter is the operand converted to the type of the
+parameter, and each name of the body is a new one for each call. *Refuse:* a body that stores, or that calls itself.
+*Test:* a kernel with a call and the same one written out are one, with two calls whose bodies use one name.
+
 ### The chance that two kernels have one
 
 This is argued and not proved. Take values of words modulo a prime `p`, and mixing functions that act as random ones.
@@ -1136,12 +1263,10 @@ A wrong "empty" can join what is not one loop. A "not told" costs a longer form,
 
 **In the kernels.**
 
-- An infinity. The normalizer has the law that a sum that adds an infinity is that infinity. No literal here is one, so
-  it has nothing to say. An infinity would be a second kind of number, with no product by zero and no difference with
-  itself, and a sum could no longer be its coefficients.
-- A kernel that loads what it stores, a window, a subroutine, and a second float type. For the first, see "Decisions":
-  such a load stands for a value, so it changes what a form may hold and not the meaning. A form can hold a recurrence:
-  see "States".
+- An infinity, and a second type. A normal form has neither. A fingerprint has both: see "With types, infinities and
+  other operations".
+- A kernel that loads what it stores, a window, and a subroutine. For the first, see "Decisions": such a load stands for
+  a value, so it changes what a form may hold and not the meaning. A form can hold a recurrence: see "States".
 
 **In a kernel as nests.** A kernel without a nested form: cells with a gap that does not repeat, a `min` or `max` of
 another clamp, a clamp of a quotient or a remainder, and loads that change places half way. Nothing falls back to the
@@ -1167,6 +1292,11 @@ have one fingerprint. `enough_trips` speaks of one variable and of no reduction 
 not proved. It needs a maximum. Whether sums alone have a bound is not known here. `sets_lawful` asks that the table
 gives back every set. No finite set of values can do that for all sets, so it is meant for the values that one
 comparison meets, and nothing here proves that a table filled on the way does it.
+
+**In a fingerprint with types.** That two kernels with one fingerprint are the same: `fingerprint_exact` is for one
+type. That real conversions have the laws of the table: they were tried on numbers. Types and infinities stand in two
+theorems, and none joins them: the one on infinities has one float type and no quotient. That a hash can have a table
+for conversions.
 
 **In an index.**
 
@@ -1276,6 +1406,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/NestedFold`, `Core/FoldExamples` | The same with states, and kernels in it as text | `Core/NestedFold` |
 | `Core/Hash`, `Core/HashExamples` | A fingerprint of what a kernel computes, with no form, and a model of it with numbers | `Core/Hash` |
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
+| `Core/HashTyped`, `Core/HashInfinite` | A fingerprint with types, with infinities, a minimum and a product over a loop | The same files |
 | `Core/HashNests`, `Core/HashNestsExamples` | A fingerprint of a few trips of each loop, and kernels with one | `Core/HashNests` |
 | `Core/Walk`, `Core/WalkExamples` | Two kernels compared by a walk that matches names, and a table of kernels | `Core/Walk` |
 
