@@ -1,9 +1,5 @@
 import NormalForm.Axes
 import NormalForm.AxisTies
-import NormalForm.Bends
-import NormalForm.Bent
-import NormalForm.Box
-import NormalForm.ByPieces
 import NormalForm.Check
 import NormalForm.Core.Box
 import NormalForm.Core.Clamp
@@ -60,14 +56,10 @@ import NormalForm.Core.WalkExamples
 import NormalForm.Core.WalkJoin
 import NormalForm.Core.WalkJoinExamples
 import NormalForm.Core.Writing
-import NormalForm.Cover
 import NormalForm.Difference
 import NormalForm.Digits
-import NormalForm.Edges
 import NormalForm.Examples.Attention
 import NormalForm.Examples.Axes
-import NormalForm.Examples.Bends
-import NormalForm.Examples.Boxes
 import NormalForm.Examples.Choices
 import NormalForm.Examples.Differences
 import NormalForm.Examples.Digits
@@ -80,14 +72,10 @@ import NormalForm.Examples.Kinds
 import NormalForm.Examples.LevelSets
 import NormalForm.Examples.Notation
 import NormalForm.Examples.OneVariable
-import NormalForm.Examples.Places
-import NormalForm.Examples.Rules
 import NormalForm.Examples.Several
 import NormalForm.Examples.Share
 import NormalForm.Examples.ShareLevels
-import NormalForm.Examples.Siblings
 import NormalForm.Examples.Work
-import NormalForm.Facts
 import NormalForm.Fewest
 import NormalForm.FewestOverAll
 import NormalForm.Flat
@@ -103,18 +91,12 @@ import NormalForm.Meaning
 import NormalForm.Merge
 import NormalForm.Normal
 import NormalForm.OnRange
-import NormalForm.OneLoop
-import NormalForm.OnePlace
 import NormalForm.OneToOne
 import NormalForm.Opset
 import NormalForm.Parts
-import NormalForm.Pieces
-import NormalForm.Place
 import NormalForm.Range
 import NormalForm.Rebuild
 import NormalForm.Roll
-import NormalForm.Rules
-import NormalForm.SameCells
 import NormalForm.Several
 import NormalForm.Share
 import NormalForm.ShareLevels
@@ -122,7 +104,6 @@ import NormalForm.Split
 import NormalForm.Statements
 import NormalForm.Straight
 import NormalForm.Terms
-import NormalForm.Tied
 import NormalForm.Tightest
 import NormalForm.Work
 
