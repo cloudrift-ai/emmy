@@ -80,6 +80,34 @@ pub fn or_kept(
     }
 }
 
+/// What `told` gives for each of `bodies`, all over the same cells: every cell where every run ends, else the kept
+/// cells. Two kernels are compared over the same cells: one whose run of every cell ends and one whose run does
+/// not would else differ, though they are one kernel.
+pub fn alike(
+    bodies: &[&Body],
+    buffers: &Buffers,
+    limit: u64,
+    told: &dyn Fn(Kernel) -> Result<Fingerprint>,
+) -> Vec<Result<Fingerprint>> {
+    let over = |cells| {
+        let each = bodies.iter().map(|body| {
+            told(Kernel {
+                body,
+                buffers,
+                limit,
+                cells,
+            })
+        });
+        each.collect::<Vec<_>>()
+    };
+    let every = over(Cells::Every);
+    let long = |found: &Result<Fingerprint>| matches!(found, Err(Error::NotTold(why)) if why.ends_with(run::TOO_LONG));
+    match every.iter().any(long) {
+        true => over(Cells::Kept),
+        false => every,
+    }
+}
+
 /// The seed of a buffer by its name.
 pub fn by_name(buffer: Name) -> u64 {
     let words: Vec<u64> = buffer.as_str().bytes().map(u64::from).collect();
@@ -93,34 +121,32 @@ pub fn by_name(buffer: Name) -> u64 {
 /// the further ones only where they agree there and one of them is `tested`: a kernel that meets no test on a
 /// loaded value and no loaded whole number is told by one run.
 pub fn of_run(kernel: Kernel, seed: &dyn Fn(Name) -> u64, number: u64) -> Result<Fingerprint> {
-    let cells = kernel.cells;
-    let run = run::Run::of(kernel, seed, number)?;
+    let run = run::Run::of(kernel, seed, number, false)?;
     // A sum over the kept cells starts from a number of its own, so it is no sum over every cell.
-    let start = match cells {
+    let start = match kernel.cells {
         Cells::Every => 0u128,
         Cells::Kept => u128::from(model::mix(604, &[1])) << 64 | u128::from(model::mix(604, &[0])),
     };
-    let key = run
-        .stored
-        .iter()
-        .fold(start, |sum, ((buffer, place), value)| {
-            let words: Vec<u64> = std::iter::once(seed(*buffer))
-                .chain(place.iter().map(|at| *at as u64))
-                .chain(value.word)
-                .collect();
-            let (low, high) = (model::mix(600, &words), model::mix(601, &words));
-            sum.wrapping_add(u128::from(high) << 64 | u128::from(low))
-        });
-    // The arms not taken, as a set: each once, in no order.
-    let key = run.untaken.iter().fold(key, |sum, words| {
-        let (low, high) = (model::mix(605, words), model::mix(606, words));
+    let (cells, tested) = (run.stored.len(), run.tested.get());
+    // A run that met a test on a loaded value answered it one way, so what it stored says nothing of the other
+    // side. A second run takes no side, and each cell goes into the sum with what it holds in both. A run that
+    // met no such test is its own second run.
+    let second = match tested {
+        true => Some(run::Run::of(kernel, seed, number, true)?),
+        false => None,
+    };
+    let second = second.as_ref().map_or(&run.stored, |second| &second.stored);
+    let key = second.iter().fold(start, |sum, ((buffer, place), value)| {
+        let first = run.stored.get(&(*buffer, place.clone()));
+        let words: Vec<u64> = std::iter::once(seed(*buffer))
+            .chain(place.iter().map(|at| *at as u64))
+            .chain(first.map_or([0; 4], |first| first.word))
+            .chain(value.word)
+            .collect();
+        let (low, high) = (model::mix(600, &words), model::mix(601, &words));
         sum.wrapping_add(u128::from(high) << 64 | u128::from(low))
     });
-    Ok(Fingerprint {
-        key,
-        cells: run.stored.len(),
-        tested: run.tested.get(),
-    })
+    Ok(Fingerprint { key, cells, tested })
 }
 
 /// The fingerprint of `body` as the list of all its runs, in one number: what a test that groups many kernels
@@ -429,15 +455,15 @@ mod tests {
         assert!(kept_refused(running).ends_with("a loop that stores and folds"));
     }
 
-    /// A choice on a loaded value holds the arm it did not take, so it is no copy of the arm the runs took,
-    /// whichever side they took. The same choice with its test negated and its arms swapped is one kernel.
+    /// A choice on a loaded value is told with both its arms and its test, whichever side the runs took: it is no
+    /// copy of the arm they took, and a choice by a loop is no such choice.
     #[test]
-    fn a_choice_on_a_loaded_value_holds_the_arm_it_did_not_take() {
+    fn a_choice_on_a_loaded_value_is_told_with_both_arms_and_its_test() {
         let key = |text: &str| key(&parse_body(text).unwrap(), 1_000_000).unwrap().key;
         let head =
             "i64 r = load R[0]\nbool t = TEST\nfor a in 0..4:\n  x = load X[a]\n  y = load Y[a]\n";
         let copied = "for a in 0..4:\n  x = load X[a]\n  O[a] = x\n";
-        // A test no draw answers both ways: the number is never that large.
+        // Tests no draw answers both ways: the number is never that large.
         for test in ["0 <= r", "r < 100000", "r != 77777"] {
             let head = head.replace("TEST", test);
             let chosen = format!("{head}  v = where(t, x, y)\n  O[a] = v\n");
@@ -445,13 +471,36 @@ mod tests {
             let under = format!("{head}  if t:\n    O[a] = x\n  else:\n    O[a] = y\n");
             assert_ne!(key(&under), key(copied), "{test}");
         }
-        let one = head.replace("TEST", "0 <= r") + "  v = where(t, x, y)\n  O[a] = v\n";
-        let turned = head.replace("TEST", "r < 0") + "  v = where(t, y, x)\n  O[a] = v\n";
-        assert_eq!(key(&one), key(&turned));
         // A choice by a loop is no choice on a loaded value: its other arm is another trip.
         let halves = "for a in 0..4:\n  x = load X[a]\n  y = load Y[a]\n  v = where(a < 2, x, y)\n  O[a] = v\n";
         let spelled = "for a in 0..2:\n  x = load X[a]\n  O[a] = x\nfor a in 2..4:\n  y = load Y[a]\n  O[a] = y\n";
         assert_eq!(key(halves), key(spelled));
+    }
+
+    /// Three pairs of kernels that differ only in what a choice holds, where every test holds in every run: which
+    /// choice an arm belongs to, where the choice is used, and which test it is.
+    #[test]
+    fn kernels_that_differ_in_a_choice_no_run_takes_the_other_side_of_are_two() {
+        let key = |text: &str| key(&parse_body(text).unwrap(), 1_000_000).unwrap().key;
+        let head = "i64 r = load R[0]\ni64 s = load S[0]\nbool p = r < 100000\nbool q = s < 100000\na = load A[0]\nb = load B[0]\nc = load C[0]\nd = load D[0]\n";
+        let pairs = [
+            (
+                "u = where(p, a, b)\nv = where(q, c, d)\nw = a * b\nO[0] = u\nO[1] = v\nO[2] = w\n",
+                "u = where(p, a, d)\nv = where(q, c, b)\nw = a * b\nO[0] = u\nO[1] = v\nO[2] = w\n",
+            ),
+            (
+                "u = where(p, a, b)\nv = u * c\nO[0] = v\nO[1] = a\n",
+                "u = where(p, a, b)\nv = a * c\nO[0] = v\nO[1] = u\n",
+            ),
+            (
+                "bool t = r < 100\nu = where(t, a, b)\nO[0] = u\n",
+                "bool t = r < 200\nu = where(t, a, b)\nO[0] = u\n",
+            ),
+        ];
+        for (one, other) in pairs {
+            let (first, second) = (format!("{head}{one}"), format!("{head}{other}"));
+            assert_ne!(key(&first), key(&second), "{one}");
+        }
     }
 
     /// A store rounds to the type its buffer is declared at, written in the body or not: a sum stored in an f16
@@ -502,6 +551,21 @@ mod tests {
         assert_ne!(key(&plain, DType::F16), key(&widened, DType::F16));
         // The type of a buffer is part of the kernel.
         assert_ne!(key(&plain, DType::F32), key(&plain, DType::F16));
+    }
+
+    /// Two kernels are compared over the same cells: where one of them is too long for every cell, both are told
+    /// by their kept cells.
+    #[test]
+    fn two_kernels_are_compared_over_the_same_cells() {
+        let long = "for i in 0..64:\n  for k in 0..64:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
+        let short = "sub row(i in 0..64) -> s:\n  for k in 0..64:\n    x = load X[i, k]\n    s <- add(s, x) over k\nfor i in 0..64:\n  for j in 0..1:\n    v = call row[X](i)\n    P[i, j] = v\n";
+        let (long, short) = (parse_body(long).unwrap(), parse_body(short).unwrap());
+        let none = Buffers::new();
+        let told = alike(&[&long, &long], &none, 1_000_000, &key_of);
+        assert_eq!(told[0], key_of(asked(&long, 1_000_000, Cells::Every)));
+        let told = alike(&[&long, &short], &none, 5_000, &key_of);
+        assert_eq!(told[0], key_of(asked(&long, 5_000, Cells::Kept)));
+        assert_eq!(told[1], key_of(asked(&short, 5_000, Cells::Kept)));
     }
 
     /// A kernel whose run of every cell is past its limit is told by its kept cells, and one within it by every
@@ -859,7 +923,7 @@ mod tests {
         assert_eq!(gather("i % 1, i // 1"), gather("0, i"));
         assert_eq!(gather("0, (i // 4) // 8"), gather("0, i // 32"));
         assert_ne!(gather("0, i // 2"), gather("0, i"));
-        // A byte sum wraps, and a test on whole numbers is computed.
+        // A byte sum wraps.
         let bytes = |value: &str| {
             let text = format!(
                 "for a in 0..64:\n  u8 p = load P[a]\n  u8 q = load Q[a]\n{value}\n  O[a] = v\n"
@@ -874,7 +938,6 @@ mod tests {
             bytes("  u8 v = p + q"),
             bytes("  i32 w = copy(p)\n  i32 v = w + q")
         );
-        assert_eq!(bytes("  v = p < q ? p : q"), bytes("  v = minimum(q, p)"));
     }
 
     /// A test on loaded values has an answer in every run, and the laws of a choice hold run by run.

@@ -326,12 +326,12 @@ pub(crate) struct Run<'a> {
     kept: bool,
     /// The type each buffer is declared at: what a cell holds when it is loaded, and what a store rounds to.
     buffers: &'a super::Buffers,
-    /// What the run would have computed on the other side of each choice it took on a loaded value: the arm not
-    /// taken, as its value, and for a statement under such a test each cell it would have stored. A kernel with
-    /// the choice and one without it then never have one key, whichever side the runs took.
-    pub untaken: std::collections::BTreeSet<Vec<u64>>,
-    /// Whether the statements run on the side of a test that was not taken: they store nothing.
-    aside: bool,
+    /// Whether the run takes no side of a choice on a loaded value: the choice is then a value of its test and of
+    /// both its arms, and a comparison of loaded values a value of its two sides. Such a run gives each stored cell
+    /// its second hash, which does not follow what a test answered.
+    no_side: bool,
+    /// The tests on loaded values the statements now running stand under, each with the side they are on.
+    under: Vec<(Value, bool)>,
     /// The coordinates in digits of each store of a run of the kept cells, by the store's place in memory.
     digits: HashMap<usize, Vec<Digits>>,
 }
@@ -500,6 +500,7 @@ impl<'a> Run<'a> {
         kernel: super::Kernel<'a>,
         seed: &'a dyn Fn(Name) -> u64,
         run: u64,
+        no_side: bool,
     ) -> Result<Run<'a>> {
         let (body, limit) = (kernel.body, kernel.limit);
         let kept = kernel.cells == super::Cells::Kept;
@@ -534,8 +535,8 @@ impl<'a> Run<'a> {
             run,
             kept,
             buffers: kernel.buffers,
-            untaken: Default::default(),
-            aside: false,
+            no_side,
+            under: Vec::new(),
             digits,
         };
         let types = Arc::new(value_types(body));
@@ -576,7 +577,6 @@ impl<'a> Run<'a> {
             run.before = std::mem::take(&mut run.stored);
             run.ahead.clear();
             run.called.clear();
-            run.untaken.clear();
         }
     }
 
@@ -614,6 +614,20 @@ impl<'a> Run<'a> {
                 !answered(self.run, Asked::Equal, &test.value, &Value::whole(0))
             }
         })
+    }
+
+    /// The choice by `test` between `yes` and `no` where the run takes no side: `no` and, as often as the test
+    /// holds, what `yes` is more. With the test a flag that is the choice by the laws of a sum and a product, so
+    /// equal arms are that arm, and what both arms share stands outside.
+    fn chosen(&mut self, test: &Typed, yes: Typed, no: Typed) -> Typed {
+        self.tested.set(true);
+        let more = self.model.times(&test.value, &yes.value.minus(&no.value));
+        let reads = self.reads.join(yes.reads, no.reads);
+        Typed {
+            drawn: true,
+            reads: self.reads.join(reads, test.reads),
+            ..Typed::of(no.value.plus(&more), yes.ty)
+        }
     }
 
     /// `typed` as a value of `to`: a rounding to `to`, which does nothing where `to` holds every value of the
@@ -669,6 +683,11 @@ impl<'a> Run<'a> {
             },
             Expr::Ternary(test, yes, no) => {
                 let test = self.eval(test, env, None)?;
+                if self.no_side && on_a_loaded_value(&test) {
+                    let yes = self.eval(yes, env, top)?;
+                    let no = self.eval(no, env, top)?;
+                    return Ok(self.chosen(&test, yes, no));
+                }
                 let taken = if self.truth(&test)? { yes } else { no };
                 let mut out = self.eval(taken, env, top)?;
                 out.drawn |= test.drawn || !test.value.is_literal();
@@ -705,12 +724,13 @@ impl<'a> Run<'a> {
         let known = op.known();
         if known == Some(O::Where) && operands.len() == 3 {
             let test = self.eval(&operands[0], env, None)?;
+            if self.no_side && on_a_loaded_value(&test) {
+                let yes = self.eval(&operands[1], env, top)?;
+                let no = self.eval(&operands[2], env, top)?;
+                return Ok(self.chosen(&test, yes, no));
+            }
             let taken = if self.truth(&test)? { 1 } else { 2 };
             let mut out = self.eval(&operands[taken], env, top)?;
-            if on_a_loaded_value(&test) {
-                let other = self.eval(&operands[3 - taken], env, top)?;
-                self.untaken.insert(other.value.word.to_vec());
-            }
             out.drawn |= test.drawn || !test.value.is_literal();
             out.reads = self.reads.join(out.reads, test.reads);
             return Ok(out);
@@ -741,8 +761,23 @@ impl<'a> Run<'a> {
         }
         let literal = given.iter().all(|operand| operand.value.is_literal());
         let whole = given.iter().all(|operand| operand.ty.is_whole());
+        // Where the run takes no side, a comparison that reads a loaded whole number is a flag and no answer.
+        let drawn = given.iter().any(|operand| operand.drawn);
+        let flagged = self.no_side
+            && drawn
+            && known.is_some_and(|op| {
+                let tests = [
+                    O::Less,
+                    O::LessEqual,
+                    O::Greater,
+                    O::GreaterEqual,
+                    O::Equal,
+                    O::NotEqual,
+                ];
+                tests.contains(&op) || matches!(op, O::LogicalAnd | O::LogicalOr)
+            });
         // Whole numbers alone compute as an index does.
-        if let (true, true, Some(op)) = (literal, whole, known)
+        if let (true, true, false, Some(op)) = (literal, whole, flagged, known)
             && let Some(out) = whole_numbers(op, given)?
         {
             // In the width of its type, so a byte sum wraps.
@@ -800,6 +835,37 @@ impl<'a> Run<'a> {
                 // the choice between one and nought.
                 if !literal {
                     self.tested.set(true);
+                }
+                // Where the run takes no side, a comparison of loaded values is a flag: a value of the comparison
+                // and its two sides that stands for one where it holds and nought where it does not, and no
+                // answer. `x <= y` is then one less the flag of `y < x`, "and" a product, "or" what a sum
+                // less the product gives.
+                if self.no_side && (!literal || drawn) {
+                    let one = Value::whole(1);
+                    let less = |x: Value, y: Value| model.applied(Code::of("less"), &[x, y]);
+                    let flag = match op {
+                        O::Less => less(value(0), value(1)),
+                        O::Greater => less(value(1), value(0)),
+                        O::LessEqual => one.minus(&less(value(1), value(0))),
+                        O::GreaterEqual => one.minus(&less(value(0), value(1))),
+                        O::Equal | O::NotEqual => {
+                            let mut sides = [value(0), value(1)];
+                            sides.sort_by_key(|side| side.word);
+                            let equal = model.applied(Code::of("equal"), &sides);
+                            match op {
+                                O::Equal => equal,
+                                _ => one.minus(&equal),
+                            }
+                        }
+                        O::LogicalAnd => model.times(&value(0), &value(1)),
+                        _ => {
+                            let both = model.times(&value(0), &value(1));
+                            value(0).plus(&value(1)).minus(&both)
+                        }
+                    };
+                    let mut out = Typed::of(flag, Ty::Of(DType::Bool));
+                    out.drawn = true;
+                    return Ok(out);
                 }
                 let holds = match (literal, op) {
                     (true, _) => {
@@ -1019,23 +1085,35 @@ impl<'a> Run<'a> {
             Statement::Loop(l) => self.trips(l, env, types, walk)?,
             Statement::Cond(cond) => {
                 let test = self.eval(&cond.cond, env, None)?;
-                let (taken, other) = match self.truth(&test)? {
-                    true => (&cond.body, &cond.else_body),
-                    false => (&cond.else_body, &cond.body),
-                };
-                // The side not taken runs aside: its stores and what it folds are told, and nothing of it stays.
-                if on_a_loaded_value(&test) && !other.is_empty() {
-                    let mut beside = env.clone();
-                    let around = std::mem::replace(&mut self.aside, true);
-                    let ran = self.body(other, &mut beside, types, walk);
-                    self.aside = around;
-                    ran?;
-                    for name in other.escaping_states() {
-                        if let Ok(folded) = self.read(&beside, &name) {
-                            self.untaken.insert(folded.value.word.to_vec());
+                if self.no_side && on_a_loaded_value(&test) {
+                    // Both sides run, each under the test: a store keeps the test and what the cell held, and a
+                    // fold is the choice between what each side leaves.
+                    let mut sides = Vec::with_capacity(2);
+                    for (side, body) in [(true, &cond.body), (false, &cond.else_body)] {
+                        let mut beside = env.clone();
+                        self.under.push((test.value, side));
+                        let ran = self.body(body, &mut beside, types, walk);
+                        self.under.pop();
+                        ran?;
+                        sides.push(beside);
+                    }
+                    let mut folds = cond.body.escaping_states();
+                    folds.extend(cond.else_body.escaping_states());
+                    let mut folds: Vec<Name> = folds.into_iter().collect();
+                    folds.sort();
+                    for name in folds {
+                        let both = (self.read(&sides[0], &name), self.read(&sides[1], &name));
+                        if let (Ok(yes), Ok(no)) = both {
+                            let chosen = self.chosen(&test, yes, no);
+                            env.insert(name, Slot::Value(chosen));
                         }
                     }
+                    return Ok(());
                 }
+                let taken = match self.truth(&test)? {
+                    true => &cond.body,
+                    false => &cond.else_body,
+                };
                 let scope = Scope::of(taken, env);
                 self.body(taken, env, types, walk)?;
                 scope.closed(env);
@@ -1052,27 +1130,28 @@ impl<'a> Run<'a> {
             }
             Statement::Select(select) => {
                 let mut taken = None;
-                for (at, branch) in select.branches.iter().enumerate() {
+                // The branches whose tests read a loaded value, where the run takes no side: each is a choice
+                // over what stands behind it.
+                let mut open: Vec<(Typed, Typed)> = Vec::new();
+                for branch in select.branches.iter() {
                     let test = self.eval(&branch.select, env, None)?;
-                    let loaded = on_a_loaded_value(&test);
+                    if self.no_side && on_a_loaded_value(&test) {
+                        open.push((test, self.read(env, &branch.value)?));
+                        continue;
+                    }
                     if self.truth(&test)? {
                         let mut value = self.read(env, &branch.value)?;
                         value.drawn |= test.drawn || !test.value.is_literal();
                         value.reads = self.reads.join(value.reads, test.reads);
                         taken = Some(value);
-                        // Another answer of this test would have taken a branch behind it.
-                        if loaded {
-                            for behind in select.branches[at + 1..].iter() {
-                                let other = self.read(env, &behind.value)?;
-                                self.untaken.insert(other.value.word.to_vec());
-                            }
-                        }
                         break;
                     }
-                    if loaded {
-                        let other = self.read(env, &branch.value)?;
-                        self.untaken.insert(other.value.word.to_vec());
-                    }
+                }
+                if taken.is_none() {
+                    taken = open.pop().map(|(_, value)| value);
+                }
+                while let (Some(behind), Some((test, value))) = (taken, open.pop()) {
+                    taken = Some(self.chosen(&test, value, behind));
                 }
                 let Some(mut typed) = taken else {
                     return Err(Error::Value(format!(
@@ -1313,7 +1392,7 @@ impl<'a> Run<'a> {
                 None if self.stores.contains(&load.input) => {
                     return outside("a load at a loaded index of a buffer the kernel stores");
                 }
-                None if dtype.is_whole() => {
+                None if dtype.is_whole() && !self.no_side => {
                     return outside("a whole number loaded at an index that is no whole number");
                 }
                 // A cell that a loaded value picks is told by the buffer and that value.
@@ -1363,17 +1442,30 @@ impl<'a> Run<'a> {
             if let Some(declared) = self.buffers.get(&write.output) {
                 stored = self.converted(stored, *declared)?;
             }
-            if self.aside {
-                let told = std::iter::once((self.seed)(cell.0))
-                    .chain(cell.1.iter().map(|at| *at as u64))
-                    .chain(stored.value.word);
-                self.untaken.insert(told.collect());
-                continue;
+            // Under a test on a loaded value the cell holds the new value where the test holds, and else what it
+            // held.
+            let tested = !self.under.is_empty();
+            for (test, side) in self.under.clone().into_iter().rev() {
+                let held = match self.stored.get(&cell) {
+                    Some(held) => *held,
+                    None => {
+                        let seed = mix(105, &[(self.seed)(cell.0), self.run]);
+                        let dtype = self.buffers.get(&cell.0).copied();
+                        self.came_in(seed, &cell.1, dtype.unwrap_or(DType::F32))
+                    }
+                };
+                // The choice between the new value and what the cell held, by the test or by its opposite.
+                let flag = match side {
+                    true => test,
+                    false => Value::whole(1).minus(&test),
+                };
+                let more = self.model.times(&flag, &stored.value.minus(&held));
+                stored.value = held.plus(&more);
             }
             let known = self.cells.len() as u32 + 1;
             let number = *self.cells.entry(cell.clone()).or_insert(known);
             self.read_by.insert(number, stored.reads);
-            if self.stored.insert(cell, stored.value).is_some() {
+            if self.stored.insert(cell, stored.value).is_some() && !tested {
                 return outside("a cell stored twice");
             }
         }

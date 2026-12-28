@@ -820,22 +820,42 @@ again: 248 and 265 are apart, and the one pair left among the 841 read by kept c
 now meets a whole number that bf16 does not hold and is refused by name. The 46 red nodes of the form cases are
 the same 46 as before.
 
-**The draw could not be the whole mend, so the arm not taken is in the key** (the proofs session, its own,
-argued; a statement that such a key never joins two kernels that differ in an arm is owed by the proofs). No draw
-makes every test take both sides: `r < 100000` and `r == 7` are never split by a sign. So each run tells what it
-would have computed on the other side of every choice it took on a loaded value: the other arm of a `where` and
-of a select, and for a statement under such a test the cells it would have stored and what it would have folded.
-These go into the key as a set. A choice by a loop is no such choice. The sign of a loaded whole number is drawn
-like the rest of it, with no run set aside.
+**The draw could not be the whole mend.** No draw makes every test take both sides: `r < 100000` and `r == 7`
+are never split by a sign. The proofs session first advised a set of the arms not taken beside the values; that
+was built, and the proofs' own session refuted it the same day. A set says neither which choice an arm belongs
+to, nor where the choice is used, nor which test it was, and three pairs showed each.
 
-Known lost matches of it, allowed: `where(t, a, a)` against `a`, and `where(t, a + b, a + c)` against
-`a + where(t, b, c)`. A choice with its test negated and its arms swapped stays one key. Not counted on the
-stored kernels yet.
+**What stands: each cell is told with a second hash that takes no side** (the proofs session, argued; its
+statement `both_arms` is in an open pull request). A run that met a test on a loaded value is followed by a
+second run of the same kernel that takes no side:
 
-Counted again: read in all 869 as before, the same 151 groups each way on those read both ways, 748 with 1614 the
-one pair joined; 54 keys of kernels read by kept cells moved. The form cases: 82 red of 2,503, the 81 of the last
-whole run and one that had not run then and was red before. The crate's replay of the stored cases says the same
-as before these changes, line for line.
+- a comparison that reads a loaded value is a flag, a value of the comparison and its two sides: `x > y` is the
+  flag of `y < x`, `x <= y` is one less the flag of `y < x`, "and" is a product;
+- a choice is its other arm and, as often as the flag holds, what its first arm is more: `no + flag * (yes - no)`,
+  for a `where`, a choice inside an expression, and the branches of a select;
+- a statement under such a test runs on both sides, and a store there is that choice between the new value and
+  what the cell held; a fold is the choice between what each side leaves;
+- a loaded whole number stays a number, so what is computed from it is computed as before.
+
+Each cell goes into the key with what it holds in both runs; a run that met no such test is its own second run.
+By the laws of a sum and a product equal arms are that arm, what both arms share stands outside the choice, a
+comparison used as a value is the choice between one and nought, and a test negated with its arms swapped is the
+same choice. The sign of a loaded whole number is drawn like the rest of it.
+
+Lost by it, and allowed: a minimum written as a choice on loaded whole numbers is no longer one kernel with
+`minimum`; a choice under the same test again; two stores under opposite tests against one `where`. Not counted
+on the stored kernels.
+
+Counted again: read in all 1,038 where 1,044 were. Six kernels are refused by name in the second run, at a
+conversion from i64 to i32 of a value that is a choice. The groups are the same: 171 by each key on the 171 read
+both ways, and the same two groups share a key. The form cases: the same 82 red of 2,503, none new. The crate's
+replay of the stored cases says what it said before, less one complaint that was a false alarm.
+
+**Two kernels are compared over the same cells.** A kernel is told by every cell where that run ends and by its
+kept cells where it does not, so a body on one side of the limit and the same body written longer never met: the
+replay said of one written body that it stored another value. A comparison now takes both bodies over every cell
+where both runs end, and else both over the kept cells (`alike`). The breach itself stands until the kept cells
+are taken always.
 
 ### A coordinate in digits, and a wrong join the sample makes
 

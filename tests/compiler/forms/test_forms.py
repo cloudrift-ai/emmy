@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from emmy.emmy_ir import clear_memos, fingerprint
+from emmy.emmy_ir import clear_memos, fingerprints_alike
 
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
@@ -116,9 +116,11 @@ def _nodes():
                 yield pytest.param(level, section.text, found[-1].text, marks=marks, id=label)
 
 
-def _key(body) -> str:
-    """The key of the kernel ``body``: its fingerprint under no buffer's name."""
-    return fingerprint(body, _LIMIT, False)
+def _one_table(one, other, *, named: bool) -> bool:
+    """Whether two kernels have one fingerprint, both taken over the same cells: by the names of their buffers
+    (``named``), or by their keys, which follow no name."""
+    first, second = fingerprints_alike([one, other], _LIMIT, named)
+    return first == second
 
 
 @pytest.mark.parametrize(("level", "given", "form"), list(_nodes()))
@@ -130,8 +132,8 @@ def test_a_case_gives_its_one_final_form(level: str, given: str, form: str, requ
         got = parse_body(fused(given))
     else:
         got = afresh(given)
-        assert fingerprint(got, _LIMIT, True) == fingerprint(parse_body(given), _LIMIT, True), f"the writer changed what it stores:\n{got}"
-    assert _key(got) == _key(stored), f"the spelling is not the computation of the form; written, it is:\n{got}"
+        assert _one_table(got, parse_body(given), named=True), f"the writer changed what it stores:\n{got}"
+    assert _one_table(got, stored, named=False), f"the spelling is not the computation of the form; written, it is:\n{got}"
     is_the_form = _by_place(str(got)) == _by_place(str(stored)) and one_form(str(got))
     listed = request.node.callspec.id in NOT_THE_FORM.read_text().split()
     if request.node.get_closest_marker("xfail"):
