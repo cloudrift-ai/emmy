@@ -8,9 +8,12 @@ import NormalForm.Check
 import NormalForm.Core.Box
 import NormalForm.Core.Clamp
 import NormalForm.Core.ClampExamples
+import NormalForm.Core.Corners
 import NormalForm.Core.Examples
 import NormalForm.Core.FoldExamples
 import NormalForm.Core.Hash
+import NormalForm.Core.HashCorners
+import NormalForm.Core.HashCornersExamples
 import NormalForm.Core.HashExamples
 import NormalForm.Core.HashInfinite
 import NormalForm.Core.HashInputs
