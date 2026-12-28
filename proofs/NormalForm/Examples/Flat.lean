@@ -42,14 +42,4 @@ example (d0 d1 d2 : ℤ) (h1 : 0 ≤ d1 ∧ d1 < 10) (h2 : 0 ≤ d2 ∧ d2 < 4) 
 -- The first part has no range. Where it is past the one written for it, the last remainder is not that part.
 example : flatSum ![2, 4] ![5, 1] / flatWeight ![2, 4] 0 % 2 = 1 := by decide
 
-theorem fits_range {n : ℕ} {range : Fin n → ℕ} {i : Fin n} {D : ℕ} (h : range i ≤ D) :
-    ∀ v ∈ tripsOf range, 0 ≤ Formula.var.eval (v i) ∧ Formula.var.eval (v i) < D := fun _ hv =>
-  ⟨Int.natCast_nonneg _, Int.ofNat_lt.2 ((hv i).trans_le h)⟩
-
-/-- `4 * d0 + d1` -/
-def number (v : Fin 2 → ℕ) : ℤ := 4 * (v 0 : ℤ) + v 1
-
--- A quotient is rounded down, so with `b` below 0 it goes below `a`: `(4 * 1 - 1) / 4` is `1 + (-1)`, and the remainder 3.
-example : ((4 : ℤ) * 1 + -1) / 4 = 1 + -1 / 4 ∧ (-1 : ℤ) / 4 = -1 ∧ ((4 : ℤ) * 1 + -1) % 4 = 3 := by decide
-
 end NormalForm.Examples

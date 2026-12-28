@@ -5,12 +5,11 @@ import NormalForm.Range
 /-!
 # Integer expressions of several loop variables
 
-What the statements about several loop variables speak of: the expressions, the functions that are a sum of one part for
-each variable, their normal form, and the grid of points that decides an equality. The last part says what is proved, and
-`Split` proves it. As with one variable, nothing in the kernels or in their normal form reads this file.
+What the statements about several loop variables speak of: the expressions, and the grid of points that decides an
+equality. The last part says what is proved, and `Grid` proves it. As with one variable, nothing in the kernels or in their normal form reads this file.
 
 The variables are numbered, and a point `x : Fin n → ℕ` gives each its value. `Function.update x i t` is the point `x`
-with `t` for the variable `i`, and `Pi.single i t` is the point with `t` for `i` and zero for every other.
+with `t` for the variable `i`.
 -/
 
 namespace NormalForm
@@ -95,33 +94,6 @@ def MultiTest.along (i : Fin n) (x : Fin n → ℕ) : MultiTest n → Test
 
 end
 
-/-! ### A sum of one part for each variable -/
-
-/-- `f` is the number `c` plus, for each variable, a function of that variable alone that is zero at zero. -/
-structure SplitsAs (f : (Fin n → ℕ) → ℤ) (c : ℤ) (p : Fin n → ℕ → ℤ) : Prop where
-  zero : ∀ i, p i 0 = 0
-  sum : ∀ x, f x = c + ∑ i, p i (x i)
-
-/-- `f` splits: it is a sum of one part for each variable. -/
-def Splits (f : (Fin n → ℕ) → ℤ) : Prop := ∃ c p, SplitsAs f c p
-
-/-- What `f` adds to its value at the origin when the variable `i` alone goes to `t`. Where `f` splits this is its part
-(`split_unique`). -/
-def part (f : (Fin n → ℕ) → ℤ) (i : Fin n) (t : ℕ) : ℤ := f (Pi.single i t) - f 0
-
-/-- A normal form of a function that splits: its number, and the form of each part. -/
-structure SplitForm (n : ℕ) where
-  constant : ℤ
-  parts : Fin n → Form
-  deriving DecidableEq
-
-/-- `S` is the normal form of `f`. -/
-def SplitFormOf (f : (Fin n → ℕ) → ℤ) (S : SplitForm n) : Prop :=
-  ∃ p, SplitsAs f S.constant p ∧ ∀ i, FormOf (p i) (S.parts i)
-
-/-- The part of the variable `i`, as an expression of one variable. -/
-def MultiFormula.part (e : MultiFormula n) (i : Fin n) : Formula := (e.along i 0).sub (.lit (e.eval 0))
-
 /-! ### The grid -/
 
 mutual
@@ -166,11 +138,8 @@ def StraightIn (f : (Fin n → ℕ) → ℤ) (s : Fin n → Shape) : Prop :=
 comparison mixes variables they serve whatever the others are (`multi_straight`). -/
 def MultiFormula.shape (e : MultiFormula n) (i : Fin n) : Shape := (e.along i 0).shape
 
-/-- So many first values of the variable `i` decide whether two expressions are equal (`same_by_axes`, `same_by_grid`). -/
+/-- So many first values of the variable `i` decide whether two expressions are equal (`same_by_grid`). -/
 def MultiFormula.enough (a b : MultiFormula n) (i : Fin n) : ℕ := (a.shape i).enough (b.shape i)
-
-/-- So many first values of the variable `i` decide whether an expression splits (`splits_by_grid`). -/
-def MultiFormula.grid (e : MultiFormula n) (i : Fin n) : ℕ := (e.shape i).past + 2 * (e.shape i).period
 
 /-- A claim about every point of a box is decided by trying them all. -/
 instance decidableBox : {n : ℕ} → (r : Fin n → ℕ) → (P : (Fin n → ℕ) → Prop) → [DecidablePred P] →
@@ -182,54 +151,9 @@ instance decidableBox : {n : ℕ} → (r : Fin n → ℕ) → (P : (Fin n → �
       ⟨fun h x hx => Fin.cons_self_tail x ▸ h (x 0) (hx 0) (Fin.tail x) fun i => hx i.succ,
         fun h _ ht _ hy => h _ (Fin.cases ht hy)⟩
 
-/-! ### On a box -/
-
-/-- On the box of the ranges `0..r i`, `f` is the number `c` plus a part for each variable that is zero at zero. -/
-structure SplitsOnAs (f : (Fin n → ℕ) → ℤ) (r : Fin n → ℕ) (c : ℤ) (p : Fin n → ℕ → ℤ) : Prop where
-  zero : ∀ i, p i 0 = 0
-  sum : ∀ x, (∀ i, x i < r i) → f x = c + ∑ i, p i (x i)
-
-/-- `f` splits on the box. -/
-def SplitsOn (f : (Fin n → ℕ) → ℤ) (r : Fin n → ℕ) : Prop := ∃ c p, SplitsOnAs f r c p
-
-/-- `S` is the normal form of `f` on the box: the number, and the form of each part on its range. -/
-def SplitFormOn (f : (Fin n → ℕ) → ℤ) (r : Fin n → ℕ) (S : SplitForm n) : Prop :=
-  ∃ p, SplitsOnAs f r S.constant p ∧ ∀ i, FormOn (p i) (r i) (S.parts i)
-
 /-! ## What is proved -/
 
 namespace Statement
-
-/-! ### An integer expression of several loop variables that is a sum of one part for each has one normal form
-
-A statement about any function `f` of a point holds of every `MultiFormula`, with a mixed comparison or without. -/
-
-/-- With every variable but one a number, an expression is one of one variable. So all of the above holds of it. -/
-def along_eval : Prop :=
-  ∀ (n : ℕ) (e : MultiFormula n) (i : Fin n) (x : Fin n → ℕ) (t : ℕ),
-    (e.along i x).eval t = e.eval (Function.update x i t)
-
-/-- **The parts are fixed.** The number is the value at the origin, and the part of a variable is read off its axis. -/
-def split_unique : Prop :=
-  ∀ (n : ℕ) (f : (Fin n → ℕ) → ℤ) (c : ℤ) (p : Fin n → ℕ → ℤ), SplitsAs f c p → c = f 0 ∧ p = part f
-
-/-- The part of a variable is an expression of one variable, so it has a form. -/
-def part_eval : Prop := ∀ (n : ℕ) (e : MultiFormula n) (i : Fin n), (e.part i).eval = part e.eval i
-
-/-- So a function splits exactly when it is the sum of what it adds along each axis. -/
-def splits_iff : Prop :=
-  ∀ (n : ℕ) (f : (Fin n → ℕ) → ℤ), Splits f ↔ ∀ x, f x = f 0 + ∑ i, part f i (x i)
-
-/-- **Two functions that split are equal exactly when they agree on the axes,** the points with one variable at most that
-is not zero. -/
-def split_by_axes : Prop :=
-  ∀ (n : ℕ) (f g : (Fin n → ℕ) → ℤ), Splits f → Splits g →
-    ((∀ x, f x = g x) ↔ f 0 = g 0 ∧ ∀ i t, f (Pi.single i t) = g (Pi.single i t))
-
-/-- For two expressions a bounded number of values on each axis is enough: the sum of the bounds, not their product. -/
-def same_by_axes : Prop :=
-  ∀ (n : ℕ) (a b : MultiFormula n), Splits a.eval → Splits b.eval →
-    (a.Same b ↔ a.eval 0 = b.eval 0 ∧ ∀ i, ∀ t < a.enough b i, a.eval (Pi.single i t) = b.eval (Pi.single i t))
 
 /-! ### Equality on a grid, where no comparison mixes variables -/
 
@@ -249,37 +173,6 @@ def same_by_grid : Prop :=
     (a.Same b ↔ ∀ x, (∀ i, x i < a.enough b i) → a.eval x = b.eval x) ∧
       ∀ r : Fin n → ℕ, (∀ x, (∀ i, x i < r i) → a.eval x = b.eval x) ↔
         ∀ x, (∀ i, x i < min (r i) (a.enough b i)) → a.eval x = b.eval x
-
-/-- **An expression splits exactly when it splits on its grid,** which is a box, so `box_splits_iff` decides it. -/
-def splits_by_grid : Prop :=
-  ∀ (n : ℕ) (e : MultiFormula n), e.mixes = false → (Splits e.eval ↔ SplitsOn e.eval e.grid)
-
-/-- **The limit.** `min(i, j)` mixes two variables. In neither variable does one threshold and one period serve every
-value of the other, and it does not split. -/
-def min_mixes : Prop :=
-  let e : MultiFormula 2 := .min (.var 0) (.var 1)
-  e.mixes = true ∧ (∀ i past period, ¬ ∀ x, Straight (fun t => e.eval (Function.update x i t)) past period) ∧
-    ¬ Splits e.eval
-
-/-! ### On a box of ranges
-
-The variable `i` has the range `0..r i`. -/
-
-/-- The parts are fixed on the box, where it has a point. -/
-def box_split_unique : Prop :=
-  ∀ (n : ℕ) (f : (Fin n → ℕ) → ℤ) (r : Fin n → ℕ) (c : ℤ) (p : Fin n → ℕ → ℤ), (∀ i, 0 < r i) →
-    SplitsOnAs f r c p → c = f 0 ∧ ∀ i, ∀ t < r i, p i t = part f i t
-
-/-- Whether a function splits on a box is a question about its values there. -/
-def box_splits_iff : Prop :=
-  ∀ (n : ℕ) (f : (Fin n → ℕ) → ℤ) (r : Fin n → ℕ),
-    SplitsOn f r ↔ ∀ x, (∀ i, x i < r i) → f x = f 0 + ∑ i, part f i (x i)
-
-/-- **It settles at the form with no size,** once each range has twice as many places as the form of its part stores
-values. -/
-def box_form_settles : Prop :=
-  ∀ (n : ℕ) (f : (Fin n → ℕ) → ℤ) (S : SplitForm n), SplitFormOf f S →
-    ∀ r : Fin n → ℕ, (∀ i, 2 * (S.parts i).values.length ≤ r i) → SplitFormOn f r S
 
 end Statement
 
