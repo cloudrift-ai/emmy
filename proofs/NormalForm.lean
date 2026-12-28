@@ -36,6 +36,8 @@ import NormalForm.Core.OneSize
 import NormalForm.Core.Partition
 import NormalForm.Core.Parts
 import NormalForm.Core.Reader
+import NormalForm.Core.Repeats
+import NormalForm.Core.RepeatsExamples
 import NormalForm.Core.ShareExamples
 import NormalForm.Core.Sizes
 import NormalForm.Core.Solve

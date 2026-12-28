@@ -51,6 +51,9 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Is a minimum a maximum? | `least_laws`: yes, `-max(-x, -y)`, with all the laws | A float type |
 | What is a product over a loop? | `trips`: a product with a factor for each trip, in any order. A factor that is the same on each trip is a power, and in a sum a multiple | Nothing more |
 | What does a load of a stored cell read? | `demand`: the stored value, and for a cell on a cycle, or one that leads to a cycle, what its place in the order says. Then `one_table`: no order is left. `passed_on`: loaded back or passed on, the same cells | That a mark is of a store that stands ahead: argued |
+| Are these two bodies one? | `written_once`: yes, where they are written from one table; the walk is right for bodies with names: `named_right` | One reader for both |
+| And under other names? | `one_text`: one text, where each is written after a renaming with the least writing | All that is written is a function of the table, the tree too |
+| Does a written body do what its kernel does? | `checked`: yes, where the two have one hash at each cell | Every trip runs, no two values collide, and the numbers are not those that guided the writer |
 | May this loop be rewritten so? | `step_keeps`, with `moved`, `swapped`, `in_digits`, and `solved_keeps` for an index; an operand that does not read the loop: `out_of_loop` | The old trips and the new ones match one to one, and each does the same |
 | Is this the nest of the kernel, with no trip listed? | `settled_read`; computed from an index: `solved_back` | One nest for each computation, and each nest is settled |
 | Has a range one writing? | `ends_one`; the least of sums: `min_one`; a size alone: `size_one` | No range is empty, and a loop that is read takes two trips. For a least: enough trips |
@@ -78,6 +81,8 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Are two numbers with a named size equal at every size? | `same_sizes` | Each is a function of that size alone |
 | **Repeated work** | | |
 | Is this value repeated work? | `injOn_pi`, `work_by_coordinates`, `coordinate_by_values` | The trips are a box. For whole-number sums of several loops: the decision procedure |
+| Is this value repeated work, asked of a run on hashes? | `repeats_hash`: two places repeat exactly where every run gives them one hash; how often a value is used: `found_by_hash` | Nothing more. For the count: no two values of the kernel collide |
+| May the two be one subroutine? | `call_right`: yes, where the walk matches them, and the matching is the arguments. What proposes a pair: `proposed` | The walk said yes. For what proposes: loads that read no name |
 | May an argument be replaced by its digits? | `same_partition`, `injOn_of_partition`, with `flat_injOn` or `digits_injective` | The parts fit their ranges |
 | **Places** | | |
 | Are these two places the same cells? | `box`, with `box_one`; the loops by `same_cells_link` | Both proper |
@@ -531,6 +536,12 @@ anything else to decide?".
   hash them. So nothing in a run is symbolic but values that are not whole. The cost: two kernels that differ at other
   numbers alone have one fingerprint, and a walk tells them apart. "With a named size" and "With a loaded whole number"
   have the proofs.
+- **A written body is always checked.** "Yes, always check. The writer may guess; a body whose fingerprint differs is
+  refused". The kernel is then compiled as it came. "Repeated work, and the body written from it" says what the check may
+  not share with the writer. The cost: two spellings of a refused kernel keep two bodies.
+- **A set is written in the order of its fingerprints.** "By fingerprint. One rule for every set; the hash's constants
+  are frozen as part of the body format". "The order of a set" shows that the labels of the key are not enough to settle
+  a tie, and that the numbering behind the key is.
 - **What names a kernel.** "Key with an exact hash of the stored body." So a key is the fingerprint together with that
   hash. A kernel that is the same as a stored one gets the key of the stored one. A key then depends on what is stored,
   and the same section says what that means for two stores.
@@ -588,6 +599,17 @@ anything else to decide?".
   choice on a size could be written. The digits of `0..N` by 4 are no ground to reopen it, since a clamp in the inner
   range is right at every size. `f(X[i % 1024])`, which repeats only where `N > 1024`, would be one, should a count show
   that it matters.
+
+**Open, for the owner.** The body written from repeated work does the first of each pair, as the forms before it do.
+
+- *A part that two sums share* has no name, or has one. With none, `a + b + c` and `a + b + d` add `a + b` twice. With
+  one, parts that overlap need a rule that picks.
+- *A sum and its multiple,* `x + y` and `2 * (x + y)`, are two values, or one with a multiple. As two, both sums are
+  computed. As one, a name holds one of the two, and a rule says which.
+- *A repeat in some runs only* is refused, or gets a name. Refused, `exp(t ? a + 1 : b)` and `exp(a + 1)` compute twice
+  where `t` holds. With a name, the value is computed ahead of the test, also where no one reads it, or under it.
+- *A kind that its loaded cells do not tell apart* stays written out, or is numbered in the order of its values. Written
+  out it is computed at each use. Numbered, it has a buffer whose index says nothing about the loads.
 
 [`THEORY.md`](NormalForm/Core/THEORY.md) says more on the two under the first instruction.
 
@@ -1470,6 +1492,103 @@ Four more:
 - **Anything else that the graph gets,** as a load at a loaded index, a recurrence, or a reduction with a base, needs
   a name that says all of it, its operands in order, and the multiple 1. What has no such name is refused.
 
+### Repeated work, and the body written from it
+
+A run gives a hash to each value. So it also says which values of one kernel are the same (`Core/Repeats`). This section
+finds them, has the walk confirm them, and writes one body for all spellings of the kernel.
+
+**Two places with one value** are repeated work. A place is anything that has a value: an operand in one trip, a trip of
+a loop, a stored cell. By the laws the two are equal exactly when every run gives them one hash (`repeats_hash`). So one
+run misses no repeat, and can only propose one too many. Where the places are the trips of a loop, the value stands
+outside that loop (`repeats_loop`, by `out_of_loop`).
+
+**What gets a name.** Count the uses of each value: one for a stored cell that holds it, and one for each other value
+that reads it, however often that one is computed. A value with two uses gets a name, and so does each value of its
+kind. A load and a number are no work. A factor taken twice is one use. That is all of the rule, and it asks for no
+order, so two values of one size are no tie. It can be asked of the hashes (`found_by_hash`). On the kernels of
+"Repeated work" in the examples it names what `NestedNames` names, which takes the largest first.
+
+**The values are those of the table.** They are not those that a text computes on its way. `(2 * x) * y` computes `x * y`
+nowhere, and the table has it there. `(x + y) + z` computes `x + y`, and `x + (y + z)` does not. So a program that
+hashes the operations of a text misses the first repeat, and finds the second by the grouping. It has to read a sum in
+a sum as one sum, the same for products and maxima, take the multiples out of a product, and drop a sum of one operand.
+
+**What is written follows from the table** (`write`, `body`). It takes no text, no order of statements and no hash. So
+one table gives one body, and the walk finds the two alike with each name as it is (`written_once`). For each thing that
+the writer reads:
+
+| It reads | A function of the table? |
+| --- | --- |
+| Which values repeat | Yes: the rule above |
+| The order of the names, and their buffers | Yes: the kinds in order, the shortest first. Not the order in which they are found |
+| The coordinates of a name | Yes: those that tell its values apart (`Partition`). A kind that they do not tell apart is refused |
+| How a value is spelled | Yes: from its operands after the laws. As a value was first met it is not: `a * 2` and `a + a` have one hash, and the walk refuses the two texts |
+| The loops of a nest | Yes, by the one reader. Two readers can differ |
+| Which loops are shared | Assumed: the tree is a function of the table. Several trees can have the fewest loops, so it takes a pick |
+| The order of a set | Yes, by fingerprint under one numbering of the buffers, see "The order of a set" |
+| A part of a sum | It has no name. `a + b` and `b + c` in `a + b + c` overlap, so a rule that names parts needs a pick |
+| Which tests hold | No: `exp(t ? a + 1 : b)` and `exp(a + 1)` repeat where `t` holds, and only there. The rule is for one run. So what repeats in every run is a repeat, and what repeats in some is refused. The same for the number that a run picks for a named size |
+| Whether the check passes | Yes: one table has one body and one fingerprint, so of two spellings both pass or both are refused. But then each is compiled as it came, and the two bodies differ |
+| The names of the inputs | It depends on them. In `exp(A[i] * B[j])` the first load decides which coordinate is first. With `A` and `B` renamed the walk does not match the two bodies. So number the buffers first, see "The order of a set" |
+
+**The order of a set.** The statements of a level, sibling loops, and the operands of a sum, a product or a maximum are
+sets. They are written in the order of their fingerprints, under fixed constants of the hash. Members with different
+fingerprints then have one order (first part of `one_text`). What is left is a tie. **Under the labels of the key a tie is
+not always a symmetry, and a symmetry is not enough:**
+
+- *No symmetry.* `A*B + B*C + C*A + D*E + E*F + F*G + G*D` is a triangle and a square. Each input is in two products, so
+  all seven have one label, and all products have one fingerprint. No renaming that keeps the kernel takes `A*B` to
+  `D*E`. With the names in the order of first use, triangle first and square first are two texts.
+- *A symmetry, and still two texts.* `exp(A) * exp(B) + sin(A) * sin(B)` stays as it is with `A` and `B` swapped. But
+  each product settles its own tie. One text begins `exp(0) * exp(1)`, `sin(0) * sin(1)`, and the other ends in
+  `sin(1) * sin(0)`. A symmetry moves all sets at once, and the ties are settled one by one.
+- *No names in it.* Two sums that differ only at trips that do not run have one fingerprint, as `twoSums` in
+  `Core/WalkExamples`. No constants help there.
+
+**So number the buffers first, and once for the whole kernel.** The key already looks for that numbering: the labels,
+then each buffer of a tie in turn, and the least fingerprint. Take the fingerprints of the members under the numbers that
+it found. Two buffers have two numbers then, so two members tie only by chance or by trips that do not run. Behind the
+fingerprint compare the members as they are written. Several numberings can be the least. They give one text, and a
+renamed kernel gives it too (second part of `one_text`). Nothing about collisions is assumed there, as long as the
+writing of the whole table stands behind its fingerprint in the same way. This also settles the coordinates of a name.
+The constants are part of the format: with other constants every body has another text.
+
+**A check holds the writer, and no proof of its steps.** The fingerprint of the body is compared with that of the kernel
+as it came in, and where they differ the body is refused (`checked`). So the writer may guess, and a tie may be settled
+by any fixed pick that reads no text. The check cannot see that two spellings got two bodies. That is what the table
+above is for.
+
+**What the check may not share with the run that guided the writer.** A run is blind to what it proposed itself: where
+two values have one hash in it, one can stand for the other in any text, and each hash above stays (second part of
+`checked`). So the check needs its own
+
+- **numbers:** for the loads, the operations, the tests, the loaded whole numbers and the named sizes. A repeat that
+  holds in the runs of the guide alone passes in those runs.
+- **trips:** `exp(A[max(0, min(i - 4, 3))])` and the same with `i - 5` agree at the first and the last two of 12 trips. A
+  check at those trips lets one stand for the other.
+- **loops:** those of the kernel as it was written. If the kernel is first brought to its one structure by the code that
+  the writer uses, a mistake there is on both sides.
+
+`checked` asks that every trip runs. With a few trips one fingerprint does not say one table, whatever the numbers are:
+the two kernels under "What two trips miss" show it. So run every trip of both at small sizes, or have the walk confirm
+each merge. Fresh trips at a large size find a mistake only where they meet it.
+
+**The walk confirms.** Where it matches two values, the first with its buffers renamed is the second at every trip, and
+the renaming is the list of arguments (`call_right`). With each name as it is, the two are one value. A pair that is one
+up to names is proposed by a fingerprint whose loads read no name (`proposed`). A yes for two bodies with names is right
+too, whatever the names hold (`named_right`). Where the walk refuses a pair, the two stay apart. That costs a subroutine
+that is not shared, and never a wrong value. A program should log such a pair.
+
+**The trips that are kept.** Where each index is a whole-number sum, the first two trips of each loop decide for all
+trips whether two loads read one cell, and so whether a loop moves a value (`ends_stand`). With a clamp they do not.
+`A[min(i, 5)] * B[max(i, 7)]` over 12 trips is one value at the trips 5 to 7, and no trip at an end shows it: a repeat
+is missed. `exp(A[max(0, min(i - 4, 3))])` does not move at either end, and does between: the walk has to refuse it.
+
+**What is not proved** is that a written body computes no value twice. The argument: a value with no name has one use.
+So one value or one cell reads it, and by induction from the largest down that one is written once. A refused kind is
+an exception, and so is what stands inside one. The examples check it on each kernel, but for `v * v`, where the reader
+counts both factors.
+
 ### With types
 
 The owner on this model: "Yes, this model makes sense to me". Numbers are exact, and a type is a set of numbers with a
@@ -1926,6 +2045,13 @@ form that reads no name. It was tried and not proved. A kernel with no nested fo
 compared as they are written, and then a spelling with other loops is missed. What the graph leaves
 out is in "What a yes covers".
 
+**In a body written from repeated work.** That it computes no value twice, see there. The writer here takes the names as
+they are, so a kernel under other names can get another body from it. `one_text` says what to do ahead of it, and no
+example runs that. That the tree is a function of the table is assumed. Where a sum of one operand stands
+beside longer ones, the whole body has no names, though only that kind is in the way. That a check of a few trips finds
+a wrong body. The rule is for one run without
+tests, and for sizes that are numbers.
+
 **In a fingerprint.** The chance that two different kernels have one, with numbers for values: it is argued above and
 not proved. A row that is seldom possible may not be among those tried, and then two kernels that differ there alone
 have one fingerprint. `enough_trips` speaks of one variable and of no reduction whose range moves with it, and
@@ -2064,6 +2190,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/Listed`, `Core/Solve` | The nest that the steps reach, and the one computed from an index | The same files |
 | `Core/Writing` | One writing for a range | The same file |
 | `Core/Walk`, `Core/WalkExamples` | Two kernels compared by a walk that matches names, and a table of kernels | `Core/Walk` |
+| `Core/Repeats`, `Core/RepeatsExamples` | Repeated work found by a hash, and the body written from the table | `Core/Repeats` |
 
 `Examples` holds one file for each topic. They show the definitions at work and run in every build. `Rebuild` computes
 the normal form of a kernel for them and decides whether a kernel is normal. That no short spelling exists is decided by
