@@ -1881,6 +1881,7 @@ Nothing here reads the compiler, so a test of the compiler has to compare its ow
 - `outside`: `bitcast`, which reads the bits of its operand.
 - `rules`: the names of the rules of the pass below.
 - `one_result`: groups of texts that are one value. The pass gives each group one result.
+- `two_results`: pairs that compute one number and get two results. See "Same computation, two results".
 - `two_values`: pairs that are two values. A pass that gives such a pair one result writes a wrong kernel.
 
 Compare the results of a group with each other and not with the text in the file: the order of operands is free.
@@ -1909,6 +1910,35 @@ the operations that rules prefer: `-maximum(-a, -b)` is written `minimum(a, b)`,
 **`==` as a value and `==` as a test.** Here `x == y` is a value inside an expression. A choice on a loaded value holds
 its two sides itself, and each run answers it from them ("A choice, compared and written"). So the table does not reach
 that test, and the walk has to know its order by itself.
+
+### Same computation, two results
+
+The pass gives one result to expressions that are equal by the laws. These pairs compute one number and are not equal by
+the laws, so they get two. `Core/OpsWalls` has them all, 16 pairs, and the build fails if one of them becomes one. A
+program that gives such a pair one result knows a law that is not proved here.
+
+| Why | For example |
+| --- | --- |
+| A minus stays out of a quotient | `(-a) / b` and `-(a / b)` |
+| A multiple and a term stay out of a maximum | `2 * max(a, b)` and `max(2 * a, 2 * b)`; `max(a, b) + c` and `max(a + c, b + c)` |
+| A minimum in a maximum is not taken apart | `max(a, min(a, b))` and `a`; `min(max(a, 0), 1)` and `max(min(a, 1), 0)`; `relu(a)` and `a - min(a, 0)` |
+| No law says that a value is not below zero | `abs(a * a)` and `a * a`; `abs(abs(a))` and `abs(a)`; `square(abs(a))` and `a * a` |
+| No law says that a value is whole | `floor(floor(a))` and `floor(a)`; `a // 2 // 2` and `a // 4`; `floor(a + 1)` and `floor(a) + 1` |
+| An opaque function has no law | `sin(-a)` and `-sin(a)`; `a < b` and `a - b < 0`; `(a ^ b) ^ c` and `a ^ (b ^ c)`; not of an "and", and an "or" of two nots |
+
+- **Two of them are one number only under a condition.** `floor(a + 1)` and `floor(a) + 1` differ at a float type where
+  `a + 1` is rounded up to a whole number, so there they are one only for a whole `a`. `a < b` and `a - b < 0` differ
+  where a tiny difference is rounded to zero.
+- **The others are a loss and no error.** Two kernels that are one get two names. The first two rows look the most
+  useful as laws of the core. How often any of these occurs is not counted.
+- **An exponent that is computed.** `pow(a, 1 + 1)` is `a * a` only if a program folds the literals ahead of looking for
+  the row. Here an operation holds its literal, so this cannot be said.
+
+**What is opaque.** Of the 94 operations with a row, 9 are heads, 33 have a text, 48 are opaque, and 4 are opaque unless
+an operand is a literal: a power, the two shifts, and the bitwise "and". Among the opaque ones are `exp`,
+the logarithms, the roots and the trigonometric functions; the roundings to a whole number but `ceil`; the comparisons
+`<`, `<=` and `==`; the operations on bits; `where`; the packed types; and every fast form but `sigmoid_fast`.
+`bitcast` has no row.
 
 ### A kernel that loads a buffer it stores
 
@@ -2102,6 +2132,7 @@ A wrong "empty" can join what is not one loop. A "not told" costs a longer form,
 
 **In the kernels.**
 
+- Pairs of expressions that compute one number, with no law that says so: "Same computation, two results" has the list.
 - An infinity, and a second type. A normal form has neither. A fingerprint has both: see "With types" and "An infinity
   that is spelled".
 - A kernel that loads what it stores, a window, and a subroutine. For the first, see "Decisions": such a load stands for
@@ -2244,6 +2275,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/OpsFile`, `Core/OpsJson` | The table as a file, and the check that they agree | The same files |
 | `Core/Ops`, `Core/OpsExamples` | The table of operations: what each is read as, and its columns | The same file |
 | `Core/OpsLaws` | When two expressions are equal by that table | The same file |
+| `Core/OpsWalls` | Pairs that compute one number and get two results | Examples only |
 | `Core/OpsPass`, `Core/OpsPassExamples` | The pass that writes one result for equal expressions, its rules, and what each writes | The same file |
 | `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell: marks, links, the term of a cell, and kernels with a cycle | The same file |
 | `Core/AnyOrder` | A body that runs in the order written, and its table | The same file |

@@ -1,11 +1,11 @@
 import Lean.Data.Json
-import NormalForm.Core.OpsPassExamples
+import NormalForm.Core.OpsWalls
 
 /-!
 # The table of operations as a file
 
-`proofs/ops.json` has the table, the names of the rules, and the groups of texts of `Core/OpsPassExamples` with their
-results. This file writes it, in the grammar of the compiler, and `Core/OpsFile` holds the two together.
+`proofs/ops.json` has the table, the names of the rules, and the groups of texts of `Core/OpsPassExamples` and
+`Core/OpsWalls` with their results. This file writes it, in the grammar of the compiler, and `Core/OpsFile` holds the two together.
 -/
 namespace NormalForm.Core.Ops.File
 open Lean Examples
@@ -93,8 +93,9 @@ def row (r : Row) : String := object <|
   (if r.literal = "" then [] else [("literal", str r.literal)]) ++ if r.needs = "" then [] else [("needs", str r.needs)]
 def group (why : String) (ts : List Extended) : String :=
   object [("why", str why), ("texts", array (ts.map text)), ("result", text (pass (ts.headD a)))]
-def apart (why : String) (s t : Extended) : String :=
-  object [("why", str why), ("texts", array [text s, text t]), ("results", array [text (pass s), text (pass t)])]
+def apart (why : String) (s t : Extended) (needs := "") : String := object <|
+  [("why", str why), ("texts", array [text s, text t]), ("results", array [text (pass s), text (pass t)])] ++
+  if needs = "" then [] else [("needs", str needs)]
 
 /-- **The file.** -/
 def file : String := "{\n" ++ ",\n".intercalate [
@@ -102,6 +103,7 @@ def file : String := "{\n" ++ ",\n".intercalate [
   lines "outside" [object [("name", str "bitcast"), ("why", str "it reads the bits of a value")]],
   lines "rules" (rules.map (str ·.1)),
   lines "one_result" (together.map fun (why, ts) => group why ts),
+  lines "two_results" (walls.map fun w => apart w.why w.left w.right w.needs),
   lines "two_values" (differ.map fun (why, s, t) => apart why s t)] ++ "\n}\n"
 
 end NormalForm.Core.Ops.File
