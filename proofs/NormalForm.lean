@@ -47,6 +47,7 @@ import NormalForm.Core.Parts
 import NormalForm.Core.Reader
 import NormalForm.Core.Repeats
 import NormalForm.Core.RepeatsExamples
+import NormalForm.Core.RewritingsFile
 import NormalForm.Core.RightSteps
 import NormalForm.Core.Roll
 import NormalForm.Core.RollExamples

@@ -22,6 +22,9 @@ few trips of each sum, so two kernels that differ can share one.
 - The trips of a sum's loop and the steps of a state are sampled after the steps on loops (`shrunk_same`, `few_steps`).
   So two spellings that those steps bring to one range meet, and two that they do not are a lost match and never a
   wrong one.
+- Every rule for what is kept is one statement: the key tells how the domain is cut, and the kept places tell any two
+  functions of the class apart (`one_key` in `Core/TestSets`). "The rules as one statement" in
+  [`ARCHITECTURE.md`](../../ARCHITECTURE.md) has the condition of each rule, and what the statement does not cover.
 - The key holds two things for each stored cell: its value in the runs, and a second hash that takes no side of a choice.
   A run takes one arm, and the other may differ unseen. With one second hash both arms are the same, whatever the tests
   answer (`both_arms`). A comparison is a value in it, and nothing is drawn. Choices are read in one form ahead of the
@@ -61,6 +64,10 @@ is judged by what the kernels cost and is no part of this theory.
 | Put operands or statements in another order | operands: always. Statements: every load stays behind its store | `one_hash`, `any_order` |
 | Let nests share a loop | every load stays behind its store | `legal_exactly` |
 
+Numbers are exact in all of this, so a rewriting by the laws can still move the last digits of a float. Two theories
+beside this one bound by how much, one with FAST_MATH off and one with it on, and
+[`rewritings.json`](../../rewritings.json) has the cost of each rewriting and what the compiler does today.
+
 ## 4. What each part sees
 
 A law that the fingerprint knows and the walk does not is a pair that is proposed and then not told.
@@ -91,8 +98,8 @@ owner)* were settled under the owner's word "Make simple decisions for me", and 
 | 5 | A stored cell is read as its value | the meaning |
 | 6 | Outputs are renamed by role, as inputs are | which kernels are one |
 | 7 | A loop that the body has is a value, and is not merged into the sum that reads it | what is read, so how often two spellings meet |
-| 8 | A fingerprint keeps the corners of a buffer's stored cells with their neighbours *(decided for the owner)*, and of a sum's loop the first two and last two trips of each stretch where its tests answer one way, each hashed with its place *(the owner: "Confirm the refinement of first and last two trips", 2026-12-28)* | how often a walk is needed |
-| 9 | The sizes it runs: multiples of 430,080, large primes, and 1, 2 and 3 *(decided for the owner)* | how often a walk is needed |
+| 8 | A fingerprint keeps the corners of a buffer's stored cells with their neighbours *(decided for the owner)*, and of a sum's loop the first two and last two trips of each stretch where its tests answer one way, each hashed with its place *(the owner: "Confirm the refinement of first and last two trips", 2026-12-28)*. More than these four where the loads or a number in the trip ask for it *(the owner: "Confirm the addition to first and last two trips", 2026-12-28)*. Each summand is folded by itself *(decided for the owner)* | how often a walk is needed |
+| 9 | The sizes it runs: multiples of 430,080, large primes, 1, 2 and 3, some in the middle, and all sizes equal once *(decided for the owner)* | how often a walk is needed |
 | 10 | It takes 16 runs, with a fixed way to draw the numbers *(decided for the owner)* | how often a walk is needed |
 | 11 | The check in a compile takes a sample of the cells | how often a fault is seen |
 
