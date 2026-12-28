@@ -65,12 +65,20 @@ def both (f g : Expr Name → Expr Name → Expr Name) : Kernel := pair fun i =>
 
 /-! ### A loop that two sums share -/
 
-def looped (f : Expr Name → Expr Name → Expr Name) := pair fun i => do
-  let s ← reduce .add 4 fun j => load 2 [j]; return (exp (f s (← load 0 [i])), sin (f s (← load 1 [i])))
+def looped (f : Expr Name → Expr Name → Expr Name)
+    (loop : Buffer → M (Expr Name) := fun b => reduce .add 4 fun j => load b [j]) := pair fun i => do
+  let s ← loop 2; return (exp (f s (← load 0 [i])), sin (f s (← load 1 [i])))
 -- **It runs twice:** its trips are operands of each sum. As the factor of a product it is a value, and has a name.
 #guard names (looped (· + ·)) = [] ∧ small (looped (· + ·)) ∧
   cells (looped (· + ·)) = ["for i in 0..4: P[i] = A[i] + sum j in 0..4: C[j]", "for i in 0..4: Q[i] = B[i] + sum j in 0..4: C[j]"]
 #guard names (looped (· * ·)) = ["N[] = sum i in 0..4: C[i]"] ∧ small (looped (· * ·))
+-- **The same for a maximum and a product:** no name where a longer one reads the loop, and one where a sum does. The opset has no product
+-- over a loop, so its factors are written out, and the reader finds the loop.
+def largest (b : Buffer) : M (Expr Name) := reduce .maximum 4 fun j => load b [j]
+def factors (b : Buffer) : M (Expr Name) := [0, 1, 2, 3].foldlM (fun s (j : ℕ) => do return s * (← load b [.lit j])) 1
+#guard small (looped .max largest) ∧ names (looped .max largest) = [] ∧ (names (looped (· + ·) largest)).length = 1
+#guard small (looped (· * ·) factors) ∧ names (looped (· * ·) factors) = [] ∧ (names (looped (· + ·) factors)).length = 1
+#guard !small (pair fun i => do return (exp ((← factors 0) * (← load 0 [i])), 0))
 -- **And it can be lost:** in `A[i] - mean of A` the load `A[i]` is also a trip of the loop. That trip leaves a gap, and there is no nest.
 #guard let K := pair fun i => do
     let s ← reduce .add 4 fun j => load 0 [j]; return (exp ((← load 0 [i]) - s * .lit (1 / 4)), 0)

@@ -608,9 +608,11 @@ anything else to decide?".
   - *A repeat in some runs only* is refused. `exp(t ? a + 1 : b)` and `exp(a + 1)` compute twice where `t` holds.
   - *A kind that its loaded cells do not tell apart* stays written out. For running sums the reader of states is the
     answer, and not a buffer with numbers for its index.
-- **A loop of a sum is a value.** "Yes, keep the loop. A loop the body has is never merged into the sum that reads it; it
-  is named when used twice". So the writer that is built reads the body as written, and not the table. The cost: one
-  table no longer gives one body in every case. "The writer that is built keeps its loops" has the pairs.
+- **A loop of a sum, a product or a maximum is a value.** "Yes, keep the loop. A loop the body has is never merged into
+  the sum that reads it; it is named when used twice". Asked whether that holds for a maximum over a loop in a longer
+  maximum and a product over a loop in a longer product: "Yes, all three". So the rule is one for the three, and the
+  writer that is built reads the body as written, and not the table. The cost: one table no longer gives one body in
+  every case. "The writer that is built keeps its loops" has the pairs.
   - *Not taken:* to find such a value in the table, as the operands of a sum that share a multiple and a kind. It would
     also name windows as short as `C[i] + C[i + 1]`, and it does not help a value less its mean.
 
@@ -1536,27 +1538,35 @@ value and has a name. In `A[i] - (sum over j of A[j]) / 4` the loop is lost. `A[
 multiple 3/4 and the others have -1/4. That leaves a gap, another one for each `i`, and the readers find no nest at all.
 That is each value less its mean, as in a layer normalization.
 
-**The writer that is built keeps its loops.** Both faults come from reading a flat table. So that writer reads the body as
-written, a loop of a sum is a value of its own there, and it has a name when it is used twice. `written_once` is about the
-writer of this section, which reads the table, and it stands as that. It does not say that the writer that is built gives
-one body for one table. Where it gives two, the walk refuses the pair, and the pair goes to the log. It is two bodies for
-one computation, and never a wrong value. The pairs, each with one table:
+A maximum over a loop in a longer maximum, and a product over a loop in a longer product, run twice in the same way. In a
+sum each of them is a value and has a name. A product over all `A[j]` times `A[i]` is lost as the mean is. A maximum over
+all `A[j]` and `A[i]` is not lost: by the laws it is the maximum over the loop alone.
+
+**The writer that is built keeps its loops.** Both faults come from reading a flat table. So that writer reads the body
+as written. A loop of a sum, a product or a maximum is a value of its own there, and it has a name when it is used
+twice. `written_once` is about the writer of this section, which reads the table, and it stands as that. It does not say
+that the writer that is built gives one body for one table. Where it gives two, the walk refuses the pair, and the pair
+goes to the log. It is two bodies for one computation, and never a wrong value. The pairs, each with one table:
 
 - a mean written as a loop, and the same with its operands written out;
 - `sum over j of (A[j] + C[j])`, and the sum of the two loops;
-- a loop with one trip taken back, as `(sum over j in 0..5 of A[j]) - A[4]`, and the shorter loop.
+- a loop with one trip taken back, as `(sum over j in 0..5 of A[j]) - A[4]`, and the shorter loop;
+- the maximum over all `A[j]` and `A[i]`, and the maximum over all `A[j]`.
+
+The first two pairs are there for a product and a maximum too.
 
 Two halves of a loop are one more, unless the loops are first brought to their one form.
 
-*Where the two writers agree:* where the loops of each sum in the body are those that the reader finds in the flat sum,
-and none of them is read by two sums. This is argued and not proved. It is not enough that no two operands of a sum load
-one cell and no loop is shared: the first two pairs keep to that.
+*Where the two writers agree:* where the loops of each sum, product and maximum in the body are those that the reader
+finds in the flat one, none of them is read by two others, and no operand beside a loop is one of its trips. This is
+argued and not proved. It is not enough that no two operands of a sum load one cell and no loop is shared: the first two
+pairs keep to that.
 
-**The values are those of the table.** They are not those that a text computes on its way. `(2 * x) * y` computes `x * y`
-nowhere, and the table has it there. `(x + y) + z` computes `x + y`, and `x + (y + z)` does not. So a program that
-hashes the operations of a text misses the first repeat, and finds the second by the grouping. It has to read a sum in
-a sum as one sum, the same for products and maxima, take the multiples out of a product, and drop a sum of one operand. A
-loop of a sum is the exception: it stays a value.
+**The values are those of the table.** They are not those that a text computes on its way. `(2 * x) * y` computes
+`x * y` nowhere, and the table has it there. `(x + y) + z` computes `x + y`, and `x + (y + z)` does not. So a program that
+hashes the operations of a text misses the first repeat, and finds the second by the grouping. It has to read a sum in a
+sum as one sum, the same for products and maxima, take the multiples out of a product, and drop a sum of one operand. A
+loop is the exception: it stays a value.
 
 **What is written follows from the table** (`write`, `body`). It takes no text, no order of statements and no hash. So
 one table gives one body, and the walk finds the two alike with each name as it is (`written_once`). For each thing that
@@ -2090,13 +2100,12 @@ form that reads no name. It was tried and not proved. A kernel with no nested fo
 compared as they are written, and then a spelling with other loops is missed. What the graph leaves
 out is in "What a yes covers".
 
-**In a body written from repeated work.** That it computes no value twice, see there. The writer that is built keeps the
-loops of its sums, and no statement here is about it. The writer here takes the names as
-they are, so a kernel under other names can get another body from it. `one_text` says what to do ahead of it, and no
-example runs that. That the tree is a function of the table is assumed. Where a sum of one operand stands
-beside longer ones, the whole body has no names, though only that kind is in the way. That a check of a few trips finds
-a wrong body. The rule is for one run without
-tests, and for sizes that are numbers.
+**In a body written from repeated work.** That it computes no value twice, see there. The writer that is built keeps its
+loops, and no statement here is about it. The writer here takes the names as they are, so a kernel under other names can
+get another body from it. `one_text` says what to do ahead of it, and no example runs that. That the tree is a function
+of the table is assumed. Where a sum of one operand stands beside longer ones, the whole body has no names, though only
+that kind is in the way. That a check of a few trips finds a wrong body. The rule is for one run without tests, and for
+sizes that are numbers.
 
 **In a fingerprint.** The chance that two different kernels have one, with numbers for values: it is argued above and
 not proved. A row that is seldom possible may not be among those tried, and then two kernels that differ there alone
