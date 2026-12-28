@@ -557,12 +557,22 @@ where 33 did and ten tests of the roll pass, but thirteen tests are red that wer
   long as writing the kernel out. Not confirmed by a profile.
 - Four pick the one kernel of a kind and find none, of the family already red.
 
-**The question for the owner, which the proofs session does not pick:** is a chain each link of which reads the
-one before only at its own cell a recurrence? Three decided things pull on it: the test that `tanh` taken four
-times derives no state; the owner's word that `s = s/2 + x[t]` is a state, though each link reads the one before
-only at its own cell; and the chain of 400 links that read the one before at `i` and `7 - i`, one recurrence
-though the step's number stands nowhere in it. Either a rule with a corner, or every chain of copies is a
-recurrence and the test changes.
+**Answered by the owner, relayed by the proofs session (2026-12-28):** is a chain each link of which reads the
+one before only at its own cell a recurrence? His words as relayed: "Roll every chain, one rule with no corner". It
+was said in the proofs session's window and not in this one, so it stands here as relayed. What follows:
+
+- Every chain of copies is one recurrence. Nothing is asked of whether something moves, or of where a link reads
+  the one before. `tanh(tanh(tanh(tanh(x))))` is a recurrence of three steps on the seed `tanh(x)`.
+- The test "a chain that derives no state fuses without carried state" held a requirement that changed. It is
+  rewritten to the new form, the same two kernels held to the recurrence; not deleted and not marked.
+- Two links are a chain, so an op applied twice in a row is a loop of two trips. The count is owed: rolls of two
+  trips over the suite and over the goldens' kernels, and which ops they are.
+- Unchanged: seed first; a first or last copy that differs stays outside; the pick's order; a loop of one trip
+  written as that trip, with its three limits.
+- For lowering, to watch and report and not to mend by a rule in the form: a short recurrence at one cell where a
+  pointwise expression stood. Where the Tile lift or a schedule handles it worse, that is a finding with the kernel
+  and the number.
+- The roll comes to this branch when a whole run with it is no worse than with the first slice.
 
 **Not built of the roll: its search by fingerprint.** The proofs session's fix for the seven, argued from #1790: the
 search should ask a fingerprint first. Take the fingerprint of each subroutine once, as a small kernel with its
