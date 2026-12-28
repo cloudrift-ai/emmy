@@ -1,19 +1,28 @@
-"""The node walk over the stored Fold tree.
+"""The node walk over the stored Fold tree, and the route a scoped schedule key spells.
 
-A schedule key names the node it speaks of (``TILE@…``, ``REDUCE@…``, ``STAGE@…``). The name was the route to the node, a
-place in the tree. It becomes the fingerprint of what the node computes, and until that is written
-:attr:`Site.path` says so. A sole site needs no name: its key is the bare family.
+Grammar: ``TILE@<kind>.<i>/…/<kind>`` — a ROUTE from the root. Every segment but the last names a
+node stood on and the 1-based operand taken from it (``map.1``: at the root map, take operand 1);
+the last names the kind of the node arrived at. So ``TILE@map.1/twist.1/inner`` reads "root map,
+first operand; the twist there, first operand: a contraction". The kinds are the term's derived
+readings (``map`` a zero-axis term, ``reduce`` a planar fold, ``inner`` a bilinear one, ``twist`` a
+rescaling carrier, ``scan`` an observed fold), never a stored tag.
 
-A placement key names no node: a seam is a subroutine of the kernel's outlined body, spelled by its content
-(``pipeline/passes/tile/_subroutine.py``). The classic schedule codec owns which site a schedule key resolves to; this
-module owns the walk.
+A route is unique by construction — the tree is established by the algebra, and a position in it
+moves only when the computation does — so there are no ordinals, no shortest-unique search and no
+axis names. The kinds are redundant with the positions; they make a key readable and a stale one
+fail loudly, at the first segment whose kind is not what stands there.
+
+A placement key names no route: a seam is a subroutine of the kernel's outlined body, spelled by
+its content (``pipeline/passes/tile/_subroutine.py``). The classic schedule codec owns which site a
+schedule key resolves to; this module owns the walk and the route each site spells.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from emmy.compiler.ir.stmt import NotBuilt
+#: The node kinds a route may name — each a derived reading of the term.
+KINDS = ("map", "reduce", "inner", "twist", "scan")
 
 
 class UnknownSiteError(Exception):
@@ -21,7 +30,7 @@ class UnknownSiteError(Exception):
 
 
 def kind(node) -> str:
-    """The node's kind — its derived reading, in the order the readings nest:
+    """The node's kind as a route names it — its derived reading, in the order the readings nest:
     an observed fold is a ``scan`` whatever it folds, a rescaling carrier is a ``twist`` whatever
     it carries, a bilinear planar fold is an ``inner``."""
     if node.axis is None:
@@ -53,8 +62,8 @@ class Site:
 
     @property
     def path(self) -> str:
-        """The name a schedule key gives this site."""
-        raise NotBuilt("not built: the name of a schedule site")
+        """The route spelled: each departure ``kind.index``, the arrival's kind last."""
+        return "/".join((*(f"{label}.{index}" for label, index in self.hops), kind(self.node)))
 
     def under(self, other: Site) -> bool:
         """Whether this site lies below ``other`` — ``other``'s route is a proper prefix of this one's."""
@@ -89,6 +98,7 @@ def sites(root) -> tuple[Site, ...]:
 
 
 __all__ = [
+    "KINDS",
     "Site",
     "UnknownSiteError",
     "kind",

@@ -40,7 +40,7 @@ from emmy.compiler.dim import Dim
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import Op, buffer_types
 from emmy.compiler.ir.expression import BinaryExpression, Interval, Literal, SimplifyCtx, Var
-from emmy.compiler.ir.loop.assembly import recurrence
+from emmy.compiler.ir.loop.assembly import recurrence, storing
 from emmy.compiler.ir.pure.fold import Fold, binding_extents
 from emmy.compiler.ir.schedule import Placement, WarpSpec
 from emmy.compiler.ir.schedule.base import Schedule
@@ -52,7 +52,7 @@ from emmy.compiler.ir.schedule.views import (
     NodeId,
     contraction_facts,
 )
-from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, NotBuilt, OutputSpec, Statement, Subroutine, Write, in_store_order, written_out
+from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, OutputSpec, Statement, Subroutine, Write, in_store_order, written_out
 from emmy.compiler.ir.tile.boundary import apply_output_specs
 from emmy.compiler.ir.tile.normalize import normalize_fold_tree
 from emmy.compiler.ir.tile.ops import Sched, carries_partition, chain_members, kernel_roots, loaded_buffers, refused_roots
@@ -513,7 +513,15 @@ class TileOp(Op):
         assert len(lifted.own_buffers) == len(self.own_buffers), "a later form of a kernel keeps the buffers it was lifted with"
         if lifted is not self:
             return lifted.state_routes
-        raise NotBuilt("not built: the name of a buffer a kernel keeps between steps")
+        body = Body(()) if self.loop is None else self.loop.body
+        stored = {write.output for write in body.iter_of_type(Write)}
+        routes: list[str] = []
+        for name in self.own_buffers:
+            if name in stored:  # a value the kernel keeps: the lift names the states alone
+                name = f"s_{written_out(storing(body, (name,))).identity(structural=False).key[:12]}"
+            alike = sum(route.split("_")[1] == name.split("_")[1] for route in routes) if name.startswith("s_") else 0
+            routes.append(f"{name}_{alike + 1}" if alike else name)
+        return tuple(routes)
 
     @cached_property
     def resident_state(self) -> ResidentState | None:
