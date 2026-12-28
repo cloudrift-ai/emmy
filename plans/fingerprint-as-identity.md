@@ -22,8 +22,10 @@ marked once, above it.
 5. **Cost is no obstacle** once each loop is in one form and cut to a few trips: a median of 0.0016 s a kernel. The
    kernels that took over 15 s a run take 0.17 s in the median and 2.4 s at most.
 6. **Kernels outside the theory take the same exact hash, and no fingerprint.** They are 63 of the 1,642 kernels of
-   the RTX 5090 golden. A loop over a window must not be counted among them, or it would be 189.
-7. **The clustered identity cannot be derived the same way in full.** I would drop it.
+   the RTX 5090 golden. A loop over a window is inside the theory [owner].
+7. **The clustered identity is dropped** [owner]. The key takes its place. Part 5 lists the code that goes with it.
+8. **The name of a size is no part of a kernel** [owner]. So a row may no longer file its sizes by name, as it does
+   today. See Part 2.
 
 # Part 1: where identity is used
 
@@ -94,11 +96,13 @@ change of the form changes new bodies only. The old ones stay, with their rows, 
 **What is hashed** [mine], the same recipe for every kernel, inside the theory or not:
 
 1. The text of the body as it stands, with the definitions of its subroutines (`body_text`).
-2. Buffers, sizes, loops, values and subroutines renamed in the order they are first met in that text.
+2. Buffers, sizes, loops, values and subroutines renamed in the order they are first met in that text. The name of a
+   size is out by the owner's word: "size names out".
 3. No size hints. The text has them (`~512` behind an extent), and they are no part of a kernel.
 4. After the text, for each buffer in that order: its type, its shape with the sizes renamed, and whether it is
    loaded, stored or both.
-5. The mark a split leaves on a loop (`window(… partition=true)`) stays in, as in the old identity.
+5. The mark a split leaves on a loop (`window(… partition=true)`) stays in, with the extent of the axis it is a slice
+   of, as in the old identity. It goes into the fingerprint too, and the walk compares it.
 6. `sha256` over the UTF-8 bytes, with a number for the recipe in front.
 
 So the cache write of layer 3 and the one of layer 4 are one kernel, and so is one kernel hinted at two sizes. It is
@@ -134,6 +138,19 @@ schedule is.
   compiler's own is as good, and newer.
 - **A golden should hold one body for one computation**, though a DB may hold several. `add_kernel` has to ask the
   walk before it adds. A record run that finds the fresh body faster replaces the old one.
+
+**The sizes of a row have to follow the renaming.** This is new with "size names out", and the code does not do it.
+[code] A row files the sizes it was measured at by name, `{"num_tokens": 512}`, and `SearchDB.measured` compares that
+text. Kernels 24 and 962 have one key now, and rows at `seq_len` 512 and at `num_tokens` 512. Under one key neither
+would find the rows of the other. 296 of the golden's 1,420 rows, on 235 kernels, have a size with a name. What I
+would do [mine]:
+
+- The DB files the sizes in the order they are first met in the body, as the key does: `{"n0": 512}`. The importer
+  translates, and so does each question. A golden keeps its names, as they are inputs and belong to its own body.
+- After a walk the renaming it returns covers the sizes, as it covers the buffers.
+- `priced_arms` gives a piece the parent's sizes *by name*. A piece may be stored under other names, so a decision has
+  to say which size of the parent each size of a piece is.
+- The tables `taken` and `constant` file sizes the same way, and change with it.
 
 **The rule "Kernel Facts Are Computed, Never Stored" holds.** The key is computed from the stored Loop IR, a golden
 stores none, and the DB keeps it as a key under a version, as today. "Evidence joins on the kernel's exact identity
@@ -292,7 +309,7 @@ forms with the code of `d3819253f`. So the full restamp loses nothing here that 
 
 [owner]: "we just need to ensure that the loop nest structure matches, and we should do that by loop fusion". So: the
 loops in one form, then a few trips of each, then the run. The range as written goes into the hash. `shrunk_same`
-proves it right for loops that have the one form. [proof]
+proves it right for loops that have the one form. [proof] Of the trips: "first and last two trips" [owner].
 
 One thread on a laptop, an interpreter, values of 32 bytes, all runs for the names included. [scratch]
 
@@ -406,31 +423,65 @@ one walk between different texts was needed in 1,585 kernels, for 303 and 1290. 
 old identity has them as two, and the fingerprint as one. The walk has to see it too, so it has to walk built terms,
 in which `x * 1.0` is `x`.
 
-# Part 5: the clustered identity
+# Part 5: the clustered identity is dropped
 
-[owner]: "The clustered identity can be easily derived using the same algorithm, it just makes some of the operations
-equivalent". It holds for some families, and not for the most used one. [code] for the families, [mine] for the
-reading:
+[owner]: "clustered identity dropped". The key of Part 2 takes its place wherever it named a pool, keyed a memo or
+found a decision to replay.
 
-| Family today | One set of laws? | As one combining step |
+**Why.** It cannot be had from the fingerprint for sums, differences and products, the family used most. In any values
+that follow the laws, `0 * x = 0` and `0 + x = x`. If a sum and a product are one step, then `x = 0` for every `x`,
+and all kernels are one. And it was no evidence anywhere. [code]
+
+**What changes for a compile.** Two kernels that differ only in an operation, as `relu` and `tanh` at the end of one
+product, now decide each for itself. On the 814 golden kernels I got through, no two shared the clustered identity
+without sharing the exact one [scratch], so nothing is lost there. The id of a pool is also the seed of the random
+draw from it, so the draws change once.
+
+## What goes with it
+
+[code], read at `be264aea6` of `prototype/subroutine-three-steps`. There `canonicalize_identity` already ends in
+`not_built` for both readings.
+
+| Where | What goes | What is left |
 | --- | --- | --- |
-| `exp`, `log`, `sin`, `sqrt`, `tanh` and other functions of one operand | yes | one scramble. Works |
-| `maximum`, `minimum`, `amax`, with `fmax`, `fmin` and `sign` | no: `sign` has one operand, and `fmax`, `fmin` have no order law | one table for `maximum` and `minimum`, if a literal counts only as "a literal". The rest apart |
-| divisions, `remainder`, `fmod`, `mod`, `reciprocal` | no: `reciprocal` has one operand | one ordered scramble. A division by a literal that is exact is a product, so it is in the next family |
-| **sums, differences, products, `fma`, `square`, `abs`** | **no** | **none exists** |
+| `crates/emmy-ir/src/identity.rs` | the argument `cluster`; in the tests `clustered_key`, `a_clustered_identity_is_of_the_compute_unit`, `the_clustered_identity_keeps_which_operand_a_sum_subtracts` | one reading |
+| `crates/emmy-ir/src/elementwise.rs` | the field `cluster`, its value on every operation, `cluster_representative`, the words in the head | the table of operations |
+| `crates/emmy-ir-py/src/lib.rs` | `OP_CLUSTERS` | |
+| `crates/emmy-ir-py/src/body.rs` | the argument `cluster` of `_identity` | |
+| `crates/emmy-ir/src/protocol/mod.rs` | the test `a_statement_type_holds_its_elementwise_operation_as_op`, whose reason is the clustered reading, unless something else needs that name | |
+| `crates/emmy-ir/tests/cases.rs` | the second half of `identities` | the exact one |
+| `emmy/compiler/ir/elementwise.py` | the import of `OP_CLUSTERS`, `_OP_CLUSTERS`, `cluster_representative`, their comment. Only a test calls them | |
+| `emmy/compiler/ir/stmt/glue.py` | `cluster` of `canonicalize_identity`; `structural` of `Body.identity` and `Body.structural_key` | the two methods |
+| `emmy/compiler/ir/base.py` | `_typed_identity_clustered`; `structural` of `identity_key` and `_body_identity` | `with_io`, `with_knobs` |
+| `ir/body_op.py`, `ir/loop/ir.py`, `ir/tile/ir.py`, `ir/cuda/ir.py` | the same argument in what they override | |
 
-**Why none exists.** In any values that follow the laws, `0 * x = 0` and `0 + x = x`. If a sum and a product are one
-step, then `x = 0` for every `x`, and all kernels are one.
+**These took the clustered reading by default, and take the key now:**
 
-**Is anything clustered that is no operation?** Yes: the coefficients, the signs and the offset of a sum are dropped,
-so `a - 2 * b` and `a + b` are alike. Types, shapes, sizes and numbers in an index are not clustered. [code] Dropping
-the numbers breaks the wish that one exact key gives one clustered key: `(x + y) - x` is `y`, but its operands are
-`x`, `y`, `x`.
+- `040_schedule.py`: the `pool_id` of the CPU forks and of the classic ones;
+- `pipeline.py`: `_remember_structural_decision` and `_replay_structural_decision`;
+- `policy/greedy.py`: `_decision_key` where a fork has no `pool_id`, and `_kernel_set_key`;
+- `graph.py`: `Graph.structural_key`, at the body of an op and at a `TileOp`.
 
-**What I would do: drop it.** It is no evidence anywhere. It names pools, keys memos of the greedy pick and finds a
-decision to replay. [code] On the 814 golden kernels I got through, no two shared it without sharing the exact
-identity. [scratch] So it saves nothing there. If it is kept, keep it for the first three rows, computed in the same
-run. Then two kernels with one exact fingerprint always have one clustered one.
+**These say `structural=False` and only lose the word:** 39 lines under `emmy/` and 53 under `tests/`. A call without
+it meant the clustered reading before and means the exact one after. So the argument should go in one change, or a
+call left behind changes its meaning without a word.
+
+**Tests.** `tests/compiler/ir/test_elementwise_clusters.py` goes whole. In `tile/test_identity_key.py` the test of
+`relu` and `tanh` turns round: they are two kernels. `test_loop_op.py::test_identity_binds_buffer_types_to_roles`
+loses
+its untyped line, and `test_kernel_wire.py::_identities` its second half. In
+`test_graph_structural_key.py` the words about clusters go, and the test stays. One case in
+`forms/identity/names_and_orders.loop` was written for the clustered reading. It stays as a case of the exact one,
+without that comment.
+
+**Texts:** `GLOSSARY.md` (structural identity), `crates/emmy-ir/ARCHITECTURE.md`, and under `emmy/compiler/` the
+`ARCHITECTURE.md` of `ir`, `ir/tile`, `pipeline` and `pipeline/passes`; the heads of `structural.py` and
+`kernel_cache.py`; `tests/compiler/forms/ARCHITECTURE.md`. In `plans/clean-slate.md` the lines that keep
+`cluster_representative`, and those that ask what the clustered fingerprint needs, are answered.
+
+**What stays, though it has the same words:** `structural=True` on a `DeferredFork` and `_structural_domain`, which
+mean a decision about kernel boundaries; `structural_key` of `Context`, `Dim` and `Structural`; the output equivalence
+clusters of the splicer; the clusters of a twist; a cluster of CTAs.
 
 # Part 6: kernels outside the theory
 
@@ -453,10 +504,11 @@ its lookup ends at step 1. Two spellings of it are two kernels. Nothing else is 
 "Not told" counts as outside. Then one spelling may be judged inside and another outside, and evidence is lost. No
 wrong match can come of it.
 
-**A loop over a window is not outside** [code, mine]. A window is a mark on a loop that says which axis it is a slice
-of. In the goldens of the RTX 5090 and the H100 every window comes from a split over workgroups. Its range is plain:
-`3880 * p0 .. 3880 * p0 + 3880`. The theory reads a range that moves with an outer loop, and my program ran them. The
-mark goes into the hash. **As outliers they would be 126 more kernels, and that is no longer "not many".**
+**A loop over a window that a split makes is inside** [owner]: "Windows inside". Its mark goes into the hash. A window
+is a mark on a loop that says which axis it is a slice of. In the goldens of the RTX 5090 and the H100 every window
+comes from a split over workgroups. Its range is plain: `3880 * p0 .. 3880 * p0 + 3880`. The theory reads a range that
+moves with an outer loop, and my program ran them. As outliers they would have been 126 more kernels. Another kind of
+window does not occur in these two goldens. If one comes, it is outside until someone decides. [mine]
 
 **How many** [scratch], of the 1,642 kernels of the RTX 5090 golden:
 
@@ -520,7 +572,8 @@ In the order of `plans/rebuild.md`. "Full restamp, refit and rebuild", and done 
 
 1. **The key**, for every kernel, and the check for a kernel outside the theory. It needs no reader, so it can be
    first. Verify: the same in two processes and under two hash seeds; a cache write of two layers is one; one kernel
-   hinted at two sizes is one; one body written with two names for a size is one.
+   hinted at two sizes is one; one body written with two names for a size is one, and a row of either is found from
+   the other.
 2. **The loops of a sum**, read and counted. Verify: every form case with several spellings gives one nest.
 3. **The fingerprint.** Verify: one for each form case, but for the outliers; a kernel with a cell that depends on
    itself keeps its written order, and the wrong-value kernel turned round gives another one; the hexagon under other
@@ -531,7 +584,7 @@ In the order of `plans/rebuild.md`. "Full restamp, refit and rebuild", and done 
    one spelling prices the other; two DBs joined in both orders give one pick; a stored body and the compiler's own
    give the same answers.
 6. **The keys of sites**: `PLACE` first, then `LAYOUT`.
-7. **The clustered identity** goes, or keeps three families.
+7. **The clustered identity** goes, by the list in Part 5. It needs no other step, so it can be done at any time.
 8. **Restamp, record, refit.** A restamp now asks: is the stored kernel still one the program lowers to, by the walk?
    Then it stays as it is.
 
@@ -556,14 +609,18 @@ of the keys stays; full restamp, refit and rebuild; done is green CI.
 **Settled by proof:** loops may not be made smaller as they are written (`no_shrink`), only once they have their one
 form (`shrunk_same`).
 
-**Open, for the owner:**
+**Closed last**, all four as recommended. [owner]: "Take all four. Windows inside, clustered identity dropped, size
+names out, first and last two trips".
 
-1. **Is a loop over a window inside the theory?** I recommend yes, for windows that a split makes. It is all there
-   are.
-2. **Drop the clustered identity?** I recommend yes. The way he had in mind works for functions, maxima and divisions,
-   and not for sums and products.
-3. **Is the name of a size part of a kernel?** The key above says no, and I recommend that.
-4. **The first two trips and the last two: is that the pick?** I recommend yes, with the walk behind it.
+1. A loop over a window that a split makes is inside the theory, with its mark in the hash.
+2. The clustered identity is dropped, and the key takes its place.
+3. The name of a size is no part of a kernel.
+4. The first two and the last two trips of each loop are kept, with the walk behind it. The last two only where both
+   ends are numbers, as `0..N` has no last trip to run. A loop with a cell that depends on itself runs whole.
+
+**Open, for the owner:** nothing.
+
+**No longer fits, and is for the rebuild:** the sizes of a row are filed by name (Part 2).
 
 # Limits of what is here
 
