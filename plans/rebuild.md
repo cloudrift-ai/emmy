@@ -498,6 +498,12 @@ runner"):**
   `names_and_order.kernel` the two sibling loops stay two with `x` and `x_1` moved out, and the cases of
   `loops_joined.kernel` keep their bodies or go.
 
+- **Joining two loops in the optimizer: "Leave out, count. Not built; count such pairs when lowering runs, and fix
+  the pass that writes them".** It is no step of `optimize_body`. To count once lowering runs end to end, over the
+  launched-kernel bodies of the goldens: pairs of sibling loops over one range, run by one thread, that load a cell
+  in common and where neither waits on the other, each with the pass that wrote the two loops. None closes the
+  question.
+
 **Reported by the proofs session, drafts it had not yet rebuilt:**
 
 - **A correction to the fixed pick by fingerprint** (#1790): two members with one fingerprint under the key's labels
