@@ -55,6 +55,11 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | What do the types keep apart? | `kept_apart`: a rounding, and one sum at two types | Nothing more |
 | Where does a typed expression round? | `read_exact`, `typed_rewriting`: at the type that the operands give, and once more where another is declared | The rule for types as it is read in the compiler |
 | How far is a computed value from the exact one, and two ways to compute it from each other? | `computed_near`, `rewriting`: at most a growth less one, times the size of the terms | The inputs keep every value inside its type, no divisor is lost, and each function has the error stated for it |
+| What does a rewriting by the laws cost as floats? | `laws_cost`, `table_cost`: at most the errors of both sides added, wherever they round | The same, and a function has its own value where a law computes it |
+| Which rewritings cost nothing? | `Nearest.max`, `abs`, `neg_div`, `scale_max`, `shift_max`, `relu`, `less`: those that a rounding goes through | A type rounds to its nearest number, and a tie is the same on both sides of nought |
+| What does it cost to group a sum another way? | `groupings_cost`: for each side its depth in roundings, times the size of the terms | As for a computed value |
+| And a softmax in one pass? | `streamed_near`, `weights_near`: a factor for each level, and one unit for each score | No weight falls below the smallest normal number, and `exp` has the error stated for it |
+| When is a choice by a computed number the exact one? | `decides`, `floors`: where the margin is more than the error | As for a computed value |
 | May a sum of literals be rounded? | `rounded_sums`: no, or all values are one | A sum has no order |
 | And with an infinity that is spelled, or a function of a literal? | `Value.has_laws`: yes, for every table of values. The start of a maximum drops beside a loaded value | A loaded value is finite, and each hash has an exact number in the run |
 | What is an operation that the core does not have? | `heads`, `opaques`: a sum, a product, a maximum, a quotient, a function with no law, or an expression of these. Its columns: `commutes`, `associates`, `repeats`, `drops` | One float type. What a row needs of its operands is given |
@@ -395,6 +400,10 @@ The owner may undo any of the last two kinds. A choice that one entry replaced s
 - **An error is measured against the size of the terms, and not of the result** *(decided for the owner)*. The size is the
   value with every minus made a plus. That bound holds for `(a + b) - b` written as `a`, and it composes. None against the
   result does. A bound against the result asks how much a sum cancels, which is an assumption on the inputs.
+- **Rewriting under a floor or a comparison stays, with no bound.** *(the owner, 2026-12-28)* "Keep rewriting under floor,
+  it's fine as is". The compiler does it with FAST_MATH on and off, and neither theory takes it in. In the goldens it occurs
+  only where a mixture of experts ranks its experts, in 7 of 34 files. Measured there, 8 of 256 experts against the exact
+  scores: sums at `f32` change the choice in none of 300 rows, and sums at `f16` in chunks of 64 in 4 of 300.
 - **Expressions have a normal form over a table of operations. Loops, names and rolls have none.** *(the owner)* "Do it
   on a best effort basis. The core theory should be proven, but uses the reduced opset. The add-on theory extends the
   opset, adds mathematical relationships between operations, proves that these mathematical relationships are enough to
@@ -2191,15 +2200,45 @@ decide, and `computes` says how:
   `f32`. So has a square, whose value soon passes what `f16` holds.
 - *`f32`* for all else. There is no arithmetic at `bf16` or at `f64`.
 
-A literal gives no type. Each operand first goes to that type, the result is rounded there, and is then converted once to the
-declared type. So `f64 v = a + b` is the `f32` sum of two rounded values, and only its last step widens. `read` writes a typed
-expression with these roundings, and `typed_rewriting` bounds what separates two of them. This rule was read in the compiler,
-and seen in the kernels it prints. It is stated here and not proved of the compiler.
+A literal gives no type. Each operand first goes to that type, the result is rounded there, and is then converted once
+to the declared type. So `f64 v = a + b` is the `f32` sum of two rounded values, and only its last step widens. `read`
+writes a typed expression with these roundings, and `typed_rewriting` bounds what separates two of them.
+
+This rule is stated, not proved of the compiler. It was read in `promote`, `promoted` and `assigned` of the IR crate and in
+`explicit_conversions` of the kernel's types, and seen in the kernels that are printed. It is the same kind of fact as how a
+card rounds: someone has to read it.
 
 | A sum at `f32` of products of `f16` values | Each product |
 | --- | --- |
 | The product is declared `f32`, as in a matrix product | Rounded at `f32`, which has it exactly |
 | No type is declared, as in `(a * b).sum()` | Rounded at `f16`. A tensor core that takes the same sum does not round it |
+
+**The strict theory** (`Core/RoundingStrict`, `Core/RoundingSoftmax`) is about what is done with FAST_MATH off.
+
+- *Every law.* The laws keep the exact value (`equal_value`). So two expressions that they call equal, with roundings
+  placed in any way, differ by at most both errors added (`laws_cost`, and `table_cost` for the whole table of
+  operations). No law falls outside. What can fail is an assumption on the inputs.
+- *What costs nothing.* A rounding to the nearest number keeps order and sign, so it goes through a maximum, a sign and
+  an absolute value. That is asked of a card, and is what IEEE 754 says of one. `a - b < 0` for `a < b` also needs
+  small numbers to be kept, and not flushed to nought.
+- *A sum grouped another way.* Each side is off by its depth in roundings, times the size of the terms. The terms may
+  be rounded in two ways as well, as the products in the table above are: that adds one unit of `f16`.
+- *A softmax in one pass.* Two states join by scaling each sum with `exp` of how far its maximum is below the new one.
+  Written `u` for a unit, `e` for the error of `exp`, `d` for the depth and `n` for the number of scores, the sum of
+  the weights is off by about `d * (e + 2 * u) + n * u` of itself, whatever the scores are. A sum of weighted values is
+  off by as much of its size.
+- *A choice by a computed number has no bound,* a comparison and a floor alike. A small change flips it: at `x = 41` the
+  floor of `x / 41` is 1, and that of `x * (1 / 41)` is 0. Two theorems say when it is exact: a comparison where the two
+  sides differ by more than both errors (`decides`), and a floor where no whole number is within the error (`floors`).
+  They do not say when such a rewriting is allowed: see "Decisions".
+
+| Equal by the laws, at `f32` | Roundings of the two sides |
+| --- | --- |
+| `(a + b) - b` and `a` | 2 and 0 |
+| `3 * b + 3 * c` and `3 * (b + c)` | 2 and 2 |
+| `x * 0.1 * 10` and `x` | 3 and 0 |
+| `a * b + c` in two steps, and in one | 2 and 1 |
+| `a / 4` and `a * 0.25` | 1 and 1, of the same number |
 
 ### Same computation, two results
 
@@ -2486,11 +2525,12 @@ to the numbers the type has: this is what a type means, and it was tried on numb
 theorems: the one on infinities has one float type and no quotient. That a hash can have the tables, among them that of
 a maximum which drops its start. A call of a subroutine.
 
-**In the error of a rewriting.** What a sum costs by its number of terms, and which rewritings a compiler may take, are
-not stated yet. A comparison and a floor have no place in the rule: a small change flips them. A value that is not a
-number, how a card rounds, and the error of `exp` itself: that error is a hypothesis. The reading of types has one
-operation in a statement and no function. A whole number that wraps is outside, and so is a card with no `f16` form of
-an operation: it computes at `f32` and rounds twice.
+**In the error of a rewriting.** What FAST_MATH adds is not stated yet. A value that is not a number, how a card
+rounds, and the error of `exp` itself: that error is a hypothesis. The reading of types has one operation in a
+statement and no function. A whole number that wraps is outside, and so is a card with no `f16` form of an operation:
+it computes at `f32` and rounds twice. In a softmax, a weight below the smallest normal number is outside, so the
+weight of a masked score is. The error of a variance in one pass has no proof: the one rule gives a useless factor of
+the number of terms.
 
 **In a fingerprint with tests.** Terms have tests there, and the statements of a kernel do not: that the statements of
 a row run as `run_hash` says holds for each row, and that a program with a `Cond` gives those terms is not proved. A
@@ -2579,6 +2619,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/OpsWalls` | Pairs that compute one number and get two results | Examples only |
 | `Core/OpsPass`, `Core/OpsPassExamples` | The pass that writes one result for equal expressions, its rules, and what each writes | The same file |
 | `Core/Rounding`, `Core/RoundingExamples` | How far a computed value is from the exact one: types, sizes, growths and the one rule | The same file |
+| `Core/RoundingStrict`, `Core/RoundingSoftmax`, `Core/RoundingStrictExamples` | What a rewriting costs with FAST_MATH off, what costs nothing, a sum grouped another way, a softmax in one pass, and a choice with a margin | The same files |
 | `Core/RoundingTypes` | At which type an operation computes, and where a typed expression rounds | The same file |
 | `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell: marks, links, the term of a cell, and kernels with a cycle | The same file |
 | `Core/AnyOrder` | A body that runs in the order written, and its table | The same file |
