@@ -190,37 +190,6 @@ f32 a = load A[0]
 f32 v = 0 < x ? a : 0.0
 O[0] = v
 
-# Order of stores, or the opposite of a flag. Choices are written in one form ahead of the key. Computed in Lean, for a model that stands beside this text.
-# kernel
-i32 x = load X[0]
-m = 0 < x
-n = logical_not(m)
-if m:
-  f32 a = load A[0]
-  O[0] = a
-if n:
-  f32 b = load B[0]
-  O[0] = b
-# same
-i32 x = load X[0]
-f32 a = load A[0]
-f32 b = load B[0]
-f32 v = 0 < x ? a : b
-O[0] = v
-
-# A comparison that is hashed. Choices are written in one form ahead of the key. Computed in Lean, for a model that stands beside this text.
-# kernel
-i32 x = load X[0]
-f32 a = load A[0]
-m = 0 < x
-f32 v = m * a
-O[0] = v
-# same
-i32 x = load X[0]
-f32 a = load A[0]
-f32 v = 0 < x ? a : 0.0
-O[0] = v
-
 # A sum of bytes that does not wrap. Computed in Lean, for a model that stands beside this text.
 # kernel
 u8 i = load I[0]

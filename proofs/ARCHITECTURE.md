@@ -1062,11 +1062,12 @@ under "Ruled out", in the text of the compiler. `# same` is one kernel in anothe
 another kernel, and has another key. Lean writes it (`Core/OneOrTwo`), and the build fails where the file differs
 (`Core/OneOrTwoFile`). Where a program answers otherwise, the fault is in the program.
 
-- **Each pair says who answers it.** Of 33 pairs, Lean computes 14 from the kernels that are printed. It computes 7 for a
-  model that stands beside a text written by hand. It proves 6 of what is printed. For 5 it has `kept_apart`, on a pair of
-  the same shape. One is stated, and nothing checks it: that two roundings are not one.
-- **Three pairs of the table above are left out:** the first two, and the third for whole numbers. Each is one
-  computation. But a key that also reads the arm that no run takes has a choice as it is written, and tells them apart.
+- **Each pair says who answers it.** Of 31 pairs, Lean computes 14 from the kernels that are printed. It computes 5 for a
+  model that stands beside a text written by hand. It proves 6 of what is printed. For 5 it has `kept_apart`, on a pair
+  of the same shape. One is stated, and nothing checks it: that two roundings are not one.
+- **Five pairs of the table above are left out.** Each is one computation. But a key that also reads the arm that no run
+  takes has a choice as it is written, and can tell the two apart. They are the first two, the third for whole numbers,
+  the two stores under `t` and `!t`, and `m * x`. The last two are one once choices are written in one form.
 - **One pair is changed.** `N % 2` as a range has no trip at an even size, and is no kernel there. The file has
   `N % 2 + 1` and `2`.
 

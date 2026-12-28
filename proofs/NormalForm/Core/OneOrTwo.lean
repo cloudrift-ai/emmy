@@ -127,8 +127,9 @@ def sizes : List Pair := [
 
 /-! ### Tests on loaded values
 
-Three pairs of the table are left out. They are one computation, and the second hash of a choice tells them apart: a row that cannot
-be, `x + 1 < y + 2` for `x < y + 1`, and a comparison of whole numbers for its opposite. -/
+Five pairs of the table are left out. Each is one computation, and a key that has both arms of a choice in it tells the two apart: always
+for a row that cannot be, `x + 1 < y + 2` for `x < y + 1`, and a comparison of whole numbers for its opposite. For two stores under
+opposite tests and for a test as a value, until choices are written in one form. -/
 
 def chosen (test yes no : String) (loads : List String) : List String := loads ++ [s!"f32 v = {test} ? {yes} : {no}", "O[0] = v"]
 def whole (l : List String) : List String := l.map fun v => s!"i32 {v} = load {v.capitalize}[0]"
@@ -148,15 +149,6 @@ def tests : List Pair := [
     left := whole ["x"] ++ ["if 0 < x:", "  f32 a = load A[0]", "  O[0] = a"]
     right := chosen "0 < x" "a" "0.0" (whole ["x"] ++ float ["a"])
     holds := !agree (held c [(m, a)]) (.choose true .less 0 x a 0) },
-  { why := "Order of stores, or the opposite of a flag. Choices are written in one form ahead of the key", one := true, how := .modelled
-    left := whole ["x"] ++ ["m = 0 < x", "n = logical_not(m)", "if m:", "  f32 a = load A[0]", "  O[0] = a",
-      "if n:", "  f32 b = load B[0]", "  O[0] = b"]
-    right := chosen "0 < x" "a" "b" (whole ["x"] ++ float ["a", "b"])
-    holds := [[(m, a), (1 - m, b)], [(1 - m, b), (m, a)]].all fun l => agree (held c l) (.choose true .less 0 x a b) },
-  { why := "A comparison that is hashed. Choices are written in one form ahead of the key", one := true, how := .modelled
-    left := whole ["x"] ++ float ["a"] ++ ["m = 0 < x", "f32 v = m * a", "O[0] = v"]
-    right := chosen "0 < x" "a" "0.0" (whole ["x"] ++ float ["a"])
-    holds := agree (m * a) (.choose true .less 0 x a 0) },
   { why := "A sum of bytes that does not wrap", one := false, how := .modelled
     left := ["u8 i = load I[0]", "u8 j = load J[0]", "u8 s = i + j", "f32 v = load X[s // 2]", "O[0] = v"]
     right := ["u8 i = load I[0]", "u8 j = load J[0]", "i32 s = i + j", "f32 v = load X[s // 2]", "O[0] = v"]
@@ -276,7 +268,7 @@ def pairs : List Pair := sizes ++ tests ++ types ++ ruledOut
 -- Every answer that Lean can give is the one that is stated, and every kernel has a text.
 #guard pairs.all fun p => p.holds ∧ (p.left ++ p.right).all fun l => !(l.replace " ? " "").contains '?'
 -- How many answers have which ground.
-#guard [How.computed, .modelled, .proved, .shape, .stated].map (fun h => (pairs.filter (·.how = h)).length) = [14, 7, 6, 5, 1]
+#guard [How.computed, .modelled, .proved, .shape, .stated].map (fun h => (pairs.filter (·.how = h)).length) = [14, 5, 6, 5, 1]
 
 def How.text : How → String
   | .computed => "Computed in Lean." | .modelled => "Computed in Lean, for a model that stands beside this text."
