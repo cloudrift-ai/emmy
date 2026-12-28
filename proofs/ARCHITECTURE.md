@@ -4,7 +4,8 @@ A Lean 4 project, apart from the Python package and the Rust crates. It proves t
 dense transformer layer needs, has exactly one normal form. Beside that it proves what the normalizer needs to know
 about loops: when a loop may be rewritten, when copies are one loop, when a value is computed twice, and so on. Most of
 that follows from one rule: **the form is read off what is computed, and never off how it was written.**
-[`THEORY.md`](NormalForm/Core/THEORY.md) says the rule and what follows from it on one page.
+[`THEORY.md`](NormalForm/Core/THEORY.md) has the design in force on one page: its three parts, where each rule lives,
+and every choice.
 
 The proofs are about a model, not about the code. The normal form here is the easiest one to prove unique, and is not
 the form `emmy-ir` writes. What the two share is the opset and the laws that make two terms equal. So the proofs say
@@ -484,8 +485,6 @@ anything else to decide?".
   - *Copies that have no order,* as operands of one sum or as statements that load no result of one another, have no
     seed. There the most copies come first: "most copies first in a sum". With the smallest start first, `A[0]` beside
     `A[2] + ... + A[9]` would give two loops over every second one, and not the loop of eight.
-
-[`THEORY.md`](NormalForm/Core/THEORY.md) says more on the two under the first instruction.
 
 ## An integer read from loops
 

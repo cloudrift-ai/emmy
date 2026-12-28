@@ -1,72 +1,112 @@
-# The small theory, on one page
+# The design in force, on one page
 
 ## 1. The one rule
 
-A loop nest, a box of cells, a table of values and a kernel are descriptions. Each one says something, and many say the
-same thing. **The form is read off what is said, and never off how it was written.**
+A kernel says one thing and can be written in many ways. What it says is its *table*: for each stored cell, its term
+over the inputs, up to the laws. **Whatever is decided about a kernel is read off what it computes, and never off how it
+was written.** Two spellings then get one answer, because nothing that decides can see the difference. There is one
+exception, and it is a choice: number 11 below.
 
-A reader guesses a description, checks that it says exactly the given thing, and takes the first guess that does. Two
-ways of writing one thing then get the same form, because the reader cannot see the difference. That is the whole proof
-that a form is unique (`Reader.one_form`). A guess may miss. If the last guess is the full list of what is said, a miss
-makes the form longer and never makes a second one.
+The main proof has this rule in full: every kernel of its opset has one normal form (`uniqueness`, `existence`). A
+compiler can not list every cell, so the design has three parts.
 
-The main proof follows the same rule. What a kernel says is its table: for each output cell, its term over the inputs.
-The proved normal form is read off that table.
+## 2. The three parts
 
-## 2. What it covers
+1. **A fingerprint proposes** (`Core/Hash`). It is a hash of the table, and its combining steps follow the laws. It is
+   taken on a few inputs, a few cells of each store and a few trips of each sum. Equal kernels have one fingerprint
+   (`same_fingerprint`). With a few trips this asks that their loops are first brought to one structure (`shrunk_same`).
+   Two that differ can share one, by chance or because of what was left out.
+2. **A walk decides** (`Core/Walk`). It goes through two kernels side by side and matches their buffers. Where it says
+   yes, they are the same kernel (`kernels_same`). Where it says no, they may still be: the pair is logged.
+3. **A writer writes one body** (`Core/Repeats`, `Core/Roll`, `Core/Steps`, `FewestOverAll`). It brings the loops to one
+   structure, names what is computed twice, rolls chains and picks the loop tree. It may guess, since its body is
+   refused if the fingerprint changes (`checked`). A fault here costs a second body or a slower one. It costs a wrong
+   value only where the check misses it, and the check in a compile looks at a sample of the cells.
 
-- **Four readers:** a box of cells (`Box`), a nest of loops (`Nest`), a function on a range (`Values`), and a family of
-  any of these with a size in it (`Sizes`). For each, one theorem says when the guess is right.
-- **Repeated work** is a class of trips that pass the same arguments (`Partition`).
-- **Parts are one loop** when they make up a guessed shape (`Parts`).
-- **A reader of a stored cell is tied to its writer** by a function on trips, and there is one (`Ties`).
+**A body runs in the order written, and that computes its table** where every load stands behind the store of its cell
+(`any_order`, `run_solves`). Every such order gives one table. So this is the one duty of whoever orders the statements
+of a body.
 
-37 cases are known where one computation got two forms. 19 of them come from a step that looked at the spelling where
-one of these questions decides. They are 82% of the hits in chains over the parts of a transformer layer, and 27% in the
-list of small kernels.
+**A kernel is named by an exact hash of its stored body.** The fingerprint only finds the candidates for the walk. A
+kernel that is the same as a stored one gets the name of the stored one. `enter_right` proves the lookup right, with the
+fingerprint in the name or without it.
 
-16 more are outside the readers. Each was written as a pair of small kernels and given to the proved form.
+## 3. Where each rule lives
 
-- **11 are settled by the table alone:** terms, the pairing of like operands, the order of stores.
-- **5 have one table too, and needed a decision on what to write.** Two ask which nests share a loop: the level rule
-  says it. Three load a cell that the kernel stores: such a load stands for the value of the cell (section 3).
+A rule that stands in two columns has to be the same rule in both. A new rule belongs in one of the three, and never in
+a fourth place.
 
-Of the last two, one has a loop that no digits serve, and one has a form that follows the bound of a named size (section
-4).
+| Rule | Fingerprint | Writer | Walk |
+| --- | --- | --- | --- |
+| The operands of a sum, a product and a maximum have no order | yes | sorts them | pairs them in any order |
+| Equal operands: a multiple, a power, once in a maximum | yes | writes it so | compares what is written |
+| A multiple goes through a product | yes | the first operand of a named sum has 1 | yes, the one law it knows |
+| Rounding, infinity, a minimum as a maximum | yes | fewest minus signs | no |
+| A stored cell is read as its value, and on a cycle in the written order | yes | yes | compares the mark |
+| A value outside its loop, digits, the order of loops, rolled chains | no | yes | no |
+| A choice is written once, outside what every branch has | takes one branch in each run | yes | compares it as it stands |
+| Names, the loop tree, the order of a set | no | yes | matches names only |
+| A few trips, a few sizes | yes | no | no |
 
-The rule gives one form, not always a short one. In `X[i] + X[3 - i]` the two loads change places half way, and the
-proved form spells their places by a long index.
+**One order for every set.** Operands, statements, sibling loops, tests and buffers are sets. Each is written in the
+order of its fingerprints, under one numbering of the buffers (`one_text`, `key_right`). The order of the loops follows
+it too wherever a tie is free *(decided for the owner)*. No set needs a rule of its own.
 
-## 3. A stored cell is read as its value
+## 4. The choices
 
-A load of a cell that the kernel stores stands for the term of that cell. So the meaning stays the table of the main
-proof, and nothing is added to the opset. A kernel that loads `s[t + 1]` back and one that passes the value on have one
-table, and so one form. Loads of stored cells stand only in a form, which may name a stored value and load it. The level
-rule for sharing reads those.
+All else follows from the rule and the laws. These 27 do not: another answer would be consistent too. "Decisions" in
+[`ARCHITECTURE.md`](../../ARCHITECTURE.md) has the owner's words and the costs. The ones marked *(decided for the
+owner)* were settled under the owner's word "Make simple decisions for me", and the owner may undo them. Text means that
+one body is written in place of another that computes the same.
 
-The cost: read through to the inputs, a running sum is a sum of its own for each cell, unless a reader finds the step
-again. That form is longer, and it is still one form.
+| | Choice | It changes |
+| --- | --- | --- |
+| 1 | A named size is at least 1 | the meaning |
+| 2 | Numbers are exact, and a sum or a product is rounded once | the meaning |
+| 3 | A maximum over a loop starts from the lowest finite number of its type | the meaning |
+| 4 | A loaded value is finite | the meaning |
+| 5 | A stored cell is read as its value | the meaning |
+| 6 | Outputs are renamed by role, as inputs are | the meaning: which kernels are one |
+| 7 | The loop tree has the fewest loops, over every legal order of the nests | the speed |
+| 8 | Of trees with as many loops, the one that shares tied loops first | the speed |
+| 9 | Then the least order of the loops, by the rule for a set, then the earliest places | the text, seldom the speed |
+| 10 | No loop is cut to fit another nest | the speed |
+| 11 | A loop that the body has is a value, and is not merged into the sum that reads it | the speed, and one table can get two bodies |
+| 12 | A part that two sums share has no name | the speed |
+| 13 | A sum and its multiple are one value | the speed and the rounding |
+| 14 | The first operand of a named sum has the multiple 1 | the text and the rounding |
+| 15 | A factor taken twice gets no name for that, and the power is written | the text |
+| 16 | When one value is named, all of its kind are | the speed |
+| 17 | A chain starts at the smallest seed, and then takes the most steps | the speed and the text |
+| 18 | At a tie, the first start and the least stride | the text |
+| 19 | A sum that is multiplied at each step is a state | the speed and the rounding |
+| 20 | A state is cut at its seed, and a seed without a cell is written as the seed | the text |
+| 21 | An operation that every branch of a choice has is written once, outside | the speed and the text |
+| 22 | Of a minimum and a maximum, the one with the fewest minus signs | the text |
+| 23 | Where both have as many, the maximum *(decided for the owner)* | the text |
+| 24 | A fingerprint keeps the corners of a buffer's stored cells with their neighbours, and the first two and last two trips of a sum's loop *(decided for the owner)* | how often a walk is needed |
+| 25 | The sizes it runs: multiples of 430,080, large primes, and 1, 2 and 3 *(decided for the owner)* | how often a walk is needed |
+| 26 | It takes 16 runs, with a fixed way to draw the numbers *(decided for the owner)* | how often a walk is needed |
+| 27 | The check in a compile takes a sample of the cells | how often a fault is seen |
 
-## 4. A named size
+## 5. What it refuses
 
-A kernel with a size `N` says one thing for each `N` from 1 on: a named size is never 0. Two such kernels are one
-computation when they say the same at every size. **The guess looks at large sizes, and the check at every size.** The
-guess is the description with `N` in it that a reader gives from some size on. It is the form where it is right at every
-size from 1 on. Otherwise that reader has found none, and the long form stays. No least size is part of a form.
+A refusal costs a match or a faster body, and never a value. The kernel is then compiled as it came.
 
-- `N` and `max(N, 3)` differ at 1 and 2. They are two computations and have two forms.
-- A side of `N` cells shows no direction at size 1. The larger sizes give the description, and it is right at 1 too.
+- A store at a loaded place, and two stores that may fill one cell. There the order of execution is the meaning.
+- A step on loops whose question is not answered with yes, and a large loop for which no structure is found.
+- A run that has no answer, as a quotient by 0.
+- A value with too many tests that can not be taken apart.
 
-`everySize` is this reader, and `everySize_finds` says when it finds the description. That a reader exists is all that
-is proved: the check at every size is a question for the decision procedure.
+**A refusal follows from what is computed, never from how it is written** *(decided for the owner)*. So a limit on tests
+counts those that a value depends on after the laws. A test that takes one side in every run is no refusal. One breach
+is left: the large loop. The steps on loops can fail on one spelling and not on the other.
 
-The cost: a shape that is one description only from some size on, and another below it, has only the long form.
+## 6. What is open
 
-## 5. What it assumes
-
-Two gaps stand between this page and a normalizer that follows it.
-
-- **The checks are left to a decision procedure,** and nothing here proves that it answers rightly. Lean has proved that
-  only for comparisons of two coordinates (`Difference`).
-- **No test holds the procedure to listed values yet.** That test is the first thing to add: small sets, each question
-  answered by the procedure and by listing the points.
+- **Nothing in the proofs says that the body the writer keeps is right at every size from 1.** `checked` speaks of one
+  choice of numbers, and a compile checks the sizes it picks and a sample of cells. It matters, since a kernel with a
+  named size is compiled once and then served at every size.
+- How many tests a value may have before it is refused. That waits for a count.
+- The proofs still start a maximum from `-1e30`. That changes together with the compiler.
+- That a program answers the questions about loops rightly. The proofs take its answers as given.
