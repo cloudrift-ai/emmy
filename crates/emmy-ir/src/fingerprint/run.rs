@@ -1168,7 +1168,9 @@ impl<'a> Run<'a> {
     }
 
     /// What the cell `place` of the buffer under `seed` holds when the kernel starts. A whole number is computed
-    /// in a run, so a loaded one is a number the buffer and the cell decide, in the range of its type.
+    /// in a run, so a loaded one is a number the buffer and the cell decide, in the range of its type. One of a
+    /// signed type is on one side of nought in a run and on the other in the next, so a test of it against nought
+    /// is answered both ways.
     fn came_in(&self, seed: u64, place: &[i64], dtype: DType) -> Value {
         if !dtype.is_whole() {
             return self.model.load(seed, place);
@@ -1182,7 +1184,10 @@ impl<'a> Run<'a> {
             DType::U8 => 256,
             _ => 32768,
         };
-        Value::whole((mix(102, &words) % below) as i64)
+        let drawn = mix(102, &words);
+        let size = (drawn % below) as i64;
+        let negative = dtype.signed() && (drawn >> 32 ^ self.run) & 1 == 1;
+        Value::whole(if negative { -size - 1 } else { size })
     }
 
     fn load(&mut self, load: &Load, env: &mut Env, types: &Types) -> Result<()> {

@@ -410,6 +410,16 @@ mod tests {
         assert!(kept_refused(running).ends_with("a loop that stores and folds"));
     }
 
+    /// A test of a loaded whole number against nought is answered both ways over the runs, so a choice by it is
+    /// no copy of the branch it takes where the number is not negative.
+    #[test]
+    fn a_loaded_whole_number_is_on_both_sides_of_nought() {
+        let chosen = "i64 r = load R[0]\nbool t = 0 <= r\nfor a in 0..4:\n  x = load X[a]\n  y = load Y[a]\n  v = where(t, x, y)\n  O[a] = v\n";
+        let copied = "for a in 0..4:\n  x = load X[a]\n  O[a] = x\n";
+        let key = |text: &str| key(&parse_body(text).unwrap(), 1_000_000).unwrap().key;
+        assert_ne!(key(chosen), key(copied));
+    }
+
     /// A product the body states no type for is computed at the type of its buffers. At f16 buffers it rounds
     /// where the same product stated at f32 does not, so the two are two kernels; at f32 buffers they are one.
     #[test]
