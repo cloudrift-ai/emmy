@@ -449,6 +449,27 @@ moving values out of loops"):**
   places. For a maximum its start stays with the loop. Taking an operand out of a loop leaves the loop closed:
   `sum over j of (C[j] + a)` becomes the loop over `C[j]` plus `count * a`.
 
+**Relayed after, and waiting for his word here:**
+
+- **A test on a loaded value: "Yes, tokens rule. What every branch has is written once outside the choice; checked by
+  the fingerprint".** In a run every load has a hash and a whole number, and each test is answered from them, so the
+  answers of a run are possible together (#1782, on `main`). A test on whole numbers compares exact numbers; any
+  other is answered by a function of the two hashes, so no value that rounds is compared. A comparison used as a
+  value is the choice between 1 and 0. No number of runs is enough, so the walk carries the proof: it reads a
+  choice as a node, its test as written and its branches in order. The writer places a choice by the tokens rule:
+  an operation every branch has is written once outside it, so `t ? x + 1 : y + 1` is `(t ? x : y) + 1`. The run
+  can be built from #1782; the writer's step and the walk wait for the proofs.
+- **The mirror of the log: "Yes, add it. Any group of kernels that the full fingerprint joins and the short one
+  splits is reported".** A test and no part of a compile: on the form cases in the suite and on the goldens
+  nightly, each kernel's fingerprint with every trip and with the kept trips, grouped by each; every group the full
+  one joins and the short one splits is reported with its bodies, and none is the pass. Before any trip is dropped:
+  the loops in their one structure, a value that does not read its loop taken out, the cells on a cycle or leading
+  to one marked from the written order, a state in its one form with its seed step kept.
+- **The roll as proved** (#1793, draft): copy `t` is trip `t` of one loop body where the copies are one computation
+  and everything they read moves by a fixed stride. Two choices are with the owner: which of two overlapping
+  chains comes first, and whether a sum multiplied at each step is a state. The reader of states here takes the
+  smallest seed first and the proof the most steps; the two are not to be reconciled until he has said.
+
 **Reported by the proofs session, drafts it had not yet rebuilt:**
 
 - **A correction to the fixed pick by fingerprint** (#1790): two members with one fingerprint under the key's labels
