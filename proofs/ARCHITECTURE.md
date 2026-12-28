@@ -513,6 +513,9 @@ anything else to decide?".
 - **A factor taken twice is at one place.** "I think we can treat commutative op arguments as sets and allow either
   order." So `v * v` alone gives `v` no name, as `v + v` gives it none, and the form writes the power. In `v * silu(v)`
   the term `v` is at two places and gets one. The reader with names still counts both factors of `v * v` for now.
+- **What the walk may not know.** "Yes, log and count. The walk stays simple; refused pairs are logged and counted on
+  the goldens first". So `Alike` is not widened by what the fingerprint knows. "What a yes covers" says what the graph
+  has to carry.
 - **A stored cell is read as its value.** "By value." A load of a cell that the kernel stores stands for the term of
   that cell, wherever the store stands. So the meaning is the table of the proof. The cost: a running sum is a sum of
   its own for each cell, unless a reader finds the step again, as that of states does.
@@ -1218,6 +1221,34 @@ loop, 20,493 pairs of random terms that are the same up to names were all matche
 was. With the loops of this reader 10 of 7,032 were missed. The four that were looked at were missed for the two
 reasons above.
 
+**What a yes covers.** The owner's pick: the walk stays a comparison of structure, and a pair with one fingerprint
+that it refuses is logged and counted. So what only the fingerprint knows costs a match and is never wrong. The other
+side is the dangerous one: after a wrong yes one kernel runs in place of another. `walk_sound` is right for all that
+is in the graph. It says nothing of what is left out. The table says what that is. Everything in its last column is
+argued, and the examples run rows 2, 4 and 5.
+
+| What makes two kernels differ | Does `walk_sound` cover it? | What the graph has to carry |
+| --- | --- | --- |
+| A type of an operation, and a conversion with its two types | No. The proof has one type, and an operation of a graph names none. Two kernels at `f16` and `f32` have one graph | The type in every operation, load, literal and store. A conversion is an operation of its own, named by both types, with one operand. Also those that nobody wrote: of an operand of another type, and of a stored value |
+| The declared types and sizes of the buffers | No. `kernels_same` is about the table, and the declared lists are in no table. The walk says yes for `X` 8 and 16 wide, and a compiled body then reads the wrong cells | Type and sizes of each buffer, compared where the walk matches the two. Not after it: a kernel with symmetries has several matchings, and the first may be the one that fails |
+| The mark of a window | For the values, yes: the mark changes none. For what the compiler may do with the kernel, no | The flag and the extent of the parent axis, beside the range of the loop that has the mark |
+| The start of a maximum | Yes. The start is an operand of the maximum | Keep it an operand, with its type, also where it comes from the type. It may be left out only where no value of the type is below it, so not at a float type, which has `-inf`. A minimum is the same |
+| The written order, for a cell that depends on itself | Yes, for the graph of the written-out table: the order is in the terms there (`one_table`) | If links are kept as loads: which of the two values is read, compared as text beside the buffer. The stored and the old value are one buffer to match |
+| A named size | No. The proof has no size | Sizes matched as buffers are: one for one, and for the whole walk. A range, an index and a declared size are then compared with the sizes in their matched names, in an order of terms that reads no name. What is stated of a size, as a bound, is compared where the two are matched |
+| A test on a loaded value | No. A graph has no test: it is of a kernel whose tests are resolved | An operation named by the comparison and the type of its operands, with the two sides and the two arms in order, each with the multiple 1. `x < y` and not `y <= x` are two names. As a call it is any function of its operands, so the proof covers it like one |
+
+Four more:
+
+- **A multiple at a whole type** has to be a whole number, compared as it is and not modulo `2 ^ n`. Then the rule for
+  multiples is right there too. The parts of both sides are whole multiples of one value, and at the top the ratio is
+  1. A quotient by 4 at a whole type is an operation, and never the multiple `1/4`.
+- **An infinity** has to be an operation with no operand. As the constant of a sum it would pass for any multiple of
+  itself.
+- **A buffer that has no match** is in no stored term. If the stored body still loads it, there is nothing to hand it.
+  So a body is stored without its dead loads.
+- **Anything else that the graph gets,** as a load at a loaded index, a recurrence, or a reduction with a base, needs
+  a name that says all of it, its operands in order, and the multiple 1. What has no such name is refused.
+
 ### A kernel that loads a buffer it stores
 
 A stored buffer has two values in a run: what came in, and what the kernel stores. **The rule** (see "Decisions"):
@@ -1394,8 +1425,8 @@ is written here.
 
 **In the walk.** That kernels which are the same by the laws have graphs that are alike, once their loops are in one
 form that reads no name. It was tried and not proved. A kernel with no nested form has no graph here. Its loops can be
-compared as they are written, and then a spelling with other loops is missed. The declared sizes of the buffers are in
-no graph, so they have to be compared apart.
+compared as they are written, and then a spelling with other loops is missed. What the graph leaves
+out is in "What a yes covers".
 
 **In a fingerprint.** The chance that two different kernels have one, with numbers for values: it is argued above and
 not proved. A row that is seldom possible may not be among those tried, and then two kernels that differ there alone
