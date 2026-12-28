@@ -15,15 +15,15 @@ variable {α V : Type}
 def float : Sig := {
   Ty := Unit, Op := Function ⊕ Bool, Lit _ := ℚ, ring _ := inferInstanceAs (CommRing ℚ), Pick _ := Unit,
   pick _ := (max : ℚ → ℚ → ℚ), Place := Sum.elim (fun _ => Unit) fun _ => Empty, takes _ _ := (), gives _ := (),
-  infinite f := f.isRight, Way := Empty, holds _ _ := False, cast := nofun, value _ _ := none }
+  infinite f := f.isRight, Way := Empty, holds _ _ := False, float _ := True, same _ _ := True, cast := nofun, value _ _ := none }
 abbrev Float (α : Type) := Expr float α ()
+def loaded (a : α) : Float α := .leaf (S := float) (t := ()) a
 def num (q : ℚ) : Float α := .lit (S := float) (t := ()) q
 def inf (up : Bool) : Float α := .app (S := float) (.inr up) nofun
 def call (f : Function) (x : Float α) : Float α := .app (S := float) (.inl f) fun _ => x
 def most (x y : Float α) : Float α := .pick (S := float) (t := ()) () x y
-
--- What is computed: a function of a literal, and a function of an infinity. The second can be a literal or an infinity.
-variable (value : Function → ℚ → Option ℚ) (limit : Function → Bool → Option (ℚ ⊕ Bool))
+-- `low` is what a maximum over a loop starts from. What is computed: a function of a literal, and a function of an infinity.
+variable (low : ℚ) (value : Function → ℚ → Option ℚ) (limit : Function → Bool → Option (ℚ ⊕ Bool))
 
 /-- **What holds of an infinity and of a function of a literal.** No runner has these as rules. They follow from its numbers. -/
 inductive Infinite : Laws float α
@@ -32,13 +32,13 @@ inductive Infinite : Laws float α
   | add {x} up : x.Finite → Infinite () (.add x (inf up)) (inf up)
   | twice up : Infinite () (.add (inf up) (inf up)) (inf up)
   | scale {q} up : q ≠ 0 → Infinite () (.mul (num q) (inf up)) (inf (up == decide (0 < q)))
+  | start a : Infinite () (most (num low) (loaded a)) (loaded a)
   | least x : Infinite () (most (inf false) x) x
   | greatest {x} : x.Finite → Infinite () (most (inf true) x) (inf true)
 
 /-- **A value of the runner:** a hash, an infinity with its sign, or what is not a number. -/
 inductive Value (V : Type)
   | fin (v : V) | inf (up : Bool) | nan
-
 namespace Value
 /-- A sum takes in what is finite. The two infinities together are no number. -/
 def plus [Add V] : Value V → Value V → Value V
@@ -46,7 +46,6 @@ def plus [Add V] : Value V → Value V → Value V
   | inf up, fin _ | fin _, inf up => inf up
   | inf up, inf up' => if up = up' then inf up else nan
   | nan, _ | _, nan => nan
-
 variable [AddCommGroup V] [Module ℚ V] (A : Model V) (call : Function → V → V)
 variable {R : Type} [Field R] [LinearOrder R] [IsStrictOrderedRing R] (number : V → R)
 
@@ -65,7 +64,6 @@ def called : Function → Value V → Value V
   | f, fin x => fin (call f x)
   | f, inf up => (limit f up).elim nan (Sum.elim (fun q => fin (q • A.one)) inf)
   | _, nan => nan
-
 /-- **The operations of a model, with infinities.** -/
 def ops : Ops float fun _ => Value V where
   lit := fun q : ℚ => fin (q • A.one)
@@ -78,8 +76,9 @@ def ops : Ops float fun _ => Value V where
 /-- **The laws are kept with infinities,** where each hash has an exact number in the run: that of a literal is the literal, and
 that of a product is the product. `call` is any function that gives the literals of the table `value`. -/
 theorem has_laws (literal : ∀ q : ℚ, number (q • A.one) = q) (product : ∀ x y, number (A.times x y) = number x * number y)
-    (table : ∀ f p q, value f p = some q → call f (p • A.one) = q • A.one) (load : α → V) :
-    (ops limit A call number).Has (fun _ a => fin (load a)) (Base ⊔ Infinite value limit) := by
+    (table : ∀ f p q, value f p = some q → call f (p • A.one) = q • A.one) (load : α → V)
+    (first : ∀ a, A.join (low • A.one) (load a) = load a) :
+    (ops limit A call number).Has (fun _ a => fin (load a)) (Base ⊔ Infinite low value limit) := by
   have lit (q : ℚ) : sign number (q • A.one) = if q = 0 then none else some (decide (0 < q)) := by simp [sign, literal]
   have both x y : sign number (A.times x y) = (sign number x).bind fun s => (sign number y).map (s == ·) := by
     by_cases h : number x = 0; · simp [sign, product, h]
@@ -137,30 +136,30 @@ theorem has_laws (literal : ∀ q : ℚ, number (q • A.one) = q) (product : �
   case inr.add h => obtain ⟨v, h⟩ := finite _ h; exact congrArg (plus · _) h
   case inr.twice => exact ite_eq_left rfl
   case inr.scale h => exact congrArg (Option.elim · nan _) ((lit _).trans (ite_eq_right h))
+  case inr.start a => exact congrArg fin (first a)
   case inr.least => exact (show ∀ x : Value V, larger A (inf false) x = x by rintro (_ | _ | _) <;> rfl) _
   case inr.greatest h => obtain ⟨v, h⟩ := finite _ h; exact congrArg (larger A _) h
   case inr.limit a h => rcases a with _ | _ <;> exact congrArg (Option.elim · nan _) h
 end Value
-
 /-! ### A minimum, and a product over a loop -/
-
 variable [AddCommGroup V] [Module ℚ V]
 /-- A minimum as a maximum: `min x y = -max (-x) (-y)`. -/
 def least (A : Model V) (x y : V) : V := -A.join (-x) (-y)
-
 /-- **It has the laws of a minimum at a float type,** and nothing is asked for it. The other way round it gives the maximum. -/
 theorem least_laws (A : Model V) (x y z : V) (p q : ℚ) :
     least A x y = least A y x ∧ least A (least A x y) z = least A x (least A y z) ∧ least A x x = x ∧
-      least A (p • A.one) (q • A.one) = min p q • A.one ∧ -least A (-x) (-y) = A.join x y := by
-  refine ⟨by rw [least, A.join_comm, least], by simp [least, A.join_assoc], by simp [least, A.join_self], ?_, by simp [least]⟩
+      least A (p • A.one) (q • A.one) = min p q • A.one ∧ -least A (-x) (-y) = A.join x y ∧
+      (A.join (p • A.one) (-x) = -x → least A (-p • A.one) x = x) := by
+  refine ⟨by rw [least, A.join_comm, least], by simp [least, A.join_assoc], by simp [least, A.join_self], ?_, by simp [least], fun h => by simp [least, h]⟩
   rw [least, ← neg_smul, ← neg_smul, A.join_lit, ← neg_smul]; rcases le_total p q with h | h <;> simp [h]
 
 /-- **A product over a loop** starts at 1 and takes a factor at each trip. The trips have no order, and `n` trips with one factor
-`q * x` are `q ^ n` times `x` taken `n` times. No shorter form of that is a law. -/
+`q * x` are `q ^ n` times `x` taken `n` times. No shorter form of that is a law. In a sum, `n` trips with `x` are `n * x`. -/
 theorem trips (A : Model V) : (∀ l m : List V, l.Perm m → l.foldl A.times A.one = m.foldl A.times A.one) ∧
-      ∀ (q : ℚ) x n, (List.replicate n (q • x)).foldl A.times A.one = q ^ n • (List.replicate n x).foldl A.times A.one := by
+      ∀ (q : ℚ) x n, (List.replicate n (q • x)).foldl A.times A.one = q ^ n • (List.replicate n x).foldl A.times A.one ∧
+        (List.replicate n x).sum = (n : ℚ) • x := by
   refine ⟨fun l m h => h.foldl_eq' (fun x _ y _ z => by rw [A.times_assoc, A.times_comm x, ← A.times_assoc]) _, fun q x n => ?_⟩
-  induction n with
+  refine ⟨?_, by rw [List.sum_replicate, Nat.cast_smul_eq_nsmul]⟩; induction n with
   | zero => simp
   | succ n h => rw [List.replicate_succ', List.replicate_succ', List.foldl_append, List.foldl_append, h]; simp only [List.foldl_cons,
       List.foldl_nil]; rw [A.times_scale, A.times_comm, A.times_scale, A.times_comm, smul_smul, pow_succ]

@@ -39,12 +39,12 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Does the walk find every such match? | `walk_complete`: yes, whatever fingerprint guides it | The loops of both are in one form, whatever the names are |
 | Does a lookup by fingerprint, then walk, find a stored kernel? | `lookup_right`: exactly where the same one is stored; `key_same`: the fingerprint of a few trips is a key | The same |
 | What names a kernel? | `enter_right`: its fingerprint with an exact hash of the stored body; one key for a kernel in one store | The same, and an exact hash that is one for one body only |
-| Have kernels with several types one fingerprint? | `Typed.same_fingerprint`: yes. That a conversion does nothing where it can do nothing: `facts` | The loops have run. The other way is not proved |
+| Have kernels with several types one fingerprint? | `Typed.same_fingerprint`: yes. That a conversion does nothing where it can do nothing, and that a minus and a maximum go through a widening: `facts` | The loops have run. The other way is not proved |
 | What do the types keep apart? | `kept_apart`: a rounding, and one sum at two types | Nothing more |
 | May a sum of literals be rounded? | `rounded_sums`: no, or all values are one | A sum has no order |
-| And with an infinity that is spelled, or a function of a literal? | `Value.has_laws`: yes, for every table of values | A loaded value is finite, and each hash has an exact number in the run |
-| Is a minimum a maximum? | `least_laws`: at a float type it can be, `-max(-x, -y)` | Nothing more |
-| What is a product over a loop? | `trips`: a product with a factor for each trip, in any order | Nothing more |
+| And with an infinity that is spelled, or a function of a literal? | `Value.has_laws`: yes, for every table of values. The start of a maximum drops beside a loaded value | A loaded value is finite, and each hash has an exact number in the run |
+| Is a minimum a maximum? | `least_laws`: yes, `-max(-x, -y)`, with all the laws | A float type |
+| What is a product over a loop? | `trips`: a product with a factor for each trip, in any order. A factor that is the same on each trip is a power, and in a sum a multiple | Nothing more |
 | What does a load of a stored cell read? | `one_value`: once it is said which of two things, the laws hold and no order matters. The two readings are in "A kernel that loads a buffer it stores" | Which reading: open |
 | Do the names of the buffers move a fingerprint? | `names_free`, with `fingerprint_renamed`: no | Seeds by the labels |
 | Has a kernel a normal form, and how many? | `existence` | The same |
@@ -489,7 +489,12 @@ anything else to decide?".
   another nest, and the order of the axes is the case where only tied loops have the same ends.
 - **The fewest loops come first, and ties choose among those trees.** "Yes, fewest first." Tied loops cannot always be at
   one place, so a tie forbids no tree. The cost: two tied loops can stand apart where that saves a loop.
-- **The start of a maximum is `-1e30`,** an operand like any other, and not an infinity.
+- **A maximum over a loop starts from the lowest finite number of its type.** "Should we use float max instead of +1e30?
+  Just for clarity.", and "we can take inf and say that float32(inf) = float32_max; float16(inf) = float16_max". It was
+  put back to the owner as a rule for the start alone, with a conversion that keeps an infinity, and the answer was
+  "Yes, send it that way". This reverses "Keep -1e30". It changes what the compiler writes and not only the theory, so
+  every kernel with a maximum over a loop gets a new identity. The proofs still have `-1e30`, until a step of its own:
+  see "What a maximum over a loop starts from".
 - **A named size is at least 1.** "Named sizes can't be 0, keep it." So two kernels with a named size are one
   computation when they agree at every size from 1 on.
 - **Each cell is stored at most once.** "Yes, let's introduce such a requirement, and work out outliers separately.
@@ -507,6 +512,12 @@ anything else to decide?".
 - **Numbers are exact, and a type is a rounding.** "Yes, this model makes sense to me." A conversion brings an exact
   number into a type, and does nothing where the type has it. "With types" has the proof. It also has the one place
   where the words that were confirmed had to be changed: inside a type a sum of literals is not rounded.
+- **A product at a type is rounded once.** "Yes, like a sum. A product at any type is one collection in any order,
+  rounded once".
+- **A minimum is a maximum through a minus.** Asked so, the owner said "Yes". *Open:* which of the two writings the form
+  has. "Other operations" has a pick that reads no count.
+- **A spelled infinity is settled in each run,** by an exact number beside each hash. "Yes, send it to the Lean
+  session". It asks that a loaded value is finite.
 - **What names a kernel.** "Key with an exact hash of the stored body." So a key is the fingerprint together with that
   hash. A kernel that is the same as a stored one gets the key of the stored one. A key then depends on what is stored,
   and the same section says what that means for two stores.
@@ -1232,6 +1243,13 @@ proved.
   back is nothing. And rounding twice to one type is rounding once.
 - **Kept apart** (`kept_apart`): `x.half().float()` and `x`, and `(x + y).float()` and `x.float() + y.float()`. With an
   `i32` through an `f32` it is the first of these again, as `f32` does not have every `i32`.
+- **What never rounds.** A minus, and the larger or the lesser of two, give a number that the type of the operands has.
+  So each goes through a widening: `max(x.float(), y.float())` is `max(x, y).float()`. These are two laws of the list
+  (`Facts`), and `facts` gets them from what the numbers do. An absolute value is `max(x, -x)`, and a clamp is a minimum
+  of a maximum, so both follow. The list is: a minus, an absolute value, a maximum, a minimum, a clamp, and a choice,
+  which gives one of its operands. The operands have to come from one type.
+- **A maximum over a loop is not on that list.** One at `f32` starts from a number that `f16` does not have. So
+  `max(x.float())` over a loop is not `max(x).float()`: where every operand is `-inf` they give two starts.
 - **Which type has which:**
 
 | Type | It has every number of |
@@ -1239,44 +1257,44 @@ proved.
 | `f16`, `bf16` | `bool`, `u8`, `i8`. Neither has the other |
 | `f32` | `f16`, `bf16`, and also `u16`, `i16`. Not `i32` |
 | `f64` | `f32`, and also `u32`, `i32`. Not `i64`, which no float type has |
-| A whole type | The narrower ones of its sign. A signed one also the unsigned ones that are narrower |
 
-- **There are several ways into a type.** From a float to a float it is the nearest. From a whole number to a whole
-  number it is modulo `2 ^ n`. From a float to a whole number it is cut toward zero: 2.7 gives 2, and the nearest is 3.
-  To a boolean it is "not 0". All of them do nothing to a number that the type has, and that is all the model asks. So
-  the cut fits, as a way of its own. The ways may be exchanged only where they do nothing. 200 at `u8` goes to -56 at
-  `i8`, and through `f32` it does not have to.
+- **There is more than one way into a type.** From a float to a float it is the nearest. From a float to a whole number
+  it is cut toward zero: 2.7 gives 2, and the nearest is 3. Both do nothing to a number that the type has, and that is
+  all the model asks. So the cut fits, as a way of its own. The ways may be exchanged only where they do nothing.
 
-**What is false of the machine.** The confirmed words say that every operation is the exact one with a rounding behind
-it. That cannot be kept together with sums in any order. At `f32`, with `e = 2 ^ -24`, `(1 + e) + e` is 1 where each sum
-is rounded, and `1 + (e + e)` is not. If both are true and a sum has no order, all values are one (`rounded_sums`). So
-inside one type nothing is rounded, and a value is rounded when it leaves its type:
+**Where the model leaves the machine.** The confirmed words say that every operation is the exact one with a rounding
+behind it. That cannot be kept together with sums in any order. At `f32`, with `e = 2 ^ -24`, `(1 + e) + e` is 1 where
+each sum is rounded, and `1 + (e + e)` is not. If both are true and a sum has no order, all values are one
+(`rounded_sums`). So inside one type nothing is rounded, and a value is rounded when it leaves its type.
 
-- A sum at `f16` inside a sum at `f16` is one sum. A sum at `f16` inside a sum at `f32` is one operand of it. A product
-  is the same. Inside a type a literal factor goes into a sum, and `p * x + q * x` is `(p + q) * x`.
-- **The sum and the product of literals are exact numbers,** and are never rounded inside their type. This also holds
-  for an `f64` that is carried beside a hash: `(0.1 + 0.2) + 0.3` and `0.1 + (0.2 + 0.3)` differ there, and a function
-  of them then gives two fingerprints to one kernel. It has to be a fraction.
-- The price at `f16`: 4,096 ones added one after the other give 2,048, and by halves 4,096. `60000 + 60000 - 60000` is
-  an infinity in this order, and 60,000 in another (tried). Kernels that differ by such an order are one, as at `f32`
-  today.
-- Beside that the model leaves the machine in four places. Nothing overflows: a large number that is brought to `f16` is
-  finite in the hash, and an infinity on the card. A computed value is finite, so `0 * x` and `0 / y` are 0. A zero has
-  no sign. And a function of a literal is what the compiler computes, not the card.
+- **A sum at a type is one collection, and so is a product:** "A product at any type is one collection in any order,
+  rounded once". One theorem has both (`one_hash`, with `add_assoc` and `mul_assoc` in its laws). `(a * b) * c` and `a *
+  (b * c)` at `f16` are one kernel. A sum or a product at `f16` inside one at `f32` is one operand of it. A product that
+  rounds behind each factor would keep the two apart, as the card does for about a third of all random factors.
+- **There is a third place inside a type:** a literal factor goes through a sum. `p * (x + y)` is `p * x + p * y`, and
+  `p * x + q * x` is `(p + q) * x`. `Core/Hash` has both laws for `f32`. At `f16` each changes about a third of all
+  random cases (tried). A runner whose rounding at `f16` stands between the factor and the sum does not have them. That
+  is safe, and misses these matches.
+- **The sum and the product of literals are exact numbers.** They are not rounded inside their type, and are not kept as
+  an `f64`: `(0.1 + 0.2) + 0.3` and `0.1 + (0.2 + 0.3)` differ there, and a function of them then gives two fingerprints
+  to one kernel. Keep fractions.
+- Between types, and for literals: nothing overflows, so a large number that is brought to `f16` is finite in the hash
+  and an infinity on the card. A computed value is finite, so `0 * x` and `0 / y` are 0. A zero has no sign. A function
+  of a literal is what the compiler computes.
+- The price at `f16`: 4,096 ones added one after the other give 2,048, and by halves 4,096 (tried).
 
-**Whole numbers** are exact in this model. The way into a byte goes through sums and products, so all laws of the two
-are true, and `n` equal operands are `n * x`. It does not go through a quotient, a comparison, a maximum, a shift to the
-right, or a conversion to a float. `(x + y).float()` at `u8` is 44 for 200 and 100, and not 300.
+**Whole numbers** need no hash of their own. A run computes them on actual numbers, in the width of their type. So the
+table above says only which of them a float type has. The numbers of a run have to reach past that: `i.float().int()` is
+`i` for every `i32` up to `2 ^ 24`, and for `2 ^ 24 + 1` it is not. A run on small numbers would join the two.
 
 **True, and not in the model.** Two spellings by one of these have two fingerprints. That loses a match and joins
-nothing. Each can be added as a law, and the first one is asked for by a step the normalizer has.
+nothing.
 
-- *A sign goes through a rounding.* The normalizer takes a sign out of a product, a quotient and a sum, also where the
-  operand has another float type than the result. It also takes it out of a quotient at one type, for which `Core/Hash`
-  has no law. This was read in the code, and no kernel was run.
-- *A maximum goes through a widening:* `max(x.float(), y.float())` and `max(x, y).float()`.
-- *A sum of whole numbers goes through the way into a byte,* and a whole number that is made narrower in two steps is
-  made narrower once. For floats the second is **false**: `f64` by `f32` to `f16` gives 1.0 where one step gives 1.001.
+- *A minus goes through a narrowing:* `(-x).half()` is `-(x.half())`, since the nearest number is found the same way on
+  both sides of 0. The normalizer takes a minus out of a product, a quotient and a sum, also where the operand has
+  another float type than the result. It also takes it out of a quotient at one type, for which `Core/Hash` has no law.
+  This was read in the code, and no kernel was run.
+- *Two narrowings are* **not** *one:* `f64` by `f32` to `f16` gives 1.0 where one step gives 1.001.
 
 **What the identity reads** are the types of the body as it is written: an accumulator at `f16` or a product on rounded
 operands that a schedule picks is decided after it, and changes nothing here.
@@ -1284,8 +1302,9 @@ operands that a schedule picks is decided after it, and changes nothing here.
 **Build.**
 
 1. A value is its type and its hash at that type. The type goes into the seed of every operation, load and stored cell.
-   At a float type the numbers of a hash are as before. At a whole type they are taken modulo `2 ^ n`.
-2. An operation at a type first converts its operands to it. The sum or the product is not rounded.
+2. An operation at a type first converts its operands to it. The sum or the product is exact. Where the rounding is a
+   function behind the operation, a sum that reads a sum of its type reads what stands inside that function, and a
+   product does the same with a product.
 3. A table goes from (type, hash) to the narrower type and the hash that this value came from. To convert: if the types
    are one, stop. Look the value up, and go on with what it came from, if anything. If that has the target type, it is
    the answer. If the target type has all of its numbers, make a new hash of the pair, and enter it in the table. Else
@@ -1295,14 +1314,11 @@ operands that a schedule picks is decided after it, and changes nothing here.
    also not one type: `f16` and `bf16` both have a `u8`.
 5. A literal that its own type has is converted by computing it, in one rounding. One that its type does not have, as `1
    + 2 ^ -24` at `f32`, is converted like any other value. Computing it would make it 1 there and back.
-6. A product at a whole type needs another scramble, since an even number has no inverse modulo `2 ^ n`. Take the
-   differences `d` inside the second half. Let `2 ^ j * a` with `a` odd be the first of those with the fewest factors 2.
-   Add `2 ^ j * a * s(d / (2 ^ j * a))` to the first half, where `s` is a polynomial with whole numbers and no constant
-   term. It keeps the laws and does not distribute: 3,000 random cases each at 8, 16 and 32 bits (tried). Its chance of
-   a collision was not worked out. A number of 8 bits says little, so a hash needs more of them there.
+6. A minus and a maximum of two values that both have an entry from one type: compute there, and enter the result. The
+   start of a maximum over a loop has no such entry.
 
-**Refuse:** a type whose arithmetic is not stated and a whole operation that overflows where the language leaves the
-result open. A cut is a function like any other, also of a number that is too large.
+**Refuse:** a type whose arithmetic is not stated. A cut is a function like any other, also of a number that is too
+large.
 
 | A test for the program | One or two | What it catches |
 | --- | --- | --- |
@@ -1310,7 +1326,9 @@ result open. A cut is a function like any other, also of a number that is too la
 | `(x.float() + y.float() - y.float()).half()` and `x`, at `f16` | One | A mark set by the operation |
 | `x.half().float()` and `x`, `x` at `f32` | Two | A rounding that is dropped |
 | `(x + y).float()` and `x.float() + y.float()` | Two | An operation without its type |
-| `i.float().int()` and `i`, `i` at `i32` | Two | A table of types that is too kind. At `i16` it is one |
+| `i.float().int()` and `i`, `i` at `i32` | Two | A table of types that is too kind, or a run on small numbers. At `i16` it is one |
+| `(a * b) * c` and `a * (b * c)`, at `f16` | One | A rounding behind each factor |
+| `max(x.float(), -y.float()).half()` and `max(x, -y)`, at `f16` | One | A minus or a maximum that is rounded |
 | `z.float().half()` and `z.half()`, `z` at `f64` | Two | Two roundings made one |
 | `x + (1 + 2 ^ -24) + 2 ^ -24` and `x + (1 + 2 ^ -23)`, at `f32` | One | Literals that are rounded |
 
@@ -1342,7 +1360,7 @@ things of the numbers: a literal has its own, and a product has the product. Wit
 | --- | --- |
 | `x + -inf` is `-inf`, in every run | Yes |
 | `exp(-inf)` is 0 | Yes, from a table for the functions at an infinity. So is `rsqrt(inf)` |
-| `max(-inf, x)` is `x`, for every `x`. `max(-1e30, x)` is not | Yes |
+| `max(-inf, x)` is `x`, for every `x`, and `min(inf, x)` is `x` | Yes |
 | `x * -inf` is `-inf`, `inf` or no number, by the sign of `x` in the run | Yes. It is a literal in each run, so the kernel needs runs with a number above, at and below 0 |
 | `0.0 * m` is 0 where `m` is finite, and no number where it is infinite | Yes. So the law `0 * x = 0` asks for an `x` without an infinity in it, and so does `p * x + q * x = (p + q) * x` |
 | `-inf + inf` and `0 * inf` are one constant that takes in everything | Yes, also in a maximum. The card's `max` returns the other operand there |
@@ -1374,6 +1392,57 @@ the above, since the proof has none, and a function at an infinity that is not i
 of `exp(j <= i ? x : -inf) * y` is that of `(j <= i ? exp(x) : 0) * y`. `(-inf + inf) * 0` is not 0. `x * -inf` and
 `-inf` are two.
 
+### What a maximum over a loop starts from
+
+The owner: "Should we use float max instead of +1e30? Just for clarity.", and "we can take inf and say that float32(inf)
+= float32_max; float16(inf) = float16_max". The start is `-inf` brought into the finite numbers of the type. A minimum
+starts from `inf` brought in the same way. **Only the start is brought in.** A conversion of `-inf` to `f16` is still
+`-inf`, so a mask keeps its infinity.
+
+| Type of the accumulator | Start |
+| --- | --- |
+| `f32` | -3.4028e38 |
+| `bf16` | -3.3895e38. The number of `f32` would round to `-inf` here |
+| `f16` | -65504 |
+
+Until now every type has `-1e30`. The converter of the compiler turns that into `-inf` at `f16`, as its own test says.
+No kernel at `f16` was run.
+
+- **The type of the accumulator in the body decides,** and nothing else. A maximum at `f32` of values that come from
+  `f16` starts from the number of `f32`. The start is a number that the type has, so it is a literal of the type.
+- **It drops out of a maximum of loaded values.** They are finite, so none is below it, and a maximum over the one trip
+  `X[0]` is `X[0]`. `has_laws` has this, where the table of the maximum does it (`Infinite.start`).
+- **Where it still shows:** where every operand is `-inf` in a run, since `max(start, -inf)` is the start. It is an
+  ordinary literal there, so no new case arises. And beside a computed operand: the proof has the law for a loaded value
+  only. A sum is not rounded in its type, so its exact number can be below the start. To drop the start there too, a
+  literal at or below it has to drop as well, or two literals become one. The card agrees unless a sum overflows. This
+  was argued and not proved.
+
+A row of scores that are all `-inf`, through `x - max`, `exp` and the sum (tried with numpy):
+
+| Start | `max` | `x - max` | `exp` | Sum |
+| --- | --- | --- | --- | --- |
+| `f32`, new | -3.4e38 | `-inf` | 0 | 0 |
+| `f16`, new | -65504 | `-inf` | 0 | 0 |
+| `f16`, `-1e30` | `-inf` | no number | no number | no number |
+
+A quotient by that sum is `0 / 0`. The card gives no number, with any start, and the law `0 / y = 0` gives 0. So a
+runner refuses a quotient by a literal 0.
+
+**What changes on `main`,** as a step of its own. This text has `-1e30` for the start wherever it describes those files.
+
+- `maximumStart` in the opset gets the new number. The statements that name it stay as they are written, and are checked
+  again: those of `Core/Hash`, `Core/HashLimits` and the examples.
+- `Core/HashExamples` stops seeing the start: the numbers of its hash go up to 8.5e37, and all are then above it. It
+  needs larger ones, or the law below.
+- With the law that the start drops beside a loaded value, two checks turn round: `maskedRows` is then `maskedRowsApart
+  id`, and `maximumOfTwo` is the plain maximum of two. So does the last entry of `lack` in `Core/HashExamples`.
+- A mask that is spelled `-1e30` in a maximum is no longer the shorter range, as it is no longer the start. One by
+  `-inf` is.
+- In the compiler: the one constant beside the table of operations, which has no type today, and the tests that hold it.
+  These are the unit test of the table, the kernels of the random check that start from it, the form
+  `maximum_of_one_live_cell`, and the Python tests that spell `-1e30` as a start.
+
 ### Other operations
 
 **Any function of its operands in order.** That `over` and `call` can be any function covers these, with a condition on
@@ -1388,25 +1457,43 @@ each:
   out to be a literal it has to be the value of the plain load of that cell. Only for a buffer that the kernel does not
   store.
 
-**A minimum.** Two ways, and the choice is the owner's.
+**A minimum is a maximum through a minus.** The owner was asked "Do you take the minimum as the maximum through a
+minus?" and said "Yes". `min(x, y)` is `-max(-x, -y)`. A minus never rounds, so this is exact, and it needs no table and
+no law of its own. `least_laws` has what follows for float types:
 
-- *By the maximum:* `min(x, y)` is `-max(-x, -y)`, and it starts at `1e30`. It has every law of a minimum with one
-  table. It makes `min(x, y)` and `-max(-x, -y)` one kernel. For float types only.
-- *An operation of its own,* with a table of its own. It works at every type. Those two spellings stay two.
+- The operands have no order, a minimum inside a minimum is flat since the two minuses cancel, an operand twice is there
+  once, and of two literals it is the lesser. `-min(-x, -y)` is `max(x, y)`.
+- A clamp is a minimum of a maximum, and no third operation. Its start over a loop is that of the maximum with a minus.
+- *The corners, tried on 2 million pairs at `f16`:* where one operand is not a number, both writings give the same, for
+  a `max` that spreads it and for one that ignores it. The two zeros gave the same too. An instruction may return either
+  zero for `max(0.0, -0.0)`, so there the sign of a zero can differ, and nothing else can. The model has no such sign.
+- *At a whole type* the lowest number has no number with a minus. There a run computes the minimum itself.
 
-Neither makes `max(x, min(x, y))` be `x`. Whole numbers need the second in any case. *Test:* `min(x, y)` and `min(y, x)`
-are one, `min(x, x)` is `x`, and `min(x, 1e30)` is not `x`.
+Not a law: `max(x, min(x, y))` is `x`. *Test:* `min(x, y)`, `min(y, x)` and `-max(-x, -y)` are one, and `min(min(x, y),
+z)` and `min(x, min(y, z))` are.
 
-**A product over a loop** is the product with a factor for each trip, and starts at the literal 1. The trips have no
-order. A factor that reads nothing of its trip is taken once for each trip. That is a power and not a multiple: `n`
-trips of `q * x` are `q ^ n` times `n` factors `x`. *Build:* scramble each factor, and multiply in any order. With a few
-trips kept, and with a named size, the range goes into the hash as for a sum, and the loop is not dropped. *Refuse:* a
-product that starts at another value than 1, unless that value is taken as one more factor. *Test:* the product of `x`
-over 3 trips is `x * x * x`, and not `3 * x` and not `x`.
+**One value now has two writings,** and the writer has to pick one. This is open: see "Decisions". The fewest minus
+signs do not always decide: `max(-x, -y, z)` and `-min(x, y, -z)` have two each. A count is not wrong here. There are
+only two writings of one value, and no name is read, so "the fewest, and at a tie the maximum" is one answer. The
+simpler pick reads no count: *write a maximum, unless every place that reads the value alone has a negative number
+before it. Then write the minimum there.* A place that has it as one factor of several reads it as the maximum.
+
+**A product over a loop** is the product there is, with a factor for each trip, and starts at the literal 1 (`trips`).
+The trips have no order, and a product of products is flat.
+
+- **A factor that reads nothing of the loop** is the same on every trip. In a product that is a power: `c ^ 4096`, and
+  with a named size `c ^ N`, a function of `c` and `N`. The form writes `v * v` as a power too. In a sum it is that many
+  times the value: `4096 * x`, and `N * x`. `trips` has both for a number of trips.
+- **Take such a value out of its loop when the nest is brought to its one structure, before trips are dropped.** Else
+  the hash sees it 4 times, and not 4,096 times, and a loop of 4,096 and one of 2,048 can become one.
+- *Refuse:* a product that starts at another value than 1, unless that value is taken as one more factor. *Test:* the
+  product of `x` over 3 trips is `x * x * x`, and not `3 * x` and not `x`. The product of `c` over 4,096 trips and over
+  2,048 are two.
 
 **A call of a subroutine** is its body in its place: each parameter is the operand converted to the type of the
 parameter, and each name of the body is a new one for each call. *Refuse:* a body that stores, or that calls itself.
 *Test:* a kernel with a call and the same one written out are one, with two calls whose bodies use one name.
+
 ### A kernel that loads a buffer it stores
 
 A load of a cell that the kernel stores can mean two things, and which one is **open: it is the owner's to choose**. The
@@ -1540,8 +1627,8 @@ comparison meets, and nothing here proves that a table filled on the way does it
 **In a fingerprint with types.** That two kernels with one fingerprint are the same: `fingerprint_exact` is for one
 type. `kept_apart` has two types of whole numbers and not `f16` and `f32`. That each real way into a type does nothing
 to the numbers the type has: this is what a type means, and it was tried on numbers. Types and infinities stand in two
-theorems: the one on infinities has one float type and no quotient. That a hash can have the tables. A call of a
-subroutine.
+theorems: the one on infinities has one float type and no quotient. That a hash can have the tables, among them that of
+a maximum which drops its start. A call of a subroutine.
 
 **In a fingerprint with tests.** Terms have tests there, and the statements of a kernel do not: that the statements of
 a row run as `run_hash` says holds for each row, and that a program with a `Cond` gives those terms is not proved. A

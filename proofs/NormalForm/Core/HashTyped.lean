@@ -9,7 +9,6 @@ import NormalForm.Opset
 Numbers are exact, and a type is a set of numbers with a way to bring any number into it. An operation is an operation at a
 type, and only a conversion goes from one type to another. A conversion does nothing to a number that its type has.
 -/
-
 namespace NormalForm.Core.Typed
 
 /-- **The types and the operations.** The literals of a type are a ring: the rational numbers at a float type, the numbers modulo
@@ -26,12 +25,14 @@ structure Sig where
   /-- The operation may give an infinity from finite operands, as an infinity that is spelled does. -/ infinite : Op → Prop
   /-- The ways into a type: to the nearest, modulo `2 ^ n`, or cut toward zero. -/ Way : Type
   /-- The first type has every number of the second. -/ holds : Ty → Ty → Prop
+  /-- A minus never rounds at such a type, and a larger or lesser of two is the same one at both types. -/
+  float : Ty → Prop
+  same {r t : Ty} : Pick r → Pick t → Prop
   /-- What a literal is in another type, where that is computed. -/ cast {s} (c : Way) t : Lit s → Option (Lit t)
   /-- What an operation on literals is, where that is computed. -/ value f : (∀ i, Lit (takes f i)) → Option (Lit (gives f))
 
 variable {S : Sig} {α β : Type}
 instance (t : S.Ty) : CommRing (S.Lit t) := S.ring t
-
 /-- An expression of each type. `x - y` is `x + (-1) * y`, at a whole type too. -/
 inductive Expr (S : Sig) (α : Type) : S.Ty → Type
   | lit {t} (q : S.Lit t) : Expr S α t
@@ -41,7 +42,6 @@ inductive Expr (S : Sig) (α : Type) : S.Ty → Type
   | pick {t} (j : S.Pick t) (x y : Expr S α t) : Expr S α t
   | app (f : S.Op) (x : ∀ i, Expr S α (S.takes f i)) : Expr S α (S.gives f)
   | conv (c : S.Way) {s} (t) (x : Expr S α s) : Expr S α t
-
 /-- No infinity is spelled in it. -/
 def Expr.Finite {t : S.Ty} : Expr S α t → Prop
   | lit _ | leaf _ => True
@@ -57,7 +57,6 @@ structure Ops (S : Sig) (V : S.Ty → Type) where
   pick {t} : S.Pick t → V t → V t → V t
   app f : (∀ i, V (S.takes f i)) → V (S.gives f)
   conv (c : S.Way) {s} t : V s → V t
-
 def Ops.eval {V : S.Ty → Type} (O : Ops S V) (at_ : ∀ t, α → V t) {t : S.Ty} : Expr S α t → V t
   | .lit q => O.lit q
   | .leaf a => at_ _ a
@@ -88,14 +87,18 @@ inductive Base : Laws S α
   | zero_mul {t} {x} : x.Finite → Base t (.mul (.lit 0) x) (.lit 0)
   | like {t} p q {x} : x.Finite → Base t (.add (.mul (.lit p) x) (.mul (.lit q) x)) (.mul (.lit (p + q)) x)
 
-/-- **What holds of conversions and of literals.** The first three say of types that a number stays where it is. -/
+/-- **What holds of conversions and of literals.** The first three say of types that a number stays where it is, and the next two
+that a minus and a larger or lesser of two never round. -/
 inductive Facts : Laws S α
   | own c {t} x : Facts t (.conv c t x) x
   | through c d {r s} t (x : Expr S α r) : S.holds s r → Facts t (.conv c t (.conv d s x)) (.conv c t x)
   | way c d {r} t (x : Expr S α r) : S.holds t r → Facts t (.conv c t x) (.conv d t x)
+  | sign c {r t} (x : Expr S α r) : S.holds t r → S.float r → S.float t →
+      Facts t (.conv c t (.mul (.lit (-1)) x)) (.mul (.lit (-1)) (.conv c t x))
+  | pick c {r t} j k (x y : Expr S α r) : S.holds t r → S.same j k →
+      Facts t (.conv c t (.pick j x y)) (.pick k (.conv c t x) (.conv c t y))
   | cast c {s t} (p : S.Lit s) q : S.cast c t p = some q → Facts t (.conv c t (.lit p)) (.lit q)
   | value f p q : S.value f p = some q → Facts _ (.app f fun i => .lit (p i)) (.lit q)
-
 /-- **Equal by the laws `L`,** used anywhere inside a term. -/
 inductive Same (L : Laws S α) : Laws S α
   | refl {t} x : Same L t x x
@@ -107,7 +110,6 @@ inductive Same (L : Laws S α) : Laws S α
   | app f {x x'} : (∀ i, Same L _ (x i) (x' i)) → Same L _ (.app f x) (.app f x')
   | conv c {s} t {x x'} : Same L s x x' → Same L t (.conv c t x) (.conv c t x')
   | law {t x y} : L t x y → Same L t x y
-
 /-- **What a runner needs:** its operations have the laws. -/
 def Ops.Has {V : S.Ty → Type} (O : Ops S V) (load : ∀ t, α → V t) (L : Laws S α) : Prop :=
   ∀ t x y, L t x y → O.eval load x = O.eval load y
@@ -133,26 +135,29 @@ structure Numbers (S : Sig) (V : S.Ty → Type) (N : Type) where
 /-- **The facts hold in the model of the owner:** a conversion is the way into its type, taken from the exact number. -/
 theorem facts {V : S.Ty → Type} {N : Type} (M : Numbers S V N) {O : Ops S V} (load : ∀ t, α → V t)
     (conv : ∀ c {s} t (v : V s), O.conv c t v = M.into c t (M.number v))
+    (sign : ∀ {r t}, S.float r → S.float t → ∀ (v : V r) (w : V t), M.number w = M.number v →
+      M.number (O.mul (O.lit (-1)) w) = M.number (O.mul (O.lit (-1)) v))
+    (pick : ∀ {r t} j k, S.same j k → ∀ (v v' : V r) (w w' : V t), M.number w = M.number v → M.number w' = M.number v' →
+      M.number (O.pick k w w') = M.number (O.pick j v v'))
     (cast : ∀ c {s} t (p : S.Lit s) q, S.cast c t p = some q → M.into c t (M.number (O.lit p)) = O.lit q)
     (value : ∀ f p q, S.value f p = some q → O.app f (fun i => O.lit (p i)) = O.lit q) : O.Has load Facts := by
-  rintro t _ _ (⟨c, x⟩ | ⟨c, d, _, x, h⟩ | ⟨c, d, _, x, h⟩ | ⟨c, p, q, h⟩ | ⟨f, p, q, h⟩) <;> simp only [Ops.eval, conv]
+  rintro t _ _ (⟨c, x⟩ | ⟨c, d, _, x, h⟩ | ⟨c, d, _, x, h⟩ | ⟨c, x, h, f, g⟩ | ⟨c, j, k, x, y, h, e⟩ | ⟨c, p, q, h⟩ | ⟨f, p, q, h⟩) <;> simp only [Ops.eval, conv]
   · exact M.stays c _
   · obtain ⟨w, h⟩ := M.holds h (O.eval load x); rw [← h, M.stays]
   · obtain ⟨w, h⟩ := M.holds h (O.eval load x); rw [← h, M.stays, M.stays]
+  · obtain ⟨w, h⟩ := M.holds h (O.eval load x); rw [← sign f g _ w h, M.stays, ← h, M.stays]
+  · obtain ⟨⟨w, h⟩, w', h'⟩ := And.intro (M.holds h (O.eval load x)) (M.holds h (O.eval load y))
+    rw [← pick j k e _ _ w w' h h', M.stays, ← h, ← h', M.stays, M.stays]
   · exact cast _ _ _ _ h
   · exact value _ _ _ h
-
 /-- Terms up to the laws. -/
 def setoid (L : Laws S α) (t : S.Ty) : Setoid (Expr S α t) := ⟨Same L t, .refl, .symm, .trans⟩
-
 /-! ### A kernel -/
-
 /-- A line of a kernel whose loops have run. A leaf is a name or a loaded cell, read at a type. A step of a reduction sets its
 name to the operation on the name and the operand, and a choice on loops is the arm it takes. -/
 inductive Line (S : Sig)
   | set (t : S.Ty) (v : Name) (e : Expr S (Name ⊕ Cell) t)
   | store (t : S.Ty) (c : Cell) (e : Expr S (Name ⊕ Cell) t)
-
 /-- What the lines store, from what the names hold. A name holds one value for each type. -/
 def Ops.run [DecidableEq S.Ty] {V : S.Ty → Type} (O : Ops S V) (load : ∀ t, Cell → V t) :
     (∀ t, Name → V t) → List (Line S) → List (Σ t, Cell × V t)
@@ -160,14 +165,12 @@ def Ops.run [DecidableEq S.Ty] {V : S.Ty → Type} (O : Ops S V) (load : ∀ t, 
   | held, .set t v e :: l =>
       O.run load (Function.update held t (Function.update (held t) v (O.eval (fun t => Sum.elim (held t) (load t)) e))) l
   | held, .store t c e :: l => ⟨t, c, O.eval (fun t => Sum.elim (held t) (load t)) e⟩ :: O.run load held l
-
 /-- Terms as values: an operation is itself. -/
 def terms (S : Sig) (α : Type) : Ops S (Expr S α) := ⟨.lit, .add, .mul, .pick, .app, .conv⟩
 
 /-- **What a kernel computes:** each stored cell with its type and its term, up to the laws. -/
 def meaning [DecidableEq S.Ty] (L : Laws S Cell) (l : List (Line S)) : Multiset (Σ t, Cell × Quotient (setoid L t)) :=
   Multiset.ofList (((terms S Cell).run (fun _ => .leaf) (fun _ _ => .lit 0) l).map fun e => ⟨e.1, e.2.1, Quotient.mk _ e.2.2⟩)
-
 /-- The fingerprint: one value for each stored cell, made of its type, the cell and its hash, and all of them added. -/
 def Ops.fingerprint [DecidableEq S.Ty] {V : S.Ty → Type} {W : Type} [AddCommMonoid W] (O : Ops S V) (load : ∀ t, Cell → V t)
     (place : ∀ t, Cell → V t → W) (l : List (Line S)) : W :=
@@ -196,15 +199,13 @@ theorem same_fingerprint [DecidableEq S.Ty] {V : S.Ty → Type} {W : Type} [AddC
     rw [Ops.fingerprint, show (fun t (_ : Name) => O.lit 0) = fun t v => O.eval load (.lit 0 : Expr S Cell t) from rfl, run, meaning]
     simp [Function.comp_def]; rfl
   rw [read, h, ← read]
-
 /-! ### What stays apart -/
-
 /-- Two types: `true` has the whole numbers, and `false` the whole numbers modulo 256. -/
 def bytes : Sig := {
   Ty := Bool, Op := Empty, Lit := (fun | true => ℤ | false => ZMod 256),
   ring := (fun | true => inferInstanceAs (CommRing ℤ) | false => inferInstanceAs (CommRing (ZMod 256))), Pick _ := Empty, pick := nofun,
   Place := nofun, takes := nofun, gives := nofun, infinite := nofun, Way := Unit, holds s r := s = true ∨ s = r,
-  cast _ _ _ := none, value := nofun }
+  float _ := False, same := nofun, cast _ _ _ := none, value := nofun }
 def leaf (t : bytes.Ty) (n : ℕ) : Expr bytes ℕ t := .leaf n
 def into {s : bytes.Ty} (t : bytes.Ty) (x : Expr bytes ℕ s) : Expr bytes ℕ t := .conv (S := bytes) () t x
 def whole : Numbers bytes bytes.Lit ℤ where
@@ -221,7 +222,7 @@ theorem kept_apart : ¬ Same (Base ⊔ Facts) _ (into true (into false (leaf tru
   have has : run.Has loads (Base ⊔ Facts) := by
     rintro t x y (h | h)
     · cases h <;> first | (simp only [Ops.eval, run, id]; ring) | rfl | contradiction
-    · exact facts whole loads (fun _ _ _ _ => rfl) nofun nofun _ _ _ h
+    · exact facts whole loads (fun _ _ _ _ => rfl) nofun nofun nofun nofun _ _ _ h
   have no : (44 : ℤ) ≠ 300 := by decide
   exact ⟨no ∘ one_hash has, no ∘ one_hash has⟩
 
