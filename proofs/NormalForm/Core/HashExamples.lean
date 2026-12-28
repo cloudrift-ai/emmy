@@ -88,6 +88,12 @@ def lack (x y z : Term) : List Bool := [one (.mul x (.add y z)) (.add (.mul x y)
 /-- **What a value of fixed size gets wrong:** a maximum in the order of numbers can forget an operand, here `y`. -/
 def wrong (x y : Term) : Bool := one (.max y (.max (.mul y y) (.mul x y))) (.max (.mul y y) (.mul x y))
 #guard let x := .leaf ⟨0, [0]⟩; let y := .leaf ⟨1, [0]⟩; (has x).all id && (lack x y (.leaf ⟨2, [0]⟩)).all (!·) && wrong x y
+/-- The same with a maximum that keeps its operands: `known` is a table with the maximum `m` of `y * y` and `x * y` in it. -/
+def kept (y yy xy : Word) : Bool :=
+  let pack (s : Finset Word) : Word := if s.card = 1 then s.sum id else word 900 [s.sum fun l => (mix 901 (list l) : ℚ)]
+  let m := pack {yy, xy}; let known l := if l = m then {yy, xy} else {l}
+  pack (known y ∪ known m) ≠ m ∧ pack (known yy ∪ known m) = m
+#guard let h := model.hash; let x := .leaf ⟨0, [0]⟩; let y := .leaf ⟨1, [0]⟩; kept (h y) (h (.mul y y)) (h (.mul x y))
 
 abbrev M := StateM (ℕ × List Stmt)
 def fresh : M ℕ := modifyGet fun (n, l) => (n, n + 1, l)
@@ -165,6 +171,26 @@ def two (p q : Buffer) (late : Bool := false) : Kernel := kernel [(0, [1]), (1, 
 -- **A named size.** The sums of the first `N` and of the first `max(N, 3)` cells differ at the sizes 1 and 2 alone.
 def upTo (N : ℕ) : Kernel := scalar fun _ _ _ => reduce .add 8 (fun i => load 0 [i]) (some (.lit N))
 #guard ([1, 2, 3, 4, 5, 6, 7, 8].filter fun N => apart (upTo N) (upTo (max N 3))) = [1, 2]
+
+/-- **A size with no bound.** The maximum of `exp(n * X[0])` over `n = a * a - d * b * b - 1`, for `a` and `b` from 1 to `N`, and over
+every `n` that is not zero, up to a size. The other kernel has the second part alone. -/
+def root (d N : ℕ) (both : Bool) : Kernel := scalar fun x _ _ => do
+  let area (e : Expr Name) (a b : Index) (n m : ℕ) := reduce .add n (fun _ => reduce .add m (fun _ => return e) (some (.add b 1))) (some (.add a 1))
+  let large (n m : ℕ) f := reduce .maximum n fun a => reduce .maximum m fun b => return .call .exp (← f a b)
+  let every (sign : Expr Name → Expr Name) := large N ((d + 1) * N) fun a b => do
+    return sign (.sub ((← area x (.lit (N - 1)) b N ((d + 1) * N)) + x) (← reduce .add N (fun _ => return x) (some (.add a 1))))
+  let others : Expr Name := .max (← every id) (← every .neg)
+  if both then return .max others (← large N N fun a b => do
+    return .sub (.sub (← area x a a N N) (← area (.lit d * x) b b N N)) x) else return others
+-- `a * a = 2 * b * b + 1` has its first root at 3 and 2. With 61 for 2 the first is 1766319049 and 226153980.
+#guard [1, 2, 3].map (fun N => decide (table (root 2 N true) = table (root 2 N false))) = [true, true, false]
+#guard (root 2 3 true).WellFormed ∧ 1766319049 ^ 2 = 61 * 226153980 ^ 2 + 1
+-- **A number is not a size.** `X[min(i, 5)]` is `X[i]` over 4 trips and not over 8. A loop of 4 is 2 by 2, and one of 3 is not.
+def copy (n : ℕ) (m : (Index → Index → M Unit) → M Unit) : Kernel :=
+  kernel [(0, [8])] [(1, [n])] (m fun i j => do emit (.write 1 [i] (← load 0 [j])))
+#guard [4, 8].map (fun n => same (copy n fun f => loop n fun i => f i i) (copy n fun f => loop n fun i => f i (.min i 5))) = [true, false]
+#guard [4, 3].map (fun n => same (copy n fun f => loop n fun i => f i i) (copy n fun f => loop 2 fun i => loop 2 fun j =>
+  f (.add (.mul 2 i) j) (.add (.mul 2 i) j))) = [true, false]
 
 /-- **One transformer decoder layer.** The other spelling swaps operands, and has the causal mask as a test over whole loops. -/
 def layer (T D P H : ℕ) (other : Bool) : Kernel := kernel [(0, [T, D]), (1, [D]), (2, [D, P]), (3, [D, P]), (4, [D, P]), (5, [P, D]),
