@@ -516,6 +516,15 @@ then rewrite the stored cases, each reviewed"):**
   in common and where neither waits on the other, each with the pass that wrote the two loops. None closes the
   question.
 
+**Relayed after, and waiting for his word here:**
+
+- **The limit on tests in one value: "Check the join first. The Lean session proves the one-test-at-a-time join
+  gives the same body; then no limit".** The candidate, argued: settle and join one test at a time in the fixed
+  order of the tests, do not descend where the two sides have one fingerprint, and settle a test only in the
+  smallest part of the value that holds every place it stands in. Nothing of the writer's step for a choice is built
+  until the proof is there, and no limit is picked here. The walk's reading of a choice can be built from #1795
+  when the walk is. Still wanted: the count of tests in one value on the goldens, a test in a loop counted once.
+
 **Reported by the proofs session, drafts it had not yet rebuilt:**
 
 - **Choices in the walk and the writer** (#1795, draft): a choice is one more operation of the graph, its
