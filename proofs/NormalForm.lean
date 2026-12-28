@@ -50,6 +50,7 @@ import NormalForm.Core.Roll
 import NormalForm.Core.RollExamples
 import NormalForm.Core.SizeRuns
 import NormalForm.Core.SizesFile
+import NormalForm.Core.SizesTold
 import NormalForm.Core.Solve
 import NormalForm.Core.Steps
 import NormalForm.Core.StretchesJson

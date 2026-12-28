@@ -1075,9 +1075,18 @@ decide about `N`. The fingerprint is a list of such runs (`Core/HashInputs`).
   seen. That is not enough: `min(M, N)` is `M` in every run where `M` is the smaller one. So each of two sizes has to be
   the larger one in some run. Their numbers should also be no multiple of each other.
 - **One equal run and three middle runs.** The equal run gives all sizes one large number, so that `M == N` is not
-  `false` and `M < N` is not `M <= N`, and the middle runs start at 67, 1,021 and 16,381, so that `N < 100` is not
+  `false` and `M < N` is not `M <= N`, and the middle runs start at 67, 1,024 and 16,381, so that `N < 100` is not
   `N < 50`. No list closes the middle in general: `N < 100` and `N < 90` still agree in every run, and only
   the walk tells them.
+- **One middle run has multiples of 4 that 3 does not divide,** and the other two have primes. Every size of the other
+  runs that 4 divides, 3 divides too. So with primes alone `N % 3 == 1` and `N % 4 == 1` came out alike in every run for
+  the third size. What the primes are for, a product of sizes that is no other product, the other runs still show.
+
+**What the list tells** (`Core/SizesTold`). Take a function of one size with a period `p` up to 4: `p` more in the size adds
+one fixed number, as in `N`, `N / 2`, `(N + 3) / 4` and `N % 3`. If two such functions agree in the runs, they agree at every
+size, whatever period each has (`two_periods_told`). Where both have one period it is enough that they are so from size 4 on
+(`periods_told`). Nothing like it is proved for a longer period, for a kernel with several sizes in one index, or for a test
+that turns between two sizes of the list. The first and the last have pairs that every run joins.
 
 **The list is fixed,** as data in `Core/SizeRuns` and as a file, [`sizes.json`](sizes.json), for a program to read or
 copy. It has 16 runs: three small ones, two of multiples, one of sizes that are 2 more than a multiple of 4, six of large
@@ -1163,7 +1172,7 @@ says it must. A collision costs a walk.
 **A run** gives each named size a number, each loaded whole number a number, and every other load a hash.
 
 1. Fix the list of runs once, for all kernels. Some have the sizes 1, 2 and 3. Two have large multiples of 430,080, one
-   has sizes that are 2 more than a multiple of 4, six have large primes, and three have primes in the middle. In these
+   has sizes that are 2 more than a multiple of 4, six have large primes, and three have sizes in the middle. In these
    each size has its own number, and each of two sizes is the larger one in some run. One more run gives all sizes one
    large number. The 16 runs are in [`sizes.json`](sizes.json).
 2. Give each buffer and each size a label, as above. The number of a size is that of its place in the order of the
@@ -1225,7 +1234,7 @@ another kernel, and has another key. Lean writes it (`Core/OneOrTwo`), and the b
 (`Core/OneOrTwoFile`). Where a program answers otherwise, the fault is in the program, unless the pair says that no run
 tells it.
 
-- **Each pair says who answers it.** Of 52 pairs, Lean computes 35 from the kernels that are printed. It computes 5 for a
+- **Each pair says who answers it.** Of 53 pairs, Lean computes 36 from the kernels that are printed. It computes 5 for a
   model that stands beside a text written by hand. It proves 6 of what is printed. For 5 it has `kept_apart`, on a pair
   of the same shape. One is stated, and nothing checks it: that two roundings are not one.
 - **Five pairs of the table above are left out.** Each is one computation. But a key that also reads the arm that no run
@@ -1233,7 +1242,7 @@ tells it.
   the two stores under `t` and `!t`, and `m * x`. The last two are one once choices are written in one form.
 - **They say nothing of a sample of trips.** Lean runs every trip of these kernels. So a program that gives all the right
   answers here can still join two kernels by the trips that it leaves out.
-- **21 pairs try the list of sizes.** Lean also runs them at the 16 runs. Of the 17 that are two kernels the runs tell 5.
+- **22 pairs try the list of sizes.** Lean also runs them at the 16 runs. Of the 18 that are two kernels the runs tell 6.
   The other 12 say in the file that no run tells them: a program may give them one key until the walk is there.
 - **One pair is changed.** `N % 2` as a range has no trip at an even size, and is no kernel there. The file has
   `N % 2 + 1` and `2`.
@@ -2428,6 +2437,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
 | `Core/HashTyped`, `Core/HashInfinite` | A fingerprint with types, with infinities, a minimum and a product over a loop | The same files |
 | `Core/OneOrTwo`, `Core/OneOrTwoFile` | Pairs of kernels that are one or two, and the check of the file | The same files |
+| `Core/SizesTold` | Which functions of a size the list tells apart, and pairs that it joins | The same files |
 | `Core/SizeRuns`, `Core/SizesFile` | The sizes that the runs take, what holds of them, and the check of the file | The same files |
 | `Core/OpsFile`, `Core/OpsJson`, `Core/ChoicesJson` | The table and the pairs with a choice as files, and the check that these and `stretches.json` are what Lean writes | The same files |
 | `Core/Ops`, `Core/OpsExamples` | The table of operations: what each is read as, and its columns | The same file |
