@@ -14,6 +14,7 @@ import NormalForm.Core.HashExamples
 import NormalForm.Core.HashLimits
 import NormalForm.Core.HashNests
 import NormalForm.Core.HashNestsExamples
+import NormalForm.Core.Listed
 import NormalForm.Core.NamesExamples
 import NormalForm.Core.Nest
 import NormalForm.Core.Nested
@@ -29,12 +30,15 @@ import NormalForm.Core.Parts
 import NormalForm.Core.Reader
 import NormalForm.Core.ShareExamples
 import NormalForm.Core.Sizes
+import NormalForm.Core.Solve
+import NormalForm.Core.Steps
 import NormalForm.Core.Ties
 import NormalForm.Core.Tokens
 import NormalForm.Core.TokensExamples
 import NormalForm.Core.Values
 import NormalForm.Core.Walk
 import NormalForm.Core.WalkExamples
+import NormalForm.Core.Writing
 import NormalForm.Cover
 import NormalForm.Difference
 import NormalForm.Digits
