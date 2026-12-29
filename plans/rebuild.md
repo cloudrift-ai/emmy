@@ -1054,6 +1054,10 @@ escaping residual, a rowless grouped pair), and 6 because a schedule key names n
 GDN recurrence joins, two head-major views, a recurrence step convolution). Those 22 are findings about the
 compiler, not about the files.
 
+On the restamped copy the two corpora have **105 red nodes where the suite has 526**: 421 cleared by the restamp
+alone. Of the 105, 20 are of one test (no corpus row is of a kernel the compile never forms) and the rest are the
+22 refused cases, two or three nodes a case. So with the restamp the suite would stand near 420 red.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
