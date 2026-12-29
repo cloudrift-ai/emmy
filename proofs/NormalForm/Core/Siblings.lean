@@ -3,7 +3,7 @@ import Mathlib.Data.Finset.Union
 import NormalForm.Core.Reader
 
 /-!
-# Parts that make up a whole
+# Sibling loops that make up a whole
 
 Sibling loops are parts, each a finite set. They are one loop when they are together a set that a reader knows, and no two
 share a trip. Whether they make up a given set is three questions, and each asks whether a set is empty: a part less the

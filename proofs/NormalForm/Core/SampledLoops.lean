@@ -26,7 +26,7 @@ theorem still {V : Type} [AddAction (Step n) V] {v : V} {d : Step n} (h : d +ᵥ
   AddSubgroup.zsmul_mem (AddAction.stabilizer (Step n) v) h z
 
 /-- **Two trips are enough** for values that move by one step each. -/
-theorem two_trips {V : Type} [AddAction (Step n) V] (r : Rigid n V) {v w : V} {s t : Step n} {a b : ℤ} (ne : a ≠ b)
+theorem two_moves {V : Type} [AddAction (Step n) V] (r : Rigid n V) {v w : V} {s t : Step n} {a b : ℤ} (ne : a ≠ b)
     (ha : (a • s) +ᵥ v = (a • t) +ᵥ w) (hb : (b • s) +ᵥ v = (b • t) +ᵥ w) (c : ℤ) : (c • s) +ᵥ v = (c • t) +ᵥ w := by
   have back (z : ℤ) (h : (z • s) +ᵥ v = (z • t) +ᵥ w) : (z • (s - t)) +ᵥ v = w := by
     rw [show z • (s - t) = -(z • t) + z • s by module, add_vadd, h, neg_vadd_vadd]
@@ -53,20 +53,11 @@ theorem rigid_cell : Rigid n (At n) := fun c d z hz h => by
   exact At.same rfl (show d c.buffer + c.place = c.place by rw [this, zero_add])
 
 variable {W V : Type}
-def rename (f : W → V) : Expr W → Expr V := fill fun a => .leaf (f a)
-def leaves : Expr W → List W
-  | .lit _ => [] | .leaf a => [a] | .neg x | .call _ x => leaves x
-  | .add x y | .sub x y | .mul x y | .max x y | .div x y => leaves x ++ leaves y
-theorem rename_rename {U : Type} (f : W → V) (g : V → U) (t : Expr W) : rename g (rename f t) = rename (g ∘ f) t := by
-  induction t <;> simp_all [rename, fill]
-theorem rename_id : (t : Expr W) → rename id t = t := fun t => by unfold rename; induction t <;> simp_all [fill]
-theorem rename_congr {f g : W → V} {t : Expr W} (h : ∀ a ∈ leaves t, f a = g a) : rename f t = rename g t := by
-  induction t <;> simp_all [rename, fill, leaves, or_imp, forall_and]
 instance [AddAction (Step n) W] : AddAction (Step n) (Expr W) where
-  vadd d := rename (d +ᵥ ·)
-  zero_vadd _ := (rename_congr fun a _ => zero_vadd (Step n) a).trans (rename_id _)
-  add_vadd d e _ := ((rename_rename ..).trans (rename_congr fun a _ => (add_vadd d e a).symm)).symm
-theorem moved_term [AddAction (Step n) W] (d : Step n) (t : Expr W) : d +ᵥ t = rename (d +ᵥ ·) t := rfl
+  vadd d := map (d +ᵥ ·)
+  zero_vadd _ := (map_congr fun a _ => zero_vadd (Step n) a).trans (map_id _)
+  add_vadd d e _ := (map_map _ _ _ _ fun a _ => (add_vadd d e a).symm).symm
+theorem moved_term [AddAction (Step n) W] (d : Step n) (t : Expr W) : d +ᵥ t = map (d +ᵥ ·) t := rfl
 
 /-- One hash, in every model and for all values of the leaves. -/
 def same (V : Type) : Setoid (Expr V) where
@@ -76,10 +67,10 @@ def same (V : Type) : Setoid (Expr V) where
 def Hashed (V : Type) : Type := Quotient (same V)
 def Hashed.mk (t : Expr V) : Hashed V := Quotient.mk (same V) t
 theorem eval_rename {X : Type} [AddCommGroup X] [Module ℚ X] (A : Model X) (f : V → X) (g : W → V) (t : Expr W) :
-    A.eval f (rename g t) = A.eval (f ∘ g) t := A.eval_fill f _ t
+    A.eval f (map g t) = A.eval (f ∘ g) t := A.eval_fill f _ t
 /-- The laws read no leaf, so equal hashes stay equal where leaves are renamed. -/
 def Hashed.rename (g : W → V) : Hashed W → Hashed V :=
-  Quotient.map (SampledLoops.rename g) fun s t h X _ _ A f => by rw [eval_rename, eval_rename]; exact h X A _
+  Quotient.map (map g) fun s t h X _ _ A f => by rw [eval_rename, eval_rename]; exact h X A _
 instance [AddAction (Step n) V] : AddAction (Step n) (Hashed V) where
   vadd d := Hashed.rename (d +ᵥ ·)
   zero_vadd := by rintro ⟨t⟩; exact congrArg Hashed.mk (zero_vadd (Step n) t)
@@ -104,12 +95,12 @@ theorem Rigid.hashed [AddAction (Step n) V] (r : Rigid n V) : Rigid n (Hashed V)
   let g (v : V) := if v ∈ leaves t then v else (d - k • z • d) +ᵥ v
   have e := congrArg (Hashed.rename g) (still h k)
   have left : Hashed.rename g ((k • z • d) +ᵥ Hashed.mk t) = d +ᵥ Hashed.mk t := by
-    refine congrArg Hashed.mk ((rename_rename ..).trans (rename_congr fun v hv => ?_))
+    refine congrArg Hashed.mk (map_map _ _ _ _ fun v hv => ?_)
     by_cases fix : d +ᵥ v = v
-    · simp only [Function.comp, g, still (still fix z) k, hv, ite_true, fix]
-    · simp only [Function.comp, g, hk v hv fix, ite_false]; rw [← add_vadd, sub_add_cancel]
+    · simp only [g, still (still fix z) k, hv, ite_true, fix]
+    · simp only [g, hk v hv fix, ite_false]; rw [← add_vadd, sub_add_cancel]
   have right : Hashed.rename g (Hashed.mk t) = Hashed.mk t :=
-    congrArg Hashed.mk ((rename_congr fun v hv => by simp [g, hv]).trans (rename_id t))
+    congrArg Hashed.mk ((map_congr fun v hv => by simp [g, hv]).trans (map_id t))
   exact left.symm.trans (e.trans right)
 
 /-! ### Keys that tell values -/
@@ -122,17 +113,17 @@ structure Told [AddAction (Step n) W] [AddAction (Step n) V] (key : W → V) (as
 variable [AddAction (Step n) W] [AddAction (Step n) V] {κ : W → V} {ok : W → Prop} {τ : W → Meaning}
 
 /-- The key of a term is its hash, with the keys of its leaves for them. -/
-def termKey (κ : W → V) (t : Expr W) : Hashed V := .mk (rename κ t)
+def termKey (κ : W → V) (t : Expr W) : Hashed V := .mk (map κ t)
 theorem Told.term (h : Told (n := n) κ ok τ) :
     Told (n := n) (termKey κ) (fun t => ∀ a ∈ leaves t, ok a) (symbols.eval τ) where
   rigid := h.rigid.hashed
   moves d t := congrArg Hashed.mk (by
-    rw [moved_term, rename_rename]; exact (rename_congr fun a _ => h.moves d a).trans (rename_rename κ (d +ᵥ ·) t).symm)
+    rw [moved_term, map_map _ _ _ _ fun _ _ => rfl]; exact (map_map _ _ _ _ fun a _ => (h.moves d a).symm).symm)
   tells s t hs ht e := by
     classical
     have e := Quotient.exact e Meaning symbols fun v => if h : ∃ a, ok a ∧ κ a = v then τ h.choose else 0
     have out {u : Expr W} (hu : ∀ a ∈ leaves u, ok a) : symbols.eval (fun v => if h : ∃ a, ok a ∧ κ a = v then τ h.choose else 0)
-        (rename κ u) = symbols.eval τ u := by
+        (map κ u) = symbols.eval τ u := by
       rw [eval_rename]
       have (a) (ha : ok a) : (if h : ∃ b, ok b ∧ κ b = κ a then τ h.choose else 0) = τ a := by
         have some_ : ∃ b, ok b ∧ κ b = κ a := ⟨a, ha, rfl⟩
@@ -228,7 +219,7 @@ theorem Told.stretch (h : Told (n := n) κ ok τ) :
       simp only [places, Matrix.cons_val_zero, Matrix.cons_val_one] at at0 at1
       rw [hs 1 one, hu 1 one, h.moves, h.moves] at at1
       rw [hs k hk, hu k hk, h.moves, h.moves]
-      exact two_trips h.rigid zero_ne_one (by simpa using at0) (by simpa using at1) k
+      exact two_moves h.rigid zero_ne_one (by simpa using at0) (by simpa using at1) k
     have either := Multiset.mem_cons_self (fun k => κ (v (places m k))) {fun k => κ (v (m - 1 - places m k))}
     rw [← Multiset.insert_eq_cons, e] at either
     simp only [Multiset.insert_eq_cons, Multiset.mem_cons, Multiset.mem_singleton] at either
@@ -483,7 +474,7 @@ theorem keys_along (x y : Code n d) {s t : Step n} {e f : ℕ → Trips} {m : �
   have at1 := same 1 (by omega) (by omega)
   rw [(moved 1 (by omega)).1, (moved 1 (by omega)).2] at at1
   rw [(moved k hk).1, (moved k hk).2]
-  exact two_trips told.rigid zero_ne_one (by simpa using same 0 (by omega) (by omega)) at1 k
+  exact two_moves told.rigid zero_ne_one (by simpa using same 0 (by omega) (by omega)) at1 k
 
 /-- **A store in two loops,** as a matrix product: `O[i, j]` with loops inside. The keys at `i` and `j` below 2 tell every cell. -/
 theorem stored (x y : Code n d) {m m' : ℕ} {s s' t t' : Step n}

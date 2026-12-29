@@ -59,10 +59,6 @@ theorem name_injective : Function.Injective Moving.name := by
     simp only [List.flatMap_cons, List.cons_append, List.nil_append, List.cons.injEq] at h
     exact congrArg₂ _ (Prod.ext h.1 h.2.1) (ih m h.2.2)
 
-private theorem map_map {α β γ : Type} (f : β → γ) (g : α → β) (h : α → γ) (t : Expr α)
-    (same : ∀ a ∈ leaves t, f (g a) = h a) : map f (map g t) = map h t := by
-  induction t <;> simp_all [map, fill, leaves]
-
 /-- **One body on a piece.** Two bodies whose indices are lines are equal at more trips than there are pairs of different loads in
 the two. Then they are one body, whatever cells the loads stand for. With `n` loads in each that is more than `n * (2 * n - 1)` trips,
 and how deep the operations stand does not matter: at one of the trips no two loads meet. -/
