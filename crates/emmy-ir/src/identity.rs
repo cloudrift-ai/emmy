@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::body::Body;
+use crate::expr::is_reserved;
 use crate::statement::Statement;
 use crate::text::print::{body_text, subroutines};
 use crate::{Name, Result};
@@ -160,9 +161,12 @@ pub(crate) fn renamed(text: &str, names: &HashSet<Name>) -> (String, Vec<String>
         };
         let next = chars.get(at).copied();
         let indexed = next == Some('[');
-        // An operation stands ahead of its operands, and only the name of a subroutine does so too.
-        let is_name =
-            quoted || (names.contains(&Name::new(&raw)) && (next != Some('(') || before == "sub"));
+        // An operation stands ahead of its operands, and only the name of a subroutine does so too. A word of the text
+        // is no name: a name spelled like one is quoted.
+        let is_name = quoted
+            || (names.contains(&Name::new(&raw))
+                && !is_reserved(&raw)
+                && (next != Some('(') || before == "sub"));
         // The subroutine a call or a seed names: its buffers follow it.
         let a_callee = before == "call" || before == "seed";
         if !is_name {
@@ -175,6 +179,11 @@ pub(crate) fn renamed(text: &str, names: &HashSet<Name>) -> (String, Vec<String>
         let (table, letter) = match (binding || indexed) && !a_callee {
             true => (&mut buffers, 'b'),
             false => (&mut values, 'n'),
+        };
+        // A value under the name of a subroutine is another name.
+        let raw = match a_callee || before == "sub" {
+            true => format!("sub {raw}"),
+            false => raw,
         };
         let number = match table.iter().position(|held| *held == raw) {
             Some(number) => number,
@@ -289,5 +298,19 @@ mod tests {
             ))
         };
         assert_eq!(called("s_one", "X"), called("other", "Input"));
+        // Under the name of a value too.
+        assert_eq!(called("s_one", "X"), called("x", "X"));
+    }
+
+    /// A name spelled like a word of the text is a name like any other: the word where it stands is no name.
+    #[test]
+    fn a_name_spelled_like_a_word_of_the_text_is_no_word() {
+        let of = |buffer: &str| {
+            key(&format!(
+                "sub start(p in 0..4) -> x:\n  x = load {buffer}[p]\nsub state(t in 0..3, p in 0..4) -> v seed start[{buffer}]:\n  o = recur(t - 1, p)\n  v = exp(o)\nfor t in 0..3:\n  for i in 0..4:\n    y = call state[{buffer}](t, i)\n    O[t, i] = y\n"
+            ))
+        };
+        assert_eq!(of("`seed`"), of("X"));
+        assert_eq!(of("`call`"), of("X"));
     }
 }
