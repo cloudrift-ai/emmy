@@ -286,18 +286,13 @@ fn single_trips(body: &Body) -> Body {
 /// `body` with every plain value computed where it is read, and its expressions simplified. A subroutine that
 /// stays, a recurrence, a value of its steps and what its steps and its start read, is named by its content: one
 /// object for one content, so a kernel read back from its text is the kernel it was.
-pub(super) fn plain_values_written_out(body: &Body) -> Result<Body> {
+pub(super) fn written_out(body: &Body) -> Result<Body> {
     // A chain of subroutines that are one step is one recurrence before anything is written out: written out, a
     // chain that reads the link before at two cells doubles at every link.
     let rolled = super::roll::chains_rolled(body)?;
     let out = simplify_body(&single_trips(&expanded(&rolled, Expanded::Plain)?))?;
     super::behind::loads_behind_stores(&out)?;
     out.map_reached(&mut |kept| super::subroutines::canonical_subroutine(&kept))
-}
-
-/// `body` with every value computed where it is read, a value of a step among them ([`steps_written_out`]).
-pub(super) fn written_out(body: &Body) -> Result<Body> {
-    plain_values_written_out(&steps_written_out(body)?)
 }
 
 /// A store with the loops around it and the statements ahead of it at each level.

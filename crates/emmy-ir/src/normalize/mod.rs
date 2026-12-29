@@ -66,7 +66,7 @@ pub fn inner_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> SimplifyCtx {
 /// does a value of its steps the kernel was given: the value a kernel may keep. No loops are joined or shared, and no
 /// repeated value is named.
 pub fn normalize_body(body: &Body) -> Result<Body> {
-    plain::plain_values_written_out(body)
+    plain::written_out(body)
 }
 
 /// `body` with the values of its steps computed where they are read, its other subroutines kept: what the cut reads
@@ -125,8 +125,8 @@ pub fn expand_calls(body: &Body) -> Result<Body> {
     plain::expand_calls(body)
 }
 
-/// `body` with every value computed where it is read, a value of a step among them, but a recurrence's steps, which
-/// are a loop.
+/// `body` with every plain value computed where it is read, but a recurrence's steps, which are a loop. A value of a
+/// step stays: nothing names it again, and a reader of the steps takes them written out ([`steps_written_out`]).
 pub fn written_out(body: &Body) -> Result<Body> {
     plain::written_out(body)
 }
