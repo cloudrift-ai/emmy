@@ -171,7 +171,7 @@ and the unstable one stay two kernels.
 | | Derived | The written recipe, in `Core/TwistRecipes` | |
 | --- | --- | --- | --- |
 | Softmax | `exp(m_A - m) d_A + exp(m_B - m) d_B` | the same | **One recipe, in all its parts.** PROVED: `softmax_derived` |
-| Attention | the same with values `v`; `/ d` behind the loop | the same | PROVED: `softmax_derived`, with `(1, v)` for the value. So `attention_right` holds for the derived one |
+| Attention | the same with values `v`; `/ d` behind the loop | the same | PROVED: `softmax_derived`, with `(1, v)` for the value. So `attention_right` holds for the derived one. `attention` says the same with no start value |
 | Variance | state `S`, `n`, `M2`; the combine of step 6 | state `S`, `n`, `mean`, `M2`; `M2_A + M2_B + δ² n_A n_B / n`, with `δ = μ_B - μ_A` | **Equal in value and written differently.** PROVED: `variance_derived`, where no chunk is empty; `variance_state` |
 
 The written recipes in Lean follow the compiler's, and that was READ. The one for the variance keeps the mean so as

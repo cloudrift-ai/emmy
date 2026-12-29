@@ -19,6 +19,24 @@ theorem softmax_derived {ι A K V : Type} [AddCommGroup A] [LinearOrder A] [Fiel
   simp only [Law.recipe, softmax, exponential, sub_zero, Recipe.mk.injEq, true_and]
   exact ⟨by funext x; simp [Law.twist], rfl⟩
 
+/-- **Attention with no start.** One pass gives the maximum `m`, the sum `d` of the weights, and the third loop up to one quotient behind
+it. `attention_right` asks that a part starts from the kernel's own low number. This one asks for no start: the maximum is that of the
+items. -/
+theorem attention {ι A K V : Type} [AddCommGroup A] [LinearOrder A] [Field K] [AddCommGroup V] [Module K V] {E : A → K}
+    (law : Exponential E) (score : ι → A) (value : ι → V) (o : Grouping ι) :
+    let L := exponential law score fun i => ((1 : K), value i)
+    let state := fold (L.combine max id) (L.inject score id) o
+    let m := fold max score o; let d := (o.leaves.map fun i => E (score i - m)).sum
+    state.1 = m ∧ state.2.1 = d ∧ d⁻¹ • state.2.2 = (o.leaves.map fun i => (E (score i - m) / d) • value i).sum := by
+  intro L state m d
+  have h : state = (m, L.total m o) := L.one_pass _ _ _ o
+  have left : (L.total m o).1 = d :=
+    (map_list_sum (AddMonoidHom.fst K V) _).trans (by simp [L, exponential, d, Function.comp_def])
+  have right : (L.total m o).2 = (o.leaves.map fun i => E (score i - m) • value i).sum :=
+    (map_list_sum (AddMonoidHom.snd K V) _).trans (by simp [L, exponential, Function.comp_def])
+  rw [h]
+  exact ⟨rfl, left, by simp [right, List.smul_sum, Function.comp_def, smul_smul, div_eq_inv_mul]⟩
+
 /-! ### A variance: the values of the written recipe, in another text
 
 With all weights 1 it is the variance, and with weights it is the weighted one. The first loop finds the sum and the weight. -/

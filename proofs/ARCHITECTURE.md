@@ -2078,7 +2078,8 @@ the two can be computed together, each with the maximum of its own part, and two
 by `exp` of how far its maximum is below the new one. So one pass over a richer state does the work of two loops, in
 any grouping. `Core/Twist` is an add-on for this. Here a person writes the recipe. Whether a compiler can derive it is
 the question of [`SECRETLY_ASSOCIATIVE.md`](SECRETLY_ASSOCIATIVE.md). What is derived there is a recipe in the same
-sense, and it gives back the softmax recipe below, and the values of the variance recipe.
+sense, and it gives back the softmax recipe below, and the values of the variance recipe. Its `attention` is kept
+beside `attention_right` because it asks for no start: the maximum is that of the items alone.
 
 **The recipe** is the twist recipe of the [glossary](../GLOSSARY.md). It has four parts and one equation.
 
