@@ -15,3 +15,12 @@ on `PYTHONPATH`, and with `EMMY_GOLDEN_FILE=` set and empty.
   of fusion. `pairs.py`: nests of one kernel that share no loop.
 - `abl.py`: a copy of the old normal form with steps switched off by `ABL`; `ablsum.py`, `ablforms.py`, `samekey.py`.
 - `wrong.py`, `mutate.py`, `zero2.py`: attempts to give one key to two computations. `faults.py`: the known faults.
+
+Part 6 of the report reads the tip `eff8e9e57` in a checkout of its own, with that tip's key in `tk/` (`TK` names the binary,
+built against `../tip` as seen from `tk/`):
+
+- `near.py`, `nine.py`, `sel.py`, `two.py`: small pairs put to the key. `alone.py`, `share.py` (with `stored.py`): each fold in
+  a loop of its own. `oldpairs.py`: the pairs in the old joining form. `pairfused.py`: what fusion makes of the first pair.
+- `low.py`, `refuse.py`: every stored program as far as fusion, and its keys. `lift.py`, `liftsum.py`, `boxes.py`: the bodies the
+  Tile lift derives, against fusion's. `apart.py`, `final.py`: the same with every loop under a name of its own.
+- `extents.py`, `kir.py`, `wrongval.py`: two loops of one name and two extents, down to Kernel IR and to values on the CPU.
