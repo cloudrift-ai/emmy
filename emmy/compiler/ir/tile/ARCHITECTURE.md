@@ -337,8 +337,10 @@ kernel's output specifications, which is the order the lifted kernel stores in: 
 kernel keeps stays ahead of the loops that load it. A read is a read wherever it stands: a statement that reads a
 fold's edge reads what the edge loads, so a value over a state's last step stays behind the state's stores (a
 piece that computes a head's RMS factor from the state it also stores). Two sibling sweeps are two coordinates: a loop that
-reuses an enclosing or sibling sweep's name (the fused quantize kernel's byte sweep and scale sweep, both `a1`) is
-alpha-renamed at the lift, binder and references together, since a term tree names one coordinate per name. The
+reuses an enclosing or sibling sweep's name is renamed ahead of the lift, and so is a loop that holds the name of a loop
+of another extent anywhere in the kernel (`loops_apart`). Fusion stands the nests of a region side by side, and a loop's
+name is its nest's own there; a term reads a coordinate by its name alone, and the axis table holds one extent for it.
+Two loops of one extent in two nests keep one name: the coordinate their stores may share. The
 kernel binder's serial arm hands the stores to the term the same way, so the emitted kernel places them exactly as
 the identity's `loop_body` does; only a projection stream spelled without the term (the peeled root's tail, a cut
 piece) still wraps the trailing run reading the axis into one loop. That loop holds the run's statements that read

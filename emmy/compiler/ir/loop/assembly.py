@@ -13,6 +13,7 @@ from collections.abc import Collection, Iterator
 from functools import partial, reduce
 from graphlib import TopologicalSorter
 
+from emmy.compiler.dim import Dim
 from emmy.compiler.ir.axis import Axis, extend_simplify_ctx
 from emmy.compiler.ir.expression import (
     BinaryExpression,
@@ -602,6 +603,43 @@ def _over_shared_loops(nests: Body, states: Collection[str]) -> Body:
 
     read = scope(shared, {})
     return shared if read == shared else written_out(copies_read_through(read))
+
+
+def loops_apart(body: Body) -> Body:
+    """``body`` with its loops named for a reader that keeps one table of loops for the kernel: one name, one extent.
+
+    A loop's name is its nest's own in Loop IR, and fusion stands the nests of a region side by side, so a kernel may
+    hold a loop of 40 and a loop of 12 under one name. A term reads a coordinate by its name alone, and the lifted
+    kernel holds one extent for it (``TileOp.axes``). So a loop takes a new name where a loop around it holds its own,
+    or a loop of another extent anywhere ahead of it. A loop that folds nothing takes one also where a loop beside it
+    holds its own: each is a sweep of its own stores. Two loops of one extent in two nests keep one name, the
+    coordinate their stores may share. The exact identity of a body reads which loops share a name, so a kernel keeps
+    the body it was given and a reader names the loops where it reads them."""
+    held: dict[str, Dim] = {}
+    values = body.defined | body.free
+
+    def named(stmts: Body, around: frozenset[str]) -> Body:
+        out: list[Statement] = []
+        beside = around
+        for stmt in stmts:
+            if isinstance(stmt, Loop):
+                name, extent = stmt.axis.name, stmt.axis.extent
+                taken = around if stmt.is_reduce else beside
+                if name in taken or held.get(name, extent) != extent:
+                    # The name of a value, or of a loop inside this one, would read as that where this loop is read.
+                    taken |= values | stmt.body.axis_names
+                    tried = (f"{name}_{count}" for count in itertools.count(1))
+                    new = next(each for each in tried if each not in taken and held.get(each, extent) == extent)
+                    stmt, name = stmt.rename({name: new}), new
+                held[name] = extent
+                beside |= {name}
+                stmt = stmt.replace(body=named(stmt.body, around | {name}))
+            elif nested := stmt.nested():
+                stmt = stmt.with_bodies(tuple(named(child, around) for child in nested))
+            out.append(stmt)
+        return Body(tuple(out))
+
+    return named(body, frozenset())
 
 
 def copies_read_through(body: Body, values: Collection[str] | None = None) -> Body:

@@ -194,6 +194,7 @@ class LoopOp(BodyOp):
         """
         import numpy as np
 
+        from emmy.compiler.ir.loop.assembly import loops_apart
         from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 
         bufs = tuple(self.inputs)
@@ -201,7 +202,9 @@ class LoopOp(BodyOp):
             raise ValueError(f"LoopOp.forward: expected {len(bufs)} inputs (matching input_bufs={list(bufs)}), got {len(inputs)}")
         input_arrays = {name: np.asarray(x, dtype=np.float32) for name, x in zip(bufs, inputs, strict=True)}
         # The reference runs every operation where it is read: its loops and loads are the kernel's own statements.
-        loop = _specialize_symbolic_axes(self.written_out(), input_arrays)
+        # A size is bound by its loop's name, so two loops of two sizes are named apart first.
+        whole = self.written_out()
+        loop = _specialize_symbolic_axes(replace(whole, body=loops_apart(whole.body)), input_arrays)
         aliased = {name: np.asarray(x, dtype=np.float32) for name, x in (aliased or {}).items()}
         out_shapes = {**loop._infer_write_shapes(skip=aliased), **{name: x.shape for name, x in aliased.items()}}
         return execute_loop_op_cpp(loop, input_arrays, out_shapes, initial=aliased)

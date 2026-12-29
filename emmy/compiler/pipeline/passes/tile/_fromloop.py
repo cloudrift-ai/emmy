@@ -35,6 +35,7 @@ from emmy.compiler.ir.loop.assembly import (
     copies_read_through,
     fed,
     in_step,
+    loops_apart,
     next_step,
     recurrence,
     recurrences,
@@ -44,7 +45,6 @@ from emmy.compiler.ir.loop.assembly import (
 )
 from emmy.compiler.ir.pure import Lambda
 from emmy.compiler.ir.pure.fold import EXTENTS, Fold, binding_extents
-from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import (
     Accum,
     Assign,
@@ -453,17 +453,6 @@ def _orient(pairs: list[tuple], axes: tuple[str, ...]) -> tuple[Fold, ...]:
     return tuple(edges) if lead is None else (lead, *(edge for edge in edges if edge is not lead))
 
 
-def _renamed_sweep(loop: Loop, taken: set[str]) -> Loop:
-    """``loop`` under a FRESH axis name — a sibling sweep that reuses an enclosing or sibling loop's
-    name (the fused encode kernel's byte sweep and scale sweep, both ``a1`` at different
-    extents). Loop IR binds per loop, so the reuse is legal there; a term tree names one coordinate
-    per name, so the second sweep is alpha-renamed, binder and references together."""
-    taken = taken | Body(loop.body).defined
-    fresh = next(name for index in range(1, len(taken) + 2) if (name := f"{loop.axis.name}_{index}") not in taken)
-    coords = Sigma({loop.axis.name: Var(fresh)})
-    return loop.replace(axis=replace(loop.axis, name=fresh), body=Body(tuple(stmt.substitute(coords) for stmt in loop.body)))
-
-
 def lift_body(body, axes: tuple = (), levels: tuple = ()) -> tuple[tuple, Body]:
     """Lift one statement tree into ``(operand terms, statements)`` — SEPARATED, bottom up.
 
@@ -491,12 +480,7 @@ def lift_body(body, axes: tuple = (), levels: tuple = ()) -> tuple[tuple, Body]:
     level = _Level(axes)
     inner_levels = (*levels, level)
     edges: list = []
-    bound = {axis.name for axis in axes}  # one coordinate per name: a sweep reusing a sibling loop's is renamed apart
     for stmt in _accums_sum_names(Body.coerce(body)):
-        if isinstance(stmt, Loop):
-            if not stmt.is_reduce and stmt.axis.name in bound:
-                stmt = _renamed_sweep(stmt, bound)
-            bound.add(stmt.axis.name)
         if isinstance(stmt, Loop) and stmt.is_reduce:
             fold, trailing = scan_from_loop(stmt, axes, inner_levels)
             seeds = set(fold.exposes)  # the accumulators, or the epilogue's names for them once hoisted factors wrap the fold
@@ -1016,7 +1000,7 @@ def peeled_steps(body: Body, *, launched: bool = False) -> tuple[dict[str, State
     kernel is no such loop."""
     if launched:
         plain, states = stored_form(body)
-        free, serial, cell = _peel(stores_beside_folds(one_loop_a_fold(plain)), states)
+        free, serial, cell = _peel(loops_apart(stores_beside_folds(one_loop_a_fold(plain))), states)
         if not (
             states
             and serial
@@ -1031,7 +1015,7 @@ def peeled_steps(body: Body, *, launched: bool = False) -> tuple[dict[str, State
     if seeds:
         plain, _ = seeded(plain, seeds)
         plain = steps_outside(plain, seeds)
-    free, serial, cell = _peel(stores_beside_folds(one_loop_a_fold(plain)), {})
+    free, serial, cell = _peel(loops_apart(stores_beside_folds(one_loop_a_fold(plain))), {})
     return {}, free, serial, cell
 
 
@@ -1155,7 +1139,6 @@ def _lift_loop_op(op: LoopOp, body, launched: bool) -> TileOp | None:
     # The kernel's axis table: the free axes and every loop the nest bound (reduce, sweep), by
     # name — the term names them, the kernel holds their extents.
     axes = {axis.name: axis for axis in (*free, *(loop.axis for loop in Body.coerce(cell).loops))}
-    axes.update((axis.name, axis) for spec in output_specs for axis in spec.sweep)  # a renamed sibling sweep
     return TileOp(
         op=Fold(operands=edges, lift=lift),
         place=Placement(free=tuple(axis for axis in free if axis not in serial), serial=tuple(serial)),
