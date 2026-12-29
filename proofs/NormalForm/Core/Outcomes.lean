@@ -12,7 +12,6 @@ namespace NormalForm.Core.FreeTrips
 open Hash
 open _root_.Function (update)
 open NormalForm.Terms (Meaning)
-open SampledLoops (total)
 open scoped Classical
 
 variable {I : Type} [Countable I] (F : Formulas I) {x y : Body I} {ν μ : ℕ → ℕ} {S : Set Trips}
