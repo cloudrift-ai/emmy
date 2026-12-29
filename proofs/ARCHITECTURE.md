@@ -67,6 +67,9 @@ that a program answers whether a set of trips is empty: see "The decision proced
 | A matrix product with less precision? | `operands_cost`, `chunks_cost`. On average over the signs of the weights: `average_cost` | For the average, each sign is as likely as the other, and the sum is exact |
 | An error in the scores of a softmax? | An error of `t` moves each weight by at most `exp(2 * t) - 1` of itself: `weight_moved` | The softmax itself is exact |
 | When is a choice by a computed number the exact one? | Where the margin is more than the error: `decides`, `floors` | As for a computed value |
+| **Two loops that are one reduction:** `Core/Twist`, `Core/TwistRecipes`, `Core/TwistMatch`, `Core/TwistMatchExamples` | | |
+| May two loops, where the second reads the result of the first, be one pass? | Yes, by a recipe: `one_pass`. A softmax and attention: `softmax_right`, `attention_right`. A variance: `variance_right` | Exact numbers. For a softmax, `exp` of a sum is a product, and a part starts from the kernel's own start. For a variance, the divisor is the number of items |
+| Where does such a recipe match? | Where the pass gives the summand and the pattern one result: `find_right`. It finds every match: `find_all`, `find_text` | The score does not read the maximum, and a constant factor is taken out of the sum first |
 | **A one-pass reduction, derived:** `Core/Shift`, `Core/ShiftRecipes`, `Core/ShiftLimits`. For a person: [`SECRETLY_ASSOCIATIVE.md`](SECRETLY_ASSOCIATIVE.md) | | |
 | The second of two loops reads the result of the first. Can they be one pass, with no recipe written by hand? | Yes, where the summand has a shift law: `one_pass`, `agrees`. It gives the softmax, attention and the variance: `softmax_combine`, `attention`, `variance_combine` | Exact numbers. The law of `exp` is a hypothesis, and joins no two kernels |
 | Which summands have such a law? | Exactly the finite sums of products of an item's factor and one of the first result: `law_iff_products`. A distance has none: `no_law`. Every state of a mean absolute deviation tells all the items: `no_state` | For the last, the state is brought from item to item |
@@ -2067,6 +2070,69 @@ exact value, or larger ones, so the one rule bounds it.
 | Costs 3 or 4 units of `f32`, and is not done today | `a * (1 / b)` is `a / b`, `a * (b + c)` is `a * b + a * c`, `x * sigmoid(x)` is `silu(x)` |
 | Is done today with no bound | `rsqrt`, a variance in one pass, the `FP8` instruction, and a rewriting under a floor or a comparison |
 
+## Two loops that are one reduction
+
+A *secretly associative operation* is a reduction that looks sequential and is not. In a softmax the second loop sums
+`exp(s - m)`, and `m` is the maximum that the first loop finds. So the second loop seems to have to wait. But parts of
+the two can be computed together, each with the maximum of its own part, and two parts can be joined: scale each sum by
+`exp` of how far its maximum is below the new one. So one pass over a richer state does the work of two loops, in any
+grouping. `Core/Twist` is an add-on for this. Here a person writes the recipe. Whether a compiler can derive it is the
+question of [`SECRETLY_ASSOCIATIVE.md`](SECRETLY_ASSOCIATIVE.md).
+
+**The recipe** is the twist recipe of the [glossary](../GLOSSARY.md). It has four parts and one equation.
+
+| Part | In words | For a softmax |
+| --- | --- | --- |
+| `lift` | One item in the plain state | `(s, exp(s) * v)` |
+| `plain` | The plain combine: a maximum or a sum in each place | `(max, +)` |
+| `twist` | From a plain state to the one that the kernel keeps | `(m, O)` to `(m, exp(-m) * O)` |
+| `combine` | The combine that the kernel runs, as a person wrote it | scale both sums to the new maximum, and add |
+| `agrees` | The equation: `combine` does on twisted states what `plain` does on plain ones | `exp(a + b) = exp(a) * exp(b)` |
+
+From the equation follows the one theorem: a fold with `combine`, grouped in any way, is the twist of the plain fold
+(`one_pass`). The kernel never computes a plain state. For a softmax that is where it would overflow.
+
+*How a recipe is found.* Carry the plain combine over a bijection. That gives a combine on the other side, it is
+associative, and there is only one (`carried`, which is Mathlib's transport). A person then writes it so that it is
+stable, and the equation is what is left to check. So the bijection is no part of a recipe.
+
+*Which operations have one.* The third homomorphism theorem is the test. Say a result can be computed from the left end
+and from the right end, each one item at a time. Then two results of two parts can be joined, so some associative combine
+exists. It does not say which one. It is a method for a person who looks for a new recipe, and it is not proved here.
+
+**The two instances.** Both are for every list of items, in any order and grouping, with any number of empty parts.
+
+- *A softmax and attention* (`softmax_right`, `attention_right`). They are one recipe, whose value is a vector: the value
+  1 gives the sum of the weights, and `(1, v)` gives attention. Attention is stated as the kernel is written, with
+  the quotient inside of the sum, and one pass gives it with one quotient behind the loop. The two laws of `exp` that it
+  uses are a hypothesis (`Exponential`), and Mathlib's `exp` has them. No table and no pass has these laws, so they join
+  no two kernels: for the question which kernel it is, `exp` stays opaque.
+- *A variance* (`variance_right`), after Welford. The state is the sum, the count, the mean, and the sum of the squared
+  distances from the mean. The divisor in the kernel has to be the number of items folded.
+
+*The start.* The kernel's maximum starts from a very low number and not from minus infinity. Here the start is an item
+like any other, with the value 0. So nothing is asked of the scores, and no infinity is needed.
+
+**The matcher.** A pattern is a summand with holes. The score, the maximum and the sum of the weights are known before
+matching, and so is the number of items. A summand matches where its pass is the pass of the filled pattern. So order,
+grouping, signs and names for one thing (`square(x)` and `x * x`) make no difference, and no second normal form is
+needed. The value beside a weight is found by taking the weight out of the product.
+
+- *A match is right* (`find_right`), and the kernel then has the values of the one pass (`softmax_found`,
+  `attention_found`, `variance_found`).
+- *It finds every match* that the laws of the table give, and the value is the only one (`find_all`, `find_text`).
+- *A load is compared with its cell* (`one_cell`). `exp(x[j, k] - m)` is no softmax where `m` is the maximum of row `i`
+  of `x`. A matcher that compares the loads and not their rows gives a wrong kernel there.
+- *The value waits for nothing.* A value that reads the maximum or the sum of the weights is refused, as in
+  `exp(s - m) * (s - m)`: one pass does not have them yet.
+- *A constant factor is taken out of the sum first* (`outside`). `exp(s - m) * v / d` matches only then. Both recipes use
+  this one statement. The compiler tries the step ahead of a match and keeps it only where a recipe then matches: any
+  other sum keeps its factor. It is no law of the table, since it moves roundings. `factor_cost` bounds it for one
+  factor. That the bound can be used once for each of several is argued.
+
+Numbers are exact in all of this. What one pass costs on floats is in `rewritings.json`: a bound for the softmax, and
+for the variance only what was measured.
+
 ## Which cells and buffers a key reads
 
 ### A kernel that loads a buffer it stores
@@ -2355,6 +2421,13 @@ sizes that are numbers.
 
 **In copies and chains.** How a program finds them, and that a step has one text. A step that reads the result of two
 steps before. A chain whose number of steps is a named size: it arrives as a recurrence.
+
+**In two loops that are one reduction.** Any recipe but the two. A softmax with no maximum, a mean over a number that is
+not the count of the items, as with a mask, and a covariance have no written recipe. A kernel that keeps each prefix of the
+reduction: every prefix is a list, so the theorem holds for it, but nothing here says how to store them. The matcher is
+given the two loops, that they take the same trips, and which cell has the first result. It does not see a law of
+`exp`, as in `exp(s) / exp(m)`, or a product taken through a sum, as in `w * a + w * b` or an expanded square. A pattern
+whose hole stands in a product under a sum is refused, since to match one is hard in general.
 
 **In the error of a rewriting.** How the `FP8` instruction adds is not known, so it has no bound. A value that is not
 a number, how a card rounds, and the error of `exp` itself: that error is a hypothesis. The reading of types has one
