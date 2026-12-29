@@ -2005,7 +2005,8 @@ then converted. `Core/RoundingTypes` has the rule in Lean for five operations.
   So is an operation of whole numbers that has no meaning on them, as `exp(i)` or `i / j`, and one with a literal such
   as `0.5`.
 - **A quotient `/` in a value is the float quotient,** also of two whole numbers, and `//` is the whole one. They are
-  two operations. *(decided for the owner, 2026-12-29)*
+  two operations. In a test, an index and a range, `/` of two whole numbers is the whole quotient, and with a float
+  operand the float one. *(decided for the owner, 2026-12-29)*
 - **An operation of whole numbers alone** is computed at their widest type: `i32` and `u16` give `i32`. Where the
   widest type without a sign is as wide as the widest with one, it has no sign: `i32` and `u32` give `u32`. Where the
   line has a whole type that is wider, it is computed at that type, so `i32 s = i + j` of two bytes does not wrap.
