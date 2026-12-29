@@ -47,6 +47,14 @@ example : ¬ (one 9 fun a b => a * b).Asked [] := by
   simp at at0 at1
   omega
 
+/-- **A load that stands still beside one that moves** is by another step: `X[a] * X[0]` is kept out. -/
+example : ¬ (Code.sampled .add (fun _ => 0) (fun _ => 9) (.mul (.load 0 fun | [a] => ![a] | _ => 0) (.load 0 fun _ => 0)) : Code 1 1).Asked [] := by
+  rintro ⟨⟨s, h⟩, -⟩
+  have both := h 0 (by decide)
+  have at0 := congrFun both.1 0
+  have at1 := congrFun both.2 0
+  simp at at0 at1
+  omega
 /-- `X[a + b] * X[2 * a + b]`: two steps along `a`, and one along `b`. -/
 def two : Code 1 0 := .mul (.load 0 fun | [b, a] => ![a + b] | _ => 0) (.load 0 fun | [b, a] => ![2 * a + b] | _ => 0)
 /-- **Loads by different steps** are kept out where the loop is sampled, -/
@@ -60,5 +68,18 @@ example : ¬ (Code.sampled .add (fun _ => 0) (fun _ => 9) (.sampled .add (fun _ 
 /-- **and let in where it runs whole,** though the loop inside is sampled. -/
 example : (Code.whole .add (fun _ => 0) (fun _ => 9) (.sampled .add (fun _ => 0) (fun _ => 9) two) : Code 1 1).Asked [] :=
   fun a _ => ⟨⟨fun _ => ![1], fun b _ => by constructor <;> funext c <;> fin_cases c <;> simp <;> ring⟩, fun _ _ => ⟨trivial, trivial⟩⟩
+
+/-- A trip of an outer loop: over the trips of a loop inside that runs whole, the cells that `X[e * t] * X[a + 1 - e * t]` loads, for each buffer with
+its own `t`. The `e` are 0 or 1, all of them in turn, and the last makes their sum even, or `odd`. One load of each buffer stands still along `a`. -/
+def trip (ts : List ℕ) (odd a : ℕ) : List (List (List ℤ)) :=
+  let few := ts.length - 1
+  ((List.range (2 ^ few)).map fun c =>
+    let e := (List.range few).map fun j => c / 2 ^ j % 2
+    ((e ++ [(e.sum + odd) % 2]).zip ts).map fun (e, t) => let p : ℤ := e * t; let q : ℤ := a + 1 - e * t; [min p q, max p q]).mergeSort
+/-- **No fixed number of trips more is enough** for a load that stands still beside one that moves. With so many buffers two kernels are alike at so
+many trips of 9, the first and the last ones, and at no other. -/
+def alike (ts : List ℕ) : List ℕ := (List.range 9).filter fun a => trip ts 0 a = trip ts 1 a
+#guard [[1, 2, 8, 9], [1, 2, 3, 8, 9], [1, 2, 3, 7, 8, 9], [1, 2, 3, 4, 7, 8, 9]].map alike =
+  [[0, 1, 7, 8], [0, 1, 2, 7, 8], [0, 1, 2, 6, 7, 8], [0, 1, 2, 3, 6, 7, 8]]
 
 end NormalForm.Core.SampledLoops

@@ -393,10 +393,12 @@ def Written.code (K : Written) : String :=
       else if b then [s!"    t <- add(t, {v.1}) over b", s!"  s <- add(s, t) over {a}"] else [s!"  s <- add(s, {v.1}) over {a}"]
   let sub := if K.loops.any (·.body.calls) then ["sub g(i in 0..1000) -> x:", "  x = load X[i]"] else []
   "\n".intercalate (sub ++ (K.loops.zipIdx.flatMap fun (l, k) => loop k l) ++ if K.out.isEmpty then ["O[0] = s", ""] else [""])
+/-- How the file has to be used. Every body in it is small enough to run whole, and then no trip is left out. -/
+def replay : String := "Take each key over the kept trips and cells, as for a kernel too large to run whole. These kernels are small, so a key taken the ordinary way runs every trip and tests nothing of the sample."
 /-- **The file.** A pair is its two bodies. -/
 def file : String :=
   let group (name : String) (l : List Pair) := lines name (l.map fun (why, K, L) => object [("why", str why), ("kernels", array [str K.code, str L.code])])
-  "{\n" ++ ",\n".intercalate [group "two_keys" (apart ++ nested), group "two_keys_or_refused" (saidNo ++ counted), group "one_key" together, group "one_kernel_two_keys" lost] ++ "\n}\n"
+  "{\n" ++ ",\n".intercalate [s!"  \"replay\": {str replay}", group "two_keys" (apart ++ nested), group "two_keys_or_refused" (saidNo ++ counted), group "one_key" together, group "one_kernel_two_keys" lost] ++ "\n}\n"
 #guard !file.contains '?'
 
 end NormalForm.Core.Stretches

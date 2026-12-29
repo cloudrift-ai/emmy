@@ -1,4 +1,5 @@
 {
+  "replay": "Take each key over the kept trips and cells, as for a kernel too large to run whole. These kernels are small, so a key taken the ordinary way runs every trip and tests nothing of the sample.",
   "two_keys": [
     {"why": "a branch in the middle alone", "kernels": ["for a in 0..80:\n  a0 = load X[a]\n  a1 = load Y[a]\n  a2 = load X[a]\n  a3 = select:\n    a1 when a < 72\n    a2 when true\n  a6 = select:\n    a0 when a < 18\n    a3 when true\n  s <- add(s, a6) over a\nO[0] = s\n", "for a in 0..80:\n  a0 = load X[a]\n  s <- add(s, a0) over a\nO[0] = s\n"]},
     {"why": "where two values that do not read the trip change places", "kernels": ["for a in 0..80:\n  a0 = load X[0]\n  a1 = load Y[0]\n  a2 = select:\n    a0 when a < 18\n    a1 when true\n  s <- add(s, a2) over a\nO[0] = s\n", "for a in 0..80:\n  a0 = load X[0]\n  a1 = load Y[0]\n  a2 = select:\n    a0 when a < 20\n    a1 when true\n  s <- add(s, a2) over a\nO[0] = s\n"]},

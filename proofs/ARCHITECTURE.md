@@ -974,8 +974,10 @@ kernels can be paired in another way. With the third part a trip is compared wit
 are enough, to any depth (`one_key_one_value`). If two bodies have one key they compute one value over all trips, up to
 the laws. The conditions (`Code.Asked`, `Code.Moved`), for each sampled loop, on each of its stretches:
 
-- *One step.* From trip to trip every load of a buffer moves by one step, in the loops inside and in every arm that is
-  taken there. Buffers may have different steps, and so may stretches. Each loop is asked by itself.
+- *One step.* From trip to trip every load of a buffer moves by the same step, in the loops inside and in every arm that
+  is taken there. **A load that stands still counts, with the step nought.** So `X[a] * X[0]` is by two steps and is
+  outside, and a buffer whose loads all stand still is inside. Buffers may have different steps, and so may stretches.
+  Each loop is asked by itself.
 - *An index may be a sum of both loops, and no product of them:* with `a * b` the step along `a` depends on `b`.
 - *Nothing else reads the loop.* No test, clamp or quotient changes within the stretch, no count of trips and no test
   of a loop inside reads it, and its trip is no number in a value.
@@ -998,8 +1000,16 @@ none of them. The key of a loop moves as its trips do, so the loop around it is 
 **Loads by different steps.** Refuse a loop inside another one there until the walk decides it. That is a
 **judgement**: the count has no theorem, and was wrong three times. **But first run whole only the loops along which
 the steps differ,** and sample the others. In `A[i, k] * A[j, k]` those are `i` and `j`, and `k` has one step. The
-theorem covers what is left, since it asks nothing along a loop that runs whole. How many kernels that reads is not
-counted.
+theorem covers what is left, since it asks nothing along a loop that runs whole. It helps only where those loops are
+short. In a count of 2026-12-28, 566 stored kernels had only their steps against them, and along the worst nest they
+would run a median of 1,048,576 trips whole. For 131 it was 4,096 or fewer. For the rest it is a refusal or the walk.
+
+**No fixed number of trips more makes up for a load that stands still** beside one that moves. In the pair with two
+loads of each of four buffers, one stands still along the outer loop and one moves, and the two kernels are alike at
+four trips. With five buffers they are alike at five, and so on for six and seven, each time at all the trips that
+would be kept (`alike` in `Core/SampledLoopsExamples`). The inner loop runs whole there. Where nothing is folded
+inside, the count holds: a product of two loads of one buffer asks for three trips, and four are kept (`trips_tell`,
+for loads as they are written).
 
 **A store** is cut in the same way, where each test reads one loop and each loop is one coordinate. The pieces are then
 boxes, and of each the cells at both ends of every coordinate are kept: the first two and the last two (`kept_main`), or more
@@ -1011,9 +1021,10 @@ nothing, as `a < 18 ? X[a] : X[a]`, still cuts and gives a second key. A loop, a
 have one key.
 
 **The pairs are a file,** [`stretches.json`](stretches.json), as bodies of the compiler. Lean writes it, and the build
-fails where the two differ (`Core/OpsFile`). It has 57 pairs, and Lean computes all of them: what a pair is from every trip,
-and its keys by the method. The build also reads each text back, and fails where that is not the kernel Lean computed from
-(`Core/StretchesRead`).
+fails where the two differ (`Core/OpsFile`). **A replay has to take each key over the kept trips and cells,** as the
+head of the file says. Every body in it is small enough to run whole, and a run of every trip tests nothing of the
+sample. It has 57 pairs, and Lean computes all of them: what a pair is from every trip, and its keys by the method. The
+build also reads each text back, and fails where that is not the kernel Lean computed from (`Core/StretchesRead`).
 
 - `two_keys`: 28 pairs of two kernels. The last 13 are matrix products and kernels near to them, with a sampled loop
   inside a sampled loop and every load by one step.

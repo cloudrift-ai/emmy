@@ -332,8 +332,8 @@ def value : {d : ℕ} → Code n d → Trips → Meaning
   | _, .whole op start count x, e | _, .sampled op start count x, e =>
     total op ((Multiset.range (count e)).map fun k : ℕ => x.value ((start e + k) :: e))
 
-/-- **Moved.** From the trips `e` to the trips `f` of the loops around, each load moves by the step `s` has for its buffer, and nothing else
-reads the change: no number, no test and no count of trips. An arm that is not taken is not asked. A loop inside is asked
+/-- **Moved.** From the trips `e` to the trips `f` of the loops around, every load of a buffer moves by the one step that `s` has for the buffer.
+**A load that stands still counts:** its step is nought, so beside one that moves it is not let in. Nothing else reads the change: no number, no test and no count of trips. An arm that is not taken is not asked. A loop inside is asked
 at each trip, by its place from the start, so its range may slide if its loads still move by the step. -/
 def Moved (s : Step n) : {d : ℕ} → Code n d → Trips → Trips → Prop
   | _, .lit _, _, _ => True
