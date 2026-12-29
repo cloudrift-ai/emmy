@@ -1070,6 +1070,28 @@ alone. Of the 105, 20 are of one test (no corpus row is of a kernel the compile 
   fresh kernel are the correspondence of loops again, and go with lowering from the stored body. A sub-agent in a
   worktree is reading all 22 by root cause.
 
+**From the proofs session, on the lookup from the stored body and on `main`:**
+
+- The wrong extent is not on `main` in anything checked: two loops of one name and two extents in the body the
+  lift receives, none in 8,101 kernels of the ten hardware goldens nor in 1,754 of the 24 recipe goldens. The
+  stored rows stand. Not covered: 352 stored kernels that are pieces of a parent's tile and never lifted
+  themselves, and a model with no golden.
+- **No key can say which loop is which: one-to-one is false.** Of 113 of the 146 pairs of other roles it
+  reproduced, 79 have a different number of loops (the stored body sums k and v in one loop, the fresh one in a
+  loop each). So respelling a row is out and the stored body is the way.
+- **A cheap gain first:** rows name a place in the tree of folds (`TILE@map.1/inner`), not a loop. In 22 of the
+  113 pairs every fold is at the same place and a tile takes the same two loops; a row applies there as it stands
+  and the check of roles turns the pair away for nothing.
+- **What decides how much the stored body buys: most of the evidence is cuts.** 82 of the 113 stored kernels have
+  one and 83 of their 93 rows hold no schedule. Of 39 smaller kernels with cuts, none of the stored bodies offers
+  all its own cut names on this branch. So "found by the key" is not yet "its rows apply": 305 of 485 found is not
+  305 with evidence, until the cut's names are matched again (the cut's reading, `normalize/outline.rs`, is where
+  that lives). To be counted before the lookup is built.
+- On `main` normalization refuses a kernel that reads the loop variable as a value (`v = i / 3`, `v = i // 2`):
+  "a fusion subroutine must define its result". This branch takes them (the form case passes).
+- Stretches and turns on the decided key add nothing; digits add 116 matches. The proofs drop their statements
+  about kept trips, stretches and halving; `stretches.json` and its 57 pairs stay.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
