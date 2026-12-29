@@ -325,9 +325,9 @@ def _row_to_kernel(exact: str, loop_ir: str, formed: int, key: str | None, text:
 
 def _matched(op, mine: KernelKey, twin: KernelDef, types: list) -> str:
     """What becomes of the live kernel ``op``, whose key is ``mine``, and the stored ``twin`` of the same key, whose
-    buffers have ``types`` (``role_types``): one of the outcomes :attr:`SearchDB.matched` counts. Buffers of one label are one buffer, so types and shapes are compared
-    by label. The labels stand in the order of the roles, so the buffers fill the same roles where the two rows of
-    labels are one."""
+    buffers have ``types`` (``role_types``): one of the outcomes :attr:`SearchDB.matched` counts. Buffers of one label
+    are one buffer, so types and shapes are compared by label. The labels stand in the order of the roles, so the
+    buffers fill the same roles where the two rows of labels are one."""
     if None in mine.labels or None in twin.key.labels:
         return "a buffer with no label"
     if len(mine.sizes) != len(twin.key.sizes):
