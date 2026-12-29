@@ -146,6 +146,26 @@ struct Put {
 
 /// `value` with `by` for the trip of the loop that took the number `level`.
 fn put(value: &Value, level: u64, by: &Value) -> Value {
+    let key = [at(value).into(), level, at(by).into(), how(), 0, 0];
+    once(key, || put_in(value, level, by))
+}
+
+/// What is under way, which a sum is folded by.
+fn how() -> u64 {
+    u64::from(CHANGING.get()) + 2 * u64::from(SETTLING.get())
+}
+
+/// `work`, done once for `key`: what it works out follows from that and from the rules.
+fn once(key: [u64; 6], work: impl FnOnce() -> Value) -> Value {
+    if let Some(held) = table(|t| t.folds.get(&key).copied()) {
+        return held;
+    }
+    let found = work();
+    table(|t| t.folds.insert(key, found));
+    found
+}
+
+fn put_in(value: &Value, level: u64, by: &Value) -> Value {
     let mut put = Put {
         level,
         by: *by,
@@ -594,6 +614,19 @@ fn counted(body: &Value, level: u64) -> (Value, u64, Count) {
 
 /// The sum of `body` over `count` trips from `from` on. `sure` says that there are no fewer than none.
 pub(super) fn summed(body: &Value, level: u64, from: &Value, count: &Value, sure: bool) -> Value {
+    let ends = [at(from), at(count)].map(u64::from);
+    let key = [
+        at(body).into(),
+        level,
+        ends[0],
+        ends[1],
+        how(),
+        1 + u64::from(sure),
+    ];
+    once(key, || summed_in(body, level, from, count, sure))
+}
+
+fn summed_in(body: &Value, level: u64, from: &Value, count: &Value, sure: bool) -> Value {
     let (lone, parts) = terms(body);
     let mut out = match sure {
         true => by_q(count, &lone),
@@ -724,12 +757,19 @@ fn changed(body: &Value, level: u64, upto: &Value) -> Option<Value> {
             );
         }
         let rank = (straight(&held, loops.len()), hash(&held));
-        if best.is_none_or(|best| rank < best.0) {
+        if best.is_some_and(|(least, of)| rank == least && held.word != of.word) {
+            symbol::doubted();
+        }
+        if best.is_none_or(|(least, _)| rank < least) {
             best = Some((rank, held));
         }
     }
     CHANGING.set(false);
     best.map(|(_, held)| held)
+}
+
+fn one_set(x: &[Value], y: &[Value]) -> bool {
+    x.iter().all(|x| y.iter().any(|y| x.word == y.word))
 }
 
 /// Whether `value` is one sum over `depth` loops of which none moves the end of another.
@@ -966,6 +1006,12 @@ fn changed_most(body: &Value, level: u64, first: &Value, count: &Value) -> Optio
         }
         let mut hashes: Vec<[u64; 2]> = held.iter().map(hash).collect();
         hashes.sort_unstable();
+        if let Some((least, of)) = &best
+            && hashes == *least
+            && !one_set(of, &held)
+        {
+            symbol::doubted();
+        }
         if best.as_ref().is_none_or(|best| hashes < best.0) {
             best = Some((hashes, held));
         }
@@ -1140,6 +1186,12 @@ pub(super) fn carried(starts: &[Value], steps: &[Value], level: u64, count: &Val
             let by = trip(level).minus(&from);
             let found: Vec<Value> = steps.iter().map(|step| put(step, level, &by)).collect();
             let hashes: Vec<[u64; 2]> = found.iter().map(hash).collect();
+            if let Some((least, of, _)) = &best
+                && hashes == *least
+                && !one_set(of, &found)
+            {
+                symbol::doubted();
+            }
             if best.as_ref().is_none_or(|best| hashes < best.0) {
                 best = Some((hashes, found, from));
             }

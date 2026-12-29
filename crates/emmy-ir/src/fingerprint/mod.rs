@@ -692,8 +692,21 @@ impl Symbols<'_> {
         Ok(told)
     }
 
-    /// The least text over the orders of what ties. Two that tie and give one text are one for the other, so one of
-    /// them is enough.
+    /// What an order of the buffers and the sizes says of `colours`: the colour at each place.
+    fn coloured(&self, order: &[Vec<Name>; 2], colours: &Colours) -> Vec<Option<u64>> {
+        let buffers = (order[0].iter()).map(|name| {
+            let at = self.buffers.iter().position(|held| held == name);
+            at.and_then(|at| colours.buffers.get(&(at as u64)).copied())
+        });
+        let sizes = (order[1].iter()).map(|name| {
+            let at = self.places.iter().position(|(held, _)| held == name);
+            at.and_then(|at| colours.sizes.get(&(at as u64)).copied())
+        });
+        buffers.chain(sizes).collect()
+    }
+
+    /// The least text over the orders of what ties. Where two that tie give one text, and its places have the same
+    /// colours in both, one is the other under a renaming, so one of them is enough.
     fn least(&mut self, colours: Colours, first: bool) -> Result<Vec<Symbolic>> {
         let (mut held, doubt) = self.read(&colours)?;
         let whole = |held: &Colours| held.buffers.len() + held.sizes.len();
@@ -727,6 +740,7 @@ impl Symbols<'_> {
         self.ties = self.ties.max(all.len());
         let class = (all[0].0, all[0].1);
         let mut found: Vec<Symbolic> = Vec::new();
+        let mut seen: Vec<(String, Vec<Option<u64>>)> = Vec::new();
         for (_, buffer, label) in all.iter().filter(|one| (one.0, one.1) == class) {
             let mut own = held.clone();
             let of = if *buffer {
@@ -740,11 +754,15 @@ impl Symbols<'_> {
             }
             if !found.is_empty() {
                 let one = self.least(own.clone(), true)?;
-                if found.iter().any(|held| held.text == one[0].text) {
+                let coloured = self.coloured(&one[0].order, &own);
+                if (seen.iter()).any(|(text, of)| *text == one[0].text && *of == coloured) {
                     continue;
                 }
             }
-            found.extend(self.least(own, false)?);
+            for told in self.least(own.clone(), false)? {
+                seen.push((told.text.clone(), self.coloured(&told.order, &own)));
+                found.push(told);
+            }
         }
         Ok(found)
     }

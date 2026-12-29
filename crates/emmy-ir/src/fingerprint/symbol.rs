@@ -59,6 +59,7 @@ pub(super) struct Table {
     /// What [`super::fold`] worked out of sums: a nest at one trip of one of its loops, and a sum with all taken in.
     pub slices: HashMap<(u32, usize, i64), Value>,
     pub settled: HashMap<u32, Value>,
+    pub folds: HashMap<[u64; 6], Value>,
     /// The number of the loop whose trip a fold binds.
     pub binds: HashMap<u32, u64>,
     /// The counts of trips that are known to be no fewer than none.
@@ -1106,6 +1107,27 @@ mod tests {
         };
         assert_eq!(sized("N", "M"), sized("M", "N"));
         assert_ne!(sized("N", "M"), sized("N", "N"));
+    }
+
+    /// Two buffers that trade places only with their loop turned: one text under one order of them does not make the one
+    /// the other, so both are tried.
+    #[test]
+    fn a_symmetry_is_taken_where_it_maps_the_two() {
+        let of = |[a, b, c, d]: [&str; 4], turn| {
+            let body = format!(
+                "for i in 0..100:\n  for k in 0..N:\n    for j in 0..N:\n      a = load {a}[k]\n      b = load {b}[j]\n      c = load {c}[99 - k]\n      d = load {d}[j]\n      p = a - b\n      q = p + c\n      r = q * d\n      y = r * r\n      s <- add(s, y) over j\n    t <- add(t, s) over k\n  O[i] = t\n"
+            );
+            keyed(&body, true, turn)
+        };
+        let base = of(["C", "B", "A", "D"], 0);
+        for names in [
+            ["C", "A", "B", "D"],
+            ["B", "A", "C", "D"],
+            ["B", "A", "D", "C"],
+            ["C", "A", "D", "B"],
+        ] {
+            assert_eq!(base, of(names, 5));
+        }
     }
 
     /// One fold in the ways that a loop can be written, for a sum and for a maximum.
