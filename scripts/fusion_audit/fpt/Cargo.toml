@@ -1,0 +1,10 @@
+[package]
+name = "fpt"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+emmy-ir = { path = "../key/crates/emmy-ir" }
+serde_json = "1"
+[profile.release]
+debug = 1
+[workspace]
