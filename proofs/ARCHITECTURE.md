@@ -1873,6 +1873,9 @@ then converted. `Core/RoundingTypes` has the rule in Lean for five operations.
 - **A float with a whole number** is an operation of floats, and one of an `f16` with an `i32` is computed at `f32`.
   So is an operation of whole numbers that has no meaning on them, as `exp(i)` or `i / j`, and one with a literal such
   as `0.5`.
+- **A quotient `/` in a value is the float quotient,** also of two whole numbers, and `//` is the whole one. They are
+  two operations. In a test, an index and a range, `/` of two whole numbers is the whole quotient, and with a float
+  operand the float one. *(decided for the owner, 2026-12-29)*
 - **An operation of whole numbers alone** is computed at their widest type: `i32` and `u16` give `i32`. Where the
   widest type without a sign is as wide as the widest with one, it has no sign: `i32` and `u32` give `u32`. Where the
   line has a whole type that is wider, it is computed at that type, so `i32 s = i + j` of two bytes does not wrap.
@@ -2258,7 +2261,7 @@ the grammar of the compiler.
 | [`choices.json`](choices.json) | Pairs with a choice on a loaded value. A kernel is the list of what its cells store, with the type of each load | `two_kernels`: two keys, whatever the names are. Write the maximum of a drawn number as a loop too. `one_key`: one key, with no step ahead. `one_when_written`: one key, after the step that writes choices. `one_and_told_apart`: one kernel that the second hash splits; one key there is no fault |
 | [`stretches.json`](stretches.json) | 57 pairs that try a key which runs only some trips of a loop, or none | **As for a kernel too large to run whole:** with every trip free. A run of every trip does not test that. The program has to fold each summand by itself first. `two_keys` (28). `two_keys_or_refused` (18): a key may refuse one of the two. `one_key` (3): the last two ask for one fold for each summand. `one_kernel_two_keys` (8): one kernel, and a key may give two. That is a lost match and never a wrong one |
 | [`sizes.json`](sizes.json) | The 16 runs, with numbers for six sizes each | A test, and no part of a key: two kernels with one key have to agree in all 16 runs |
-| [`one_or_two.loop`](one_or_two.loop) | 56 pairs: those of "The method, for a program", "With types" and "Ruled out", and four for "A loop with its trip kept free", the last two of them for the labels of buffers | `# same`: one key. `# apart`: two keys or a refusal, also where no run of the list of sizes tells the two apart. `# same or two keys` (4): one kernel, and a key may give two or refuse it. Three spell a quotient or a clamp of sizes in two ways, and one loads a cell ahead of its store |
+| [`one_or_two.loop`](one_or_two.loop) | 57 pairs: those of "The method, for a program", "With types" and "Ruled out", and four for "A loop with its trip kept free", the last two of them for the labels of buffers | `# same`: one key. `# apart`: two keys or a refusal, also where no run of the list of sizes tells the two apart. `# same or two keys` (4): one kernel, and a key may give two or refuse it. Three spell a quotient or a clamp of sizes in two ways, and one loads a cell ahead of its store |
 | [`rewritings.json`](rewritings.json) | What each rewriting costs as floats | See "The columns of the table of rewritings" |
 | [`kernels.json`](kernels.json) | 60 pairs of kernels, and for one kernel all right matchings of the buffers | Take the key of each kernel, with no name of a buffer in it, and with every trip free too. `two_keys` (38): one key is a fault, and a refusal is none. `one_key` (16): one key is asked. `one_kernel_two_keys` (6): one kernel, and a key may give two or refuse it, which is a lost match. One key has to give one of the matchings in the file |
 | [`values.json`](values.json) | 42 pairs of functions with their operands, some under a sum or a maximum over a loop | Take the key of each value, with every buffer and the free coordinates `i` and `j` under their own names. `two_keys` (22): one key is a fault. `one_key` (18): one key is asked. `one_value_two_keys` (2): either |
@@ -2283,7 +2286,7 @@ the grammar of the compiler.
 - *`values.json`.* Lean puts the operands in, writes every trip out and compares the spellings at all 16 trips of `i`
   and `j` (`Core/ValuesJson`). The key with every trip free is taken beside that, and joins no two values. The terms
   have one type, and no range, no recipe and no observer.
-- *`one_or_two.loop`.* Each pair says who answers it. Lean computes 40 from the kernels that are printed, and 7 for a
+- *`one_or_two.loop`.* Each pair says who answers it. Lean computes 40 from the kernels that are printed, and 8 for a
   model that stands beside the text. It proves 6. For 3 it has `kept_apart`, on a pair of the same shape. It runs every
   trip, so a program that gives all the right answers can still join two kernels by the trips it leaves out. 22 pairs
   try named sizes. Of the 18 that are two kernels the runs of the list tell 6, and a key with the sizes free tells all

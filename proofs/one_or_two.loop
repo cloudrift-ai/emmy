@@ -570,6 +570,16 @@ f32 x = load X[0]
 f32 v0 = x + 1.00000011920928955078125
 O[0] = v0
 
+# A quotient in a value that is cut to a whole number. Computed in Lean, for a model that stands beside this text.
+# kernel
+for i in 0..8:
+  f32 v = i / 3
+  O[i] = v
+# apart
+for i in 0..8:
+  f32 v = i // 3
+  O[i] = v
+
 # Only the cells on a cycle read in the written order. A cell is loaded ahead of its store, so it may be refused. Computed in Lean.
 # kernel
 f32 v0 = load A[0]

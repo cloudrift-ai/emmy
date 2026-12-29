@@ -325,7 +325,11 @@ def types : List Pair := [
     holds := nearest 8 (nearest 11 4113) ≠ nearest 8 4113 },
   proved "Literals that are rounded" .f32 1 (.add (.add (input .f32 0) (num (1 + 1 / 2 ^ 24 : ℚ))) (num (1 / 2 ^ 24 : ℚ)))
     (.add (input .f32 0) (num (1 + 1 / 2 ^ 23 : ℚ)))
-    (literals _ (by norm_num))]
+    (literals _ (by norm_num)),
+  { why := "A quotient in a value that is cut to a whole number", one := false, how := .modelled
+    left := ["for i in 0..8:", "  f32 v = i / 3", "  O[i] = v"], right := ["for i in 0..8:", "  f32 v = i // 3", "  O[i] = v"]
+    holds := let i := Index.axis 0; let key (x : FreeTrips.Body Index) := FreeTrips.Put.hash (↑) ⟨[(0, 8)], 1, [i], x⟩
+      key (.div (.number i) (.lit 3)) ≠ key (.number (.div i 3)) ∧ (List.range 8).any fun n => (n / 3 : ℚ) ≠ (n / 3 : ℕ) }]
 
 end Types
 
@@ -385,7 +389,7 @@ def pairs : List Pair := sizes ++ listed ++ tests ++ types ++ ruledOut ++ freeTr
 -- Every answer that Lean can give is the one that is stated, and every kernel has a text.
 #guard pairs.all fun p => p.holds ∧ (p.left ++ p.right).all fun l => !(l.replace " ? " "").contains '?'
 -- How many answers have which ground.
-#guard [How.computed, .modelled, .proved, .shape].map (fun h => (pairs.filter (·.how = h)).length) = [40, 7, 6, 3]
+#guard [How.computed, .modelled, .proved, .shape].map (fun h => (pairs.filter (·.how = h)).length) = [40, 8, 6, 3]
 
 def How.text : How → String
   | .computed => "Computed in Lean." | .modelled => "Computed in Lean, for a model that stands beside this text."
