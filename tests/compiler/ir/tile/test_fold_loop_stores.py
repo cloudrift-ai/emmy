@@ -1,8 +1,8 @@
 """A store of a fold's loop that reads no running state is a map beside the fold.
 
-The exact identity does not say whether a fold and a store share a loop, so the two spellings of one computation have
-one identity, and a measured row of one is evidence for the other. Each case here is the one-loop spelling. The lift
-reads it as the two-loop spelling: the same schedules are offered from either, and a schedule builds the same kernel.
+A kernel's key does not say whether a fold and a store share a loop, so the two spellings of one computation have one
+key, and a lookup of one finds the other. Each case here is the one-loop spelling. The lift reads it as the two-loop
+spelling: the same schedules are offered from either, and a schedule builds the same kernel.
 Every schedule offered goes through the binder, the materializer and, where it is installed, ptxas."""
 
 from __future__ import annotations
@@ -22,13 +22,13 @@ from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.pure.fold import Fold
-from emmy.compiler.ir.stmt import expand_calls, parse_body, written_out
+from emmy.compiler.ir.stmt import Body, Loop, expand_calls, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.passes.tile._free_axes import stores_beside_folds
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op, running_sums
 from emmy.compiler.pipeline.passes.tile._row import launched
-from tests.compiler.helpers import built_row, host_kernel, offered_rows, one_kernel, recurrent, requires_cuda
+from tests.compiler.helpers import built_row, host_kernel, key, offered_rows, one_kernel, recurrent, requires_cuda, told
 
 CTX = Context.from_target((12, 0), gpu_name="NVIDIA GeForce RTX 5090")
 
@@ -427,9 +427,6 @@ CASES = {
 }
 
 
-# The two spellings of this one differ in more than where the store stands, a nest order the normal form settles: which
-# folds share a loop (the store of ``scaled-row`` shares one with the second fold alone).
-_OTHER_NESTS = ("scaled-row",)
 # These offer hundreds of schedules: a few of them always, all of them in eight shares (minutes each) with ``-m sweep``.
 _LARGE = ("contraction", "gdn-recurrence-join/a-load", "gdn-recurrence-join", "gdn-recurrence-join-shared-key", "gdn-recurrence-state-kv")
 _WALKS = [
@@ -439,14 +436,21 @@ _WALKS = [
 ]
 
 
-def _spellings(name: str) -> tuple[Graph, Graph]:
-    """Programs of the case's kernel lifted from its one-loop spelling and from its two-loop one: the normal form as
-    a reader of its statements takes it, written out with its loop in its digits."""
-    text, inputs, outputs, scan = CASES[name]
+def _bodies(name: str) -> tuple[Body, Body]:
+    """The case's kernel with one loop, and with each store that reads no running state in a loop of its own. The second
+    is written out as the lift takes a kernel, under other names."""
+    text, _, _, scan = CASES[name]
     one = expand_calls(parse_body(text))
-    two = LoopOp(body=one).written_out().body
-    assert one.identity() == two.identity(), "two spellings of one computation"
-    assert scan or name in _OTHER_NESTS or len(two.loops) > len(one.loops), "the normal form keeps the store in a loop apart"
+    two = LoopOp(body=stores_beside_folds(one)).written_out().body
+    assert told(one) == told(two), "two spellings of one computation"
+    assert scan or len(list(two.iter_of_type(Loop))) > len(list(one.iter_of_type(Loop))), "the store stands in a loop apart"
+    return one, two
+
+
+def _spellings(name: str) -> tuple[Graph, Graph]:
+    """Programs of the case's kernel lifted from its one-loop spelling and from its two-loop one."""
+    _, inputs, outputs, _ = CASES[name]
+    one, two = _bodies(name)
     return one_kernel(one, inputs, outputs), one_kernel(two, inputs, outputs)
 
 
@@ -474,6 +478,13 @@ def _instructions(kernel: CudaOp) -> Counter:
 
 
 @pytest.mark.parametrize("name", list(CASES))
+def test_both_spellings_have_one_key(name: str) -> None:
+    """A stored kernel is found by its key, so a measured row of one spelling is evidence for the other."""
+    one, two = _bodies(name)
+    assert key(one) == key(two)
+
+
+@pytest.mark.parametrize("name", list(CASES))
 def test_a_store_that_reads_no_state_stands_beside_its_fold(name: str) -> None:
     """A fold's observer is a scan's stores alone, and the term lowers back to the computation it was lifted from."""
     text, _, _, scan = CASES[name]
@@ -483,13 +494,10 @@ def test_a_store_that_reads_no_state_stands_beside_its_fold(name: str) -> None:
     for fold in observed:
         read = {dep for stmt in fold.observe.body for dep in stmt.deps()}
         assert read & set(fold.combine.results), "an observer reads the state"
-    assert written_out(_tile(one).loop_body).identity() == written_out(expand_calls(parse_body(text))).identity()
+    assert told(_tile(one).loop_body) == told(parse_body(text))
 
 
-_DIFFER = pytest.mark.xfail(strict=True, reason="the two spellings also differ in how the normal form nests their loops")
-
-
-@pytest.mark.parametrize("name", [pytest.param(name, marks=_DIFFER) if name in _OTHER_NESTS else name for name in CASES])
+@pytest.mark.parametrize("name", list(CASES))
 def test_both_spellings_are_offered_the_same_schedules(name: str) -> None:
     one, two = (offered_rows(graph, CTX) for graph in _spellings(name))
     assert {frozenset(row.items()) for row in one} == {frozenset(row.items()) for row in two}
@@ -501,11 +509,7 @@ def test_every_offered_schedule_builds_the_same_kernel_from_either_spelling(name
     one, two = _spellings(name)
     for row in offered_rows(one, CTX)[some]:
         _, kernel = built_row(one, row, CTX)
-        if name not in _OTHER_NESTS:
-            assert _instructions(kernel) == _instructions(built_row(two, row, CTX)[1]), row
-    if name in _OTHER_NESTS:
-        for row in offered_rows(two, CTX)[some]:
-            built_row(two, row, CTX)
+        assert _instructions(kernel) == _instructions(built_row(two, row, CTX)[1]), row
 
 
 @requires_cuda
@@ -536,8 +540,8 @@ _APART_AT_A_BARRIER = ("plain-k4096",)
 
 @pytest.mark.parametrize("name", [name for name in CASES if name not in (*_LARGE, *_APART_AT_A_BARRIER)])
 def test_the_default_kernel_walks_the_row_once_from_either_spelling(name: str) -> None:
-    """The two-loop spelling leaves the store in a loop of its own. Where the schedule gives both loops to one thread,
-    Kernel IR walks them as one loop, so the default pick loads each cell once, as the one-loop spelling does."""
+    """The lift leaves the store in a loop of its own. Where the schedule gives both loops to one thread, the default
+    pick still loads each cell once, as the one-loop spelling does."""
     from emmy.compiler.ir.kernel import KernelOp
     from emmy.compiler.ir.stmt import Load
     from emmy.compiler.pipeline import TILE_LOWERING

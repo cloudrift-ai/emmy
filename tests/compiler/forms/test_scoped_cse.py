@@ -1,8 +1,9 @@
-"""Every corpus kernel reuses pure values already available in its lexical scope."""
+"""Every corpus kernel, optimized as Kernel IR is, reuses pure values already available in its lexical scope. Loop IR
+names no repeated value: a value is computed once from the optimizing steps on."""
 
 import pytest
 
-from emmy.compiler.ir.stmt import Assign, Body, Cond, Load, free_names, normalize_body, normalize_lambda_body, parse_body
+from emmy.compiler.ir.stmt import Assign, Body, Cond, Load, free_names, normalize_body, normalize_lambda_body, optimize_body, parse_body
 from tests.compiler.helpers import afresh
 from tests.compiler.realization.helpers import CASES_DIR, case_files, load_case
 
@@ -54,8 +55,10 @@ def test_corpus_kernels_have_no_available_duplicates(path):
     assert kernels, "the corpus case must exercise at least one kernel"
     for kernel in kernels:
         normalized = normalize_body(Body.from_wire(kernel["attrs"]["body"]))
-        _assert_scoped_cse(normalized)
         assert afresh(str(normalized)) == normalized
+        optimized = optimize_body(normalized)
+        _assert_scoped_cse(optimized)
+        assert optimize_body(optimized) == optimized
 
 
 @pytest.mark.parametrize("nested", [False, True])

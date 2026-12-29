@@ -15,8 +15,8 @@ and kernel fusion (the `loop/fusion` pass). It holds six sets of case files and 
 
 None reads a golden or needs a GPU, and each set runs in seconds. The last three are replayed by
 `crates/emmy-ir/tests/cases.rs` (`cargo test -p emmy-ir --test cases`), which needs no Python. Most of this file is
-about `cases/`; the other sets have a section each below. One more test holds no case: it asks that kernels which compute
-the same thing have one form ("One table, one form").
+about `cases/`; the other sets have a section each below. One more test holds no case: it asks that kernels are told to
+be one where they compute the same thing, and only there ("One table, one computation").
 
 ## The forms
 
@@ -135,18 +135,22 @@ A row that simplifies an expression is also run: the expression and what it beca
 names they read, and an `exact` range is held to the values the expression takes. So such a row is held to its text and
 to its values.
 
-## One table, one form
+## One table, one computation
 
 The sets above hold forms somebody decided. `test_one_table_one_form.py` asks for no decision: kernels that compute the
-same thing must have the same normal form, whatever it is. What a kernel computes is its **table**: for each output
+same thing are one computation, however each is written. What a kernel computes is its **table**: for each output
 cell, one expression of the input cells. For kernels of a small opset, the statements of one layer of a dense
 transformer, it holds three checks:
 
 | Check | Statement |
 |---|---|
 | right answer | the normal form has the table of the kernel |
-| one form | two kernels with one table have one normal form |
 | final | the normal form of the normal form is itself |
+| one computation | two kernels have one number exactly where they have one table |
+
+The number is the kernel's fingerprint, run over every cell with each buffer told by its name (`told` in
+`tests/compiler/helpers.py`). Two kernels of one table may be written in two ways. The small kernels of one table are
+also held to one key, by which a stored kernel is looked up.
 
 Its pieces:
 
@@ -156,21 +160,17 @@ Its pieces:
 - `respell/` holds the **respellers**. Each writes a kernel in another way that keeps its table: it runs a loop
   backwards, or names a part of a value. A seed number picks the place.
 - `enumerate.py` lists every kernel of the opset up to a size. The test groups them by table.
-- `gaps.py` explains a failure. It names what makes two forms of one table differ, or a form have another table, and
-  finds the smallest kernel that fails in the same way.
+- `gaps.py` explains a failure. It names what gives a form another table, and finds the smallest kernel that fails in
+  the same way.
 
-A chain of respellers goes from a seed step by step, and each step is held to the form of the step ahead of it. So a
+A chain of respellers goes from a seed step by step, and each step is held to the number of the step ahead of it. So a
 failure names one respeller. It prints the two kernels, the table, the two forms and the chain.
 
-The claim does not hold yet. Where it fails is a finding, not an expected failure, so nothing here carries a mark:
+No number is taken of a spelled infinity. The respeller that writes one is named in `NOT_TOLD`: the suite's chains leave
+it out, and a node of its own holds it, which fails until a number is taken. Never add a name to make a red node green.
 
-- A respeller that meets a gap is named in `MEETS_A_GAP`, and the suite's chains leave it out. **A change that closes a
-  gap takes its respellers off that set.** Never add one to make a red node green.
-- The suite reads the enumeration up to size 5, and fails on a second form that no known gap explains, on a form that is
-  not final, and on another table that nothing known explains. A gap that is closed is taken out of `GAPS`.
-
-`test_wide` runs every respeller and larger sizes, over many processes. It prints each gap with how often it was met,
-through which respellers, on which seeds, and its smallest examples, and it fails on a cause that is not known yet. It
+`test_wide` runs every respeller and larger sizes, over many processes. It prints each failure with how often it was
+met, through which respellers, on which seeds, and its smallest examples, and it fails on a cause that is not known. It
 is skipped unless `FORMS_WIDE` is set, and it belongs on a machine with many cores, never in the edit loop:
 
 ```bash
@@ -185,7 +185,7 @@ reads `size` instead. A worker of the chains takes up to 0.5 GB.
 Four tests here are code, since each needs more than a body and a form: `test_normal_form_is_final.py` (the gates:
 every kernel the repository goldens' programs lower to has one final form), `test_typed_forms.py` (a kernel written
 out computes at the types the compiler stamps), `test_order.py` (the order does not follow the process's hash seed)
-and `test_scoped_cse.py` (no corpus kernel computes a value twice in one scope).
+and `test_scoped_cse.py` (no corpus kernel, optimized, computes a value twice in one scope).
 
 `crates/emmy-ir/tests/cases.rs` also reads the form of every case and holds its indices to one shape: a store writes at a
 sum, a load reads at a sum or at one choice between two, and the test lists the exceptions.
