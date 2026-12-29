@@ -7,7 +7,7 @@ import NormalForm.Core.KeyDecides
 /-!
 # A loop read once, with its trip kept free
 
-A key of a kernel can read each loop once, with a free name for the trip in place of a few trips. An index is then a formula of such names,
+A key of a kernel can read each loop once, with a free name for the trip. An index is then a formula of such names,
 and a fold is one leaf. A program takes a random number for each name, so a formula is one number.
 The names are numbers here too.
 
