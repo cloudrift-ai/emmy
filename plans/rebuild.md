@@ -1125,6 +1125,18 @@ one fold with two states for a tile of two products of one operand. Built as the
 own conditions (two fold loops of one extent, neither stores, what the second reads between them moved ahead), in
 the lift and not in the normal form. Not built.
 
+**On `0e1d52a20` (the lift's grid mended, the quotient in a test), on the VM:** the whole suite (s68) has 840
+distinct red tests, none newly red, two newly green. The lookup on 485 fresh kernels: its own row 125 (121), taken
+by the key 43 (42), a stored kernel of its key in other roles 141 (146), no stored kernel of its key 171 (174), no
+key 5 (2).
+
+**A fault of the lift's grid mend, found by the key: one kernel reads a name out of its scope.** Program 155 (a
+GDN layer, 52,460 lines) had a key before the mend and is refused with it: "a name with no value". In its lifted
+body a statement inside one loop reads a value that is bound inside the sibling loop after it. So the join of the
+nests wrote a wrong body for that kernel. Back with the sub-agent that made the mend: the cause, a small red test
+(every name a statement of a lifted body reads is bound in scope ahead of it), then the mend or a narrower one.
+Until it is in, a lifted kernel with two outputs is not to be trusted on this branch.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
