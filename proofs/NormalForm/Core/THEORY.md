@@ -61,6 +61,10 @@ them has to be taken.
 | Put operands or statements in another order | operands: always. Statements: every load stays behind its store | `one_hash`, `any_order` |
 | Let nests share a loop | every load stays behind its store | `legal_exactly` |
 
+Beside these steps, two loops can be one pass where a recipe says so: a softmax with attention, and a variance
+(`one_pass` in `Core/Twist`). A recipe matches where the pass of the summand is that of its pattern, and it is a
+rewriting with a cost in rounding and no law, so it never makes two kernels one.
+
 ## 4. Where the rest is
 
 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) has all else, under these headings:

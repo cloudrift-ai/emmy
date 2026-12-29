@@ -69,6 +69,9 @@ import NormalForm.Core.TestSets
 import NormalForm.Core.Text
 import NormalForm.Core.Ties
 import NormalForm.Core.Twist
+import NormalForm.Core.TwistMatch
+import NormalForm.Core.TwistMatchExamples
+import NormalForm.Core.TwistRecipes
 import NormalForm.Core.Walk
 import NormalForm.Core.WalkChoices
 import NormalForm.Core.WalkChoicesExamples
@@ -76,6 +79,7 @@ import NormalForm.Core.WalkExamples
 import NormalForm.Core.WalkJoin
 import NormalForm.Core.WalkJoinExamples
 import NormalForm.Core.WalkJson
+import NormalForm.Core.WalkTermsJson
 import NormalForm.Core.Writing
 import NormalForm.Difference
 import NormalForm.Examples.Attention
