@@ -5,6 +5,8 @@ import NormalForm.Core.ChoicesJson
 import NormalForm.Core.Clamp
 import NormalForm.Core.Corners
 import NormalForm.Core.DataFiles
+import NormalForm.Core.FreeTrips
+import NormalForm.Core.FreeTripsExamples
 import NormalForm.Core.Halving
 import NormalForm.Core.Hash
 import NormalForm.Core.HashCorners
