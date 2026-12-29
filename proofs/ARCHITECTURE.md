@@ -1002,7 +1002,9 @@ none of them. The key of a loop moves as its trips do, so the loop around it is 
 the steps differ,** and sample the others. In `A[i, k] * A[j, k]` those are `i` and `j`, and `k` has one step. The
 theorem covers what is left, since it asks nothing along a loop that runs whole. It helps only where those loops are
 short. In a count of 2026-12-28, 566 stored kernels had only their steps against them, and along the worst nest they
-would run a median of 1,048,576 trips whole. For 131 it was 4,096 or fewer. For the rest it is a refusal or the walk.
+would run a median of 1,048,576 trips whole. For 131 it was 4,096 or fewer. For the rest it is a refusal or the walk. A
+proof for loops with nothing inside would not change that: 505 of the 566 fail along a loop that has a loop inside it,
+and of the other 61 one alone is sums of products.
 
 **No fixed number of trips more makes up for a load that stands still** beside one that moves. In the pair with two
 loads of each of four buffers, one stands still along the outer loop and one moves, and the two kernels are alike at
