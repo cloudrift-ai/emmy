@@ -13,7 +13,6 @@ where each reads the result of the one before. The roll reads the body as it is 
 namespace NormalForm.Core.Roll
 open Hash Walk
 open NormalForm.Statement (term)
-open private map_map from NormalForm.Core.HashLimits
 
 attribute [-instance] List.LE' List.instLinearOrder
 

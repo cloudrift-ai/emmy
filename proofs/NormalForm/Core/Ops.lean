@@ -1,3 +1,4 @@
+import NormalForm.Core.Leaves
 import NormalForm.Terms
 
 /-!
@@ -13,6 +14,7 @@ apart, and two operands under one mark are a pair with no order.
 -/
 namespace NormalForm.Core.Ops
 open Statement
+open Hash (fill)
 
 /-! ### The table -/
 
@@ -186,18 +188,6 @@ inductive Extended
   | two (o : Op) (x y : Extended)
   | three (o : Op) (x y z : Extended)
   deriving DecidableEq, Repr
-
-/-- An expression with its leaves filled in: for a reading, its operands. -/
-def fill {α : Type} (f : α → Term) : Expr α → Term
-  | .lit q => .lit q
-  | .leaf i => f i
-  | .add a b => .add (fill f a) (fill f b)
-  | .sub a b => .sub (fill f a) (fill f b)
-  | .neg a => .neg (fill f a)
-  | .mul a b => .mul (fill f a) (fill f b)
-  | .max a b => .max (fill f a) (fill f b)
-  | .div a b => .div (fill f a) (fill f b)
-  | .call g a => .call g (fill f a)
 
 /-- The operands of an operation, and then the literal it holds. -/
 def operands {α : Type} (a b c d : α) : ℕ → α
