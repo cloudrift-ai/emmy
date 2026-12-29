@@ -819,6 +819,35 @@ counts the cells stored, then every loop of a kernel a name of its own before th
   forwards, as one loop, adjacent pieces joined, stores of adjacent boxes joined), which recovers 1,349 of 1,444
   pairs, and numbering a loop for each fold by what that fold reads.
 
+**The miscompile is mended** (a sub-agent in a worktree; `ca619ed73`, merged). Reproduced on `(x * silu(h), y *
+silu(h))` with `h` 8 by 1, `x` 8 by 40, `y` 8 by 12: the lifted kernel's table held `a1 12` for both nests and its
+body stored 96 of the 320 cells of the wide output; with the 12 first the narrow output was stored past its end.
+It also gave wrong values: two sums over 40 and 12 both came out over 12.
+
+- The mend: `loops_apart` in `ir/loop/assembly.py` gives a loop a new name where a loop around it has its name,
+  where a loop of another extent ahead of it has its name, and where it folds nothing and a loop beside it has
+  its name. It runs where the lift peels the outer loops. In the lift and not in fusion's join, because steps
+  after fusion bring a clash back, stored kernels go straight to the lift, and the exact identity of a Loop IR
+  body does move with which loops share a name (at the lift none of 482 fresh identities moved by the rename
+  alone).
+- The host runner had the same fault with symbolic sizes (two loops `a in 0..n` and `a in 0..m` both run at
+  `n`); mended with the same function.
+- On 482 fresh kernels of 424 programs of the golden: kernels that store some buffer at other trips than fusion
+  wrote, 110 before and 2 after (programs 434 and 436, an extra state buffer of their own; every output right);
+  refused by the key for "loops that are no digits", 40 before and none after; kernels whose key is the key of
+  fusion's own text, 320 before and 406 after.
+- A new test file, 16 tests: ten programs each run by the lifted kernel's own body from outputs of NaN, the cells
+  a card's Kernel IR stores, three hand-written kernels, the symbolic case. 12 fail on the tree before. In nine
+  groups of test files the red ids are the same before and after. Nothing ran on a card.
+- **Stored evidence:** 109 of the 482 fresh lifted kernels change identity, and none of them stored the right
+  trips before. Of the 1,642 stored kernels of the RTX 5090 golden, 5 lift to another identity (1621, 1623, 1625,
+  1639, 1641): a loop over 5120 or 2048 was lowered over 128, or the other way. **The rows measured for those
+  five are of a wrong kernel and are to be measured again.** The other cards' goldens were not checked.
+- Two other faults it found, not mended: two nests that define a value under one name are lifted wrongly (`x =
+  load X; O = x` beside `x = load Y; P = x` writes `Y` into `O`; only hand-written kernels, none of the fresh or
+  stored ones); stored kernels 1597 and 1600 change identity from run to run, on the tree before too, so their
+  rows can miss at random.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
