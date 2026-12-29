@@ -423,6 +423,23 @@ word in this window ("remove the walk"). The design, from the proofs session, wi
 
 Order: the new key first (the sub-agent has it), then the walk out and the lookup by key, in the same files.
 
+**Rulings of the proofs session for the key, now that nothing stands behind it** (its own, under the owner's leave):
+
+- In the label search's second run every buffer gets a label of its own. Without it
+  `(P[0] - Q[0]) * (P[0] - Q[0]) * (B[0] * C[1])` and the same with `B[0] * B[1]` get one key.
+- A test or a clamp is settled only where every size settles it: on a trip (`a < 13000000 ? X[a] : Y[a]` over
+  `0..N` against `X[a]`; the table's largest size is 12,472,320) and on a named size (the 12 pairs of
+  `one_or_two.loop` marked `apart or one key` must now have two keys or a refusal). A row of the table may compute
+  a size's value; it may not settle such a test. The cost is lost matches between two spellings of one test on
+  sizes, never a join.
+- A stored cell loaded ahead of its store is refused, as the owner's requirement on a body says.
+- The pair files are renamed on `main` (#1876): `walk.json` to `kernels.json` (`one_key` 18,
+  `one_kernel_two_keys` 5, `two_keys` 37), `walk_terms.json` to `values.json` (`one_key` 18, `one_value_two_keys`
+  2, `two_keys` 22). One key on `two_keys` is a fault and a refusal is fine; on `one_key` two keys or a refusal is
+  a fault; in `kernels.json` the labels must give a listed matching.
+
+All four are with the sub-agent that finishes the key, each as a red test first.
+
 **For the lambdas, when the key decides there** (the analysis session; `plans/lambdas-by-the-key.md` on
 `claude/ir-against-theory-e67024`, "The two placements are confirmed"; `find_key`, #1873): a recipe's pattern is
 matched by taking out of the summand the ONE factor whose key is the key of the recipe's weight, the score and the
