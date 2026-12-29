@@ -1343,6 +1343,51 @@ crate half; nothing calls it yet; the crate: 245 pass, the six old red).
 The second half is with the same worker: `lift_kernel` takes the reading in place of the join of nests, with the
 corpus cases, the counts of identities and keys that move, and the kernels with a grid.
 
+**The symbolic key decides** (merged as `abaa92208`; a sub-agent, eight commits; checked here: the crate 267
+pass, the six old red; the replay of the proofs 6 of 6; clippy and fmt clean; pushed).
+
+- Ported: values, folds and labels (`fingerprint/symbol.rs`, `fold.rs`, `order.rs`), on this branch's reader. Each
+  loop has a symbol of its own while it is read and gets its number when its fold is built (room for 56 open
+  loops). Three rules on a fold's loop: shifted, turned, cut, for sums and for maxima; a carried state is only
+  shifted and cut. Labelling refuses after 1,500 readings ("too many buffers that nothing tells apart"; sixteen
+  equal buffers pass, no stored kernel takes more than 26). Coefficients are two machine words or a long number
+  (`ratio.rs`; new crates `num-bigint`, `num-integer`, `num-rational`).
+- Dropped from the prototype: its probes, switches and measuring code, the rules for digits and for written-out
+  trips, the joining of cut stores, "two loops changed over". Kept for the run over every cell: the numbers modulo
+  the prime and their labelling. The refusal of whole numbers past 9e15 stays (bounds of trips are `i64`).
+- **Wrong joins of the numeric key that the handoff pairs showed, mended:** a fold that starts from its first
+  update, a fold that starts again in every trip, a loop within that goes on with the fold; the first was in the
+  run over every cell too. Faults of the reader, not of the numbers; no stored kernel had one.
+- The pairs of the proofs: no pair of two kernels has one key, every line as before, but "one kernel a key may
+  tell apart" of the stretches goes from 1 of 8 to **6 of 8 one key** (a loop turned; two buffers, one of them
+  turned; a matrix product with the loop inside turned, and with the outer loop turned; a load at the sum of both
+  loops with the loop inside turned). The 44 handoff pairs are crate tests.
+- The search (a fifth family: folds that two loops update; a check that a key follows no name): 30,000 draws, 6
+  seeds, no wrong join. With 13 mends taken out in turn, 11 are found again; "an unknown end settles a test" has
+  nothing that catches it.
+- Stored kernels (3,270 distinct texts over all cards): 3,235 with a key, 2,584 groups, the same groups and
+  refusals as the numeric key; 14.2 s to 7.7 s of CPU. On six stored kernels, rewriting a finished sum once more
+  gave another text (a match that can be lost, not traced).
+- Form cases with one key: 393 of 450 with the numeric key, 396 now (7 gained, all recurrences and walks; 4 lost
+  to the bound on short loops).
+- The store: `key` holds a 128-bit hash of the text, a new `key_text` column holds the text and `same_as` asks
+  for both. Version 68. `Fold::key` of a term goes through the same entry and is a hash of the symbolic text.
+
+**For the owner: the bound on short loops is a number.** A loop is written out only while the product of the
+trip counts down to a statement stays within the bound (`COPIES` in `free.rs`, 128 in the code).
+
+| Short loops | Form cases with one key, of 450 | RTX 5090 CPU, 1,642 kernels | Dearest kernel | Text | Stored groups |
+| --- | --- | --- | --- | --- | --- |
+| Numeric key, before | 393 | 10.9 s | 0.99 s | none | 1,632 |
+| Up to 8 trips whole, no bound | 409 | 9.1 s | 0.80 s | 11.2 MB | the same |
+| Bound 256 | 398 | 6.0 s | 0.25 s | 6.9 MB | the same |
+| Bound 128 (in the code) | 396 | 5.0 s | 0.26 s | 5.6 MB | the same |
+| Bound 64 | 385 | 4.7 s | 0.28 s | 4.8 MB | the same |
+| None written out | 344 | 2.8 s | 0.16 s | 2.2 MB | the same |
+
+In this port no kernel is slow without the bound (the dearest takes 0.8 s), and without it no form case loses a
+match it has today.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
