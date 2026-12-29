@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::{Buffers, Cells, Kernel, Labelled, at_row, by_name, labelled, model::mix};
+use super::{Buffers, Cells, Kernel, Labelled, at_row, by_name, labelled, model::mix, run::COPIES};
 use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
@@ -263,6 +263,41 @@ fn bounded(d: &mut Drawn) -> String {
     };
     // Every kernel names both sizes, so that what each is stays part of it, and a value may read them.
     format!("for a in {outer}:\n  for b in {inner}:\n{value}{last}w = load W[N, M]\nQ[0] = w\n")
+}
+
+/// Kernels of one fold that two loops update: the loop within goes on with it or starts it again in every trip, names the
+/// loop around in its update or not, and stands ahead of an update of the loop around, behind it or between two. An update
+/// may take in the fold itself, by another operation too, and a term may read the trip of the loop around in digits.
+fn one_fold(d: &mut Drawn) -> String {
+    let (outer, seed) = (d.of(&["4", "6", "12", "N"]), d.of(&["", " seed=false"]));
+    let (inner, over) = (
+        d.of(&["0..3", "1..4", "0..4", "0..a + 1"]),
+        d.of(&["b", "a, b", "a"]),
+    );
+    let ops = ["add", "add", "maximum", "multiply"];
+    let first = d.of(&ops);
+    let update = |d: &mut Drawn, over: &str, terms: &[&str]| {
+        let op = if d.one_in(3) { d.of(&ops) } else { first };
+        format!("s <- {op}(s, {}) over {over}\n", d.of(terms))
+    };
+    let within = update(d, over, &["x", "x", "w", "v", "s"]);
+    let around = |d: &mut Drawn| match d.one_in(2) {
+        true => format!("  {}", update(d, "a", &["v", "u", "w", "s"])),
+        false => String::new(),
+    };
+    let (ahead, behind) = (around(d), around(d));
+    let going_on = match d.one_in(3) {
+        true => format!(
+            "for c in 0..{}{seed}:\n  z = load Z[c]\n  s <- {first}(s, z) over c\n",
+            d.of(&["3", "4"])
+        ),
+        false => String::new(),
+    };
+    format!(
+        "w = load W[0]\nfor a in 0..{outer}:\n  v = load V[{}]\n  u = a % 2 < 1 ? v : w\n{ahead}  for b in {inner}{seed}:\n    x = load X[{}]\n    {within}{behind}{going_on}O[0] = s\n",
+        d.of(&["a", "a // 2, a % 2", "a % 2"]),
+        d.of(&["b", "a", "a, b", "a % 2, b"]),
+    )
 }
 
 /// Kernels of one nest or two, each of one to three loops: loads at sums and quotients of trips and at loaded places,
@@ -657,10 +692,12 @@ fn judged(body: &Body, found: &Labelled) -> Vec<Option<(bool, u128)>> {
     };
     let none = Buffers::new();
     let few = if found.sizes.is_empty() { 1 } else { 3 };
-    let every = (0..few).map(|row| {
+    // A kernel with no size says one thing at every row, and one with sizes may still be the same kernel.
+    let every = (0..3).map(|row| {
         let kernel = Kernel::of(body, &none, LIMIT, Cells::Every);
-        at_row(kernel, &label, row, &found.sizes)
-            .ok()
+        (row < few)
+            .then(|| at_row(kernel, &label, row, &found.sizes).ok())
+            .flatten()
             .map(|told| (told.tested, told.key))
     });
     let rows = if few == 1 { &SIZES[..1] } else { &SIZES };
@@ -687,7 +724,7 @@ fn judged(body: &Body, found: &Labelled) -> Vec<Option<(bool, u128)>> {
     every.chain(plain).collect()
 }
 
-/// Searches `count` kernels of `write`, with a loop of at most `whole` trips run whole. Two kernels with one key and two
+/// Searches `count` kernels of `write`, with a loop of at most `whole` trips run whole where that makes few copies. Two kernels with one key and two
 /// answers fail it.
 fn searched(what: &str, write: fn(&mut Drawn) -> String, seed: u64, count: usize, whole: i64) {
     let mut drawn = Drawn {
@@ -709,6 +746,7 @@ fn searched(what: &str, write: fn(&mut Drawn) -> String, seed: u64, count: usize
         let body = parse_body(&text).unwrap_or_else(|why| panic!("{why}:\n{text}"));
         let kernel = Kernel {
             whole,
+            copies: if whole == 1 { COPIES } else { 4 },
             ..Kernel::of(&body, &none, LIMIT, Cells::Free)
         };
         let found = match labelled(kernel) {
@@ -781,6 +819,11 @@ fn no_two_recurrences_have_one_key() {
 #[test]
 fn no_two_kernels_with_a_test_of_trips_and_sizes_have_one_key() {
     all_searched("tests", bounded, 2_400);
+}
+
+#[test]
+fn no_two_folds_of_two_loops_have_one_key() {
+    all_searched("folds", one_fold, 3_000);
 }
 
 #[test]

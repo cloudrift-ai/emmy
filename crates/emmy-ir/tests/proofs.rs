@@ -144,6 +144,22 @@ fn the_stretches_of_the_proofs_are_told_as_they_say() {
     println!("  one kernel a key may tell apart: {lost}");
 }
 
+/// The pairs that the key was held to while it was made, `tests/key_pairs.json`: each fault that was found in it and each
+/// rule it has. A pair of the last group has one kernel at least that is refused by name, and is told by nothing.
+#[test]
+fn the_faults_and_the_rules_of_the_key_are_told_as_they_say() {
+    let file: Value = serde_json::from_str(include_str!("key_pairs.json")).unwrap();
+    let pairs = |name: &str| pairs_of(&file, name, &text);
+    println!("key pairs:");
+    println!("  two kernels: {}", two_kernels(&pairs("two_keys")));
+    one_kernel(&pairs("one_key"));
+    let lost = counted(&pairs("one_kernel_two_keys"), Some(Told::One));
+    println!("  one kernel a key may tell apart: {lost}");
+    for (why, one, other) in pairs("refused") {
+        assert!(matches!(told(&one, &other), Told::Refused(_)), "{why}");
+    }
+}
+
 #[test]
 fn the_choices_of_the_proofs_are_told_as_they_say() {
     let file: Value = serde_json::from_str(&proofs("choices.json")).unwrap();

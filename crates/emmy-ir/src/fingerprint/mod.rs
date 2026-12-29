@@ -58,6 +58,8 @@ pub struct Kernel<'a> {
     /// The most trips a loop takes whole. A key has one number for it; a test asks for less, to keep the trips of a small
     /// loop free.
     whole: i64,
+    /// The most copies of a statement that loops run whole make. A test asks for less here too.
+    copies: i64,
 }
 
 impl<'a> Kernel<'a> {
@@ -71,6 +73,7 @@ impl<'a> Kernel<'a> {
             row: None,
             known: None,
             whole: run::WHOLE,
+            copies: run::COPIES,
         }
     }
 
@@ -420,6 +423,7 @@ pub fn labelled(kernel: Kernel) -> Result<Labelled> {
     let starts = buffers.iter().map(|buffer| (*buffer, start(buffer)));
     let (names, starts): (Vec<Name>, Vec<u64>) = starts.chain(sizes).unzip();
     let orders = order::Orders {
+        taken: Default::default(),
         reader: &|seed, colours, work| read_symbols(kernel, seed, colours, work),
         names,
         buffers: buffers.len(),

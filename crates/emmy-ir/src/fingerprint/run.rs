@@ -22,7 +22,7 @@ use crate::{Error, Name, Result};
 
 #[path = "free.rs"]
 mod free;
-pub(super) use free::{Item, WHOLE, bound_once};
+pub(super) use free::{COPIES, Item, WHOLE, bound_once};
 
 /// What a run past its limit of statements is refused by.
 pub(super) const TOO_LONG: &str = "a run longer than its limit of statements";
@@ -432,6 +432,7 @@ pub(crate) struct Run<'a> {
     in_row: bool,
     /// The most trips a loop takes whole where every trip is free.
     whole: i64,
+    copies: i64,
     /// What a run that keeps every trip free holds, where this is one.
     pub free: Option<Box<free::Free>>,
 }
@@ -495,6 +496,7 @@ impl<'a> Run<'a> {
             sizes: Env::default(),
             in_row: kernel.row.is_some(),
             whole: kernel.whole,
+            copies: kernel.copies,
             free: None,
         };
         if kernel.cells == super::Cells::Free {

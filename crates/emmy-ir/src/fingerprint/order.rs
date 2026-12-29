@@ -11,6 +11,7 @@
 //! It says all that the stored values are made of, so two kernels with one text are one kernel, buffer 1 of the one being
 //! buffer 1 of the other. A buffer that no stored value reaches is not in it.
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
@@ -18,7 +19,7 @@ use super::model::{Code, Value, mix};
 use super::ratio::Q;
 use super::symbol::{self, Colours, Free, Node, at, table};
 use crate::hash::WordMap;
-use crate::{Name, Result};
+use crate::{Error, Name, Result};
 
 /// One store: its buffer, its values, and the rest of what says which cells they are for.
 pub(super) struct Stored {
@@ -347,8 +348,14 @@ pub(super) struct Order {
 pub(super) type Reader<'a> =
     &'a dyn Fn(&dyn Fn(Name) -> u64, &Colours, &mut dyn FnMut(Vec<Stored>)) -> Result<()>;
 
+/// The most readings of one kernel. A kernel of buffers that nothing tells apart takes about a third of their number to the
+/// third: this is room for sixteen, and no kernel of a golden takes thirty readings.
+const READINGS: usize = 1_500;
+
 /// A search for the order of the buffers and the sizes of one kernel.
 pub(super) struct Orders<'a> {
+    /// The readings taken so far.
+    pub taken: Cell<usize>,
     pub reader: Reader<'a>,
     /// The buffers and behind them the sizes, each labelled by its place, and how many are buffers.
     pub names: Vec<Name>,
@@ -372,6 +379,12 @@ impl Orders<'_> {
     fn read(&self, colours: &Colours) -> Result<Told> {
         let labels: HashMap<Name, u64> = self.names.iter().copied().zip(0..).collect();
         let label = |name: Name| labels[&name];
+        self.taken.set(self.taken.get() + 1);
+        if self.taken.get() > READINGS {
+            return Err(Error::NotTold(
+                "the fingerprint is not told: too many buffers that nothing tells apart".into(),
+            ));
+        }
         let mut told = None;
         (self.reader)(&label, colours, &mut |stored| {
             let graph = Graph::of(&stored);
@@ -555,6 +568,30 @@ mod tests {
             assert_eq!(base, named(nest, names), "{names}");
         }
         assert_ne!(base, named(nest, "ABAD"));
+    }
+
+    /// Sixteen buffers that nothing tells apart have a key, and thirty are refused by name.
+    #[test]
+    fn many_buffers_that_are_all_alike_are_refused() {
+        let sum = |count: usize| {
+            let loads: String = (0..count)
+                .map(|at| format!("x{at} = load B{at}[0]\n"))
+                .collect();
+            let names: Vec<String> = (0..count).map(|at| format!("x{at}")).collect();
+            let body = parse_body(&format!("{loads}s = {}\nO[0] = s\n", names.join(" + ")));
+            labelled(Kernel::of(
+                &body.unwrap(),
+                &Buffers::new(),
+                1_000_000,
+                Cells::Free,
+            ))
+        };
+        assert!(sum(16).is_ok());
+        let why = sum(30).unwrap_err().to_string();
+        assert!(
+            why.ends_with("too many buffers that nothing tells apart"),
+            "{why}"
+        );
     }
 
     /// Sizes are placed as buffers are, and a size is told from another by where it stands.

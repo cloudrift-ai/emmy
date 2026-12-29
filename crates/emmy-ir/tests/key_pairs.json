@@ -1,0 +1,318 @@
+{
+ "one_key": [
+  {
+   "why": "where the value reads neither trip it says none",
+   "kernels": [
+    "for a in 0..12:\n  for b in 0..12:\n    for c in 0..11:\n      x = load X[a]\n      s <- add(s, x) over c\n    z = b <= a ? s : s\n    t <- add(t, z) over b\n  r <- add(r, t) over a\nO[0] = r\n",
+    "for a in 0..12:\n  for b in 0..12:\n    for c in 0..11:\n      x = load X[b]\n      s <- add(s, x) over c\n    z = b <= a ? s : s\n    t <- add(t, z) over b\n  r <- add(r, t) over a\nO[0] = r\n"
+   ]
+  },
+  {
+   "why": "the same, both loops named",
+   "kernels": [
+    "for k in 0..40:\n  for d in 0..20 seed=false:\n    v = load V[k, d]\n    w = exp(v)\n    s <- add(s, w) over k\nO[0] = s\n",
+    "for k in 0..40:\n  for d in 0..20 seed=false:\n    v = load V[k, d]\n    w = exp(v)\n    s <- add(s, w) over k, d\nO[0] = s\n"
+   ]
+  },
+  {
+   "why": "a symmetry must map the two buffers",
+   "kernels": [
+    "for i in 0..100:\n  for k in 0..N:\n    for j in 0..N:\n      a = load A[k]\n      b = load B[j]\n      c = load C[99 - k]\n      d = load D[j]\n      p = sub(a, b)\n      q = add(p, c)\n      r = mul(q, d)\n      y = mul(r, r)\n      s <- add(s, y) over j\n    t <- add(t, s) over k\n  O[i] = t\n",
+    "for i in 0..100:\n  for k in 0..N:\n    for j in 0..N:\n      a = load C[k]\n      b = load D[j]\n      c = load B[99 - k]\n      d = load A[j]\n      p = sub(a, b)\n      q = add(p, c)\n      r = mul(q, d)\n      y = mul(r, r)\n      s <- add(s, y) over j\n    t <- add(t, s) over k\n  O[i] = t\n"
+   ]
+  },
+  {
+   "why": "a start inside a remainder",
+   "kernels": [
+    "for k in 0..16 * N:\n  a = load A[(k) / 16, (k) % 16]\n  s <- add(s, a) over k\nO[0] = s\n",
+    "for k in 0..16 * N:\n  a = load A[(16 * N - 1 - k) / 16, (16 * N - 1 - k) % 16]\n  s <- add(s, a) over k\nO[0] = s\n"
+   ]
+  },
+  {
+   "why": "the same, fixed size",
+   "kernels": [
+    "for k in 0..40:\n  a = load A[(k) / 2, (k) % 2]\n  s <- add(s, a) over k\nO[0] = s\n",
+    "for k in 0..40:\n  a = load A[(39 - k) / 2, (39 - k) % 2]\n  s <- add(s, a) over k\nO[0] = s\n"
+   ]
+  },
+  {
+   "why": "shifted",
+   "kernels": [
+    "for k in 0..40:\n  a = load A[k]\n  s <- add(s, a) over k\nO[0] = s\n",
+    "for k in 3..43:\n  a = load A[k - 3]\n  s <- add(s, a) over k\nO[0] = s\n"
+   ]
+  },
+  {
+   "why": "turned",
+   "kernels": [
+    "for k in 0..40:\n  a = load A[k]\n  s <- add(s, a) over k\nO[0] = s\n",
+    "for k in 0..40:\n  a = load A[39 - k]\n  s <- add(s, a) over k\nO[0] = s\n"
+   ]
+  },
+  {
+   "why": "cut",
+   "kernels": [
+    "for k in 0..40:\n  a = load A[k]\n  s <- add(s, a) over k\nO[0] = s\n",
+    "for k in 0..13:\n  a = load A[k]\n  s <- add(s, a) over k\nfor k in 13..40:\n  a = load A[k]\n  t <- add(t, a) over k\nz = s + t\nO[0] = z\n"
+   ]
+  },
+  {
+   "why": "a state cut at 40",
+   "kernels": [
+    "for k in 0..100:\n  x = load X[k]\n  y = load Y[k]\n  p = s * x\n  q = p + y\n  s <- add(s, q) over k\nO[0] = s\n",
+    "for k in 0..40:\n  x = load X[k]\n  y = load Y[k]\n  p = s * x\n  q = p + y\n  s <- add(s, q) over k\nfor k in 40..100 seed=false:\n  x = load X[k]\n  y = load Y[k]\n  p = s * x\n  q = p + y\n  s <- add(s, q) over k\nO[0] = s\n"
+   ]
+  },
+  {
+   "why": "an infinity is a literal",
+   "kernels": [
+    "for i in 0..20:\n  x = load X[i]\n  v = maximum(x, -inf)\n  O[i] = v\n",
+    "for i in 0..20:\n  x = load X[i]\n  v = copy(x)\n  O[i] = v\n"
+   ]
+  },
+  {
+   "why": "/ of a trip is a float quotient",
+   "kernels": [
+    "for i in 0..20:\n  x = load X[i]\n  w = i / 2\n  v = x * w\n  O[i] = v\n",
+    "for i in 0..20:\n  x = load X[i]\n  w = 0.5 * i\n  v = x * w\n  O[i] = v\n"
+   ]
+  },
+  {
+   "why": "/ and // of a loaded whole number in a test",
+   "kernels": [
+    "for i in 0..20:\n  i32 n = load N[i]\n  x = load X[i]\n  v = n / 2 < 2 ? x : 0.0\n  O[i] = v\n",
+    "for i in 0..20:\n  i32 n = load N[i]\n  x = load X[i]\n  v = n // 2 < 2 ? x : 0.0\n  O[i] = v\n"
+   ]
+  }
+ ],
+ "one_kernel_two_keys": [
+  {
+   "why": "changed over",
+   "kernels": [
+    "for i in 0..12:\n  for j in 0..20:\n    a = load A[i, j]\n    s <- add(s, a) over j\n  t <- add(t, s) over i\nO[0] = t\n",
+    "for j in 0..20:\n  for i in 0..12:\n    a = load A[i, j]\n    s <- add(s, a) over i\n  t <- add(t, s) over j\nO[0] = t\n"
+   ]
+  }
+ ],
+ "two_keys": [
+  {
+   "why": "a sum says its loop",
+   "kernels": [
+    "for a in 0..13:\n  for b in 0..12:\n    for c in 0..11:\n      x = load X[a]\n      s <- add(s, x) over c\n    z = b <= a ? s : s\n    t <- add(t, z) over b\n  r <- add(r, t) over a\nO[0] = r\n",
+    "for a in 0..13:\n  for b in 0..12:\n    for c in 0..11:\n      x = load X[b]\n      s <- add(s, x) over c\n    z = b <= a ? s : s\n    t <- add(t, z) over b\n  r <- add(r, t) over a\nO[0] = r\n"
+   ]
+  },
+  {
+   "why": "an update that names another loop",
+   "kernels": [
+    "for k in 0..40:\n  for d in 0..20 seed=false:\n    v = load V[k, d]\n    w = exp(v)\n    s <- add(s, w) over k\nO[0] = s\n",
+    "for k in 0..40:\n  for d in 0..20 seed=false:\n    v = load V[k, d]\n    w = sin(v)\n    s <- add(s, w) over k\nO[0] = s\n"
+   ]
+  },
+  {
+   "why": "a fold takes in itself",
+   "kernels": [
+    "s = load X[0]\nfor a in 0..12 seed=false:\n  s <- add(s, s) over a\nO[0] = s\n",
+    "s = load X[0]\nO[0] = s\n"
+   ]
+  },
+  {
+   "why": "a short loop stores at a loaded place",
+   "kernels": [
+    "x = load X[0]\nfor a in 0..80:\n  for b in 0..4:\n    i32 at = load I[a, b]\n    O[at] = x\n",
+    "x = load X[0]\nfor a in 0..80:\n  for b in 0..4:\n    i32 at = load I[b, a]\n    O[at] = x\n"
+   ]
+  },
+  {
+   "why": "a fold starts from its first update, short",
+   "kernels": [
+    "for a in 0..4:\n  s <- multiply(s, s) over a\n  s <- add(s, s) over a\nO[0] = s\n",
+    "for a in 0..4:\n  s <- maximum(s, s) over a\n  s <- add(s, s) over a\nO[0] = s\n"
+   ]
+  },
+  {
+   "why": "a fold starts from its first update",
+   "kernels": [
+    "for a in 0..12:\n  s <- multiply(s, s) over a\n  s <- add(s, s) over a\nO[0] = s\n",
+    "for a in 0..12:\n  s <- maximum(s, s) over a\n  s <- add(s, s) over a\nO[0] = s\n"
+   ]
+  },
+  {
+   "why": "a fold of two operations",
+   "kernels": [
+    "for a in 0..12:\n  x = load X[a]\n  y = load Y[a]\n  s <- add(s, x) over a\n  s <- maximum(s, y) over a\nO[0] = s\n",
+    "for a in 0..12:\n  x = load X[a]\n  y = load Y[a]\n  s <- maximum(s, x) over a\n  s <- add(s, y) over a\nO[0] = s\n"
+   ]
+  },
+  {
+   "why": "a fold that starts again in every trip",
+   "kernels": [
+    "w = load W[0]\nfor a in 0..12:\n  v = a % 2 < 1 ? w : 1.0\n  y = load Y[a % 4, 3]\n  for b in 0..10 seed=false:\n    s <- add(s, w) over b\n  s <- add(s, v) over a\nO[0] = s\n",
+    "w = load W[0]\nfor a in 0..12:\n  v = a % 2 < 1 ? w : 1.0\n  y = load Y[a % 4, 3]\n  for b in 0..10:\n    s <- add(s, w) over b\n  s <- add(s, v) over a\nO[0] = s\n"
+   ]
+  },
+  {
+   "why": "a loop within goes on with the fold",
+   "kernels": [
+    "w = load W[0]\nfor a in 0..12:\n  v = load Z[a, a % 4]\n  u = a % 2 < 1 ? v : w\n  for b in 1..13 seed=false:\n    s <- add(s, w) over b\n  s <- add(s, w) over a\nO[0] = s\n",
+    "w = load W[0]\nfor a in 0..12:\n  v = load Z[a, a % 4]\n  u = a % 2 < 1 ? v : w\n  for b in 1..12 seed=false:\n    s <- add(s, w) over b\n  s <- add(s, w) over a\nO[0] = s\n"
+   ]
+  },
+  {
+   "why": "cut with a gap",
+   "kernels": [
+    "for k in 0..40:\n  a = load A[k]\n  s <- add(s, a) over k\nO[0] = s\n",
+    "for k in 0..13:\n  a = load A[k]\n  s <- add(s, a) over k\nfor k in 14..40:\n  a = load A[k]\n  t <- add(t, a) over k\nz = s + t\nO[0] = z\n"
+   ]
+  },
+  {
+   "why": "changed over, another place",
+   "kernels": [
+    "for i in 0..12:\n  for j in 0..12:\n    a = load A[i, j]\n    s <- add(s, a) over j\n  t <- add(t, s) over i\nO[0] = t\n",
+    "for i in 0..12:\n  for j in 0..12:\n    a = load A[i, i]\n    s <- add(s, a) over j\n  t <- add(t, s) over i\nO[0] = t\n"
+   ]
+  },
+  {
+   "why": "a state cut, second part turned",
+   "kernels": [
+    "for k in 0..100:\n  x = load X[k]\n  y = load Y[k]\n  p = s * x\n  q = p + y\n  s <- add(s, q) over k\nO[0] = s\n",
+    "for k in 0..40:\n  x = load X[k]\n  y = load Y[k]\n  p = s * x\n  q = p + y\n  s <- add(s, q) over k\nfor k in 40..100 seed=false:\n  x = load X[139 - k]\n  y = load Y[139 - k]\n  p = s * x\n  q = p + y\n  s <- add(s, q) over k\nO[0] = s\n"
+   ]
+  },
+  {
+   "why": "the memo of calls holds which recurrence runs",
+   "kernels": [
+    "sub back(n in 0..20) -> u:\n  h = recur(n)\n  u = h * 2.0\nsub one(t in 0..20) -> z seed 0.5:\n  p = recur(t - 1)\n  x = load X[t]\n  for k in 0..min(t, 1):\n    u = call back[](0)\n    s <- add(s, u) over k\n  q = p * s\n  z = q + x\na = call one[X](15)\nb = a - a\nc = load A[0]\ne = b + c\nO[0] = e\nd = call back[](0) recur one[X]\nP[0] = d\n",
+    "sub back(n in 0..20) -> u:\n  h = recur(n)\n  u = h * 2.0\nsub one(t in 0..20) -> z seed 0.5:\n  p = recur(t - 1)\n  x = load X[t]\n  for k in 0..min(t, 1):\n    u = call back[](0)\n    s <- add(s, u) over k\n  q = p * s\n  z = q * x\na = call one[X](15)\nb = a - a\nc = load A[0]\ne = b + c\nO[0] = e\nd = call back[](0) recur one[X]\nP[0] = d\n"
+   ]
+  },
+  {
+   "why": "the same, two recurrences",
+   "kernels": [
+    "sub back(n in 0..20) -> u:\n  h = recur(n)\n  u = h * 2.0\nsub one(t in 0..20) -> z seed 0.5:\n  p = recur(t - 1)\n  x = load X[t]\n  for k in 0..min(t, 1):\n    u = call back[](0)\n    s <- add(s, u) over k\n  q = p * s\n  z = q + x\nsub two(t in 0..20) -> z seed 0.5:\n  p = recur(t - 1)\n  x = load Y[t]\n  for k in 0..min(t, 1):\n    u = call back[](0)\n    s <- add(s, u) over k\n  q = p * s\n  z = q * x\na = call one[X](15)\nb = call two[Y](15)\nc = a + b\nO[0] = c\nd = call back[](0) recur one[X]\nP[0] = d\n",
+    "sub back(n in 0..20) -> u:\n  h = recur(n)\n  u = h * 2.0\nsub one(t in 0..20) -> z seed 0.5:\n  p = recur(t - 1)\n  x = load X[t]\n  for k in 0..min(t, 1):\n    u = call back[](0)\n    s <- add(s, u) over k\n  q = p * s\n  z = q + x\nsub two(t in 0..20) -> z seed 0.5:\n  p = recur(t - 1)\n  x = load Y[t]\n  for k in 0..min(t, 1):\n    u = call back[](0)\n    s <- add(s, u) over k\n  q = p * s\n  z = q * x\na = call one[X](15)\nb = call two[Y](15)\nc = a + b\nO[0] = c\nd = call back[](0) recur two[Y]\nP[0] = d\n"
+   ]
+  },
+  {
+   "why": "a loop in a subroutine that a short recurrence calls: its step",
+   "kernels": [
+    "sub row(i in 0..12) -> s:\n  for k in 0..12:\n    x = load X[i, k]\n    y = load Y[k]\n    v = x * y\n    s <- maximum(s, v) over k\nsub walk(t in 0..3, i in 0..12) -> z seed 0.5:\n  p = recur(t - 1, i)\n  u = call row[X, Y](i)\n  z = p * u\nfor i in 0..12:\n  w = call walk[X, Y](2, i)\n  r <- maximum(r, w) over i\nO[0] = r\n",
+    "sub row(i in 0..12) -> s:\n  for k in 0..12:\n    x = load X[i, k]\n    y = load Y[i]\n    v = x * y\n    s <- maximum(s, v) over k\nsub walk(t in 0..3, i in 0..12) -> z seed 0.5:\n  p = recur(t - 1, i)\n  u = call row[X, Y](i)\n  z = p * u\nfor i in 0..12:\n  w = call walk[X, Y](2, i)\n  r <- maximum(r, w) over i\nO[0] = r\n"
+   ]
+  },
+  {
+   "why": "a loop in a subroutine that a short recurrence calls: its seed",
+   "kernels": [
+    "sub row(i in 0..12) -> s:\n  for k in 0..12:\n    x = load X[i, k]\n    y = load Y[k]\n    v = x * y\n    s <- maximum(s, v) over k\nsub walk(t in 0..3, i in 0..12) -> z seed row[X, Y]:\n  p = recur(t - 1, i)\n  z = p * 2.0\nfor i in 0..12:\n  w = call walk[X, Y](2, i)\n  r <- maximum(r, w) over i\nO[0] = r\n",
+    "sub row(i in 0..12) -> s:\n  for k in 0..12:\n    x = load X[i, k]\n    y = load Y[i]\n    v = x * y\n    s <- maximum(s, v) over k\nsub walk(t in 0..3, i in 0..12) -> z seed row[X, Y]:\n  p = recur(t - 1, i)\n  z = p * 2.0\nfor i in 0..12:\n  w = call walk[X, Y](2, i)\n  r <- maximum(r, w) over i\nO[0] = r\n"
+   ]
+  },
+  {
+   "why": "a loop in a subroutine that a short recurrence calls: its seed alone",
+   "kernels": [
+    "sub row(i in 0..12) -> s:\n  for k in 0..12:\n    x = load X[i, k]\n    y = load Y[k]\n    v = x * y\n    s <- maximum(s, v) over k\nsub walk(t in 0..3, i in 0..12) -> z seed row[X, Y]:\n  p = recur(t - 1, i)\n  z = p * 2.0\nfor i in 0..12:\n  w = call walk[X, Y](0 - 1, i)\n  r <- maximum(r, w) over i\nO[0] = r\n",
+    "sub row(i in 0..12) -> s:\n  for k in 0..12:\n    x = load X[i, k]\n    y = load Y[i]\n    v = x * y\n    s <- maximum(s, v) over k\nsub walk(t in 0..3, i in 0..12) -> z seed row[X, Y]:\n  p = recur(t - 1, i)\n  z = p * 2.0\nfor i in 0..12:\n  w = call walk[X, Y](0 - 1, i)\n  r <- maximum(r, w) over i\nO[0] = r\n"
+   ]
+  },
+  {
+   "why": "5..N: a trip from a % 3, b < 2, against x",
+   "kernels": [
+    "for a in 5..N:\n  for b in a % 3..M:\n    x = load X[a, b]\n    y = load Y[a, b]\n    v = b < 2 ? x : y\n    O[a, b] = v\n",
+    "for a in 5..N:\n  for b in a % 3..M:\n    x = load X[a, b]\n    y = load Y[a, b]\n    v = copy(x)\n    O[a, b] = v\n"
+   ]
+  },
+  {
+   "why": "5..N: a trip from a % 3, b < 2, against y",
+   "kernels": [
+    "for a in 5..N:\n  for b in a % 3..M:\n    x = load X[a, b]\n    y = load Y[a, b]\n    v = b < 2 ? x : y\n    O[a, b] = v\n",
+    "for a in 5..N:\n  for b in a % 3..M:\n    x = load X[a, b]\n    y = load Y[a, b]\n    v = copy(y)\n    O[a, b] = v\n"
+   ]
+  },
+  {
+   "why": "N..2 * N: a trip from a % 3, b < 1, against x",
+   "kernels": [
+    "for a in N..2 * N:\n  for b in a % 3..M:\n    x = load X[a, b]\n    y = load Y[a, b]\n    v = b < 1 ? x : y\n    O[a, b] = v\n",
+    "for a in N..2 * N:\n  for b in a % 3..M:\n    x = load X[a, b]\n    y = load Y[a, b]\n    v = copy(x)\n    O[a, b] = v\n"
+   ]
+  },
+  {
+   "why": "N..2 * N: a trip from a % 3, b < 1, against y",
+   "kernels": [
+    "for a in N..2 * N:\n  for b in a % 3..M:\n    x = load X[a, b]\n    y = load Y[a, b]\n    v = b < 1 ? x : y\n    O[a, b] = v\n",
+    "for a in N..2 * N:\n  for b in a % 3..M:\n    x = load X[a, b]\n    y = load Y[a, b]\n    v = copy(y)\n    O[a, b] = v\n"
+   ]
+  },
+  {
+   "why": "N..2 * N: a trip from 2 * N - a, b < 2, against x",
+   "kernels": [
+    "for a in N..2 * N:\n  for b in 2 * N - a..M:\n    x = load X[a, b]\n    y = load Y[a, b]\n    v = b < 2 ? x : y\n    O[a, b] = v\n",
+    "for a in N..2 * N:\n  for b in 2 * N - a..M:\n    x = load X[a, b]\n    y = load Y[a, b]\n    v = copy(x)\n    O[a, b] = v\n"
+   ]
+  },
+  {
+   "why": "N..2 * N: a trip from 2 * N - a, b < 2, against y",
+   "kernels": [
+    "for a in N..2 * N:\n  for b in 2 * N - a..M:\n    x = load X[a, b]\n    y = load Y[a, b]\n    v = b < 2 ? x : y\n    O[a, b] = v\n",
+    "for a in N..2 * N:\n  for b in 2 * N - a..M:\n    x = load X[a, b]\n    y = load Y[a, b]\n    v = copy(y)\n    O[a, b] = v\n"
+   ]
+  },
+  {
+   "why": "5..N: a trip from a // 3, b < a, against x",
+   "kernels": [
+    "for a in 5..N:\n  for b in a // 3..M:\n    x = load X[a, b]\n    y = load Y[a, b]\n    v = b < a ? x : y\n    O[a, b] = v\n",
+    "for a in 5..N:\n  for b in a // 3..M:\n    x = load X[a, b]\n    y = load Y[a, b]\n    v = copy(x)\n    O[a, b] = v\n"
+   ]
+  },
+  {
+   "why": "5..N: a trip from a // 3, b < a, against y",
+   "kernels": [
+    "for a in 5..N:\n  for b in a // 3..M:\n    x = load X[a, b]\n    y = load Y[a, b]\n    v = b < a ? x : y\n    O[a, b] = v\n",
+    "for a in 5..N:\n  for b in a // 3..M:\n    x = load X[a, b]\n    y = load Y[a, b]\n    v = copy(y)\n    O[a, b] = v\n"
+   ]
+  },
+  {
+   "why": "an infinity is no large number",
+   "kernels": [
+    "for i in 0..20:\n  x = load X[i]\n  v = maximum(x, -inf)\n  O[i] = v\n",
+    "for i in 0..20:\n  x = load X[i]\n  v = maximum(x, -1e+30)\n  O[i] = v\n"
+   ]
+  },
+  {
+   "why": "/ and // of a trip in a value",
+   "kernels": [
+    "for i in 0..20:\n  x = load X[i]\n  w = i / 3\n  v = x * w\n  O[i] = v\n",
+    "for i in 0..20:\n  x = load X[i]\n  w = i // 3\n  v = x * w\n  O[i] = v\n"
+   ]
+  },
+  {
+   "why": "/ and // of a loaded whole number in a value",
+   "kernels": [
+    "for i in 0..20:\n  i32 n = load N[i]\n  x = load X[i]\n  v = n / 2\n  O[i] = v\n",
+    "for i in 0..20:\n  i32 n = load N[i]\n  x = load X[i]\n  v = n // 2\n  O[i] = v\n"
+   ]
+  },
+  {
+   "why": "/ and // of a loaded float in a test",
+   "kernels": [
+    "for i in 0..20:\n  f32 n = load N[i]\n  x = load X[i]\n  v = n / 2 < 2 ? x : 0.0\n  O[i] = v\n",
+    "for i in 0..20:\n  f32 n = load N[i]\n  x = load X[i]\n  v = n // 2 < 2 ? x : 0.0\n  O[i] = v\n"
+   ]
+  }
+ ],
+ "refused": [
+  {
+   "why": "an infinity less itself",
+   "kernels": [
+    "for i in 0..20:\n  x = load X[i]\n  v = inf - inf + x\n  O[i] = v\n",
+    "for i in 0..20:\n  x = load X[i]\n  v = copy(x)\n  O[i] = v\n"
+   ]
+  },
+  {
+   "why": "a loop from below nought",
+   "kernels": [
+    "for a in 0..N:\n  for b in 0 - 3..37:\n    x = load X[a, b + 3]\n    v = b < 0 ? x : 0.0\n    O[a, b + 3] = v\n",
+    "for a in 0..N:\n  for b in 0 - 3..37:\n    x = load X[a, b + 3]\n    v = 0.0 * x\n    O[a, b + 3] = v\n"
+   ]
+  }
+ ]
+}
