@@ -64,4 +64,21 @@ theorem turned_inside {n q : I} {a : ℕ} {x : Body I} {e : Trips} {d : ℤ} (fr
   simp only [Body.value, Fold.value, put_value P a q x _ free, less, Function.update_idem]
   exact runningSum_turned (fun k => x.value F (update e a k)) d _
 
+/-- The trips of a whole loop, counted back from the last, are the same trips. -/
+theorem back_to_front {α : Type} (f : ℤ → α) (n : ℤ) :
+    ((Multiset.range n.toNat).map fun k : ℕ => f (n - 1 - k)) = (Multiset.range n.toNat).map fun k : ℕ => f k := by
+  refine Multiset.map_eq_map_of_bij_of_nodup _ _ (Multiset.nodup_range _) (Multiset.nodup_range _) (fun k _ => n.toNat - 1 - k) ?_ ?_ ?_ ?_ <;>
+    simp only [Multiset.mem_range]
+  · intro k h; omega
+  · intro k h l h'; omega
+  · intro k h; exact ⟨n.toNat - 1 - k, by omega, by omega⟩
+  · intro k h; congr 1; omega
+/-- **So a whole loop that is turned has the value of the first,** for a sum and for a maximum. A key may read the loop both ways and keep the
+reading that comes first in some order. -/
+theorem turned_whole {op : Reduction} {n q : I} {a : ℕ} {x : Body I} {e : Trips} (free : x.Open (F := F) a q)
+    (back : ∀ k, F.at_ q (update e a k) = F.at_ n e - 1 - k) :
+    (Body.fold (.all op) n a (x.put P a q)).value F e = (Body.fold (.all op) n a x).value F e := by
+  simp only [Body.value, Fold.value, put_value P a q x _ free, back, Function.update_idem]
+  exact congrArg (total op) (back_to_front (fun k => x.value F (update e a k)) _)
+
 end NormalForm.Core.FreeTrips
