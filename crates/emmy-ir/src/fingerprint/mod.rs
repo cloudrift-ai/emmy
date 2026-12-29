@@ -443,11 +443,6 @@ fn key_held(kernel: Kernel) -> Result<Fingerprint> {
         return key_of_sized(kernel, &named);
     }
     let settings = probe::settings();
-    if settings.labels == probe::Labels::Place {
-        let seen = buffers_of(kernel.body);
-        let place = |buffer: Name| seen.iter().position(|held| *held == buffer).unwrap_or(0) as u64;
-        return fingerprint_of(kernel, &|buffer| model::mix(704, &[place(buffer)]));
-    }
     // The labels come from the first run alone: they are part of how a body is written, and one run tells them.
     let first = |seed: &dyn Fn(Name) -> u64| of_run(kernel, seed, kernel.labels_run());
     // The buffers, as the body names them: a run reads only those its trips and its tests reach.
@@ -481,6 +476,12 @@ fn key_held(kernel: Kernel) -> Result<Fingerprint> {
         }
         None => 0,
     };
+    if settings.labels == probe::Labels::Place {
+        let place = |buffer: Name| seen.iter().position(|held| *held == buffer).unwrap_or(0) as u64;
+        return fingerprint_of(kernel, &|buffer| {
+            model::mix(704, &[start(buffer), place(buffer)])
+        });
+    }
     let plain = probe::counted(probe::Purpose::Plain, || {
         first(&|other| model::mix(700, &[start(other), 0]))
     })?;
