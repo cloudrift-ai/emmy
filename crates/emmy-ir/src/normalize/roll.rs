@@ -240,7 +240,11 @@ fn shape(
     crate::identity::named(&read, &mut names, &mut HashSet::new());
     names.extend(link.params());
     let params: Vec<String> = (link.axes.iter())
-        .map(|axis| format!("{} in {}", axis.name, axis.extent.expression.text()))
+        .map(|axis| match before {
+            Some(_) => format!("{} in {}", axis.name, axis.extent.expression.text()),
+            // What stands between two states may grow with the step, as the rows of a triangle do.
+            None => axis.name.to_string(),
+        })
         .collect();
     let text = crate::text::body_text(&read).ok()?;
     let text = format!("({}) -> {}\n{text}", params.join(", "), link.result);
