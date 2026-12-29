@@ -63,6 +63,15 @@ def u : Ask := ⟨false, .less, y, 1⟩
 def minus (x y : Node) : Node := .apply .sum 0 [x, .many (-1) .here y]
 def fixed (s t : Node) : Bool := (own s.loads, 1) ∈ walk every s t (own s.loads)
 #guard !fixed (minus x y) (minus y x) ∧ fixed (x * y) (y * x) ∧ matchings every (minus x y) (minus y x) = [[(0, 1), (1, 0)]]
+/-- `s` with an operand for each load, by the number of its buffer. -/
+def on (s : Node) (l : List Node) : Node := s.fill fun b _ => l.getD b 0
+-- **A function with its operands put in:** parameters 0 and 1, over `x` and `y` or in the other order. The order of the parameters says nothing.
+#guard let (p, q) := (cell 0, cell 1)
+  fixed (on (minus p q) [x, y]) (on (minus q p) [y, x]) ∧ !fixed (on (minus p q) [x, y]) (on (minus q p) [x, y]) ∧
+  !fixed (on (minus p q) [x, y]) (on (minus p q) [y, x])
+-- Two parameters of one operand are one value. No matching of the parameters one for one finds that.
+#guard let (p, q) := (cell 0, cell 1)
+  fixed (on (p * exp q) [x, x]) (on (p * exp p) [x]) ∧ matchings every (p * exp q) (p * exp p) = []
 -- **A sum in a sum is no sum of three for the walk.** Who hands it the values joins the two first, where their types are one.
 #guard !fixed ((x + y) + z) ((z + y) + x) ∧ fixed (tidy ((x + y) + z)) (tidy ((z + y) + x))
 -- The names of a choice are matched like the names of an operation: both sides, then both arms, each in its place.

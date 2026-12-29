@@ -494,6 +494,37 @@ theorem fixed_right {V : Type} [AddCommGroup V] [Module ℚ V] {l : List Buffer}
   have := alike_gives A ask trips even here ((walk_sound _ _ _ _ found).2.2 id (by simp [own, Names.Of])) x
   simp only [one_smul, List.map_id'] at this; exact this
 
+/-! ### Compared by parts -/
+
+/-- The graph with another graph in the place of each load: a function with its operands put in. -/
+def Node.fill (F : Buffer → Text → Node) : Node → Node
+  | .cell b p => F b p | .many q r s => .many q r (s.fill F) | .apply op c l => .apply op c (l.map (fill F))
+private theorem single_fill {F : Buffer → Text → Node} (one : ∀ b p, (F b p).single) : ∀ s : Node, s.single → (s.fill F).single
+  | .cell b p, _ => by simpa [Node.fill] using one b p
+  | .many q r s, h => by simp only [Node.single, Node.fill, Bool.and_eq_true] at h ⊢; exact ⟨h.1, single_fill one s h.2⟩
+  | .apply .., _ => by simp [Node.fill, Node.single]
+private theorem fill_alike {F G : Buffer → Text → Node} {g h : Buffer → Buffer} (one : ∀ b p, (F b p).single) {r : ℚ} {s t : Node}
+    (al : Alike g r s t) : (∀ b ∈ s.loads, ∀ p, Alike h 1 (F b p) (G (g b) p)) → Alike h r (s.fill F) (t.fill G) := by
+  induction al with
+  | cell b p => intro link; simpa [Node.fill] using link b (by simp [Node.loads]) p
+  | many ne _ ih => intro link; simp only [Node.fill]; exact .many ne (ih (by simpa [Node.loads] using link))
+  | @apply op c d r k l al fit order ih =>
+    intro link
+    have := Alike.apply (g := h) (op := op) (c := c) (d := d) (r := r) (k.map fun t => (t.1, t.2.1.fill F, t.2.2.fill G))
+      (l := l.map (·.fill G)) (List.forall_mem_map.2 fun t ht => ih t ht fun b hb => link b (by
+        simp only [Node.loads, List.mem_flatMap, List.mem_map]; exact ⟨_, ⟨t, ht, rfl⟩, hb⟩)) (by
+        rw [← fit]; cases op <;> simp only [ratio, List.head?_map, Option.map_map, Function.comp_def, List.map_map, List.forall_mem_map]
+        simp only [ratio] at fit; split at fit <;> cases fit
+        next ok => rw [ite_eq_left ok, ite_eq_left ⟨ok.1, fun t ht => (ok.2 t ht).imp_right (single_fill one _)⟩]) (by
+        simpa [Function.comp_def] using order.map (·.fill G))
+    simpa [Node.fill, Function.comp_def] using this
+/-- **Compared by parts is compared whole.** The walk matches two functions, from any start, and each load is given an operand that is alike
+the operand of its partner. Then the functions with their operands put in are alike. An operand is one value. -/
+theorem parts_right {F G : Buffer → Text → Node} {h : Buffer → Buffer} (one : ∀ b p, (F b p).single) {s t : Node} {m m' : Names} {r : ℚ}
+    (found : (m', r) ∈ walk near s t m) {g : Buffer → Buffer} (of : m'.Of g)
+    (link : ∀ b ∈ s.loads, ∀ p, Alike h 1 (F b p) (G (g b) p)) : Alike h r (s.fill F) (t.fill G) :=
+  fill_alike one ((walk_sound _ _ _ _ found).2.2 g of) link
+
 /-! ### Kernels -/
 
 section
