@@ -54,6 +54,10 @@ pub struct Settings {
     /// The declared shape of each buffer, a size that is no number under one mark: part of its first label, where it
     /// is given.
     pub shapes: std::collections::HashMap<crate::Name, String>,
+    /// In a run that keeps every trip free: the most trips a loop of a fold takes whole.
+    pub free_whole: i64,
+    /// In such a run: whether a named size is a free number too, in place of the rows of the table.
+    pub free_sizes: bool,
 }
 
 /// How the buffers of a kernel are told apart.
@@ -77,6 +81,8 @@ impl Default for Settings {
             lanes: false,
             labels: Labels::Rounds,
             shapes: Default::default(),
+            free_whole: 8,
+            free_sizes: false,
         }
     }
 }

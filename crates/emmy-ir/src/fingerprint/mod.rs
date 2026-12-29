@@ -224,6 +224,8 @@ pub enum Cells {
     /// of a fold the first two and the last two trips. Told for a box that one statement stores; every other shape
     /// is refused by name. A fingerprint of the kept cells is no fingerprint of every cell: the two never meet.
     Kept,
+    /// PROTOTYPE. One random number in place of each trip, the body once for each stretch and each end of a loop.
+    Free,
 }
 
 /// What `told` gives for the kernel of `body` over every cell, and over the kept cells where a run of every cell
@@ -300,11 +302,26 @@ pub fn by_name(buffer: Name) -> u64 {
 /// the further ones only where they agree there and one of them is `tested`: a kernel that meets no test on a
 /// loaded value and no loaded whole number is told by one run.
 pub fn of_run(kernel: Kernel, seed: &dyn Fn(Name) -> u64, number: u64) -> Result<Fingerprint> {
+    if kernel.cells == Cells::Free {
+        let run = timed(kernel, seed, number, true)?;
+        let items = run.free.map(|free| free.out).unwrap_or_default();
+        let start = u128::from(model::mix(604, &[3])) << 64 | u128::from(model::mix(604, &[2]));
+        let key = items.iter().fold(start, |sum, item: &run::Item| {
+            let words = item.words(seed(item.output));
+            let (low, high) = (model::mix(600, &words), model::mix(601, &words));
+            sum.wrapping_add(u128::from(high) << 64 | u128::from(low))
+        });
+        return Ok(Fingerprint {
+            key,
+            cells: items.len(),
+            tested: true,
+        });
+    }
     let run = timed(kernel, seed, number, false)?;
     // A sum over the kept cells starts from a number of its own, so it is no sum over every cell.
     let start = match kernel.cells {
         Cells::Every => 0u128,
-        Cells::Kept => u128::from(model::mix(604, &[1])) << 64 | u128::from(model::mix(604, &[0])),
+        _ => u128::from(model::mix(604, &[1])) << 64 | u128::from(model::mix(604, &[0])),
     };
     let (cells, tested) = (run.stored.len(), run.tested.get());
     // A run that met a test on a loaded value answered it one way, so what it stored says nothing of the other
@@ -409,6 +426,9 @@ pub fn fingerprint_of(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fing
 /// The runs that make the number of `kernel`, its sizes placed.
 fn runs_of(kernel: &Kernel) -> Vec<u64> {
     let settings = probe::settings();
+    if kernel.cells == Cells::Free && settings.free_sizes {
+        return vec![0];
+    }
     match kernel.places.is_empty() {
         true => (0..settings.plain).collect(),
         false => settings.rows,
@@ -474,6 +494,8 @@ fn key_held(kernel: Kernel) -> Result<Fingerprint> {
             );
             model::mix(703, &words)
         }
+        // With every trip free, two stretches are one where they give the same, and buffers under one label do.
+        None if kernel.cells == Cells::Free => u64::from(stored.contains(&buffer)),
         None => 0,
     };
     if settings.labels == probe::Labels::Place {
