@@ -9,6 +9,29 @@ changed" what the session that started it verified and where it disagrees. No co
 repository that links `emmy-ir` and replays the newer `ops.json` of the proofs session's notes. "Ran" below means
 that program. No test suite was run.
 
+## Overtaken in part: a compact opset in Loop IR (the owner, 2026-12-29)
+
+His words in the proofs session's window, relayed: "Yes, design the compact opset, make a plan and once it is
+ready, let the solver fixes rework the compiler to use the compact opset in Loop IR. Below it is free to use
+expanded opset, whatever makes sense for the hardware." He was read the table first: 100 operations, 4 with
+algebra under 9 names, 38 that are a text over others, 53 opaque.
+
+The Lean session that built the table of operations is writing the design and the plan (`opset/compact.md` and
+`opset/compact-plan.md` in the proofs session's notes, to come). It reads this file and the two steps already
+built, says what stands and what the compact set replaces, and ends with one plan. So this file is the record of
+the audit and of the decisions, and its order of steps is no longer the plan.
+
+**What the compact set changes in this design.** Here every reader expands an operation through a column of the
+table, `reads`. With a compact opset in Loop IR there is nothing to expand there: a kernel holds the four heads
+and functions with no law, and the text of an operation is used twice, once where a composite is written out on
+the way into Loop IR and once where it is recognised again below it. That is fewer concepts than this design.
+
+**Sent to the proofs session for the new design to keep.** The owner's decisions on the table: `exp` stays
+opaque; `fmax` and `fmin` are second names of `maximum` and `minimum`; the host's maximum follows the card at a
+NaN; the start of a fold is the lowest finite number of its accumulator's type and no column; the table of
+clusters is gone. And the conditions under which a composite may be written out in Loop IR, listed in that
+message: its type, a reduction by a minimum, whole numbers and indices, and a test of a choice.
+
 ## The verdict
 
 Keep one Rust table and the Python trait class, and redesign the row. One column, what the operation is read as,
