@@ -2026,6 +2026,11 @@ tensor core that takes the same sum does not round it.
   `a - min(a, 0)` hold only where the operands are numbers.
 - *A sum grouped another way.* Each side is off by its depth in roundings, times the size of the terms. Where the
   terms are rounded in two ways as well, as the products above, that adds one unit of `f16`.
+- *A factor moved out of a sum* (`factor_cost`), a multiple or a divisor that is one number for all terms. It is one
+  rounding in each term, or one behind the sum. So each side is off by its depth and one unit, times the size of the
+  terms, as in a sum grouped another way. The laws have this only for a literal multiple. The compiler does it, with
+  FAST_MATH off too, where a softmax or a variance is then taken in one pass, and for the scale of a stored weight
+  that is decoded. Any other sum keeps its factor.
 - *A softmax in one pass.* Two states join by scaling each sum with `exp` of how far its maximum is below the new one.
   Written `u` for a unit, `e` for the error of `exp`, `d` for the depth and `n` for the number of scores, the sum of
   the weights is off by about `d * (e + 2 * u) + n * u` of itself, whatever the scores are. A sum of weighted values
@@ -2353,7 +2358,8 @@ a number, how a card rounds, and the error of `exp` itself: that error is a hypo
 operation in a statement and no function. A whole number that wraps is outside, and so is a card with no `f16` form of
 an operation: it computes at `f32` and rounds twice. In a softmax, a weight below the smallest normal number is
 outside, so the weight of a masked score is. The error of a variance in one pass has no proof: the one rule gives a
-useless factor of the number of terms.
+useless factor of the number of terms. Several factors moved out of one sum at once: `factor_cost` is for one, and the
+compiler may move more.
 
 **In an index.**
 
