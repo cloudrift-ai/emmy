@@ -37,11 +37,12 @@ that a program answers whether a set of trips is empty: see "The decision proced
 | May it be taken with smaller numbers? | No replacement of numbers serves every kernel: `no_shrink`. With a fixed number of operands a bound exists: `enough_trips`, `enough_sizes`. In general none can be computed: `no_bound` | For `enough_sizes`, the numbers of both are lines from some size on |
 | Do the names of the buffers move it? | No: `names_free`, `fingerprint_renamed` | Seeds by the labels |
 | May first labels come from what is declared, and only tied buffers be marked? May one pass give several runs? | Yes: `short_search`, `round_follows`, `side_by_side` | What is declared moves with its buffer, dead buffers are out, and all runs of a pass take the trips, cells and branches of one |
-| **What is kept:** `Core/TestSets`, `Core/Corners`, `Core/HashCorners`, `Core/HashCornersExamples`, `Core/HashNests`, `Core/HashNestsExamples`, `Core/Stretches`, `Core/Halving`, `Core/KeptTrips`, `Core/SampledLoops`, `Core/SampledLoopsExamples`, `Core/FreeKernel`, `Core/FreeTrips`, `Core/FreeTripsExamples`, `Core/OneForm` | | |
+| **What is kept:** `Core/TestSets`, `Core/Corners`, `Core/HashCorners`, `Core/HashCornersExamples`, `Core/HashNests`, `Core/HashNestsExamples`, `Core/Stretches`, `Core/Halving`, `Core/KeptTrips`, `Core/SampledLoops`, `Core/SampledLoopsExamples`, `Core/FreeKernel`, `Core/FreeTrips`, `Core/Outcomes`, `Core/FreeTripsExamples`, `Core/OneForm` | | |
 | When do a few places tell two functions apart? | Exactly where the cut is told and the places are a test set: `one_key`, `pieces_tell`. No fixed list of places does: `fixed_misses` | See "The rules as one statement" |
 | Which cells of a store? | Those at its corners, with no loop asked: `no_order`, `kept_main`. No index that is a sum is missed: `corners_tell` | To compute them from a body: ends and indices that are sums, `nest_corners`, `corners_of_parts` |
 | May a few trips of a sum be kept too? | Yes, where the table chooses them: `shrunk_same`; for any reader, `read_same`. Two trips miss no index that is a sum: `two_trips`. Only the loops have to be in one form: `loops_only` | Every loop takes a trip wherever it is reached |
 | Which trips of a loop with tests? | Both ends of every stretch where all tests answer one way: `stretches_tell`. As one set the stretches lose their inner ends: `inner_ends_lost`. The cuts are found by halving: `mem_cuts` | Each index is one sum on a stretch |
+| Is one run for each outcome of the tests on trips enough? | Yes, for any tests: `outcomes_decide`, `outcomes_key`. Tests on one trip add up: `outcomes_add_up` | Every trip is free in each run, and the key says which trips have which outcome |
 | How many trips? | One more than the loads of one buffer and the degree of the number: `trips_tell`, `more_trips_than_loads`. Two where all loads move by one step: `one_step_told`, `steps_tell` | One product, and a trip is compared with the same trip |
 | May a sampled loop stand in a sampled loop? | Yes, to any depth: `one_key_one_value` | On each stretch every load of a buffer moves by one step |
 | May a loop be run once, with its trip kept free? | Yes, to any depth: `free_key`, `free_tells`, `free_decides` | A loop has another number than a loop around it that its body depends on, and its fold says which |
@@ -957,6 +958,26 @@ inside a kernel (`free_decides`), if it tells two terms there.
   `Core/OneForm`).
 - *Outside:* a loop that reads what it folds (a carried state), types and infinities, and a load of what the kernel
   stores.
+
+**One run for each outcome of the tests** (`Core/Outcomes`). A key can do more with tests on trips than to keep them as
+symbols. It answers them ahead of a run, and runs the body once for each way that they come out together at some trip.
+Each trip stays free in such a run. **If two bodies give one value at each outcome that some trip has, they are one at
+every trip** (`outcomes_decide`). A loop with no test has one outcome, so it has the one run from above.
+
+- *Any tests will do,* and each kernel may have its own. A comparison, the edge of a clamp and the end of a window are
+  tests. A loop that is run whole has a test for each trip. A test that is not answered stays a symbol, which joins
+  nothing and can miss a match.
+- *The key holds each value with the set of its trips* (`outcomes_key`). Without the set, `a < 18` and `a < 19` have
+  one key. Outcomes with one value are one entry. A piece of a loop is written from 0 on, and then a loop with a test
+  and the two loops it is cut in are one value (`loop_cut`).
+- *No trip of the loop will do for the free one,* the first and the last included. At each trip two indices can meet
+  that are not one (`no_trip_is_free`).
+- *The outcomes have to be taken together.* Two values can differ only where both of two loops are off their first
+  outcome (`one_at_a_time`).
+- *How many.* `t` comparisons of one trip with a number have at most `t + 1` outcomes (`outcomes_add_up`). Tests on
+  loops that share no test multiply, where both meet in one value.
+- *A named size is a number in a run.* A test that only a larger size than those can turn has one outcome there. So a
+  test may be taken for settled only where it is settled at every size.
 
 **The key of a whole kernel** (`Core/FreeKernel`) has the buffer, the sizes and the key of each stored value, and a
 buffer goes into it as its label. **If all labels of a kernel differ, one key is one kernel, up to names**
