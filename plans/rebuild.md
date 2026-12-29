@@ -1153,6 +1153,27 @@ The three pairs of one shape that are not told differ in the type a buffer is de
 kernels. The two groups that share a key, {24, 962, 1615} and {748, 1614}, are now decided and not only read by
 eye: they differ in a type that their buffers imply.
 
+**The walk was broken by the proofs' session and mended** (its note `walk/built.md`: eleven pairs of different
+kernels called the same, on the walk as first built, from four causes in how a kernel is read into a graph; the
+matching was at fault in none). Each pair is a crate test, red first.
+
+- *A fold did not say at which depth its own loops stand.* A loop is told by its depth, and a sum taken ahead of a
+  loop is read inside it, so a loop of the sum and the loop around its reader were one name. The shape of a
+  softmax: the maximum over a row, taken off each element, against the maximum over one element. A fold holds the
+  depth its loops start at.
+- *Where a load stands among the stores of its buffer, and which statements share a loop, is not in the graph.*
+  A kernel that loads a buffer it stores, or stores one twice, is not told at all, also from itself. The better
+  mend, a mark on each load for the stores of its buffer behind it, is not built.
+- *A name a loop folds was read inside the loop as an older value of that name.* A loop takes the names it folds
+  out of scope, so such a read is not told.
+- *The sizes of the loop a window is of were dropped.* They are matched like the others.
+
+After the mends: the proofs' 90 pairs of two kernels are still never called the same; on the stored kernels the
+walk reads 1,582 (6 fewer, the kernels that load a buffer they store), and agrees with the keys on every pair.
+The proofs' own file of pairs for the walk (#1854) is not on `main` yet; until it replays clean the walk is not
+to be trusted to name a kernel, and the lookup below takes rows by it, which costs a wrong schedule row at worst
+and never a wrong value.
+
 **The walk in the lookup of a stored kernel, first slice** (the owner, here: "Use it in lookup. A key match is
 confirmed by the walk before a stored kernel is taken; refusals are logged").
 
