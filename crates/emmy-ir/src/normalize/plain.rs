@@ -47,10 +47,34 @@ enum Expanded {
     OfAStep,
 }
 
+/// How many statements a body written out may hold for each statement of the kernel and of the subroutines it reaches. A
+/// subroutine read at several cells is written out once a cell, so a chain of such subroutines doubles at every link. A
+/// chain that is one step taken again is a recurrence, and the roll writes it so. Any other is an error at the first
+/// statement past the bound, since nothing holds it written out. Whole layers take over a hundred copies of a
+/// statement: hence 256.
+const WRITTEN_OUT_RATIO: usize = 256;
+
+/// The statements of `body` and of the subroutines it reaches, each counted once.
+fn source_statements(body: &Body, seen: &mut HashSet<usize>) -> usize {
+    let mut count = 0;
+    for stmt in body.iter_stmts() {
+        count += 1;
+        if let Statement::Call(call) = &*stmt
+            && seen.insert(Arc::as_ptr(&call.target.0) as usize)
+        {
+            count += source_statements(&call.target.body, seen);
+        }
+    }
+    count
+}
+
 struct Expansion {
     calls: Expanded,
     /// The subroutines whose calls stay.
     kept: HashSet<usize>,
+    /// The statements of the subroutines written out so far, and the most there may be ([`WRITTEN_OUT_RATIO`]).
+    written: usize,
+    bound: usize,
     taken: HashSet<Name>,
     count: usize,
 }
@@ -148,6 +172,15 @@ impl Expansion {
                 instead.insert(call.name, *held);
                 continue;
             }
+            self.written += sub.body.iter_stmts().len();
+            if self.written > self.bound {
+                return Err(crate::Error::Value(format!(
+                    "the body written out takes over {WRITTEN_OUT_RATIO} statements for each statement of the kernel \
+                     and its subroutines, at a call of {}: a chain of subroutines each read at several cells, a \
+                     recurrence the roll did not find",
+                    sub.name
+                )));
+            }
             written.insert(key, call.name);
             // The body of the subroutine under names of its own, its result under the call's name, at the
             // arguments of the call.
@@ -184,6 +217,8 @@ fn expanded(body: &Body, calls: Expanded, kept: HashSet<usize>) -> Result<Body> 
     Expansion {
         calls,
         kept,
+        written: 0,
+        bound: WRITTEN_OUT_RATIO * source_statements(body, &mut HashSet::new()),
         taken,
         count,
     }
