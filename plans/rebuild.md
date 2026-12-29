@@ -917,6 +917,17 @@ second one is added. To know: `stepped_at` in `assembly.py` also looks a loop up
 one, so a second nest that reuses a name could make a cut be refused (read, not shown); and the small graph peels
 to no free axis here where `main` peels its shared outer loop of 8.
 
+**The whole suite on `2b71aadd8`** (run s65: both rewrites of tests, the lift's mend, the key's reading of one
+trip, an infinity and an untyped number). On the tests both runs finished, 943 red in the run before and 834 now:
+110 newly green and 1 newly red, a timeout (`test_classic_schedule_domains.py`). Distinct red tests in the run:
+1,011 before, **847 now** (the night began at 1,245). Where the 847 are: 468 in the realization corpus and 58 in
+the PTX corpus (stored kernels the compiler no longer writes: the restamp), 44 form cases, 41 the roll of a
+recurrence, 17 kept values, 17 forks of a cut, 13 classic schedules, and under 12 a file in 64 more files.
+
+The stored kernels of the RTX 5090 golden on that tip: 1,635 of 1,642 with a key (3 gained, the spelled
+infinities), 1,632 groups, the same two joins, no key moved; 81 s in all at 24 at once (62 s before), median
+1.7 ms, the worst 11.4 s.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
