@@ -325,6 +325,14 @@ proved, to be held to pairs).
 
 Not started: the order among what is queued is the owner's, in the rebuild session's window.
 
+**Asked of the report when the new key is in** (the proofs session): the count of step 2 again, first of all
+(refused at a fusion and in a tree; against a yes of today and of `same`; the key alone saying yes; the 3
+questions `same` loses); the time of a key on a term by the same measure; and how many questions a compile asks
+in all and how many are left after `same` has answered. Its coverage table says the new key gives a key to nearly
+every stored kernel each of the count's leading refusals stood for. The open point it puts to the owner is cost:
+8 ms a key against 0.5 ms today and 0.4 ms for `same`; if the key stays dear, "`same` first, the key where
+`same` does not tell" cuts the spelling workarounds and not `same`.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
