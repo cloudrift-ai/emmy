@@ -10,6 +10,7 @@ mod expression;
 mod fold;
 mod fragment;
 mod lambda;
+mod loops;
 mod ptx;
 mod statement;
 
@@ -69,6 +70,7 @@ fn emmy_ir_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     body::register(m)?;
     fragment::register(m)?;
     lambda::register(m)?;
+    loops::register(m)?;
     fold::register(m)?;
     ptx::register(m)?;
     m.add("NotTold", m.py().get_type::<convert::NotTold>())?;

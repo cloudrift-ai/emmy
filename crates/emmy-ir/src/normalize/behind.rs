@@ -26,17 +26,17 @@ use crate::{Error, Name, Result};
 
 /// A block around a site: its place among the statements of its scope, which of its bodies holds the site, and
 /// the block.
-type Around = (usize, usize, Arc<Statement>);
+pub(super) type Around = (usize, usize, Arc<Statement>);
 
 /// A load or a store with the blocks around it, from the outside in, and its place in its own scope.
-struct Site {
-    stmt: Arc<Statement>,
-    around: Vec<Around>,
+pub(super) struct Site {
+    pub(super) stmt: Arc<Statement>,
+    pub(super) around: Vec<Around>,
     place: usize,
 }
 
 impl Site {
-    fn buffer(&self) -> Name {
+    pub(super) fn buffer(&self) -> Name {
         match &*self.stmt {
             Statement::Load(load) => load.input,
             Statement::Write(write) => write.output,
@@ -44,7 +44,7 @@ impl Site {
         }
     }
 
-    fn index(&self) -> &[Expression] {
+    pub(super) fn index(&self) -> &[Expression] {
         match &*self.stmt {
             Statement::Load(load) => &load.index,
             Statement::Write(write) => &write.index,
@@ -53,7 +53,7 @@ impl Site {
     }
 
     /// The loops around the site, from the outside in.
-    fn loops(&self) -> impl Iterator<Item = &Loop> {
+    pub(super) fn loops(&self) -> impl Iterator<Item = &Loop> {
         self.around
             .iter()
             .filter_map(|(_, _, block)| match &**block {
@@ -63,7 +63,13 @@ impl Site {
     }
 }
 
-fn sites(body: &Body, around: &mut Vec<Around>, loads: &mut Vec<Site>, stores: &mut Vec<Site>) {
+/// The loads and the stores of `body`, each with the blocks around it.
+pub(super) fn sites(
+    body: &Body,
+    around: &mut Vec<Around>,
+    loads: &mut Vec<Site>,
+    stores: &mut Vec<Site>,
+) {
     for (place, stmt) in body.stmts().iter().enumerate() {
         let site = || Site {
             stmt: stmt.clone(),
@@ -84,7 +90,8 @@ fn sites(body: &Body, around: &mut Vec<Around>, loads: &mut Vec<Site>, stores: &
     }
 }
 
-fn all(tests: Vec<Expression>) -> Expression {
+/// The test that every one of `tests` holds.
+pub(super) fn all(tests: Vec<Expression>) -> Expression {
     let holds = Expression::literal(Num::Bool(true), LitType::Bool);
     (tests.into_iter()).fold(holds, |held, test| {
         Expression::binary(Operation::LogicalAnd, held, test)
@@ -92,23 +99,23 @@ fn all(tests: Vec<Expression>) -> Expression {
 }
 
 /// The name a coordinate of the store's side goes by, beside the load's.
-fn later(name: Name) -> Name {
+pub(super) fn later(name: Name) -> Name {
     Name::new(&format!("{name}__stored"))
 }
 
 /// The pair of a load and a store of one buffer, read for the questions asked of it.
-struct Pair<'a> {
+pub(super) struct Pair<'a> {
     load: &'a Site,
     store: &'a Site,
     /// How many blocks the two share.
     shared: usize,
     /// One cell and inside every range, the store's coordinates under their own names.
-    met: Vec<Expression>,
-    ctx: SimplifyCtx,
+    pub(super) met: Vec<Expression>,
+    pub(super) ctx: SimplifyCtx,
 }
 
 impl<'a> Pair<'a> {
-    fn of(load: &'a Site, store: &'a Site) -> Pair<'a> {
+    pub(super) fn of(load: &'a Site, store: &'a Site) -> Pair<'a> {
         let shared = (load.around.iter().zip(&store.around))
             .take_while(|(one, other)| {
                 one.0 == other.0 && one.1 == other.1 && Arc::ptr_eq(&one.2, &other.2)

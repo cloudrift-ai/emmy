@@ -7,7 +7,7 @@
 //! calls written out, a loop of one trip written as that trip, expressions simplified, stores placed ahead of the
 //! loads of their cells and a loop turned where a load stands ahead of its store. What is not built answers
 //! `Error::NotBuilt`. Beside it are the readers of a state's step ([`state_step`]) and of the loops of a store
-//! ([`loops_read`]).
+//! ([`loops_read`]), and the reading a schedule is made on, with every loop shared that may be ([`loops_shared`]).
 
 use std::sync::Arc;
 
@@ -120,6 +120,12 @@ pub fn loops_in_their_digits(body: &Body) -> Result<Body> {
     Ok(body.clone())
 }
 
+/// `body` with each loop shared by every statement that may share it ([`levels`]): what the Tile lift reads a grid, a fold
+/// with several states and a tile off. It is no step of the normal form, and no identity reads it.
+pub fn loops_shared(body: &Body) -> Result<Body> {
+    levels::loops_shared(body)
+}
+
 /// `body` with each call of a plain value expanded: the one way a subroutine call is expanded ([`plain`]).
 pub fn expand_calls(body: &Body) -> Result<Body> {
     plain::expand_calls(body)
@@ -149,9 +155,12 @@ pub(crate) use behind::reads_a_fold_of;
 pub mod canonical;
 #[cfg(test)]
 mod cases;
+mod cover;
 mod definitions;
+mod levels;
 mod once;
 mod outline;
+mod parts;
 mod plain;
 mod roll;
 mod simplify;

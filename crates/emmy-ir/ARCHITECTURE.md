@@ -183,6 +183,20 @@ is a trip of the loops written. `loops_read` says, as text, what is read of each
 why none is: a store under a test, an index that is no sum of its loops, a coordinate the loops leave gaps in, a
 range that follows a loop the row does not name. No step of the writer calls it yet.
 
+**The loops of a kernel, shared** (`normalize/levels.rs`, entry point `loops_shared`). Fusion stands the nests of a
+kernel side by side, and a schedule reads what the loops hold: the grid is the loops around every output, and two folds
+over one range are one fold with two states. This reading makes every loop one with another that may be one with it.
+Legality is the only test: the second loop reads no total of the first, no cell changes hands between a later trip of
+the first and an earlier trip of the second where one of them stores it, and what stands between the two goes ahead of
+both or behind both. The decision of whole-number tests answers for the cells, and what it does not tell is not joined.
+Loops that move along one coordinate of one buffer are taken together first, those of a fold by the cells it loads,
+and then loops that are only as long. A loop inside a nest is brought outside it only to be shared, with the values
+ahead of it computed again inside it; a later cut removes work that adds. The parts of a loop are made one loop first
+(`normalize/parts.rs`): where the polyhedron that covers them (`normalize/cover.rs`) has as many points as they have
+together and no two overlap, all of them or none. It is no step of the normal form, the key reads the kernel as it was,
+and no pass calls it yet. The body it returns stores the same cells with the same values and reads each name where it is
+bound, or it answers an error; its tests hold drawn kernels to a run in the order written.
+
 **A key keeps every trip free** (`fingerprint/free.rs`). A random number stands in place of the trip of a loop, and the
 body runs once at it. So a fold is read once, from its first trip, and says which number its loop took. A test that the
 ranges do not settle is a value of its operands, and so is every choice, so a run takes no side and no test cuts a
