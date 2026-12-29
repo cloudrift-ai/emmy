@@ -1421,6 +1421,23 @@ what it is measured against.
 of text".** The bound on the product of the trip counts comes out of the key, the mechanism with it; with the
 port's worker. The store's version moves by one.
 
+**Decided by the owner, 2026-12-29, in the proofs' window and relayed: "1. Yes 2. Wait for the new key-based
+fusion algorithm".**
+
+1. **A cut is named by the key, built now.** The name of a cut's arm is a function of the key of the value it
+   cuts at, as a kernel that stores that value at its free coordinates (and of its pieces' keys where a piece
+   reads another piece), not of the subroutine's spelling; the part that says which store follows the key's order
+   of buffers. A stored arm gets its name by key in the store, from the keys of its pieces, so stored rows meet
+   the new names with no restamp of the files; the golden format gains no field; the store's version moves. The
+   test of success is the count: 112 stored cut arms on 105 kernels found by their key, none offered today. With a
+   sub-agent in a worktree (branch `cut-by-key`), tests first: one kernel under two namings and two orders of its
+   statements offers the same arm names.
+2. **The writer from the key does not go into the compiler now.** `loops_shared` and its lift half go on as
+   ordered; fusion's own code is not changed for the writer; nothing is restamped for it.
+
+To look at when the suite is in: six stored kernels where rewriting a finished sum once more gives another text
+(a lost match; "the canonical form of a canonical form is itself" can be a crate test over every stored kernel).
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
