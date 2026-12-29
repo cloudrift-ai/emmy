@@ -318,9 +318,7 @@ def schedule_of(knobs) -> tuple[tuple[str, str], ...]:
 _KERNEL_SEL = "SELECT exact_identity, loop_ir, formed, key, key_text, labels, sizes FROM kernel"
 
 
-def _row_to_kernel(
-    exact: str, loop_ir: str, formed: int, key: str | None, text: str | None, labels: str, sizes: str
-) -> KernelDef:
+def _row_to_kernel(exact: str, loop_ir: str, formed: int, key: str | None, text: str | None, labels: str, sizes: str) -> KernelDef:
     held = KernelKey(key, text, tuple(json.loads(labels)), tuple(json.loads(sizes)))
     return KernelDef(json.loads(loop_ir), formed=bool(formed)).keyed(exact, held)
 
@@ -507,8 +505,7 @@ class SearchDB:
         if self._conn.execute("SELECT 1 FROM kernel WHERE exact_identity = ?", (row.exact_identity,)).fetchone():
             return
         self._conn.execute(
-            "INSERT OR IGNORE INTO kernel (exact_identity, loop_ir, formed, key, key_text, labels, sizes) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO kernel (exact_identity, loop_ir, formed, key, key_text, labels, sizes) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 row.exact_identity,
                 _wire_json(row.loop_ir),
@@ -533,10 +530,10 @@ class SearchDB:
         """The stored kernel ``op`` is, and each size of ``op`` under the name that kernel gives it.
 
         ``op``'s own row where the DB holds one. Else a stored kernel with the text of ``op``'s key
-        (:class:`KernelKey`), which the hash finds: two kernels of one text are one kernel, a buffer of one being the buffer of the other under the same label and a
-        size the size at the same place. The matched buffers have to have one type and shape and fill the same roles
-        (``canonical_buffers``), so that the stored rows, which name buffers by role and loops by their order, apply to
-        ``op`` as they are spelled. ``None`` where there is none.
+        (:class:`KernelKey`), which the hash finds: two kernels of one text are one kernel, a buffer of one being the
+        buffer of the other under the same label and a size the size at the same place. The matched buffers have to
+        have one type and shape and fill the same roles (``canonical_buffers``), so that the stored rows, which name
+        buffers by role and loops by their order, apply to ``op`` as they are spelled. ``None`` where there is none.
 
         What becomes of a kernel with no row of its own is counted (:attr:`matched`). A stored kernel with no key is
         found by its exact identity alone."""
