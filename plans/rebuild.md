@@ -1309,6 +1309,40 @@ pieces by what they read and write today), or a routing row is found by the piec
 name. The 18 kernels in another order with schedule rows wait for the symbolic key, whose order of buffers would
 make their roles one.
 
+**The cover and the loop tree are back as one reading, `loops_shared`** (merged as `0b48134c2`; a sub-agent, the
+crate half; nothing calls it yet; the crate: 245 pass, the six old red).
+
+- The cover (`normalize/cover.rs`, the algorithm as of `a1c3c772b^`) and a caller written new (`parts.rs`): all or
+  nothing; as many points as the parts together, no two overlapping, no part that loads its own buffer.
+- The loop tree (`levels.rs`): the old file only said which stores share which loops and made no body. Its ideas
+  are kept (ties by a buffer's coordinate, ties ahead of equal extents, the most widely shared loop outermost) and
+  it now works on the body's own loops, scope by scope, until no two can be joined. For one kind of loop the
+  fewest loops; across kinds a fixed pick with no search.
+- The loops of a sum: fold loops are tied like store loops, by the cells their operands load. Two folds join where
+  the second reads no total of the first and nothing between them has to stand in the middle; the order of cells
+  is asked of the solver. A fold's loops change order only where its operation is associative and commutative and
+  no trip reads the running value.
+- Left out: cutting a loop into digits to meet another nest; halves of one sum added together; turning a loop and
+  any canonical order; splitting a loop given whole; loops over a window and loops that step are never joined.
+- Guards on every body it returns: cells stored a buffer equal, values equal by the run over every cell and by a
+  run in the order written, no name at two extents, a second reading changes nothing, and an error where the body
+  made reads a name out of scope. 36 fixed bodies (pairs that must share, pairs that must not), random kernels.
+  A fault found on the way and mended: two loops with a `minimum` in their end and other starts taken as equally
+  long.
+- On 3,270 stored bodies: 893 share loops, from 27,015 loops down to 11,191, no error; with sizes shrunk, 916 of
+  957 store the same values and none differ (31 too long to run, 10 not runnable by its runner). The 52,460-line
+  kernel takes about 1 s, 2,453 loops to 107.
+- **Keys:** of the 893, 818 keep their key under the numeric key and 73 differ (four read: a fold with a fold
+  inside it changed place or company, the known gap of numbering a loop by what its fold reads). Five test bodies
+  differ, all loops written in parts.
+- To know for the lift: sharing can add work (in one stored kernel a loop of 256 columns moves outside and the RMS
+  sum ahead of it is computed again for each column), which the design leaves to a later cut; a fold can join a
+  grid loop of its length, so one loop both stores and folds; two joined folds each keep their own load of one
+  cell.
+
+The second half is with the same worker: `lift_kernel` takes the reading in place of the join of nests, with the
+corpus cases, the counts of identities and keys that move, and the kernels with a grid.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
