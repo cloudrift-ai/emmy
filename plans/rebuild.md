@@ -1137,6 +1137,25 @@ nests wrote a wrong body for that kernel. Back with the sub-agent that made the 
 (every name a statement of a lifted body reads is bound in scope ahead of it), then the mend or a narrower one.
 Until it is in, a lifted kernel with two outputs is not to be trusted on this branch.
 
+**Rulings and advice of the proofs session on the above:**
+
+- The four `# same` pairs of `one_or_two.loop` that get two keys become `# same or two keys`: a quotient of a
+  quotient of a loaded number; a value that no longer carries that it fits f16 once a sum ran over it; a round
+  trip of an i16 through f32; a rounding that does not move through a minus or a maximum. Lost matches, no join.
+  No law is added now; the first one wanted is the round trip through a type that holds every value of the first.
+- The check that every name a statement of a lifted body reads is bound in scope is run by the lift on every body
+  it writes, not only in a test (with the sub-agent).
+- **Two folds as one fold with two states.** Legality (Lean): a fold of several values over one range is the list
+  of the folds of each, with the one condition that neither reads the other's running value. The key needs
+  neither form: it reads each fold apart, so one fold with two states and two folds have one key, and the join is
+  no step of the normal form. Which form a kernel is lowered from is the owner's fusion design, which already
+  answers it: nests share every loop they may share, a join needs a map between loops and extents are a source
+  of it, no size or cost decides, a later cut removes work a sharing adds. So the build is not the prototype's
+  rule with its own conditions but **the general join of loops of equal extent, to fixpoint, legality the only
+  test, in the lift's reading**, with the scope check run on its output and the key left reading each fold apart.
+  For the owner to confirm. If too large for one step, the 8 cases stay red with their cause; the narrow rule is
+  not landed.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
