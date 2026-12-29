@@ -21,6 +21,7 @@ from emmy.compiler.ir.loop import Accum, Assign, Load, LoopOp, Select, Write
 from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.ir.tensor.ir import ElementwiseOp, GatherOp, IndexMapOp, IndexSource, ReduceOp, ScanOp
 from emmy.compiler.pipeline import Pipeline
+from tests.compiler.helpers import same_computation
 
 rng = np.random.default_rng(0)
 _backend = NumpyBackend()
@@ -236,13 +237,25 @@ def _make_pointwise_diamond():
     return g
 
 
+#: The diamond's one output, the shared value given its name once: ``(shared + a) + shared * b``.
+_DIAMOND = """
+for i in 0..8:
+  x = load x[i]
+  shared = negative(x)
+  a = load a[i]
+  left = shared + a
+  b = load b[i]
+  right = shared * b
+  y = left + right
+  out[i] = y
+"""
+
+
 def test_reconvergent_dag_fuses_as_one_ssa_region():
     result = _fuse(_make_pointwise_diamond())
     kernels = _kernel_nodes(result)
     assert len(kernels) == 1
-    assert _assign_fns(kernels[0].op.body).count("multiply") == 1
-    # The sign of the shared value goes out of the product into the sum: ``(shared + a) + right`` is ``a - x - x * b``.
-    assert _affine_shapes(kernels[0].op.body) == [((-1.0, -1.0, 1.0), 0.0)]
+    assert same_computation(kernels[0].op.body, parse_body(_DIAMOND))
 
 
 def test_reconvergent_dag_fusion_is_numerically_exact():
@@ -259,7 +272,7 @@ def test_non_reconvergent_fanout_becomes_one_mimo_kernel():
     result = _fuse(graph)
     (kernel,) = _kernel_nodes(result)
     assert len(kernel.outputs) == 2
-    assert _affine_shapes(kernel.op.body).count(((-1.0,), 0.0)) == 1
+    assert same_computation(kernel.op.body, parse_body(f"{_DIAMOND}  e = exp(shared)\n  escape[i] = e"))
     assert len(result.outputs) == 2
 
 
@@ -452,14 +465,11 @@ def test_rms_norm_like_correctness():
     _assert_correctness(_make_rms_norm_like, {"x": x, "w": w})
 
 
-def test_rms_norm_like_ssa_names_are_canonical():
-    """After rename pass, every SSA name in the body is v0, v1, v2, ... in order."""
-    from emmy.compiler.ir.loop import Select
-
+def test_rms_norm_like_is_one_sum_of_squares_squared():
     result = _fuse(_make_rms_norm_like())
     kernel = _kernel_nodes(result)[0]
-    ssa_names = [s.name for s in kernel.op if isinstance(s, (Assign, Select))]
-    assert ssa_names == [f"v{i}" for i in range(len(ssa_names))], f"unexpected SSA names: {ssa_names}"
+    meant = "for i in 0..4:\n  for k in 0..8:\n    x = load x[i, k]\n    q = x * x\n    s <- add(s, q) over k\n  y = s * s\n  sqr[i, 0] = y"
+    assert same_computation(kernel.op.body, parse_body(meant))
 
 
 # ===================================================================
@@ -546,8 +556,24 @@ def test_a_scan_joins_the_region_that_feeds_it():
     from emmy.compiler.ir.loop.assembly import recurrences
 
     (kernel,) = _kernel_nodes(_fuse(_make_contraction_then_scan()))
-    (running,) = recurrences(kernel.op.body)
-    assert _has_update(running.body) and {"multiply", "exp"} <= set(_assign_fns(running.body))
+    assert len(recurrences(kernel.op.body)) == 1
+    meant = """
+sub start(j in 0..1) -> z:
+  z = 0.0
+sub running(t in 0..4, j in 0..1) -> total seed start[]:
+  before = recur(t - 1, j)
+  for k in 0..8:
+    a = load a[t, k]
+    b = load b[t, k]
+    p = a * b
+    s <- add(s, p) over k
+  e = exp(s)
+  total = before + e
+for i in 0..4:
+  v = call running[a, b](i, 0)
+  y[i, 0] = v
+"""
+    assert same_computation(kernel.op.body, parse_body(meant))
 
 
 def test_contraction_then_scan_correctness():
@@ -698,11 +724,19 @@ def test_sibling_reductions_fuse_to_one_kernel():
     assert len(kernels) == 1, f"expected 1 kernel, got {len(kernels)}"
 
 
-def test_sibling_reductions_share_reduce_axis():
+def test_sibling_reductions_are_the_two_folds_of_one_loop():
     result = _fuse(_make_sibling_reductions())
     kernel = _kernel_nodes(result)[0]
-    reduce_axes = [a for a in kernel.op.axes if a.name in kernel.op.reduce_axis_names]
-    assert len(reduce_axes) == 1, f"expected 1 reduce axis, got {[a.name for a in reduce_axes]}"
+    meant = """
+for i in 0..4:
+  for k in 0..8:
+    x = load x[i, k]
+    s <- add(s, x) over k
+    m <- maximum(m, x) over k
+  y = s + m
+  out[i, 0] = y
+"""
+    assert same_computation(kernel.op.body, parse_body(meant))
 
 
 def test_sibling_reductions_have_both_accumulators():
