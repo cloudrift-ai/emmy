@@ -174,6 +174,58 @@ impl Value {
         self.plus(&other.negated())
     }
 
+    /// PROTOTYPE. A number no law reads, from `words`: what stands for a trip that is kept free. Its places are four
+    /// numbers of their own, so it is no literal.
+    pub fn free(seed: u64, words: &[u64]) -> Value {
+        Model::default().made(seed, words)
+    }
+
+    /// PROTOTYPE. The product of two whole numbers that are read place by place, as an index is.
+    pub fn by_place(&self, other: &Value) -> Value {
+        Value {
+            word: std::array::from_fn(|at| mul(self.word[at], other.word[at])),
+            number: self.number * other.number,
+        }
+    }
+
+    /// PROTOTYPE. This whole number over the literal `by`, which is not nought.
+    pub fn part(&self, by: i64) -> Value {
+        let over = inverse(Value::whole(by).word[0]);
+        Value {
+            word: self.word.map(|place| mul(place, over)),
+            number: self.number / by as f64,
+        }
+    }
+
+    /// PROTOTYPE. What a sum of `count` trips is of the term `self`, which holds the trip once from each end: a
+    /// linear function of the term that `count` decides. Where the count is `sure`, a term that is a literal gives
+    /// it as often as there are trips.
+    pub fn summed(&self, count: &Value, sure: bool) -> Value {
+        let hash = mix(1200, &count.word);
+        let half = inverse(2);
+        let word = std::array::from_fn(|row| {
+            let (mut out, mut used) = (0, 0);
+            for at in 0..3 {
+                let by = number(hash, (4 * row + at) as u64);
+                out = add(out, mul(by, self.word[at]));
+                used = add(used, by);
+            }
+            let last = match sure {
+                true => sub(mul(count.word[row], half), used),
+                false => number(hash, (4 * row + 3) as u64),
+            };
+            add(out, mul(last, self.word[3]))
+        });
+        Value {
+            word,
+            number: if sure {
+                self.number * count.number / 2.0
+            } else {
+                0.0
+            },
+        }
+    }
+
     /// This value times the literal `by`.
     fn scaled(&self, by: &Value) -> Value {
         Value {
@@ -213,6 +265,13 @@ fn scrambled(word: &Word, back: bool, over: u64) -> Word {
 pub(crate) struct Operands {
     values: BTreeSet<Word>,
     literal: Option<Value>,
+}
+
+impl Operands {
+    /// PROTOTYPE. Whether one value is an operand of both.
+    pub fn meets(&self, other: &Operands) -> bool {
+        self.values.iter().any(|word| other.values.contains(word))
+    }
 }
 
 /// What an operation that has no law is told apart by: its code, the same in every process.
@@ -303,6 +362,44 @@ impl Model {
             }),
             (one, other) => one.or(other),
         };
+    }
+
+    /// PROTOTYPE. The operands of the maximum over `count` trips, from those of its term at a trip counted from each
+    /// end. The maximum goes to each operand by itself. A literal is itself where there is `sure` to be a trip, and
+    /// so is an operand of both ends that `third`, the operands at another trip, holds too: no trip moves it.
+    pub fn over_trips(
+        &self,
+        ends: &[Operands],
+        third: Option<&Operands>,
+        (count, level): (&Value, u64),
+        sure: bool,
+    ) -> Operands {
+        let number = Value::whole(level as i64);
+        let code = Code::of("most over trips");
+        let mut out = Operands::default();
+        for end in ends {
+            for word in &end.values {
+                let of = Value {
+                    word: *word,
+                    number: 0.0,
+                };
+                let still = sure
+                    && third.is_some_and(|third| third.values.contains(word))
+                    && ends.iter().all(|end| end.values.contains(word));
+                out.values.insert(match still {
+                    true => *word,
+                    false => self.applied(code, &[of, *count, number]).word,
+                });
+            }
+            if let Some(literal) = end.literal {
+                let held = match sure || literal.number.abs() > 1e29 {
+                    true => literal,
+                    false => self.applied(code, &[literal, *count]),
+                };
+                self.joined(&mut out, &held);
+            }
+        }
+        out
     }
 
     /// The value of the maximum of `operands`, which holds one at least.

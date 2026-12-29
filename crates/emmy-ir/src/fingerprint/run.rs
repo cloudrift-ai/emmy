@@ -16,6 +16,10 @@ use crate::statement::*;
 use crate::types::value_types;
 use crate::{Error, Name, Result};
 
+#[path = "free.rs"]
+mod free;
+pub(super) use free::Item;
+
 /// What a run past its limit of statements is refused by.
 pub(super) const TOO_LONG: &str = "a run longer than its limit of statements";
 
@@ -60,6 +64,8 @@ struct Typed {
     drawn: bool,
     /// The cells of stored buffers that it was computed from ([`Reads`]): none where it is nought.
     reads: u32,
+    /// Where it is a whole number of trips kept free: what is known of it ([`free::Span`]), else nought.
+    trip: u32,
 }
 
 impl Typed {
@@ -75,6 +81,7 @@ impl Typed {
             collected: None,
             drawn: false,
             reads: 0,
+            trip: 0,
         }
     }
 
@@ -341,6 +348,8 @@ pub(crate) struct Run<'a> {
     told: Kept,
     /// The number each named size of the kernel is in this run.
     sizes: Vec<(Name, i64)>,
+    /// What a run that keeps every trip free holds, where this is one.
+    pub free: Option<Box<free::Free>>,
 }
 
 /// The trips a run of the kept cells takes at each end of a range.
@@ -861,7 +870,7 @@ fn load_buffer(stmt: &Arc<Statement>) -> Name {
 }
 
 /// The folds over the loop `l`: one update of each accumulator its trips carry.
-fn folds_over(l: &Loop) -> Vec<Accum> {
+pub(super) fn folds_over(l: &Loop) -> Vec<Accum> {
     let mut out: Vec<Accum> = Vec::new();
     for stmt in l.body.iter_stmts() {
         if let Statement::Accum(accum) = &*stmt
@@ -929,8 +938,15 @@ impl<'a> Run<'a> {
                     (*size, row[*place])
                 })
                 .collect(),
+            free: None,
         };
         let types = Arc::new(value_types(body));
+        if kernel.cells == super::Cells::Free {
+            run.free = Some(Box::default());
+            run.body(body, &mut run.sized(), &types, None)?;
+            run.free_told()?;
+            return Ok(run);
+        }
         // A load of a cell the kernel stores reads what the kernel stores there, wherever the store stands. A
         // pass gives a load that stands ahead of its store what the pass before stored, and the passes go on
         // until one stores what the one before did: then every load has read what the kernel stores. Where every
@@ -981,17 +997,24 @@ impl<'a> Run<'a> {
         self.sizes.iter().map(held).collect()
     }
 
-    fn read(&mut self, env: &Env, name: &Name) -> Result<Typed> {
-        match env.get(name) {
-            Some(Slot::Value(typed)) => Ok(*typed),
-            Some(Slot::Maximum(operands, ty, reads)) => Ok(Typed {
+    /// The value a name holds.
+    fn value_of(&mut self, slot: &Slot) -> Typed {
+        match slot {
+            Slot::Value(typed) => *typed,
+            Slot::Maximum(operands, ty, reads) => Typed {
                 reads: *reads,
                 ..Typed::of(self.model.packed(operands), *ty)
-            }),
-            Some(Slot::Minimum(operands, ty, reads)) => Ok(Typed {
+            },
+            Slot::Minimum(operands, ty, reads) => Typed {
                 reads: *reads,
                 ..Typed::of(self.model.packed(operands).negated(), *ty)
-            }),
+            },
+        }
+    }
+
+    fn read(&mut self, env: &Env, name: &Name) -> Result<Typed> {
+        match env.get(name) {
+            Some(slot) => Ok(self.value_of(slot)),
             None => outside(format!("a named size, or a name with no value: {name}")),
         }
     }
@@ -1048,6 +1071,11 @@ impl<'a> Run<'a> {
         }
         let test_value = self.flag(test);
         let value = self.pick(&test_value, &yes.value, &no.value);
+        if self.free.is_some()
+            && let Some(out) = self.chosen_trips(value, &yes, &no)
+        {
+            return Ok(out);
+        }
         let reads = self.reads.join(yes.reads, no.reads);
         Ok(Typed {
             drawn: true,
@@ -1105,6 +1133,11 @@ impl<'a> Run<'a> {
             Ty::Whole => DType::I32,
             Ty::Float => DType::F32,
         };
+        if self.free.is_some()
+            && let Some(out) = self.free_converted(&typed, from, to)
+        {
+            return Ok(out);
+        }
         let held = typed.held.unwrap_or(from);
         if widens(held, to) {
             return Ok(Typed {
@@ -1114,6 +1147,7 @@ impl<'a> Run<'a> {
                 collected: typed.collected.filter(|_| from == to),
                 drawn: false,
                 reads: 0,
+                trip: 0,
             });
         }
         // A whole number that is no number, as every loaded one is where the run takes no side, is converted as a
@@ -1214,6 +1248,12 @@ impl<'a> Run<'a> {
         use Operation as O;
         if op.copies() && given.len() == 1 {
             return Ok(given[0]);
+        }
+        if self.free.is_some()
+            && let Some(op) = known
+            && let Some(out) = self.on_trips(op, given)?
+        {
+            return Ok(out);
         }
         let literal = given.iter().all(|operand| operand.value.is_literal());
         let whole = given.iter().all(|operand| operand.ty.is_whole());
@@ -1460,6 +1500,7 @@ impl<'a> Run<'a> {
             collected,
             drawn: false,
             reads: 0,
+            trip: 0,
         }
     }
 
@@ -1544,6 +1585,9 @@ impl<'a> Run<'a> {
         types: &Types,
         walk: Option<&Arc<Subroutine>>,
     ) -> Result<()> {
+        if self.free.is_some() && self.free_statement(stmt, env, types, walk)? {
+            return Ok(());
+        }
         match stmt {
             Statement::Loop(l) => self.trips(l, env, types, walk)?,
             Statement::Cond(cond) => {

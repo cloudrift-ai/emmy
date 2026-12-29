@@ -12,10 +12,12 @@
 //! A buffer is told by the seed its name is given, so two kernels over other names have two fingerprints here.
 
 mod model;
+mod nest;
 mod run;
 mod sizes;
 mod walk;
 
+pub use nest::in_digits;
 pub use walk::{Walked, shape_of, walk};
 
 use std::collections::HashMap;
@@ -218,6 +220,8 @@ pub enum Cells {
     /// of a fold the first two and the last two trips. Told for a box that one statement stores; every other shape
     /// is refused by name. A fingerprint of the kept cells is no fingerprint of every cell: the two never meet.
     Kept,
+    /// One random number in place of each trip, the body once for each stretch and each end of a loop.
+    Free,
 }
 
 /// The most statements a run over every cell takes for a key: a longer kernel is run over its kept cells, where the
@@ -248,20 +252,7 @@ pub fn or_kept(
     limit: u64,
     told: &dyn Fn(Kernel) -> Result<Fingerprint>,
 ) -> Result<Fingerprint> {
-    let short = limit.min(SHORT);
-    let over = |cells| {
-        let limit = if cells == Cells::Every { short } else { limit };
-        Kernel::of(body, buffers, limit, cells)
-    };
-    // A run at a large size ends on its kept cells alone.
-    // And so does one whose run over every cell is sure to pass its limit: that run is not started.
-    if !named_sizes(body)?.is_empty() || at_least(body) > short {
-        return told(over(Cells::Kept));
-    }
-    match told(over(Cells::Every)) {
-        Err(Error::NotTold(why)) if why.ends_with(run::TOO_LONG) => told(over(Cells::Kept)),
-        other => other,
-    }
+    told(Kernel::of(body, buffers, limit, Cells::Free))
 }
 
 /// What `told` gives for each of `bodies`, all over the same cells: every cell where every run ends, else the kept
@@ -273,24 +264,8 @@ pub fn alike(
     limit: u64,
     told: &dyn Fn(Kernel) -> Result<Fingerprint>,
 ) -> Vec<Result<Fingerprint>> {
-    let short = limit.min(SHORT);
-    let over = |cells| {
-        let limit = if cells == Cells::Every { short } else { limit };
-        let each = (bodies.iter()).map(|body| told(Kernel::of(body, buffers, limit, cells)));
-        each.collect::<Vec<_>>()
-    };
-    let kept = |body: &&Body| {
-        named_sizes(body).is_ok_and(|sizes| !sizes.is_empty()) || at_least(body) > short
-    };
-    if bodies.iter().any(kept) {
-        return over(Cells::Kept);
-    }
-    let every = over(Cells::Every);
-    let long = |found: &Result<Fingerprint>| matches!(found, Err(Error::NotTold(why)) if why.ends_with(run::TOO_LONG));
-    match every.iter().any(long) {
-        true => over(Cells::Kept),
-        false => every,
-    }
+    let each = (bodies.iter()).map(|body| told(Kernel::of(body, buffers, limit, Cells::Free)));
+    each.collect()
 }
 
 /// The seed of a buffer by its name.
@@ -306,11 +281,26 @@ pub fn by_name(buffer: Name) -> u64 {
 /// the further ones only where they agree there and one of them is `tested`: a kernel that meets no test on a
 /// loaded value and no loaded whole number is told by one run.
 pub fn of_run(kernel: Kernel, seed: &dyn Fn(Name) -> u64, number: u64) -> Result<Fingerprint> {
+    if kernel.cells == Cells::Free {
+        let run = run::Run::of(kernel, seed, number, true)?;
+        let items = run.free.map(|free| free.out).unwrap_or_default();
+        let start = u128::from(model::mix(604, &[3])) << 64 | u128::from(model::mix(604, &[2]));
+        let key = items.iter().fold(start, |sum, item: &run::Item| {
+            let words = item.words(seed(item.output));
+            let (low, high) = (model::mix(600, &words), model::mix(601, &words));
+            sum.wrapping_add(u128::from(high) << 64 | u128::from(low))
+        });
+        return Ok(Fingerprint {
+            key,
+            cells: items.len(),
+            tested: true,
+        });
+    }
     let run = run::Run::of(kernel, seed, number, false)?;
     // A sum over the kept cells starts from a number of its own, so it is no sum over every cell.
     let start = match kernel.cells {
         Cells::Every => 0u128,
-        Cells::Kept => u128::from(model::mix(604, &[1])) << 64 | u128::from(model::mix(604, &[0])),
+        _ => u128::from(model::mix(604, &[1])) << 64 | u128::from(model::mix(604, &[0])),
     };
     let (cells, tested) = (run.stored.len(), run.tested.get());
     // A run that met a test on a loaded value answered it one way, so what it stored says nothing of the other

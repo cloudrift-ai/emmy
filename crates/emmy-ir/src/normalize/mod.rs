@@ -162,6 +162,7 @@ pub use canonical::{
 };
 pub use definitions::one_operation_per_definition;
 pub use simplify::simplify_body;
+pub(crate) use simplify::simplify_in;
 pub use states::{Changed, StateStep, state_step};
 pub use stores::loops_read;
 pub use subroutines::{canonical_contents, canonical_subroutine, with_content, with_contents};
