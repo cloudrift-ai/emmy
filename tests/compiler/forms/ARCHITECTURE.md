@@ -185,7 +185,7 @@ reads `size` instead. A worker of the chains takes up to 0.5 GB.
 Four tests here are code, since each needs more than a body and a form: `test_normal_form_is_final.py` (the gates:
 every kernel the repository goldens' programs lower to has one final form), `test_typed_forms.py` (a kernel written
 out computes at the types the compiler stamps), `test_order.py` (the order does not follow the process's hash seed)
-and `test_scoped_cse.py` (no corpus kernel computes a value twice in one scope).
+and `test_scoped_cse.py` (no corpus kernel, optimized, computes a value twice in one scope).
 
 `crates/emmy-ir/tests/cases.rs` also reads the form of every case and holds its indices to one shape: a store writes at a
 sum, a load reads at a sum or at one choice between two, and the test lists the exceptions.
