@@ -383,6 +383,20 @@ for i in 0..N:
   f32 v = copy(x)
   O[i] = v
 
+# A test of a quotient, where the end of the loop is not known. Computed in Lean, for a model that stands beside this text.
+# kernel
+for i in 0..N:
+  f32 x = load X[i]
+  f32 y = load Y[i]
+  f32 v = i // 4294967296 < 2147483648 ? x : y
+  O[i] = v
+# apart
+for i in 0..N:
+  f32 x = load X[i]
+  f32 y = load Y[i]
+  f32 v = copy(x)
+  O[i] = v
+
 # Float tests answered with numbers. Computed in Lean, for a model that stands beside this text.
 # kernel
 f32 x = load X[0]

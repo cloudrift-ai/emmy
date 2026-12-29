@@ -197,13 +197,20 @@ def listed : List Pair :=
 #guard (listed.filter (!·.one)).map (·.told) = List.replicate 6 true ++ List.replicate 12 false ∧
   (listed.filter (·.one)).map (·.lost) = [false, true, true, true]
 
-/-- A test of a trip against a number that a loop over `0..N` can reach, and no run of `Core/SizeRuns` does. A key may not settle it. -/
-def farTests : List Pair := [("A test of a trip against a number that no size of the list reaches", 13000000),
-    ("A test of a trip against a number past 2^44", 20000000000000)].map fun (why, (n : ℕ)) =>
+/-- A test that a loop over `0..N` can bring out both ways, and that no run of `Core/SizeRuns` does. A key may not settle it, since the end of the
+loop is not known. *The quotient* is for a key that takes the greatest number of 64 bits for an end it does not know: that number divided by
+`2 ^ 32` is less than `2 ^ 31`, and a test on a sum alone never shows it. -/
+def farTests : List Pair :=
+  let i : Index := .axis 0
+  [("A test of a trip against a number that no size of the list reaches", "i < 13000000", i, 13000000, 13000000),
+    ("A test of a trip against a number past 2^44", "i < 20000000000000", i, 20000000000000, 20000000000000),
+    ("A test of a quotient, where the end of the loop is not known", "i // 4294967296 < 2147483648", .div i (2 ^ 32), 2 ^ 31, 2 ^ 63)].map
+  fun (why, test, of, (most : ℤ), (n : ℤ)) =>
   let text (v : String) := ["for i in 0..N:", "  f32 x = load X[i]", "  f32 y = load Y[i]", s!"  f32 v = {v}", "  O[i] = v"]
-  let (i, before) : Index × Index := (.axis 0, .sub (.lit n) (.axis 0)); let x : FreeTrips.Body Index := .load 0 [i]
+  let before : Index := .sub (.lit most) of; let x : FreeTrips.Body Index := .load 0 [i]
   let key (v : FreeTrips.Body Index) := Hash.list (v.hash (↑) [(0, FreeTrips.trip 100)])
-  { why, one := false, how := .modelled, told := false, left := text s!"i < {n} ? x : y", right := text "copy(x)"
+  { why, one := false, how := .modelled, told := false, left := text s!"{test} ? x : y", right := text "copy(x)"
+    -- the test holds up to the trip `n - 1`, and not at the trip `n`
     holds := key (.choose before x (.load 1 [i])) ≠ key x ∧ before.eval [(0, n - 1)] = some 1 ∧ before.eval [(0, n)] = some 0 }
 
 /-! ### Tests on loaded values
@@ -403,7 +410,7 @@ def pairs : List Pair := sizes ++ listed ++ farTests ++ tests ++ types ++ ruledO
 -- Every answer that Lean can give is the one that is stated, and every kernel has a text.
 #guard pairs.all fun p => p.holds ∧ (p.left ++ p.right).all fun l => !(l.replace " ? " "").contains '?'
 -- How many answers have which ground.
-#guard [How.computed, .modelled, .proved, .shape].map (fun h => (pairs.filter (·.how = h)).length) = [40, 10, 6, 3]
+#guard [How.computed, .modelled, .proved, .shape].map (fun h => (pairs.filter (·.how = h)).length) = [40, 11, 6, 3]
 
 def How.text : How → String
   | .computed => "Computed in Lean." | .modelled => "Computed in Lean, for a model that stands beside this text."
