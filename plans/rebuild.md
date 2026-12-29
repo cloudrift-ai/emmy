@@ -528,6 +528,31 @@ stretches and the second direction go with nothing lost. Digits are a call on th
 (`fingerprint::in_digits`), no setting; the proofs session advises to put the call in, and to count with and
 without.
 
+**The compact opset, steps 1 and 2** (a sub-agent in a worktree of its own; branch `compact-opset-steps-1-2`, two
+commits on `e0a9b847e`; to be merged here after the walk's removal, since that work has the checkout). The design
+and plan are `opset/compact.md` and `opset/compact-plan.md` in the proofs session's notes.
+
+- *The table:* 14 second names are aliases (`sum sub prod true_divide mod amax fmax fmin absolute fabs round power
+  positive pad`), the twelve functions with no card code are gone, a column says where an operation lives (`Loop`,
+  `Index`, `Text`, `Below`). Whether a name is elementwise is asked before the alias, so a traced `prod` is
+  refused and is no multiply. The host's maximum and minimum follow the card at a NaN.
+- *One rule writes the texts:* one frontend pass (`020_operation_texts.py`, 91 lines) replaces five (305 lines),
+  and the lift refuses an operation outside the set. `logical_and` and `logical_or` got texts too; `square` is
+  written `copy(x * x)` to keep its rounding; `bitwise_not` is `-1 - x`.
+- 472 lines in, 989 out over `crates/` and `emmy/`.
+- Checked by the sub-agent, on the CPU: `gelu(-3)` and `softplus(-5)` at `f16` and `bf16` match torch; over every
+  half from -8 to 8, `gelu`, `gelu_tanh`, `sigmoid` and `silu` equal torch, `softplus` differs by one unit at 26
+  `f16` values and 1 `bf16` value. The PTX of `sigmoid` under FAST_MATH, of `silu`, of `gelu` and `softplus` at
+  `f32` and of `square` is the one of before. `!=` takes one more instruction, `fmod` two more, `ceil` two
+  negations and its small test kernel lost a 4-wide load, cause not found. Of 109 Python test files, none newly
+  red against a clean copy of the start. Nothing ran on a card.
+- *Left for step 3,* since the fingerprint was another's to edit: the fingerprint still names `Sum`, `Prod`,
+  `Sub`, `TrueDivide`, `Mod`, `Absolute`, `Fabs` (kept as constants under an allow), and `square`, `silu`, `fmod`
+  keep rows marked `Text`.
+- *Goes stale until the restamp:* all 7 hardware goldens and their candidate files, 15 recipe goldens, 5 serving
+  goldens, 22 corpus cases; a stored body with `sigmoid`, `relu`, `square`, `reciprocal` or `bitwise_not` cannot be
+  compiled until then. The priors' features move (`S_pw_sigmoid` and five more no longer occur), so a refit.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
