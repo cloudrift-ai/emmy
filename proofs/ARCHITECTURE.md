@@ -50,7 +50,7 @@ see "The decision procedure".
 | **The key:** `Core/FreeTrips`, `Core/RunningSum`, `Core/OtherTrip`, `Core/FreeKernel`, `Core/FreeKey`, `Core/FreeTripsExamples`, `Core/KeyDecides`, `Core/Hash`, `Core/HashExamples`, `Core/HashLabels`, `Core/Leaves` | | |
 | Is one key with every trip free one kernel? | Yes, up to names and at every size: `free_kernel` | No two buffers of a kernel have one label, and the named sizes are free |
 | May a loop be run once, with its trip kept free? | Yes, to any depth: `free_key`, `free_tells`, `free_decides` | A loop has another number than a loop around it that its body depends on, and its fold says which |
-| May a key write a sum over a loop as a difference of two running sums? | Yes: `loop_sum`, `sum_running`. Then a loop that is cut, moved, turned or changed over is one statement: `runningSum_unique` | The loop has no fewer than no trips |
+| May a key write a sum over a loop as a difference of two running sums? | Yes: `loop_sum`, `sum_running`. Then a loop that is cut, moved or turned is one statement: `runningSum_unique` | The loop has no fewer than no trips |
 | May a rule write the body of a loop again, with `a + d` or `d - a` for the trip `a`? | Yes: `put_value`, and for a whole loop `moved_inside`, `turned_inside` | No loop inside has the name of a trip that the new formula reads |
 | Which buffer is which then, and which buffers are dead? | Those with one label: `free_match`, `search_ends`. A new label tells: `dead_told` | Labels that differ for all live buffers. For `dead_told`, for all buffers |
 | Do the names of the buffers move a key? | No: `names_free`, `fingerprint_renamed` | Seeds by the labels |
@@ -366,7 +366,6 @@ from `n` to `n + 1`. It holds below 0 too, so a loop may be counted from any tri
 | Moved | Yes: `runningSum_moved` | Yes: `maximum_told` | Yes: `carried_moved` |
 | Cut | Yes, by the laws of sums: `cut` | Yes, and the parts may overlap: `maximum_cut` | Yes, in order: `carried_cut` |
 | Turned | Yes: `runningSum_turned` | Yes: `maximum_told` | No. It has one direction |
-| Changed over with a loop in it | Yes, where neither range reads the other trip: `runningSum_swapped` | Yes, the same: `maximum_nested` | No |
 | A factor that does not read the trip | Moves out: `runningSum_map`. The factor alone is taken `n` times: `runningSum_still` | Does not move out | Does not move out |
 
 - **The loop has to have no fewer than no trips** (`loop_sum`). A loop from 5 to 3 is empty and gives 0, and
@@ -374,8 +373,24 @@ from `n` to `n + 1`. It holds below 0 too, so a loop may be counted from any tri
   to know `a <= b` at every size and every trip, or keep the loop as one leaf with both its ends.
 - **A running sum is one more kind of leaf,** with the same rule for the number of its loop. So `free_key` and
   `free_kernel` hold for a key that has them. Its body is a value, and a rule changes no value.
+- **What the key does not say, and does not have to.** `S(b) - S(a)` does not say that `a <= b` was known. It is a
+  fact on the two ends alone: one loop from `a` to `b` is right for every body exactly if `a <= b` (`one_loop_iff`).
+  So it is the same for all kernels with this key.
+- **Back from the key to a loop.** With `a <= b` known, `S(b) - S(a)` is one loop. With nothing known it is the loop
+  from `a` to `b` less the loop from `b` to `a` (`two_loops`). One of the two is empty, so if `a <= b` does hold, no
+  other cell is read. That is needed for 0 to `N` less 0 to 3: its key is `S(N) - S(3)`, and at `N = 1` one loop from
+  3 to `N` is wrong. To know `a <= b` again, a program needs the ranges of the sizes and of the loops around, so it
+  goes from the outermost loop in. Where the kernel knew it from a test alone, the test has to be at hand, or the two
+  loops are written.
+- **With more than two ends any pairing has the right value, and not each is a good one.** `S(3) - S(0) + S(13) -
+  S(10)` is also the loop from 0 to 13 less the one from 3 to 10. That reads cells that the kernel never reads, maybe
+  outside of the buffer. So the ends are paired with no trip both added and taken away. That is argued and not proved.
+- **The body counts inside the loop alone** (`only_inside`). A step ahead may write it in a way that is right only
+  there.
 - **A maximum has no such difference.** It is told by the values that it takes, however often and in which order
   (`maximum_told`), so two parts are joined where they meet.
+- **Two loops that change over are no rule inside the key.** It is right where neither range reads the other trip
+  (`swapped`). Left out, it loses a match.
 - **A loop is moved or turned by writing its body again,** with `a + d` or `d - a` in the place of the trip `a`
   (`Core/OtherTrip`). That asks one thing: no loop inside has the name of a trip that the new formula reads. Put `a + 1`
   for `b` in the sum over two trips `a` of `X[b]`, and the load follows the loop inside, where it should stand still
