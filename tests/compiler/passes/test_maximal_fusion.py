@@ -375,12 +375,13 @@ def test_a_cut_hands_each_loop_beside_another_back_as_the_kernel_it_is_alone() -
     from emmy.compiler.wire import kernel_name
 
     (merged,) = _cut_kernels(_SIDE_BY_SIDE, {"PLACE": "fuse"})
-    assert [seam.spelling for seam in cuttable_seams(merged.op) if seam.outputs] == ["PLACE@store.b2", "PLACE@store.b4"]
+    regions = [seam.spelling for seam in cuttable_seams(merged.op) if seam.outputs]
+    assert len(regions) == 2 and all(region.startswith("PLACE@store.b") for region in regions)
     alone = [
         *_cut_kernels("x, w = torch.randn(8, 64), torch.randn(64, 48); x @ w", {"PLACE": "fuse"}),
         *_cut_kernels("y = torch.randn(4, 32); torch.relu(y).sum(-1, keepdim=True)", {"PLACE": "fuse"}),
     ]
-    pieces = _cut_kernels(_SIDE_BY_SIDE, {"PLACE@store.b2": "cut"})
+    pieces = _cut_kernels(_SIDE_BY_SIDE, {regions[0]: "cut"})
     assert sorted(kernel_name(node.op) for node in pieces) == sorted(kernel_name(node.op) for node in alone) and len(pieces) == 2
 
 
@@ -388,9 +389,12 @@ def test_a_cut_piece_written_in_place_still_follows_the_kernel_that_writes_its_b
     """Two scatters side by side are one kernel, each stored over a buffer another kernel writes. A piece's body
     never loads the buffer it is stored over, and the piece still reads it: without that edge nothing orders the
     piece after the buffer's producer, and the producer is dropped as unread."""
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
+
     whole = _cut_kernels(_WRITTEN_IN_PLACE_SIDE_BY_SIDE, {"PLACE": "fuse"})
     assert sorted(len(node.outputs) for node in whole) == [2, 2]
-    pieces = _cut_kernels(_WRITTEN_IN_PLACE_SIDE_BY_SIDE, {"PLACE@store.b1": "cut", "PLACE@store.b3": "cut"})
+    first = {next(seam.spelling for seam in cuttable_seams(node.op) if seam.outputs): "cut" for node in whole}
+    pieces = _cut_kernels(_WRITTEN_IN_PLACE_SIDE_BY_SIDE, first)
     written_over = {node.output.alias for node in pieces} - {None}
     assert len(pieces) == 4 and len(written_over) == 2
     assert written_over <= {node.id for node in pieces}

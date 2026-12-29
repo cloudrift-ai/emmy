@@ -107,7 +107,7 @@ class M(nn.Module):
 m = M()
 m(torch.randn(2, 8, 8), torch.randn(2, 8, 8), torch.randn(3))
 """
-_BATCH_FUSED = {"PLACE@v_46b1b55c36b8": "fuse", "PLACE@store.b3": "fuse", "PLACE@store.b4": "fuse"}
+_BATCH_FUSED = {"PLACE": "fuse"}
 _ONE_ROW = _BF16.replace("4, 4, 16, 32", "4, 4, 1, 32").replace("torch.randn(4, 64, 32)", "torch.randn(4, 4, 32)")
 _NAMES = ("q", "k", "v", "state")
 _MMA = "mma_m16n8k16_bf16_f32"
