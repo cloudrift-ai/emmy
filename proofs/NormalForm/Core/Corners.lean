@@ -31,8 +31,6 @@ noncomputable def kept (S : Finset (Fin n → ℤ)) : Finset (Fin n → ℤ) := 
 
 lemma mem_corners {c : Fin n → ℤ} : c ∈ corners S ↔ c ∈ S ∧ ∃ w : Fin n → ℤ, ∀ p ∈ S, p ≠ c → w ⬝ᵥ c < w ⬝ᵥ p := by simp [corners]
 lemma corners_sub : corners S ⊆ S := fun _ h => (mem_corners.1 h).1
-/-- Every corner is kept. -/
-lemma corners_kept : corners S ⊆ kept S := fun c h => mem_filter.2 ⟨corners_sub h, c, h, by simp⟩
 
 /-- **Every sum of the coordinates is least at a corner.** So a set that has a cell has a corner: of the cells where the sum is
 least, the one farthest from zero. -/
