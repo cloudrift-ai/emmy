@@ -348,13 +348,13 @@ def _factor_products(
     ]  # raw names are exposed
     # Alpha-equal argument edges (two loads of one slab, two spellings of one cone) are ONE edge:
     # the first survives and the later products read its names, so the channels share A outright.
-    survivors: dict[tuple, Fold] = {}
+    survivors: dict[Fold, Fold] = {}
     renames: dict[str, str] = {}
 
     def unified(edge):
         if edge is None:
             return None
-        keep = survivors.setdefault((edge.canonical(), frozenset(edge.free_axes)), edge)
+        keep = survivors.setdefault(edge.canonical(), edge)
         if keep is not edge:
             renames.update(zip(edge.exposes, keep.exposes, strict=True))
             consumed.add(id(edge))

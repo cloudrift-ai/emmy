@@ -411,6 +411,33 @@ def test_shared_twisted_state_equality_compares_bound_operand_values(parameter, 
         assert dependent.fuse(SOFTMAX, axes) == pivot
 
 
+@pytest.mark.parametrize(("buffer", "fuses"), [("first", True), ("second", False)])
+def test_fusing_compares_the_operand_a_parameter_binds_whatever_its_name(buffer, fuses) -> None:
+    """The lift calls its operand ``u``, the operand calls its value ``x``: the score is still the square of that
+    operand's value, and the square of another buffer's is another score."""
+
+    def squared(value: str) -> Lambda:
+        return Lambda.closing(("k", value), parse_body(f"{value}_sq = {value} * {value}"), (f"{value}_sq",))
+
+    maximum = Fold(
+        operands=(slab("x", "first", "m", "k"),),
+        lift=squared("u"),
+        init=(-1e30,),
+        base=Lambda.componentwise(("maximum",), ("maximum",)),
+    )
+    denominator = _reduce(
+        (maximum, slab("y", buffer, "m", "k")),
+        """
+        square = y * y
+        shift = square - maximum
+        d__v = exp(shift)
+        """,
+        "d",
+    )
+    renamed = denominator.replace(lift=denominator.lift.rename({"y": "w"}))
+    assert (renamed.fuse(SOFTMAX, {axis.name: axis for axis in SCOPE}) is not None) == fuses
+
+
 def test_twisted_components_cannot_be_pruned_independently() -> None:
     fold = _twisted()
     assert fold.exposing(("l",)) is fold
