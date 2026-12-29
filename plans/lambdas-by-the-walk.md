@@ -210,12 +210,13 @@ needed, and the cost.
 one only where it has the outer one's type, and with that all 16 such pairs of the corpus are found. `p + 2p`
 against `3p` belongs to the normal form of expressions and not here.
 
-**Overruled by the owner the same day, see the first section.** *No key in front: decided for the owner by the proofs session, 2026-12-29.* It showed him this point with two
-others and he answered "Decide all three". Its decision, which he can overrule: compare by `same`, and take a key
-only where the two map lookups (`share_common_cones`, `survivors`) measure slow. Its reasons: the comparison
-with names fixed is linear on what was measured and searches nothing, and a key for a value inside a kernel is
-where a name numbered away gave the wrong kernel twice. A key, if a map needs one, keeps every name the value
-reads from around it, as `canonicalize_value` does on the prototype. What follows is how the point stood before.
+**Overruled by the owner the same day, see the first section.** *No key in front: decided for the owner by the proofs
+session, 2026-12-29.* It showed him this point with two others and he answered "Decide all three". Its decision, which
+he can overrule: compare by `same`, and take a key only where the two map lookups (`share_common_cones`, `survivors`)
+measure slow. Its reasons: the comparison with names fixed is linear on what was measured and searches nothing, and a
+key for a value inside a kernel is where a name numbered away gave the wrong kernel twice. A key, if a map needs one,
+keeps every name the value reads from around it, as `canonicalize_value` does on the prototype. What follows is how
+the point stood before.
 
 **The key in front was the one point left for the owner.** He said "lambdas are told by a fingerprint too". The
 Lean session says a key is needed only if the two maps are measured to be slow without it, and gives its shape:
