@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::body::exposed_defines;
+use crate::fingerprint::fold::at_cell;
 
 /// A bound past every index.
 const FAR: i64 = 1 << 44;
@@ -281,6 +282,96 @@ impl Item {
             text += ", through a loop";
         }
         (values, text)
+    }
+
+    /// The first cell along `coordinate` and how many there are, where one loop gives them all with no step between
+    /// and the coordinate is its number.
+    fn stretch(&self, coordinate: usize) -> Option<(Value, Value)> {
+        let (start, runs) = self.runs(coordinate);
+        let number = Value::free(symbol::CELL, &[coordinate as u64]);
+        match runs[..] {
+            [(1, count)] if self.place[coordinate].word == number.word => Some((start, count)),
+            _ => None,
+        }
+    }
+
+    /// Whether it stores what `other` does along all coordinates but one.
+    fn beside(&self, other: &Item, but: usize) -> bool {
+        self.output == other.output
+            && self.place.len() == other.place.len()
+            && self
+                .sides
+                .iter()
+                .chain(&other.sides)
+                .all(|side| side.step != 0)
+            && (0..self.place.len()).filter(|at| *at != but).all(|at| {
+                let ((one, runs), (two, others)) = (self.runs(at), other.runs(at));
+                self.place[at].word == other.place[at].word
+                    && one.word == two.word
+                    && runs.len() == others.len()
+                    && (runs.iter().zip(&others)).all(|(a, b)| a.0 == b.0 && a.1.word == b.1.word)
+            })
+    }
+
+    /// It and `other` as one store, where they store one value in cells that go on from each other.
+    fn joined(&self, other: &Item) -> Option<Item> {
+        (0..self.place.len()).find_map(|along| {
+            let (first, count) = self.stretch(along)?;
+            if !self.beside(other, along) {
+                return None;
+            }
+            let behind = first.plus(&count);
+            let (first, count) = match other.stretch(along) {
+                Some((other_first, more)) => {
+                    let meet = other_first.word == behind.word;
+                    if !meet || other.value.word != self.value.word {
+                        return None;
+                    }
+                    (first, count.plus(&more))
+                }
+                None => {
+                    let cell = other.place[along];
+                    let one = Value::whole(1);
+                    let ahead = cell.word == first.minus(&one).word;
+                    let own = other.runs(along).1.is_empty() && (ahead || cell.word == behind.word);
+                    if !own || at_cell(&self.value, along, &cell).word != other.value.word {
+                        return None;
+                    }
+                    (if ahead { cell } else { first }, count.plus(&one))
+                }
+            };
+            let mut out = self.clone();
+            out.sides.retain(|side| side.coordinate != along);
+            out.sides.push(Side {
+                coordinate: along,
+                step: 1,
+                number: self.place[along],
+                first,
+                count,
+            });
+            Some(out)
+        })
+    }
+
+    /// `items` with each two that go on from each other as one.
+    pub fn all_joined(mut items: Vec<Item>) -> Vec<Item> {
+        if !crate::fingerprint::fold::joins_stores() {
+            return items;
+        }
+        'again: loop {
+            for one in 0..items.len() {
+                for two in 0..items.len() {
+                    if one != two
+                        && let Some(whole) = items[one].joined(&items[two])
+                    {
+                        items[one] = whole;
+                        items.remove(two);
+                        continue 'again;
+                    }
+                }
+            }
+            return items;
+        }
     }
 
     pub fn words(&self, seed: u64) -> Vec<u64> {
@@ -1559,6 +1650,21 @@ impl Run<'_> {
         env: &mut Env,
         types: &Types,
     ) -> Result<()> {
+        if crate::fingerprint::fold::on() {
+            let mut starts = Vec::with_capacity(folds.len());
+            for accum in folds {
+                starts.push(self.read(env, &accum.name)?.value);
+            }
+            let steps: Vec<Value> = step.iter().map(|step| self.value_of(step).value).collect();
+            let held = crate::fingerprint::fold::carried(&starts, &steps, level, count);
+            for (accum, value) in folds.iter().zip(held) {
+                let ty = types
+                    .get(&accum.name)
+                    .map_or(Ty::Float, |dtype| Ty::Of(*dtype));
+                env.insert(accum.name, Slot::Value(Typed::of(value, ty)));
+            }
+            return Ok(());
+        }
         // The number the loop took says whose trips these are.
         let mut of = vec![*count, Value::whole(level as i64)];
         for (accum, step) in folds.iter().zip(step) {
@@ -1589,6 +1695,9 @@ impl Run<'_> {
         types: &Types,
     ) -> Result<()> {
         use Operation as O;
+        if crate::fingerprint::fold::on() && least >= 0 {
+            symbol::surely(count);
+        }
         for (at, accum) in folds.iter().enumerate() {
             let slots = [&ends[0][at], &ends[1][at]];
             let known = accum.op.known();
@@ -2005,6 +2114,9 @@ impl Run<'_> {
 
 /// The low digit of `value` to the base `by`: a number of its own.
 fn low_digit(value: &Value, by: i64) -> Value {
+    if crate::fingerprint::fold::on() {
+        return crate::fingerprint::fold::low_digit(value, &Value::whole(by));
+    }
     if symbol::on() {
         return Model::default().applied(Code::of("low digit"), &[*value, Value::whole(by)]);
     }

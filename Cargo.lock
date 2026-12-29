@@ -481,6 +481,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "libm",
+ "num-integer",
  "num-rational",
  "num-traits",
  "quick_cache",

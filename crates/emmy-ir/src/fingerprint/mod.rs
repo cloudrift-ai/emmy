@@ -11,14 +11,17 @@
 //! rounds, a spelled infinity, a named size, a minimum, a loop over a window, and the statements of a launched kernel.
 //! A buffer is told by the seed its name is given, so two kernels over other names have two fingerprints here.
 
+mod fold;
 mod model;
 mod nest;
+mod order;
 pub mod probe;
 mod run;
 mod sizes;
 mod symbol;
 mod walk;
 
+pub use fold::Rules;
 pub use symbol::Size;
 
 pub use nest::in_digits;
@@ -29,6 +32,7 @@ use std::collections::HashMap;
 use crate::body::Body;
 use crate::dtype::DType;
 use crate::{Error, Name, Result};
+use symbol::Colours;
 
 /// The type each buffer of a kernel is declared at. A buffer it does not hold is read at the type its loads state,
 /// and stored as the value stands.
@@ -312,7 +316,7 @@ pub fn of_run(kernel: Kernel, seed: &dyn Fn(Name) -> u64, number: u64) -> Result
             return symbol::with(|| of_run(kernel, seed, number));
         }
         let run = timed(kernel, seed, number, true)?;
-        let items = run.free.map(|free| free.out).unwrap_or_default();
+        let items = run::Item::all_joined(run.free.map(|free| free.out).unwrap_or_default());
         let start = u128::from(model::mix(604, &[3])) << 64 | u128::from(model::mix(604, &[2]));
         let key = items.iter().fold(start, |sum, item: &run::Item| {
             let words = item.words(seed(item.output));
@@ -475,8 +479,12 @@ pub struct Symbolic {
     pub key: Fingerprint,
     /// The size of each run.
     pub sizes: Vec<Size>,
-    /// What the numbering of the buffers took, and what the symbols took.
-    pub seconds: [f64; 2],
+    /// What the order of the buffers took, the reading under it, the text, and the hash of the text.
+    pub seconds: [f64; 4],
+    /// How often the kernel was read, how many rounds of colours that took, and how many labels tied behind them.
+    pub reads: [usize; 3],
+    /// The buffers and the sizes in the order of their numbers.
+    pub order: [Vec<Name>; 2],
 }
 
 /// The buffers under their last labels, and the named sizes under their places.
@@ -491,6 +499,9 @@ thread_local! {
 /// them: a hash settles their order and nothing else, so an accident of it loses a match and joins nothing.
 pub fn symbolic(kernel: Kernel) -> Result<Symbolic> {
     let settings = probe::settings();
+    if settings.symbols_roles {
+        return run::holding(kernel.body, || by_roles(kernel));
+    }
     let start = std::time::Instant::now();
     probe::set(probe::Settings {
         symbols: false,
@@ -534,12 +545,14 @@ pub fn symbolic(kernel: Kernel) -> Result<Symbolic> {
     lines.sort_unstable();
     let head = lines.join("\n");
     let mut told = symbols_under(placed, &seed, head)?;
-    told.seconds = [numbering, start.elapsed().as_secs_f64()];
+    told.seconds[0] = numbering;
+    told.seconds[1] += start.elapsed().as_secs_f64() - told.seconds[1..].iter().sum::<f64>();
     Ok(told)
 }
 
 /// The text of `kernel` behind `head`, its buffers under the numbers `seed` gives them and its sizes placed.
 pub fn symbols_under(kernel: Kernel, seed: &dyn Fn(Name) -> u64, head: String) -> Result<Symbolic> {
+    let mut told_in = 0.0;
     let mut text = head;
     let mut sizes = Vec::new();
     let mut cells = 0;
@@ -547,20 +560,19 @@ pub fn symbols_under(kernel: Kernel, seed: &dyn Fn(Name) -> u64, head: String) -
         let (own, size, count) = run::holding(kernel.body, || {
             symbol::with(|| {
                 let run = timed(kernel, seed, number, true)?;
-                if symbol::past() {
-                    return Err(Error::NotTold(
-                        "the fingerprint is not told: a value too large to be held exactly".into(),
-                    ));
-                }
+                told_exactly()?;
                 let flags = run.flags();
-                let items = run.free.map(|free| free.out).unwrap_or_default();
+                let items =
+                    run::Item::all_joined(run.free.map(|free| free.out).unwrap_or_default());
                 let told: Vec<_> = items
                     .iter()
                     .map(|item: &run::Item| item.told(seed(item.output)))
                     .collect();
                 let count = told.len();
+                let start = std::time::Instant::now();
                 let (text, size) =
                     symbol::text(told, flags.into_iter(), model::Code::of("sum over trips").0);
+                told_in += start.elapsed().as_secs_f64();
                 Ok::<_, Error>((text, size, count))
             })
         })?;
@@ -573,6 +585,7 @@ pub fn symbols_under(kernel: Kernel, seed: &dyn Fn(Name) -> u64, head: String) -
             "the fingerprint is not told: a kernel that stores no cell".into(),
         ));
     }
+    let start = std::time::Instant::now();
     let words: Vec<u64> = text
         .as_bytes()
         .chunks(8)
@@ -582,6 +595,7 @@ pub fn symbols_under(kernel: Kernel, seed: &dyn Fn(Name) -> u64, head: String) -
         })
         .collect();
     let key = u128::from(model::mix(610, &words)) << 64 | u128::from(model::mix(611, &words));
+    let hashed_in = start.elapsed().as_secs_f64();
     Ok(Symbolic {
         text,
         key: Fingerprint {
@@ -590,8 +604,245 @@ pub fn symbols_under(kernel: Kernel, seed: &dyn Fn(Name) -> u64, head: String) -
             tested: true,
         },
         sizes,
-        seconds: [0.0; 2],
+        seconds: [0.0, 0.0, told_in, hashed_in],
+        reads: [0; 3],
+        order: Default::default(),
     })
+}
+
+/// What a kernel stores, read with symbols.
+struct Symbols<'a> {
+    kernel: Kernel<'a>,
+    /// Each buffer and size under a label of any kind.
+    buffers: Vec<Name>,
+    places: Vec<(Name, usize)>,
+    reads: usize,
+    rounds: usize,
+    ties: usize,
+}
+
+impl Symbols<'_> {
+    /// The kernel read under `colours`, and the colours that this reading gives.
+    fn read(&mut self, colours: &Colours) -> Result<(Colours, bool)> {
+        self.reads += 1;
+        let label = |buffer: Name| {
+            let at = self.buffers.iter().position(|held| *held == buffer);
+            at.expect("a buffer of the kernel") as u64
+        };
+        let kernel = Kernel {
+            places: &self.places,
+            ..self.kernel
+        };
+        let (next, rounds, doubt) = symbol::with_colours(colours.clone(), || {
+            let run = timed(kernel, &label, 0, true)?;
+            told_exactly()?;
+            let items = run::Item::all_joined(run.free.map(|free| free.out).unwrap_or_default());
+            let stored: Vec<order::Stored> = (items.iter())
+                .map(|item: &run::Item| {
+                    let (values, text) = item.told(0);
+                    order::Stored {
+                        label: label(item.output),
+                        values,
+                        text,
+                    }
+                })
+                .collect();
+            let (next, rounds) = order::refined(colours, &stored);
+            Ok::<_, Error>((next, rounds, symbol::doubt()))
+        })?;
+        self.rounds += rounds;
+        Ok((next, doubt))
+    }
+
+    /// The text under colours that all differ: the buffers and the sizes numbered in the order of those.
+    fn last(&mut self, colours: &Colours) -> Result<Symbolic> {
+        self.reads += 1;
+        let ranked = |held: &HashMap<u64, u64>| {
+            let mut order: Vec<(u64, u64)> = held.iter().map(|(label, of)| (*of, *label)).collect();
+            order.sort_unstable();
+            order.into_iter().map(|(_, label)| label as usize).collect()
+        };
+        let buffers: Vec<usize> = ranked(&colours.buffers);
+        let sizes: Vec<usize> = ranked(&colours.sizes);
+        let order = [
+            buffers
+                .iter()
+                .map(|at| self.buffers[*at])
+                .collect::<Vec<Name>>(),
+            sizes.iter().map(|at| self.places[*at].0).collect(),
+        ];
+        // A size that no stored value reaches takes a place behind the others.
+        let dead = (self.places.iter()).filter(|(name, _)| !order[1].contains(name));
+        let placed: Vec<(Name, usize)> = (order[1].iter().copied())
+            .chain(dead.map(|(name, _)| *name))
+            .zip(0..)
+            .collect();
+        let seed = |buffer: Name| {
+            let at = order[0].iter().position(|held| *held == buffer);
+            at.map_or(0, |at| at as u64 + 1)
+        };
+        let kernel = Kernel {
+            places: &placed,
+            ..self.kernel
+        };
+        let start = std::time::Instant::now();
+        let mut told = symbols_under(kernel, &seed, declared(kernel, &order[0]))?;
+        told.seconds[1] = start.elapsed().as_secs_f64() - told.seconds[2] - told.seconds[3];
+        told.order = order;
+        Ok(told)
+    }
+
+    /// The least text over the orders of what ties. Two that tie and give one text are one for the other, so one of
+    /// them is enough.
+    fn least(&mut self, colours: Colours, first: bool) -> Result<Vec<Symbolic>> {
+        let (mut held, doubt) = self.read(&colours)?;
+        let whole = |held: &Colours| held.buffers.len() + held.sizes.len();
+        // Where the shape of a value was a choice between two of one colour, its colours say nothing but the first.
+        if doubt {
+            held.buffers = kept(&held.buffers, &colours.buffers);
+            held.sizes = kept(&held.sizes, &colours.sizes);
+        }
+        loop {
+            let count = order::distinct(&held);
+            if count == whole(&held) {
+                return Ok(vec![self.last(&held)?]);
+            }
+            if count == order::distinct(&colours) || doubt {
+                break;
+            }
+            let (next, again) = self.read(&held)?;
+            if again || order::distinct(&next) == count {
+                break;
+            }
+            held = next;
+        }
+        let tied = |of: &HashMap<u64, u64>, buffer: bool| -> Vec<(u64, bool, u64)> {
+            (of.iter())
+                .filter(|(_, colour)| of.values().filter(|other| other == colour).count() >= 2)
+                .map(|(label, colour)| (*colour, buffer, *label))
+                .collect()
+        };
+        let mut all = [tied(&held.buffers, true), tied(&held.sizes, false)].concat();
+        all.sort_unstable();
+        self.ties = self.ties.max(all.len());
+        let class = (all[0].0, all[0].1);
+        let mut found: Vec<Symbolic> = Vec::new();
+        for (_, buffer, label) in all.iter().filter(|one| (one.0, one.1) == class) {
+            let mut own = held.clone();
+            let of = if *buffer {
+                &mut own.buffers
+            } else {
+                &mut own.sizes
+            };
+            of.insert(*label, model::mix(801, &[class.0]));
+            if first {
+                return self.least(own, true);
+            }
+            if !found.is_empty() {
+                let one = self.least(own.clone(), true)?;
+                if found.iter().any(|held| held.text == one[0].text) {
+                    continue;
+                }
+            }
+            found.extend(self.least(own, false)?);
+        }
+        Ok(found)
+    }
+}
+
+/// The colours `old` of the labels that `new` holds.
+fn kept(new: &HashMap<u64, u64>, old: &HashMap<u64, u64>) -> HashMap<u64, u64> {
+    new.keys().map(|label| (*label, old[label])).collect()
+}
+
+fn told_exactly() -> Result<()> {
+    match symbol::past() {
+        true => Err(Error::NotTold(
+            "the fingerprint is not told: a value too large to be held exactly".into(),
+        )),
+        false => Ok(()),
+    }
+}
+
+/// What is declared of the buffers `order`, by their numbers.
+fn declared(kernel: Kernel, order: &[Name]) -> String {
+    let shapes = probe::settings().shapes;
+    let lines: Vec<String> = (order.iter().zip(1..))
+        .map(|(name, at)| {
+            let dtype = kernel
+                .buffers
+                .get(name)
+                .map_or("?".to_string(), |dtype| dtype.to_string());
+            format!(
+                "b{at} {dtype} {}",
+                shapes.get(name).cloned().unwrap_or_default()
+            )
+        })
+        .collect();
+    lines.join("\n")
+}
+
+/// The key of symbols, the buffers and the sizes in the order of where they stand in them ([`order`]).
+fn by_roles(kernel: Kernel) -> Result<Symbolic> {
+    let start = std::time::Instant::now();
+    let mut buffers = buffers_of(kernel.body);
+    let mut names = named_sizes(kernel.body)?;
+    // The labels of a kernel are of any kind, and an experiment gives it others.
+    let turn = probe::settings().symbols_turn;
+    if turn != 0 {
+        buffers.sort_by_key(|name| {
+            model::mix(
+                turn,
+                &name.to_string().bytes().map(u64::from).collect::<Vec<_>>(),
+            )
+        });
+        names.sort_by_key(|name| {
+            model::mix(
+                turn,
+                &name.to_string().bytes().map(u64::from).collect::<Vec<_>>(),
+            )
+        });
+    }
+    let shapes = probe::settings().shapes;
+    let writes = kernel.body.writes();
+    let stored: Vec<Name> = (writes.iter())
+        .filter_map(|held| match &**held.stmt() {
+            crate::statement::Statement::Write(write) => Some(write.output),
+            _ => None,
+        })
+        .collect();
+    let first = |buffer: Name| {
+        let dtype = kernel
+            .buffers
+            .get(&buffer)
+            .map_or(String::new(), |dtype| dtype.to_string());
+        let shape = shapes.get(&buffer).cloned().unwrap_or_default();
+        let words = format!("{dtype} {shape} {}", stored.contains(&buffer));
+        model::mix(703, &words.bytes().map(u64::from).collect::<Vec<_>>())
+    };
+    let colours = Colours {
+        buffers: (0..)
+            .zip(buffers.iter().map(|buffer| first(*buffer)))
+            .collect(),
+        sizes: (0..names.len() as u64).map(|at| (at, 704)).collect(),
+    };
+    let mut symbols = Symbols {
+        kernel,
+        buffers,
+        places: names.into_iter().zip(0..).collect(),
+        reads: 0,
+        rounds: 0,
+        ties: 0,
+    };
+    let found = symbols.least(colours, false)?;
+    let mut least = (found.into_iter())
+        .min_by(|one, two| one.text.cmp(&two.text))
+        .expect("an order of the buffers");
+    least.reads = [symbols.reads, symbols.rounds, symbols.ties];
+    let all = start.elapsed().as_secs_f64();
+    let own: f64 = least.seconds[1..].iter().sum();
+    least.seconds[0] = all - own;
+    Ok(least)
 }
 
 /// The number of the least of [`least`], with its labels held for the symbols.

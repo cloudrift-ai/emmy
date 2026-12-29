@@ -64,6 +64,12 @@ pub struct Settings {
     pub symbols: bool,
     /// With symbols for values: the buffers are put in order by a hash of the symbols, and not by numbers.
     pub symbols_order: bool,
+    /// With symbols for values: the buffers and the sizes are put in order by where they stand in the symbols.
+    pub symbols_roles: bool,
+    /// With that: another labelling to start from, which moves no key.
+    pub symbols_turn: u64,
+    /// With symbols for values: the rules for the atoms of folds.
+    pub folds: super::Rules,
 }
 
 /// How the buffers of a kernel are told apart.
@@ -92,6 +98,9 @@ impl Default for Settings {
             free_plain: false,
             symbols: false,
             symbols_order: false,
+            symbols_roles: false,
+            symbols_turn: 0,
+            folds: super::Rules::NONE,
         }
     }
 }
@@ -144,6 +153,7 @@ pub(super) fn free_plain() -> bool {
 
 pub fn set(settings: Settings) {
     PLAIN.set(settings.free_plain);
+    super::fold::set(settings.folds);
     SETTINGS.set(settings);
 }
 

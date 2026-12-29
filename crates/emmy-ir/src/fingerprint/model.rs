@@ -482,6 +482,19 @@ impl Model {
                 let still = sure
                     && third.is_some_and(|third| third.values.contains(word))
                     && ends.iter().all(|end| end.values.contains(word));
+                if super::fold::on() {
+                    if sure && !symbol::reads(word, level) {
+                        out.values.insert(*word);
+                        continue;
+                    }
+                    if sure {
+                        symbol::surely(count);
+                    }
+                    for value in super::fold::most_over(&of, level, &Value::whole(0), count) {
+                        self.joined(&mut out, &value);
+                    }
+                    continue;
+                }
                 if symbol::on() {
                     out.values
                         .insert(match sure && !symbol::reads(word, level) {
@@ -508,6 +521,15 @@ impl Model {
 
     /// The value of the maximum of `operands`, which holds one at least.
     pub fn packed(&mut self, operands: &Operands) -> Value {
+        if super::fold::on() {
+            let of = operands.values.iter().map(|word| Value {
+                word: *word,
+                number: 0.0,
+            });
+            let value = super::fold::most(of.chain(operands.literal).collect());
+            self.maxima.insert(value.word, operands.clone());
+            return value;
+        }
         match (operands.values.len(), operands.literal) {
             (0, Some(literal)) => literal,
             (1, None) => Value {
