@@ -1,5 +1,5 @@
 import Mathlib.LinearAlgebra.Dual.Lemmas
-import NormalForm.Core.RoundingStrict
+import NormalForm.Core.TwistRecipes
 
 /-!
 # A one-pass reduction, derived
@@ -11,6 +11,7 @@ From a law the one-pass reduction is written down, with nothing left to search: 
 -/
 namespace NormalForm.Core.Shift
 open Rounding (Grouping)
+open Twist (fold Recipe Exponential)
 
 /-- **A shift law.** `V` holds one number for each member of the family. `move a b` takes the values at `a` to those at `b`, and it reads
 no item. -/
@@ -20,11 +21,6 @@ structure Law (K Item C V : Type) [Semiring K] [AddCommMonoid V] [Module K V] wh
   moved x a b : move a b (family x a) = family x b
   chain a b c v : move b c (move a b v) = move a c v
   stay a v : move a a v = v
-
-/-- A reduction, grouped so. -/
-def fold {α S : Type} (combine : S → S → S) (inject : α → S) : Grouping α → S
-  | .one a => inject a
-  | .two l r => combine (fold combine inject l) (fold combine inject r)
 
 section
 variable {K Item C V P : Type} [Semiring K] [AddCommMonoid V] [Module K V] (L : Law K Item C V)
@@ -58,21 +54,38 @@ def Law.combine (x y : P × V) : P × V :=
   let p := join x.1 y.1
   (p, L.move (read x.1) (read p) x.2 + L.move (read y.1) (read p) y.2)
 
+/-- From plain sums, against a fixed `c₀`, to what the kernel keeps. -/
+def Law.twist (c₀ : C) (x : P × V) : P × V := (x.1, L.move c₀ (read x.1) x.2)
+
+/-- On twisted states the combine does what the plain one does on plain states, whether items reach them or not. -/
+theorem Law.agrees (c₀ : C) (x y : P × V) :
+    L.twist read c₀ (join x.1 y.1, x.2 + y.2) = L.combine join read (L.twist read c₀ x) (L.twist read c₀ y) := by
+  simp [twist, combine, L.chain]
+
+/-- **The construction is a recipe,** with the twist derived too. The plain sums are taken against any one number `c₀`. -/
+def Law.recipe (c₀ : C) : Recipe Item (P × V) (P × V) where
+  lift i := (enter i, L.family i c₀)
+  plain x y := (join x.1 y.1, x.2 + y.2)
+  twist := L.twist read c₀
+  combine := L.combine join read
+  agrees _ _ := L.agrees join read c₀ _ _
+
+theorem Law.recipe_inject (c₀ : C) : (L.recipe enter join read c₀).inject = L.inject enter read := by
+  funext i; simp [Recipe.inject, recipe, twist, inject, L.moved]
+
 /-- **One pass, in any grouping, gives the values of both loops.** It holds at each part too: what a part holds is what the two loops
 give on the items of that part alone. That is the choice `read` of its own result. -/
 theorem Law.one_pass (o : Grouping Item) :
     fold (L.combine join read) (L.inject enter read) o = (fold join enter o, L.total (read (fold join enter o)) o) := by
-  induction o with
-  | one => simp [fold, inject, total, Grouping.leaves]
-  | two l r hl hr => rw [fold, hl, hr]; simp only [combine, L.carry]; simp [fold, total, Grouping.leaves]
-
-/-- From plain sums, against a fixed `c₀`, to what the kernel keeps. -/
-def Law.twist (c₀ : C) (x : P × V) : P × V := (x.1, L.move c₀ (read x.1) x.2)
-
-/-- **The construction gives a recipe:** on twisted states the combine does what the plain one does on plain states. -/
-theorem Law.agrees (c₀ : C) (x y : P × V) :
-    L.twist read c₀ (join x.1 y.1, x.2 + y.2) = L.combine join read (L.twist read c₀ x) (L.twist read c₀ y) := by
-  simp [twist, combine, L.chain]
+  have plain (c₀ : C) (o : Grouping Item) :
+      fold (L.recipe enter join read c₀).plain (L.recipe enter join read c₀).lift o = (fold join enter o, L.total c₀ o) := by
+    induction o with
+    | one => simp [fold, recipe, total, Grouping.leaves]
+    | two _ _ hl hr => rw [fold, hl, hr]; simp [fold, recipe, total, Grouping.leaves]
+  let r := L.recipe enter join read (read (fold join enter o))
+  have h := r.one_pass o
+  rw [L.recipe_inject, plain] at h
+  exact h.trans (Prod.ext rfl (L.stay _ _))
 
 /-- The twist loses nothing: moving back undoes it. -/
 theorem Law.undone (c₀ : C) (x : P × V) : L.move (read x.1) c₀ (L.twist read c₀ x).2 = x.2 := by
@@ -91,11 +104,6 @@ theorem Law.neutral {e : P} (left : ∀ p, join e p = p) (right : ∀ p, join p 
 end
 
 /-! ### Operations that have a law -/
-
-/-- **What is asked of `exp`.** It is a hypothesis: no table and no pass has it, so it joins no two kernels. -/
-structure Exponential {A K : Type} [AddMonoid A] [MulOneClass K] (E : A → K) : Prop where
-  add a b : E (a + b) = E a * E b
-  zero : E 0 = 1
 
 /-- **`exp` turns a shift into a factor,** so its family is itself. The value is a vector: `1` for the weights, `(1, v)` for attention. -/
 def exponential {ι A K V : Type} [AddCommGroup A] [CommSemiring K] [AddCommMonoid V] [Module K V] {E : A → K} (law : Exponential E)

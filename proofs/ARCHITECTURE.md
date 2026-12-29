@@ -71,7 +71,7 @@ that a program answers whether a set of trips is empty: see "The decision proced
 | May two loops, where the second reads the result of the first, be one pass? | Yes, by a recipe: `one_pass`. A softmax and attention: `softmax_right`, `attention_right`. A variance: `variance_right` | Exact numbers. For a softmax, `exp` of a sum is a product, and a part starts from the kernel's own start. For a variance, the divisor is the number of items |
 | Where does such a recipe match? | Where the pass gives the summand and the pattern one result: `find_right`. It finds every match: `find_all`, `find_text` | The score does not read the maximum, and a constant factor is taken out of the sum first |
 | **A one-pass reduction, derived:** `Core/Shift`, `Core/ShiftRecipes`, `Core/ShiftLimits`. For a person: [`SECRETLY_ASSOCIATIVE.md`](SECRETLY_ASSOCIATIVE.md) | | |
-| The second of two loops reads the result of the first. Can they be one pass, with no recipe written by hand? | Yes, where the summand has a shift law: `one_pass`, `agrees`. It gives the softmax, attention and the variance: `softmax_combine`, `attention`, `variance_combine` | Exact numbers. The law of `exp` is a hypothesis, and joins no two kernels |
+| The second of two loops reads the result of the first. Can they be one pass, with no recipe written by hand? | Yes, where the summand has a shift law: `Law.recipe`, `Law.one_pass`. It gives back the softmax recipe, and the values of the variance recipe: `softmax_derived`, `variance_derived` | Exact numbers. The law of `exp` is a hypothesis, and joins no two kernels. For the variance no part is empty |
 | Which summands have such a law? | Exactly the finite sums of products of an item's factor and one of the first result: `law_iff_products`. A distance has none: `no_law`. Every state of a mean absolute deviation tells all the items: `no_state` | For the last, the state is brought from item to item |
 | **Loops, with no trip listed:** `Core/Steps`, `Core/Listed`, `Core/Solve`, `Core/Writing`, `Core/Siblings` | | |
 | May this loop be rewritten so? | `step_keeps`, with `moved`, `swapped`, `in_digits`, `solved_keeps`; an operand that does not read the loop: `out_of_loop` | Old trips and new ones match one to one, and each does the same |
@@ -2082,10 +2082,12 @@ exact value, or larger ones, so the one rule bounds it.
 
 A *secretly associative operation* is a reduction that looks sequential and is not. In a softmax the second loop sums
 `exp(s - m)`, and `m` is the maximum that the first loop finds. So the second loop seems to have to wait. But parts of
-the two can be computed together, each with the maximum of its own part, and two parts can be joined: scale each sum by
-`exp` of how far its maximum is below the new one. So one pass over a richer state does the work of two loops, in any
-grouping. `Core/Twist` is an add-on for this. Here a person writes the recipe. Whether a compiler can derive it is the
-question of [`SECRETLY_ASSOCIATIVE.md`](SECRETLY_ASSOCIATIVE.md).
+the two can be computed together, each with the maximum of its own part, and two parts can be joined: scale each sum
+by `exp` of how far its maximum is below the new one. So one pass over a richer state does the work of two loops, in
+any grouping. `Core/Twist` is an add-on for this. Here a person writes the recipe. Whether a compiler can derive it is
+the question of [`SECRETLY_ASSOCIATIVE.md`](SECRETLY_ASSOCIATIVE.md). What is derived there is a recipe in the same
+sense, and it gives back the softmax recipe below, and the values of the variance recipe. Its `attention` is kept
+beside `attention_right` because it asks for no start: the maximum is that of the items alone.
 
 **The recipe** is the twist recipe of the [glossary](../GLOSSARY.md). It has four parts and one equation.
 
@@ -2420,7 +2422,8 @@ from the two, and is not one theorem.
 
 **In the walk.** That kernels which are the same by the laws have graphs that are alike, once their loops are in one
 form that reads no name. A kernel with no nested form has no graph here. Its loops can be compared as they are
-written, and then a spelling with other loops is missed.
+written, and then a spelling with other loops is missed. A loop that folds a name which a loop inside it folds too has
+no stated meaning, so a walk has to refuse it, and `walk.json` has no such pair.
 
 **In a choice that is compared or written.** A reader from a kernel with tests to a graph. The laws done in a settled
 arm: `written` takes them as a step from outside. That the check for operands kept apart, as the examples do it, is
