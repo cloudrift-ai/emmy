@@ -62,6 +62,7 @@ them has to be taken.
 | Write what the branches of a choice share outside of it | it is written alike in the arms that are joined | `join_says`, `written_says` |
 | Put operands or statements in another order | operands: always. Statements: every load stays behind its store | `one_hash`, `any_order` |
 | Let nests share a loop | every load stays behind its store | `legal_exactly` |
+| Write a body from the key's text, with loops shared and ordered in any way | the nest fits the text: each name stands behind what it is computed from | `read_back`, `computes`, `one_key` |
 
 Beside these steps, two loops can be one pass where a recipe says so: a softmax with attention, and a variance
 (`one_pass` in `Core/Twist`). A recipe matches where the pass of the summand is that of its pattern, and it is a
