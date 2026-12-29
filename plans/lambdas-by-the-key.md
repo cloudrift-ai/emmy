@@ -1,170 +1,65 @@
-# Lambdas told by the walk, then the value numbering pruned
+# Lambdas told by their key, and the value numbering pruned
 
-Asked by the owner on 2026-12-28: "Run an opus agent to do the audit and come up with a plan for fingerprint for
-lambdas and then pruning." An agent read the tip of `prototype/subroutine-three-steps` (`ca1249a2b`) and wrote the
-audit and the plan below. "Checked" at the end says what the session that started it verified, and where the plan
-departs from the owner's words. Nothing was run, and no code was changed.
+The plan for how two values inside a kernel (a lambda, a fold, an operand) are told the same in `emmy-pure`, and
+for the code that goes once they are. It began on 2026-12-28 as "lambdas told by the walk", at the owner's word
+("Run an opus agent to do the audit and come up with a plan for fingerprint for lambdas and then pruning"). The
+owner has since dropped the walk. **The first section is what holds. Everything under "How the plan got here" is
+the record, kept for its findings and its counts, and is overruled wherever it speaks of a walk or of `same`.**
+Nothing here was run by the session that writes it; each count names who took it.
 
-The decisions it rests on: "Yes, lambdas are told by a fingerprint too", and, on what decides until the walk
-exists, "Wait for the walk". The walk landed on the branch the same day (`fingerprint/walk.rs`).
+## What holds: the key alone (the owner, 2026-12-29)
 
-## Set against the report on `emmy-pure` (2026-12-28, later the same day)
+His words, in the proofs session's window, relayed: **"Let's drop the walk altogether then: from proofs and from
+the code. It is not particularly useful. Let's focus on the key."** Before it: "But this is pointless. We should
+find as many matches as possible and walk rejects a lot of them", and "Yes, replace it" of the sampled key, which
+was shown to give one key to two pairs of different kernels.
 
-A session of the proofs side read `emmy-pure` against the theory, as `emmy-ir` was read. Its report is
-`pure/against-theory.md` in the proofs session's notes, with scripts and an experimental repair beside it. It
-changes this plan in three places.
+**The rule.**
 
-**It found that the comparison this plan replaces is wrong today, on `main` too.** The crate calls two different
-values equal and the compiler then writes a wrong kernel. Its example, run through the torch front end:
-`torch.exp(x[None,:,:] - x.amax(-1)[:,None,None]).sum(-1)` takes the maximum of row `i` and the scores of row `j`,
-and comes out as one softmax of row `i`, with answers up to 18.4 wrong by up to 6.4. Three faults, the first two
-with one cause, a coordinate compared as "some coordinate" and not as itself:
+- A value inside a kernel is compared by its key alone: its free coordinates by name in one order, the value with
+  all its operands put in, each buffer and size seeded by its own name, every trip free, one run.
+- A term the key refuses stays alone. That is a lost match and never a wrong one.
+- `same`, the comparison with names fixed that step 1 built, is not kept. No walk stands in its place.
+- The reader of a term hands the key three things, or the key gives a wrong yes with nothing behind it: a buffer
+  the kernel also stores, a recipe or an observer on a fold, and the seed of a fold.
 
-1. `fuse.rs`, `same`: two coordinates are always equal. Read here and confirmed: the arm is
-   `(Value::Coordinate, Value::Coordinate) => true` (`fuse.rs:144`). `alike` compares a text in which the free
-   coordinates were renumbered.
-2. `Fold::canonical` renumbers each operand's coordinates on their own, and the key at `_fromloop.py:357` adds
-   only the set of free coordinates. So `f(x[i,k], y[j,k])` equals `f(x[j,k], y[i,k])`.
-3. `fuse.rs`, `cone`: an operand bound under another name than the one it exposes becomes an empty lambda, and
-   any two such operands match.
+**What stands behind the key,** now that no second reader does: `key_decides`, `free_key` and `free_kernel` in
+Lean on `main`; `proofs/walk_terms.json` and `proofs/walk.json` as files of pairs a crate test replays, where the
+group `one_key` is simply what the key must find; and the crate's own pairs for the three things above.
 
-It needs two rows of one tensor in one kernel, as pairwise distances do. No stored kernel that report lifted has
-it, and none of 2,304 changes under its repair. I did not run any of this.
+**Two things the walk was going to carry.**
 
-**What changes here.**
+1. *The holes of a recipe's pattern,* the extra parameters with no operand. My reading, for the proofs and the
+   owner to confirm: they are found by the proved matcher (`Core/TwistRecipes` on `main`) and not by a
+   comparison. The summand is read as a product; the factor whose key is the key of the recipe's weight, with
+   the score and the pivot put in, is taken out; what is left is the value, and it may read no pivot. Only the
+   softmax channel that carries a value has such a hole. Whether anything found today is lost is held by the 52
+   spellings of the report on `emmy-pure`: that report expects more to be found, not less.
+2. *The list of arguments* a comparison returned. This plan needs none: a parameter is a link to its operand and
+   no name, and the results of two terms correspond by their place. A matching of names is needed where a whole
+   kernel is found in a store, since the stored body is compiled under the live kernel's buffers. That is the
+   lookup's and not this plan's; my reading is that the numbering of the buffers under which the key is least
+   gives it.
 
-- *A step 0 ahead of everything:* that report's repair, about 25 lines, with its kernels as failing tests first.
-  Compare coordinates by name, the fold's own axis read as the other fold's; keep free coordinates in
-  `Fold::canonical`; look an operand up by the name it exposes. It mends wrong answers and it changes fusions, so
-  it needs the owner's word against "no fusion changes until the walk is in". The proofs session is asking him.
-- *The count of step 3 is taken against the repaired comparison.* Taken against today's, it would report every
-  wrong join of the three faults as a match the walk loses.
-- *The rule for step 2 is that report's:* coordinates and operands are shared leaves of both sides. The plan's
-  walk with every name matched to itself, and a comparison of folds that carries the pair of bound axes down and
-  compares free coordinates by name, is that rule. Its kernels A, E, F, G, W, P, Q and the hand-built term of
-  fault 3 are the tests of step 2.
-
-**Where the two differ.** That report says a lambda is compared as the owner decided, the fingerprint proposing
-and the walk deciding. This plan uses the walk alone, since each place holds the two terms. Both ask for one
-entry point that takes two terms and what they share. The question to the owner below stands.
-
-**What it adds beyond this plan.**
-
-- Matching a recipe's pattern by the proved pass, with the step that moves a constant factor out of a sum kept.
-  Of 52 spellings it finds 11 that the prototype misses and 8 that `main` misses. That is a reader of the pass
-  and comes with it, after the table of operations (`plans/op-table-design.md`).
-- A second fault, on the prototype only: no traced layer norm fuses into one pass there, since the traced length
-  is a statement (`let f32 n = 100.0`) that the pattern no longer reads as a number. Slower, not wrong.
-- A recipe is always applied, with no bound and no knob for the variance. A decision hidden in the crate.
-
-## The walk as built is not safe yet (reported by the proofs session, 2026-12-28)
-
-A proof session checked the walk that landed on the branch and found that it calls 8 pairs of different kernels
-the same, from four causes in how it reads a kernel: a trip told by its depth where a sum is taken out of a loop
-(the shape of a softmax); where a load stands is not in the graph; a name used twice; sizes in a window dropped.
-The building session has the pairs and is to mend them. The note will be `walk/built.md` in the proofs session's
-notes. I have not seen the pairs.
-
-So this plan leans on a walk that gives a wrong yes today, and a wrong yes here is a wrong fusion. Two changes:
-
-- **Nothing of step 5, the switch, happens before that mend,** and the 8 pairs are tests of step 2 as well as of
-  the walk itself.
-- **It bears on the question of a fingerprint in front.** With the walk alone, one wrong yes of the walk is a wrong
-  answer. With a fingerprint first, a pair reaches the walk only where the fingerprints agree, so both have to
-  fail. That is a second guard, at the price of the fingerprint's own refusals. Before the report I recommended
-  the walk alone; I would now leave that open until the walk is mended and it is known whether those 8 pairs
-  share a key.
-
-## Answers from the session that owns the walk's proofs (2026-12-28)
-
-Relayed by the proofs session. They are at the end of `walk/built.md` in its notes; the Lean behind them is not on
-`main` yet. Its marks: LEAN for proved, ARGUED, SHOWN for run on a scratch copy of the built walk.
-
-1. **A lambda with every name matched to itself is covered** by a short corollary of `walk_sound` (LEAN): start
-   the walk with every name already matched to itself. One condition: the proof has no free coordinates, so they
-   have to be loops around both bodies, in one order shared by both. Numbering each side on its own is the fault
-   of the recipe matcher again. Comparing them by name works too, with bound axes handled the usual way (ARGUED).
-2. **A parameter that is `-inf`.** The walk uses nothing about a leaf being finite (LEAN). The danger is a step
-   ahead of the walk that cancels: `p - p` is not nought at `-inf`. Checked here by reading: the spelling of a
-   lambda's values does cancel. `like_terms` in `normalize/canonical.rs` merges like terms and drops one whose
-   multiple comes to nought, whatever the term is. That is today's behaviour and not this plan's, and it stands
-   on "a loaded value is finite". It is a thing to settle when that spelling is replaced by the proved pass.
-3. **A sum through several definitions is one sum only where all its terms have one type.** "States no type" is
-   the wrong test: with `x` and `y` at `f16` and `z` at `f32` the two orders are two kernels (ARGUED). The proved
-   walk does not join nested sums either; the reader does that first. So step 4 of the plan reads a sum of three
-   or more as a set only among terms of one type. It needs no arithmetic and is safe at infinities.
-4. **Today's entry point of the walk must not be used for a lambda** (SHOWN, 20 pairs). It says "the same" for a
-   lambda with two parameters exchanged and for `x[i, k]` against `x[j, k]`. With names matched to themselves
-   both get a no, and nothing got a wrong yes. Lost with names fixed: sums and products of three in another
-   order, and `p + 2p` against `3p`.
-5. **A key in front would have stopped the wrong answers of the built walk.** Of the eleven pairs of different
-   kernels it calls the same, eight have two keys and three have no key at all. Four mends of 13 lines remove
-   every wrong yes that session ran; the building session has them.
-
-**What this settles in the plan.** The fingerprint goes in front, as the owner said at the start: "lambdas are
-told by a fingerprint too". The agent's proposal to use the walk alone is not taken. Every one of the eleven
-wrong answers would have been stopped by a key: eight by two different keys, and three because a kernel with no
-key is compared with nothing. The built walk is not the proved one, so a second guard that does not share its
-faults is worth the fingerprint's refusals. A lambda the fingerprint refuses is found only where two lowered
-bodies are equal as they stand. So the count of step 3 has three columns: joined by the canonical form, by the
-key with the walk, and by equal text.
-
-## The key decides for lambdas: the owner's ruling, and the cuts it allows (2026-12-29)
-
-Read this section first. It replaces what the sections below say of a key, and puts the measuring ahead of
-everything else.
-
-**The ruling,** in the proofs session's window. He asked: "Why not use fingerprint for lambdas then?", and "I
-think it allows removing a bunch of code, no?". Asked whether the key should decide for lambdas where it is proved
-to tell, he said: **"Yes, plan on it, let's do the cuts"**. This overrules the pick recorded below ("No key in
-front"), which the proofs session had made by his leave an hour before.
-
-**What it says.**
-
-- For a value inside a kernel (a lambda, a fold, an operand), with names fixed, **the key decides where it is
-  proved to tell.** The key is the one of `walk/parameters.md`, section 4: the names of the free coordinates in
-  one order, and the fingerprint of the value with all its operands put in, one loop around it for each of those
-  coordinates, each buffer and size seeded by its own name. So there is no labelling and no search.
-- Where the key refuses, `same` decides, the comparison with names fixed that this plan already has. A term
-  neither tells stays alone: a lost match, never a wrong one.
-- It holds for lambdas only. For whole stored kernels the fingerprint still proposes and the walk decides.
-- The plan may not depend on which key it is. A key with every trip free is being prototyped beside the key of
-  sampled cells, and would refuse fewer terms.
-
-**Why it removes more than the comparison alone.** Any comparison by the theory's tools removes the private
-canonical forms. A key that follows the laws also removes the code that works around spelling, which a
-comparison of structure needs because it knows no law: operands put in an order by the name of a loop, the care
-for a reciprocal in a pattern, the search for a part spelled like the score. Each of these goes only where the
-key is shown to find what it found.
-
-**Not known yet, and measured before any code goes.**
-
-1. Of the terms `emmy-pure` compares, how many get a key and how many are refused, by the reason. Of the stored
-   kernels 758 of 1,642 are refused; nobody has counted terms.
-2. The time of a key on a term. A kernel's key is about 0.3 ms at the median with names fixed, after the cuts to
-   its time.
-3. That every pair of `proofs/walk_terms.json` gets the right answer by the key alone, and what the key says
-   where `same` says "not told" (a sum of three in another order, `p + 2p` against `3p`).
-
-If most terms are refused, `same` carries the load, the saving shrinks to the canonical forms, and that goes to
-the owner with the count before anything is cut.
-
-**The order.**
+**The steps.**
 
 | # | Step | Held by | Needs |
 | --- | --- | --- | --- |
-| 1 | The key of a term, and `same`. No compile calls them | `proofs/walk_terms.json` by each of the two alone; the fix's kernels | nothing |
-| 2 | **The count, three columns:** at every place that compares two terms, today's answer, the key's, and `same`'s; with the three measurements above | itself; it goes to the owner as pairs, as fusions that change, and as the share refused | 1 |
-| 3 | The switch: the key decides, `same` where it refuses. The comparisons in `fuse`, the two maps, a recipe's pattern | the count's fusions; the 52 spellings of the report on `emmy-pure`, none found today lost; the tests of twisted rewrites | 2, the owner sees the count |
-| 4 | Cut the canonical forms: `Lambda::canonical`, `alpha_eq`, `Fold::canonical`, their memos and bindings | the same tests | 3 |
-| 5 | Cut the workarounds of spelling, one at a time: the search for a part spelled like the score (`_factored`), the care for a reciprocal in `Fold::spelled`, the order of two operands by loop name. Moving a constant factor out of a sum stays unless the key is shown to find those rows without it | the 52 spellings after each cut | 3 |
-| 6 | Construction of a lambda takes the stable order of the dependencies | the hash-seed test; statements of lowered tiles change order, for the one restamp | 4 |
-| 7 | Prune: `numbering/`, `normalize/definitions.rs`, the ordering half of `canonical.rs`, the runs in `order.rs` | it compiles; the crate tests | 6 |
-| 8 | If the key tells nearly every term: `same` shrinks to what the refusals need, or goes | the count of step 2, taken again | 3 |
+| 1 | **The first number: how many questions a compile asks, and what a key costs for each.** The count of step 2 below found the sampled key at 8 ms a question against 0.5 ms for today's comparison | the timing session's measure of the one-run key on a term | the key with free trips inside `Fold::key` |
+| 2 | The count again, two columns: today's answer and the key's, at the four places that compare terms; the share refused, by the reason; the fusions that change | itself; it goes to the owner | 1 |
+| 3 | The switch: the key decides at the comparisons in `fuse` and at the two maps; a recipe's pattern by the proved matcher | the count's fusions; the 52 spellings; the tests of twisted rewrites | 2, the owner sees the count |
+| 4 | Cut the comparison: `same`, the canonical forms (`Lambda::canonical`, `alpha_eq`, `Fold::canonical`), `canonicalize_value` where only `alike` reads it | the same tests | 3 |
+| 5 | Cut the workarounds of spelling, one at a time, each where the key finds what it found: the search for a part spelled like the score, the care for a reciprocal, the order of two operands by loop name. Moving a constant factor out of a sum stays a step of its own | the 52 spellings after each cut | 3 |
+| 6 | A lambda's construction takes the stable order of the dependencies | the hash-seed test; one restamp at the end | 4 |
+| 7 | Prune `numbering/`, `normalize/definitions.rs`, the ordering half of `normalize/canonical.rs`, the runs in `order.rs` | it compiles; the crate tests | 6 |
 
-From the proofs' side, coming: the exact class of terms in which the key decides, as a use of the general
-theorem on test sets with names fixed, with its refusal in one sentence; and pairs in `walk_terms.json` where the
-key says one value and `same` says "not told", so a crate test holds the key to them.
+**What the first count already says about this choice** (the building session's, with the sampled key): today's
+comparison says yes to 74 questions of the golden, and the key was refused on 34 of them, by one rule of the
+sample that a key with free trips does not have. `same` found every one of the 74 and about a hundred more. So
+the second count has one number to watch: of the questions today's comparison answers yes, how many the new key
+tells. Each one it refuses is a fusion lost, with no `same` to catch it.
+
+## How the plan got here
 
 ## The count is in, and it says stop before the switch (2026-12-29)
 
