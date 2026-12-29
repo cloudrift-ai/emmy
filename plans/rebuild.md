@@ -997,6 +997,29 @@ restamp makes the stored body the fresh one (and today a re-keyed row loses its 
 it is the same kernel); or roles follow the key's labels and the key says which loop is which; or a kernel found
 by its key is lowered from the stored body with its buffers renamed, which makes a wrong join a wrong kernel.
 
+**The replay of the proofs after their #1877** (`6f2857884`): their two files as `main` has them, the new marks
+read; all five tests pass, the one left red is green. `one_or_two.loop`: 39 pairs of two kernels, none one key,
+29 two keys, 10 refused (a size read in a value or in a test of a value: "a name nothing binds that is read as a
+value"); 13 of one kernel, 9 one key; 4 a key may tell apart. `kernels.json`: `one_key` 16 of 16, `two_keys` 38
+with none one key. The four quotients of sizes the proofs named each get two keys, none refused.
+
+**Rulings of the proofs session, with the sub-agent in the key's files now:**
+
+- `v = i / 3` in a value is the float quotient. The run, the key and the form case change together; an index, a
+  range and a test keep the whole quotient for `/` of whole numbers; the form case spells `//`.
+- A range that starts below nought is refused by the key under a name of its own, until the one check on a body
+  holds it.
+
+**The lookup: the theory supports lowering from the stored body, and it is the owner's design; to be put to him,
+not built.** `free_match` (Lean, #1872; with named sizes free since #1877): of two kernels with one key, the stored
+one with each buffer replaced by the live buffer of its label stores what the live one stores in every cell. So
+the stored body under the live buffers and sizes is the live kernel, and its rows apply as spelled. Nothing gives
+a correspondence of loops between two bodies of one key, so a row cannot be respelled, by a restamp or at a
+lookup. The guard it needs, since a wrong join would then be a wrong kernel: on a hit that is not the kernel's
+own row, the stored body under the live buffers and the live body are run on a few cells with real numbers on the
+host, and the stored body is taken only where they agree; a disagreement is logged with both texts. Its cost a
+lookup is to be measured when built.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
