@@ -59,6 +59,7 @@ import NormalForm.Core.RoundingSoftmax
 import NormalForm.Core.RoundingStrict
 import NormalForm.Core.RoundingStrictExamples
 import NormalForm.Core.RoundingTypes
+import NormalForm.Core.RunningSum
 import NormalForm.Core.Shift
 import NormalForm.Core.ShiftLimits
 import NormalForm.Core.ShiftRecipes

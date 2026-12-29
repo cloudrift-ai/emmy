@@ -47,9 +47,10 @@ see "The decision procedure".
 | **A kernel as nests:** `Core/Reader`, `Core/Nested`, `Core/NestedFinds`, `Core/NestedExamples`, `Core/Clamp` | | |
 | Which nests of loops say what a kernel stores, and when are they found? | `nested_says`, `nested_finds` | The cells are nests, and the loads tell the loops of each reduction apart |
 | Why does a thing have one form? | The reader sees the meaning alone: `Reader.one_form`. More guesses change no form: `first_grows` | Nothing |
-| **The key:** `Core/FreeTrips`, `Core/FreeKernel`, `Core/FreeKey`, `Core/FreeTripsExamples`, `Core/KeyDecides`, `Core/Hash`, `Core/HashExamples`, `Core/HashLabels`, `Core/Leaves` | | |
+| **The key:** `Core/FreeTrips`, `Core/RunningSum`, `Core/FreeKernel`, `Core/FreeKey`, `Core/FreeTripsExamples`, `Core/KeyDecides`, `Core/Hash`, `Core/HashExamples`, `Core/HashLabels`, `Core/Leaves` | | |
 | Is one key with every trip free one kernel? | Yes, up to names and at every size: `free_kernel` | No two buffers of a kernel have one label, and the named sizes are free |
 | May a loop be run once, with its trip kept free? | Yes, to any depth: `free_key`, `free_tells`, `free_decides` | A loop has another number than a loop around it that its body depends on, and its fold says which |
+| May a key write a sum over a loop as a difference of two running sums? | Yes: `loop_sum`, `sum_running`. Then a loop that is cut, moved or turned is one statement: `runningSum_unique` | The loop has no fewer than no trips |
 | Which buffer is which then, and which buffers are dead? | Those with one label: `free_match`, `search_ends`. A new label tells: `dead_told` | Labels that differ for all live buffers. For `dead_told`, for all buffers |
 | Do the names of the buffers move a key? | No: `names_free`, `fingerprint_renamed` | Seeds by the labels |
 | May first labels come from what is declared, and only tied buffers be marked? May one pass give several runs? | Yes: `short_search`, `round_follows`, `side_by_side` | What is declared moves with its buffer, dead buffers are out, and all runs of a pass take the trips, cells and branches of one |
@@ -336,11 +337,11 @@ counted and no step asked for. The two values may have other numbers for their l
 - *A loop may be read more than once.* A sum that is turned, cut at a test or split by its summands is one value, so
   a key may add the halves of both directions. The theorem speaks of what is read, and not of whether a program
   reads it rightly.
-- *It is one way.* Two loops of a sum changed over have two keys. So have two products whose loads meet at every trip
-  of a short loop, as `X[a] * X[1 - a]` over 2 trips and `X[0] * X[1]` twice.
-- *Read once, a loop has another key when it is turned or cut at its test.* The key does not see that the two are one,
-  and `one_kernel_two_keys` in `stretches.json` has seven such pairs. Bringing the loops to one form ahead of the key is
-  what finds them: see "The loops of a sum in one form".
+- *It is one way.* Two products whose loads meet at every trip of a short loop have two keys, as `X[a] * X[1 - a]` over
+  2 trips and `X[0] * X[1]` twice.
+- *A loop that is turned, moved, cut or changed over has another key,* unless a rule inside the key brings the two
+  together ("The loop of a sum, inside the key"), or a step ahead of it ("The loops of a sum in one form").
+  `one_kernel_two_keys` in `stretches.json` has seven such pairs.
 - *Outside:* a loop that reads what it folds (a carried state), types and infinities, and a load of what the kernel
   stores.
 
@@ -349,6 +350,49 @@ values from the statements of a kernel. It answers the pairs of `kernels.json` a
 
 **The cost.** Loops inside each other are one run of the body, however deep they are. A short loop can be written out,
 and then the run is as many times longer as it has trips.
+
+### The loop of a sum, inside the key
+
+A loop over 1,000 trips and the same loop cut in two at 400 store one number. As leaves, "the sum over 1,000 trips" and
+"over 400, plus over 600 from 400 on" are two keys. **So a key may write the sum from `a` to `b` as `S(b) - S(a)`,**
+where `S(n)` is the sum of the first `n` trips (`Core/RunningSum`). The cut is then `S(400) + (S(1000) - S(400))`, and
+the laws of sums make it `S(1000)`.
+
+**One statement serves every rule** (`runningSum_unique`): `S` is the only function that is 0 at 0 and grows by `f(n)`
+from `n` to `n + 1`. It holds below 0 too, so a loop may be counted from any trip.
+
+| The loop | A sum | A maximum | A carried state |
+| --- | --- | --- | --- |
+| Moved | Yes: `runningSum_moved` | Yes: `maximum_told` | Yes: `carried_moved` |
+| Cut | Yes, by the laws of sums: `cut` | Yes, and the parts may overlap: `maximum_cut` | Yes, in order: `carried_cut` |
+| Turned | Yes: `runningSum_turned` | Yes: `maximum_told` | No. It has one direction |
+| A factor that does not read the trip | Moves out: `runningSum_map`. The factor alone is taken `n` times: `runningSum_still` | Does not move out | Does not move out |
+
+- **The loop has to have no fewer than no trips** (`loop_sum`). A loop from 5 to 3 is empty and gives 0, and
+  `S(3) - S(5)` takes away two trips (`no_trips`). So where a named size or a loop around it moves an end, the key has
+  to know `a <= b` at every size and every trip, or keep the loop as one leaf with both its ends.
+- **A running sum is one more kind of leaf,** with the same rule for the number of its loop. So `free_key` and
+  `free_kernel` hold for a key that has them. Its body is a value, and a rule changes no value.
+- **What the key does not say, and does not have to.** `S(b) - S(a)` does not say that `a <= b` was known. It is a
+  fact on the two ends alone: one loop from `a` to `b` is right for every body exactly if `a <= b` (`one_loop_iff`).
+  So it is the same for all kernels with this key.
+- **Back from the key to a loop.** With `a <= b` known, `S(b) - S(a)` is one loop. With nothing known it is the loop
+  from `a` to `b` less the loop from `b` to `a` (`two_loops`). One of the two is empty, so if `a <= b` does hold, no
+  other cell is read. That is needed for 0 to `N` less 0 to 3: its key is `S(N) - S(3)`, and at `N = 1` one loop from
+  3 to `N` is wrong. To know `a <= b` again, a program needs the ranges of the sizes and of the loops around, so it
+  goes from the outermost loop in. Where the kernel knew it from a test alone, the test has to be at hand, or the two
+  loops are written.
+- **With more than two ends any pairing has the right value, and not each is a good one.** `S(3) - S(0) + S(13) -
+  S(10)` is also the loop from 0 to 13 less the one from 3 to 10. That reads cells that the kernel never reads, maybe
+  outside of the buffer. So the ends are paired with no trip both added and taken away. That is argued and not proved.
+- **The body counts inside the loop alone** (`only_inside`). A step ahead may write it in a way that is right only
+  there.
+- **A maximum has no such difference.** It is told by the values that it takes, however often and in which order
+  (`maximum_told`), so two parts are joined where they meet.
+- **Two loops that change over are no rule inside the key.** It is right where neither range reads the other trip
+  (`swapped`). Left out, it loses a match.
+- **Which trip is number 0, and which way a loop runs,** is free. A key has to choose it by what the body reads and not
+  by a name. A bad choice loses a match.
 
 ### Every named size is free
 
