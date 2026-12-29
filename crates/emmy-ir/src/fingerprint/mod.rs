@@ -87,7 +87,7 @@ impl<'a> Kernel<'a> {
         let body = match self.cells {
             Cells::Free => {
                 run::bound_once(self.body, &mut Default::default())?;
-                let named = nest::own_names(self.body)?;
+                let named = nest::one_by_one(&nest::own_names(self.body)?)?;
                 nest::in_digits(&named).unwrap_or(named)
             }
             Cells::Every => self.body.clone(),

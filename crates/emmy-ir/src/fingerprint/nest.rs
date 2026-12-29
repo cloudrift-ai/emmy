@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::named_sizes;
 use crate::axis::{Axis, Dim};
-use crate::body::{Body, Subroutine};
+use crate::body::{Body, Subroutine, exposed_defines, free_names};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{Digit, Digits, Expr, Expression, Interval, QuasiAffine, SimplifyCtx};
@@ -86,6 +86,90 @@ pub(super) fn in_digits(body: &Body) -> Result<Body> {
             "the fingerprint is not told: a loop in digits whose trip is still read".into(),
         )),
     }
+}
+
+/// `body` with each loop as one loop for each thing it does, inside its subroutines too: a store, or the folds that read each
+/// other, each with the values that it is computed from. What is then read of a loop is read of the one fold or store in it,
+/// and does not follow what else stood there.
+pub(super) fn one_by_one(body: &Body) -> Result<Body> {
+    let made = body.map_reached(&mut |sub: Arc<Subroutine>| {
+        let body = parted(&sub.body);
+        match body.ptr_eq(&sub.body) {
+            true => Ok::<_, Error>(sub),
+            false => sub.with_parts(sub.axes.clone(), body, sub.seed.clone()),
+        }
+    })?;
+    Ok(parted(&made))
+}
+
+fn parted(body: &Body) -> Body {
+    let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
+    for stmt in body.stmts() {
+        let nested = stmt.nested();
+        if nested.is_empty() {
+            out.push(stmt.clone());
+            continue;
+        }
+        let stmt =
+            Statement::rebuild_bodies(stmt, nested.iter().map(|body| parted(body)).collect());
+        match &*stmt {
+            Statement::Loop(l) => out.extend(loops_of(l).unwrap_or_else(|| vec![stmt.clone()])),
+            _ => out.push(stmt),
+        }
+    }
+    body.rebuilt(out)
+}
+
+/// The loops that `l` is, where it does more than one thing.
+fn loops_of(l: &Loop) -> Option<Vec<Arc<Statement>>> {
+    let stmts = l.body.stmts();
+    let crossing = l.body.escaping_states();
+    // What stands behind a trip: a store, and a fold that crosses to the next one.
+    let kept = |stmt: &Arc<Statement>| {
+        let stores = matches!(&**stmt, Statement::Write(_))
+            || stmt.nested().iter().any(|body| !body.writes().is_empty());
+        stores
+            || exposed_defines(stmt)
+                .iter()
+                .any(|name| crossing.contains(name))
+    };
+    let defines: Vec<Vec<Name>> = stmts.iter().map(|stmt| exposed_defines(stmt)).collect();
+    let reads: Vec<Vec<Name>> = stmts.iter().map(|stmt| free_names(stmt)).collect();
+    // For each of those the statements it needs, itself one of them.
+    let mut parts: Vec<BTreeSet<usize>> = Vec::new();
+    for at in (0..stmts.len()).filter(|at| kept(&stmts[*at])) {
+        let mut part = BTreeSet::from([at]);
+        let mut open = vec![at];
+        while let Some(at) = open.pop() {
+            let named = |name: &Name| reads[at].contains(name) || defines[at].contains(name);
+            for other in 0..stmts.len() {
+                if defines[other].iter().any(named) && part.insert(other) {
+                    open.push(other);
+                }
+            }
+        }
+        parts.push(part);
+    }
+    // Two that need one of the kept statements both are one: a fold that another reads, or that goes on in two places.
+    let mut made: Vec<BTreeSet<usize>> = Vec::new();
+    for mut part in parts {
+        let shares = |held: &BTreeSet<usize>| held.intersection(&part).any(|at| kept(&stmts[*at]));
+        let (joined, rest): (Vec<_>, Vec<_>) = made.into_iter().partition(shares);
+        part.extend(joined.into_iter().flatten());
+        made = rest;
+        made.push(part);
+    }
+    if made.len() < 2 {
+        return None;
+    }
+    let loops = made.into_iter().map(|part| {
+        let body = part.into_iter().map(|at| stmts[at].clone()).collect();
+        Arc::new(Statement::Loop(Loop {
+            body: Body::new(body),
+            ..l.clone()
+        }))
+    });
+    Some(loops.collect())
 }
 
 /// `body` with a name of its own for each loop that has the name of a loop or a parameter around it, inside its

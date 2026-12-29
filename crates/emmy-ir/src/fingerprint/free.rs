@@ -2836,4 +2836,55 @@ mod tests {
         let loaded = "for a in 0..16:\n  i32 f = load F[a]\n  for k in f..f + 640:\n    x = load X[k // 128]\n    s <- add(s, x) over k\n  O[a] = s\n";
         untold(loaded, "a loop that may start below nought");
     }
+
+    /// What a loop is read as follows from what each fold and each store reads by itself: the key is one whether they share
+    /// the loop or not, though one of them alone reads the trip by its digits.
+    #[test]
+    fn a_loop_shared_by_folds_and_stores_is_one_with_a_loop_for_each() {
+        let sum = |name: &str, value: &str| {
+            format!("    {name}x = load {value}\n    {name} <- add({name}, {name}x) over k\n")
+        };
+        let store = "    w = load W[k]\n    P[256 * a + k] = w\n".to_string();
+        let of = |loops: &[&[&String]], last: &str| {
+            let mut text = String::from("for a in 0..4:\n");
+            for stmts in loops {
+                text += "  for k in 0..256:\n";
+                stmts.iter().for_each(|stmt| text += stmt);
+            }
+            free(&format!("{text}  v = {last}\n  O[a] = v\n"))
+        };
+        let (s, t, u) = (
+            sum("s", "X[a, k]"),
+            sum("t", "Y[k / 128]"),
+            sum("u", "Z[k % 128]"),
+        );
+        let apart = of(&[&[&s], &[&t]], "s * t");
+        assert_eq!(apart, of(&[&[&s, &t]], "s * t"));
+        assert_eq!(apart, of(&[&[&t, &s]], "s * t"));
+        assert_ne!(apart, of(&[&[&s, &sum("t", "Y[k / 64]")]], "s * t"));
+        let three = of(&[&[&s], &[&t], &[&u]], "s * t * u");
+        for loops in [
+            &[&[&s, &t, &u][..]][..],
+            &[&[&u, &s], &[&t]],
+            &[&[&t], &[&u, &s]],
+        ] {
+            assert_eq!(three, of(loops, "s * t * u"));
+        }
+        let beside = of(&[&[&store], &[&t]], "copy(t)");
+        assert_eq!(beside, of(&[&[&store, &t]], "copy(t)"));
+        assert_eq!(beside, of(&[&[&t, &store]], "copy(t)"));
+        // A sum that reads the sum so far of another is no sum by itself.
+        let running = "    r = s * 2.0\n    t <- add(t, r) over k\n".to_string();
+        let whole = "    r = load Y[k / 128]\n    t <- add(t, r) over k\n".to_string();
+        let text = |last: &String| {
+            format!("for a in 0..4:\n  for k in 0..256:\n{s}{last}  v = s * t\n  O[a] = v\n")
+        };
+        asked(&text(&whole)).unwrap();
+        assert_ne!(asked(&text(&running)).ok(), asked(&text(&whole)).ok());
+        // Two stores, each in a loop of its own and one loop around both.
+        let two = "for a in 0..4:\n  for b in 0..256:\n    x = load X[b]\n    O[256 * a + b] = x\nfor c in 0..256:\n  y = load Y[c / 128]\n  P[c] = y\n";
+        let one = "for b in 0..256:\n  x = load X[b]\n  for a in 0..4:\n    O[256 * a + b] = x\n  y = load Y[b / 128]\n  P[b] = y\n";
+        assert_eq!(free(two), free(one));
+        assert_ne!(free(two), free(&one.replace("/ 128", "/ 64")));
+    }
 }
