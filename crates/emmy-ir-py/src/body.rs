@@ -1164,7 +1164,7 @@ fn declared(buffers: &HashMap<String, String>) -> PyResult<emmy_ir::fingerprint:
     declared.py()
 }
 
-/// The fingerprint of a kernel (`emmy_ir::fingerprint`) as 32 hex digits: with `named`, its buffers told by their
+/// The fingerprint of a kernel (`emmy_ir::fingerprint`) as 32 hex digits, the hash of what it stores: with `named`, its buffers told by their
 /// names, else its key, which follows no name. With no `cells` it is taken as a key is, with every trip free;
 /// `"every"` asks for the run over every cell. `buffers` maps a buffer to the dtype it is declared at: a cell is loaded at that type and a store rounds to it. A kernel the run does not
 /// cover raises `NotTold`, which names what it met.
@@ -1197,8 +1197,8 @@ pub fn fingerprint(
     Ok(found.py()?.text())
 }
 
-/// A kernel's key as `fingerprint` gives it, with what matches it to a kernel of the same key
-/// (`emmy_ir::fingerprint::labelled`): the label of each buffer by its name, `None` for one that no stored cell depends
+/// A kernel's key (`emmy_ir::fingerprint::labelled`): its hash as `fingerprint` gives it, the text that decides where two
+/// hashes are one, and what matches the kernel to another of that text: the label of each buffer by its name, `None` for one that no stored cell depends
 /// on, and the named sizes in the order the key placed them. A kernel with no key raises `NotTold`.
 #[pyfunction]
 #[pyo3(signature = (body, limit, buffers=HashMap::new()))]
@@ -1206,7 +1206,7 @@ pub fn labelled_key(
     body: &Bound<'_, PyAny>,
     limit: u64,
     buffers: HashMap<String, String>,
-) -> PyResult<(String, HashMap<String, Option<u64>>, Vec<String>)> {
+) -> PyResult<(String, String, HashMap<String, Option<u64>>, Vec<String>)> {
     use emmy_ir::fingerprint::{Cells, Kernel, labelled};
     let body = PyBody::from_iterable(body)?;
     let buffers = declared(&buffers)?;
@@ -1214,6 +1214,7 @@ pub fn labelled_key(
     let labels = found.buffers.iter();
     Ok((
         found.found.text(),
+        found.text,
         labels
             .map(|(name, label)| (name.to_string(), *label))
             .collect(),

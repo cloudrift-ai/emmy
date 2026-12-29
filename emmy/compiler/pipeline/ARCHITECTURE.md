@@ -794,13 +794,14 @@ and the pick is the plain argmin over the matching measured rows.
 **Which stored kernel a live one is, the key decides** (`SearchDB.same_as`). The exact identity is a key of a
 kernel's text, so one kernel written in two ways has two. A kernel the DB holds no row of is asked for among the
 stored kernels with its key (`KernelKey`, the `emmy_ir.labelled_key` of its body), which follows no spelling and no
-name. The key comes with a label for each buffer and an order of the named sizes: buffers of one label are one buffer,
-and sizes at one place are one size. Where the matched buffers have one type and shape and fill the same roles, the
+name. The key is a text that says what the kernel stores. The `key` column holds a hash of it, which finds the rows that
+may have it, and `key_text` holds the text, which decides. The key comes with a label for each buffer and an order of the
+named sizes: buffers of one label are one buffer, and sizes at one place are one size. Where the matched buffers have one type and shape and fill the same roles, the
 pick reads the stored kernel's rows for the live one, at its sizes under the stored kernel's names: a row names buffers
 by role and loops by their order, so it applies as spelled. Nothing is taken for a kernel with no key, for one with a
 buffer that no stored cell depends on, which has no label, or for one with its buffers in other roles: compiling the
 stored body in place of the live one is what would use that last one, and it is not built. Each outcome is counted
-(`SearchDB.matched`) and logged. A live kernel's key is computed once per DB object, since the largest take seconds.
+(`SearchDB.matched`) and logged. A live kernel's key is computed once per DB object.
 
 **Retries are decide-wrappers over a deterministic re-resolve** — every other choice replays identically (cheap
 non-chronological backtracking, no snapshots). A fragment kernel's refused row blocklists at that piece's own schedule
@@ -1044,8 +1045,8 @@ else.
 **Nothing migrates.** A file whose tables have other columns than the DDL was written by another emmy: a writer open
 re-creates EVERY table empty (dropping one would orphan the rows that reference it) — the rows are regenerable
 (re-bench, or `emmy db import --fresh`) — and a read-only open refuses the file. Foreign keys are enforced on every
-connection. The same holds for what a `kernel` row holds computed, its exact identity and its key with the labels and
-the order of sizes behind it: `PRAGMA user_version` (`db.VERSION`) names the wire and the two computations the rows
+connection. The same holds for what a `kernel` row holds computed, its exact identity and its key with the
+text, the labels and the order of sizes behind it: `PRAGMA user_version` (`db.VERSION`) names the wire and the two computations the rows
 were written under, and a file under another version is re-created the same way. Bump it when any of them changes —
 `tests/compiler/pipeline/search/db/test_db.py` pins a few identities and goes red when the computation moves.
 

@@ -15,8 +15,9 @@ Tables (the DDL is the reference):
   so the same kernel reached from two parents has one definition. The key is a computed value the DB
   holds: a cache key, computed from the wire by whoever writes the row (a bench off its live kernel, an import
   off a golden's stored one) and valid under :data:`VERSION`. Beside it stands the kernel's
-  ``key``, which two spellings of one kernel share, with the ``labels`` of its buffers and the order of its
-  ``sizes`` that match the two (``KernelKey``, :meth:`SearchDB.same_as`): computed from the wire as the row is
+  ``key``, which two spellings of one kernel share, and ``key_text``, the text it is a hash of and which decides
+  where two hashes are one, with the ``labels`` of its buffers and the order of its ``sizes`` that match the two
+  (``KernelKey``, :meth:`SearchDB.same_as`): computed from the wire as the row is
   written, valid under the same version, and null for a kernel that has no key. Nothing else derived from a
   kernel is stored — its ``S_*`` stamps are computed from the wire where a row is featurized.
 - ``context`` — one row per backend, card and regime: the card's product name (``Context.hardware_id``),
@@ -168,6 +169,7 @@ _DDL = {
             loop_ir         TEXT NOT NULL,
             formed          INTEGER NOT NULL,
             key             TEXT,
+            key_text        TEXT,
             labels          TEXT NOT NULL,
             sizes           TEXT NOT NULL
         )"""),
@@ -250,7 +252,7 @@ _OBSOLETE_TABLES = (
 #: The schema and cached identities (``PRAGMA user_version``): kernel wire, exact kernel identity, kernel key and context key, and
 #: what a context's regime measures. A file holding another is re-created; bump when any changes. The DB tests pin
 #: kernel and context identities.
-VERSION = 67  # A kernel row holds its key, the labels of its buffers and the order of its sizes.
+VERSION = 68  # A kernel's key is a hash of a text, which the row holds beside it.
 
 # What one perf read selects, in ``_row_to_perf`` order: the context's columns, then the row's.
 _PERF_SEL = "c.gpu_name, c.arch, c.backend, p.kernel, p.bindings, p.schedule, p.status, p.us, p.error, p.source, c.cold_cache, c.precision"
@@ -313,11 +315,13 @@ def schedule_of(knobs) -> tuple[tuple[str, str], ...]:
     return tuple(sorted(out))
 
 
-_KERNEL_SEL = "SELECT exact_identity, loop_ir, formed, key, labels, sizes FROM kernel"
+_KERNEL_SEL = "SELECT exact_identity, loop_ir, formed, key, key_text, labels, sizes FROM kernel"
 
 
-def _row_to_kernel(exact: str, loop_ir: str, formed: int, key: str | None, labels: str, sizes: str) -> KernelDef:
-    held = KernelKey(key, tuple(json.loads(labels)), tuple(json.loads(sizes)))
+def _row_to_kernel(
+    exact: str, loop_ir: str, formed: int, key: str | None, text: str | None, labels: str, sizes: str
+) -> KernelDef:
+    held = KernelKey(key, text, tuple(json.loads(labels)), tuple(json.loads(sizes)))
     return KernelDef(json.loads(loop_ir), formed=bool(formed)).keyed(exact, held)
 
 
@@ -503,12 +507,14 @@ class SearchDB:
         if self._conn.execute("SELECT 1 FROM kernel WHERE exact_identity = ?", (row.exact_identity,)).fetchone():
             return
         self._conn.execute(
-            "INSERT OR IGNORE INTO kernel (exact_identity, loop_ir, formed, key, labels, sizes) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO kernel (exact_identity, loop_ir, formed, key, key_text, labels, sizes) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 row.exact_identity,
                 _wire_json(row.loop_ir),
                 int(row.formed),
                 row.key.key,
+                row.key.text,
                 json.dumps(row.key.labels),
                 json.dumps(row.key.sizes),
             ),
@@ -526,8 +532,8 @@ class SearchDB:
     def same_as(self, op) -> tuple[str, dict[str, str]] | None:
         """The stored kernel ``op`` is, and each size of ``op`` under the name that kernel gives it.
 
-        ``op``'s own row where the DB holds one. Else a stored kernel with ``op``'s key (:class:`KernelKey`): two
-        kernels of one key are one kernel, a buffer of one being the buffer of the other under the same label and a
+        ``op``'s own row where the DB holds one. Else a stored kernel with the text of ``op``'s key
+        (:class:`KernelKey`), which the hash finds: two kernels of one text are one kernel, a buffer of one being the buffer of the other under the same label and a
         size the size at the same place. The matched buffers have to have one type and shape and fill the same roles
         (``canonical_buffers``), so that the stored rows, which name buffers by role and loops by their order, apply to
         ``op`` as they are spelled. ``None`` where there is none.
@@ -545,7 +551,7 @@ class SearchDB:
             logger.info("kernel %s has no key: %s", own, mine.refused)
             return None
         for (stored,) in self._conn.execute(
-            "SELECT exact_identity FROM kernel WHERE key = ? ORDER BY exact_identity", (mine.key,)
+            "SELECT exact_identity FROM kernel WHERE key = ? AND key_text = ? ORDER BY exact_identity", (mine.key, mine.text)
         ).fetchall():
             twin = self.kernel(stored)
             outcome = _matched(op, mine, twin)

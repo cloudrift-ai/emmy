@@ -32,13 +32,16 @@ def role_types(op) -> list[tuple[str, tuple[str, ...]]]:
 class KernelKey:
     """The key of a kernel (``emmy_ir.labelled_key``) and what matches the kernel to another of the same key.
 
-    Two kernels of one ``key`` are one kernel with its buffers and sizes renamed: buffers of one label are one buffer,
-    and sizes at one place are one size. ``key`` is ``None`` for a kernel that has none, and ``refused`` says why.
+    ``text`` says what the kernel stores, and two kernels of one ``text`` are one kernel with its buffers and sizes
+    renamed: buffers of one label are one buffer, and sizes at one place are one size. ``key`` is a hash of the text,
+    which finds a kernel that may have it; the texts decide. ``key`` is ``None`` for a kernel that has none, and
+    ``refused`` says why.
     ``labels`` holds each buffer's label in the order of the roles the buffers fill (``Op.canonical_buffers``), so it
     names no buffer; the label is ``None`` for a buffer that no stored cell depends on. ``sizes`` holds the named sizes
     in the order the key placed them."""
 
     key: str | None
+    text: str | None = None
     labels: tuple[int | None, ...] = ()
     sizes: tuple[str, ...] = ()
     refused: str = ""
@@ -52,10 +55,10 @@ class KernelKey:
             return cls(None, refused="an op with no body")
         dtypes = {buffer: dtype for buffer, (dtype, _shape) in buffer_types(op, body).items()}
         try:
-            key, labels, sizes = emmy_ir.labelled_key(body, KEY_LIMIT, dtypes)
+            key, text, labels, sizes = emmy_ir.labelled_key(body, KEY_LIMIT, dtypes)
         except emmy_ir.NotTold as refused:
             return cls(None, refused=str(refused))
-        return cls(key, tuple(labels.get(buffer) for buffer in op.canonical_buffers()), tuple(sizes))
+        return cls(key, text, tuple(labels.get(buffer) for buffer in op.canonical_buffers()), tuple(sizes))
 
 
 @lru_cache(maxsize=1)
