@@ -90,6 +90,20 @@ pub(super) struct Sum {
     pub terms: Vec<(u32, Q)>,
 }
 
+impl Sum {
+    /// The number this is where `other` is nought, if its terms are a multiple of the terms of that.
+    fn where_nought(&self, other: &Sum) -> Option<Q> {
+        let ((first, one), (second, two)) = (self.terms.first()?, other.terms.first()?);
+        let by = one / two;
+        let same =
+            |((term, one), (with, two)): (&(u32, Q), &(u32, Q))| term == with && *one == two * &by;
+        let line = first == second
+            && self.terms.len() == other.terms.len()
+            && self.terms.iter().zip(&other.terms).all(same);
+        line.then(|| &self.literal + &-&(&other.literal * &by))
+    }
+}
+
 /// What is known of a part of the table.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Known {
@@ -497,52 +511,72 @@ impl Table {
         &self.sum_of(at(value)).0
     }
 
-    /// Of the tests `nodes`, those that another one of them says: `a < b` says `a < b + 2`.
-    fn said(&self, nodes: &[u32]) -> Vec<u32> {
-        let below = nodes
+    /// Of the tests `nodes`, those that another one of them says: `a < b` says `a < b + 2`, and `a == b` says it too.
+    /// Nothing where two of them never hold together, as `a == b` and `a < b` do not.
+    fn said(&self, nodes: &[u32]) -> Option<Vec<u32>> {
+        let asked = nodes
             .iter()
             .filter_map(|node| match &self.node_of(*node).0 {
-                Node::Op(name, of) if name.as_str() == BELOW => {
-                    Some((*node, &self.sum_of(of[0]).0))
+                Node::Op(name, of) if [BELOW, NOUGHT].contains(&name.as_str()) => {
+                    Some((*node, name.as_str() == NOUGHT, &self.sum_of(of[0]).0))
                 }
                 _ => None,
             });
-        let below: Vec<(u32, &Sum)> = below.collect();
-        let weaker = below.iter().filter(|(_, one)| {
-            let mut others = below.iter().map(|(_, other)| other);
-            others.any(|other| other.terms == one.terms && other.literal > one.literal)
-        });
-        weaker.map(|(node, _)| *node).collect()
+        let asked: Vec<(u32, bool, &Sum)> = asked.collect();
+        let mut said = Vec::new();
+        for (one, equal, by) in &asked {
+            for (other, other_equal, of) in asked.iter().filter(|(other, ..)| other != one) {
+                if !equal {
+                    if !other_equal && by.terms == of.terms && by.literal > of.literal {
+                        said.push(*other);
+                    }
+                    continue;
+                }
+                // What the other one asks of where this one holds, if that is a number.
+                let Some(left) = of.where_nought(by) else {
+                    continue;
+                };
+                match if *other_equal {
+                    left.is_zero()
+                } else {
+                    left.is_negative()
+                } {
+                    true => said.push(*other),
+                    false => return None,
+                }
+            }
+        }
+        Some(said)
     }
 
-    /// `term` with no test that another one it multiplies says.
-    fn without_said(&mut self, term: u32) -> u32 {
+    /// `term` with no test that another one it multiplies says, and nothing where it is nought for its tests.
+    fn without_said(&mut self, term: u32) -> Option<u32> {
         let nodes: Vec<u32> = self.term_of(term).0.iter().map(|(node, _)| *node).collect();
         if let [node] = nodes[..] {
             let Node::Whole(factors) = self.node_of(node).0.clone() else {
-                return term;
+                return Some(term);
             };
             let flags = factors.iter().filter_map(|(term, _)| self.flag_of(*term));
-            let said = self.said(&flags.collect::<Vec<u32>>());
+            let said = self.said(&flags.collect::<Vec<u32>>())?;
             if said.is_empty() {
-                return term;
+                return Some(term);
             }
             let kept = factors
                 .into_iter()
                 .filter(|(term, _)| self.flag_of(*term).is_none_or(|flag| !said.contains(&flag)));
             let kept = kept.collect();
-            return self.whole_product(kept);
+            return Some(self.whole_product(kept));
         }
         if !self.term_of(term).1.flag {
-            return term;
+            return Some(term);
         }
-        let said = self.said(&nodes);
+        let said = self.said(&nodes)?;
         if said.is_empty() {
-            return term;
+            return Some(term);
         }
         let factors = self.term_of(term).0.iter().copied();
         let kept = factors.filter(|(node, _)| !said.contains(node)).collect();
-        self.term(kept)
+        Some(self.term(kept))
     }
 
     /// The terms of `parts` put together.
@@ -550,7 +584,10 @@ impl Table {
         use std::collections::hash_map::Entry;
         let mut held: WordMap<u32, Q> = WordMap::default();
         for (term, by) in parts {
-            match held.entry(self.without_said(term)) {
+            let Some(term) = self.without_said(term) else {
+                continue;
+            };
+            match held.entry(term) {
                 Entry::Occupied(mut held) => *held.get_mut() += &by,
                 Entry::Vacant(held) => {
                     held.insert(by);

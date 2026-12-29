@@ -1661,17 +1661,24 @@ mod tests {
             ("b <= a", "a < b"),
             ("b < 9", "b >= 9"),
             ("b < a", "a + 3 < b"),
+            ("a == b", "a < b"),
+            ("2 * a == 2 * b + 4", "a < b + 2"),
+            ("b == 5", "b == 6"),
         ] {
             assert_eq!(of(first, second), never, "{first} {second}");
         }
         assert_eq!(of("b < 9", "b < 7"), of("b < 7", "b < 8"));
         assert_ne!(of("b < 9", "b < 7"), of("b < 8", "b < 8"));
         assert_eq!(of("a < b + 2", "a < b"), of("a < b", "a <= b"));
+        assert_eq!(of("a == b", "a <= b"), of("a == b", "b < a + 3"));
+        assert_ne!(of("a == b", "a <= b"), of("a == b + 1", "a <= b + 1"));
         for (first, second) in [
             ("b <= a", "a <= b"),
             ("b < 10", "b >= 9"),
             ("b < a", "a < b + 2"),
             ("b < 2 * a", "a < b"),
+            ("a == b", "a <= b"),
+            ("a == b + 1", "b < a"),
         ] {
             assert_ne!(of(first, second), never, "{first} {second}");
         }
