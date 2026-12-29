@@ -34,7 +34,7 @@ def spell(s):
         l.append((tuple(sorted(fs)),q))
     l.sort(key=lambda x:x[0]); f=lambda g:H((str(g*s.lit),[(t,str(g*q)) for t,q in l]))
     return f(1),f(-1)
-def reset(): SUMS.clear(); NODES.clear()
+def reset(): SUMS.clear(); NODES.clear(); HEIGHT.clear()
 def mks(L,terms):
     terms=tuple(sorted(((tuple(sorted(t,key=lambda x:x[0].id)),q) for t,q in terms),key=lambda x:[(n.id,k) for n,k in x[0]]))
     key=(L,terms); s=SUMS.get(key)
@@ -209,7 +209,10 @@ class Back:
             p=[lit(q)]
             for n,k in t: p+=[b.node(n,memo)]*k
             out=plus(out,product(p))
-        out=b.sum(out,memo); memo[x]=out; return out
+        out=b.sum(out,memo); out=b.ordered(out); memo[x]=out; return out
+    def ordered(b,x):
+        if not any(n.k in('sum over trips','most over trips') for t,_ in x.terms for n,_ in t): return x
+        return S(x.lit,[(tuple((in_one_order(n) if n.k in('sum over trips','most over trips') else n,k) for n,k in t),q) for t,q in x.terms])
     def node(b,n,memo):
         if n in memo: return memo[n]
         k,a=n.k,n.a
@@ -301,6 +304,36 @@ def fold(body,first,count,level):
     "A sum counted from nought: what it adds is told where it stands, so it reads no trip that its value does not turn on."
     if first is not lit(0): body=subst(body,{mk('trip',(level,)):plus(one(mk('trip',(level,))),first)})
     return mk('sum over trips',(body,count,lit(level)))
+def chain(n):
+    "The loops of folds of one kind right within each other, from the outermost, and what they fold."
+    k=n.k; loops=[]
+    while True:
+        _,b,f,c,l,_=fold_parts(n.k,n.a); loops.append((l,f,c)); m=single(b)
+        if m is None or m.k!=k or k not in('sum over trips','most over trips') or len(loops)>5: return loops,b
+        n=m
+def chained(k,loops,body):
+    for l,f,c in reversed(loops): body=one(mk(k,(body,c,lit(l)) if k=='sum over trips' and f is lit(0) else (body,f,c,lit(l))))
+    return single(body)
+def may_lead(loops):
+    "Those whose ends read no other trip of the nest."
+    return [j for j,(l,f,c) in enumerate(loops) if not any(('t',o[0]) in f.free|c.free for o in loops if o is not loops[j])]
+def leading(n,level):
+    "The same folds with the loop `level` outermost."
+    loops,b=chain(n); j=next(j for j,x in enumerate(loops) if x[0]==level)
+    return n if j==0 else chained(n.k,[loops[j]]+loops[:j]+loops[j+1:],b)
+def in_one_order(n):
+    "The folds of a nest in an order that is read off what each loop does, so that two copies are one."
+    loops,b=chain(n)
+    if len(loops)<2 or len({x[0] for x in loops})<len(loops): return n
+    def mark(j):
+        by={mk('trip',(o[0],)):one(mk('trip',(10**6+(i!=j),))) for i,o in enumerate(loops)}
+        return tuple(named_by_height(mk('sum over trips',(subst(x,by),lit(1),lit(999)))).h for x in (loops[j][2],loops[j][1],b))
+    rank={x[0]:mark(j) for j,x in enumerate(loops)}; left=list(loops); out=[]
+    while left:
+        j=min(may_lead(left),key=lambda j:rank[left[j][0]]); out.append(left.pop(j))
+    # the numbers go by place, so that copies hold the same
+    names=sorted((x[0] for x in loops),reverse=True); by={mk('trip',(x[0],)):one(mk('trip',(m,))) for x,m in zip(out,names)}
+    return chained(n.k,[(m,subst(f,by),subst(c,by)) for (l,f,c),m in zip(out,names)],subst(b,by))
 class Nest:
     "Sums within each other with nothing between them: loops from the outermost, each (trip, first, count), and what they add."
     def __init__(n,loops,body,q): n.loops=loops; n.body=body; n.q=q
@@ -431,16 +464,21 @@ INTS={'i32','i64','i16','i8','u8','u16','u32','u64','bool'}
 class Put:
     """The loop tree and its lines. A scope holds what it stores and folds; what is folded outside of a loop stands at the
     outermost scope that has the trips it reads."""
-    def __init__(p,bufs,stores):
+    def __init__(p,bufs,stores,least=None):
+        p.least=least; p.called={}
         p.bufs=bufs; p.blocks=[[]]; p.vars={}; p.name={}; p.ty={}; p.nv=p.na=p.ns=0; p.loops=0; p.joined=0; p.folds=0; p.states=0
         p.widened={}; p.where={}; p.acc={}; p.accdepth={}; p.subs=[]; p.recs={}
-        p.scope([Store.of(*s) for s in stores])
+        roots=[Store.of(*s) for s in stores]
+        if least:
+            import least as M
+            p.cost,_,p.ways=least.scope([M.St(s) for s in roots],-1)
+        p.scope(roots)
     def text(p): return '\n'.join(p.subs+p.blocks[0])+'\n'
 
     # -- the tree
     def bound(p,free): return not free
     def scope(p,items):
-        items=list(items); at={}; needs=[]; k=0
+        items=list(items); given=len(items); at={}; needs=[]; k=0
         # every fold that is read here and whose trips are all bound
         while k<len(items):
             it=items[k]; k+=1; need=[]; seen=set()
@@ -465,6 +503,7 @@ class Put:
             for v in it.reads(): walk(v)
             needs.append(need)
         n=len(items)
+        if p.least: return p.planned(items,needs,given)
         # the order of the text: what is read first
         order=[]; seen=set()
         def down(i):
@@ -498,6 +537,26 @@ class Put:
             g=next(g for g in left if all(group[j]==g or group[j] in done for i in member[g] for j in needs[i]))
             left.remove(g); done.add(g)
             p.group([items[i] for i in sorted(member[g],key=rank.get)],options[g])
+    def planned(p,items,needs,given):
+        "The scope as the search has it. Loops are named by depth in both, so what stands here is found by what it is."
+        depth=len(p.blocks)-1; seen=[p.least.of(i) for i in items]; full,_,_=p.least.gather(seen[:given],depth-1)
+        plan=[([full[i].id() for i in m],c) for m,c in p.least.scope(seen[:given],depth-1)[1]]
+        at={s.id():i for i,s in enumerate(seen)}; groups=[]; of={}
+        for m,c in plan:
+            m=[(at[x],y) for x,y in zip(m,c) if x in at]
+            if m: groups.append(m)
+        held={i for g in groups for i,_ in g}
+        # a sum that loses a trip only once a loop around it is fixed is met late: a loop of its own
+        for i in range(len(items)):
+            if i not in held: groups.append([(i,seen[i].loops()[0] if seen[i].loops() else None)])
+        for g,m in enumerate(groups):
+            for i,_ in m: of[i]=g
+        done=set(); left=list(range(len(groups)))
+        while left:
+            g=next(g for g in left if all(of[j]==g or of[j] in done for i,_ in groups[g] for j in needs[i])); left.remove(g); done.add(g)
+            m=groups[g]
+            if m[0][1] is None: items[m[0][0]].put(p); continue
+            p.loop([items[i] for i,_ in m],[c for _,c in m])
     def group(p,items,options):
         if not options:
             for it in items: it.put(p)
@@ -513,6 +572,25 @@ class Put:
         body=p.blocks.pop()
         if not body: raise No('a loop with nothing in it')
         p.blocks[-1]+=[head]+['  '+l for l in body]
+        for it in items: it.close(p,depth)
+
+    def loop(p,items,chosen):
+        depth=len(p.blocks)-1
+        for it,c in zip(items,chosen):
+            if isinstance(it,Fold): it.lead(c)
+        count=items[0].count_of(chosen[0]); var='a%d'%p.loops; p.loops+=1; v=mk('var',('D',depth,count)); p.vars[v]=depth+1
+        head='for %s in 0..%s:'%(var,p.index(count)); p.called[v]=var
+        if not count.terms: COUNT[v]=count.lit
+        for it in items: it.open(p,depth)
+        p.blocks.append([])
+        p.scope([it.at(n,one(v)) if isinstance(it,Store) else it.inside(p,count,one(v)) for it,n in zip(items,chosen)])
+        body=p.blocks.pop()
+        if not body: raise No('a loop with nothing in it')
+        p.blocks[-1]+=[head]+['  '+l for l in body]
+        # another loop of this depth has the same name: what was computed inside is gone
+        for held in(p.name,p.acc): 
+            for x in [x for x,y in held.items() if y[1]>depth]: del held[x]
+        for x in [x for x in p.widened if p.where[x]>depth]: del p.widened[x]
         for it in items: it.close(p,depth)
 
     # -- the lines
@@ -552,6 +630,7 @@ class Put:
         "The type of a value: whole where all of it is."
         if isinstance(x,Sum):
             ts={p.tyof(n) for t,_ in x.terms for n,_ in t}-{'any'}
+            if ts and ts<=INTS and (x.lit.denominator>1 or any(q.denominator>1 for _,q in x.terms)): return 'f32'
             if len(ts)==1: return ts.pop()
             if ts and ts<=INTS: return 'i64' if 'i64' in ts else 'i32'
             return 'f32' if ts else 'any'
@@ -606,7 +685,7 @@ class Put:
     def node(p,n):
         if n in p.name: return p.name[n][0]
         k,a=n.k,n.a
-        if k=='acc': return a[0]
+        if k=='acc': return p.called.get(n,a[0])
         if k in FOLDS: return p.acc[fold_key(n)][0][int(n.a[-1].lit) if k=='carried' else 0]
         if k in('var','size','low digit','whole'): return p.line(n,'i64',p.index(one(n)),True)
         if k in('below nought','is nought'): return p.line(n,'bool',p.index(a[0])+(' < 0' if k=='below nought' else ' == 0'),True)
@@ -669,7 +748,7 @@ class Put:
         if s.lit or not out: out=out+(' - ' if s.lit<0 else ' + ')+str(abs(s.lit)) if out else str(s.lit)
         return out
     def index_node(p,n):
-        if n.k=='var': return n.a[0]
+        if n.k=='var': return p.called.get(n,n.a[0])
         if n.k=='size': return 'N%d'%n.a[0]
         if n.k=='low digit': return '(%s) %% %s'%(p.index(n.a[0]),p.index(n.a[1])) if False else '((%s) %% %s)'%(p.index(n.a[0]),p.index(n.a[1]))
         if n.k=='floor': return '((%s) / %s)'%(p.index(n.a[0]),p.index(n.a[1]))
@@ -682,27 +761,53 @@ class Put:
         if f.k=='is nought': return p.index(f.a[0])+' == 0'
         return p.index(f.a[0])+{'less':' < ','equal':' == ','most':' <= '}[f.k]+p.index(f.a[1])
 
-def fold_key(n): return n if n.k!='carried' else mk('carried loop',n.a[:-1])
+def fold_key(n): return named_by_height(n) if n.k!='carried' else mk('carried loop',n.a[:-1])
+HEIGHT={}
+def named_by_height(n):
+    "The fold with each trip inside numbered by how many folds stand within, so that a renamed copy is the same fold."
+    if n in HEIGHT: return HEIGHT[n][0]
+    top=0
+    def go(x,memo):
+        nonlocal top
+        if x in memo: return memo[x]
+        out=lit(x.lit)
+        for t,q in x.terms:
+            p=[lit(q)]
+            for m,k in t: p+=[node(m,memo)]*k
+            out=plus(out,product(p))
+        memo[x]=out; return out
+    def node(m,memo):
+        nonlocal top
+        if m.k in FOLDS and m.k!='carried': y=named_by_height(m); top=max(top,HEIGHT[m][1]); return one(y)
+        if m.k in KINDS_BARE: return one(m)
+        return one(mk(m.k,tuple(go(x,memo) if isinstance(x,Sum) else x for x in m.a))) if m.k!='a sum in a product' else go(m.a[0],memo)
+    k,b,f,c,l,_=fold_parts(n.k,n.a); memo={}; b=go(b,memo); f=go(f,memo); c=go(c,memo); me=10**7+top
+    b=subst(b,{mk('trip',(l,)):one(mk('trip',(me,)))})
+    out=mk(n.k,(b,)+((c,) if len(n.a)==3 else (f,c))+(lit(me),)); HEIGHT[n]=(out,top+1); return out
 class Fold:
-    def __init__(f,n): f.n=n; f.at={0} if n.k!='carried' else set()
+    def __init__(f,n): f.n=n; f.m=n; f.at={0} if n.k!='carried' else set()
     def asked(f,n):
         if n.k=='carried': f.at.add(int(n.a[-1].lit))
-    def parts(f): return fold_parts(f.n.k,f.n.a)
+    def parts(f): return fold_parts(f.m.k,f.m.a)
+    def lead(f,level):
+        if f.n.k!='carried': f.m=leading(f.n,level)
     def reads(f):
         k,b,first,c,l,_=f.parts()
         return [first,c]+([b] if b else [x for x in f.n.a[3:-1]])
     def options(f,p): return {f.parts()[3]:0}
+    def count_of(f,_): return f.parts()[3]
     def open(f,p,depth):
         many=1 if f.n.k!='carried' else (len(f.n.a)-4)//2
         f.names=['acc%d'%(p.na+i) for i in range(many)]; p.na+=many; p.folds+=1; p.states+=many
-        for x in f.names: p.accdepth[mk('acc',(x,))]=depth+1
+        f.held=[mk('acc',(fold_key(f.n),depth,i)) for i in range(many)]
+        for x,y in zip(f.held,f.names): p.accdepth[x]=depth+1; p.called[x]=y
         if f.n.k=='carried':
             for i,x in enumerate(f.n.a[3:-1:2]):
                 if x.terms: raise No('a state that starts from a value')
     def inside(f,p,count,v):
-        k,b,first,c,l,_=f.parts(); by={mk('trip',(l,)):plus(first,v)}; f.var=single(v).a[0]
+        k,b,first,c,l,_=f.parts(); by={mk('trip',(l,)):plus(first,v)}; f.var=p.called.get(single(v),single(v).a[0])
         if b: return Leaf(f,[subst(b,by)])
-        for i,x in enumerate(f.names): by[mk('state',(l,i))]=one(mk('acc',(x,)))
+        for i,x in enumerate(f.names): by[mk('state',(l,i))]=one(f.held[i])
         return Leaf(f,[subst(x,by) for x in f.n.a[4:-1:2]])
     def close(f,p,depth): p.acc[fold_key(f.n)]=(f.names,depth)
 class Leaf:
@@ -721,7 +826,7 @@ class Leaf:
     def carry(l,p):
         f=l.f; d=len(p.blocks)-1; out=[]
         for i,(start,step) in enumerate(zip(f.n.a[3:-1:2],l.values)):
-            me=mk('acc',(f.names[i],)); op={Q(0):'add',Q(LEAST):'maximum',Q(1):'multiply'}.get(start.lit)
+            me=f.held[i]; op={Q(0):'add',Q(LEAST):'maximum',Q(1):'multiply'}.get(start.lit)
             if op is None: raise No('a state with a start that no operation has')
             n=single(step); base=other=None
             if op=='maximum' and n and n.k=='maximum':
@@ -806,6 +911,7 @@ class Store:
         for n,c in ready:
             key=(OWN[n.k],n.a[0]); v=sum(key in f.free for f in l); out[c]=max(out.get(c,0),v)
         return out
+    def count_of(s,n): return next(c for m,c,_ in s.runs if m is n)
     def open(s,p,depth): pass
     def close(s,p,depth): pass
     def inside(s,p,count,v):
@@ -841,9 +947,9 @@ def reads_acc(p,t,me):
     return False
 Put.reads=reads_acc
 
-def write(text):
+def write(text,least=None):
     reset(); COUNT.clear()
     bufs,stores=parse(text); back=Back(at_most); memo={}
     stores=[(l,back.value(v,memo),[(back.value(a,memo),back.value(b,memo),[(q,back.value(c,memo)) for q,c in r]) for a,b,r in d],[tuple(back.value(x,memo) for x in t) for t in lo]) for l,v,d,lo in stores]
-    p=Put(bufs,stores); p.back=back
+    p=Put(bufs,stores,least); p.back=back
     return p

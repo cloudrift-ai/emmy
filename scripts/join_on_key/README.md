@@ -11,3 +11,14 @@ built against `31cad39b5`.
 - `forms.py`: the form cases. `respelled.py`: stored kernels with a loop turned, shifted or cut (it reads the harness's `respell.py`).
 - `cmpnest.py`: loops and rounds against the stored bodies and the old joining form. `oldn/main.rs` prints that form, built on `399c18741`.
 - `small.py`: the smallest nests that are not the fewest loops. `un.py`: kernels with ends that stay apart.
+
+The second stage, a search for the nest with the fewest trips, then loops, then operations:
+
+- `least.py`: the search. `write.write(text, least.Least((0, 2, 1)))` writes the nest it finds. `cost.py` counts the three numbers of a body.
+- `brute.py`: the search against a listing of every nest, on small random kernels.
+- `meas2.py`, `sm2.py`: every stored kernel under three orders of the numbers, and the summary. `again.py` writes them once more.
+- `bound.py`, `lb.py`: the least number of trips that the text alone gives, and how many nests reach it.
+- `back.py`: the key of each written body against the key it came from. `nox.py`: the same with no rule for two loops changed over.
+- `runboth.py`: the stored and the written body as one C++ program on the same random numbers.
+- `lower.py`: lowers the golden's programs with a checkout of the compiler; `fresh.py` writes those kernels and compares.
+- `cutkey3.py`: stored cut pieces looked for in their parent by the key of their value.
