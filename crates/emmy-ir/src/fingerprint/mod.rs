@@ -475,9 +475,10 @@ fn key_held(kernel: Kernel) -> Result<Fingerprint> {
     let seen = buffers_of(kernel.body);
     // A buffer that no stored cell depends on is no buffer of the kernel: marking it moves nothing. Under one
     // label for all, `(A - B) * (C - D)` is nought whichever buffer is marked, and all four would look like such
-    // buffers. So a buffer that does not move under one label is asked again with the buffers told apart: the
-    // ones that moved by what marking them gave, which follows no order, and the others by their place among
-    // themselves. It is asked of every run then: a buffer that only another run reads is no dead one.
+    // buffers. So a buffer that does not move under one label is asked again with every buffer under a label of its
+    // own, its place in the body, those that moved too: two that moved alike would be one again (`dead_told` of the
+    // proofs). It is asked of every run then: a buffer that only another run reads is no dead one. Only yes or no
+    // is kept of it, so the key does not follow the places.
     // The label a buffer starts under: the type it is declared at and whether the kernel stores it, so two
     // buffers of two types are apart before any run. A buffer with no type declared starts under the one label.
     let stored: Vec<Name> = (kernel.body.writes().iter())
@@ -513,7 +514,7 @@ fn key_held(kernel: Kernel) -> Result<Fingerprint> {
     let plain = probe::counted(probe::Purpose::Plain, || {
         first(&|other| model::mix(700, &[start(other), 0]))
     })?;
-    let mut moved: Vec<(Name, u64)> = Vec::new();
+    let mut moved: Vec<Name> = Vec::new();
     let mut still: Vec<Name> = Vec::new();
     let mut marks: Vec<Fingerprint> = Vec::new();
     for buffer in &seen {
@@ -525,7 +526,7 @@ fn key_held(kernel: Kernel) -> Result<Fingerprint> {
                 == 1
         };
         if settings.labels == probe::Labels::Tied && alone() {
-            moved.push((*buffer, start(*buffer)));
+            moved.push(*buffer);
             continue;
         }
         let marked = probe::counted(probe::Purpose::Mark, || {
@@ -533,23 +534,17 @@ fn key_held(kernel: Kernel) -> Result<Fingerprint> {
         })?;
         marks.push(marked);
         match marked != plain {
-            true => {
-                let told = model::mix(701, &[0, marked.key as u64, (marked.key >> 64) as u64]);
-                moved.push((*buffer, told));
-            }
+            true => moved.push(*buffer),
             false => still.push(*buffer),
         }
     }
     let mut labels: Vec<(Name, u64)> = (moved.iter())
-        .map(|(buffer, _)| (*buffer, start(*buffer)))
+        .map(|buffer| (*buffer, start(*buffer)))
         .collect();
     if !still.is_empty() {
-        let apart = |buffer: Name| match moved.iter().find(|(held, _)| *held == buffer) {
-            Some((_, told)) => *told,
-            None => {
-                let place = still.iter().position(|held| *held == buffer);
-                model::mix(702, &[place.map_or(0, |at| at as u64 + 1)])
-            }
+        let apart = |buffer: Name| {
+            let place = seen.iter().position(|held| *held == buffer);
+            model::mix(702, &[place.map_or(0, |at| at as u64 + 1)])
         };
         // Run by run, up to the first that tells: the buffer is live then, and no further run says more.
         let mut plains: Vec<Fingerprint> = Vec::new();

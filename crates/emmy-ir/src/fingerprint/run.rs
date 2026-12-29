@@ -410,6 +410,8 @@ pub(crate) struct Run<'a> {
     told: Arc<Kept>,
     /// The number each named size of the kernel is in this run.
     sizes: Vec<(Name, i64)>,
+    /// The place of each in the table.
+    places: Vec<usize>,
     /// How often the run went over the body again for a load ahead of its store.
     pub passes: usize,
     /// PROTOTYPE. What a run that keeps every trip free holds, where this is one.
@@ -1038,6 +1040,7 @@ impl<'a> Run<'a> {
             flags: WordSet::default(),
             sides: Vec::new(),
             told,
+            places: kernel.places.iter().map(|(_, place)| *place).collect(),
             sizes: (kernel.places.iter())
                 .map(|(size, place)| {
                     let row = super::sizes::RUNS[run as usize % super::sizes::RUNS.len()];
@@ -1067,7 +1070,7 @@ impl<'a> Run<'a> {
             run.lanes = false;
             let mut env = match super::probe::settings().free_sizes {
                 true => run.free_sizes(kernel.places),
-                false => run.sized(),
+                false => run.told_sizes(),
             };
             run.body(body, &mut env, &types, None)?;
             run.free_told()?;
@@ -1199,7 +1202,9 @@ impl<'a> Run<'a> {
             if held.iter().all(|d| d.is_whole()) && (yes.ty == Ty::Float || no.ty == Ty::Float) {
                 held.push(DType::F32);
             }
-            let ty = promote(None, &held);
+            // Between two whole numbers the choice is one too.
+            let whole = self.free.is_some() && held.iter().all(|d| d.is_whole());
+            let ty = promote(whole.then_some(Operation::Where), &held);
             yes = self.converted(yes, ty)?;
             no = self.converted(no, ty)?;
         }
@@ -1258,7 +1263,11 @@ impl<'a> Run<'a> {
     fn rounded_to(&self, typed: Typed, to: DType) -> Result<Typed> {
         if typed.value.is_literal() {
             return match to.holds(typed.value.number) {
-                true => Ok(Typed::of(typed.value, Ty::Of(to))),
+                // A number of the sizes stays one.
+                true => Ok(Typed {
+                    trip: if to.is_whole() { typed.trip } else { 0 },
+                    ..Typed::of(typed.value, Ty::Of(to))
+                }),
                 false => outside(format!("a number that {to} does not hold")),
             };
         }
@@ -1416,14 +1425,16 @@ impl<'a> Run<'a> {
         {
             // In the width of its type, so a byte sum wraps.
             let held: Vec<DType> = given.iter().filter_map(|operand| operand.held).collect();
-            return Ok(match (out.ty, out.value.as_whole()) {
+            let sized = given.iter().any(|operand| operand.trip != 0);
+            let out = match (out.ty, out.value.as_whole()) {
                 (Ty::Whole, Some(number)) if !held.is_empty() => {
                     // The whole type its operands have in common: a quotient of whole numbers is one too.
                     let dtype = promote(Some(O::Add), &held);
                     Typed::of(Value::whole(dtype.wrapped(number)), Ty::Of(dtype))
                 }
                 _ => out,
-            });
+            };
+            return Ok(if sized { self.of_sizes(out) } else { out });
         }
         let value = |at: usize| given[at].value;
         let run = self.run;

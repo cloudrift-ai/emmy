@@ -15,6 +15,134 @@ const FAR: i64 = 1 << 44;
 /// The most values a quotient may take over a stretch and still cut it.
 const CUTS: i64 = 8;
 
+/// A whole number of the kernel's sizes as it is at every size, not in this run alone: a sum of numbers no less than
+/// nought. The first are one less than each named size, the others what is no sum of sizes, a quotient or a product.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Every {
+    known: bool,
+    at: i64,
+    by: [i64; SIZED],
+}
+
+const SIZED: usize = crate::fingerprint::sizes::PLACES + 3;
+
+impl Every {
+    const UNKNOWN: Every = Every {
+        known: false,
+        at: 0,
+        by: [0; SIZED],
+    };
+
+    fn number(at: i64) -> Every {
+        Every {
+            known: true,
+            at,
+            by: [0; SIZED],
+        }
+    }
+
+    /// The number of the sum at `place`, and `at` more.
+    fn one(place: usize, at: i64) -> Every {
+        let mut out = Every::number(at);
+        out.by[place] = 1;
+        out
+    }
+
+    fn joined(self, other: Every, of: impl Fn(i64, i64) -> Option<i64>) -> Every {
+        let mut out = Every {
+            known: self.known && other.known,
+            ..Every::UNKNOWN
+        };
+        let mut put = |a: i64, b: i64| {
+            of(a, b).unwrap_or_else(|| {
+                out.known = false;
+                0
+            })
+        };
+        let at = put(self.at, other.at);
+        let by = std::array::from_fn(|size| put(self.by[size], other.by[size]));
+        match out.known {
+            true => Every { at, by, ..out },
+            false => Every::UNKNOWN,
+        }
+    }
+
+    fn plus(self, other: Every) -> Every {
+        self.joined(other, i64::checked_add)
+    }
+
+    fn scaled(self, by: i64) -> Every {
+        self.joined(self, |one, _| one.checked_mul(by))
+    }
+
+    fn minus(self, other: Every) -> Every {
+        self.plus(other.scaled(-1))
+    }
+
+    fn is_number(&self) -> bool {
+        self.known && self.by == [0; SIZED]
+    }
+
+    /// The product, where one of the two is a number.
+    fn times(self, other: Every) -> Every {
+        match (self.is_number(), other.is_number()) {
+            (true, _) => other.scaled(self.at),
+            (_, true) => self.scaled(other.at),
+            _ => Every::UNKNOWN,
+        }
+    }
+
+    /// Whether it is no less than nought at every size.
+    fn holds(&self) -> bool {
+        self.known && self.at >= 0 && self.by.iter().all(|by| *by >= 0)
+    }
+
+    /// The quotient by the number `by`, rounded down, where that is a sum of the same kind.
+    fn over(self, by: i64) -> Every {
+        match self.known && self.by.iter().all(|held| held % by == 0) {
+            true => Every {
+                known: true,
+                at: floor(self.at, by),
+                by: self.by.map(|held| held / by),
+            },
+            false => Every::UNKNOWN,
+        }
+    }
+
+    /// Bounds of the quotient by the number `by`, rounded down: no more than it and no less.
+    fn around(self, by: i64) -> [Every; 2] {
+        let over = |up: bool| Every {
+            at: floor(self.at, by),
+            by: self.by.map(|held| match up {
+                true => -floor(-held, by),
+                false => floor(held, by),
+            }),
+            ..self
+        };
+        match self.known {
+            true => [over(false), over(true)],
+            false => [Every::UNKNOWN; 2],
+        }
+    }
+
+    fn common(&self) -> i64 {
+        (self.by.iter()).fold(self.at.abs(), |held, by| gcd(held, *by))
+    }
+
+    /// No more than either of the two, and no less than either.
+    fn lower(self, other: Every) -> Every {
+        match (other.minus(self).holds(), self.minus(other).holds()) {
+            (true, _) => self,
+            (_, true) => other,
+            _ => Every::UNKNOWN,
+        }
+    }
+
+    fn upper(self, other: Every) -> Every {
+        self.scaled(-1).lower(other.scaled(-1)).scaled(-1)
+    }
+}
+
 /// One free number in a sum: how often, the number, and the least and the most it is.
 #[derive(Clone, Copy, Debug)]
 struct Term {
@@ -24,6 +152,10 @@ struct Term {
     high: i64,
     /// Where the number is a quotient: which one of the run's.
     quotient: Option<usize>,
+    /// The least and the most at every size.
+    every: [Every; 2],
+    /// Whether how often it stands follows a size.
+    sized: bool,
 }
 
 /// The one loop a number moves with, by its depth: over the trips `from..upto` it is `at + by * trip`.
@@ -37,13 +169,29 @@ struct Line {
 }
 
 /// What is known of a whole number made of trips: a sum of free numbers, and its line where one loop moves it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(super) struct Span {
     literal: i64,
+    /// The literal at every size.
+    every: Every,
     terms: Vec<Term>,
     line: Option<Line>,
     /// The least and the most it is known to be, where the terms say less.
     known: Option<(i64, i64)>,
+    known_every: [Every; 2],
+}
+
+impl Default for Span {
+    fn default() -> Span {
+        Span {
+            literal: 0,
+            every: Every::number(0),
+            terms: Vec::new(),
+            line: None,
+            known: None,
+            known_every: [Every::UNKNOWN; 2],
+        }
+    }
 }
 
 fn floor(x: i64, by: i64) -> i64 {
@@ -61,17 +209,29 @@ impl Span {
     fn number(literal: i64) -> Span {
         Span {
             literal,
+            every: Every::number(literal),
             ..Span::default()
         }
     }
 
-    fn atom(of: Value, low: i64, high: i64) -> Span {
+    /// The number `literal`, which is `every` at every size.
+    fn sized(literal: i64, every: Every) -> Span {
+        Span {
+            literal,
+            every,
+            ..Span::default()
+        }
+    }
+
+    fn atom(of: Value, low: i64, high: i64, every: [Every; 2]) -> Span {
         let term = Term {
             by: 1,
             of,
             low: low.max(-FAR),
             high: high.min(FAR),
             quotient: None,
+            every,
+            sized: false,
         };
         Span {
             literal: 0,
@@ -81,12 +241,57 @@ impl Span {
     }
 
     /// The same number, known to be no less than `low` and no more than `high`.
-    fn within(mut self, low: i64, high: i64) -> Span {
+    fn within(mut self, low: i64, high: i64, every: [Every; 2]) -> Span {
         let ends = self.bounds();
-        if !self.terms.is_empty() && (ends.0 < low || ends.1 > high) {
+        let sized = self.terms.iter().any(|term| term.sized);
+        if !self.terms.is_empty() && (ends.0 < low || ends.1 > high || sized) {
+            let own = self.bounds_every();
+            let one = |known: Every, other: Every| if known.known { known } else { other };
+            self.known_every = [
+                one(own[0].upper(every[0]), one(every[0], own[0])),
+                one(own[1].lower(every[1]), one(every[1], own[1])),
+            ];
             self.known = Some((ends.0.max(low), ends.1.min(high)));
         }
         self
+    }
+
+    /// The least and the most it is at every size.
+    fn bounds_every(&self) -> [Every; 2] {
+        if self.known.is_some() {
+            return self.known_every;
+        }
+        (self.terms.iter()).fold([self.every; 2], |[low, high], term| {
+            if term.sized {
+                return [Every::UNKNOWN; 2];
+            }
+            let [mut one, mut two] = term.every.map(|end| end.scaled(term.by));
+            if term.by < 0 {
+                std::mem::swap(&mut one, &mut two);
+            }
+            [low.plus(one), high.plus(two)]
+        })
+    }
+
+    /// The product with a number that is `every` at every size.
+    fn scaled_by(&self, by: i64, every: Every) -> Span {
+        let mut out = self.scaled(by);
+        if every.is_number() {
+            return out;
+        }
+        out.every = self.every.times(every);
+        if out.terms.is_empty() {
+            return out;
+        }
+        out.known = Some(out.bounds());
+        let ends = self.bounds_every().map(|end| end.times(every));
+        // A size is no less than nought, or nothing is said.
+        out.known_every = match every.holds() {
+            true => ends,
+            false => [Every::UNKNOWN; 2],
+        };
+        out.terms.iter_mut().for_each(|term| term.sized = true);
+        out
     }
 
     /// The least and the most it is.
@@ -114,6 +319,11 @@ impl Span {
         }
         let mut out = self.clone();
         out.literal *= by;
+        out.every = out.every.scaled(by);
+        out.known_every = out.known_every.map(|end| end.scaled(by));
+        if by < 0 {
+            out.known_every.swap(0, 1);
+        }
         (out.terms.iter_mut()).for_each(|term| term.by = term.by.saturating_mul(by));
         if let Some(line) = &mut out.line {
             (line.at, line.by) = (line.at * by, line.by * by);
@@ -129,7 +339,10 @@ impl Span {
         let mut terms = self.terms.clone();
         for term in &other.terms {
             match terms.iter_mut().find(|held| held.of.word == term.of.word) {
-                Some(held) => held.by += term.by,
+                Some(held) => {
+                    held.by += term.by;
+                    held.sized |= term.sized;
+                }
                 None => terms.push(*term),
             }
         }
@@ -152,21 +365,35 @@ impl Span {
         };
         let out = Span {
             literal: self.literal + other.literal,
+            every: self.every.plus(other.every),
             terms,
             line,
-            known: None,
+            ..Span::default()
         };
         match self.known.or(other.known) {
             None => out,
             Some(_) => {
                 let (one, two) = (self.bounds(), other.bounds());
-                out.within(one.0.saturating_add(two.0), one.1.saturating_add(two.1))
+                let (own, its) = (self.bounds_every(), other.bounds_every());
+                out.within(
+                    one.0.saturating_add(two.0),
+                    one.1.saturating_add(two.1),
+                    [own[0].plus(its[0]), own[1].plus(its[1])],
+                )
             }
         }
     }
 
     /// The largest whole number that goes into every part of it.
     fn common(&self) -> i64 {
+        // Of a number of the sizes alone, what goes into it at every size.
+        if self.terms.is_empty() && !self.every.is_number() {
+            return if self.every.known {
+                self.every.common()
+            } else {
+                1
+            };
+        }
         (self.terms.iter()).fold(self.literal.abs(), |held, term| gcd(held, term.by))
     }
 
@@ -177,6 +404,15 @@ impl Span {
             out.extend(term.of.word.map(|word| word as i64));
         }
         out.extend(self.known.iter().flat_map(|(low, high)| [*low, *high]));
+        // What it is at every size, where that is not what it is here.
+        for every in std::iter::once(&self.every)
+            .chain(self.terms.iter().flat_map(|term| &term.every))
+            .chain(self.known.iter().flat_map(|_| &self.known_every))
+            .filter(|every| !every.is_number())
+        {
+            out.push(every.at);
+            out.extend(every.by);
+        }
         if let Some(line) = self.line {
             out.extend([line.loop_ as i64, line.from, line.upto, line.at, line.by]);
         }
@@ -340,6 +576,8 @@ pub(in crate::fingerprint) struct Free {
     spans: Vec<Span>,
     /// The quotients that are numbers of their own: what was divided, and by what.
     quotients: Vec<(Span, i64)>,
+    /// The numbers of the sizes that are no sum of them: a quotient or a product, by what it is of.
+    sized: Vec<(bool, Every, Every)>,
     /// How many loops the run stands in that keep their trip free.
     depth: usize,
     /// The loop, by its depth, that a test cuts, and the trip its answer changes at.
@@ -456,7 +694,7 @@ impl Run<'_> {
     /// `value` as a whole number known by `span`: a plain number where it is a literal.
     fn on_span(&mut self, value: Value, span: Span, ty: Ty) -> Typed {
         let mut out = Typed::of(value, ty);
-        if !value.is_literal() {
+        if !value.is_literal() || !span.every.is_number() {
             let free = self.free();
             free.spans.push(span);
             out.trip = free.spans.len() as u32;
@@ -478,24 +716,144 @@ impl Run<'_> {
 
     /// What is known of the end of a range: nothing, where it is no sum of trips.
     fn known(&self, end: &Typed) -> Span {
-        (self.span(end)).unwrap_or_else(|| Span::atom(end.value, -FAR, FAR))
+        (self.span(end)).unwrap_or_else(|| Span::atom(end.value, -FAR, FAR, [Every::UNKNOWN; 2]))
     }
 
     pub(super) fn free_sizes(&mut self, places: &[(Name, usize)]) -> Env {
         let mut env = Env::default();
         for (size, place) in places {
             let of = Value::free(1107, &[*place as u64]);
-            let held = self.on_span(of, Span::atom(of, 1, FAR), Ty::Of(DType::I64));
+            let held = self.on_span(
+                of,
+                Span::atom(of, 1, FAR, [Every::number(1), Every::UNKNOWN]),
+                Ty::Of(DType::I64),
+            );
             env.insert(*size, Slot::Value(held));
         }
         env
+    }
+
+    /// The named sizes at the numbers of this run, each known as the size it is.
+    pub(super) fn told_sizes(&mut self) -> Env {
+        if !self.sizes_told() {
+            return self.sized();
+        }
+        let mut env = Env::default();
+        for at in 0..self.sizes.len() {
+            let ((size, number), place) = (self.sizes[at], self.places[at]);
+            let span = Span::sized(number, Every::one(place, 1));
+            let held = self.on_span(Value::whole(number), span, Ty::Of(DType::I64));
+            env.insert(size, Slot::Value(held));
+        }
+        env
+    }
+
+    /// A whole number computed from sizes by an operation that says nothing of it at every size.
+    pub(super) fn of_sizes(&mut self, typed: Typed) -> Typed {
+        match typed.value.as_whole().filter(|_| typed.ty.is_whole()) {
+            Some(number) => {
+                let known =
+                    self.on_span(typed.value, Span::sized(number, Every::UNKNOWN), typed.ty);
+                Typed {
+                    trip: known.trip,
+                    ..typed
+                }
+            }
+            None => typed,
+        }
+    }
+
+    /// Whether a test is asked at every size, and not in this run alone. Where a size is so small that its loops are
+    /// run whole, the run is one input as it is, and every test has its answer there: the other runs hold the symbols.
+    fn sizes_told(&self) -> bool {
+        !self.sizes.is_empty()
+            && (self.sizes.iter()).all(|(_, number)| *number > Self::whole_trips())
+            && !Self::cuts()
+            && !crate::fingerprint::probe::settings().free_sizes
+    }
+
+    /// Whether what this run says is so at every size, where that is asked.
+    fn at_every(&self, holds: &dyn Fn() -> bool) -> bool {
+        !self.sizes_told() || holds()
+    }
+
+    /// The quotient or the product of two numbers of the sizes, as it is at every size: a number of its own.
+    fn made_of(&mut self, product: bool, one: Every, two: Every) -> Every {
+        let made = match product {
+            true => one.times(two),
+            false if two.is_number() && two.at > 0 => one.over(two.at),
+            false => Every::UNKNOWN,
+        };
+        if made.known || !one.holds() || !two.holds() {
+            return made;
+        }
+        let held = &mut self.free().sized;
+        let own = (product, one, two);
+        let at = held
+            .iter()
+            .position(|other| *other == own)
+            .unwrap_or(held.len());
+        let place = crate::fingerprint::sizes::PLACES + at;
+        if place >= SIZED {
+            return Every::UNKNOWN;
+        }
+        if at == held.len() {
+            held.push(own);
+        }
+        Every::one(place, 0)
+    }
+
+    /// What `every` is at each row of the table of sizes.
+    fn in_table(&self, every: &Every) -> Option<Vec<i64>> {
+        use crate::fingerprint::sizes::{PLACES, RUNS};
+        let mut out = vec![every.at; RUNS.len()];
+        let mut add = |by: i64, of: &dyn Fn(usize) -> i64| {
+            for (row, sum) in out.iter_mut().enumerate().filter(|_| by != 0) {
+                *sum = sum.saturating_add(by.saturating_mul(of(row)));
+            }
+        };
+        for (place, by) in every.by[..PLACES].iter().enumerate() {
+            add(*by, &|row| RUNS[row][place] - 1);
+        }
+        let held = &self
+            .free
+            .as_ref()
+            .expect("a run with every trip free")
+            .sized;
+        for (by, (product, one, two)) in every.by[PLACES..].iter().zip(held) {
+            if *by == 0 {
+                continue;
+            }
+            let (one, two) = (self.in_table(one)?, self.in_table(two)?);
+            add(*by, &|row| match product {
+                true => one[row].saturating_mul(two[row]),
+                false => floor(one[row], two[row].max(1)),
+            });
+        }
+        every.known.then_some(out)
+    }
+
+    /// Refuses a range that every size of the table finds empty and another size does not.
+    fn not_empty_by_table(&self, count: Every) -> Result<()> {
+        let empty = count.scaled(-1).holds()
+            || self
+                .in_table(&count)
+                .is_some_and(|counts| counts.iter().any(|count| *count > 0));
+        match self.at_every(&|| empty) {
+            true => Ok(()),
+            false => outside("a loop that no size of the table runs"),
+        }
     }
 
     /// Whether the whole number `value`, known by `span`, is below nought: a number where that is settled, else a
     /// cut of its loop, else a flag. `x < 0` is one less `-x - 1 < 0`, and a common factor says nothing.
     fn negative(&mut self, value: &Value, span: &Span) -> Result<Value> {
         let (low, high) = span.bounds();
-        if high < 0 || low >= 0 {
+        let ends = span.bounds_every();
+        let below = Every::number(-1).minus(ends[1]);
+        if (high < 0 && self.at_every(&|| below.holds()))
+            || (low >= 0 && self.at_every(&|| ends[0].holds()))
+        {
             return Ok(Value::whole((high < 0).into()));
         }
         if let Some(line) = span.line.filter(|_| Self::cuts()) {
@@ -581,18 +939,31 @@ impl Run<'_> {
             (O::Multiply | O::Prod, _) => {
                 let (mut product, mut span) = (value(0), spans[0].clone());
                 for (factor, by) in given[1..].iter().zip(&spans[1..]) {
+                    let made = match span.terms.is_empty() && by.terms.is_empty() {
+                        true => Some(self.made_of(true, span.every, by.every)),
+                        false => None,
+                    };
                     product = product.by_place(&factor.value);
                     span = match (span.terms.is_empty(), by.terms.is_empty()) {
-                        (true, _) => by.scaled(span.literal),
-                        (_, true) => span.scaled(by.literal),
+                        (true, _) => by.scaled_by(span.literal, span.every),
+                        (_, true) => span.scaled_by(by.literal, by.every),
                         _ => {
                             let ((a, b), (c, d)) = (span.bounds(), by.bounds());
                             let ends = [a, b].map(|x| [c, d].map(|y| x.saturating_mul(y)));
                             let ends = ends.concat();
                             let (low, high) = (ends.iter().min(), ends.iter().max());
-                            Span::atom(product, *low.expect("ends"), *high.expect("ends"))
+                            let (low, high) = (*low.expect("ends"), *high.expect("ends"));
+                            let none = [span.bounds_every()[0], by.bounds_every()[0]];
+                            let least = match none.iter().all(|end| end.holds()) {
+                                true => Every::number(0),
+                                false => Every::UNKNOWN,
+                            };
+                            Span::atom(product, low, high, [least, Every::UNKNOWN])
                         }
                     };
+                    if let Some(made) = made {
+                        span.every = made;
+                    }
                 }
                 (product, span)
             }
@@ -644,7 +1015,12 @@ impl Run<'_> {
                         std::mem::swap(&mut x, &mut y);
                     }
                     let test = x.0.minus(&y.0);
-                    let less = self.negative(&test, &x.1.plus(&y.1.scaled(-1)))?;
+                    let gap = x.1.plus(&y.1.scaled(-1));
+                    // Where the two may be equal, either is the answer.
+                    let less = match self.sizes_told() && gap.scaled(-1).bounds_every()[0].holds() {
+                        true => one,
+                        false => self.negative(&test, &gap)?,
+                    };
                     let (low, high) = match op {
                         O::Minimum => (x, y),
                         _ => (y, x),
@@ -659,7 +1035,20 @@ impl Run<'_> {
                                 O::Minimum => (a.min(c), b.min(d)),
                                 _ => (a.max(c), b.max(d)),
                             };
-                            (value, Span::atom(value, ends.0, ends.1))
+                            let ([a, b], [c, d]) = (low.1.bounds_every(), high.1.bounds_every());
+                            let any = |one: Every, two: Every| if one.known { one } else { two };
+                            let every = match op {
+                                O::Minimum => [a.lower(c), any(b.lower(d), any(b, d))],
+                                _ => [any(a.upper(c), any(a, c)), b.upper(d)],
+                            };
+                            let span = match value.as_whole() {
+                                Some(number) if low.1.every == high.1.every => {
+                                    Span::sized(number, low.1.every)
+                                }
+                                Some(number) => Span::sized(number, Every::UNKNOWN),
+                                None => Span::atom(value, ends.0, ends.1, every),
+                            };
+                            (value, span)
                         }
                     };
                 }
@@ -676,8 +1065,13 @@ impl Run<'_> {
                 let whole = self.quotient(by, (value(0), &spans[0]), (value(1), &spans[1]))?;
                 let rest = value(0).minus(&whole.0.by_place(&value(1)));
                 let mut span = match spans[1].terms.is_empty() {
-                    true => spans[0].plus(&whole.1.scaled(-spans[1].literal)),
-                    false => Span::atom(rest, -FAR, FAR),
+                    true => spans[0].plus(
+                        &whole
+                            .1
+                            .scaled_by(spans[1].literal, spans[1].every)
+                            .scaled(-1),
+                    ),
+                    false => Span::atom(rest, -FAR, FAR, [Every::UNKNOWN; 2]),
                 };
                 let (by, (low, high)) = (spans[1].bounds(), spans[0].bounds());
                 // What a remainder is known to be, where the terms say less.
@@ -686,7 +1080,8 @@ impl Run<'_> {
                         true => high.min(by.1 - 1),
                         false => by.1 - 1,
                     };
-                    span = span.within(0, most);
+                    let every = spans[1].bounds_every()[1].minus(Every::number(1));
+                    span = span.within(0, most, [Every::number(0), every]);
                 }
                 (rest, span)
             }
@@ -707,10 +1102,20 @@ impl Run<'_> {
         let (low, high) = span.bounds();
         let opaque = |run: &Self, ends: (i64, i64)| {
             let value = run.model.applied(Code::of(op.text()), &[x, by]);
-            Ok((value, Span::atom(value, ends.0, ends.1)))
+            let least = if ends.0 == 0 {
+                Every::number(0)
+            } else {
+                Every::UNKNOWN
+            };
+            Ok((
+                value,
+                Span::atom(value, ends.0, ends.1, [least, Every::UNKNOWN]),
+            ))
         };
+        let every = span.bounds_every();
+        let from_nought = self.at_every(&|| every[0].holds());
         if !step.terms.is_empty() {
-            return match low >= 0 && step.bounds().0 >= 1 {
+            return match low >= 0 && from_nought && step.bounds().0 >= 1 {
                 true => opaque(self, (0, high)),
                 false => opaque(self, (-FAR, FAR)),
             };
@@ -723,7 +1128,7 @@ impl Run<'_> {
             return self.quotient(
                 op,
                 (x.negated(), &span.scaled(-1)),
-                (Value::whole(-by), &Span::number(-by)),
+                (Value::whole(-by), &step.scaled(-1)),
             );
         }
         if op == Operation::TruncDivide && low < 0 {
@@ -740,9 +1145,34 @@ impl Run<'_> {
             }
             return opaque(self, (-FAR, FAR));
         }
+        if op == Operation::TruncDivide && !from_nought && !span.terms.is_empty() {
+            return opaque(self, (-FAR, FAR));
+        }
+        // A number of the sizes alone is what it is here, unless the whole table gives one answer.
+        if span.terms.is_empty() && !(span.every.is_number() && step.every.is_number()) {
+            let out = self.made_of(false, span.every, step.every);
+            let alike = |of: Vec<i64>| of.iter().all(|x| floor(*x, by) == floor(of[0], by));
+            let told = out.is_number() || !step.every.is_number();
+            if !told && self.sizes_told() && self.in_table(&span.every).is_none_or(alike) {
+                return opaque(
+                    self,
+                    if low >= 0 && from_nought {
+                        (0, FAR)
+                    } else {
+                        (-FAR, FAR)
+                    },
+                );
+            }
+            let number = floor(low, by);
+            return Ok((Value::whole(number), Span::sized(number, out)));
+        }
         // What `by` goes into comes out whole; the rest is divided by itself.
         let mut whole = Span::number(floor(span.literal, by));
         let mut rest = Span::number(span.literal.rem_euclid(by));
+        if !(span.every.is_number() && step.every.is_number()) {
+            // At every size the literal stays with the rest: how often `by` goes into it follows the size.
+            (whole, rest) = (Span::number(0), Span::sized(span.literal, span.every));
+        }
         for term in &span.terms {
             let one = Span {
                 literal: 0,
@@ -762,6 +1192,8 @@ impl Run<'_> {
         if whole.terms.is_empty() {
             rest.known = (span.known)
                 .map(|(low, high)| (low - by * whole.literal, high - by * whole.literal));
+            let ahead = Every::number(by * whole.literal);
+            rest.known_every = span.known_every.map(|end| end.minus(ahead));
             rest.line = span.line.map(|line| Line {
                 at: line.at - by * whole.literal,
                 ..line
@@ -776,14 +1208,34 @@ impl Run<'_> {
         // The bounds of the quotient, from those of `x`.
         let ends = span.bounds();
         let ends = (floor(ends.0, by), floor(ends.1, by));
+        // The bounds at every size; by a size, what is no less than nought is no more than it was.
+        let over = |[low, high]: [Every; 2], step: Every| match step.is_number() {
+            true => [low.around(step.at)[0], high.around(step.at)[1]],
+            false if low.holds() && step.holds() => [Every::number(0), high],
+            false => [Every::UNKNOWN; 2],
+        };
+        let every_ends = over(every, step.every);
+        let was = by;
         let (rest, by) = self.one_quotient(rest, by);
+        let step_every = match step.every.is_number() {
+            true => Every::number(by),
+            false if by == was => step.every,
+            false => Every::UNKNOWN,
+        };
         let (low, high) = rest.bounds();
         let blocks = (floor(low, by), floor(high, by));
-        if blocks.0 == blocks.1 {
-            let out = whole.plus(&Span::number(blocks.0)).within(ends.0, ends.1);
+        let rest_every = rest.bounds_every();
+        let in_one = || {
+            let (from, upto) = (step_every.scaled(blocks.0), step_every.scaled(blocks.0 + 1));
+            rest_every[0].minus(from).holds()
+                && upto.minus(Every::number(1)).minus(rest_every[1]).holds()
+        };
+        if blocks.0 == blocks.1 && (rest.terms.is_empty() || self.at_every(&in_one)) {
+            let out = (whole.plus(&Span::number(blocks.0))).within(ends.0, ends.1, every_ends);
             return Ok((valued(&out), out));
         }
         if let Some(line) = rest.line
+            && blocks.0 < blocks.1
             && blocks.1 - blocks.0 < CUTS
             && Self::cuts()
         {
@@ -792,10 +1244,11 @@ impl Run<'_> {
         let value = valued(&rest);
         let digit = low_digit(&value, by);
         let quotient = value.minus(&digit).part(by);
-        let mut of = Span::atom(quotient, blocks.0, blocks.1);
+        let ends_of = over(rest_every, step_every);
+        let mut of = Span::atom(quotient, blocks.0, blocks.1, ends_of);
         of.terms[0].quotient = Some(self.free().quotients.len());
         self.free().quotients.push((rest, by));
-        let out = whole.plus(&of).within(ends.0, ends.1);
+        let out = whole.plus(&of).within(ends.0, ends.1, every_ends);
         Ok((valued(&out), out))
     }
 
@@ -804,9 +1257,13 @@ impl Run<'_> {
     fn one_quotient(&mut self, mut x: Span, mut by: i64) -> (Span, i64) {
         loop {
             let common = (x.terms.iter()).fold(by, |held, term| gcd(held, term.by));
-            if common > 1 && x.line.is_none_or(|line| line.by % common == 0) {
+            if common > 1 && x.every.is_number() && x.line.is_none_or(|line| line.by % common == 0)
+            {
                 x.literal = floor(x.literal, common);
+                x.every = Every::number(x.literal);
                 x.known = (x.known).map(|(low, high)| (floor(low, common), floor(high, common)));
+                let [low, high] = x.known_every;
+                x.known_every = [low.around(common)[0], high.around(common)[1]];
                 (x.terms.iter_mut()).for_each(|term| term.by /= common);
                 if let Some(line) = &mut x.line {
                     (line.at, line.by) = (floor(line.at, common), line.by / common);
@@ -823,13 +1280,19 @@ impl Run<'_> {
             let Some(product) = by.checked_mul(inside).filter(|product| *product < FAR) else {
                 return (x, by);
             };
-            let (low, high) = x.bounds();
+            let ((low, high), every) = (x.bounds(), x.bounds_every());
             x.terms.remove(at);
             (x.known, x.line) = (None, None);
             x = of.plus(&x.scaled(inside));
             x = x.within(
                 low.saturating_mul(inside),
                 (high + 1).saturating_mul(inside) - 1,
+                [
+                    every[0].scaled(inside),
+                    (every[1].plus(Every::number(1)))
+                        .scaled(inside)
+                        .minus(Every::number(1)),
+                ],
             );
             by = product;
         }
@@ -844,7 +1307,15 @@ impl Run<'_> {
                 Typed::of(self.model.applied(code, &[typed.value]), Ty::Of(to))
             });
         }
-        let (low, high) = self.span(typed)?.bounds();
+        let span = self.span(typed)?;
+        let ((low, high), every) = (span.bounds(), span.bounds_every());
+        // Whether no size takes it past what `to` holds. That an index fits its own type is given.
+        let within = |least: i64, most: i64| {
+            self.at_every(&|| {
+                every[0].minus(Every::number(least)).holds()
+                    && Every::number(most).minus(every[1]).holds()
+            })
+        };
         if to.is_whole() {
             return (to.holds(low as f64) && to.holds(high as f64)).then(|| Typed {
                 trip: typed.trip,
@@ -859,13 +1330,22 @@ impl Run<'_> {
             _ => return None,
         };
         let most = 1i64 << digits;
-        (low >= -most && high <= most).then(|| Typed::of(typed.value, Ty::Of(to)))
+        (low >= -most && high <= most && within(-most, most))
+            .then(|| Typed::of(typed.value, Ty::Of(to)))
     }
 
     /// The choice `value` between two sums of trips, which is a whole number of trips too.
     pub(super) fn chosen_trips(&mut self, value: Value, yes: &Typed, no: &Typed) -> Option<Typed> {
-        let ((a, b), (c, d)) = (self.span(yes)?.bounds(), self.span(no)?.bounds());
-        let span = Span::atom(value, a.min(c), b.max(d));
+        let (yes_span, no_span) = (self.span(yes)?, self.span(no)?);
+        let ((a, b), (c, d)) = (yes_span.bounds(), no_span.bounds());
+        let ([e, f], [g, h]) = (yes_span.bounds_every(), no_span.bounds_every());
+        let mut span = Span::atom(value, a.min(c), b.max(d), [e.lower(g), f.upper(h)]);
+        if let Some(number) = value.as_whole() {
+            // Two numbers of sizes that are one here, and may be two at another size.
+            let every = [&yes_span, &no_span].map(|span| span.every);
+            let one = every[0] == every[1];
+            span = Span::sized(number, if one { every[0] } else { Every::UNKNOWN });
+        }
         Some(self.on_span(value, span, yes.ty))
     }
 
@@ -1103,7 +1583,7 @@ impl Run<'_> {
     /// The names a subroutine starts with: the named sizes.
     fn around(&mut self) -> Env {
         if !crate::fingerprint::probe::settings().free_sizes {
-            return self.sized();
+            return self.told_sizes();
         }
         let places: Vec<(Name, usize)> = (self.sizes.iter().enumerate())
             .map(|(at, (size, _))| (*size, at))
@@ -1134,7 +1614,9 @@ impl Run<'_> {
             let of = Value::free(1106, &[at as u64]);
             let extent = self.eval(&axis.extent.expression, &env.clone(), None)?;
             let most = self.span(&extent).map_or(FAR, |span| span.bounds().1);
-            let param = self.on_span(of, Span::atom(of, 0, most - 1), Ty::Of(DType::I32));
+            let every = (self.span(&extent)).map_or(Every::UNKNOWN, |span| span.bounds_every()[1]);
+            let ends = [Every::number(0), every.minus(Every::number(1))];
+            let param = self.on_span(of, Span::atom(of, 0, most - 1, ends), Ty::Of(DType::I32));
             env.insert(axis.name, Slot::Value(param));
             cell.push(param);
         }
@@ -1228,7 +1710,7 @@ impl Run<'_> {
             Some(_) => end,
             None => self.on_span(
                 end.value,
-                Span::atom(end.value, -FAR, FAR),
+                Span::atom(end.value, -FAR, FAR, [Every::UNKNOWN; 2]),
                 Ty::Of(DType::I32),
             ),
         });
@@ -1404,14 +1886,21 @@ impl Run<'_> {
         let Some((first, last)) = fixed else {
             // The ends move: nothing cuts the range.
             let spans = ends.map(|end| self.known(&end));
-            let least = spans[1].plus(&spans[0].scaled(-1)).bounds();
+            let counts = spans[1].plus(&spans[0].scaled(-1));
+            let (mut least, every) = (counts.bounds(), counts.bounds_every());
             if least.1 <= 0 {
+                self.not_empty_by_table(every[1])?;
                 return Ok(());
+            }
+            // The least count that every size gives.
+            if !self.at_every(&|| every[0].minus(Every::number(1)).holds()) {
+                least.0 = least.0.min(if every[0].holds() { 0 } else { -1 });
             }
             let one = Value::whole(1);
             let count = ends[1].value.minus(&ends[0].value);
             // The trip counted from the first one, or from the last back.
-            let counted = Span::atom(number, 0, least.1 - 1);
+            let most = [Every::number(0), every[1].minus(Every::number(1))];
+            let counted = Span::atom(number, 0, least.1 - 1, most);
             let from_first = spans[0].plus(&counted);
             let from_last = spans[1].plus(&counted.plus(&Span::number(1)).scaled(-1));
             let at = |run: &mut Self, value: Value, span: Span| {
@@ -1444,7 +1933,11 @@ impl Run<'_> {
                 true => {
                     let far = (spans[0].bounds().0, spans[1].bounds().1 - 1);
                     let other = Value::free(1105, &[level]);
-                    Some(at(self, other, Span::atom(other, far.0, far.1))?)
+                    let every = [
+                        spans[0].bounds_every()[0],
+                        spans[1].bounds_every()[1].minus(Every::number(1)),
+                    ];
+                    Some(at(self, other, Span::atom(other, far.0, far.1, every))?)
                 }
                 false => None,
             };
@@ -1458,9 +1951,17 @@ impl Run<'_> {
             );
         };
         let whole = Self::whole_trips();
-        if last - first <= whole {
+        let ends = ends.map(|end| self.known(&end).every);
+        let counts = ends[1].minus(ends[0]);
+        if last <= first {
+            self.not_empty_by_table(counts)?;
+        }
+        // A short range that follows a size is no loop of a few trips: only this run finds it short.
+        if last <= first || (last - first <= whole && self.at_every(&|| counts.is_number())) {
             return self.each_trip(l, (first, last), env, types, walk);
         }
+        // The first and the last trip at every size.
+        let whole_range = [ends[0], ends[1].minus(Every::number(1))];
         // Each stretch at one number for its trip, so that two that give the same are one.
         let around = env.clone();
         let parts = match Self::cuts() {
@@ -1468,7 +1969,7 @@ impl Run<'_> {
             true => self.cut_up(
                 (first, last),
                 &mut |run, on| {
-                    let span = Span::atom(number, on.0, on.1 - 1);
+                    let span = Span::atom(number, on.0, on.1 - 1, whole_range);
                     let trip = run.trip(number, span, depth, Some(on));
                     Ok(run.once(l, &folds, states, trip, &around, types, walk)?.0)
                 },
@@ -1476,7 +1977,7 @@ impl Run<'_> {
             )?,
         };
         for (from, upto, on, _) in parts {
-            if upto - from <= whole {
+            if upto - from <= whole && Self::cuts() {
                 self.each_trip(l, (from, upto), env, types, walk)?;
                 continue;
             }
@@ -1489,14 +1990,16 @@ impl Run<'_> {
                 Ok::<_, Error>(out?.0)
             };
             let count = Value::whole(upto - from);
-            let ahead = Span::atom(number, on.0 - from, on.1 - 1 - from).plus(&Span::number(from));
+            let counted = [Every::number(0), whole_range[1].minus(ends[0])];
+            let ahead = Span::atom(number, on.0 - from, on.1 - 1 - from, counted)
+                .plus(&Span::sized(from, ends[0]));
             let ahead = at(self, Value::whole(from).plus(&number), ahead)?;
             if carried {
                 self.carry(&folds, (&count, level), &ahead, env, types)?;
                 continue;
             }
-            let behind = Span::atom(number, upto - on.1, upto - 1 - on.0).scaled(-1);
-            let behind = behind.plus(&Span::number(upto - 1));
+            let behind = Span::atom(number, upto - on.1, upto - 1 - on.0, counted).scaled(-1);
+            let behind = behind.plus(&Span::sized(upto - 1, whole_range[1]));
             if turns == Turns::Once {
                 let count = (&count, upto - from, level);
                 self.fold_ends(
@@ -1516,7 +2019,11 @@ impl Run<'_> {
             let third = match some_same(&ahead, &behind) {
                 true => {
                     let other = Value::free(1105, &[level]);
-                    Some(at(self, other, Span::atom(other, on.0, on.1 - 1))?)
+                    Some(at(
+                        self,
+                        other,
+                        Span::atom(other, on.0, on.1 - 1, whole_range),
+                    )?)
                 }
                 false => None,
             };
@@ -1855,7 +2362,17 @@ impl Run<'_> {
         if !moves {
             return outside("a cell stored twice");
         }
-        let short = fixed.is_some_and(|(first, last)| last - first <= whole);
+        let counts = {
+            let [first, last] = ends.map(|end| self.known(&end).every);
+            last.minus(first)
+        };
+        let empty = fixed.is_some_and(|(first, last)| last <= first);
+        if empty {
+            self.not_empty_by_table(counts)?;
+        }
+        let short = empty
+            || (fixed.is_some_and(|(first, last)| last - first <= whole)
+                && self.at_every(&|| counts.is_number()));
         if short && !digits {
             let (first, last) = fixed.expect("numbers");
             let mut beside = env.clone();
@@ -1876,7 +2393,12 @@ impl Run<'_> {
         let depth = self.free().depth;
         let spans = ends.map(|end| self.known(&end));
         let far = (spans[0].bounds().0, spans[1].bounds().1 - 1);
+        let far_every = [
+            spans[0].bounds_every()[0],
+            spans[1].bounds_every()[1].minus(Every::number(1)),
+        ];
         if far.1 < far.0 {
+            self.not_empty_by_table(far_every[1].minus(far_every[0]).plus(Every::number(1)))?;
             self.free().given.truncate(given);
             return Ok(());
         }
@@ -1890,7 +2412,12 @@ impl Run<'_> {
             let only = self.free().only.replace(0);
             self.free().depth += 1;
             let value = ends[0].value.plus(&free);
-            let trip = self.trip(value, Span::atom(value, far.0, far.1), depth, fixed);
+            let trip = self.trip(
+                value,
+                Span::atom(value, far.0, far.1, far_every),
+                depth,
+                fixed,
+            );
             let step = self.once(l, &folds, Some(&unsaid), trip, env, types, walk);
             let free = self.free();
             (free.depth, free.only) = (depth, only);
@@ -1916,16 +2443,16 @@ impl Run<'_> {
         let around = env.clone();
         let at = |run: &mut Self, value: Value, on: Option<(i64, i64)>| {
             let (low, high) = on.map_or(far, |(from, upto)| (from, upto - 1));
-            let mut span = Span::atom(value, low, high);
+            let mut span = Span::atom(value, low, high, far_every);
             if let Some((step, (coordinate, rest))) =
                 own.and_then(|own| Some((own.step, own.from?)))
                 && let Some(rest) = run.span(&rest)
             {
-                let moved = Span::atom(Value::whole(0), low, high)
+                let moved = Span::atom(Value::whole(0), low, high, far_every)
                     .scaled(step)
                     .plus(&rest);
                 let ends = moved.bounds();
-                span = Span::atom(coordinate, ends.0, ends.1)
+                span = Span::atom(coordinate, ends.0, ends.1, moved.bounds_every())
                     .plus(&rest.scaled(-1))
                     .scaled(step);
             }
@@ -2128,5 +2655,88 @@ mod tests {
         assert_ne!(free(sum), free(&turned));
         set(Settings::default());
         assert_eq!(free(sum), free(&turned));
+    }
+
+    /// The key of `text` read once, with no cut and no digits.
+    fn once(text: &str) -> String {
+        use crate::fingerprint::probe::{Settings, Turns, set};
+        set(Settings {
+            free_cuts: false,
+            free_turns: Turns::Once,
+            ..Settings::default()
+        });
+        let body = parse_body(text).unwrap();
+        let found = key_of(Kernel::of(&body, &Buffers::new(), 1_000_000, Cells::Free));
+        set(Settings::default());
+        found.map_or_else(|why| why.to_string(), |found| found.text())
+    }
+
+    /// Two buffers that tie by their marks are apart in the run that asks which buffers are dead: under one label
+    /// `P - Q` is nought there, and `B` and `C` would look dead.
+    #[test]
+    fn a_live_buffer_is_not_taken_for_dead_beside_two_that_tie() {
+        let text = |last: &str| {
+            format!(
+                "p = load P[0]\nq = load Q[0]\nb = load B[0]\nc = load {last}[1]\nd = p - q\ne = d * d\nf = b * c\ng = e * f\nO[0] = g\n"
+            )
+        };
+        assert_ne!(once(&text("C")), once(&text("B")));
+        assert_ne!(free(&text("C")), free(&text("B")));
+    }
+
+    /// A test, a quotient, a clamp or a range that no size of the table tells is told by its symbol: every size
+    /// has to settle it.
+    #[test]
+    fn a_test_is_settled_by_every_size_and_not_by_the_table_alone() {
+        let text = |value: &str, x: &str| {
+            format!(
+                "for a in 0..N:\n  x = load X[{x}]\n  y = load Y[a]\n  v = {value}\n  O[a] = v\n"
+            )
+        };
+        let plain = once(&text("x", "a"));
+        for test in [
+            "a < 13000000",
+            "N < 13000000",
+            "a + N < 40000000",
+            "a != 13000000",
+        ] {
+            assert_ne!(
+                once(&text(&format!("{test} ? x : y"), "a")),
+                plain,
+                "{test}"
+            );
+        }
+        assert_ne!(
+            once(&text("a < 13000000 ? x : y", "a")),
+            once(&text("a < 14000000 ? x : y", "a"))
+        );
+        for at in [
+            "a + a / 13000000",
+            "a + N / 13000000",
+            "min(a, 13000000)",
+            "min(a, N - 1, 13000000)",
+        ] {
+            assert_ne!(once(&text("x", at)), plain, "{at}");
+        }
+        // What every size settles is settled.
+        for test in [
+            "a < N",
+            "a < N + 5",
+            "a < 2 * N",
+            "a >= 0",
+            "a + 1 <= N",
+            "N > 0",
+            "a / N < 1",
+            "a / 5 <= N",
+        ] {
+            assert_eq!(
+                once(&text(&format!("{test} ? x : y"), "a")),
+                plain,
+                "{test}"
+            );
+        }
+        assert_eq!(once(&text("x", "min(a, N - 1)")), plain);
+        assert_eq!(once(&text("x", "a % N")), plain);
+        assert_eq!(once(&text("x", "a + max(16 * N, 16) - 16 * N")), plain);
     }
 }
