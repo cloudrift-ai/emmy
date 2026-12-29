@@ -108,6 +108,9 @@ struct Graph {
 struct Partial {
     op: String,
     dtype: Option<DType>,
+    /// The loops its update says it folds over, where it says any, and the loops it has run over so far.
+    stated: Vec<Name>,
+    over: Vec<Name>,
     loops: Vec<Text>,
     term: Rc<Node>,
 }
@@ -122,6 +125,9 @@ struct Reader<'a> {
     tests: Vec<Rc<Node>>,
     stores: Vec<Store>,
     loaded: Vec<Name>,
+    /// Every name a statement of the kernel binds, at any depth: a value, a fold. Read where nothing has bound it
+    /// yet, such a name is no size: it is a running value, or a value read ahead of its statement.
+    bound: std::collections::HashSet<Name>,
 }
 
 type Env = HashMap<Name, Rc<Node>>;
@@ -130,13 +136,17 @@ impl Reader<'_> {
     /// `e` as written here: its loops by depth, its sizes by place, simplified so that one sum has one text.
     fn text(&self, e: &Expression, env: &Env) -> Result<Text> {
         let mut sizes: Vec<Name> = Vec::new();
-        let mut value = None;
+        let (mut value, mut ahead) = (None, None);
         let renamed = e.rename(&mut |name| {
             if let Some(at) = self.depth.iter().rposition(|held| *held == name) {
                 return Some(Name::new(&format!("loop__{at}")));
             }
             if env.contains_key(&name) {
                 value = Some(name);
+                return None;
+            }
+            if self.bound.contains(&name) {
+                ahead = Some(name);
                 return None;
             }
             let at = sizes
@@ -150,6 +160,9 @@ impl Reader<'_> {
         });
         if let Some(name) = value {
             return not_told(format!("a loaded value in the range of a loop: {name}"));
+        }
+        if let Some(name) = ahead {
+            return not_told(format!("a value read ahead of its binding: {name}"));
         }
         let simplified = renamed.simplify(&SimplifyCtx::empty()).unwrap_or(renamed);
         Ok(Text {
@@ -259,12 +272,17 @@ impl Reader<'_> {
                     env.insert(choice.name, Rc::new(told));
                 }
                 Statement::Accum(accum) => {
-                    if accum.base.is_some() || folds.iter().any(|(name, _)| *name == accum.name) {
+                    // A name bound already where it is folded is an older value of the name, a second fold of it.
+                    let twice = folds.iter().any(|(name, _)| *name == accum.name)
+                        || env.contains_key(&accum.name);
+                    if accum.base.is_some() || twice {
                         return not_told("a fold with two updates");
                     }
                     let partial = Partial {
                         op: accum.op.name().to_string(),
                         dtype: accum.dtype,
+                        stated: accum.axes.to_vec(),
+                        over: Vec::new(),
                         loops: Vec::new(),
                         term: self.value(&accum.value, None, env)?,
                     };
@@ -381,10 +399,30 @@ impl Reader<'_> {
                     self.depth.pop();
                     self.loops.pop();
                     for (name, mut partial) in updated? {
+                        // One name, two folds: a loop that hands its fold on beside another update of the name.
+                        if folds.iter().any(|(held, _)| *held == name)
+                            || (!l.seed && env.contains_key(&name))
+                        {
+                            return not_told("a fold with two updates");
+                        }
                         partial.loops.insert(0, text.clone());
+                        partial.over.push(l.axis.name);
                         match l.seed {
                             // A loop that does not start its fold hands it to the loop around.
                             false => folds.push((name, partial)),
+                            // An update that says which loops it folds over is read only where those are the
+                            // loops from its own up to the one that starts it.
+                            true if !partial.stated.is_empty()
+                                && partial
+                                    .stated
+                                    .iter()
+                                    .collect::<std::collections::HashSet<_>>()
+                                    != partial.over.iter().collect() =>
+                            {
+                                return not_told(
+                                    "a fold over other loops than the ones that start it",
+                                );
+                            }
                             true => {
                                 let fold = Node::Fold {
                                     start: self.depth.len(),
@@ -481,7 +519,14 @@ fn shape(node: &Rc<Node>, shapes: &mut HashMap<usize, u64>) -> u64 {
 
 fn graph(body: &Body, types: &Buffers) -> Result<Graph> {
     let written = crate::normalize::expand_calls(body)?;
+    let bound = (written.iter_stmts().iter())
+        .flat_map(|stmt| match &**stmt {
+            Statement::Accum(accum) => vec![accum.name],
+            other => other.defines(),
+        })
+        .collect();
     let mut reader = Reader {
+        bound,
         types,
         depth: Vec::new(),
         loops: Vec::new(),
@@ -1232,6 +1277,93 @@ mod tests {
         };
         not_told(&window("N"), &window("M"));
         same(&window("N"), &window("N"));
+    }
+
+    /// Pairs of two kernels that the walk called the same, found by a second search of the proofs' session, all in
+    /// how a fold is read: a running value read in an expression was taken for a size, of two loops that hand on one
+    /// fold the last one won, and a name folded by a loop inside and again by the loop around lost the inner fold.
+    #[test]
+    fn a_fold_read_while_it_runs_or_folded_twice_is_not_told() {
+        let pairs = [
+            // R1 a running sum in an expression: another summand
+            (
+                "for k in 0..8:\n  f32 y = load Y[k]\n  f32 t = exp(s)\n  O[k] = t\n  s <- add(s, y) over k\n",
+                "for k in 0..8:\n  f32 y = load Y[k]\n  f32 z = y * y\n  f32 t = exp(s)\n  O[k] = t\n  s <- add(s, z) over k\n",
+            ),
+            // R2 the running value behind the update: a sum or a maximum
+            (
+                "for k in 0..8:\n  f32 y = load Y[k]\n  s <- add(s, y) over k\n  f32 t = exp(s)\n  O[k] = t\n",
+                "for k in 0..8:\n  f32 y = load Y[k]\n  s <- maximum(s, y) over k\n  f32 t = exp(s)\n  O[k] = t\n",
+            ),
+            // R3 the running value ahead of the update, or behind it
+            (
+                "for k in 0..8:\n  f32 y = load Y[k]\n  f32 t = exp(s)\n  O[k] = t\n  s <- add(s, y) over k\n",
+                "for k in 0..8:\n  f32 y = load Y[k]\n  s <- add(s, y) over k\n  f32 t = exp(s)\n  O[k] = t\n",
+            ),
+            // R4 two running sums exchanged, with a value in the expression
+            (
+                "for k in 0..8:\n  f32 x = load X[k]\n  f32 y = load Y[k]\n  f32 t = x + s\n  O[k] = t\n  s <- add(s, x) over k\n",
+                "for k in 0..8:\n  f32 x = load X[k]\n  f32 y = load Y[k]\n  f32 t = x + s\n  O[k] = t\n  s <- add(s, y) over k\n",
+            ),
+            // R5 a running sum against an older sum of its name
+            (
+                "for k in 0..8:\n  f32 x = load X[k]\n  s <- add(s, x) over k\nP[0] = s\nfor k in 0..8:\n  f32 y = load Y[k]\n  f32 t = exp(s)\n  O[k] = t\n  s <- add(s, y) over k\n",
+                "for k in 0..8:\n  f32 x = load X[k]\n  s <- add(s, x) over k\nP[0] = s\nfor k in 0..8:\n  f32 y = load Y[k]\n  f32 z = y * y\n  f32 t = exp(s)\n  O[k] = t\n  s <- add(s, z) over k\n",
+            ),
+            // R6 the running value as an index or a test
+            (
+                "for k in 0..8:\n  f32 y = load Y[k]\n  f32 t = s < 1.0 ? y : 2.0\n  O[k] = t\n  s <- add(s, y) over k\n",
+                "for k in 0..8:\n  f32 y = load Y[k]\n  f32 t = s < 1.0 ? y : 2.0\n  O[k] = t\n  s <- maximum(s, y) over k\n",
+            ),
+            // R7 a running value, or a named size
+            (
+                "for k in 0..8:\n  f32 y = load Y[k]\n  f32 t = exp(s)\n  O[k] = t\n  s <- add(s, y) over k\n",
+                "for k in 0..8:\n  f32 t = exp(N)\n  O[k] = t\n",
+            ),
+            // R8 the running value of the outer loop behind an inner loop
+            (
+                "for i in 0..4:\n  for k in 0..8:\n    f32 y = load Y[i, k]\n    s <- add(s, y) over i, k\n  f32 t = exp(s)\n  O[i] = t\n",
+                "for i in 0..4:\n  for k in 0..8:\n    f32 y = load Y[i, k]\n    f32 z = y * y\n    s <- add(s, z) over i, k\n  f32 t = exp(s)\n  O[i] = t\n",
+            ),
+            // U1 one sum over two loops one behind the other
+            (
+                "for i in 0..4:\n  for k in 0..8:\n    f32 x = load X[i, k]\n    s <- add(s, x) over i, k\n  for k in 0..8:\n    f32 y = load Y[i, k]\n    s <- add(s, y) over i, k\nO[0] = s\n",
+                "for i in 0..4:\n  for k in 0..8:\n    f32 x = load X[i, k]\n    f32 z = x * x\n    s <- add(s, z) over i, k\n  for k in 0..8:\n    f32 y = load Y[i, k]\n    s <- add(s, y) over i, k\nO[0] = s\n",
+            ),
+            // U2 an update in the loop, and then in a loop inside
+            (
+                "for i in 0..4:\n  f32 x = load X[i]\n  s <- add(s, x) over i\n  for k in 0..8:\n    f32 y = load Y[i, k]\n    s <- add(s, y) over i, k\nO[0] = s\n",
+                "for i in 0..4:\n  for k in 0..8:\n    f32 y = load Y[i, k]\n    s <- add(s, y) over i, k\nO[0] = s\n",
+            ),
+            // U3 a sum that starts again at each trip, or runs on
+            (
+                "for i in 0..4:\n  for k in 0..8:\n    f32 y = load Y[i, k]\n    s <- add(s, y) over k\n  O[i] = s\n",
+                "for i in 0..4:\n  for k in 0..8:\n    f32 y = load Y[i, k]\n    s <- add(s, y) over i, k\n  O[i] = s\n",
+            ),
+            // V1 a name that the loop inside folds too, and then the loop around
+            (
+                "for i in 0..4:\n  for k in 0..3:\n    f32 y = load Y[i, k]\n    s <- add(s, y) over k\n  f32 x = load X[i]\n  s <- maximum(s, x) over i\nO[0] = s\n",
+                "for i in 0..4:\n  f32 x = load X[i]\n  s <- maximum(s, x) over i\nO[0] = s\n",
+            ),
+            // W1 two loops hand on one fold, and only the last counts
+            (
+                "for i in 0..4:\n  for k in 0..8 seed=false:\n    f32 x = load X[i, k]\n    s <- add(s, x) over i, k\n  for k in 0..8 seed=false:\n    f32 y = load Y[i, k]\n    s <- add(s, y) over i, k\nO[0] = s\n",
+                "for i in 0..4:\n  for k in 0..8 seed=false:\n    f32 y = load Y[i, k]\n    s <- add(s, y) over i, k\nO[0] = s\n",
+            ),
+            // W2 the same with one fold in the loop itself
+            (
+                "for i in 0..4:\n  f32 x = load X[i]\n  s <- add(s, x) over i\n  for k in 0..8 seed=false:\n    f32 y = load Y[i, k]\n    s <- add(s, y) over i, k\nO[0] = s\n",
+                "for i in 0..4:\n  for k in 0..8 seed=false:\n    f32 y = load Y[i, k]\n    s <- add(s, y) over i, k\nO[0] = s\n",
+            ),
+            // W3 the running value of a fold that the loop around starts
+            (
+                "for i in 0..4:\n  for k in 0..8 seed=false:\n    f32 y = load Y[i, k]\n    s <- add(s, y) over i, k\n  f32 t = exp(s)\n  O[i] = t\n",
+                "for i in 0..4:\n  for k in 0..8 seed=false:\n    f32 y = load Y[i, k]\n    s <- maximum(s, y) over i, k\n  f32 t = exp(s)\n  O[i] = t\n",
+            ),
+        ];
+        for (one, other) in pairs {
+            not_told(one, other);
+        }
     }
 
     /// What the walk does not read is not told, by name.

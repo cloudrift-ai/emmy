@@ -1171,6 +1171,21 @@ matching was at fault in none). Each pair is a crate test, red first.
 After the mends: the proofs' 90 pairs of two kernels are still never called the same; on the stored kernels the
 walk reads 1,582 (6 fewer, the kernels that load a buffer they store), and agrees with the keys on every pair.
 
+**Broken a second time, and mended** (the same session, a new search over folds that are read while they run or
+that share a name: 5,976 and 5,832 pairs with two keys called the same in two sets of 60,000 kernels; fifteen
+pairs of it are a crate test, red first). Three causes, all in how a fold is read, all older than the first mends:
+
+- *A running value read in an expression was taken for a size,* so the fold was not in the graph at all. A name
+  that some statement of the kernel binds, read where nothing has bound it yet, is not told now: a running value
+  and a value read ahead of its statement alike.
+- *Of two loops that hand on one fold the last won, and a name a loop inside folded was folded again by the loop
+  around.* A second fold of a name is not told, where it is updated and where a loop hands it on.
+- *The loops an update names were not read.* An update that names the loops it folds over is read only where
+  those are the loops from its own to the one that starts it.
+
+On the stored kernels nothing moved: the walk still reads 1,582, and the 22 it refused as a fold with two updates
+are the ones it now refuses as a value read ahead of its binding. So no stored kernel was read wrongly by this.
+
 **The proofs' own file of pairs for the walk replays clean** (`proofs/walk.json`, #1854, each pair walked both
 ways round by a crate test): the 7 pairs that are the same are found, each with a matching the file lists, 14
 walks of 14; of the 16 that are one kernel by a law none is found, 32 walks not told; of the 28 pairs of two
