@@ -423,6 +423,17 @@ word in this window ("remove the walk"). The design, from the proofs session, wi
 
 Order: the new key first (the sub-agent has it), then the walk out and the lookup by key, in the same files.
 
+**For the lambdas, when the key decides there** (the analysis session; `plans/lambdas-by-the-key.md` on
+`claude/ir-against-theory-e67024`, "The two placements are confirmed"; `find_key`, #1873): a recipe's pattern is
+matched by taking out of the summand the ONE factor whose key is the key of the recipe's weight, the score and the
+pivot put in; what is left is the value. The reader has to: take out one copy and not every copy (`W * W` is
+refused, its value reads the pivot); check that the value reads neither the pivot nor, for attention, the sum of
+the weights, looking inside the value's own loops and choices; keep the pivot and the sum of the weights as loads
+of their cells in both keys; flatten the product first, signs and constants in front; run the pivot's check on
+the normal form. Three pairs for the crate's own tests before that matcher decides: `W * W`, a value that reads
+the sum of the weights inside a choice, a pivot put in as a value where the other key has a load. Not built; the
+plain comparison decides for lambdas until the count is taken again.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
