@@ -138,9 +138,10 @@ piece's step holds what it reads of the kernel's other values in place, as fusio
 them back. A chain that starts from the state of another recurrence is a recurrence in the kernel that holds both, so a
 cut leaves no chain to roll. An inner recurrence that reads the outer state does not roll. A running sum is a recurrence
 over its own axis (`025_lower_scan`), so it fuses as any other; the lift reads one the kernel calls only at its own
-steps back as an ordered reduction (`running_sums`), the scan it has always scheduled. It keeps two kinds a recurrence:
-one another recurrence reads, and one whose loop stores more than the running state, which is no scan's observer: a
-scan's observer reads the state alone. Where the state lives is the row's `STAGE` at the state's content
+steps back as an ordered reduction (`running_sums`), the scan it has always scheduled. It keeps three kinds a
+recurrence: one another recurrence reads, one whose loop stores more than the running state, and one whose loop
+computes from the running state anything it does not store (a count of the steps whose running sum is under a bound).
+None of these is a scan's: a scan's observer reads the state alone, and only for a store. Where the state lives is the row's `STAGE` at the state's content
 (`STAGE@s_<hex>`), a site of the same schedule, and so is each other buffer of the kernel's own. The kernel in one
 launch keeps each in global memory, or in each block's shared memory where a block holds its cells and they fit. Where
 the loop of the step is outermost and reads the state one step back, the schedule also offers the kernel launched once a
