@@ -35,11 +35,11 @@ from emmy.compiler.ir.schedule.classic import (
     ProjectionSchedule,
     ReductionSchedule,
 )
-from emmy.compiler.ir.stmt import Accum, Assign, Load, normalize_body, parse_body, written_out
+from emmy.compiler.ir.stmt import Accum, Assign, Load, optimize_body, parse_body
 from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.target import set_target
-from tests.compiler.helpers import compile_with_kernels, statements
+from tests.compiler.helpers import compile_with_kernels, statements, told
 from tests.compiler.terms import projection, reduction, slab
 
 materialize = import_module("emmy.compiler.pipeline.passes.lowering.materialize.010_materialize")
@@ -116,10 +116,13 @@ def test_sibling_cones_share_one_declaration_of_a_broadcast_constant(_scalar_tie
     assert all(count >= 2 and count % 2 == 0 for count in uses), uses
 
 
-def _normal_form(text: str) -> list[str]:
-    """The statements of ``text``'s normal form, the form every kernel body takes at construction, written out: the
-    normal form itself holds a stored value in a subroutine."""
-    return [str(stmt) for stmt in written_out(normalize_body(parse_body(text)))]
+def _optimized(text: str) -> list[str]:
+    """The statements the optimizing steps leave of ``text``, the steps every Kernel IR body takes at construction. They
+    store what ``text`` stores."""
+    given = parse_body(text)
+    body = optimize_body(given)
+    assert told(body) == told(given), body
+    return [str(stmt) for stmt in body]
 
 
 def test_sibling_cones_share_one_declaration_of_a_derived_value() -> None:
@@ -127,8 +130,8 @@ def test_sibling_cones_share_one_declaration_of_a_derived_value() -> None:
 
     DeepSeek-V4's post block is a chain of normalizations; a placement cut lands two cones of one
     ``1 / (sum + eps)`` at the kernel's own scope, and the second reciprocal rebinds the first's
-    name to the same value. The normal form holds the value once."""
-    body = _normal_form(
+    name to the same value. The kernel computes the value once."""
+    body = _optimized(
         """
         in0 = load s[0]
         v0 = reciprocal(in0)
@@ -142,7 +145,7 @@ def test_sibling_cones_share_one_declaration_of_a_derived_value() -> None:
 
 @pytest.mark.parametrize("value", [3840.0, 1e-6])
 def test_sibling_cones_share_one_typed_literal_declaration(value) -> None:
-    body = _normal_form(
+    body = _optimized(
         f"""
         x = load s[0]
         let f32 v0 = {value!r}
@@ -160,7 +163,7 @@ def test_sibling_cones_share_one_typed_literal_declaration(value) -> None:
 def test_a_same_dtype_copy_of_the_bound_value_is_a_repeat() -> None:
     """A placement cut on softmax's maximum binds ``v0`` to the workspace read in one cone and to a
     same-dtype copy of a second read of it in the sibling: one value spelled twice."""
-    body = _normal_form(
+    body = _optimized(
         """
         f16 v0 = load ws[0]
         f16 acc0 = load ws[0]
@@ -174,8 +177,8 @@ def test_a_same_dtype_copy_of_the_bound_value_is_a_repeat() -> None:
 
 def test_a_name_rebound_to_a_different_value_keeps_both_values() -> None:
     """Only an exact repeat is one value. A name bound twice to two values reads lexically: each read takes the
-    binding ahead of it, and the normal form gives the two values two names."""
-    body = _normal_form(
+    binding ahead of it."""
+    body = _optimized(
         """
         in0 = load a[0]
         out[0] = in0
@@ -185,8 +188,8 @@ def test_a_name_rebound_to_a_different_value_keeps_both_values() -> None:
     )
 
     assert sum("load a[0]" in stmt for stmt in body) == 1 and sum("load b[0]" in stmt for stmt in body) == 1, body
-    names = {stmt.split(" = ")[0].split()[-1] for stmt in body if "load" in stmt}
-    assert len(names) == 2, body
+    apart = parse_body("x = load a[0]\nout[0] = x\ny = load b[0]\nout[1] = y")
+    assert told(parse_body("\n".join(body))) == told(apart), body
 
 
 def test_two_cones_that_bind_one_name_to_two_values_are_re_spelled() -> None:
