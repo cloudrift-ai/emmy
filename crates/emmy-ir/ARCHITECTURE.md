@@ -184,6 +184,16 @@ is a trip of the loops written. `loops_read` says, as text, what is read of each
 why none is: a store under a test, an index that is no sum of its loops, a coordinate the loops leave gaps in, a
 range that follows a loop the row does not name. No step of the writer calls it yet.
 
+**A fingerprint proposes and a walk decides** (`fingerprint/walk.rs`). Two kernels can have one key. The walk
+reads each as a graph, every stored cell with the value it holds down to the cells it loads, goes through the two
+side by side, and matches the names of their buffers and sizes on the way. Where it says they are the same they
+are one kernel under that renaming; where it does not, nothing is told and the two stay two. It is strict on
+differences: the type each value states, the type each buffer is declared at, each loop's range as written, the
+order of the stores where one overwrites or reads another. It knows no law: the two operands of an operation that
+commutes may stand either way, the stores in any order, a type the buffers imply may be stated or not, and
+that is all. So two spellings of one value are not told, and a pair it refuses is for a log and a count before
+anything is taught to it. `shape_of` is the number a store of kernels is searched by ahead of a walk.
+
 **One requirement on a body: every load stands behind the store of its cell** (`normalize/behind.rs`). A load of a
 cell the kernel stores reads what the kernel stores there. Run in the order written, that holds where the store of
 the cell is a step ahead of the load, a step being one trip of one statement; then the kernel by value and the

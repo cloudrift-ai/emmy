@@ -16,7 +16,7 @@ mod run;
 mod sizes;
 mod walk;
 
-pub use walk::{Walked, walk};
+pub use walk::{Walked, shape_of, walk};
 
 use std::collections::HashMap;
 

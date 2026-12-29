@@ -107,7 +107,9 @@ struct Partial {
     term: Rc<Node>,
 }
 
-struct Reader {
+struct Reader<'a> {
+    /// The type each buffer is declared at: a load with no type stated reads at it, and a store rounds to it.
+    types: &'a Buffers,
     /// The loops around the statement read, the outermost first.
     depth: Vec<Name>,
     loops: Vec<Text>,
@@ -117,7 +119,7 @@ struct Reader {
 
 type Env = HashMap<Name, Rc<Node>>;
 
-impl Reader {
+impl Reader<'_> {
     /// `e` as written here: its loops by depth, its sizes by place, simplified so that one sum has one text.
     fn text(&self, e: &Expression, env: &Env) -> Result<Text> {
         let mut sizes: Vec<Name> = Vec::new();
@@ -218,7 +220,7 @@ impl Reader {
                     self.loaded.push(load.input);
                     let cell = Node::Cell {
                         buffer: load.input,
-                        dtype: load.dtype,
+                        dtype: load.dtype.or(self.types.get(&load.input).copied()),
                         index: self.texts(&load.index, env)?,
                     };
                     env.insert(*name, Rc::new(cell));
@@ -266,6 +268,20 @@ impl Reader {
                     };
                     let Some(value) = env.get(value) else {
                         return not_told(format!("a value read ahead of its binding: {value}"));
+                    };
+                    // A store rounds to the type of its buffer, so a value stated at that type ahead of the store
+                    // is the value itself.
+                    let value = match (&**value, self.types.get(&write.output)) {
+                        (
+                            Node::Apply {
+                                op,
+                                dtype,
+                                operands,
+                                ..
+                            },
+                            Some(declared),
+                        ) if op == "as" && *dtype == Some(*declared) => &operands[0],
+                        _ => value,
                     };
                     self.stores.push(Store {
                         buffer: write.output,
@@ -393,9 +409,10 @@ fn shape(node: &Rc<Node>, shapes: &mut HashMap<usize, u64>) -> u64 {
     found
 }
 
-fn graph(body: &Body) -> Result<Graph> {
+fn graph(body: &Body, types: &Buffers) -> Result<Graph> {
     let written = crate::normalize::expand_calls(body)?;
     let mut reader = Reader {
+        types,
         depth: Vec::new(),
         loops: Vec::new(),
         stores: Vec::new(),
@@ -642,11 +659,38 @@ impl Walk<'_> {
     }
 }
 
+/// A number that two kernels the walk calls the same share, and that follows no name: what a store of kernels is
+/// searched by ahead of a walk. Kernels that share it need not be the same.
+pub fn shape_of(body: &Body, types: &Buffers) -> Result<u64> {
+    use std::hash::{Hash, Hasher};
+    let read = graph(body, types)?;
+    let texts = |texts: &[Text]| {
+        texts
+            .iter()
+            .map(|text| text.text.clone())
+            .collect::<Vec<String>>()
+    };
+    let mut stores: Vec<u64> = (read.stores.iter())
+        .map(|store| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            let value = read.shapes[&(Rc::as_ptr(&store.value) as usize)];
+            (texts(&store.loops), texts(&store.index), &store.mark, value).hash(&mut hasher);
+            hasher.finish()
+        })
+        .collect();
+    if !read.ordered {
+        stores.sort_unstable();
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    stores.hash(&mut hasher);
+    Ok(hasher.finish())
+}
+
 /// Whether the kernels `one` and `other`, each with the types its buffers are declared at, are one kernel under a
 /// renaming of their buffers and sizes, as far as a walk of the two tells.
 pub fn walk(one: (&Body, &Buffers), other: (&Body, &Buffers)) -> Walked {
     let told = (|| {
-        let (first, second) = (graph(one.0)?, graph(other.0)?);
+        let (first, second) = (graph(one.0, one.1)?, graph(other.0, other.1)?);
         if first.stores.len() != second.stores.len() {
             return not_told("another number of stores");
         }
@@ -783,6 +827,48 @@ mod tests {
         same(chosen, chosen);
         not_told(chosen, &chosen.replace("? x : y", "? y : x"));
         not_told(chosen, &chosen.replace("0.5", "0.25"));
+    }
+
+    /// A load with no type stated reads at the type its buffer is declared at, and a store rounds to the type of
+    /// its buffer: stating either changes nothing. Two stored kernels of the RTX 5090 golden differ so.
+    #[test]
+    fn a_type_the_buffers_imply_may_be_stated_or_not() {
+        let plain = "for i in 0..8:\n  for k in 0..80:\n    x = load X[i, k]\n    y = load W[k]\n    f32 p = x * y\n    s <- add(s, p) over k\n  O[i] = s\n";
+        let stated = plain
+            .replace("x = load", "f16 x = load")
+            .replace("y = load", "f16 y = load")
+            .replace("  O[i] = s", "  f16 v = s\n  O[i] = v");
+        let types: Buffers = ["X", "W", "O"]
+            .map(|name| (Name::new(name), DType::F16))
+            .into();
+        let (one, other) = (parse_body(plain).unwrap(), parse_body(&stated).unwrap());
+        assert!(matches!(
+            walk((&one, &types), (&other, &types)),
+            Walked::Same { .. }
+        ));
+        // With no type declared for the buffers nothing implies the stated ones.
+        let none = Buffers::new();
+        assert!(matches!(
+            walk((&one, &none), (&other, &none)),
+            Walked::NotTold(_)
+        ));
+        // A value stated at another type than the buffer's ahead of the store is another value.
+        let wide = stated.replace("f16 v = s", "f32 v = s");
+        let wide = parse_body(&wide).unwrap();
+        assert!(matches!(
+            walk((&one, &types), (&wide, &types)),
+            Walked::NotTold(_)
+        ));
+    }
+
+    /// Two kernels the walk calls the same have one shape, whatever their names and the order of their stores.
+    #[test]
+    fn kernels_that_are_the_same_have_one_shape() {
+        let none = Buffers::new();
+        let shape = |text: &str| shape_of(&parse_body(text).unwrap(), &none).unwrap();
+        let renamed = "for a in 0..8:\n  f32 q = load B[a + 1]\n  f32 p = load A[a]\n  m = q * p\n  n = 2.0 + m\n  R[a] = n\n";
+        assert_eq!(shape(KERNEL), shape(renamed));
+        assert_ne!(shape(KERNEL), shape(&KERNEL.replace("2.0", "3.0")));
     }
 
     /// A size is matched like a buffer: one size of the first kernel is one size of the second everywhere.

@@ -1195,6 +1195,57 @@ pub fn fingerprint(
     Ok(found.py()?.text())
 }
 
+/// Whether two kernels are one under a renaming of their buffers and sizes, as far as a walk of the two tells
+/// (`emmy_ir::fingerprint::walk`): the pairs of buffers and the pairs of sizes that are matched, or `None` with why
+/// nothing is told. `buffers` maps each kernel's buffers to the dtypes they are declared at.
+#[pyfunction]
+#[pyo3(signature = (one, other, buffers=HashMap::new(), other_buffers=HashMap::new()))]
+pub fn walk(
+    one: &Bound<'_, PyAny>,
+    other: &Bound<'_, PyAny>,
+    buffers: HashMap<String, String>,
+    other_buffers: HashMap<String, String>,
+) -> PyResult<(
+    Option<(Vec<(String, String)>, Vec<(String, String)>)>,
+    String,
+)> {
+    use emmy_ir::fingerprint::{Buffers, Walked};
+    let declared = |buffers: &HashMap<String, String>| -> emmy_ir::Result<Buffers> {
+        (buffers.iter())
+            .map(|(name, dtype)| Ok((Name::new(name), dtype.parse()?)))
+            .collect()
+    };
+    let (one, other) = (PyBody::from_iterable(one)?, PyBody::from_iterable(other)?);
+    let (buffers, other_buffers) = (declared(&buffers).py()?, declared(&other_buffers).py()?);
+    let pairs = |pairs: Vec<(Name, Name)>| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    };
+    Ok(
+        match emmy_ir::fingerprint::walk((&one, &buffers), (&other, &other_buffers)) {
+            Walked::Same { buffers, sizes } => {
+                (Some((pairs(buffers), pairs(sizes))), String::new())
+            }
+            Walked::NotTold(why) => (None, why),
+        },
+    )
+}
+
+/// A number that two kernels the walk calls the same share (`emmy_ir::fingerprint::shape_of`), as 16 hex digits.
+/// A kernel the walk does not read raises `NotTold`.
+#[pyfunction]
+#[pyo3(signature = (body, buffers=HashMap::new()))]
+pub fn walk_shape(body: &Bound<'_, PyAny>, buffers: HashMap<String, String>) -> PyResult<String> {
+    let body = PyBody::from_iterable(body)?;
+    let buffers: emmy_ir::Result<emmy_ir::fingerprint::Buffers> = (buffers.iter())
+        .map(|(name, dtype)| Ok((Name::new(name), dtype.parse()?)))
+        .collect();
+    let shape = emmy_ir::fingerprint::shape_of(&body, &buffers.py()?).py()?;
+    Ok(format!("{shape:016x}"))
+}
+
 /// The fingerprints of several kernels taken over the same cells (`emmy_ir::fingerprint::alike`): every cell where
 /// every run ends, else the kept cells. What a comparison of two kernels reads. With `named`, the buffers are told
 /// by their names, else each kernel by its key.
@@ -1399,6 +1450,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(state_step, m)?)?;
     m.add_function(wrap_pyfunction!(fingerprint, m)?)?;
     m.add_function(wrap_pyfunction!(fingerprints_alike, m)?)?;
+    m.add_function(wrap_pyfunction!(walk, m)?)?;
+    m.add_function(wrap_pyfunction!(walk_shape, m)?)?;
     m.add_function(wrap_pyfunction!(in_store_order, m)?)?;
     m.add_function(wrap_pyfunction!(simplify_body, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_lambda_body, m)?)?;

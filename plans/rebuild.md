@@ -1132,6 +1132,29 @@ On the stored kernels the mend takes 140 keys: over the kept cells 933 kernels h
 (1,072 and 559 before); read in all, 950 (173 over every cell, 777 by kept cells alone). Only the two right joins
 share a key. It is the second row of the table above, as the strict reading has it.
 
+**The walk is built, its first slice** (the owner, here, to "the walk, the op table or the form cases": "Build the
+walk"). `fingerprint::walk` compares two kernels as graphs of their stored values and gives the renaming of
+buffers and sizes, or "not told" with a name. What it knows beside names: the two operands of an operation that
+commutes either way; the stores in any order unless one overwrites or reads another; a type the buffers imply,
+stated or not. No law, no multiple taken through a sum yet, no loops compared but as written. A budget of
+2,000,000 comparisons and of 64 matchings held at once; past either, not told.
+
+| What it was run on | Result |
+| --- | --- |
+| The proofs' pairs of two kernels, all files | 90 pairs, none called the same; six of them have one key |
+| The proofs' pairs of one kernel | 3 of 39 found the same; the rest differ by a law it does not know |
+| Each stored kernel with itself | 1,297 of 1,642 the same; 345 not told by name |
+| Stored kernels of one shape | 4 pairs in 1,294 shapes, all the same |
+| Stored kernels that share a key | The same 4 pairs: the walk and the keys agree everywhere |
+
+Not told by name on the stored kernels: 164 a loaded value in an index or a range, 128 a loop over a window, 32 a
+recurrence, 21 a statement under a test. So the two groups that share a key, {24, 962, 1615} and {748, 1614},
+are now decided and not only read by eye: they differ in a type that their buffers imply.
+
+Not built of the walk: the one law of a multiple through a sum and a product; the four names above; the log of
+refused pairs in a compile; the comparison of the values of one body, which names a repeated value and whose
+crate test is still red; and any use of it in a lookup of a stored kernel.
+
 **Three kinds of key, kept apart in every count from here on.** As a key is taken today, over every cell where
 the run fits its limit and else over the kept cells, of the 1,642 stored kernels:
 
