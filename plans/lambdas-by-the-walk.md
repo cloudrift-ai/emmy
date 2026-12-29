@@ -218,6 +218,31 @@ tell. Measured, it tells about half of what matters and at a high price, so the 
 I would take the first. `same` is the proved comparison, it is cheaper and finds more than today, and the cuts
 it allows are the large ones.
 
+## The sampled key is to be replaced, and the order is with the owner (2026-12-29)
+
+Reported by the building session. The owner said "Yes, replace it" of the sampled key, relayed by the proofs
+session: the inside of the one function that gives a key becomes the key with free trips. So `Fold::key` is not
+mended in place; no compile reads it, and nothing switches before its inside has changed. The two pairs the
+kept-cells key joins are a red crate test of the fingerprint until then.
+
+The split the count has for the two maps: of the golden's 18,194 terms of a tree, 2,789 got a key over every
+trip, 10,212 over kept cells and 5,193 none; in the suite 75,813, 54,121 and 68,033. The kept-cells column
+decides nothing.
+
+The building session asks him for the order: the new key first, or the lambdas' switch.
+
+**My reading changes with this.** Above I would have switched to `same` at once. That was before the replacement
+of the key was decided. With it decided, the new key comes first, then the count is taken again, then one
+switch:
+
+- most of the key's refusals were one rule of the sample, which a key with free trips does not have, so the
+  count will look different;
+- a switch changes fusions, and switching to `same` now and to the key later is two rounds of that;
+- the one kernel that loses a fusion under `same` alone may keep it under the new key.
+
+If the second count still shows the key refusing or slow, the switch is to `same` alone, as the first choice
+above says, and nothing was lost by asking.
+
 ## Where the key decides, it is the key over every trip (2026-12-29)
 
 A constraint from the proofs session, from a finding of that night (shown, its note `fingerprint-time/free-trips.md`;
