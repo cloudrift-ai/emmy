@@ -485,6 +485,31 @@ def test_an_integer_running_sum_is_a_scan() -> None:
     assert kernel.own_buffers == ()
 
 
+_BOUNDED_STEPS = """
+import torch, torch.nn as nn
+class M(nn.Module):
+    # each bucket's count, their running sum, and for each bound how many running sums are under it
+    def forward(self, x):
+        c = (x.unsqueeze(0) == torch.arange(4).unsqueeze(1)).long().sum(dim=1)
+        s = c.cumsum(0)
+        return (s.unsqueeze(0) <= torch.arange(8).unsqueeze(1)).long().sum(dim=1)
+m = M()
+m(torch.tensor([0, 1, 1, 3, 3, 3, 0, 2]))
+"""
+
+
+def test_a_running_sum_the_step_computes_from_stays_a_recurrence() -> None:
+    """A step that compares the running sum with a bound and counts the result reads the running state for more than
+    a store: no scan's observer has a place for that, so the sum stays a recurrence, and the kernel lifts and
+    computes what the program does."""
+    graph, _, (module, _, _) = graph_from_code(_BOUNDED_STEPS)
+    lifted = _lifted(graph)
+    x = np.array([0, 1, 1, 3, 3, 3, 0, 2], dtype=np.int64)
+    arrays = _run(lifted, {"x": x})
+    (name,) = graph.outputs
+    np.testing.assert_array_equal(arrays[name], module(torch.from_numpy(x)).numpy())
+
+
 def test_a_port_holds_a_slot_for_every_step_of_a_symbolic_count() -> None:
     """Launched once a step, a recurrence over ``seq_len`` steps stores step ``t`` in slot ``t + 1`` of its port: the
     port has ``1 + seq_len`` slots, the slot of the seed among them. In one launch it needs two."""
