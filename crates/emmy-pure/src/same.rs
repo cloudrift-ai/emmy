@@ -63,6 +63,8 @@ fn refused<T>(what: &str) -> Result<T> {
 struct Reader {
     values: HashMap<(usize, usize), Rc<Node>>,
     lifts: HashMap<usize, Rc<Vec<Rc<Node>>>>,
+    /// Every value a term's lift names, its parameters among them.
+    envs: HashMap<usize, Rc<Env>>,
     /// The terms read, held so that no address is given to another term while the comparison runs.
     held: Vec<Fold>,
 }
@@ -105,12 +107,22 @@ impl Reader {
             let operand = &term.operands()[binding.operand];
             env.insert(binding.param, self.value(operand, binding.component)?);
         }
-        let out = Rc::new(self.body(term.lift(), env)?);
+        let (out, env) = self.body(term.lift(), env)?;
+        let out = Rc::new(out);
         self.lifts.insert(term.address(), out.clone());
+        self.envs.insert(term.address(), Rc::new(env));
         Ok(out)
     }
 
-    fn body(&mut self, lambda: &Lambda, mut env: Env) -> Result<Vec<Rc<Node>>> {
+    /// The value `name` stands for in `term`'s lift: what a statement defines, the operand a parameter is bound to,
+    /// or the name itself, a coordinate.
+    fn named(&mut self, term: &Fold, name: Name) -> Result<Rc<Node>> {
+        self.lift(term)?;
+        Ok(named(&self.envs[&term.address()], name))
+    }
+
+    /// The results of `lambda` over `env`, and `env` with every value the body names.
+    fn body(&mut self, lambda: &Lambda, mut env: Env) -> Result<(Vec<Rc<Node>>, Env)> {
         for stmt in lambda.body().stmts() {
             match &**stmt {
                 Statement::Load(load) => {
@@ -154,9 +166,10 @@ impl Reader {
                 other => return refused(&format!("a {} in a lambda", other.ty())),
             }
         }
-        Ok((lambda.results().iter())
+        let results = (lambda.results().iter())
             .map(|result| named(&env, *result))
-            .collect())
+            .collect();
+        Ok((results, env))
     }
 
     /// `expression` over `env`, stated at `dtype` where a statement states one.
@@ -442,7 +455,7 @@ impl Same<'_> {
                     };
                     env.insert(*param, Rc::new(node));
                 }
-                reader.body(observe, env)
+                Ok::<_, Error>(reader.body(observe, env)?.0)
             };
             let seen = read(&mut self.sides[0], observe, axes.0)?;
             let seen2 = read(&mut self.sides[1], observe2, axes.1)?;
@@ -509,4 +522,27 @@ pub fn same(x: &Fold, y: &Fold, axes: [&[Arc<Axis>]; 2], start: &[(Name, Name)])
         }
     }
     Ok(true)
+}
+
+/// Whether the value `x.1` names in the lift of `x.0` is the value `y.1` names in the lift of `y.0`, as [`same`]
+/// compares two terms. The axis of a fold is a coordinate to a value inside its lift, so a caller that asks of two
+/// folds' lifts pairs their axes in `start`.
+pub fn same_values(
+    x: (&Fold, Name),
+    y: (&Fold, Name),
+    axes: [&[Arc<Axis>]; 2],
+    start: &[(Name, Name)],
+) -> Result<bool> {
+    let mut same = Same {
+        axes,
+        sides: [Reader::default(), Reader::default()],
+        memo: HashMap::new(),
+        free: [HashMap::new(), HashMap::new()],
+        held: Vec::new(),
+    };
+    let (u, v) = (
+        same.sides[0].named(x.0, x.1)?,
+        same.sides[1].named(y.0, y.1)?,
+    );
+    same.same(&u, &v, &start.to_vec())
 }
