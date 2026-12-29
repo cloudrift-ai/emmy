@@ -995,6 +995,25 @@ mod tests {
         }
     }
 
+    /// A kernel written out may hold a sum in a sum many times over: forty have a key, and say which trip stands where.
+    #[test]
+    fn loops_far_inside_each_other_have_a_key() {
+        let of = |place: &str| {
+            let mut text = String::new();
+            for at in 0..40 {
+                text += &format!("{}for i{at} in 0..12:\n", "  ".repeat(at));
+            }
+            text += &format!("{}s40 = load X[{place}]\n", "  ".repeat(40));
+            for at in (0..40).rev() {
+                let (tab, from) = ("  ".repeat(at + 1), at + 1);
+                text += &format!("{tab}y{at} = load Y[i{at}]\n{tab}v{at} = y{at} * s{from}\n");
+                text += &format!("{tab}s{at} <- add(s{at}, v{at}) over i{at}\n");
+            }
+            key(&(text + "O[0] = s0\n"))
+        };
+        assert_ne!(of("i0, i39"), of("i39, i0"));
+    }
+
     /// A fold that its own loop reads goes on where the state before it stopped, in order only.
     #[test]
     fn a_state_goes_on_where_it_stopped() {

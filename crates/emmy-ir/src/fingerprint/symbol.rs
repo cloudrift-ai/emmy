@@ -84,7 +84,7 @@ pub(super) struct Sum {
 pub(super) struct Known {
     pub hash: [u64; 2],
     /// The loops whose trip or state it reads, and the coordinates: a bit for each ([`bit`]).
-    pub reads: u64,
+    pub reads: u128,
     /// Whether its sign was chosen between two that no hash tells apart: buffers of one colour stand in it.
     unsure: bool,
     /// Whether it reads nothing: a number, or an infinity.
@@ -113,8 +113,8 @@ pub(super) type Colours = WordMap<u64, u64>;
 
 /// The loops whose trips a fold has bound take the numbers up to here, and those that are still open the ones behind. The
 /// bits of the coordinates stand last.
-pub(super) const OPEN: u64 = 20;
-pub(super) const CELLS: u64 = 44;
+pub(super) const OPEN: u64 = 48;
+pub(super) const CELLS: u64 = 104;
 
 /// The most bits a number of a coefficient may have, and the most terms a product of whole numbers may be.
 const BITS: u64 = 1 << 14;
@@ -174,11 +174,11 @@ fn bounded(q: Q) -> Q {
 }
 
 /// The bit that says a trip or a state of the loop `level` is read.
-pub(super) fn bit(level: u64) -> u64 {
-    if level > 63 {
+pub(super) fn bit(level: u64) -> u128 {
+    if level > 127 {
         passed();
     }
-    1 << level.min(63)
+    1 << level.min(127)
 }
 
 fn hashed(tag: u64, words: &[u64]) -> [u64; 2] {
@@ -186,7 +186,7 @@ fn hashed(tag: u64, words: &[u64]) -> [u64; 2] {
 }
 
 impl Free {
-    fn reads(self) -> u64 {
+    fn reads(self) -> u128 {
         match self {
             Free::Trip(level) | Free::State(level, _) => bit(level),
             Free::Cell(at) => bit(CELLS + at),
@@ -750,7 +750,7 @@ pub(super) fn leads_below(value: &Value) -> (bool, bool) {
 }
 
 /// The loops and the coordinates `value` reads, by their bits.
-pub(super) fn reads(value: &Value) -> u64 {
+pub(super) fn reads(value: &Value) -> u128 {
     table(|t| t.sum_of(at(value)).1.reads)
 }
 
