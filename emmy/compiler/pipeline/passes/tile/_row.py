@@ -145,7 +145,8 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, launched: bool =
     The kernel keeps ``loop`` as the program it was formed from (``wire.formed_from``)."""
     given, shapes = loop, io_shapes(loop) if shapes is None else shapes
     # The kernel is read with its subroutines written out, each computed where it is read. Fusion stands the nests of a
-    # region side by side, and the kernel's grid is the loops around all of them: nests run as one over what they share.
+    # region side by side: every loop they may share they share here, so the grid is the loops around all of them, and
+    # two folds over one range are one fold with two states.
     # A kernel with a recurrence joins its nests once its states are buffers, whose loads say what waits (``seeded``).
     loop = loop.written_out()
     if not recurrences(loop.body):
