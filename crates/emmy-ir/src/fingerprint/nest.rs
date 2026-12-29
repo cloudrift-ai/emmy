@@ -139,6 +139,17 @@ fn ranged<'a>(axes: impl IntoIterator<Item = &'a Arc<Axis>>, ctx: &SimplifyCtx) 
         })
 }
 
+/// Whether `stmt` holds a body that updates a fold of the loop around it.
+fn goes_on(stmt: &Statement) -> bool {
+    match stmt {
+        Statement::Loop(l) => !l.seed && !l.body.escaping_states().is_empty(),
+        Statement::Cond(c) => [&c.body, &c.else_body]
+            .iter()
+            .any(|body| !body.escaping_states().is_empty()),
+        _ => false,
+    }
+}
+
 /// The numbers `body` divides `name` by.
 fn divisors(body: &Body, name: Name, ctx: &SimplifyCtx) -> BTreeSet<i64> {
     let mut out = BTreeSet::new();
@@ -171,7 +182,8 @@ fn nested(body: &Body, ctx: &SimplifyCtx) -> Body {
         };
         let ctx = ranged([&l.axis], ctx);
         let inner = nested(&l.body, &ctx);
-        // A fold its own loop reads runs through every trip in order, so its loop stays one.
+        // A fold its own loop reads, or that a loop in it goes on with, runs through every trip in order, so its loop
+        // stays one.
         let folds: Vec<Accum> = (inner.stmts().iter())
             .filter_map(|stmt| match &**stmt {
                 Statement::Accum(accum) => Some(accum.clone()),
@@ -185,6 +197,7 @@ fn nested(body: &Body, ctx: &SimplifyCtx) -> Body {
                 .iter()
                 .all(|accum| *accum.axes == [l.axis.name] && accum.base.is_none())
             && !super::run::carries(l, &folds)
+            && !inner.stmts().iter().any(|stmt| goes_on(stmt))
             && !inner.axis_names().contains(&l.axis.name);
         let digits = (l.axis.extent.as_static().filter(|_| whole)).and_then(|extent| {
             let by = divisors(&inner, l.axis.name, &ctx);

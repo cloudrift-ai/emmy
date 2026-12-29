@@ -2196,9 +2196,16 @@ mod tests {
         assert_eq!(free(sum), free(sums));
     }
 
-    /// A loop whose fold starts again in every trip is no sum of its trips, so it is not read in digits.
+    /// A loop whose fold starts again in every trip is no sum of its trips, and one that a loop in it goes on with has
+    /// more updates than its own: neither is read in digits.
     #[test]
-    fn a_fold_started_again_in_every_trip_keeps_its_loop() {
+    fn a_fold_that_a_loop_within_starts_or_goes_on_with_keeps_its_loop() {
+        let on = |last: i64| {
+            format!(
+                "w = load W[0]\nfor a in 0..12:\n  v = load Z[a, a % 4]\n  u = a % 2 < 1 ? v : w\n  for b in 1..{last} seed=false:\n    s <- add(s, w) over b\n  s <- add(s, w) over a\nO[0] = s\n"
+            )
+        };
+        assert_ne!(free(&on(13)), free(&on(12)));
         let kernel = |seed: &str| {
             format!(
                 "w = load W[0]\nfor a in 0..12:\n  v = a % 2 < 1 ? w : 1.0\n  y = load Y[a % 4, 3]\n  for b in 0..10{seed}:\n    s <- add(s, w) over b\n  s <- add(s, v) over a\nO[0] = s\n"
