@@ -146,6 +146,16 @@ marked and not rewritten. What brings them back is one of: the kept cells readin
 form cases asking the walk; or the report's middle rule, every cell again where the kept cells refuse, which loses
 no key and costs the long run for each kernel the kept cells refuse.
 
+**The 12 form-case nodes, ruled by the proofs session** (its decision; the second cut was its own): the form cases
+ask over every cell where the fingerprint as a lookup takes it refuses a kernel. A case's kernels are small enough
+to run whole and that run is the exact answer; the lookup and the stored keys stay on kept cells. It is the
+caller's choice of cells, in the two harnesses alone (`tests/compiler/forms/test_forms.py` and the crate's replay
+of the cases); the key has no switch for it. Built: the 12 nodes pass again, the form cases' red nodes are the 43
+of before the cuts and one that had not finished in the last two runs and was red in the three before them
+(`clamped_group_given_by_head_and_row/form`, too long for every cell and refused by its kept cells), and the crate's
+replay lists the rows it did before the second cut. Not built, by the same ruling: the kept cells reading a test
+of what a test cuts, which waits for the key with every trip free.
+
 **Accepted by the proofs session as built** (its decision, by the owner's "Decide all three"): the shape stays out
 of the first label; three runs stay for a kernel with no named size; the key stands behind the walk in the lookup,
 and the count of "the walk says the same, two keys" stays in the log as the alarm. The times above correct what it
