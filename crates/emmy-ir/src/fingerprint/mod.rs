@@ -58,8 +58,6 @@ pub struct Kernel<'a> {
     /// The most trips a loop takes whole. A key has one number for it; a test asks for less, to keep the trips of a small
     /// loop free.
     whole: i64,
-    /// The most copies of a statement that loops run whole make. A test asks for less here too.
-    copies: i64,
 }
 
 impl<'a> Kernel<'a> {
@@ -73,7 +71,6 @@ impl<'a> Kernel<'a> {
             row: None,
             known: None,
             whole: run::WHOLE,
-            copies: run::COPIES,
         }
     }
 
@@ -705,6 +702,8 @@ mod tests {
             "0 < a + 20000000000000 - 2 * N",
             "a * N < 20000000000000",
             "min(a, 30000000000000) < 20000000000000",
+            // An end that is unknown stays so behind a sum and a quotient.
+            "(2 * a - 5) // 1099511627776 < 8388608",
         ] {
             let chosen = stored(&format!("{far} ? x : y"));
             assert_ne!(chosen, stored("copy(x)"), "{far}");

@@ -42,10 +42,6 @@ const DISTANT: i64 = 1 << 44;
 /// The most trips a loop takes whole.
 pub(in crate::fingerprint) const WHOLE: i64 = 8;
 
-/// The most copies of a statement that loops run whole make of it: the product of their trips. Where the short loops down to
-/// a statement would make more, none of them is run whole, so two loops of 2 and 4 trips go the way that one of 8 goes.
-pub(in crate::fingerprint) const COPIES: i64 = 128;
-
 /// One symbol in a sum: how often, the symbol, and the least and the most it is.
 #[derive(Clone, Copy, Debug)]
 struct Term {
@@ -438,8 +434,6 @@ pub(in crate::fingerprint) struct Free {
     recurrences: WordMap<usize, Value>,
     /// How many loops are open around what is run now.
     depth: u64,
-    /// The product of the trips of the short loops around what is run now, where there is one.
-    around: Option<i64>,
     /// What a loop that only folds left in its names, by its shape and what they held.
     folded: WordMap<Vec<i64>, Vec<(usize, Slot)>>,
 }
@@ -448,8 +442,6 @@ pub(in crate::fingerprint) struct Free {
 #[derive(Default)]
 pub(in crate::fingerprint) struct Loops {
     loops: RefCell<WordMap<usize, Rc<Facts>>>,
-    /// For the statements of a body the most copies that the short loops within make of one.
-    copies: RefCell<WordMap<usize, i64>>,
     /// The shapes met, each with its number.
     shapes: RefCell<HashMap<String, usize>>,
 }
@@ -474,34 +466,6 @@ struct Facts {
 }
 
 impl Loops {
-    /// The most copies that loops of at most `whole` trips in `body` make of a statement, through the calls in it.
-    fn copies(&self, body: &Body, whole: i64) -> i64 {
-        let place = body.stmts().as_ptr() as usize;
-        if let Some(held) = self.copies.borrow().get(&place) {
-            return *held;
-        }
-        let of = |stmt: &Arc<Statement>| match &**stmt {
-            Statement::Loop(l) => {
-                let trips = trips(l).map_or(1, |(first, last)| last - first);
-                own_copies(trips, whole).saturating_mul(self.copies(&l.body, whole))
-            }
-            Statement::Call(call) => {
-                let sub = &call.target.0;
-                let seed = sub.seed.as_ref().and_then(Seed::value);
-                let seed = seed.map_or(1, |seed| self.copies(&seed.body, whole));
-                self.copies(&sub.body, whole).max(seed)
-            }
-            other => {
-                let nested = other.nested();
-                let nested = nested.iter().map(|body| self.copies(body, whole));
-                nested.max().unwrap_or(1)
-            }
-        };
-        let held = body.stmts().iter().map(of).max().unwrap_or(1);
-        self.copies.borrow_mut().insert(place, held);
-        held
-    }
-
     fn facts(&self, l: &Loop, types: &Types) -> Result<Rc<Facts>> {
         if let Some(held) = self.loops.borrow().get(&address(l)) {
             return Ok(held.clone());
@@ -569,15 +533,6 @@ fn shape_of(l: &Loop, types: &Types) -> Result<(String, Vec<Name>)> {
 fn spelled(place: &[Value]) -> Vec<i64> {
     let words = place.iter().flat_map(|value| value.word);
     words.map(|word| word as i64).collect()
-}
-
-/// The copies that a loop of `trips` makes, where it is one of at most `whole` trips.
-fn own_copies(trips: i64, whole: i64) -> i64 {
-    if (1..=whole).contains(&trips) {
-        trips
-    } else {
-        1
-    }
 }
 
 fn address<T>(of: &T) -> usize {
@@ -1378,8 +1333,6 @@ impl Run<'_> {
         }
         // What is read of a recurrence while its step is run is the step before.
         words.extend(self.free().open.iter().map(|open| *open as i64));
-        // And what loops are run whole in it follows the short loops around.
-        words.push(self.around());
         let key = (object(sub), walk.map_or(0, object), words);
         if let Some(value) = self.called.get(&key) {
             return Ok(*value);
@@ -1428,10 +1381,7 @@ impl Run<'_> {
         }
         let start = self.free_seed(seed, &cell[1..])?;
         self.free().open.push(object(sub));
-        // It is one value wherever it is read, so no loop around it counts.
-        let around = self.free().around.take();
         self.body(&sub.body, &mut env, types, Some(sub))?;
-        self.free().around = around;
         self.free().open.pop();
         let step = self.read(&env, &sub.result)?;
         // The step before is a number wherever it is read, and so is what a step gives.
@@ -1472,11 +1422,6 @@ impl Run<'_> {
         ran
     }
 
-    /// The product of the trips of the short loops around what is run now.
-    fn around(&mut self) -> i64 {
-        self.free().around.unwrap_or(1)
-    }
-
     fn loop_within(
         &mut self,
         l: &Loop,
@@ -1506,33 +1451,10 @@ impl Run<'_> {
                 Ty::Of(DType::I32),
             ),
         });
-        // A loop is run whole where it has a few trips, and the short loops around it and within it make few copies.
-        let trips = (ends[0].value.as_whole().zip(ends[1].value.as_whole()))
-            .map_or(i64::MAX, |(first, last)| last - first);
-        let around = self.around();
-        let copies = around.saturating_mul(own_copies(trips, self.whole));
-        let most = copies.saturating_mul(self.known.loops.copies(&l.body, self.whole));
-        let short = trips <= self.whole && (trips <= 1 || most <= self.copies);
-        self.free().around = Some(copies);
-        let ran = self.loop_run(l, facts, (ends, short), env, types, walk);
-        self.free().around = Some(around);
-        ran
-    }
-
-    /// [`Run::loop_within`] over the trips from `ends`, each by itself where the loop is `short`.
-    fn loop_run(
-        &mut self,
-        l: &Loop,
-        facts: &Facts,
-        (ends, short): ([Typed; 2], bool),
-        env: &mut Env,
-        types: &Types,
-        walk: Option<&Arc<Subroutine>>,
-    ) -> Result<()> {
         let folds = !facts.folds.is_empty();
         if facts.writes.is_empty() {
             return match folds {
-                true => self.fold_once(l, (ends, short), env, types, walk),
+                true => self.fold_once(l, ends, env, types, walk),
                 false => Ok(()),
             };
         }
@@ -1542,11 +1464,11 @@ impl Run<'_> {
         let only = self.free().only;
         for write in (facts.writes.iter()).filter(|write| only.is_none_or(|only| only == **write)) {
             self.free().only = Some(*write);
-            self.store_loop(l, *write, (ends, short), env, types, walk)?;
+            self.store_loop(l, *write, ends, env, types, walk)?;
         }
         if folds {
             self.free().only = Some(0);
-            self.fold_loop(l, (ends, short), env, types, walk)?;
+            self.fold_loop(l, ends, env, types, walk)?;
         }
         self.free().only = only;
         Ok(())
@@ -1638,14 +1560,14 @@ impl Run<'_> {
     fn fold_once(
         &mut self,
         l: &Loop,
-        (ends, short): ([Typed; 2], bool),
+        ends: [Typed; 2],
         env: &mut Env,
         types: &Types,
         walk: Option<&Arc<Subroutine>>,
     ) -> Result<()> {
         let facts = self.known.loops.facts(l, types)?;
         let mut key = vec![facts.shape as i64, walk.map_or(0, object) as i64];
-        key.extend([self.around(), self.free().open.len() as i64]);
+        key.push(self.free().open.len() as i64);
         key.extend(self.free().open.iter().map(|open| *open as i64));
         for (at, name) in facts.names.iter().enumerate() {
             if let Some(slot) = env.get(name) {
@@ -1662,7 +1584,7 @@ impl Run<'_> {
             );
             return Ok(());
         }
-        self.fold_loop(l, (ends, short), env, types, walk)?;
+        self.fold_loop(l, ends, env, types, walk)?;
         let left = (facts.left.iter())
             .filter_map(|at| Some((*at, env.get(&facts.names[*at])?.clone())))
             .collect();
@@ -1709,14 +1631,14 @@ impl Run<'_> {
     fn fold_loop(
         &mut self,
         l: &Loop,
-        (ends, short): ([Typed; 2], bool),
+        ends: [Typed; 2],
         env: &mut Env,
         types: &Types,
         walk: Option<&Arc<Subroutine>>,
     ) -> Result<()> {
         let facts = self.known.loops.facts(l, types)?;
         let fixed = ends[0].value.as_whole().zip(ends[1].value.as_whole());
-        if let Some((first, last)) = fixed.filter(|_| short) {
+        if let Some((first, last)) = fixed.filter(|(first, last)| last - first <= self.whole) {
             return self.each_trip(l, (first, last), env, types, walk);
         }
         let spans = ends.map(|end| self.known(&end));
@@ -1902,7 +1824,7 @@ impl Run<'_> {
     /// coordinate: the coordinate is a symbol of its own, and each loop is what is left of it, or one digit of that.
     fn give(
         &mut self,
-        (l, short): (&Loop, bool),
+        l: &Loop,
         path: &[&Loop],
         index: &[Expression],
         env: &Env,
@@ -1949,7 +1871,7 @@ impl Run<'_> {
                     .zip(count)
                     .map(|(cells, count)| cells.saturating_mul(count));
             }
-            if short && cells.is_some_and(|cells| cells <= self.whole) {
+            if cells.is_some_and(|cells| cells <= self.whole) {
                 return Ok(Vec::new());
             }
             let finest = own[0].1;
@@ -2000,7 +1922,7 @@ impl Run<'_> {
         &mut self,
         l: &Loop,
         write: usize,
-        (ends, short): ([Typed; 2], bool),
+        ends: [Typed; 2],
         env: &mut Env,
         types: &Types,
         walk: Option<&Arc<Subroutine>>,
@@ -2030,11 +1952,12 @@ impl Run<'_> {
             let index: Vec<Expression> = (index.expect("the store").iter())
                 .map(|at| at.substitute(&units))
                 .collect();
-            let found = self.give((l, short), &path, &index, env)?;
+            let found = self.give(l, &path, &index, env)?;
             digits = found.len() > 1;
             own = found.iter().find(|held| held.loop_ == address(l)).copied();
             self.free().given.extend(found);
         }
+        let short = fixed.is_some_and(|(first, last)| last - first <= self.whole);
         if short && !digits {
             let (first, last) = fixed.expect("numbers");
             let mut beside = env.clone();
@@ -2752,10 +2675,10 @@ mod tests {
         untold(&within("  p = copy(s)\n  P[i] = p\n", "  O[i] = s\n"), why);
     }
 
-    /// Short loops are run whole by the product of their trips: two of 2 and 4 are one of 8, whatever else is around, and
-    /// neither the order of a nest nor a subroutine around a part of it says whether they are.
+    /// Short loops are run whole, however many copies of a statement they make: neither the order of a nest, nor whether a
+    /// loop of 8 is one of 2 and one of 4, nor a subroutine around a part of it changes the key.
     #[test]
-    fn short_loops_are_written_out_by_their_product() {
+    fn short_loops_are_run_whole_however_many_they_are() {
         let of = |outer: &str, inner: &str| {
             free(&format!(
                 "for a in 0..20:\n{outer}      for k in 0..30:\n        x = load X[a, i, j, k]\n        s <- add(s, x) over k\n{inner}"
@@ -2775,15 +2698,28 @@ mod tests {
         for (n, m) in [(4, 8), (8, 8)] {
             assert_eq!(nest(n, m, false), nest(n, m, true), "{n} {m}");
         }
-        // Three loops of 8 make more copies than there are to be: the kernel is told by a few statements, and told right.
-        let three = |at: &str, limit: u64| {
-            let text = format!(
-                "for i in 0..8:\n  for j in 0..8:\n    for k in 0..8:\n      x = load X[{at}]\n      O[i, j, k] = x\n"
-            );
-            let body = parse_body(&text).unwrap();
-            key_of(Kernel::of(&body, &Buffers::new(), limit, Cells::Free)).map(|found| found.key)
+        // Three loops of 8 and a sum of 8 terms, in the ways to write it.
+        let three = |loops: &[&str], at: &str| {
+            let mut text = String::new();
+            for (depth, range) in loops.iter().enumerate() {
+                text += &format!("{}for {range}:\n", "  ".repeat(depth));
+            }
+            let tab = "  ".repeat(loops.len());
+            free(&format!(
+                "{text}{tab}for l in 0..8:\n{tab}  x = load X[{at}, l]\n{tab}  s <- add(s, x) over l\n{tab}O[i, j, k] = s\n"
+            ))
         };
-        assert_ne!(three("i, j, k", 20).unwrap(), three("k, j, i", 20).unwrap());
+        let nest = three(&["i in 0..8", "j in 0..8", "k in 0..8"], "i, j, k");
+        assert_eq!(
+            nest,
+            three(&["k in 0..8", "j in 0..8", "i in 0..8"], "i, j, k")
+        );
+        assert_ne!(
+            nest,
+            three(&["i in 0..8", "j in 0..8", "k in 0..8"], "k, j, i")
+        );
+        let digits = "for i in 0..8:\n  for j in 0..8:\n    for g in 0..2:\n      for h in 0..4:\n        for l in 0..8:\n          x = load X[i, j, 4 * g + h, l]\n          s <- add(s, x) over l\n        O[i, j, 4 * g + h] = s\n";
+        assert_eq!(nest, free(digits));
         let call = "sub row(p in 0..8) -> s:\n  for k in 0..8:\n    x = load X[p, k]\n    s <- add(s, x) over k\n";
         let called = |outer: usize| {
             free(&format!(

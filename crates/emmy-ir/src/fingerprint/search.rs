@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::{Buffers, Cells, Kernel, Labelled, at_row, by_name, labelled, model::mix, run::COPIES};
+use super::{Buffers, Cells, Kernel, Labelled, at_row, by_name, labelled, model::mix};
 use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
@@ -724,7 +724,7 @@ fn judged(body: &Body, found: &Labelled) -> Vec<Option<(bool, u128)>> {
     every.chain(plain).collect()
 }
 
-/// Searches `count` kernels of `write`, with a loop of at most `whole` trips run whole where that makes few copies. Two kernels with one key and two
+/// Searches `count` kernels of `write`, with a loop of at most `whole` trips run whole. Two kernels with one key and two
 /// answers fail it.
 fn searched(what: &str, write: fn(&mut Drawn) -> String, seed: u64, count: usize, whole: i64) {
     let mut drawn = Drawn {
@@ -747,7 +747,6 @@ fn searched(what: &str, write: fn(&mut Drawn) -> String, seed: u64, count: usize
         let body = parse_body(&text).unwrap_or_else(|why| panic!("{why}:\n{text}"));
         let kernel = Kernel {
             whole,
-            copies: if whole == 1 { COPIES } else { 4 },
             ..Kernel::of(&body, &none, LIMIT, Cells::Free)
         };
         let found = match labelled(kernel) {
