@@ -1170,9 +1170,22 @@ matching was at fault in none). Each pair is a crate test, red first.
 
 After the mends: the proofs' 90 pairs of two kernels are still never called the same; on the stored kernels the
 walk reads 1,582 (6 fewer, the kernels that load a buffer they store), and agrees with the keys on every pair.
-The proofs' own file of pairs for the walk (#1854) is not on `main` yet; until it replays clean the walk is not
-to be trusted to name a kernel, and the lookup below takes rows by it, which costs a wrong schedule row at worst
-and never a wrong value.
+
+**The proofs' own file of pairs for the walk replays clean** (`proofs/walk.json`, #1854, each pair walked both
+ways round by a crate test): the 7 pairs that are the same are found, each with a matching the file lists, 14
+walks of 14; of the 16 that are one kernel by a law none is found, 32 walks not told; of the 28 pairs of two
+kernels none is called the same, 56 walks. So the line "the walk is not to be trusted to name a kernel until that
+file replays clean" comes off. What still stands: a kept-cells key that only proposes names a kernel where the
+walk says the same with a stored one, and the walk's reading of this crate's kernels is held by these pairs and
+no proof.
+
+**With the fix of the recipe matcher merged from `main`** (#1853), eight of its tests are red here, none of them
+a wrong value: five hold kernels whose fold sums an expression, which the lift of this branch does not read (it
+wants one operation a definition, which the old normal form gave it); three expect a recipe to fuse two passes
+over one row, and no recipe matches here, as with the two layer-norm tests that were red before. The matcher's
+comparison of two terms took the whole-kernel key, which numbers coordinates away, so two different rows could
+look alike; it takes a key that keeps every name a value reads from around it now (`canonicalize_value`). No
+kernel here showed the wrong fuse, since nothing fuses, so that mend is by reading and its own test.
 
 **The walk in the lookup of a stored kernel, first slice** (the owner, here: "Use it in lookup. A key match is
 confirmed by the walk before a stored kernel is taken; refusals are logged").

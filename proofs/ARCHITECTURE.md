@@ -67,6 +67,9 @@ that a program answers whether a set of trips is empty: see "The decision proced
 | A matrix product with less precision? | `operands_cost`, `chunks_cost`. On average over the signs of the weights: `average_cost` | For the average, each sign is as likely as the other, and the sum is exact |
 | An error in the scores of a softmax? | An error of `t` moves each weight by at most `exp(2 * t) - 1` of itself: `weight_moved` | The softmax itself is exact |
 | When is a choice by a computed number the exact one? | Where the margin is more than the error: `decides`, `floors` | As for a computed value |
+| **A one-pass reduction, derived:** `Core/Shift`, `Core/ShiftRecipes`, `Core/ShiftLimits`. For a person: [`SECRETLY_ASSOCIATIVE.md`](SECRETLY_ASSOCIATIVE.md) | | |
+| The second of two loops reads the result of the first. Can they be one pass, with no recipe written by hand? | Yes, where the summand has a shift law: `one_pass`, `agrees`. It gives the softmax, attention and the variance: `softmax_combine`, `attention`, `variance_combine` | Exact numbers. The law of `exp` is a hypothesis, and joins no two kernels |
+| Which summands have such a law? | Exactly the finite sums of products of an item's factor and one of the first result: `law_iff_products`. A distance has none: `no_law`. Every state of a mean absolute deviation tells all the items: `no_state` | For the last, the state is brought from item to item |
 | **Loops, with no trip listed:** `Core/Steps`, `Core/Listed`, `Core/Solve`, `Core/Writing`, `Core/Siblings` | | |
 | May this loop be rewritten so? | `step_keeps`, with `moved`, `swapped`, `in_digits`, `solved_keeps`; an operand that does not read the loop: `out_of_loop` | Old trips and new ones match one to one, and each does the same |
 | Is this the nest of the kernel? | `settled_read`; computed from an index: `solved_back` | One nest for each computation, each settled |
@@ -76,6 +79,7 @@ that a program answers whether a set of trips is empty: see "The decision proced
 | Are two kernels with one fingerprint the same, up to names? | Yes, where the walk matches them: `kernels_same`. It finds every such match: `walk_complete` | Both have a nested form. To find it: one form of the loops, whatever the names |
 | Does a lookup find a stored kernel, and what names it? | Exactly where the same one is stored: `lookup_right`, `key_same`. An exact hash of its stored body: `enter_right` | The same, and an exact hash that is one for one body only |
 | Does the walk compare choices rightly? | A match is right in every run: `walk_choices` | `x == y` and `y == x` have one answer |
+| Does it compare two functions, where no name may change? | Yes, started with every name matched to itself: `walk_fixed`. A yes is right for every argument: `fixed_right` | As for two kernels. Every value has a negative, so no `-inf` |
 | May a shared operation be written outside of a choice? | Yes: `join_says`, for all tests `written_says`, without all rows `quick_right` | "Kept apart" and "not read" are never a yes by mistake |
 | **A written body:** `Core/RightSteps`, `Core/Repeats`, `Core/RepeatsExamples`, `Core/Roll`, `Core/RollExamples`, `Core/AnyOrder`, `Core/HashLoads`, `Core/HashLoadsExamples` | | |
 | Is a body right at every size, with no run? | Where each step is right and every load is behind its store: `steps_right` | No cell depends on itself, and no value has a test on a loaded number |
@@ -102,7 +106,8 @@ that a program answers whether a set of trips is empty: see "The decision proced
 | Is this the same form under other names? | `key_right`; a shorter search: `labels_right` | The search reads no name |
 
 The data files are written by `Core/OpsJson`, `Core/ChoicesJson`, `Core/StretchesJson`, `Core/SizeRuns`,
-`Core/OneOrTwo` and `Core/RewritingsJson`: see "The data files". "What is not covered" says where each of these stops.
+`Core/OneOrTwo`, `Core/RewritingsJson` and `Core/WalkJson`: see "The data files". "What is not covered" says where each
+of these stops.
 
 ## What a kernel computes
 
@@ -1215,6 +1220,16 @@ through both kernels decides (`Core/Walk`), and a collision costs one comparison
   says, and the first kernel under it has the table of the second. No fingerprint is assumed to be right.
 - **It says yes where it should** (`walk_complete`). Where a renaming makes the graphs alike, some run finds a part of
   it that names every load.
+- **A sum in a sum is joined ahead of the walk,** by who reads the kernel, and only where all its terms have one type.
+  That the inner sum states no type is not the test: `x + y` at `f16` is still a sum at `f16` where `z` is `f32`, so
+  `(x + y) + z` and `(z + y) + x` are then two kernels. The walk itself says no to a sum in a sum in another order.
+- **Two functions are compared with every name matched to itself** (`walk_fixed`). The parameters are loads and the
+  results are stores. The walk needs no new rule for that, only its start: a name that is matched can meet its own match
+  alone. With names that are free it says yes to `x - y` and `y - x`, so its first answer may not be used here.
+- **A coordinate that a function does not bind** is a loop around both bodies, in one order that both share. To number
+  the coordinates of each side on its own is wrong: `A[i, k]` and `A[j, k]` are then one text. The matcher of the
+  recipes had this fault, and took the scores of one row and the maximum of another for one softmax. To compare such
+  coordinates by name is right too, where a bound one meets only the one that is bound with it *(argued)*.
 - **A fingerprint guides it.** Only operands with one fingerprint are paired. That loses no matching, as long as
   operands that are alike have one. So the fingerprint of an operand may read no name, and has to be taken up to a
   multiple.
@@ -1285,7 +1300,18 @@ run rows 2, 4 and 5.
 | The start of a maximum | Yes. It is an operand of the maximum | Keep it an operand, with its type. At a float type `-inf` is below it, so it drops only beside a value known to be finite, and that is for the fingerprint to know. A minimum is the same |
 | The written order, for a cell on a cycle or one that leads to a cycle | Yes, for the graph of the written-out table (`one_table`) | If links are kept as loads: which of the two values is read, compared as text beside the buffer. The stored and the old value are one buffer to match |
 | A named size | No. The proof has no size | Sizes matched as buffers are: one for one, and for the whole walk. A range, an index and a declared size are then compared in the matched names, in an order of terms that reads no name. What is stated of a size, as a bound, is compared where the two are matched |
+| Which loop an index reads, where loops are told by their depth | Yes. In the proof the range of a loop says how many loops are around it, so a sum ahead of the loop `j` is no sum in it | The depth at which the loops of a sum start, in the sum. Without it `X[i, k]` summed ahead of `j` and `X[i, j]` summed in it have one text, as in a softmax |
+| Which stores ran ahead of a load | As for the written order, above | For each load of a buffer that is stored: which of its stores ran ahead of it. The order of the stores alone does not say it. Else refuse the kernel |
 | A test on a loaded value | Yes, with `walk_choices` | A choice as an operation of its own, named by the comparison and the type of its sides, with the two sides and the two arms in order, each with the multiple 1 |
+
+**The pairs for a walk are a file,** [`walk.json`](walk.json): see "The data files". What a test of a program can hold of
+each theorem, and what it cannot:
+
+| Theorem | A test can hold | A test cannot hold |
+| --- | --- | --- |
+| `walk_sound` | No yes on `two_kernels`. A matching is one for one, and is one of those in the file. For any two kernels with a yes: with the names changed, both give one result when they are run | That the graph has all that the kernel says. The theorem starts at the graph, and each wrong yes found so far came from a part that was left out of the graph, or read wrongly |
+| `walk_complete` | A yes on `the_same`, both ways round, and on any kernel against itself with other names | The same for a kernel with too many matchings, or past the budget. The theorem has all matchings and no budget |
+| `walk_choices` | The same two, on the pairs with a choice | That a match is right in every run. A test has some runs. No reader from a body with tests to a graph is in the proof |
 
 - **A multiple at a whole type** has to be a whole number, compared as it is and not modulo `2 ^ n`. A quotient by 4
   at a whole type is an operation, and never the multiple `1/4`.
@@ -1731,6 +1757,18 @@ that a literal has its own number and that a product has the product. With `m`, 
 - **The assumption: a loaded value is finite.** Where it is false, a mask that is loaded holds `-inf`. Then
   `0.0 * M[i]` and `M[i] - M[i]` were folded to 0, and the kernel as written gives no number there. `X[i] + M[i]` and
   `max(X[i], M[i])` stay right.
+
+**What a yes of the walk means at an infinity.** A parameter of a function can be `-inf`, as the start of a maximum is.
+
+- `walk_sound` and `walk_complete` use nothing about a value, finite or not. They speak of graphs, and hold as they are.
+- `alike_gives`, and with it `named_right`, `walk_choices` and `fixed_right`, are stated for values that all have a
+  negative. An infinity has none (`Core/HashInfinite`), so they do not cover one as they stand. Their proof needs less:
+  a sum and a maximum in any order, and a multiple that goes through a sum and a product. The values with infinities
+  keep that. *This was checked on a copy of the proof, which is not here.*
+- `kernels_same` is about the tables of two kernels, and a table is written by laws that cancel. `x - x` is 0 there. So
+  it says nothing for an `x` that is infinite.
+- So a yes is not what fails there. A step ahead of the walk is, if it cancels `x - x` or drops `0 * x`. It has to know
+  that `x` is finite.
 
 **The walk has no runs,** and compares bodies as they are written. These can be folded with no run: a sum with one
 sign of infinity whose other operands have no infinity in them, a maximum with an infinity (with `-inf`, only beside
@@ -2185,7 +2223,7 @@ values, or 268 MB, where only the finished maxima are kept.
 
 ## The data files
 
-Six files are for a program to be held to. Lean writes each, and the build fails where one differs (`Core/DataFiles`,
+Seven files are for a program to be held to. Lean writes each, and the build fails where one differs (`Core/DataFiles`,
 which says how to write one again). So a file is never changed by hand. Nothing here reads the compiler: a test of the
 compiler has to replay the file. **Where a program answers otherwise, the fault is in the program.** The texts are in
 the grammar of the compiler.
@@ -2198,6 +2236,7 @@ the grammar of the compiler.
 | [`sizes.json`](sizes.json) | The 16 runs, with numbers for six sizes each | Read or copy the list. Its numbers are part of every fingerprint with a named size |
 | [`one_or_two.loop`](one_or_two.loop) | 52 pairs: those of "The method, for a program", "With types" and "Ruled out" | `# same`: one key. `# apart`: two keys. `# apart or one key`: two kernels that no run of the list of sizes tells apart, so either answer is right until there is a walk |
 | [`rewritings.json`](rewritings.json) | What each rewriting costs as floats | See "The columns of the table of rewritings" |
+| [`walk.json`](walk.json) | 51 pairs of kernels for a walk, with all right matchings of the buffers | Walk each pair both ways round. `the_same` (7): yes. `one_by_a_law` (16): either, since a walk may not know the law. `two_kernels` (28): never yes. A yes has to give one of the matchings in the file |
 
 **What the files do not say.**
 
@@ -2205,6 +2244,10 @@ the grammar of the compiler.
   text back, and fails where that is not the kernel Lean computed from (`Core/StretchesRead`). No other file is read
   back. The first two and the last two trips of every loop, with no places and no counts, tell only the last 13 of
   `two_keys` apart, and five more. Those 13 have a sampled loop inside a sampled loop, with every load by one step.
+- *`walk.json`.* The answers do not come from the walk of the proofs (`Core/WalkJson`). Each way to match the buffers is
+  tried. It is right where the two tables are then one, or for a pair with a choice where all of 12 runs give one value.
+  One text is written by hand, beside the model that Lean answers: a test that is read again behind the store it guards.
+  The kernels here cannot say types, declared sizes, named sizes, the mark of a window, or a name that is used twice.
 - *`one_or_two.loop`.* Each pair says who answers it. Lean computes 36 from the kernels that are printed, and 7 for a
   model that stands beside the text. It proves 6. For 3 it has `kept_apart`, on a pair of the same shape. It runs
   every trip, so a program that gives all the right answers can still join two kernels by the trips it leaves out. 22
@@ -2320,6 +2363,11 @@ an operation: it computes at `f32` and rounds twice. In a softmax, a weight belo
 outside, so the weight of a masked score is. The error of a variance in one pass has no proof: the one rule gives a
 useless factor of the number of terms. Several factors moved out of one sum at once: `factor_cost` is for one, and the
 compiler may move more.
+
+**In a derived reduction.** The law is given: how a program finds it in a written summand is argued. Which law is
+taken, and which number a part is held against on the way, are choices. Every one is right (`any_choice`), and a bad
+one loses every digit as floats. What a summand with no law does to the state is proved for the mean absolute
+deviation alone.
 
 **In an index.**
 

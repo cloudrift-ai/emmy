@@ -444,6 +444,56 @@ theorem walk_complete {g : Buffer → Buffer} (inj : g.Injective) (yes : ∀ r s
       simp only [List.map_cons, walkAll, List.mem_flatMap, List.mem_map, List.mem_filter]
       exact ⟨(t.2.2, rest), ⟨pick, yes _ _ _ (al t (by simp))⟩, (m₁, t.1), h₁, (m₂, k), h₂, rfl⟩
 
+/-! ### Every name matched to itself -/
+
+/-- The buffers that a graph loads. -/
+def Node.loads : Node → List Buffer | .cell b _ => [b] | .many _ _ s => s.loads | .apply _ _ l => l.flatMap loads
+/-- The names of `l`, each matched to itself. -/
+def own (l : List Buffer) : Names := l.dedup.map fun b => (b, b)
+private theorem own_one (l : List Buffer) : (own l).One := by simp [own, Names.One, Function.comp_def, List.nodup_dedup]
+private theorem meet_own {l : List Buffer} {b c : Buffer} {m : Names} (mem : b ∈ l) (h : meet (own l) b c = some m) : m = own l := by
+  have : b ∈ (own l).map (·.1) := by simpa [own] using mem
+  unfold meet at h; split at h
+  · exact (Option.some.inj h).symm
+  · simp [this] at h
+mutual
+private theorem walk_own {l : List Buffer} : ∀ (s t : Node), s.loads ⊆ l → ∀ u ∈ walk near s t (own l), u.1 = own l
+  | .cell b p, t, sub, u, h => by
+    cases t <;> simp only [walk, List.not_mem_nil] at h
+    split at h <;> simp only [List.not_mem_nil, List.mem_map, Option.mem_toList] at h
+    obtain ⟨m, h, rfl⟩ := h; exact meet_own (sub (by simp [Node.loads])) h
+  | .many q r s, t, sub, u, h => by
+    cases t <;> simp only [walk, List.not_mem_nil] at h
+    split at h <;> simp only [List.not_mem_nil, List.mem_map] at h
+    obtain ⟨v, h, rfl⟩ := h; exact walk_own s _ (by simpa [Node.loads] using sub) v h
+  | .apply op c k, t, sub, u, h => by
+    cases t <;> simp only [walk, List.not_mem_nil] at h
+    split at h <;> simp only [List.not_mem_nil, List.mem_filterMap, Option.map_eq_some_iff] at h
+    obtain ⟨v, h, r, -, rfl⟩ := h; exact walkAll_own k _ _ (by simpa [Node.loads] using sub) v h
+private theorem walkAll_own {l : List Buffer} : ∀ (k : List Node) (n : ℕ) (k' : List Node), k.flatMap Node.loads ⊆ l →
+    ∀ u ∈ walkAll near k n k' (own l), u.1 = own l
+  | [], n, k', _, u, h => by cases k' <;> simp [walkAll] at h; simp [h]
+  | s :: k, n, k', sub, u, h => by
+    simp only [walkAll, List.mem_flatMap, List.mem_map] at h
+    obtain ⟨p, -, v, hv, w, hw, rfl⟩ := h
+    rw [List.flatMap_cons, List.append_subset] at sub
+    rw [walk_own s p.1 sub.1 v hv] at hw; exact walkAll_own k _ _ sub.2 w hw
+end
+/-- **With every name matched to itself from the start,** the walk says yes exactly where the graphs are alike with each name as it is. No
+other rule is needed for names that are fixed, as the parameters of a function are. -/
+theorem walk_fixed {l : List Buffer} (yes : ∀ r s t, Alike id r s t → near s t) {s t : Node} (sub : s.loads ⊆ l) (r : ℚ) :
+    (own l, r) ∈ walk near s t (own l) ↔ Alike id r s t := by
+  have of : (own l).Of id := by simp [own, Names.Of]
+  refine ⟨fun h => (walk_sound _ _ _ _ h).2.2 id of, fun h => ?_⟩
+  obtain ⟨m, found, -⟩ := walk_complete Function.injective_id yes h _ of
+  exact walk_own s t sub _ found ▸ found
+/-- So a yes is right for every argument. -/
+theorem fixed_right {V : Type} [AddCommGroup V] [Module ℚ V] {l : List Buffer} {s t : Node} (found : (own l, 1) ∈ walk near s t (own l))
+    (A : Model V) {ask} (even : Fair ask) {trips} (here : ∀ x, trips .here x = [x]) (x : Point) :
+    (gives A ask trips s x).Perm (gives A ask trips t x) := by
+  have := alike_gives A ask trips even here ((walk_sound _ _ _ _ found).2.2 id (by simp [own, Names.Of])) x
+  simp only [one_smul, List.map_id'] at this; exact this
+
 /-! ### Kernels -/
 
 section

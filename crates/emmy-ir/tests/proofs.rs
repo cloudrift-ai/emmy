@@ -326,3 +326,82 @@ fn the_pairs_of_the_proofs_are_one_kernel_or_two_as_they_say() {
     println!("one or two, one kernel:");
     println!("  {}", counted(&same, Some(Told::One), Over::AsTaken));
 }
+
+/// The walk's own file of pairs, each walked both ways round as its head says. A yes on a pair of two kernels is a
+/// fault. A yes on any other pair has to give one of the matchings the file lists. A pair that is the same has to
+/// get a yes; one that is one kernel by a law may get a no, since the walk knows no law.
+#[test]
+fn the_walks_pairs_of_the_proofs_are_walked_as_they_say() {
+    let file: Value = serde_json::from_str(&proofs("walk.json")).unwrap();
+    let none = fingerprint::Buffers::new();
+    let mut counts: Vec<String> = Vec::new();
+    for group in ["the_same", "one_by_a_law", "two_kernels"] {
+        let (mut yes, mut no) = (0, 0);
+        for pair in file[group]
+            .as_array()
+            .unwrap_or_else(|| panic!("no group {group}"))
+        {
+            let (why, texts) = (
+                text(&pair["why"]),
+                [text(&pair["kernels"][0]), text(&pair["kernels"][1])],
+            );
+            let bodies = [
+                parse_body(&texts[0]).expect(&why),
+                parse_body(&texts[1]).expect(&why),
+            ];
+            // The matchings the file allows, each a sorted list of a buffer of the first kernel and one of the second.
+            let allowed: Vec<Vec<(String, String)>> =
+                (pair["matchings"].as_array().into_iter().flatten())
+                    .map(|matching| {
+                        let pairs = matching.as_array().expect("a matching").iter();
+                        let mut pairs: Vec<(String, String)> =
+                            pairs.map(|of| (text(&of[0]), text(&of[1]))).collect();
+                        pairs.sort();
+                        pairs
+                    })
+                    .collect();
+            for back in [false, true] {
+                let (one, other) = if back {
+                    (&bodies[1], &bodies[0])
+                } else {
+                    (&bodies[0], &bodies[1])
+                };
+                match fingerprint::walk((one, &none), (other, &none)) {
+                    fingerprint::Walked::NotTold(told) => {
+                        assert!(
+                            group != "the_same",
+                            "not told, and the same ({why}): {told}"
+                        );
+                        no += 1;
+                    }
+                    fingerprint::Walked::Same { buffers, .. } => {
+                        assert!(
+                            group != "two_kernels",
+                            "two kernels called the same ({why})"
+                        );
+                        let mut found: Vec<(String, String)> = (buffers.iter())
+                            .map(|(a, b)| {
+                                if back {
+                                    (b.to_string(), a.to_string())
+                                } else {
+                                    (a.to_string(), b.to_string())
+                                }
+                            })
+                            .collect();
+                        found.sort();
+                        assert!(
+                            allowed.contains(&found),
+                            "a matching the proofs do not list ({why}): {found:?}"
+                        );
+                        yes += 1;
+                    }
+                }
+            }
+        }
+        counts.push(format!("{group}: {yes} walks the same, {no} not told"));
+    }
+    println!(
+        "the walk's pairs, each both ways round: {}",
+        counts.join("; ")
+    );
+}

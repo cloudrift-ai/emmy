@@ -34,6 +34,15 @@ def scaled (a b c : Buffer) (other : Bool) : Kernel := kernel ((List.range 6).ma
 #guard found (scaled 0 1 2 false) (scaled 3 5 4 true) = [[(0, 3), (1, 5), (2, 4), (6, 6)], [(0, 5), (1, 3), (2, 4), (6, 6)]]
 #guard key (scaled 0 1 2 false) = key (scaled 3 5 4 true)
 
+/-- `O[i, j]` is `A[i, j]` less the maximum of the row `i` or of the row `j`. -/
+def lessTop (first : Bool) : Kernel := kernel [(0, [4, 4])] [(6, [4, 4])] do
+  loop 4 fun i => loop 4 fun j => do
+    let top ← reduce .maximum 4 fun k => load 0 [if first then i else j, k]
+    emit (.write 6 [i, j] ((← load 0 [i, j]) - top))
+-- **A coordinate is itself, and not "some coordinate":** `A[i, k]` and `A[j, k]` are two loads, where both stand
+-- in the same loops.
+#guard found (lessTop true) (lessTop false) = [] ∧ found (lessTop true) (lessTop true) ≠ []
+
 def triangles := pairs [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3)]
 def renamedHexagon := pairs [(3, 0), (0, 4), (4, 1), (1, 5), (5, 2), (2, 3)]
 -- **Under one name for all buffers the hexagon and the two triangles are one,** and the walk says no.
