@@ -1160,8 +1160,8 @@ have another number of stores; 8 hold a recurrence, 5 a fold with two updates, 3
 stored kernels there is nothing to count yet: no two of them are one kernel but the four pairs it finds.
 
 Not built of the walk: the one law of a multiple through a sum and a product; a recurrence and a fold with two
-updates; the log of refused pairs in a compile; the comparison of the values of one body, which names a repeated value and whose
-crate test is still red; and any use of it in a lookup of a stored kernel.
+updates; the log of refused pairs in a compile; the comparison of the values of one body, which names a repeated value
+and whose crate test is still red; and any use of it in a lookup of a stored kernel.
 
 **Three kinds of key, kept apart in every count from here on.** As a key is taken today, over every cell where
 the run fits its limit and else over the kept cells, of the 1,642 stored kernels:
