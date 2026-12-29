@@ -7,7 +7,7 @@
 //! calls written out, a loop of one trip written as that trip, expressions simplified, stores placed ahead of the
 //! loads of their cells and a loop turned where a load stands ahead of its store. What is not built answers
 //! `Error::NotBuilt`. Beside it are the readers of a state's step ([`state_step`]) and of the loops of a store
-//! ([`loops_read`]).
+//! ([`loops_read`]), and the reading a schedule is made on, with every loop shared that may be ([`loops_shared`]).
 
 use std::sync::Arc;
 

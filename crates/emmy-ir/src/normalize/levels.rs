@@ -27,7 +27,8 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::behind::{Pair, Site, all, later, names_as_value, reads_a_fold_of, sites};
-use super::parts::{Parts, one_loop};
+use super::once::reading_by;
+use super::parts::one_loop;
 use super::with_bodies;
 use crate::body::{Body, free_names};
 use crate::elementwise::Operation;
@@ -93,7 +94,7 @@ impl Reading {
 
     /// Ties each loop of `body` to the coordinates of the buffers it moves along: an index that is the loop and a
     /// number.
-    fn tie(&mut self, body: &Body) {
+    pub(super) fn tie(&mut self, body: &Body) {
         for stmt in body.iter_stmts() {
             let (buffer, index) = match &*stmt {
                 Statement::Load(load) => (load.input, &load.index),
@@ -167,59 +168,106 @@ fn unbound(body: &Body) -> HashSet<Name> {
     out
 }
 
-/// `body` with a name of its own for each loop, and for each value and each fold that a loop or a branch keeps to
-/// itself: two scopes may use one name, and joined they are one scope. `None` where such a name is read inside its
-/// scope as the name around it too.
-fn names_apart(body: &Body, reading: &mut Reading) -> Option<Body> {
-    fn scope(body: &Body, seen: &mut HashSet<Name>, reading: &mut Reading) -> Option<Body> {
-        let mut out = Vec::with_capacity(body.len());
-        for stmt in body.stmts() {
-            if stmt.nested().is_empty() {
-                seen.extend(stmt.defines());
-                out.push(stmt.clone());
-                continue;
-            }
-            let gives = given(stmt);
-            let mut own: Vec<Name> = stmt.binds_axes();
-            for inner in stmt.nested() {
-                own.extend(inner.stmts().iter().flat_map(|stmt| given(stmt)));
-            }
-            own.retain(|name| !gives.contains(name));
-            own.sort();
-            own.dedup();
-            let again: Vec<Name> = own
-                .iter()
-                .copied()
-                .filter(|name| seen.contains(name))
-                .collect();
-            let mut stmt = stmt.clone();
-            if !again.is_empty() {
-                let from_around = unbound(&Body::new(vec![stmt.clone()]));
-                if again.iter().any(|name| from_around.contains(name)) {
-                    return None;
-                }
-                let names: HashMap<Name, Name> = (again.iter())
-                    .map(|name| (*name, reading.fresh(*name)))
-                    .collect();
-                stmt = Statement::rename(&stmt, &names);
-                own.retain(|name| !again.contains(name));
-                own.extend(names.into_values());
-            }
-            seen.extend(own);
-            seen.extend(gives);
-            let bodies = (stmt.nested().iter())
-                .map(|inner| scope(inner, seen, reading))
-                .collect::<Option<Vec<Body>>>()?;
-            out.push(with_bodies(&stmt, bodies));
-        }
-        Some(body.rebuilt(out))
-    }
-    let mut seen = unbound(body);
-    scope(body, &mut seen, reading)
+/// Gives each loop, each value and each fold of a kernel a name of its own: two scopes may use one name, and joined
+/// they are one scope.
+struct Apart<'a> {
+    reading: &'a mut Reading,
+    seen: HashSet<Name>,
+    /// The name each name goes by where the walk stands, for those that go by another.
+    now: HashMap<Name, Name>,
+    /// The folds of the loops around, which every update of them goes on with.
+    folds: HashSet<Name>,
 }
 
-/// How a loop walks: how many trips it takes, and what its first one is without the number in it. Two loops of one
-/// walk take the same trips, `start` further on for the one that starts later.
+impl Apart<'_> {
+    /// Binds `name` anew where the walk stands: under its own name, the first time.
+    fn bind(&mut self, name: Name) {
+        if self.seen.insert(name) {
+            self.now.remove(&name);
+        } else {
+            let fresh = self.reading.fresh(name);
+            self.now.insert(name, fresh);
+        }
+    }
+
+    fn scope(&mut self, body: &Body) -> Body {
+        let mut out = Vec::with_capacity(body.len());
+        for stmt in body.stmts() {
+            let nested = stmt.nested();
+            if nested.is_empty() {
+                let held = reading_by(stmt, &self.now);
+                for name in stmt.defines() {
+                    if !(matches!(**stmt, Statement::Accum(_)) && self.folds.contains(&name)) {
+                        self.bind(name);
+                    }
+                }
+                let now = &self.now;
+                out.push(Statement::rename_roles(&held, &|roles, name| {
+                    now.get(&name)
+                        .copied()
+                        .filter(|_| roles.contains_any(DEFINING))
+                }));
+                continue;
+            }
+            // What the statement reads itself is read ahead of what it binds.
+            let bare = with_bodies(stmt, vec![Body::empty(); nested.len()]);
+            let head = reading_by(&bare, &self.now);
+            let folds = self.folds.clone();
+            if let Statement::Loop(l) = &**stmt {
+                let mut states: Vec<Name> = l.body.escaping_states().into_iter().collect();
+                states.sort();
+                for name in states {
+                    if l.seed && !self.folds.contains(&name) {
+                        self.bind(name);
+                    }
+                    self.folds.insert(name);
+                }
+            }
+            let around = self.now.clone();
+            stmt.binds_axes()
+                .into_iter()
+                .for_each(|name| self.bind(name));
+            let axes: HashMap<Name, Name> = (stmt.binds_axes().into_iter())
+                .filter_map(|name| Some((name, *self.now.get(&name)?)))
+                .collect();
+            let within = self.now.clone();
+            let bodies: Vec<Body> = (nested.iter())
+                .map(|inner| {
+                    self.now = within.clone();
+                    self.scope(inner)
+                })
+                .collect();
+            (self.now, self.folds) = (around, folds);
+            let head = Statement::rename_roles(&head, &|roles, name| {
+                axes.get(&name)
+                    .copied()
+                    .filter(|_| roles.contains_any(AXIS_NAME))
+            });
+            let same = bodies
+                .iter()
+                .zip(&nested)
+                .all(|(one, other)| one.ptr_eq(other));
+            out.push(match same && Arc::ptr_eq(&head, &bare) {
+                true => stmt.clone(),
+                false => with_bodies(&head, bodies),
+            });
+        }
+        body.rebuilt(out)
+    }
+
+    fn of(body: &Body, reading: &mut Reading) -> Body {
+        let mut apart = Apart {
+            reading,
+            seen: unbound(body),
+            now: HashMap::new(),
+            folds: HashSet::new(),
+        };
+        apart.scope(body)
+    }
+}
+
+/// How a loop walks: how many trips it takes, and what its first one is without the number in it, or both its ends as
+/// they are written. Two loops of one walk take the same trips, `start` further on for the one that starts later.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct Walk {
     trips: String,
@@ -247,15 +295,15 @@ fn walk(l: &Loop) -> Option<(Walk, i64)> {
     // A trip stored or chosen as a value is not reached by a sum put in its place: such a loop starts where it does.
     let as_value = |stmt: &Arc<Statement>| names_as_value(stmt, l.axis.name);
     let moves = !l.body.iter_stmts().iter().any(as_value);
-    let (from, start) = match Affine::of(&held.start, &|_| true) {
-        Some(mut sum) if moves => {
+    let trips = Affine::difference(&held.end, &held.start, &|_| true).filter(|_| moves);
+    let (trips, from, start) = match (trips, Affine::of(&held.start, &|_| true)) {
+        (Some(trips), Some(mut sum)) => {
             let start = std::mem::take(&mut sum.constant);
-            (sum.expression().text(), start)
+            (trips.expression().text(), sum.expression().text(), start)
         }
-        _ => (held.start.text(), 0),
+        // No number of trips is told: the two ends say it, as they are.
+        _ => (held.end.text(), held.start.text(), 0),
     };
-    let trips = Affine::difference(&held.end, &held.start, &|_| true);
-    let trips = trips.map_or_else(|| held.end.text(), |trips| trips.expression().text());
     let walk = Walk {
         trips,
         from,
@@ -335,6 +383,9 @@ impl Unit {
 
     /// Whether the loop at `depth` of the nest may stand outside those around it.
     fn may_lead(&self, depth: usize) -> bool {
+        if depth == 0 {
+            return true;
+        }
         let (over, moved) = (&self.chain[..depth], &self.chain[depth].l);
         // Its range is the same wherever it stands: it reads none of them, and no value that stands in them.
         let ends = moved.walk();
@@ -495,8 +546,8 @@ enum Wait {
 
 /// The statements of one scope and what each waits on: every unit ahead of it that gives a name it reads or gives, or
 /// reads a name it gives, or that is at one cell with it where one of the two stores it.
-struct Scope {
-    units: Vec<Unit>,
+pub(super) struct Scope {
+    pub units: Vec<Unit>,
     waits: Vec<Vec<(usize, Wait)>>,
 }
 
@@ -556,10 +607,9 @@ impl Scope {
             && !crossed((one, &one.chain[m]), (other, &other.chain[n]))
     }
 
-    /// The units with a loop that `is` picks, in groups that are one loop each: the loop of each by its depth. The
-    /// first group a unit may be of takes it, so of one kind of loop there are as few as there can be (Kennedy and
+    /// The units `pick` gives a loop of, by its depth, in groups of several that are one loop each. The first group a unit may be of takes it, so of one kind of loop there are as few as there can be (Kennedy and
     /// McKinley's typed fusion): a group is behind every group that something between the two waits on.
-    fn groups(&self, is: &dyn Fn(&Link) -> bool) -> Vec<Vec<(usize, usize)>> {
+    fn groups(&self, pick: &dyn Fn(usize) -> Option<usize>) -> Vec<Vec<(usize, usize)>> {
         let mut groups: Vec<Vec<(usize, usize)>> = Vec::new();
         let mut seeds: Vec<Option<bool>> = Vec::new();
         let mut picked: Vec<Option<(usize, usize)>> = Vec::with_capacity(self.units.len());
@@ -567,8 +617,7 @@ impl Scope {
         let mut first: Vec<usize> = Vec::with_capacity(self.units.len());
         let mut behind: Vec<usize> = Vec::with_capacity(self.units.len());
         for (at, unit) in self.units.iter().enumerate() {
-            let depth = (0..unit.chain.len())
-                .find(|depth| is(&unit.chain[*depth]) && (*depth == 0 || unit.may_lead(*depth)));
+            let depth = pick(at);
             let (mut from, mut least) = (0, 0);
             for (other, wait) in &self.waits[at] {
                 match (depth, picked[*other]) {
@@ -603,12 +652,13 @@ impl Scope {
             picked.push(Some((group, depth)));
             behind.push(group + 1);
         }
+        groups.retain(|group| group.len() > 1);
         groups
     }
 
     /// The statements of the scope with each of `made` in place of the units it is made of, each behind what it
     /// waits on; those of `gone` that are of no such statement go. `None` where two wait on each other.
-    fn placed(
+    pub(super) fn placed(
         &self,
         made: Vec<(Vec<usize>, Arc<Statement>)>,
         gone: &HashSet<usize>,
@@ -669,67 +719,97 @@ impl Scope {
 
     /// The scope with some loops of it made one, or `None` where no two of them may be.
     fn joined(&self, reading: &mut Reading) -> Option<Vec<Arc<Statement>>> {
-        if let Some((Parts { of, gone }, nest)) = one_loop(&self.units, reading) {
-            reading.tie(&Body::new(vec![nest.clone()]));
-            if let Some(out) = self.placed(vec![(of, nest)], &gone) {
-                return Some(out);
-            }
+        if let Some(out) = one_loop(self, reading) {
+            return Some(out);
         }
+        let groups = self.to_share(&reading.axes)?;
+        self.with_groups(&groups, &mut reading.axes)
+    }
+
+    /// The first groups of loops found that are one loop each, `None` where no two loops may be one.
+    fn to_share(&self, axes: &Classes<Tied>) -> Option<Vec<Vec<(usize, usize)>>> {
         // The kinds of loop of the scope, those an index ties ahead of those that only walk alike, and of each the
         // one that most units have.
-        let tied = |link: &Link| reading.axes.of(&Tied::Loop(link.l.axis.name));
         for by_ties in [true, false] {
+            let tied = |link: &Link| axes.of(&Tied::Loop(link.l.axis.name));
             let kind = |link: &Link| (link.walk.clone(), by_ties.then(|| tied(link)));
             let mut kinds: HashMap<_, (usize, usize)> = HashMap::new();
             for unit in &self.units {
-                let own: HashSet<_> = unit.chain.iter().map(kind).collect();
-                // A unit's kinds are counted from the outside in, so the first met is the same every time.
-                for held in unit.chain.iter().map(kind) {
+                let mut own = HashSet::new();
+                for held in unit
+                    .chain
+                    .iter()
+                    .map(kind)
+                    .filter(|held| own.insert(held.clone()))
+                {
                     let place = kinds.len();
-                    kinds.entry(held).or_insert((0, place));
+                    kinds.entry(held).or_insert((0, place)).0 += 1;
                 }
-                own.iter().for_each(|held| {
-                    kinds
-                        .entry(held.clone())
-                        .and_modify(|(count, _)| *count += 1);
-                });
             }
             let mut kinds: Vec<_> = kinds.into_iter().filter(|(_, held)| held.0 > 1).collect();
             kinds.sort_by_key(|(_, (count, place))| (Reverse(*count), *place));
             for (wanted, _) in kinds {
-                let mut groups = self.groups(&|link| kind(link) == wanted);
-                groups.retain(|group| group.len() > 1);
-                if groups.is_empty() {
-                    continue;
+                let groups = self.groups(&|at| {
+                    let unit = &self.units[at];
+                    let mut depths = 0..unit.chain.len();
+                    depths
+                        .find(|depth| kind(&unit.chain[*depth]) == wanted && unit.may_lead(*depth))
+                });
+                if !groups.is_empty() {
+                    return Some(groups);
                 }
-                let gone = groups.iter().flatten().map(|(at, _)| *at).collect();
-                let made: Vec<_> = (groups.iter())
-                    .map(|group| {
-                        let of = group.iter().map(|(at, _)| *at).collect();
-                        (of, self.as_one(group))
-                    })
-                    .collect();
-                let pairs: Vec<(Name, Name)> = (groups.iter())
-                    .flat_map(|group| {
-                        let name = |(at, depth): &(usize, usize)| {
-                            self.units[*at].chain[*depth].l.axis.name
-                        };
-                        group[1..]
-                            .iter()
-                            .map(move |held| (name(&group[0]), name(held)))
-                    })
-                    .collect();
-                let out = self.placed(made, &gone);
-                debug_assert!(out.is_some(), "groups of loops that wait on each other");
-                if out.is_some() {
-                    for (one, other) in pairs {
-                        reading.axes.join(&Tied::Loop(one), &Tied::Loop(other));
+            }
+        }
+        // A nest with several loops of one walk was asked for the first of them alone: two nests may share another.
+        for (at, unit) in self.units.iter().enumerate() {
+            for (n, link) in unit.chain.iter().enumerate() {
+                for (other, ahead) in self.units[..at].iter().enumerate() {
+                    let alike = |held: &&Link| held.walk == link.walk;
+                    let count = |unit: &Unit| unit.chain.iter().filter(alike).count();
+                    if count(ahead) == 0 || count(ahead) + count(unit) < 3 {
+                        continue;
                     }
-                    return out;
+                    for m in (0..ahead.chain.len()).filter(|m| alike(&&ahead.chain[*m])) {
+                        let mut waits = self.waits[at].iter().filter(|(on, _)| *on == other);
+                        let may = waits.all(|(_, wait)| self.may_share((other, m), (at, n), wait))
+                            && ahead.may_lead(m)
+                            && unit.may_lead(n);
+                        if !may {
+                            continue;
+                        }
+                        let groups = self.groups(&|unit| match unit {
+                            _ if unit == at => Some(n),
+                            _ if unit == other => Some(m),
+                            _ => None,
+                        });
+                        if !groups.is_empty() {
+                            return Some(groups);
+                        }
+                    }
                 }
             }
         }
         None
+    }
+
+    /// The scope with each of `groups` as one loop.
+    fn with_groups(
+        &self,
+        groups: &[Vec<(usize, usize)>],
+        axes: &mut Classes<Tied>,
+    ) -> Option<Vec<Arc<Statement>>> {
+        let gone = groups.iter().flatten().map(|(at, _)| *at).collect();
+        let of = |group: &Vec<(usize, usize)>| group.iter().map(|(at, _)| *at).collect();
+        let made = groups.iter().map(|group| (of(group), self.as_one(group)));
+        let out = self.placed(made.collect(), &gone);
+        debug_assert!(out.is_some(), "groups of loops that wait on each other");
+        for group in groups {
+            let name = |(at, depth): &(usize, usize)| {
+                Tied::Loop(self.units[*at].chain[*depth].l.axis.name)
+            };
+            (group[1..].iter()).for_each(|held| axes.join(&name(&group[0]), &name(held)));
+        }
+        out
     }
 
     /// The loops of `group`, each a unit's at a depth, as one loop: the first one's, which holds what each held.
@@ -831,8 +911,8 @@ fn shared(body: &Body, reading: &mut Reading) -> Body {
 }
 
 /// `body`, a kernel of Loop IR, with every loop shared that may be, and no name two loops have; `body` itself where
-/// that is what it is. An error where the body it made reads a name out of its scope, which is a fault here and never
-/// the kernel's.
+/// that is what it is. An error where the body it made reads a name out of the scope that binds it, which is a fault
+/// here and never the kernel's.
 pub(super) fn loops_shared(body: &Body) -> Result<Body> {
     let of_a_kernel = |stmt: &Arc<Statement>| stmt.layer() == Layer::Shared;
     if !body.iter_stmts().iter().all(of_a_kernel) {
@@ -848,15 +928,13 @@ pub(super) fn loops_shared(body: &Body) -> Result<Body> {
         axes: Classes(BTreeMap::new()),
         taken,
     };
-    let Some(apart) = names_apart(body, &mut reading) else {
-        return Ok(body.clone());
-    };
+    let apart = Apart::of(body, &mut reading);
     reading.tie(&apart);
     let out = shared(&apart, &mut reading);
     let known = unbound(body);
     if let Some(name) = unbound(&out).iter().find(|name| !known.contains(name)) {
         return Err(Error::Value(format!(
-            "a kernel with its loops shared reads {name} out of its scope"
+            "a kernel with its loops shared reads {name} out of the scope that binds it"
         )));
     }
     Ok(out)

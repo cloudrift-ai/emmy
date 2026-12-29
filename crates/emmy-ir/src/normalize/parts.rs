@@ -12,7 +12,7 @@ use std::sync::Arc;
 use super::behind::{Pair, Site, all, later};
 use super::cover::{cover, kept_name};
 use super::inner_ctx;
-use super::levels::{Reading, Unit, is_value};
+use super::levels::{Reading, Scope, Unit, is_value};
 use crate::Name;
 use crate::axis::{Axis, Dim};
 use crate::body::Body;
@@ -309,14 +309,9 @@ fn one_nest(
     Some(nest.stmts()[0].clone())
 }
 
-/// The parts that are one loop: the units of the scope they are made of, and those of them that go.
-pub(super) struct Parts {
-    pub of: Vec<usize>,
-    pub gone: HashSet<usize>,
-}
-
-/// The first parts of the scope `units` that are one loop, with that loop.
-pub(super) fn one_loop(units: &[Unit], reading: &mut Reading) -> Option<(Parts, Arc<Statement>)> {
+/// The scope with the first parts of it that are one loop made that loop, or `None` where there are none.
+pub(super) fn one_loop(scope: &Scope, reading: &mut Reading) -> Option<Vec<Arc<Statement>>> {
+    let units = &scope.units;
     let mut stores: BTreeMap<Name, Vec<usize>> = BTreeMap::new();
     for (at, unit) in units.iter().enumerate() {
         for buffer in &unit.stores {
@@ -365,7 +360,11 @@ pub(super) fn one_loop(units: &[Unit], reading: &mut Reading) -> Option<(Parts, 
                 true => nest,
                 false => reading.named_anew(&nest),
             };
-            return Some((Parts { of: all, gone }, nest));
+            reading.tie(&Body::new(vec![nest.clone()]));
+            let out = scope.placed(vec![(all, nest)], &gone);
+            if out.is_some() {
+                return out;
+            }
         }
     }
     None

@@ -6,7 +6,7 @@ use super::loops_shared;
 use crate::Name;
 use crate::body::Body;
 use crate::elementwise::Operation;
-use crate::expr::{Expression, Num};
+use crate::expr::Expression;
 use crate::fingerprint::{Buffers, Cells, Kernel, by_name, fingerprint_of, key};
 use crate::normalize::testing::{body, text};
 use crate::statement::*;
@@ -47,37 +47,13 @@ fn tree(body: &Body) -> String {
     lines(body, &mut Vec::new()).join("\n")
 }
 
-/// How many times each buffer is stored to, trip by trip, whatever a test says.
-fn stores(body: &Body) -> BTreeMap<Name, i64> {
-    fn count(scope: &Body, at: &mut HashMap<Name, Num>, out: &mut BTreeMap<Name, i64>) {
-        for stmt in scope.stmts() {
-            match &**stmt {
-                Statement::Write(write) => *out.entry(write.output).or_default() += 1,
-                Statement::Loop(l) => {
-                    let walk = l.walk();
-                    let end = |e: &Expression| match e.eval(at).unwrap() {
-                        Num::Int(end) => end,
-                        other => panic!("{other:?}"),
-                    };
-                    for trip in end(&walk.start)..end(&walk.end) {
-                        at.insert(l.axis.name, Num::Int(trip));
-                        count(&l.body, at, out);
-                    }
-                }
-                other => (other.nested().iter()).for_each(|inner| count(inner, at, out)),
-            }
-        }
-    }
-    let mut out = BTreeMap::new();
-    count(body, &mut HashMap::new(), &mut out);
-    out
-}
-
-/// A run of the statements in the order written, on whole numbers: what each buffer holds behind it. A load reads what
+/// A run of the statements in the order written, on whole numbers: what each buffer holds behind it, and how
+/// often it was stored to. A load reads what
 /// was stored last at its cell, and a number of the cell where nothing was.
 struct Written {
     held: HashMap<Name, i64>,
     cells: BTreeMap<(Name, Vec<i64>), i64>,
+    stores: BTreeMap<Name, usize>,
 }
 
 impl Written {
@@ -169,6 +145,7 @@ impl Written {
                 Statement::Write(write) => {
                     let cell = self.cell(write.output, &write.index);
                     self.cells.insert(cell, self.held[&write.values[0]]);
+                    *self.stores.entry(write.output).or_default() += 1;
                 }
                 other => panic!("{}", other.ty()),
             }
@@ -185,13 +162,14 @@ impl Written {
             .extend(held.into_iter().filter(|(name, _)| states.contains(name)));
     }
 
-    fn run(body: &Body) -> BTreeMap<(Name, Vec<i64>), i64> {
+    fn run(body: &Body) -> Written {
         let mut run = Written {
             held: HashMap::new(),
             cells: BTreeMap::new(),
+            stores: BTreeMap::new(),
         };
         run.body(body);
-        run.cells
+        run
     }
 }
 
@@ -201,7 +179,6 @@ impl Written {
 fn guarded(given: &Body) -> Body {
     let out = loops_shared(given).unwrap_or_else(|why| panic!("{why}\n{}", text(given)));
     let shown = || format!("{}\n--- read as\n{}", text(given), text(&out));
-    assert_eq!(stores(given), stores(&out), "{}", shown());
     let run = |body: &Body| {
         let buffers = Buffers::new();
         fingerprint_of(
@@ -209,10 +186,12 @@ fn guarded(given: &Body) -> Body {
             &by_name,
         )
         .map(|found| (found.key, found.cells))
-        .map_err(|why| why.to_string())
+        .ok()
     };
     assert_eq!(run(given), run(&out), "{}", shown());
-    assert_eq!(Written::run(given), Written::run(&out), "{}", shown());
+    let (before, after) = (Written::run(given), Written::run(&out));
+    assert_eq!(before.stores, after.stores, "{}", shown());
+    assert_eq!(before.cells, after.cells, "{}", shown());
     let mut extents: HashMap<Name, String> = HashMap::new();
     for stmt in out.iter_stmts() {
         if let Statement::Loop(l) = &*stmt {
@@ -222,7 +201,12 @@ fn guarded(given: &Body) -> Body {
         }
     }
     let again = loops_shared(&out).unwrap();
-    assert_eq!(tree(&again), tree(&out), "{}", shown());
+    assert!(
+        again.ptr_eq(&out),
+        "{}\n--- and then as\n{}",
+        shown(),
+        text(&again)
+    );
     out
 }
 
@@ -318,6 +302,12 @@ const SHARED: &[Held] = &[
         what: "a store and the load of the cell of an earlier trip",
         given: "for i in 0..12:\n  x = load X[i]\n  O[i] = x\nfor i in 1..12:\n  y = load O[i - 1]\n  P[i] = y\nfor j in 1..12:\n  z = load X[j]\n  Q[j] = z",
         read: "for 0..12:\n  O\nfor 1..12:\n  P\n  Q",
+        another_key: false,
+    },
+    Held {
+        what: "the inner loops, where the outer ones may not be and nothing ties the inner",
+        given: "for i in 0..12:\n  for j in 0..12:\n    x = load X[i, j]\n    O[i, j] = x\nfor p in 0..12:\n  for q in 0..12:\n    y = load O[11 - p, q / 2]\n    Q[p, q] = y",
+        read: "for 0..12:\n  for 0..12:\n    O\n  for 0..12:\n    Q",
         another_key: false,
     },
     Held {
@@ -423,6 +413,12 @@ const APART: &[Held] = &[
         what: "loops of two extents",
         given: "for i in 0..12:\n  x = load X[i]\n  O[i] = x\nfor j in 0..13:\n  y = load Y[j]\n  P[j] = y",
         read: "for 0..12:\n  O\nfor 0..13:\n  P",
+        another_key: false,
+    },
+    Held {
+        what: "loops that end at one bound and start at two",
+        given: "for i in 0..3:\n  for j in 0..minimum(i + 1, 3) of 3:\n    x = load X[i, j]\n    O[i, j] = x\n  for q in 1..minimum(i + 1, 3) of 3:\n    y = load Y[i, q]\n    P[i, q] = y",
+        read: "for 0..3:\n  for 0..minimum(d0 + 1, 3):\n    O\n  for 1..minimum(d0 + 1, 3):\n    P",
         another_key: false,
     },
     Held {
@@ -588,9 +584,13 @@ impl Drawn {
     }
 
     fn range(&mut self, trips: &[String]) -> String {
-        match (trips.last(), self.below(9)) {
-            (Some(around), 0) => format!("0..{around} + 1 of 4"),
+        match (trips.last(), self.below(10)) {
+            (Some(around), 0) => format!("0..{around} + 1 of 5"),
             (Some(around), 1) => format!("{around}..4"),
+            (Some(around), 5) => {
+                let first = self.of(&["0", "1"]);
+                format!("{first}..minimum({around} + 1, 4) of 4")
+            }
             (_, 2) => "1..5".into(),
             (_, 3 | 4) => "0..3".into(),
             _ => "0..4".into(),

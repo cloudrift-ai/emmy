@@ -307,8 +307,13 @@ mod tests {
     use super::*;
     use crate::expr::{Interval, parse};
 
+    /// A part as its entries and the ranges of its loops.
+    type Given<'a> = (&'a [&'a str], &'a [(&'a str, i128)]);
+    /// Parts with the extents and the entries of their cover.
+    type Row<'a> = (&'a [Given<'a>], &'a [i64], &'a [&'a str]);
+
     /// The cover of parts each given as its entries and the ranges of its loops: its extents and its entries.
-    fn covered(parts: &[(&[&str], &[(&str, i128)])]) -> Option<(Vec<i64>, Vec<String>)> {
+    fn covered(parts: &[Given]) -> Option<(Vec<i64>, Vec<String>)> {
         let under: Vec<SimplifyCtx> = (parts.iter())
             .map(|(_, ranges)| {
                 ranges
@@ -332,7 +337,7 @@ mod tests {
 
     #[test]
     fn the_cover_is_read_off_the_parts() {
-        let rows: &[(&[(&[&str], &[(&str, i128)])], &[i64], &[&str])] = &[
+        let rows: &[Row] = &[
             // End to end, the same loop twice.
             (
                 &[

@@ -44,6 +44,7 @@ written_out = _ir.written_out
 steps_written_out = _ir.steps_written_out
 stored_values_in_place = _ir.stored_values_in_place
 loops_in_their_digits = _ir.loops_in_their_digits
+loops_shared = _ir.loops_shared
 in_store_order = _ir.in_store_order
 state_step = _ir.state_step
 NotTold = _ir.NotTold
@@ -98,6 +99,7 @@ __all__ = [
     "steps_written_out",
     "stored_values_in_place",
     "loops_in_their_digits",
+    "loops_shared",
     "in_store_order",
     "state_step",
     "NotTold",
