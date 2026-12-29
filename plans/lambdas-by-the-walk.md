@@ -75,6 +75,40 @@ So this plan leans on a walk that gives a wrong yes today, and a wrong yes here 
   the walk alone; I would now leave that open until the walk is mended and it is known whether those 8 pairs
   share a key.
 
+## Answers from the session that owns the walk's proofs (2026-12-28)
+
+Relayed by the proofs session. They are at the end of `walk/built.md` in its notes; the Lean behind them is not on
+`main` yet. Its marks: LEAN for proved, ARGUED, SHOWN for run on a scratch copy of the built walk.
+
+1. **A lambda with every name matched to itself is covered** by a short corollary of `walk_sound` (LEAN): start
+   the walk with every name already matched to itself. One condition: the proof has no free coordinates, so they
+   have to be loops around both bodies, in one order shared by both. Numbering each side on its own is the fault
+   of the recipe matcher again. Comparing them by name works too, with bound axes handled the usual way (ARGUED).
+2. **A parameter that is `-inf`.** The walk uses nothing about a leaf being finite (LEAN). The danger is a step
+   ahead of the walk that cancels: `p - p` is not nought at `-inf`. Checked here by reading: the spelling of a
+   lambda's values does cancel. `like_terms` in `normalize/canonical.rs` merges like terms and drops one whose
+   multiple comes to nought, whatever the term is. That is today's behaviour and not this plan's, and it stands
+   on "a loaded value is finite". It is a thing to settle when that spelling is replaced by the proved pass.
+3. **A sum through several definitions is one sum only where all its terms have one type.** "States no type" is
+   the wrong test: with `x` and `y` at `f16` and `z` at `f32` the two orders are two kernels (ARGUED). The proved
+   walk does not join nested sums either; the reader does that first. So step 4 of the plan reads a sum of three
+   or more as a set only among terms of one type. It needs no arithmetic and is safe at infinities.
+4. **Today's entry point of the walk must not be used for a lambda** (SHOWN, 20 pairs). It says "the same" for a
+   lambda with two parameters exchanged and for `x[i, k]` against `x[j, k]`. With names matched to themselves
+   both get a no, and nothing got a wrong yes. Lost with names fixed: sums and products of three in another
+   order, and `p + 2p` against `3p`.
+5. **A key in front would have stopped the wrong answers of the built walk.** Of the eleven pairs of different
+   kernels it calls the same, eight have two keys and three have no key at all. Four mends of 13 lines remove
+   every wrong yes that session ran; the building session has them.
+
+**What this settles in the plan.** The fingerprint goes in front, as the owner said at the start: "lambdas are
+told by a fingerprint too". The agent's proposal to use the walk alone is not taken. Every one of the eleven
+wrong answers would have been stopped by a key: eight by two different keys, and three because a kernel with no
+key is compared with nothing. The built walk is not the proved one, so a second guard that does not share its
+faults is worth the fingerprint's refusals. A lambda the fingerprint refuses is found only where two lowered
+bodies are equal as they stand. So the count of step 3 has three columns: joined by the canonical form, by the
+key with the walk, and by equal text.
+
 ## In short
 
 - About 2,800 lines can go for 150 to 210 added.
@@ -220,8 +254,8 @@ run; loops, folds or windows on this path; parameters matched in any order; dele
 
 | Question | The agent's recommendation |
 | --- | --- |
-| Every place that compares lambdas already holds the two. May the walk decide alone, with no fingerprint in front? | Yes. It keeps "no canonical form is owed" with less code. If no, the fingerprint of the lowered body is the key at the two lookups |
-| If the count finds sums the walk misses, is the walk taught the pairing of a sum's operands that the proofs already give it? | Yes, and only if the count is above nought |
+| Every place that compares lambdas already holds the two. May the walk decide alone, with no fingerprint in front? | The agent said yes. **Not taken, see the answers above:** the fingerprint goes in front, as the owner first said, since it would have stopped all eleven wrong answers of the built walk |
+| If the count finds sums the walk misses, is the walk taught to read a sum of three or more terms of one type as a set? | Yes, and only if the count is above nought |
 | May lambdas the walk refuses stay apart, if the count shows no fusion changes? | Yes |
 | May the statements of a lowered kernel keep the order they were written in, with the change taken by the final restamp? | Yes |
 
