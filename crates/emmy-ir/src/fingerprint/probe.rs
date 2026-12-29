@@ -1,0 +1,113 @@
+//! PROTOTYPE for an experiment, not for a merge: what the runs of a key cost, and the settings an experiment turns.
+//!
+//! Every setting starts as the key is taken today. Both are held for the thread, so nothing is passed on.
+
+use std::cell::{Cell, RefCell};
+
+/// What a run is taken for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// The runs that make the number.
+    Number,
+    /// A named size marked.
+    Size,
+    /// All buffers under their first label.
+    Plain,
+    /// One buffer marked under the first labels.
+    Mark,
+    /// A buffer that did not move, asked again over every run.
+    Still,
+    /// A round of labels: a buffer marked.
+    Round,
+}
+
+/// One run.
+#[derive(Clone, Copy, Debug)]
+pub struct Ran {
+    pub purpose: Purpose,
+    pub number: u64,
+    pub every: bool,
+    pub second: bool,
+    pub seconds: f64,
+    pub statements: u64,
+    pub cells: usize,
+    pub passes: usize,
+    pub told: bool,
+}
+
+/// How the runs of a key are chosen.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    /// The rows of the table of sizes a kernel with a named size takes.
+    pub rows: Vec<u64>,
+    /// How many runs a kernel with no named size takes.
+    pub plain: u64,
+    /// Whether a run over every cell that is sure to pass its limit is left out. Moves no key.
+    pub skip: bool,
+    /// Whether a run that was taken already is used again, and a round of labels that can split nothing is left out.
+    /// Moves no key.
+    pub reuse: bool,
+    /// How buffers are told apart.
+    pub labels: Labels,
+}
+
+/// How the buffers of a kernel are told apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Labels {
+    /// A run for each buffer in each round, as today.
+    Rounds,
+    /// A run only for a buffer that ties, its first label what is declared of it (`round_follows` of the proofs).
+    Tied,
+    /// By the place where the body first reads or stores it: no run. A key that follows how the body is written.
+    Place,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            rows: (0..super::sizes::RUNS.len() as u64).collect(),
+            plain: super::RUNS,
+            skip: false,
+            reuse: false,
+            labels: Labels::Rounds,
+        }
+    }
+}
+
+thread_local! {
+    static PURPOSE: Cell<Purpose> = const { Cell::new(Purpose::Number) };
+    static RAN: RefCell<Vec<Ran>> = const { RefCell::new(Vec::new()) };
+    static SETTINGS: RefCell<Settings> = RefCell::new(Settings::default());
+}
+
+/// `work` with its runs counted for `purpose`, unless they are counted for one around it already.
+pub(super) fn counted<T>(purpose: Purpose, work: impl FnOnce() -> T) -> T {
+    let around = PURPOSE.get();
+    if around == Purpose::Number {
+        PURPOSE.set(purpose);
+    }
+    let out = work();
+    PURPOSE.set(around);
+    out
+}
+
+pub(super) fn purpose() -> Purpose {
+    PURPOSE.get()
+}
+
+pub(super) fn ran(run: Ran) {
+    RAN.with_borrow_mut(|held| held.push(run));
+}
+
+/// The runs taken since this was last asked.
+pub fn taken() -> Vec<Ran> {
+    RAN.take()
+}
+
+pub fn set(settings: Settings) {
+    SETTINGS.set(settings);
+}
+
+pub fn settings() -> Settings {
+    SETTINGS.with_borrow(Clone::clone)
+}

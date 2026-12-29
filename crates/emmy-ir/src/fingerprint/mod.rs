@@ -12,6 +12,7 @@
 //! A buffer is told by the seed its name is given, so two kernels over other names have two fingerprints here.
 
 mod model;
+pub mod probe;
 mod run;
 mod sizes;
 mod walk;
@@ -233,10 +234,27 @@ pub fn or_kept(
     if !named_sizes(body)?.is_empty() {
         return told(over(Cells::Kept));
     }
+    if probe::settings().skip && at_least(body) > limit {
+        return told(over(Cells::Kept));
+    }
     match told(over(Cells::Every)) {
         Err(Error::NotTold(why)) if why.ends_with(run::TOO_LONG) => told(over(Cells::Kept)),
         other => other,
     }
+}
+
+/// PROTOTYPE. The fewest statements a run over every cell of `body` takes: the trips of its loops with a number of
+/// them, times their statements. What a call runs, and what a test picks, counts for nothing.
+pub fn at_least(body: &Body) -> u64 {
+    use crate::statement::Statement;
+    let of = |stmt: &std::sync::Arc<Statement>| match &**stmt {
+        Statement::Loop(l) if l.range.is_none() => {
+            let trips = l.axis.extent.as_static().unwrap_or(0).max(0) as u64;
+            trips.saturating_mul(at_least(&l.body)).saturating_add(1)
+        }
+        _ => 1,
+    };
+    body.stmts().iter().map(of).fold(0, u64::saturating_add)
 }
 
 /// What `told` gives for each of `bodies`, all over the same cells: every cell where every run ends, else the kept
@@ -277,7 +295,7 @@ pub fn by_name(buffer: Name) -> u64 {
 /// the further ones only where they agree there and one of them is `tested`: a kernel that meets no test on a
 /// loaded value and no loaded whole number is told by one run.
 pub fn of_run(kernel: Kernel, seed: &dyn Fn(Name) -> u64, number: u64) -> Result<Fingerprint> {
-    let run = run::Run::of(kernel, seed, number, false)?;
+    let run = timed(kernel, seed, number, false)?;
     // A sum over the kept cells starts from a number of its own, so it is no sum over every cell.
     let start = match kernel.cells {
         Cells::Every => 0u128,
@@ -288,7 +306,7 @@ pub fn of_run(kernel: Kernel, seed: &dyn Fn(Name) -> u64, number: u64) -> Result
     // side. A second run takes no side, and each cell goes into the sum with what it holds in both. A run that
     // met no such test is its own second run.
     let second = match tested {
-        true => Some(run::Run::of(kernel, seed, number, true)?),
+        true => Some(timed(kernel, seed, number, true)?),
         false => None,
     };
     let second = second.as_ref().map_or(&run.stored, |second| &second.stored);
@@ -303,6 +321,29 @@ pub fn of_run(kernel: Kernel, seed: &dyn Fn(Name) -> u64, number: u64) -> Result
         sum.wrapping_add(u128::from(high) << 64 | u128::from(low))
     });
     Ok(Fingerprint { key, cells, tested })
+}
+
+/// A run, with what it cost told to the probe.
+fn timed<'a>(
+    kernel: Kernel<'a>,
+    seed: &'a dyn Fn(Name) -> u64,
+    number: u64,
+    no_side: bool,
+) -> Result<run::Run<'a>> {
+    let start = std::time::Instant::now();
+    let run = run::Run::of(kernel, seed, number, no_side);
+    probe::ran(probe::Ran {
+        purpose: probe::purpose(),
+        number,
+        every: kernel.cells == Cells::Every,
+        second: no_side,
+        seconds: start.elapsed().as_secs_f64(),
+        statements: run.as_ref().map_or(kernel.limit, |run| run.statements(kernel.limit)),
+        cells: run.as_ref().map_or(0, |run| run.stored.len()),
+        passes: run.as_ref().map_or(0, |run| run.passes),
+        told: run.is_ok(),
+    });
+    run
 }
 
 /// The fingerprint of `body` as the list of all its runs, in one number: what a test that groups many kernels
@@ -330,12 +371,9 @@ pub fn fingerprint_of(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fing
         };
         return fingerprint_of(placed, seed);
     }
-    let runs = match kernel.places.is_empty() {
-        true => RUNS,
-        false => sizes::RUNS.len() as u64,
-    };
+    let runs = runs_of(&kernel);
     let (mut key, mut cells, mut tested) = (0u128, 0, false);
-    for number in 0..runs {
+    for number in runs {
         let run = of_run(kernel, seed, number)?;
         let words = [
             key as u64,
@@ -353,6 +391,15 @@ pub fn fingerprint_of(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fing
         ));
     }
     Ok(Fingerprint { key, cells, tested })
+}
+
+/// The runs that make the number of `kernel`, its sizes placed.
+fn runs_of(kernel: &Kernel) -> Vec<u64> {
+    let settings = probe::settings();
+    match kernel.places.is_empty() {
+        true => (0..settings.plain).collect(),
+        false => settings.rows,
+    }
 }
 
 /// How many runs make a fingerprint of a kernel with no named size. A run answers each test on loaded values one
@@ -377,6 +424,12 @@ pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
     let named = named_sizes(kernel.body)?;
     if kernel.places.is_empty() && !named.is_empty() {
         return key_of_sized(kernel, &named);
+    }
+    let settings = probe::settings();
+    if settings.labels == probe::Labels::Place {
+        let seen = buffers_of(kernel.body);
+        let place = |buffer: Name| seen.iter().position(|held| *held == buffer).unwrap_or(0) as u64;
+        return fingerprint_of(kernel, &|buffer| model::mix(704, &[place(buffer)]));
     }
     // The labels come from the first run alone: they are part of how a body is written, and one run tells them.
     let first = |seed: &dyn Fn(Name) -> u64| of_run(kernel, seed, kernel.labels_run());
@@ -403,11 +456,23 @@ pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
         }
         None => 0,
     };
-    let plain = first(&|other| model::mix(700, &[start(other), 0]))?;
+    let plain = probe::counted(probe::Purpose::Plain, || {
+        first(&|other| model::mix(700, &[start(other), 0]))
+    })?;
     let mut moved: Vec<(Name, u64)> = Vec::new();
     let mut still: Vec<Name> = Vec::new();
+    let mut marks: Vec<Fingerprint> = Vec::new();
     for buffer in &seen {
-        let marked = first(&|other| model::mix(700, &[start(other), u64::from(other == *buffer)]))?;
+        // A buffer alone under its first label needs no run: if it is dead, its label reaches no number.
+        let alone = || seen.iter().filter(|other| start(**other) == start(*buffer)).count() == 1;
+        if settings.labels == probe::Labels::Tied && alone() {
+            moved.push((*buffer, start(*buffer)));
+            continue;
+        }
+        let marked = probe::counted(probe::Purpose::Mark, || {
+            first(&|other| model::mix(700, &[start(other), u64::from(other == *buffer)]))
+        })?;
+        marks.push(marked);
         match marked != plain {
             true => {
                 let told = model::mix(701, &[0, marked.key as u64, (marked.key >> 64) as u64]);
@@ -427,17 +492,44 @@ pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
                 model::mix(702, &[place.map_or(0, |at| at as u64 + 1)])
             }
         };
-        let plain = fingerprint_of(kernel, &|other| model::mix(700, &[apart(other), 0]))?;
-        for buffer in &still {
+        // Run by run, up to the first that tells: the buffer is live then, and no further run says more.
+        let mut plains: Vec<Fingerprint> = Vec::new();
+        let mut live = |marked: &dyn Fn(Name) -> u64| -> Result<bool> {
+            for (at, number) in runs_of(&kernel).into_iter().enumerate() {
+                if plains.len() == at {
+                    plains.push(of_run(kernel, &|other| model::mix(700, &[apart(other), 0]), number)?);
+                }
+                if of_run(kernel, marked, number)?.key != plains[at].key {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        for buffer in still.iter().filter(|_| settings.reuse) {
             let marked =
                 |other: Name| model::mix(700, &[apart(other), u64::from(other == *buffer)]);
-            if fingerprint_of(kernel, &marked)? != plain {
+            if probe::counted(probe::Purpose::Still, || live(&marked))? {
+                labels.push((*buffer, start(*buffer)));
+            }
+        }
+        let old: &[Name] = if settings.reuse { &[] } else { &still };
+        if old.is_empty() {
+            return Ok(least(kernel, labels.len(), labels, None)?.0);
+        }
+        let plain = probe::counted(probe::Purpose::Still, || {
+            fingerprint_of(kernel, &|other| model::mix(700, &[apart(other), 0]))
+        })?;
+        for buffer in old {
+            let marked =
+                |other: Name| model::mix(700, &[apart(other), u64::from(other == *buffer)]);
+            if probe::counted(probe::Purpose::Still, || fingerprint_of(kernel, &marked))? != plain {
                 labels.push((*buffer, start(*buffer)));
             }
         }
     }
     // The least fingerprint over the numberings of the tied buffers is the key.
-    Ok(least(kernel, labels.len(), labels)?.0)
+    let marks = (settings.reuse && still.is_empty() && marks.len() == labels.len()).then_some(marks);
+    Ok(least(kernel, labels.len(), labels, marks)?.0)
 }
 
 /// The key of a kernel with the named sizes `named`. A size is labelled as a buffer is: by the fingerprint with its
@@ -447,6 +539,15 @@ pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
 fn key_of_sized(kernel: Kernel, named: &[Name]) -> Result<Fingerprint> {
     if named.len() > sizes::PLACES {
         return too_many_sizes();
+    }
+    let role = probe::settings().labels == probe::Labels::Place;
+    if role || (named.len() == 1 && probe::settings().reuse) {
+        // One size has one order. By the place, the sizes stand as they are given.
+        let places: Vec<(Name, usize)> = named.iter().copied().zip(0..).collect();
+        return key_of(Kernel {
+            places: &places,
+            ..kernel
+        });
     }
     let mut labelled: Vec<(u128, Name)> = Vec::with_capacity(named.len());
     for size in named {
@@ -459,7 +560,9 @@ fn key_of_sized(kernel: Kernel, named: &[Name]) -> Result<Fingerprint> {
         };
         // A labelling that is refused, as a quotient by a difference of two sizes at one number is, is a label
         // of its own: the size then ties with the others like it, and their orders are tried.
-        let label = of_run(marked, &|_| 0, marked.labels_run());
+        let label = probe::counted(probe::Purpose::Size, || {
+            of_run(marked, &|_| 0, marked.labels_run())
+        });
         labelled.push((label.map_or(0, |found| found.key), *size));
     }
     labelled.sort_by_key(|(label, size)| (*label, size.to_string()));
@@ -523,15 +626,38 @@ fn distinct(labels: &[(Name, u64)]) -> usize {
 }
 
 /// `labels` with each buffer under the fingerprint that marks it, until that tells no more buffers apart.
-fn refined(kernel: Kernel, labels: Vec<(Name, u64)>) -> Result<Vec<(Name, u64)>> {
+///
+/// `known` are the runs of the first round, where they were taken already.
+fn refined(
+    kernel: Kernel,
+    labels: Vec<(Name, u64)>,
+    known: Option<Vec<Fingerprint>>,
+) -> Result<Vec<(Name, u64)>> {
+    let settings = probe::settings();
+    let tied_only = settings.labels == probe::Labels::Tied;
     let mut labels = labels;
+    let mut known = known;
     for _ in 0..labels.len() {
+        // Where no two labels are one, a round splits nothing, and its labels would be thrown away.
+        if (settings.reuse || tied_only) && distinct(&labels) == labels.len() {
+            break;
+        }
+        let first = known.take();
         let mut next = Vec::with_capacity(labels.len());
-        for (buffer, held) in &labels {
+        for (at, (buffer, held)) in labels.iter().enumerate() {
+            if tied_only && labels.iter().filter(|(_, other)| other == held).count() == 1 {
+                next.push((*buffer, *held));
+                continue;
+            }
             let marked = |other: Name| {
                 model::mix(700, &[under(&labels, other), u64::from(other == *buffer)])
             };
-            let found = of_run(kernel, &marked, kernel.labels_run())?;
+            let found = match &first {
+                Some(known) => known[at],
+                None => probe::counted(probe::Purpose::Round, || {
+                    of_run(kernel, &marked, kernel.labels_run())
+                })?,
+            };
             // The label it had is part of the new one, or a round could give two buffers told apart one label.
             next.push((
                 *buffer,
@@ -550,13 +676,18 @@ fn refined(kernel: Kernel, labels: Vec<(Name, u64)>) -> Result<Vec<(Name, u64)>>
 /// deep, with the labels that give it.
 type Labelled = (Fingerprint, Vec<(Name, u64)>);
 
-fn least(kernel: Kernel, depth: usize, labels: Vec<(Name, u64)>) -> Result<Labelled> {
+fn least(
+    kernel: Kernel,
+    depth: usize,
+    labels: Vec<(Name, u64)>,
+    known: Option<Vec<Fingerprint>>,
+) -> Result<Labelled> {
     // What picks among tied buffers is the key itself, over every run, and not one run of it.
     let plain = |labels: &[(Name, u64)]| fingerprint_of(kernel, &|buffer| under(labels, buffer));
     if depth == 0 {
         return Ok((plain(&labels)?, labels));
     }
-    let labels = refined(kernel, labels)?;
+    let labels = refined(kernel, labels, known)?;
     let tied = (labels.iter())
         .map(|(_, label)| *label)
         .filter(|label| labels.iter().filter(|(_, other)| other == label).count() >= 2)
@@ -572,7 +703,7 @@ fn least(kernel: Kernel, depth: usize, labels: Vec<(Name, u64)>) -> Result<Label
                 false => (*other, *label),
             })
             .collect();
-        let found = least(kernel, depth - 1, own)?;
+        let found = least(kernel, depth - 1, own, None)?;
         if best.as_ref().is_none_or(|best| found.0.key < best.0.key) {
             best = Some(found);
         }

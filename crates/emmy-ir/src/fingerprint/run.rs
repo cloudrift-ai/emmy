@@ -341,6 +341,8 @@ pub(crate) struct Run<'a> {
     told: Kept,
     /// The number each named size of the kernel is in this run.
     sizes: Vec<(Name, i64)>,
+    /// How often the run went over the body again for a load ahead of its store.
+    pub passes: usize,
 }
 
 /// The trips a run of the kept cells takes at each end of a range.
@@ -929,6 +931,7 @@ impl<'a> Run<'a> {
                     (*size, row[*place])
                 })
                 .collect(),
+            passes: 0,
         };
         let types = Arc::new(value_types(body));
         // A load of a cell the kernel stores reads what the kernel stores there, wherever the store stands. A
@@ -962,6 +965,7 @@ impl<'a> Run<'a> {
                     .collect();
             }
             passes += 1;
+            run.passes = passes;
             if passes > run.ahead.len() + 2 {
                 return outside("stored cells that do not settle");
             }
@@ -969,6 +973,11 @@ impl<'a> Run<'a> {
             run.ahead.clear();
             run.called.clear();
         }
+    }
+
+    /// How many of its `limit` statements the run took.
+    pub fn statements(&self, limit: u64) -> u64 {
+        limit - self.left
     }
 
     /// The names a body starts with: each named size at its number in this run. A size is a whole number of the
