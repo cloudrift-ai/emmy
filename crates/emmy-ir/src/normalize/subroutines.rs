@@ -46,7 +46,7 @@ pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
         names.extend(sub.buffers.iter().copied());
         names.extend(buffers);
         let text = crate::text::print::definition_text(&sub)?.join("\n");
-        let (content, _) = crate::identity::renamed(&text, &names);
+        let (content, ..) = crate::identity::renamed(&text, &names);
         let hash = blake3::hash(content.as_bytes()).to_hex();
         let named = Subroutine {
             name: Name::new(&format!("s_{}", &hash.as_str()[..12])),

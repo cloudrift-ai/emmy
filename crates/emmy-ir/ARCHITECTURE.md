@@ -184,6 +184,14 @@ is a trip of the loops written. `loops_read` says, as text, what is read of each
 why none is: a store under a test, an index that is no sum of its loops, a coordinate the loops leave gaps in, a
 range that follows a loop the row does not name. No step of the writer calls it yet.
 
+**A key keeps every trip free** (`fingerprint/free.rs`). A random number stands in place of the trip of a loop, and the
+body runs once for each stretch its tests cut the loop into and once from each end. A test that no one loop decides is
+a value of its operands, and so is every choice, so a run takes no side. A named size is a random number too in the
+first run, where a test of it is settled only if every size settles it; the runs of the table of sizes follow. A loop
+of up to 8 trips is run whole. A loop that only folds is run once for each set of values its names hold, whatever its
+names are: a kernel written out holds one sum at every place that reads it. A load of a buffer the kernel stores is
+refused.
+
 **A fingerprint proposes and a walk decides** (`fingerprint/walk.rs`). Two kernels can have one key. The walk
 reads each as a graph, every stored cell with the value it holds down to the cells it loads, goes through the two
 side by side, and matches the names of their buffers and sizes on the way. Where it says they are the same they

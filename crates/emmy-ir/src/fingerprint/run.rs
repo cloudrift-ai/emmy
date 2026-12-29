@@ -4,7 +4,9 @@
 //! at the place it passes, and a recurrence is its step at the step before. What the proofs do not cover is refused
 //! by name and never guessed: see [`outside`].
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use super::model::{Code, Model, Operands, Value, mix, started};
@@ -12,6 +14,7 @@ use crate::body::{Body, Seed, Subroutine, free_names, ordered_sibling_defs};
 use crate::dtype::{DType, promote};
 use crate::elementwise::{ElementwiseOp, Operation};
 use crate::expr::{CastTarget, Expr, Expression, LitType, Num, apply_binop};
+use crate::hash::WordMap;
 use crate::statement::*;
 use crate::types::value_types;
 use crate::{Error, Name, Result};
@@ -122,7 +125,7 @@ enum Slot {
     Minimum(Operands, Ty, u32),
 }
 
-type Env = HashMap<Name, Slot>;
+type Env = WordMap<Name, Slot>;
 type Types = Arc<HashMap<Name, DType>>;
 type Cell = (Name, Vec<i64>);
 type Waits = Arc<Vec<(usize, usize, Name)>>;
@@ -236,10 +239,22 @@ struct Scope(Vec<(Name, Option<Slot>)>);
 
 impl Scope {
     fn of(body: &Body, env: &Env) -> Scope {
+        Scope::over(&Scope::own(body), env)
+    }
+
+    /// The names `body` binds for itself.
+    fn own(body: &Body) -> Vec<Name> {
         let crossing = body.escaping_states();
+        let own = body
+            .defined()
+            .iter()
+            .filter(|name| !crossing.contains(*name));
+        own.copied().collect()
+    }
+
+    fn over(own: &[Name], env: &Env) -> Scope {
         Scope(
-            (body.defined().iter())
-                .filter(|name| !crossing.contains(*name))
+            own.iter()
                 .map(|name| (*name, env.get(name).cloned()))
                 .collect(),
         )
@@ -297,6 +312,29 @@ fn object<T>(shared: &Arc<T>) -> usize {
     Arc::as_ptr(shared) as usize
 }
 
+/// What the runs of one key read off the kernel and not off its values: each fact is taken once, by the place in
+/// memory of the body or the loop it is of. The kernel stands as long as its key is taken.
+#[derive(Default)]
+pub(super) struct Known {
+    types: RefCell<WordMap<usize, Types>>,
+    /// For each body the statements that have to run in another order than written for a name read ahead of its
+    /// binding: the one that runs first, the one that runs behind it, and the name.
+    waits: RefCell<WordMap<usize, Waits>>,
+    loops: free::Loops,
+}
+
+impl Known {
+    /// The types of the values of `body`.
+    fn types(&self, body: &Body) -> Types {
+        (self
+            .types
+            .borrow_mut()
+            .entry(body.stmts().as_ptr() as usize))
+        .or_insert_with(|| Arc::new(value_types(body)))
+        .clone()
+    }
+}
+
 pub(crate) struct Run<'a> {
     model: Model,
     seed: &'a dyn Fn(Name) -> u64,
@@ -316,10 +354,7 @@ pub(crate) struct Run<'a> {
     /// written.
     marked: HashSet<Cell>,
     called: HashMap<(usize, usize, Vec<i64>), Typed>,
-    types: HashMap<usize, Types>,
-    /// For each body, by its place in memory, the statements that have to run in another order than written for a
-    /// name read ahead of its binding: the one that runs first, the one that runs behind it, and the name.
-    waits: HashMap<usize, Waits>,
+    known: Rc<Known>,
     /// How many statements the run may still take.
     left: u64,
     /// Whether the run met a test that compares no whole numbers, or a loaded whole number: what a run answers one
@@ -328,9 +363,6 @@ pub(crate) struct Run<'a> {
     /// Which run this is. A run draws its own hash for every load, its own number for every loaded whole number,
     /// and its own answers to the tests that compare no whole numbers.
     run: u64,
-    /// Whether the run takes the kept cells alone ([`kept_cells_told`]): the first two and the last two trips of
-    /// every loop.
-    kept: bool,
     /// The type each buffer is declared at: what a cell holds when it is loaded, and what a store rounds to.
     buffers: &'a super::Buffers,
     /// Whether the run takes no side of a choice on a loaded value: the choice is then a value of its test and of
@@ -343,530 +375,10 @@ pub(crate) struct Run<'a> {
     /// What the sides of the tests on loaded values now running have stored: the cells of the innermost side
     /// last. A side stores nothing for good; its test leaves each cell the choice between its two sides.
     sides: Vec<HashMap<Cell, Value>>,
-    /// What a run of the kept cells was told of the kernel: the coordinates in digits of its stores and the tests
-    /// of the trip of its loops.
-    told: Kept,
-    /// The number each named size of the kernel is in this run.
-    sizes: Vec<(Name, i64)>,
+    /// What each named size of the kernel is in this run.
+    sizes: Env,
     /// What a run that keeps every trip free holds, where this is one.
     pub free: Option<Box<free::Free>>,
-}
-
-/// The trips a run of the kept cells takes at each end of a range.
-const ENDS: i64 = 2;
-
-/// The most trips a loop takes whole in a run of the kept cells. Two at each end tell an index that is a sum from
-/// six trips on, and not at five, so a short loop runs every trip.
-const WHOLE: i64 = 8;
-
-/// The most stretches the tests of a loop may cut its range into.
-const STRETCHES: usize = 64;
-
-/// The tests of its trip that the loop over `axis` with `body` holds, where the loop may take kept trips: on each
-/// stretch of its range where every one of them answers one way, the loop reads its trip as a whole-number sum in
-/// an index or nowhere. `others` are the other loops in reach. Else the refusal, by name.
-///
-/// Two trips at each end of a stretch tell an index that is a sum of the loop variables there, and nothing else.
-/// So everything on the trip that is no sum is a test, and the range is cut where one changes its answer: a
-/// comparison, a minimum or a maximum, a choice, a quotient, a remainder, an inner range that may be empty. Each
-/// test is of a sum of the trip, so its answer changes one way along the range and the cuts are found without
-/// running every trip. Refused: a test of what is itself cut by a test, a test that reads another loop, the trip
-/// as a number in a value or times itself, more than three loads of a buffer at the trip, and a fold whose term
-/// combines two loads of one buffer the way the fold combines its trips, since the kept terms of one load can
-/// stand in for those of the other.
-fn tests_of_its_trip(body: &Body, axis: Name, others: &HashSet<Name>) -> Result<Vec<Expression>> {
-    use Operation as O;
-    /// A load at the trip: how often it runs, and its step where it has one.
-    type Loaded = (usize, Option<Vec<i64>>);
-    const NO_SUM: &str = "kept trips of a loop that reads its trip through what is no sum";
-    struct Read<'a> {
-        axis: Name,
-        others: &'a HashSet<Name>,
-        tests: Vec<Expression>,
-        /// The loads of each buffer at the trip: how often, and the step each moves by from trip to trip, coordinate
-        /// by coordinate, where its index is one sum over the whole range.
-        loaded: HashMap<Name, Vec<Loaded>>,
-        /// How often a statement read now runs in a trip, as far as that is known, and by how much the trip of the
-        /// loop moves the coordinate read: a call hands its argument on.
-        times: usize,
-        scale: i64,
-    }
-    impl Read<'_> {
-        /// A side of a test: a whole-number sum of the trip that no test cuts and no other loop moves.
-        fn side(&self, side: &Expression) -> Result<()> {
-            let reads = side.free_vars();
-            if reads.iter().any(|name| self.others.contains(name)) {
-                return outside("kept trips of a loop with a test that reads two loops");
-            }
-            let axis = self.axis;
-            match crate::expr::affine_form(side, &|name| name == axis) {
-                Some((rest, _)) if !rest.free_vars().contains(&axis) => Ok(()),
-                _ => outside("kept trips of a loop with a test of what a test cuts"),
-            }
-        }
-
-        /// What `e` is in the trip between the cuts: nought where it is one value there, one where it is a
-        /// whole-number sum with the trip. Its tests are kept.
-        fn between(&mut self, e: &Expression) -> Result<u8> {
-            if !e.free_vars().contains(&self.axis) {
-                return Ok(0);
-            }
-            let less =
-                |x: &Expression, y: &Expression| Expression::binary(O::Less, x.clone(), y.clone());
-            match &**e {
-                Expr::Var(_) => Ok(1),
-                Expr::Cast(_, inner) => self.between(inner),
-                Expr::Ternary(test, yes, no) => {
-                    self.test(test)?;
-                    Ok(self.between(yes)?.max(self.between(no)?))
-                }
-                Expr::Apply(op, operands) => match (op.known(), &operands[..]) {
-                    (Some(O::Less | O::LessEqual | O::Greater | O::GreaterEqual), [x, y]) => {
-                        self.side(x)?;
-                        self.side(y)?;
-                        self.tests.push(e.clone());
-                        Ok(0)
-                    }
-                    // Equal where neither is less: two answers that each change one way.
-                    (Some(O::Equal | O::NotEqual), [x, y]) => {
-                        self.side(x)?;
-                        self.side(y)?;
-                        self.tests.extend([less(x, y), less(y, x)]);
-                        Ok(0)
-                    }
-                    (Some(O::LogicalAnd | O::LogicalOr), [x, y]) => {
-                        self.test(x)?;
-                        self.test(y)?;
-                        Ok(0)
-                    }
-                    (Some(O::Minimum | O::Maximum), [x, y]) => {
-                        self.side(x)?;
-                        self.side(y)?;
-                        self.tests.push(less(x, y));
-                        Ok(1)
-                    }
-                    (Some(O::Where), [test, yes, no]) => {
-                        self.test(test)?;
-                        Ok(self.between(yes)?.max(self.between(no)?))
-                    }
-                    (Some(O::Divide | O::FloorDivide | O::TruncDivide), [x, by])
-                        if !by.free_vars().contains(&self.axis) =>
-                    {
-                        self.side(x)?;
-                        self.tests.push(e.clone());
-                        Ok(0)
-                    }
-                    // A remainder is its dividend less whole blocks, as many as the quotient says.
-                    (Some(op @ (O::Remainder | O::Mod | O::Fmod)), [x, by])
-                        if !by.free_vars().contains(&self.axis) =>
-                    {
-                        self.side(x)?;
-                        let quotient = match op {
-                            O::Fmod => O::TruncDivide,
-                            _ => O::FloorDivide,
-                        };
-                        self.tests
-                            .push(Expression::binary(quotient, x.clone(), by.clone()));
-                        Ok(1)
-                    }
-                    (Some(O::Add | O::Sum | O::Subtract | O::Sub | O::Negative), _) => {
-                        let mut most = 0;
-                        for operand in operands.iter() {
-                            most = most.max(self.between(operand)?);
-                        }
-                        Ok(most)
-                    }
-                    (Some(O::Multiply | O::Prod), _) => {
-                        let mut all = 0;
-                        for operand in operands.iter() {
-                            all += self.between(operand)?;
-                        }
-                        // A product of the trip and another loop in reach is a sum of neither.
-                        let other = |operand: &Expression| {
-                            let reads = operand.free_vars();
-                            reads.iter().any(|name| self.others.contains(name))
-                        };
-                        match all {
-                            0 => Ok(0),
-                            1 if operands.iter().any(other) => outside(
-                                "kept trips of a loop with a product of two loops in an index",
-                            ),
-                            1 => Ok(1),
-                            _ => outside(NO_SUM),
-                        }
-                    }
-                    _ => outside(NO_SUM),
-                },
-                _ => outside(NO_SUM),
-            }
-        }
-
-        /// A condition: where it reads the trip, it is a test of it.
-        fn test(&mut self, test: &Expression) -> Result<()> {
-            match self.between(test)? {
-                0 => Ok(()),
-                _ => outside("kept trips of a loop whose trip is a number in a value or a test"),
-            }
-        }
-
-        /// A place: an index or an end of a range, a whole-number sum with the trip between the cuts.
-        fn place(&mut self, place: &Expression) -> Result<bool> {
-            self.between(place)?;
-            Ok(place.free_vars().contains(&self.axis))
-        }
-
-        /// The step a load at `index` moves by with the trip: of each coordinate, how far. `None` where a test
-        /// cuts a coordinate, so that it is no one sum over the range.
-        fn step(&self, index: &[Expression]) -> Option<Vec<i64>> {
-            let axis = self.axis;
-            let mut step = Vec::with_capacity(index.len());
-            for coordinate in index {
-                let (rest, by) = crate::expr::affine_form(coordinate, &|name| name == axis)?;
-                if rest.free_vars().contains(&axis) {
-                    return None;
-                }
-                step.push(self.scale * by.get(&axis).copied().unwrap_or(0));
-            }
-            Some(step)
-        }
-
-        fn body(&mut self, body: &Body) -> Result<()> {
-            for stmt in body.stmts() {
-                match &**stmt {
-                    Statement::Load(load) => {
-                        for index in load.index.iter() {
-                            self.place(index)?;
-                        }
-                        // A load that stands still along the trip is a load of its buffer by a step of nought:
-                        // beside one that moves, the two move by different steps.
-                        let load = (self.times * load.names.len(), self.step(&load.index));
-                        self.loaded.entry(load_buffer(stmt)).or_default().push(load);
-                    }
-                    Statement::Write(write) => {
-                        for index in write.index.iter() {
-                            self.place(index)?;
-                        }
-                    }
-                    Statement::Call(call) => {
-                        // A subroutine called at the trip reads it as its own parameter, and holds no test of it.
-                        // Its loads count at every call of it.
-                        for (at, arg) in call.args.iter().enumerate() {
-                            if !arg.free_vars().contains(&self.axis) {
-                                continue;
-                            }
-                            self.side(arg)?;
-                            let axis = self.axis;
-                            let by = crate::expr::affine_form(arg, &|name| name == axis)
-                                .and_then(|(_, by)| by.get(&axis).copied())
-                                .unwrap_or(0);
-                            let sub = &call.target.0;
-                            let Some(param) = sub.params().get(at).copied() else {
-                                return outside(
-                                    "kept trips of a loop that steps a recurrence by its trip",
-                                );
-                            };
-                            let mut within = Read {
-                                axis: param,
-                                others: self.others,
-                                tests: Vec::new(),
-                                loaded: std::mem::take(&mut self.loaded),
-                                times: self.times,
-                                scale: self.scale * by,
-                            };
-                            within.body(&sub.body)?;
-                            if !within.tests.is_empty() {
-                                return outside(
-                                    "kept trips of a loop whose subroutine tests the trip",
-                                );
-                            }
-                            self.loaded = within.loaded;
-                        }
-                    }
-                    Statement::Loop(inner) => {
-                        // An inner range that follows the trip is empty on one side of a cut.
-                        let ends = match &inner.range {
-                            Some((first, last)) => vec![first.clone(), last.clone()],
-                            None => vec![Expression::int(0), inner.axis.extent.expression.clone()],
-                        };
-                        if self.place(&ends[0])? | self.place(&ends[1])? {
-                            self.side(&ends[0])?;
-                            self.side(&ends[1])?;
-                            let nonempty =
-                                Expression::binary(O::Less, ends[0].clone(), ends[1].clone());
-                            self.tests.push(nonempty);
-                            // Its own test would be cut at a place that slides with this trip: the kept trips of
-                            // this loop can all lie on one side of it.
-                            let mut others = self.others.clone();
-                            others.remove(&inner.axis.name);
-                            others.insert(self.axis);
-                            let own = tests_of_its_trip(&inner.body, inner.axis.name, &others)?;
-                            if !own.is_empty() {
-                                return outside(
-                                    "kept trips of a loop around a range that follows a kept loop, with a test of \
-                                     its own",
-                                );
-                            }
-                        }
-                        // A short inner loop runs every trip, each a load; one that keeps its own trips is one
-                        // operand that may be turned, so its loads count twice.
-                        let trips = inner
-                            .axis
-                            .extent
-                            .as_static()
-                            .filter(|_| inner.range.is_none());
-                        let times = match trips {
-                            Some(trips) if trips <= WHOLE => trips.max(1) as usize,
-                            _ => 2,
-                        };
-                        let around = self.times;
-                        self.times = around * times;
-                        let told = self.body(&inner.body);
-                        self.times = around;
-                        told?;
-                    }
-                    other => {
-                        let mut names = other.deps();
-                        let mut own: Vec<Name> = Vec::new();
-                        for expression in other.own_expressions() {
-                            if self.between(&expression)? != 0 {
-                                return outside(
-                                    "kept trips of a loop whose trip is a number in a value or a test",
-                                );
-                            }
-                            own.extend(expression.free_vars());
-                        }
-                        names.extend(own.iter().copied());
-                        if names.contains(&self.axis) && !own.contains(&self.axis) {
-                            return outside(
-                                "kept trips of a loop whose trip is a number in a value or a test",
-                            );
-                        }
-                        for inner in other.nested() {
-                            self.body(&inner)?;
-                        }
-                    }
-                }
-            }
-            Ok(())
-        }
-    }
-    let mut found = Read {
-        axis,
-        others,
-        tests: Vec::new(),
-        loaded: HashMap::new(),
-        times: 1,
-        scale: 1,
-    };
-    found.body(body)?;
-    // Loads of one buffer that all move by one step are told by two trips, however many they are. More than three
-    // that move by different steps are more than four kept trips tell.
-    for loads in found.loaded.values() {
-        let many = loads.iter().map(|(times, _)| times).sum::<usize>() > 3;
-        let one_step = loads
-            .iter()
-            .all(|(_, step)| step.is_some() && *step == loads[0].1);
-        if many && !one_step {
-            return outside(
-                "kept trips of a loop that loads one buffer at its trip more than three times, by different steps",
-            );
-        }
-    }
-    Ok(found.tests)
-}
-
-/// What a run of the kept cells was told of a kernel before it started: the coordinates in digits of each store,
-/// and the tests of its trip of each loop, both by the statement's place in memory.
-#[derive(Default)]
-struct Kept {
-    digits: HashMap<usize, Vec<Digits>>,
-    cuts: HashMap<usize, Vec<Expression>>,
-}
-
-/// Whether the kept cells of `body` are what the first two and the last two trips of each of its loops store, and
-/// a fold over those trips is the fold of its kept trips: else the refusal, by name.
-///
-/// The kept cells of a buffer are the corners of the cells stored in it and the cells one apart from a corner. On
-/// a box that one statement stores, at an index with one loop a coordinate, those are the first two and the last
-/// two along each coordinate. Every other shape is refused here and not sampled: several statements that store
-/// one buffer, a range that follows an outer loop, an index that is no one loop a coordinate, a store under a
-/// test. A kept cell that loads a cell the kernel stores asks for that cell, kept or not, which this run does not
-/// compute, so that is refused too. A fold takes the first two and the last two trips of its range where no
-/// other statement of its loop reads it: a value carried from trip to trip is no fold of its trips.
-fn kept_cells_told(body: &Body, stores: &HashSet<Name>) -> Result<Kept> {
-    /// A loop around a store: its coordinate, and the count of its trips where it starts at nought and the count
-    /// is a number.
-    type Around = (Name, Option<i64>);
-    const NOT_ONE: &str = "kept cells of a store at an index that is not one loop a coordinate";
-    struct Told<'a> {
-        stores: &'a HashSet<Name>,
-        written: HashSet<Name>,
-        subs: HashSet<usize>,
-        kept: Kept,
-        /// The loops around the statement read, each with whether it runs every trip.
-        around: Vec<(Name, bool)>,
-    }
-    impl Told<'_> {
-        fn body(&mut self, body: &Body, loops: &mut Vec<Around>, tested: bool) -> Result<()> {
-            for stmt in body.stmts() {
-                match &**stmt {
-                    Statement::Load(load) if self.stores.contains(&load.input) => {
-                        return outside("kept cells that load a cell the kernel stores");
-                    }
-                    Statement::Write(write) => self.store(write, loops, tested)?,
-                    Statement::Loop(l) => self.nest(l, loops, tested)?,
-                    Statement::Cond(cond) => {
-                        self.body(&cond.body, loops, true)?;
-                        self.body(&cond.else_body, loops, true)?;
-                    }
-                    Statement::Call(call) => self.sub(&call.target.0)?,
-                    _ => {}
-                }
-            }
-            Ok(())
-        }
-
-        fn store(&mut self, write: &Write, loops: &[Around], tested: bool) -> Result<()> {
-            if tested {
-                return outside("kept cells of a store under a test");
-            }
-            if write.values.len() != 1 {
-                return outside("kept cells of a store of several values");
-            }
-            if !self.written.insert(write.output) {
-                return outside("kept cells of a buffer that several statements store");
-            }
-            // One loop a coordinate, one trip apart from cell to cell: the box of the loops is the box of the cells.
-            // Or a coordinate in the digits of several loops, each a whole block of the one before: its cells are
-            // one range too, and the store keeps the two at each end of it ([`Digits`]).
-            let looped = |name: Name| loops.iter().any(|(held, _)| *held == name);
-            let trips = |name: Name| {
-                let around = loops.iter().find(|(held, _)| *held == name);
-                around.and_then(|(_, trips)| *trips)
-            };
-            let mut taken: HashSet<Name> = HashSet::new();
-            let mut digits: Vec<Digits> = Vec::new();
-            for at in write.index.iter() {
-                let Some((_, held)) = crate::expr::affine_form(at, &looped) else {
-                    return outside(
-                        "kept cells of a store at an index that is no sum of its loops",
-                    );
-                };
-                let mut own: Vec<(Name, i64)> =
-                    held.into_iter().filter(|(_, by)| *by != 0).collect();
-                if !own.iter().all(|(name, _)| taken.insert(*name)) {
-                    return outside(NOT_ONE);
-                }
-                match own[..] {
-                    [] => {}
-                    [(_, by)] if by.abs() == 1 => {}
-                    [_] => return outside(NOT_ONE),
-                    _ => {
-                        own.sort_by_key(|(_, by)| *by);
-                        let mut block = 1;
-                        for (name, by) in &own {
-                            let Some(count) = trips(*name).filter(|_| *by == block) else {
-                                return outside(NOT_ONE);
-                            };
-                            block *= count;
-                        }
-                        digits.push((own, block));
-                    }
-                }
-            }
-            if taken.len() != loops.len() {
-                return outside(NOT_ONE);
-            }
-            if !digits.is_empty() {
-                self.kept
-                    .digits
-                    .insert(write as *const Write as usize, digits);
-            }
-            Ok(())
-        }
-
-        fn nest(&mut self, l: &Loop, loops: &mut Vec<Around>, tested: bool) -> Result<()> {
-            let axis = l.axis.name;
-            // A loop that may take more trips than it runs whole is cut at the tests of its trip, or refused. A
-            // loop around it that runs every trip is one number at a time, and no second loop of a test.
-            let trips = l.axis.extent.as_static();
-            let short = l.range.is_none() && trips.is_some_and(|trips| trips <= WHOLE);
-            if !short {
-                let sampled = self.around.iter().filter(|(_, short)| !short);
-                let mut others: HashSet<Name> = sampled.map(|(name, _)| *name).collect();
-                others.extend(l.body.axis_names().iter().copied());
-                let tests = tests_of_its_trip(&l.body, axis, &others)?;
-                self.kept.cuts.insert(l as *const Loop as usize, tests);
-            }
-            self.around.push((axis, short));
-            let told = self.inside(l, loops, tested);
-            self.around.pop();
-            told
-        }
-
-        fn inside(&mut self, l: &Loop, loops: &mut Vec<Around>, tested: bool) -> Result<()> {
-            let axis = l.axis.name;
-            let folded = |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Accum(a) if a.axes.is_empty() || a.axes.contains(&axis));
-            if l.body.writes().is_empty() {
-                if crate::normalize::reads_a_fold_of(&l.body, axis) {
-                    return outside(
-                        "kept trips of a fold that another statement of its loop reads",
-                    );
-                }
-                return self.body(&l.body, loops, tested);
-            }
-            let ends = match &l.range {
-                Some((first, last)) => vec![first.clone(), last.clone()],
-                None => vec![l.axis.extent.expression.clone()],
-            };
-            let follows = |name: &Name| loops.iter().any(|(held, _)| held == name);
-            if (ends.iter()).any(|end| end.free_vars().iter().any(follows)) {
-                return outside("kept cells of a store in a range that follows an outer loop");
-            }
-            if l.body.iter_stmts().iter().any(folded) {
-                return outside("kept cells of a loop that stores and folds");
-            }
-            let count = match l.range {
-                None => l.axis.extent.as_static(),
-                Some(_) => None,
-            };
-            loops.push((axis, count));
-            let told = self.body(&l.body, loops, tested);
-            loops.pop();
-            told
-        }
-
-        fn sub(&mut self, sub: &Arc<Subroutine>) -> Result<()> {
-            if !self.subs.insert(object(sub)) {
-                return Ok(());
-            }
-            let around = std::mem::take(&mut self.around);
-            let told = self.body(&sub.body, &mut Vec::new(), false);
-            self.around = around;
-            told?;
-            match &sub.seed {
-                Some(Seed::Value(seed)) => self.sub(seed),
-                _ => Ok(()),
-            }
-        }
-    }
-    let mut told = Told {
-        stores,
-        written: HashSet::new(),
-        subs: HashSet::new(),
-        kept: Kept::default(),
-        around: Vec::new(),
-    };
-    told.body(body, &mut Vec::new(), false)?;
-    Ok(told.kept)
-}
-
-/// The buffer a load statement loads.
-fn load_buffer(stmt: &Arc<Statement>) -> Name {
-    match &**stmt {
-        Statement::Load(load) => load.input,
-        _ => unreachable!("a load"),
-    }
 }
 
 /// The folds over the loop `l`: one update of each accumulator its trips carry.
@@ -883,11 +395,6 @@ pub(super) fn folds_over(l: &Loop) -> Vec<Accum> {
     out
 }
 
-/// A coordinate of a store that several loops give in digits: each loop with the cells one trip of it is apart,
-/// and the count of cells along the coordinate. The loops take their kept trips, which reach more cells than the
-/// two at each end of the coordinate, so the store keeps those alone.
-type Digits = (Vec<(Name, i64)>, i64);
-
 impl<'a> Run<'a> {
     pub fn of(
         kernel: super::Kernel<'a>,
@@ -896,7 +403,6 @@ impl<'a> Run<'a> {
         no_side: bool,
     ) -> Result<Run<'a>> {
         let (body, limit) = (kernel.body, kernel.limit);
-        let kept = kernel.cells == super::Cells::Kept;
         let stores = body
             .writes()
             .iter()
@@ -905,10 +411,6 @@ impl<'a> Run<'a> {
                 _ => None,
             })
             .collect();
-        let told = match kept {
-            true => kept_cells_told(body, &stores)?,
-            false => Kept::default(),
-        };
         let mut run = Run {
             model: Model::default(),
             seed,
@@ -921,29 +423,24 @@ impl<'a> Run<'a> {
             read_by: HashMap::new(),
             marked: HashSet::new(),
             called: HashMap::new(),
-            types: HashMap::new(),
-            waits: HashMap::new(),
+            known: kernel.known.cloned().unwrap_or_default(),
             left: limit,
             tested: std::cell::Cell::new(false),
             run,
-            kept,
             buffers: kernel.buffers,
             no_side,
             flags: HashSet::new(),
             sides: Vec::new(),
-            told,
-            sizes: (kernel.places.iter())
-                .map(|(size, place)| {
-                    let row = super::sizes::RUNS[run as usize % super::sizes::RUNS.len()];
-                    (*size, row[*place])
-                })
-                .collect(),
+            sizes: Env::default(),
             free: None,
         };
-        let types = Arc::new(value_types(body));
         if kernel.cells == super::Cells::Free {
             run.free = Some(Box::default());
-            run.body(body, &mut run.sized(), &types, None)?;
+        }
+        run.sizes = run.sized(kernel.places);
+        let types = run.known.types(body);
+        if kernel.cells == super::Cells::Free {
+            run.body(body, &mut run.sizes.clone(), &types, None)?;
             run.free_told()?;
             return Ok(run);
         }
@@ -957,7 +454,7 @@ impl<'a> Run<'a> {
         // run, what was stored after. The first pass finds those cells.
         let mut passes = 0;
         loop {
-            run.body(body, &mut run.sized(), &types, None)?;
+            run.body(body, &mut run.sizes.clone(), &types, None)?;
             run.ahead.retain(|cell| run.stored.contains_key(cell));
             let settled = (run.stored.iter()).all(|(cell, value)| {
                 run.before
@@ -987,14 +484,21 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// The names a body starts with: each named size at its number in this run. A size is a whole number of the
-    /// input, known as a trip of a loop is, so a test of it is computed and is no choice.
-    fn sized(&self) -> Env {
-        let held = |(size, number): &(Name, i64)| {
-            let typed = Typed::of(Value::whole(*number), Ty::Of(DType::I64));
-            (*size, Slot::Value(typed))
-        };
-        self.sizes.iter().map(held).collect()
+    /// The names a body starts with: each named size at its number in this run, or a free number of its own in the
+    /// first one ([`super::Kernel::runs`]). A size is a whole number of the input, known as a trip of a loop is.
+    fn sized(&mut self, places: &[(Name, usize)]) -> Env {
+        let row = (self.run as usize)
+            .checked_sub(1)
+            .map(|row| super::sizes::RUNS[row]);
+        let mut held = Env::default();
+        for (size, place) in places {
+            let typed = match row {
+                Some(row) => Typed::of(Value::whole(row[*place]), Ty::Of(DType::I64)),
+                None => self.free_size(*place),
+            };
+            held.insert(*size, Slot::Value(typed));
+        }
+        held
     }
 
     /// The value a name holds.
@@ -1528,7 +1032,7 @@ impl<'a> Run<'a> {
     /// it. A name bound more than once, or one that holds a value where the body starts, is read where it stands.
     fn order(&mut self, body: &Body, env: &Env) -> Result<Option<Vec<usize>>> {
         let stmts = body.stmts();
-        let waits = (self.waits.entry(stmts.as_ptr() as usize))
+        let waits = (self.known.waits.borrow_mut().entry(stmts.as_ptr() as usize))
             .or_insert_with(|| {
                 let mut binders: HashMap<Name, Vec<usize>> = HashMap::new();
                 for (at, stmt) in stmts.iter().enumerate() {
@@ -1769,83 +1273,11 @@ impl<'a> Run<'a> {
         };
         let scope = Scope::of(&l.body, env);
         let around = env.get(&l.axis.name).cloned();
-        let trip = |run: &mut Self, env: &mut Env, trip: i64| {
+        for trip in first..last {
             scope.closed(env);
             let at = Typed::of(Value::whole(trip), Ty::Of(DType::I32));
             env.insert(l.axis.name, Slot::Value(at));
-            run.body(&l.body, env, types, walk)
-        };
-        match self.kept && last - first > WHOLE {
-            false => {
-                for at in first..last {
-                    trip(self, env, at)?;
-                }
-            }
-            // The kept trips: of each stretch of the range that no test of the trip cuts, its first two and its
-            // last two, and every trip of a short one. What the loop folds over a long stretch is folded from
-            // nothing and marked with the count of its trips, and the marks are folded into the total: a stretch
-            // that went on from the total before it would make a loop and the same loop turned two kernels.
-            true => {
-                let folds = folds_over(l);
-                for (from, upto) in self.stretches(l, first, last, env)? {
-                    if upto - from <= WHOLE {
-                        for at in from..upto {
-                            trip(self, env, at)?;
-                        }
-                        continue;
-                    }
-                    // Each kept trip is folded alone and told with its place in the stretch, counted from the
-                    // first trip and from the last: the trips of a sum have no order, and without its place one
-                    // trip of a kernel stands in for another trip of another kernel. Both counts together are the
-                    // same for a loop and for that loop turned.
-                    let trips = upto - from;
-                    let totals: Vec<Option<Slot>> = (folds.iter())
-                        .map(|accum| env.get(&accum.name).cloned())
-                        .collect();
-                    let mut told: Vec<(Value, Value, Option<Typed>)> =
-                        vec![(Value::whole(0), Value::whole(0), None); folds.len()];
-                    for at in [from, from + 1, upto - 2, upto - 1] {
-                        for accum in &folds {
-                            env.insert(accum.name, self.nothing_folded(accum, types)?);
-                        }
-                        trip(self, env, at)?;
-                        for (accum, (ahead, behind, last)) in folds.iter().zip(told.iter_mut()) {
-                            let part = self.read(env, &accum.name)?;
-                            let placed = |run: &Self, place: i64| {
-                                let of = [part.value, Value::whole(place)];
-                                run.model.applied(Code::of("kept trip"), &of)
-                            };
-                            *ahead = ahead.plus(&placed(self, at - from));
-                            *behind = behind.plus(&placed(self, upto - 1 - at));
-                            let reads = last
-                                .map_or(part.reads, |last| self.reads.join(last.reads, part.reads));
-                            *last = Some(Typed { reads, ..part });
-                        }
-                    }
-                    for ((accum, total), (ahead, behind, last)) in
-                        folds.iter().zip(totals).zip(told)
-                    {
-                        let last = last.expect("a stretch has kept trips");
-                        let counted = |run: &Self, side: Value| {
-                            run.model
-                                .applied(Code::of("kept trips"), &[side, Value::whole(trips)])
-                        };
-                        let marked = Typed {
-                            reads: last.reads,
-                            ..Typed::of(counted(self, ahead).plus(&counted(self, behind)), last.ty)
-                        };
-                        match total {
-                            Some(total) => {
-                                env.insert(accum.name, total);
-                                self.folded(accum, marked, env, types)?;
-                            }
-                            None => {
-                                env.insert(accum.name, Slot::Value(marked));
-                            }
-                        }
-                    }
-                }
-            }
+            self.body(&l.body, env, types, walk)?;
         }
         scope.closed(env);
         match around {
@@ -1869,73 +1301,6 @@ impl<'a> Run<'a> {
             Some(Operation::Minimum) => Slot::Minimum(started(-start), ty, 0),
             _ => Slot::Value(Typed::of(Value::literal(start), ty)),
         })
-    }
-
-    /// The stretches of the range `first..last` of the loop `l`: the longest runs of trips on which every test of
-    /// the trip answers one way. Each test is of a whole-number sum of the trip, so its answer changes one way
-    /// along the range: two trips with one answer have it at every trip between them, and the cuts are found by
-    /// halving.
-    fn stretches(
-        &mut self,
-        l: &Loop,
-        first: i64,
-        last: i64,
-        env: &mut Env,
-    ) -> Result<Vec<(i64, i64)>> {
-        let tests = self.told.cuts.get(&(l as *const Loop as usize)).cloned();
-        let tests = tests.unwrap_or_default();
-        if tests.is_empty() {
-            return Ok(vec![(first, last)]);
-        }
-        let around = env.get(&l.axis.name).cloned();
-        let answers = |run: &mut Self, env: &mut Env, at: i64| -> Result<Vec<i64>> {
-            let trip = Typed::of(Value::whole(at), Ty::Of(DType::I32));
-            env.insert(l.axis.name, Slot::Value(trip));
-            let mut out = Vec::with_capacity(tests.len());
-            for test in &tests {
-                let Some(answer) = run.eval(test, env, None)?.value.as_whole() else {
-                    return outside(
-                        "kept trips of a loop with a test of its trip against a loaded value",
-                    );
-                };
-                out.push(answer);
-            }
-            Ok(out)
-        };
-        // The first trip of each stretch behind the first.
-        let mut cuts: Vec<i64> = Vec::new();
-        let mut open = vec![(
-            first,
-            answers(self, env, first)?,
-            last - 1,
-            answers(self, env, last - 1)?,
-        )];
-        while let Some((low, at_low, high, at_high)) = open.pop() {
-            if at_low == at_high {
-                continue;
-            }
-            if high == low + 1 {
-                cuts.push(high);
-                if cuts.len() >= STRETCHES {
-                    return outside(format!(
-                        "kept trips of a loop its tests cut into more than {STRETCHES} stretches"
-                    ));
-                }
-                continue;
-            }
-            let middle = low + (high - low) / 2;
-            let at_middle = answers(self, env, middle)?;
-            open.push((low, at_low, middle, at_middle.clone()));
-            open.push((middle, at_middle, high, at_high));
-        }
-        match around {
-            Some(slot) => env.insert(l.axis.name, slot),
-            None => env.remove(&l.axis.name),
-        };
-        cuts.sort();
-        let starts = std::iter::once(first).chain(cuts.iter().copied());
-        let ends = cuts.iter().copied().chain(std::iter::once(last));
-        Ok(starts.zip(ends).collect())
     }
 
     /// What the cell `place` of the buffer under `seed` holds when the kernel starts. A whole number is computed
@@ -2033,24 +1398,6 @@ impl<'a> Run<'a> {
     fn store(&mut self, write: &Write, env: &Env) -> Result<()> {
         if write.atomic {
             return outside("a store that adds to its cell");
-        }
-        // A coordinate in digits keeps the two cells at each end of it.
-        if let Some(digits) = self
-            .told
-            .digits
-            .get(&(write as *const Write as usize))
-            .cloned()
-        {
-            for (loops, cells) in &digits {
-                let mut at = 0;
-                for (name, by) in loops {
-                    let trip = self.read(env, name)?.value.as_whole();
-                    at += by * trip.expect("a loop is at a whole number");
-                }
-                if at >= ENDS && at < cells - ENDS {
-                    return Ok(());
-                }
-            }
         }
         let place = self.places(&write.index, env, "a store at a loaded index")?;
         for (nth, name) in write.values.iter().enumerate() {
@@ -2213,7 +1560,7 @@ impl<'a> Run<'a> {
                 Seed::Value(seed) => self.call(seed, &place[1..], None),
                 Seed::Number(literal) => self.eval(
                     &Expression::literal(literal.value, literal.dtype),
-                    &Env::new(),
+                    &Env::default(),
                     None,
                 ),
             };
@@ -2223,10 +1570,8 @@ impl<'a> Run<'a> {
         if let Some(value) = self.called.get(&key) {
             return Ok(*value);
         }
-        let types = (self.types.entry(object(sub)))
-            .or_insert_with(|| Arc::new(value_types(&sub.body)))
-            .clone();
-        let mut env = self.sized();
+        let types = self.known.types(&sub.body);
+        let mut env = self.sizes.clone();
         for (param, at) in sub.params().into_iter().zip(place) {
             let at = Typed::of(Value::whole(*at), Ty::Of(DType::I32));
             env.insert(param, Slot::Value(at));

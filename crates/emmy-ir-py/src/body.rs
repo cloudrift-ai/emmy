@@ -1157,9 +1157,8 @@ pub fn state_step<'py>(
 }
 
 /// The fingerprint of a kernel (`emmy_ir::fingerprint`) as 32 hex digits: with `named`, its buffers told by their
-/// names, else its key, which follows no name. With no `cells` it is taken over every cell, and over the kept ones
-/// where that run is past its limit; `"every"` or `"kept"` asks for the one alone. `buffers` maps a buffer to the
-/// dtype it is declared at: a cell is loaded at that type and a store rounds to it. A kernel the run does not
+/// names, else its key, which follows no name. With no `cells` it is taken as a key is, with every trip free;
+/// `"every"` asks for the run over every cell. `buffers` maps a buffer to the dtype it is declared at: a cell is loaded at that type and a store rounds to it. A kernel the run does not
 /// cover raises `NotTold`, which names what it met.
 #[pyfunction]
 #[pyo3(signature = (body, limit, named, cells=None, buffers=HashMap::new()))]
@@ -1170,7 +1169,7 @@ pub fn fingerprint(
     cells: Option<&str>,
     buffers: HashMap<String, String>,
 ) -> PyResult<String> {
-    use emmy_ir::fingerprint::{Cells, Kernel, by_name, fingerprint_of, key_of, or_kept};
+    use emmy_ir::fingerprint::{Cells, Kernel, by_name, fingerprint_of, key_of};
     let body = PyBody::from_iterable(body)?;
     let buffers: emmy_ir::Result<HashMap<Name, emmy_ir::dtype::DType>> = buffers
         .iter()
@@ -1181,17 +1180,16 @@ pub fn fingerprint(
         true => fingerprint_of(kernel, &by_name),
         false => key_of(kernel),
     };
-    let over = |cells| Kernel::of(&body, &buffers, limit, cells);
-    let found = match cells {
-        None => or_kept(&body, &buffers, limit, &told),
-        Some("every") => told(over(Cells::Every)),
-        Some("kept") => told(over(Cells::Kept)),
+    let cells = match cells {
+        None => Cells::Free,
+        Some("every") => Cells::Every,
         Some(other) => {
             return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                "cells is \"every\" or \"kept\", not {other:?}"
+                "cells is \"every\" or None, not {other:?}"
             )));
         }
     };
+    let found = told(Kernel::of(&body, &buffers, limit, cells));
     Ok(found.py()?.text())
 }
 
@@ -1246,8 +1244,8 @@ pub fn walk_shape(body: &Bound<'_, PyAny>, buffers: HashMap<String, String>) -> 
     Ok(format!("{shape:016x}"))
 }
 
-/// The fingerprints of several kernels taken over the same cells (`emmy_ir::fingerprint::alike`): every cell where
-/// every run ends, else the kept cells. What a comparison of two kernels reads. With `named`, the buffers are told
+/// The fingerprints of several kernels, as a key is taken (`emmy_ir::fingerprint::alike`): what a comparison of two
+/// kernels reads. With `named`, the buffers are told
 /// by their names, else each kernel by its key.
 #[pyfunction]
 pub fn fingerprints_alike(

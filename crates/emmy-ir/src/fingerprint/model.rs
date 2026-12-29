@@ -174,13 +174,13 @@ impl Value {
         self.plus(&other.negated())
     }
 
-    /// PROTOTYPE. A number no law reads, from `words`: what stands for a trip that is kept free. Its places are four
+    /// A number no law reads, from `words`: what stands for a trip that is kept free. Its places are four
     /// numbers of their own, so it is no literal.
     pub fn free(seed: u64, words: &[u64]) -> Value {
         Model::default().made(seed, words)
     }
 
-    /// PROTOTYPE. The product of two whole numbers that are read place by place, as an index is.
+    /// The product of two whole numbers that are read place by place, as an index is.
     pub fn by_place(&self, other: &Value) -> Value {
         Value {
             word: std::array::from_fn(|at| mul(self.word[at], other.word[at])),
@@ -188,7 +188,7 @@ impl Value {
         }
     }
 
-    /// PROTOTYPE. This whole number over the literal `by`, which is not nought.
+    /// This whole number over the literal `by`, which is not nought.
     pub fn part(&self, by: i64) -> Value {
         let over = inverse(Value::whole(by).word[0]);
         Value {
@@ -197,7 +197,7 @@ impl Value {
         }
     }
 
-    /// PROTOTYPE. What a sum of `count` trips is of the term `self`, which holds the trip once from each end: a
+    /// What a sum of `count` trips is of the term `self`, which holds the trip once from each end: a
     /// linear function of the term that `count` decides. Where the count is `sure`, a term that is a literal gives
     /// it as often as there are trips.
     pub fn summed(&self, count: &Value, sure: bool) -> Value {
@@ -268,9 +268,18 @@ pub(crate) struct Operands {
 }
 
 impl Operands {
-    /// PROTOTYPE. Whether one value is an operand of both.
+    /// Whether one value is an operand of both.
     pub fn meets(&self, other: &Operands) -> bool {
         self.values.iter().any(|word| other.values.contains(word))
+    }
+
+    /// The words of all it holds.
+    pub fn words(&self, out: &mut Vec<i64>) {
+        out.push(self.values.len() as i64);
+        out.extend(self.values.iter().flatten().map(|word| *word as i64));
+        if let Some(literal) = self.literal {
+            out.push(literal.number.to_bits() as i64);
+        }
     }
 }
 
@@ -364,7 +373,7 @@ impl Model {
         };
     }
 
-    /// PROTOTYPE. The operands of the maximum over `count` trips, from those of its term at a trip counted from each
+    /// The operands of the maximum over `count` trips, from those of its term at a trip counted from each
     /// end. The maximum goes to each operand by itself. A literal is itself where there is `sure` to be a trip, and
     /// so is an operand of both ends that `third`, the operands at another trip, holds too: no trip moves it.
     pub fn over_trips(

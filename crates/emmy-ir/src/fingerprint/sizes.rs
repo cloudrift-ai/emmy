@@ -32,14 +32,11 @@ pub(super) const RUNS: [[i64; PLACES]; 16] = [
     [430_081, 430_081, 430_081, 430_081, 430_081, 430_081],
 ];
 
-/// The first run whose sizes are large and prime: the run the labels of buffers and sizes are taken in.
-pub(super) const LABELS: usize = 6;
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The table is the one the proofs state, row for row, and the run of the labels is its first of large primes.
+    /// The table is the one the proofs state, row for row.
     #[test]
     fn the_table_of_sizes_is_the_one_the_proofs_state() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../proofs/sizes.json");
@@ -53,7 +50,5 @@ mod tests {
                 .collect();
             assert_eq!(sizes, row);
         }
-        let first_prime = stated.iter().position(|run| run["kind"] == "prime");
-        assert_eq!(first_prime, Some(LABELS));
     }
 }

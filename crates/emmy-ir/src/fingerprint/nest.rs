@@ -1,4 +1,6 @@
-//! PROTOTYPE for an experiment, not for a merge: a loop whose trip is read by its quotients, as the nest it stands for.
+//! A loop whose trip is read by its quotients, as the nest it stands for.
+//!
+//! The key does not call this: a caller that wants one key for the loop and for its nest gives the body in digits.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;

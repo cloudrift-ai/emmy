@@ -46,7 +46,7 @@ pub fn canonicalize_identity(
         named(&sub.body, &mut names, &mut external);
     }
     names.extend(external.iter().copied());
-    let (text, buffers) = renamed(&body_text(body)?, &names);
+    let (text, _, buffers) = renamed(&body_text(body)?, &names);
     let arguments: Vec<Name> = (buffers.iter())
         .map(|buffer| Name::new(buffer))
         .filter(|buffer| external.contains(buffer))
@@ -83,10 +83,10 @@ pub(crate) fn named(body: &Body, names: &mut HashSet<Name>, external: &mut HashS
     }
 }
 
-/// `text` with each name replaced by the order it is first met in, and without the size hints; and the buffers in
-/// the order they are first met in. A buffer is told from a value by where it stands, ahead of an index or among
+/// `text` with each name replaced by the order it is first met in, and without the size hints; and the values and
+/// the buffers in the order they are first met in. A buffer is told from a value by where it stands, ahead of an index or among
 /// the buffers a call binds, so a value under the name of a buffer is another name.
-pub(crate) fn renamed(text: &str, names: &HashSet<Name>) -> (String, Vec<String>) {
+pub(crate) fn renamed(text: &str, names: &HashSet<Name>) -> (String, Vec<String>, Vec<String>) {
     let chars: Vec<char> = text.chars().collect();
     let (mut out, mut at) = (String::with_capacity(text.len()), 0);
     let (mut values, mut buffers): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
@@ -188,7 +188,7 @@ pub(crate) fn renamed(text: &str, names: &HashSet<Name>) -> (String, Vec<String>
         callee = a_callee;
         before = String::new();
     }
-    (out, buffers)
+    (out, values, buffers)
 }
 
 #[cfg(test)]

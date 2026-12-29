@@ -6,9 +6,14 @@
 //! and its value. No form is taken: two kernels that store equal terms in equal cells have one fingerprint, since
 //! equal terms have one value. Two that differ have two, but for a collision of the hash.
 //!
-//! No compile calls this yet. What the run does not cover it refuses by name, as [`Error::NotTold`]: a load ahead of
-//! the store of its cell, a cell stored twice, a store at a loaded index, an operation that
-//! rounds, a spelled infinity, a named size, a minimum, a loop over a window, and the statements of a launched kernel.
+//! A key is taken with every trip free: a random number stands in place of the trip of a loop, so a run takes the body
+//! a few times and not once a trip, and a store is told by its cell and its value at those numbers and by the box of
+//! its cells. A run over every cell ([`Cells::Every`]) is the plain reading of the same laws, for a short kernel. No
+//! fingerprint of the one is a fingerprint of the other.
+//!
+//! No compile calls this yet. What the run does not cover it refuses by name, as [`Error::NotTold`]. With its trips
+//! free that is a load of a buffer the kernel stores, two stores that may meet in one cell, a spelled infinity, a loop
+//! that steps, and the statements of a launched kernel.
 //! A buffer is told by the seed its name is given, so two kernels over other names have two fingerprints here.
 
 mod model;
@@ -21,6 +26,7 @@ pub use nest::in_digits;
 pub use walk::{Walked, shape_of, walk};
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::body::Body;
 use crate::dtype::DType;
@@ -41,6 +47,8 @@ pub struct Kernel<'a> {
     /// The place of each named size of the body among them: the column of the table its numbers come from. Empty
     /// as a caller gives a kernel; the fingerprint and the key place the sizes themselves.
     pub places: &'a [(Name, usize)],
+    /// What the runs of one key read off the body, held from run to run.
+    known: Option<&'a Rc<run::Known>>,
 }
 
 impl<'a> Kernel<'a> {
@@ -52,16 +60,34 @@ impl<'a> Kernel<'a> {
             limit,
             cells,
             places: &[],
+            known: None,
         }
     }
 
-    /// The run the labels of buffers and sizes are taken in: the first, or with a named size the first whose
-    /// sizes are large.
-    fn labels_run(&self) -> u64 {
-        match self.places.is_empty() {
-            true => 0,
-            false => sizes::LABELS as u64,
+    /// The kernel with `known` to hold what its runs read off it, where nothing does yet.
+    fn with(self, known: &'a Rc<run::Known>) -> Kernel<'a> {
+        Kernel {
+            known: self.known.or(Some(known)),
+            ..self
         }
+    }
+
+    /// The runs that make its number. A kernel with a named size takes the runs of the table of sizes, and ahead of
+    /// them, where every trip is free, a run with its sizes free too: a test or a clamp that some size does not
+    /// settle is a symbol there, whatever the numbers of the table say of it.
+    fn runs(&self) -> std::ops::Range<u64> {
+        let rows = sizes::RUNS.len() as u64;
+        match (self.cells, self.places.is_empty()) {
+            (Cells::Free, true) => 0..1,
+            (Cells::Free, false) => 0..rows + 1,
+            (Cells::Every, true) => 0..RUNS,
+            (Cells::Every, false) => 1..rows + 1,
+        }
+    }
+
+    /// The run the labels of buffers and sizes are taken in: the first.
+    fn labels_run(&self) -> u64 {
+        self.runs().start
     }
 }
 
@@ -216,48 +242,11 @@ impl Fingerprint {
 pub enum Cells {
     /// Every cell the kernel stores, at every trip of every loop.
     Every,
-    /// The kept cells: the corners of the cells a buffer is stored at and the cells one apart from a corner, and
-    /// of a fold the first two and the last two trips. Told for a box that one statement stores; every other shape
-    /// is refused by name. A fingerprint of the kept cells is no fingerprint of every cell: the two never meet.
-    Kept,
     /// One random number in place of each trip, the body once for each stretch and each end of a loop.
     Free,
 }
 
-/// The most statements a run over every cell takes for a key: a longer kernel is run over its kept cells, where the
-/// limit of statements is the caller's. A run over every cell costs its statements again for each run of sizes and
-/// of labels, and nearly all the time of a key went into such runs.
-pub const SHORT: u64 = 10_000;
-
-/// The fewest statements a run over every cell of `body` takes: for each loop that walks its whole extent, its
-/// trips times its statements. What a call runs, what a loop with a range walks and what a test picks count for
-/// one statement, so a run takes at least this many.
-fn at_least(body: &Body) -> u64 {
-    use crate::statement::Statement;
-    let of = |stmt: &std::sync::Arc<Statement>| match &**stmt {
-        Statement::Loop(l) if l.range.is_none() => {
-            let trips = l.axis.extent.as_static().unwrap_or(0).max(0) as u64;
-            trips.saturating_mul(at_least(&l.body)).saturating_add(1)
-        }
-        _ => 1,
-    };
-    body.stmts().iter().map(of).fold(0, u64::saturating_add)
-}
-
-/// What `told` gives for the kernel of `body` over every cell where it is [`SHORT`], and over the kept cells where
-/// it is not.
-pub fn or_kept(
-    body: &Body,
-    buffers: &Buffers,
-    limit: u64,
-    told: &dyn Fn(Kernel) -> Result<Fingerprint>,
-) -> Result<Fingerprint> {
-    told(Kernel::of(body, buffers, limit, Cells::Free))
-}
-
-/// What `told` gives for each of `bodies`, all over the same cells: every cell where every run ends, else the kept
-/// cells. Two kernels are compared over the same cells: one whose run of every cell ends and one whose run does
-/// not would else differ, though they are one kernel.
+/// What `told` gives for each of `bodies`, as a key is taken: with every trip free.
 pub fn alike(
     bodies: &[&Body],
     buffers: &Buffers,
@@ -284,6 +273,7 @@ pub fn of_run(kernel: Kernel, seed: &dyn Fn(Name) -> u64, number: u64) -> Result
     if kernel.cells == Cells::Free {
         let run = run::Run::of(kernel, seed, number, true)?;
         let items = run.free.map(|free| free.out).unwrap_or_default();
+        // It starts from a number of its own, so it is no sum over every cell.
         let start = u128::from(model::mix(604, &[3])) << 64 | u128::from(model::mix(604, &[2]));
         let key = items.iter().fold(start, |sum, item: &run::Item| {
             let words = item.words(seed(item.output));
@@ -297,11 +287,6 @@ pub fn of_run(kernel: Kernel, seed: &dyn Fn(Name) -> u64, number: u64) -> Result
         });
     }
     let run = run::Run::of(kernel, seed, number, false)?;
-    // A sum over the kept cells starts from a number of its own, so it is no sum over every cell.
-    let start = match kernel.cells {
-        Cells::Every => 0u128,
-        _ => u128::from(model::mix(604, &[1])) << 64 | u128::from(model::mix(604, &[0])),
-    };
     let (cells, tested) = (run.stored.len(), run.tested.get());
     // A run that met a test on a loaded value answered it one way, so what it stored says nothing of the other
     // side. A second run takes no side, and each cell goes into the sum with what it holds in both. A run that
@@ -311,7 +296,7 @@ pub fn of_run(kernel: Kernel, seed: &dyn Fn(Name) -> u64, number: u64) -> Result
         false => None,
     };
     let second = second.as_ref().map_or(&run.stored, |second| &second.stored);
-    let key = second.iter().fold(start, |sum, ((buffer, place), value)| {
+    let key = second.iter().fold(0u128, |sum, ((buffer, place), value)| {
         let first = run.stored.get(&(*buffer, place.clone()));
         let words: Vec<u64> = std::iter::once(seed(*buffer))
             .chain(place.iter().map(|at| *at as u64))
@@ -326,16 +311,14 @@ pub fn of_run(kernel: Kernel, seed: &dyn Fn(Name) -> u64, number: u64) -> Result
 
 /// The fingerprint of `body` as the list of all its runs, in one number: what a test that groups many kernels
 /// compares, since all of them then have the same list.
-///
-/// It is taken over every cell, and over the kept cells where that run is past its limit.
 pub fn fingerprint(body: &Body, seed: &dyn Fn(Name) -> u64, limit: u64) -> Result<Fingerprint> {
-    or_kept(body, &Buffers::new(), limit, &|kernel| {
-        fingerprint_of(kernel, seed)
-    })
+    fingerprint_of(Kernel::of(body, &Buffers::new(), limit, Cells::Free), seed)
 }
 
 /// The fingerprint of `kernel` over the cells it asks for.
 pub fn fingerprint_of(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fingerprint> {
+    let known = Rc::default();
+    let kernel = kernel.with(&known);
     // Sizes a caller did not place stand in the order of their names, as buffers under `seed` go by theirs.
     let named = named_sizes(kernel.body)?;
     if kernel.places.is_empty() && !named.is_empty() {
@@ -349,12 +332,8 @@ pub fn fingerprint_of(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fing
         };
         return fingerprint_of(placed, seed);
     }
-    let runs = match kernel.places.is_empty() {
-        true => RUNS,
-        false => sizes::RUNS.len() as u64,
-    };
     let (mut key, mut cells, mut tested) = (0u128, 0, false);
-    for number in 0..runs {
+    for number in kernel.runs() {
         let run = of_run(kernel, seed, number)?;
         let words = [
             key as u64,
@@ -374,11 +353,11 @@ pub fn fingerprint_of(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fing
     Ok(Fingerprint { key, cells, tested })
 }
 
-/// How many runs make a fingerprint of a kernel with no named size. A run answers each test on loaded values one
-/// way, so several are taken; no number of them tells every two kernels apart, and the exact comparison of two
-/// bodies is what decides. A kernel with a named size takes the runs of the table of sizes. The number is the same
-/// for every kernel: a choice of one value on both sides is that value, so a kernel with a test on loaded values
-/// and one with none can be one kernel, and they have one key only if they take the same runs.
+/// How many runs over every cell make a fingerprint of a kernel with no named size. Such a run answers each test on
+/// loaded values one way, so several are taken; no number of them tells every two kernels apart. The number is the
+/// same for every kernel: a choice of one value on both sides is that value, so a kernel with a test on loaded
+/// values and one with none can be one kernel, and they have one fingerprint only if they take the same runs. A run
+/// with every trip free takes no side, so one is enough.
 const RUNS: u64 = 3;
 
 /// The fingerprint of `body` that does not follow the names of its buffers: its key.
@@ -387,14 +366,14 @@ const RUNS: u64 = 3;
 /// marked and the others under theirs, taken again until no more buffers are told apart. Where buffers still tie,
 /// each of the least tied label in turn gets a label of its own, and the key is the least fingerprint of them: a
 /// renaming that keeps the kernel gives one fingerprint in every such numbering, so a tie needs no care.
-///
-/// It is taken over every cell, and over the kept cells where that run is past its limit.
 pub fn key(body: &Body, limit: u64) -> Result<Fingerprint> {
-    or_kept(body, &Buffers::new(), limit, &key_of)
+    key_of(Kernel::of(body, &Buffers::new(), limit, Cells::Free))
 }
 
 /// The key of `kernel` over the cells it asks for.
 pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
+    let known = Rc::default();
+    let kernel = kernel.with(&known);
     let named = named_sizes(kernel.body)?;
     if kernel.places.is_empty() && !named.is_empty() {
         return key_of_sized(kernel, &named);
@@ -405,9 +384,9 @@ pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
     let seen = buffers_of(kernel.body);
     // A buffer that no stored cell depends on is no buffer of the kernel: marking it moves nothing. Under one
     // label for all, `(A - B) * (C - D)` is nought whichever buffer is marked, and all four would look like such
-    // buffers. So a buffer that does not move under one label is asked again with the buffers told apart: the
-    // ones that moved by what marking them gave, which follows no order, and the others by their place among
-    // themselves. It is asked of every run then: a buffer that only another run reads is no dead one.
+    // buffers. So a buffer that does not move under one label is asked again with every buffer under a label of its
+    // own, by its place in the body: all that is kept of that is whether it moved, which follows no order. It is
+    // asked of every run then: a buffer that only another run reads is no dead one.
     // The label a buffer starts under: the type it is declared at and whether the kernel stores it, so two
     // buffers of two types are apart before any run. A buffer with no type declared starts under the one label.
     let stored: Vec<Name> = (kernel.body.writes().iter())
@@ -425,7 +404,7 @@ pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
         None => 0,
     };
     let plain = first(&|other| model::mix(700, &[start(other), 0]))?;
-    let mut moved: Vec<(Name, u64)> = Vec::new();
+    let mut labels: Vec<(Name, u64)> = Vec::new();
     let mut marks: Vec<Option<Fingerprint>> = Vec::new();
     let mut still: Vec<Name> = Vec::new();
     for buffer in &seen {
@@ -436,30 +415,23 @@ pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
             .count()
             == 1
         {
-            moved.push((*buffer, start(*buffer)));
+            labels.push((*buffer, start(*buffer)));
             marks.push(None);
             continue;
         }
         let marked = first(&|other| model::mix(700, &[start(other), u64::from(other == *buffer)]))?;
         match marked != plain {
             true => {
-                let told = model::mix(701, &[0, marked.key as u64, (marked.key >> 64) as u64]);
-                moved.push((*buffer, told));
+                labels.push((*buffer, start(*buffer)));
                 marks.push(Some(marked));
             }
             false => still.push(*buffer),
         }
     }
-    let mut labels: Vec<(Name, u64)> = (moved.iter())
-        .map(|(buffer, _)| (*buffer, start(*buffer)))
-        .collect();
     if !still.is_empty() {
-        let apart = |buffer: Name| match moved.iter().find(|(held, _)| *held == buffer) {
-            Some((_, told)) => *told,
-            None => {
-                let place = still.iter().position(|held| *held == buffer);
-                model::mix(702, &[place.map_or(0, |at| at as u64 + 1)])
-            }
+        let apart = |buffer: Name| {
+            let place = seen.iter().position(|held| *held == buffer);
+            model::mix(702, &[place.map_or(0, |at| at as u64 + 1)])
         };
         let plain = fingerprint_of(kernel, &|other| model::mix(700, &[apart(other), 0]))?;
         for buffer in &still {
@@ -651,6 +623,13 @@ mod tests {
     use super::*;
     use crate::text::parse_body;
 
+    /// The fingerprint of `text` over every cell, its buffers told by their names.
+    fn every(text: &str) -> String {
+        let body = parse_body(text).unwrap();
+        let found = fingerprint_of(asked(&body, 1_000_000, Cells::Every), &by_name);
+        found.unwrap().text()
+    }
+
     fn of(text: &str) -> Result<String> {
         fingerprint(&parse_body(text)?, &by_name, 1_000_000).map(|found| found.text())
     }
@@ -668,230 +647,228 @@ mod tests {
         Kernel::of(body, &NONE, limit, cells)
     }
 
-    fn kept(text: &str) -> Result<Fingerprint> {
-        fingerprint_of(asked(&parse_body(text)?, 1_000_000, Cells::Kept), &by_name)
+    /// The key of `text`.
+    fn told(text: &str) -> u128 {
+        let found = key(&parse_body(text).unwrap(), 1_000_000);
+        found.unwrap_or_else(|why| panic!("{why}:\n{text}")).key
     }
 
-    fn kept_refused(text: &str) -> String {
-        match kept(text) {
+    /// Why `text` has no key.
+    fn untold(text: &str) -> String {
+        match key(&parse_body(text).unwrap(), 1_000_000) {
             Err(Error::NotTold(why)) => why,
             other => panic!("not refused: {other:?}"),
         }
     }
 
-    /// The kept cells of a box are the first two and the last two along each coordinate: sixteen of a box of
-    /// eight by six, whatever order its loops stand in, and a kernel that differs at a corner alone is another.
+    /// The loops of a box may stand in any order and be turned, and one coordinate may be one loop or the loops of
+    /// its digits. What is read at a cell is part of the kernel.
     #[test]
-    fn the_kept_cells_of_a_box_are_its_ends_along_each_coordinate() {
+    fn a_box_of_cells_is_one_however_its_loops_give_it() {
         let rows = "for i in 0..16:\n  for j in 0..12:\n    x = load X[i, j]\n    O[i, j] = x\n";
         let columns = "for j in 0..12:\n  for i in 0..16:\n    x = load X[i, j]\n    O[i, j] = x\n";
         let turned =
             "for i in 0..16:\n  for j in 0..12:\n    x = load X[15 - i, j]\n    O[15 - i, j] = x\n";
-        let found = kept(rows).unwrap();
-        assert_eq!(found.cells, 16);
-        assert_eq!(found, kept(columns).unwrap());
-        assert_eq!(found, kept(turned).unwrap());
+        let digits = "for i in 0..16:\n  for q in 0..3:\n    for r in 0..4:\n      x = load X[i, 4 * q + r]\n      O[i, 4 * q + r] = x\n";
+        for spelling in [columns, turned, digits] {
+            assert_eq!(told(rows), told(spelling), "{spelling}");
+        }
         let other =
             "for i in 0..16:\n  for j in 0..12:\n    x = load X[i, 11 - j]\n    O[i, j] = x\n";
-        assert_ne!(found.key, kept(other).unwrap().key);
-        // No fingerprint of the kept cells is one of every cell.
-        assert_ne!(found.text(), of(rows).unwrap());
-        // A loop of eight trips or fewer is kept whole: two at each end tell too little of a short range.
-        let small = "for i in 0..8:\n  for j in 0..3:\n    x = load X[i, j]\n    O[i, j] = x\n";
-        assert_eq!(kept(small).unwrap().cells, 24);
-    }
-
-    /// A coordinate that two loops give in digits keeps the two cells at each end of it, as the same coordinate
-    /// under one loop does.
-    #[test]
-    fn a_coordinate_in_digits_keeps_the_cells_at_its_ends() {
-        let digits = "for i in 0..16:\n  for q in 0..8:\n    for r in 0..4:\n      x = load X[i, 4 * q + r]\n      O[i, 4 * q + r] = x\n";
-        let whole = "for i in 0..16:\n  for j in 0..32:\n    x = load X[i, j]\n    O[i, j] = x\n";
-        let found = kept(digits).unwrap();
-        assert_eq!(found.cells, 16);
-        assert_eq!(found, kept(whole).unwrap());
+        assert_ne!(told(rows), told(other));
+        // A run over every cell is another number.
+        assert_ne!(of(rows).unwrap(), every(rows));
         // A digit that is no whole block of the one before leaves cells out, and is refused.
         let gaps = digits.replace("4 * q + r", "5 * q + r");
-        assert!(kept_refused(&gaps).ends_with("not one loop a coordinate"));
+        assert!(untold(&gaps).ends_with("loops that are no digits"));
+        // Two halves of a range that store one buffer are told, and so is a store with gaps, each as itself.
+        let halves = "for i in 0..40:\n  x = load X[i]\n  O[i] = x\nfor i in 40..80:\n  x = load X[i]\n  O[i] = x\n";
+        assert_ne!(
+            told(halves),
+            told(&halves.replace("X[i]", "Y[i]").replacen("Y[i]", "X[i]", 1))
+        );
+        let strided = "for i in 0..80:\n  x = load X[i]\n  O[2 * i] = x\n";
+        assert_ne!(told(strided), told(&strided.replace("2 * i", "i")));
+        // A box whose rows grow, and one whose rows are one longer.
+        let triangle =
+            "for i in 0..80:\n  for j in 0..i + 1:\n    x = load X[i, j]\n    O[i, j] = x\n";
+        assert_ne!(told(triangle), told(&triangle.replace("i + 1", "i + 2")));
     }
 
-    /// A fold takes the first two and the last two trips of its range, and is no sum of four terms written out.
+    /// A fold is told with the count of its trips, and is no sum of its first and last terms written out.
     #[test]
-    fn a_fold_over_its_kept_trips_is_no_sum_of_those_terms_written_out() {
+    fn a_fold_is_told_with_the_count_of_its_trips() {
         let folded = "for i in 0..4:\n  for k in 0..16:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
         let spelled = "for i in 0..4:\n  a = load X[i, 0]\n  b = load X[i, 1]\n  c = load X[i, 14]\n  d = load X[i, 15]\n  s = a + b + c + d\n  O[i] = s\n";
-        let longer = folded.replace("0..16", "0..17");
-        let found = kept(folded).unwrap();
-        assert_ne!(found.key, kept(spelled).unwrap().key);
-        assert_ne!(found.key, kept(&longer).unwrap().key);
+        assert_ne!(told(folded), told(spelled));
+        assert_ne!(told(folded), told(&folded.replace("0..16", "0..17")));
         // The order of the trips of a sum is no part of it.
-        let turned = folded.replace("X[i, k]", "X[i, 15 - k]");
-        assert_eq!(found, kept(&turned).unwrap());
+        assert_eq!(
+            told(folded),
+            told(&folded.replace("X[i, k]", "X[i, 15 - k]"))
+        );
         // The count of trips is told where the term does not read the trip.
-        let still = |range: &str| {
-            let text = folded.replace("X[i, k]", "X[i, 0]").replace("0..16", range);
-            kept(&text).unwrap().key
-        };
-        assert_ne!(still("0..16"), still("0..100"));
+        let still = folded.replace("X[i, k]", "X[i, 0]");
+        assert_ne!(told(&still), told(&still.replace("0..16", "0..100")));
     }
 
-    /// A range is cut where a test of its trip changes its answer, and each stretch keeps its own ends and its own
-    /// count: a comparison, a clamp, a quotient and a remainder of the trip are such tests. The proofs' session
-    /// ran each pair on the sample as first built, which joined it.
+    /// A test of the trip, a clamp, a quotient and a remainder are told by where their answers change, and the loop
+    /// turned and the loop written as two are the same kernel.
     #[test]
-    fn a_range_is_cut_at_the_tests_of_its_trip() {
+    fn a_range_is_told_with_the_tests_of_its_trip() {
         let folded = "for i in 0..4:\n  for k in 0..80:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
-        let key = |text: &str| kept(text).unwrap().key;
-        let with = |index: &str| key(&folded.replace("X[i, k]", index));
-        // An index that bends in the middle of the range, where no end of the whole range looks.
-        assert_ne!(with("X[i, min(k, 5)]"), with("X[i, min(k, 7)]"));
-        assert_ne!(with("X[i, k % 7]"), with("X[i, k % 11]"));
-        assert_ne!(with("X[i, k / 40]"), with("X[i, k / 41]"));
-        assert_ne!(with("X[i, k < 18 ? k : 0]"), with("X[i, k < 20 ? k : 0]"));
+        let with = |index: &str| told(&folded.replace("X[i, k]", index));
+        for (one, other) in [
+            ("X[i, min(k, 5)]", "X[i, min(k, 7)]"),
+            ("X[i, k % 7]", "X[i, k % 11]"),
+            ("X[i, k / 40]", "X[i, k / 41]"),
+            ("X[i, k < 18 ? k : 0]", "X[i, k < 20 ? k : 0]"),
+            ("X[i, k * k]", "X[i, k]"),
+            ("X[i, min(k / 4, 5)]", "X[i, min(k / 4, 6)]"),
+        ] {
+            assert_ne!(with(one), with(other), "{one} {other}");
+        }
         // A value chosen by the trip: another buffer in the middle, and a cut at another trip.
         let chosen = |test: &str| {
             let term = format!("y = load Y[i, k]\n    v = {test} ? x : y\n    s <- add(s, v)");
-            key(&folded.replace("s <- add(s, x)", &term))
+            told(&folded.replace("s <- add(s, x)", &term))
         };
-        assert_ne!(chosen("k < 18"), key(folded));
+        assert_ne!(chosen("k < 18"), told(folded));
         assert_ne!(chosen("k < 18"), chosen("k < 20"));
-        // The loop turned, and the loop written as two, are the same kernel.
-        let still =
-            "y = load Y[i, 0]\n    z = load Z[i, 0]\n    v = k < 18 ? y : z\n    s <- add(s, v)";
-        let turned = "y = load Y[i, 0]\n    z = load Z[i, 0]\n    v = 79 - k < 18 ? y : z\n    s <- add(s, v)";
-        let one = key(&folded.replace("x = load X[i, k]\n    s <- add(s, x)", still));
-        assert_eq!(
-            one,
-            key(&folded.replace("x = load X[i, k]\n    s <- add(s, x)", turned))
-        );
+        // The trip as a number in the value.
+        let number = folded.replace("s <- add(s, x)", "v = k * x\n    s <- add(s, v)");
+        assert_ne!(told(&number), told(folded));
+        let either = "for i in 0..4:\n  for k in 0..80:\n    y = load Y[i, 0]\n    z = load Z[i, 0]\n    v = k < 18 ? y : z\n    s <- add(s, v) over k\n  O[i] = s\n";
+        assert_eq!(told(either), told(&either.replace("k < 18", "79 - k < 18")));
         let two = "for i in 0..4:\n  for k in 0..18:\n    y = load Y[i, 0]\n    s <- add(s, y) over k\n  for k in 18..80 seed=false:\n    z = load Z[i, 0]\n    s <- add(s, z) over k\n  O[i] = s\n";
-        assert_eq!(one, key(two));
-        // A test of the trip against another loop that takes its kept trips is refused, and so is a range cut
-        // into more stretches than the limit.
+        assert_eq!(told(either), told(two));
+        // A test of two loops, each longer than what runs whole.
         let against = "for i in 0..80:\n  for k in 0..80:\n    x = load X[i, k]\n    y = load Y[i, k]\n    v = k < i ? x : y\n    s <- add(s, v) over k\n  O[i] = s\n";
-        assert!(kept_refused(against).ends_with("a test that reads two loops"));
-        let many = folded
-            .replace("0..80", "0..800")
-            .replace("X[i, k]", "X[i, k % 7]");
-        assert!(kept_refused(&many).ends_with("more than 64 stretches"));
+        assert_ne!(told(against), told(&against.replace("k < i", "k <= i")));
     }
 
-    /// Each kept trip is told with its place in its stretch, counted from both ends. The trips of a sum have no
-    /// order, so without its place one trip of a kernel stands in for another trip of another: the proofs'
-    /// session found these pairs with one key on this code.
+    /// Two reads of one trip are told together: another pair of cells is another kernel, through a subroutine and
+    /// through a short inner loop too. The proofs' session found these pairs with one key on a key that ran a few
+    /// trips of each loop.
     #[test]
-    fn a_kept_trip_is_told_with_its_place() {
-        let key = |text: &str| kept(text).unwrap().key;
+    fn what_one_trip_reads_is_told_together() {
         let folded = |first: &str, second: &str| {
-            let text = format!(
+            told(&format!(
                 "for a in 0..12:\n  x = load X[{first}]\n  y = load X[{second}]\n  v = x * y\n  s <- add(s, v) over a\nO[0] = s\n"
-            );
-            key(&text)
+            ))
         };
         assert_ne!(folded("a", "111 - a"), folded("10 * a", "111 - 10 * a"));
         // The loop turned is the same kernel.
         assert_eq!(folded("a", "111 - a"), folded("11 - a", "100 + a"));
-        // Through a subroutine called twice in a trip, and through a short inner loop.
         let called = |first: &str, second: &str| {
-            let text = format!(
+            told(&format!(
                 "sub f(p in 0..200) -> x:\n  x = load X[p]\nfor a in 0..12:\n  x = call f[X]({first})\n  y = call f[X]({second})\n  v = x * y\n  s <- add(s, v) over a\nO[0] = s\n"
-            );
-            key(&text)
+            ))
         };
         assert_ne!(called("10 * a", "10 * a + 1"), called("a", "a + 100"));
         let inner = |index: &str| {
-            let text = format!(
+            told(&format!(
                 "for a in 0..12:\n  for j in 0..2 seed=false:\n    x = load X[{index}]\n    s <- add(s, x) over a, j\nO[0] = s\n"
-            );
-            key(&text)
+            ))
         };
         assert_ne!(inner("10 * a + j"), inner("a + 100 * j"));
-    }
-
-    /// Two more ways one key stood for two kernels, found by the proofs' session on this code. A range that follows
-    /// a kept loop slides past the cut of its own test, so the kept trips of the outer loop all lie on one side of
-    /// two different cuts. And an index with a product of two loops is no sum of either.
-    #[test]
-    fn a_range_that_slides_past_its_own_cut_and_a_product_of_two_loops_are_refused() {
+        // A range that follows a loop, with a test of its own, and an index with a product of two loops.
         let slides = |cut: usize| {
-            format!(
+            told(&format!(
                 "for a in 0..80:\n  for b in a..a + 20:\n    x = load X[b]\n    y = load Y[b]\n    \
                  v = b < {cut} ? x : y\n    s <- add(s, v) over b\n  O[a] = s\n"
-            )
+            ))
         };
-        for cut in [40, 50] {
-            let refused = kept_refused(&slides(cut));
-            assert!(
-                refused.ends_with("a range that follows a kept loop, with a test of its own"),
-                "{refused}"
-            );
-        }
-        // A range that follows a kept loop and has no test of its own is read as before.
-        kept("for a in 0..80:\n  for b in a..a + 20:\n    x = load X[b]\n    s <- add(s, x) over b\n  O[a] = s\n")
-            .unwrap();
+        assert_ne!(slides(40), slides(50));
         let product = |index: &str| {
-            format!(
+            told(&format!(
                 "for a in 0..12:\n  for b in 0..12:\n    x = load X[{index}]\n    O[a, b] = x\n"
-            )
+            ))
         };
-        for index in ["11 * a + (111 - 2 * a) * b", "110 * a + (111 - 20 * a) * b"] {
-            let refused = kept_refused(&product(index));
-            assert!(
-                refused.ends_with("a product of two loops in an index"),
-                "{refused}"
+        assert_ne!(
+            product("11 * a + (111 - 2 * a) * b"),
+            product("110 * a + (111 - 20 * a) * b")
+        );
+    }
+
+    /// Under one label for all, a square of a difference keeps the two buffers it holds from being told, and then
+    /// hides every other buffer it is a factor of. Those are buffers of the kernel still.
+    #[test]
+    fn a_buffer_behind_a_square_of_a_difference_is_a_buffer_of_the_kernel() {
+        let product = |last: &str| {
+            told(&format!(
+                "p = load P[0]\nq = load Q[0]\nb = load B[0]\nc = load {last}[1]\nd = p - q\ne = d * d\nf = b * c\nv = e * f\nO[0] = v\n"
+            ))
+        };
+        assert_ne!(product("C"), product("B"));
+        assert_eq!(product("C"), product("K"));
+    }
+
+    /// A test that some size does not settle is a test of the kernel, however large that size is and whether the
+    /// test reads a trip or the size itself. One that every size settles is none.
+    #[test]
+    fn a_test_is_settled_only_where_every_size_settles_it() {
+        let stored = |value: &str| {
+            told(&format!(
+                "for a in 0..N:\n  x = load X[a]\n  y = load Y[a]\n  v = {value}\n  O[a] = v\n"
+            ))
+        };
+        assert_ne!(stored("a < 13000000 ? x : y"), stored("copy(x)"));
+        assert_ne!(stored("N < 13000000 ? x : y"), stored("copy(x)"));
+        for settled in ["a < N", "0 <= a", "0 < N", "a < N + 1", "a < 2 * N"] {
+            assert_eq!(
+                stored(&format!("{settled} ? x : y")),
+                stored("copy(x)"),
+                "{settled}"
             );
         }
+        assert_eq!(stored("N <= a ? x : y"), stored("copy(y)"));
+        // An inner range that follows the loop, in a sum and in a store.
+        let inner = |test: &str| {
+            told(&format!(
+                "for a in 0..N:\n  for b in a..N:\n    x = load X[b]\n    y = load Y[b]\n    v = {test} ? x : y\n    s <- add(s, v) over b\n  O[a] = s\n"
+            ))
+        };
+        let within = |test: &str| {
+            told(&format!(
+                "for a in 0..N:\n  for b in 0..a + 1:\n    x = load X[b]\n    y = load Y[b]\n    v = {test} ? x : y\n    O[a, b] = v\n"
+            ))
+        };
+        assert_eq!(inner("a <= b"), inner("b < N"));
+        assert_ne!(inner("a < b"), inner("b < N"));
+        assert_eq!(within("b <= a"), within("b < N"));
+        assert_ne!(within("b < a"), within("b < N"));
+        // A range of numbers settles what it settles.
+        let short = |value: &str| {
+            told(&format!(
+                "for a in 0..100:\n  x = load X[a]\n  y = load Y[a]\n  v = {value}\n  O[a] = v\n"
+            ))
+        };
+        assert_eq!(short("a < 100 ? x : y"), short("copy(x)"));
+        assert_ne!(short("a < 99 ? x : y"), short("copy(x)"));
     }
 
-    /// Between the cuts of its tests a loop reads its trip as a whole-number sum in an index, or is refused by
-    /// name: the trip as a number in the value or times itself, and more than three loads of one buffer that
-    /// move by different steps.
+    /// Every load of a kernel stands behind the store of its cell. A kernel that loads a buffer it stores has no
+    /// key, whichever of the two stands ahead: the run with its trips free does not say which trip stored a cell.
     #[test]
-    fn a_loop_that_does_not_read_its_trip_as_a_sum_is_refused_by_name() {
-        let folded = "for i in 0..4:\n  for k in 0..80:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
-        let refused = kept_refused(&folded.replace("X[i, k]", "X[i, k * k]"));
-        assert!(
-            refused.ends_with("its trip through what is no sum"),
-            "{refused}"
-        );
-        let refused = kept_refused(&folded.replace("X[i, k]", "X[i, min(k / 4, 5)]"));
-        assert!(refused.ends_with("a test of what a test cuts"), "{refused}");
-        let number = folded.replace("s <- add(s, x)", "v = k * x\n    s <- add(s, v)");
-        assert!(kept_refused(&number).ends_with("a number in a value or a test"));
-        // Loads of one buffer that move by one step are told at any number; more than three that move by
-        // different steps are not.
-        let alike = "y = load X[i, k + 1]\n    z = load X[i, k + 2]\n    w = load X[i, k + 3]\n    v = x * y * z * w\n    s <- add(s, v)";
-        assert!(kept(&folded.replace("s <- add(s, x)", alike)).is_ok());
-        let four = "y = load X[i, 79 - k]\n    z = load X[i, k + 1]\n    w = load X[i, k + 2]\n    v = x * y * z * w\n    s <- add(s, v)";
-        let refused = kept_refused(&folded.replace("s <- add(s, x)", four));
-        assert!(
-            refused.ends_with("more than three times, by different steps"),
-            "{refused}"
-        );
-        // Eight trips run whole, whatever they read.
-        let short = folded
-            .replace("0..80", "0..8")
-            .replace("X[i, k]", "X[i, k * k]");
-        assert!(kept(&short).is_ok());
-    }
-
-    /// What the kept cells are not told for is refused by name, and never sampled another way.
-    #[test]
-    fn a_shape_the_kept_cells_are_not_told_for_is_refused_by_name() {
-        let halves = "for i in 0..4:\n  x = load X[i]\n  O[i] = x\nfor i in 4..8:\n  x = load X[i]\n  O[i] = x\n";
-        assert!(kept_refused(halves).ends_with("a buffer that several statements store"));
-        let strided = "for i in 0..8:\n  x = load X[i]\n  O[2 * i] = x\n";
-        assert!(kept_refused(strided).ends_with("not one loop a coordinate"));
-        let slanted =
-            "for i in 0..8:\n  for j in 0..8:\n    x = load X[i, j]\n    O[i + j, j] = x\n";
-        assert!(kept_refused(slanted).ends_with("not one loop a coordinate"));
-        let triangle =
-            "for i in 0..8:\n  for j in 0..i + 1:\n    x = load X[i, j]\n    O[i, j] = x\n";
-        assert!(kept_refused(triangle).ends_with("a range that follows an outer loop"));
-        let state = "for i in 0..8:\n  x = load X[i]\n  S[i] = x\nfor i in 0..8:\n  y = load S[7 - i]\n  O[i] = y\n";
-        assert!(kept_refused(state).ends_with("load a cell the kernel stores"));
-        let running = "for i in 0..8:\n  x = load X[i]\n  s <- add(s, x) over i\n  O[i] = s\n";
-        assert!(kept_refused(running).ends_with("a loop that stores and folds"));
+    fn a_kernel_that_loads_what_it_stores_has_no_key() {
+        let why = "free trips of a kernel that loads a cell it stores";
+        // The load ahead of the store of its cell: in a nest ahead, in the same trip, and of what a later trip stores.
+        let ahead = [
+            "for j in 0..8:\n  v = load B[j]\n  O[j] = v\nfor k in 0..8:\n  w = load X[k]\n  B[7 - k] = w\n",
+            "for i in 0..8:\n  v = load B[i]\n  O[i] = v\n  x = load X[i]\n  B[i] = x\n",
+            "for i in 0..70:\n  v = load B[i + 1]\n  B[i] = v\n",
+            "e = load A[0]\nE[0] = e\nx = load X[0]\nA[0] = x\n",
+        ];
+        // An update in place, and a load behind the store: a step of a state, and a total that a later nest reads.
+        let behind = [
+            "for i in 0..4:\n  b = load B[i]\n  x = load X[i]\n  v = b + x\n  B[i] = v\n",
+            "for i in 0..4:\n  x = load X[i]\n  S[0, i] = x\nfor t in 0..3:\n  for i in 0..4:\n    s = load S[t, i]\n    w = load W[i]\n    v = s * w\n    S[t + 1, i] = v\n",
+            "for k in 0..3:\n  s = load S[k]\n  acc <- add(acc, s) over k\nT[0] = acc\nt = load T[0]\nR[0] = t\n",
+        ];
+        for text in ahead.iter().chain(&behind) {
+            assert!(untold(text).ends_with(why), "{text}");
+        }
     }
 
     /// A choice on a loaded value is told with both its arms and its test, whichever side the runs took: it is no
@@ -907,8 +884,12 @@ mod tests {
             let head = head.replace("TEST", test);
             let chosen = format!("{head}  v = where(t, x, y)\n  O[a] = v\n");
             assert_ne!(key(&chosen), key(copied), "{test}");
-            let under = format!("{head}  if t:\n    O[a] = x\n  else:\n    O[a] = y\n");
+            // A store on one side of the test. One cell stored on both sides is two stores that may meet, which is
+            // refused: the choice of the two values is the store to write.
+            let under = format!("{head}  if t:\n    O[a] = x\n");
             assert_ne!(key(&under), key(copied), "{test}");
+            let sides = format!("{under}  else:\n    O[a] = y\n");
+            assert!(untold(&sides).ends_with("two stores that may meet in one cell"));
         }
         // A choice by a loop is no choice on a loaded value: its other arm is another trip.
         let halves = "for a in 0..4:\n  x = load X[a]\n  y = load Y[a]\n  v = where(a < 2, x, y)\n  O[a] = v\n";
@@ -1057,6 +1038,11 @@ mod tests {
         let swapped = "for i in 0..M:\n  for j in 0..N:\n    x = load X[i, j]\n    O[i, j] = x\n";
         let square = "for i in 0..N:\n  for j in 0..N:\n    x = load X[i, j]\n    O[i, j] = x\n";
         assert_eq!(key(two), key(swapped));
+        // Two ranges that store one buffer side by side are told, and two that may meet are refused.
+        let halves = "for i in 0..N:\n  x = load X[i]\n  O[i] = x\nfor i in N..2 * N:\n  x = load X[i]\n  O[i] = x\n";
+        assert_ne!(key(halves), key(&halves.replacen("X[i]", "Y[i]", 1)));
+        let meeting = halves.replace("N..2 * N", "N - 1..2 * N");
+        assert!(untold(&meeting).ends_with("two stores that may meet in one cell"));
         assert_ne!(key(two), key(square));
         // The smaller of two sizes is no one of them: each is the larger in some run.
         let least = "for i in 0..min(N, M):\n  x = load X[i]\n  O[i] = x\n";
@@ -1129,48 +1115,19 @@ mod tests {
         assert!(key(&parse_body(mean).unwrap(), 1_000_000).is_ok());
     }
 
-    /// A kernel with a named size whose shape the kept cells are not told for is refused by name, and so is one
-    /// with more sizes than the table has columns.
+    /// A kernel with more sizes than the table has columns is refused by name.
     #[test]
-    fn a_named_size_is_refused_where_the_kept_cells_are() {
-        let refused = |text: &str| match key(&parse_body(text).unwrap(), 1_000_000) {
-            Err(Error::NotTold(why)) => why,
-            other => panic!("not refused: {other:?}"),
-        };
-        let halves = "for i in 0..N:\n  x = load X[i]\n  O[i] = x\nfor i in N..2 * N:\n  x = load X[i]\n  O[i] = x\n";
-        assert!(refused(halves).ends_with("a buffer that several statements store"));
+    fn a_kernel_with_more_sizes_than_the_table_has_is_refused() {
         let many = "for i in 0..A + B + C + D + E + F + G:\n  x = load X[i]\n  O[i] = x\n";
-        assert!(refused(many).ends_with("more than 6 named sizes"));
+        assert!(untold(many).ends_with("more than 6 named sizes"));
     }
 
-    /// Two kernels are compared over the same cells: where one of them is too long for every cell, both are told
-    /// by their kept cells.
-    #[test]
-    fn two_kernels_are_compared_over_the_same_cells() {
-        let long = "for i in 0..64:\n  for k in 0..64:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
-        let short = "sub row(i in 0..64) -> s:\n  for k in 0..64:\n    x = load X[i, k]\n    s <- add(s, x) over k\nfor i in 0..64:\n  for j in 0..1:\n    v = call row[X](i)\n    P[i, j] = v\n";
-        let (long, short) = (parse_body(long).unwrap(), parse_body(short).unwrap());
-        let none = Buffers::new();
-        let told = alike(&[&long, &long], &none, 1_000_000, &key_of);
-        assert_eq!(told[0], key_of(asked(&long, 1_000_000, Cells::Every)));
-        let told = alike(&[&long, &short], &none, 5_000, &key_of);
-        assert_eq!(told[0], key_of(asked(&long, 5_000, Cells::Kept)));
-        assert_eq!(told[1], key_of(asked(&short, 5_000, Cells::Kept)));
-    }
-
-    /// Two pairs of different kernels that the key of the kept cells gives one key, found by the timing session on
-    /// this branch: a sum and a product of one loop, and a load whose first index is a quotient of the outer loop or
-    /// of the inner one. Each is told apart while it is short enough for a run over every cell, and joined from
-    /// there on: from 5,000 trips, and from 80 by 80. Red until the key of the kept cells is replaced; a key that
-    /// refuses them passes.
+    /// However long a loop is, its operation and what each index reads are told: a sum and a product of one loop, and
+    /// a load whose first index is a quotient of the outer loop or of the inner one. A key that ran a few trips of a
+    /// long loop gave each pair one key.
     #[test]
     fn two_kernels_too_long_for_every_cell_do_not_share_a_key() {
-        let key = |text: &str| key(&parse_body(text).unwrap(), 2_000_000).map(|found| found.key);
-        let apart = |one: &str, other: &str| {
-            if let (Ok(one), Ok(other)) = (key(one), key(other)) {
-                assert_ne!(one, other, "two kernels have one key");
-            }
-        };
+        let apart = |one: &str, other: &str| assert_ne!(told(one), told(other), "{one}");
         for trips in [4_000, 5_000, 3_000_000] {
             let sum = format!(
                 "for a in 0..{trips}:\n  x = load X[a]\n  s <- add(s, x) over a\nO[0] = s\n"
@@ -1187,26 +1144,6 @@ mod tests {
                 &rows.replace(&format!("a / {half}"), &format!("b / {half}")),
             );
         }
-    }
-
-    /// A kernel whose run of every cell is past its limit is told by its kept cells, and one within it by every
-    /// cell as before.
-    #[test]
-    fn a_kernel_too_long_for_every_cell_is_told_by_its_kept_cells() {
-        let long = "for i in 0..512:\n  for k in 0..512:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
-        let body = parse_body(long).unwrap();
-        let told = key(&body, 10_000).unwrap();
-        assert_eq!(told, key_of(asked(&body, 10_000, Cells::Kept)).unwrap());
-        assert_eq!(told.cells, 4);
-        // And so it is whatever limit the caller gives: a run over every cell is for a short kernel alone, and the
-        // limit of the caller is the limit of the kept cells.
-        assert_eq!(told, key(&body, 100_000_000).unwrap());
-        let short = "for i in 0..4:\n  x = load X[i]\n  O[i] = x\n";
-        let body = parse_body(short).unwrap();
-        assert_eq!(
-            key(&body, 10_000).unwrap(),
-            key_of(asked(&body, 10_000, Cells::Every)).unwrap()
-        );
     }
 
     /// Under one label for all its buffers a product of two differences is nought whichever buffer is marked: it
@@ -1359,23 +1296,45 @@ mod tests {
     fn what_is_not_covered_is_refused_by_name() {
         let twice = "for i in 0..4:\n  x = load X[i]\n  O[0] = x\n";
         assert!(refused(twice).ends_with("a cell stored twice"));
-        let scattered = "for i in 0..4:\n  i32 at = load I[i]\n  x = load X[i]\n  O[at] = x\n";
-        assert!(refused(scattered).ends_with("a store at a loaded index"));
-        let long = "for i in 0..4096:\n  x = load X[i]\n  O[i] = x\n";
-        let long = parse_body(long).unwrap();
-        let every = fingerprint_of(asked(&long, 100, Cells::Every), &by_name);
-        assert!(every.is_err());
+        let meeting = "for i in 0..80:\n  x = load X[i]\n  O[i] = x\n  O[i + 1] = x\n";
+        assert!(refused(meeting).ends_with("two stores that may meet in one cell"));
+        let infinite = "x = load X[0]\nv = x * inf\nO[0] = v\n";
+        assert!(refused(infinite).ends_with("a spelled infinity"));
+        // A run takes no more statements than its limit, over every cell and with its trips free.
+        let long = parse_body("for i in 0..4096:\n  x = load X[i]\n  O[i] = x\n").unwrap();
+        for (limit, cells) in [(100, Cells::Every), (2, Cells::Free)] {
+            let found = fingerprint_of(asked(&long, limit, cells), &by_name);
+            assert!(matches!(found, Err(Error::NotTold(why)) if why.ends_with(run::TOO_LONG)));
+        }
     }
 
-    /// A load reads what the kernel stores at its cell, wherever the store stands: the order of two nests, and of
+    /// A store at a loaded place is told by the value that picks its cell.
+    #[test]
+    fn a_store_at_a_loaded_place_is_told_by_the_value_that_picks_it() {
+        let scattered = "for i in 0..80:\n  i32 at = load I[i]\n  x = load X[i]\n  O[at] = x\n";
+        assert_ne!(
+            told(scattered),
+            told(&scattered.replace("O[at]", "O[at + 1]"))
+        );
+        assert_ne!(
+            told(scattered),
+            told(&scattered.replace("I[i]", "I[79 - i]"))
+        );
+        assert_eq!(
+            told(scattered),
+            told(&scattered.replace("O[at]", "O[1 + at - 1]"))
+        );
+    }
+
+    /// Over every cell a load reads what the kernel stores at its cell, wherever the store stands: the order of two nests, and of
     /// the trips of a loop, is no part of what is stored.
     #[test]
     fn a_load_reads_what_the_kernel_stores_wherever_the_store_stands() {
         let total = "for i in 0..4:\n  for k in 0..3:\n    s = load S[i, k]\n    acc <- add(acc, s) over k\n  T[i] = acc\n";
         let reader = "for i in 0..4:\n  for k in 0..3:\n    s = load S[i, k]\n    t = load T[i]\n    r = s / t\n    R[i, k] = r\n";
         assert_eq!(
-            of(&format!("{total}{reader}")).unwrap(),
-            of(&format!("{reader}{total}")).unwrap()
+            every(&format!("{total}{reader}")),
+            every(&format!("{reader}{total}"))
         );
         // A state whose steps are written last to first is the state.
         let seed = "for i in 0..2:\n  x = load X[i]\n  S[0, i] = x\n";
@@ -1385,12 +1344,12 @@ mod tests {
             )
         };
         assert_eq!(
-            of(&format!("{seed}{}", step("t"))).unwrap(),
-            of(&format!("{}{seed}", step("2 - t"))).unwrap()
+            every(&format!("{seed}{}", step("t"))),
+            every(&format!("{}{seed}", step("2 - t")))
         );
     }
 
-    /// A cell that depends on itself is read in the order written: what came in while its store has not run.
+    /// Over every cell, a cell that depends on itself is read in the order written: what came in while its store has not run.
     #[test]
     fn a_cell_that_depends_on_itself_is_read_in_the_order_written() {
         // A cell updated in place reads what came in, whichever way its loop runs.
@@ -1398,7 +1357,7 @@ mod tests {
             let text = format!(
                 "for i in 0..4:\n  b = load B[{at}]\n  x = load X[{at}]\n  v = b + x\n  B[{at}] = v\n"
             );
-            of(&text).unwrap()
+            every(&text)
         };
         assert_eq!(in_place("i"), in_place("3 - i"));
         // Every trip reads the first cell as it came in, and the same turned round reads it as stored: two
@@ -1407,24 +1366,24 @@ mod tests {
             "for i in 0..4:\n  b = load B[0]\n  x = load X[3 - i]\n  v = b + x\n  B[3 - i] = v\n";
         let from_the_start =
             "for i in 0..4:\n  b = load B[0]\n  x = load X[i]\n  v = b + x\n  B[i] = v\n";
-        assert_ne!(of(from_the_end).unwrap(), of(from_the_start).unwrap());
+        assert_ne!(every(from_the_end), every(from_the_start));
         let once =
             "b = load B[0]\nfor i in 0..4:\n  x = load X[3 - i]\n  v = b + x\n  B[3 - i] = v\n";
-        assert_eq!(of(from_the_end).unwrap(), of(once).unwrap());
+        assert_eq!(every(from_the_end), every(once));
         // A cell that leads to a cycle is read in the order written too: the reader given ahead reads what came
         // in, and the one given behind what was stored.
         let update = "a = load A[0]\nx = load X[0]\nv = a + x\nA[0] = v\n";
         let reader = "e = load A[0]\nE[0] = e\n";
         assert_ne!(
-            of(&format!("{reader}{update}")).unwrap(),
-            of(&format!("{update}{reader}")).unwrap()
+            every(&format!("{reader}{update}")),
+            every(&format!("{update}{reader}"))
         );
         // Where nothing depends on itself, the order still says nothing.
         let total = "for k in 0..3:\n  s = load S[k]\n  acc <- add(acc, s) over k\nT[0] = acc\n";
         let read = "t = load T[0]\nR[0] = t\n";
         assert_eq!(
-            of(&format!("{read}{total}")).unwrap(),
-            of(&format!("{total}{read}")).unwrap()
+            every(&format!("{read}{total}")),
+            every(&format!("{total}{read}"))
         );
     }
 
@@ -1619,11 +1578,11 @@ mod tests {
         ));
     }
 
-    /// A state read a step back is what the step before stored.
+    /// Over every cell, a state read a step back is what the step before stored.
     #[test]
     fn a_load_behind_the_store_of_its_cell_reads_what_was_stored() {
         let state = "for i in 0..4:\n  x = load X[i]\n  S[0, i] = x\nfor t in 0..3:\n  for i in 0..4:\n    s = load S[t, i]\n    w = load W[i]\n    v = s * w\n    S[t + 1, i] = v\n";
         let other = "for i in 0..4:\n  x = load X[i]\n  S[0, i] = x\nfor t in 0..3:\n  for i in 0..4:\n    s = load S[t, i]\n    w = load W[i]\n    v = w * s\n    S[t + 1, 3 - i + 2 * i - 3] = v\n";
-        assert_eq!(of(state).unwrap(), of(other).unwrap());
+        assert_eq!(every(state), every(other));
     }
 }

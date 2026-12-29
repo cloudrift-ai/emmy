@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use emmy_ir::axis::Axis;
 use emmy_ir::expr::Expression;
-use emmy_ir::fingerprint::{self, Buffers};
+use emmy_ir::fingerprint::{self, Buffers, Cells, Kernel};
 use emmy_ir::statement::{Statement, Write};
 use emmy_ir::{Error, Name, Result};
 
@@ -120,9 +120,8 @@ impl Fold {
         let body = self.lower(Some(&HashSet::new()), &stores, axes, extents)?;
         let mut sizes = fingerprint::named_sizes(&body)?;
         sizes.sort();
-        let found = fingerprint::or_kept(&body, buffers, LIMIT, &|kernel| {
-            fingerprint::fingerprint_of(kernel, &fingerprint::by_name)
-        })?;
+        let kernel = Kernel::of(&body, buffers, LIMIT, Cells::Free);
+        let found = fingerprint::fingerprint_of(kernel, &fingerprint::by_name)?;
         Ok(Key {
             coordinates,
             sizes,
