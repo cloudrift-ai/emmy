@@ -30,7 +30,8 @@ enum Node {
     Name(Name),
     /// A literal, a builtin: told by its text.
     Leaf(String),
-    /// A state of a fold, where its observer reads it.
+    /// A value given by its place: a state of a fold where its observer reads it, a parameter of a lambda compared
+    /// alone.
     State(usize),
     Load {
         buffer: Name,
@@ -431,7 +432,9 @@ impl Same<'_> {
             f.axis().expect("a fold binds an axis"),
             g.axis().expect("a fold binds an axis"),
         );
-        if self.declared(0, axes.0)? != self.declared(1, axes.1)?
+        // In one table one name is one axis, declared or not.
+        let one_table = std::ptr::eq(self.axes[0], self.axes[1]) && axes.0 == axes.1;
+        if !one_table && self.declared(0, axes.0)? != self.declared(1, axes.1)?
             || f.range().is_some() != g.range().is_some()
             || f.observe().is_some() != g.observe().is_some()
             || f.twist().is_some() != g.twist().is_some()
@@ -611,4 +614,35 @@ pub fn same_values(
         same.sides[1].named(y.0, y.1)?,
     );
     same.same(&u, &v, &start.to_vec())
+}
+
+/// Whether two lambdas are one function of their parameters, each parameter of one the parameter of the other at
+/// its place: what a recipe's pattern is compared by.
+pub fn same_lambdas(x: &Lambda, y: &Lambda) -> Result<bool> {
+    if x.params().len() != y.params().len() {
+        return Ok(false);
+    }
+    let mut same = Same {
+        axes: [&[], &[]],
+        sides: [Reader::default(), Reader::default()],
+        memo: HashMap::new(),
+        free: [HashMap::new(), HashMap::new()],
+        held: Vec::new(),
+    };
+    let mut results = Vec::new();
+    for (side, lambda) in [x, y].into_iter().enumerate() {
+        let env = (lambda.params().iter().enumerate())
+            .map(|(place, param)| (*param, Rc::new(Node::State(place))))
+            .collect();
+        results.push(same.sides[side].body(lambda, env)?.0);
+    }
+    same.all(&results[0], &results[1], &Vec::new())
+}
+
+/// A yes of a comparison, where a refusal is a no: two values not told to be one are kept apart.
+pub fn told(found: Result<bool>) -> Result<bool> {
+    match found {
+        Err(Error::NotTold(_)) => Ok(false),
+        other => other,
+    }
 }

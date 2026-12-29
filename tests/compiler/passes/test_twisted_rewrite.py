@@ -639,10 +639,10 @@ _FLAT_ROWS = {
 
 
 @pytest.mark.parametrize("name", list(_FLAT_ROWS))
-def test_the_comparison_and_the_key_of_terms_tell_a_score_as_the_fusion_does(name: str) -> None:
-    """Wherever a fusion asks whether a value of one pass is the score of the other, the comparison of two terms with
-    names fixed and the keys of the two give the fusion's answer, and tell every time: a yes over one row, and none
-    over two rows, over a row and a column, or of another value of the pass. No compile reads either yet."""
+def test_the_keys_of_terms_tell_a_score_as_the_fusion_does(name: str) -> None:
+    """A fusion asks whether a value of one pass is the score of the other by comparing the two as terms, with every
+    name fixed: a yes over one row, and none over two rows, over a row and a column, or of another value of the pass.
+    The keys of the two give the same answer, and tell every time. No compile reads a key yet."""
     text, one_row = _FLAT_ROWS[name]
     tile = lift_loop_op(LoopOp(body=parse_body(text)))
     table = {axis.name: axis for axis in tile.axes}
@@ -655,9 +655,9 @@ def test_the_comparison_and_the_key_of_terms_tell_a_score_as_the_fusion_does(nam
             for pivot in (edge for edge in candidate.operands if edge.axis is not None):
                 asked += candidate.score_asked(pivot, table, buffers)
     assert asked, "the kernel has a pass that reads another's result"
-    for value, today, same, key, why in asked:
-        assert (same, key) == (today, today), f"`{value}`: the fusion says {today}, the comparison {same}, the keys {key} ({why})"
-    assert any(today for _, today, *_ in asked) == one_row
+    for value, fused, key, why in asked:
+        assert key == fused, f"`{value}`: the fusion says {fused}, the keys {key} ({why})"
+    assert any(fused for _, fused, *_ in asked) == one_row
 
 
 @pytest.mark.parametrize(

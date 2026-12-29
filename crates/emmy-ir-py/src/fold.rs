@@ -1354,10 +1354,8 @@ impl PyFold {
     }
 
     /// Each value of this fold's lift that a fusion onto `pivot` asks about (`Fold::score_asked`): its name, what the
-    /// fusion answers today, what the comparison with names fixed answers and what the keys answer, the last two
-    /// `None` with a reason where they do not tell.
+    /// fusion answers, and what the keys of the two answer, `None` with a reason where they do not tell.
     #[pyo3(signature = (pivot, axes, buffers = HashMap::new(), stored = Vec::new()))]
-    #[allow(clippy::type_complexity)]
     fn score_asked(
         &self,
         py: Python<'_>,
@@ -1365,7 +1363,7 @@ impl PyFold {
         axes: &Bound<'_, PyAny>,
         buffers: HashMap<String, String>,
         stored: Vec<String>,
-    ) -> PyResult<Vec<(String, bool, Option<bool>, Option<bool>, String)>> {
+    ) -> PyResult<Vec<(String, bool, Option<bool>, String)>> {
         let axes = axes_from_py(Some(&axes.call_method0("values")?))?;
         let scope = Scope {
             axes: &axes,
@@ -1378,19 +1376,8 @@ impl PyFold {
         .py()?;
         Ok((asked.into_iter())
             .map(|asked| {
-                let why =
-                    [&asked.same, &asked.key].map(|told| told.clone().err().unwrap_or_default());
-                let why = why
-                    .into_iter()
-                    .filter(|why| !why.is_empty())
-                    .collect::<Vec<_>>();
-                (
-                    asked.name.to_string(),
-                    asked.today,
-                    asked.same.ok(),
-                    asked.key.ok(),
-                    why.join("; "),
-                )
+                let why = asked.key.clone().err().unwrap_or_default();
+                (asked.name.to_string(), asked.fused, asked.key.ok(), why)
             })
             .collect())
     }
