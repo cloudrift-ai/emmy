@@ -37,13 +37,15 @@ that a program answers whether a set of trips is empty: see "The decision proced
 | May it be taken with smaller numbers? | No replacement of numbers serves every kernel: `no_shrink`. With a fixed number of operands a bound exists: `enough_trips`, `enough_sizes`. In general none can be computed: `no_bound` | For `enough_sizes`, the numbers of both are lines from some size on |
 | Do the names of the buffers move it? | No: `names_free`, `fingerprint_renamed` | Seeds by the labels |
 | May first labels come from what is declared, and only tied buffers be marked? May one pass give several runs? | Yes: `short_search`, `round_follows`, `side_by_side` | What is declared moves with its buffer, dead buffers are out, and all runs of a pass take the trips, cells and branches of one |
-| **What is kept:** `Core/TestSets`, `Core/Corners`, `Core/HashCorners`, `Core/HashCornersExamples`, `Core/HashNests`, `Core/HashNestsExamples`, `Core/Stretches`, `Core/Halving`, `Core/KeptTrips`, `Core/SampledLoops`, `Core/SampledLoopsExamples`, `Core/OneForm` | | |
+| **What is kept:** `Core/TestSets`, `Core/Corners`, `Core/HashCorners`, `Core/HashCornersExamples`, `Core/HashNests`, `Core/HashNestsExamples`, `Core/Stretches`, `Core/Halving`, `Core/KeptTrips`, `Core/SampledLoops`, `Core/SampledLoopsExamples`, `Core/FreeKernel`, `Core/FreeTrips`, `Core/FreeTripsExamples`, `Core/OneForm` | | |
 | When do a few places tell two functions apart? | Exactly where the cut is told and the places are a test set: `one_key`, `pieces_tell`. No fixed list of places does: `fixed_misses` | See "The rules as one statement" |
 | Which cells of a store? | Those at its corners, with no loop asked: `no_order`, `kept_main`. No index that is a sum is missed: `corners_tell` | To compute them from a body: ends and indices that are sums, `nest_corners`, `corners_of_parts` |
 | May a few trips of a sum be kept too? | Yes, where the table chooses them: `shrunk_same`; for any reader, `read_same`. Two trips miss no index that is a sum: `two_trips`. Only the loops have to be in one form: `loops_only` | Every loop takes a trip wherever it is reached |
 | Which trips of a loop with tests? | Both ends of every stretch where all tests answer one way: `stretches_tell`. As one set the stretches lose their inner ends: `inner_ends_lost`. The cuts are found by halving: `mem_cuts` | Each index is one sum on a stretch |
 | How many trips? | One more than the loads of one buffer and the degree of the number: `trips_tell`, `more_trips_than_loads`. Two where all loads move by one step: `one_step_told`, `steps_tell` | One product, and a trip is compared with the same trip |
 | May a sampled loop stand in a sampled loop? | Yes, to any depth: `one_key_one_value` | On each stretch every load of a buffer moves by one step |
+| May a loop be run once, with its trip kept free? | Yes, to any depth: `free_key`, `free_tells`, `free_decides` | A loop has another number than a loop around it that its body depends on, and its fold says which |
+| Is one key with every trip free one kernel? | Yes, up to names: `free_kernel` | No two buffers of a kernel have one label |
 | Has the body of a loop one form, however its loads are spelled? | `one_form`, `form_exists` | One loop, and indices that are formulas in its trip |
 | **Numbers in a run:** `Core/HashTests`, `Core/HashTestsExamples`, `Core/HashInputs`, `Core/HashInputsExamples`, `Core/SizeRuns`, `Core/SizesTold` | | |
 | How are tests on loaded values answered? | Each run is a possible row, and one computation has one fingerprint: `one_row`, `runs_same`. A test as a value: `flag_says`. A store under a test: `held_says` | Whole numbers do not wrap |
@@ -668,6 +670,7 @@ on one small kernel.
 | How many trips | Trips of a stretch; a number that depends on the trip, times loads | One more than the loads of one buffer and the degree, never fewer than four | `trips_tell`, and `kept_key` for the key | One product, so each summand by itself. Its loads are counted with every call written out |
 | Loads that move by one step | The same | Two more than the degree | `steps_tell` | One step for each buffer. A load that stands still beside others that move has another step |
 | Sampled loops inside each other, by one step | Trips of all the loops | Two at each end of each stretch, each with its place. No load is counted | `one_key_one_value`, to any depth, for the key with the laws in it | The conditions of "Loops sampled inside each other" |
+| Loops inside each other, read once | Trips of all the loops, and one point more | That point: every trip is free | `free_tells`, to any depth | The two parts in "A loop with its trip kept free" |
 | The same, by different steps | Trips of both loops | As for one loop, with the loads counted along the loop inside | **Argued,** no theorem | The walk decides |
 | A choice on a loaded value | Answers of the tests; the value of the arm | A second hash that takes no side | `both_arms` | Choices in one form ahead of it |
 | A dead buffer | The kernel, and the same with the buffer marked | **All that the key keeps**, with every other label told apart | That of the key itself | One run alone is a smaller set, and can miss it |
@@ -918,6 +921,69 @@ hashed with its place. A test on a loop that is one digit of a coordinate is ref
 **What it loses.** A cut reads the tests, and not the table alone, so `no_order` does not cover it. A test that
 changes nothing, as `a < 18 ? X[a] : X[a]`, still cuts and gives a second key. A loop, and the same loop cut in two at
 its test, have one key.
+
+### A loop with its trip kept free
+
+A key need not keep some trips of a loop. It can run the body once for each stretch, with a free name for the trip
+(`Core/FreeTrips`). An index is then a formula of such names, and a program takes a random number for each name, so a
+formula is one number. A fold is one leaf. It has the operation, the count of trips, the body, and the number that
+its loop took. A trip as a value, a quotient, and a test that a stretch does not settle are symbols of their operands.
+
+Two loops may share a number, and there such a rule can go wrong. A right one has two parts:
+
+1. **A loop never takes the number of a loop around it if its body depends on the trip of that loop in any way**
+   (`Body.Right`): through a value that is loaded outside, a sum, a test, a range, or a loop of a subroutine that is
+   called. One more than the numbers of the loops inside that depend on the trip will do. To see too much dependence
+   costs a match, and to see too little joins two kernels.
+2. **The leaf of a fold says which number its loop took.**
+
+**Then one key means one value at every trip** (`free_key`), to any depth. It holds for sums and maxima, with no load
+counted and no step asked for. The two kernels may have other numbers. As a test set (`free_tells`), one point more,
+where every trip is free, tells the values at all trips. So `key_decides` takes it, and one hash decides for a value
+inside a kernel (`free_decides`), if it tells two terms there.
+
+- *Neither part can be left out* (`Core/FreeTripsExamples`). With one number for all loops, `X[a] * Y[b]` has one key
+  with a kernel that loads `Y[a]` and `Y[11 - a]` outside the loop over `b`. And `X[a, c]` and `X[b, c]`, each summed
+  over `a`, `b` and `c`, have keys that differ in the numbers of the leaves alone.
+- *A loop may be read more than once.* A sum that is turned, cut at a test or split by its summands is one value, so
+  a key may add the halves of both directions. The theorem speaks of what is read, and not of whether a program
+  reads it rightly.
+- *It is one way.* Two loops of a sum changed over have two keys. So have two products whose loads meet at every trip
+  of a short loop, as `X[a] * X[1 - a]` over 2 trips and `X[0] * X[1]` twice.
+- *Read once, a loop has another key when it is turned or cut at its test.* That is what the key decided on does. It
+  does not see that the two are one, and `one_kernel_two_keys` in `stretches.json` has seven such pairs. Bringing the
+  loops to one form ahead of the key is what finds them (`Core/Steps`, `Core/Listed`, `Core/Solve`, `Core/Writing`,
+  `Core/OneForm`).
+- *Outside:* a loop that reads what it folds (a carried state), types and infinities, and a load of what the kernel
+  stores.
+
+**The key of a whole kernel** (`Core/FreeKernel`) has the buffer, the sizes and the key of each stored value, and a
+buffer goes into it as its label. **If all labels of a kernel differ, one key is one kernel, up to names**
+(`free_kernel`): the cells of the one are the cells of the other with the buffers renamed.
+
+- *What it asks:* no two buffers of a kernel have one label, be they loaded or stored. Where the labels come from does
+  not matter. The rule for free trips holds in each stored value, and the coordinates of a store have the same numbers
+  in both kernels.
+- *Where two buffers share a label,* one key says only that the kernels are one once each buffer is called by its label
+  (`free_labelled`). So it proposes. `A[0] * A[1] + B[0] * B[1]` and `A[0] * B[1] + B[0] * A[1]` have one key when `A`
+  and `B` have one label, and no renaming makes the one the other (`Core/FreeTripsExamples`).
+- *The search over the orders of tied buffers* gives each buffer a number of its own (`names_free`). Those are labels
+  that differ, so the key it ends with is one that `free_kernel` speaks of. A search that stops at any one order loses
+  matches, and joins nothing.
+- *What it leaves open:* a hash in place of the exact key, a named size, which a run knows as a number only, and what is
+  outside above.
+
+This changes no rule: a fingerprint proposes, and the walk decides.
+
+**The cost** of a sum over `d` loops inside each other, with `s` stretches each:
+
+| What is kept | Runs of the body | `d = 5`, `s = 1` |
+| --- | --- | --- |
+| Four trips of each stretch, the least of the method above | `(4 * s)^d` | 1,024 |
+| Every trip free, each loop in both directions | `(2 * s)^d` | 32 |
+| The same in one direction, as for the loops of a store | `s^d` | 1 |
+
+A loop that runs whole has its count of trips in place of `4 * s` or `2 * s`.
 
 ### The loops of a sum in one form
 
@@ -1241,9 +1307,9 @@ through both kernels decides (`Core/Walk`), and a collision costs one comparison
   the value with its operands put in, each buffer and size under its own name. Two values have one key exactly where
   they have the same coordinates and are one by the laws, if the kept places are a test set for them (`Tells`) and the
   hash tells their terms there. With every trip run and symbols for hashes nothing is asked (`every_point`), and with
-  numbers it is so up to a chance. Such values stand for each other inside any larger one (`put_in`). What the
-  fingerprint refuses is not told, and stays alone. A stored buffer, a recipe and an observer are not in the term, so
-  the reader has to add or refuse them.
+  numbers it is so up to a chance. One place where every trip is free is such a test set (`free_decides`). Such values
+  stand for each other inside any larger one (`put_in`). What the fingerprint refuses is not told, and stays alone. A
+  stored buffer, a recipe and an observer are not in the term, so the reader has to add or refuse them.
 - **A coordinate that a function does not bind** is a loop around both bodies, in one order that both share. To number
   the coordinates of each side on its own is wrong: `A[i, k]` and `A[j, k]` are then one text. To compare such
   coordinates by name is right too, where a bound one meets only the one that is bound with it *(argued)*.
@@ -2313,9 +2379,9 @@ the grammar of the compiler.
 | --- | --- | --- |
 | [`ops.json`](ops.json) | `ops`: what each operation is read as, and its columns; `literal` marks a row for a literal last operand. `outside`: `bitcast`. `rules`: the rules of the pass. Then the groups below | See "Replaying the table of operations" |
 | [`choices.json`](choices.json) | Pairs with a choice on a loaded value. A kernel is the list of what its cells store, with the type of each load | `two_kernels`: two keys, whatever the names are. Write the maximum of a drawn number as a loop too. `one_key`: one key, with no step ahead. `one_when_written`: one key, after the step that writes choices. `one_and_told_apart`: one kernel that the second hash splits; one key there is no fault |
-| [`stretches.json`](stretches.json) | 57 pairs that try the sample of a loop with tests | **Over the kept trips and cells.** A run of every trip tests nothing of the sample. The program has to fold each summand by itself first. `two_keys` (28). `two_keys_or_refused` (18): the method refuses a loop in eight, and tells ten by the trips it chooses. `one_key` (10): the fifth to the seventh ask for one fold for each summand. `one_kernel_two_keys` (1): a lost match, allowed |
+| [`stretches.json`](stretches.json) | 57 pairs that try the sample of a loop with tests | **As for a kernel too large to run whole:** with every trip free, or over the kept trips and cells. A run of every trip does not test that. The program has to fold each summand by itself first. `two_keys` (28). `two_keys_or_refused` (18): the method refuses a loop in eight, and tells ten by the trips it chooses. `one_key` (3): the last two ask for one fold for each summand. `one_kernel_two_keys` (8): one kernel, and a key may give two. That is a lost match and never a wrong one |
 | [`sizes.json`](sizes.json) | The 16 runs, with numbers for six sizes each | Read or copy the list. Its numbers are part of every fingerprint with a named size |
-| [`one_or_two.loop`](one_or_two.loop) | 52 pairs: those of "The method, for a program", "With types" and "Ruled out" | `# same`: one key. `# apart`: two keys. `# apart or one key`: two kernels that no run of the list of sizes tells apart, so either answer is right until there is a walk |
+| [`one_or_two.loop`](one_or_two.loop) | 54 pairs: those of "The method, for a program", "With types" and "Ruled out", and two for "A loop with its trip kept free" | `# same`: one key. `# apart`: two keys. `# apart or one key`: two kernels that no run of the list of sizes tells apart, so either answer is right until there is a walk |
 | [`rewritings.json`](rewritings.json) | What each rewriting costs as floats | See "The columns of the table of rewritings" |
 | [`walk.json`](walk.json) | 60 pairs of kernels for a walk, with all right matchings of the buffers | Walk each pair both ways round. `the_same` (7): yes. `one_by_a_law` (16): either, since a walk may not know the law. `two_kernels` (37): never yes. A yes has to give one of the matchings in the file |
 | [`walk_terms.json`](walk_terms.json) | 42 pairs of functions with their operands, some under a sum or a maximum over a loop | Compare each pair both ways round, with the free coordinates `i` and `j` and every buffer matched to themselves. `one_value` (11): yes. `one_key` (7): one key, and either from a walk. `one_by_a_law` (2): either. `two_values` (22): never yes |
@@ -2326,6 +2392,7 @@ the grammar of the compiler.
   text back, and fails where that is not the kernel Lean computed from (`Core/StretchesRead`). No other file is read
   back. The first two and the last two trips of every loop, with no places and no counts, tell only the last 13 of
   `two_keys` apart, and five more. Those 13 have a sampled loop inside a sampled loop, with every load by one step.
+  Lean computes the key with every trip free too (`freeKey`): it tells all 46 pairs of two kernels.
 - *`walk.json`.* The answers do not come from the walk of the proofs (`Core/WalkJson`). Each way to match the buffers is
   tried. It is right where the two tables are then one, or for a pair with a choice where all of 12 runs give one value.
   Eight pairs have a text that is written by hand, beside the model that Lean answers: a test that is read again behind
@@ -2333,7 +2400,7 @@ the grammar of the compiler.
   The kernels here cannot say types, declared sizes, named sizes, the mark of a window, or a name that is used twice.
 - *`walk_terms.json`.* Lean puts the operands in, writes every trip out and compares the spellings at all 16 trips of
   `i` and `j` (`Core/WalkTermsJson`). No walk is asked. The terms have one type, and no range, no recipe and no observer.
-- *`one_or_two.loop`.* Each pair says who answers it. Lean computes 36 from the kernels that are printed, and 7 for a
+- *`one_or_two.loop`.* Each pair says who answers it. Lean computes 38 from the kernels that are printed, and 7 for a
   model that stands beside the text. It proves 6. For 3 it has `kept_apart`, on a pair of the same shape. It runs
   every trip, so a program that gives all the right answers can still join two kernels by the trips it leaves out. 22
   pairs try the list of sizes. Of the 18 that are two kernels the runs tell 6. No pair has an `f64`, since the
