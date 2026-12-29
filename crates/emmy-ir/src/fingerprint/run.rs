@@ -525,14 +525,13 @@ fn tests_of_its_trip(body: &Body, axis: Name, others: &HashSet<Name>) -> Result<
             for stmt in body.stmts() {
                 match &**stmt {
                     Statement::Load(load) => {
-                        let mut reads = false;
                         for index in load.index.iter() {
-                            reads |= self.place(index)?;
+                            self.place(index)?;
                         }
-                        if reads {
-                            let load = (self.times * load.names.len(), self.step(&load.index));
-                            self.loaded.entry(load_buffer(stmt)).or_default().push(load);
-                        }
+                        // A load that stands still along the trip is a load of its buffer by a step of nought:
+                        // beside one that moves, the two move by different steps.
+                        let load = (self.times * load.names.len(), self.step(&load.index));
+                        self.loaded.entry(load_buffer(stmt)).or_default().push(load);
                     }
                     Statement::Write(write) => {
                         for index in write.index.iter() {

@@ -22,10 +22,28 @@ fn proofs(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|why| panic!("{}: {why}", path.display()))
 }
 
+/// The cells a key is taken over: as a caller takes one, every cell where the run fits its limit, or the kept
+/// cells alone, the sample, whatever the kernel's length.
+#[derive(Clone, Copy)]
+enum Over {
+    AsTaken,
+    Kept,
+}
+
 /// The key of the kernel `text`, or why it has none.
-fn key(text: &str) -> Result<u128, String> {
+fn key(text: &str, over: Over) -> Result<u128, String> {
     let body = parse_body(text).map_err(|refused| format!("not read: {refused}"))?;
-    fingerprint::key(&body, LIMIT)
+    let buffers = fingerprint::Buffers::new();
+    let found = match over {
+        Over::AsTaken => fingerprint::key(&body, LIMIT),
+        Over::Kept => fingerprint::key_of(fingerprint::Kernel::of(
+            &body,
+            &buffers,
+            LIMIT,
+            fingerprint::Cells::Kept,
+        )),
+    };
+    found
         .map(|found| found.key)
         .map_err(|refused| refused.to_string())
 }
@@ -38,8 +56,8 @@ enum Told {
     Refused(String),
 }
 
-fn told(one: &str, other: &str) -> Told {
-    match (key(one), key(other)) {
+fn told(one: &str, other: &str, over: Over) -> Told {
+    match (key(one, over), key(other, over)) {
         (Ok(one), Ok(other)) if one == other => Told::One,
         (Ok(_), Ok(_)) => Told::Two,
         (Err(why), _) | (_, Err(why)) => Told::Refused(why),
@@ -69,10 +87,10 @@ impl std::fmt::Display for Counts {
 }
 
 /// What the keys say of each pair of `pairs`, counted. A pair that is not `wanted` is named in the output.
-fn counted(pairs: &[Pair], wanted: Option<Told>) -> Counts {
+fn counted(pairs: &[Pair], wanted: Option<Told>, over: Over) -> Counts {
     let mut counts = Counts::default();
     for (why, one, other) in pairs {
-        let found = told(one, other);
+        let found = told(one, other, over);
         if wanted.as_ref().is_some_and(|wanted| *wanted != found) {
             println!("  {found:?}: {why}");
         }
@@ -86,22 +104,22 @@ fn counted(pairs: &[Pair], wanted: Option<Told>) -> Counts {
 }
 
 /// Holds every pair of `pairs` that is two kernels to two keys or a refusal.
-fn two_kernels(pairs: &[Pair]) -> Counts {
+fn two_kernels(pairs: &[Pair], over: Over) -> Counts {
     for (why, one, other) in pairs {
-        let joined = told(one, other) == Told::One;
+        let joined = told(one, other, over) == Told::One;
         assert!(
             !joined,
             "two kernels with one key ({why}):\n{one}\nand\n{other}"
         );
     }
-    counted(pairs, None)
+    counted(pairs, None, over)
 }
 
 /// Holds every pair of `pairs` that is one kernel to one key.
-fn one_kernel(pairs: &[Pair]) {
+fn one_kernel(pairs: &[Pair], over: Over) {
     for (why, one, other) in pairs {
         assert_eq!(
-            told(one, other),
+            told(one, other, over),
             Told::One,
             "one kernel ({why}):\n{one}\nand\n{other}"
         );
@@ -131,20 +149,30 @@ fn pairs_of(file: &Value, name: &str, kernel: &dyn Fn(&Value) -> String) -> Vec<
 fn the_stretches_of_the_proofs_are_told_as_they_say() {
     let file: Value = serde_json::from_str(&proofs("stretches.json")).unwrap();
     let pairs = |name: &str| pairs_of(&file, name, &text);
-    println!(
-        "stretches, two kernels: {}",
-        two_kernels(&pairs("two_keys"))
-    );
-    println!(
-        "stretches, two kernels that may be refused: {}",
-        two_kernels(&pairs("two_keys_or_refused"))
-    );
-    one_kernel(&pairs("one_key"));
-    println!("stretches, one kernel a key may tell apart:");
-    println!(
-        "  {}",
-        counted(&pairs("one_kernel_two_keys"), Some(Told::One))
-    );
+    // The file is about the sample, so each group is held over the kept cells alone, and as a key is taken, which
+    // is over every cell for a kernel this short.
+    for (over, name) in [
+        (Over::Kept, "kept cells"),
+        (Over::AsTaken, "as a key is taken"),
+    ] {
+        println!("stretches over {name}:");
+        println!("  two kernels: {}", two_kernels(&pairs("two_keys"), over));
+        let either = two_kernels(&pairs("two_keys_or_refused"), over);
+        println!("  two kernels that may be refused: {either}");
+        // Over the kept cells a sum is not yet read as one fold for each summand, so some of these are lost
+        // matches there: named, and held where a key is taken as today.
+        match over {
+            Over::AsTaken => one_kernel(&pairs("one_key"), over),
+            Over::Kept => {
+                println!(
+                    "  one kernel: {}",
+                    counted(&pairs("one_key"), Some(Told::One), over)
+                );
+            }
+        }
+        let lost = counted(&pairs("one_kernel_two_keys"), Some(Told::One), over);
+        println!("  one kernel a key may tell apart: {lost}");
+    }
 }
 
 #[test]
@@ -164,12 +192,15 @@ fn the_choices_of_the_proofs_are_told_as_they_say() {
     let pairs = |name: &str| pairs_of(&file, name, &kernel);
     println!(
         "choices, two kernels: {}",
-        two_kernels(&pairs("two_kernels"))
+        two_kernels(&pairs("two_kernels"), Over::AsTaken)
     );
-    one_kernel(&pairs("one_key"));
+    one_kernel(&pairs("one_key"), Over::AsTaken);
     for name in ["one_when_written", "one_and_told_apart"] {
         println!("choices, {name}:");
-        println!("  {}", counted(&pairs(name), Some(Told::One)));
+        println!(
+            "  {}",
+            counted(&pairs(name), Some(Told::One), Over::AsTaken)
+        );
     }
 }
 
@@ -223,11 +254,14 @@ fn the_pairs_of_the_proofs_are_one_kernel_or_two_as_they_say() {
         !same.is_empty() && !apart.is_empty() && !either.is_empty(),
         "no pair was read"
     );
-    println!("one or two, two kernels: {}", two_kernels(&apart));
+    println!(
+        "one or two, two kernels: {}",
+        two_kernels(&apart, Over::AsTaken)
+    );
     println!(
         "one or two, two kernels no list of sizes tells: {}",
-        counted(&either, None)
+        counted(&either, None, Over::AsTaken)
     );
     println!("one or two, one kernel:");
-    println!("  {}", counted(&same, Some(Told::One)));
+    println!("  {}", counted(&same, Some(Told::One), Over::AsTaken));
 }
