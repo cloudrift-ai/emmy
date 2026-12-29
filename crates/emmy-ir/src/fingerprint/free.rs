@@ -2792,4 +2792,48 @@ mod tests {
         asked(&of("12", "min(i + 1, 11)", test, "15, i")).unwrap();
         asked(&of("12", "(i + 1) % 12", test, "15, i")).unwrap();
     }
+
+    /// A range of a known length that starts at a trip around it is read from nought: so it is where the loop is read in
+    /// digits too, in a sum, in a maximum and in a store. A start of another length, and one that is loaded, is no such.
+    #[test]
+    fn a_range_that_starts_at_a_trip_around_is_read_from_nought() {
+        let folded = |op: &str, range: &str, at: &str, by: &str| {
+            free(&format!(
+                "for a in 0..16:\n  for k in {range}:\n    x = load X[{at}]\n    y = load Y[({at}) {by}]\n    v = x * y\n    s <- {op}(s, v) over k\n  O[a] = s\n"
+            ))
+        };
+        let from = "640 * a..640 * a + 640";
+        for op in ["add", "maximum"] {
+            for by in ["// 128", "% 128"] {
+                let whole = folded(op, "0..640", "640 * a + k", by);
+                assert_eq!(folded(op, from, "k", by), whole, "{op} {by}");
+                assert_ne!(
+                    folded(op, "640 * a..640 * a + 639", "k", by),
+                    whole,
+                    "{op} {by}"
+                );
+                assert_ne!(
+                    folded(op, "641 * a..641 * a + 640", "k", by),
+                    whole,
+                    "{op} {by}"
+                );
+            }
+        }
+        let stored = |range: &str, at: &str| {
+            free(&format!(
+                "for a in 0..16:\n  for k in {range}:\n    x = load X[({at}) // 128, ({at}) % 128]\n    O[({at}) // 128, ({at}) % 128] = x\n"
+            ))
+        };
+        assert_eq!(stored(from, "k"), stored("0..640", "640 * a + k"));
+        // Two loops of one fold, the one within from the trip around.
+        let both = |range: &str, at: &str| {
+            free(&format!(
+                "for a in 0..16:\n  for k in {range} seed=false:\n    x = load X[({at}) // 128, ({at}) % 128]\n    s <- add(s, x) over a, k\nO[0] = s\n"
+            ))
+        };
+        assert_ne!(both(from, "k"), both("0..640", "k"));
+        // A loaded start says nothing of itself, as before.
+        let loaded = "for a in 0..16:\n  i32 f = load F[a]\n  for k in f..f + 640:\n    x = load X[k // 128]\n    s <- add(s, x) over k\n  O[a] = s\n";
+        untold(loaded, "a loop that may start below nought");
+    }
 }

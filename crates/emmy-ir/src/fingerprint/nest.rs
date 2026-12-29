@@ -10,7 +10,7 @@ use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
-use crate::expr::{Digit, Digits, Expr, Expression, Interval, SimplifyCtx};
+use crate::expr::{Digit, Digits, Expr, Expression, Interval, QuasiAffine, SimplifyCtx};
 use crate::normalize::{reads_a_fold_of, simplify_in};
 use crate::solver::digits::{cut, divisors_in};
 use crate::statement::{Accum, Assign, Loop, Statement};
@@ -288,19 +288,46 @@ fn stores_where_loaded(body: &Body) -> bool {
     })
 }
 
-/// `l` over a range of numbers that starts past nought, with its trips counted from nought.
-fn from_nought(l: &Loop) -> Option<Loop> {
+/// `l` over as many trips as a number says, from a start that is not nought, with its trips counted from nought. The start may
+/// follow the loops around where the ranges in `ctx` say that it is no less than nought.
+fn from_nought(l: &Loop, ctx: &SimplifyCtx) -> Option<Loop> {
     let (first, last) = l.range.as_ref()?;
-    let (first, last) = (first.int_literal()?, last.int_literal()?);
-    let clear = first >= 0 && l.step.is_none() && !l.body.axis_names().contains(&l.axis.name);
-    if !clear || last <= first {
+    let count = Expression::binary(Operation::Subtract, last.clone(), first.clone());
+    let count = QuasiAffine::with_others(&count, ctx)?;
+    let count = count.expression().int_literal()?;
+    let clear = l.step.is_none() && !l.body.axis_names().contains(&l.axis.name);
+    if !clear || count <= 0 || first.range(ctx)?.lo < 0 {
         return None;
     }
     let trip = Expression::var(&l.axis.name);
-    let at = Expression::binary(Operation::Add, trip, Expression::int(first));
+    let at = HashMap::from([(
+        l.axis.name,
+        Expression::binary(Operation::Add, trip, first.clone()),
+    )]);
+    // To put a sum in the place of a trip names what the sum reads as the loops of a fold over it: the start is none.
+    let around = first.free_vars();
+    let over = |stmt: &Arc<Statement>| {
+        let Statement::Accum(accum) = &**stmt else {
+            return false;
+        };
+        accum.axes.iter().any(|axis| around.contains(axis))
+    };
+    if l.body.iter_stmts().iter().any(over) {
+        return None;
+    }
+    let body = placed(&l.body, &at).map_stmts(&mut |stmt| match &**stmt {
+        Statement::Accum(accum) => {
+            let mut accum = accum.clone();
+            accum.axes = (accum.axes.iter().copied())
+                .filter(|axis| !around.contains(axis))
+                .collect();
+            Some(Arc::new(Statement::Accum(accum)))
+        }
+        _ => Some(stmt.clone()),
+    });
     Some(Loop {
-        axis: Axis::new(&l.axis.name, Dim::static_(last - first), None),
-        body: placed(&l.body, &HashMap::from([(l.axis.name, at)])),
+        axis: Axis::new(&l.axis.name, Dim::static_(count), None),
+        body,
         range: None,
         ..l.clone()
     })
@@ -327,7 +354,7 @@ fn nested(body: &Body, ctx: &SimplifyCtx) -> Body {
                 ),
             };
         };
-        let started = from_nought(l);
+        let started = from_nought(l, ctx);
         let l = started.as_ref().unwrap_or(l);
         let ctx = ranged([&l.axis], ctx);
         let inner = nested(&l.body, &ctx);
