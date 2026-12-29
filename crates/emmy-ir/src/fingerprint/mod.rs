@@ -222,6 +222,21 @@ pub enum Cells {
 
 /// What `told` gives for the kernel of `body` over every cell, and over the kept cells where a run of every cell
 /// is past its limit.
+/// The fewest statements a run over every cell of `body` takes: for each loop that walks its whole extent, its
+/// trips times its statements. What a call runs, what a loop with a range walks and what a test picks count for
+/// one statement, so a run takes at least this many.
+fn at_least(body: &Body) -> u64 {
+    use crate::statement::Statement;
+    let of = |stmt: &std::sync::Arc<Statement>| match &**stmt {
+        Statement::Loop(l) if l.range.is_none() => {
+            let trips = l.axis.extent.as_static().unwrap_or(0).max(0) as u64;
+            trips.saturating_mul(at_least(&l.body)).saturating_add(1)
+        }
+        _ => 1,
+    };
+    body.stmts().iter().map(of).fold(0, u64::saturating_add)
+}
+
 pub fn or_kept(
     body: &Body,
     buffers: &Buffers,
@@ -230,7 +245,8 @@ pub fn or_kept(
 ) -> Result<Fingerprint> {
     let over = |cells| Kernel::of(body, buffers, limit, cells);
     // A run at a large size ends on its kept cells alone.
-    if !named_sizes(body)?.is_empty() {
+    // And so does one whose run over every cell is sure to pass its limit: that run is not started.
+    if !named_sizes(body)?.is_empty() || at_least(body) > limit {
         return told(over(Cells::Kept));
     }
     match told(over(Cells::Every)) {
@@ -252,8 +268,10 @@ pub fn alike(
         let each = (bodies.iter()).map(|body| told(Kernel::of(body, buffers, limit, cells)));
         each.collect::<Vec<_>>()
     };
-    let sized = |body: &&Body| named_sizes(body).is_ok_and(|sizes| !sizes.is_empty());
-    if bodies.iter().any(sized) {
+    let kept = |body: &&Body| {
+        named_sizes(body).is_ok_and(|sizes| !sizes.is_empty()) || at_least(body) > limit
+    };
+    if bodies.iter().any(kept) {
         return over(Cells::Kept);
     }
     let every = over(Cells::Every);
@@ -405,6 +423,7 @@ pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
     };
     let plain = first(&|other| model::mix(700, &[start(other), 0]))?;
     let mut moved: Vec<(Name, u64)> = Vec::new();
+    let mut marks: Vec<Fingerprint> = Vec::new();
     let mut still: Vec<Name> = Vec::new();
     for buffer in &seen {
         let marked = first(&|other| model::mix(700, &[start(other), u64::from(other == *buffer)]))?;
@@ -412,6 +431,7 @@ pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
             true => {
                 let told = model::mix(701, &[0, marked.key as u64, (marked.key >> 64) as u64]);
                 moved.push((*buffer, told));
+                marks.push(marked);
             }
             false => still.push(*buffer),
         }
@@ -437,7 +457,10 @@ pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
         }
     }
     // The least fingerprint over the numberings of the tied buffers is the key.
-    Ok(least(kernel, labels.len(), labels)?.0)
+    // Where every buffer moved, the first round of labels marks each buffer under the labels these runs had: the
+    // same runs, which are not taken twice.
+    let known = still.is_empty().then_some(marks);
+    Ok(least(kernel, labels.len(), labels, known)?.0)
 }
 
 /// The key of a kernel with the named sizes `named`. A size is labelled as a buffer is: by the fingerprint with its
@@ -450,6 +473,11 @@ fn key_of_sized(kernel: Kernel, named: &[Name]) -> Result<Fingerprint> {
     }
     let mut labelled: Vec<(u128, Name)> = Vec::with_capacity(named.len());
     for size in named {
+        // One size has one place whatever its label is, so it takes no run to label it.
+        if named.len() == 1 {
+            labelled.push((0, *size));
+            break;
+        }
         let places: Vec<(Name, usize)> = (named.iter())
             .map(|other| (*other, usize::from(other == size)))
             .collect();
@@ -523,15 +551,29 @@ fn distinct(labels: &[(Name, u64)]) -> usize {
 }
 
 /// `labels` with each buffer under the fingerprint that marks it, until that tells no more buffers apart.
-fn refined(kernel: Kernel, labels: Vec<(Name, u64)>) -> Result<Vec<(Name, u64)>> {
-    let mut labels = labels;
+///
+/// `known` are the runs of the first round, where they were taken already.
+fn refined(
+    kernel: Kernel,
+    labels: Vec<(Name, u64)>,
+    known: Option<Vec<Fingerprint>>,
+) -> Result<Vec<(Name, u64)>> {
+    let (mut labels, mut known) = (labels, known);
     for _ in 0..labels.len() {
+        // Where no two labels are one, a round tells no more buffers apart, and its labels are not kept.
+        if distinct(&labels) == labels.len() {
+            break;
+        }
+        let first = known.take();
         let mut next = Vec::with_capacity(labels.len());
-        for (buffer, held) in &labels {
+        for (at, (buffer, held)) in labels.iter().enumerate() {
             let marked = |other: Name| {
                 model::mix(700, &[under(&labels, other), u64::from(other == *buffer)])
             };
-            let found = of_run(kernel, &marked, kernel.labels_run())?;
+            let found = match &first {
+                Some(known) => known[at],
+                None => of_run(kernel, &marked, kernel.labels_run())?,
+            };
             // The label it had is part of the new one, or a round could give two buffers told apart one label.
             next.push((
                 *buffer,
@@ -550,13 +592,18 @@ fn refined(kernel: Kernel, labels: Vec<(Name, u64)>) -> Result<Vec<(Name, u64)>>
 /// deep, with the labels that give it.
 type Labelled = (Fingerprint, Vec<(Name, u64)>);
 
-fn least(kernel: Kernel, depth: usize, labels: Vec<(Name, u64)>) -> Result<Labelled> {
+fn least(
+    kernel: Kernel,
+    depth: usize,
+    labels: Vec<(Name, u64)>,
+    known: Option<Vec<Fingerprint>>,
+) -> Result<Labelled> {
     // What picks among tied buffers is the key itself, over every run, and not one run of it.
     let plain = |labels: &[(Name, u64)]| fingerprint_of(kernel, &|buffer| under(labels, buffer));
     if depth == 0 {
         return Ok((plain(&labels)?, labels));
     }
-    let labels = refined(kernel, labels)?;
+    let labels = refined(kernel, labels, known)?;
     let tied = (labels.iter())
         .map(|(_, label)| *label)
         .filter(|label| labels.iter().filter(|(_, other)| other == label).count() >= 2)
@@ -572,7 +619,7 @@ fn least(kernel: Kernel, depth: usize, labels: Vec<(Name, u64)>) -> Result<Label
                 false => (*other, *label),
             })
             .collect();
-        let found = least(kernel, depth - 1, own)?;
+        let found = least(kernel, depth - 1, own, None)?;
         if best.as_ref().is_none_or(|best| found.0.key < best.0.key) {
             best = Some(found);
         }
