@@ -689,6 +689,11 @@ impl Body {
         found
     }
 
+    /// The names this body reads from outside itself, each once: one it defines behind a read of it is among them.
+    pub fn outside_reads(&self) -> Vec<Name> {
+        unique(self.unbound_reads().into_iter().map(|(_, name)| name))
+    }
+
     /// The external buffers this body reads and writes, at any depth, each once in first-use order, less the buffers
     /// a statement of it declares kernel-local.
     pub fn buffers(&self) -> &(Vec<Name>, Vec<Name>) {
@@ -1434,7 +1439,8 @@ fn read_dependencies(
 /// The statements and loops of each scope of `body` in the order of the kernel's `stores`, a store of a buffer ahead of
 /// what loads it. What holds a store stands by the first one it holds, and a loop runs once for each run of its stores
 /// that none beside it parts ([`by_runs`]). What loads a buffer the kernel stores itself, or reads what does, stands
-/// right ahead of the first store that reads it, so behind the ones it loads. Everything else stays ahead. A store is
+/// right ahead of the first store that reads it, so behind the ones it loads. Everything else stays ahead. What a block
+/// reads is what no definition ahead of the read binds in it ([`Body::outside_reads`]). A store is
 /// told by its buffer and where it stores: a kernel may store one buffer from two of its loops, a state's seed ahead of
 /// its steps. A read is a read wherever it stands: `outside` names the values `body` reads that something outside it
 /// computes (a fold's edge), with the buffers each loads, so what reads such a value loads them too.
@@ -1461,21 +1467,21 @@ pub fn in_store_order(
         .filter(|(_, buffers)| buffers.iter().any(stored))
         .map(|(name, _)| *name)
         .collect();
-    let mut items: Vec<(Option<usize>, bool, &Arc<Statement>)> = Vec::new();
+    let mut items: Vec<(Option<usize>, bool, Vec<Name>, &Arc<Statement>)> = Vec::new();
     let parted = by_runs(body, &store_at);
     for stmt in parted.as_deref().unwrap_or(body.stmts()) {
         let held = Body::new(vec![stmt.clone()]);
         let first = positions(stmt, &store_at).first().copied();
-        let loads = held.buffers().0.iter().any(stored)
-            || free_names(stmt).iter().any(|name| late.contains(name));
+        let reads = held.outside_reads();
+        let loads = held.buffers().0.iter().any(stored) || reads.iter().any(|n| late.contains(n));
         if loads {
             late.extend(exposed_defines(stmt));
         }
-        items.push((first, loads, stmt));
+        items.push((first, loads, reads, stmt));
     }
     let mut first_read: HashMap<Name, usize> = HashMap::new();
     let mut ranked: Vec<(usize, Arc<Statement>)> = Vec::with_capacity(items.len());
-    for (first, loads, stmt) in items.into_iter().rev() {
+    for (first, loads, reads, stmt) in items.into_iter().rev() {
         let reader = || {
             exposed_defines(stmt)
                 .iter()
@@ -1484,7 +1490,7 @@ pub fn in_store_order(
         };
         let at = first.or_else(|| if loads { reader() } else { None });
         if let Some(at) = at {
-            for name in free_names(stmt) {
+            for name in reads {
                 let read = first_read.entry(name).or_insert(at);
                 *read = at.min(*read);
             }
@@ -1589,6 +1595,39 @@ mod tests {
         );
         assert!(two.is_err(), "two loads of one buffer say two types");
     }
+    /// A loop may read a name of the scope around it ahead of its own definition of that name, as a lowered term does
+    /// where each reader stands. The one around it is read then, and stands behind the fold it is computed from.
+    #[test]
+    fn the_order_of_stores_keeps_what_a_loop_reads_ahead_of_its_own_behind_its_fold() {
+        let given = parse_body(
+            "for i in 0..4:
+  a = load X[i]
+  S[i] = a
+for k in 0..4:
+  b = load S[k]
+  acc <- add(acc, b) over k
+v = acc / 2.0
+for j in 0..8:
+  for c in 0..3:
+    y = load Y[c]
+    w = y * v
+    m <- maximum(m, w) over c
+  v = acc / 2.0
+  o = m * v
+  O[j] = o",
+        )
+        .unwrap();
+        assert!(given.unbound_reads().is_empty());
+        let writes: Vec<Arc<Statement>> = given
+            .iter_stmts()
+            .into_iter()
+            .filter(|stmt| matches!(&**stmt, Statement::Write(_)))
+            .collect();
+        let stores: Vec<&Statement> = writes.iter().map(|stmt| &**stmt).collect();
+        let ordered = in_store_order(&given, &stores, &HashMap::new());
+        assert_eq!(ordered.unbound_reads(), []);
+    }
+
     /// A lowered term defines a value where each reader stands, so a loop may define behind a read the name the scope
     /// around it holds. The read is of the one around it.
     #[test]
