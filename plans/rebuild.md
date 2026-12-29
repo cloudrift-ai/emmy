@@ -519,6 +519,15 @@ digits ahead of the key (`in_digits`), which found 397 of 445 spellings of the f
 found 282, switched on and counted. And a bound: a test against a number past `2^44` stays a symbol (with the
 sub-agent that removes the walk).
 
+The timing session's own numbers for it (its build, a busy machine): the one run is `free_cuts: false`,
+`free_turns: Turns::Once`, short loops whole at 8. Stored kernels keyed 1,632 either way, the same two groups;
+9.6 s in all for the one run against 121 s for the wider build and 29 s with loops read in digits first. Of the
+445 spellings of the form cases: 397 with one key on the wider build, 281 on the one run, 397 on the one run with
+loops in digits first. So every match the wider build finds beyond the one run is found by digits, and the
+stretches and the second direction go with nothing lost. Digits are a call on the body ahead of the key
+(`fingerprint::in_digits`), no setting; the proofs session advises to put the call in, and to count with and
+without.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
