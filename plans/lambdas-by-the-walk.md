@@ -109,6 +109,30 @@ faults is worth the fingerprint's refusals. A lambda the fingerprint refuses is 
 bodies are equal as they stand. So the count of step 3 has three columns: joined by the canonical form, by the
 key with the walk, and by equal text.
 
+## Parameters are matched by the walk's own search (the owner, 2026-12-28)
+
+His words, on the matches lost with every name fixed: "The parameter matching can probably be fixed by
+optimization". Earlier he called the walk's matching of names "optimization that tries to match names". Taken
+into the plan as the rule of the entry point of step 2, in place of "every name matched to itself":
+
+- **What is forced is given to the walk as its starting matching:** a coordinate with itself, a free name with
+  itself, a result with the result at its place.
+- **Parameters are left to the search.** The walk may pair parameter `i` of one lambda with parameter `j` of the
+  other only where the operands bound to them are the same value, asked the same way, going down.
+- **The matching it returns is the list of arguments,** which is what `call_right` says of a walk that matches
+  two values. The caller reads the permutation off it.
+
+What it buys: two lambdas with their parameters in another order are found the same where their operands follow,
+which the canonical form does not find today. `a - b` over the operands `(X, Y)` against `b - a` over `(Y, X)` is
+one value; against `b - a` over `(X, Y)` it is two, since `a` may pair with `b` only if `X` is `Y`. And
+`x[i, k]` against `x[j, k]` stays two, since a coordinate pairs with itself alone.
+
+What it does not buy: a sum of three in another order, and `p + 2p` against `3p`. Those are laws and no names.
+
+For the proofs: this is the walk as proved, started from a partial matching and with a condition on which names
+may meet. A condition only removes matchings, so `walk_sound` covers it as it stands; that reading is mine and
+goes to the proofs session with the next message.
+
 ## In short
 
 - About 2,800 lines can go for 150 to 210 added.
