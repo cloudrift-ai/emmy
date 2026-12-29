@@ -8,6 +8,55 @@ departs from the owner's words. Nothing was run, and no code was changed.
 The decisions it rests on: "Yes, lambdas are told by a fingerprint too", and, on what decides until the walk
 exists, "Wait for the walk". The walk landed on the branch the same day (`fingerprint/walk.rs`).
 
+## Set against the report on `emmy-pure` (2026-12-28, later the same day)
+
+A session of the proofs side read `emmy-pure` against the theory, as `emmy-ir` was read. Its report is
+`pure/against-theory.md` in the proofs session's notes, with scripts and an experimental repair beside it. It
+changes this plan in three places.
+
+**It found that the comparison this plan replaces is wrong today, on `main` too.** The crate calls two different
+values equal and the compiler then writes a wrong kernel. Its example, run through the torch front end:
+`torch.exp(x[None,:,:] - x.amax(-1)[:,None,None]).sum(-1)` takes the maximum of row `i` and the scores of row `j`,
+and comes out as one softmax of row `i`, with answers up to 18.4 wrong by up to 6.4. Three faults, the first two
+with one cause, a coordinate compared as "some coordinate" and not as itself:
+
+1. `fuse.rs`, `same`: two coordinates are always equal. Read here and confirmed: the arm is
+   `(Value::Coordinate, Value::Coordinate) => true` (`fuse.rs:144`). `alike` compares a text in which the free
+   coordinates were renumbered.
+2. `Fold::canonical` renumbers each operand's coordinates on their own, and the key at `_fromloop.py:357` adds
+   only the set of free coordinates. So `f(x[i,k], y[j,k])` equals `f(x[j,k], y[i,k])`.
+3. `fuse.rs`, `cone`: an operand bound under another name than the one it exposes becomes an empty lambda, and
+   any two such operands match.
+
+It needs two rows of one tensor in one kernel, as pairwise distances do. No stored kernel that report lifted has
+it, and none of 2,304 changes under its repair. I did not run any of this.
+
+**What changes here.**
+
+- *A step 0 ahead of everything:* that report's repair, about 25 lines, with its kernels as failing tests first.
+  Compare coordinates by name, the fold's own axis read as the other fold's; keep free coordinates in
+  `Fold::canonical`; look an operand up by the name it exposes. It mends wrong answers and it changes fusions, so
+  it needs the owner's word against "no fusion changes until the walk is in". The proofs session is asking him.
+- *The count of step 3 is taken against the repaired comparison.* Taken against today's, it would report every
+  wrong join of the three faults as a match the walk loses.
+- *The rule for step 2 is that report's:* coordinates and operands are shared leaves of both sides. The plan's
+  walk with every name matched to itself, and a comparison of folds that carries the pair of bound axes down and
+  compares free coordinates by name, is that rule. Its kernels A, E, F, G, W, P, Q and the hand-built term of
+  fault 3 are the tests of step 2.
+
+**Where the two differ.** That report says a lambda is compared as the owner decided, the fingerprint proposing
+and the walk deciding. This plan uses the walk alone, since each place holds the two terms. Both ask for one
+entry point that takes two terms and what they share. The question to the owner below stands.
+
+**What it adds beyond this plan.**
+
+- Matching a recipe's pattern by the proved pass, with the step that moves a constant factor out of a sum kept.
+  Of 52 spellings it finds 11 that the prototype misses and 8 that `main` misses. That is a reader of the pass
+  and comes with it, after the table of operations (`plans/op-table-design.md`).
+- A second fault, on the prototype only: no traced layer norm fuses into one pass there, since the traced length
+  is a statement (`let f32 n = 100.0`) that the pattern no longer reads as a number. Slower, not wrong.
+- A recipe is always applied, with no bound and no knob for the variance. A decision hidden in the crate.
+
 ## In short
 
 - About 2,800 lines can go for 150 to 210 added.
@@ -107,6 +156,7 @@ keeps lambdas that are written alike.
 | # | Adds | Removes | Held by | Needs |
 | --- | --- | --- | --- | --- |
 | 1 | The bits of each literal in `Material`, about 10 lines | `Key` in `body.rs`, about 10 | the two tests of the exact key in `body.rs` | nothing |
+| 0 | The repair of the comparison from the report on `emmy-pure`, about 25 lines, its kernels as failing tests first | nothing | those tests; both recipes still fuse on the corpus; `emmy golden check` changes nothing | the owner's word |
 | 2 | The walk with names matched to themselves (about 15); a comparison of two lambdas with its lowering (about 40); a comparison of two folds (about 50); two bindings. No compile calls them | nothing | crate tests, one for each row of the table above | nothing |
 | 3 | **The count** (below) | nothing | itself | 2 |
 | 4 | Only if the count finds sums: the set of terms in the walk, about 60 | nothing | the proofs' pairs stay at no wrong join; the count reaches nought | 3 |
