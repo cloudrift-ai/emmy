@@ -316,6 +316,9 @@ struct Made {
     types: WordMap<usize, Types>,
     waits: WordMap<usize, Waits>,
     own: WordMap<usize, Arc<Vec<Name>>>,
+    /// With every trip free: the number each loop takes, and which of its folds no trip moves.
+    levels: WordMap<usize, u64>,
+    still: WordMap<usize, Vec<bool>>,
     folds: WordMap<usize, Arc<Vec<Accum>>>,
     /// Whether a loop is run over lanes.
     fits: WordMap<usize, bool>,
@@ -1044,6 +1047,21 @@ impl<'a> Run<'a> {
             passes: 0,
             free: None,
         };
+        // What the next run of this key need not ask of the kernel again.
+        let hold = |run: &mut Run, types: Types| {
+            let known = Known {
+                stores: run.stores.clone(),
+                told: run.told.clone(),
+                types,
+                made: std::mem::take(&mut run.made),
+                loads_stored,
+            };
+            HELD.with_borrow_mut(|held| {
+                if held.0 == at {
+                    held.1[usize::from(kept)] = Some(known);
+                }
+            });
+        };
         if kernel.cells == super::Cells::Free {
             run.free = Some(Box::default());
             run.lanes = false;
@@ -1053,6 +1071,7 @@ impl<'a> Run<'a> {
             };
             run.body(body, &mut env, &types, None)?;
             run.free_told()?;
+            hold(&mut run, types);
             return Ok(run);
         }
         // A load of a cell the kernel stores reads what the kernel stores there, wherever the store stands. A
@@ -1074,18 +1093,7 @@ impl<'a> Run<'a> {
                         .is_some_and(|before| before.word == value.word)
                 });
             if run.ahead.is_empty() || settled {
-                let known = Known {
-                    stores: run.stores.clone(),
-                    told: run.told.clone(),
-                    types,
-                    made: std::mem::take(&mut run.made),
-                    loads_stored,
-                };
-                HELD.with_borrow_mut(|held| {
-                    if held.0 == at {
-                        held.1[usize::from(kept)] = Some(known);
-                    }
-                });
+                hold(&mut run, types);
                 return Ok(run);
             }
             if passes == 0 {

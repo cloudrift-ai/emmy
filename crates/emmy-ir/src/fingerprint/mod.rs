@@ -390,6 +390,10 @@ pub fn fingerprint(body: &Body, seed: &dyn Fn(Name) -> u64, limit: u64) -> Resul
 
 /// The fingerprint of `kernel` over the cells it asks for.
 pub fn fingerprint_of(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fingerprint> {
+    run::holding(kernel.body, || held_fingerprint(kernel, seed))
+}
+
+fn held_fingerprint(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fingerprint> {
     // Sizes a caller did not place stand in the order of their names, as buffers under `seed` go by theirs.
     let named = named_sizes(kernel.body)?;
     if kernel.places.is_empty() && !named.is_empty() {

@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::body::exposed_defines;
+use crate::fingerprint::probe::Turns;
 
 /// A bound past every index.
 const FAR: i64 = 1 << 44;
@@ -346,7 +347,6 @@ pub(in crate::fingerprint) struct Free {
     /// The one store the run takes now, by its place in memory; nought takes none.
     only: Option<usize>,
     given: Vec<Given>,
-    levels: WordMap<usize, u64>,
     /// The recurrences whose step is being run at a free step, and what each is.
     open: Vec<usize>,
     recurrences: WordMap<usize, Value>,
@@ -435,6 +435,24 @@ impl Run<'_> {
         crate::fingerprint::probe::settings().free_whole.max(1)
     }
 
+    fn cuts() -> bool {
+        crate::fingerprint::probe::settings().free_cuts
+    }
+
+    /// Which of `folds` hold a term that nothing `l` moves is read by, told by the names of its body.
+    fn still(&mut self, l: &Loop, folds: &[Accum]) -> Vec<bool> {
+        if let Some(still) = self.made.still.get(&address(l)) {
+            return still.clone();
+        }
+        let mut names = HashSet::from([l.axis.name]);
+        spread(&l.body, &mut names);
+        let still: Vec<bool> = (folds.iter())
+            .map(|accum| !names.contains(&accum.name))
+            .collect();
+        self.made.still.insert(address(l), still.clone());
+        still
+    }
+
     /// `value` as a whole number known by `span`: a plain number where it is a literal.
     fn on_span(&mut self, value: Value, span: Span, ty: Ty) -> Typed {
         let mut out = Typed::of(value, ty);
@@ -480,7 +498,7 @@ impl Run<'_> {
         if high < 0 || low >= 0 {
             return Ok(Value::whole((high < 0).into()));
         }
-        if let Some(line) = span.line {
+        if let Some(line) = span.line.filter(|_| Self::cuts()) {
             return self.cut(line, &|x| x < 0);
         }
         let common = span.common().max(1);
@@ -717,7 +735,7 @@ impl Run<'_> {
                 )?;
                 return Ok((value.negated(), span.scaled(-1)));
             }
-            if let Some(line) = span.line {
+            if let Some(line) = span.line.filter(|_| Self::cuts()) {
                 return self.cut(line, &|x| x < 0);
             }
             return opaque(self, (-FAR, FAR));
@@ -767,6 +785,7 @@ impl Run<'_> {
         }
         if let Some(line) = rest.line
             && blocks.1 - blocks.0 < CUTS
+            && Self::cuts()
         {
             return self.cut(line, &|x| floor(x, by));
         }
@@ -1132,7 +1151,7 @@ impl Run<'_> {
     /// Which number the trip of `l` takes: one more than that of every loop within that reads it, by whatever way,
     /// so two loops in one term never share one. A sum moved out of a loop that it does not read keeps its number.
     fn level(&mut self, l: &Loop) -> u64 {
-        if let Some(level) = self.free().levels.get(&address(l)) {
+        if let Some(level) = self.made.levels.get(&address(l)) {
             return *level;
         }
         let mut names = HashSet::from([l.axis.name]);
@@ -1140,7 +1159,7 @@ impl Run<'_> {
             names.extend(folds_over(l).iter().map(|accum| accum.name));
         }
         let level = self.level_within(&l.body, names);
-        self.free().levels.insert(address(l), level);
+        self.made.levels.insert(address(l), level);
         level
     }
 
@@ -1367,6 +1386,20 @@ impl Run<'_> {
         let states = carried.then(|| self.states(&folds, level, types));
         let states = states.as_deref();
         let depth = self.free().depth;
+        let turns = crate::fingerprint::probe::settings().free_turns;
+        // What is folded where no trip moves it: the term itself at every number of its loop.
+        let unmoved = match turns {
+            Turns::Once => self.still(l, &folds),
+            _ => Vec::new(),
+        };
+        let still = |ahead: &[Slot]| {
+            let moved = Slot::Value(Typed::of(Value::free(1108, &[level]), Ty::Float));
+            let held = (ahead.iter().zip(&unmoved)).map(|(slot, still)| match still {
+                true => slot.clone(),
+                false => moved.clone(),
+            });
+            Some(held.collect::<Vec<Slot>>())
+        };
         let fixed = ends[0].value.as_whole().zip(ends[1].value.as_whole());
         let Some((first, last)) = fixed else {
             // The ends move: nothing cuts the range.
@@ -1392,7 +1425,21 @@ impl Run<'_> {
             if carried {
                 return self.carry(&folds, (&count, level), &ahead, env, types);
             }
-            let behind = at(self, ends[1].value.minus(&one).minus(&number), from_last)?;
+            if turns == Turns::Once {
+                let count = (&count, least.0, level);
+                return self.fold_ends(
+                    &folds,
+                    count,
+                    [ahead.clone(), ahead.clone()],
+                    still(&ahead),
+                    env,
+                    types,
+                );
+            }
+            let behind = match turns {
+                Turns::Ahead => ahead.clone(),
+                _ => at(self, ends[1].value.minus(&one).minus(&number), from_last)?,
+            };
             let third = match some_same(&ahead, &behind) {
                 true => {
                     let far = (spans[0].bounds().0, spans[1].bounds().1 - 1);
@@ -1416,15 +1463,18 @@ impl Run<'_> {
         }
         // Each stretch at one number for its trip, so that two that give the same are one.
         let around = env.clone();
-        let parts = self.cut_up(
-            (first, last),
-            &mut |run, on| {
-                let span = Span::atom(number, on.0, on.1 - 1);
-                let trip = run.trip(number, span, depth, Some(on));
-                Ok(run.once(l, &folds, states, trip, &around, types, walk)?.0)
-            },
-            &|one, two| one.iter().zip(two).all(|(one, two)| same_slots(one, two)),
-        )?;
+        let parts = match Self::cuts() {
+            false => vec![(first, last, (first, last), Vec::new())],
+            true => self.cut_up(
+                (first, last),
+                &mut |run, on| {
+                    let span = Span::atom(number, on.0, on.1 - 1);
+                    let trip = run.trip(number, span, depth, Some(on));
+                    Ok(run.once(l, &folds, states, trip, &around, types, walk)?.0)
+                },
+                &|one, two| one.iter().zip(two).all(|(one, two)| same_slots(one, two)),
+            )?,
+        };
         for (from, upto, on, _) in parts {
             if upto - from <= whole {
                 self.each_trip(l, (from, upto), env, types, walk)?;
@@ -1447,7 +1497,22 @@ impl Run<'_> {
             }
             let behind = Span::atom(number, upto - on.1, upto - 1 - on.0).scaled(-1);
             let behind = behind.plus(&Span::number(upto - 1));
-            let behind = at(self, Value::whole(upto - 1).minus(&number), behind)?;
+            if turns == Turns::Once {
+                let count = (&count, upto - from, level);
+                self.fold_ends(
+                    &folds,
+                    count,
+                    [ahead.clone(), ahead.clone()],
+                    still(&ahead),
+                    env,
+                    types,
+                )?;
+                continue;
+            }
+            let behind = match turns {
+                Turns::Ahead => ahead.clone(),
+                _ => at(self, Value::whole(upto - 1).minus(&number), behind)?,
+            };
             let third = match some_same(&ahead, &behind) {
                 true => {
                     let other = Value::free(1105, &[level]);
@@ -1872,6 +1937,17 @@ impl Run<'_> {
         };
         let mut found: Vec<(Value, Value, Value, Vec<Item>)> = Vec::new();
         match fixed {
+            Some((from, upto)) if !Self::cuts() => {
+                let first = Value::whole(from);
+                let number = match own {
+                    Some(own) => own.number,
+                    None => first.plus(&free),
+                };
+                self.free().depth += 1;
+                let items = at(self, number, Some((from, upto)));
+                self.free().depth = depth;
+                found.push((number, first, Value::whole(upto - from), items?));
+            }
             Some(range) => {
                 // A loop that moves the cell through no sum is told from its first trip, as a fold is.
                 let probe = if own.is_some() { number } else { free };
@@ -2030,5 +2106,27 @@ mod tests {
         let sum = "for a in 0..3000000:\n  x = load X[a]\n  s <- add(s, x) over a\nO[0] = s\n";
         assert_ne!(free(sum), free(&sum.replace("add(", "multiply(")));
         assert_ne!(free(sum), free(&sum.replace("3000000", "3000001")));
+    }
+
+    /// Read once, with no cut and from one end, a loop turned has another key, and no two kernels have one.
+    #[test]
+    fn read_once_a_loop_loses_a_match_and_joins_nothing() {
+        use crate::fingerprint::probe::{Settings, Turns, set};
+        set(Settings {
+            free_cuts: false,
+            free_turns: Turns::Once,
+            ..Settings::default()
+        });
+        two_loops_in_one_term_take_two_numbers();
+        a_fold_says_which_number_its_loop_took();
+        a_long_sum_is_no_product();
+        let still = "for a in 0..12:\n  x = load Y[0]\n  s <- add(s, x) over a\nO[0] = s\n";
+        let times = "x = load Y[0]\ns = 12.0 * x\nO[0] = s\n";
+        assert_eq!(free(still), free(times));
+        let sum = "for a in 0..12:\n  x = load X[a]\n  y = load Y[a]\n  v = x * y\n  w = v * x\n  s <- add(s, w) over a\nO[0] = s\n";
+        let turned = sum.replace("[a]", "[11 - a]");
+        assert_ne!(free(sum), free(&turned));
+        set(Settings::default());
+        assert_eq!(free(sum), free(&turned));
     }
 }

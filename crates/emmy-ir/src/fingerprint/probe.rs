@@ -58,6 +58,19 @@ pub struct Settings {
     pub free_whole: i64,
     /// In such a run: whether a named size is a free number too, in place of the rows of the table.
     pub free_sizes: bool,
+    /// In such a run: whether a test of a trip cuts its loop into stretches. Else the test is a symbol.
+    pub free_cuts: bool,
+    /// In such a run: how a fold reads its trip. From both ends, and at a third number where the two are one value; from
+    /// its first trip and that third number; or from its first trip alone, a term no trip moves told by the names.
+    pub free_turns: Turns,
+}
+
+/// How a loop of a fold is read in a run that keeps every trip free.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turns {
+    Both,
+    Ahead,
+    Once,
 }
 
 /// How the buffers of a kernel are told apart.
@@ -83,6 +96,8 @@ impl Default for Settings {
             shapes: Default::default(),
             free_whole: 8,
             free_sizes: false,
+            free_cuts: true,
+            free_turns: Turns::Both,
         }
     }
 }
