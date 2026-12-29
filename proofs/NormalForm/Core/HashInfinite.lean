@@ -63,6 +63,8 @@ def larger : Value V → Value V → Value V
   | fin x, fin y => fin (A.join x y)
 -- So `max(-inf, x)` is `x` for a number and an infinity alone.
 example : larger A (inf false) nan = inf false := rfl
+-- **An infinity has no negative,** so `x - x` is no number there. The theorems on a `Model` have a negative for every value.
+example (up : Bool) (x : Value V) : plus (inf up) x ≠ fin 0 := by rcases x with _ | (_ | _) | _ <;> cases up <;> simp [plus]
 def called : Function → Value V → Value V
   | f, fin x => fin (call f x)
   | f, inf up => (limit f up).elim nan (Sum.elim (fun q => fin (q • A.one)) inf)

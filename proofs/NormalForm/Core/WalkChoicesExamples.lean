@@ -58,6 +58,13 @@ def u : Ask := ⟨false, .less, y, 1⟩
 
 /-! ### The walk -/
 
+-- **A function of two parameters:** its parameters are loads, and each name is matched to itself. `x - y` with the two exchanged is another
+-- function, and `x * y` is the same one. With names that are free the walk says yes to both.
+def minus (x y : Node) : Node := .apply .sum 0 [x, .many (-1) .here y]
+def fixed (s t : Node) : Bool := (own s.loads, 1) ∈ walk every s t (own s.loads)
+#guard !fixed (minus x y) (minus y x) ∧ fixed (x * y) (y * x) ∧ matchings every (minus x y) (minus y x) = [[(0, 1), (1, 0)]]
+-- **A sum in a sum is no sum of three for the walk.** Who hands it the values joins the two first, where their types are one.
+#guard !fixed ((x + y) + z) ((z + y) + x) ∧ fixed (tidy ((x + y) + z)) (tidy ((z + y) + x))
 -- The names of a choice are matched like the names of an operation: both sides, then both arms, each in its place.
 #guard matchings every (less x y a b) (less a b x y) = [[(0, 3), (1, 4), (3, 0), (4, 1)]]
 -- Inside a side or an arm a sum has no order.

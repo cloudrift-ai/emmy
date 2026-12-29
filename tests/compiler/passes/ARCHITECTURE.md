@@ -153,7 +153,8 @@ substitution to its parameter-binding and closure contracts.
 
 `test_twisted_rewrite.py` traces softmax, SDPA, and causal SDPA through total lift and the same `020_twisted` rule,
 then checks the resulting carrier arity, the derived contraction sites, and that plain and causal SDPA reach both MMA
-sites through the CUDA pipeline. The direct projection boundary exhaustively compares its production rows with the
+sites through the CUDA pipeline. It also runs pairs over one row and over two rows of a buffer on the host: only the
+first fuse, and every kernel computes what it did before the rewrite. The direct projection boundary exhaustively compares its production rows with the
 literal compatible subset of the independent Cartesian product before checking materialization. The plain-reduction
 boundary also compares the production set with that literal reference: its independent product contains mismatched
 node and kernel worker choices that only the compatibility relation may reject. `test_schedule_walk.py` pins the
