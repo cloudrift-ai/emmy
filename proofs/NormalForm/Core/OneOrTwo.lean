@@ -117,7 +117,8 @@ def sizes : List Pair := [
     holds := let L : Sized := fun N M => bothSizes M N
       let run (K : Sized) := (fp (K.at 5 3), fp (K.at 3 5)); run L = (run bothSizes).swap ∧ (run L).1 ≠ (run L).2 },
   through "A quotient as a fresh value" true [1, 64] (fun i => [.mod i 1, .div i 1]) fun i => [0, i],
-  through "A quotient that belongs to its divisor" true [64] (fun i => [.div (.div i 4) 8]) fun i => [.div i 32]]
+  -- A quotient of a loaded number is a symbol of its operands to a key.
+  { through "A quotient that belongs to its divisor" true [64] (fun i => [.div (.div i 4) 8]) fun i => [.div i 32] with lost := true }]
 
 /-! ### The list of sizes, on pairs
 
@@ -307,12 +308,13 @@ def nearest (digits n : ℕ) : ℕ :=
 #guard [(24, 2 ^ 24 + 1), (24, 2 ^ 24 + 3), (11, 4113), (8, 4113), (8, 4112)].map (fun (d, n) => nearest d n) =
   [2 ^ 24, 2 ^ 24 + 4, 4112, 4128, 4096]
 
+-- A key need not know when a conversion is exact, so three of these may get two keys.
 def types : List Pair := [
   proved "No table of what a value came from" .f16 1
     (into .f16 (into .f32 (input .f16 0))) (input .f16 0) (wider _ (by simp [widths])),
-  proved "A mark that the operation sets" .f16 2
-    (into .f16 (.add (.add (into .f32 (input .f16 0)) (into .f32 (input .f16 1))) (minus (into .f32 (input .f16 1)))))
-    (input .f16 0) (.trans (.conv _ _ (taken _ _ (finite (S := widths) _ _ _))) (wider _ (by simp [widths]))),
+  { proved "A mark that the operation sets" .f16 2
+      (into .f16 (.add (.add (into .f32 (input .f16 0)) (into .f32 (input .f16 1))) (minus (into .f32 (input .f16 1)))))
+      (input .f16 0) (.trans (.conv _ _ (taken _ _ (finite (S := widths) _ _ _))) (wider _ (by simp [widths]))) with lost := true },
   apartBy .shape "A rounding that is dropped" .f32 1 (into .f32 (into .f16 (input .f32 0))) (input .f32 0),
   apartBy .shape "An operation without its type" .f16 2 (into .f32 (.add (input .f16 0) (input .f16 1)))
     (.add (into .f32 (input .f16 0)) (into .f32 (input .f16 1))),
@@ -321,15 +323,17 @@ def types : List Pair := [
     holds := let r := nearest 24; let (i, j) := (2 ^ 24 + 1, 1); r (i + j) ≠ r (r i + r j) },
   apartBy .shape "An f32 that rounds nothing in a conversion, a table of types that is too kind, or a run on small numbers" .i32 1
     (into .i32 (into .f32 (input .i32 0))) (input .i32 0),
-  proved "The same at i16, which f32 has" .i16 1 (into .i16 (into .f32 (input .i16 0))) (input .i16 0) (wider _ (by simp [widths])),
+  { proved "The same at i16, which f32 has" .i16 1 (into .i16 (into .f32 (input .i16 0))) (input .i16 0) (wider _ (by simp [widths])) with
+    lost := true },
   proved "A rounding behind each factor" .f16 3 (.mul (.mul (input .f16 0) (input .f16 1)) (input .f16 2))
     (.mul (input .f16 0) (.mul (input .f16 1) (input .f16 2)))
     (law (.mul_assoc ..)),
-  proved "A minus or a maximum that is rounded" .f16 2 (into .f16 (larger (into .f32 (input .f16 0)) (minus (into .f32 (input .f16 1)))))
-    (larger (input .f16 0) (minus (input .f16 1)))
-    (.trans (.conv _ _ (.trans (.pick _ (.refl _)
-      (.symm (fact (.sign (S := widths) (r := .f16) (t := .f32) () _ (by simp [widths]) (by simp [widths]) (by simp [widths])))))
-      (.symm (fact (.pick (S := widths) (r := .f16) (t := .f32) () () () _ _ (by simp [widths]) trivial))))) (wider _ (by simp [widths]))),
+  { proved "A minus or a maximum that is rounded" .f16 2 (into .f16 (larger (into .f32 (input .f16 0)) (minus (into .f32 (input .f16 1)))))
+      (larger (input .f16 0) (minus (input .f16 1)))
+      (.trans (.conv _ _ (.trans (.pick _ (.refl _)
+        (.symm (fact (.sign (S := widths) (r := .f16) (t := .f32) () _ (by simp [widths]) (by simp [widths]) (by simp [widths])))))
+        (.symm (fact (.pick (S := widths) (r := .f16) (t := .f32) () () () _ _ (by simp [widths]) trivial))))) (wider _ (by simp [widths]))) with
+    lost := true },
   { apartBy .modelled "Two roundings made one" .f32 1 (into .bf16 (into .f16 (input .f32 0))) (into .bf16 (input .f32 0)) with
     holds := nearest 8 (nearest 11 4113) ≠ nearest 8 4113 },
   proved "Literals that are rounded" .f32 1 (.add (.add (input .f32 0) (num (1 + 1 / 2 ^ 24 : ℚ))) (num (1 / 2 ^ 24 : ℚ)))

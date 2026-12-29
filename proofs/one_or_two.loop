@@ -134,7 +134,7 @@ O[0] = v0
 i32 i = load I[0]
 f32 v0 = load X[i // 4 // 8]
 O[0] = v0
-# same
+# same or two keys
 i32 i = load I[0]
 f32 v0 = load X[i // 32]
 O[0] = v0
@@ -478,7 +478,7 @@ f32 v4 = -v3
 f32 v5 = v2 + v4
 f16 v6 = copy(v5)
 O[0] = v6
-# same
+# same or two keys
 f16 x = load X[0]
 f16 y = load Y[0]
 O[0] = x
@@ -539,7 +539,7 @@ i16 x = load X[0]
 f32 v0 = copy(x)
 i16 v1 = copy(v0)
 O[0] = v1
-# same
+# same or two keys
 i16 x = load X[0]
 O[0] = x
 
@@ -569,7 +569,7 @@ f32 v2 = -v1
 f32 v3 = maximum(v0, v2)
 f16 v4 = copy(v3)
 O[0] = v4
-# same
+# same or two keys
 f16 x = load X[0]
 f16 y = load Y[0]
 f16 v0 = -y
