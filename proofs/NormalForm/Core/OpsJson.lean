@@ -1,3 +1,4 @@
+import NormalForm.Core.OpsCompact
 import NormalForm.Core.OpsPassExamples
 import NormalForm.Core.Text
 
@@ -38,7 +39,7 @@ def said : Reading → Said
 /-- An extended expression. The literal that an operation holds is its last operand. -/
 def spoken : Extended → Said
   | .lit q => literal q
-  | .cell c => (["a", "b", "c"].getD c.buffer "?", 9)
+  | .cell c => (["a", "b", "c", "x", "y", "z"].getD c.buffer "?", 9)
   | .one .neg a => minusOf (spoken a)
   | .one o a => callOf (nameOf o) (spoken a :: last o)
   | .two o a b => callOf (nameOf o) [spoken a, spoken b]
@@ -55,10 +56,28 @@ where last : Op → List Said
 
 def Kind.name : Kind → String
   | .head => "head" | .opaque => "opaque" | .text => "text"
+def Place.name : Place → String
+  | .itself => "itself" | .text => "text" | .conversion => "conversion" | .below => "below" | .nowhere => "nowhere"
+
+/-- What a loop kernel holds for a row that is not in the compact opset: a second name is its first, and a text is `Op.write`. -/
+def inLoop (r : Row) : Option String :=
+  let x : Extended := .cell ⟨3, [0]⟩; let y : Extended := .cell ⟨4, [0]⟩
+  let say (t : Extended) := some (spoken t).1
+  if r.op = .same then if r.name = "copy" then none else say x
+  else if r.op.place = .text then (say (r.op.write x y)).map fun s => if r.op.held = 1 then s.replace "1.0" "n" else s
+  else if r.name = nameOf r.op then none
+  else say (if r.operands = 1 then .one r.op x else .two r.op x y)
+
+/-- **The compact opset has 34 operations,** and `bitcast`, which has no row. -/
+def compactRows : List Row := table.filter fun r => r.op.place = .itself && inLoop r = none
+#guard compactRows.length = 34 && (compactRows.map Row.name).Nodup
+
 def row (r : Row) : String := object <|
   [("name", str r.name), ("operands", toString r.operands), ("kind", str (Kind.name r.op.kind)), ("text", str (said r.op.read).1),
     ("commutative", toString r.op.commutative), ("associative", toString r.op.associative),
     ("neutral", (r.op.neutral.map decimal).getD "null"), ("idempotent", toString r.op.idempotent)] ++
+  [("place", str (if (inLoop r).isSome then "text" else Place.name r.op.place))] ++
+  ((inLoop r).map fun s => ("loop", str s)).toList ++
   (if r.literal = "" then [] else [("literal", str r.literal)]) ++ if r.needs = "" then [] else [("needs", str r.needs)]
 
 /-! ### The cases -/

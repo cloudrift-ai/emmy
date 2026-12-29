@@ -37,6 +37,7 @@ import NormalForm.Core.OneForm
 import NormalForm.Core.OneOrTwo
 import NormalForm.Core.Ops
 import NormalForm.Core.OpsExamples
+import NormalForm.Core.OpsCompact
 import NormalForm.Core.OpsJson
 import NormalForm.Core.OpsLaws
 import NormalForm.Core.OpsPass
