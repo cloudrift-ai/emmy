@@ -35,3 +35,10 @@ The third stage, against the key on the compiler's branch (`527995bab`), with re
 - `allk.py`, `rt.py`, `real.py`, `stay.py`: the keys of all kernels, the round trip, the guard under the real key, and writing again until the key stays.
 - `shrink.py`: the smallest body that does not come back with its key. `df.py`: where two texts part.
 - `run6.py`: both bodies on the same numbers, recurrences too. `table.py`: the loop tables. `cause.py`, `why.py`: fresh kernels with another key.
+
+The scheduler's side, against the compiler's branch at `02b1dd3ca` built with the trial key:
+
+- `best2.py`: of two bodies of a kernel, digits of an inner sum joined or not, the one with fewer loops.
+- `side.py`: a stored and a written body through the lift and the cut: grid, schedules, cuts, and the least work a series of cuts reaches.
+- `many.py`, `tabm.py`: the same for many kernels, with the golden's own pieces by key, and the summary. `lost.py`: the pieces that do not come out.
+- `eq.py`: whether such a piece gives the same numbers as the golden's.

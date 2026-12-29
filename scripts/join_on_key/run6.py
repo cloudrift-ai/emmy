@@ -190,7 +190,7 @@ if __name__=='__main__':
     K=[json.loads(l) for l in open('kernels.jsonl')]; R={r['at']:r for r in json.load(open(sys.argv[1])) if 'body' in r}; A=json.load(open(sys.argv[2])); cap=float(sys.argv[3]); limit=float(sys.argv[4])
     old={r['at']:r for r in map(json.loads,open('meas4.jsonl'))}; from cost import cost
     ids=[i for i in R if 'pad(' not in K[i]['body']]; big=lambda i:max([R[i]['cost'][1]]+[old[i]['stored'][1]] if i in old and 'stored' in old[i] else [R[i]['cost'][1]]); cheap=[i for i in ids if big(i)<limit or 'recur(' in K[i]['body']] if len(sys.argv)<6 else [int(x) for x in sys.argv[5:]]; print('written',len(R),'cheap enough',len(cheap),flush=True)
-    with mp.Pool(6) as p: Z=list(p.imap_unordered(go,[(i,K[i],R[i]['body'],A[i]['labels'],cap) for i in cheap]))
+    with mp.Pool(int(os.environ.get("JOBS","6"))) as p: Z=list(p.imap_unordered(go,[(i,K[i],R[i]['body'],A[i]['labels'],cap) for i in cheap]))
     c=collections.Counter((v,'recurrence' if 'recur(' in K[i]['body'] else 'carried' if 'carried' in A[i]['text'] else 'window' if 'window' in K[i]['body'] else 'plain','key back' if R[i]['back']=='SAME' else 'ANOTHER KEY') for i,v,_ in Z); ex=collections.defaultdict(list); [ex[v].append((i,w)) for i,v,w in sorted(Z)]
     for k,n in sorted(c.items()): print(n,k)
     for v in ex: print(v,ex[v][:6])

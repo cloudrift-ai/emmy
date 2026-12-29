@@ -11,6 +11,7 @@ the outermost scope that has the trips it reads.
 import itertools
 import write as W
 from write import *
+LAYOUT=__import__('os').environ.get('LAYOUT')=='1'   # a store's loops open in the order of the output's places
 SIZE=64
 class Over(Exception): pass
 def num(c,mid):
@@ -182,7 +183,7 @@ class St:
     def loops(s):
         r=s.x.runs; ready=[n for n,c,w in r if not c.free and w] or [n for n,c,w in r if not c.free]
         if r and not ready: raise No('a store whose loops wait for each other')
-        return ready
+        return ready[:1] if LAYOUT else ready
     def count(s,n): return next(c for m,c,_ in s.x.runs if m is n)
     def inside(s,n,c,v): return St(s.x.at(n,v))
 def at(s,n,v):
