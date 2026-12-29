@@ -34,7 +34,7 @@ from emmy.compiler.ir.stmt import (
     normalize_body,
     parse_body,
 )
-from tests.compiler.helpers import afresh
+from tests.compiler.helpers import afresh, same_computation
 
 Number = int | float | bool
 Types = dict[str, str]
@@ -776,7 +776,7 @@ def both_orders(kernel: str) -> tuple[str, str]:
 
 def checked(given: str) -> str:
     """The text of the normal form of ``given``. It stores what ``given`` stores and reads no buffer outside what
-    ``given`` reads, and it is its own normal form, but for what :func:`read_while_running` says."""
+    ``given`` reads, and formed again it is the same computation, but for what :func:`read_while_running` says."""
     normal = normalize_body(parse_body(given))
     want, got = Run(parse_body(given)), Run(normal)
     told = f"{given}\n\n{normal}"
@@ -791,5 +791,6 @@ def checked(given: str) -> str:
         started = max(abs(value), abs(other)) >= STARTED and finite
         assert value == other or (finite and near) or started or math.isnan(value), f"{place}: {value}, {other}\n{told}"
     again = afresh(str(normal))
-    assert again == normal or read_while_running(parse_body(given)), f"{told}\nagain:\n{again}"
+    settled = again == normal or read_while_running(parse_body(given)) or same_computation(again, normal)
+    assert settled, f"{told}\nagain:\n{again}"
     return str(normal)

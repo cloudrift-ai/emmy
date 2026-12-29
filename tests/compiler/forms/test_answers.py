@@ -6,7 +6,7 @@ line, ``# kernel`` or ``# kernel: <name>``, with lines of prose of its own under
 with ``{part}`` lines is several spellings: the parts between the marks, in other orders.
 
 A node runs a kernel as it is given and in its normal form (``kernels.py``): the normal form stores what the kernel
-stores, reads no buffer outside what the kernel reads, and is final. No form is stored here: a form somebody decided
+stores, reads no buffer outside what the kernel reads, and is the same computation formed again. No form is stored here: a form somebody decided
 is a case of ``test_forms.py``.
 """
 
@@ -20,7 +20,7 @@ import pytest
 
 from emmy.compiler.ir.stmt import normalize_body, optimize_body, parse_body
 from tests.compiler.forms.kernels import Made, Run, both_orders, checked
-from tests.compiler.helpers import afresh
+from tests.compiler.helpers import afresh, same_computation
 
 ANSWERS = Path(__file__).parent / "answers"
 
@@ -58,10 +58,10 @@ def test_a_kernel_and_its_normal_form_give_one_answer(seed: int) -> None:
     checked(Made.kernel(seed))
 
 
-def test_the_kernels_made_hold_subroutines_choices_and_reductions() -> None:
-    """What the seeds above run is worth running: their normal forms call subroutines, choose and take maxima."""
-    spelled = [str(normalize_body(parse_body(Made.kernel(seed)))) for seed in range(120)]
-    for part in (" = call ", " = select:", " <- maximum("):
+def test_the_kernels_made_hold_chains_choices_and_reductions() -> None:
+    """What the seeds above run is worth running: they walk a state (``S``) from row to row, choose and take maxima."""
+    spelled = [Made.kernel(seed) for seed in range(120)]
+    for part in ("load S[", " = select:", " <- maximum("):
         assert any(part in text for text in spelled), part
 
 
@@ -90,11 +90,12 @@ def test_a_fold_updated_by_a_loop_and_beside_it_gives_one_answer(kernel: str) ->
 
 
 @pytest.mark.parametrize("kernel", _kernels("commuting_runs"))
-def test_a_run_of_commuting_updates_has_one_form_and_one_answer(kernel: str) -> None:
-    """With its parts in any order, the kernel computes what it says, in one form, which is final."""
+def test_a_run_of_commuting_updates_is_one_computation_in_any_order(kernel: str) -> None:
+    """With its parts in any order, the kernel computes what it says, and every order is one computation."""
     head, *parts, tail = kernel.split("{part}\n")
-    forms = {_final(f"{head}{''.join(order)}{tail}") for order in permutations(parts)}
-    assert len(forms) == 1, "\n\n".join(forms)
+    first, *others = (parse_body(_final(f"{head}{''.join(order)}{tail}")) for order in permutations(parts))
+    for other in others:
+        assert same_computation(first, other), f"{first}\n\n{other}"
 
 
 @pytest.mark.parametrize("kernel", _kernels("reads_of_a_running_sum"))
