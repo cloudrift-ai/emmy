@@ -1244,6 +1244,41 @@ bodies differ only in the order of statements or in which sums share a loop.
   count with it and with today's rule.
 - A limit that refuses where many buffers are all alike (a sum of 32 equal buffers takes about 10 s to label).
 
+**The scope fault of program 155 is mended, and the lift checks every body it writes** (`994c0bc04`, merged as
+`faff53152`; a sub-agent, checked here by the crate's tests: 241 pass, the six old red).
+
+- The cause was older than the grid mend, which only exposed it. A lowered term binds a value where each reader
+  stands, so a loop may bind a name again, behind a read, that the scope around it already holds. Where stores of
+  other nests stand between the stores of one loop, `in_store_order` runs the loop once for each group and prunes
+  each copy to its stores; the pruning (`Body::cut`) took the inner read for the loop's own later definition and
+  dropped the outer one. `Body::cut` now keeps a definition that a block reads ahead of its own.
+- The check: `_in_scope` in the lift, on both exits of `lift_kernel`, over `Body.unbound_reads()` of the crate; a
+  `RuntimeError` that names the stored buffers, the statement and the name (not a `ValueError`, which the cut and
+  the restamp catch). The rule is "bound ahead of it": a card runs in order. 16 ms on program 155. It fired on
+  none of 192 lifts of 15 two-output corpus cases, 1,394 lifts of 37 test files, and 455 lifts of 404 of the 426
+  program groups of the golden. Not checked: 22 large programs (100, 102, 103, 154, 156, 186, 196, 197, 198, 202,
+  204, 421, 422, 425 to 433), to be run on the VM.
+- Program 155 has a key again. Test files as before: nothing newly red.
+- Not mended: `LoopOp` refuses a body that binds a name again in an inner scope, and the CPU backend builds a
+  `LoopOp` from `loop_body`.
+
+**What that worker's own general join showed before it was withdrawn** (kept as a patch in the scratch folder,
+`triage/general_join.patch`, not to be merged; for the worker that puts the geometric join back):
+
+- It goes in `lift_kernel` right after `written_out()` and ahead of `canonical_free_axes`; later the free axes are
+  chosen for each nest apart. A kernel with a recurrence joins in `_over_shared_loops`, once its states are
+  buffers.
+- `loop_body` cannot stay unjoined cleanly: it is lowered from the same term the placement and the tiles read, so
+  an unjoined one needs a second term carried through the twist, the cuts and the splits. The lowering to Kernel
+  IR reads only the term and the placement.
+- What moves, on 200 fresh kernels (29 with several outputs): no key; the exact identity of 28 kernels with the
+  grid mend, of 48 with the general join.
+- All 8 cases of the two-folds cause realized and 7 red tests turned green. Still missing after it: the binder
+  builds around the first term (head-major-views); three keys of gdn-recurrence have no site.
+- A joined term can have few distinct terms and very many paths (9,268 and 66 million on program 155): three
+  walks had to visit a shared term once, and the lift took 24 s against 6.7 s. A rule in the free axes read a
+  loop where it meant a fold.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
