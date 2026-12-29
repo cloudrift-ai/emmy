@@ -78,9 +78,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from emmy import emmy_ir
-from emmy.compiler.ir.base import buffer_types
 from emmy.compiler.pipeline.knob import family_of
-from emmy.compiler.pipeline.search.dataset.kernel import KernelDef
+from emmy.compiler.pipeline.search.dataset.kernel import KernelDef, walk_reads
 from emmy.compiler.structural import digest
 from emmy.compiler.wire import Wire, name_of
 
@@ -313,20 +312,6 @@ def schedule_of(knobs) -> tuple[tuple[str, str], ...]:
     return tuple(sorted(out))
 
 
-def _walk_reads(op) -> tuple[str, object, dict] | None:
-    """What a walk reads of the kernel ``op``: the shape it is searched by, the body its identity digests, and the
-    type and shape of each of its buffers. ``None`` for an op with no body and for a kernel the walk does not read."""
-    body = getattr(op, "loop_body", None)
-    body = getattr(op, "body", None) if body is None else body
-    if body is None:
-        return None
-    types = buffer_types(op, body)
-    try:
-        return emmy_ir.walk_shape(body, _dtypes(types)), body, types
-    except emmy_ir.NotTold:
-        return None
-
-
 def _dtypes(types: dict) -> dict[str, str]:
     """The dtype of each buffer of ``types`` (``buffer_types``), as the walk takes them."""
     return {buffer: dtype for buffer, (dtype, _shape) in types.items()}
@@ -492,29 +477,22 @@ class SearchDB:
 
     def record_kernel(self, row: KernelDef) -> None:
         """Store a kernel's definition under its exact identity, with the shape a walk searches stored kernels by
-        (:meth:`same_as`): empty for a kernel the walk does not read. A kernel already stored keeps its row (the
-        definition is the same)."""
-        if self._conn.execute("SELECT 1 FROM kernel WHERE exact_identity = ?", (row.exact_identity,)).fetchone():
-            return
-        try:
-            read = _walk_reads(row.op())
-        except ValueError:  # a wire that decodes to no kernel is searched by no shape
-            read = None
+        (``KernelDef.shape``). A kernel already stored keeps its row (the definition is the same)."""
         self._conn.execute(
             "INSERT OR IGNORE INTO kernel (exact_identity, loop_ir, formed, shape) VALUES (?, ?, ?, ?)",
-            (row.exact_identity, _wire_json(row.loop_ir), int(row.formed), "" if read is None else read[0]),
+            (row.exact_identity, _wire_json(row.loop_ir), int(row.formed), row.shape),
         )
 
     def kernel(self, exact_identity: str) -> KernelDef | None:
         """The stored definition of the kernel ``exact_identity`` names, or ``None``."""
-        found = self._conn.execute("SELECT loop_ir, formed FROM kernel WHERE exact_identity = ?", (exact_identity,)).fetchone()
-        return None if found is None else KernelDef(json.loads(found[0]), formed=bool(found[1])).keyed(exact_identity)
+        found = self._conn.execute("SELECT loop_ir, formed, shape FROM kernel WHERE exact_identity = ?", (exact_identity,)).fetchone()
+        return None if found is None else KernelDef(json.loads(found[0]), formed=bool(found[1])).keyed(exact_identity, found[2])
 
     def iter_kernels(self) -> Iterator[KernelDef]:
-        for exact, loop_ir, formed in self._conn.execute(
-            "SELECT exact_identity, loop_ir, formed FROM kernel ORDER BY exact_identity"
+        for exact, loop_ir, formed, shape in self._conn.execute(
+            "SELECT exact_identity, loop_ir, formed, shape FROM kernel ORDER BY exact_identity"
         ).fetchall():
-            yield KernelDef(json.loads(loop_ir), formed=bool(formed)).keyed(exact)
+            yield KernelDef(json.loads(loop_ir), formed=bool(formed)).keyed(exact, shape)
 
     def same_as(self, op) -> tuple[str, dict[str, str]] | None:
         """The stored kernel ``op`` is, and each size of ``op`` under the name that kernel gives it.
@@ -530,7 +508,7 @@ class SearchDB:
         own = op.identity_key(with_io=True)
         if own is None or self._conn.execute("SELECT 1 FROM kernel WHERE exact_identity = ?", (own,)).fetchone():
             return None if own is None else (own, {})
-        read = _walk_reads(op)
+        read = walk_reads(op)
         if read is None:
             return None
         shape, body, types = read
@@ -538,7 +516,7 @@ class SearchDB:
             "SELECT exact_identity FROM kernel WHERE shape = ? ORDER BY exact_identity", (shape,)
         ).fetchall():
             twin = self.kernel(stored).op()
-            _, theirs, their_types = _walk_reads(twin)
+            _, theirs, their_types = walk_reads(twin)
             found, why = emmy_ir.walk(body, theirs, _dtypes(types), _dtypes(their_types))
             if found is None:
                 self.walked["not told"] += 1
