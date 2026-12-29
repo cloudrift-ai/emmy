@@ -41,8 +41,8 @@ and a view are values: they compare by what they hold.
   the canonical rewrites (a zero-axis term loses its shadowed operands, a bilinear term takes its A operand first)
   and the checks, which refuse and never repair (the positional binding, the monoid arity, the observer, a lift
   that applies). Then the reads every pass asks: `exposes`, `bindings`, `applied`, `axis`, `free_axes`, `combine`,
-  `canonical`. A reducing term may state the `range` its axis walks; the
-  coordinates the range reads join the lift's trailing params, so they are part of what the term is evaluated over.
+  `canonical`, which renumbers values and keeps the name of every coordinate. A reducing term may state the `range` its
+  axis walks; the coordinates the range reads join the lift's trailing params, so they are part of what the term is evaluated over.
   A range may also read the value of an operand that is one value for the whole walk, spelled as the lift's param
   for it (`applied_range` spells it as the operand result, as `applied` does the lift): the tree's pruning and the
   lowering's demand walk count that read, so the operand stays bound and is placed ahead of the loop.
@@ -52,7 +52,9 @@ and a view are values: they compare by what they hold.
   substitution hygienic about the axis each term binds and folded under a range context when it carries one.
 - `fuse.rs` — `Fold::fuse`: the one generic algorithm over the recipes. It finds the pivot among the term's operands,
   matches the score cone and a channel's pattern by canonical form, and instantiates the recipe by renaming. Two
-  folds fuse where they walk the same range of the axis, and the fused fold keeps it.
+  cones are one score only where each coordinate one reads is the coordinate the other reads at that place, the
+  dependent's own axis read as the pivot's. Two folds fuse where they walk the same range of the axis, and the fused
+  fold keeps it.
 - `tree.rs` — the tree-wide canonical forms (`Fold::normalized`): the pass-through dissolve, the per-state split, the
   unread-component prune and the cone sharing, to a fixpoint remembered on the result per stored set.
 - `lower.rs` — the one lowering to Loop IR (`Fold::lower`), whose result kernel identity digests, and the demand walk

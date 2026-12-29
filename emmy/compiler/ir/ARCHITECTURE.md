@@ -643,9 +643,10 @@ construction via the **`Statement.pure` trait** (declared on the `Statement` int
 never do — no
 isinstance whitelist), with results-defined checked there too and α-invariance by canonical renumbering
 (`Lambda.canonical` — free names never renumbered). A term is closed over its coordinates by construction — values
-arrive through operand edges, and only the enclosing iteration axes are read from outside — so `Fold.canonical`
-(and `Lambda.canonical` for a lambda) is the one cross-scope equivalence the Tile canonical forms and the lowering
-passes (cone sharing, twisted-pair recognition, seam value clustering) all consult.
+arrive through operand edges, and only the enclosing iteration axes are read from outside. `Fold.canonical` renumbers
+the values of a term and keeps every coordinate's name, the reduce axis too: a load of row `i` and a load of row `j` are
+two values, and so are two sums over loops of other lengths, which the axis table alone tells apart. Two terms of one
+kernel with equal canonical forms are one value, which is what the cone sharing and the lift's product operands ask.
 `Lambda.__post_init__` installs the
 normal form's body order (the crate's `fragment_order`: the canonical order's ranking with the names kept, a read of
 a parameter ahead of the body's rebinding of it reading the parameter, a body whose statements wait on each other an
