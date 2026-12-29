@@ -1569,6 +1569,32 @@ norm whole too with nothing measured, and what a compile picks with the RTX 5090
 does. If a stored row says the whole norm is the faster kernel, the prior is right and the count of fold rounds
 misleads. Nothing changes in fusion either way: a slow fused kernel is a cut's or a schedule's problem.
 
+**The full count of cuts named by the key** (on `ebf1920bb`, the RTX 5090 golden, 468 fresh kernels of 416 groups;
+23 groups did not finish): of the stored `PLACE` arms on kernels found by their key **104 of 118 are offered by
+the fresh kernel; it was none of 112.** By stage: 18 of 18 on kernels taken by the key, 86 of 100 on kernels in
+another order. The 14 dead ones all name an output region the fresh kernel has no more once its values are cut.
+Only 24 of the 118 have a price (every piece has a row), so most of these cuts come back as names and not yet as
+evidence. Every schedule row still names sites the fresh kernel offers.
+
+- **A kernel in another order reads the stored cuts and no schedule row** (`7b33faac7`): on 17 such kernels of the
+  trial groups 5 arms are priced (1 before) and the greedy's cut changes in 4. One of the two pieces is in another
+  order itself in all 4, so its schedule comes from the prior and the compiled kernel may be slower than the price.
+- With the cut's worker: the scope check of the lift stops one kernel that reads a named size as a value
+  (`n_pages1`), which would stop a compile; and the stored time of the whole kernel is to be read to compare an
+  arm with.
+
+**The whole suite on `ebf1920bb`** (s71): 826 distinct red tests (840 in s68, 847 in s69); against s68, on tests both
+runs finished, 60 newly green and 39 newly red.
+
+- **A regression of the lift's reading of shared loops:** 10 tests of the shared exponential of a streamed softmax,
+  3 of the fast exponential in its merge, 2 of a schedule's sites. They pass with the reading turned off. A
+  streamed softmax computes every exponential again. With its worker, ahead of everything else there; no
+  condition that keeps a softmax apart is to be added to the join.
+- Most of the rest are stored corpus kernels whose rows no longer meet the joined kernel; to be confirmed as stale.
+- Four programs of the final-form gate (196, 197, 430, 431) lost their test process. The VM was out of memory: the
+  count ran beside the suite, which was this session's mistake. They are run again alone. **The count and the suite
+  are not run side by side again.**
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
