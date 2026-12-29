@@ -52,8 +52,8 @@ theorem named_value (g : ℕ → ℕ) (x : Body I) : ∀ e, (x.named g).value F 
   have two (o : Meaning → Meaning → Meaning) (h : ∀ x y, under g (o x y) = o (under g x) (under g y)) {x y v w : Meaning}
       (a : v = under g x) (b : w = under g y) : o v w = under g (o x y) := by rw [h, a, b]
   have lit (q : ℚ) : under g (q • 1) = q • 1 := rfl
+  have add : ∀ x y, under g (x + y) = under g x + under g y := by rintro ⟨x⟩ ⟨y⟩; rfl
   have all (op : Reduction) (l : Multiset Meaning) : under g (total op l) = total op (l.map (under g)) := by
-    have add : ∀ x y, under g (x + y) = under g x + under g y := by rintro ⟨x⟩ ⟨y⟩; rfl
     have max : ∀ x y, under g (Meaning.max x y) = Meaning.max (under g x) (under g y) := by rintro ⟨x⟩ ⟨y⟩; rfl
     cases op <;> exact Multiset.induction_on l rfl fun a l ih => by simp_all [total]
   induction x with intro e
@@ -68,7 +68,11 @@ theorem named_value (g : ℕ → ℕ) (x : Body I) : ∀ e, (x.named g).value F 
     have hom : ∀ m, under g (symbols.call f m) = symbols.call f (under g m) := by rintro ⟨x⟩; rfl
     exact (congrArg (symbols.call f) (hx e)).trans (hom _).symm
   | choose t x y hx hy => simp only [Body.named, Body.value]; split <;> simp_all
-  | fold op n a x hx => simp only [Body.named, Body.value, all, Multiset.map_map, Function.comp_def, hx]
+  | fold op n a x hx =>
+    simp only [Body.named, Body.value, hx]
+    cases op with
+    | all op => simp only [Fold.value, all, Multiset.map_map, Function.comp_def]
+    | running => exact (runningSum_map (AddMonoidHom.mk' (under g) add) _ _).symm
 
 /-- What one nest stores: the buffer, how many cells it has along each coordinate, and the value at a cell. The coordinates are the names `0`,
 `1` and so on. A size is in `S`: a number, or a formula of names that no loop binds, as a named size is. -/

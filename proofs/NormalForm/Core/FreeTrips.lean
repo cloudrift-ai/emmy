@@ -3,6 +3,7 @@ import Mathlib.Data.Rat.Encodable
 import Mathlib.Logic.Equiv.List
 import Mathlib.Tactic.DeriveCountable
 import NormalForm.Core.KeyDecides
+import NormalForm.Core.RunningSum
 
 /-!
 # A loop read once, with its trip kept free
@@ -30,6 +31,24 @@ def total : Reduction → Multiset Meaning → Meaning
   | .add, l => l.sum
   | .maximum, l => l.fold Meaning.max (.mk (.lit maximumStart))
 
+/-- What a loop makes of its trips: a reduction, or the running sum of `Core/RunningSum`, of which a sum is the difference of two. -/
+inductive Fold
+  | all (op : Reduction)
+  | running
+/-- A loop of `n` trips. The running sum has a value below 0 too. -/
+def Fold.value : Fold → ℤ → (ℤ → Meaning) → Meaning
+  | .all op, n, f => total op ((Multiset.range n.toNat).map fun k : ℕ => f k)
+  | .running, n, f => runningSum f n
+/-- **A sum is the running sum,** if its loop has no fewer than no trips. So the rules of `Core/RunningSum` are rules on what a key is made of. -/
+theorem sum_running {n : ℤ} (h : 0 ≤ n) (f : ℤ → Meaning) : Fold.value (.all .add) n f = Fold.value .running n f := by
+  obtain ⟨n, rfl⟩ := Int.eq_ofNat_of_zero_le h
+  induction n with
+  | zero => simp [Fold.value, total]
+  | succ n ih =>
+    have := ih (by omega)
+    simp only [Fold.value, total, Int.toNat_natCast, Nat.cast_succ, runningSum_next] at this ⊢
+    rw [show ((n : ℤ) + 1).toNat = n + 1 by omega, Multiset.range_succ, Multiset.map_cons, Multiset.sum_cons, this, add_comm]
+
 /-- The number that each name stands for. -/
 abbrev Trips := ℕ → ℤ
 /-- **Index formulas.** Any will do, as polynomials or terms with quotients in them, if they can be written with other names. `reads` has the
@@ -52,16 +71,16 @@ inductive Body (I : Type)
   | div (x y : Body I)
   | call (f : Function) (x : Body I)
   | choose (test : I) (yes no : Body I)
-  | fold (op : Reduction) (count : I) (a : ℕ) (x : Body I)
+  | fold (op : Fold) (count : I) (a : ℕ) (x : Body I)
 
-deriving instance Countable for Reduction, Function, Expr, Cell
+deriving instance Countable for Reduction, Fold, Function, Expr, Cell
 instance : Countable Meaning := inferInstanceAs (Countable (Quotient _))
 /-- What the laws know nothing of: a leaf of the key. A test that no trip settles is a function of its operands. -/
 inductive Symbol (I : Type)
   | number (p : I)
   | load (buffer : ℕ) (place : List I)
   | choose (test : I) (yes no : Meaning)
-  | fold (op : Reduction) (count : I) (number : ℕ) (x : Meaning)
+  | fold (op : Fold) (count : I) (number : ℕ) (x : Meaning)
   deriving Countable
 
 variable {I : Type} [Countable I] (F : Formulas I)
@@ -82,7 +101,7 @@ def value : Body I → Trips → Meaning
   | .div x y, e => symbols.over (x.value e) (y.value e)
   | .call f x, e => symbols.call f (x.value e)
   | .choose t x y, e => if 0 < F.at_ t e then x.value e else y.value e
-  | .fold op n a x, e => total op ((Multiset.range (F.at_ n e).toNat).map fun k : ℕ => x.value (update e a k))
+  | .fold op n a x, e => op.value (F.at_ n e) fun k => x.value (update e a k)
 /-- **The key,** where the loop `a` takes the number `ν a`. Each operation is run once. -/
 noncomputable def key (ν : ℕ → ℕ) : Body I → Meaning
   | .lit q => q • 1
@@ -123,7 +142,7 @@ def Symbol.value (inner : Trips → Meaning → Meaning) (e : Trips) : Symbol I 
   | .number p => (F.at_ p e : ℚ) • 1
   | .load b p => symbols.load ⟨b, p.map (F.at_ · e)⟩
   | .choose t x y => if 0 < F.at_ t e then inner e x else inner e y
-  | .fold op n i x => total op ((Multiset.range (F.at_ n e).toNat).map fun k : ℕ => inner (update e i k) x)
+  | .fold op n i x => op.value (F.at_ n e) fun k => inner (update e i k) x
 /-- **What a key says at given trips,** down to a depth. The laws hold for any leaves, so it is one for equal keys. -/
 noncomputable def read : ℕ → Trips → Meaning → Meaning
   | 0, _ => fun _ => 0
@@ -164,7 +183,7 @@ theorem read_key (ν : ℕ → ℕ) : ∀ (x : Body I) {d : ℕ} {e f : Trips},
   | fold op n a x hx =>
     refine (leaf _).trans ?_
     simp only [Symbol.value, Body.value, F.right fun b hb => same b (.inl hb)]
-    refine congrArg (total op) (Multiset.map_congr rfl fun k _ => hx ok.1 (Nat.lt_of_succ_lt_succ deep) fun b hb => ?_)
+    refine congrArg (op.value _) (funext fun k => hx ok.1 (Nat.lt_of_succ_lt_succ deep) fun b hb => ?_)
     by_cases h : b = a
     · simp [h]
     · simpa [h, ok.2 b hb h] using same b (.inr ⟨hb, h⟩)

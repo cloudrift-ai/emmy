@@ -51,10 +51,18 @@ def on (load : Cell → ℚ) : Meaning → ℚ := Quotient.lift (numbers load).h
 
 abbrev B := Body (MvPolynomial ℕ ℤ)
 /-- The sum over `n` trips of the loop `a`. -/
-noncomputable def sum (n : ℤ) (a : ℕ) (x : B) : B := .fold .add (C n) a x
+noncomputable def sum (n : ℤ) (a : ℕ) (x : B) : B := .fold (.all .add) (C n) a x
 theorem sum_value (n a x) (e : Trips) :
     (sum n a x).value polynomials e = ((Multiset.range n.toNat).map fun k : ℕ => x.value polynomials (update e a k)).sum := by
-  simp [sum, Body.value, total]
+  simp [sum, Body.value, Fold.value, total]
+/-- **A loop that is cut has the key of the whole one,** at named sizes `N` and `M` and for any body: `S M + (S N - S M)` and `S N`. -/
+example (ν : ℕ → ℕ) (n m a : ℕ) (x : B) : let S (n : ℕ) : B := .fold .running (X n) a x
+    (Body.add (S m) (.add (S n) (.mul (.lit (-1)) (S m)))).key polynomials ν = (S n).key polynomials ν := by
+  have neg (x : Meaning) : symbols.times ((-1 : ℚ) • 1) x = -x := by
+    have := symbols.times_scale (-1) symbols.one x
+    rw [symbols.times_one] at this
+    exact this.trans (by module)
+  simp only [Body.key, neg]; abel
 noncomputable def half (x : B) : B := .mul (.lit (1 / 2)) x
 /-- `X[a] * Y[b]`, and with `Y` turned. -/
 noncomputable def XY (a b : ℕ) : B := .mul (.load 0 [X a]) (.load 1 [X b])
@@ -82,12 +90,12 @@ example : (moves 3).key polynomials ofA ≠ (stands 3).key polynomials ofA := fu
 noncomputable def three (n m k : ℤ) (i : ℕ) : B := sum n 0 (sum m 1 (sum k 2 (.load 0 [X i, X 2])))
 /-- Two folds of one key, with the numbers `i` and `j`. -/
 noncomputable def leaves (n m : ℤ) (i j : ℕ) (x : Meaning) : Meaning :=
-  let of (n : ℤ) (i : ℕ) (x : Meaning) : Meaning := symbols.load (cell (.fold .add (C n : MvPolynomial ℕ ℤ) i x))
+  let of (n : ℤ) (i : ℕ) (x : Meaning) : Meaning := symbols.load (cell (.fold (.all .add) (C n : MvPolynomial ℕ ℤ) i x))
   of n i (of m j x)
 /-- **The pair that the first part alone joins.** Each loop has a right number, and what the folds are of is one. The keys
 differ in the numbers of the two outer loops alone, -/
 example (n m k : ℤ) : ∃ x, (three n m k 0).key polynomials ofA = leaves n m 1 0 x ∧ (three n m k 1).key polynomials ofB = leaves n m 0 1 x := by
-  refine ⟨symbols.load (cell (.fold .add (C k : MvPolynomial ℕ ℤ) 0
+  refine ⟨symbols.load (cell (.fold (.all .add) (C k : MvPolynomial ℕ ℤ) 0
     (symbols.load (cell (.load 0 [(X 1 : MvPolynomial ℕ ℤ), X 0]))))), ?_, ?_⟩ <;>
     simp [three, leaves, sum, Body.key, ofA, ofB]
 example (n m k : ℤ) : (three n m k 0).Right polynomials ofA ∧ (three n m k 1).Right polynomials ofB := by
