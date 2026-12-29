@@ -331,7 +331,7 @@ def test_a_retired_cut_of_the_steps_is_not_built_again_by_the_policy() -> None:
 @pytest.mark.xdist_group("cuda")
 def test_the_region_that_runs_the_steps_matches_eager_on_the_gpu() -> None:
     # No tile over the sweep: the binder refuses some of those rows here, and a compile then picks another.
-    _steps_on_the_gpu(_BESIDE, {"PLACE@store.1": "cut", "TILE": ""})
+    _steps_on_the_gpu(_BESIDE, {"PLACE@store.b6": "cut", "TILE": ""})
 
 
 #: The delta rule beside the largest value of each block of four of a chunk's outputs, the heads and their values one
@@ -339,7 +339,7 @@ def test_the_region_that_runs_the_steps_matches_eager_on_the_gpu() -> None:
 _GROUPED = _DELTA.format(b=2, t=16, d=8, chunk=4, ret="torch.cat(outs, 1).transpose(0, 1).reshape(16, 4, 4).abs().amax(-1), S, q.sum(0)")
 #: The sum over the heads cut off as a region of its own (its output region's seam): the kernel that runs the steps
 #: then has the heads as its grid.
-_HEADS_APART = {"PLACE@store.2": "cut"}
+_HEADS_APART = {"PLACE@store.b1": "cut"}
 
 
 def _matches_eager(graph, module, arrays) -> None:
@@ -352,7 +352,7 @@ def test_a_nest_that_reads_the_heads_in_groups_shares_their_batch() -> None:
     """The blocks' loop runs over a coordinate that spells a head and a block of its values in one, and reads the
     state at that coordinate over the blocks a head holds. It is a loop over the heads around a loop over a head's
     blocks, so the heads are a batch every nest shares. The sum over the heads shares none: cut off as a region of
-    its own (its output region's seam, ``store.2``), it leaves the kernel that runs the steps the heads as its grid."""
+    its own (its output region's seam, ``store.b1``), it leaves the kernel that runs the steps the heads as its grid."""
     from emmy.compiler.pipeline.pipeline import Run  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 

@@ -9,18 +9,25 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
-from itertools import islice
+from itertools import islice, permutations, product
 
+from emmy.compiler.graph import Node
 from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.loop.assembly import NotSupported, stored_value
 from emmy.compiler.ir.stmt import Body, Call, Load, Subroutine, expand_calls, written_out
+from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline.knob import family_of
 from emmy.compiler.pipeline.passes.tile._cut_name import Buffers, Named, buffer_labels, value_name
-from emmy.compiler.pipeline.passes.tile._subroutine import JOIN, Seam, kernel_seams, region_name, region_seams
+from emmy.compiler.pipeline.passes.tile._subroutine import JOIN, Seam, arm, kernel_seams, region_name, region_seams
+from emmy.compiler.pipeline.search.dataset.kernel import KernelKey
 
 #: The readings of one stored value tried at most, where a piece names a buffer its decision does not.
 READINGS = 64
+
+#: The cuts tried at most where a parent holds several values of one name.
+CHOICES = 24
 
 _VALUE = "__piece_v"
 
@@ -29,23 +36,23 @@ class Unnamed(Exception):
     """The pieces of a stored decision do not say which cut it is, and why not."""
 
 
-def arm_of_pieces(tile, arm: Mapping[str, str], pieces: Sequence) -> dict[str, str]:
-    """The kernel-set decision ``arm`` stored on the kernel ``tile``, spelled as the forks of ``tile`` spell it: its
+def arm_of_pieces(tile, decision: Mapping[str, str], pieces: Sequence) -> dict[str, str]:
+    """The kernel-set decision ``decision`` stored on the kernel ``tile``, spelled as the forks of ``tile`` spell it: its
     ``PLACE`` keys named from ``pieces``, the kernels it minted, any other key as it stands. Raises :class:`Unnamed`
     where the pieces do not say which cut it is.
 
-    What ``arm`` says beside the names is how many values and how many output regions it cuts, which tells a value cut
+    What ``decision`` says beside the names is how many values and how many output regions it cuts, which tells a value cut
     from an output that holds the same value."""
-    placed = {key: value for key, value in arm.items() if family_of(key) == "PLACE"}
+    placed = {key: value for key, value in decision.items() if family_of(key) == "PLACE"}
     if not placed:
-        return dict(arm)
-    if tile.loop is None or set(placed.values()) != {"cut"}:
+        return dict(decision)
+    if getattr(tile, "loop", None) is None or set(placed.values()) != {"cut"}:
         raise Unnamed("a kernel of no Loop body, or a value the kernel keeps, which no piece stores for another")
     try:
         keys = _keys(tile, placed, pieces)
     except (NotSupported, RuntimeError, ValueError) as refused:
         raise Unnamed(f"a piece no value is read off: {refused}") from refused
-    return {**{key: value for key, value in arm.items() if key not in placed}, **dict.fromkeys(keys, "cut")}
+    return {**{key: value for key, value in decision.items() if key not in placed}, **dict.fromkeys(keys, "cut")}
 
 
 def _keys(tile, placed: Mapping[str, str], pieces: Sequence) -> list[str]:
@@ -65,7 +72,20 @@ def _keys(tile, placed: Mapping[str, str], pieces: Sequence) -> list[str]:
     halves = {half for key in placed for half in key.partition("@")[2].split(JOIN)}
     regions = sum(half.startswith("store.") for half in halves)
     cuts, owned = _parted(tile, pieces, offered, outputs, len(halves) - regions)
-    keys, targets = _values(cuts, offered)
+    chosen = list(islice(_chosen(cuts, offered), CHOICES))
+    for values in chosen:
+        keys = _spelled(tile, values, owned, outputs, regions)
+        if len(chosen) == 1 or _mints(tile, keys, pieces):
+            return keys
+    raise Unnamed("several values of the parent have the name of one a piece stores, and no cut of one mints these pieces")
+
+
+def _spelled(tile, values: list[tuple[int, str, Subroutine | None]], owned, outputs: Mapping, regions: int) -> list[str]:
+    """The keys of the cut whose pieces store ``values``, each with its piece's place, and the outputs ``owned``, of
+    which it cuts ``regions`` regions."""
+    keys: dict[int, list[str]] = {}
+    for at, key, _ in values:
+        keys.setdefault(at, []).append(key)
     if not regions:
         return [key for found in keys.values() for key in found]
     held = _held(owned, outputs)
@@ -77,7 +97,8 @@ def _keys(tile, placed: Mapping[str, str], pieces: Sequence) -> list[str]:
     alone = [at for at in held if at not in joined]
     if regions - len(joined) == len(alone) - 1:
         # The kernel that keeps the rest is no cut of its own: the one of several regions, else the last in order.
-        parted = [set(region.outputs) for region in region_seams(tile, tuple(dict.fromkeys(targets)))]
+        targets = tuple(dict.fromkeys(target for _, _, target in values if target is not None))
+        parted = [set(region.outputs) for region in region_seams(tile, targets)]
         several = [at for at in alone if sum(region <= held[at] for region in parted) > 1]
         alone.remove(several[0] if several else max(alone, key=lambda at: min(labels[name] for name in held[at])))
     elif regions - len(joined) != len(alone):
@@ -118,22 +139,47 @@ def _parted(tile, pieces: Sequence, offered: Mapping, outputs: Mapping, count: i
     return cuts, owned
 
 
-def _values(cuts: list[tuple[int, Named]], offered: Mapping) -> tuple[dict[int, list[str]], list[Subroutine]]:
-    """The keys of the values each piece stores, and the parent's subroutines among them. Of several alike values of
-    the parent a piece's is the one that reads its buffers."""
-    keys: dict[int, list[str]] = {}
-    targets: list[Subroutine] = []
-    for name, count in Counter(named.name for _, named in cuts).items():
-        group = offered.get(name, [])
-        for at, named in ((at, named) for at, named in cuts if named.name == name):
-            alike = [seam for own, seam in group if len(group) == 1 or set(own.buffers) == set(named.buffers)]
-            if len(alike) != 1 and group:
-                if count < len(group):
-                    raise Unnamed(f"{len(group)} values of the parent are {name}, and nothing says which was cut")
-                alike = [seam for _, seam in group]  # every one of them is cut
-            keys.setdefault(at, []).extend([seam.spelling for seam in alike] or [f"PLACE@{name}"])
-            targets.extend(seam.target for seam in alike)
-    return keys, targets
+def _chosen(cuts: list[tuple[int, Named]], offered: Mapping) -> Iterator[list[tuple[int, str, Subroutine | None]]]:
+    """Which seam of the parent each value of ``cuts`` is, as its piece's place, its key and its subroutine, in every
+    way the names leave open. Of several alike values of the parent a piece's is the one that reads its buffers; a
+    piece with the names of another decision may be any of them."""
+    settled: list[tuple[int, str, Subroutine | None]] = []
+    ways: list[list[list[tuple[int, str, Subroutine | None]]]] = []
+    for name in dict.fromkeys(named.name for _, named in cuts):
+        places = [(at, named) for at, named in cuts if named.name == name]
+        group = [seam for _, seam in offered.get(name, [])]
+        if not group:
+            settled.extend((at, f"PLACE@{name}", None) for at, _ in places)
+        elif len(places) >= len(group):  # every one of them is cut, and a value stored twice is cut once
+            settled.extend((places[at][0], seam.spelling, seam.target) for at, seam in enumerate(group))
+        else:
+            left = []
+            for at, named in places:
+                alike = [seam for own, seam in offered[name] if seam in group and set(own.buffers) == set(named.buffers)]
+                if len(alike) == 1:
+                    settled.append((at, alike[0].spelling, alike[0].target))
+                    group.remove(alike[0])
+                else:
+                    left.append(at)
+            if left:
+                ways.append(
+                    [
+                        [(at, seam.spelling, seam.target) for at, seam in zip(left, taken, strict=True)]
+                        for taken in permutations(group, len(left))
+                    ]
+                )
+    for way in product(*ways):
+        yield [*settled, *(each for part in way for each in part)]
+
+
+def _mints(tile, keys: list[str], pieces: Sequence) -> bool:
+    """Whether the cut ``keys`` of ``tile`` leaves the kernels ``pieces``, by the key of each."""
+    root = Node(id=next(iter(tile.outputs)), op=tile, inputs=list(tile.inputs), outputs=tuple(tile.outputs.values()))
+    if (taken := arm(root, dict.fromkeys(keys, "cut"))) is None:
+        return False
+    [fragment] = taken.expand()
+    minted = [node.op.with_io(fragment, node) for node in fragment.nodes.values() if isinstance(node.op, TileOp)]
+    return Counter(KernelKey.of(op).key for op in minted) == Counter(KernelKey.of(op).key for op in pieces)
 
 
 def _held(owned: list[tuple[int, str | Named]], outputs: Mapping) -> dict[int, set[str]]:
@@ -180,7 +226,7 @@ def stored_values(pieces: Sequence, inputs) -> dict[str, Iterator[_Made]]:
     alone: dict[str, tuple[Subroutine, tuple]] = {}
 
     def held(tensor) -> tuple:
-        return str(tensor.dtype), tuple(sorted(str(dim) for dim in tensor.shape if dim != 1))
+        return str(tensor.dtype), tuple(str(dim) for dim in tensor.shape)
 
     def reading(name: str, around: tuple[str, ...]) -> Iterator[_Made]:
         piece = owner[name]
@@ -209,8 +255,9 @@ def stored_values(pieces: Sequence, inputs) -> dict[str, Iterator[_Made]]:
             for other, tensor in ((other, owner[other].outputs[other]) for other in owner):
                 if owner[other] is piece or other in (*around, name) or held(tensor) != held(piece.inputs[read]):
                     continue
-                for made in reading(other, (*around, name)):
-                    yield from over(rest, {**taken, read: made}, True)
+                with suppress(NotSupported):  # an output that is no value of its cells is not what the piece reads
+                    for made in reading(other, (*around, name)):
+                        yield from over(rest, {**taken, read: made}, True)
             yield from over(rest, taken, True)
 
         yield from over(list(loads), {}, False)

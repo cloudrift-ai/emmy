@@ -99,7 +99,7 @@ def test_a_kernel_is_stored_with_its_subroutines_and_reads_back_as_itself():
 
 
 def test_a_stored_decision_finds_its_seam():
-    """A decision is stored under the kernel's exact identity and names a seam by its subroutine's content. The
+    """A decision is stored under the kernel's exact identity and names a seam by the key of its value. The
     kernel read back from its stored definition, the kernel over buffers of other names and the kernel fused from
     its loops in another order have that identity and offer that seam under that name: the seams are read off the
     kernel's one form."""
@@ -111,7 +111,7 @@ def test_a_stored_decision_finds_its_seam():
 
     kernel = _kernel()
     identity, seams = offered(kernel)
-    assert seams and all(seam.startswith("PLACE@s_") for seam in seams)
+    assert seams and all(seam.startswith("PLACE@v_") for seam in seams)
     stored = Graph.from_wire(kernel_wire(replace(lift_kernel(kernel), loop=kernel, outputs=dict(kernel.outputs))))
     (node,) = (node for node in stored.nodes.values() if isinstance(node.op, LoopOp))
     assert offered(node.op.with_io(stored, node)) == (identity, seams)

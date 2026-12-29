@@ -606,7 +606,11 @@ At a **schedule fork** (one kernel's row):
    `taken` row where a row of the file sits below it), every measured row in the live input regime
    (`evidence.regime_live`) a `perf` row of its kernel. The import computes two things of each kernel, both off its
    Loop IR (`GoldenFile.identities`): the exact identity the DB names it by, where the file points at it by its
-   position, and the key a kernel in another spelling is found by. An
+   position, and the key a kernel in another spelling is found by. And it names each
+   decision: a file may spell a cut as an earlier compiler did, while a fork spells it by the key of its value, so the
+   import reads the arm off the kernels the decision minted (`evidence.arms_by_key`, `passes/ARCHITECTURE.md`). The
+   named arm is a computed value, held in the DB under its version and never in the file. A decision whose pieces do
+   not say which cut it is keeps the arm it is stored with, which no fork offers, and the log counts it. An
    unmeasured row (a proposal) is not evidence: `run --golden PATH --bench` measures it under a hand pin and writes
    the measurement as `perf` rows, after which it deploys like any other;
 2. the prior's `mean_scores` argmin — only when no candidate has any evidence at all. Score ties break by
@@ -1247,10 +1251,10 @@ body and rows; a target no fresh kernel writes all the outputs of, and none is u
 decisions and rows; the fresh kernels that write a split target's outputs, and every fresh kernel of a program no
 stored target stands in, become targets with no row, so no traced program loses its kernels (one that holds some of
 its kernels on purpose, as a realization case does, keeps just those);
-a decision whose seams the fresh parent no longer offers is re-spelled when
+a decision whose seams the fresh parent no longer offers is re-spelled by the values its stored pieces store, which
+name the cut by their keys (`arm_of_pieces`), or, where they do not, when
 another cut of the fresh parent — subroutines that store the stored workspaces' dtypes and sizes, output regions that
-store the stored outputs — mints exactly its stored pieces (a seam key is its subroutine's content, so a change to how
-a value is written moves it while the computation stays; the pieces' identities, computed now from their stored
+store the stored outputs — mints exactly its stored pieces (the pieces' identities, computed now from their stored
 bodies, are what the decision cut; a cut of many seams is found one workspace at a time, the seams the decision still
 names tried first; and a decision stores one workspace per subroutine it cuts, so a write of its pieces beyond those is
 an output, whatever the piece calls it) — or, where the change
@@ -1591,7 +1595,8 @@ The "owning rule" for the schedule codecs is the tile scheduler (the `040_schedu
 enumerator spells each family exactly once, site-local, where a row becomes stored state.
 
 **`PLACE`** (STR structural fork, `fuse`, `cut` or `keep`) — the kernel placement of a seam: a subroutine of the
-kernel's outlined body, addressed by its content (`PLACE@s_<12 hex>`), or an output region (`PLACE@store.<n>`), decided
+kernel's outlined body, addressed by the key of its value (`PLACE@v_<12 hex>`, `PLACE@s_<12 hex>` for a value with no
+key), or an output region (`PLACE@store.b<n>`), decided
 before classic sites exist. The maximal fused kernel and every cut are siblings (`passes/ARCHITECTURE.md`). A value no
 piece can compute ahead of the steps it reads (a value of a step, or a value that reads a recurrence the kernel runs
 itself) is a seam whose one arm is `keep`: the kernel computes it once into a buffer of its own. A cut is

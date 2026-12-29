@@ -197,8 +197,16 @@ def _ordered(value: Subroutine, axes: list[Axis], args: tuple[Expression, ...], 
         marks.append(Load((f"{_MARKS}_{at}",), _MARKS, (Var(axis.name), axis.extent.expression)))
         if at:
             marks.append(Assign(f"{_MARKED}_{at}", BinaryExpression("+", Var(marks[-2].defines()[0]), Var(f"{_MARKS}_{at}"))))
-    stored = (Write(_STORED, (_ZERO,), (_VALUE,)), Write(_MARKED, (_ZERO,), (marks[-1].defines()[0],)))
-    body = written_out(Body((Call(_VALUE, value, args), *marks, *stored)))
+    names = {axis.name for axis in axes}
+
+    def one_cell(stmt):
+        """The statements of a loop over a coordinate, and the store in one cell."""
+        if isinstance(stmt, Loop) and stmt.axis.name in names:
+            return tuple(stmt.body)
+        return stmt.replace(index=(_ZERO,)) if isinstance(stmt, Write) else stmt
+
+    # The loops say how far each coordinate goes, so the kernel is written out under them and then without.
+    body = Body((*marks, *_kernel(value, axes, args).map(one_cell), Write(_MARKED, (_ZERO,), (marks[-1].defines()[0],))))
     _, _, _, sizes = emmy_ir.labelled_key(body, KEY_LIMIT, {**types, _MARKS: "i64"})
     return sorted(axes, key=lambda axis: sizes.index(axis.name))
 
