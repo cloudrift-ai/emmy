@@ -21,7 +21,7 @@ kernels".
 - **Every trip is free** (`Core/FreeTrips`). A loop is read once, with a name for its trip. A loop never takes the name
   of a loop around it that its body depends on. Then one key is one value at every trip (`free_key`).
 - **A sum from `a` to `b` may be `S(b) - S(a)`,** with `S` the running sum, where `a` is known to be no more than `b`
-  (`Core/RunningSum`). Then a loop that is cut, moved, turned or changed over has the key of the loop it came from.
+  (`Core/RunningSum`). Then a loop that is cut, moved or turned has the key of the loop it came from.
 - **Every named size is free** in the same way, so one key is one kernel at every size (`free_kernel`). A test, a clamp
   or a quotient on a size stays as it is written, unless it comes out one way at every size.
 - **Buffers go in by label,** and never by name. If all labels of a kernel differ, they say which buffer is which. Where

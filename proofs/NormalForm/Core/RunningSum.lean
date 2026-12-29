@@ -12,7 +12,7 @@ import NormalForm.Terms
 `S 400 + (S 1000 - S 400)`, and the laws of sums make it `S 1000`.
 
 *One statement serves every rule* (`runningSum_unique`): `S` is the only function that is 0 at 0 and grows by `f n` from `n` to `n + 1`. It
-says so on both sides of 0, so a loop may be counted from any trip. A loop that is moved, turned, cut or changed over is this statement again.
+says so on both sides of 0, so a loop may be counted from any trip. A loop that is moved, turned or cut is this statement again.
 What it asks is that the loop has no fewer than no trips: `S b - S a` for `b` below `a` is not the 0 of an empty loop (`no_trips`).
 
 A maximum and a carried state have no such difference. What holds for them is at the end.
@@ -58,6 +58,28 @@ theorem no_trips (f : ℤ → G) {a b : ℤ} (h : b ≤ a) :
     ∑ k ∈ Ico a b, f k = 0 ∧ runningSum f b - runningSum f a = -∑ k ∈ Ico b a, f k := by
   rw [loop_sum f h, Ico_eq_empty_of_le h]; exact ⟨rfl, by abel⟩
 
+/-! ### Back from a difference to a loop
+
+A key that has `S b - S a` does not say that `a ≤ b` was known. Nothing is lost by that. -/
+
+/-- **With nothing known it is two loops,** the trips from `a` to `b` less those from `b` to `a`. One of them is empty. -/
+theorem two_loops (f : ℤ → G) (a b : ℤ) : runningSum f b - runningSum f a = ∑ k ∈ Ico a b, f k - ∑ k ∈ Ico b a, f k := by
+  rcases le_total a b with h | h
+  · rw [loop_sum f h, Ico_eq_empty_of_le h]; simp
+  · rw [(no_trips f h).1, (no_trips f h).2]; abel
+/-- **One loop will do for every body exactly if `a ≤ b`.** So that is a fact on the two ends, and the same for all kernels with this key. -/
+theorem one_loop_iff {a b : ℤ} : (∀ f : ℤ → ℤ, ∑ k ∈ Ico a b, f k = runningSum f b - runningSum f a) ↔ a ≤ b := by
+  refine ⟨fun h => ?_, fun h f => loop_sum f h⟩
+  by_contra n
+  have := h fun _ => 1
+  rw [two_loops, Ico_eq_empty_of_le (not_le.1 n).le] at this
+  simp at this; omega
+/-- **The body counts from `a` to `b` alone.** So it can be written in a way that is right only there. -/
+theorem only_inside {f g : ℤ → G} {a b : ℤ} (h : a ≤ b) (same : ∀ k, a ≤ k → k < b → f k = g k) :
+    runningSum f b - runningSum f a = runningSum g b - runningSum g a := by
+  rw [← loop_sum f h, ← loop_sum g h]
+  exact sum_congr rfl fun k hk => same k (mem_Ico.1 hk).1 (mem_Ico.1 hk).2
+
 /-! ### The rules of the key, for a sum -/
 
 /-- **Cut,** at any place and into parts in any order. It is a law of sums and no rule of its own. -/
@@ -78,10 +100,6 @@ theorem runningSum_map {H : Type} [AddCommGroup H] (φ : G →+ H) (f : ℤ → 
   simp only [runningSum, map_sub, map_sum]
 theorem runningSum_add (f g : ℤ → G) (n : ℤ) : runningSum (fun k => f k + g k) n = runningSum f n + runningSum g n := by
   simp only [runningSum, sum_add_distrib]; abel
-/-- **Changed over,** where neither range reads the other trip. -/
-theorem runningSum_swapped (f : ℤ → ℤ → G) (m n : ℤ) :
-    runningSum (fun i => runningSum (f i) n) m = runningSum (fun j => runningSum (fun i => f i j) m) n :=
-  runningSum_unique (g := fun n => runningSum (fun i => runningSum (f i) n) m) (by simp [runningSum]) (fun n => by simp only [runningSum_next, runningSum_add]) n
 /-- A term that does not read the trip is taken as often as there are trips. -/
 theorem runningSum_still (c : G) (n : ℤ) : runningSum (fun _ => c) n = n • c :=
   (runningSum_unique (g := fun n => n • c) (by simp) (fun n => by rw [add_smul, one_smul]) n).symm
@@ -92,21 +110,14 @@ end Sum
 section Others
 variable {M : Type} (op : M → M → M) [Std.Commutative op] [Std.Associative op] [Std.IdempotentOp op]
 
-/-- **A maximum is told by the values it takes,** however often and in which order. So a loop of it can be moved, turned, changed over and cut, and
-the parts may overlap. There is no difference: `S b` does not say what the trips from `a` on hold. -/
+/-- **A maximum is told by the values it takes,** however often and in which order. So a loop of it can be moved, turned and cut, and the parts
+may overlap. There is no difference: `S b` does not say what the trips from `a` on hold. -/
 theorem maximum_told (least : M) {l m : Multiset M} (h : ∀ x, x ∈ l ↔ x ∈ m) : l.fold op least = m.fold op least := by
   classical rw [← Multiset.fold_dedup_idem op, ← Multiset.fold_dedup_idem op (s := m), Multiset.dedup_ext.2 h]
 /-- The two parts of a cut. A part with no trip gives the least number, and that is right as well. -/
 theorem maximum_cut (least : M) (l m : Multiset M) : (l + m).fold op least = op (l.fold op least) (m.fold op least) := by
   have := Multiset.fold_add (op := op) least least l m
   rwa [Std.IdempotentOp.idempotent (op := op) least] at this
-/-- A loop in a loop is one maximum over all their trips, so the two can change over. -/
-theorem maximum_nested {ι : Type} (least : M) (s : Multiset ι) (t : ι → Multiset M) :
-    (s.map fun i => (t i).fold op least).fold op least = (s.bind t).fold op least := by
-  induction s using Multiset.induction_on with
-  | empty => simp
-  | cons i s ih => rw [Multiset.map_cons, Multiset.fold_cons_left, ih, Multiset.cons_bind, maximum_cut]
-
 /-- **A carried state:** what `n` trips from `a` on make of it. -/
 def carried {σ : Type} (step : ℤ → σ → σ) (a : ℤ) (s : σ) : ℕ → σ
   | 0 => s
@@ -123,9 +134,6 @@ theorem carried_cut {σ : Type} (step : ℤ → σ → σ) (a : ℤ) (s : σ) (m
 /-- It has one direction: `s = 2 * s + k` over the trips 0 and 1, and the same turned. -/
 example : let step (k s : ℤ) := 2 * s + k
     carried step 0 0 2 = 1 ∧ carried (fun k => step (1 - k)) 0 0 2 = 2 := by decide
-/-- Nor can two loops of it change over: `s = 2 * s + (10 * i + j)`, two trips each. -/
-example : let step (i j s : ℤ) := 2 * s + (10 * i + j)
-    carried (fun i s => carried (step i) 0 s 2) 0 0 2 ≠ carried (fun j s => carried (fun i => step i j) 0 s 2) 0 0 2 := by decide
 end Others
 
 end NormalForm.Core
