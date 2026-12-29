@@ -1163,6 +1163,31 @@ nests, the scope check run on the joined body, tests red first (pairs that must 
 the join kept a reading for the grid, the placement and the tiles so that a kernel's exact identity and key do not
 move with it; where that is not clean, the counts of what moves.
 
+**Decided by the owner, 2026-12-29, in the proofs session's window and relayed: "Use symbolic key".** The
+symbolic key replaces the numeric one. The design, from the proofs session (`symbolic-key/report.md` in its notes;
+prototype `origin/claude/symbolic-key-2aee17` at `31cad39b5`):
+
+- A value is a symbol in one canonical form: a sum of terms with exact rational coefficients, a term a product
+  of sorted factors, a product of sums not multiplied out; an atom is a trip, a size, a carried state, a load at
+  symbolic coordinates, a quotient, a maximum over a set, an opaque operation, a rounding to a type, or a fold.
+- A colour for each buffer and size spreads through the values and back until none comes apart; buffers still
+  tied are tried and the least text is the key; buffers are numbered in that order.
+- The key is the text of what the kernel stores; a 128-bit hash finds candidates and the texts decide. A size is
+  a symbol: one run, no table of sizes.
+- Four rules on a sum's loop go inside the key and rewrite no body: shifted, turned, cut, two loops changed over
+  (a sum from `a` to `b` is `S(b) - S(a)`). Not in: taking the last trips off a sum; digits of a sum's loop.
+- Digits of a store's loops stay a step ahead of the key. Short loops are written out up to 8 trips.
+- Every mend and test of the numeric key carries over, since the reader is shared. What goes with the numbers:
+  the prime of the hash, the refusal of whole numbers past 9e15, the four words, the run ahead with sizes free.
+- Tests first: the proofs' files by their marks, the crate's search with both judges, the stored kernels' groups
+  (the same 1,632 or each difference read), the form cases by key. Pairs of one kernel that had two keys and now
+  get one are reported so the proofs' files move them.
+- The restamp comes after this key is in, once. The lookup from the stored body and the general join in the lift
+  are not changed by it.
+
+With a sub-agent in a worktree (branch `symbolic-key-port`): a port by hand onto this branch's reader, in stages
+that each leave the crate green; the store keeps the hash in its key column and a text column decides on a hit.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
