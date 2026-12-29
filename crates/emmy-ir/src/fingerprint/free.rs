@@ -1355,16 +1355,12 @@ impl Run<'_> {
         }
         let mut env = self.sizes.clone();
         for (param, at) in sub.params().into_iter().zip(place) {
-            let ty = Ty::Of(DType::I32);
-            env.insert(
-                param,
-                Typed {
-                    ty,
-                    held: Some(DType::I32),
-                    ..*at
-                }
-                .bound(),
-            );
+            let at = Typed {
+                ty: Ty::Of(DType::I32),
+                held: Some(DType::I32),
+                ..*at
+            };
+            env.insert(param, Slot::Value(at));
         }
         self.body(&sub.body, &mut env, &types, walk)?;
         let value = self.read(&env, &sub.result)?;
@@ -1396,7 +1392,7 @@ impl Run<'_> {
             let extent = self.eval(&axis.extent.expression, &env.clone(), None)?;
             let most = self.span(&extent).map_or(UNKNOWN.1, |span| span.bounds().1);
             let param = self.on_span(of, Span::atom(of, 0, moved(most, -1)), Ty::Of(DType::I32));
-            env.insert(axis.name, param.bound());
+            env.insert(axis.name, Slot::Value(param));
             cell.push(param);
         }
         let start = self.free_seed(seed, &cell[1..])?;
@@ -1557,7 +1553,7 @@ impl Run<'_> {
             };
             beside.insert(accum.name, slot);
         }
-        beside.insert(l.axis.name, trip.bound());
+        beside.insert(l.axis.name, Slot::Value(trip));
         let around = std::mem::take(&mut self.free().out);
         let ran = self.body(&l.body, &mut beside, types, walk);
         let stored = std::mem::replace(&mut self.free().out, around);
@@ -1661,12 +1657,7 @@ impl Run<'_> {
         };
         match slot {
             Slot::Value(typed) => {
-                out.extend([
-                    0,
-                    of(&typed.ty),
-                    typed.drawn.into(),
-                    typed.coordinate.into(),
-                ]);
+                out.extend([0, of(&typed.ty), typed.drawn.into()]);
                 out.push(typed.held.map_or(-1, |held| held as i64));
                 value(&typed.value, out);
                 out.push(typed.collected.map_or(0, |(kind, _)| 1 + kind as i64));
@@ -1733,7 +1724,7 @@ impl Run<'_> {
         for at in first..last {
             scope.closed(env);
             let trip = Typed::of(Value::whole(at), Ty::Of(DType::I32));
-            env.insert(l.axis.name, trip.bound());
+            env.insert(l.axis.name, Slot::Value(trip));
             self.body(&l.body, env, types, walk)?;
         }
         scope.closed(env);

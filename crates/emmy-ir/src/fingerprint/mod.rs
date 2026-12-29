@@ -1979,6 +1979,70 @@ mod tests {
         assert!(untold(&of("1 / d")).ends_with("a quotient by zero"));
     }
 
+    /// In a test, one that is itself a value too, a quotient of two whole numbers is whole, whether they are a coordinate, a
+    /// size or loaded, and one of a float is a float.
+    #[test]
+    fn a_quotient_in_a_test_is_whole_by_the_types_of_its_sides() {
+        let every = |text: &str| {
+            let body = parse_body(text).unwrap();
+            let found = fingerprint_of(asked(&body, 10_000, Cells::Every), &by_name);
+            found.unwrap().key
+        };
+        for told in [&told as &dyn Fn(&str) -> u128, &every] {
+            let forms = [
+                "t = TEST\n  v = t * x",
+                "v = TEST ? x : 0.0",
+                "t = TEST\n  v = where(t, x, 0.0)",
+                "v = where(TEST, x, 0.0)",
+                "t = TEST || x < 0.0\n  v = t * x",
+            ];
+            for form in forms {
+                for trips in ["0..5", "0..20"] {
+                    let of = |ty: &str, test: &str| {
+                        told(&format!(
+                            "for i in {trips}:\n  {ty} n = load N[i]\n  f32 f = n\n  x = load X[i]\n  {}\n  O[i] = v\n",
+                            form.replace("TEST", test)
+                        ))
+                    };
+                    // A coordinate and a loaded whole number: `f` is the same number as a float.
+                    for ty in ["i64", "i32"] {
+                        assert_eq!(of(ty, "i / 3 < 2"), of(ty, "i // 3 < 2"), "{form}");
+                        assert_eq!(of(ty, "n / 2 < 2"), of(ty, "n // 2 < 2"), "{form}");
+                        assert_ne!(of(ty, "n / 2 < 2"), of(ty, "f / 2 < 2"), "{form}");
+                        assert_eq!(of(ty, "n / 4 < 2"), of(ty, "n // 4 < 2"));
+                    }
+                    // A loaded float.
+                    assert_eq!(of("f32", "n / 2 < 2"), of("f32", "0.5 * n < 2"), "{form}");
+                    assert_ne!(of("f32", "n / 2 < 2"), of("f32", "n // 2 < 2"), "{form}");
+                }
+            }
+            // The quotient bound to a name of its own is a value, and a float.
+            let bound = |quotient: &str| {
+                told(&format!(
+                    "for i in 0..20:\n  i32 n = load N[i]\n  x = load X[i]\n  q = {quotient}\n  v = q < 1.5 ? x : 0.0\n  O[i] = v\n"
+                ))
+            };
+            assert_ne!(bound("n / 2"), bound("n // 2"));
+            assert_ne!(bound("i / 3"), bound("i // 3"));
+        }
+        // By a size, in a test and in an index.
+        let sized = |line: &str| {
+            told(&format!(
+                "for i in 0..N:\n  x = load X[i]\n  {line}\n  O[i] = v\n"
+            ))
+        };
+        assert_eq!(
+            sized("v = N / 2 < 9 ? x : 0.0"),
+            sized("v = N // 2 < 9 ? x : 0.0")
+        );
+        assert_eq!(
+            sized("v = 9 / N < 2 ? x : 0.0"),
+            sized("v = 9 // N < 2 ? x : 0.0")
+        );
+        let read = |at: &str| told(&format!("i32 n = load N[0]\nx = load X[{at}]\nO[0] = x\n"));
+        assert_eq!(read("n / 2"), read("n // 2"));
+    }
+
     /// A test on loaded values has an answer in every run, and the laws of a choice hold run by run.
     #[test]
     fn a_test_on_loaded_values_is_answered_in_every_run() {

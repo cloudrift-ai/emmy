@@ -231,10 +231,11 @@ be nought or more. A start nothing is known of, as a loaded one, may be less.
 
 **A quotient of two whole numbers is a float where a statement or a fold computes a value**, whatever it reads, as the
 promotion rule types it (`types.rs`): `i / 3` is a third at `i` 1, and `i // 3` is nought. `//` is whole everywhere.
-`/` is whole in an index, a bound, a test, a cast and a `let`, and in a comparison where it reads a coordinate. The
-simplifier holds to the same line (`normalize/simplify.rs`): it folds no `/` of a value as a whole quotient, it writes
-a whole one `//` there, and a value whose `/` folds away says its type. A kernel that divides a value by a trip that
-may be nought is refused.
+In an index, a bound, a cast, a `let` and a test, one that is itself a value too, the types of its sides decide: `/`
+of two whole numbers is the whole quotient, whether they are a coordinate, a size or loaded, and with a float it is
+the float one. The simplifier holds to the same line (`normalize/simplify.rs`): it folds no `/` of a value as a whole
+quotient, it writes a whole one `//` there, and a value whose `/` folds away says its type. A kernel that divides a
+value by a trip that may be nought is refused.
 
 **A named size is a free number too.** All that is known of it is that it is one or more, so a test, a clamp or a
 quotient is settled only where every size settles it, and is a value of its operands everywhere else. The number comes

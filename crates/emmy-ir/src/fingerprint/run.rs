@@ -101,8 +101,6 @@ struct Typed {
     drawn: bool,
     /// The cells of stored buffers that it was computed from ([`Reads`]): none where it is nought.
     reads: u32,
-    /// Whether it is a coordinate as its name holds it: a trip, a parameter or a size, and no value of a statement.
-    coordinate: bool,
     /// Where it is a whole number of trips kept free: what is known of it ([`free::Span`]), else nought.
     trip: u32,
 }
@@ -120,21 +118,12 @@ impl Typed {
             collected: None,
             drawn: false,
             reads: 0,
-            coordinate: false,
             trip: 0,
         }
     }
 
     fn whole(value: i64) -> Typed {
         Typed::of(Value::whole(value), Ty::Whole)
-    }
-
-    /// What a loop, a call or the input binds a name to.
-    fn bound(self) -> Slot {
-        Slot::Value(Typed {
-            coordinate: true,
-            ..self
-        })
     }
 
     /// What it gives a collection of `kind` at `ty`: the collection it rounds where it is one of that kind at that
@@ -576,7 +565,7 @@ impl<'a> Run<'a> {
                 // A size has no last number, and neither have the cells at every size.
                 None => return outside(TOO_LONG),
             };
-            held.insert(*size, typed.bound());
+            held.insert(*size, Slot::Value(typed));
         }
         Ok(held)
     }
@@ -738,7 +727,6 @@ impl<'a> Run<'a> {
                 collected: typed.collected.filter(|_| from == to),
                 drawn: false,
                 reads: 0,
-                coordinate: false,
                 trip: 0,
             });
         }
@@ -847,7 +835,7 @@ impl<'a> Run<'a> {
         use Operation as O;
         let known = op.known();
         if known == Some(O::Where) && operands.len() == 3 {
-            let test = self.eval(&operands[0], env, None)?;
+            let test = self.as_whole(&operands[0], env)?;
             if self.no_side && on_a_loaded_value(&test) {
                 let yes = self.eval(&operands[1], env, top)?;
                 let no = self.eval(&operands[2], env, top)?;
@@ -859,7 +847,6 @@ impl<'a> Run<'a> {
             out.reads = self.reads.join(out.reads, test.reads);
             return Ok(out);
         }
-        // A quotient in a comparison is whole where it reads a coordinate, as in a test.
         let around = self.compared;
         self.compared |= known.is_some_and(Operation::is_comparison);
         let given: Result<Vec<Typed>> = (operands.iter())
@@ -867,16 +854,11 @@ impl<'a> Run<'a> {
             .collect();
         self.compared = around;
         let given = given?;
-        let coordinate =
-            |name: &Name| matches!(env.get(name), Some(Slot::Value(held)) if held.coordinate);
-        let whole = self.compared
-            && (operands.iter()).any(|operand| operand.free_vars().iter().any(coordinate));
-        let quotient = self.computes
-            && known == Some(O::Divide)
-            && given.iter().all(|operand| operand.ty.is_whole())
-            && !whole;
-        let mut out = match quotient {
-            true => self.true_quotient(&given)?,
+        // A quotient of two whole numbers is a float in a value, and the whole one in a test and in an index.
+        let whole = known == Some(O::Divide) && given.iter().all(|operand| operand.ty.is_whole());
+        let mut out = match whole {
+            true if self.computes && !self.compared => self.true_quotient(&given)?,
+            true => self.operated(&O::FloorDivide.into(), Some(O::FloorDivide), &given, top)?,
             false => self.operated(op, known, &given, top)?,
         };
         out.drawn |= given.iter().any(|operand| operand.drawn);
@@ -1197,7 +1179,6 @@ impl<'a> Run<'a> {
             collected,
             drawn: false,
             reads: 0,
-            coordinate: false,
             trip: 0,
         }
     }
@@ -1351,7 +1332,6 @@ impl<'a> Run<'a> {
                 if let Some(stated) = stated.filter(|stated| !(quotient && stated.is_whole())) {
                     typed = self.converted(typed, stated)?;
                 }
-                typed.coordinate = false;
                 env.insert(*name, Slot::Value(typed));
             }
             Statement::Select(select) => {
@@ -1388,7 +1368,6 @@ impl<'a> Run<'a> {
                 if let Some(stated) = types.get(&select.name) {
                     typed = self.converted(typed, *stated)?;
                 }
-                typed.coordinate = false;
                 env.insert(select.name, Slot::Value(typed));
             }
             Statement::Accum(accum) => self.update(accum, env, types)?,
@@ -1474,7 +1453,7 @@ impl<'a> Run<'a> {
         for trip in first..last {
             scope.closed(env);
             let at = Typed::of(Value::whole(trip), Ty::Of(DType::I32));
-            env.insert(l.axis.name, at.bound());
+            env.insert(l.axis.name, Slot::Value(at));
             self.body(&l.body, env, types, walk)?;
         }
         scope.closed(env);
@@ -1774,7 +1753,7 @@ impl<'a> Run<'a> {
         let mut env = self.sizes.clone();
         for (param, at) in sub.params().into_iter().zip(place) {
             let at = Typed::of(Value::whole(*at), Ty::Of(DType::I32));
-            env.insert(param, at.bound());
+            env.insert(param, Slot::Value(at));
         }
         self.body(&sub.body, &mut env, &types, walk)?;
         let value = self.read(&env, &sub.result)?;
