@@ -198,6 +198,17 @@ fn stores(d: &mut Drawn) -> String {
     kernel + "w = load W[N, M]\nQ[0] = w\n"
 }
 
+/// The whole number `choice`, or what is left of it behind a whole quotient, which is the number again for a float. A choice
+/// between two whole numbers is a whole number, and `/` of it the whole quotient.
+fn parted(d: &mut Drawn, choice: &str) -> String {
+    match d.below(4) {
+        0 => format!("(2 * ({choice} / 2))"),
+        1 => format!("(2 * ({choice} // 2))"),
+        2 => format!("({choice} / 2)"),
+        _ => choice.to_string(),
+    }
+}
+
 /// Formulas and tests of two trips and two sizes, over ranges that read the trip and the sizes around them. After the
 /// generator of tests that are settled by bounds of the same search.
 fn bounded(d: &mut Drawn) -> String {
@@ -216,8 +227,10 @@ fn bounded(d: &mut Drawn) -> String {
             6 => format!("({one} // {by})"),
             7 => format!("({one} % {by})"),
             8 => format!("min({one}, {other})"),
-            // A choice between two whole numbers is one, and `/` of it the whole quotient.
-            9 | 10 => format!("({one} < {by} ? {other} : {})", d.of(&["0", "a", "N"])),
+            9 | 10 => {
+                let choice = format!("({one} < {by} ? {other} : {})", d.of(&["0", "a", "N"]));
+                parted(d, &choice)
+            }
             11 => format!("({one} / {by})"),
             _ => format!("max({one}, {other})"),
         }
@@ -259,9 +272,15 @@ fn bounded(d: &mut Drawn) -> String {
         false => whole(d, 2),
     };
     let test = format!("{first} {test} {}", whole(d, 1));
-    let value = match d.below(5) {
+    let value = match d.below(6) {
         0 => format!("    x = load X[a, {}]\n    v = x * 1.0\n", whole(d, 2)),
         1 => format!("    x = load X[a, b]\n    v = x * ({})\n", whole(d, 2)),
+        2 => {
+            let test = format!("{} < {}", whole(d, 1), d.of(&["1", "2", "3"]));
+            let choice = format!("({test} ? {} : {})", d.of(&["a", "b"]), d.of(&["0", "1"]));
+            let at = parted(d, &choice);
+            format!("    x = load X[a, {at}]\n    v = x * 1.0\n")
+        }
         _ => format!("    x = load X[a, b]\n    y = load Y[a, b]\n    v = {test} ? x : y\n"),
     };
     let last = match d.below(4) {
@@ -357,8 +376,10 @@ impl Nest {
             8 => format!("{size} * {a} + {b}"),
             9 => format!("({a} + {b}) % 3"),
             10 => format!("{a} - {b}"),
-            11 => format!("({a} < 2 ? {b} : 0) / 2"),
-            12 => format!("2 * (({a} < 2 ? {b} : {a}) / 2)"),
+            11 | 12 => {
+                let choice = format!("({a} < 2 ? {b} : {})", d.of(&["0", "1", &a]));
+                parted(d, &choice)
+            }
             _ => a,
         }
     }
