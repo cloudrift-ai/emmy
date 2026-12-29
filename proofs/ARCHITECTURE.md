@@ -711,10 +711,13 @@ fits, and how it chose needs no proof.
 Folds that share a loop keep a trip each, and the loop sets them together. So two folds whose trips have different
 numbers in the key can share a loop, and no number changes.
 
+A loop can be a reduction, a running sum `S(n)`, or one loop for `S(b) - S(a)` (`Line.span`), which is how a key holds a range. With
+nothing known of `a` and `b` that loop runs from the lower end to the upper, and its sum is taken away if `b` is below `a`. If
+`a ≤ b` it is the plain loop from `a` to `b`, and by `one_loop_iff` that is the only case where the plain loop will do.
+
 *Not proved:* which nest is best. A nest where no two loops can still be joined need not have the fewest loops. Of four sums
-of one length, where `c` reads `b` and `d` reads `a`, joining `a` with `c` leaves three loops, and two are enough. The text says
-nothing about work either: a range from `a` to `b` that a key holds as the sum to `b` less the sum to `a` is right as two
-loops, and far more work. `free_key` has no carried state, no window and no store at a loaded place, so nor has `one_key`.
+of one length, where `c` reads `b` and `d` reads `a`, joining `a` with `c` leaves three loops, and two are enough. `free_key` has no carried
+state, no window and no store at a loaded place, so nor has `one_key`.
 
 ### The loops of a sum in one form
 

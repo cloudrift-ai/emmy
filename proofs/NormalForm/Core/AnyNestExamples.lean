@@ -16,13 +16,14 @@ noncomputable def cellOf (b a : ℕ) : Line polynomials :=
 noncomputable def zero : Line polynomials := .op [] (fun _ => .lit 0) (fun _ _ => (0 : ℚ) • 1) (by simp [Body.value])
 /-- Names 0 and 1 are the loads, 2 and 3 their sums. Each sum has a trip of its own. -/
 noncomputable def free : Lines polynomials where
-  line | 0 => cellOf 0 0 | 1 => cellOf 1 1 | 2 => .fold .add (C 5) 0 0 | 3 => .fold .add (C 5) 1 1 | _ => zero
+  line | 0 => cellOf 0 0 | 1 => cellOf 1 1 | 2 => .fold (.all .add) (C 5) 0 0 | 3 => .fold (.all .add) (C 5) 1 1 | _ => zero
   body | 0 => .load 0 [X 0] | 1 => .load 1 [X 1] | 2 => sum 5 0 (.load 0 [X 0]) | 3 => sum 5 1 (.load 1 [X 1]) | _ => .lit 0
   right v := by rcases v with _ | _ | _ | _ | v <;> rfl
 
 @[simp] theorem no_trip : (5 : MvPolynomial ℕ ℤ).vars = ∅ := vars_C (σ := ℕ) (r := (5 : ℤ))
-noncomputable def joined : Nest (MvPolynomial ℕ ℤ) := .loop (C 5) (.put 0 (.put 1 .done)) [2, 3] .done
-noncomputable def apart : Nest (MvPolynomial ℕ ℤ) := .loop (C 5) (.put 0 .done) [2] (.loop (C 5) (.put 1 .done) [3] .done)
+noncomputable def joined : Nest (Ends (MvPolynomial ℕ ℤ)) := .loop (none, C 5) (.put 0 (.put 1 .done)) [2, 3] .done
+noncomputable def apart : Nest (Ends (MvPolynomial ℕ ℤ)) :=
+  .loop (none, C 5) (.put 0 .done) [2] (.loop (none, C 5) (.put 1 .done) [3] .done)
 
 theorem joined_fits : joined.Fits free.shape ∅ := by
   simp [joined, Nest.Fits, Nest.after, Lines.shape, free, cellOf, Body.reads]
@@ -38,7 +39,7 @@ noncomputable def chain : Lines polynomials where
     | 1 => .op [2] (fun l => .mul (l.headD (.lit 0)) (.load 1 [X 1]))
         (fun l e => Hash.symbols.times (l.headD ((0 : ℚ) • 1)) (Hash.symbols.load ⟨1, [e 1]⟩))
         (by rintro (_ | ⟨x, l⟩) e <;> simp [Body.value])
-    | 2 => .fold .add (C 5) 0 0 | 3 => .fold .add (C 5) 1 1 | _ => zero
+    | 2 => .fold (.all .add) (C 5) 0 0 | 3 => .fold (.all .add) (C 5) 1 1 | _ => zero
   body
     | 0 => .load 0 [X 0] | 1 => .mul (sum 5 0 (.load 0 [X 0])) (.load 1 [X 1]) | 2 => sum 5 0 (.load 0 [X 0])
     | 3 => sum 5 1 (.mul (sum 5 0 (.load 0 [X 0])) (.load 1 [X 1])) | _ => .lit 0
@@ -47,4 +48,13 @@ noncomputable def chain : Lines polynomials where
 example : ¬joined.Fits chain.shape ∅ := by simp [joined, Nest.Fits, Lines.shape, chain, cellOf]
 example : apart.Fits chain.shape ∅ := by
   simp [apart, Nest.Fits, Nest.after, Lines.shape, chain, cellOf, sum, Body.reads]
+
+/-- One loop for `S(n) - S(m)`: name 1 is that of `X`, for sizes `m` and `n` of which nothing is known: names 7 and 8. -/
+noncomputable def ends : Lines polynomials where
+  line | 0 => cellOf 0 0 | 1 => .span (X 7) (X 8) 0 0 | _ => zero
+  body | 0 => .load 0 [X 0] | 1 => less (X 7) (X 8) 0 (.load 0 [X 0]) | _ => .lit 0
+  right v := by rcases v with _ | _ | v <;> rfl
+/-- One loop will do for the two sums. -/
+example : (Nest.loop (some (X 7), X 8) (.put 0 .done) [1] .done).Fits ends.shape ∅ := by
+  simp [Nest.Fits, Nest.after, Lines.shape, ends, cellOf]
 end NormalForm.Core.AnyNest
