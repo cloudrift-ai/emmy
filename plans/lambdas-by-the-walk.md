@@ -128,6 +128,27 @@ the other cards' golden tests run on kenshin. Read here in its diff, not run:
   a wrong one, the count on the stored kernels says it does not occur there, and the walk of this plan gets it
   back by matching the bound axes.
 
+## A key that numbers coordinates away compares no two values of one kernel
+
+The session that wrote the report on `emmy-pure` ran the fix's source changes on a copy of each branch (its
+report, relayed by the proofs session; not run here):
+
+- On `main` with the fix every one of its kernels is right, the fourth included.
+- **On the prototype with the fix, a softmax over matrix-product scores of two different rows is still wrong.**
+  `alike` compares the exact keys of two lowered folds. On the prototype the exact key is the text under names by
+  first use (`identity::canonicalize_identity`), which renumbers the free coordinates, so two different rows look
+  the same. The fix's own test `softmax-matmul-scores-two-rows` has that shape and should go red when `main` is
+  merged into the prototype. The building session is told.
+
+The rule for this plan, which the report and the walk's proof session both state: **a key that numbers
+coordinates away is right for naming a whole kernel and wrong for comparing two values inside one kernel.** So:
+
+- `alike` may not compare exact keys of the prototype's kind. Until the walk decides it, it needs a key that
+  keeps the free coordinates by name.
+- The key of a lambda or a fold in front of the walk seeds each coordinate by itself and each parameter by what
+  it is bound to, and never numbers a coordinate by where it is first met. The proof session is asked to confirm
+  that in its note on parameters.
+
 ## Parameters are matched by the walk's own search (the owner, 2026-12-28)
 
 His words, on the matches lost with every name fixed: "The parameter matching can probably be fixed by
