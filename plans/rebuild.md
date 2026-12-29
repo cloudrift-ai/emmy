@@ -333,6 +333,48 @@ every stored kernel each of the count's leading refusals stood for. The open poi
 8 ms a key against 0.5 ms today and 0.4 ms for `same`; if the key stays dear, "`same` first, the key where
 `same` does not tell" cuts the spelling workarounds and not `same`.
 
+## The lambdas' switch, to the comparison alone (the owner, 2026-12-29)
+
+**Decided by the owner, in this session's window:** "Lambda switch first. Switch lambdas to the plain comparison
+now; the new key comes after". He had the count, and the analysis session's advice to wait for the new key.
+
+**Built.** No key decides anything; a refusal of the comparison keeps two values apart.
+
+- *The one law the comparison lacked, first:* a sum is its summands with their signs, however it is cut into
+  operations and statements, and a product by a literal one is its other factor. That is the fusion the count
+  showed lost (`1.0 * m - s` then `0.0625 * t + that`). A crate test holds the pair, and holds a subtraction turned
+  round, a summand of the other sign and another multiple to be two values.
+- *A fusion's question* (`fuse`): whether a value of the lift is the pivot's score is `same_values`, the two axes
+  paired; the same where two copies of a dependent would add one state. The cones lowered and compared by
+  canonical text are removed, and the canonical value in the identity that served them.
+- *A recipe's pattern:* two lambdas compared parameter for parameter (`same_lambdas`). No search with holes was
+  needed: the pattern's parameters are in role order today, and stay so.
+- *A tree's shared terms* (`share_common_cones`): the first term that leaves the same values under the same names.
+  A term is never replaced by one of its own parts. No axis table is at hand there, so two folds are one only
+  where they name one axis; that is what the canonical form did.
+- *The lift's argument edges:* a list of survivors, each new edge compared with them.
+
+`Lambda::canonical`, `alpha_eq` and `Fold::canonical` are no longer read by a compile. They stand, with their
+tests, for the cut that is the plan's next step. The crates lose 98 lines by the switch.
+
+**Checked.**
+
+- The tests of terms, lifts and twisted rewrites: nothing newly red, and three tests of the fix (#1853) that
+  were red by a loop's name and a copy pass (`softmax-one-row`, `softmax-computed-scores-one-row`,
+  `variance-one-row`).
+- A fresh lowering of the RTX 5090 golden's programs, before and after, by the exact identity of each kernel: of
+  423 programs lowered both ways, 409 give the same kernels and 14 give another kernel, one for one. The two read
+  (an attention over a cache, and a whole layer) are fusions gained: a softmax pass that was computed beside the
+  maximum is one fold with it. The 14 kernels were not run on numbers. Lowering those 423 programs took 1,288 s
+  where it took 1,935 s.
+- The whole suite: of 17,459 tests both runs finished, 1,219 red before and 1,202 now, none newly red. The 17
+  that pass: the 12 nodes of the form cases, the three tests of the fix, and two that stood at a limit. 43 tests
+  red now had not finished in the earlier run, so they are not compared; they are the slow tail.
+
+**The owner's job for the night (2026-12-29, in this window):** "remove the walk, simplify the opset, integrate
+new key, make as many tests green as possible. Lean session will communicate exact designs. You're free to make
+decisions on your own."
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
