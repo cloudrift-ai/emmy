@@ -207,6 +207,81 @@ the key's three refusals. Still to do of step 1: both through the Python extensi
 fix (#1853), which are Python tests. A term of the file names the values of every lift alike, and the lowering
 takes a kernel's names to be its own, so the test gives each lift names of its own.
 
+**Step 1, the rest.** `Fold::score_asked` gives, for each value of a fold's lift a fusion onto a pivot asks about,
+today's answer, the comparison's (`same_values`, the two axes paired) and the keys' (each value as a term of its
+own, the fold's axis a free coordinate); `Fold.same`, `Fold.key` and `Fold.score_asked` are in the Python
+extension. Held to the kernels of the fix (#1853) in the spelling the lift reads: ten kernels, the three answers
+equal on every question and none refused. The count's first run found a fault of mine there: the term of a value
+kept every operand of the fold, so its coordinates were the fold's; mended, with a kernel that shows it.
+
+**Step 2, the count** (2026-12-29). An instrument, kept as a patch in the scratch folder and never committed,
+asked the three ways at each place that compares two terms: on a fresh lowering of the RTX 5090 golden's programs
+(419 of 439; 20 did not finish in 10 minutes) and on one run of the suite. Limits of the count: a key's run was
+held to 200,000 statements; the key was not given the declared types of buffers nor the buffers a kernel stores;
+at the lift's argument edges the axis table is not at hand, so 44% of the terms there were not asked for a key;
+a map of more than 120 terms was skipped (38 and 256 maps).
+
+*Whether a value is the score of a pivot (`fuse`), distinct questions:*
+
+| Today | `same` | Key | Golden's programs | Suite |
+| --- | --- | --- | ---: | ---: |
+| no | no | no | 38,294 | 34,659 |
+| no | no | refused | 29,211 | 18,788 |
+| yes | yes | yes | 40 | 460 |
+| yes | yes | refused | 34 | 225 |
+| no | yes | yes | 14 | 18 |
+| no | yes | refused | 54 | 20 |
+| no | no | **yes** | 0 | 287 |
+| **yes** | **no** | refused | 0 | 3 |
+| no | yes | no | 0 | 1 |
+| All | | | 67,647 | 54,461 |
+
+- *The key is refused for 43% of the questions of the golden's programs and 35% of the suite's*, and for 34 of
+  the 74 the golden answers yes today. Of the 187,052 refusals as asked on the golden, 182,427 are one rule of the
+  kept cells: a loop that loads one buffer at its trip more than three times by different steps, which is what a
+  softmax does. Where the key tells, it never says no to a yes of today or of `same`, but for one pair whose two
+  keys were taken over other cells (one term short enough for every trip, the other not).
+- *A fusion would be lost:* three questions of the suite, one kernel (attention over a cache, under a mask). The
+  two values are one by a law, `1.0 * m - s` then `+ 0.0625 * t` in two statements against the one sum; today's
+  canonical form finds it, `same` knows no law, and the key is refused there (a trip used as a number in a test).
+- *`same` finds what today misses:* 68 questions of the golden and 38 of the suite; where the key tells there, it
+  agrees. Whether a fusion follows is not counted: the pattern has to click too.
+- *The key alone says yes* in 287 questions of the suite and none of the golden. Those read are one test kernel
+  whose two values are nought everywhere.
+- *Time, as asked on the golden:* today 336 s, `same` 109 s, the key 3,393 s; medians 0.5 ms, 0.4 ms and 8 ms; the
+  key's worst 1.6 s.
+
+*A recipe's pattern:* 114 comparisons on the golden and 5,144 in the suite, by today's answer alone; the search
+with holes is not built.
+
+*The two map lookups:*
+
+| | Terms of a tree, golden | suite | Argument edges, golden | suite |
+| --- | ---: | ---: | ---: | ---: |
+| Terms | 18,194 | 197,967 | 15,618 | 48,523 |
+| with a key | 13,001 (71%) | 129,934 (66%) | 4,720 | 24,855 |
+| of them every trip, kept cells | 2,789, 10,212 | 75,813, 54,121 | 89, 4,631 | 17,425, 7,430 |
+| Pairs one today | 615 | 534 | 9 | 1,055 |
+| of them one by `same` | 615 | 534 | 9 | 1,055 |
+| of them one key, key refused | 592, 23 | 176, 358 | 9, 0 | 400, 655 |
+| One by `same`, not today, neither inside the other | 4,808 | 19,716 | 0 | 0 |
+| of them apart today by result names alone | 4,244 | 10,023 | | |
+| One by `same`, one term inside the other | 586 | 7,566 | | |
+| One key, not by `same` | 20 | 179 | 0 | 0 |
+| Time: canonical forms, keys, `same` on every pair | 0.5 s, 339 s, 39 s | 5 s, 1,711 s, 300 s | 10 s, 323 s, 2 s | 20 s, 333 s, 33 s |
+
+- A tree's refusals on the golden: 1,738 a loop cut into more than 64 stretches, 1,334 a conversion from a packed
+  4-bit type to a whole number, 1,175 the softmax rule above, 276 the count's own limit, 217 a trip as a number,
+  201 a test of what a test cuts, 130 a recipe or an observer. In the suite 36,813 of 68,033 are a loop over a
+  window.
+- A term and a pass-through around it are one value to `same`. A map by value must not join the two.
+- The keys of a tree cost 700 times its canonical forms.
+
+**Where this leaves the plan.** Both of the owner's conditions for going on are unmet, so nothing is switched:
+a fusion would be lost, and the key is refused for a third to a half of what is asked, the softmax's own loads
+first among the reasons. `same` loses nothing of today's but those three questions and is cheaper than today's
+comparison. Put to the owner in the rebuild session's window.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
