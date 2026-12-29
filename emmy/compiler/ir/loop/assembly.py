@@ -601,7 +601,25 @@ def _over_shared_loops(nests: Body, states: Collection[str]) -> Body:
         return Body(tuple(out))
 
     read = scope(shared, {})
-    return shared if read == shared else written_out(read)
+    return shared if read == shared else written_out(copies_read_through(read))
+
+
+def copies_read_through(body: Body, values: Collection[str] | None = None) -> Body:
+    """``body`` with each reader of a copy reading what it copies: a definition that is one of ``values`` (those ``body``
+    defines) at no type of its own is no operation, and a term reads a load it names a second time as the load. A copy
+    stays where a statement after it binds either name again: a running state copied ahead of its update."""
+    values = body.defined if values is None else values
+    last = {name: at for at, stmt in enumerate(body) for name in Body((stmt,)).defined}
+    out: list[Statement] = []
+    copied: dict[str, str] = {}
+    for at, stmt in enumerate(body):
+        stmt = stmt.rename(copied) if copied else stmt
+        if isinstance(stmt, Assign) and stmt.dtype is None and isinstance(stmt.value, Var) and stmt.value.name in values:
+            if last[stmt.name] == at and last.get(stmt.value.name, at) <= at:
+                copied[stmt.name] = stmt.value.name
+                continue
+        out.append(stmt.with_bodies(tuple(copies_read_through(child, values) for child in stmt.nested())) if stmt.nested() else stmt)
+    return Body(tuple(out))
 
 
 def _side_by_side_as_one(body: Body, states: Collection[str]) -> Body:
