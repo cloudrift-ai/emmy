@@ -61,6 +61,39 @@ on the remote).
 
 **One stray file:** `crates/emmy-ir/src/fingerprint/run.rs.orig`, 1,701 lines, came in with `289957bd2`.
 
+## The walk is dropped: the key decides (the owner, 2026-12-29)
+
+Relayed by the proofs session, his words in its window: "Let's drop the walk altogether then: from proofs and
+from the code. It is not particularly useful. Let's focus on the key." Before it: "We should find as many matches
+as possible and walk rejects a lot of them", and "Yes, replace it" of the sampled key. This section overrules
+every line below that gives the walk a part. I have not read the new Lean.
+
+**What changes in this report.**
+
+- *The design has two parts and not three.* A key tells which kernels are the same, and a writer writes a body.
+  The key is taken with every trip free, in one run: `free_key` for a value inside a kernel and `free_kernel`
+  for a kernel are on `main`, with `key_decides`. The sampled key goes: it gave one key to two pairs of different
+  kernels.
+- *Note 12, "nothing decides",* is answered another way than it expected: the key decides, with no second reader
+  behind it. The built walk had called eleven pairs of different kernels the same, so it was no reliable guard
+  either.
+- *Section 4, the targets for a proof of the code.* Target 2 was the walk, and it is gone. What is left to prove
+  of the code is the run that gives a key: the arithmetic of the values (target 1), which waits on a form of
+  `Model` that words modulo a prime satisfy (the owner: "Not now"), and the reader that hands the run a kernel
+  or a term.
+- *Section 5.* Changes 14 and 25 (the walk, and its proof) go. Change 15, the store and the lookup, is by the
+  key alone. Change 12, lambdas, is `plans/lambdas-by-the-key.md`.
+
+**What it rests on, since no second reader stands behind the key.** A wrong yes of the key now compiles one
+kernel in place of another. Three things hold it:
+
+- the proofs of the class in which a key decides, which say nothing of whether the program reads a kernel
+  rightly. Every wrong yes found so far, of the walk and of the keys, came from the reading;
+- the files of pairs a crate test replays, which Lean writes;
+- the tests driven by the Lean statements of section 4, and above all the Lean program as the judge of "the same
+  kernel" on generated kernels. With the walk gone this is the only independent check there is, and I would move
+  it ahead of the cuts.
+
 ## Reconciled with the proofs (2026-12-28, `main` at `d71228487`)
 
 The owner asked the proofs session: "Once proven, reconcile with Lean to Rust". Its message lists what the proofs
