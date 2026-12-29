@@ -1168,6 +1168,37 @@ mod tests {
         assert_eq!(told[1], key_of(asked(&short, 5_000, Cells::Kept)));
     }
 
+    /// Two pairs of different kernels that the key of the kept cells gives one key, found by the timing session on
+    /// this branch: a sum and a product of one loop, and a load whose first index is a quotient of the outer loop or
+    /// of the inner one. Each is told apart while it is short enough for a run over every cell, and joined from
+    /// there on: from 5,000 trips, and from 80 by 80. Red until the key of the kept cells is replaced; a key that
+    /// refuses them passes.
+    #[test]
+    fn two_kernels_too_long_for_every_cell_do_not_share_a_key() {
+        let key = |text: &str| key(&parse_body(text).unwrap(), 2_000_000).map(|found| found.key);
+        let apart = |one: &str, other: &str| {
+            if let (Ok(one), Ok(other)) = (key(one), key(other)) {
+                assert_ne!(one, other, "two kernels have one key");
+            }
+        };
+        for trips in [4_000, 5_000, 3_000_000] {
+            let sum = format!(
+                "for a in 0..{trips}:\n  x = load X[a]\n  s <- add(s, x) over a\nO[0] = s\n"
+            );
+            apart(&sum, &sum.replace("add", "multiply"));
+        }
+        for side in [60, 80, 2_000] {
+            let half = side / 2;
+            let rows = format!(
+                "for a in 0..{side}:\n  for b in 0..{side}:\n    x = load X[a / {half}, b / {half}]\n    O[{side} * b + a] = x\n"
+            );
+            apart(
+                &rows,
+                &rows.replace(&format!("a / {half}"), &format!("b / {half}")),
+            );
+        }
+    }
+
     /// A kernel whose run of every cell is past its limit is told by its kept cells, and one within it by every
     /// cell as before.
     #[test]

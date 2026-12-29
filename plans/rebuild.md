@@ -282,6 +282,49 @@ a fusion would be lost, and the key is refused for a third to a half of what is 
 first among the reasons. `same` loses nothing of today's but those three questions and is cheaper than today's
 comparison. Put to the owner in the rebuild session's window.
 
+## The key of the kept cells joins different kernels, and is to be replaced (2026-12-29)
+
+**The fault** (found by the timing session, shown on this branch): the key over the kept cells gives one key to
+two pairs of different kernels. A sum and a product of one loop, `s <- add(s, x)` and `s <- multiply(s, x)`; and
+`X[a / h, b / h]` against `X[b / h, b / h]` stored at `O[n * b + a]`. On this branch each is told apart while the
+kernel is short enough for a run over every cell and joined from there on: from 5,000 trips (told at 4,900), and
+from 80 by 80 (told at 70 by 70). Before the cuts the first was joined from about 1,100,000 trips. **So the second
+cut, mine, brought the wrong join from kernels of over two million statements down to kernels of over ten
+thousand.** The cause in the kept cells was not looked for. A crate test holds the two pairs and is red
+(`two_kernels_too_long_for_every_cell_do_not_share_a_key`).
+
+**What reads that key today, and what was done.**
+
+- *The lookup:* the key stands behind the walk and can only refuse. Unchanged.
+- *The form cases:* they asked as a lookup asks, so since the second cut a case of more than 10,000 statements
+  was judged by a key that can join different kernels, and a test that asks "one computation" could have passed
+  wrongly. Mended: both harnesses ask every cell first, under their own limit of 2,000,000, and the kept cells
+  only past it, as before the cuts. The red nodes are the same 44, and the crate's replay lists the rows it did
+  before the cuts. This replaces the ruling of earlier that night (every cell where the kept cells refuse).
+- *The key of a term* (step 1 of the lambdas' plan): it takes the kept cells for a term of more than 10,000
+  statements; in the count 10,212 of 13,001 keys of the golden's trees were such. No compile reads it. The
+  analysis session's correction: where the key decides for a term it is the key over every trip, and a longer
+  term is "not told" and falls to `same`. Not changed yet.
+
+**Decided by the owner** (to the proofs session, relayed with his words): asked "Should the free-trip key replace
+the sampled key on the solver's branch?", he said **"Yes, replace it"**. The rule: one random number in place of
+each trip and one run of the body; every choice a symbol of its test and its two sides; a loop never takes the
+number of a loop around it if its body depends on that loop's trip; the hash of a fold states which number its
+loop took; loops of up to 8 trips run whole (`test-sets/corners-by-dimension.md` in the proofs session's notes;
+`free_key` in `Core/FreeTrips`, #1869; prototype on `claude/fp-time-8535b2` at `82a1cf9d1`, wider than what is
+proved, to be held to pairs).
+
+- *Stays:* the table of sixteen sizes; the refusal of an update in place; the first cut's cheaper arithmetic.
+- *Goes:* the kept cells and what serves them only (the choice and count of kept trips, the stretches by
+  halving, the count of loads by steps, the run over every cell tried and thrown away, the refusals that exist
+  by sampling), and with them the second and third cuts.
+- *One key for both uses:* a whole kernel's key, which proposes, and the key of a value inside a kernel, which
+  decides. The store's version moves once.
+- *Tests first:* the two pairs above, the pair that broke the first wording of the rule (`one_or_two.loop`, 39
+  new lines), then every file of `proofs/` replayed.
+
+Not started: the order among what is queued is the owner's, in the rebuild session's window.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
