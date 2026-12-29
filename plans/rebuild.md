@@ -1132,6 +1132,39 @@ On the stored kernels the mend takes 140 keys: over the kept cells 933 kernels h
 (1,072 and 559 before); read in all, 950 (173 over every cell, 777 by kept cells alone). Only the two right joins
 share a key. It is the second row of the table above, as the strict reading has it.
 
+**Three kinds of key, kept apart in every count from here on.** As a key is taken today, over every cell where
+the run fits its limit and else over the kept cells, of the 1,642 stored kernels:
+
+| Kind of key | Kernels | What it rests on |
+| --- | ---: | --- |
+| Over every cell | 173 | The run itself |
+| Kept cells, on the statement for nested sampling by one step | 571 | Argued at its last step until it is on `main` |
+| Kept cells that only propose | 206 | The count of loads, proved for one loop and one operation, argued inside another |
+| No key | 692 | 685 refused, 7 with no answer |
+
+The last two kinds name no kernel until the walk exists. (Over the kept cells asked for alone, the same split is
+722 and 211 of 933 keys, since 156 kernels short enough for every cell have a kept-cells key too.)
+
+**What a passing replay of each file of `proofs/` shows, and what it does not.**
+
+- `stretches.json`: over the kept cells, that no pair of two kernels has one sampled key. It shows nothing of
+  kernels the pairs do not reach, and the count for a loop inside another has been broken by a new pair three
+  times. Taken the way a key is taken, it runs every cell for kernels this short and shows nothing of the sample;
+  the replay ran so until 2026-12-28 and reported clean while a wrong join stood.
+- `one_or_two.loop` and `choices.json`: no loop of theirs is long enough to sample, so they show the run over
+  every cell, the labels, the sizes and the second run, and nothing of the kept cells.
+- `sizes.json`: that the crate's table is the proofs' table, row for row. Not that the table tells every two
+  kernels apart: twelve pairs of the proofs' own are ones it cannot.
+- `ops.json`: what differs between the proofs' rows and the crate's, line by line. A passing test means the list
+  of differences is the list on file, not that the two agree.
+- A file can itself be wrong: two pairs of the stretches were printed without the start of their range, and were
+  one kernel as written. The proofs' build reads every text back now.
+
+**A check that leaned on an error.** The refusal of a sliding range read the inner loop with itself among the
+other loops, so the inner test came back as an error, and the check took any error for "has a test of its own".
+It passed its tests for the wrong reason. A check asks for the thing it names; an error is passed on under its
+own name.
+
 **Checked, the whole suite on the commits since the cleanup** (the table of sizes, the two refusals, the test of the
 operations table): of 17,669 tests both runs finished, 1,234 red before and 1,235 now, the one more by the 240 s
 limit. Step 2 of the operations table is not in that run.
