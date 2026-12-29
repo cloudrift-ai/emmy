@@ -1092,6 +1092,16 @@ alone. Of the 105, 20 are of one test (no corpus row is of a kernel the compile 
 - Stretches and turns on the decided key add nothing; digits add 116 matches. The proofs drop their statements
   about kept trips, stretches and halving; `stretches.json` and its 57 pairs stay.
 
+**A quotient in a test goes by the types of its two sides** (`46a5f8026`, pushed): in a test, an index and a range
+`/` of two whole numbers is the whole quotient and the same operation as `//` (a loaded whole number made it a
+symbol of its own before, so `n / 2 < 2` did not meet `n // 2 < 2`, nor `X[n / 2]` `X[n // 2]`; and `i / 3 < 2`
+had another key than `i // 3 < 2`, though both were read whole). With a float side, and in a value, the float
+quotient. No key of a stored kernel moved. Store version 67.
+
+**On `a20308f15` (the float quotient and the start below nought), on the VM:** the whole suite (s67) has 843
+distinct red tests, none newly red, one newly green. No stored or fresh kernel loses a key to the refusal of a
+start below nought: stored 1,635 of 1,642 with a key, the same 1,632 groups, no key moved; fresh 480 of 482.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
