@@ -103,11 +103,12 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   placement cannot move out). A reduction the kernel reads once is the boundary between two kernels, and the cut makes
   it a subroutine where it reads the kernel, with its rounding where a rounding is all that reads it. The seams are
   read off the kernel's one form, with no search. A piece stores the subroutine's value in a workspace that every call
-  then loads. A seam is spelled by the subroutine's content, `PLACE@s_<12 hex>`, so a key does not move when the rest
-  of the kernel changes. An output region is the other kind (see Output-owning cut). A value no piece can compute
-  ahead of the steps it reads — a value of a step, or a value that reads a recurrence the kernel runs itself — is a
-  seam with one arm, `keep`: the kernel itself computes it once (a value of a step once a step) into a buffer of its
-  own, which every reader loads. It is offered where one block owns each cell of that buffer with every reader of it.
+  then loads. A seam is spelled by the key of its value, `PLACE@v_<12 hex>`, taken as the kernel that stores it, so it
+  moves with no spelling of the kernel; a value with no key by its subroutine's name, `PLACE@s_<12 hex>`. An output
+  region is the other kind (see Output-owning cut). A value no piece can compute ahead of the steps it reads — a value
+  of a step, or a value that reads a recurrence the kernel runs itself — is a seam with one arm, `keep`: the kernel
+  itself computes it once (a value of a step once a step) into a buffer of its own, which every reader loads. It is
+  offered where one block owns each cell of that buffer with every reader of it.
 - **Piece** — A kernel a kernel-set decision leaves in place of the kernel it was taken on: a cut's piece computes a
   seam's value or an output region, a split's a partial or its finalize. Each is a brand-new kernel (see Structural
   fork), with its own name and its own forks.
@@ -115,7 +116,7 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   as the kernel that reads it walks it. Every call of the subroutine becomes a load of the workspace at the call's
   arguments.
 - **Output-owning cut** — A placement cut whose piece writes some of the kernel's OWN output buffers rather than a
-  workspace: the cut of an output region, spelled `PLACE@store.<n>`. Outputs whose stores share a statement, a
+  workspace: the cut of an output region, spelled `PLACE@store.b<n>`. Outputs whose stores share a statement, a
   pointwise value or a recurrence are one region. Offered including when the pieces use the same grid.
   It can separate fused sibling producers again; each piece may also bind a store's sweep axis that the fused
   kernel could not bind across all its stores.
@@ -129,7 +130,7 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   launch has nothing to spread over either.
 - **Joined cut** — A placement cut whose one piece both produces a workspace value and writes an output-owning
   region of the same kernel. Offered when the region does not call the subroutine and both call a third seam;
-  spelled by one key naming both, `PLACE@<subroutine>+store.<n>=cut`. The GDN decode recurrence reads its state in
+  spelled by one key naming both, `PLACE@<value>+store.b<n>=cut`. The GDN decode recurrence reads its state in
   one kernel this way.
 - **Output equivalence cluster** — A single-owner chain of same-dtype copies that preserves every element's flat
   address while changing only shape. With one terminal live output, the splicer may retarget the computed source's
@@ -417,7 +418,7 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
 - **Pin** — A forced tuning choice. A hand pin comes from the environment (`EMMY_STAGE=d2/smem-async`, `EMMY_KNOBS`,
   `emmy run --ab`) and is how a row is measured rather than chosen: a pinned benchmark measures the forced configuration
   rather than the one the compiler would have picked. A pin is bare (`TILE`, every kernel), scoped to a site
-  (`TILE@map.1/inner`) or a seam (`PLACE@s_5f848d94b6da`), or scoped to a kernel by its name (`TILE@k_3f2a1b9c04de`,
+  (`TILE@map.1/inner`) or a seam (`PLACE@v_5f848d94b6da`), or scoped to a kernel by its name (`TILE@k_3f2a1b9c04de`,
   every kernel of that name; a `PLACE` kernel pin may add a seam after a slash). A kernel never carries pins of its own:
   a measured row reaches it only as evidence at its forks.
 - **Schedule key** — The name a schedule choice is stored under when one kernel contains more than one step that takes

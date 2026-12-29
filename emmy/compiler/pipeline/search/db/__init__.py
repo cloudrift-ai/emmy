@@ -24,13 +24,13 @@ Tables (the DDL is the reference):
   the context's target as the backend spells it (``sm_120`` on CUDA — the regime's, never a kernel's
   ``sm_120a``; LLVM's name for the host CPU, ``znver5``, on the CPU backend, whose card is the CPU and its thread
   count), effective precision decisions, and whether each launch was measured after L2 eviction.
-- A knob row is a text column (:func:`row_text`: the knobs as strings, keys sorted), which is also its key. A
-  ``perf`` row's ``schedule`` is the in-kernel choices a leaf kernel was measured with (``WORK``, ``TILE``,
-  ``STAGE``, ``RASTER``, the in-kernel half of ``REDUCE``), never a placement knob. A ``routing`` or ``taken``
-  row's ``arm`` is the kernel-set decision an arm spells (:func:`is_placement_knob`): ``PLACE@seam`` keys, each a
-  seam cut or a value kept (a joined key: a cut and an output region one piece takes), ``LAYOUT`` keys and the
-  cross-CTA half of ``REDUCE`` (``g2k``), alias-resolved (one key per seam the arm decides), never an in-kernel
-  knob; the fuse arm is no decision.
+- A knob row is a text column (:func:`row_text`: the knobs as strings, keys sorted), which is also its key. A ``perf``
+  row's ``schedule`` is the in-kernel choices a leaf kernel was measured with (``WORK``, ``TILE``, ``STAGE``,
+  ``RASTER``, the in-kernel half of ``REDUCE``), never a placement knob. A ``routing`` or ``taken`` row's ``arm`` is
+  the kernel-set decision an arm spells (:func:`is_placement_knob`): ``PLACE@seam`` keys, each a seam cut, named by
+  the key of its value (``passes/tile/_cut_name.py``), or a value kept (a joined key: a cut and an output region one
+  piece takes), ``LAYOUT`` keys and the cross-CTA half of ``REDUCE`` (``g2k``), alias-resolved (one key per seam the
+  arm decides), never an in-kernel knob; the fuse arm is no decision.
 - ``routing`` — one row per PIECE of one decision on one parent, in the fragment's order, and the ``source`` that
   stored it (``measured`` for a bench here, else the golden scope or file it was imported from). A decision has
   no measurement of its own: its price on a context is the sum of its children's best rows there,
@@ -249,10 +249,10 @@ _OBSOLETE_TABLES = (
     "placement",
     "placement_knob",
 )
-#: The schema and cached identities (``PRAGMA user_version``): kernel wire, exact kernel identity, kernel key and context key, and
-#: what a context's regime measures. A file holding another is re-created; bump when any changes. The DB tests pin
-#: kernel and context identities.
-VERSION = 70  # The key of a kernel gives a choice the type of both its arms.
+#: The schema and cached identities (``PRAGMA user_version``): kernel wire, exact kernel identity, kernel key, the
+#: names of the cuts in a decision's arm and context key, and what a context's regime measures. A file holding another
+#: is re-created; bump when any changes. The DB tests pin kernel and context identities.
+VERSION = 71  # A decision names each cut by the key of the value it cuts at.
 
 # What one perf read selects, in ``_row_to_perf`` order: the context's columns, then the row's.
 _PERF_SEL = "c.gpu_name, c.arch, c.backend, p.kernel, p.bindings, p.schedule, p.status, p.us, p.error, p.source, c.cold_cache, c.precision"

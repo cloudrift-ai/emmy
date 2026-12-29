@@ -769,9 +769,8 @@ def test_a_recorded_cut_is_taken_again_and_a_stale_route_mints_nothing() -> None
 
 
 def test_a_moved_seam_is_re_spelled_by_the_pieces_it_minted() -> None:
-    """A seam's key is the name of its subroutine, which is its content's, so a change to how a value is written moves
-    the key while the computation stays. The restamp takes such a route again at the seam whose cut mints the stored
-    pieces, re-spells the arm, and keeps the pieces and their measured rows."""
+    """A route stored under a name no seam has any more is taken again at the seam whose value its stored piece stores:
+    the piece's key gives the name. The arm is re-spelled, and the pieces and their measured rows stand."""
     score = _sdpa_score()
     document, route = _routed(_sdpa_document(), {score: "cut"})
     moved = replace(document, routing=[replace(route, arm={_STALE: "cut"})])
@@ -815,11 +814,23 @@ def test_a_moved_keep_is_re_spelled_beside_the_cut_its_decision_takes() -> None:
 
 
 def test_a_respell_that_stops_at_its_bound_says_so(monkeypatch) -> None:
-    """The respell realizes a bounded number of cuts of the fresh parent. A decision it drops because it stopped at
-    that bound is named for it, apart from one that no cut of the parent takes the same way."""
+    """Where a re-keyed piece stores another value, its key names no cut, and the respell realizes a bounded number of
+    cuts of the fresh parent. A decision it drops because it stopped at that bound is named for it, apart from one
+    that no cut of the parent takes the same way."""
+    import json
+
     score = _sdpa_score()
     document, route = _routed(_sdpa_document(), {score: "cut"})
-    moved = replace(document, routing=[replace(route, arm={_STALE: "cut"})])
+    moved = replace(
+        document,
+        kernels=[
+            replace(kernel, loop_ir=json.loads(json.dumps(kernel.loop_ir).replace(" * ", " - ")))
+            if kernel.ref in route.children
+            else kernel
+            for kernel in document.kernels
+        ],
+        routing=[replace(route, arm={_STALE: "cut"})],
+    )
     monkeypatch.setattr(import_module("emmy.compiler.pipeline.search.golden.restamp"), "RESPELL_TRIES", 0)
     _fresh, report = restamp(moved)
     stale = moved.routing[0]
@@ -1153,10 +1164,10 @@ def test_an_output_region_cut_preserves_both_outputs_and_lowers_both_pieces() ->
     _, root = _lifted(graph)
     (product,) = _products(root.op)
     regions = [seam for seam in cuttable_seams(root.op) if seam.outputs]
-    assert [seam.spelling for seam in regions] == ["PLACE@store.1", "PLACE@store.2"]
+    assert len(regions) == 2 and all(seam.spelling.startswith("PLACE@store.b") for seam in regions)
     cuts = [next(iter(row)) for row in _offered(_two_output_graph()) if next(iter(row.values())) == "cut"]
-    assert cuts == [product.spelling, "PLACE@store.1"]
-    lowered = _lower_cut(_two_output_graph(), "PLACE@store.1")
+    assert cuts == [product.spelling, regions[0].spelling]
+    lowered = _lower_cut(_two_output_graph(), regions[0].spelling)
     assert lowered.outputs == graph.outputs and len(graph.outputs) == 2
     assert len(_kernels(lowered)) == 2
 
@@ -1263,6 +1274,30 @@ def test_import_files_each_row_under_the_kernel_it_decides(monkeypatch) -> None:
     identity = document.identities()
     assert {row.kernel for row in rows} == {identity[child] for child in route.children}
     assert all((row.us, row.source) == (1.0, "golden:test") for row in rows)
+
+
+def test_an_import_names_a_decision_by_the_values_its_pieces_store(caplog) -> None:
+    """A file stores the names an earlier compiler gave the cuts. The import reads each decision off its pieces, so the
+    DB holds the name the parent's fork offers, in the decision and in the mark that the file took it, and a compile
+    prices the cut from its pieces' rows. The file keeps what it says. A decision whose pieces are not the parent's keeps
+    its name, which no fork offers, and the log says so."""
+    document, route = _routed(_sdpa_document(), {_sdpa_score(): "cut"})
+    ctx = Context.from_target((12, 0))
+    stale = replace(document, routing=[replace(route, arm={_STALE: "cut"})])
+    db = SearchDB()
+    import_rows(db, ctx, stale, stale.rows, source="golden:test")
+    parent = document.identities()[route.parent]
+    assert [stored.arm for stored in db.iter_routing()] == [route.arm]
+    assert [taken[4] for taken in db.iter_taken()] == [route.arm] * len(list(db.iter_taken())) != []
+    assert [arm for arm, _us in db.priced_arms(ctx, parent, bindings={})] == [route.arm]
+    assert stale.routing[0].arm == {_STALE: "cut"}
+
+    other = replace(stale, routing=[replace(stale.routing[0], children=route.children[1:])])
+    db = SearchDB()
+    with caplog.at_level("INFO", logger="emmy.compiler.pipeline"):
+        import_rows(db, ctx, other, other.rows, source="golden:test")
+    assert [stored.arm for stored in db.iter_routing()] == [{_STALE: "cut"}]
+    assert "1 decision(s) have no name by key" in caplog.text
 
 
 def test_a_multi_output_kernels_entry_carries_the_identity_its_live_fork_carries() -> None:
@@ -1747,10 +1782,10 @@ def test_a_product_read_under_a_statistic_is_one_seam_beside_its_sibling_product
     readers and leaves ``v`` where it was."""
     _, root = _lifted(_twin_norm_graph())
     normed, plain = sorted(_products(root.op), key=lambda seam: seam.spelling)
-    assert normed.target.name == plain.target.name and [normed.spelling, plain.spelling] == [
-        f"PLACE@{normed.target.name}.{n}" for n in (1, 2)
-    ]
+    assert normed.named.name == plain.named.name and [normed.spelling, plain.spelling] == [f"PLACE@{normed.named.name}.{n}" for n in (1, 2)]
     (statistic,) = [seam for seam in cuttable_seams(root.op) if _reduces(seam) and seam.target.body.iter_of_type(Call)]
+    if statistic.target.body.iter_of_type(Call)[0].target == plain.target:  # which is the first is the key's to say
+        normed, plain = plain, normed
     assert [call.target for call in statistic.target.body.iter_of_type(Call)] == [normed.target]
     fragment = realize(root, (normed,))
     (producer,) = _producers(fragment)

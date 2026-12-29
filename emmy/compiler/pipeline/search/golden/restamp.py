@@ -17,8 +17,8 @@ body and its rows; a target no fresh kernel writes all the outputs of, and none 
 split), is dropped with its decisions and rows, since a row is a schedule of one kernel, and the fresh kernels that
 write its outputs are added with no row; a decision the fresh parent no longer
 takes the same way (another arm, another number of pieces) is dropped with its pieces' rows, unless only its seam
-keys moved and another cut of the fresh parent mints exactly its stored pieces, or another value it can keep leaves the
-stored kernel (:func:`_respelled`); a row whose kernel kept its
+keys moved and another cut of the fresh parent stores the values its stored pieces store or mints exactly those pieces,
+or another value it can keep leaves the stored kernel (:func:`_respelled`); a row whose kernel kept its
 identity and whose keys name the same sites keeps its measurement, and one whose kernel was re-keyed, or whose
 scoped keys were re-spelled onto the nearest offered sites or dropped, keeps its schedule and loses its microseconds
 — a proposal, no evidence until a record run on the card measures it again. Re-keyed means the stored body and the
@@ -46,6 +46,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from itertools import combinations, product
 from math import prod
@@ -64,6 +65,7 @@ from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.knob import family_of
 from emmy.compiler.pipeline.knob import get as knob_of
 from emmy.compiler.pipeline.passes.tile._layout import settled_layouts
+from emmy.compiler.pipeline.passes.tile._piece_arm import Unnamed, arm_of_pieces
 from emmy.compiler.pipeline.passes.tile._row import kernel_offers, pinned_terms
 from emmy.compiler.pipeline.passes.tile._subroutine import (
     cuttable_seams,
@@ -736,19 +738,20 @@ def _respelled(
 ) -> tuple | bool | None:
     """The last route of ``path`` spelled by the seams whose cut mints its stored pieces on the fresh ``parent``, and
     those pieces, their tiles added to ``tiles``; ``None`` when no cut of the parent does, ``False`` when the search
-    stopped at its bound before it found one. A seam's key is the name of
-    its subroutine, which is its content's, so a change to how a value is written moves the key while the computation
-    stays: the stored pieces, whose identities this compiler computes from their stored bodies, are what the decision
-    cut.
+    stopped at its bound before it found one.
 
-    The stored pieces say which cuts can be theirs. Each workspace they write is one subroutine cut, of that dtype and
-    size; each piece that stores outputs of the parent beside another is an output region, of those outputs; a piece
-    that stores both is the two joined. Such cuts are realized, :data:`RESPELL_TRIES` at most, and the one whose
-    pieces have the stored identities is the route. Where the change also re-keyed a piece, a cut whose pieces
-    :func:`_stands_for` the stored ones stands for the decision; a workspace no subroutine stores at the stored dtype
-    any more counts by its size.
+    A seam's key is the name of the value it cuts at, and the stored pieces store those values, so the pieces give the
+    keys (``arm_of_pieces``), whatever the route calls its seams. That cut is the route where the parent takes it.
 
-    The seams the route still names are tried first, since a name is its content's, and the subroutines of each
+    A piece the compiler re-keyed stores another value, and a value of a step has no key. Then the stored pieces,
+    whose identities this compiler computes from their stored bodies, say which cuts can be theirs. Each workspace
+    they write is one subroutine cut, of that dtype and size; each piece that stores outputs of the parent beside
+    another is an output region, of those outputs; a piece that stores both is the two joined. Such cuts are realized,
+    :data:`RESPELL_TRIES` at most, and the one whose pieces have the stored identities is the route. Where the change
+    also re-keyed a piece, a cut whose pieces :func:`_stands_for` the stored ones stands for the decision; a workspace
+    no subroutine stores at the stored dtype any more counts by its size.
+
+    The seams the route still names are tried first, since a name is its value's, and the subroutines of each
     workspace are found one workspace at a time, the rest as the best cut so far has them: the pieces of a cut mostly
     stand apart, and a cut of ten seams has more combinations than can be realized.
 
@@ -762,6 +765,13 @@ def _respelled(
         return None
     stored = [document.kernel(ref) for ref in route.children]
     want = Counter(_identity(kernel) or "" for kernel in stored)
+    if "" not in want:
+        with suppress(Unnamed):
+            candidate, found = replace(route, arm=arm_of_pieces(tile, route.arm, [kernel.lifted for kernel in stored])), {}
+            for taken, same, kernels in mint(root, [*path[:-1], candidate], ctx, document=document, minted=found):
+                if taken is candidate and same:
+                    tiles.update(found)
+                    return candidate, kernels
     if "keep" in route.arm.values():
         offered = [seam.spelling for seam in kernel_seams(tile) if "keep" in seam.values]
         named = {key: value for key, value in route.arm.items() if value != "keep" or key in offered}
@@ -790,7 +800,7 @@ def _respelled(
     missing = Counter(sizes.values()) - Counter(entry for name, entry in written if name in kept)
     others = [item for item in written if item[0] not in kept]
     covering = [item for item in others if missing[item[1]]]
-    unnamed = max(len(others) - sum(key.partition("@")[2].startswith("s_") for key in named), 0)
+    unnamed = max(len(others) - sum(not key.partition("@")[2].startswith("store.") for key in named), 0)
     readings = [
         kept | {name for name, _ in (*picked, *[item for item in others if item not in covering][: unnamed - len(picked)])}
         for picked in combinations(covering, min(unnamed, len(covering), sum(missing.values())))

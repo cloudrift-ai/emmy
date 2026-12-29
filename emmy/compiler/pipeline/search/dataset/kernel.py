@@ -16,7 +16,7 @@ from emmy.compiler.wire import Wire, name_of
 KEY_LIMIT = 2_000_000
 
 
-def _identity_body(op):
+def identity_body(op):
     """The body the identity of ``op`` digests; ``None`` for an op with none."""
     body = getattr(op, "loop_body", None)
     return getattr(op, "body", None) if body is None else body
@@ -24,7 +24,7 @@ def _identity_body(op):
 
 def role_types(op) -> list[tuple[str, tuple[str, ...]]]:
     """The type and shape of each buffer of ``op``, in the order of the roles they fill."""
-    types = buffer_types(op, _identity_body(op))
+    types = buffer_types(op, identity_body(op))
     return [types[buffer] for buffer in op.canonical_buffers()]
 
 
@@ -50,7 +50,7 @@ class KernelKey:
     def of(cls, op) -> KernelKey:
         """The key of the kernel ``op``, read off the body its identity digests, with its buffers at the types they
         are declared at."""
-        body = _identity_body(op)
+        body = identity_body(op)
         if body is None:
             return cls(None, refused="an op with no body")
         dtypes = {buffer: dtype for buffer, (dtype, _shape) in buffer_types(op, body).items()}
@@ -102,21 +102,22 @@ class KernelDef(Wire):
         return node.op.with_io(program, node)
 
     @cached_property
-    def _lifted(self):
-        """The kernel as its wire lifts with no size bound: what its identity and its key are both read off."""
+    def lifted(self):
+        """The kernel as its wire lifts with no size bound: what its identity, its key and the names of the cuts it is a
+        piece of are read off."""
         return self.op()
 
     @cached_property
     def exact_identity(self) -> str:
         """The kernel's exact identity (``identity_key(with_io=True)``), computed from the wire;
         the sizes are no part of it."""
-        return self._lifted.identity_key(with_io=True)
+        return self.lifted.identity_key(with_io=True)
 
     @cached_property
     def key(self) -> KernelKey:
         """The kernel's key (:class:`KernelKey`), computed from the wire; none for a wire that decodes to no kernel."""
         try:
-            lifted = self._lifted
+            lifted = self.lifted
         except ValueError as refused:
             return KernelKey(None, refused=str(refused))
         return KernelKey.of(lifted)

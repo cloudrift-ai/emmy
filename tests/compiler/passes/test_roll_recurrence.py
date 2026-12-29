@@ -111,6 +111,15 @@ def _one_kernel(graph) -> TileOp:
     return kernel
 
 
+def _apart(code: str, at: int) -> dict[str, str]:
+    """The pin that cuts the ``at``-th output of the program ``code`` off the one kernel it lowers to: its output region's
+    seam."""
+    graph = graph_from_code(code)[0]
+    lifted = _lifted(graph)
+    (whole,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+    return {seam.spelling: "cut" for seam in region_seams(whole.op.with_io(lifted, whole)) if graph.outputs[at] in seam.outputs}
+
+
 def _steps_read(kernel: LoopOp) -> list[int]:
     """The steps of its recurrences ``kernel`` reads outside them, each a literal."""
     calls = (stmt for stmt in written_out(kernel.body).iter() if isinstance(stmt, Call) and stmt.target.seed is not None)
@@ -331,15 +340,18 @@ def test_a_retired_cut_of_the_steps_is_not_built_again_by_the_policy() -> None:
 @pytest.mark.xdist_group("cuda")
 def test_the_region_that_runs_the_steps_matches_eager_on_the_gpu() -> None:
     # No tile over the sweep: the binder refuses some of those rows here, and a compile then picks another.
-    _steps_on_the_gpu(_BESIDE, {"PLACE@store.1": "cut", "TILE": ""})
+    _steps_on_the_gpu(_BESIDE, {**_apart(_BESIDE, 2), "TILE": ""})
 
 
 #: The delta rule beside the largest value of each block of four of a chunk's outputs, the heads and their values one
 #: coordinate as a quantized output reads them, and beside the queries summed over the heads.
 _GROUPED = _DELTA.format(b=2, t=16, d=8, chunk=4, ret="torch.cat(outs, 1).transpose(0, 1).reshape(16, 4, 4).abs().amax(-1), S, q.sum(0)")
-#: The sum over the heads cut off as a region of its own (its output region's seam): the kernel that runs the steps
-#: then has the heads as its grid.
-_HEADS_APART = {"PLACE@store.2": "cut"}
+
+
+def _heads_apart() -> dict[str, str]:
+    """The sum over the heads cut off as a region of its own: the kernel that runs the steps then has the heads as its
+    grid."""
+    return _apart(_GROUPED, 2)
 
 
 def _matches_eager(graph, module, arrays) -> None:
@@ -352,14 +364,14 @@ def test_a_nest_that_reads_the_heads_in_groups_shares_their_batch() -> None:
     """The blocks' loop runs over a coordinate that spells a head and a block of its values in one, and reads the
     state at that coordinate over the blocks a head holds. It is a loop over the heads around a loop over a head's
     blocks, so the heads are a batch every nest shares. The sum over the heads shares none: cut off as a region of
-    its own (its output region's seam, ``store.2``), it leaves the kernel that runs the steps the heads as its grid."""
+    its own (its output region's seam), it leaves the kernel that runs the steps the heads as its grid."""
     from emmy.compiler.pipeline.pipeline import Run  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
     graph, _, (module, _, _) = graph_from_code(_GROUPED)
     whole = _one_kernel(_lifted(graph_from_code(_GROUPED)[0]))
     assert not whole.place.free, "the sum over the heads leaves the whole kernel no grid"
-    with pinned_knobs(_HEADS_APART):
+    with pinned_knobs(_heads_apart()):
         run = Run(pipeline=Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]), ctx=Context.from_target((12, 0)))
         cut, _ = run.resolve(graph, uncut())
     kernels = [node.op for node in cut.nodes.values() if isinstance(node.op, TileOp)]
@@ -372,7 +384,7 @@ def test_a_nest_that_reads_the_heads_in_groups_shares_their_batch() -> None:
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 def test_a_nest_that_reads_the_heads_in_groups_matches_eager_on_the_gpu() -> None:
-    _steps_on_the_gpu(_GROUPED, _HEADS_APART)
+    _steps_on_the_gpu(_GROUPED, _heads_apart())
 
 
 @requires_cuda
@@ -381,7 +393,7 @@ def test_a_nest_that_reads_the_heads_in_groups_matches_eager_on_the_gpu() -> Non
 def test_a_sweep_width_gives_each_head_a_block_of_its_own_on_the_gpu(width: int) -> None:
     """Under a sweep width (``WORK=t<n>``) each cell of a kernel that runs its steps itself is a block of ``n``
     threads, which share the loops of each round and meet at its end: one block a head."""
-    steps, _ = _steps_on_the_gpu(_GROUPED, {**_HEADS_APART, "WORK": f"t{width}"})
+    steps, _ = _steps_on_the_gpu(_GROUPED, {**_heads_apart(), "WORK": f"t{width}"})
     assert (steps.grid[0], steps.block[0]) == ((2,), (width,)), "two heads, a block each"
 
 
@@ -1474,7 +1486,7 @@ _HELD = {
 
 def _held_pins(case: str) -> dict:
     """Each buffer of the kernel's own in shared memory, at a sweep width."""
-    pins = {"FAST_MATH": False, "WORK": "t32", **(_HEADS_APART if case == "grouped" else {})}
+    pins = {"FAST_MATH": False, "WORK": "t32", **(_heads_apart() if case == "grouped" else {})}
     return {**pins, **state_pins(graph_from_code(_HELD[case][0])[0], {"STAGE": "d1/smem"}, pins=pins)}
 
 

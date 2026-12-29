@@ -186,15 +186,31 @@ most by storing it. That last cut is no decision, and a stored decision whose pi
 without end, which the tune DB refuses to store. Where the kernel does more with the value (f32 sums that one statement
 rounds and another reads) the piece is another kernel and the seam stays offered.
 
-A seam is spelled by its subroutine's name, `PLACE@s_<12 hex>`: the first digits of the subroutine's number, which is
-the number of what its storing kernel stores and of its seed, each buffer spelled by its place in the subroutine's list
-of buffers. Like a kernel's identity the number reads no size hint and no type a load says. The content is formed over
-stand-ins for the buffers, in the order the identity of the subroutine's storing kernel ranks them, because a normal
-form orders what commutes by name: two projections of one shape are one content whichever weight's name sorts first.
-Subroutines of one content that read different buffers take `.<n>`, numbered by the roles those buffers fill in the
-kernel's exact identity (`canonical_buffers`), which neither a buffer's name nor the graph around the kernel moves. A
-key therefore stays put when another part of the kernel changes, one value has one key, and two kernels of one identity
-offer the same keys.
+A seam is spelled by the key of its value, `PLACE@v_<12 hex>` (`value_name` of `_cut_name.py`, the one place that
+makes the name). The value is taken as a kernel that stores it, one cell for each value of its coordinates, and the
+first digits of that kernel's key (the crate's `fingerprint::labelled`) are the name. A cut leaves that kernel, so the
+name of a cut and the key of its piece say one thing. The name follows no buffer's name, no order of statements and no
+subroutine of the kernel, so every body of one computation offers its cuts under one set of names, and a change in how
+another part of the kernel is written moves none.
+
+The parameters of a subroutine are a spelling too. So the kernel is taken over the coordinates the value reads: an
+axis of one cell is none, a parameter read by quotients and remainders is the digits those name, and two that are read
+in `n * a + b` alone are one. Their order is the key's as well: the key puts the named sizes of a kernel in an order
+that follows no name, so the value is keyed once with a size in the place of each coordinate, beside a mark of how
+long each is. The type of the buffer the value is stored in is no part of the name. A recurrence whose last step alone
+a cut stores is named by that step.
+
+Values of one name that read different buffers take `.<n>`, numbered by the labels of those buffers in the kernel's
+own key. Two subroutines that compute one value of the same buffers in two spellings are numbered by their text, the
+one place where a spelling decides a name.
+
+A value with no key keeps the name of its subroutine, `PLACE@s_<12 hex>`, which is its text's: a value of a step, or
+one that holds what the key refuses. No key gives a name that starts so.
+
+A stored decision is named from its pieces (`arm_of_pieces` of `_piece_arm.py`): each value a piece stores, with what
+it reads of another piece put in its place, has the name the parent's fork gives the cut of it. A stored kernel that
+several decisions mint has the buffer names of one, so a buffer the decision does not know is tried as what another
+piece stores. Of several alike values of the parent the right one leaves pieces of the stored pieces' keys.
 
 **The cut** (`realize`) leaves one piece per subroutine: the subroutine under a loop over its parameters, storing its
 value in a workspace. Every call of it becomes a load of the workspace at the call's arguments, in the rest of the
@@ -245,20 +261,21 @@ body runs the grid its program runs. A contraction keeps the lift's order, becau
 fragment's rows and columns.
 
 **An output region is the second kind of seam.** A kernel can hand some of its outputs to a piece of their own, with
-what only they read: no workspace is written. Outputs belong to one region where their stores share a statement outside
-a call, or call the same pointwise subroutine, directly or through another pointwise one, or reach the same recurrence,
-through any reduction: each piece would run every step of it again. Any other reduction or scalar two stores call does
-not join them: each piece computes it, or a cut beside the regions stores it for both. A region is
-spelled `PLACE@store.<n>`, `n` the place of its first output among the roles the kernel's exact identity names
-(`canonical_buffers`), and a kernel with one region offers none. The number follows no buffer name and no store order: a
-cut piece's outputs are workspaces named after its parent, so one piece reached from two targets stores them in another
-order from each, and one name has to mean one cut on both. The regions belong to the decision (`region_seams`): cut
-beside subroutines, they are the regions of the body once those subroutines are stored, so storing a value two stores
-share can separate their outputs. Of exactly two regions, cutting either leaves the same two pieces, so the pass offers
-one arm, the first region's. A piece's grid follows `TileOp`'s
-`promoted_sweep`; separating stores whose axes differ can expose the `(m, n)` pair that a contraction's schedule needs.
-A piece stored over a buffer another kernel writes (`Tensor.alias`) keeps that buffer as an input, though its body never
-loads it: the edge is what orders the piece after the buffer's producer and keeps the producer read.
+what only they read: no workspace is written. Outputs belong to one region where their stores share a statement
+outside a call, or call the same pointwise subroutine, directly or through another pointwise one, or reach the same
+recurrence, through any reduction: each piece would run every step of it again. Any other reduction or scalar two
+stores call does not join them: each piece computes it, or a cut beside the regions stores it for both. A region is
+spelled `PLACE@store.b<n>`, `b<n>` being its first output in the kernel's key (`region_name`), and a kernel with one
+region offers none. The number follows no buffer name and no store order: a cut piece's outputs are workspaces named
+after its parent, so one piece reached from two targets stores them in another order from each, and one name has to
+mean one cut on both. A kernel with no key numbers its regions by the roles its exact identity names
+(`canonical_buffers`), `PLACE@store.<n>`, which no kernel with a key offers. The regions belong to the decision
+(`region_seams`): cut beside subroutines, they are the regions of the body once those subroutines are stored, so
+storing a value two stores share can separate their outputs. Of exactly two regions, cutting either leaves the same
+two pieces, so the pass offers one arm, the first region's. A piece's grid follows `TileOp`'s `promoted_sweep`;
+separating stores whose axes differ can expose the `(m, n)` pair that a contraction's schedule needs. A piece stored
+over a buffer another kernel writes (`Tensor.alias`) keeps that buffer as an input, though its body never loads it:
+the edge is what orders the piece after the buffer's producer and keeps the producer read.
 
 A JOINED cut hands one piece a subroutine's workspace and an output region of the same kernel (`join_pairs`). The region
 is one the kernel has once the subroutine is stored. It is offered where the region does not call the subroutine and
@@ -266,7 +283,7 @@ both call a third seam: joined, one kernel computes that value for both. The two
 then spliced through the Loop IR splicer and lifted as one piece, which writes the workspace and the region's outputs.
 In the GDN decode recurrence the producer of the recurrence output `o` and the new-state region share the correction the
 update subtracts, and both read the state: joined, one kernel reads the state, writes the new state and computes `o`.
-The pin and the route key name both halves joined by `+`, `PLACE@<subroutine>+store.<n>=cut`, and a decision of several
+The pin and the route key name both halves joined by `+`, `PLACE@<value>+store.b<n>=cut`, and a decision of several
 seams lists it beside its other keys. The single cuts of each half stay arms beside it. Nothing here forms the chunked prefill
 recurrence as one kernel.
 
@@ -320,12 +337,12 @@ reason.
 Every cut piece, split partial and finalize is a kernel of its own name, `k_` and the first 12 hex digits
 of its exact identity (`pipeline/ARCHITECTURE.md`), and a KERNEL pin `FAMILY@k_<hash>` names every kernel of that
 name, matched by equality (`knob.kernel_pin`, `knob.pinned_kernel`). A `PLACE` kernel pin may name a seam of that
-kernel after a slash: `PLACE@k_3f2a1b9c04de/s_5f848d94b6da=cut` cuts only kernels of that name, and the other children
+kernel after a slash: `PLACE@k_3f2a1b9c04de/v_5f848d94b6da=cut` cuts only kernels of that name, and the other children
 take their own forks. A kernel with kernel pins of its own reads
 only those; a plain pin (`PLACE`, `PLACE@<seam>`) applies only to kernels no cut minted, which carry no `cut.piece`
 node hint. To pin a piece anywhere down a chain of cuts, pin it by its own name, read off a dump or a first compile.
 A kernel pin no kernel resolves is rejected by the realized-pin audit. A scoped pin whose seam is none of a kernel's
-addresses another kernel of the graph: a subroutine's key is its content's. It says nothing about this kernel, which
+addresses another kernel of the graph: a seam's key is its value's. It says nothing about this kernel, which
 takes its own fork as with no pin. Newly fused producers and pieces of unpinned cuts can
 expose smaller seams before scheduling. The environment is the pass's one pin source (`knob.family_pins`); a measured
 route row never becomes a pin — the deploy's evidence pick takes one of the pass's own offered arms with it
