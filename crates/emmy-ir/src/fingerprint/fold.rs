@@ -22,7 +22,8 @@
 use super::model::{Value, Word};
 use super::ratio::Q;
 use super::symbol::{
-    self, BELOW, Factors, Fold, Free, NOUGHT, Node, OPEN, Table, at, bit, folded, reads, table,
+    self, ANSWERS, BELOW, Factors, Fold, Free, NOUGHT, Node, OPEN, Table, at, bit, folded, reads,
+    table,
 };
 use crate::Name;
 use crate::hash::{WordMap, WordSet};
@@ -331,6 +332,9 @@ pub(super) fn below(value: &Value) -> Value {
     if value.is_literal() {
         return Value::whole(literal(value).is_negative().into());
     }
+    if let Some(found) = asked_of_each(value, below) {
+        return found;
+    }
     let value = table(|t| {
         let held = t.of(value).clone();
         let whole = |(term, by): &(u32, Q)| by.is_whole() && whole_term(t, *term);
@@ -353,6 +357,9 @@ pub(super) fn below(value: &Value) -> Value {
 pub(super) fn is_nought(value: &Value) -> Value {
     if value.is_literal() {
         return Value::whole(value.is_zero().into());
+    }
+    if let Some(found) = asked_of_each(value, is_nought) {
+        return found;
     }
     applied(NOUGHT, &[table(|t| t.unscaled(value))])
 }
@@ -515,27 +522,27 @@ fn ways(of: &[Value], level: u64) -> Vec<Way> {
     found
 }
 
-/// The most tests of one sum that are answered.
-const ANSWERS: usize = 4;
-
-/// What `sum` is for each answer to the tests that multiply the trip of `level` in it. A choice that is multiplied out reads
-/// the trip in more than one term, and in one term for each answer.
-fn answers(t: &mut Table, sum: u32, level: u64) -> Vec<u32> {
-    let held = t.sum_of(sum).0.clone();
-    let terms: Vec<(Factors, Q)> = (held.terms.iter())
-        .map(|(term, by)| (t.whole_factors(*term), by.clone()))
-        .collect();
+/// The tests that are multiplied in the terms of `sum` that `asks` picks, each by its atom.
+fn tests_in(t: &mut Table, sum: u32, asks: impl Fn(&Table, &Factors) -> bool) -> Vec<u32> {
+    let terms = t.sum_of(sum).0.terms.clone();
     let mut tests: Vec<u32> = Vec::new();
-    for (factors, _) in &terms {
-        if factors.iter().any(|(term, _)| is_trip(t, *term, level)) {
+    for (term, _) in terms {
+        let factors = t.whole_factors(term);
+        if asks(t, &factors) {
             tests.extend(factors.iter().filter_map(|(term, _)| t.flag_of(*term)));
         }
     }
     tests.sort_unstable();
     tests.dedup();
-    if tests.is_empty() || tests.len() > ANSWERS {
-        return vec![sum];
-    }
+    tests
+}
+
+/// What `sum` is for each answer to `tests`: a bit of its place says of each whether it holds.
+fn answered(t: &mut Table, sum: u32, tests: &[u32]) -> Vec<Value> {
+    let held = t.sum_of(sum).0.clone();
+    let terms: Vec<(Factors, Q)> = (held.terms.iter())
+        .map(|(term, by)| (t.whole_factors(*term), by.clone()))
+        .collect();
     let answered = (0..1usize << tests.len()).map(|answer| {
         let mut literal = held.literal.clone();
         let mut parts = Vec::new();
@@ -556,9 +563,35 @@ fn answers(t: &mut Table, sum: u32, level: u64) -> Vec<u32> {
                 false => parts.push((t.whole_product(left), by.clone())),
             }
         }
-        at(&t.collected(literal, parts))
+        t.collected(literal, parts)
     });
     answered.collect()
+}
+
+/// What `sum` is for each answer to the tests that multiply the trip of `level` in it. A choice that is multiplied out reads
+/// the trip in more than one term, and in one term for each answer.
+fn answers(t: &mut Table, sum: u32, level: u64) -> Vec<u32> {
+    let bare = |t: &Table, factors: &Factors| {
+        let mut factors = factors.iter();
+        factors.any(|(term, _)| is_trip(t, *term, level))
+    };
+    let tests = tests_in(t, sum, bare);
+    if tests.is_empty() || tests.len() > ANSWERS {
+        return vec![sum];
+    }
+    answered(t, sum, &tests).iter().map(at).collect()
+}
+
+/// What `ask` says of a whole number that is a choice: what it says of each answer.
+fn asked_of_each(value: &Value, ask: fn(&Value) -> Value) -> Option<Value> {
+    let (tests, each) = table(|t| {
+        let tests = tests_in(t, at(value), |_, _| true);
+        let few = !tests.is_empty() && tests.len() <= ANSWERS;
+        few.then(|| (answered(t, at(value), &tests), tests))
+            .map(|(each, tests)| (tests, each))
+    })?;
+    let each: Vec<Value> = each.iter().map(ask).collect();
+    table(|t| t.told(&tests, &each))
 }
 
 /// Whether `term` is the trip of the loop `level` alone.
@@ -1564,5 +1597,24 @@ mod tests {
         assert_ne!(one((20, 80), "k < 40 ? x : 0.0"), one((0, 40), "copy(x)"));
         assert_ne!(at("k < i + 20"), at("k < 20"));
         assert_ne!(at("k < i + 20"), at("k < i + 21"));
+    }
+
+    /// A test of a choice of whole numbers is the choice of the tests, so one that stands under the test of the choice reads
+    /// the one arm.
+    #[test]
+    fn a_test_of_a_choice_is_the_choice_of_the_tests() {
+        let of = |test: &str| {
+            key(&format!(
+                "for a in 0..64:\n  for b in 0..64:\n    x = load X[a]\n    y = load Y[a, b]\n    z = load Z[b]\n    v = {test} ? x : y\n    w = b < 32 ? v : z\n    O[a, b] = w\n"
+            ))
+        };
+        assert_eq!(of("(b < 32 ? b : 0) < 16"), of("b < 16"));
+        assert_ne!(of("(b < 32 ? b : 0) < 16"), of("b < 17"));
+        assert_ne!(of("(b < 31 ? b : 0) < 16"), of("b < 16"));
+        assert_ne!(of("(b < 32 ? 0 : b) < 16"), of("b < 16"));
+        assert_eq!(of("(b < 32 ? b : 0) == 7"), of("b == 7"));
+        assert_ne!(of("(b < 32 ? b : 0) == 0"), of("b == 7"));
+        assert_eq!(of("(b < 9 ? b : a) < 16"), of("(b >= 9 ? a : b) < 16"));
+        assert_ne!(of("(b < 9 ? b : a) < 16"), of("(b < 9 ? a : b) < 16"));
     }
 }

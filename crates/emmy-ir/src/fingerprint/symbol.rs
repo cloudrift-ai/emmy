@@ -719,7 +719,7 @@ pub(super) fn times(one: &Value, two: &Value) -> Value {
 }
 
 /// The most tests that a product is told by the answers to, and the most terms a choice or such a product has.
-const ANSWERS: usize = 4;
+pub(super) const ANSWERS: usize = 4;
 const SPREAD: usize = 64;
 
 impl Table {
@@ -750,23 +750,33 @@ impl Table {
         if tests.is_empty() || tests.len() > ANSWERS {
             return None;
         }
-        // What the product is where the tests of a set hold, and what that is more than it is where fewer do.
-        let mut held: Vec<Vec<(Factors, Q)>> = Vec::new();
+        let mut held = Vec::new();
         for set in 0..1usize << tests.len() {
             let on = |node: u32| tests.iter().position(|test| *test == node);
             let on = |node: u32| on(node).map(|at| set >> at & 1 == 1);
             let [one, two] = [one, two].map(|value| self.answered(value, &on));
-            let product = match (is_literal(&one), is_literal(&two)) {
+            held.push(match (is_literal(&one), is_literal(&two)) {
                 (true, _) => self.by_number(&two, &self.of(&one).literal.clone()),
                 (_, true) => self.by_number(&one, &self.of(&two).literal.clone()),
                 _ => self.plain_times(&one, &two),
-            };
-            let product = self.of(&product).clone();
-            let mut parts = vec![(Vec::new(), product.literal)];
-            let terms = product.terms.into_iter();
-            parts.extend(terms.map(|(term, by)| (self.term_of(term).0.clone(), by)));
-            held.push(parts);
+            });
         }
+        self.told(&tests, &held)
+    }
+
+    /// The value that is one of `held` for each answer to `tests`: the one whose number has a bit for each test that holds.
+    /// Nothing where it would be long.
+    pub fn told(&mut self, tests: &[u32], held: &[Value]) -> Option<Value> {
+        // What each is, and what that is more than it is where fewer tests hold.
+        let parts = held.iter().map(|value| {
+            let held = self.of(value);
+            let terms = held.terms.iter();
+            let terms = terms.map(|(term, by)| (self.term_of(*term).0.clone(), by.clone()));
+            std::iter::once((Vec::new(), held.literal.clone()))
+                .chain(terms)
+                .collect()
+        });
+        let held: Vec<Vec<(Factors, Q)>> = parts.collect();
         if held.iter().map(Vec::len).sum::<usize>() > SPREAD {
             return None;
         }
