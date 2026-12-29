@@ -1101,6 +1101,37 @@ simple answer; a structural count over the 1,642, a loop sampled where it has a 
 So nested sampling is the rule: refusing it leaves 97 kernels read. Refusing only the 519 with different steps
 costs 146 of the 1,072 read today, and every key left would then rest on loads that move by one step.
 
+**Counted to the wording of the statement the proofs now have for a sampled loop inside a sampled loop** (argued
+at its last step until its pull request is on `main`): on every sampled loop, every load of a buffer inside it
+moves by one step, each loop taken alone; an index is a sum of the loops and no product; nothing else reads the
+loop. Over the 1,642 stored kernels, each with what the key over its kept cells does today:
+
+| | Kernels | Key | Refused | No answer in 150 s |
+| --- | ---: | ---: | ---: | ---: |
+| Meet it on every sampled loop | 843 | 722 | 121 | 0 |
+| Meet it but for a load that stands still beside one of its buffer that moves | 202 | 200 | 2 | 0 |
+| Fail it by loads that move by different steps, and by nothing else | 364 | 150 | 206 | 8 |
+| Fail it by something else: the trip as a number, a test of a test, a test on two loops, a sliding range | 233 | 0 | 230 | 3 |
+
+So 722 keys rest on the statement, 350 keys do not yet (200 of them by a load that stands still alone), and
+everything the other conditions rule out is refused already. Running whole the loops along which the steps
+differ brings all 566 of the middle two rows under the wording, at a cost: the trips run whole along the worst
+nest have a median of 1,048,576; 131 kernels stay at 4,096 or fewer (84 of them have a key today), 259 at a
+million or fewer, and 13 have such a loop with no number of trips.
+
+**The replay asked every cell, not the sample, and that hid a wrong join.** It took each key as a caller takes
+one, which is over every cell for kernels as short as the proofs' pairs, so its clean results on the stretches
+said nothing of the kept cells. It holds the stretches over the kept cells alone too now. That found one key for
+two kernels at once: two loads of a buffer in a loop run whole inside a sampled loop, one standing still along
+the sampled loop and one moving. A load that stands still is now a load of its buffer by a step of nought, so
+beside one that moves the two move by different steps, refused past three. Over the kept cells the stretches
+give: 15 pairs of two kernels, 14 two keys and 1 refused; 18 that may be refused, 1 two keys and 17 refused; of 7
+pairs of one kernel, 3 two keys, the ones waiting for one fold for each summand.
+
+On the stored kernels the mend takes 140 keys: over the kept cells 933 kernels have a key and 702 are refused
+(1,072 and 559 before); read in all, 950 (173 over every cell, 777 by kept cells alone). Only the two right joins
+share a key. It is the second row of the table above, as the strict reading has it.
+
 **Checked, the whole suite on the commits since the cleanup** (the table of sizes, the two refusals, the test of the
 operations table): of 17,669 tests both runs finished, 1,234 red before and 1,235 now, the one more by the 240 s
 limit. Step 2 of the operations table is not in that run.
