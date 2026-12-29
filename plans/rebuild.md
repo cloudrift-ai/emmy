@@ -1145,6 +1145,12 @@ the run fits its limit and else over the kept cells, of the 1,642 stored kernels
 The last two kinds name no kernel until the walk exists. (Over the kept cells asked for alone, the same split is
 722 and 211 of 933 keys, since 156 kernels short enough for every cell have a kept-cells key too.)
 
+**Whether one more proof would pay** (asked by the proofs: an innermost sampled loop with one product for each
+summand and at most three loads of a buffer, by any steps). Of the 566 kernels that fail the statement by their
+steps alone, 61 fail only along loops with no loop inside, calls followed (18 with a key, 43 refused), and all 61
+have at most three loads of a buffer there. One of them holds sums of products alone. So that proof would move
+none of the 206 keys that only propose; 505 of the 566 fail along a loop that has a loop inside it.
+
 **What a passing replay of each file of `proofs/` shows, and what it does not.**
 
 - `stretches.json`: over the kept cells, that no pair of two kernels has one sampled key. It shows nothing of
