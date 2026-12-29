@@ -163,4 +163,13 @@ theorem box_one : {b : G × List (G × ℕ) | Good b.2}.InjOn fun b => cells b.1
     have e : readBox (cells b.1 b.2) = b := readBox_finds hb
     exact (Reader.first_one (by rw [e])).trans (congrArg _ e)
 
+/-! A box of cells. The directions are found, also where they depend on each other and no two trips share a cell. -/
+
+example : (box (G := ℤ)).read (cells 7 [(6, 2), (2, 3)]) = some (7, [(2, 6)]) := by decide +kernel
+example : (box (G := ℤ)).read (cells 0 [(3, 2), (2, 2)]) = some (0, [(2, 2), (3, 2)]) := by decide +kernel
+/-- Two sets that the compiler gave two forms on 2026-12-27, by how their parts were written. Each is one box. -/
+example : (box (G := ℤ)).read {0, 1, 2, 3, 4, 5} = some (0, [(1, 6)]) ∧
+    (box (G := ℤ)).read {0, 2, 3, 4, 5, 7} = some (0, [(2, 3), (3, 2)]) := by decide +kernel
+example : (box (G := ℤ)).read {0, 1, 3} = none := by decide +kernel
+
 end NormalForm.Core
