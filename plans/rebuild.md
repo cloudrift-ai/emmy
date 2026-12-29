@@ -1153,6 +1153,12 @@ The three pairs of one shape that are not told differ in the type a buffer is de
 kernels. The two groups that share a key, {24, 962, 1615} and {748, 1614}, are now decided and not only read by
 eye: they differ in a type that their buffers imply.
 
+**Counted before anything is taught to it** (his rule: "refused pairs are logged and counted on the goldens
+first"). The form cases hold spellings of one computation: of their 168 pairs of spellings the walk finds 27 the
+same and tells nothing of 141: 111 differ where it compares them, by a law or by how the loops are written; 12
+have another number of stores; 8 hold a recurrence, 5 a fold with two updates, 3 a fold under a test. On the
+stored kernels there is nothing to count yet: no two of them are one kernel but the four pairs it finds.
+
 Not built of the walk: the one law of a multiple through a sum and a product; a recurrence and a fold with two
 updates; the log of refused pairs in a compile; the comparison of the values of one body, which names a repeated value and whose
 crate test is still red; and any use of it in a lookup of a stored kernel.
