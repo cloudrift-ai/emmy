@@ -1101,8 +1101,8 @@ simple answer; a structural count over the 1,642, a loop sampled where it has a 
 So nested sampling is the rule: refusing it leaves 97 kernels read. Refusing only the 519 with different steps
 costs 146 of the 1,072 read today, and every key left would then rest on loads that move by one step.
 
-**Counted to the wording of the statement the proofs now have for a sampled loop inside a sampled loop** (argued
-at its last step until its pull request is on `main`): on every sampled loop, every load of a buffer inside it
+**Counted to the wording of the statement the proofs now have for a sampled loop inside a sampled loop** (proved in
+Lean since #1848): on every sampled loop, every load of a buffer inside it
 moves by one step, each loop taken alone; an index is a sum of the loops and no product; nothing else reads the
 loop. Over the 1,642 stored kernels, each with what the key over its kept cells does today:
 
@@ -1131,6 +1131,54 @@ pairs of one kernel, 3 two keys, the ones waiting for one fold for each summand.
 On the stored kernels the mend takes 140 keys: over the kept cells 933 kernels have a key and 702 are refused
 (1,072 and 559 before); read in all, 950 (173 over every cell, 777 by kept cells alone). Only the two right joins
 share a key. It is the second row of the table above, as the strict reading has it.
+
+**Three kinds of key, kept apart in every count from here on.** As a key is taken today, over every cell where
+the run fits its limit and else over the kept cells, of the 1,642 stored kernels:
+
+| Kind of key | Kernels | What it rests on |
+| --- | ---: | --- |
+| Over every cell | 173 | The run itself |
+| Kept cells, on the statement for nested sampling by one step | 571 | Proved in Lean (#1848), up to the key and a collision |
+| Kept cells that only propose | 206 | The count of loads, proved for one loop and one operation, argued inside another |
+| No key | 692 | 685 refused, 7 with no answer |
+
+The statement: for sampled loops inside each other, to any depth, where every load of a buffer moves by the same
+step for each trip of each loop, standing still being a step of nought, two trips at each end of each stretch with
+their places tell two kernels apart. It is a theorem about a small loop language: that this crate finds the
+stretches, the steps and the key rightly is held by the replay, not by a proof, and a minimum or a product over a
+loop, types and infinities are outside it. For loads by different steps the proofs showed that no fixed number
+of kept trips is safe for every nested loop, not that every such kernel is keyed wrongly; the proof for
+innermost loops of sums of products was dropped, since one stored kernel is of that case.
+
+The last kind names no kernel until the walk exists, and the middle one rests on the replay for the step from
+the theorem to this code. (Over the kept cells asked for alone, the same split is
+722 and 211 of 933 keys, since 156 kernels short enough for every cell have a kept-cells key too.)
+
+**Whether one more proof would pay** (asked by the proofs: an innermost sampled loop with one product for each
+summand and at most three loads of a buffer, by any steps). Of the 566 kernels that fail the statement by their
+steps alone, 61 fail only along loops with no loop inside, calls followed (18 with a key, 43 refused), and all 61
+have at most three loads of a buffer there. One of them holds sums of products alone. So that proof would move
+none of the 206 keys that only propose; 505 of the 566 fail along a loop that has a loop inside it.
+
+**What a passing replay of each file of `proofs/` shows, and what it does not.**
+
+- `stretches.json`: over the kept cells, that no pair of two kernels has one sampled key. It shows nothing of
+  kernels the pairs do not reach, and the count for a loop inside another has been broken by a new pair three
+  times. Taken the way a key is taken, it runs every cell for kernels this short and shows nothing of the sample;
+  the replay ran so until 2026-12-28 and reported clean while a wrong join stood.
+- `one_or_two.loop` and `choices.json`: no loop of theirs is long enough to sample, so they show the run over
+  every cell, the labels, the sizes and the second run, and nothing of the kept cells.
+- `sizes.json`: that the crate's table is the proofs' table, row for row. Not that the table tells every two
+  kernels apart: twelve pairs of the proofs' own are ones it cannot.
+- `ops.json`: what differs between the proofs' rows and the crate's, line by line. A passing test means the list
+  of differences is the list on file, not that the two agree.
+- A file can itself be wrong: two pairs of the stretches were printed without the start of their range, and were
+  one kernel as written. The proofs' build reads every text back now.
+
+**A check that leaned on an error.** The refusal of a sliding range read the inner loop with itself among the
+other loops, so the inner test came back as an error, and the check took any error for "has a test of its own".
+It passed its tests for the wrong reason. A check asks for the thing it names; an error is passed on under its
+own name.
 
 **Checked, the whole suite on the commits since the cleanup** (the table of sizes, the two refusals, the test of the
 operations table): of 17,669 tests both runs finished, 1,234 red before and 1,235 now, the one more by the 240 s
