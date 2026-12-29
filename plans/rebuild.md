@@ -1102,6 +1102,29 @@ quotient. No key of a stored kernel moved. Store version 67.
 distinct red tests, none newly red, one newly green. No stored or fresh kernel loses a key to the refusal of a
 start below nought: stored 1,635 of 1,642 with a key, the same 1,632 groups, no key moved; fresh 480 of 482.
 
+**The 22 cases the trial restamp refused, read by root cause** (a sub-agent in a worktree; its one mend is merged,
+`5033a4908`). All 22 realize on `main` (checked at the merge base), so each is a capability this branch lost.
+
+| Cause | Cases | State |
+| --- | --- | --- |
+| 1a. The nests of two outputs stand side by side, so the lift finds no loop around all of them and no grid (`place.free` empty; only `WORK` offered where `main` offered `REDUCE`) | fused-add-rms-norm-escaping-residual, bf16-rowless-grouped-pair; a part of 9 more | **mended**: `lift_kernel` runs the nests as one over the loops they share before it picks the free axes (the join a state's nests already took); a kernel with a recurrence is left out |
+| 1b. Two folds over one range in one cell stay two folds (`(x @ wg) * (x @ wu)`: `main` lifted one fold with two states, here two folds and no mma tile) | three gate-up, computed-a-gate-up, fp4-tma-w4a4-two-channel, mma-fp4-packed-block-scales, both nvfp4-gate-up-requant | not mended; a prototype of 35 lines (a monkeypatch in the scratch folder) clears these 8 and 7 red tests of the suite, nothing newly red in 15 test files |
+| 1c. The binder builds around the first term that is no slab; `main` put reductions ahead of the sweeps, here the source order stands | both head-major-views (with 1a and 1b they realize with no key dropped), the three gdn-recurrence | not mended |
+| 1d. gdn-recurrence only: its size-one row is not bound here, and 1a pairs loops by position | the three gdn-recurrence | not found which decides |
+| 2. The restamp takes the first cut whose pieces read and write alike, a wrong one, and drops the rows | softmax-pair-join-sm70 | not mended; with the right arm by hand and 1a, 1b it realizes, its two rows respelled |
+| 3. One value at a fixed cell is another subroutine in the cut's reading (`outline.rs`); a `select: x when true` is not simplified; a workspace's type moved to after its rounding | both gdn-conv | not mended |
+| 4. The roll is not built | sinkhorn-two-chains-sm70, recurrence-mma-tile-over-the-sweep, recurrence-step-convolution, and by its stored body recurrence-solve-launched-once-a-step (its restamp did not finish in 170 s) | known |
+
+The six of the second group do realize once their keys are dropped, but for five the sites are gone because the
+kernel lost its grid: restamping them away would hide a lost schedule. The mend of 1a moves the identity of lifted
+kernels with two outputs (not counted over the golden; the lookup is run again on it).
+
+**For the owner: 1b is a join of sibling folds, in the lift's reading.** `main` had it in the normal form
+(`merge_sibling_reduce_loops`), which his design took out with every rule of a sibling loop. The lift still needs
+one fold with two states for a tile of two products of one operand. Built as the prototype it is a rule with its
+own conditions (two fold loops of one extent, neither stores, what the second reads between them moved ahead), in
+the lift and not in the normal form. Not built.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
