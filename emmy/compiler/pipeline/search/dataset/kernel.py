@@ -12,20 +12,50 @@ from emmy import emmy_ir
 from emmy.compiler.ir.base import buffer_types
 from emmy.compiler.wire import Wire, name_of
 
+#: The statements one run of a kernel's key may take.
+KEY_LIMIT = 2_000_000
 
-def walk_reads(op) -> tuple[str, object, dict] | None:
-    """What a walk reads of the kernel ``op``: the shape it is searched by (``emmy_ir.walk_shape``), the body its
-    identity digests, and the type and shape of each of its buffers. ``None`` for an op with no body and for a
-    kernel the walk does not read."""
+
+def _identity_body(op):
+    """The body the identity of ``op`` digests; ``None`` for an op with none."""
     body = getattr(op, "loop_body", None)
-    body = getattr(op, "body", None) if body is None else body
-    if body is None:
-        return None
-    types = buffer_types(op, body)
-    try:
-        return emmy_ir.walk_shape(body, {buffer: dtype for buffer, (dtype, _shape) in types.items()}), body, types
-    except emmy_ir.NotTold:
-        return None
+    return getattr(op, "body", None) if body is None else body
+
+
+def role_types(op) -> list[tuple[str, tuple[str, ...]]]:
+    """The type and shape of each buffer of ``op``, in the order of the roles they fill."""
+    types = buffer_types(op, _identity_body(op))
+    return [types[buffer] for buffer in op.canonical_buffers()]
+
+
+@dataclass(frozen=True)
+class KernelKey:
+    """The key of a kernel (``emmy_ir.labelled_key``) and what matches the kernel to another of the same key.
+
+    Two kernels of one ``key`` are one kernel with its buffers and sizes renamed: buffers of one label are one buffer,
+    and sizes at one place are one size. ``key`` is ``None`` for a kernel that has none, and ``refused`` says why.
+    ``labels`` holds each buffer's label in the order of the roles the buffers fill (``Op.canonical_buffers``), so it
+    names no buffer; the label is ``None`` for a buffer that no stored cell depends on. ``sizes`` holds the named sizes
+    in the order the key placed them."""
+
+    key: str | None
+    labels: tuple[int | None, ...] = ()
+    sizes: tuple[str, ...] = ()
+    refused: str = ""
+
+    @classmethod
+    def of(cls, op) -> KernelKey:
+        """The key of the kernel ``op``, read off the body its identity digests, with its buffers at the types they
+        are declared at."""
+        body = _identity_body(op)
+        if body is None:
+            return cls(None, refused="an op with no body")
+        dtypes = {buffer: dtype for buffer, (dtype, _shape) in buffer_types(op, body).items()}
+        try:
+            key, labels, sizes = emmy_ir.labelled_key(body, KEY_LIMIT, dtypes)
+        except emmy_ir.NotTold as refused:
+            return cls(None, refused=str(refused))
+        return cls(key, tuple(labels.get(buffer) for buffer in op.canonical_buffers()), tuple(sizes))
 
 
 @lru_cache(maxsize=1)
@@ -70,7 +100,7 @@ class KernelDef(Wire):
 
     @cached_property
     def _lifted(self):
-        """The kernel as its wire lifts with no size bound: what its identity and its shape are both read off."""
+        """The kernel as its wire lifts with no size bound: what its identity and its key are both read off."""
         return self.op()
 
     @cached_property
@@ -80,25 +110,24 @@ class KernelDef(Wire):
         return self._lifted.identity_key(with_io=True)
 
     @cached_property
-    def shape(self) -> str:
-        """The shape a walk searches stored kernels by (:func:`walk_reads`), computed from the wire: empty for a
-        kernel the walk does not read and for a wire that decodes to no kernel."""
+    def key(self) -> KernelKey:
+        """The kernel's key (:class:`KernelKey`), computed from the wire; none for a wire that decodes to no kernel."""
         try:
-            read = walk_reads(self._lifted)
-        except ValueError:
-            return ""
-        return "" if read is None else read[0]
+            lifted = self._lifted
+        except ValueError as refused:
+            return KernelKey(None, refused=str(refused))
+        return KernelKey.of(lifted)
 
     @property
     def name(self) -> str:
         """The kernel's name, computed from its exact identity (:func:`~emmy.compiler.wire.name_of`)."""
         return name_of(self.exact_identity)
 
-    def keyed(self, identity: str, shape: str | None = None) -> KernelDef:
+    def keyed(self, identity: str, key: KernelKey | None = None) -> KernelDef:
         """This definition with its identity already known — the key the DB row holding it is stored under, or the
-        identity of the live kernel it was written from — so nothing lifts the wire to learn it; and its ``shape``
-        too, where the caller has it."""
+        identity of the live kernel it was written from — so nothing lifts the wire to learn it; and its ``key`` too,
+        where the caller has it."""
         self.__dict__["exact_identity"] = identity
-        if shape is not None:
-            self.__dict__["shape"] = shape
+        if key is not None:
+            self.__dict__["key"] = key
         return self

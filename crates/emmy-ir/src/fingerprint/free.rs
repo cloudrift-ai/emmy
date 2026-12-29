@@ -29,7 +29,12 @@ use crate::hash::WordMap;
 use crate::statement::*;
 use crate::{Error, Name, Result};
 
-/// A bound past every index.
+/// The ends of a number nothing is known of. An end that is one of the two stays it whatever is added to it and
+/// however often it is taken ([`moved`], [`times`], [`parted`]), so no test is settled by it.
+const UNKNOWN: (i64, i64) = (i64::MIN, i64::MAX);
+
+/// A number past every index: a type that holds it holds a number whose ends are not known, and no two divisors are
+/// made one past it.
 const FAR: i64 = 1 << 44;
 
 /// The most values a quotient may take over a stretch and still cut it.
@@ -79,6 +84,40 @@ fn floor(x: i64, by: i64) -> i64 {
     x.div_euclid(by)
 }
 
+fn is_unknown(end: i64) -> bool {
+    end == UNKNOWN.0 || end == UNKNOWN.1
+}
+
+/// The end `end` of a number with `by` added to it, which may be an end itself.
+fn moved(end: i64, by: i64) -> i64 {
+    match (is_unknown(end), is_unknown(by)) {
+        (true, _) => end,
+        (_, true) => by,
+        _ => end.saturating_add(by),
+    }
+}
+
+/// The end `end` of a number taken `by` times, which may be an end itself.
+fn times(end: i64, by: i64) -> i64 {
+    match (
+        is_unknown(end) || is_unknown(by),
+        end.signum() * by.signum(),
+    ) {
+        (_, 0) => 0,
+        (true, 1) => UNKNOWN.1,
+        (true, _) => UNKNOWN.0,
+        _ => end.saturating_mul(by),
+    }
+}
+
+/// The end `end` of a number divided by `by`, rounded down.
+fn parted(end: i64, by: i64) -> i64 {
+    match is_unknown(end) {
+        true => end,
+        false => floor(end, by),
+    }
+}
+
 fn gcd(a: i64, b: i64) -> i64 {
     match b {
         0 => a.abs(),
@@ -98,8 +137,8 @@ impl Span {
         let term = Term {
             by: 1,
             of,
-            low: low.max(-FAR),
-            high: high.min(FAR),
+            low,
+            high,
             quotient: None,
             ends: None,
         };
@@ -128,12 +167,11 @@ impl Span {
         if let Some(known) = self.known {
             return known;
         }
-        let clamped = |x: i64| x.clamp(-FAR, FAR);
         (self.terms.iter()).fold((self.literal, self.literal), |(low, high), term| {
-            let ends = [term.low, term.high].map(|end| end.saturating_mul(term.by));
+            let ends = [term.low, term.high].map(|end| times(end, term.by));
             (
-                clamped(low.saturating_add(ends[0].min(ends[1]))),
-                clamped(high.saturating_add(ends[0].max(ends[1]))),
+                moved(low, ends[0].min(ends[1])),
+                moved(high, ends[0].max(ends[1])),
             )
         })
     }
@@ -149,7 +187,7 @@ impl Span {
             (line.at, line.by) = (line.at * by, line.by * by);
         }
         if let Some((low, high)) = out.known {
-            let ends = [low, high].map(|end| end.saturating_mul(by));
+            let ends = [low, high].map(|end| times(end, by));
             out.known = Some((ends[0].min(ends[1]), ends[0].max(ends[1])));
         }
         out
@@ -190,7 +228,7 @@ impl Span {
             None => out,
             Some(_) => {
                 let (one, two) = (self.bounds(), other.bounds());
-                out.within(one.0.saturating_add(two.0), one.1.saturating_add(two.1))
+                out.within(moved(one.0, two.0), moved(one.1, two.1))
             }
         }
     }
@@ -589,14 +627,14 @@ impl Run<'_> {
 
     /// What is known of the end of a range: nothing, where it is no sum of trips.
     fn known(&self, end: &Typed) -> Span {
-        (self.span(end)).unwrap_or_else(|| Span::atom(end.value, -FAR, FAR))
+        (self.span(end)).unwrap_or_else(|| Span::atom(end.value, UNKNOWN.0, UNKNOWN.1))
     }
 
     /// A named size where every trip is free: a number of its own that is one or more, and that nothing more is known
     /// of. So what is settled of it is settled for every size.
     pub(super) fn free_size(&mut self, place: usize) -> Typed {
         let of = Value::free(1107, &[place as u64]);
-        self.on_span(of, Span::atom(of, 1, FAR), Ty::Of(DType::I64))
+        self.on_span(of, Span::atom(of, 1, UNKNOWN.1), Ty::Of(DType::I64))
     }
 
     /// `span`, one free number, as a trip of the range from `first` up to `last` and no further.
@@ -738,7 +776,7 @@ impl Run<'_> {
                         (_, true) => span.scaled(by.literal),
                         _ => {
                             let ((a, b), (c, d)) = (span.bounds(), by.bounds());
-                            let ends = [a, b].map(|x| [c, d].map(|y| x.saturating_mul(y)));
+                            let ends = [a, b].map(|x| [c, d].map(|y| times(x, y)));
                             let ends = ends.concat();
                             let (low, high) = (ends.iter().min(), ends.iter().max());
                             Span::atom(product, *low.expect("ends"), *high.expect("ends"))
@@ -828,14 +866,14 @@ impl Run<'_> {
                 let rest = value(0).minus(&whole.0.by_place(&value(1)));
                 let mut span = match spans[1].terms.is_empty() {
                     true => spans[0].plus(&whole.1.scaled(-spans[1].literal)),
-                    false => Span::atom(rest, -FAR, FAR),
+                    false => Span::atom(rest, UNKNOWN.0, UNKNOWN.1),
                 };
                 let (by, (low, high)) = (spans[1].bounds(), spans[0].bounds());
                 // What a remainder is known to be, where the terms say less.
                 if span.line.is_none() && by.0 >= 1 && (low >= 0 || op != O::Fmod) {
                     let most = match low >= 0 {
-                        true => high.min(by.1 - 1),
-                        false => by.1 - 1,
+                        true => high.min(moved(by.1, -1)),
+                        false => moved(by.1, -1),
                     };
                     span = span.within(0, most);
                 }
@@ -863,7 +901,7 @@ impl Run<'_> {
         if !step.terms.is_empty() {
             return match low >= 0 && step.bounds().0 >= 1 {
                 true => opaque(self, (0, high)),
-                false => opaque(self, (-FAR, FAR)),
+                false => opaque(self, UNKNOWN),
             };
         }
         let by = step.literal;
@@ -889,7 +927,7 @@ impl Run<'_> {
             if let Some(line) = span.line {
                 return self.cut(line, &|x| x < 0);
             }
-            return opaque(self, (-FAR, FAR));
+            return opaque(self, UNKNOWN);
         }
         // What `by` goes into comes out whole; the rest is divided by itself.
         let mut whole = Span::number(floor(span.literal, by));
@@ -911,8 +949,10 @@ impl Run<'_> {
             })
         };
         if whole.terms.is_empty() {
-            rest.known = (span.known)
-                .map(|(low, high)| (low - by * whole.literal, high - by * whole.literal));
+            rest.known = (span.known).map(|(low, high)| {
+                let literal = -by * whole.literal;
+                (moved(low, literal), moved(high, literal))
+            });
             rest.line = span.line.map(|line| Line {
                 at: line.at - by * whole.literal,
                 ..line
@@ -926,10 +966,10 @@ impl Run<'_> {
         }
         // The bounds of the quotient, from those of `x`.
         let ends = span.bounds();
-        let ends = (floor(ends.0, by), floor(ends.1, by));
+        let ends = (parted(ends.0, by), parted(ends.1, by));
         let (rest, by) = self.one_quotient(rest, by);
         let (low, high) = rest.bounds();
-        let blocks = (floor(low, by), floor(high, by));
+        let blocks = (parted(low, by), parted(high, by));
         if blocks.0 == blocks.1 {
             let out = whole.plus(&Span::number(blocks.0)).within(ends.0, ends.1);
             return Ok((valued(&out), out));
@@ -956,7 +996,7 @@ impl Run<'_> {
             let common = (x.terms.iter()).fold(by, |held, term| gcd(held, term.by));
             if common > 1 && x.line.is_none_or(|line| line.by % common == 0) {
                 x.literal = floor(x.literal, common);
-                x.known = (x.known).map(|(low, high)| (floor(low, common), floor(high, common)));
+                x.known = (x.known).map(|(low, high)| (parted(low, common), parted(high, common)));
                 (x.terms.iter_mut()).for_each(|term| term.by /= common);
                 if let Some(line) = &mut x.line {
                     (line.at, line.by) = (floor(line.at, common), line.by / common);
@@ -977,10 +1017,7 @@ impl Run<'_> {
             x.terms.remove(at);
             (x.known, x.line) = (None, None);
             x = of.plus(&x.scaled(inside));
-            x = x.within(
-                low.saturating_mul(inside),
-                (high + 1).saturating_mul(inside) - 1,
-            );
+            x = x.within(times(low, inside), moved(times(moved(high, 1), inside), -1));
             by = product;
         }
     }
@@ -995,6 +1032,14 @@ impl Run<'_> {
             });
         }
         let (low, high) = self.span(typed)?.bounds();
+        let held = |end: i64| {
+            if is_unknown(end) {
+                FAR * end.signum()
+            } else {
+                end
+            }
+        };
+        let (low, high) = (held(low), held(high));
         if to.is_whole() {
             return (to.holds(low as f64) && to.holds(high as f64)).then(|| Typed {
                 trip: typed.trip,
@@ -1270,8 +1315,8 @@ impl Run<'_> {
         for (at, axis) in sub.axes.iter().enumerate() {
             let of = Value::free(1106, &[at as u64]);
             let extent = self.eval(&axis.extent.expression, &env.clone(), None)?;
-            let most = self.span(&extent).map_or(FAR, |span| span.bounds().1);
-            let param = self.on_span(of, Span::atom(of, 0, most - 1), Ty::Of(DType::I32));
+            let most = self.span(&extent).map_or(UNKNOWN.1, |span| span.bounds().1);
+            let param = self.on_span(of, Span::atom(of, 0, moved(most, -1)), Ty::Of(DType::I32));
             env.insert(axis.name, Slot::Value(param));
             cell.push(param);
         }
@@ -1357,7 +1402,7 @@ impl Run<'_> {
             Some(_) => end,
             None => self.on_span(
                 end.value,
-                Span::atom(end.value, -FAR, FAR),
+                Span::atom(end.value, UNKNOWN.0, UNKNOWN.1),
                 Ty::Of(DType::I32),
             ),
         });
@@ -1592,7 +1637,7 @@ impl Run<'_> {
             // The trip counted from the first one, or from the last back.
             let one = Span::number(1);
             let last = spans[1].plus(&one.scaled(-1));
-            let counted = Span::atom(number, 0, least.1 - 1);
+            let counted = Span::atom(number, 0, moved(least.1, -1));
             let most = last.plus(&spans[0].scaled(-1));
             let counted = self.between(counted, Span::number(0), most);
             let from_first = spans[0].plus(&counted);
@@ -1615,7 +1660,7 @@ impl Run<'_> {
             )?;
             let third = match some_same(&ahead, &behind) {
                 true => {
-                    let far = (spans[0].bounds().0, spans[1].bounds().1 - 1);
+                    let far = (spans[0].bounds().0, moved(spans[1].bounds().1, -1));
                     let other = Value::free(1105, &[level]);
                     let span = Span::atom(other, far.0, far.1);
                     let span = self.between(span, spans[0].clone(), last);
@@ -2034,7 +2079,7 @@ impl Run<'_> {
         let level = self.level(l);
         let depth = self.free().depth;
         let spans = ends.map(|end| self.known(&end));
-        let far = (spans[0].bounds().0, spans[1].bounds().1 - 1);
+        let far = (spans[0].bounds().0, moved(spans[1].bounds().1, -1));
         if far.1 < far.0 {
             self.free().given.truncate(given);
             return Ok(());

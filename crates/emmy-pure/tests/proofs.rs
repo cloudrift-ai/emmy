@@ -1,11 +1,10 @@
-//! The pairs of terms the proofs state (`proofs/walk_terms.json`), replayed on the comparison of two terms and on
-//! the key of a term, each alone.
+//! The pairs of values the proofs state (`proofs/values.json`), replayed on the key of a term and on the comparison
+//! of two terms, each alone.
 //!
-//! Lean answers each pair by putting the operands in, writing every trip out and comparing the spellings; nothing of
-//! this crate is asked there. Here each pair is compared both ways round. A yes on two values is a fault, and one
-//! value has to get a yes. Where a law makes the two one, the comparison applies no law but the joining of sums and
-//! products, so a no is no fault; the test holds how many it finds. The key knows the laws: it has to give one key
-//! to one value and to the group `one_key`, and never one key to two values.
+//! Lean answers each pair by its own proofs; nothing of this crate is asked there. The key has to give one key to a
+//! pair of `one_key` and never one to a pair of `two_keys`; where the file allows two keys to one value the test says
+//! what it gives. The comparison is no key: a yes on `two_keys` is a fault, and of the pairs that are one value the
+//! test holds how many it finds, since it applies no law but the joining of sums and products.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -71,7 +70,8 @@ fn term(row: &Value, axes: &mut Vec<Arc<Axis>>) -> Fold {
     Fold::new(parts).expect("a term")
 }
 
-/// How many of the pairs of `group`, each both ways round, are called one value, and how many are not told.
+/// How many of the pairs of `group`, each both ways round, are called one value, and how many are not told. A pair of
+/// one value that is not found is named in the output.
 fn asked(file: &Value, group: &str) -> (usize, usize, usize) {
     let (mut yes, mut untold, mut all) = (0, 0, 0);
     for pair in file[group].as_array().expect("a group of pairs") {
@@ -84,28 +84,19 @@ fn asked(file: &Value, group: &str) -> (usize, usize, usize) {
                 term(&pair["terms"][order[1]], &mut axes[1]),
             );
             all += 1;
-            match same(&x, &y, [&axes[0], &axes[1]], &[]) {
-                Ok(true) => {
-                    assert_ne!(group, "two_values", "two values are called one: {why}");
-                    yes += 1;
-                }
-                Ok(false) => {
-                    assert_ne!(group, "one_value", "one value is called two: {why}");
-                    if group == "one_key" {
-                        println!("  one key, and not found the same: {why}");
-                    }
-                }
-                Err(refused) => {
-                    assert_ne!(
-                        group, "one_value",
-                        "one value is not told: {why}: {refused}"
-                    );
-                    untold += 1;
-                }
+            let found = same(&x, &y, [&axes[0], &axes[1]], &[]);
+            if matches!(found, Ok(true)) {
+                assert_ne!(group, "two_keys", "two values are called one: {why}");
+                yes += 1;
+                continue;
+            }
+            untold += usize::from(found.is_err());
+            if group != "two_keys" {
+                println!("  {group}, not found the same: {why}: {found:?}");
             }
         }
     }
-    println!("{group}: {yes} of {all} called one value, {untold} not told");
+    println!("{group}, compared: {yes} of {all} called one value, {untold} not told");
     (yes, untold, all)
 }
 
@@ -119,9 +110,10 @@ fn loaded(row: &Value, into: &mut Buffers) {
         .for_each(|operand| loaded(operand, into));
 }
 
-/// How many of the pairs of `group` have one key, and how many have a term with none.
-fn keyed(file: &Value, group: &str) -> (usize, usize, usize) {
-    let (mut one, mut refused, mut all) = (0, 0, 0);
+/// Prints how many of the pairs of `group` have one key, two keys, and a term with none. A pair that is not as its group says
+/// goes into `wrong`.
+fn keyed(file: &Value, group: &str, wrong: &mut Vec<String>) {
+    let (mut one, mut two, mut refused) = (0, 0, 0);
     for pair in file[group].as_array().expect("a group of pairs") {
         let why = pair["why"].as_str().expect("why");
         let key = |row: &Value| {
@@ -130,42 +122,41 @@ fn keyed(file: &Value, group: &str) -> (usize, usize, usize) {
             loaded(row, &mut buffers);
             term(row, &mut axes).key(&axes, &HashSet::new(), &buffers, &HashSet::new())
         };
-        all += 1;
-        match (key(&pair["terms"][0]), key(&pair["terms"][1])) {
+        let (fault, told) = match (key(&pair["terms"][0]), key(&pair["terms"][1])) {
             (Ok(x), Ok(y)) if x == y => {
-                assert_ne!(group, "two_values", "two values have one key: {why}");
                 one += 1;
+                (group == "two_keys", "one key".to_string())
             }
             (Ok(_), Ok(_)) => {
-                assert!(
-                    group != "one_value" && group != "one_key",
-                    "one value has two keys: {why}"
-                );
+                two += 1;
+                (group == "one_key", "two keys".to_string())
             }
             (x, y) => {
-                let refusal = x.err().or(y.err()).expect("a refusal");
-                assert!(
-                    group == "two_values" || group == "one_by_a_law",
-                    "{why}: {refusal}"
-                );
-                println!("  {group}, no key: {why}: {refusal}");
                 refused += 1;
+                let refusal = x.err().or(y.err()).expect("a refusal");
+                (group == "one_key", format!("refused, {refusal}"))
             }
+        };
+        if fault {
+            wrong.push(format!("{group}: {told}: {why}"));
         }
     }
-    println!("{group}: {one} of {all} with one key, {refused} with a term that has none");
-    (one, refused, all)
+    let all = one + two + refused;
+    println!("{group}: {all} pairs: {one} one key, {two} two keys, {refused} refused");
+}
+
+fn values() -> Value {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proofs/values.json");
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 #[test]
-fn the_pairs_of_terms_the_proofs_state_have_the_keys_they_say() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proofs/walk_terms.json");
-    let file: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    assert_eq!(keyed(&file, "one_value"), (11, 0, 11));
-    assert_eq!(keyed(&file, "one_key"), (7, 0, 7));
-    assert_eq!(keyed(&file, "two_values"), (0, 0, 22));
-    // With every trip run, a literal multiple moved out of a sum and two loops changed over are found too.
-    assert_eq!(keyed(&file, "one_by_a_law"), (2, 0, 2));
+fn the_values_of_the_proofs_have_the_keys_they_say() {
+    let (file, mut wrong) = (values(), Vec::new());
+    for group in ["one_key", "one_value_two_keys", "two_keys"] {
+        keyed(&file, group, &mut wrong);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Three things a term holds are not in the body a fingerprint is given. The key refuses each by name: a key that
@@ -207,15 +198,11 @@ fn the_key_refuses_what_the_body_it_reads_does_not_hold() {
 }
 
 #[test]
-fn the_pairs_of_terms_the_proofs_state_are_compared_as_they_say() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proofs/walk_terms.json");
-    let file: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    assert_eq!(asked(&file, "one_value"), (22, 0, 22));
-    assert_eq!(asked(&file, "two_values"), (0, 0, 44));
-    // One by a law: found where making a lambda or joining a sum already gives one spelling, and no further. The
-    // pair not found is an operand that a maximum has twice.
-    assert_eq!(asked(&file, "one_key"), (12, 0, 14));
-    assert_eq!(asked(&file, "one_by_a_law"), (0, 0, 4));
+fn the_values_of_the_proofs_are_compared_as_they_say() {
+    let file = values();
+    // The pair not found is an operand that a maximum has twice.
+    let counts = ["two_keys", "one_key", "one_value_two_keys"].map(|group| asked(&file, group));
+    assert_eq!(counts, [(0, 0, 44), (34, 0, 36), (0, 0, 4)]);
 }
 
 /// A sum is its summands with their signs, however it is cut into statements: `1.0 * m - s` and then

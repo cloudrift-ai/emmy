@@ -75,7 +75,7 @@ def import_rows(db: SearchDB, ctx: Context, document: GoldenFile, rows: Iterable
     every row. Returns the perf rows written: an unmeasured row is a proposal, not evidence. Measured or not, a
     row says its kernel is in the file under ``ctx`` at its sizes, so every decision on the way down to it
     (:meth:`GoldenFile.path_to`) is one the file took there."""
-    identity = document.identities()
+    identity = document.identities(keys=True)
     for kernel in document.kernels:
         if kernel.ref in identity:
             db.record_kernel(kernel)

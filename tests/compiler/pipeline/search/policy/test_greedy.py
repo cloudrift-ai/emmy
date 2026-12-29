@@ -504,14 +504,15 @@ def test_a_kernel_measured_at_two_sizes_is_ranked_at_the_size_it_compiles_at() -
     assert len(kernels(131072, greedy.greedy_decide(prior=None, db=db))) == 2, "the long matvec's whole time is its own 300 us"
 
 
-def test_a_kernel_a_walk_confirms_to_be_a_stored_one_reads_its_rows(monkeypatch) -> None:
+def test_a_kernel_with_the_key_of_a_stored_one_reads_its_rows() -> None:
     """Two spellings of one kernel, a type its buffers imply stated in one and not in the other, have two exact
-    identities. A walk confirms the second is the stored first, with its buffers in the same roles, and the pick
-    reads the first's rows for it. A kernel that differs in a number is no stored kernel, and is logged as walked.
-    The walk's yes is held to the keys of the two: with two keys nothing is taken."""
+    identities and one key. The key finds the stored first for the second, with its buffers in the same roles and its
+    size under the stored name, and the pick reads the first's rows for it. A kernel that differs in a number has
+    another key. A kernel whose key is refused takes nothing, and neither does one with its buffers in other roles, of
+    another shape, or with a buffer no stored cell depends on."""
     from emmy.compiler.context import Context
+    from emmy.compiler.dim import Dim
     from emmy.compiler.ir.stmt import parse_body
-    from emmy.compiler.pipeline.search import db as store
     from emmy.compiler.pipeline.search.dataset.kernel import KernelDef
     from emmy.compiler.pipeline.search.db import SearchDB
     from emmy.compiler.wire import formed_from, kernel_bindings, kernel_wire
@@ -522,19 +523,17 @@ def test_a_kernel_a_walk_confirms_to_be_a_stored_one_reads_its_rows(monkeypatch)
         "for i in 0..8:\n  for k in 0..64:\n    x = load X[i, k]\n    w = load W[k]\n    p = x * w\n    s <- add(s, p) over k\n  O[i] = s\n"
     )
     stated = plain.replace("x = load", "f32 x = load").replace("w = load", "f32 w = load")
+    shapes = {"X": (8, 64), "W": (64,)}
 
-    def definition(text: str) -> KernelDef:
+    def definition(text: str, shapes: dict = shapes, out: tuple = (8,)) -> KernelDef:
         """The kernel of ``text`` as a compile stores it and lifts it again."""
-        graph = one_kernel(parse_body(text), {"X": (8, 64), "W": (64,)}, {"O": (8,)})
+        graph = one_kernel(parse_body(text), shapes, {"O": out})
         [node] = [node for node in graph.nodes.values() if isinstance(node.op, TileOp)]
         tile = node.op.with_io(graph, node)
         return KernelDef(loop_ir=kernel_wire(tile), formed=formed_from(tile) is not None)
 
-    def kernel(text: str):
-        return definition(text).op()
-
     ctx = Context.from_target((12, 0), gpu_name=GPU_5090)
-    stored, live = kernel(plain), kernel(stated)
+    stored, live = definition(plain).op(), definition(stated).op()
     key = stored.identity_key(with_io=True)
     assert key != live.identity_key(with_io=True), "the two spellings are two exact identities"
     db = SearchDB()
@@ -542,19 +541,64 @@ def test_a_kernel_a_walk_confirms_to_be_a_stored_one_reads_its_rows(monkeypatch)
     db.record_perf(ctx, key, bindings=kernel_bindings(stored), knobs={"WORK": "w1x8"}, status="ok", us=10.0)
 
     assert db.same_as(stored) == (key, {})
+    assert not db.matched, "a kernel with a row of its own is not looked up by its key"
     assert db.same_as(live) == (key, {})
     assert greedy._measured(db, ctx, *greedy._evidence_key(db, live)) == [({"WORK": "w1x8"}, 10.0)]
-    assert db.walked == {"taken": 2, "taken, with one key": 2}
-    # Another number is another shape to search by: no stored kernel is walked, and none is taken.
-    assert db.same_as(kernel(plain.replace("0..64", "0..32").replace("64", "32"))) is None
-    assert db.walked == {"taken": 2, "taken, with one key": 2}
-    # A key that tells the two apart overrules the walk; a kernel with no key leaves the walk to decide.
-    keys = iter(["a", "b", None, "b"])
-    monkeypatch.setattr(store, "_key", lambda body, types: next(keys))
-    assert db.same_as(live) is None
-    assert db.walked["two keys"] == 1
-    assert db.same_as(live) == (key, {})
-    assert db.walked["taken, with no key to hold it to"] == 1
+    assert db.matched == {"taken": 2}
+
+    def asked(definition: KernelDef) -> dict:
+        """What becomes of a kernel that takes no stored one, counted."""
+        db.matched.clear()
+        assert db.same_as(definition.op()) is None
+        return dict(db.matched)
+
+    halved = stated.replace("0..64", "0..32")
+    assert asked(definition(halved, {"X": (8, 32), "W": (32,)})) == {}
+    assert asked(definition(stated, {"X": (1, 8, 64), "W": (64,)})) == {"another type or shape of a buffer": 1}
+
+    # A size takes the name the stored kernel gives it.
+    n, m = Dim("n", hint=64), Dim("m", hint=64)
+    windowed = definition(plain.replace("0..64", "0..n"), {"X": (8, n), "W": (n,)})
+    db.record_kernel(windowed)
+    renamed = definition(stated.replace("0..64", "0..m"), {"X": (8, m), "W": (m,)}).op()
+    assert db.same_as(renamed) == (windowed.exact_identity, {"m": "n"})
+    assert greedy._evidence_key(db, renamed) == (windowed.exact_identity, {"n": 64})
+
+    # The same difference with its two buffers under each other's names: the roles go by the text, the labels do not.
+    pair = {"A": (8,), "B": (8,)}
+    difference = "for i in 0..8:\n  a = load A[i]\n  b = load B[i]\n  c = a - b\n  O[i] = c\n"
+    db.record_kernel(definition(difference, pair))
+    assert asked(definition(difference.replace("A[i]", "C[i]").replace("B[i]", "A[i]").replace("C[i]", "B[i]"), pair)) == {"other roles": 1}
+
+    # A buffer nothing stored depends on has no label, and a kernel that loads what it stores has no key.
+    dead = difference.replace("c = a - b", "z = b - b\n  c = a + z")
+    db.record_kernel(definition(dead, pair))
+    assert asked(definition(dead.replace("a = load", "f32 a = load"), pair)) == {"a buffer with no label": 1}
+    in_place = difference.replace("load A", "load O")
+    db.record_kernel(definition(in_place, {"B": (8,)}))
+    assert asked(definition(in_place.replace("b = load", "f32 b = load"), {"B": (8,)})) == {"no key": 1}
+
+
+def test_the_key_of_a_live_kernel_is_computed_once(monkeypatch) -> None:
+    """A pick asks for one kernel at many forks, and a key can take seconds."""
+    from emmy.compiler.ir.stmt import parse_body
+    from emmy.compiler.pipeline.search.bench_record import kernel_row
+    from emmy.compiler.pipeline.search.dataset import kernel as definitions
+    from emmy.compiler.pipeline.search.db import SearchDB
+    from tests.compiler.helpers import one_kernel
+
+    def tile(first: str):
+        text = f"for i in 0..8:\n  {first} = load A[i]\n  c = exp(a)\n  O[i] = c\n"
+        graph = one_kernel(parse_body(text), {"A": (8,)}, {"O": (8,)})
+        [node] = [node for node in graph.nodes.values() if isinstance(node.op, TileOp)]
+        return node.op.with_io(graph, node)
+
+    db, asked = SearchDB(), []
+    db.record_kernel(kernel_row(tile("a")))
+    labelled = definitions.emmy_ir.labelled_key
+    monkeypatch.setattr(definitions.emmy_ir, "labelled_key", lambda *args: asked.append(args) or labelled(*args))
+    assert [db.same_as(tile("f32 a")) is not None for _ in range(3)] == [True] * 3
+    assert len(asked) == 1
 
 
 def _kernel_sets(decide, case: str = "fused/linear-add-place-cut-sm70.json"):

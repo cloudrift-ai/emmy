@@ -604,8 +604,9 @@ At a **schedule fork** (one kernel's row):
    stored once no regime holds that scope — never a row or a decision a bench here recorded. A golden file is
    the DB's shape, so the import goes row for row: every kernel a `kernel` row, every decision a `routing` row (and a
    `taken` row where a row of the file sits below it), every measured row in the live input regime
-   (`evidence.regime_live`) a `perf` row of its kernel. The one thing the import computes is the key: the file points
-   at a kernel by its position in the file, the DB by the exact identity of its Loop IR (`GoldenFile.identities`). An
+   (`evidence.regime_live`) a `perf` row of its kernel. The import computes two things of each kernel, both off its
+   Loop IR (`GoldenFile.identities`): the exact identity the DB names it by, where the file points at it by its
+   position, and the key a kernel in another spelling is found by. An
    unmeasured row (a proposal) is not evidence: `run --golden PATH --bench` measures it under a hand pin and writes
    the measurement as `perf` rows, after which it deploys like any other;
 2. the prior's `mean_scores` argmin — only when no candidate has any evidence at all. Score ties break by
@@ -671,16 +672,15 @@ beside the traced programs the targets were lowered from. Its uses are measured 
 (above), pinned measurement (`run --golden PATH --bench`, `--ab`), training data for the offline prior (`emmy fit`,
 through `emmy db import` and `emmy db export`), the `emmy eval` datasets, and regression reference points.
 
-At deploy a golden is tune DB rows, nothing more (`golden.evidence.import_rows`): each kernel entry is a `kernel`
-row, each routing entry the `routing` row of the decision it records, each measured row the `perf` row of its
-kernel, with the golden's digest as its source. A file stores no identity, so the import computes the key:
-each stored kernel's exact identity, from its Loop IR (`GoldenFile.identities` — a lift per formed kernel, once per
-loaded file, on `EMMY_WORKERS` forked processes), and the rows are filed under it. A record finds a kernel already
-stored through the same identities (`GoldenFile.add_kernel`). A stored kernel whose body no longer lowers is skipped
-with a warning, and its rows are no evidence. An import writes in one transaction (`SearchDB.transaction`): the tune
-DB otherwise commits each statement on its own, and a working golden is imported again whenever it changed. Whether
-a file still describes what the compiler builds is the restamp's question (Part 7): a stale file is one
-`emmy golden restamp` would change.
+At deploy a golden is tune DB rows, nothing more (`golden.evidence.import_rows`): each kernel entry is a `kernel` row,
+each routing entry the `routing` row of the decision it records, each measured row the `perf` row of its kernel, with
+the golden's digest as its source. A file stores no identity, so the import computes it: each stored kernel's exact
+identity and its key, from its Loop IR (`GoldenFile.identities` — a lift per formed kernel, once per loaded file, on
+`EMMY_WORKERS` forked processes), and the rows are filed under it. A record finds a kernel already stored through the
+same identities (`GoldenFile.add_kernel`). A stored kernel whose body no longer lowers is skipped with a warning, and
+its rows are no evidence. An import writes in one transaction (`SearchDB.transaction`): the tune DB otherwise commits
+each statement on its own, and a working golden is imported again whenever it changed. Whether a file still describes
+what the compiler builds is the restamp's question (Part 7): a stale file is one `emmy golden restamp` would change.
 
 **Goldens are the prior's training data.** `emmy fit` enumerates, for each kernel a golden row was measured on, the
 candidates that kernel offers, and trains the weights to rank the recorded row well inside that set (Part 8).
@@ -791,15 +791,16 @@ cannot disable a measured read, distinct bodies with equal histograms never exch
 mints never reads its parent's rows. The index spans the deploy's own context key — one regime, one key, one lane —
 and the pick is the plain argmin over the matching measured rows.
 
-**Which stored kernel a live one is, a walk decides** (`SearchDB.same_as`). The exact identity is a key of a
+**Which stored kernel a live one is, the key decides** (`SearchDB.same_as`). The exact identity is a key of a
 kernel's text, so one kernel written in two ways has two. A kernel the DB holds no row of is asked for among the
-stored kernels of its shape (`emmy_ir.walk_shape`), and a walk of the two (`emmy_ir.walk`) says whether they are
-one kernel and which buffer and size of one is which of the other. Where they are, and their buffers have one type
-and shape and fill the same roles, the pick reads the stored kernel's rows for the live one, at its sizes under the
-stored kernel's names: a row names buffers by role and loops by their order, so it applies as spelled. A stored
-kernel the walk does not confirm, and one with its buffers in other roles, is logged and counted
-(`SearchDB.walked`) and gives nothing: compiling the stored body in place of the live one is what would use it,
-and that is not built. The walk is taught no law, so two spellings that differ by one stay two kernels.
+stored kernels with its key (`KernelKey`, the `emmy_ir.labelled_key` of its body), which follows no spelling and no
+name. The key comes with a label for each buffer and an order of the named sizes: buffers of one label are one buffer,
+and sizes at one place are one size. Where the matched buffers have one type and shape and fill the same roles, the
+pick reads the stored kernel's rows for the live one, at its sizes under the stored kernel's names: a row names buffers
+by role and loops by their order, so it applies as spelled. Nothing is taken for a kernel with no key, for one with a
+buffer that no stored cell depends on, which has no label, or for one with its buffers in other roles: compiling the
+stored body in place of the live one is what would use that last one, and it is not built. Each outcome is counted
+(`SearchDB.matched`) and logged. A live kernel's key is computed once per DB object, since the largest take seconds.
 
 **Retries are decide-wrappers over a deterministic re-resolve** — every other choice replays identically (cheap
 non-chronological backtracking, no snapshots). A fragment kernel's refused row blocklists at that piece's own schedule
@@ -1042,11 +1043,11 @@ else.
 
 **Nothing migrates.** A file whose tables have other columns than the DDL was written by another emmy: a writer open
 re-creates EVERY table empty (dropping one would orphan the rows that reference it) — the rows are regenerable
-(re-bench, or `emmy db import --fresh`) — and a read-only open refuses the file. Foreign keys are enforced on
-every connection. The same holds for the `kernel` key: `PRAGMA user_version` (`db._VERSION`) names the wire and the
-identity computation the rows were written under, and a file under another version is re-created the same way. Bump
-it when either changes — `tests/compiler/pipeline/search/db/test_db.py` pins a few identities and goes red when the
-computation moves.
+(re-bench, or `emmy db import --fresh`) — and a read-only open refuses the file. Foreign keys are enforced on every
+connection. The same holds for what a `kernel` row holds computed, its exact identity and its key with the labels and
+the order of sizes behind it: `PRAGMA user_version` (`db.VERSION`) names the wire and the two computations the rows
+were written under, and a file under another version is re-created the same way. Bump it when any of them changes —
+`tests/compiler/pipeline/search/db/test_db.py` pins a few identities and goes red when the computation moves.
 
 **Drift checks** (`emmy db check`, `SearchDB.drift`). A tune DB is a cache: a row the current code disagrees with
 is re-benched or re-imported, never patched, so the checks are the cheap ones over the tables themselves: every row

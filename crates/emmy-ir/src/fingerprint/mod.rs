@@ -11,7 +11,8 @@
 //! its cells. A run over every cell ([`Cells::Every`]) is the plain reading of the same laws, for a short kernel. No
 //! fingerprint of the one is a fingerprint of the other.
 //!
-//! No compile calls this yet. What the run does not cover it refuses by name, as [`Error::NotTold`]. With its trips
+//! A key decides whether two kernels are one, and its labels say which buffer and which size of one is which of the
+//! other ([`labelled`]). What the run does not cover it refuses by name, as [`Error::NotTold`]. With its trips
 //! free that is a load of a buffer the kernel stores, two stores that may meet in one cell, a spelled infinity, a loop
 //! that steps, and the statements of a launched kernel.
 //! A buffer is told by the seed its name is given, so two kernels over other names have two fingerprints here.
@@ -20,10 +21,8 @@ mod model;
 mod nest;
 mod run;
 mod sizes;
-mod walk;
 
 pub use nest::in_digits;
-pub use walk::{Walked, shape_of, walk};
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -372,11 +371,79 @@ pub fn key(body: &Body, limit: u64) -> Result<Fingerprint> {
 
 /// The key of `kernel` over the cells it asks for.
 pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
+    Ok(numbered(kernel)?.found)
+}
+
+/// A kernel's key with the numbering of its buffers and sizes that gives it. Two kernels with one key are one kernel
+/// with its buffers and sizes renamed: a buffer of one is the buffer of the other under the same label, and a size of
+/// one is the size of the other at the same place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Labelled {
+    pub found: Fingerprint,
+    /// Each buffer the body names, in the order it is met in, with its label. A buffer that no stored cell depends on
+    /// has none: the key says nothing of it.
+    pub buffers: Vec<(Name, Option<u64>)>,
+    /// The named sizes, in the order the key placed them.
+    pub sizes: Vec<Name>,
+}
+
+/// The key of `kernel` with the labels and the order of sizes behind it. Where several numberings give the least
+/// key, any of them does: a renaming that keeps the kernel takes one to the other.
+pub fn labelled(kernel: Kernel) -> Result<Labelled> {
+    let known = Rc::default();
+    let kernel = kernel.with(&known);
+    let Numbering {
+        found,
+        mut labels,
+        sizes,
+        unasked,
+    } = numbered(kernel)?;
+    let places: Vec<(Name, usize)> = sizes.iter().copied().zip(0..).collect();
+    let kernel = Kernel {
+        places: &places,
+        ..kernel
+    };
+    // A buffer that took no run to label may be one that nothing stored depends on: another label moves no run then.
+    if !unasked.is_empty() {
+        let first = of_run(kernel, &|other| under(&labels, other), kernel.labels_run())?;
+        let mut dead = Vec::new();
+        for buffer in unasked {
+            let marked = |other: Name| match other == buffer {
+                true => model::mix(700, &[under(&labels, other), 1]),
+                false => under(&labels, other),
+            };
+            if of_run(kernel, &marked, kernel.labels_run())? == first
+                && fingerprint_of(kernel, &marked)? == found
+            {
+                dead.push(buffer);
+            }
+        }
+        labels.retain(|(buffer, _)| !dead.contains(buffer));
+    }
+    let label = |buffer: Name| (labels.iter().find(|(held, _)| *held == buffer)).map(|held| held.1);
+    let buffers = buffers_of(kernel.body).into_iter();
+    Ok(Labelled {
+        found,
+        buffers: buffers.map(|buffer| (buffer, label(buffer))).collect(),
+        sizes,
+    })
+}
+
+/// The numbering that gives a kernel its key.
+struct Numbering {
+    found: Fingerprint,
+    labels: Vec<(Name, u64)>,
+    sizes: Vec<Name>,
+    /// The buffers labelled by no run, since no other buffer had their first label.
+    unasked: Vec<Name>,
+}
+
+fn numbered(kernel: Kernel) -> Result<Numbering> {
     let known = Rc::default();
     let kernel = kernel.with(&known);
     let named = named_sizes(kernel.body)?;
     if kernel.places.is_empty() && !named.is_empty() {
-        return key_of_sized(kernel, &named);
+        return numbered_sized(kernel, &named);
     }
     // The labels come from the first run alone: they are part of how a body is written, and one run tells them.
     let first = |seed: &dyn Fn(Name) -> u64| of_run(kernel, seed, kernel.labels_run());
@@ -406,7 +473,7 @@ pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
     let plain = first(&|other| model::mix(700, &[start(other), 0]))?;
     let mut labels: Vec<(Name, u64)> = Vec::new();
     let mut marks: Vec<Option<Fingerprint>> = Vec::new();
-    let mut still: Vec<Name> = Vec::new();
+    let (mut still, mut unasked): (Vec<Name>, Vec<Name>) = (Vec::new(), Vec::new());
     for buffer in &seen {
         // A buffer alone under its first label takes no run: a mark tells it from no other buffer, and if no stored
         // cell depends on it, its label reaches no number.
@@ -417,6 +484,7 @@ pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
         {
             labels.push((*buffer, start(*buffer)));
             marks.push(None);
+            unasked.push(*buffer);
             continue;
         }
         let marked = first(&|other| model::mix(700, &[start(other), u64::from(other == *buffer)]))?;
@@ -446,14 +514,20 @@ pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
     // Where every buffer moved, the first round of labels marks each buffer under the labels these runs had: the
     // same runs, which are not taken twice.
     let known = still.is_empty().then_some(marks);
-    Ok(least(kernel, labels.len(), labels, known)?.0)
+    let (found, labels) = least(kernel, labels.len(), labels, known)?;
+    Ok(Numbering {
+        found,
+        labels,
+        sizes: kernel.places.iter().map(|(size, _)| *size).collect(),
+        unasked,
+    })
 }
 
-/// The key of a kernel with the named sizes `named`. A size is labelled as a buffer is: by the fingerprint with its
+/// The numbering of a kernel with the named sizes `named`. A size is labelled as a buffer is: by the fingerprint with its
 /// number another than the others', all buffers under one label. The sizes take their places in the order of their
 /// labels, and where labels tie, every order of those is tried and the least key is the key: a renaming of the
 /// sizes that keeps the kernel gives the same keys in another order.
-fn key_of_sized(kernel: Kernel, named: &[Name]) -> Result<Fingerprint> {
+fn numbered_sized(kernel: Kernel, named: &[Name]) -> Result<Numbering> {
     if named.len() > sizes::PLACES {
         return too_many_sizes();
     }
@@ -494,15 +568,15 @@ fn key_of_sized(kernel: Kernel, named: &[Name]) -> Result<Fingerprint> {
         }
         orders = next;
     }
-    let mut best: Option<Fingerprint> = None;
+    let mut best: Option<Numbering> = None;
     for order in orders {
         let places: Vec<(Name, usize)> = order.into_iter().zip(0..).collect();
-        let found = key_of(Kernel {
+        let next = numbered(Kernel {
             places: &places,
             ..kernel
         })?;
-        if best.is_none_or(|best| found.key < best.key) {
-            best = Some(found);
+        if (best.as_ref()).is_none_or(|best| next.found.key < best.found.key) {
+            best = Some(next);
         }
     }
     Ok(best.expect("a kernel with a named size has an order of its sizes"))
@@ -581,14 +655,14 @@ fn refined(
 
 /// The least fingerprint of the first run over the numberings of the buffers that tie, at most `depth` buffers
 /// deep, with the labels that give it.
-type Labelled = (Fingerprint, Vec<(Name, u64)>);
+type Least = (Fingerprint, Vec<(Name, u64)>);
 
 fn least(
     kernel: Kernel,
     depth: usize,
     labels: Vec<(Name, u64)>,
     known: Option<Vec<Option<Fingerprint>>>,
-) -> Result<Labelled> {
+) -> Result<Least> {
     // What picks among tied buffers is the key itself, over every run, and not one run of it.
     let plain = |labels: &[(Name, u64)]| fingerprint_of(kernel, &|buffer| under(labels, buffer));
     if depth == 0 {
@@ -602,7 +676,7 @@ fn least(
     let Some(tied) = tied else {
         return Ok((plain(&labels)?, labels));
     };
-    let mut best: Option<Labelled> = None;
+    let mut best: Option<Least> = None;
     for (buffer, _) in labels.iter().filter(|(_, label)| *label == tied) {
         let own: Vec<(Name, u64)> = (labels.iter())
             .map(|(other, label)| match other == buffer {
@@ -658,6 +732,58 @@ mod tests {
         match key(&parse_body(text).unwrap(), 1_000_000) {
             Err(Error::NotTold(why)) => why,
             other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    /// The labels of a key match the buffers of one kernel in two spellings, a size is matched by its place, and a
+    /// buffer nothing stored depends on has no label, whether another buffer is like it or not.
+    #[test]
+    fn a_key_gives_the_label_of_each_buffer_and_the_order_of_the_sizes() {
+        let of = |text: &str, types: &[(&str, &str)]| {
+            let buffers = types
+                .iter()
+                .map(|(name, dtype)| (Name::new(name), dtype.parse().unwrap()));
+            let buffers: Buffers = buffers.collect();
+            labelled(Kernel::of(
+                &parse_body(text).unwrap(),
+                &buffers,
+                1_000_000,
+                Cells::Free,
+            ))
+            .unwrap()
+        };
+        let one = of(
+            "for i in 0..N:\n  for j in 0..M:\n    a = load A[i, j]\n    b = load B[i]\n    v = a - b\n    O[i, j] = v\n",
+            &[],
+        );
+        let other = of(
+            "for p in 0..A:\n  for q in 0..Z:\n    b = load X[p]\n    a = load Y[p, q]\n    v = a - b\n    B[p, q] = v\n",
+            &[],
+        );
+        assert_eq!(one.found.key, other.found.key);
+        let label = |of: &Labelled, name: &str| {
+            let held = of
+                .buffers
+                .iter()
+                .find(|(buffer, _)| *buffer == Name::new(name));
+            held.unwrap().1.unwrap()
+        };
+        for (mine, its) in [("A", "Y"), ("B", "X"), ("O", "B")] {
+            assert_eq!(label(&one, mine), label(&other, its), "{mine} {its}");
+        }
+        let place =
+            |of: &Labelled, size: &str| of.sizes.iter().position(|held| *held == Name::new(size));
+        assert_eq!(place(&one, "N"), place(&other, "A"));
+        assert_eq!(place(&one, "M"), place(&other, "Z"));
+        // The load of D reaches nothing: alone under its type, and beside a buffer of its type.
+        let dead = "for i in 0..4:\n  a = load A[i]\n  d = load D[i]\n  O[i] = a\n";
+        for dtype in ["f32", "i32"] {
+            let found = of(dead, &[("A", "f32"), ("D", dtype), ("O", "f32")]);
+            let without: Vec<&str> = (found.buffers.iter())
+                .filter(|(_, label)| label.is_none())
+                .map(|(buffer, _)| buffer.as_str())
+                .collect();
+            assert_eq!(without, ["D"], "{dtype}");
         }
     }
 
@@ -815,6 +941,32 @@ mod tests {
         };
         assert_ne!(stored("a < 13000000 ? x : y"), stored("copy(x)"));
         assert_ne!(stored("N < 13000000 ? x : y"), stored("copy(x)"));
+        // However far the number is, by whatever way the trip comes to it, and on either side of it.
+        for far in [
+            "a < 20000000000000",
+            "N < 20000000000000",
+            "2 * a < 40000000000000",
+            "a / 2 < 10000000000000",
+            "0 < a + 20000000000000 - 2 * N",
+            "a * N < 20000000000000",
+            "a < 9000000000000000000",
+            "min(a, 30000000000000) < 20000000000000",
+        ] {
+            let chosen = stored(&format!("{far} ? x : y"));
+            assert_ne!(chosen, stored("copy(x)"), "{far}");
+        }
+        // What the numbers settle, however large they are.
+        for settled in [
+            "0 - 20000000000000 < a",
+            "min(a, 20000000000000) < 20000000000001",
+            "a % 20000000000000 < 20000000000000",
+        ] {
+            assert_eq!(
+                stored(&format!("{settled} ? x : y")),
+                stored("copy(x)"),
+                "{settled}"
+            );
+        }
         for settled in ["a < N", "0 <= a", "0 < N", "a < N + 1", "a < 2 * N"] {
             assert_eq!(
                 stored(&format!("{settled} ? x : y")),

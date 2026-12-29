@@ -187,20 +187,17 @@ range that follows a loop the row does not name. No step of the writer calls it 
 **A key keeps every trip free** (`fingerprint/free.rs`). A random number stands in place of the trip of a loop, and the
 body runs once for each stretch its tests cut the loop into and once from each end. A test that no one loop decides is
 a value of its operands, and so is every choice, so a run takes no side. A named size is a random number too in the
-first run, where a test of it is settled only if every size settles it; the runs of the table of sizes follow. A loop
-of up to 8 trips is run whole. A loop that only folds is run once for each set of values its names hold, whatever its
-names are: a kernel written out holds one sum at every place that reads it. A load of a buffer the kernel stores is
-refused.
+first run, where a test of it is settled only if every size settles it; the runs of the table of sizes follow. The end
+of a number that is not known stays unknown whatever is added to it, so it settles no test. A loop of up to 8 trips is
+run whole. A loop that only folds is run once for each set of values its names hold, whatever its names are: a kernel
+written out holds one sum at every place that reads it. A load of a buffer the kernel stores is refused.
 
-**A fingerprint proposes and a walk decides** (`fingerprint/walk.rs`). Two kernels can have one key. The walk
-reads each as a graph, every stored cell with the value it holds down to the cells it loads, goes through the two
-side by side, and matches the names of their buffers and sizes on the way. Where it says they are the same they
-are one kernel under that renaming; where it does not, nothing is told and the two stay two. It is strict on
-differences: the type each value states, the type each buffer is declared at, each loop's range as written, the
-order of the stores where one overwrites or reads another. It knows no law: the two operands of an operation that
-commutes may stand either way, the stores in any order, a type the buffers imply may be stated or not, and
-that is all. So two spellings of one value are not told, and a pair it refuses is for a log and a count before
-anything is taught to it. `shape_of` is the number a store of kernels is searched by ahead of a walk.
+**A key decides whether two kernels are one, and gives the matching** (`fingerprint::labelled`). Two kernels with one
+key are one kernel with its buffers and named sizes renamed. The key is taken under a label for each buffer and an
+order of the sizes, and `labelled` returns the two with it: a buffer of one kernel is the buffer of the other under the
+same label, and a size is the size at the same place. Where a kernel stays itself under a renaming, several numberings
+give the least key, and any of them does. A buffer that no stored cell depends on has no label, since the key says
+nothing of it. A kernel the key refuses is told from no other and matched to none.
 
 **One requirement on a body: every load stands behind the store of its cell** (`normalize/behind.rs`). A load of a
 cell the kernel stores reads what the kernel stores there. Run in the order written, that holds where the store of

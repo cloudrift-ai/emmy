@@ -1156,6 +1156,14 @@ pub fn state_step<'py>(
     Ok((changed, found.seeded.iter().map(Name::to_string).collect()))
 }
 
+/// The type each buffer is declared at, read off its name.
+fn declared(buffers: &HashMap<String, String>) -> PyResult<emmy_ir::fingerprint::Buffers> {
+    let declared: emmy_ir::Result<_> = (buffers.iter())
+        .map(|(name, dtype)| Ok((Name::new(name), dtype.parse()?)))
+        .collect();
+    declared.py()
+}
+
 /// The fingerprint of a kernel (`emmy_ir::fingerprint`) as 32 hex digits: with `named`, its buffers told by their
 /// names, else its key, which follows no name. With no `cells` it is taken as a key is, with every trip free;
 /// `"every"` asks for the run over every cell. `buffers` maps a buffer to the dtype it is declared at: a cell is loaded at that type and a store rounds to it. A kernel the run does not
@@ -1171,11 +1179,7 @@ pub fn fingerprint(
 ) -> PyResult<String> {
     use emmy_ir::fingerprint::{Cells, Kernel, by_name, fingerprint_of, key_of};
     let body = PyBody::from_iterable(body)?;
-    let buffers: emmy_ir::Result<HashMap<Name, emmy_ir::dtype::DType>> = buffers
-        .iter()
-        .map(|(name, dtype)| Ok((Name::new(name), dtype.parse()?)))
-        .collect();
-    let buffers = buffers.py()?;
+    let buffers = declared(&buffers)?;
     let told = |kernel: Kernel| match named {
         true => fingerprint_of(kernel, &by_name),
         false => key_of(kernel),
@@ -1193,55 +1197,28 @@ pub fn fingerprint(
     Ok(found.py()?.text())
 }
 
-/// Whether two kernels are one under a renaming of their buffers and sizes, as far as a walk of the two tells
-/// (`emmy_ir::fingerprint::walk`): the pairs of buffers and the pairs of sizes that are matched, or `None` with why
-/// nothing is told. `buffers` maps each kernel's buffers to the dtypes they are declared at.
+/// A kernel's key as `fingerprint` gives it, with what matches it to a kernel of the same key
+/// (`emmy_ir::fingerprint::labelled`): the label of each buffer by its name, `None` for one that no stored cell depends
+/// on, and the named sizes in the order the key placed them. A kernel with no key raises `NotTold`.
 #[pyfunction]
-#[pyo3(signature = (one, other, buffers=HashMap::new(), other_buffers=HashMap::new()))]
-pub fn walk(
-    one: &Bound<'_, PyAny>,
-    other: &Bound<'_, PyAny>,
+#[pyo3(signature = (body, limit, buffers=HashMap::new()))]
+pub fn labelled_key(
+    body: &Bound<'_, PyAny>,
+    limit: u64,
     buffers: HashMap<String, String>,
-    other_buffers: HashMap<String, String>,
-) -> PyResult<(
-    Option<(Vec<(String, String)>, Vec<(String, String)>)>,
-    String,
-)> {
-    use emmy_ir::fingerprint::{Buffers, Walked};
-    let declared = |buffers: &HashMap<String, String>| -> emmy_ir::Result<Buffers> {
-        (buffers.iter())
-            .map(|(name, dtype)| Ok((Name::new(name), dtype.parse()?)))
-            .collect()
-    };
-    let (one, other) = (PyBody::from_iterable(one)?, PyBody::from_iterable(other)?);
-    let (buffers, other_buffers) = (declared(&buffers).py()?, declared(&other_buffers).py()?);
-    let pairs = |pairs: Vec<(Name, Name)>| -> Vec<(String, String)> {
-        pairs
-            .iter()
-            .map(|(a, b)| (a.to_string(), b.to_string()))
-            .collect()
-    };
-    Ok(
-        match emmy_ir::fingerprint::walk((&one, &buffers), (&other, &other_buffers)) {
-            Walked::Same { buffers, sizes } => {
-                (Some((pairs(buffers), pairs(sizes))), String::new())
-            }
-            Walked::NotTold(why) => (None, why),
-        },
-    )
-}
-
-/// A number that two kernels the walk calls the same share (`emmy_ir::fingerprint::shape_of`), as 16 hex digits.
-/// A kernel the walk does not read raises `NotTold`.
-#[pyfunction]
-#[pyo3(signature = (body, buffers=HashMap::new()))]
-pub fn walk_shape(body: &Bound<'_, PyAny>, buffers: HashMap<String, String>) -> PyResult<String> {
+) -> PyResult<(String, HashMap<String, Option<u64>>, Vec<String>)> {
+    use emmy_ir::fingerprint::{Cells, Kernel, labelled};
     let body = PyBody::from_iterable(body)?;
-    let buffers: emmy_ir::Result<emmy_ir::fingerprint::Buffers> = (buffers.iter())
-        .map(|(name, dtype)| Ok((Name::new(name), dtype.parse()?)))
-        .collect();
-    let shape = emmy_ir::fingerprint::shape_of(&body, &buffers.py()?).py()?;
-    Ok(format!("{shape:016x}"))
+    let buffers = declared(&buffers)?;
+    let found = labelled(Kernel::of(&body, &buffers, limit, Cells::Free)).py()?;
+    let labels = found.buffers.iter();
+    Ok((
+        found.found.text(),
+        labels
+            .map(|(name, label)| (name.to_string(), *label))
+            .collect(),
+        found.sizes.iter().map(Name::to_string).collect(),
+    ))
 }
 
 /// The fingerprints of several kernels, as a key is taken (`emmy_ir::fingerprint::alike`): what a comparison of two
@@ -1448,8 +1425,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(state_step, m)?)?;
     m.add_function(wrap_pyfunction!(fingerprint, m)?)?;
     m.add_function(wrap_pyfunction!(fingerprints_alike, m)?)?;
-    m.add_function(wrap_pyfunction!(walk, m)?)?;
-    m.add_function(wrap_pyfunction!(walk_shape, m)?)?;
+    m.add_function(wrap_pyfunction!(labelled_key, m)?)?;
     m.add_function(wrap_pyfunction!(in_store_order, m)?)?;
     m.add_function(wrap_pyfunction!(simplify_body, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_lambda_body, m)?)?;

@@ -27,7 +27,7 @@ from emmy import config
 from emmy.compiler import provenance
 from emmy.compiler.graph import Graph
 from emmy.compiler.pipeline.knob import KnobType, family_of, get, validate_family_value
-from emmy.compiler.pipeline.search.dataset.kernel import KernelDef
+from emmy.compiler.pipeline.search.dataset.kernel import KernelDef, KernelKey
 from emmy.compiler.pipeline.search.db import RoutingRow, is_placement_knob
 from emmy.compiler.wire import Wire
 
@@ -80,14 +80,15 @@ class Kernel(KernelDef):
     def with_ref(self, ref: int) -> Kernel:
         """This kernel under ``ref``, its identity kept where it is already known."""
         out = replace(self, ref=ref)
-        return out.keyed(self.__dict__["exact_identity"], self.__dict__.get("shape")) if "exact_identity" in self.__dict__ else out
+        return out.keyed(self.__dict__["exact_identity"], self.__dict__.get("key")) if "exact_identity" in self.__dict__ else out
 
 
-def _identity(kernels: list[Kernel], index: int) -> tuple[str, str] | None:
-    """A stored kernel's exact identity and its shape, both off one lift."""
+def _identity(shared: tuple[list[Kernel], bool], index: int) -> tuple[str, KernelKey | None] | None:
+    """A stored kernel's exact identity, and its key where the keys are asked for, both off one lift."""
+    kernels, keys = shared
     kernel = kernels[index]
     try:
-        return kernel.exact_identity, kernel.shape
+        return kernel.exact_identity, kernel.key if keys else None
     except Exception as exc:  # noqa: BLE001 — whatever the lift raises, the kernel is stale, the file is not broken
         logger.warning("golden kernel %d no longer lowers (%s: %s); its rows are no evidence", kernel.ref, type(exc).__name__, exc)
         return None
@@ -323,15 +324,17 @@ class GoldenFile(Wire):
         """The kernel ``ref`` points at."""
         return next(kernel for kernel in self.kernels if kernel.ref == ref)
 
-    def identities(self) -> dict[int, str]:
+    def identities(self, *, keys: bool = False) -> dict[int, str]:
         """Each kernel's exact identity by its ``ref`` — computed from the stored Loop IR (a lift per formed
         kernel, once per loaded file, on ``EMMY_WORKERS`` forked processes), which is why only an import, a
         restamp or a record asks. A kernel whose stored body the compiler no longer takes back has none and is
-        left out: a stale kernel, whose rows describe nothing a compile builds (``emmy golden check`` names it)."""
+        left out: a stale kernel, whose rows describe nothing a compile builds (``emmy golden check`` names it).
+        With ``keys`` each kernel's key is computed beside its identity (``KernelDef.key``), which takes longer than
+        the identity does: what an import stores with the kernel."""
         from emmy.compiler.pipeline.fork import forked  # noqa: PLC0415
 
-        unknown = [kernel for kernel in self.kernels if "exact_identity" not in kernel.__dict__]
-        for kernel, found in zip(unknown, forked(_identity, range(len(unknown)), config.workers(), shared=unknown), strict=True):
+        unknown = [kernel for kernel in self.kernels if ("key" if keys else "exact_identity") not in kernel.__dict__]
+        for kernel, found in zip(unknown, forked(_identity, range(len(unknown)), config.workers(), shared=(unknown, keys)), strict=True):
             if found is not None:
                 kernel.keyed(*found)
         return {kernel.ref: kernel.exact_identity for kernel in self.kernels if "exact_identity" in kernel.__dict__}
@@ -527,7 +530,7 @@ class GoldenFile(Wire):
             provenance = {"traced": kernel.traced - 1} if kernel.traced > traced else {"traced": None, "origins": (), "bindings": {}}
             moved = replace(kernel, **provenance)
             known = "exact_identity" in kernel.__dict__
-            return moved.keyed(kernel.__dict__["exact_identity"], kernel.__dict__.get("shape")) if known else moved
+            return moved.keyed(kernel.__dict__["exact_identity"], kernel.__dict__.get("key")) if known else moved
 
         self.kernels[:] = [placed(kernel) for kernel in self.kernels if kernel.ref not in gone]
         self.routing[:] = [route for route in self.routing if route.parent not in gone]
