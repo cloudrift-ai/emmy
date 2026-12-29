@@ -434,6 +434,25 @@ fn bound(t: &Table, term: u32, level: u64) -> u64 {
     bound.max().unwrap_or(0)
 }
 
+/// What the tests in the product `term` ask, from the side they are not held from. Which side a test is held from follows a
+/// hash, and says nothing of the kernel, so a test offers a way to count from both.
+fn asked_otherwise(t: &mut Table, term: u32) -> Vec<u32> {
+    let mut asked: Vec<(u32, Q)> = Vec::new();
+    for (node, _) in &t.term_of(term).0 {
+        match &t.node_of(*node).0 {
+            Node::Op(name, of) if name.as_str() == BELOW => asked.push((of[0], Q::ONE)),
+            Node::Op(name, of) if name.as_str() == NOUGHT => asked.push((of[0], Q::ZERO)),
+            _ => {}
+        }
+    }
+    let turned = asked.into_iter().map(|(sum, less)| {
+        let held = t.sum_of(sum).0.clone();
+        let terms = held.terms.iter().map(|(term, by)| (*term, -by));
+        t.sum(&-&held.literal - &less, terms.collect())
+    });
+    turned.collect()
+}
+
 /// How the values `of` read the trip of the loop `level`. What is read off a sum is held for the run.
 fn reading(of: &[Value], level: u64) -> Reading {
     table(|t| {
@@ -447,6 +466,11 @@ fn reading(of: &[Value], level: u64) -> Reading {
                 for (term, _) in t.sum_of(sum).0.terms.clone() {
                     held.height = held.height.max(bound(t, term, level));
                     under(t, term, &mut parts);
+                    for other in asked_otherwise(t, term) {
+                        if let Some(way) = way_of(t, other, level) {
+                            Reading::add(t, &mut held.ways[0], way);
+                        }
+                    }
                 }
                 for (digit, parts) in parts.iter_mut().enumerate() {
                     parts.sort_unstable();
@@ -594,7 +618,13 @@ fn counted(
     for way in ways {
         let (by, start) = (way.trip(&bare), way.first(first, count));
         let found: Vec<Value> = of.iter().map(|of| put(of, level, &by, own)).collect();
-        let hashes: Vec<[u64; 2]> = found.iter().map(hash).collect();
+        // How often the whole of a term is taken says nothing of which way is first: it stands ahead of the sum.
+        let once = |of: &Value| match of.is_literal() {
+            true => hash(of),
+            false => hash(&table(|t| t.unscaled(of))),
+        };
+        let hashes = found.iter().map(once).chain(found.iter().map(hash));
+        let hashes: Vec<[u64; 2]> = hashes.collect();
         if let Some((least, held, held_start)) = &best {
             match hashes.cmp(least) {
                 std::cmp::Ordering::Less => doubt = false,
@@ -1111,5 +1141,31 @@ mod tests {
             of("u8", "i32", "x + 1", "copy(s2)"),
             of("u8", "i32", "copy(x)", "s2 + 256")
         );
+    }
+
+    /// Which side a test is asked from says nothing, so a loop turned is one kernel though an index has a test of its trip.
+    #[test]
+    fn a_loop_with_a_test_in_an_index_is_one_when_it_is_turned() {
+        for op in ["add", "maximum"] {
+            let of = |one: &str, other: &str| {
+                key(&format!(
+                    "for i in 0..16:\n  for k in 0..64:\n    x = load X[{one}]\n    y = load Y[{other}]\n    v = x * y\n    s <- {op}(s, v) over k\n  O[i] = s\n"
+                ))
+            };
+            let first = of("k", "k < 32 ? 31 - k : 0");
+            assert_eq!(first, of("63 - k", "k < 32 ? 0 : k - 32"), "{op}");
+            // The test turns at another trip, the arms change places, and one of the two loads is not turned.
+            for (one, other) in [
+                ("63 - k", "k < 33 ? 0 : k - 32"),
+                ("63 - k", "k < 32 ? k - 32 : 0"),
+                ("k", "k < 32 ? 0 : k - 32"),
+                ("62 - k", "k < 32 ? 0 : k - 32"),
+            ] {
+                assert_ne!(first, of(one, other), "{op} {one} {other}");
+            }
+            let equal = of("k", "k == 5 ? 1 : 0");
+            assert_eq!(equal, of("63 - k", "k == 58 ? 1 : 0"), "{op}");
+            assert_ne!(equal, of("63 - k", "k == 57 ? 1 : 0"), "{op}");
+        }
     }
 }
