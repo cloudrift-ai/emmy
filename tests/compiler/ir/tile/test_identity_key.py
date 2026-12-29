@@ -13,8 +13,10 @@ from dataclasses import replace
 import pytest
 
 from emmy.compiler.graph import Graph, Tensor
+from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.stmt import Body, parse_body
+from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
 
 
@@ -65,6 +67,37 @@ def test_the_key_is_the_terms_not_the_source_nests() -> None:
 
 def test_extent_moves_the_key() -> None:
     assert _matmul_tile(k_extent=128).identity_key(with_io=True) != _matmul_tile(k_extent=64).identity_key(with_io=True)
+
+
+def test_a_load_that_leaves_its_type_unsaid_keys_as_one_that_says_it() -> None:
+    """A load's type is its buffer's fact. A program that enters at the lift may leave it unsaid, where fusion writes it
+    on every load: one kernel, one identity and one name of its recurrence."""
+
+    def lifted(said: str):
+        text = f"""
+sub start(p in 0..4) -> x:
+  {said}x = load X[p]
+sub state(t in 0..3, p in 0..4) -> v seed start[X]:
+  old = recur(t - 1, p)
+  {said}w = load W[t]
+  v = old * w
+for t in 0..3:
+  for i in 0..4:
+    y = call state[W, X](t, i)
+    out[t, i] = y
+"""
+        graph = Graph()
+        for name, extent in (("X", 4), ("W", 3)):
+            graph.add_node(InputOp(), [], Tensor(name, (extent,), "f16"), node_id=name)
+        graph.add_node(LoopOp(body=parse_body(text)), ["X", "W"], Tensor("out", (3, 4), "f16"), node_id="out")
+        graph.inputs, graph.outputs = ["X", "W"], ["out"]
+        lift = Pipeline.build(["tile/lift"], select=["lift"]).run(graph)
+        (node,) = (node for node in lift.nodes.values() if isinstance(node.op, TileOp))
+        return node.op.with_io(lift, node)
+
+    unsaid, said = lifted(""), lifted("f16 ")
+    assert unsaid.state_routes == said.state_routes and len(said.state_routes) == 1
+    assert unsaid.identity_key(with_io=True) == said.identity_key(with_io=True)
 
 
 def test_identity_key_lattice() -> None:
