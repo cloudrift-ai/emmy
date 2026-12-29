@@ -50,6 +50,8 @@ _PROGRAMS = {
         "lambda x, y: ((torch.exp(x)[:, None] + y[None]) * (torch.exp(x)[None] + y[:, None])).sum(-1)",
         ((6, 32), (6, 32)),
     ),
+    "softmax": ("lambda x, y: torch.softmax(x, -1)", ((6, 32), (6, 32))),
+    "two-products-of-one-operand": ("lambda x, wg, wu: (x @ wg) * (x @ wu)", ((5, 16), (16, 8), (16, 8))),
     "matmul-scores-under-another-rows-maximum": (
         "lambda x, y: torch.exp((x @ y.T)[None, :, :] - (x @ y.T).amax(-1)[:, None, None]).sum(-1)",
         ((6, 32), (6, 32)),
@@ -125,6 +127,27 @@ def test_the_grid_of_a_kernel_is_the_loops_its_nests_share(name: str) -> None:
     lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(graph)
     (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
     assert [axis.extent for axis in node.op.place.free] == [Dim(8)]
+
+
+def _lifted(program: str, shapes) -> TileOp:
+    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(_fused(program, shapes)[0])
+    (tile,) = (node.op for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+    return tile
+
+
+def test_two_products_of_one_operand_are_one_fold_of_two_states() -> None:
+    """``(x @ wg) * (x @ wu)``: the two sums walk one range and neither reads the other, so they share their loop and are
+    one contraction over the shared operand with a channel each, which one tile takes."""
+    tile = _lifted(*_PROGRAMS["two-products-of-one-operand"])
+    (contraction,) = (site.node for site in tile.sites if site.node.as_contraction() is not None)
+    assert len(contraction.bilinear_channels()) == 2 and len(contraction.operands) == 3
+
+
+def test_a_softmax_keeps_its_sums_and_its_division_apart() -> None:
+    """The division reads the sum, which stands behind its last round: the two loops of 32 stay two."""
+    body = _lifted(*_PROGRAMS["softmax"]).loop_body
+    assert [loop.axis.extent for loop in body.iter_of_type(Loop) if not loop.is_reduce] == [Dim(6), Dim(32)]
+    assert any(loop.is_reduce for loop in body.iter_of_type(Loop))
 
 
 def test_the_kernel_of_a_card_stores_every_cell() -> None:
