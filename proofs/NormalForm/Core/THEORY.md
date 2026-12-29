@@ -1,72 +1,78 @@
-# The small theory, on one page
+# The design in force, on one page
 
 ## 1. The one rule
 
-A loop nest, a box of cells, a table of values and a kernel are descriptions. Each one says something, and many say the
-same thing. **The form is read off what is said, and never off how it was written.**
+A kernel says one thing and can be written in many ways. What it says is its *table*: for each stored cell, its term
+over the inputs, up to the laws. **Which kernel it is, is read off what it computes, and never off how it was written.**
 
-A reader guesses a description, checks that it says exactly the given thing, and takes the first guess that does. Two
-ways of writing one thing then get the same form, because the reader cannot see the difference. That is the whole proof
-that a form is unique (`Reader.one_form`). A guess may miss. If the last guess is the full list of what is said, a miss
-makes the form longer and never makes a second one.
+**No particular body is asked for.** *(the owner)* "Stop requiring one body, remove all rules." Two spellings of one
+kernel are one kernel, and may still be written as two bodies. Which of two bodies with one table is the right one has
+no answer to check against, so the theory does not pick.
 
-The main proof follows the same rule. What a kernel says is its table: for each output cell, its term over the inputs.
-The proved normal form is read off that table.
+The main proof is about the first half. Every kernel of its small opset has one normal form (`uniqueness`, `existence`),
+so there the table settles what is the same. A compiler can not list every cell, so the design has three parts.
 
-## 2. What it covers
+## 2. The three parts
 
-- **Four readers:** a box of cells (`Box`), a nest of loops (`Nest`), a function on a range (`Values`), and a family of
-  any of these with a size in it (`Sizes`). For each, one theorem says when the guess is right.
-- **Repeated work** is a class of trips that pass the same arguments (`Partition`).
-- **Parts are one loop** when they make up a guessed shape (`Parts`).
-- **A reader of a stored cell is tied to its writer** by a function on trips, and there is one (`Ties`).
+**A key is computed** (`Core/Hash`). It is a hash of the table, and its combining steps follow the laws. Kernels with
+one table have one hash (`same_fingerprint`). A table is too long to list, so the trips and cells are not all run.
 
-37 cases are known where one computation got two forms. 19 of them come from a step that looked at the spelling where
-one of these questions decides. They are 82% of the hits in chains over the parts of a transformer layer, and 27% in the
-list of small kernels.
+- *With every trip free* a loop is read once, and its trip is a name (`Core/FreeTrips`). Loops are brought to one form
+  ahead of that. Two spellings that these steps do not bring together are a lost match and never a wrong one.
+- *With a few trips and cells kept* the cells of a store need no form (`no_order`), and the trips of a sum are sampled
+  after the steps on loops (`shrunk_same`, `few_steps`). Every rule for what is kept is one statement: the kept places
+  tell any two functions of the class apart (`one_key` in `Core/TestSets`). Where that is not proved, such a key only
+  proposes.
+- The key holds a second hash for each stored cell, which takes no side of a choice. A run takes one arm, and the other
+  may differ unseen. With one second hash both arms are the same, whatever the tests answer (`both_arms`). Choices are
+  read in one form ahead of the key (`written`).
 
-16 more are outside the readers. Each was written as a pair of small kernels and given to the proved form.
+**The key decides.** *(the owner)* With every trip free, one key is one value at every trip (`free_key`). If all labels
+of a kernel differ, one key is one kernel, and the labels say which buffer is which (`free_kernel`). Nothing is compared
+behind it.
 
-- **11 are settled by the table alone:** terms, the pairing of like operands, the order of stores.
-- **5 have one table too, and needed a decision on what to write.** Two ask which nests share a loop: the level rule
-  says it. Three load a cell that the kernel stores: such a load stands for the value of the cell (section 3).
+- Where two buffers share a label the key only proposes. The search over their orders goes on until none do.
+- A reader hands the key all that the kernel says, or refuses the kernel. What it leaves out no theorem sees.
+- The key is that of the kernel as read: every stored cell, with the value of each cell that it loads. It is never that
+  of a written body. So what a writer is free to do costs no match.
+- Two keys mean "not told", and not "two kernels". The two stay two until a step ahead of the key brings them together.
 
-Of the last two, one has a loop that no digits serve, and one has a form that follows the bound of a named size (section
-4).
+**A writer writes a body.** It owes three things, and no more:
 
-The rule gives one form, not always a short one. In `X[i] + X[3 - i]` the two loads change places half way, and the
-proved form spells their places by a long index.
+- The body computes the table of the kernel. That is always checked (`checked`), and a body that fails is refused.
+- It is a function of its input, with no random choice.
+- Every load stands behind the store of its cell. Then the body, run in the order written, computes its table
+  (`any_order`, `run_solves`).
 
-## 3. A stored cell is read as its value
+**A kernel is named by an exact hash of its stored body.** The key finds the stored body. A kernel with the key of a
+stored one takes the name of that one, and the stored body is compiled.
 
-A load of a cell that the kernel stores stands for the term of that cell. So the meaning stays the table of the main
-proof, and nothing is added to the opset. A kernel that loads `s[t + 1]` back and one that passes the value on have one
-table, and so one form. Loads of stored cells stand only in a form, which may name a stored value and load it. The level
-rule for sharing reads those.
+## 3. The steps a writer may take
 
-The cost: read through to the inputs, a running sum is a sum of its own for each cell, unless a reader finds the step
-again. That form is longer, and it is still one form.
+Each step is proved right, and a body that right steps reach computes the table at every size (`steps_right`). None of
+them has to be taken.
 
-## 4. A named size
+| Step | It is right where | Proved by |
+| --- | --- | --- |
+| Move, turn, swap or split loops, or join them | each old trip is one new trip with the same work | `step_keeps`, `moved`, `swapped`, `in_digits` |
+| Take an operand out of a loop | it has one value at every trip | `out_of_loop` |
+| Give a value a name and load it | the two values have one key, with the buffers of the first renamed | `free_key`, `named_value` |
+| Make copies one loop | each copy is the body at its trip, with its arguments put in | `copies`, `stores`, `operands` |
+| Make a chain or a prefix sum a loop with a state, one step at a time or several | each step loads the result of the one before | `rolled`, `running`, `together` |
+| Write what the branches of a choice share outside of it | it is written alike in the arms that are joined | `join_says`, `written_says` |
+| Put operands or statements in another order | operands: always. Statements: every load stays behind its store | `one_hash`, `any_order` |
+| Let nests share a loop | every load stays behind its store | `legal_exactly` |
 
-A kernel with a size `N` says one thing for each `N` from 1 on: a named size is never 0. Two such kernels are one
-computation when they say the same at every size. **The guess looks at large sizes, and the check at every size.** The
-guess is the description with `N` in it that a reader gives from some size on. It is the form where it is right at every
-size from 1 on. Otherwise that reader has found none, and the long form stays. No least size is part of a form.
+Beside these steps, two loops can be one pass where a recipe says so: a softmax with attention, and a variance
+(`one_pass` in `Core/Twist`). A recipe matches where the pass of the summand is that of its pattern, and it is a
+rewriting with a cost in rounding and no law, so it never makes two kernels one.
 
-- `N` and `max(N, 3)` differ at 1 and 2. They are two computations and have two forms.
-- A side of `N` cells shows no direction at size 1. The larger sizes give the description, and it is right at 1 too.
+## 4. Where the rest is
 
-`everySize` is this reader, and `everySize_finds` says when it finds the description. That a reader exists is all that
-is proved: the check at every size is a question for the decision procedure.
+[`ARCHITECTURE.md`](../../ARCHITECTURE.md) has all else, under these headings:
 
-The cost: a shape that is one description only from some size on, and another below it, has only the long form.
-
-## 5. What it assumes
-
-Two gaps stand between this page and a normalizer that follows it.
-
-- **The checks are left to a decision procedure,** and nothing here proves that it answers rightly. Lean has proved that
-  only for comparisons of two coordinates (`Difference`).
-- **No test holds the procedure to listed values yet.** That test is the first thing to add: small sets, each question
-  answered by the procedure and by listing the points.
+- "Decisions": every choice that does not follow from the rule and the laws, whose it is, and what was ruled out.
+- "The rules as one statement" and "A loop with tests": what a fingerprint keeps, and which loops it refuses.
+- "What a reader must hand the key": where a wrong match comes from, and which buffer is which.
+- "How far a rewriting moves a result": numbers are exact on this page, and there is what a float costs.
+- "A body that is right at every size" and "What is not covered": what is open.

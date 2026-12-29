@@ -30,18 +30,6 @@ inductive Gated
 /-- **A row:** the truth value of every test, by what stands on its two sides. -/
 abbrev Truth := Bool → Compare → Term → Term → Bool
 
-/-- The expression with a term for each leaf. -/
-def fill {α β : Type} (f : α → Expr β) : Expr α → Expr β
-  | .lit q => .lit q
-  | .leaf a => f a
-  | .add x y => .add (fill f x) (fill f y)
-  | .sub x y => .sub (fill f x) (fill f y)
-  | .neg x => .neg (fill f x)
-  | .mul x y => .mul (fill f x) (fill f y)
-  | .max x y => .max (fill f x) (fill f y)
-  | .div x y => .div (fill f x) (fill f y)
-  | .call g x => .call g (fill f x)
-
 /-- What the term is in a row: a term of the opset. The sides of a test may hold tests of their own. -/
 def Gated.at (r : Truth) : Gated → Term
   | .plain t => t
@@ -91,12 +79,9 @@ theorem one_row {may : (Cell → ℤ) → Prop} (h : may R.whole) : Possible may
     ∀ t : Gated, R.value t = (R.hashes.hash (t.at R.row), (exact R.whole).hash (t.at R.row)) := by
   refine ⟨⟨⟨R.whole, h, fun _ _ _ => rfl⟩, fun is a a' b b' ha hb => ?_, fun a b => R.swap ..⟩, fun t => ?_⟩
   · simp [row, answer, value, R.hashes.one_hash ha, R.hashes.one_hash hb]
-  have eval_fill {U : Type} [AddCommGroup U] [Module ℚ U] (A : Model U) {n : ℕ} (f : Fin n → Term) (e : Expr (Fin n)) :
-      A.hash (fill f e) = A.eval (fun i => A.hash (f i)) e := by
-    unfold Model.hash; induction e <;> simp_all [fill, Model.eval]
   induction t with
   | plain => rfl
-  | apply e parts ih => simp only [value, Gated.at, eval_fill, ih]
+  | apply e parts ih => simp only [value, Gated.at, Model.hash, Model.eval_fill] at ih ⊢; simp only [ih]
   | choose w is x y a b hx hy ha hb =>
     have : R.answer w is (R.value x) (R.value y) = R.row w is (x.at R.row) (y.at R.row) := by rw [hx, hy]; rfl
     rw [value, this, Gated.at]; split <;> assumption
@@ -135,6 +120,57 @@ theorem runs_miss (runs : List (Run V)) {a b c : Cell} (ab : a ≠ b) (cb : c �
       ⟨⟨s, trivial, by simp⟩, by simp, by simp⟩, fun h => ?_⟩
     have := (exact s).one_hash h
     simp [Gated.at, Compare.on, exact, Model.hash, Model.eval, s, ab, cb] at this
+
+/-! ### A hash that takes no side -/
+
+/-- `m ? a : b` as a sum: `b`, and what `a` is more where `m` is 1. -/
+def Model.pick (A : Model V) (m a b : V) : V := b + A.times m (a - b)
+
+/-- **The second hash.** No test is answered: `holds` makes a value of the comparison and the second hashes of its two sides, which stands
+for 1 or 0. A choice is the sum above. For whole numbers `x <= y` is not a value of its own: it is the choice on `y < x`, arms swapped. -/
+def Gated.second (A : Model V) (holds : Bool → Compare → V → V → V) : Gated → V
+  | .plain t => A.hash t
+  | .apply e parts => A.eval (fun i => (parts i).second A holds) e
+  | .choose true .most x y a b => A.pick (holds true .less (y.second A holds) (x.second A holds)) (b.second A holds) (a.second A holds)
+  | .choose w is x y a b => A.pick (holds w is (x.second A holds) (y.second A holds)) (a.second A holds) (b.second A holds)
+
+/-- A row that answers by value, possible or not: equal sides have one answer, `x == y` is `y == x`, and for whole numbers `x <= y` is the
+opposite of `y < x`. Not for others: with a NaN both fail. -/
+def Truth.Fair (r : Truth) : Prop :=
+  (∀ w is a a' b b', Equal a a' → Equal b b' → r w is a b = r w is a' b') ∧ (∀ w a b, r w .equal a b = r w .equal b a) ∧
+    ∀ a b, r true .most a b = !r true .less b a
+
+theorem Possible.fair {may : (Cell → ℤ) → Prop} {r : Truth} (h : Possible may r) : r.Fair := by
+  obtain ⟨⟨s, -, whole⟩, other, swap⟩ := h
+  refine ⟨fun w is a a' b b' ha hb => ?_, fun w a b => ?_, fun a b => by simp [whole, Compare.on, ← not_lt]⟩ <;> cases w
+  exacts [other _ _ _ _ _ ha hb, by rw [whole, whole, (exact s).one_hash ha, (exact s).one_hash hb], swap a b,
+    by simp only [whole, Compare.on, eq_comm]]
+
+/-- At 1 the sum is the first arm, and at 0 the second. So **a value that is 1 or 0 is a flag as it stands,** and no other number is. -/
+theorem Model.pick_says (A : Model V) (a b : V) : A.pick A.one a b = a ∧ A.pick 0 a b = b := by
+  have : A.times 0 (a - b) = 0 := by simpa using A.times_scale 0 0 (a - b)
+  simp [pick, A.times_one, this]
+
+/-- **One second hash, one computation, whatever the tests answer.** With symbols for the values and any `holds` that does not see the order
+of `x == y`: two terms with one second hash are equal by the laws in every fair row. So no arm goes unseen, and no draw of numbers is part
+of it. The rows that are possible are fair, and so is the row of each run: a value in a run says nothing that this does not. -/
+theorem both_arms {s t : Gated} (one : ∀ holds, (∀ w x y, holds w .equal x y = holds w .equal y x) →
+    s.second symbols holds = t.second symbols holds) {r : Truth} (fair : r.Fair) : Equal (s.at r) (t.at r) := by
+  classical
+  let yes w is (x y : Terms.Meaning) : Prop := ∃ p q, symbols.hash p = x ∧ symbols.hash q = y ∧ r w is p q
+  have swap w x y : yes w .equal x y ↔ yes w .equal y x := by
+    constructor <;> exact fun ⟨p, q, hp, hq, h⟩ => ⟨q, p, hq, hp, fair.2.1 w p q ▸ h⟩
+  have answer w is p q : yes w is (symbols.hash p) (symbols.hash q) ↔ r w is p q := by
+    refine ⟨fun ⟨p', q', hp, hq, h⟩ => ?_, fun h => ⟨_, _, rfl, rfl, h⟩⟩
+    rwa [fair.1 w is _ _ _ _ ((symbols_exact ..).1 hp) ((symbols_exact ..).1 hq)] at h
+  have at_row (u : Gated) : u.second symbols (fun w is x y => if yes w is x y then symbols.one else 0) = symbols.hash (u.at r) := by
+    induction u with
+    | plain => rfl
+    | apply e parts ih => simp only [Gated.second, Gated.at, Model.hash, Model.eval_fill] at ih ⊢; simp only [ih]
+    | choose w is x y a b hx hy ha hb =>
+      cases w <;> cases is <;> simp only [Gated.second, Gated.at, hx, hy, ha, hb, answer, fair.2.2]
+      all_goals cases r _ _ _ _ <;> simp [symbols.pick_says]
+  exact (symbols_exact ..).1 (by rw [← at_row, ← at_row, one _ fun w x y => by simp only [swap w x y]])
 
 /-! ### A test as a value, and a store under a test -/
 

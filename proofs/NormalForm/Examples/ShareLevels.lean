@@ -13,11 +13,13 @@ instance {K : Nests String String} {d a b} : Decidable (K.SameLoop d a b) := inf
 instance {K : Nests String String} {p d a b} : Decidable (K.Together p d a b) := Nat.decidableBallLT _ _
 instance {l : Load String} {d} : Decidable (l.Same d) := Nat.decidableBallLT _ _
 
+def nestsOf (nests : List Nest) : Nests String String := ⟨fun a => ((nests.lookup a).map (·.1)).getD [],
+  nests.flatMap fun (a, _, loads) => loads.map fun (b, trip) => ⟨a, b, trip⟩⟩
+
 /-- The levels of each nest: one for each loop, and that of the store among the statements around it. At each depth they
 start at 0 and rise only where a load asks for it, as often as there are nests. No theorem reads this program. -/
 def levelsOf (nests : List Nest) : List (String × List ℕ) := Id.run do
-  let K : Nests String String := ⟨fun a => ((nests.lookup a).map (·.1)).getD [],
-    nests.flatMap fun (a, _, loads) => loads.map fun (b, trip) => ⟨a, b, trip⟩⟩
+  let K := nestsOf nests
   let mut found : List ((ℕ × String) × ℕ) := []
   for d in List.range 5 do
     for _ in nests do
@@ -64,5 +66,12 @@ def Gives (nests : List Nest) (levels : List (String × List ℕ)) : Bool :=
   [("S", [0, 0]), ("T", [1, 0]), ("U", [0, 0])]
 #guard Gives [("S", ["j"], []), ("T", ["i"], [("S", [])]), ("U", ["i"], [])]
   [("S", [0, 0]), ("T", [1, 0]), ("U", [0, 0])]
+
+-- **The order of the loops is given, and matters.** `S[i, j] = X[i, j]`, `T[i, j] = S[3 - i, j]`, `U[i] = T[3 - i, 0]`: each loads later
+-- trips of `i`, so with `i` outside nothing is shared. With `j` outside, `S` and `T` share it.
+#guard Gives [("S", ["i", "j"], []), ("T", ["i", "j"], [("S", [.lt, .eq]), ("S", [.gt, .eq])]),
+  ("U", ["i"], [("T", [.lt]), ("T", [.gt])])] [("S", [0, 0, 0]), ("T", [1, 0, 0]), ("U", [2, 0])]
+#guard Gives [("S", ["j", "i"], []), ("T", ["j", "i"], [("S", [.eq, .lt]), ("S", [.eq, .gt])]),
+  ("U", ["i"], [("T", [])])] [("S", [0, 0, 0]), ("T", [0, 1, 0]), ("U", [1, 0])]
 
 end NormalForm.Examples

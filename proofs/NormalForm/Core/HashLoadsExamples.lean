@@ -108,9 +108,9 @@ def rows (steps cells : Bool) (read : Option Bool := none) : Kernel :=
 
 /-! ### A few trips -/
 
-/-- `few` of a table: the first two trips of a loop, and the last two where its range is a number. -/
+/-- `few` of a table. -/
 def fewOf (T : List (Cell × Tree)) : ℚ := shrunk model 2 marked
-  (fun c v => (mix 600 ((c.buffer : ℚ) :: c.place.map Int.cast ++ list v) : ℚ)) [plain, boxed, clamps] T
+  (fun c v => (mix 600 ((c.buffer : ℚ) :: c.place.map Int.cast ++ list v) : ℚ)) [plain, boxed, clamps] boxOf T
 /-- The table in which a load of a stored cell stays a load, with a value that belongs to the buffer and the cell. -/
 def asLoads (K : Kernel) : List (Cell × Tree) := inOrder (link (fun _ => false) (cleaned K))
 

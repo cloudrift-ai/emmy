@@ -87,12 +87,12 @@ def solve (T : Linked) : ℕ → Cell → V
 /-- `σ` gives every stored cell the value of its term, with `σ` for the loads of stored cells. -/
 def Solves (T : Linked) (σ : Cell → V) : Prop := ∀ e ∈ T, σ e.1 = (A.linked σ).hash e.2
 
-private theorem eval_leaves {α : Type} {f g : α → V} : ∀ {t : Expr α}, (∀ c ∈ leaves t, f c = g c) → A.eval f t = A.eval g t := by
+theorem eval_leaves {α : Type} {f g : α → V} : ∀ {t : Expr α}, (∀ c ∈ leaves t, f c = g c) → A.eval f t = A.eval g t := by
   intro t; induction t <;> simp_all [leaves, eval, or_imp, forall_and]
+theorem linked_hash (σ : Cell → V) (t : Term) : (A.linked σ).hash t = A.eval (A.linked σ).load t := by
+  unfold hash; generalize (A.linked σ).load = f; induction t <;> simp_all [eval] <;> rfl
 private theorem linked_leaves {σ τ : Cell → V} {t : Term} (h : ∀ c, back c ∈ leaves t → σ c = τ c) : (A.linked σ).hash t = (A.linked τ).hash t := by
-  have ops (σ : Cell → V) (t : Term) : (A.linked σ).hash t = A.eval (A.linked σ).load t := by
-    unfold hash; generalize (A.linked σ).load = f; induction t <;> simp_all [eval] <;> rfl
-  rw [ops, ops]
+  rw [linked_hash, linked_hash]
   refine A.eval_leaves fun c hc => ?_
   obtain ⟨b, p⟩ := c
   by_cases even : (b : ℕ) % 2 = 0
@@ -158,17 +158,8 @@ def link (C : Cell → Bool) (T : Linked) : Linked := T.map fun e => (e.1, map (
   let c : Cell := ⟨((l.buffer : ℕ) / 2 : ℕ), l.place⟩; if (l.buffer : ℕ) % 2 = 0 ∧ c ∈ T.map Prod.fst ∧ C c = false then back c else l) e.2)
 
 /-- The term with `f c` for a load of what is stored in `c`. -/
-def put (f : Cell → Term) : Term → Term
-  | .lit q => .lit q
-  | .leaf l => let c : Cell := ⟨((l.buffer : ℕ) / 2 : ℕ), l.place⟩; if (l.buffer : ℕ) % 2 = 0 then .leaf c else f c
-  | .add x y => .add (put f x) (put f y)
-  | .sub x y => .sub (put f x) (put f y)
-  | .neg x => .neg (put f x)
-  | .mul x y => .mul (put f x) (put f y)
-  | .max x y => .max (put f x) (put f y)
-  | .div x y => .div (put f x) (put f y)
-  | .call g x => .call g (put f x)
-
+abbrev put (f : Cell → Term) : Term → Term := fill fun l =>
+  let c : Cell := ⟨((l.buffer : ℕ) / 2 : ℕ), l.place⟩; if (l.buffer : ℕ) % 2 = 0 then .leaf c else f c
 /-- **The term of a cell,** with every link written out, up to `n` deep. -/
 def through (T : Linked) : ℕ → Cell → Term
   | 0, _ => .lit 0
@@ -182,13 +173,13 @@ private theorem put_leaves {f g : Cell → Term} {t : Term} (h : ∀ c, back c �
   | leaf l =>
     obtain ⟨b, p⟩ := l
     by_cases even : (b : ℕ) % 2 = 0
-    · simp only [put, even, ite_true]
+    · simp only [put, fill, even, ite_true]
     · have odd : ∀ n : ℕ, ¬n % 2 = 0 → 2 * (n / 2) + 1 = n := by omega
-      simp only [put, even, ite_false]
+      simp only [put, fill, even, ite_false]
       exact h _ (by rw [back]; simp [odd b even, leaves])
-  | _ => simp_all [put, leaves]
+  | _ => simp_all [put, fill, leaves]
 private theorem leaves_map {f : Cell → Cell} {t : Term} {l : Cell} : l ∈ leaves (map f t) ↔ ∃ k ∈ leaves t, f k = l := by
-  induction t <;> simp_all [map, leaves, or_and_right, exists_or, eq_comm]
+  induction t <;> simp_all [map, fill, leaves, or_and_right, exists_or, eq_comm]
 
 private theorem look {T : Linked} (one : (T.map Prod.fst).Nodup) {c : Cell} {t : Term} : T.lookup c = some t ↔ (c, t) ∈ T := by
   constructor
@@ -267,8 +258,8 @@ theorem demand {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) {T : Lin
       simp only [Option.map_some, Option.getD_some]
       unfold Model.hash
       induction t with
-      | leaf l => simp only [put, Model.eval, Model.linked]; split <;> [rfl; exact ih _]
-      | _ => simp_all [put, Model.eval, Model.linked]
+      | leaf l => simp only [put, fill, Model.eval, Model.linked]; split <;> [rfl; exact ih _]
+      | _ => simp_all [put, fill, Model.eval, Model.linked]
 
 /-- Cells that each load another of them are endless. -/
 private theorem endless_of {T : Linked} {S : Cell → Prop} (next : ∀ a, S a → ∃ b, Loads T a b ∧ S b) : ∀ c, S c → Endless T c := by

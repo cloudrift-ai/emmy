@@ -54,6 +54,79 @@ def masked (l : List ℤ) (f : ℤ → Gated) : Gated := (l.map f).foldl (· + �
 -- **A miss.** `x == 3` is met in some run, and `x == 1000` in none. Then the choice and its other side have one fingerprint.
 #guard [3, 1000].map (fun n => agree (.choose true .equal x (.plain (.lit n)) a b) b) = [false, true]
 
+/-! ### The arm that no run takes -/
+
+/-- A comparison as a value of its own, made of the hashes of its sides. For `x == y` it does not see the order. -/
+def flagged (w : Bool) (is : Compare) (u v : Word) : Word :=
+  word (6000 + (if w then 10 else 0) + match is with | .less => 0 | .most => 1 | .equal => 2)
+    (match is with | .equal => [mix 1 (list u) + mix 1 (list v)] | _ => list u ++ list v)
+def second (t : Gated) : List ℚ := list (t.second model flagged)
+/-- The values of the arms that a run does not take. -/
+def Run.left (R : Run Word) : Gated → List Word
+  | .plain _ => []
+  | .apply (n := n) _ parts => (List.finRange n).flatMap fun i => R.left (parts i)
+  | .choose w is x y a b => R.left x ++ R.left y ++ R.left a ++ R.left b ++
+      [if R.answer w is (R.value x) (R.value y) then (R.value b).1 else (R.value a).1]
+/-- Two kernels, by what each cell stores: one value at each cell, and one set of arms not taken, in each of 12 runs. -/
+def oneSet (K L : List Gated) : Bool := ((List.range 12).map drawn).all fun R =>
+  let key (K : List Gated) := (K.map fun t => list (R.value t).1, ((K.flatMap R.left).map list).dedup)
+  (key K).1 = (key L).1 ∧ (key K).2.Perm (key L).2
+/-- Tests that hold in every run. -/
+def p (a b : Gated) : Gated := .choose true .less x 100 a b
+def q (a b : Gated) : Gated := .choose true .less y 100 a b
+
+-- **The fault:** no run tells `p ? a : b` from `a`. The arms not taken do, as a set, and so does the second hash.
+#guard agree (p a b) a ∧ !oneSet [p a b] [a] ∧ second (p a b) ≠ second a
+/-- **The set is refuted:** kernels that it joins, by what each cell stores. No renaming makes a pair one (`Core/KernelsJson`). -/
+def joinedBySet : List (String × List Gated × List Gated) := [
+  ("which choice an arm is of", [p a b, q c z, a * b], [p a z, q c b, a * b]),
+  ("where a choice is used", [p a b * c, a], [a * c, p a b]),
+  ("which test a choice has", [p a b], [.choose true .less x 200 a b])]
+#guard joinedBySet.all fun (_, K, L) => oneSet K L ∧ K.map second ≠ L.map second
+/-- The larger of two numbers, and a number so small that no run draws less. -/
+def larger (x y : Gated) : Gated := .apply (.max (.leaf 0) (.leaf 1)) ![x, y]
+def small : Gated := .plain (.lit (-100000))
+/-- A loaded mask, a load of a narrower type, and the rounding to that type, as an operation that no law knows. -/
+def mask := at_ 6  def h := at_ 7
+def narrow (x : Gated) : Gated := .apply (.call (.other 16) (.leaf 0)) ![x]
+/-- Kernels that a second hash joins if it is built in another way. -/
+def joinedOtherwise : List (String × List Gated × List Gated) := [
+  ("the side of a test is no number that was drawn", [.choose true .less (larger x small) (.plain (.lit (-200000))) a b],
+    [.choose true .less x (.plain (.lit (-200000))) a b]),
+  ("a number that is tested is no flag", [p b (x.when a b)], [p b (b + x * (a - b))]),
+  ("the opposite of a comparison that a NaN fails", [p c (.choose false .most a b c z)], [p c (.choose false .less b a z c)]),
+  ("the maximum of numbers that were drawn is drawn", [.choose true .less (larger x y) (.plain (.lit 100000)) a b], [a]),
+  ("a mask is not drawn", [mask.when a b], [a]),
+  ("a choice has the type of both its arms", [narrow (p h a)], [p h a])]
+#guard joinedOtherwise.all fun (_, K, L) => K.map second ≠ L.map second
+-- No run tells the first four apart, since `p` hides the second and the third. A mask is one arm in some runs, and there are no types here.
+#guard (joinedOtherwise.take 4).all fun (_, K, L) => (K.zip L).all fun (s, t) => agree s t
+/-- **The laws of a choice that the second hash has.** Each pair has one, with no step ahead of it. -/
+def oneAtOnce : List (String × Gated × Gated) := [
+  ("equal arms", p a a, a),
+  ("a term that both arms share", p (a + c) (b + c), p a b + c),
+  ("a test as a value", p a 0, p 1 0 * a),
+  ("a test in a test", p (q a b) b, p 1 0 * q 1 0 * (a - b) + b),
+  ("a comparison and its opposite", .choose true .less x y a b, .choose true .most y x b a)]
+#guard oneAtOnce.all fun (_, s, t) => agree s t ∧ second s = second t
+/-- **What the second hash costs:** values that are one in every run and have two of them. The step that writes choices makes each pair one
+body. -/
+def oneWritten : List (String × Gated × Gated) := [
+  ("a factor that both arms share", p (a * c) (b * c), p a b * c),
+  ("a test under itself", p a (p b c), p a c),
+  ("two stores under opposite tests", p (p a c) b, p a b)]
+/-- Such values that no step makes one. -/
+def leftApart : List (String × Gated × Gated) := [
+  ("a row that cannot be", .choose true .less x 1 a (.choose true .less x 2 b c), .choose true .less x 2 (.choose true .less x 1 a b) c),
+  ("a test that always holds", .choose true .less 1 2 a b, a),
+  ("one comparison spelled in two ways", .choose true .less (x + 1) (y + 2) a b, .choose true .less x (y + 1) a b)]
+#guard (oneWritten ++ leftApart).all fun (_, s, t) => agree s t ∧ second s ≠ second t
+-- **Two stores under opposite tests,** in either order, against one store of `p ? a : b`. `c` is what the cell held.
+#guard [[(p 1 0, a), (1 - p 1 0, b)], [(1 - p 1 0, b), (p 1 0, a)]].all fun l => agree (held c l) (p a b) ∧ second (held c l) ≠ second (p a b)
+#guard second (.choose false .equal x y a b) = second (.choose false .equal y x a b)
+
+/-! ### A test as a value, a store under a test, and a named size -/
+
 -- **A comparison as a value:** `m = x > 0; y = m * a`. As a test it is the comparison, and its opposite is `1 - m`.
 def m : Gated := flag true .less 0 x
 #guard agree (m * a) (.choose true .less 0 x a 0) ∧ agree (m.when a b) (.choose true .less 0 x a b)

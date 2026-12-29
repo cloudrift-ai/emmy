@@ -1,13 +1,14 @@
-import NormalForm.Core.NamesExamples
+import NormalForm.Core.FreeKey
+import NormalForm.Core.HashLimits
+import NormalForm.Core.NestedExamples
 import NormalForm.Core.Repeats
-import NormalForm.Core.WalkExamples
 
 /-!
-# Kernels with repeated work, and the bodies that are written for them
+# Kernels with repeated work
 -/
 
 namespace NormalForm.Core.Repeats
-open Hash Walk
+open Hash
 
 /-- `P[i]` and `Q[i]` over 4 trips, from the inputs `A` to `D` of 4 cells each. -/
 def pair (m : Index → M (Expr Name × Expr Name)) : Kernel :=
@@ -15,34 +16,53 @@ def pair (m : Index → M (Expr Name × Expr Name)) : Kernel :=
     let (p, q) ← m i; emit (.write 4 [i] p); emit (.write 5 [i] q)
 def exp (x : Expr Name) : Expr Name := .call .exp x
 def sin (x : Expr Name) : Expr Name := .call .sin x
-def bodyOf (K : Kernel) : NormalForm.Core.Form := body [plain, boxed, clamps] (NormalForm.table K)
-/-- The names of a body. The calls are not in the text. -/
-def names (K : Kernel) : List String := (bodyOf K).names.map (Examples.textStored ["A", "B", "C", "D", "P", "Q", "N", "R", "S", "T"])
-/-- It says the table, and computes nothing twice. -/
-def small (K : Kernel) : Bool := (bodyOf K).says = NormalForm.table K ∧ (bodyOf K).Small []
-/-- One body, and the walk says yes. -/
-def one (K L : Kernel) : Bool := small K ∧ names K = names L ∧ matchings every (nestsOf (bodyOf K)) (nestsOf (bodyOf L)) ≠ []
+/-- How many values of the table are used twice or more. -/
+def twice (K : Kernel) : ℕ := let T := NormalForm.table K; (distinct T).countP fun s => 2 ≤ (uses T).count s
 /-- How often the value of a hash is used, by the hashes alone, against by the values. -/
 def counted (K : Kernel) : Bool := let T := NormalForm.table K; let hash (t : Tree) := list (model.hash (Statement.term t))
   (uses T).all fun s => (uses T).count s = ((uses T).map hash).count (hash s)
 
-/-! ### Three kinds, one rule -/
+/-! ### Three kinds of repeat, one count -/
 
--- **Twice in one trip,** spelled `a * 2` and `a + a`. The other kernel computes it once and reads it twice.
-def doubled := pair fun i => do let a ← load 0 [i]; return (exp (a * 2) * sin (a + a), 0)
-def doubled' := pair fun i => do let v ← give (.assign · (2 * (← load 0 [i]))); return (sin v * exp v, 0)
-#guard names doubled = ["for i in 0..4: N[i] = 2*A[i]"] ∧ one doubled doubled' ∧ counted doubled
+-- **Twice in one trip,** spelled `(a + b) * 2` and `b + a`. The other kernel computes it once and reads it twice.
+def doubled := pair fun i => do let (a, b) := (← load 0 [i], ← load 1 [i]); return (exp ((a + b) * 2) * sin (b + a), 0)
+def doubled' := pair fun i => do let v ← give (.assign · ((← load 1 [i]) + (← load 0 [i]))); return (sin v * exp (v + v), 0)
+#guard twice doubled = 4 ∧ counted doubled ∧ NormalForm.table doubled = NormalForm.table doubled'
 -- **By a loop that it does not read,** and in two cells.
-#guard one Examples.inBoth Examples.ahead ∧ counted Examples.inBoth
+section
+open NormalForm.Examples Stmt Core.Examples
+/-- `O[i, j] = (A[i] + B[i]) * A[j]`: the sum is computed in both loops, or ahead of the inner one. -/
+def inBoth := kernel [3] [3] [3, 3] [.loop 0 3 none [.loop 1 3 none [load 0 0 [a 0], load 1 1 [a 0], load 2 0 [a 1],
+  write 2 [a 0, a 1] ((v 0 + v 1) * v 2)]]]
+def ahead := kernel [3] [3] [3, 3] [.loop 0 3 none [load 0 0 [a 0], load 1 1 [a 0], assign 3 (v 1 + v 0),
+  .loop 1 3 none [load 2 0 [a 1], write 2 [a 0, a 1] (v 2 * v 3)]]]
+end
+#guard twice inBoth = 3 ∧ counted inBoth ∧ NormalForm.table inBoth = NormalForm.table ahead
 def inCells := pair fun i => do let (a, b) := (← load 0 [i], ← load 1 [i]); return (exp (a + b), exp (b + a))
-#guard names inCells = ["for i in 0..4: N[i] = A[i] + B[i]"] ∧ small inCells ∧ counted inCells
--- The names are those of `NestedNames` on its kernels. Sums that the loaded cells do not tell apart have none.
-#guard [Examples.inBoth, Examples.copied, Examples.running, Examples.inCalls id, Examples.partOf].all fun K =>
-  some (Examples.names (bodyOf K)) = Examples.named K
--- **No name:** a load, a number, and the factor of `v * v`, which is one operand.
-#guard names (pair fun i => do let a ← load 0 [i]; return (a * exp a, 3 * a + 3)) = []
-#guard [(· * ·), fun v w => v * sin w].map (fun f => names (pair fun i => do let v := (← load 0 [i]) + (← load 1 [i]); return (exp (f v v), 0)))
-  = [[], ["for i in 0..4: N[i] = A[i] + B[i]"]]
+#guard twice inCells = 4 ∧ counted inCells
+-- **No repeat:** a load, a number, and the factor of `v * v`, which is one operand.
+#guard twice (pair fun i => do let a ← load 0 [i]; return (a * exp a, 3 * a + 3)) = 0
+#guard let used (f : Expr Name → Expr Name → Expr Name) := pair fun i => do let v := (← load 0 [i]) + (← load 1 [i]); return (exp (f v v), 0)
+  [(· * ·), fun v w => v * sin w].map (twice <| used ·) = [0, 4]
+
+/-! ### A sum and its multiple -/
+
+def both (f g : Expr Name → Expr Name → Expr Name) : Kernel := pair fun i => do
+  let (a, b) := (← load 0 [i], ← load 1 [i]); return (exp (f a b), sin (g a b))
+-- They are one value. A minus is a multiple, and a number in the sum goes along.
+#guard [both (· + ·) fun a b => 2 * a + b * 2, both (· - ·) fun a b => b - a, both (fun a _ => a + 1) fun a _ => 2 * a + 2,
+  both (fun a b => 3 * a + b) fun a b => 6 * a + 2 * b].all (twice · = 4)
+-- **A multiple of a load is no work,** and `2 * a + 1` is no multiple of `a + 1`.
+#guard [both (fun a _ => 2 * a) fun a _ => a * 2, both (fun a _ => a + 1) fun a _ => 2 * a + 1].all (twice · = 0)
+-- **It can repeat across trips:** `exp(A[i] - A[3 - i])` is `-1` times itself turned around, so four trips have two values.
+#guard twice (pair fun i => do return (exp ((← load 0 [i]) - (← load 0 [.sub 3 i])), 0)) = 2
+
+/-! ### A loop that two sums share -/
+
+def looped (f : Expr Name → Expr Name → Expr Name) := pair fun i => do
+  let s ← reduce .add 4 fun j => load 2 [j]; return (exp (f s (← load 0 [i])), sin (f s (← load 1 [i])))
+-- **In a sum it is no value of the table:** its trips are operands of each sum. As the factor of a product it is one.
+#guard twice (looped (· + ·)) = 0 ∧ twice (looped (· * ·)) = 1
 
 /-! ### Not the values that a text computes on its way -/
 
@@ -63,30 +83,21 @@ def has (t s : Term) : Bool := (onTheWay t).any fun u => Hash.one u s
   !has (.mul (.mul (.lit 2) x) y) (.mul x y) ∧ has (.add (.add x y) z) (.add x y) ∧ !has (.add x (.add y z)) (.add x y)
 -- The table has the first repeat, and not the second, which is a part of a sum.
 def scaledProduct := pair fun i => do let (a, b) := (← load 0 [i], ← load 1 [i]); return (exp ((2 * a) * b), sin (a * b))
-#guard names scaledProduct = ["for i in 0..4: N[i] = A[i]*B[i]"] ∧ small scaledProduct
--- **Two parts that overlap** are the one tie: `a + b` and `b + c` in `a + b + c`. A part has no name, so there is nothing to pick.
-#guard names (pair fun i => do let (a, b, c) := (← load 0 [i], ← load 1 [i], ← load 2 [i])
-                               return (exp (a + b) + exp (b + c), a + b + c)) = []
+#guard twice scaledProduct = 4
+-- **Two parts that overlap:** `a + b` and `b + c` in `a + b + c`. A part of a sum is no value of the table.
+#guard twice (pair fun i => do let (a, b, c) := (← load 0 [i], ← load 1 [i], ← load 2 [i])
+                               return (exp (a + b) + exp (b + c), a + b + c)) = 0
 
-/-! ### The walk -/
--- **Arguments.** `softmax(A)` and `softmax(B)`: the sums are one subroutine, called with `A`, and with `B` for `A`.
-instance : Inhabited Node := ⟨.cell 0 .here⟩
+/-! ### One subroutine -/
+
+/-- `P = softmax(A)` and `Q = softmax(B)`. -/
 def softmaxes := kernel [(0, [4]), (1, [4])] [(4, [4]), (5, [4])] do
   for (a, p) in [(0, 4), (1, 5)] do loop 4 fun i => do
     emit (.write p [i] (.div (exp (← load a [i])) (← reduce .add 4 fun k => return exp (← load a [k]))))
-#guard let b := bodies softmaxes; sign (b[0]!) ⟨1, ((), 0)⟩ = sign (b[1]!) ⟨1, ((), 0)⟩ ∧ matchings every b[0]! b[1]! = [[(0, 1)]]
--- **Lost:** `a * 2` and `a + a`, each as its text has it. One fingerprint, and the walk has no law that adds like operands. Written
--- from the table they are one, above. So a value is written by its operands after the laws, and never as it was first met.
-#guard let a := Node.cell 0 (.place 1 [{ sum := ((0 : ℤ), (1 : ℤ)) }]); let sum l := Node.apply .sum 0 (l.map (.many · .here a))
-  sign (sum [2]) ⟨1, ((), 0)⟩ = sign (sum [1, 1]) ⟨1, ((), 0)⟩ ∧ matchings every (sum [2]) (sum [1, 1]) = []
--- **Under other names it is not one body.** The coordinates of a name follow its first load, and the numbers of the buffers say which is
--- first. So with `A` and `B` renamed the name is written with its loops the other way round, and the walk misses it.
-def outer (a b : Buffer) := kernel [(0, [2]), (1, [2])] [(5, [2, 2])] do loop 2 fun i => loop 2 fun j => do
-  let (x, y) := (← load a [i], ← load b [j]); emit (.write 5 [i, j] (exp (x * y) * sin (x * y) * exp x))
-#guard [outer 0 1, outer 1 0].map (fun K => ((bodyOf K).cells.map (Examples.textStored ["A", "B", "C", "D", "P", "Q", "N", "R"]))) =
-  [["for i in 0..2: for j in 0..2: Q[i, j] = N[i]*R[i, j]*R[i, j]"], ["for i in 0..2: for j in 0..2: Q[i, j] = N[i]*R[j, i]*R[j, i]"]]
-#guard NormalForm.table (renameKernel (Equiv.swap 0 1) (outer 0 1)) = NormalForm.table (outer 1 0) ∧ small (outer 0 1) ∧
-  matchings every (nestsOf (bodyOf (outer 0 1))) (nestsOf (bodyOf (outer 1 0))) = []
+-- **Arguments.** With one label for `A` and `B`, and one for `P` and `Q`, the two stores have one key: one subroutine, called with `A` and
+-- with `B`. With each buffer under its own name they are two values.
+#guard [fun b => ((b / 4 : ℕ) : ℚ), (↑)].map (fun label =>
+  ((FreeTrips.keyOf softmaxes).map fun key => (key label).dedup.length)) = [some 1, some 2]
 
 /-! ### Two members of a set with one fingerprint -/
 
@@ -97,8 +108,8 @@ def labels (n : ℕ) (K : Kernel) : List ℚ := ((refine K (n + 1) ((List.range 
 /-- A text with its names in the order of their first use. All that differs between two orders of tied members is the names. -/
 def firstUse (l : List Buffer) : List ℕ := l.map (l.eraseDups.idxOf ·)
 -- **Swapped by a symmetry, and still two texts:** `exp(A) * exp(B) + sin(A) * sin(B)`. Each of the products settles its tie alone.
-def twice := cell 2 fun a => exp (a 0) * exp (a 1) + sin (a 0) * sin (a 1)
-#guard (labels 2 twice).dedup.length = 1 ∧ NormalForm.table (renameKernel (Equiv.swap 0 1) twice) = NormalForm.table twice ∧
+def mixed := cell 2 fun a => exp (a 0) * exp (a 1) + sin (a 0) * sin (a 1)
+#guard (labels 2 mixed).dedup.length = 1 ∧ NormalForm.table (renameKernel (Equiv.swap 0 1) mixed) = NormalForm.table mixed ∧
   firstUse [0, 1, 0, 1] ≠ firstUse [0, 1, 1, 0]
 -- **No symmetry at all:** the products along a triangle and a square. All inputs have one label, and each symmetry keeps the triangle.
 def edges : List (Buffer × Buffer) := [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 6), (6, 3)]
@@ -110,7 +121,7 @@ def edges : List (Buffer × Buffer) := [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), 
 
 -- **A test on a loaded value.** `exp(t ? a : b)` and `exp(a)` are one value in the run where `t` holds, and two in the other.
 def row (t : Bool) := pair fun i => do let (a, b) := (← load 0 [i], ← load 1 [i]); return (exp (← pick t (a + 1) b), sin (exp (a + 1)))
-#guard names (row true) = ["for i in 0..4: N[i] = A[i] + 1"] ∧ names (row false) = []
+#guard twice (row true) = 4 ∧ twice (row false) = 0
 
 /-- Over 12 trips the pairs of trips at which a value repeats, all of them, and those among the two first and two last. -/
 def repeated (v : ℤ → Term) : List (ℕ × ℕ) × List (ℕ × ℕ) :=

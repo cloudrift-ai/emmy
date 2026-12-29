@@ -70,10 +70,6 @@ def Bounds.through (B : Bounds n) (k : Fin (n + 1)) : Bounds n := fun a b => min
 paths, as Floyd and Warshall compute them. -/
 def System.closure (S : System n) : Bounds n := (List.finRange (n + 1)).foldl Bounds.through S.written
 
-/-- **The normal form** of the set of solutions: the closure, and `none` where there is no solution. A variable less
-itself has a bound below 0 exactly in that case. -/
-def System.normal (S : System n) : Option (Bounds n) := if ∀ a, 0 ≤ S.closure a a then some S.closure else none
-
 /-! ### Tests -/
 
 /-- A test made of comparisons of two variables and a number. -/
@@ -149,11 +145,6 @@ def solvable_iff : Prop :=
 bound on itself. -/
 def solvable_computed : Prop := ∀ (n : ℕ) (S : System n), S.Solvable ↔ ∀ a, 0 ≤ S.closure a a
 
-/-- **Adding constraints up is complete.** Where there is a solution, a bound is implied exactly when a chain of
-constraints gives it or a tighter one. -/
-def derives_complete : Prop :=
-  ∀ (n : ℕ) (S : System n), S.Solvable → ∀ a b c, S.Implies a b c ↔ ∃ d ≤ c, S.Derives a b d
-
 /-- The solutions are the assignments within the closure, for every system. -/
 def closure_bounds : Prop :=
   ∀ (n : ℕ) (S : System n) (x : Fin (n + 1) → ℤ),
@@ -175,10 +166,6 @@ solutions exactly when their closures are the same. -/
 def closure_unique : Prop :=
   ∀ (n : ℕ) (S T : System n), S.Solvable → T.Solvable → (S.Same T ↔ S.closure = T.closure)
 
-/-- With `none` as the form of a system that has no solution, this holds of all systems. -/
-def solutions_unique : Prop :=
-  ∀ (n : ℕ) (S T : System n), (S.Same T ↔ S.normal = T.normal) ∧ (S.normal = none ↔ ¬ S.Solvable)
-
 /-- **A test is a disjunction of systems.** It is true exactly where one of `cases true` holds, and false exactly where
 one of `cases false` does. -/
 def test_cases : Prop :=
@@ -190,14 +177,6 @@ other value has a solution together with the domain. -/
 def test_decided : Prop :=
   ∀ (n : ℕ) (t : DifferenceTest n) (value : Bool) (domain : System n),
     t.Is value domain ↔ ∀ S ∈ t.cases !value, ¬ System.Solvable (S ++ domain)
-
-/-- Where it is neither true all over the domain nor false all over it, it is true at some solution and false at another.
-Both can be said only of a domain with no point. -/
-def test_mixed : Prop :=
-  ∀ (n : ℕ) (t : DifferenceTest n) (domain : System n),
-    (¬ t.Is true domain ∧ ¬ t.Is false domain ↔
-      (∃ x, domain.Solves x ∧ t.eval x = true) ∧ ∃ x, domain.Solves x ∧ t.eval x = false) ∧
-    (t.Is true domain ∧ t.Is false domain ↔ ¬ domain.Solvable)
 
 /-- **The points of a nest are the solutions of its ranges,** also where a range reads the loops around it. The nest sets
 every coordinate. -/

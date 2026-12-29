@@ -1,0 +1,679 @@
+# Pairs of kernels: `same` is one kernel in another spelling and has one key, `apart` is another kernel and has another.
+# `apart or one key` is another kernel, and no run of sizes.json tells the two apart: one key is no fault, and neither are two.
+# Lean writes this file and never a person: see proofs/NormalForm/Core/OneOrTwo.lean.
+# The type of a line is that of its value. A float operation is computed at f16 where all its operands and its value are f16, and at
+# f32 everywhere else. Then it is converted to the type of the line. An operation on whole numbers alone is computed at their common
+# type, or at the type of the line where that is a wider whole type. Nothing is computed at f64 or bf16.
+
+# An index that is text. Computed in Lean.
+# kernel
+for a0 in 0..N:
+  f32 v1 = load X[N - 1 - a0]
+  O[a0] = v1
+# same
+for a0 in 0..N:
+  f32 v1 = load X[a0]
+  O[N - 1 - a0] = v1
+
+# A clamp that starts near the end of the loop. Computed in Lean.
+# kernel
+for a0 in 0..N:
+  f32 v1 = load X[minimum(a0, N - 3)]
+  O[a0] = v1
+# apart
+for a0 in 0..N:
+  f32 v1 = load X[a0]
+  O[a0] = v1
+
+# Small sizes alone. Computed in Lean.
+# kernel
+for a0 in 0..N:
+  f32 v1 = load X[minimum(a0, 5)]
+  O[a0] = v1
+# apart
+for a0 in 0..N:
+  f32 v1 = load X[a0]
+  O[a0] = v1
+
+# Large sizes alone. Computed in Lean.
+# kernel
+for a1 in 0..minimum(N, 3):
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+# apart
+for a1 in 0..3:
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+
+# Multiples of 4 alone. Computed in Lean.
+# kernel
+for a1 in 0..4 * (N // 4):
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+# apart
+for a1 in 0..N:
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+
+# Primes alone: all of them are odd. Computed in Lean.
+# kernel
+for a1 in 0..N % 2 + 1:
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+# apart
+for a1 in 0..2:
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+
+# Primes alone: all of them are odd. Computed in Lean.
+# kernel
+for a1 in 0..2 * ((N + 1) // 2):
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+# apart
+for a1 in 0..N + 1:
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+
+# One order of the two sizes in all runs. Computed in Lean.
+# kernel
+for a1 in 0..minimum(M, N):
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+# apart
+for a1 in 0..M:
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+
+# A number that a size gets by its name, or by a buffer alone. Computed in Lean.
+# kernel
+for a1 in 0..N:
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+for a4 in 0..M:
+  f32 v5 = load X[0]
+  v3 <- add(v3, v5) over a4
+f32 w = v0 + exp(v3)
+O[0] = w
+# same
+for a1 in 0..M:
+  f32 v2 = load X[0]
+  v0 <- add(v0, v2) over a1
+for a4 in 0..N:
+  f32 v5 = load X[0]
+  v3 <- add(v3, v5) over a4
+f32 w = v0 + exp(v3)
+O[0] = w
+
+# A quotient as a fresh value. Computed in Lean.
+# kernel
+i32 i = load I[0]
+f32 v0 = load X[i % 1, i // 1]
+O[0] = v0
+# same
+i32 i = load I[0]
+f32 v0 = load X[0, i]
+O[0] = v0
+
+# A quotient that belongs to its divisor. Computed in Lean.
+# kernel
+i32 i = load I[0]
+f32 v0 = load X[i // 4 // 8]
+O[0] = v0
+# same
+i32 i = load I[0]
+f32 v0 = load X[i // 32]
+O[0] = v0
+
+# Two sizes that are never equal. Computed in Lean.
+# kernel
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = M == N ? a : b
+O[0] = v
+# apart
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N < 0 ? a : b
+O[0] = v
+
+# Two sizes that are never equal. Computed in Lean.
+# kernel
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = M == N ? a : b
+O[0] = v
+# apart
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = M == N + 100 ? a : b
+O[0] = v
+
+# Two sizes that are never equal. Computed in Lean.
+# kernel
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = M < N ? a : b
+O[0] = v
+# apart
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = M <= N ? a : b
+O[0] = v
+
+# No size in the middle. Computed in Lean.
+# kernel
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N < 100 ? a : b
+O[0] = v
+# apart
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N < 50 ? a : b
+O[0] = v
+
+# No size in the middle. Computed in Lean.
+# kernel
+f32 v = load X[minimum(N, 100) - minimum(N, 50)]
+O[0] = v
+# apart
+f32 v = load X[minimum(N, 90) - minimum(N, 40)]
+O[0] = v
+
+# Two remainders that go together at every prime of one place. Computed in Lean.
+# kernel
+f32 v = load X[N % 3 % 2 + (M + 2 * K)]
+O[0] = v
+# apart
+f32 v = load X[N % 4 % 3 % 2 + (M + 2 * K)]
+O[0] = v
+
+# A test between two sizes of the list. Computed in Lean.
+# kernel
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N < 100 ? a : b
+O[0] = v
+# apart or one key
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N < 90 ? a : b
+O[0] = v
+
+# A test between two sizes of the list. Computed in Lean.
+# kernel
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N == 100 ? a : b
+O[0] = v
+# apart or one key
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N < 0 ? a : b
+O[0] = v
+
+# A test between two sizes of the list. Computed in Lean.
+# kernel
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = M < 5 * N ? a : b
+O[0] = v
+# apart or one key
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = M < 6 * N ? a : b
+O[0] = v
+
+# A clamp between two sizes of the list. Computed in Lean.
+# kernel
+f32 v = load X[minimum(4 * N, 100)]
+O[0] = v
+# apart or one key
+f32 v = load X[minimum(minimum(4 * N, N + 60), 100)]
+O[0] = v
+
+# A clamp above the list. Computed in Lean.
+# kernel
+f32 v = load X[minimum(N, 20000000)]
+O[0] = v
+# apart or one key
+f32 v = load X[N]
+O[0] = v
+
+# A remainder in the middle. Computed in Lean.
+# kernel
+f32 v = load X[(N + 7) // 16]
+O[0] = v
+# apart or one key
+f32 v = load X[(N + 8) // 16]
+O[0] = v
+
+# A remainder in the middle. Computed in Lean.
+# kernel
+f32 v = load X[N % 16 // 4]
+O[0] = v
+# apart or one key
+f32 v = load X[3 * (N % 16 // 8)]
+O[0] = v
+
+# A remainder in the middle. Computed in Lean.
+# kernel
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N % 16 == 7 ? a : b
+O[0] = v
+# apart or one key
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N < 0 ? a : b
+O[0] = v
+
+# A remainder in the middle. Computed in Lean.
+# kernel
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N % 16 == 0 ? a : b
+O[0] = v
+# apart or one key
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N % 32 == 0 ? a : b
+O[0] = v
+
+# A divisor that does not divide 430080. Computed in Lean.
+# kernel
+f32 v = load X[(N + 8) // 9]
+O[0] = v
+# apart or one key
+f32 v = load X[N // 9 + 1]
+O[0] = v
+
+# A divisor that does not divide 430080. Computed in Lean.
+# kernel
+f32 v = load X[(N + 8191) // 8192]
+O[0] = v
+# apart or one key
+f32 v = load X[N // 8192 + 1]
+O[0] = v
+
+# A divisor that does not divide 430080. Computed in Lean.
+# kernel
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N % 9 == 0 ? a : b
+O[0] = v
+# apart or one key
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = N < 0 ? a : b
+O[0] = v
+
+# Sizes that are compared by their text. Computed in Lean.
+# kernel
+f32 v = load X[2 * N]
+O[0] = v
+# same
+f32 v = load X[N + N]
+O[0] = v
+
+# Sizes that are compared by their text. Computed in Lean.
+# kernel
+f32 v = load X[N // 32 // 2]
+O[0] = v
+# same
+f32 v = load X[N // 64]
+O[0] = v
+
+# Sizes that are compared by their text. Computed in Lean.
+# kernel
+f32 v = load X[minimum(M, N) + maximum(M, N)]
+O[0] = v
+# same
+f32 v = load X[M + N]
+O[0] = v
+
+# Sizes that are compared by their text. Computed in Lean.
+# kernel
+f32 v = load X[minimum(2 * N, 100)]
+O[0] = v
+# same
+f32 v = load X[minimum(minimum(2 * N, N + 95), 100)]
+O[0] = v
+
+# Float tests answered with numbers. Computed in Lean, for a model that stands beside this text.
+# kernel
+f32 x = load X[0]
+f32 y = load Y[0]
+f32 z = load Z[0]
+f32 c = load C[0]
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = x * (y + z) < c ? a : b
+O[0] = v
+# apart
+f32 x = load X[0]
+f32 y = load Y[0]
+f32 z = load Z[0]
+f32 c = load C[0]
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = x * y + x * z < c ? a : b
+O[0] = v
+
+# A float test turned around: a NaN fails both. Computed in Lean, for a model that stands beside this text.
+# kernel
+f32 x = load X[0]
+f32 y = load Y[0]
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = x < y ? a : b
+O[0] = v
+# apart
+f32 x = load X[0]
+f32 y = load Y[0]
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = y <= x ? b : a
+O[0] = v
+
+# Too few runs, or numbers from too far. Computed in Lean, for a model that stands beside this text.
+# kernel
+i32 x = load X[0]
+f32 a = load A[0]
+f32 b = load B[0]
+f32 v = x == 3 ? a : b
+O[0] = v
+# apart
+f32 b = load B[0]
+O[0] = b
+
+# A cell that is not stored counted as 0. Computed in Lean, for a model that stands beside this text.
+# kernel
+i32 x = load X[0]
+if 0 < x:
+  f32 a = load A[0]
+  O[0] = a
+# apart
+i32 x = load X[0]
+f32 a = load A[0]
+f32 v = 0 < x ? a : 0.0
+O[0] = v
+
+# A sum of bytes that does not wrap. Computed in Lean, for a model that stands beside this text.
+# kernel
+u8 i = load I[0]
+u8 j = load J[0]
+u8 s = i + j
+f32 v = load X[s // 2]
+O[0] = v
+# apart
+u8 i = load I[0]
+u8 j = load J[0]
+i32 s = i + j
+f32 v = load X[s // 2]
+O[0] = v
+
+# No table of what a value came from. Proved in Lean.
+# kernel
+f16 x = load X[0]
+f32 v0 = copy(x)
+f16 v1 = copy(v0)
+O[0] = v1
+# same
+f16 x = load X[0]
+O[0] = x
+
+# A mark that the operation sets. Proved in Lean.
+# kernel
+f16 x = load X[0]
+f16 y = load Y[0]
+f32 v0 = copy(x)
+f32 v1 = copy(y)
+f32 v2 = v0 + v1
+f32 v3 = copy(y)
+f32 v4 = -v3
+f32 v5 = v2 + v4
+f16 v6 = copy(v5)
+O[0] = v6
+# same
+f16 x = load X[0]
+f16 y = load Y[0]
+O[0] = x
+
+# A rounding that is dropped. Proved in Lean for a pair of this shape, with a wide and a narrow type.
+# kernel
+f32 x = load X[0]
+f16 v0 = copy(x)
+f32 v1 = copy(v0)
+O[0] = v1
+# apart
+f32 x = load X[0]
+O[0] = x
+
+# An operation without its type. Proved in Lean for a pair of this shape, with a wide and a narrow type.
+# kernel
+f16 x = load X[0]
+f16 y = load Y[0]
+f16 v0 = x + y
+f32 v1 = copy(v0)
+O[0] = v1
+# apart
+f16 x = load X[0]
+f16 y = load Y[0]
+f32 v0 = copy(x)
+f32 v1 = copy(y)
+f32 v2 = v0 + v1
+O[0] = v2
+
+# An operation without its type, and an f32 that rounds nothing. Computed in Lean, for a model that stands beside this text.
+# kernel
+i32 x = load X[0]
+i32 y = load Y[0]
+i32 v0 = x + y
+f32 v1 = copy(v0)
+O[0] = v1
+# apart
+i32 x = load X[0]
+i32 y = load Y[0]
+f32 v0 = copy(x)
+f32 v1 = copy(y)
+f32 v2 = v0 + v1
+O[0] = v2
+
+# An f32 that rounds nothing in a conversion, a table of types that is too kind, or a run on small numbers. Proved in Lean for a pair of this shape, with a wide and a narrow type.
+# kernel
+i32 x = load X[0]
+f32 v0 = copy(x)
+i32 v1 = copy(v0)
+O[0] = v1
+# apart
+i32 x = load X[0]
+O[0] = x
+
+# The same at i16, which f32 has. Proved in Lean.
+# kernel
+i16 x = load X[0]
+f32 v0 = copy(x)
+i16 v1 = copy(v0)
+O[0] = v1
+# same
+i16 x = load X[0]
+O[0] = x
+
+# A rounding behind each factor. Proved in Lean.
+# kernel
+f16 x = load X[0]
+f16 y = load Y[0]
+f16 z = load Z[0]
+f16 v0 = x * y
+f16 v1 = v0 * z
+O[0] = v1
+# same
+f16 x = load X[0]
+f16 y = load Y[0]
+f16 z = load Z[0]
+f16 v0 = y * z
+f16 v1 = x * v0
+O[0] = v1
+
+# A minus or a maximum that is rounded. Proved in Lean.
+# kernel
+f16 x = load X[0]
+f16 y = load Y[0]
+f32 v0 = copy(x)
+f32 v1 = copy(y)
+f32 v2 = -v1
+f32 v3 = maximum(v0, v2)
+f16 v4 = copy(v3)
+O[0] = v4
+# same
+f16 x = load X[0]
+f16 y = load Y[0]
+f16 v0 = -y
+f16 v1 = maximum(x, v0)
+O[0] = v1
+
+# Two roundings made one. Computed in Lean, for a model that stands beside this text.
+# kernel
+f32 x = load X[0]
+f16 v0 = copy(x)
+bf16 v1 = copy(v0)
+O[0] = v1
+# apart
+f32 x = load X[0]
+bf16 v0 = copy(x)
+O[0] = v0
+
+# Literals that are rounded. Proved in Lean.
+# kernel
+f32 x = load X[0]
+f32 v0 = x + 1.000000059604644775390625
+f32 v1 = v0 + 0.000000059604644775390625
+O[0] = v1
+# same
+f32 x = load X[0]
+f32 v0 = x + 1.00000011920928955078125
+O[0] = v0
+
+# Only the cells on a cycle read in the written order. Computed in Lean.
+# kernel
+f32 v0 = load A[0]
+E[0] = v0
+f32 v1 = load C[0]
+f32 v2 = load X[0]
+f32 v3 = v1 + v2
+A[0] = v3
+f32 v4 = load A[0]
+f32 w = 2.0 * v4
+C[0] = w
+# same
+f32 v0 = load A[0]
+E[0] = v0
+f32 v1 = load C[0]
+f32 v2 = load X[0]
+f32 v3 = v1 + v2
+A[0] = v3
+f32 w = 2.0 * v3
+C[0] = w
+
+# The label of a buffer from the text around its loads. Computed in Lean.
+# kernel
+f32 v0 = load X[0]
+f32 w = v0 + 2.0 * v0
+O[0] = w
+# same
+f32 v0 = load X[0]
+f32 w = 3.0 * v0
+O[0] = w
+
+# The label of a buffer from a derivative. Computed in Lean.
+# kernel
+f32 v0 = load X[0]
+f32 w = maximum(maximum(v0, v0), v0)
+O[0] = w
+# same
+f32 v0 = load X[0]
+f32 w = maximum(v0, maximum(v0, v0))
+O[0] = w
+
+# A loop inside that takes the number of the loop around it, whose trip comes in through a value. Computed in Lean.
+# kernel
+for a1 in 0..12:
+  f32 v2 = load X[a1]
+  for a4 in 0..12:
+    f32 v5 = load Y[a4]
+    v3 <- add(v3, v2 * v5) over a4
+  v0 <- add(v0, v3) over a1
+O[0] = v0
+# apart
+for a1 in 0..12:
+  f32 v2 = load X[a1]
+  f32 v3 = load Y[a1]
+  f32 v4 = load Y[11 - a1]
+  for a6 in 0..12:
+    v5 <- add(v5, 0.5 * (v2 * v3) + 0.5 * (v2 * v4)) over a6
+  v0 <- add(v0, v5) over a1
+O[0] = v0
+
+# A fold whose key does not say which number its loop took. Computed in Lean.
+# kernel
+for a1 in 0..12:
+  for a3 in 0..9:
+    for a5 in 0..10:
+      f32 v6 = load X[a1, a5]
+      v4 <- add(v4, v6) over a5
+    v2 <- add(v2, v4) over a3
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+# apart
+for a1 in 0..12:
+  for a3 in 0..9:
+    for a5 in 0..10:
+      f32 v6 = load X[a3, a5]
+      v4 <- add(v4, v6) over a5
+    v2 <- add(v2, v4) over a3
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+
+# Two buffers that do not move the key while two others have one label. Computed in Lean.
+# kernel
+f32 v0 = load P[0]
+f32 v1 = load Q[0]
+f32 v2 = load B[0]
+f32 v3 = load C[1]
+f32 w = (v0 - v1) * (v0 - v1) * (v2 * v3)
+O[0] = w
+# apart
+f32 v0 = load P[0]
+f32 v1 = load Q[0]
+f32 v2 = load B[0]
+f32 v3 = load B[1]
+f32 w = (v0 - v1) * (v0 - v1) * (v2 * v3)
+O[0] = w
+
+# Two buffers that change places in both kernels. Computed in Lean.
+# kernel
+f32 v0 = load P[0]
+f32 v1 = load Q[0]
+f32 v2 = load P[1]
+f32 v3 = load Q[1]
+f32 w = v0 * v2 + v1 * v3
+O[0] = w
+# apart
+f32 v0 = load P[0]
+f32 v1 = load Q[0]
+f32 v2 = load Q[1]
+f32 v3 = load P[1]
+f32 w = v0 * v2 + v1 * v3
+O[0] = w

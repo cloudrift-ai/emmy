@@ -1,12 +1,11 @@
 import Mathlib.Data.Set.Card
 import Mathlib.Order.PiLex
 import Mathlib.Order.WellFoundedSet
-import NormalForm.Merge
 
 /-!
 # Which nests share a loop: the level rule
 
-`Share` shares the loops with one key. Here the key is the loop and a *level*. A load never lowers the level, one that
+Two nests share a loop where they have the same loop on one *level*. A load never lowers the level, one that
 forbids sharing raises it, and each nest has the least level its loads allow, so it shares as early as it may.
 
 Decided before: the order of the loops in a nest, which loops are the same, and how a stored cell is read. Read as a
@@ -68,32 +67,16 @@ def Written (place : ℕ → ν → ℕ) : Prop := ∀ d, place d ∈ K.At place
 nests that already share the loops outside. -/
 def Rule (level : ℕ → ν → ℕ) : Prop := ∀ d, IsLeast (K.At level d) (level d)
 
-/-- The loops of a nest, each with the level of the nest there: the keys by which `Share` shares them. -/
-def path (level : ℕ → ν → ℕ) (a : ν) : List (κ × ℕ) := (K.loops a).mapIdx fun d k => (k, level d a)
-
 end Nests
 
 /-! ## What is proved -/
 
 namespace Statement
 
-/-- **When there are levels.** Among finitely many nests these are one: some levels respect the loads; no cycle of loads
-passes through one that forbids sharing; there are least levels, and only one choice of them. -/
-def levels_exist : Prop :=
-  ∀ (ν : Type) [Finite ν] (loads apart : ν → ν → Prop), (∀ y x, apart y x → loads y x) →
-    ((∃ p, Respects loads apart p) ↔ ∀ y x, apart y x → ¬ Relation.ReflTransGen loads x y) ∧
-    ((∃ p, Respects loads apart p) ↔ ∃! level, IsLeast {p | Respects loads apart p} level)
-
-/-- **Nothing stands between two nests of one level:** no way along loads from one to the other passes through a load
-that forbids sharing. -/
-def levels_between : Prop :=
-  ∀ (ν : Type) (loads apart : ν → ν → Prop) (level : ν → ℕ), Respects loads apart level →
-    ∀ y b a x, Relation.ReflTransGen loads y b → apart b a → Relation.ReflTransGen loads a x → level y ≠ level x
-
-/-- **The rule has one result, inner loops included,** for exactly the kernels that can be written at all, whatever they
-share as they are written. -/
+/-- **The rule finds a way wherever there is one,** inner loops included, for exactly the kernels that can be written at all, whatever
+they share as they are written. -/
 def levels_by_depth : Prop :=
-  ∀ (κ ν : Type) [Finite ν] (K : Nests κ ν), (∃ place, K.Written place) ↔ ∃! level, K.Rule level
+  ∀ (κ ν : Type) [Finite ν] (K : Nests κ ν), (∃ place, K.Written place) ↔ ∃ level, K.Rule level
 
 /-- **Every load is behind its store.** In a written kernel, and so by the rule, each load has a depth where the two
 nests share all loops outside, in one trip of them. There the writer's statement is the earlier one, or they share this
@@ -103,16 +86,13 @@ def levels_legal : Prop :=
     ∃ d, K.Together level d l.reader l.writer ∧ l.Same d ∧ (level d l.writer < level d l.reader ∨
       K.Together level (d + 1) l.reader l.writer ∧ l.trip.getD d .eq = .lt)
 
-/-- **The levels fix the shared body.** Two nests share `d` loops exactly when their paths begin with the same `d` keys.
-So in whichever order the nests are given, sharing by these keys gives one body, up to the order of its statements. That
-order is by level: of two statements on one level, neither loads in the same trip what the other stores. -/
-def levels_shared : Prop :=
-  ∀ (κ ν : Type) (K : Nests κ ν) (level : ℕ → ν → ℕ),
-    (∀ d a b, d ≤ (K.loops a).length →
-      (K.Together level d a b ↔ (K.path level a).take d = (K.path level b).take d)) ∧
-    ∀ (given again : List ν) (F G : Body (κ × ℕ) ν), given.Perm again → F.Shared → G.Shared → F.NoEmptyLoop →
-      G.NoEmptyLoop → F.nests.Perm (given.map fun a => (K.path level a, a)) →
-        G.nests.Perm (again.map fun a => (K.path level a, a)) → F.Reordered G
+/-- **What a legal order is.** The places are a way to write the kernel exactly when each load is behind its store: at some
+depth the two nests share all loops outside, in one trip of them, and there the writer's statement is the earlier one, or
+they share this loop too and the writer's trip of it is the earlier one. -/
+def legal_exactly : Prop :=
+  ∀ (κ ν : Type) (K : Nests κ ν) (place : ℕ → ν → ℕ), K.Written place ↔ ∀ l ∈ K.loads,
+    ∃ d, K.Together place d l.reader l.writer ∧ l.Same d ∧ (place d l.writer < place d l.reader ∨
+      K.Together place (d + 1) l.reader l.writer ∧ l.trip.getD d .eq = .lt)
 
 end Statement
 
@@ -125,9 +105,6 @@ theorem respects_way {ν β : Type} [Preorder β] {loads : ν → ν → Prop} {
   induction way with
   | refl => exact le_rfl
   | tail _ l ih => exact (h _ _ l).trans ih
-
-theorem levels_between : Statement.levels_between := fun _ _ _ _ h _ _ _ _ yb ba ax =>
-  (((respects_way h.1 ax).trans_lt (h.2 _ _ ba)).trans_le (respects_way h.1 yb)).ne'
 
 theorem exists_least {ν : Type} [Finite ν] {loads apart : ν → ν → Prop} (h : ∃ p, Respects loads apart p) :
     ∃ p, IsLeast {p | Respects loads apart p} p := by
@@ -145,10 +122,6 @@ theorem respects_of_no_cycle {ν : Type} [Finite ν] {loads apart : ν → ν �
   refine Set.ncard_lt_ncard ⟨mono y x (sub y x l), fun back => ?_⟩
   obtain ⟨u, v, a, b, c⟩ := back ⟨y, x, .refl, l, .refl⟩
   exact h u v b (c.trans a)
-
-theorem levels_exist : Statement.levels_exist := fun _ _ _ _ sub =>
-  ⟨⟨fun ⟨p, hp⟩ y x l way => levels_between _ _ _ p hp y y x y .refl l way rfl, respects_of_no_cycle sub⟩,
-    fun h => (exists_least h).imp fun _ hp => ⟨hp, fun _ h' => h'.unique hp⟩, fun ⟨p, hp, _⟩ => ⟨p, hp.1⟩⟩
 
 namespace Nests
 
@@ -208,25 +181,24 @@ noncomputable def levels (K : Nests κ ν) (d : ℕ) : ν → ℕ :=
 end Nests
 
 theorem levels_by_depth : Statement.levels_by_depth := fun κ ν _ K => by
-  refine ⟨fun ⟨p, h⟩ => ?_, fun ⟨p, h, _⟩ => ⟨p, fun d => (h d).1⟩⟩
-  have rule : K.Rule K.levels := fun d => by
-    rw [Nests.levels, Nests.at_congr (q := fun e => if _ : e < d then K.levels e else 0) fun e he => by simp [he]]
-    exact Classical.epsilon_spec (exists_least (h.respects _ d))
-  refine ⟨_, rule, fun q hq => funext fun d => ?_⟩
-  induction d using Nat.strong_induction_on with
-  | _ d ih => exact (hq d).unique (Nests.at_congr ih ▸ rule d)
+  refine ⟨fun ⟨p, h⟩ => ⟨K.levels, fun d => ?_⟩, fun ⟨p, h⟩ => ⟨p, fun d => (h d).1⟩⟩
+  rw [Nests.levels, Nests.at_congr (q := fun e => if _ : e < d then K.levels e else 0) fun e he => by simp [he]]
+  exact Classical.epsilon_spec (exists_least (h.respects _ d))
 
 theorem levels_legal : Statement.levels_legal := fun _ _ K _ h l hl =>
   (h.walk hl ((K.loops l.reader).length + 1)).elim (fun ⟨e, _, r⟩ => ⟨e, r⟩)
     fun ⟨t, _⟩ => absurd (t _ (Nat.lt_succ_self _)).1.1 (lt_irrefl _)
 
-theorem levels_shared : Statement.levels_shared := by
-  refine fun κ ν K level => ⟨fun d a b hd => ?_, fun _ _ F G perm s s' e e' n n' =>
-    (shared_unique _ _ F G s s' e e').1 (n.trans ((perm.map _).trans n'.symm))⟩
-  have (l l' : List (κ × ℕ)) : l.take d = l'.take d ↔ ∀ e < d, l[e]? = l'[e]? := by
-    rw [List.ext_getElem?_iff]
-    exact forall_congr' fun e => by by_cases he : e < d <;> simp [he]
-  refine Iff.trans (forall₂_congr fun e he => ?_) (this _ _).symm
-  rcases h : (K.loops b)[e]? with _ | k <;> simp [Nests.path, Nests.SameLoop, he.trans_le hd, h]
+theorem legal_exactly : Statement.legal_exactly := fun κ ν K p => by
+  refine ⟨levels_legal κ ν K p, fun h d => ?_⟩
+  have behind {l} (hl : l ∈ K.loads) (t : K.Together p d l.reader l.writer) (s : l.Same d) : p d l.writer < p d l.reader ∨
+      p d l.writer = p d l.reader ∧ K.SameLoop d l.reader l.writer ∧ l.trip.getD d .eq ≠ .gt := by
+    obtain ⟨e, t', s', r⟩ := h l hl
+    rcases lt_trichotomy e d with lt | rfl | lt
+    · exact (r.elim (fun r => r.ne (t e lt).2.symm) fun r => nomatch (s e lt).symm.trans r.2).elim
+    · exact r.imp_right fun r => ⟨(r.1 e e.lt_succ_self).2.symm, (r.1 e e.lt_succ_self).1, by rw [r.2]; decide⟩
+    · exact .inr ⟨(t' d lt).2.symm, (t' d lt).1, by rw [s' d lt]; decide⟩
+  refine ⟨?_, ?_⟩ <;> rintro _ _ ⟨t, l, hl, rfl, rfl, s⟩
+  exacts [(behind hl t s).elim le_of_lt (·.1.le), (behind hl t s.1).resolve_right fun r => s.2.elim r.2.2 (· r.2.1)]
 
 end NormalForm

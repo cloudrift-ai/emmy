@@ -1,0 +1,238 @@
+import NormalForm.Core.HashLoads
+import NormalForm.Core.Repeats
+
+/-!
+# Copies that move are one loop
+
+**Copies** are one computation written out several times, with one whole number in it that counts the copies. They are the trips of one loop:
+trip `t` is the body with `t` put in wherever the coordinate stands. That can be an index, which then moves by a fixed stride, the extent of
+a loop inside, a test on a coordinate, or a whole-number argument. The copies can be statements, operands of one collection, or a *chain*,
+where each reads the result of the one before. The roll reads the body as it is written. It lists no trip, and finds no loop in a table.
+-/
+
+namespace NormalForm.Core.Roll
+open Hash
+open NormalForm.Statement (term)
+
+attribute [-instance] List.LE' List.instLinearOrder
+
+variable {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) {ι α : Type}
+
+private theorem eval_congr {α : Type} {f g : α → V} {t : Expr α} (h : ∀ a ∈ leaves t, f a = g a) : A.eval f t = A.eval g t := by
+  induction t <;> simp_all [leaves, Model.eval, or_imp, forall_and]
+
+/-! ### Copies -/
+
+/-- The cell of a walk at trip `t`: it starts at `c`, and moves by one stride from trip to trip. What does not move has the stride 0. -/
+def walked (c : Cell) (stride : List ℤ) (t : ℤ) : Cell := ⟨c.buffer, List.zipWith (fun p d => p + t * d) c.place stride⟩
+
+/-- **Copies are the trips of one loop body.** `a t` is what the body of the loop stores with `t` put in, and `b t` is copy `t` as written.
+Each load is one of an argument. `put t` says which cell the copy has for it, and with these the two have to be one value (`one`). One key
+says so. `view t` is that cell as the table has it. The arguments are asked one thing (`moves`): each is at the cell that the loop has for
+it at trip `t`. For an argument that moves, `at_ t` is `walked · · t`. Where `t` stands in the arguments alone, every `a t` is the first
+copy. -/
+theorem copies {n : ℕ} {a b : ℕ → Term} {put view : ℕ → Cell → Cell} {at_ : ℕ → α → Cell} (arg : Cell → α)
+    (one : ∀ t < n, Equal (map (put t) (a t)) (b t)) (moves : ∀ t < n, ∀ c ∈ leaves (a t), view t (put t c) = at_ t (arg c)) :
+    ∀ t < n, Equal (map (view t) (b t)) (map (at_ t) (map arg (a t))) := by
+  intro t ht
+  have := equal_map (view t) (one t ht)
+  rw [map_map _ _ (fun c => at_ t (arg c)) _ (moves t ht)] at this
+  rw [map_map _ _ (fun c => at_ t (arg c)) _ fun _ _ => rfl]
+  exact this.symm
+
+/-- `for t in ts: for x in cells t: store t x = step t x`, where trip `t` loads the cells `at_ t`. Every part may depend on the trip. -/
+def loop (cells : ℕ → List ι) (store : ℕ → ι → Cell) (at_ : ℕ → α → Cell) (step : ℕ → ι → Expr α) (ts : List ℕ) : Linked :=
+  ts.flatMap fun t => (cells t).map fun x => (store t x, map (at_ t) (step t x))
+
+/-- **Copies as statements.** `T` has the stores `copy t x`, in any order and between any others. With the loop in their place the table is
+the same, whichever cells are read in order. Nothing is asked of how `cells` and `step` depend on the trip. A copy can load what an earlier
+one stores: that load is an argument like any other. -/
+theorem stores {T rest : Linked} {cells : ℕ → List ι} {store : ℕ → ι → Cell} {at_ : ℕ → α → Cell} {step : ℕ → ι → Expr α} {n : ℕ}
+    {copy : ℕ → ι → Term} (as_ : T.Perm (((List.range n).flatMap fun t => (cells t).map fun x => (store t x, copy t x)) ++ rest))
+    (once : (T.map Prod.fst).Nodup) (same : ∀ t < n, ∀ x ∈ cells t, Equal (copy t x) (map (at_ t) (step t x))) :
+    ∀ C, Hash.written C T = Hash.written C (loop cells store at_ step (List.range n) ++ rest) := by
+  refine (one_table once ((as_.map _).trans (.of_eq ?_))).2
+  simp only [loop, List.map_append, List.map_flatMap, List.map_map]
+  congr 1
+  refine List.flatMap_congr fun t ht => List.map_congr_left fun x hx => ?_
+  simp only [Function.comp, (spell_iff _ _).1 (same t (List.mem_range.1 ht) x hx)]
+
+/-! ### Copies in one collection -/
+
+/-- The operation of a collection, for two values. -/
+def two : Head → V → V → V | .product => A.times | .maximum => A.join | _ => (· + ·)
+/-- The operations whose operands are a collection. -/
+def Collects : Head → Prop | .sum .. | .product | .maximum => True | _ => False
+
+private theorem two_laws (h : Head) : Std.Associative (two A h) ∧ Std.Commutative (two A h) := by
+  cases h <;> exact ⟨⟨by first | exact A.times_assoc | exact A.join_assoc | exact add_assoc⟩,
+    ⟨by first | exact A.times_comm | exact A.join_comm | exact add_comm⟩⟩
+private theorem fold_cons {h : Head} (c : Collects h) (a : V) (l : List V) : fold A h (a :: l) = l.foldl (two A h) a := by
+  cases h with
+  | sum => simp only [fold, two]; exact List.sum_eq_foldl.trans (by simp)
+  | product => simp [fold, two, A.times_one]
+  | maximum => rfl
+  | _ => exact c.elim
+private theorem fold_perm {h : Head} (c : Collects h) {l m : List V} (p : l.Perm m) : fold A h l = fold A h m := by
+  have := two_laws A h
+  have comm := this.1; have assoc := this.2
+  induction p with
+  | nil => rfl
+  | cons a p => rw [fold_cons A c, fold_cons A c]; exact p.foldl_eq' (fun x _ y _ z => by rw [comm.assoc, assoc.comm x y, ← comm.assoc]) a
+  | swap a b l => rw [fold_cons A c, fold_cons A c, List.foldl_cons, List.foldl_cons, assoc.comm]
+  | trans _ _ h k => exact h.trans k
+
+/-- **Copies as operands.** `l` has the operands `copy t`, in any order and between any others. With the loop over them as one operand the
+collection has the same value. The operation is a sum, a product or a maximum. -/
+theorem operands {h : Head} (c : Collects h) {l rest : List V} {n : ℕ} (some_ : 0 < n) {copy : ℕ → Term} {at_ : ℕ → α → Cell} {step : ℕ → Expr α}
+    (as_ : l.Perm ((List.range n).map (fun t => A.hash (copy t)) ++ rest)) (same : ∀ t < n, Equal (copy t) (map (at_ t) (step t))) :
+    fold A h l = fold A h (fold A h ((List.range n).map fun t => A.hash (map (at_ t) (step t))) :: rest) := by
+  have trips : (List.range n).map (fun t => A.hash (copy t)) = (List.range n).map fun t => A.hash (map (at_ t) (step t)) :=
+    List.map_congr_left fun t ht => A.one_hash (same t (List.mem_range.1 ht))
+  rw [fold_perm A c as_, trips]
+  obtain ⟨n, rfl⟩ := Nat.exists_eq_succ_of_ne_zero some_.ne'
+  rw [List.range_succ_eq_map, List.map_cons, List.cons_append, fold_cons A c, fold_cons A c, fold_cons A c, List.foldl_append]
+
+/-! ### Copies in a chain -/
+
+/-- What a step loads: the state at `x`, as the step before left it, or a cell that walks. -/
+inductive Arg (ι : Type)
+  | state (x : ι)
+  | walk (first : Cell) (stride : List ℤ)
+/-- What step `t` loads, where the state after `t` steps is in the cells `S t`. -/
+def Arg.at (S : ℕ → ι → Cell) (t : ℕ) : Arg ι → Cell
+  | .state x => back (S t x)
+  | .walk c d => walked c d t
+
+/-- **The rolled chain:** `S[0, x] = seed x`, and `for t in ts: S[t + 1, x] = step t x`, which loads `S[t, ·]`. It is a loop as in `stores`.
+Cell 0 is the seed, and there is a cell for every step. The state after `t` steps has the cells of `cells t`. -/
+def rows (S : ℕ → ι → Cell) (cells : ℕ → List ι) (seed : ι → Term) (step : ℕ → ι → Expr (Arg ι)) (ts : List ℕ) : Linked :=
+  (cells 0).map (fun x => (S 0 x, seed x)) ++ loop (fun t => cells (t + 1)) (fun t => S (t + 1)) (Arg.at S) step ts
+
+/-- **A state that is not loaded yet.** Where each step loads the result of the one before, the chain is a case of `stores`. In a flat prefix
+sum no step does, and the loop has loads that the kernel had not. So here the values are asked: `σ` has those of the kernel as written,
+with that of each step in its cell of `S`. If the seed is the first, each is the step of the one before, and the `rest` is as it was, the
+rolled body has these values. -/
+theorem rolled {S : ℕ → ι → Cell} {cells : ℕ → List ι} {seed : ι → Term} {step : ℕ → ι → Expr (Arg ι)} {n : ℕ} {rest : Linked} {σ τ : Cell → V}
+    (start : ∀ x ∈ cells 0, σ (S 0 x) = (A.linked σ).hash (seed x))
+    (follows : ∀ t < n, ∀ x ∈ cells (t + 1), σ (S (t + 1) x) = (A.linked σ).hash (map (Arg.at S t) (step t x)))
+    (others : A.Solves rest σ) {rank : Cell → ℕ} (down : Model.Down (rows S cells seed step (List.range n) ++ rest) rank)
+    (hτ : A.Solves (rows S cells seed step (List.range n) ++ rest) τ) :
+    ∀ e ∈ rows S cells seed step (List.range n) ++ rest, τ e.1 = σ e.1 := by
+  refine A.one_value (fun e he => ⟨e.2, he, .refl _⟩) down hτ fun e he => ?_
+  simp only [rows, loop, List.mem_append, List.mem_map, List.mem_flatMap, List.mem_range] at he
+  rcases he with (⟨x, hx, rfl⟩ | ⟨t, ht, x, hx, rfl⟩) | he
+  exacts [start x hx, follows t ht x hx, others e he]
+
+/-! ### Prefix sums -/
+
+/-- **A collection that grows is a state.** `C'` has the operands of `C`, each under `φ`, and those of `D`. Then its value is the step
+`s ↦ φ s + D` of that of `C`. The operation is a sum, a product or a maximum. `φ` goes through it: nothing at all, or in a sum a multiple.
+What a collection starts from is one of its operands. -/
+theorem collected {h : Head} (c : Collects h) {φ : V → V} (through : ∀ x y, φ (two A h x y) = two A h (φ x) (φ y)) {C D C' : List V}
+    (some_ : C ≠ [] ∧ D ≠ []) (more : C'.Perm (C.map φ ++ D)) : fold A h C' = two A h (φ (fold A h C)) (fold A h D) := by
+  obtain ⟨⟨a, C, rfl⟩, b, D, rfl⟩ := And.intro (List.exists_cons_of_ne_nil some_.1) (List.exists_cons_of_ne_nil some_.2)
+  have assoc := (two_laws A h).1
+  rw [fold_perm A c more, List.map_cons, List.cons_append, fold_cons A c, fold_cons A c, fold_cons A c, List.foldl_append, List.foldl_cons,
+    List.foldl_assoc]
+  congr 2
+  clear more some_
+  induction C generalizing a with
+  | nil => rfl
+  | cons x C ih => rw [List.map_cons, List.foldl_cons, List.foldl_cons, ← through, ih]
+
+/-- Two texts put together by the operation. -/
+def text : Head → Expr (Arg ι) → Expr (Arg ι) → Expr (Arg ι) | .product => .mul | .maximum => .max | _ => .add
+
+/-- **Prefix sums:** `c[0] = seed`, and `c[t + 1] = c[t] + x[t]`. At every size cell `t` is the whole collection: the seed with the first
+`t` operands. The same for a product and a maximum. -/
+theorem running {h : Head} (c : Collects h) {S : ℕ → Unit → Cell} {seed : Term} {x : Cell} {stride : List ℤ} {n : ℕ} {τ : Cell → V}
+    (hτ : A.Solves (rows S (fun _ => [()]) (fun _ => seed) (fun _ _ => text h (.leaf (.state ())) (.leaf (.walk x stride))) (List.range n)) τ) :
+    ∀ t ≤ n, τ (S t ()) = fold A h ((A.linked τ).hash seed :: (List.range t).map fun i : ℕ => (A.linked τ).load (walked x stride i)) := by
+  intro t
+  induction t with
+  | zero => exact fun _ => (hτ (S 0 (), seed) (by simp [rows])).trans (by rw [fold_cons A c]; rfl)
+  | succ t ih =>
+    intro ht
+    have held : (A.linked τ).load (back (S t ())) = τ (S t ()) := by
+      have (b : ℕ) : (2 * b + 1) / 2 = b := by omega
+      simp [Model.linked, back, this]
+    refine (hτ (S (t + 1) (), _) (List.mem_append_right _ (List.mem_flatMap.2 ⟨t, List.mem_range.2 ht, List.mem_map_of_mem (by simp)⟩))).trans ?_
+    rw [collected A c (φ := id) (C := (A.linked τ).hash seed :: (List.range t).map fun i : ℕ => (A.linked τ).load (walked x stride i))
+      (D := [(A.linked τ).load (walked x stride t)]) (fun _ _ => rfl) (by simp) (by simp [List.range_succ]), id,
+      ← ih (Nat.le_of_succ_le ht), fold_cons A c, ← held]
+    cases h <;> rfl
+
+/-! ### One step at a time, or several -/
+
+/-- What an argument holds at step `t`. -/
+def hold (load : Cell → V) (s : ι → V) (t : ℕ) : Arg ι → V
+  | .state x => s x
+  | .walk c d => load (walked c d t)
+/-- **A loop that carries a value.** It is what a recurrence of the frontend says, and what the rolled body stores. -/
+def run (load : Cell → V) (step : ℕ → ι → Expr (Arg ι)) (first : ι → V) : ℕ → ι → V
+  | 0 => first
+  | t + 1 => fun x => A.eval (hold load (run load step first t) t) (step t x)
+
+/-- `j` steps written into one another, as the text of step `t` of a loop that takes `k` at a time. -/
+def several (k : ℕ) (step : ℕ → ι → Expr (Arg ι)) (t : ℕ) : ℕ → ι → Expr (Arg ι)
+  | 0, x => .leaf (.state x)
+  | j + 1, x => fill (fun | .state y => several k step t j y | .walk c d => .leaf (.walk (walked c d j) (d.map (k * ·)))) (step (k * t + j) x)
+
+/-- **One chain.** Whatever follows step by step is what the loop carries. And `k` steps at a time give every `k`-th value of the
+chain of single steps, with `k` times the strides. So both are written from one table. -/
+theorem together (load : Cell → V) (step : ℕ → ι → Expr (Arg ι)) :
+    (∀ (s : ℕ → ι → V) (n : ℕ), (∀ t < n, ∀ x, s (t + 1) x = A.eval (hold load (s t) t) (step t x)) →
+      ∀ t ≤ n, s t = run A load step (s 0) t) ∧
+    ∀ (first : ι → V) (k t : ℕ), run A load (fun t => several k step t k) first t = run A load step first (k * t) := by
+  constructor
+  · intro s n h t
+    induction t with
+    | zero => exact fun _ => rfl
+    | succ t ih => exact fun ht => funext fun x => by rw [h t ht, ih (Nat.le_of_succ_le ht)]; rfl
+  intro first k t
+  induction t with
+  | zero => rfl
+  | succ t ih =>
+    have inner : ∀ j x, A.eval (hold load (run A load step first (k * t)) t) (several k step t j x) = run A load step first (k * t + j) x := by
+      intro j
+      induction j with
+      | zero => exact fun _ => rfl
+      | succ j ih =>
+        intro x
+        rw [several, A.eval_fill, ← add_assoc, run]
+        refine eval_congr A fun a _ => ?_
+        cases a with
+        | state y => exact ih y
+        | walk c d =>
+          simp only [Model.eval, hold, walked]
+          congr 2
+          refine List.ext_getElem (by simp) fun i _ _ => ?_
+          simp only [List.getElem_zipWith, List.getElem_map]
+          push_cast; ring
+    funext x
+    rw [run, ih]; exact inner k x
+
+/-! ### A few steps -/
+
+variable {W : Type} [AddCommMonoid W]
+
+/-- **The fingerprint of a few steps.** Every load of a stored cell has the value `stand` of that cell. The seed is run, and then the first
+`few` steps and the last. The number of steps goes in with `mark`. -/
+def short (few : ℕ) (mark : ℕ → V → V) (place : Cell → V → W) (stand : Cell → V) (S : ℕ → ι → Cell) (cells : ℕ → List ι) (seed : ι → Term)
+    (step : ℕ → ι → Expr (Arg ι)) (n : ℕ) : W :=
+  ((rows S cells seed step (keep few true n)).map fun e => place e.1 (mark n ((A.linked stand).hash e.2))).sum
+
+/-- **What "in one form" has to mean.** The state has the same cells and as many steps. By the laws the seed is the same, and so is each step
+that is kept, *with the load of the state as a load like any other*. Then two spellings have one short fingerprint, whatever stands in. -/
+theorem few_steps (few : ℕ) (mark : ℕ → V → V) (place : Cell → V → W) (stand : Cell → V) {S : ℕ → ι → Cell} {cells : ℕ → List ι}
+    {seed seed' : ι → Term} {step step' : ℕ → ι → Expr (Arg ι)} {n : ℕ} (start : ∀ x ∈ cells 0, Equal (seed x) (seed' x))
+    (same : ∀ t ∈ keep few true n, ∀ x ∈ cells (t + 1), Equal (map (Arg.at S t) (step t x)) (map (Arg.at S t) (step' t x))) :
+    short A few mark place stand S cells seed step n = short A few mark place stand S cells seed' step' n := by
+  simp only [short, rows, loop, List.map_append, List.map_flatMap, List.map_map]
+  congr 2
+  · exact List.map_congr_left fun x hx => by simp only [Function.comp, (A.linked stand).one_hash (start x hx)]
+  · refine List.flatMap_congr fun t ht => List.map_congr_left fun x hx => ?_
+    simp only [Function.comp, (A.linked stand).one_hash (same t ht x hx)]
+
+end NormalForm.Core.Roll
