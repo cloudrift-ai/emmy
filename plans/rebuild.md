@@ -1547,6 +1547,23 @@ loop each. The guess is that a shared loop is cut into digits for both. Whether 
 what each fold reads by itself. With the key's worker, ahead of the other lost matches; the comparison of the 67
 by values goes on all the same.
 
+**The two questions on the lift's reading, answered** (its worker, on the merged tip; nothing on a card).
+
+- **No wrong kernel found; the reading stays in the lift.** 65 of 893 bodies change key now. All 65 store the same
+  values as the stored body, on real numbers in the written order, NaN and infinity exact; the run over every cell
+  agrees on the 57 it could tell. Limits: five ran only with every loop at two trips or fewer (`rtx5090:66`,
+  `1632`, `1637`, `v100:1464`, `1466`), and with one fold changed on purpose the runner saw it in 56 of 65.
+- By cause: 26 a store's loop cut into digits because its new neighbour reads the trip by `/ 128`; 23 a sum's loop
+  cut the same way; 16 choices and tests of a trip, with no known cause for `rtx5090:1637`. The first two are one
+  rule for the key: how a loop is read in digits follows from what each store and each fold reads by itself.
+- **A pick with nothing measured removes the added work of stored kernel 1261:** 1.76e9 fold rounds before the
+  sharing, 1.52e11 maximal, 1.17e9 picked.
+- **It does not for a pair of RMS norms**, (24,512,256) and (4,512,256): 3.67e6 before, 9.40e8 picked. The old join
+  ends at the same kernels, so the sharing is not the cause: a lone norm has rows times columns as its grid, each
+  column computes the sum again, and the placement prior prices that at 0.0015 against 1.54 for the cut. **For the
+  owner: a finding about the prior.** The priors are to be refit after the restamp in any case; whether a refit
+  mends this is not known.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
