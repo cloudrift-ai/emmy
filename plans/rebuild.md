@@ -1101,8 +1101,8 @@ simple answer; a structural count over the 1,642, a loop sampled where it has a 
 So nested sampling is the rule: refusing it leaves 97 kernels read. Refusing only the 519 with different steps
 costs 146 of the 1,072 read today, and every key left would then rest on loads that move by one step.
 
-**Counted to the wording of the statement the proofs now have for a sampled loop inside a sampled loop** (argued
-at its last step until its pull request is on `main`): on every sampled loop, every load of a buffer inside it
+**Counted to the wording of the statement the proofs now have for a sampled loop inside a sampled loop** (proved in
+Lean since #1848): on every sampled loop, every load of a buffer inside it
 moves by one step, each loop taken alone; an index is a sum of the loops and no product; nothing else reads the
 loop. Over the 1,642 stored kernels, each with what the key over its kept cells does today:
 
@@ -1138,11 +1138,20 @@ the run fits its limit and else over the kept cells, of the 1,642 stored kernels
 | Kind of key | Kernels | What it rests on |
 | --- | ---: | --- |
 | Over every cell | 173 | The run itself |
-| Kept cells, on the statement for nested sampling by one step | 571 | Argued at its last step until it is on `main` |
+| Kept cells, on the statement for nested sampling by one step | 571 | Proved in Lean (#1848), up to the key and a collision |
 | Kept cells that only propose | 206 | The count of loads, proved for one loop and one operation, argued inside another |
 | No key | 692 | 685 refused, 7 with no answer |
 
-The last two kinds name no kernel until the walk exists. (Over the kept cells asked for alone, the same split is
+The statement: for sampled loops inside each other, to any depth, where every load of a buffer moves by the same
+step for each trip of each loop, standing still being a step of nought, two trips at each end of each stretch with
+their places tell two kernels apart. It is a theorem about a small loop language: that this crate finds the
+stretches, the steps and the key rightly is held by the replay, not by a proof, and a minimum or a product over a
+loop, types and infinities are outside it. For loads by different steps the proofs showed that no fixed number
+of kept trips is safe for every nested loop, not that every such kernel is keyed wrongly; the proof for
+innermost loops of sums of products was dropped, since one stored kernel is of that case.
+
+The last kind names no kernel until the walk exists, and the middle one rests on the replay for the step from
+the theorem to this code. (Over the kept cells asked for alone, the same split is
 722 and 211 of 933 keys, since 156 kernels short enough for every cell have a kept-cells key too.)
 
 **Whether one more proof would pay** (asked by the proofs: an innermost sampled loop with one product for each
