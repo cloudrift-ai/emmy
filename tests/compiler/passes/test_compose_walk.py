@@ -212,6 +212,21 @@ def test_the_composition_is_one_kernel_a_level_and_none_carries_a_state(rows: in
     np.testing.assert_allclose(_run(graph, arrays), _row_loop(arrays["a"]), rtol=1e-4, atol=1e-5)
 
 
+def test_a_stored_piece_of_a_composed_walk_is_the_piece() -> None:
+    """A row stores a piece as Loop IR and the lift takes it back to the same kernel: every load of a piece says its
+    type, one of a buffer the composition added too."""
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.golden.restamp import definition  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    with pinned_knobs({"PLACE": "fuse", **state_pins(_walk_graph(3, 8), {"REDUCE": "g7k3"})}):
+        cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(_walk_graph(3, 8))
+    pieces = [node.op.with_io(cut, node) for node in _kernels(cut)]
+    assert len(pieces) == 4
+    for piece in pieces:
+        assert definition(piece).exact_identity == piece.identity_key(with_io=True), piece.name
+
+
 def test_a_matrix_and_what_its_rows_start_from_are_two_buffers_where_they_are_two_values() -> None:
     """A row that starts from its own coefficients gives a part's matrix and its start the same numbers, so one
     buffer holds both. A row that starts from another buffer does not: the first kernel stores both, and each level

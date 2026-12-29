@@ -713,6 +713,11 @@ const RESERVED: [&str; 29] = [
     "swizzle", "words", "unroll", "unrolled", "sub", "call",
 ];
 
+/// Whether the text reader gives `name` a meaning, so that unquoted it is no name.
+pub(crate) fn is_reserved(name: &str) -> bool {
+    RESERVED.contains(&name)
+}
+
 pub const PLACEHOLDER_PREFIX: &str = "out_coord_";
 
 impl Expression {
@@ -1709,7 +1714,7 @@ fn is_identifier(name: &str) -> bool {
 /// `name` as the reader reads a name back: bare when it is an identifier with no other meaning, else between
 /// backticks (a `$0` port, a name that is also a built-in or a keyword).
 pub fn spell_name(name: &str) -> Result<String> {
-    if is_identifier(name) && !is_builtin(name) && !RESERVED.contains(&name) {
+    if is_identifier(name) && !is_builtin(name) && !is_reserved(name) {
         return Ok(name.to_string());
     }
     if name.contains('`') || name.contains('\n') {

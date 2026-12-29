@@ -245,6 +245,19 @@ def test_the_parts_maps_compose_pairwise_and_match_the_sequential_walk(pin: str)
     np.testing.assert_allclose(arrays["out"], _reference(arrays), rtol=1e-4, atol=1e-5)
 
 
+@pytest.mark.parametrize("pin", ["g2k", "g4k1", "g8k3"])
+def test_a_stored_piece_of_a_split_walk_is_the_piece(pin: str) -> None:
+    """A row stores a piece as Loop IR and the lift takes it back: to the same kernel, so what is measured on the piece
+    is found again. Every load of a piece says its type, one of a buffer the split added too."""
+    from emmy.compiler.pipeline.search.golden.restamp import definition  # noqa: PLC0415
+
+    graph = _cut(_graph(steps=STEPS), {**_scan(_graph(steps=STEPS), pin), "PLACE": "fuse"})
+    pieces = [node.op.with_io(graph, node) for node in graph.nodes.values() if isinstance(node.op, TileOp)]
+    assert len(pieces) > 1
+    for piece in pieces:
+        assert definition(piece).exact_identity == piece.identity_key(with_io=True), piece.name
+
+
 def test_a_pairwise_pin_names_a_carried_state_and_a_depth_its_parts_have() -> None:
     """A reduction's parts combine through its own ⊕, so the digit means nothing there; and four
     parts are one map after two compositions."""

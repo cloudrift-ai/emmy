@@ -48,6 +48,7 @@ from emmy.compiler.ir.address import clamp_to, gmem_axis_step
 from emmy.compiler.ir.axis import Axis, Window
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import BinaryExpression, Literal, SimplifyCtx, Var, affine_form, apply
+from emmy.compiler.ir.loop.assembly import typed
 from emmy.compiler.ir.pure import Lambda
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule import Reduce, Work
@@ -573,9 +574,10 @@ def realize_walk_split(match: Match, root: Node) -> Graph:
     shapes |= {name: shapes[stored] for _, stores in made for name in stores}
     frag = input_fragment(root, match.graph.buffer)
     fresh: list[str] = []  # the buffers the kernels before this one stored
+    types = {name: F32 for _, stores in made[:-1] for name in stores}  # as in :func:`realize_carry_split`
 
     def piece(body: Body) -> tuple[TileOp, list[str]]:
-        lifted = lift_nest(body, shapes)
+        lifted = lift_nest(typed(body, types), shapes)
         reads = {load.input for load in body.loads}
         inputs = _piece_inputs(root, body, *(name for name in fresh if name in reads))
         return replace(lifted, knobs=consume_kernel_row(lifted.knobs)), inputs
@@ -817,8 +819,11 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
         **{name: (Dim(count), *extents) for name, count in zip(starts, counts, strict=True)},
     }
 
+    # Every buffer the split adds holds f32, and a piece's loads say so, as the lift of its stored definition will.
+    types = dict.fromkeys((probe_seed, probe_states, *maps, *offsets, *starts), F32)
+
     def piece(body: Body) -> TileOp:
-        lifted = lift_nest(body, shapes)
+        lifted = lift_nest(typed(body, types), shapes)
         return replace(lifted, knobs=consume_kernel_row(lifted.knobs))
 
     def add(name: str, body: Body, inputs: list[str], *, carried: bool = False) -> None:
