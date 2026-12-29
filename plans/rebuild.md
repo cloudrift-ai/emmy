@@ -1279,6 +1279,36 @@ bodies differ only in the order of statements or in which sums share a loop.
   walks had to visit a shared term once, and the lift took 24 s against 6.7 s. A rule in the free axes read a
   loop where it meant a fold.
 
+**The count for the lookup: which fresh kernels get measured rows that apply** (the script and its tally are in
+the scratch folder, `usable/`; run on the VM on the tip with the grid mend; 470 fresh kernels of 418 program
+groups, 21 groups did not finish in 15 minutes).
+
+| Stage | Kernels | Stored kernel has schedule rows | all their sites offered by the fresh kernel | Stored kernel has cut or split rows | arms offered by the fresh kernel |
+| --- | --- | --- | --- | --- | --- |
+| Its own row | 125 | 106 (126 rows) | 106 | 18 (22 arms, all `REDUCE`) | 22 |
+| Taken by the key | 43 | 28 (28 rows) | 28 | 13 (13 arms) | **0** |
+| A stored kernel of its key in another order | 133 | 18 (19 rows) | 18, as spelled | 92 (99 arms) | **0** |
+| No stored kernel of its key | 167 | | | | |
+| No key | 2 | | | | |
+
+- **A row applies today for 145 of 470** (117 with the perf rows held to this compile's sizes, regime and
+  catalog). Taking the kernels in another order with their rows as spelled adds 18. **Lowering the stored body adds
+  none**: every question has the same answer on the stored body lowered today as on the fresh kernel.
+- **Every schedule row met names sites the fresh kernel offers.** The loss is the cuts: 112 stored arms on 105
+  kernels found by their key, **none offered by name, on the fresh kernel or on the stored body**. A cut's name is
+  what the cut's reading gives its subroutine, and that reading was rebuilt here. For 6 of them a compile still
+  prices a cut on offer from its pieces' own rows.
+- How the two bodies of one key differ (counts of statements and loops only; it sees no coordinate): of 176
+  pairs, 66 in the order of statements alone, 12 in which folds or stores share a loop, 98 otherwise; of the 98, 71
+  hold the same kinds of statement in other numbers (the first difference a count of multiplications in 78:
+  repeated work). The stored body has more loops of several folds in 34 pairs, the fresh one in none.
+
+**Decided here (the owner: "Pick some decision"): lowering from the stored body is not built.** It buys nothing
+measurable today. What pays is the cuts' names: either the restamp respells an arm by its pieces (it matches
+pieces by what they read and write today), or a routing row is found by the pieces' keys and not by the arm's
+name. The 18 kernels in another order with schedule rows wait for the symbolic key, whose order of buffers would
+make their roles one.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
