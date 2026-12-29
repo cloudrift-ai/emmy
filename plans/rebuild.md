@@ -928,6 +928,10 @@ The stored kernels of the RTX 5090 golden on that tip: 1,635 of 1,642 with a key
 infinities), 1,632 groups, the same two joins, no key moved; 81 s in all at 24 at once (62 s before), median
 1.7 ms, the worst 11.4 s.
 
+**Fresh kernels with a key, on that tip:** of the 479 kernels a fresh lowering of 423 programs of the golden
+gives, **477 have a key** (392 before the lift's mend and the loop of one trip). The two left load a cell they
+store, a right refusal.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
