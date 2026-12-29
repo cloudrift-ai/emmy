@@ -109,6 +109,71 @@ faults is worth the fingerprint's refusals. A lambda the fingerprint refuses is 
 bodies are equal as they stand. So the count of step 3 has three columns: joined by the canonical form, by the
 key with the walk, and by equal text.
 
+## Where this stands, and what is built to (2026-12-29)
+
+Read this section first. It replaces the later sections wherever they differ: the lowering of a lambda to a body,
+the entry point with fixed names, the parameters matched by a search, and the fingerprint in front.
+
+**The three things the plan waited for have come.**
+
+- The fix of the wrong comparison is on `main` (#1853, merged). It is not merged into the prototype yet, and one
+  kernel stays wrong there after the merge (see "A key that numbers coordinates away").
+- The walk is mended on the prototype (`486431e0c`, four ways it called two kernels one).
+- The Lean session worked out the algorithm the owner asked for: `walk/parameters.md` in the proofs session's
+  notes, with a comparison of about 100 lines of Python beside it (`parameters/same.py`). Its Lean and its file
+  of pairs, `proofs/walk_terms.json`, are in pull requests #1854 and #1862, open when this was written.
+
+**The algorithm: nothing is searched. A parameter is a link to its operand, and no name.** Parameter `p` of one
+lambda meets parameter `q` of the other exactly where their operands are the same value. So where the comparison
+comes to a parameter it goes on into the operand, and every name that is left (a coordinate, a buffer, a size) is
+matched to itself. It is one function on the terms themselves, `same(u, v, B)`, with `B` the pairs of bound axes
+from the inside out. No lambda is lowered to a body, and the walk of kernels (`fingerprint/walk.rs`) is not what
+runs.
+
+- A coordinate: the innermost pair of `B` that holds either name decides; with none, the two names are equal.
+- A load: the same buffer, type and component, the indices compared in order. A literal: equal.
+- An operation: the same operation and stated type; operands in order, or for `+`, `*`, a maximum and `==` each
+  operand of the left given the first free partner on the right that is the same, with no going back.
+- A fold: the same extent, window, operation, start, recipe and channels; then the results of the two lifts at
+  their places, with the pair of the two axes put in front of `B`.
+- It ends, since terms have no cycles, and costs at most `k * k` comparisons at a node of `k` operands.
+
+**Against the search I wrote into this plan:** that rule is sound too, and the Lean session would not build it.
+It costs up to `k!` matchings where `k` parameters tie, and it loses `a * exp(b)` over `(X, X)` against
+`a * exp(a)` over `(X)`, since a one-for-one matching forbids one name meeting two. The search stays in one
+place: the pattern of a recipe, whose extra parameters have no operand and are holes.
+
+**What is proved and what is shown** (its marks). Proved: the comparison with fixed names is right and complete
+(`walk_fixed`, `fixed_right`), and putting in graphs that are alike keeps two graphs alike (`parts_right`). Shown,
+on the 265 cases of the realization corpus with one change made to each term: 3,969 pairs, no wrong yes. The
+examples of this plan and the kernels of the fix come out right. Argued and not proved: that no going back is
+needed, and the cost.
+
+**What stays lost.** A sum or a product of three in another order: the reader joins an inner sum into the outer
+one only where it has the outer one's type, and with that all 16 such pairs of the corpus are found. `p + 2p`
+against `3p` belongs to the normal form of expressions and not here.
+
+**The key in front is the one point left for the owner.** He said "lambdas are told by a fingerprint too". The
+Lean session says a key is needed only if the two maps are measured to be slow without it, and gives its shape:
+the free coordinates by name in one order, and the fingerprint of the value with its operands put in, never
+seeded by them. As a key it only proposes and the comparison decides. I had kept a key in front as a guard
+against the faults of the built walk. That reason is gone: this comparison is not the built walk, and its
+faults were in how a kernel's stores and sizes are read, which a term has not.
+
+**The order to build in.**
+
+| # | Step | Held by | Needs |
+| --- | --- | --- | --- |
+| 1 | Merge `main` into the prototype, with the fix | the fix's ten tests; its test of matrix-product scores over two rows goes red there | nothing |
+| 2 | `same(u, v, B)` in `emmy-pure`, as the note states it, with the reader's joining of sums and products of one type. First use: `alike` in `fuse`, which mends the kernel of step 1 | `proofs/walk_terms.json` replayed (34 pairs); the fix's tests | #1862 on `main` for the file |
+| 3 | The count: every comparison asked both ways, the canonical form and `same`, over the corpus and one run of the suite | itself; the result goes to the owner as pairs and as fusions that change | 2 |
+| 4 | The switch: the comparisons in `fuse`, the two maps (`tree.rs`, `_fromloop.py`), a recipe's pattern by the search with holes | the count's fusions; the tests of twisted rewrites and the total lift | 3, the owner |
+| 5 | Remove `Lambda::canonical`, `alpha_eq`, `Fold::canonical`; construction takes the stable order of the dependencies | the hash-seed test; statements of lowered tiles change order, for the one restamp | 4, the owner |
+| 6 | Prune: `numbering/`, `normalize/definitions.rs`, the ordering half of `canonical.rs`, the runs in `order.rs` | it compiles; the crate tests | 5 |
+
+Steps 1 to 3 change no fusion and need no ruling. The table of steps further down has the files and the line
+counts; its steps 1 and 7 (the bits of a literal in a body's hash, the small order for operands) are unchanged.
+
 ## Step 0 is a draft pull request (2026-12-28)
 
 The owner: "Sure, start an opus subsession for the fix". The session's pull request is #1853 against `main`,
