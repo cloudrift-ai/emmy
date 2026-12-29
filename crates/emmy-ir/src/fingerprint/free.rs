@@ -8,6 +8,7 @@
 //!   ([`Run::level`]). A fold says which number its loop took, but where its term reads no trip of it.
 //! - **Stores.** A loop around a store takes the number of the coordinate it moves, and the cells are told by a box
 //!   beside the value ([`Item`]).
+//! - **One trip.** A loop of one trip is its body at that trip.
 //! - **Refused.** A load of a buffer the kernel stores, and two stores that may meet in one cell.
 
 use std::cell::RefCell;
@@ -16,8 +17,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::{
-    Collection, Env, Run, Scope, Slot, Ty, Typed, Types, folds_over, object, on_a_loaded_value,
-    outside,
+    Collection, Env, Run, Scope, Slot, Ty, Typed, Types, ended, folds_over, object,
+    on_a_loaded_value, outside,
 };
 use crate::body::{Body, Seed, Subroutine, exposed_defines, free_names};
 use crate::dtype::{DType, promote};
@@ -506,8 +507,8 @@ fn loops_in(body: &Body) -> Vec<Arc<Statement>> {
     all
 }
 
-/// Whether `l` is known to take every trip by itself.
-fn short(l: &Loop) -> bool {
+/// The trips of `l`, from the first up to the one behind the last, where they are written as numbers.
+fn trips(l: &Loop) -> Option<(i64, i64)> {
     let number = |e: &Expression| match &**e {
         Expr::Literal(lit) => match lit.value {
             Num::Int(value) => Some(value),
@@ -515,13 +516,22 @@ fn short(l: &Loop) -> bool {
         },
         _ => None,
     };
-    let trips = match &l.range {
-        Some((first, last)) => number(last)
-            .zip(number(first))
-            .map(|(last, first)| last - first),
-        None => l.axis.extent.as_static(),
-    };
-    trips.is_some_and(|trips| trips <= WHOLE)
+    match &l.range {
+        Some((first, last)) => number(first).zip(number(last)),
+        None => l.axis.extent.as_static().map(|last| (0, last)),
+    }
+}
+
+/// Whether `l` is known to take every trip by itself.
+fn short(l: &Loop) -> bool {
+    trips(l).is_some_and(|(first, last)| last - first <= WHOLE)
+}
+
+/// The trip of `l` where it has one alone. Such a loop is its body at that trip, whatever it stores and folds.
+fn one_trip(l: &Loop) -> Option<i64> {
+    trips(l)
+        .filter(|(first, last)| last - first == 1)
+        .map(|(first, _)| first)
 }
 
 /// The names `stmt` reads: by itself, where it holds a body.
@@ -1242,11 +1252,12 @@ impl Run<'_> {
             let ty = Ty::Of(DType::I32);
             env.insert(
                 param,
-                Slot::Value(Typed {
+                Typed {
                     ty,
                     held: Some(DType::I32),
                     ..*at
-                }),
+                }
+                .bound(),
             );
         }
         self.body(&sub.body, &mut env, &types, walk)?;
@@ -1279,7 +1290,7 @@ impl Run<'_> {
             let extent = self.eval(&axis.extent.expression, &env.clone(), None)?;
             let most = self.span(&extent).map_or(UNKNOWN.1, |span| span.bounds().1);
             let param = self.on_span(of, Span::atom(of, 0, moved(most, -1)), Ty::Of(DType::I32));
-            env.insert(axis.name, Slot::Value(param));
+            env.insert(axis.name, param.bound());
             cell.push(param);
         }
         let start = self.free_seed(seed, &cell[1..])?;
@@ -1287,6 +1298,9 @@ impl Run<'_> {
         self.body(&sub.body, &mut env, types, Some(sub))?;
         self.free().open.pop();
         let step = self.read(&env, &sub.result)?;
+        // The step before is a number wherever it is read, and so is what a step gives.
+        let infinite = step.value.may_be_infinite() || start.value.may_be_infinite();
+        ended((!infinite).then_some(()))?;
         let out = (self.model).applied(Code::of("a recurrence"), &[step.value, start.value]);
         self.free().recurrences.insert(object(sub), out);
         Ok(out)
@@ -1313,8 +1327,10 @@ impl Run<'_> {
         let mut most = 0;
         for stmt in body.iter_stmts() {
             match &*stmt {
-                // A loop that is run whole takes no number. One that stores is not always run so.
-                Statement::Loop(l) if !short(l) || !l.body.writes().is_empty() => {
+                // A loop that is run whole takes no number. One that stores is not always run so, but for one trip.
+                Statement::Loop(l)
+                    if !short(l) || (one_trip(l).is_none() && !l.body.writes().is_empty()) =>
+                {
                     let ends = l.range.iter().flat_map(|(first, last)| [first, last]);
                     let ends = ends.chain([&l.axis.extent.expression]);
                     let ends: Vec<Name> = ends.flat_map(|end| end.free_vars()).collect();
@@ -1377,6 +1393,9 @@ impl Run<'_> {
                 false => Ok(()),
             };
         }
+        if let Some(trip) = one_trip(l) {
+            return self.each_trip(l, (trip, trip + 1), env, types, walk);
+        }
         let only = self.free().only;
         for write in (facts.writes.iter()).filter(|write| only.is_none_or(|only| only == **write)) {
             self.free().only = Some(*write);
@@ -1411,7 +1430,7 @@ impl Run<'_> {
             };
             beside.insert(accum.name, slot);
         }
-        beside.insert(l.axis.name, Slot::Value(trip));
+        beside.insert(l.axis.name, trip.bound());
         let around = std::mem::take(&mut self.free().out);
         let ran = self.body(&l.body, &mut beside, types, walk);
         let stored = std::mem::replace(&mut self.free().out, around);
@@ -1496,7 +1515,12 @@ impl Run<'_> {
         };
         match slot {
             Slot::Value(typed) => {
-                out.extend([0, of(&typed.ty), typed.drawn.into()]);
+                out.extend([
+                    0,
+                    of(&typed.ty),
+                    typed.drawn.into(),
+                    typed.coordinate.into(),
+                ]);
                 out.push(typed.held.map_or(-1, |held| held as i64));
                 value(&typed.value, out);
                 out.push(typed.collected.map_or(0, |(kind, _)| 1 + kind as i64));
@@ -1563,7 +1587,7 @@ impl Run<'_> {
         for at in first..last {
             scope.closed(env);
             let trip = Typed::of(Value::whole(at), Ty::Of(DType::I32));
-            env.insert(l.axis.name, Slot::Value(trip));
+            env.insert(l.axis.name, trip.bound());
             self.body(&l.body, env, types, walk)?;
         }
         scope.closed(env);
@@ -1590,6 +1614,8 @@ impl Run<'_> {
             of.push(self.read(env, &accum.name)?.value);
             of.push(self.value_of(step).value);
         }
+        // What the trips ahead left is a number wherever a trip reads it.
+        ended((!of.iter().any(Value::may_be_infinite)).then_some(()))?;
         for (at, accum) in folds.iter().enumerate() {
             of.push(Value::whole(at as i64));
             let value = self.model.applied(Code::of("carried"), &of);
@@ -1648,13 +1674,27 @@ impl Run<'_> {
                     };
                     let term = self.value_of(term);
                     let part = term.part(term.ty, kind);
+                    let ends = part.infinities();
+                    // Two trips may give the two infinities.
+                    ended((kind != Collection::Sum || ends != (true, true)).then_some(()))?;
                     let value = match kind {
+                        // As the card adds them: an infinity in one trip is the sum of all.
+                        Collection::Sum
+                            if part.may_be_infinite() && part.is_literal() && least >= 1 =>
+                        {
+                            part
+                        }
                         Collection::Sum if *still && least >= 0 => self.model.times(count, &part),
                         Collection::Sum => part.summed((count, level), least >= 0),
                         Collection::Product => {
+                            ended((!part.may_be_infinite()).then_some(()))?;
                             let of = [part, *count, Value::whole(level)];
                             self.model.applied(Code::of("over trips"), &of)
                         }
+                    };
+                    let value = match part.may_be_infinite() {
+                        true => value.ending(ends),
+                        false => value,
                     };
                     match term.ty {
                         Ty::Of(dtype) if self.rounds(dtype) => {
@@ -1826,7 +1866,15 @@ impl Run<'_> {
                     index = Some(held.index.clone());
                 }
             }
-            let index = index.expect("the store");
+            // A loop of one trip moves no coordinate. Where another loop has its name, the index may read that one.
+            let named = |name: Name| path.iter().filter(|l| l.axis.name == name).count();
+            let units: HashMap<Name, Expression> = (path.iter())
+                .filter(|l| named(l.axis.name) == 1)
+                .filter_map(|l| Some((l.axis.name, Expression::int(one_trip(l)?))))
+                .collect();
+            let index: Vec<Expression> = (index.expect("the store").iter())
+                .map(|at| at.substitute(&units))
+                .collect();
             let found = self.give(l, &path, &index, env)?;
             digits = found.len() > 1;
             own = found.iter().find(|held| held.loop_ == address(l)).copied();
@@ -1882,6 +1930,7 @@ impl Run<'_> {
                 of.push(self.read(env, &accum.name)?.value);
                 of.push(self.value_of(step).value);
             }
+            ended((!of.iter().any(Value::may_be_infinite)).then_some(()))?;
             let before = (unsaid.iter().enumerate()).map(|(at, state)| {
                 of.push(Value::whole(at as i64));
                 let value = self.model.applied(Code::of("carried so far"), &of);
@@ -2063,6 +2112,23 @@ mod tests {
             ))
         };
         assert_ne!(of("a, b"), of("b, a"));
+    }
+
+    /// A sum that is updated within a loop it does not name takes its term at every trip of that loop, and is told with
+    /// what the loops around it read.
+    #[test]
+    fn a_sum_updated_within_a_loop_it_does_not_name_reads_its_term() {
+        for (n, m, p) in [(8, 4, 2), (12, 10, 9), (12, 4, 9), (12, 10, 2), (8, 10, 9)] {
+            let of = |at: &str| {
+                free(&format!(
+                    "for a0 in 0..{n}:\n  for a1 in 0..{m}:\n    in0 = load X[{at}]\n    for a2 in 0..{p} seed=false:\n      in1 = load V[a1, a2]\n      v1 = in0 * in1\n      acc0 <- add(acc0, v1) over a1\n  O[a0] = acc0\n"
+                ))
+            };
+            let keys = ["a0, a1", "0, 0", "a0, 0", "0, a1"].map(of);
+            for (at, key) in keys.iter().enumerate() {
+                assert!(!keys[..at].contains(key), "{n}, {m}, {p}");
+            }
+        }
     }
 
     /// The count of trips is in the value of a fold, however many there are.

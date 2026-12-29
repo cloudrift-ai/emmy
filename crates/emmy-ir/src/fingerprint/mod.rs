@@ -15,8 +15,8 @@
 //!
 //! A key decides whether two kernels are one, and its labels say which buffer and which size of one is which of the
 //! other ([`labelled`]). What the run does not cover it refuses by name, as [`Error::NotTold`]. With its trips
-//! free that is a load of a buffer the kernel stores, two stores that may meet in one cell, a spelled infinity, a loop
-//! that steps, and the statements of a launched kernel.
+//! free that is a load of a buffer the kernel stores, two stores that may meet in one cell, an infinity that may give
+//! no number, a loop that steps, and the statements of a launched kernel.
 //! A buffer is told by the seed its name is given, so two kernels over other names have two fingerprints here.
 
 mod model;
@@ -1440,13 +1440,221 @@ mod tests {
         assert!(refused(twice).ends_with("a cell stored twice"));
         let meeting = "for i in 0..80:\n  x = load X[i]\n  O[i] = x\n  O[i + 1] = x\n";
         assert!(refused(meeting).ends_with("two stores that may meet in one cell"));
-        let infinite = "x = load X[0]\nv = x * inf\nO[0] = v\n";
-        assert!(refused(infinite).ends_with("a spelled infinity"));
         // A run takes no more statements than its limit, over every cell and with its trips free.
         let long = parse_body("for i in 0..4096:\n  x = load X[i]\n  O[i] = x\n").unwrap();
         for (limit, cells) in [(100, Cells::Every), (2, Cells::Free)] {
             let found = fingerprint_of(asked(&long, limit, cells), &by_name);
             assert!(matches!(found, Err(Error::NotTold(why)) if why.ends_with(run::TOO_LONG)));
+        }
+    }
+
+    /// A loop of one trip is its body at that trip: it stores a cell once, whether an index reads the trip or not, and
+    /// has the key of the kernel without it. A loop of two trips that no index reads stores the cell twice.
+    #[test]
+    fn a_loop_of_one_trip_is_its_body_at_that_trip() {
+        let row = "for i in 0..80:\n  x = load X[i]\n  O[i] = x\n";
+        let around = "for u in 0..1:\n  for i in 0..80:\n    x = load X[i]\n    O[i] = x\n";
+        let within = "for i in 0..80:\n  x = load X[i]\n  for u in 0..1:\n    O[i] = x\n";
+        let moved = "for u in 5..6:\n  for i in 0..80:\n    x = load X[i + u - 5]\n    O[i] = x\n";
+        for one in [around, within, moved] {
+            assert_eq!(told(one), told(row), "{one}");
+        }
+        assert_ne!(told(around), told(&around.replace("80", "81")));
+        assert_ne!(told(moved), told(&moved.replace("5..6", "6..7")));
+        assert_ne!(told(within), told(&within.replace("O[i]", "O[i + 1]")));
+        // Two trips, or two stores in the one trip, store a cell twice.
+        for one in [around, within] {
+            assert!(untold(&one.replace("0..1:", "0..2:")).ends_with("a cell stored twice"));
+        }
+        let meeting = around.replace("    O[i] = x\n", "    O[i] = x\n    O[i + 1] = x\n");
+        assert!(untold(&meeting).ends_with("two stores that may meet in one cell"));
+        // The trip is no digit of the cell, and takes no number from the loops around it.
+        let digits =
+            "for i in 0..20:\n  for j in 0..30:\n    x = load X[j, i]\n    O[30 * i + j] = x\n";
+        let unit = "for i in 0..20:\n  for u in 0..1:\n    for j in 0..30:\n      x = load X[j, i]\n      O[30 * i + 7 * u + j] = x\n";
+        assert_eq!(told(unit), told(digits));
+        assert_ne!(told(unit), told(&unit.replace("X[j, i]", "X[i, j]")));
+        assert!(untold(&unit.replace("0..1:", "0..2:")).ends_with("loops that are no digits"));
+        let scattered = "for i in 0..80:\n  i32 at = load I[i]\n  O[at] = at\n";
+        let unit = "for i in 0..80:\n  i32 at = load I[i]\n  for u in 0..1:\n    O[at] = at\n";
+        assert_eq!(told(unit), told(scattered));
+        // A loop within it that has its name is another loop.
+        let named = "for i in 0..20:\n  for u in 0..1:\n    for u in 0..30:\n      x = load X[u, i]\n      O[30 * i + u] = x\n";
+        assert_ne!(told(named), told(&named.replace("X[u, i]", "X[0, i]")));
+        // What it folds and what it stores beside that.
+        let both =
+            "for u in 0..1:\n  x = load X[u]\n  O[0] = x\n  s <- add(s, x) over u\nP[0] = s\n";
+        assert_eq!(told(both), told("x = load X[0]\nO[0] = x\nP[0] = x\n"));
+        assert_ne!(told(both), told(&both.replace("0..1", "1..2")));
+    }
+
+    /// A spelled infinity is a literal: a maximum and a sum take it as the card does.
+    #[test]
+    fn a_spelled_infinity_is_a_literal() {
+        let of = |value: &str| format!("z = load X[0]\nv = {value}\nO[0] = v\n");
+        let same = [
+            ("maximum(z, -inf)", "1.0 * z"),
+            ("minimum(z, inf)", "1.0 * z"),
+            ("maximum(z, inf)", "inf"),
+            ("minimum(z, -inf)", "-inf"),
+            ("maximum(maximum(z, 2.0), -inf)", "maximum(z, 2.0)"),
+            ("z + -inf", "-inf"),
+            ("z - inf", "-inf"),
+            ("-2.0 * inf", "-inf"),
+            ("inf + inf", "inf"),
+            ("inf / 3.0", "inf"),
+            ("exp(-inf)", "0.0"),
+            ("abs(-inf)", "inf"),
+        ];
+        for (one, other) in same {
+            assert_eq!(told(&of(one)), told(&of(other)), "{one}");
+            assert_eq!(every(&of(one)), every(&of(other)), "{one}");
+        }
+        let apart = [
+            "inf",
+            "-inf",
+            "1e30",
+            "-1e30",
+            "1.0 * z",
+            "maximum(z, -1e30)",
+        ];
+        for (at, one) in apart.iter().enumerate() {
+            for other in &apart[..at] {
+                assert_ne!(told(&of(one)), told(&of(other)), "{one}, {other}");
+                assert_ne!(every(&of(one)), every(&of(other)), "{one}, {other}");
+            }
+        }
+        // A fold of a maximum starts at the least number the card starts it at, and no infinity is below that.
+        let most = |term: &str| {
+            format!(
+                "for i in 0..20:\n  x = load X[i]\n  t = {term}\n  s <- maximum(s, t) over i\nO[0] = s\n"
+            )
+        };
+        assert_eq!(told(&most("maximum(x, -inf)")), told(&most("1.0 * x")));
+        assert_ne!(told(&most("maximum(x, inf)")), told(&most("1.0 * x")));
+        // A loop that may have no trip folds no infinity, and a size is one or more.
+        let within = |trips: &str| {
+            most("maximum(x, inf)")
+                .replace("0..20:", trips)
+                .replace("load X[i]", "load X[0]")
+        };
+        let endless = told("let f32 v = inf\nO[0] = v\n");
+        assert_eq!(told(&within("0..N:")), endless);
+        assert_ne!(told(&within("0..N - 1:")), endless);
+        // A sum over trips of which one is an infinity is that infinity.
+        let sum =
+            "for i in 0..20:\n  x = load X[i]\n  t = x - inf\n  s <- add(s, t) over i\nO[0] = s\n";
+        assert_eq!(told(sum), told("let f32 v = -inf\nO[0] = v\n"));
+        assert_ne!(
+            told(&sum.replace("0..20:", "0..N - 1:")),
+            told("let f32 v = -inf\nO[0] = v\n")
+        );
+    }
+
+    /// A maximum of one value is that value, with the number it is once what it was computed from cancels.
+    #[test]
+    fn a_maximum_of_one_value_keeps_its_number() {
+        for one in ["maximum(y, y)", "maximum(y, -inf)", "minimum(inf, y)"] {
+            let text = format!(
+                "b = load B[0]\ny = 24.0 - b\nm = {one}\nt = b + m\nv = maximum(1.0, t)\nO[0] = v\n"
+            );
+            let number = "let f32 v = 24.0\nO[0] = v\n";
+            assert_eq!(told(&text), told(number), "{one}");
+            assert_eq!(every(&text), every(number), "{one}");
+        }
+    }
+
+    /// A causal mask written with an infinity has a key, and another mask has another.
+    #[test]
+    fn a_mask_with_an_infinity_is_told_with_its_test_and_its_number() {
+        let mask = |value: &str, rest: &str| {
+            format!(
+                "for i in 0..20:\n  for j in 0..20:\n    x = load X[i, j]\n    m = {value}\n    v = x + m\n{rest}"
+            )
+        };
+        let plain = "    O[i, j] = v\n";
+        // The weights of a softmax: the largest score, the sum behind it, and one weight.
+        let soft = "    t <- maximum(t, v) over j\n  for k in 0..20:\n    y = load X[i, k]\n    n = k <= i ? 0.0 : -inf\n    w = y + n\n    e = exp(w - t)\n    s <- add(s, e) over k\n  O[i] = s\n";
+        for rest in [plain, soft] {
+            let of = |value: &str| told(&mask(value, rest));
+            let causal = of("j <= i ? 0.0 : -inf");
+            assert_eq!(causal, of("i < j ? -inf : 0.0"));
+            for other in [
+                "j < i ? 0.0 : -inf",
+                "i <= j ? 0.0 : -inf",
+                "j <= i ? 0.0 : -1e9",
+                "j <= i ? 1.0 : -inf",
+                "1.0 * x",
+            ] {
+                assert_ne!(causal, of(other), "{other}");
+            }
+        }
+        let masked = "for i in 0..20:\n  for j in 0..20:\n    x = load X[i, j]\n    v = j <= i ? x : -inf\n    u = exp(v)\n    O[i, j] = u\n";
+        assert_ne!(told(masked), told(&masked.replace("j <= i", "j < i")));
+        assert_ne!(told(masked), told(&masked.replace("-inf", "0.0")));
+        let narrow = masked.replace("    v =", "    bf16 v =");
+        assert_ne!(told(&narrow), told(&narrow.replace("-inf", "-1.0")));
+        // The run over every cell reads it too.
+        let few = |test: &str, least: &str| {
+            let text = mask(&format!("j {test} i ? 0.0 : {least}"), plain);
+            every(&text.replace("0..20", "0..3"))
+        };
+        assert_ne!(few("<=", "-inf"), few("<", "-inf"));
+        assert_ne!(few("<=", "-inf"), few("<=", "-1e9"));
+    }
+
+    /// Where the card may give no number for an infinity, there is no key: as values by the laws of numbers the two
+    /// infinities would fall out, and a kernel that stores no number would have the key of one that does.
+    #[test]
+    fn an_infinity_that_may_give_no_number_has_no_key() {
+        let of = |value: &str| {
+            format!(
+                "z = load X[0]\nb = load B[0]\nm = z < b ? 0.0 : -inf\nn = z < b ? inf : 0.0\nv = {value}\nO[0] = v\n"
+            )
+        };
+        for value in [
+            "inf - inf",
+            "inf + -inf",
+            "0.0 * inf",
+            "z * inf",
+            "m - m",
+            "m + n",
+            "m + inf",
+            "m * z",
+            "0.0 * m",
+            "z / m",
+            "m / z",
+            "sin(m)",
+            "exp(n)",
+            "maximum(m, n) + m",
+            "(m < z ? m : n) + m",
+        ] {
+            let why = untold(&of(value));
+            assert!(
+                why.ends_with("an infinity that may give no number"),
+                "{value}: {why}"
+            );
+            let body = parse_body(&of(value)).unwrap();
+            let every = fingerprint_of(asked(&body, 1_000, Cells::Every), &by_name);
+            // A run over every cell may meet the numbers of one side alone, and only where no test is read.
+            assert!(every.is_err(), "{value}");
+        }
+        // A maximum with a number is no infinity below it.
+        told(&of("maximum(m, -5.0) - m"));
+        for text in [
+            "for i in 0..600:\n  let f32 z = inf\n  v = z - z\n  O[i / 30, i % 30] = v\n",
+            "sub f(p in 0..600) -> z:\n  let f32 z = inf\nfor i in 0..600:\n  z = call f[](i)\n  v = z - z\n  O[i / 30, i % 30] = v\n",
+            "for i in 0..20:\n  x = load X[i]\n  t = x < 0.0 ? -inf : inf\n  s <- add(s, t) over i\nO[0] = s\n",
+            "for i in 0..600:\n  v = inf - inf\n  O[i / 30, i % 30] = v\n",
+            "for i in 0..20:\n  x = load X[i]\n  t = x < 0.0 ? -inf : x\n  s <- add(s, t) over i\n  O[i] = t\nv = s + inf\nP[0] = v\n",
+            "for i in 0..20:\n  x = load X[i]\n  t = x < 0.0 ? inf : x\n  s <- multiply(s, t) over i\nO[0] = s\n",
+            "for i in 0..20:\n  x = load X[i]\n  t = x < 0.0 ? -inf : x\n  u = s - s\n  w = u + t\n  s <- add(s, w) over i\nO[0] = s\n",
+            "let f32 x = inf\ni32 v = x\nO[0] = v\n",
+        ] {
+            assert!(
+                untold(text).ends_with("an infinity that may give no number"),
+                "{text}"
+            );
         }
     }
 
@@ -1662,6 +1870,61 @@ mod tests {
             bytes("  u8 v = p + q"),
             bytes("  i32 w = copy(p)\n  i32 v = w + q")
         );
+    }
+
+    /// A quotient of two numbers is a float where a value is computed, as a kernel runs it. One that reads a coordinate is
+    /// whole there too, and so is every one in an index and in a test.
+    #[test]
+    fn a_quotient_of_two_numbers_in_a_value_is_a_float() {
+        let every = |text: &str| {
+            let body = parse_body(text).unwrap();
+            let found = fingerprint_of(asked(&body, 1_000, Cells::Every), &by_name);
+            found.unwrap().key
+        };
+        for told in [&told as &dyn Fn(&str) -> u128, &every] {
+            let of = |w: &str| {
+                told(&format!(
+                    "x = load X[0]\nlet d = 0\ne = d - 1\nw = {w}\nv = x * w\nO[0] = v\n"
+                ))
+            };
+            assert_eq!(of("e / 2"), of("-0.5"));
+            assert_ne!(of("e / 2"), of("-1.0"));
+            assert_eq!(of("e // 2"), of("-1.0"));
+            assert_eq!(of("e / 2 < 0 ? x : 1.0"), of("1.0 * x"));
+            // A float that is a whole number is a float still.
+            let by = |two: &str| {
+                told(&format!(
+                    "let t = 6\nfor i in 0..5:\n  x = load X[i]\n  h = {two}\n  w = i / h\n  v = x * w\n  O[i] = v\n"
+                ))
+            };
+            assert_eq!(by("t / 3"), by("2.0"));
+            assert_ne!(by("t / 3"), by("t // 3"));
+            for trips in [5, 20] {
+                let trip = |v: &str| {
+                    told(&format!(
+                        "for i in 0..{trips}:\n  x = load X[i / 2]\n  h = i // 4\n  w = {v}\n  v = x * w\n  O[i] = v\n"
+                    ))
+                };
+                // A value a coordinate gave is a number, and the coordinate itself is none.
+                assert_eq!(trip("h / 2"), trip("0.5 * h"));
+                assert_ne!(trip("h / 2"), trip("h // 2"));
+                assert_ne!(trip("h / 2"), trip("i // 8"));
+                assert_eq!(trip("i / 2"), trip("i // 2"));
+                // It is held as a float, so what is divided by it is one.
+                let by = |by: &str| {
+                    told(&format!(
+                        "let t = 4\nfor i in 0..{trips}:\n  h = i % 4\n  g = {by}\n  c = g + 1\n  w = i / c\n  O[i] = w\n"
+                    ))
+                };
+                assert_ne!(by("i / 3"), by("i // 3"));
+                assert_ne!(by("t / 1"), by("t // 1"));
+            }
+        }
+        let loaded = |v: &str| told(&format!("i32 n = load N[0]\nv = {v}\nO[0] = v\n"));
+        assert_ne!(loaded("n / 2"), loaded("n // 2"));
+        let of = |w: &str| format!("x = load X[0]\nlet d = 0\nw = x * ({w})\nO[0] = w\n");
+        assert!(untold(&of("1 / 2")).ends_with("a quotient of two whole literals"));
+        assert!(untold(&of("1 / d")).ends_with("a quotient by zero"));
     }
 
     /// A test on loaded values has an answer in every run, and the laws of a choice hold run by run.

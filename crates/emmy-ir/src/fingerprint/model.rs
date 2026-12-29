@@ -5,8 +5,13 @@
 //! ratios, so a multiple goes through it and it does not distribute over a sum. A maximum keeps its operands in a
 //! table, since a value of fixed size cannot hold them. These are the operations the proofs call lawful: two terms
 //! the laws call equal get one value, whatever the loads are.
+//!
+//! An infinity is one more literal, a number no other has: it stands for a number that grows past every other. The laws
+//! hold at each such number, so two kernels with one value agree where it has no end, as long as no operation was given
+//! what has no limit there: an infinity less an infinity, or nought times one. A value says which infinities it may be
+//! ([`Value::infinities`]), and those operations are refused by it ([`Value::sum`], [`Model::product`]).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 /// The prime every number is taken modulo: `2^61 - 1`.
 const P: u64 = (1 << 61) - 1;
@@ -99,7 +104,8 @@ fn number(hash: u64, at: u64) -> u64 {
 pub(crate) type Word = [u64; 4];
 
 /// A value, and beside it the number its literal part is, as a float. The float follows sums and multiples exactly
-/// as far as a float does, and is read only to order two literals.
+/// as far as a float does, and is read only to order two literals. One that is not finite says which infinity the value
+/// may be, and is no number where it may be both.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Value {
     pub word: Word,
@@ -110,6 +116,10 @@ pub(crate) struct Value {
 fn embedded(value: f64) -> u64 {
     if value == 0.0 {
         return 0;
+    }
+    if value.is_infinite() {
+        let endless = number(mix(1300, &[]), 0);
+        return if value < 0.0 { neg(endless) } else { endless };
     }
     let bits = value.to_bits();
     let exponent = ((bits >> 52) & 0x7ff) as i64;
@@ -124,7 +134,7 @@ fn embedded(value: f64) -> u64 {
 }
 
 impl Value {
-    /// The literal `value`, which is finite.
+    /// The literal `value`, which is a number or an infinity.
     pub fn literal(value: f64) -> Value {
         Value {
             word: [embedded(value); 4],
@@ -150,6 +160,47 @@ impl Value {
     pub fn as_whole(&self) -> Option<i64> {
         (self.is_literal() && self.number.fract() == 0.0 && self.number.abs() < 9.0e15)
             .then_some(self.number as i64)
+    }
+
+    /// Whether it may be the infinity below every number, and the one above.
+    pub fn infinities(&self) -> (bool, bool) {
+        let both = self.number.is_nan();
+        (
+            both || self.number == f64::NEG_INFINITY,
+            both || self.number == f64::INFINITY,
+        )
+    }
+
+    pub fn may_be_infinite(&self) -> bool {
+        !self.number.is_finite()
+    }
+
+    /// Whether it is an infinity, whatever is loaded.
+    fn is_infinite(&self) -> bool {
+        self.is_literal() && self.number.is_infinite()
+    }
+
+    /// The same value, which may be the infinities `ends` says and no other.
+    pub fn ending(self, ends: (bool, bool)) -> Value {
+        let number = match ends {
+            (false, false) if self.may_be_infinite() => 0.0,
+            (false, false) => self.number,
+            (true, false) => f64::NEG_INFINITY,
+            (false, true) => f64::INFINITY,
+            (true, true) => f64::NAN,
+        };
+        Value { number, ..self }
+    }
+
+    /// The sum as the card has it: an infinity whatever is added to it, and nothing where the two may be opposite ones.
+    pub fn sum(&self, other: &Value) -> Option<Value> {
+        let ((low, high), (least, most)) = (self.infinities(), other.infinities());
+        match (low && most) || (high && least) {
+            true => None,
+            false if self.is_infinite() => Some(*self),
+            false if other.is_infinite() => Some(*other),
+            false => Some(self.plus(other)),
+        }
     }
 
     pub fn is_zero(&self) -> bool {
@@ -260,18 +311,23 @@ fn scrambled(word: &Word, back: bool, over: u64) -> Word {
     [moved(0), moved(1), word[2], word[3]]
 }
 
-/// The operands of a maximum: the values that are no literals, and the largest literal.
+/// The operands of a maximum: the values that are no literals, and the largest literal. The infinity below every number
+/// is no operand beside another, and the one above is the only one.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Operands {
-    values: BTreeSet<Word>,
+    /// Each with the number its literal part is.
+    values: BTreeMap<Word, f64>,
     literal: Option<Value>,
+    /// Whether one of them is never the infinity below every number, and whether one may be the infinity above.
+    bounded: bool,
+    endless: bool,
 }
 
 impl Operands {
     /// The words of all it holds.
     pub fn words(&self, out: &mut Vec<i64>) {
         out.push(self.values.len() as i64);
-        out.extend(self.values.iter().flatten().map(|word| *word as i64));
+        out.extend(self.values.keys().flatten().map(|word| *word as i64));
         if let Some(literal) = self.literal {
             out.push(literal.number.to_bits() as i64);
         }
@@ -337,20 +393,38 @@ impl Model {
         }
     }
 
+    /// The product as the card has it: nothing where an infinity may be taken nought times. So what multiplies one is
+    /// a literal.
+    pub fn product(&self, x: &Value, y: &Value) -> Option<Value> {
+        let (of, by) = match x.may_be_infinite() {
+            true => (x, y),
+            false => (y, x),
+        };
+        if !of.may_be_infinite() {
+            return Some(self.times(x, y));
+        }
+        let counts = by.is_literal() && !by.is_zero() && !by.may_be_infinite();
+        counts.then(|| match of.is_infinite() {
+            true => Value::literal(of.number * by.number),
+            false => of.scaled(by),
+        })
+    }
+
     /// The operands `value` is the maximum of: itself where it is none.
     fn known(&self, value: &Value) -> Operands {
         if let Some(operands) = self.maxima.get(&value.word) {
             return operands.clone();
         }
-        match value.is_literal() {
-            true => Operands {
-                values: BTreeSet::new(),
-                literal: Some(*value),
-            },
-            false => Operands {
-                values: BTreeSet::from([value.word]),
-                literal: None,
-            },
+        let (low, endless) = value.infinities();
+        let literal = value.is_literal();
+        Operands {
+            values: (!literal)
+                .then_some((value.word, value.number))
+                .into_iter()
+                .collect(),
+            literal: literal.then_some(*value),
+            bounded: !low,
+            endless,
         }
     }
 
@@ -366,6 +440,15 @@ impl Model {
             }),
             (one, other) => one.or(other),
         };
+        operands.bounded |= more.bounded;
+        operands.endless |= more.endless;
+        match operands.literal {
+            Some(literal) if literal.number == f64::INFINITY => operands.values.clear(),
+            Some(literal) if literal.number == f64::NEG_INFINITY && !operands.values.is_empty() => {
+                operands.literal = None;
+            }
+            _ => {}
+        }
     }
 
     /// The operands of the maximum over `count` trips, from those of its term at a free trip. The maximum goes to each
@@ -383,13 +466,15 @@ impl Model {
             number: 0.0,
         };
         let mut out = Operands {
-            values: (term.values.iter())
-                .map(|word| self.applied(code, &[of(word), *count, number]).word)
+            values: (term.values.keys())
+                .map(|word| (self.applied(code, &[of(word), *count, number]).word, 0.0))
                 .collect(),
             literal: None,
+            ..*term
         };
         if let Some(literal) = term.literal {
-            let held = match sure || literal.number.abs() > 1e29 {
+            let least = literal.number.abs() > 1e29 && literal.number != f64::INFINITY;
+            let held = match sure || least {
                 true => literal,
                 false => self.applied(code, &[literal, *count]),
             };
@@ -400,15 +485,20 @@ impl Model {
 
     /// The value of the maximum of `operands`, which holds one at least.
     pub fn packed(&mut self, operands: &Operands) -> Value {
+        let ends = (!operands.bounded, operands.endless);
         match (operands.values.len(), operands.literal) {
             (0, Some(literal)) => literal,
-            (1, None) => Value {
-                word: *operands.values.iter().next().expect("one operand"),
-                number: 0.0,
-            },
+            (1, None) => {
+                let (word, number) = operands.values.iter().next().expect("one operand");
+                Value {
+                    word: *word,
+                    number: *number,
+                }
+                .ending(ends)
+            }
             _ => {
                 // The operands have no order, so their hashes are added.
-                let sum = operands.values.iter().fold([0u64; 2], |sum, word| {
+                let sum = operands.values.keys().fold([0u64; 2], |sum, word| {
                     let hash = mix(900, word);
                     [
                         sum[0].wrapping_add(hash),
@@ -420,7 +510,7 @@ impl Model {
                     .map_or([0, 0], |literal| [1, literal.word[0]]);
                 let value = self.made(901, &[sum[0], sum[1], literal[0], literal[1]]);
                 self.maxima.insert(value.word, operands.clone());
-                value
+                value.ending(ends)
             }
         }
     }
@@ -472,8 +562,10 @@ fn exact_reciprocal(q: f64) -> bool {
 /// The operands of a maximum that starts from the literal `start`.
 pub(crate) fn started(start: f64) -> Operands {
     Operands {
-        values: BTreeSet::new(),
+        values: BTreeMap::new(),
         literal: Some(Value::literal(start)),
+        bounded: true,
+        endless: false,
     }
 }
 

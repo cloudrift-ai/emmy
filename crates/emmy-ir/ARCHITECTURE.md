@@ -191,6 +191,23 @@ of a number that is not known stays unknown whatever is added to it, so it settl
 run whole. A loop that only folds is run once for each set of values its names hold, whatever its names are: a kernel
 written out holds one sum at every place that reads it. A load of a buffer the kernel stores is refused.
 
+**A loop of one trip is its body at that trip**, whatever it stores and folds: it stores a cell once though no index
+reads its trip, it is no digit of a cell, and it takes no number. So a kernel with such a loop has the key of the kernel
+without it. A loop of more trips that no index reads stores a cell more than once and is refused, and so are two loops at
+one coordinate whose ranges overlap, such as `O[256 * a + b]` with `b` in `0..1024`.
+
+**A spelled infinity is a literal** (`fingerprint/model.rs`). A maximum, a minimum and a sum take it as the card does:
+`maximum(x, -inf)` is `x` and `x + -inf` is `-inf`. It stands for a number past every other one, so a law that holds at
+every number holds of it, but where an operation has no limit: an infinity less an infinity, or nought times one. Each
+value says which infinities it may be, and an operation that may have no limit is refused by name. An operation with no
+law takes no infinity, but for a test and the exponential of one below every number. Such a body is read as it stands and
+not in its digits, since to simplify it takes `z - z` for nought.
+
+**A quotient of two whole numbers is a float where a statement computes a value**, as the promotion rule types it
+(`types.rs`): `e / 2` of a value `e` that is -1 is -0.5. One that reads a coordinate is whole there too, and every one is
+whole in an index, a bound, a test, a cast and a `let`. To simplify writes a floor quotient and a float one alike, so
+the type of such a value is written on it before the body is read in its digits.
+
 **A named size is a free number too.** All that is known of it is that it is one or more, so a test, a clamp or a
 quotient is settled only where every size settles it, and is a value of its operands everywhere else. The number comes
 from the label of the size, as that of a load comes from the label of its buffer, so one search labels both and a kernel

@@ -8,11 +8,13 @@ use std::sync::Arc;
 use super::named_sizes;
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine};
+use crate::dtype::DType;
 use crate::elementwise::Operation;
-use crate::expr::{Digit, Digits, Expression, Interval, SimplifyCtx};
+use crate::expr::{Digit, Digits, Expr, Expression, Interval, SimplifyCtx};
 use crate::normalize::{reads_a_fold_of, simplify_in};
 use crate::solver::digits::{cut, divisors_in};
-use crate::statement::{Accum, Loop, Statement};
+use crate::statement::{Accum, Assign, Loop, Statement};
+use crate::types::value_types;
 use crate::{Error, Name, Result};
 
 /// The digits each parameter of a subroutine was cut in, by the object the subroutine is.
@@ -22,12 +24,22 @@ type Cuts = HashMap<usize, Vec<Option<Digits>>>;
 /// its subroutines too, and each parameter so read as those digits. One loop over 32 trips that stores at
 /// `O[a / 8, a % 8]` and a nest of 4 by 8 that stores at `O[i, j]` are one kernel, and only the nest has a number for
 /// each coordinate.
+///
+/// A body that spells an infinity has no such reading: to simplify one takes `z - z` for nought, whatever `z` is.
 pub(super) fn in_digits(body: &Body) -> Result<Body> {
     let mut cuts = Cuts::new();
     let mut kept: Vec<Arc<Subroutine>> = Vec::new();
+    let finite = |body: &Body| match spells_an_infinity(body) {
+        true => Err(Error::NotTold(
+            "the fingerprint is not told: digits of a body with an infinity".into(),
+        )),
+        false => Ok(()),
+    };
+    finite(body)?;
     let made = body.map_reached(&mut |sub: Arc<Subroutine>| {
+        finite(&sub.body)?;
         let ranges = ranged(sub.axes.iter(), &SimplifyCtx::empty());
-        let mut body = simplified(&sub.body, &ranges, &cuts)?;
+        let mut body = simplified(&quotients_typed(&sub.body), &ranges, &cuts)?;
         let mut axes: Vec<Arc<Axis>> = Vec::new();
         let mut of: Vec<Option<Digits>> = Vec::new();
         let mut at = HashMap::new();
@@ -65,7 +77,7 @@ pub(super) fn in_digits(body: &Body) -> Result<Body> {
         }
         Ok::<_, Error>(sub)
     })?;
-    let nest = simplified(&made, &SimplifyCtx::empty(), &cuts)?;
+    let nest = simplified(&quotients_typed(&made), &SimplifyCtx::empty(), &cuts)?;
     // A name that was cut and is still read somewhere would be taken for a size.
     let sizes = named_sizes(body)?;
     match named_sizes(&nest)?.iter().all(|name| sizes.contains(name)) {
@@ -74,6 +86,59 @@ pub(super) fn in_digits(body: &Body) -> Result<Body> {
             "the fingerprint is not told: a loop in digits whose trip is still read".into(),
         )),
     }
+}
+
+/// `body` with its type on each value that says none and is computed from a quotient. A quotient of whole numbers is held
+/// as a float and a floor quotient as a whole number, and to simplify writes both alike, or as a digit.
+fn quotients_typed(body: &Body) -> Body {
+    // A test and what a cast takes give the value no type, and a quotient of literals alone has none.
+    fn divides(e: &Expression, by: Operation) -> bool {
+        let within = |e: &Expression| divides(e, by);
+        match &**e {
+            Expr::Ternary(_, yes, no) => within(yes) || within(no),
+            Expr::Apply(op, sides) => match op.known() {
+                Some(op) if op == by && !e.free_vars().is_empty() => true,
+                Some(op) if op.is_comparison() => false,
+                Some(Operation::LogicalAnd | Operation::LogicalOr) => false,
+                Some(Operation::Where) => sides.iter().skip(1).any(within),
+                _ => sides.iter().any(within),
+            },
+            _ => false,
+        }
+    }
+    let types = value_types(body);
+    body.map_stmts(&mut |stmt| {
+        let Statement::Assign(assign) = &**stmt else {
+            return Some(stmt.clone());
+        };
+        let [float, floor] =
+            [Operation::Divide, Operation::FloorDivide].map(|by| divides(&assign.value, by));
+        if assign.dtype.is_some() || !(float || floor) {
+            return Some(stmt.clone());
+        }
+        let said = types.get(&assign.name).copied();
+        Some(Arc::new(Statement::Assign(Assign {
+            dtype: said.map(|dtype| match float && dtype.is_whole() {
+                true => DType::F32,
+                false => dtype,
+            }),
+            ..assign.clone()
+        })))
+    })
+}
+
+/// Whether a statement of `body` holds an infinity as a literal.
+fn spells_an_infinity(body: &Body) -> bool {
+    fn within(e: &Expression) -> bool {
+        match &**e {
+            Expr::Literal(literal) => literal.value.as_f64().is_infinite(),
+            _ => e.children().iter().any(within),
+        }
+    }
+    body.iter_stmts().iter().any(|stmt| match &**stmt {
+        Statement::Init(init) => init.identity.0.is_infinite(),
+        _ => stmt.own_expressions().iter().any(within),
+    })
 }
 
 /// `body` with each name of `at` the expression it maps to, in the extents of its loops too, which a substitution

@@ -34,6 +34,40 @@ fn outside<T>(what: impl AsRef<str>) -> Result<T> {
     )))
 }
 
+/// `made`, or the refusal of what has no limit where its infinities have no end.
+fn ended<T>(made: Option<T>) -> Result<T> {
+    match made {
+        Some(made) => Ok(made),
+        None => outside("an infinity that may give no number"),
+    }
+}
+
+/// Whether `op` is told of `given`, of which one may be an infinity: by a law that holds there too, or as a value of
+/// numbers that is itself no infinity.
+fn takes_infinities(op: Option<Operation>, given: &[Typed]) -> bool {
+    use Operation as O;
+    match (op, given) {
+        (Some(O::Divide), [_, by]) => {
+            by.value.is_literal() && !by.value.is_zero() && !by.value.may_be_infinite()
+        }
+        (Some(O::Exp), [of]) => !of.value.infinities().1,
+        (Some(op), _) => {
+            op.is_comparison()
+                || matches!(
+                    op,
+                    O::Add
+                        | O::Subtract
+                        | O::Negative
+                        | O::Multiply
+                        | O::Maximum
+                        | O::Minimum
+                        | O::Abs
+                )
+        }
+        _ => false,
+    }
+}
+
 /// The type a value is of: a literal has none of its own, a whole one apart from a float.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ty {
@@ -67,6 +101,8 @@ struct Typed {
     drawn: bool,
     /// The cells of stored buffers that it was computed from ([`Reads`]): none where it is nought.
     reads: u32,
+    /// Whether it is a coordinate as its name holds it: a trip, a parameter or a size, and no value of a statement.
+    coordinate: bool,
     /// Where it is a whole number of trips kept free: what is known of it ([`free::Span`]), else nought.
     trip: u32,
 }
@@ -84,12 +120,21 @@ impl Typed {
             collected: None,
             drawn: false,
             reads: 0,
+            coordinate: false,
             trip: 0,
         }
     }
 
     fn whole(value: i64) -> Typed {
         Typed::of(Value::whole(value), Ty::Whole)
+    }
+
+    /// What a loop, a call or the input binds a name to.
+    fn bound(self) -> Slot {
+        Slot::Value(Typed {
+            coordinate: true,
+            ..self
+        })
     }
 
     /// What it gives a collection of `kind` at `ty`: the collection it rounds where it is one of that kind at that
@@ -387,6 +432,9 @@ pub(crate) struct Run<'a> {
     /// What the sides of the tests on loaded values now running have stored: the cells of the innermost side
     /// last. A side stores nothing for good; its test leaves each cell the choice between its two sides.
     sides: Vec<HashMap<Cell, Value>>,
+    /// Whether what is evaluated is a value a statement computes, and no index, bound, test or `let`: a quotient of whole
+    /// numbers that reads no coordinate is a float there ([`Run::true_quotient`]).
+    computes: bool,
     /// What each named size of the kernel is in this run, and whether that is its number in a row of the table.
     sizes: Env,
     in_row: bool,
@@ -446,6 +494,7 @@ impl<'a> Run<'a> {
             no_side,
             flags: HashSet::new(),
             sides: Vec::new(),
+            computes: false,
             sizes: Env::default(),
             in_row: kernel.row.is_some(),
             free: None,
@@ -519,7 +568,7 @@ impl<'a> Run<'a> {
                 // A size has no last number, and neither have the cells at every size.
                 None => return outside(TOO_LONG),
             };
-            held.insert(*size, Slot::Value(typed));
+            held.insert(*size, typed.bound());
         }
         Ok(held)
     }
@@ -636,7 +685,12 @@ impl<'a> Run<'a> {
             true => (opposite, no, yes),
             false => (*test, yes, no),
         };
-        no.plus(&self.model.times(&flag, &yes.minus(no)))
+        let ((low, high), (least, most)) = (yes.infinities(), no.infinities());
+        let value = no.plus(&self.model.times(&flag, &yes.minus(no)));
+        match yes.may_be_infinite() || no.may_be_infinite() {
+            true => value.ending((low || least, high || most)),
+            false => value,
+        }
     }
 
     /// `typed` as a value of `to`: a rounding to `to`, which does nothing where `to` holds every value of the
@@ -649,6 +703,8 @@ impl<'a> Run<'a> {
     }
 
     fn rounded_to(&self, typed: Typed, to: DType) -> Result<Typed> {
+        let floats = [DType::F16, DType::BF16, DType::F32, DType::F64];
+        ended((!typed.value.may_be_infinite() || floats.contains(&to)).then_some(()))?;
         if typed.value.is_literal() {
             return match to.holds(typed.value.number) {
                 true => Ok(Typed::of(typed.value, Ty::Of(to))),
@@ -674,6 +730,7 @@ impl<'a> Run<'a> {
                 collected: typed.collected.filter(|_| from == to),
                 drawn: false,
                 reads: 0,
+                coordinate: false,
                 trip: 0,
             });
         }
@@ -693,13 +750,13 @@ impl<'a> Run<'a> {
             Expr::Literal(literal) => match literal.value {
                 Num::Int(value) => Ok(Typed::whole(value)),
                 Num::Bool(value) => Ok(Typed::of(Value::whole(value.into()), Ty::Of(DType::Bool))),
-                Num::Float(value) if value.is_finite() => {
+                Num::Float(value) if !value.is_nan() => {
                     Ok(Typed::of(Value::literal(value), Ty::Float))
                 }
-                Num::Float(_) => outside("a spelled infinity"),
+                Num::Float(_) => outside("a float that is no number"),
             },
             Expr::Ternary(test, yes, no) => {
-                let test = self.eval(test, env, None)?;
+                let test = self.as_whole(test, env)?;
                 if self.no_side && on_a_loaded_value(&test) {
                     let yes = self.eval(yes, env, top)?;
                     let no = self.eval(no, env, top)?;
@@ -712,11 +769,12 @@ impl<'a> Run<'a> {
                 Ok(out)
             }
             Expr::Cast(target, inner) => {
-                let inner = self.eval(inner, env, None)?;
+                let inner = self.as_whole(inner, env)?;
                 let Some(to) = cast_dtype(target) else {
                     return outside(format!("a cast to {target}"));
                 };
-                match inner.value.is_literal() && to.is_whole() && !inner.ty.is_whole() {
+                let finite = !inner.value.may_be_infinite();
+                match inner.value.is_literal() && to.is_whole() && !inner.ty.is_whole() && finite {
                     true => Ok(Typed::of(
                         Value::whole(to.wrapped(inner.value.number.trunc() as i64)),
                         Ty::Of(to),
@@ -727,6 +785,44 @@ impl<'a> Run<'a> {
             Expr::Apply(op, operands) => self.applied(op, operands, env, top),
             Expr::Builtin(_) => outside("a built-in of a launched kernel"),
             Expr::FlatIndex(..) => outside("a flat index"),
+        }
+    }
+
+    /// The value of a statement's own expression, which computes at its type.
+    fn computed(&mut self, e: &Expression, env: &Env, top: Option<DType>) -> Result<Typed> {
+        self.computes = true;
+        let out = self.eval(e, env, top);
+        self.computes = false;
+        out
+    }
+
+    /// The value of `e` as an index has it: a test and what a cast takes are read as they are written.
+    fn as_whole(&mut self, e: &Expression, env: &Env) -> Result<Typed> {
+        let computes = std::mem::replace(&mut self.computes, false);
+        let out = self.eval(e, env, None);
+        self.computes = computes;
+        out
+    }
+
+    /// The quotient of two whole numbers in a value, of which none reads a coordinate: no whole number has the operation,
+    /// so it computes on the two as floats ([`crate::types::promoted`]). Two literals alone are whole to that rule and a float to the canonical form,
+    /// so only one that leaves nothing is told.
+    fn true_quotient(&mut self, given: &[Typed]) -> Result<Typed> {
+        let [x, y] = given else {
+            return outside("a quotient of other than two");
+        };
+        let literals = [x, y].iter().all(|side| side.ty == Ty::Whole);
+        let sides = [
+            self.converted(*x, DType::F32)?,
+            self.converted(*y, DType::F32)?,
+        ];
+        let Some(value) = self.model.over(&sides[0].value, &sides[1].value) else {
+            return outside("a quotient by zero");
+        };
+        match literals {
+            true if value.as_whole().is_none() => outside("a quotient of two whole literals"),
+            true => Ok(Typed::of(value, Ty::Whole)),
+            false => Ok(Typed::of(value, Ty::Of(DType::F32))),
         }
     }
 
@@ -756,7 +852,16 @@ impl<'a> Run<'a> {
         for operand in operands {
             given.push(self.eval(operand, env, None)?);
         }
-        let mut out = self.operated(op, known, &given, top)?;
+        let coordinate =
+            |name: &Name| matches!(env.get(name), Some(Slot::Value(held)) if held.coordinate);
+        let quotient = self.computes
+            && known == Some(O::Divide)
+            && given.iter().all(|operand| operand.ty.is_whole())
+            && !(operands.iter()).any(|operand| operand.free_vars().iter().any(coordinate));
+        let mut out = match quotient {
+            true => self.true_quotient(&given)?,
+            false => self.operated(op, known, &given, top)?,
+        };
         out.drawn |= given.iter().any(|operand| operand.drawn);
         for operand in &given {
             out.reads = self.reads.join(out.reads, operand.reads);
@@ -821,17 +926,23 @@ impl<'a> Run<'a> {
             });
         }
         let value = |at: usize| given[at].value;
+        let infinite = given.iter().any(|operand| operand.value.may_be_infinite());
+        ended((!infinite || takes_infinities(known, given)).then_some(()))?;
         let run = self.run;
         let model = &mut self.model;
         let out = match known {
             Some(O::Add) => {
-                (given.iter().skip(1)).fold(value(0), |sum, term| sum.plus(&term.value))
+                let mut terms = given.iter().skip(1);
+                ended(terms.try_fold(value(0), |sum, term| sum.sum(&term.value)))?
             }
-            Some(O::Subtract) if given.len() == 2 => value(0).minus(&value(1)),
+            Some(O::Subtract) if given.len() == 2 => ended(value(0).sum(&value(1).negated()))?,
             Some(O::Negative) if given.len() == 1 => value(0).negated(),
-            Some(O::Multiply) => (given.iter().skip(1)).fold(value(0), |product, factor| {
-                model.times(&product, &factor.value)
-            }),
+            Some(O::Multiply) => {
+                let mut factors = given.iter().skip(1);
+                ended(factors.try_fold(value(0), |product, factor| {
+                    model.product(&product, &factor.value)
+                }))?
+            }
             Some(O::Maximum) => {
                 (given.iter().skip(1)).fold(value(0), |most, other| model.join(&most, &other.value))
             }
@@ -864,6 +975,15 @@ impl<'a> Run<'a> {
                 match op {
                     O::Remainder => value(0).minus(&model.times(&by, &quotient)),
                     _ => quotient,
+                }
+            }
+            // By a number that is not nought, which leaves an infinity one: as a product by the sign of it.
+            Some(O::Divide) if infinite => {
+                let sign = Value::literal(value(1).number.signum());
+                let signed = ended(model.product(&value(0), &sign))?;
+                match value(0).is_literal() {
+                    true => signed,
+                    false => ended(model.over(&value(0), &value(1)))?.ending(signed.infinities()),
                 }
             }
             Some(O::Divide) if given.len() == 2 && !whole => {
@@ -1044,12 +1164,13 @@ impl<'a> Run<'a> {
         }
         let code = Code::of(&format!("round to {dtype}"));
         Typed {
-            value: self.model.applied(code, &[exact]),
+            value: (self.model.applied(code, &[exact])).ending(exact.infinities()),
             ty: Ty::Of(dtype),
             held: Some(dtype),
             collected,
             drawn: false,
             reads: 0,
+            coordinate: false,
             trip: 0,
         }
     }
@@ -1193,10 +1314,17 @@ impl<'a> Run<'a> {
             Statement::Assign(Assign { name, value, .. })
             | Statement::Let(Let { name, value, .. }) => {
                 let stated = types.get(name).copied();
-                let mut typed = self.eval(value, env, stated)?;
-                if let Some(stated) = stated {
+                // A `let` binds a coordinate, and is read as an index is.
+                let mut typed = match stmt {
+                    Statement::Assign(_) => self.computed(value, env, stated)?,
+                    _ => self.eval(value, env, stated)?,
+                };
+                // The type of a quotient of two numbers follows from reading names as literals, and it is no whole one.
+                let quotient = stmt.dtype().is_none() && typed.ty == Ty::Of(DType::F32);
+                if let Some(stated) = stated.filter(|stated| !(quotient && stated.is_whole())) {
                     typed = self.converted(typed, stated)?;
                 }
+                typed.coordinate = false;
                 env.insert(*name, Slot::Value(typed));
             }
             Statement::Select(select) => {
@@ -1233,6 +1361,7 @@ impl<'a> Run<'a> {
                 if let Some(stated) = types.get(&select.name) {
                     typed = self.converted(typed, *stated)?;
                 }
+                typed.coordinate = false;
                 env.insert(select.name, Slot::Value(typed));
             }
             Statement::Accum(accum) => self.update(accum, env, types)?,
@@ -1255,11 +1384,7 @@ impl<'a> Run<'a> {
                 env.insert(recur.name, Slot::Value(value));
             }
             Statement::Init(init) => {
-                let identity = init.identity.0;
-                if !identity.is_finite() {
-                    return outside("a spelled infinity");
-                }
-                let typed = Typed::of(Value::literal(identity), Ty::Of(init.dtype));
+                let typed = Typed::of(Value::literal(init.identity.0), Ty::Of(init.dtype));
                 env.insert(init.name, Slot::Value(typed));
             }
             other => {
@@ -1322,7 +1447,7 @@ impl<'a> Run<'a> {
         for trip in first..last {
             scope.closed(env);
             let at = Typed::of(Value::whole(trip), Ty::Of(DType::I32));
-            env.insert(l.axis.name, Slot::Value(at));
+            env.insert(l.axis.name, at.bound());
             self.body(&l.body, env, types, walk)?;
         }
         scope.closed(env);
@@ -1495,7 +1620,7 @@ impl<'a> Run<'a> {
     }
 
     fn update(&mut self, accum: &Accum, env: &mut Env, types: &Types) -> Result<()> {
-        let term = self.eval(&accum.value, env, None)?;
+        let term = self.computed(&accum.value, env, None)?;
         self.folded(accum, term, env, types)
     }
 
@@ -1562,8 +1687,8 @@ impl<'a> Run<'a> {
             let ty = Ty::Of(stated);
             let (left, right) = (held.part(ty, kind), term.part(ty, kind));
             let exact = match kind {
-                Collection::Sum => left.plus(&right),
-                Collection::Product => self.model.times(&left, &right),
+                Collection::Sum => ended(left.sum(&right))?,
+                Collection::Product => ended(self.model.product(&left, &right))?,
             };
             let mut folded = self.rounded(exact, stated, Some((kind, exact)));
             folded.reads = self.reads.join(held.reads, term.reads);
@@ -1571,11 +1696,13 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         let value = match accum.op.known() {
-            Some(O::Add) => held.value.plus(&term.value),
-            Some(O::Multiply) => self.model.times(&held.value, &term.value),
-            _ => self
-                .model
-                .applied(Code::of(accum.op.name()), &[held.value, term.value]),
+            Some(O::Add) => ended(held.value.sum(&term.value))?,
+            Some(O::Multiply) => ended(self.model.product(&held.value, &term.value))?,
+            _ => {
+                let of = [held.value, term.value];
+                ended((!of.iter().any(Value::may_be_infinite)).then_some(()))?;
+                self.model.applied(Code::of(accum.op.name()), &of)
+            }
         };
         let mut folded = Typed::of(value, term.ty);
         folded.drawn = held.drawn || term.drawn;
@@ -1620,7 +1747,7 @@ impl<'a> Run<'a> {
         let mut env = self.sizes.clone();
         for (param, at) in sub.params().into_iter().zip(place) {
             let at = Typed::of(Value::whole(*at), Ty::Of(DType::I32));
-            env.insert(param, Slot::Value(at));
+            env.insert(param, at.bound());
         }
         self.body(&sub.body, &mut env, &types, walk)?;
         let value = self.read(&env, &sub.result)?;
@@ -1686,6 +1813,7 @@ fn literal_value(model: &Model, op: Operation, of: &Typed) -> Option<Value> {
     let number = of.value.number;
     match op {
         O::Exp | O::Cos if number == 0.0 => Some(Value::whole(1)),
+        O::Exp if number == f64::NEG_INFINITY => Some(Value::whole(0)),
         O::Sin if number == 0.0 => Some(Value::whole(0)),
         O::Rsqrt if number > 0.0 && number.sqrt().powi(2) == number => {
             model.over(&Value::whole(1), &Value::literal(number.sqrt()))
