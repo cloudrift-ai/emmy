@@ -347,13 +347,31 @@ def freeTrips : List Pair :=
         reduce .add 12 fun _ => return half (x * y) + half (x * z)),
    of "A fold whose key does not say which number its loop took" [[12, 10]] (three fun a _ => a) (three fun _ b => b)]
 
+/-! ### Buffers that tie -/
+
+/-- Two kernels each, under every renaming of the buffers they load. A label that two of these share joins them (`Core/FreeKernel`). -/
+def ties : List Pair :=
+  let of (why : String) (m l : M (Expr Name)) : Pair :=
+    let K (m : M (Expr Name)) := kernel ((List.range 4).map (·, [2])) [(4, [1])] do emit (.write 4 [0] (← m))
+    { why, one := false, how := .computed
+      holds := (List.range 4).permutations.all fun g => apart (renameKernel (fun b => g.getD b b) (K m)) (K l)
+      left := ofKernel (K m) ["P", "Q", "B", "C", "O"], right := ofKernel (K l) ["P", "Q", "B", "C", "O"] }
+  let hidden (u : ℕ) : M (Expr Name) := do
+    let p ← load 0 [0]; let q ← load 1 [0]; let b ← load 2 [0]; let c ← load u [1]
+    return (p - q) * (p - q) * (b * c)
+  let crossed (u v : ℕ) : M (Expr Name) := do
+    let p ← load 0 [0]; let q ← load 1 [0]; let x ← load u [1]; let y ← load v [1]
+    return p * x + q * y
+  [of "Two buffers that do not move the key while two others have one label" (hidden 3) (hidden 2),
+   of "Two buffers that change places in both kernels" (crossed 0 1) (crossed 1 0)]
+
 /-! ### The file -/
 
-def pairs : List Pair := sizes ++ listed ++ tests ++ types ++ ruledOut ++ freeTrips
+def pairs : List Pair := sizes ++ listed ++ tests ++ types ++ ruledOut ++ freeTrips ++ ties
 -- Every answer that Lean can give is the one that is stated, and every kernel has a text.
 #guard pairs.all fun p => p.holds ∧ (p.left ++ p.right).all fun l => !(l.replace " ? " "").contains '?'
 -- How many answers have which ground.
-#guard [How.computed, .modelled, .proved, .shape].map (fun h => (pairs.filter (·.how = h)).length) = [38, 7, 6, 3]
+#guard [How.computed, .modelled, .proved, .shape].map (fun h => (pairs.filter (·.how = h)).length) = [40, 7, 6, 3]
 
 def How.text : How → String
   | .computed => "Computed in Lean." | .modelled => "Computed in Lean, for a model that stands beside this text."
