@@ -1390,7 +1390,7 @@ impl Run<'_> {
             };
             let ahead = at(self, ends[0].value.plus(&number), from_first)?;
             if carried {
-                return self.carry(&folds, &count, &ahead, env, types);
+                return self.carry(&folds, (&count, level), &ahead, env, types);
             }
             let behind = at(self, ends[1].value.minus(&one).minus(&number), from_last)?;
             let third = match some_same(&ahead, &behind) {
@@ -1403,7 +1403,7 @@ impl Run<'_> {
             };
             return self.fold_ends(
                 &folds,
-                (&count, least.0),
+                (&count, least.0, level),
                 [ahead, behind],
                 third,
                 env,
@@ -1442,7 +1442,7 @@ impl Run<'_> {
             let ahead = Span::atom(number, on.0 - from, on.1 - 1 - from).plus(&Span::number(from));
             let ahead = at(self, Value::whole(from).plus(&number), ahead)?;
             if carried {
-                self.carry(&folds, &count, &ahead, env, types)?;
+                self.carry(&folds, (&count, level), &ahead, env, types)?;
                 continue;
             }
             let behind = Span::atom(number, upto - on.1, upto - 1 - on.0).scaled(-1);
@@ -1455,7 +1455,7 @@ impl Run<'_> {
                 }
                 false => None,
             };
-            let count = (&count, upto - from);
+            let count = (&count, upto - from, level);
             self.fold_ends(&folds, count, [ahead, behind], third, env, types)?;
         }
         Ok(())
@@ -1491,12 +1491,13 @@ impl Run<'_> {
     fn carry(
         &mut self,
         folds: &[Accum],
-        count: &Value,
+        (count, level): (&Value, u64),
         step: &[Slot],
         env: &mut Env,
         types: &Types,
     ) -> Result<()> {
-        let mut of = vec![*count];
+        // The number the loop took says whose trips these are.
+        let mut of = vec![*count, Value::whole(level as i64)];
         for (accum, step) in folds.iter().zip(step) {
             of.push(self.read(env, &accum.name)?.value);
             of.push(self.value_of(step).value);
@@ -1518,13 +1519,14 @@ impl Run<'_> {
     fn fold_ends(
         &mut self,
         folds: &[Accum],
-        (count, least): (&Value, i64),
+        (count, least, level): (&Value, i64, u64),
         ends: [Vec<Slot>; 2],
         third: Option<Vec<Slot>>,
         env: &mut Env,
         types: &Types,
     ) -> Result<()> {
         use Operation as O;
+        let number = Value::whole(level as i64);
         for (at, accum) in folds.iter().enumerate() {
             let slots = [&ends[0][at], &ends[1][at]];
             let known = accum.op.known();
@@ -1564,7 +1566,9 @@ impl Run<'_> {
                         },
                         None => None,
                     };
-                    let operands = self.model.over_trips(&sides, still, count, least >= 1);
+                    let operands = self
+                        .model
+                        .over_trips(&sides, still, (count, level), least >= 1);
                     let value = self.model.packed(&operands);
                     Typed::of(if least_of { value.negated() } else { value }, ty)
                 }
@@ -1593,13 +1597,13 @@ impl Run<'_> {
                         }
                         Some(Collection::Sum) => one.plus(&two).summed(count, least >= 0),
                         Some(Collection::Product) => {
-                            let one = self.model.applied(over, &[one, *count]);
-                            let two = self.model.applied(over, &[two, *count]);
+                            let one = self.model.applied(over, &[one, *count, number]);
+                            let two = self.model.applied(over, &[two, *count, number]);
                             self.model.times(&one, &two)
                         }
                         None => {
-                            let one = self.model.applied(over, &[one, *count]);
-                            one.plus(&self.model.applied(over, &[two, *count]))
+                            let one = self.model.applied(over, &[one, *count, number]);
+                            one.plus(&self.model.applied(over, &[two, *count, number]))
                         }
                     };
                     match (kind, ahead.ty) {
@@ -1953,4 +1957,59 @@ fn some_same(one: &[Slot], two: &[Slot]) -> bool {
         | (Slot::Minimum(one, ..), Slot::Minimum(two, ..)) => one.meets(two),
         _ => same_slots(one, two),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::fingerprint::{Buffers, Cells, Kernel, in_digits, key_of};
+    use crate::text::parse_body;
+
+    /// The key of `text` with every trip free, its loops in digits.
+    fn free(text: &str) -> String {
+        let body = in_digits(&parse_body(text).unwrap()).unwrap();
+        let found = key_of(Kernel::of(&body, &Buffers::new(), 1_000_000, Cells::Free));
+        found.unwrap().text()
+    }
+
+    /// A nest and the one loop that stores at its digits are one kernel, and so are a sum over one loop and the sums
+    /// over its digits.
+    #[test]
+    fn a_loop_read_in_digits_is_the_nest_of_them() {
+        let nest = "for i in 0..20:\n  for j in 0..30:\n    x = load X[j, i]\n    O[i, j] = x\n";
+        let loop_ = "for a in 0..600:\n  x = load X[a % 30, a / 30]\n  O[a / 30, a % 30] = x\n";
+        let other = "for a in 0..600:\n  x = load X[a % 30, a / 30]\n  O[a % 30, a / 30] = x\n";
+        assert_eq!(free(nest), free(loop_));
+        assert_ne!(free(nest), free(other));
+        let sum = "for a in 0..600:\n  x = load X[a / 30]\n  y = load Y[a]\n  v = x * y\n  s <- add(s, v) over a\nO[0] = s\n";
+        let sums = "for i in 0..20:\n  for j in 0..30:\n    x = load X[i]\n    y = load Y[30 * i + j]\n    v = x * y\n    t <- add(t, v) over j\n  s <- add(s, t) over i\nO[0] = s\n";
+        assert_eq!(free(sum), free(sums));
+    }
+
+    /// A value from outside a loop that its body reads keeps the number of the loop it moves with: the outer sum of
+    /// `x[a] * y[b]` is not that of `x[a] * y[a]` and `x[a] * y[11 - a]`.
+    #[test]
+    fn two_loops_in_one_term_take_two_numbers() {
+        let product = "for a in 0..12:\n  x = load X[a]\n  for b in 0..12:\n    y = load Y[b]\n    v = x * y\n    s <- add(s, v) over b\n  t <- add(t, s) over a\nO[0] = t\n";
+        let ends = "for a in 0..12:\n  x = load X[a]\n  y = load Y[a]\n  z = load Y[11 - a]\n  p = x * y\n  q = x * z\n  w = 0.5 * p + 0.5 * q\n  for b in 0..12:\n    s <- add(s, w) over b\n  t <- add(t, s) over a\nO[0] = t\n";
+        assert_ne!(free(product), free(ends));
+    }
+
+    /// A fold says which number its loop took. Where a step drops the state, nothing else does.
+    #[test]
+    fn a_fold_says_which_number_its_loop_took() {
+        let last = |read: &str| {
+            format!(
+                "for a in 0..12:\n  for b in 0..12:\n    for c in 0..12:\n      x = load X[{read}]\n      s <- add(s, x) over c\n    z = t - t\n    t <- add(z, s) over b\n  u = exp(t)\n  y = r - r\n  r <- add(y, u) over a\nO[0] = r\n"
+            )
+        };
+        assert_ne!(free(&last("a, c")), free(&last("b, c")));
+    }
+
+    /// The count of trips is in the value of a fold, however many there are.
+    #[test]
+    fn a_long_sum_is_no_product() {
+        let sum = "for a in 0..3000000:\n  x = load X[a]\n  s <- add(s, x) over a\nO[0] = s\n";
+        assert_ne!(free(sum), free(&sum.replace("add(", "multiply(")));
+        assert_ne!(free(sum), free(&sum.replace("3000000", "3000001")));
+    }
 }

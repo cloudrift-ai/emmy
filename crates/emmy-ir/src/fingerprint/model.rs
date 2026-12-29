@@ -392,9 +392,10 @@ impl Model {
         &self,
         ends: &[Operands],
         third: Option<&Operands>,
-        count: &Value,
+        (count, level): (&Value, u64),
         sure: bool,
     ) -> Operands {
+        let number = Value::whole(level as i64);
         let code = Code::of("most over trips");
         let mut out = Operands::default();
         for end in ends {
@@ -408,7 +409,7 @@ impl Model {
                     && ends.iter().all(|end| end.values.contains(word));
                 out.values.insert(match still {
                     true => *word,
-                    false => self.applied(code, &[of, *count]).word,
+                    false => self.applied(code, &[of, *count, number]).word,
                 });
             }
             if let Some(literal) = end.literal {

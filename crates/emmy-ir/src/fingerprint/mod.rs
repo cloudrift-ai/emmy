@@ -12,11 +12,13 @@
 //! A buffer is told by the seed its name is given, so two kernels over other names have two fingerprints here.
 
 mod model;
+mod nest;
 pub mod probe;
 mod run;
 mod sizes;
 mod walk;
 
+pub use nest::in_digits;
 pub use walk::{Walked, shape_of, walk};
 
 use std::collections::HashMap;

@@ -934,7 +934,7 @@ fn load_buffer(stmt: &Arc<Statement>) -> Name {
 }
 
 /// The folds over the loop `l`: one update of each accumulator its trips carry.
-fn folds_over(l: &Loop) -> Vec<Accum> {
+pub(super) fn folds_over(l: &Loop) -> Vec<Accum> {
     let mut out: Vec<Accum> = Vec::new();
     for stmt in l.body.iter_stmts() {
         if let Statement::Accum(accum) = &*stmt
