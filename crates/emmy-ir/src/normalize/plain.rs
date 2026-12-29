@@ -295,6 +295,11 @@ pub(super) fn plain_values_written_out(body: &Body) -> Result<Body> {
     out.map_reached(&mut |kept| super::subroutines::canonical_subroutine(&kept))
 }
 
+/// `body` with every value computed where it is read, a value of a step among them ([`steps_written_out`]).
+pub(super) fn written_out(body: &Body) -> Result<Body> {
+    plain_values_written_out(&steps_written_out(body)?)
+}
+
 /// A store with the loops around it and the statements ahead of it at each level.
 type Store = (Write, Vec<Loop>, Vec<Arc<Statement>>);
 
@@ -700,5 +705,32 @@ mod tests {
         mirrored += "for i in 0..8:\n  y = call t59[X](i)\n  O[i] = y";
         let out = body_text(&expand_calls(&body(&mirrored)).unwrap()).unwrap();
         assert!(out.lines().count() < 400, "{} lines", out.lines().count());
+    }
+
+    /// A value of a step reads the recurrence as its caller does: by `Recur` in the step, and by a call of the
+    /// recurrence its caller names outside it. The other subroutines stay.
+    #[test]
+    fn a_value_of_a_step_is_computed_where_it_is_read() {
+        let given = body(
+            "sub twice(i in 0..4) -> w:\n  x = load c[i]\n  w = 2.0 * x\n\
+             sub gain(t in 0..3, i in 0..4) -> u:\n  x = load a[t, i]\n  back = recur(t - 1, i)\n  u = x * back\n\
+             sub walk(t in 0..3, i in 0..4) -> s seed 0.0:\n  u = call gain[a](t, i)\n  w = call twice[c](i)\n  s = u + w\n\
+             for t in 0..3:\n  for i in 0..4:\n    u = call gain[a](t, i) recur walk[a, c]\n    out[t, i] = u",
+        );
+        let written = body_text(&steps_written_out(&given).unwrap()).unwrap();
+        assert!(!written.contains("gain"), "{written}");
+        assert_eq!(written.matches("recur(t - 1, i)").count(), 1, "{written}");
+        assert_eq!(
+            written.matches("call walk[a, c](t - 1, i)").count(),
+            1,
+            "{written}"
+        );
+        assert_eq!(written.matches("call twice[c](i)").count(), 1, "{written}");
+        let unnamed = body(
+            "sub gain(t in 0..3) -> u:\n  back = recur(t - 1)\n  u = 2.0 * back\n\
+             for t in 0..3:\n  u = call gain[](t)\n  out[t] = u",
+        );
+        let refused = steps_written_out(&unnamed).unwrap_err();
+        assert!(format!("{refused}").contains("names none"), "{refused}");
     }
 }

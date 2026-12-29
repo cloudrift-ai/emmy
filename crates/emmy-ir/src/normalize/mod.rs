@@ -128,7 +128,7 @@ pub fn expand_calls(body: &Body) -> Result<Body> {
 /// `body` with every value computed where it is read, a value of a step among them, but a recurrence's steps, which
 /// are a loop.
 pub fn written_out(body: &Body) -> Result<Body> {
-    plain::plain_values_written_out(&plain::steps_written_out(body)?)
+    plain::written_out(body)
 }
 
 /// The value `body` stores to `output`, as a subroutine of the cell, and the cell it is stored at: what fusion joins a
