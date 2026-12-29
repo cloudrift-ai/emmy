@@ -49,8 +49,8 @@ enum Expanded {
 
 struct Expansion {
     calls: Expanded,
-    /// A subroutine whose calls stay, where one is asked to.
-    kept: Option<usize>,
+    /// The subroutines whose calls stay.
+    kept: HashSet<usize>,
     taken: HashSet<Name>,
     count: usize,
 }
@@ -119,7 +119,7 @@ impl Expansion {
                 Expanded::Plain => call.recur.is_none() && plain_value(sub),
                 Expanded::OfAStep => sub.is_open(),
             };
-            if !expands || self.kept == Some(Arc::as_ptr(sub) as usize) {
+            if !expands || self.kept.contains(&(Arc::as_ptr(sub) as usize)) {
                 out.push(stmt.clone());
                 continue;
             }
@@ -175,7 +175,7 @@ impl Expansion {
     }
 }
 
-fn expanded(body: &Body, calls: Expanded, kept: Option<&Arc<Subroutine>>) -> Result<Body> {
+fn expanded(body: &Body, calls: Expanded, kept: HashSet<usize>) -> Result<Body> {
     // The names of an expanded body are all new but its result's, which is the call's: only the names the kernel
     // has itself can meet them.
     let mut taken = HashSet::new();
@@ -183,7 +183,7 @@ fn expanded(body: &Body, calls: Expanded, kept: Option<&Arc<Subroutine>>) -> Res
     let count = 0;
     Expansion {
         calls,
-        kept: kept.map(|sub| Arc::as_ptr(sub) as usize),
+        kept,
         taken,
         count,
     }
@@ -194,13 +194,14 @@ fn expanded(body: &Body, calls: Expanded, kept: Option<&Arc<Subroutine>>) -> Res
 /// arguments, and each value of a step where it is read ([`steps_written_out`]). A recurrence's call stays, since its
 /// steps are a loop.
 pub(super) fn expand_calls(body: &Body) -> Result<Body> {
-    expanded(&steps_written_out(body)?, Expanded::Plain, None)
+    expanded(&steps_written_out(body)?, Expanded::Plain, HashSet::new())
 }
 
-/// `body` with each call of a plain value expanded but those of `kept`, which stay: a step of a chain written with what
-/// stands between it and the step before, and its reads of that step left as calls.
-pub(super) fn expand_calls_but(body: &Body, kept: &Arc<Subroutine>) -> Result<Body> {
-    expanded(body, Expanded::Plain, Some(kept))
+/// `body` with each call of a plain value expanded but those of `kept`, told by the objects they are, which stay: a step of
+/// a chain written with what stands between it and the step before, its reads of that step and of what every step reads
+/// left as calls.
+pub(super) fn expand_calls_but(body: &Body, kept: HashSet<usize>) -> Result<Body> {
+    expanded(body, Expanded::Plain, kept)
 }
 
 /// `body` with the values of its steps computed where they are read, in its statements and in every subroutine it
@@ -220,10 +221,10 @@ pub(super) fn steps_written_out(body: &Body) -> Result<Body> {
         }
     }
     let within = body.map_reached(&mut |target| {
-        let held = expanded(&target.body, Expanded::OfAStep, None)?;
+        let held = expanded(&target.body, Expanded::OfAStep, HashSet::new())?;
         target.with_parts(target.axes.clone(), held, target.seed.clone())
     })?;
-    expanded(&within, Expanded::OfAStep, None)
+    expanded(&within, Expanded::OfAStep, HashSet::new())
 }
 
 /// `body` with each loop of one trip written as that trip: its statements where the loop stood, at the first value
@@ -299,7 +300,11 @@ pub(super) fn written_out(body: &Body) -> Result<Body> {
     // A chain of subroutines that are one step is one recurrence before anything is written out: written out, a
     // chain that reads the link before at two cells doubles at every link.
     let rolled = super::roll::chains_rolled(body)?;
-    let out = simplify_body(&single_trips(&expanded(&rolled, Expanded::Plain, None)?))?;
+    let out = simplify_body(&single_trips(&expanded(
+        &rolled,
+        Expanded::Plain,
+        HashSet::new(),
+    )?))?;
     super::behind::loads_behind_stores(&out)?;
     out.map_reached(&mut |kept| super::subroutines::canonical_subroutine(&kept))
 }

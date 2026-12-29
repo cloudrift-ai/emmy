@@ -308,7 +308,7 @@ fn reach(
 }
 
 /// The state ahead of `sub`, where it is a step of a chain: the nearest subroutine of its parameters through which
-/// alone `sub` and what stands between the two reach anything older. Read off the calls alone: nothing is written
+/// alone `sub` and what stands between the two reach anything older that is a state or computed of one. Read off the calls alone: nothing is written
 /// out, and whether the link reads cells that state has is not asked here.
 fn state_before(
     sub: &Arc<Subroutine>,
@@ -333,6 +333,18 @@ fn state_before(
         .filter(|other| alike(other))
         .map(|other| (reach(other, found, known).len(), other))
         .collect();
+    // What may be a state, and what is computed of one. Any other subroutine is an input of the chain, which every step
+    // may read: the rows of a chunk, one for each step.
+    let alike: HashSet<usize> = states.iter().map(|(_, other)| key(other)).collect();
+    let of_a_state: HashSet<usize> = (all.iter())
+        .filter(|at| {
+            alike.contains(at)
+                || found
+                    .get(at)
+                    .is_some_and(|(sub, _, _)| !reach(sub, found, known).is_disjoint(&alike))
+        })
+        .copied()
+        .collect();
     // The nearest first: the one that reaches the most.
     states.sort_by_key(|(reached, other)| (std::cmp::Reverse(*reached), other.name));
     states
@@ -344,7 +356,9 @@ fn state_before(
             std::iter::once(&key(sub))
                 .chain(all.iter().filter(|at| between(at)))
                 .all(|at| match found.get(at).map(|(_, called, _)| called) {
-                    Some(Some(called)) => called.iter().all(|next| !older.contains(&key(next))),
+                    Some(Some(called)) => (called.iter()).all(|next| {
+                        !older.contains(&key(next)) || !of_a_state.contains(&key(next))
+                    }),
                     _ => false,
                 })
         })
@@ -352,10 +366,11 @@ fn state_before(
 }
 
 /// What `sub` computes from `state` on, told by its own statements and by what it calls, each call of `state` alike: a
-/// number that two links of one step share. Nothing is written out, so it is asked of links whose state is far too.
+/// number that two links of one step share. What `state` reaches too is an input of the chain, told by the object it is. Nothing is written out, so it is asked of links whose state is far too.
 fn skeleton(
     sub: &Arc<Subroutine>,
     state: &Arc<Subroutine>,
+    older: &HashSet<usize>,
     found: &Called,
     own: &mut HashMap<usize, String>,
     known: &mut HashMap<usize, u64>,
@@ -365,7 +380,9 @@ fn skeleton(
         return *held;
     }
     let mut told = std::collections::hash_map::DefaultHasher::new();
-    if !Arc::ptr_eq(sub, state) {
+    if older.contains(&key(sub)) {
+        key(sub).hash(&mut told);
+    } else if !Arc::ptr_eq(sub, state) {
         own.entry(key(sub))
             .or_insert_with(|| shape(sub, &sub.body, None).unwrap_or_default().0)
             .hash(&mut told);
@@ -374,7 +391,7 @@ fn skeleton(
             .into_iter()
             .flatten()
         {
-            skeleton(called, state, found, own, known).hash(&mut told);
+            skeleton(called, state, older, found, own, known).hash(&mut told);
         }
     }
     let told = told.finish();
@@ -439,7 +456,8 @@ fn longest(body: &Body) -> Option<Run> {
             let told: Vec<(&Arc<Subroutine>, u64)> = (on.iter())
                 .map(|sub| {
                     let told = *skeletons.entry(key(sub)).or_insert_with(|| {
-                        skeleton(sub, &held, &found, &mut own, &mut HashMap::new())
+                        let older = reach(&held, &found, &mut known);
+                        skeleton(sub, &held, &older, &found, &mut own, &mut HashMap::new())
                     });
                     (sub, told)
                 })
@@ -485,8 +503,9 @@ fn longest(body: &Body) -> Option<Run> {
                     false => None,
                     true => (read.entry((key(next), key(before))))
                         .or_insert_with(|| {
-                            let written =
-                                super::plain::expand_calls_but(&next.body, before).ok()?;
+                            let mut kept = (*reach(before, &found, &mut known)).clone();
+                            kept.insert(key(before));
+                            let written = super::plain::expand_calls_but(&next.body, kept).ok()?;
                             let shape = shape(next, &written, Some(before))?;
                             Some((written, shape))
                         })
