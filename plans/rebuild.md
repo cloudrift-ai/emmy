@@ -1058,6 +1058,18 @@ On the restamped copy the two corpora have **105 red nodes where the suite has 5
 alone. Of the 105, 20 are of one test (no corpus row is of a kernel the compile never forms) and the rest are the
 22 refused cases, two or three nodes a case. So with the restamp the suite would stand near 420 red.
 
+**Rulings of the proofs session on what is above:**
+
+- A quotient in a test that is itself a value: the line is by the types of its operands. In a test, as in an
+  index and a range, `/` of two whole numbers is the whole quotient (a coordinate, a size, a loaded whole number
+  alike); with a float operand it is the float quotient. The loaded whole number is made to follow it, three
+  tests (with the sub-agent in the key's files). For later, with the restamp: a writer that spells the whole
+  quotient `//` in an index and a test too, so `/` has one meaning; it moves texts and no keys.
+- The 16 cases of the trial restamp that no longer realize are read one by one before any restamp is committed: a
+  case that stops realizing is a lost capability, not a stale file. The 6 whose schedule key names no site of the
+  fresh kernel are the correspondence of loops again, and go with lowering from the stored body. A sub-agent in a
+  worktree is reading all 22 by root cause.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
