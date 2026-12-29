@@ -1314,8 +1314,8 @@ run rows 2, 4 and 5.
 | Which stores ran ahead of a load | As for the written order, above | For each load of a buffer that is stored: which of its stores ran ahead of it. The order of the stores alone does not say it. Else refuse the kernel |
 | A test on a loaded value | Yes, with `walk_choices` | A choice as an operation of its own, named by the comparison and the type of its sides, with the two sides and the two arms in order, each with the multiple 1 |
 
-**The pairs for a walk are a file,** [`walk.json`](walk.json): see "The data files". What a test of a program can hold
-of each theorem, and what it cannot:
+**The pairs for a walk are a file,** [`walk.json`](walk.json): see "The data files". What a test of a program can hold of
+each theorem, and what it cannot:
 
 | Theorem | A test can hold | A test cannot hold |
 | --- | --- | --- |
@@ -2105,14 +2105,14 @@ associative, and there is only one (`carried`, which is Mathlib's transport). A 
 stable, and the equation is what is left to check. So the bijection is no part of a recipe.
 
 *Which operations have one.* The third homomorphism theorem is the test. Say a result can be computed from the left end
-and from the right end, each one item at a time. Then two results of two parts can be joined, so some associative
-combine exists. It does not say which one. It is a method for a person who looks for a new recipe, and it is not proved
-here. 
+and from the right end, each one item at a time. Then two results of two parts can be joined, so some associative combine
+exists. It does not say which one. It is a method for a person who looks for a new recipe, and it is not proved here.
+
 **The two instances.** Both are for every list of items, in any order and grouping, with any number of empty parts.
 
-- *A softmax and attention* (`softmax_right`, `attention_right`). They are one recipe, whose value is a vector: the
-  value 1 gives the sum of the weights, and `(1, v)` gives attention. It is derived from the law of `exp`, and its combine
-  is the one that the compiler runs (`softmax_combine`). Attention is stated as the kernel is written, with the quotient
+- *A softmax and attention* (`softmax_right`, `attention_right`). They are one recipe, whose value is a vector: the value
+  1 gives the sum of the weights, and `(1, v)` gives attention. It is derived from the law of `exp`, and its combine is
+  the one that the compiler runs (`softmax_combine`). Attention is stated as the kernel is written, with the quotient
   inside of the sum, and one pass gives it with one quotient behind the loop. The two laws of `exp` that it uses are a
   hypothesis (`Exponential`), and Mathlib's `exp` has them. No table and no pass has these laws, so they join no two
   kernels: for the question which kernel it is, `exp` stays opaque.
@@ -2135,9 +2135,9 @@ needed. The value beside a weight is found by taking the weight out of the produ
   of `x`. A matcher that compares the loads and not their rows gives a wrong kernel there.
 - *The value waits for nothing.* A value that reads the maximum or the sum of the weights is refused, as in
   `exp(s - m) * (s - m)`: one pass does not have them yet.
-- *A constant factor is taken out of the sum first* (`outside`). `exp(s - m) * v / d` matches only then. Both recipes
-  use this one statement. The compiler tries the step ahead of a match and keeps it only where a recipe then matches:
-  any other sum keeps its factor. It is no law of the table, since it moves roundings.
+- *A constant factor is taken out of the sum first* (`outside`). `exp(s - m) * v / d` matches only then. Both recipes use
+  this one statement. The compiler tries the step ahead of a match and keeps it only where a recipe then matches: any
+  other sum keeps its factor. It is no law of the table, since it moves roundings.
 
 Numbers are exact in all of this. What a step of it costs on floats is told in "How far a rewriting moves a result".
 
@@ -2325,9 +2325,9 @@ the grammar of the compiler.
   the store it guards, and seven folds that are read while they run. The model of such a fold folds again at each trip.
   The kernels here cannot say types, declared sizes, named sizes, the mark of a window, or a name that is used twice.
 - *`walk_terms.json`.* Lean puts the operands in, writes every trip out and compares the spellings at all 16 trips of
-  `i` and `j` (`Core/WalkTermsJson`). No walk is asked. The terms have one type, and no range, no recipe and no
-observer. - *`one_or_two.loop`.* Each pair says who answers it. Lean computes 36 from the kernels that are printed, and 7 for
-  a model that stands beside the text. It proves 6. For 3 it has `kept_apart`, on a pair of the same shape. It runs
+  `i` and `j` (`Core/WalkTermsJson`). No walk is asked. The terms have one type, and no range, no recipe and no observer.
+- *`one_or_two.loop`.* Each pair says who answers it. Lean computes 36 from the kernels that are printed, and 7 for a
+  model that stands beside the text. It proves 6. For 3 it has `kept_apart`, on a pair of the same shape. It runs
   every trip, so a program that gives all the right answers can still join two kernels by the trips it leaves out. 22
   pairs try the list of sizes. Of the 18 that are two kernels the runs tell 6. No pair has an `f64`, since the
   compiler computes nothing at that type. `N % 2` as a range has no trip at an even size, so the file has `N % 2 + 1`
