@@ -796,6 +796,29 @@ version and re-created them empty, as the store does by design. What rows it hel
 of the file as it was right after is kept beside it (`autotune-after-recreate-2026-12-29.db`); its free pages
 still hold about 18,000 rows that `sqlite3 .recover` finds. Told to the owner.
 
+**A miscompile in the Tile lift, found by the audit of fusion** (`fusion-audit/report.md` in the proofs session's
+notes; shown on Kernel IR, not run on a card). Fusion stands its nests side by side and leaves two loops with one
+name and two extents, which Loop IR allows. The lift renames a repeated loop only beside its siblings, and its
+table of axes holds one extent for a name, the last one: the kernel for a card walks the wrong trips. An ordinary
+graph shows it (`S = silu(H)`, `O = X * S` over 8 by 40, `P = Y * S` over 8 by 12): the kernel stores 96 of the 320
+cells of `O`. Of the 479 freshly lowered kernels of the golden's programs, 83 store some buffer at fewer or more
+trips than fusion wrote. The CPU backend cuts the two apart and gives right values, so the suite does not show it.
+**Until it is mended no number from a card on this branch is to be trusted.** With a sub-agent: a test first that
+counts the cells stored, then every loop of a kernel a name of its own before the lift reads it.
+
+- It is also why 40 fresh kernels have no key ("a store at a coordinate of loops that are no digits"): the body
+  the lift derives has a wrong extent, and the refusal is right. The other 45 are a loop of one trip that nothing
+  reads, being mended in the key. The text fusion itself wrote has a key for all 479.
+- Two wrong joins of the key the audit names, to be checked on the tip, each as a red test first: a sum updated
+  inside a loop it does not name, where what is summed was never read (`X[a0, a1]` against `X[0, 0]`); and a
+  number with no stated type (`let d = 0`, `e = d - 1`, `w = e / 2` is -0.5 when run, and the key takes -1).
+- For the owner to rule, not built: fusion on this branch inlines producers and no longer joins, turns or cuts a
+  loop, so almost no respelling of a nest comes to one form by fusion. Of 5,723 exact respellings of 400 stored
+  kernels, one key for 2,285 on the branch, 3,186 with digits and both directions read ahead, 5,286 with the old
+  joining form and digits. The audit recommends reading a sum's loop one way ahead of the key (from nought,
+  forwards, as one loop, adjacent pieces joined, stores of adjacent boxes joined), which recovers 1,349 of 1,444
+  pairs, and numbering a loop for each fold by what that fold reads.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
