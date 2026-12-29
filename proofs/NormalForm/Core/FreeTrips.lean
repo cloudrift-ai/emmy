@@ -3,7 +3,6 @@ import Mathlib.Data.Rat.Encodable
 import Mathlib.Logic.Equiv.List
 import Mathlib.Tactic.DeriveCountable
 import NormalForm.Core.KeyDecides
-import NormalForm.Core.SampledLoops
 
 /-!
 # A loop read once, with its trip kept free
@@ -23,7 +22,13 @@ namespace NormalForm.Core.FreeTrips
 open Hash
 open _root_.Function (Injective extend update)
 open NormalForm.Terms (Meaning)
-open SampledLoops (total)
+
+instance : Std.Commutative Meaning.max := ⟨Meaning.max_comm⟩
+instance : Std.Associative Meaning.max := ⟨Meaning.max_assoc⟩
+/-- All trips folded. A maximum starts from its least number. -/
+def total : Reduction → Multiset Meaning → Meaning
+  | .add, l => l.sum
+  | .maximum, l => l.fold Meaning.max (.mk (.lit maximumStart))
 
 /-- The number that each name stands for. -/
 abbrev Trips := ℕ → ℤ
@@ -181,7 +186,7 @@ theorem free_tells : Tells {none} .univ (Read F) := by
   · exact same rfl
   · rw [vx, vy]
     exact free_key F hx hy (kx.symm.trans ((same rfl).trans ky)) (fun a ha => by rw [nx a ha]) fun a ha => by rw [ny a ha]
-/-- **So one hash decides,** with no stretch to choose, no load to count and no step to ask for. The hash has to tell two terms, once. -/
+/-- **So one hash decides,** with no load to count and no step to ask for. The hash has to tell two terms, once. -/
 theorem free_decides {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) {p q : Option Trips → Term}
     (hp : (fun x => Meaning.mk (p x)) ∈ Read F) (hq : (fun x => Meaning.mk (q x)) ∈ Read F)
     (apart : A.hash (p none) = A.hash (q none) → Equal (p none) (q none)) :

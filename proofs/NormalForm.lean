@@ -10,7 +10,6 @@ import NormalForm.Core.FreeKey
 import NormalForm.Core.FreeTrips
 import NormalForm.Core.FreeTripsExamples
 import NormalForm.Core.Graph
-import NormalForm.Core.Halving
 import NormalForm.Core.Hash
 import NormalForm.Core.HashCorners
 import NormalForm.Core.HashCornersExamples
@@ -27,7 +26,6 @@ import NormalForm.Core.HashNestsExamples
 import NormalForm.Core.HashTests
 import NormalForm.Core.HashTestsExamples
 import NormalForm.Core.HashTyped
-import NormalForm.Core.KeptTrips
 import NormalForm.Core.KernelsJson
 import NormalForm.Core.KeyDecides
 import NormalForm.Core.Leaves
@@ -61,8 +59,6 @@ import NormalForm.Core.RoundingSoftmax
 import NormalForm.Core.RoundingStrict
 import NormalForm.Core.RoundingStrictExamples
 import NormalForm.Core.RoundingTypes
-import NormalForm.Core.SampledLoops
-import NormalForm.Core.SampledLoopsExamples
 import NormalForm.Core.Shift
 import NormalForm.Core.ShiftLimits
 import NormalForm.Core.ShiftRecipes
@@ -71,7 +67,6 @@ import NormalForm.Core.SizeRuns
 import NormalForm.Core.SizesTold
 import NormalForm.Core.Solve
 import NormalForm.Core.Steps
-import NormalForm.Core.Stretches
 import NormalForm.Core.StretchesJson
 import NormalForm.Core.StretchesRead
 import NormalForm.Core.TestSets

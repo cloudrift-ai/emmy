@@ -11,7 +11,6 @@ namespace NormalForm.Core.FreeTrips
 open Hash
 open _root_.Function (update comp_apply update_of_ne)
 open NormalForm.Terms (Meaning)
-open SampledLoops (total)
 
 /-- A cell of the same place in the buffer `g` says. -/
 def renamed (g : ℕ → ℕ) (c : Cell) : Cell := ⟨g c.buffer, c.place⟩

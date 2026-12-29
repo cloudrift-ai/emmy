@@ -54,7 +54,7 @@ abbrev B := Body (MvPolynomial ℕ ℤ)
 noncomputable def sum (n : ℤ) (a : ℕ) (x : B) : B := .fold .add (C n) a x
 theorem sum_value (n a x) (e : Trips) :
     (sum n a x).value polynomials e = ((Multiset.range n.toNat).map fun k : ℕ => x.value polynomials (update e a k)).sum := by
-  simp [sum, Body.value, SampledLoops.total]
+  simp [sum, Body.value, total]
 noncomputable def half (x : B) : B := .mul (.lit (1 / 2)) x
 /-- `X[a] * Y[b]`, and with `Y` turned. -/
 noncomputable def XY (a b : ℕ) : B := .mul (.load 0 [X a]) (.load 1 [X b])
