@@ -6,8 +6,8 @@ line, ``# kernel`` or ``# kernel: <name>``, with lines of prose of its own under
 with ``{part}`` lines is several spellings: the parts between the marks, in other orders.
 
 A node runs a kernel as it is given and in its normal form (``kernels.py``): the normal form stores what the kernel
-stores, reads no buffer outside what the kernel reads, and is the same computation formed again. No form is stored here: a form somebody decided
-is a case of ``test_forms.py``.
+stores, reads no buffer outside what the kernel reads, and is the same computation formed again. No form is stored
+here: a form somebody decided is a case of ``test_forms.py``.
 """
 
 from __future__ import annotations
