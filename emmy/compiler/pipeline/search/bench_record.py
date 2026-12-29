@@ -23,6 +23,7 @@ import statistics
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from emmy.compiler.pipeline.search.dataset.kernel import walk_reads
 from emmy.compiler.pipeline.search.db import KernelDef
 from emmy.compiler.wire import formed_from, kernel_bindings, kernel_tile, kernel_wire
 
@@ -137,7 +138,8 @@ def kernel_row(tile) -> KernelDef:
     """The ``kernel`` row of a tile kernel: its wire and whether the wire is the body it was formed from, keyed by
     the tile's own exact identity — which lifting the wire again computes too (``KernelDef.exact_identity``)."""
     row = KernelDef(loop_ir=kernel_wire(tile), formed=formed_from(tile) is not None)
-    return row.keyed(tile.identity_key(with_io=True))
+    read = walk_reads(tile)
+    return row.keyed(tile.identity_key(with_io=True), "" if read is None else read[0])
 
 
 def persist_kernel_perf(

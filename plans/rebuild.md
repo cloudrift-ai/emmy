@@ -1153,9 +1153,41 @@ The three pairs of one shape that are not told differ in the type a buffer is de
 kernels. The two groups that share a key, {24, 962, 1615} and {748, 1614}, are now decided and not only read by
 eye: they differ in a type that their buffers imply.
 
+**The walk in the lookup of a stored kernel, first slice** (the owner, here: "Use it in lookup. A key match is
+confirmed by the walk before a stored kernel is taken; refusals are logged").
+
+- *What was found on the way.* A stored kernel is taken by its exact identity alone today, and that identity
+  already follows no name of a buffer, a value, a loop or a size. So where two kernels differ only in names there
+  is nothing for a walk to add, and what it adds is one kernel in two spellings. And no fingerprint key is in the
+  compile at all: a kept-cells key costs up to two minutes a kernel, where the walk's own shape costs 0.04 ms and
+  is exactly what kernels the walk calls the same share. So the lookup is by exact identity, then by shape, then
+  the walk; a fingerprint would only propose pairs the walk, knowing no law, then refuses.
+- *Built.* `SearchDB.same_as` gives the stored kernel a live one is and the live sizes under its names: the
+  kernel's own row, else a stored kernel of its shape that the walk confirms, with buffers of one type and shape
+  in the same roles. The pick reads every row through it. A candidate the walk refuses, and one with its buffers
+  in other roles, is logged and counted and gives nothing.
+- *What it takes today:* a type the buffers imply, stated in one spelling and not in the other, and the two
+  operands of an operation that commutes the other way round where the loads stay in their order. On the RTX 5090
+  golden that is kernels 1615 and 1614 against 24 and 748.
+- *Not built:* compiling the stored body, renamed, in place of the live one, which is what the owner's design
+  says and what would use a stored kernel with its buffers in other roles or its stores in another order.
+- *Checked:* the whole suite on the lookup against the run before it: of 17,672 tests both finished, 1,228 red
+  before and 1,227 now, none newly red, and the new test of two spellings green.
+- *What it cost, and the mend.* The shape of a stored kernel is a column of its row, written with the row under
+  the store's version (61), so a lookup lifts only the kernels of its own shape. Getting there cost two tries:
+  reading every stored kernel's shape once a process, and then lifting each imported kernel a second time to
+  write it, each took a compile of a golden program from about 170 s to about 300 s alone on the VM. The shape is
+  now read off the same lift as the identity, in the import's forked workers, and that compile takes 150 s.
+
+**Counted before anything is taught to it** (his rule: "refused pairs are logged and counted on the goldens
+first"). The form cases hold spellings of one computation: of their 168 pairs of spellings the walk finds 27 the
+same and tells nothing of 141: 111 differ where it compares them, by a law or by how the loops are written; 12
+have another number of stores; 8 hold a recurrence, 5 a fold with two updates, 3 a fold under a test. On the
+stored kernels there is nothing to count yet: no two of them are one kernel but the four pairs it finds.
+
 Not built of the walk: the one law of a multiple through a sum and a product; a recurrence and a fold with two
-updates; the log of refused pairs in a compile; the comparison of the values of one body, which names a repeated value and whose
-crate test is still red; and any use of it in a lookup of a stored kernel.
+updates; the log of refused pairs in a compile; the comparison of the values of one body, which names a repeated value
+and whose crate test is still red; and any use of it in a lookup of a stored kernel.
 
 **Three kinds of key, kept apart in every count from here on.** As a key is taken today, over every cell where
 the run fits its limit and else over the kept cells, of the 1,642 stored kernels:

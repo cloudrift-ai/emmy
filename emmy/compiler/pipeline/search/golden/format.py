@@ -80,13 +80,14 @@ class Kernel(KernelDef):
     def with_ref(self, ref: int) -> Kernel:
         """This kernel under ``ref``, its identity kept where it is already known."""
         out = replace(self, ref=ref)
-        return out.keyed(self.__dict__["exact_identity"]) if "exact_identity" in self.__dict__ else out
+        return out.keyed(self.__dict__["exact_identity"], self.__dict__.get("shape")) if "exact_identity" in self.__dict__ else out
 
 
-def _identity(kernels: list[Kernel], index: int) -> str | None:
+def _identity(kernels: list[Kernel], index: int) -> tuple[str, str] | None:
+    """A stored kernel's exact identity and its shape, both off one lift."""
     kernel = kernels[index]
     try:
-        return kernel.exact_identity
+        return kernel.exact_identity, kernel.shape
     except Exception as exc:  # noqa: BLE001 — whatever the lift raises, the kernel is stale, the file is not broken
         logger.warning("golden kernel %d no longer lowers (%s: %s); its rows are no evidence", kernel.ref, type(exc).__name__, exc)
         return None
@@ -330,9 +331,9 @@ class GoldenFile(Wire):
         from emmy.compiler.pipeline.fork import forked  # noqa: PLC0415
 
         unknown = [kernel for kernel in self.kernels if "exact_identity" not in kernel.__dict__]
-        for kernel, identity in zip(unknown, forked(_identity, range(len(unknown)), config.workers(), shared=unknown), strict=True):
-            if identity is not None:
-                kernel.keyed(identity)
+        for kernel, found in zip(unknown, forked(_identity, range(len(unknown)), config.workers(), shared=unknown), strict=True):
+            if found is not None:
+                kernel.keyed(*found)
         return {kernel.ref: kernel.exact_identity for kernel in self.kernels if "exact_identity" in kernel.__dict__}
 
     def targets(self) -> list[Kernel]:
@@ -525,7 +526,8 @@ class GoldenFile(Wire):
                 return kernel
             provenance = {"traced": kernel.traced - 1} if kernel.traced > traced else {"traced": None, "origins": (), "bindings": {}}
             moved = replace(kernel, **provenance)
-            return moved.keyed(kernel.__dict__["exact_identity"]) if "exact_identity" in kernel.__dict__ else moved
+            known = "exact_identity" in kernel.__dict__
+            return moved.keyed(kernel.__dict__["exact_identity"], kernel.__dict__.get("shape")) if known else moved
 
         self.kernels[:] = [placed(kernel) for kernel in self.kernels if kernel.ref not in gone]
         self.routing[:] = [route for route in self.routing if route.parent not in gone]

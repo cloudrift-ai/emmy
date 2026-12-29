@@ -12,10 +12,12 @@ Tables (the DDL is the reference):
   holding the kernel's Loop IR wire (``wire.kernel_wire``: the body it was formed from, which the tile lift
   takes back to the kernel — ``formed`` — or, for a piece carved from a twisted tree, its derived body, which
   only its parent's program reaches). A piece a cut or a split minted is a row like any other,
-  so the same kernel reached from two parents has one definition. The key is the one computed value the DB
+  so the same kernel reached from two parents has one definition. The key is a computed value the DB
   holds: a cache key, computed from the wire by whoever writes the row (a bench off its live kernel, an import
-  off a golden's stored one) and valid under :data:`VERSION`. Nothing else derived from a kernel is stored —
-  its ``S_*`` stamps are computed from the wire where a row is featurized.
+  off a golden's stored one) and valid under :data:`VERSION`. Beside it stands ``shape``, the number a walk
+  searches stored kernels by (:meth:`SearchDB.same_as`), computed from the wire as the row is written and valid
+  under the same version. Nothing else derived from a kernel is stored — its ``S_*`` stamps are computed from the
+  wire where a row is featurized.
 - ``context`` — one row per backend, card and regime: the card's product name (``Context.hardware_id``),
   the context's target as the backend spells it (``sm_120`` on CUDA — the regime's, never a kernel's
   ``sm_120a``; LLVM's name for the host CPU, ``znver5``, on the CPU backend, whose card is the CPU and its thread
@@ -66,15 +68,18 @@ import fcntl
 import hashlib
 import json
 import logging
+import re
 import sqlite3
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from emmy import emmy_ir
 from emmy.compiler.pipeline.knob import family_of
-from emmy.compiler.pipeline.search.dataset.kernel import KernelDef
+from emmy.compiler.pipeline.search.dataset.kernel import KernelDef, walk_reads
 from emmy.compiler.structural import digest
 from emmy.compiler.wire import Wire, name_of
 
@@ -162,7 +167,8 @@ _DDL = {
         CREATE TABLE kernel (
             exact_identity  TEXT PRIMARY KEY,
             loop_ir         TEXT NOT NULL,
-            formed          INTEGER NOT NULL
+            formed          INTEGER NOT NULL,
+            shape           TEXT NOT NULL
         )"""),
     "context": _ddl("""
         CREATE TABLE context (
@@ -221,7 +227,11 @@ _DDL = {
         )"""),
 }
 # ``perf_failed`` holds the failed rows alone, which is what :meth:`SearchDB.failed` scans.
-_INDEXES = ("CREATE INDEX routing_child ON routing (child)", "CREATE INDEX perf_failed ON perf (context, kernel) WHERE status != 'ok'")
+_INDEXES = (
+    "CREATE INDEX kernel_shape ON kernel (shape)",
+    "CREATE INDEX routing_child ON routing (child)",
+    "CREATE INDEX perf_failed ON perf (context, kernel) WHERE status != 'ok'",
+)
 # Tables an older emmy wrote that nothing reads any more, dropped alongside the rest on a re-create.
 _OBSOLETE_TABLES = (
     "loop_op",
@@ -239,7 +249,7 @@ _OBSOLETE_TABLES = (
 #: The schema and cached identities (``PRAGMA user_version``): kernel wire, exact kernel identity and context key, and
 #: what a context's regime measures. A file holding another is re-created; bump when any changes. The DB tests pin
 #: kernel and context identities.
-VERSION = 60  # The rule for what is a subroutine and the roll read one table of places and arguments: most kernels change form.
+VERSION = 61  # A kernel row holds the shape a walk searches stored kernels by.
 
 # What one perf read selects, in ``_row_to_perf`` order: the context's columns, then the row's.
 _PERF_SEL = "c.gpu_name, c.arch, c.backend, p.kernel, p.bindings, p.schedule, p.status, p.us, p.error, p.source, c.cold_cache, c.precision"
@@ -302,6 +312,17 @@ def schedule_of(knobs) -> tuple[tuple[str, str], ...]:
     return tuple(sorted(out))
 
 
+def _dtypes(types: dict) -> dict[str, str]:
+    """The dtype of each buffer of ``types`` (``buffer_types``), as the walk takes them."""
+    return {buffer: dtype for buffer, (dtype, _shape) in types.items()}
+
+
+def _renamed(typed: tuple, sizes: dict[str, str]) -> tuple:
+    """A buffer's type and shape with each size under the name ``sizes`` gives it."""
+    dtype, shape = typed
+    return dtype, tuple(re.sub(r"[A-Za-z_]\w*", lambda name: sizes.get(name.group(), name.group()), dim) for dim in shape)
+
+
 def _wire_json(wire: dict) -> str:
     return json.dumps(wire, sort_keys=True, separators=(",", ":"))
 
@@ -313,6 +334,8 @@ class SearchDB:
     explicit path like ``~/.cache/emmy/autotune.db``)."""
 
     def __init__(self, path: Path | str | None = None) -> None:
+        #: What :meth:`same_as` found of the stored kernels it walked, by outcome.
+        self.walked: Counter[str] = Counter()
         self._path = Path(path) if path is not None else None
         if path is None:
             self._conn = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
@@ -453,23 +476,64 @@ class SearchDB:
     # ------------------------------------------------------------------
 
     def record_kernel(self, row: KernelDef) -> None:
-        """Store a kernel's definition under its exact identity. A kernel already stored keeps its row (the
-        definition is the same)."""
+        """Store a kernel's definition under its exact identity, with the shape a walk searches stored kernels by
+        (``KernelDef.shape``). A kernel already stored keeps its row (the definition is the same)."""
         self._conn.execute(
-            "INSERT OR IGNORE INTO kernel (exact_identity, loop_ir, formed) VALUES (?, ?, ?)",
-            (row.exact_identity, _wire_json(row.loop_ir), int(row.formed)),
+            "INSERT OR IGNORE INTO kernel (exact_identity, loop_ir, formed, shape) VALUES (?, ?, ?, ?)",
+            (row.exact_identity, _wire_json(row.loop_ir), int(row.formed), row.shape),
         )
 
     def kernel(self, exact_identity: str) -> KernelDef | None:
         """The stored definition of the kernel ``exact_identity`` names, or ``None``."""
-        found = self._conn.execute("SELECT loop_ir, formed FROM kernel WHERE exact_identity = ?", (exact_identity,)).fetchone()
-        return None if found is None else KernelDef(json.loads(found[0]), formed=bool(found[1])).keyed(exact_identity)
+        found = self._conn.execute("SELECT loop_ir, formed, shape FROM kernel WHERE exact_identity = ?", (exact_identity,)).fetchone()
+        return None if found is None else KernelDef(json.loads(found[0]), formed=bool(found[1])).keyed(exact_identity, found[2])
 
     def iter_kernels(self) -> Iterator[KernelDef]:
-        for exact, loop_ir, formed in self._conn.execute(
-            "SELECT exact_identity, loop_ir, formed FROM kernel ORDER BY exact_identity"
+        for exact, loop_ir, formed, shape in self._conn.execute(
+            "SELECT exact_identity, loop_ir, formed, shape FROM kernel ORDER BY exact_identity"
         ).fetchall():
-            yield KernelDef(json.loads(loop_ir), formed=bool(formed)).keyed(exact)
+            yield KernelDef(json.loads(loop_ir), formed=bool(formed)).keyed(exact, shape)
+
+    def same_as(self, op) -> tuple[str, dict[str, str]] | None:
+        """The stored kernel ``op`` is, and each size of ``op`` under the name that kernel gives it.
+
+        ``op``'s own row where the DB holds one. Else a stored kernel that a walk of the two confirms to be the same
+        kernel (``emmy_ir.walk``), whose matched buffers have one type and shape and fill the same roles
+        (``canonical_buffers``), so that its rows, which name buffers by role and loops by their order, apply to
+        ``op`` as they are spelled. ``None`` where there is none.
+
+        A stored kernel of ``op``'s shape that the walk does not confirm, and one that is the same kernel with its
+        buffers in other roles, is logged and counted (:attr:`walked`), and nothing is taken from it: compiling a
+        stored body in place of a live one is what would use the second, and it is not built."""
+        own = op.identity_key(with_io=True)
+        if own is None or self._conn.execute("SELECT 1 FROM kernel WHERE exact_identity = ?", (own,)).fetchone():
+            return None if own is None else (own, {})
+        read = walk_reads(op)
+        if read is None:
+            return None
+        shape, body, types = read
+        for (stored,) in self._conn.execute(
+            "SELECT exact_identity FROM kernel WHERE shape = ? ORDER BY exact_identity", (shape,)
+        ).fetchall():
+            twin = self.kernel(stored).op()
+            _, theirs, their_types = walk_reads(twin)
+            found, why = emmy_ir.walk(body, theirs, _dtypes(types), _dtypes(their_types))
+            if found is None:
+                self.walked["not told"] += 1
+                logger.info("walk: kernel %s is not told to be stored kernel %s: %s", own, stored, why)
+                continue
+            buffers, sizes = found
+            sizes = dict(sizes)
+            if any(_renamed(types[mine], sizes) != their_types[its] for mine, its in buffers):
+                self.walked["another type or shape of a buffer"] += 1
+                logger.info("walk: kernel %s is stored kernel %s but for the type or shape of a buffer", own, stored)
+            elif dict(zip(op.canonical_buffers(), twin.canonical_buffers(), strict=True)) != dict(buffers):
+                self.walked["other roles"] += 1
+                logger.info("walk: kernel %s is stored kernel %s with its buffers in other roles; its rows are not taken", own, stored)
+            else:
+                self.walked["taken"] += 1
+                return stored, sizes
+        return None
 
     # ------------------------------------------------------------------
     # Routing
