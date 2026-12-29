@@ -638,6 +638,18 @@ it is read; the lift reads through a copy with no type; the value of a step is w
 recurrence is named by a hash of its text with the load types in it, and one path types the loads where another
 does not, so pins miss their state (258 stored form files hold such names; not touched); traced chains not rolled.
 
+**The table of sixteen sizes leaves the key** (the proofs session's ruling, under the owner's leave to change
+earlier decisions; `test-sets/sizes-free.md` in its notes). Each kind of row has a pair no other row tells, and
+the run with each size a free number tells every one; on 9,600 random kernels the table gave one key to two
+different kernels 223 times and the free run never. So the key of a kernel with named sizes is the free-size run
+alone, the store's version moves, and the table stays as a test: two kernels with one free key must agree in all
+sixteen runs, over the proofs' files and a random search. With a sub-agent, in the main checkout.
+
+Also with sub-agents, each in a worktree of its own: the tests that assert the old writer's output or the dropped
+"one body per computation" (five files, about 100 red tests), to be rewritten to ask one key and right values; and
+the two names of one recurrence, with the brief to take the smallest right fix and to stop for the owner if only
+naming a recurrence by its key would do.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
