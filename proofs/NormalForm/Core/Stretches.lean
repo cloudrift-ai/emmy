@@ -181,11 +181,11 @@ def Rule.keep (r : Rule) (l : List ℤ) (n : ℕ := 4) : List ℤ :=
 def marked (count : ℕ) (v : Word) : Word := word 800 (count :: list v)
 /-- A fold over the kept trips. With places, each trip is hashed with its place from the first trip, and again with its place from the last,
 and the two sums are marked apart. So a trip can only stand for the same trip, or the stretch is turned. Marks are added, so the order of
-the stretches is not read. -/
+the stretches is not read. Each trip is computed in a task of its own: no trip waits for another, and the value is the same. -/
 def fold (r : Rule) (parts : List (List ℤ)) (value : ℤ → Word) (n : ℕ := 4) : Word :=
   let marked count (v : Word) := if r.chosen then marked count (word 802 (n :: list v)) else marked count v
   let of (l : List ℤ) : Word :=
-    let kept := (r.keep l n).map value
+    let kept := ((r.keep l n).map fun a => Task.spawn fun _ => value a).map Task.get
     let placed (l : List Word) := (l.zipIdx.map fun (v, k) => word 801 (k :: list v)).sum
     let sums := if r.places then [placed kept, placed kept.reverse] else [kept.sum]
     if l.length ≤ r.whole then kept.sum else if r.counts then (sums.map (marked l.length)).sum else (sums.map (marked 0)).sum

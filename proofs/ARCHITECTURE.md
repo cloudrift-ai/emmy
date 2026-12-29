@@ -2554,8 +2554,8 @@ make proofs
 
 It needs [elan](https://github.com/leanprover/elan), which installs the Lean version the project pins. The target
 fetches Mathlib already compiled, several gigabytes the first time, and then builds the project. From nothing that
-takes about four minutes, and about two of them are `Core/StretchesJson`, which computes the keys of its pairs. Never
-build Mathlib from source: where `lake build` starts to compile it, the fetch did not work.
+takes about two minutes on twelve cores. Never build Mathlib from source: where `lake build` starts to compile it, the
+fetch did not work.
 
 A build that passes means every proof is complete. Two checks hold that:
 
