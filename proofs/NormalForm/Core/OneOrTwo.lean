@@ -1,3 +1,4 @@
+import NormalForm.Core.FreeKey
 import NormalForm.Core.HashInputsExamples
 import NormalForm.Core.HashLoadsExamples
 import NormalForm.Core.HashTyped
@@ -8,8 +9,8 @@ import NormalForm.Core.Text
 # Pairs of kernels that are one, or two
 
 A program that gives kernels a key is held to `proofs/one_or_two.loop`: each pair in it has one key or two. The pairs are the rows of
-the tables "A test for the program" in `ARCHITECTURE.md`, those under "Ruled out" there, pairs that try the list of sizes, and two for free trips. This file
-has them as data, answers each where a definition of the proofs can, and writes them in the text of the compiler.
+the tables "A test for the program" in `ARCHITECTURE.md`, those under "Ruled out" there, pairs that try named sizes, and two for free trips. This
+file has them as data, answers each where a definition of the proofs can, and writes them in the text of the compiler.
 -/
 namespace NormalForm.Core.OneOrTwo
 open Hash Text
@@ -30,6 +31,7 @@ structure Pair where
   right : List String
   /-- The answer that was computed is the one that is stated. -/ holds : Bool
   /-- Some run of `Core/SizeRuns` tells the two apart, or they are one, or they have no size to try. -/ told : Bool := true
+  /-- One kernel, and a key may give two or refuse it. -/ lost : Bool := false
 
 /-! ### The text of a kernel -/
 
@@ -120,7 +122,8 @@ def sizes : List Pair := [
 /-! ### The list of sizes, on pairs
 
 Each of these reads up to three sizes and gives one number: the place of a load, or 1 where a test holds and 0 where it fails. So the answer is
-computed from the indices that are printed. A pair of two kernels that no run of `Core/SizeRuns` tells apart has a mark of its own: there a key is not enough. -/
+computed from the indices that are printed. **No list of sizes decides:** 12 of these pairs are two kernels that agree in every run of
+`Core/SizeRuns`. A size that is kept free tells them (`every_size` in `Core/FreeKernel`), so each has to get two keys. -/
 
 /-- `N` first, and a third size is 7. All sizes up to 130, `M` equal, five times as large or running down, and a few far away. -/
 def manySizes : List (ℕ × ℕ) :=
@@ -133,15 +136,18 @@ def told (x y : AtSizes) : Bool :=
   let marks := ([[100], [100, 101], [100, 101, 103]].find? reads).getD []
   (List.range marks.length).permutations.all fun order => Sizes.runs.any fun (_, r) =>
     let s : List (ℕ × ℤ) := marks.zip (order.map fun i => (r.getD i 0 : ℤ)); x s ≠ y s
-def onSizes (why : String) (one : Bool) (x y : AtSizes) (left right : List String) : Pair where
-  why; one; how := .computed; left; right; told := one || told x y
+/-- The key where each size is a free name, as a trip is. A test, a clamp and a quotient are then symbols of their operands. -/
+def sizeFree (x : FreeTrips.Body Index) : List ℚ :=
+  Hash.list (x.hash (↑) ([100, 101, 103].map fun a => (a, FreeTrips.trip (a + 1000))))
+def onSizes (why : String) (one : Bool) (x y : AtSizes) (free free2 : FreeTrips.Body Index) (left right : List String) : Pair where
+  why; one; how := .computed; left; right; told := one || told x y; lost := one && sizeFree free ≠ sizeFree free2
   holds :=
     let l := manySizes.map fun (n, m) => let s : List (ℕ × ℤ) := [(100, n), (101, m), (103, 7)]; (x s, y s)
-    l.all (fun v => v.1.isSome && v.2.isSome) && one = l.all fun v => v.1 = v.2
+    l.all (fun v => v.1.isSome && v.2.isSome) && (one = l.all fun v => v.1 = v.2) && (one || sizeFree free ≠ sizeFree free2)
 /-- `O[0] = X[e]`, where `e` reads the sizes alone. -/
 def placed (why : String) (one : Bool) (e f : Index) : Pair :=
   let text (e : Index) := [s!"f32 v = load X[{(ofIndex e).1}]", "O[0] = v"]
-  onSizes why one (Index.eval · e) (Index.eval · f) (text e) (text f)
+  onSizes why one (Index.eval · e) (Index.eval · f) (.load 0 [e]) (.load 0 [f]) (text e) (text f)
 /-- `O[0]` is `a` where the test holds, and else `b`. -/
 def asked (why : String) (t u : Compare × Index × Index) : Pair :=
   let sign : Compare → String | .less => "<" | .most => "<=" | .equal => "=="
@@ -149,7 +155,11 @@ def asked (why : String) (t u : Compare × Index × Index) : Pair :=
     s!"f32 v = {(ofIndex t.2.1).1} {sign t.1} {(ofIndex t.2.2).1} ? a : b", "O[0] = v"]
   let value (t : Compare × Index × Index) : AtSizes := fun s => do
     let (i, j) := (← t.2.1.eval s, ← t.2.2.eval s); some (if t.1.on i j then 1 else 0)
-  onSizes why false (value t) (value u) (text t) (text u)
+  let body : Compare × Index × Index → FreeTrips.Body Index
+    | (.less, i, j) => .choose (.sub j i) (.load 0 [0]) (.load 1 [0])
+    | (.most, i, j) => .choose (.sub (.add j 1) i) (.load 0 [0]) (.load 1 [0])
+    | (.equal, i, j) => .choose (.sub (.add j 1) i) (.choose (.sub (.add i 1) j) (.load 0 [0]) (.load 1 [0])) (.load 1 [0])
+  onSizes why false (value t) (value u) (body t) (body u) (text t) (text u)
 
 def listed : List Pair :=
   let (N, M) := (sizeN, sizeM); let never : Compare × Index × Index := (.less, N, .lit 0)
@@ -180,8 +190,10 @@ def listed : List Pair :=
     placed "Sizes that are compared by their text" true (.div (.div N 32) 2) (.div N 64),
     placed "Sizes that are compared by their text" true (.add (.min M N) (.max M N)) (.add M N),
     placed "Sizes that are compared by their text" true (.min (.mul 2 N) (.lit 100)) (.min (.min (.mul 2 N) (.add N (.lit 95))) (.lit 100))]
--- The pairs above that the runs tell apart: the first six of those that are two.
-#guard (listed.filter (!·.one)).map (·.told) = List.replicate 6 true ++ List.replicate 12 false
+-- The pairs above that the runs tell apart: the first six of those that are two. With the sizes free all 18 have two keys (`holds`). Of the
+-- four that are one, a sum has one key, and a quotient or a clamp in another spelling has two.
+#guard (listed.filter (!·.one)).map (·.told) = List.replicate 6 true ++ List.replicate 12 false ∧
+  (listed.filter (·.one)).map (·.lost) = [false, true, true, true]
 
 /-! ### Tests on loaded values
 
@@ -324,7 +336,9 @@ def ofX (f : Expr Name → Expr Name) : Kernel := kernel [(0, [1])] [(1, [1])] d
 def ruledOut : List Pair :=
   let ofLoad why (f g : Expr Name → Expr Name) : Pair :=
     { why, one := true, how := .computed, left := ofKernel (ofX f), right := ofKernel (ofX g), holds := same (ofX f) (ofX g) }
-  [{ why := "Only the cells on a cycle read in the written order", one := true, how := .computed
+  [{ why := "Only the cells on a cycle read in the written order. A cell is loaded ahead of its store, so it may be refused"
+     one := true, how := .computed
+     lost := true
      left := ofKernel (handed false) ["X", "A", "C", "E"], right := ofKernel (handed true) ["X", "A", "C", "E"]
      holds := tab (handed false) = tab (handed true) },
    ofLoad "The label of a buffer from the text around its loads" (fun x => x + 2 * x) (fun x => 3 * x),
@@ -378,12 +392,16 @@ def How.text : How → String
   | .proved => "Proved in Lean." | .shape => "Proved in Lean for a pair of this shape, with a wide and a narrow type."
 def file : String := "\n".intercalate (
   ["# Pairs of kernels: `same` is one kernel in another spelling and has one key, `apart` is another kernel and has another.",
-   "# `apart or one key` is another kernel, and no run of sizes.json tells the two apart: one key is no fault, and neither are two.",
+   "# A kernel that is `apart` may be refused too: that joins nothing.",
+   "# `same or two keys` is one kernel, and a key may give two or refuse it: a match is lost, and nothing is joined.",
+   "# `apart` holds for a kernel with named sizes even where no run of sizes.json tells the two apart. One key there was no fault while a",
+   "# comparison came behind the key. Now nothing does, and one key runs one kernel for the other. So a run may compute with the number of",
+   "# a size, and it may not settle a test, a clamp or a quotient by it, unless that comes out one way at every size.",
    "# Lean writes this file and never a person: see proofs/NormalForm/Core/OneOrTwo.lean.",
    "# The type of a line is that of its value. A float operation is computed at f16 where all its operands and its value are f16, and at",
    "# f32 everywhere else. Then it is converted to the type of the line. An operation on whole numbers alone is computed at their common",
    "# type, or at the type of the line where that is a wider whole type. Nothing is computed at f64 or bf16."] ++
   pairs.flatMap fun p => ["", s!"# {p.why}. {p.how.text}", "# kernel"] ++ p.left ++
-    [if p.one then "# same" else if p.told then "# apart" else "# apart or one key"] ++ p.right) ++ "\n"
+    [if p.lost then "# same or two keys" else if p.one then "# same" else "# apart"] ++ p.right) ++ "\n"
 
 end NormalForm.Core.OneOrTwo
