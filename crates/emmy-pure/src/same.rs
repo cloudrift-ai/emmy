@@ -30,7 +30,8 @@ enum Node {
     Name(Name),
     /// A literal, a builtin: told by its text.
     Leaf(String),
-    /// A state of a fold, where its observer reads it.
+    /// A value given by its place: a state of a fold where its observer reads it, a parameter of a lambda compared
+    /// alone.
     State(usize),
     Load {
         buffer: Name,
@@ -190,7 +191,7 @@ impl Reader {
         match &**expression {
             Expr::Var(name) => stated(named(env, *name)),
             Expr::Literal(_) | Expr::Builtin(_) => {
-                stated(Rc::new(Node::Leaf(format!("{:?}", &**expression))))
+                stated(Rc::new(Node::Leaf(expression.to_string())))
             }
             Expr::Apply(operation, args) => {
                 let operands = args.iter().map(|arg| self.expr(arg, env, None)).collect();
@@ -356,10 +357,33 @@ impl Same<'_> {
                     ..
                 },
             ) => {
+                // A sum is its summands with their signs, however it is cut into operations.
+                if is_sum(op) && is_sum(op2) && dtype == dtype2 {
+                    let (mut left, mut right) = (Vec::new(), Vec::new());
+                    summands(u, *dtype, false, true, &mut left);
+                    summands(v, *dtype, false, true, &mut right);
+                    if left.len() != right.len() {
+                        return Ok(false);
+                    }
+                    for (minus, part) in &left {
+                        let mut partner = None;
+                        for (at, (other_minus, other)) in right.iter().enumerate() {
+                            if minus == other_minus && self.same(part, other, bound)? {
+                                partner = Some(at);
+                                break;
+                            }
+                        }
+                        match partner {
+                            Some(at) => right.remove(at),
+                            None => return Ok(false),
+                        };
+                    }
+                    return Ok(true);
+                }
                 if (op, dtype) != (op2, dtype2) {
                     return Ok(false);
                 }
-                let joined = matches!(op.as_str(), "add" | "multiply");
+                let joined = op == "multiply";
                 let parts = |operands: &[Rc<Node>]| match joined {
                     true => (operands.iter())
                         .flat_map(|part| collected(part, op, *dtype))
@@ -408,7 +432,9 @@ impl Same<'_> {
             f.axis().expect("a fold binds an axis"),
             g.axis().expect("a fold binds an axis"),
         );
-        if self.declared(0, axes.0)? != self.declared(1, axes.1)?
+        // In one table one name is one axis, declared or not.
+        let one_table = std::ptr::eq(self.axes[0], self.axes[1]) && axes.0 == axes.1;
+        if !one_table && self.declared(0, axes.0)? != self.declared(1, axes.1)?
             || f.range().is_some() != g.range().is_some()
             || f.observe().is_some() != g.observe().is_some()
             || f.twist().is_some() != g.twist().is_some()
@@ -480,6 +506,49 @@ impl Same<'_> {
     }
 }
 
+fn is_sum(op: &str) -> bool {
+    matches!(op, "add" | "subtract" | "negative")
+}
+
+/// The summands of the sum `node` is, each with whether it is taken away: through a sum, a difference and a minus
+/// at the stated type `dtype` or at none, and through a product by a literal one. `top` is the node asked about,
+/// whose stated type is its own.
+fn summands(
+    node: &Rc<Node>,
+    dtype: Option<DType>,
+    minus: bool,
+    top: bool,
+    out: &mut Vec<(bool, Rc<Node>)>,
+) {
+    if let Node::Op {
+        op,
+        dtype: stated,
+        operands,
+        ..
+    } = &**node
+        && (top || stated.is_none() || *stated == dtype)
+    {
+        match (op.as_str(), operands.as_slice()) {
+            ("add", parts) => {
+                return parts
+                    .iter()
+                    .for_each(|part| summands(part, dtype, minus, false, out));
+            }
+            ("subtract", [left, right]) => {
+                summands(left, dtype, minus, false, out);
+                return summands(right, dtype, !minus, false, out);
+            }
+            ("negative", [part]) => return summands(part, dtype, !minus, false, out),
+            ("multiply", [one, part]) | ("multiply", [part, one]) if matches!(&**one, Node::Leaf(text) if text == "1.0" || text == "1") =>
+            {
+                return summands(part, dtype, minus, false, out);
+            }
+            _ => {}
+        }
+    }
+    out.push((minus, node.clone()));
+}
+
 /// The operands of the collection `node` is part of: its own where it is the same operation at the same stated type
 /// or at none, else itself.
 fn collected(node: &Rc<Node>, op: &str, dtype: Option<DType>) -> Vec<Rc<Node>> {
@@ -545,4 +614,35 @@ pub fn same_values(
         same.sides[1].named(y.0, y.1)?,
     );
     same.same(&u, &v, &start.to_vec())
+}
+
+/// Whether two lambdas are one function of their parameters, each parameter of one the parameter of the other at
+/// its place: what a recipe's pattern is compared by.
+pub fn same_lambdas(x: &Lambda, y: &Lambda) -> Result<bool> {
+    if x.params().len() != y.params().len() {
+        return Ok(false);
+    }
+    let mut same = Same {
+        axes: [&[], &[]],
+        sides: [Reader::default(), Reader::default()],
+        memo: HashMap::new(),
+        free: [HashMap::new(), HashMap::new()],
+        held: Vec::new(),
+    };
+    let mut results = Vec::new();
+    for (side, lambda) in [x, y].into_iter().enumerate() {
+        let env = (lambda.params().iter().enumerate())
+            .map(|(place, param)| (*param, Rc::new(Node::State(place))))
+            .collect();
+        results.push(same.sides[side].body(lambda, env)?.0);
+    }
+    same.all(&results[0], &results[1], &Vec::new())
+}
+
+/// A yes of a comparison, where a refusal is a no: two values not told to be one are kept apart.
+pub fn told(found: Result<bool>) -> Result<bool> {
+    match found {
+        Err(Error::NotTold(_)) => Ok(false),
+        other => other,
+    }
 }

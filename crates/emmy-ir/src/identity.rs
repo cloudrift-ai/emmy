@@ -36,45 +36,16 @@ pub fn canonicalize_identity(
     body: &Body,
     colors: Option<&HashMap<Name, String>>,
 ) -> Result<Identified> {
-    identified(body, colors, false)
-}
-
-/// The identity of `body` as a value inside a kernel: every name it binds is replaced, and every name it reads from
-/// around it keeps its own, a coordinate or a size. Two values of one kernel are the same value only at the same
-/// coordinates and sizes, so `X[i, k]` and `X[j, k]` under loops over `i` and `j` are two. For a whole kernel no
-/// name comes from around it, and [`canonicalize_identity`] is the key.
-pub fn canonicalize_value(body: &Body) -> Result<Identified> {
-    identified(body, None, true)
-}
-
-/// The identity of `body`: with `inside`, the names it reads from around it stand as they are.
-fn identified(
-    body: &Body,
-    colors: Option<&HashMap<Name, String>>,
-    inside: bool,
-) -> Result<Identified> {
     let mut names: HashSet<Name> = HashSet::new();
     let mut external: HashSet<Name> = HashSet::new();
-    let mut bound: HashSet<Name> = HashSet::new();
-    let binds = |held: &Body, bound: &mut HashSet<Name>| {
-        bound.extend(held.defined().iter().copied());
-        bound.extend(held.axis_names().iter().copied());
-    };
     named(body, &mut names, &mut external);
-    binds(body, &mut bound);
     for sub in subroutines(body)? {
         names.insert(sub.name);
         names.extend(sub.params());
         external.extend(sub.buffers.iter().copied());
         named(&sub.body, &mut names, &mut external);
-        binds(&sub.body, &mut bound);
-        bound.insert(sub.name);
-        bound.extend(sub.params());
     }
     names.extend(external.iter().copied());
-    if inside {
-        names.retain(|name| bound.contains(name) || external.contains(name));
-    }
     let (text, buffers) = renamed(&body_text(body)?, &names);
     let arguments: Vec<Name> = (buffers.iter())
         .map(|buffer| Name::new(buffer))
@@ -241,30 +212,6 @@ mod tests {
             "{}",
             of("U")
         );
-    }
-
-    /// A value inside a kernel keeps the names it reads from around it: the same load at two coordinates, or at
-    /// two sizes, is two values, where a whole kernel under either name is one kernel.
-    #[test]
-    fn a_value_inside_a_kernel_keeps_the_names_it_reads_from_around_it() {
-        let value = |text: &str| canonicalize_value(&parse_body(text).unwrap()).unwrap().key;
-        let whole = |text: &str| {
-            canonicalize_identity(&parse_body(text).unwrap(), None)
-                .unwrap()
-                .key
-        };
-        let row =
-            |at: &str| format!("for k in 0..8:\n  x = load X[{at}, k]\n  s <- add(s, x) over k\n");
-        assert_ne!(value(&row("i")), value(&row("j")));
-        assert_eq!(whole(&row("i")), whole(&row("j")));
-        // A name the value binds itself is no part of it, and neither is the name of its buffer.
-        assert_eq!(
-            value(&row("i")),
-            value(&row("i").replace("k", "m").replace("X[", "Y["))
-        );
-        assert_ne!(value(&row("i")), value(&row("i").replace("0..8", "0..N")));
-        let sized = |size: &str| row("i").replace("0..8", &format!("0..{size}"));
-        assert_ne!(value(&sized("N")), value(&sized("M")));
     }
 
     fn of(text: &str) -> Identified {
