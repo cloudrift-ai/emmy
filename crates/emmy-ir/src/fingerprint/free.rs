@@ -688,7 +688,7 @@ impl Run<'_> {
     }
 
     /// What is known of `typed`, where it is a number or a sum of trips.
-    fn span(&self, typed: &Typed) -> Option<Span> {
+    pub(super) fn span(&self, typed: &Typed) -> Option<Span> {
         if typed.trip != 0 {
             let free = self.free.as_ref().expect("a run with every trip free");
             return Some(free.spans[typed.trip as usize - 1].clone());
@@ -932,7 +932,7 @@ impl Run<'_> {
                         Some(1) => low,
                         Some(_) => high,
                         None => {
-                            let value = self.pick(&less, &low.0, &high.0);
+                            let value = self.pick(&less, &low.0, &high.0, true);
                             let ((a, b), (c, d)) = (low.1.bounds(), high.1.bounds());
                             let ends = match op {
                                 O::Minimum => (a.min(c), b.min(d)),
@@ -1198,7 +1198,7 @@ impl Run<'_> {
                 Some(held) => held.value,
                 None => self.came_in_at(item),
             };
-            let value = self.pick(&flag, &item.value, &no);
+            let value = self.pick(&flag, &item.value, &no, false);
             self.free().out.push(Item {
                 value,
                 ..item.clone()
@@ -1207,7 +1207,7 @@ impl Run<'_> {
         for item in (other.1.iter()).filter(|item| !one.1.iter().any(|held| held.same_cells(item)))
         {
             let yes = self.came_in_at(item);
-            let value = self.pick(&flag, &yes, &item.value);
+            let value = self.pick(&flag, &yes, &item.value, false);
             self.free().out.push(Item {
                 value,
                 ..item.clone()

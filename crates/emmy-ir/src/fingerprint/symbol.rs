@@ -51,6 +51,17 @@ pub(super) enum Fold {
 /// The operation that asks whether two values are one, whose operands have no order.
 pub(super) const EQUAL: &str = "equal";
 
+/// The tests of a whole number of trips and sizes, and with [`EQUAL`] those of any two values: each is one or nought.
+pub(super) const BELOW: &str = "below nought";
+pub(super) const NOUGHT: &str = "is nought";
+pub(super) const LESS: &str = "less";
+pub(super) const AT_MOST: &str = "most";
+
+/// Whether an operation is a test, which is one or nought.
+pub(super) fn is_test(name: Name) -> bool {
+    [BELOW, NOUGHT, LESS, AT_MOST, EQUAL].contains(&name.as_str())
+}
+
 /// What no law reads.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Node {
@@ -255,6 +266,12 @@ impl Table {
     }
 
     pub fn term(&mut self, mut factors: Factors) -> u32 {
+        // One or nought is itself however often it is taken.
+        for (node, times) in &mut factors {
+            if self.is_flag(*node) {
+                *times = 1;
+            }
+        }
         factors.sort_by_key(|(node, _)| (self.node_of(*node).1.hash, *node));
         if let Some(at) = self.of_term.get(&factors) {
             return *at;
@@ -520,21 +537,48 @@ impl Table {
         self.value(sum)
     }
 
-    /// The whole numbers a term of an index is the product of.
-    pub fn whole_factors(&self, term: u32) -> Factors {
-        match &self.term_of(term).0[..] {
-            [(node, 1)] => match &self.node_of(*node).0 {
-                Node::Whole(of) => of.clone(),
-                _ => vec![(term, 1)],
-            },
-            _ => vec![(term, 1)],
+    /// Whether the atom `node` is a test: one or nought.
+    pub fn is_flag(&self, node: u32) -> bool {
+        matches!(&self.node_of(node).0, Node::Op(name, _) if is_test(*name))
+    }
+
+    /// The test that `term` is alone.
+    pub fn flag_of(&self, term: u32) -> Option<u32> {
+        match self.term_of(term).0[..] {
+            [(node, 1)] if self.is_flag(node) => Some(node),
+            _ => None,
+        }
+    }
+
+    /// The whole numbers a term of an index is the product of. Tests taken together stand each by itself.
+    pub fn whole_factors(&mut self, term: u32) -> Factors {
+        let nodes = self.term_of(term).0.clone();
+        if let [(node, 1)] = nodes[..]
+            && let Node::Whole(of) = &self.node_of(node).0
+        {
+            return of.clone();
+        }
+        match nodes.len() > 1 && nodes.iter().all(|(node, _)| self.is_flag(*node)) {
+            true => (nodes.iter())
+                .map(|(node, _)| (self.term(vec![(*node, 1)]), 1))
+                .collect(),
+            false => vec![(term, 1)],
         }
     }
 
     /// The term that is the product of whole numbers.
     pub fn whole_product(&mut self, mut factors: Factors) -> u32 {
+        for (term, times) in &mut factors {
+            if self.flag_of(*term).is_some() {
+                *times = 1;
+            }
+        }
         if let [(term, 1)] = factors[..] {
             return term;
+        }
+        let flags = factors.iter().map(|(term, _)| self.flag_of(*term));
+        if let Some(flags) = flags.collect::<Option<Vec<u32>>>() {
+            return self.term(flags.into_iter().map(|node| (node, 1)).collect());
         }
         factors.sort_by_key(|(term, _)| (self.term_of(*term).1.hash, *term));
         let node = self.node(Node::Whole(factors));
@@ -673,6 +717,19 @@ fn multiplied(by: &Value, of: &Value) -> Value {
         parts.extend(two.terms.iter().map(|(y, b)| (*y, b * &one.literal)));
         t.collected(&one.literal * &two.literal, parts)
     })
+}
+
+/// The most terms that a choice is multiplied out to.
+const SPREAD: usize = 64;
+
+/// The choice by the test `flag` of a whole number that is `more` than another, multiplied out where that is not long: a
+/// choice in a choice is then one sum, whichever of the two is asked first.
+pub(super) fn whole_choice(flag: &Value, more: &Value) -> Value {
+    let size = |of: &Value| table(|t| t.of(of).terms.len() + 1);
+    match size(flag).saturating_mul(size(more)) <= SPREAD {
+        true => whole_times(flag, more),
+        false => times(flag, more),
+    }
 }
 
 /// The product of two whole numbers of an index, multiplied out.

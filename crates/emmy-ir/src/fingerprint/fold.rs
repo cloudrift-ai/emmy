@@ -18,13 +18,13 @@
 
 use super::model::{Value, Word};
 use super::ratio::Q;
-use super::symbol::{self, Factors, Fold, Free, Node, OPEN, Table, at, bit, folded, reads, table};
+use super::symbol::{
+    self, BELOW, Factors, Fold, Free, NOUGHT, Node, OPEN, Table, at, bit, folded, reads, table,
+};
 use crate::Name;
 use crate::hash::{WordMap, WordSet};
 
-/// The operations whose operands are read again where a value is put in them.
-const BELOW: &str = "below nought";
-const NOUGHT: &str = "is nought";
+/// The low digit of a whole number to a base: with the tests, what is asked again where a value is put in it.
 const DIGIT: &str = "low digit";
 
 fn trip(level: u64) -> Value {
@@ -296,11 +296,11 @@ fn is_test(node: &Node) -> bool {
     matches!(node, Node::Op(name, _) if matches!(name.as_str(), BELOW | NOUGHT))
 }
 
-/// Whether a term is a whole number for sure: made of trips, sizes, coordinates and digits.
+/// Whether a term is a whole number for sure: made of trips, sizes, coordinates, digits and tests.
 fn whole_term(t: &Table, term: u32) -> bool {
     (t.term_of(term).0.iter()).all(|(node, _)| match &t.node_of(*node).0 {
         Node::Free(free) => matches!(free, Free::Trip(_) | Free::Cell(_) | Free::Size(_)),
-        Node::Op(name, _) => name.as_str() == DIGIT,
+        Node::Op(name, _) => name.as_str() == DIGIT || symbol::is_test(*name),
         Node::Whole(factors) => factors.iter().all(|(term, _)| whole_term(t, *term)),
         _ => false,
     })
@@ -437,14 +437,14 @@ fn bound(t: &Table, term: u32, level: u64) -> u64 {
 /// What the tests in the product `term` ask, from the side they are not held from. Which side a test is held from follows a
 /// hash, and says nothing of the kernel, so a test offers a way to count from both.
 fn asked_otherwise(t: &mut Table, term: u32) -> Vec<u32> {
-    let mut asked: Vec<(u32, Q)> = Vec::new();
-    for (node, _) in &t.term_of(term).0 {
-        match &t.node_of(*node).0 {
-            Node::Op(name, of) if name.as_str() == BELOW => asked.push((of[0], Q::ONE)),
-            Node::Op(name, of) if name.as_str() == NOUGHT => asked.push((of[0], Q::ZERO)),
-            _ => {}
-        }
-    }
+    let factors = t.whole_factors(term);
+    let nodes = factors.iter().flat_map(|(term, _)| &t.term_of(*term).0);
+    let asked = nodes.filter_map(|(node, _)| match &t.node_of(*node).0 {
+        Node::Op(name, of) if name.as_str() == BELOW => Some((of[0], Q::ONE)),
+        Node::Op(name, of) if name.as_str() == NOUGHT => Some((of[0], Q::ZERO)),
+        _ => None,
+    });
+    let asked: Vec<(u32, Q)> = asked.collect();
     let turned = asked.into_iter().map(|(sum, less)| {
         let held = t.sum_of(sum).0.clone();
         let terms = held.terms.iter().map(|(term, by)| (*term, -by));
@@ -461,14 +461,20 @@ fn reading(of: &[Value], level: u64) -> Reading {
                 t.readings.contains_key(&(sum, level))
             }) {
                 let mut held = Reading::default();
-                held.ways[0].extend(way_of(t, sum, level));
+                for answer in answers(t, sum, level) {
+                    if let Some(way) = way_of(t, answer, level) {
+                        Reading::add(t, &mut held.ways[0], way);
+                    }
+                }
                 let mut parts = [Vec::new(), Vec::new()];
                 for (term, _) in t.sum_of(sum).0.terms.clone() {
                     held.height = held.height.max(bound(t, term, level));
                     under(t, term, &mut parts);
                     for other in asked_otherwise(t, term) {
-                        if let Some(way) = way_of(t, other, level) {
-                            Reading::add(t, &mut held.ways[0], way);
+                        for answer in answers(t, other, level) {
+                            if let Some(way) = way_of(t, answer, level) {
+                                Reading::add(t, &mut held.ways[0], way);
+                            }
                         }
                     }
                 }
@@ -508,6 +514,58 @@ fn ways(of: &[Value], level: u64) -> Vec<Way> {
     found
 }
 
+/// The most tests of one sum that are answered.
+const ANSWERS: usize = 4;
+
+/// What `sum` is for each answer to the tests that multiply the trip of `level` in it. A choice that is multiplied out reads
+/// the trip in more than one term, and in one term for each answer.
+fn answers(t: &mut Table, sum: u32, level: u64) -> Vec<u32> {
+    let held = t.sum_of(sum).0.clone();
+    let terms: Vec<(Factors, Q)> = (held.terms.iter())
+        .map(|(term, by)| (t.whole_factors(*term), by.clone()))
+        .collect();
+    let mut tests: Vec<u32> = Vec::new();
+    for (factors, _) in &terms {
+        if factors.iter().any(|(term, _)| is_trip(t, *term, level)) {
+            tests.extend(factors.iter().filter_map(|(term, _)| t.flag_of(*term)));
+        }
+    }
+    tests.sort_unstable();
+    tests.dedup();
+    if tests.is_empty() || tests.len() > ANSWERS {
+        return vec![sum];
+    }
+    let answered = (0..1usize << tests.len()).map(|answer| {
+        let mut literal = held.literal.clone();
+        let mut parts = Vec::new();
+        for (factors, by) in &terms {
+            let said = |term: u32| {
+                let at = tests
+                    .iter()
+                    .position(|test| Some(*test) == t.flag_of(term))?;
+                Some(answer >> at & 1 == 1)
+            };
+            if factors.iter().any(|(term, _)| said(*term) == Some(false)) {
+                continue;
+            }
+            let left = factors.iter().filter(|(term, _)| said(*term).is_none());
+            let left: Factors = left.copied().collect();
+            match left.is_empty() {
+                true => literal += by,
+                false => parts.push((t.whole_product(left), by.clone())),
+            }
+        }
+        at(&t.collected(literal, parts))
+    });
+    answered.collect()
+}
+
+/// Whether `term` is the trip of the loop `level` alone.
+fn is_trip(t: &Table, term: u32, level: u64) -> bool {
+    matches!(t.term_of(term).0[..], [(node, 1)]
+        if t.node_of(node).0 == Node::Free(Free::Trip(level)))
+}
+
 /// The way that the sum `sum` reads the trip of `level`, where one term alone holds it. That term may be the trip times
 /// other numbers, and the start is then what the other terms are times those. A term that reads a loop within `level` is no
 /// part of it: such a loop has a number below that of `level`, and is bound where that is still open.
@@ -518,11 +576,7 @@ fn way_of(t: &mut Table, sum: u32, level: u64) -> Option<Way> {
     let mut others = Vec::with_capacity(held.terms.len());
     for (term, by) in &held.terms {
         let factors = t.whole_factors(*term);
-        let own = |(term, times): &(u32, u64)| {
-            let trip = matches!(t.term_of(*term).0[..], [(node, 1)]
-                if t.node_of(node).0 == Node::Free(Free::Trip(level)));
-            *times == 1 && trip
-        };
+        let own = |(term, times): &(u32, u64)| *times == 1 && is_trip(t, *term, level);
         match factors.iter().position(own) {
             Some(_) if bare.is_some() => return None,
             Some(place) => {
@@ -1167,5 +1221,49 @@ mod tests {
             assert_eq!(equal, of("63 - k", "k == 58 ? 1 : 0"), "{op}");
             assert_ne!(equal, of("63 - k", "k == 57 ? 1 : 0"), "{op}");
         }
+    }
+
+    /// A choice between whole numbers of trips is multiplied out, so a choice in a choice is one whichever is asked first, and
+    /// a choice asked twice is asked once.
+    #[test]
+    fn a_choice_in_a_choice_of_whole_numbers_has_no_order() {
+        let of = |place: &str| {
+            key(&format!(
+                "for a in 0..64:\n  for b in 0..64:\n    x = load X[{place}]\n    O[a, b] = x\n"
+            ))
+        };
+        let same = |one: &str, other: &str| assert_eq!(of(one), of(other), "{one}, {other}");
+        let apart = |one: &str, other: &str| assert_ne!(of(one), of(other), "{one}, {other}");
+        let one = "b < 24 ? (b < 8 ? 0 : b) : 0";
+        same(one, "b < 8 ? 0 : (b < 24 ? b : 0)");
+        apart(one, "b < 8 ? 0 : (b < 25 ? b : 0)");
+        apart(one, "b < 8 ? b : (b < 24 ? 0 : b)");
+        apart(one, "b < 24 ? (b < 8 ? 1 : b) : 0");
+        same("2 * (b < 8 ? a : 3)", "b < 8 ? 2 * a : 6");
+        apart("2 * (b < 8 ? a : 3)", "b < 8 ? 2 * a : 3");
+        same("(b < 8 ? a : 0) + (b < 8 ? 0 : b)", "b < 8 ? a : b");
+        same("b < 8 ? (b < 8 ? a : b) : 1", "b < 8 ? a : 1");
+        // A choice by a loaded number is multiplied out too, and one between loaded numbers is no such number.
+        let loaded = |value: &str| {
+            key(&format!(
+                "for a in 0..64:\n  for b in 0..64:\n    i32 k = load K[b]\n    x = load X[{value}]\n    O[a, b] = x\n"
+            ))
+        };
+        assert_eq!(
+            loaded("k < 9 ? (b < 8 ? 0 : b) : 0"),
+            loaded("b < 8 ? 0 : (k < 9 ? b : 0)")
+        );
+        assert_ne!(
+            loaded("k < 9 ? (b < 8 ? 0 : b) : 0"),
+            loaded("b < 8 ? 0 : (k <= 9 ? b : 0)")
+        );
+        // The loop turned.
+        let sum = |place: &str| {
+            key(&format!(
+                "for k in 0..64:\n  x = load X[{place}]\n  s <- add(s, x) over k\nO[0] = s\n"
+            ))
+        };
+        assert_eq!(sum("k < 32 ? 31 - k : k"), sum("k < 32 ? 63 - k : k - 32"));
+        assert_ne!(sum("k < 32 ? 31 - k : k"), sum("k < 32 ? 63 - k : k - 31"));
     }
 }
