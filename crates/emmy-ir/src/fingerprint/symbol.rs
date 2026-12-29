@@ -14,7 +14,7 @@ use std::cell::{Cell, RefCell};
 use super::model::{Code, FAR, Value, mix};
 use super::ratio::Q;
 use crate::Name;
-use crate::hash::WordMap;
+use crate::hash::{WordMap, WordSet};
 
 /// A number nothing more is said of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -47,6 +47,9 @@ pub(super) enum Fold {
     /// of it. It says too whether the number of trips is known not to be below nought.
     Carried(u64, bool),
 }
+
+/// The operation that asks whether two values are one, whose operands have no order.
+pub(super) const EQUAL: &str = "equal";
 
 /// What no law reads.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -100,6 +103,8 @@ pub(super) struct Table {
     /// What [`super::fold`] worked out already.
     pub done: WordMap<[u64; 5], Value>,
     pub put: WordMap<(u64, u32, u64), super::fold::Done>,
+    /// The atoms whose form was chosen between two that no hash tells apart.
+    doubts: WordSet<u32>,
     pub readings: WordMap<(u32, u64), super::fold::Reading>,
 }
 
@@ -119,8 +124,6 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     /// Set where a value passed one of the limits. The run is refused then, whatever it goes on to.
     static PAST: Cell<bool> = const { Cell::new(false) };
-    /// Set where the form of a value was chosen between two that no hash tells apart.
-    static DOUBT: Cell<bool> = const { Cell::new(false) };
     static TABLE: RefCell<Table> = RefCell::new(Table::default());
 }
 
@@ -146,7 +149,6 @@ pub(super) fn with<T>(colours: &Colours, work: impl FnOnce() -> T) -> T {
     // Nought is the first sum.
     made.sum(Q::ZERO, Vec::new());
     TABLE.set(made);
-    DOUBT.set(false);
     PAST.set(false);
     ON.set(true);
     let _closed = Closed;
@@ -161,15 +163,6 @@ pub(super) fn past() -> bool {
 /// Has the run refused.
 pub(super) fn passed() {
     PAST.set(true);
-}
-
-/// Whether a form was chosen between two that no hash tells apart.
-pub(super) fn doubt() -> bool {
-    DOUBT.get()
-}
-
-pub(super) fn doubted() {
-    DOUBT.set(true);
 }
 
 fn bounded(q: Q) -> Q {
@@ -250,7 +243,7 @@ impl Table {
         }
         let parts = made.terms.iter().map(|(term, _)| self.term_of(*term).1);
         let known = Known {
-            hash: self.sum_hash(&made, false),
+            hash: self.sum_hash(&made, &Q::ONE),
             reads: parts.clone().fold(0, |reads, part| reads | part.reads),
             unsure: false,
             fixed: parts.clone().all(|part| part.fixed),
@@ -367,15 +360,15 @@ impl Table {
         at
     }
 
-    /// The hash of `held`, or of it taken less than nothing: its terms by their hashes and by how often each is taken.
-    fn sum_hash(&self, held: &Sum, turned: bool) -> [u64; 2] {
+    /// The hash of `held` taken `times` over: its terms by their hashes and by how often each is taken.
+    fn sum_hash(&self, held: &Sum, times: &Q) -> [u64; 2] {
         let mut words = Vec::new();
-        let turn = |q: &Q| if turned { -q } else { q.clone() };
-        turn(&held.literal).words(&mut words);
+        (&held.literal * times).words(&mut words);
         let mut terms: Vec<([u64; 2], Q)> = (held.terms.iter())
             .map(|(term, by)| {
                 let known = self.term_of(*term).1;
-                (known.hash, if known.unsure { by.abs() } else { turn(by) })
+                let by = by * times;
+                (known.hash, if known.unsure { by.abs() } else { by })
             })
             .collect();
         terms.sort();
@@ -401,7 +394,9 @@ impl Table {
             return (first.1.clone(), false);
         }
         let by = (tied.iter()).map(|(_, by)| by.abs()).min().expect("a term");
-        match (self.sum_hash(held, false)).cmp(&self.sum_hash(held, true)) {
+        // The sum and a multiple of it are asked alike: both are taken to where the least of them is one.
+        let once = by.over();
+        match (self.sum_hash(held, &once)).cmp(&self.sum_hash(held, &-&once)) {
             std::cmp::Ordering::Less => (by, false),
             std::cmp::Ordering::Greater => (-&by, false),
             // The sign of some term, for one answer to a sum and to it turned.
@@ -612,6 +607,10 @@ pub(super) fn load(label: u64, place: &[Value]) -> Value {
 }
 
 pub(super) fn applied(name: Name, operands: &[Value]) -> Value {
+    let mut operands = operands.to_vec();
+    if name.as_str() == EQUAL {
+        operands.sort_by_key(|operand| operand.word);
+    }
     table(|t| t.atom(Node::Op(name, operands.iter().map(at).collect())))
 }
 
@@ -718,27 +717,32 @@ pub(super) fn operands(value: &Value) -> Vec<Value> {
     found.unwrap_or_else(|| vec![*value])
 }
 
-/// Whether `one` stands ahead of `two` where the order of the two says nothing.
-pub(super) fn ahead(one: &Value, two: &Value) -> bool {
-    if one.word != two.word && one.word[..2] == two.word[..2] {
-        doubted();
-    }
-    one.word < two.word
+/// Marks the atoms of `value`, whose form was chosen between two that no hash tells apart.
+pub(super) fn doubted(value: &Value) {
+    table(|t| {
+        for (term, _) in t.of(value).terms.clone() {
+            let nodes = t.term_of(term).0.iter().map(|(node, _)| *node);
+            let nodes: Vec<u32> = nodes.collect();
+            t.doubts.extend(nodes);
+        }
+    });
+}
+
+/// Whether the form of the atom `node` was chosen so.
+pub(super) fn is_doubted(node: u32) -> bool {
+    table(|t| t.doubts.contains(&node))
 }
 
 /// Whether the first term of `value`, in the order of its terms, is taken fewer times than none: the same for a value and
-/// a multiple of it, and the other way round for the value turned.
-pub(super) fn leads_below(value: &Value) -> bool {
+/// a multiple of it, and the other way round for the value turned. Beside it stands whether no hash tells the two apart.
+pub(super) fn leads_below(value: &Value) -> (bool, bool) {
     table(|t| {
         let held = t.of(value);
         if held.terms.is_empty() {
-            return held.literal.is_negative();
+            return (held.literal.is_negative(), false);
         }
         let (by, unsure) = t.oriented(held);
-        if unsure {
-            doubted();
-        }
-        by.is_negative()
+        (by.is_negative(), unsure)
     })
 }
 
@@ -758,7 +762,7 @@ mod tests {
         with(&Colours::default(), || {
             let loads = [1, 2, 3].map(|label| load(label, &[whole(0)]));
             work(Model::default(), loads);
-            assert!(!past() && !doubt());
+            assert!(!past());
         });
     }
 

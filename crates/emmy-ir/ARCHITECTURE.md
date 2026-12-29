@@ -173,7 +173,7 @@ search's, but not always its minimum.
 
 The normal form and the identity are gone: the rounds of steps in `normalize/`, the rule for what is a subroutine, the
 search for a box in `solver/`, and the digest of a form. A straight line of readers and one writer of the body replace
-the first three, and a fingerprint, the kernel run on hash values, replaces the last. Each entry point keeps its name
+the first three, and a fingerprint, the kernel run once on symbols, replaces the last. Each entry point keeps its name
 and returns `Error::NotBuilt`.
 
 **The loops of a store and of a sum, read off the cells** (`normalize/stores.rs`). `solve` reads a row of indices
@@ -183,31 +183,60 @@ is a trip of the loops written. `loops_read` says, as text, what is read of each
 why none is: a store under a test, an index that is no sum of its loops, a coordinate the loops leave gaps in, a
 range that follows a loop the row does not name. No step of the writer calls it yet.
 
-**A key keeps every trip free** (`fingerprint/free.rs`). A random number stands in place of the trip of a loop, and the
-body runs once at it. So a fold is read once, from its first trip, and says which number its loop took. A test that the
-ranges do not settle is a value of its operands, and so is every choice, so a run takes no side and no test cuts a
-loop. A loop turned, or written as two loops, may have another key: a match lost, and never two kernels joined. The end
-of a number that is not known stays unknown whatever is added to it, so it settles no test. A loop of up to 8 trips is
-run whole. A loop that only folds is run once for each set of values its names hold, whatever its names are: a kernel
-written out holds one sum at every place that reads it. A load of a buffer the kernel stores is refused.
+**A key is the text of what a kernel stores** (`fingerprint/symbol.rs`). The kernel is run once with a symbol in place
+of every value, and each symbol has one form, held exactly. A value is a literal and terms with rational coefficients. A
+term is a product of sorted factors, and a product of sums stays one factor, since a value that rounds gives another
+number when it is multiplied out. A whole number of an index does not round, so there a product is multiplied out. What
+no law reads is an atom: a trip, a size, a load at a place, a quotient, a maximum of a set, an operation on its operands,
+a fold. Every part is held once in a table, so two values are one where their numbers in the table are one, and a hash
+only settles an order. A coefficient is a pair of machine words, or a long number where it does not fit
+(`fingerprint/ratio.rs`): a literal is a float, and is held as the number it is.
+
+**A key keeps every trip free** (`fingerprint/free.rs`). A symbol stands in place of the trip of a loop, and the body runs
+once at it. While a loop is read its trip takes the next number behind those of the loops open around it, so no two trips
+that one value may read are one symbol. A test that the ranges do not settle is a value of its operands, and so is every
+choice, so a run takes no side and no test cuts a loop. A loop that only folds is run once for each set of values its
+names hold, whatever its names are: a kernel written out holds one sum at every place that reads it. A load of a buffer
+the kernel stores is refused.
+
+**A fold is one however its loop is written** (`fingerprint/fold.rs`). A sum goes to each term by itself, and a term that
+the trip does not move is taken as often as there are trips. For the others there are three rules, each a law about
+values that writes no body:
+
+- *Shifted and turned.* The trip is counted so that a place of the term reads it bare and forward. Where several places
+  offer a way to count, the least value decides. A place inside a digit offers one only where no other does.
+- *Cut.* A sum from `a` to `b` is `S(b) - S(a)`, with `S(n)` the sum of the first `n` trips. Two maxima whose ranges meet
+  are one, and a fold that its own loop reads goes on where the state before it stopped. All three need as many trips as
+  the count says: where a loop may have an end ahead of its start, it is told by its first trip and its count.
+
+The loop then takes its last number, one more than the largest of the loops in the term that read its trip. Two loops
+changed over with each other keep two keys, and so may a loop turned whose term asks a test of the trip: a match lost,
+and never two kernels joined.
+
+**Short loops are run whole, by the product of their trips.** A loop of up to 8 trips (`WHOLE`) is run trip by trip, as
+long as the short loops around it and within it, through calls, make at most 128 copies of a statement (`COPIES`). Where
+they would make more, none of them is run whole. So loops of 2 and 4 trips go the way of one of 8, in any order.
 
 **When a comparison is settled.** What is known of the difference of its two sides is a sum of free numbers, each with
 a least and a most, and bounds of the whole. It is settled where an end of that settles it, or where one does with the
 trips put at the ends of their ranges, the innermost first. Bounds of the whole that were known with a trip in it are
 dropped when the trip is replaced. Everything else, a range that may be empty included, leaves the test open.
 
-**What a run remembers and shares.** A value of a step is remembered under the recurrences being run. A recurrence is
-run step by step only if it reaches no loop, in its step, in what that calls or in its seed. A loop with the name of
+**What a run remembers and shares.** A value of a step is remembered under the recurrences being run and the copies that
+the short loops around it make. A loop with the name of
 one around it takes a name of its own first (`nest::own_names`). A name that a trip binds by a value and that the loop
-folds is refused.
+folds is refused. A fold starts from what its first update says. A loop whose fold is started again or gone on with by a
+loop within is not split in digits, and one whose fold is started again is a state that each trip carries.
 
 **Two stores may meet unless a coordinate tells them apart at every trip.** Beside a loop that moves the cell through
-no sum, as a loaded place does, only two starts that are plain numbers do. Such a loop is run at a second number too,
-and is refused where the cell is the same: every trip stores it.
+no sum, as a loaded place does, only two starts that are plain numbers do. Such a loop is refused where no coordinate of
+the cell reads its trip: every trip stores it.
 
-**The numbers of the model are taken modulo a prime** (`fingerprint/model.rs`). A whole number from `9 * 10^15` on,
-spelled or computed, is refused: it could be nought, or another number, modulo the prime. The prime is no `2^61 - 1`,
-where `2^61` is one and a float equals itself times `2^61`.
+**A run over every cell is on numbers, and is what the key is held to** (`fingerprint/every.rs`, `fingerprint/model.rs`).
+It shares the reading of the statements with the key and none of its values: four numbers modulo a prime stand for each
+value, with the same laws. A whole number from `9 * 10^15` on, spelled or computed, is refused: what is known of the ends
+of a trip or a size is held in numbers that stop there. The prime is no `2^61 - 1`, where `2^61` is one and a float equals
+itself times `2^61`.
 
 **The search** (`fingerprint/search.rs`) draws small kernels, each beside kernels one choice apart, and holds two with
 one key to one answer by the run over every cell and by a run on small numbers in the order written. `KEY_SEARCH` and
@@ -218,7 +247,7 @@ reads its trip, it is no digit of a cell, and it takes no number. So a kernel wi
 without it. A loop of more trips that no index reads stores a cell more than once and is refused, and so are two loops at
 one coordinate whose ranges overlap, such as `O[256 * a + b]` with `b` in `0..1024`.
 
-**A spelled infinity is a literal** (`fingerprint/model.rs`). A maximum, a minimum and a sum take it as the card does:
+**A spelled infinity is a literal** (`fingerprint/symbol.rs`, `fingerprint/model.rs`). A maximum, a minimum and a sum take it as the card does:
 `maximum(x, -inf)` is `x` and `x + -inf` is `-inf`. It stands for a number past every other one, so a law that holds at
 every number holds of it, but where an operation has no limit: an infinity less an infinity, or nought times one. Each
 value says which infinities it may be, and an operation that may have no limit is refused by name. An operation with no
@@ -237,10 +266,9 @@ the float one. The simplifier holds to the same line (`normalize/simplify.rs`): 
 quotient, it writes a whole one `//` there, and a value whose `/` folds away says its type. A kernel that divides a
 value by a trip that may be nought is refused.
 
-**A named size is a free number too.** All that is known of it is that it is one or more, so a test, a clamp or a
-quotient is settled only where every size settles it, and is a value of its operands everywhere else. The number comes
-from the label of the size, as that of a load comes from the label of its buffer, so one search labels both and a kernel
-may have any number of sizes. A quotient or a remainder by a whole number that its bounds do not show to be other than
+**A named size is a symbol too.** All that is known of it is that it is one or more, so a test, a clamp or a
+quotient is settled only where every size settles it, and is a value of its operands everywhere else. One search labels
+the buffers and the sizes, and a kernel may have any number of sizes. A quotient or a remainder by a whole number that its bounds do not show to be other than
 nought is refused: as a value of its operands it could fall out of a sum or a product, and a kernel that divides by
 nought at some size would have the key of one that does not.
 
@@ -260,13 +288,17 @@ quotient, a maximum, a minimum, an absolute value, the three operations on whole
 choice. Every other one is a symbol of its operands. A value of Loop IR holds no second name and no composite, so the
 key has no reading of one.
 
-**A key decides whether two kernels are one, and gives the matching** (`fingerprint::labelled`). Two kernels with one
-key are one kernel with its buffers and named sizes renamed. The key is taken under a label for each buffer and each
-size, and `labelled` returns the labels of the buffers and the sizes in the order of theirs: a buffer of one kernel is
-the buffer of the other under the same label, and a size is the size at the same place. A size that no stored cell
-depends on stands behind the others. Where a kernel stays itself under a renaming, several numberings give the least
-key, and any of them does. A buffer that no stored cell depends on has no label, since the key says nothing of it. A
-kernel the key refuses is told from no other and matched to none.
+**A key decides whether two kernels are one, and gives the matching** (`fingerprint::labelled`, `fingerprint/order.rs`).
+Two kernels with one text are one kernel with its buffers and named sizes renamed. A hash of 128 bits of the text finds a
+kernel in a store, and the texts decide. A buffer stands in the text under its number in an order that follows no name.
+Each buffer and each size has a colour, at first its declared type and whether it is stored. The colours spread through
+the values and back until no more buffers come apart. Those still tied are tried, each first once, and the least text is
+the key. `labelled` returns the text, the number of each buffer and the sizes in their order: a buffer of one kernel is
+the buffer of the other under the same number, and a size is the size at the same place. A size that no stored cell
+depends on stands behind the others, and such a buffer has no number, since the key says nothing of it. Where a kernel
+stays itself under a renaming, several orders give the least text, and any of them does. A kernel of many buffers that
+nothing tells apart is refused after 1,500 readings, which is room for sixteen of them. A kernel the key refuses is told
+from no other and matched to none.
 
 **One requirement on a body: every load stands behind the store of its cell** (`normalize/behind.rs`). A load of a
 cell the kernel stores reads what the kernel stores there. Run in the order written, that holds where the store of

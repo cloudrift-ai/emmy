@@ -279,6 +279,9 @@ impl Put {
                 }
             }
         };
+        if symbol::is_doubted(node) {
+            symbol::doubted(&out);
+        }
         self.done.nodes.insert(node, out);
         out
     }
@@ -339,7 +342,7 @@ pub(super) fn below(value: &Value) -> Value {
         t.value(sum)
     });
     let other = value.negated().minus(&one());
-    match symbol::ahead(&other, &value) {
+    match other.word < value.word {
         true => one().minus(&applied(BELOW, &[other])),
         false => applied(BELOW, &[value]),
     }
@@ -581,31 +584,42 @@ fn counted(of: &[Value], level: u64, turned: bool) -> (Vec<Value>, u64, Way) {
         let from = Value::whole(0);
         ways.push(Way { back: false, from });
     }
-    let mut best: Option<(Vec<[u64; 2]>, Vec<Value>, Way)> = None;
+    let mut best: Option<(Rank, Vec<Value>, Way)> = None;
+    let mut doubt = false;
     for way in ways {
         let by = way.trip(&bare);
         let found: Vec<Value> = of.iter().map(|of| put(of, level, &by, own)).collect();
-        let hashes: Vec<[u64; 2]> = found.iter().map(hash).collect();
-        let held = best
-            .as_ref()
-            .map(|(least, held, _)| (hashes.cmp(least), held));
-        let taken = match held {
-            None | Some((std::cmp::Ordering::Less, _)) => true,
-            Some((std::cmp::Ordering::Greater, _)) => false,
-            Some((_, held)) if held.iter().zip(&found).any(|(a, b)| a.word != b.word) => {
-                symbol::doubted();
-                false
+        // Terms that are one in two ways of counting keep the count they have, where they are counted from nought already.
+        let plain = !way.back && way.from.is_zero();
+        let rank = (
+            found.iter().map(hash).collect(),
+            !plain,
+            way.back,
+            hash(&way.from),
+        );
+        if let Some((least, held, held_way)) = &best {
+            match rank.cmp(least) {
+                std::cmp::Ordering::Less => doubt = false,
+                std::cmp::Ordering::Greater => continue,
+                std::cmp::Ordering::Equal => {
+                    let ahead = held.iter().chain([&held_way.from]);
+                    let mut both = ahead.zip(found.iter().chain([&way.from]));
+                    doubt |= both.any(|(a, b)| a.word != b.word);
+                    continue;
+                }
             }
-            // A term that is one both ways keeps the count it has.
-            Some(_) => !way.back && way.from.is_zero(),
-        };
-        if taken {
-            best = Some((hashes, found, way));
         }
+        best = Some((rank, found, way));
     }
     let (_, found, way) = best.expect("a way to count");
+    if doubt {
+        found.iter().for_each(symbol::doubted);
+    }
     (found, own, way)
 }
+
+/// What says which way to count is taken: the hashes of the terms, and then the way itself.
+type Rank = (Vec<[u64; 2]>, bool, bool, [u64; 2]);
 
 /// The sum of `term` over `count` trips of the loop `level` from `first` on. `sure` says that there are no fewer than
 /// none. It goes to each part of the term by itself, and a part that the trip does not move is taken `count` times.

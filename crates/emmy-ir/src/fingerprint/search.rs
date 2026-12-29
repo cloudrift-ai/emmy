@@ -737,6 +737,7 @@ fn searched(what: &str, write: fn(&mut Drawn) -> String, seed: u64, count: usize
     let mut first: HashMap<u128, Known> = HashMap::new();
     let (mut told, mut shared, mut compared) = (0, 0, 0);
     let mut wrong: Vec<(String, String)> = Vec::new();
+    let mut lost: Vec<String> = Vec::new();
     let mut refused: BTreeMap<String, usize> = BTreeMap::new();
     let mut met: HashSet<String> = HashSet::new();
     for text in (0..count.div_ceil(6)).flat_map(|_| drawn.family(write, 5)) {
@@ -759,6 +760,22 @@ fn searched(what: &str, write: fn(&mut Drawn) -> String, seed: u64, count: usize
         };
         told += 1;
         let key = found.found.key;
+        // Two buffers and two sizes under each other's names are the same kernel.
+        let swapped = |letter: char| match letter {
+            'X' => 'Y',
+            'Y' => 'X',
+            'N' => 'M',
+            'M' => 'N',
+            other => other,
+        };
+        let renamed = parse_body(&text.chars().map(swapped).collect::<String>()).unwrap();
+        let renamed = labelled(Kernel {
+            body: &renamed,
+            ..kernel
+        });
+        if renamed.is_err() || renamed.is_ok_and(|other| other.text != found.text) {
+            lost.push(text.clone());
+        }
         let Some((other, held, labels, answers)) = first.get_mut(&key) else {
             first.insert(key, (text, body, found, None));
             continue;
@@ -795,6 +812,13 @@ fn searched(what: &str, write: fn(&mut Drawn) -> String, seed: u64, count: usize
         "{what}: {} pairs of two kernels with one key:\n{}",
         wrong.len(),
         few.join("\n")
+    );
+    lost.sort_by_key(String::len);
+    assert!(
+        lost.is_empty(),
+        "{what}: {} keys that follow a name:\n{}",
+        lost.len(),
+        lost[..lost.len().min(4)].join("\n")
     );
     assert!(compared > 0, "{what}: nothing compared");
 }

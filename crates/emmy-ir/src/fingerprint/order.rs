@@ -88,6 +88,10 @@ fn made_of(part: Part) -> Made {
             // Its hash follows no name.
             Node::Free(_) => (Vec::new(), t.node_of(node).1.hash.to_vec(), None),
             Node::Load(label, place) => (placed(place), vec![4], Some(*label)),
+            Node::Op(name, of) if name.as_str() == symbol::EQUAL => {
+                let of = of.iter().map(|of| edge(Part::Sum(*of), 0, None));
+                (of.collect(), vec![5, Code::of(name.as_str()).0], None)
+            }
             Node::Op(name, of) => (placed(of), vec![5, Code::of(name.as_str()).0], None),
             Node::Most(of, literal) => {
                 let of = of.iter().map(|of| edge(Part::Sum(*of), 0, None));
@@ -205,7 +209,25 @@ impl Graph {
             let held = next.entry(output).or_default();
             *held = held.wrapping_add(mix(3205, &[whole]));
         }
+        // A sum that no hash tells from itself turned may stand here both ways, or one way twice: that follows the labels.
+        // So the places of the two are put together, where the first of them is reached.
+        let first_of = |at: usize| -> usize {
+            let Part::Sum(sum) = self.parts[at] else {
+                return at;
+            };
+            let turned = table(|t| {
+                let value = t.value(sum);
+                symbol::at(&t.by_number(&value, &-&Q::ONE))
+            });
+            self.found
+                .get(&Part::Sum(turned))
+                .map_or(at, |other| at.min(*other))
+        };
         for at in (0..count).rev() {
+            if even[at] && first_of(at) < at {
+                around[first_of(at)] = around[first_of(at)].wrapping_add(around[at]);
+                continue;
+            }
             let said = mix(3206, &[around[at], hash[at]]);
             if let Some(label) = self.named[at] {
                 let held = next.entry(label).or_default();
@@ -413,7 +435,8 @@ impl Orders<'_> {
             }
             held = next;
         }
-        Told::Colours(held, symbol::doubt())
+        let doubted = |part: &Part| matches!(part, Part::Node(node) if symbol::is_doubted(*node));
+        Told::Colours(held, graph.parts.iter().any(doubted))
     }
 
     fn written(
@@ -550,6 +573,15 @@ mod tests {
         assert_eq!(
             named(&square.replace("LAST", "a"), "AB"),
             named(&square.replace("LAST", "b"), "AB")
+        );
+        // A multiple of a sum is the sum as a factor, whichever of two buffers is taken twice.
+        let half = "a = load $a[0]\nb = load $b[0]\nc = load $c[0]\nw = SUM\nO[0] = w\n";
+        assert_eq!(
+            named(&half.replace("SUM", "(a + 2.0 * b) * exp(c)"), "ABC"),
+            named(
+                &half.replace("SUM", "(a + 0.5 * b) * (2.0 * exp(c))"),
+                "ABC"
+            )
         );
         // A test that asks whether two are equal has no order of its sides.
         let equal = "a = load $a[0]\nb = load $b[0]\nc = load $c[0]\nv = a == b ? c : 1.0\nw = exp(b)\nO[0] = v\nP[0] = w\n";

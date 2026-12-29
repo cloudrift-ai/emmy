@@ -955,7 +955,8 @@ impl Run<'_> {
                 let (mut held, mut known) = (value(0), spans[0].clone());
                 for (other, span) in given[1..].iter().zip(&spans[1..]) {
                     let (mut x, mut y) = ((held, known), (other.value, span.clone()));
-                    if symbol::leads_below(&x.0.minus(&y.0)) {
+                    let (turned, doubt) = symbol::leads_below(&x.0.minus(&y.0));
+                    if turned {
                         std::mem::swap(&mut x, &mut y);
                     }
                     let test = x.0.minus(&y.0);
@@ -965,6 +966,9 @@ impl Run<'_> {
                         true => one,
                         false => self.negative(&test, &ahead)?,
                     };
+                    if doubt {
+                        symbol::doubted(&less);
+                    }
                     let (low, high) = match op {
                         O::Minimum => (x, y),
                         _ => (y, x),

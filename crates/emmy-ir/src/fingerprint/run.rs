@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::model::{Code, FAR, Model, Operands, Value, mix, started};
-use super::symbol;
+use super::symbol::EQUAL;
 use crate::body::{Body, Seed, Subroutine, free_names, ordered_sibling_defs};
 use crate::dtype::{DType, promote};
 use crate::elementwise::{ElementwiseOp, Operation};
@@ -669,8 +669,9 @@ impl<'a> Run<'a> {
                 if self.flags.contains(&test.value.word) || self.flags.contains(&known) {
                     return test.value;
                 }
-                let sides = in_order(test.value, Value::whole(0));
-                let equal = self.model.applied(Code::of("equal"), &sides);
+                let mut sides = [test.value, Value::whole(0)];
+                sides.sort_by_key(|side| side.word);
+                let equal = self.model.applied(Code::of(EQUAL), &sides);
                 self.flags.insert(equal.word);
                 Value::whole(1).minus(&equal)
             }
@@ -1039,8 +1040,9 @@ impl<'a> Run<'a> {
                         O::LessEqual => told("most", value(0), value(1)),
                         O::GreaterEqual => told("most", value(1), value(0)),
                         O::Equal | O::NotEqual => {
-                            let sides = in_order(value(0), value(1));
-                            let equal = told("equal", sides[0], sides[1]);
+                            let mut sides = [value(0), value(1)];
+                            sides.sort_by_key(|side| side.word);
+                            let equal = told(EQUAL, sides[0], sides[1]);
                             match op {
                                 O::Equal => equal,
                                 _ => one.minus(&equal),
@@ -1762,15 +1764,6 @@ impl<'a> Run<'a> {
         self.called.insert(key, value);
         Ok(value)
     }
-}
-
-/// Two values in the order of their hashes, where the order of the two says nothing.
-fn in_order(x: Value, y: Value) -> [Value; 2] {
-    let ahead = match symbol::on() {
-        true => symbol::ahead(&x, &y),
-        false => x.word < y.word,
-    };
-    if ahead { [x, y] } else { [y, x] }
 }
 
 /// Whether `test` reads a loaded value: a number of this run and no number of the kernel, or a value that is no
