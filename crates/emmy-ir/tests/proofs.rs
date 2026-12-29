@@ -98,7 +98,7 @@ fn two_kernels(pairs: &[Pair]) -> Counts {
             "two kernels with one key ({why}):\n{one}\nand\n{other}"
         );
     }
-    counted(pairs, None)
+    counted(pairs, Some(Told::Two))
 }
 
 /// Holds every pair of `pairs` that is one kernel to one key.
@@ -171,9 +171,9 @@ fn the_choices_of_the_proofs_are_told_as_they_say() {
 }
 
 /// The marks of a pair of `one_or_two.loop`: the same kernel in another spelling, or another kernel.
-/// `apart or one key` is another kernel that no run of the table of sizes tells: a limit of any fixed list of sizes,
-/// stated by the proofs. The key reads no table, so it has to tell these too.
-const MARKS: [&str; 3] = ["same", "apart", "apart or one key"];
+/// `same or two keys` is one kernel that a key may tell apart or refuse: one whose sizes are symbols does not join a
+/// quotient of a quotient with the quotient by the product, or a least and a greatest with their sum.
+const MARKS: [&str; 3] = ["same", "apart", "same or two keys"];
 
 /// The pairs of `one_or_two.loop`, each a comment, a kernel, and under its mark the other kernel.
 fn one_or_two() -> Vec<(&'static str, Pair)> {
@@ -228,12 +228,10 @@ fn the_pairs_of_the_proofs_are_one_kernel_or_two_as_they_say() {
         "no pair was read"
     );
     println!("one or two, two kernels: {}", two_kernels(&apart));
-    println!(
-        "one or two, two kernels no list of sizes tells: {}",
-        two_kernels(&either)
-    );
     println!("one or two, one kernel:");
     println!("  {}", counted(&same, Some(Told::One)));
+    println!("one or two, one kernel a key may tell apart:");
+    println!("  {}", counted(&either, Some(Told::One)));
 }
 
 /// The pairs of whole kernels, each buffer at f32 and none told by its name. Where the key says one, the buffers with
