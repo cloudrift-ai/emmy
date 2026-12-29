@@ -166,6 +166,35 @@ From the proofs' side, coming: the exact class of terms in which the key decides
 theorem on test sets with names fixed, with its refusal in one sentence; and pairs in `walk_terms.json` where the
 key says one value and `same` says "not told", so a crate test holds the key to them.
 
+## Built so far
+
+**Step 1, the key of a term and `same`** (on `prototype/subroutine-three-steps`, by the building session; its
+report, seen on the remote and not run here). No compile calls either.
+
+- `emmy_pure::same::same`, a port of the Lean session's `same.py` onto `Fold` and `Lambda`. A statement it does
+  not read is "not told".
+- `Fold::key`: the free coordinates and sizes by name, and the fingerprint of the term lowered with a loop for
+  each free coordinate and a store of each result, buffers seeded by name. Every trip where the body is short,
+  the kept cells else. The four words stay in the run and 128 bits are compared. It refuses by name a fold with
+  a recipe or an observer, a fold that starts at another value than its operation's own, and a load of a buffer
+  the kernel stores; a crate test holds the three.
+
+On `proofs/walk_terms.json`, 42 pairs, each of the two alone:
+
+| Group | `same`, both ways round | The key |
+| --- | --- | --- |
+| `one_value`, 11 | 22 of 22 yes | 11 of 11 one key |
+| `one_key`, 7 | 12 of 14 yes; not found: an operand a maximum has twice | 7 of 7 |
+| `one_by_a_law`, 2 | 0 of 4 | 2 of 2 |
+| `two_values`, 22 | 0 of 44 | 0 of 22, none refused |
+
+Its three notes: the file names the values of every lift alike, so the replay gives each lift names of its own
+(a compile's names are unique already); a fold's own start is its neutral value or the bounded number a kernel
+starts it at, any other is refused; a long term is read by its kept cells, by the rule of a kernel's key.
+
+Next there: both through the Python extension and held to the kernels of #1853, then the count in three columns
+with the times, put to the owner before anything is switched.
+
 ## The class in which the key decides, and what the reader of a term owes (2026-12-29)
 
 From the Lean session's note `walk/key-decides.md` in the proofs session's notes, with `key_decides` and `put_in`
