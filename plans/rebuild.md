@@ -1615,6 +1615,26 @@ new: they finished in no run of this branch. The groups that never finish in the
 With the cut's worker: the cause on the smallest program that shows it, and a faster way to write the same region.
 **No gate:** the fused kernels have to stay the same.
 
+**The softmax regression is mended** (`c7dd105c9`, merged as `7340529e7`), in the twisted rewrite and with no
+condition on the join. A softmax written out has two equal maxima, and sharing put the second into the loop of the
+sum of exponentials; the rewrite took only folds of one state. It looks for its pair among the states of a fold
+now, and another fold that is the pivot's value reads the carrier, so that softmax runs one pass where it ran two.
+The corpus did not catch it: 253 of 265 cases realized with the softmax broken as well. The other corpus nodes red
+since the join are stale files, but for `gdn-conv-join-in-place-name`, which was red without the reading too.
+
+**A correction on the RMS norm: it is a loss of this branch, not a finding about the prior.** `main` lifts the lone
+norm (24,512,256) as a kernel over its rows that sums each row once, 3.15e6 fold rounds. Here its grid is rows
+times columns and the sum runs again for each column, 8.05e8. The prior keeps the norm whole on both at almost the
+same price. The old join gives the same, so the sharing is not the cause.
+
+**Four stored kernels of the RTX 5090 golden do not lift** (1621, 1623, 1639, 1641): the scope check finds a fold
+read where nothing ahead binds it. Either the check is wrong about them or the lift lost a definition, silently
+before the check was there. With the lift's worker, ahead of the norm; then every stored kernel is to be lifted.
+
+The suite runs to its end from here on, with the 29 tests that never finished (19 of them the final-form gate on
+large programs) after it, each in a process of its own under a limit of 300 s. Two of the 29, programs 432 and 433
+of that gate, had been left out of every run by the script and were in no total.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
