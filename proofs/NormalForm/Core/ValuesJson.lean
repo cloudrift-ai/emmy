@@ -1,3 +1,4 @@
+import NormalForm.Core.FreeKey
 import NormalForm.Core.Leaves
 import NormalForm.Core.Text
 import NormalForm.Meaning
@@ -6,10 +7,11 @@ import NormalForm.Meaning
 # Pairs of functions with their operands
 
 A term is a function whose parameters are bound to operands, or a sum or a maximum of one over a loop. An operand is a term again. A
-program that compares two terms is held to `proofs/walk_terms.json`. No answer is taken from a walk: two terms are one value where they
-are equal by the laws of the opset at every trip of the coordinates that no loop binds. A coordinate is itself in both terms.
+program that takes the key of such a term is held to `proofs/values.json`. Two terms are one value where they are equal by the laws of the
+opset at every trip of the coordinates that no loop binds. A coordinate is itself in both terms. What a key says of a pair is computed
+beside that, with every trip free.
 -/
-namespace NormalForm.Core.WalkTerms
+namespace NormalForm.Core.ValuePairs
 open Hash Text
 
 /-- What an expression reads: a parameter, or a buffer at coordinates, each with a number added. -/
@@ -46,6 +48,22 @@ def around : List (String → ℤ) := (List.range 16).map fun n c => if c = "i" 
 /-- **One value,** result by result. -/
 def one (s t : Term) : Bool := around.all fun x => (s.at x).map spell = (t.at x).map spell
 
+/-- The results with every operand put in, as values of `Core/FreeTrips`. A coordinate has the number of its name for a name. -/
+def axes : List String := ["i", "j", "k", "m"]
+def Term.bodies : Term → List (FreeTrips.Body Index)
+  | .term loop operands params results =>
+    let given := params.zip (operands.flatMap (·.bodies))
+    let one := results.map fun e => (FreeTrips.ofExpr (fun
+      | .param p => given.lookup p
+      | .load b place => some (.load (buffers.idxOf b) (place.map fun (c, n) => .add (.axis (axes.idxOf c)) (.lit n)))) e).getD (.lit 0)
+    match loop with
+    | none => one
+    | some l => one.map fun x => .fold (if l.most then .maximum else .add) (.lit l.trips) (axes.idxOf l.axis) x
+/-- **One key,** result by result. The two free coordinates have numbers of their own. -/
+def oneKeyed (s t : Term) : Bool :=
+  let key (s : Term) := s.bodies.map fun x => list (x.hash (↑) [(0, FreeTrips.trip 100), (1, FreeTrips.trip 101)])
+  key s = key t
+
 /-! ### The pairs -/
 
 def p (name : String) : Expr Leaf := .leaf (.param name)
@@ -69,8 +87,8 @@ structure Pair where
   why : String
   left : Term
   right : Term
-/-- A comparison that goes from a parameter to its operand has to say yes. -/
-def same : List Pair := [
+/-- One value, and one key. The first of these need a parameter to be read as its operand, and no law. -/
+def oneKey : List Pair := [
   ⟨"Operands and parameters in another order", fn [X, Y] ["a", "b"] [a - b], fn [Y, X] ["a", "b"] [b - a]⟩,
   ⟨"Two parameters of one operand, or one parameter", fn [X, X] ["a", "b"] [a * exp b], fn [X] ["a"] [a * exp a]⟩,
   ⟨"Two parameters of one operand, exchanged", fn [X, X] ["a", "b"] [a - exp b], fn [X, X] ["a", "b"] [b - exp a]⟩,
@@ -87,10 +105,8 @@ def same : List Pair := [
     most "m" [sum "k" [cell "X" ["m", "k"]] ["a"] (exp a)] ["a"] (a * x "Y" ["i", "m"])⟩,
   ⟨"Two results", fn [X, Y] ["a", "b"] [a, exp b], fn [Y, X] ["a", "b"] [b, exp a]⟩,
   ⟨"The scores of one row", sum "k" [cell "X" ["i", "k"], most "k" [cell "X" ["i", "k"]] ["a"] a] ["a", "b"] (exp (a - b)),
-    sum "m" [most "k" [cell "X" ["i", "k"]] ["a"] a, cell "X" ["i", "m"]] ["a", "b"] (exp (b - a))⟩]
-/-- One value by the laws, at each trip of the loops as they stand. So a key that knows the laws has to be one, whatever trips it takes. For
-a walk "not told" is no fault. -/
-def oneKey : List Pair := [
+    sum "m" [most "k" [cell "X" ["i", "k"]] ["a"] a, cell "X" ["i", "m"]] ["a", "b"] (exp (b - a))⟩,
+  -- by the laws, at each trip of the loops as they stand
   ⟨"A sum of three in another order", fn [X, Y, Z] ["a", "b", "c"] [(a + b) + c], fn [X, Y, Z] ["a", "b", "c"] [(c + b) + a]⟩,
   ⟨"A product of three in another order", fn [X, Y, Z] ["a", "b", "c"] [(a * b) * c], fn [X, Y, Z] ["a", "b", "c"] [(c * b) * a]⟩,
   ⟨"A sum in an operand", fn [fn [X, Y] ["a", "b"] [a + b], Z] ["a", "b"] [a + b], fn [X, fn [Y, Z] ["a", "b"] [a + b]] ["a", "b"] [a + b]⟩,
@@ -99,13 +115,13 @@ def oneKey : List Pair := [
   ⟨"An operand that a maximum has twice", fn [X, Y] ["a", "b"] [.max a (.max b a)], fn [X, Y] ["a", "b"] [.max b a]⟩,
   ⟨"The scores in another order, under a sum", sum "k" [cell "X" ["i", "k"], cell "Y" ["i", "k"], Z] ["a", "b", "c"] (exp ((a + b) - c)),
     sum "k" [cell "X" ["i", "k"], cell "Y" ["i", "k"], Z] ["a", "b", "c"] (exp ((b - c) + a))⟩]
-/-- One value by a law on loops. For a walk and for a key "not told" is no fault. -/
-def law : List Pair := [
+/-- One value by a law on loops, and a key may give two. -/
+def lost : List Pair := [
   ⟨"A literal multiple in each term of a sum, or behind it", sum "k" [cell "X" ["i", "k"]] ["a"] (.lit 2 * a),
     fn [sum "k" [cell "X" ["i", "k"]] ["a"] a] ["a"] [.lit 2 * a]⟩,
   ⟨"Two loops that change places", sum "k" [sum "m" [cell "X" ["k", "m"]] ["a"] (exp a)] ["a"] a,
     sum "k" [sum "m" [cell "X" ["m", "k"]] ["a"] (exp a)] ["a"] a⟩]
-/-- Two values. A yes puts one in the place of the other. -/
+/-- Two values. One key puts one in the place of the other. -/
 def two : List Pair := [
   ⟨"The same operands, and the function turned round", fn [X, Y] ["a", "b"] [a - b], fn [X, Y] ["a", "b"] [b - a]⟩,
   ⟨"The same function, and its operands exchanged", fn [X, Y] ["a", "b"] [a - b], fn [Y, X] ["a", "b"] [a - b]⟩,
@@ -142,7 +158,9 @@ def two : List Pair := [
     fn [most "k" [cell "X" ["i", "k"]] ["a"] a] ["a"] [.lit (-1) * a]⟩]
 
 -- **What Lean says of each pair is what its group says.**
-#guard (same ++ oneKey ++ law).all (fun q => one q.left q.right) ∧ two.all fun q => !one q.left q.right
+#guard (oneKey ++ lost).all (fun q => one q.left q.right) ∧ two.all fun q => !one q.left q.right
+-- **The key joins no two values.** It loses the matches of `lost`.
+#guard oneKey.all (fun q => oneKeyed q.left q.right) ∧ (lost ++ two).all fun q => !oneKeyed q.left q.right
 
 /-! ### The file -/
 
@@ -163,18 +181,17 @@ def Term.text : Term → String
       [("operands", array (operands.map (·.text))), ("params", list params),
         ("body", str ("\n".intercalate lines ++ "\n")), ("results", list names)])
 /-- How the file has to be used. -/
-def replay : String := "Compare the two terms of each pair, both ways round. A yes on `two_values` is a fault. `one_value` has to get \
-a yes. `one_key` has to get one key from a key that knows the laws, and a no of a walk is no fault there. On \
-`one_by_a_law` a no is no fault. The parameters of a body stand for the results of its operands, in order. A term with an axis \
-is the sum or the maximum of its result over that loop. The coordinates `i` and `j` are free, have 4 trips, and are the same in both terms. \
-Every buffer has the type f32."
+def replay : String := "Take the key of each term, with the name of each buffer in it. One key on `two_keys` is a fault. `one_key` has \
+  to get one key. On `one_value_two_keys` two keys are no fault: the match is lost. The parameters of a body stand for the results of \
+  its operands, in order. A term with an axis is the sum or the maximum of its result over that loop. The coordinates `i` and `j` are \
+  free, have 4 trips, and are the same in both terms. Every buffer has the type f32. The loops are small, so take each key as for a loop \
+  too long to run whole too: with every trip free."
 def file : String :=
   let pair (q : Pair) := object [("why", str q.why), ("terms", array [q.left.text, q.right.text])]
-  "{\n" ++ ",\n".intercalate [s!"  \"replay\": {str replay}", lines "one_value" (same.map pair), lines "one_key" (oneKey.map pair),
-    lines "one_by_a_law" (law.map pair),
-    lines "two_values" (two.map pair)] ++ "\n}\n"
+  "{\n" ++ ",\n".intercalate [s!"  \"replay\": {str replay}", lines "one_key" (oneKey.map pair), lines "one_value_two_keys" (lost.map pair),
+    lines "two_keys" (two.map pair)] ++ "\n}\n"
 
 -- Every expression has a text.
 #guard !file.contains '?'
 
-end NormalForm.Core.WalkTerms
+end NormalForm.Core.ValuePairs

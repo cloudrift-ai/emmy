@@ -1,4 +1,4 @@
-import NormalForm.Core.WalkChoices
+import NormalForm.Core.WrittenChoices
 
 /-!
 # The body of all rows, without listing them
@@ -7,7 +7,7 @@ import NormalForm.Core.WalkChoices
 skipped. An operation whose operands the laws keep apart in every row is written once, and each operand is written alone.
 -/
 
-namespace NormalForm.Core.Walk
+namespace NormalForm.Core.Graph
 
 /-- A sum, a product or a maximum: its operands are a set. -/
 def Op.set (op : Op) : Bool := op = .sum ∨ op = .product ∨ op = .maximum
@@ -286,4 +286,4 @@ theorem quick_right {reads : Ask → Node → Bool} {passes : List Ask → ℚ �
     · rfl
   termination_by n ts => (n, ts.length)
 end
-end NormalForm.Core.Walk
+end NormalForm.Core.Graph

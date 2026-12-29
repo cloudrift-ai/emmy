@@ -1,5 +1,5 @@
 import NormalForm.Core.Text
-import NormalForm.Core.WalkChoicesExamples
+import NormalForm.Core.HashTestsExamples
 
 /-!
 # Pairs of kernels with a choice, as a file

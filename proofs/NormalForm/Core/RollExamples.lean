@@ -8,7 +8,7 @@ import NormalForm.Core.Roll
 -/
 
 namespace NormalForm.Core.Roll
-open Hash Walk
+open Hash
 
 def told (T : Linked) : List (Cell × Tree) := Hash.written (fun _ => false) T
 
@@ -39,12 +39,9 @@ def but (k : ℕ) (i : ℕ) (x : Expr Name) : Expr Name := .call (if i = k then 
 def mean (rolled : Bool) : Kernel := kernel [(0, [8])] [(3, [1])] do
   let sum ← if rolled then reduce .add 8 fun i => load 0 [i] else (List.range 8).foldlM (fun v k => return v + (← load 0 [.lit k])) 0
   emit (.write 3 [0] (.call .exp (.lit (1 / 8) * sum)))
-/-- The sum of each as it is written: one operand for each trip of a loop, or eight. -/
-def asWritten (rolled : Bool) : Node := .apply .sum 0 <| if rolled then
-    [.many 1 (.count 0 { sum := (8 : ℤ) }) (.many 1 .here (.cell 0 (.place 1 [{ sum := ((0 : ℤ), (1 : ℤ)) }])))]
-  else (List.range 8).map fun k => .many 1 .here (.cell 0 (.place 0 [{ sum := (k : ℤ) }]))
--- One table, and as they are written the walk refuses the pair.
-#guard NormalForm.table (mean true) = NormalForm.table (mean false) ∧ matchings every (asWritten true) (asWritten false) = []
+-- One table, and as they are written two keys with every trip free. So the roll comes ahead of the key.
+#guard NormalForm.table (mean true) = NormalForm.table (mean false) ∧
+  (FreeTrips.keyOf (mean true)).map (· (↑)) ≠ (FreeTrips.keyOf (mean false)).map (· (↑))
 
 /-! ### Copies in a chain -/
 
@@ -78,13 +75,6 @@ def odd (t : ℕ) (v x : Expr Name) : Expr Name := if t = 2 then .call .sin (v +
 #guard told (roll (.call .exp (.add s (X 0 2))) 3) = NormalForm.table (chain 3 expStep (2 * ·))
 -- **A result that something else reads,** here `O[0] = 2 * s` after step 2 of 4: a load of its cell.
 #guard told (roll expRoll 4 ++ [(⟨3, [0]⟩, .mul (.lit 2) (.leaf (back (S 2 []))))]) = NormalForm.table (chain 4 expStep id (some 2))
-/-- Two steps whose loads are arguments: `exp(a + b)` with `a, b` in the buffers 0 and 1, and `f(a + b)` with them in 2 and 3. -/
-def called (f : Function) : List Walk.Names :=
-  let K := kernel ((List.range 4).map (·, [1])) [(4, [1]), (5, [1])] do
-    emit (.write 4 [0] (.call .exp ((← load 0 [0]) + (← load 1 [0])))); emit (.write 5 [0] (.call f ((← load 2 [0]) + (← load 3 [0]))))
-  let b := bodies K; matchings every b[0]! b[1]!
--- **The walk gives the arguments,** in two ways where the step has a symmetry. The state is matched with the result before in one of them.
-#guard called .exp = [[(0, 2), (1, 3)], [(0, 3), (1, 2)]] ∧ called .sin = []
 
 /-! ### A trip in other places than an index -/
 
@@ -112,11 +102,6 @@ def testedRoll (n : ℕ) (last : ℕ → ℤ) : Linked := rows S (fun _ => [[0],
 -- **A test on the trip** in a chain. With the test of the first step at every step it is another table. The last two of five steps
 -- have no test left, since it holds for every cell. They are still trips.
 #guard [3, 5].all fun n => told (testedRoll n (↑·)) = NormalForm.table (tested n) ∧ told (testedRoll n fun _ => 0) ≠ NormalForm.table (tested n)
-/-- The sum of `A[x]` for `x` below `extent`, as it is written. -/
-def grown (extent : ℤ) : Node := .apply .sum 0 [.many 1 (.count 0 { sum := extent })
-  (.many 1 .here (.cell 0 (.place 1 [{ sum := ((0 : ℤ), (1 : ℤ)) }])))]
--- **The walk is asked with the trip put in.** It refuses the copy at trip 1 against the first copy, and takes it against the body there.
-#guard let body (t : ℤ) := grown (t + 2); matchings every (body 0) (grown 3) = [] ∧ matchings every (body 1) (grown 3) = [[(0, 0)]]
 
 /-! ### Prefix sums -/
 
