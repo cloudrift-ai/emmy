@@ -704,6 +704,7 @@ mod tests {
             "min(a, 30000000000000) < 20000000000000",
             // An end that is unknown stays so behind a sum and a quotient.
             "(2 * a - 5) // 1099511627776 < 8388608",
+            "a // 4294967296 < 2147483648",
         ] {
             let chosen = stored(&format!("{far} ? x : y"));
             assert_ne!(chosen, stored("copy(x)"), "{far}");

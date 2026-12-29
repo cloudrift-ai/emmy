@@ -94,7 +94,9 @@ fn recurrence(d: &mut Drawn) -> String {
     let (looks_back, at) = (d.one_in(2), d.of(&["0", "i"]));
     for name in ["walk", "wolk"] {
         let seed = d.of(&["1.0", "2.0", "row[X, Y]"]);
-        let (cell, arg) = (d.of(&["i", "i", "0"]), d.of(&["i", "i", "t"]));
+        // A read may leave the range of the cells, and a test of the cell may turn where it does.
+        let cell = d.of(&["i", "i", "0", "(i + 1) % 5", "i + 1"]);
+        let arg = d.of(&["i", "i", "t"]);
         let value = match d.below(4) {
             0 if outer => format!("call out[X, Y]({arg})"),
             1 => format!("load X[{arg}, t]"),
@@ -112,7 +114,10 @@ fn recurrence(d: &mut Drawn) -> String {
             held = "m";
         }
         let by = d.of(&["*", "+", "-"]);
-        out += &format!("  z = p {by} {held}\n");
+        out += &match d.one_in(4) {
+            true => format!("  c = p {by} {held}\n  z = i < 5 ? c : 0.0\n"),
+            false => format!("  z = p {by} {held}\n"),
+        };
     }
     out += "for i in 0..5:\n";
     for place in 0..3 {

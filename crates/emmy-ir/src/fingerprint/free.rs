@@ -1296,6 +1296,7 @@ impl Run<'_> {
     ) -> Result<Typed> {
         let types = self.known.types(&sub.body);
         if let Some(seed) = &sub.seed {
+            self.in_range(sub, place)?;
             let step = place.first().and_then(|step| step.value.as_whole());
             if step.is_some_and(|step| step < 0) {
                 return self.free_seed(seed, &place[1..]);
@@ -1352,6 +1353,25 @@ impl Run<'_> {
         Ok(value)
     }
 
+    /// Refuses a read of the recurrence `sub` at a place that may lie outside the ranges it says its places have. Its step is
+    /// told by what holds in those ranges, and no more is known of it anywhere else. A step ahead of the first is its seed.
+    fn in_range(&mut self, sub: &Arc<Subroutine>, place: &[Typed]) -> Result<()> {
+        let sizes = self.sizes.clone();
+        for (at, (axis, given)) in sub.axes.iter().zip(place).enumerate() {
+            let (given, extent) = (
+                self.known(given),
+                self.eval(&axis.extent.expression, &sizes, None),
+            );
+            // An extent that follows the places ahead of it says nothing here.
+            let Ok(extent) = extent else { continue };
+            let past = given.plus(&self.known(&extent).scaled(-1));
+            if self.reach(&past).1 >= 0 || (at > 0 && self.reach(&given).0 < 0) {
+                return outside("a recurrence read outside its range");
+            }
+        }
+        Ok(())
+    }
+
     fn free_seed(&mut self, seed: &Seed, cell: &[Typed]) -> Result<Typed> {
         match seed {
             Seed::Value(seed) => self.free_call(seed, cell, None),
@@ -1374,8 +1394,10 @@ impl Run<'_> {
         for (at, axis) in sub.axes.iter().enumerate() {
             let of = symbol::free(Symbol::Step(at as u64));
             let extent = self.eval(&axis.extent.expression, &env.clone(), None)?;
-            let most = self.span(&extent).map_or(UNKNOWN.1, |span| span.bounds().1);
-            let param = self.on_span(of, Span::atom(of, 0, moved(most, -1)), Ty::Of(DType::I32));
+            let most = self.known(&extent).plus(&Span::number(-1));
+            let span = Span::atom(of, 0, most.bounds().1);
+            let span = self.between(span, Span::number(0), most);
+            let param = self.on_span(of, span, Ty::Of(DType::I32));
             env.insert(axis.name, Slot::Value(param));
             cell.push(param);
         }
@@ -2734,5 +2756,40 @@ mod tests {
         for outer in [2, 3, 8] {
             assert_eq!(called(outer), plain(outer), "{outer}");
         }
+    }
+
+    /// A recurrence is told by what holds in the ranges of its places, so one that is read outside them is refused: here the
+    /// test of the first turns at the cell that only a read outside reaches. The range itself says nothing.
+    #[test]
+    fn a_recurrence_read_outside_its_range_has_no_key() {
+        let of = |cells: &str, before: &str, value: &str, at: &str| {
+            format!(
+                "sub walk(t in 0..20, i in 0..{cells}) -> z seed 0.5:\n  p = recur(t - 1, {before})\n  x = load X[t, i]\n  q = p * x\n  z = {value}\nfor i in 0..12:\n  w = call walk[X]({at})\n  O[i] = w\n"
+            )
+        };
+        let why = "a recurrence read outside its range";
+        let test = "i < 12 ? q : 0.0";
+        for text in [
+            of("12", "i + 1", test, "15, i"),
+            of("12", "i + 1", test, "3, i"),
+            of("40", "i + 1", "copy(q)", "15, i"),
+            of("12", "i - 1", "0 <= i ? q : 0.0", "15, i"),
+            of("12", "i", test, "15, i + 1"),
+            of("12", "i", test, "20, i"),
+        ] {
+            untold(&text, why);
+        }
+        let sized = |cells: &str| of("N", "i", "copy(q)", "15, i").replace("i in 0..12:", cells);
+        asked(&sized("i in 0..N:")).unwrap();
+        asked(&sized("i in 0..M:")).unwrap_err();
+        let plain = free(&of("12", "i", "copy(q)", "15, i"));
+        for text in [
+            of("12", "i", test, "15, i"),
+            of("40", "i", "copy(q)", "15, i"),
+        ] {
+            assert_eq!(plain, free(&text), "{text}");
+        }
+        asked(&of("12", "min(i + 1, 11)", test, "15, i")).unwrap();
+        asked(&of("12", "(i + 1) % 12", test, "15, i")).unwrap();
     }
 }

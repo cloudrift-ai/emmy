@@ -240,6 +240,10 @@ one around it takes a name of its own first (`nest::own_names`). A name that a t
 folds is refused. A fold starts from what its first update says. A loop whose fold is started again or gone on with by a
 loop within is not split in digits, and one whose fold is started again is a state that each trip carries.
 
+**A recurrence is told by what holds in the ranges of its places.** The text does not say the ranges: inside them the value
+at a place is the same whatever they are. A read that may lie outside them is refused, since a test in the step is settled
+by them.
+
 **Two stores may meet unless a coordinate tells them apart at every trip.** Beside a loop that moves the cell through
 no sum, as a loaded place does, only two starts that are plain numbers do. Such a loop is refused where no coordinate of
 the cell reads its trip: every trip stores it.
