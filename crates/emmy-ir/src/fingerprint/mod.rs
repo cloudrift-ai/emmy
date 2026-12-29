@@ -1791,6 +1791,96 @@ mod tests {
         assert!(untold(&of("1 / d")).ends_with("a quotient by zero"));
     }
 
+    /// A choice between two whole numbers is a whole number, and one between a whole number and a float is a float, whichever
+    /// arm is taken: so a quotient of it is the whole one, or no whole one. In an index, a test and a value, spelled `? :` or
+    /// `where`, by the key and by the run over every cell.
+    #[test]
+    fn a_choice_has_the_type_of_both_its_arms() {
+        let mut wrong: Vec<String> = Vec::new();
+        let of = |body: &str| {
+            let text = format!(
+                "for a0 in 0..32:\n  for a1 in 0..32:\n    i32 k = load K[a1]\n    x = load X[a0, a1]\n    y = load Y[a0, a1]\n{body}    O[a0, a1] = v\n    P[a0, a1] = k\n"
+            );
+            let body = parse_body(&text).unwrap();
+            [Cells::Free, Cells::Every].map(|cells| {
+                let found = fingerprint_of(asked(&body, 100_000, cells), &by_name);
+                found.unwrap_or_else(|why| panic!("{why}:\n{text}")).key
+            })
+        };
+        // The choice by the trip, which the key leaves open, and by a loaded number, which both do.
+        for test in ["a1 < 4", "k < 4"] {
+            for chosen in [
+                format!("({test} ? a0 : 0)"),
+                format!("where({test}, a0, 0)"),
+                format!("(k < 9 ? ({test} ? a0 : 0) : a0)"),
+            ] {
+                let at = |place: &str| of(&format!("    v = load b[{place}]\n"));
+                let tested = |value: &str| of(&format!("    v = {value} <= 0 ? x : y\n"));
+                let valued = |value: &str| of(&format!("    v = x * ({value})\n"));
+                let half = format!("2 * ({chosen} / 2)");
+                let pairs = [
+                    (at(&half), at(&chosen)),
+                    (tested(&half), tested(&chosen)),
+                    (tested(&format!("{chosen} / 2")), tested(&chosen)),
+                    (
+                        valued(&format!("{chosen} // 2")),
+                        valued(&format!("0.5 * {chosen}")),
+                    ),
+                    (valued(&format!("{chosen} % 2")), valued("0.0")),
+                    (at(&format!("{chosen} % 2")), at("0")),
+                ];
+                for (place, (one, other)) in pairs.iter().enumerate() {
+                    for (cells, (one, other)) in one.iter().zip(other).enumerate() {
+                        if one == other {
+                            wrong.push(format!("one key, {chosen}, pair {place}, cells {cells}"));
+                        }
+                    }
+                }
+                let same = [
+                    (at(&format!("{chosen} / 32")), at("0")),
+                    (at(&format!("{chosen} / 2")), at(&format!("{chosen} // 2"))),
+                    (at(&format!("{chosen} % 32")), at(&chosen)),
+                    (
+                        tested(&format!("{chosen} / 2")),
+                        tested(&format!("{chosen} // 2")),
+                    ),
+                    (
+                        valued(&format!("{chosen} / 2")),
+                        valued(&format!("0.5 * {chosen}")),
+                    ),
+                ];
+                for (place, (one, other)) in same.iter().enumerate() {
+                    if one[0] != other[0] {
+                        wrong.push(format!("two keys, {chosen}, pair {place}"));
+                    }
+                }
+            }
+        }
+        // An arm that no trip takes is an arm still, and so is a float beside whole numbers alone.
+        let tested = |value: &str| of(&format!("    v = {value} / 2 <= 0 ? x : y\n"));
+        for (choice, taken) in [
+            ("(a0 < 32 ? a0 : 0.5)", "a0"),
+            ("(32 <= a0 ? 0.5 : a0)", "a0"),
+            ("where(a0 < 32, a0, 0.5)", "a0"),
+        ] {
+            for (cells, (one, other)) in tested(choice).iter().zip(tested(taken)).enumerate() {
+                if *one == other {
+                    wrong.push(format!("one key, {choice}, cells {cells}"));
+                }
+            }
+        }
+        for test in ["a1 < 4", "k < 4"] {
+            let (one, other) = (
+                format!("({test} ? 1 : 2.5)"),
+                format!("({test} ? 1.0 : 2.5)"),
+            );
+            if tested(&one) != tested(&other) {
+                wrong.push(format!("two keys, {one}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     /// In a test, one that is itself a value too, a quotient of two whole numbers is whole, whether they are a coordinate, a
     /// size or loaded, and one of a float is a float.
     #[test]
