@@ -136,6 +136,16 @@ fusion of whole layers on this branch and not the lookup. The 485 lookups take 2
 The key decided none of them: where the walk says yes the keys agree. The walk finds 124 stored kernels where the
 exact identity finds 9.
 
+**Checked, the whole suite on the three cuts and the lookup:** of 17,456 tests both runs finished, 1,233 red
+before and 1,246 now. The 13 more: 12 nodes of the form cases, all by the second cut, and one test at the 240 s
+limit. The 12 are 8 cases (`step_at_the_edge_of_a_walk`, `sum_of_sums_of_a_row`, `two_halves_of_a_row`,
+`two_rows_of_a_block_swapped`, `value_read_at_a_quotient`, `value_read_through_a_clamp`,
+`walk_from_a_step_without_its_loop`, `walk_of_two_states_a_step`) whose kernels are longer than 10,000 statements:
+the run over every cell told them, and their kept cells refuse them, most by a test of what a test cuts. Not
+marked and not rewritten. What brings them back is one of: the kept cells reading a test of what a test cuts; the
+form cases asking the walk; or the report's middle rule, every cell again where the kept cells refuse, which loses
+no key and costs the long run for each kernel the kept cells refuse.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
