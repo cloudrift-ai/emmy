@@ -1170,8 +1170,12 @@ confirmed by the walk before a stored kernel is taken; refusals are logged").
   operands of an operation that commutes the other way round where the loads stay in their order. On the RTX 5090
   golden that is kernels 1615 and 1614 against 24 and 748.
 - *Not built:* compiling the stored body, renamed, in place of the live one, which is what the owner's design
-  says and what would use a stored kernel with its buffers in other roles or its stores in another order; the
-  index of shapes is read once a process, about 6 ms a stored kernel, on the first kernel the DB has no row of.
+  says and what would use a stored kernel with its buffers in other roles or its stores in another order.
+- *What it cost, and the mend.* The shape of a stored kernel is a column of its row, written with the row under
+  the store's version (61), so a lookup lifts only the kernels of its own shape. Getting there cost two tries:
+  reading every stored kernel's shape once a process, and then lifting each imported kernel a second time to
+  write it, each took a compile of a golden program from about 170 s to about 300 s alone on the VM. The shape is
+  now read off the same lift as the identity, in the import's forked workers, and that compile takes 150 s.
 
 **Counted before anything is taught to it** (his rule: "refused pairs are logged and counted on the goldens
 first"). The form cases hold spellings of one computation: of their 168 pairs of spellings the walk finds 27 the
