@@ -22,6 +22,8 @@ thread_local! {
     static RULES: Cell<Rules> = const { Cell::new(Rules::NONE) };
     static CHANGING: Cell<bool> = const { Cell::new(false) };
     static SETTLING: Cell<bool> = const { Cell::new(false) };
+    /// How many loops around this one are being read in digits.
+    static DIGITS: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Which rules there are.
@@ -38,6 +40,8 @@ pub struct Rules {
     pub short: bool,
     /// Two loops, one straight in the other, stand in one order.
     pub change: bool,
+    /// A loop whose body reads its trip in digits is a loop for each digit.
+    pub digits: bool,
 }
 
 impl Rules {
@@ -47,6 +51,7 @@ impl Rules {
         turn: false,
         short: false,
         change: false,
+        digits: false,
     };
 
     pub fn any(&self) -> bool {
@@ -60,6 +65,11 @@ pub(super) fn set(rules: Rules) {
 
 pub(super) fn on() -> bool {
     symbol::on() && RULES.get().any()
+}
+
+/// How many numbers a loop leaves to the digits of the one inside it.
+pub(super) fn spared() -> u64 {
+    if RULES.get().digits { 2 } else { 0 }
 }
 
 fn code() -> u64 {
@@ -140,6 +150,8 @@ fn fold_of(value: &Value, code: u64) -> Option<Vec<Value>> {
 struct Put {
     level: u64,
     by: Value,
+    /// Where `by` is a number of these and a last digit: how many, the trip of the others, and the last digit.
+    digit: Option<(i64, Value, Value)>,
     sums: HashMap<u32, Value>,
     nodes: HashMap<u32, Value>,
 }
@@ -152,7 +164,7 @@ fn put(value: &Value, level: u64, by: &Value) -> Value {
 
 /// What is under way, which a sum is folded by.
 fn how() -> u64 {
-    u64::from(CHANGING.get()) + 2 * u64::from(SETTLING.get())
+    u64::from(CHANGING.get()) + 2 * u64::from(SETTLING.get()) + 4 * DIGITS.get()
 }
 
 /// `work`, done once for `key`: what it works out follows from that and from the rules.
@@ -169,6 +181,7 @@ fn put_in(value: &Value, level: u64, by: &Value) -> Value {
     let mut put = Put {
         level,
         by: *by,
+        digit: None,
         sums: HashMap::new(),
         nodes: HashMap::new(),
     };
@@ -246,6 +259,10 @@ impl Put {
         if known.reads & bit(self.level) == 0 {
             return same();
         }
+        if binds.is_some_and(|level| reads_of(&self.by) & bit(level) != 0) {
+            // What is put would be read as the trip of this loop.
+            symbol::passed();
+        }
         let out = match held {
             Node::Made(TRIP, words) if words[0] == self.level => self.by,
             Node::Made(CELL, words) if CELLS + words[0] == self.level => self.by,
@@ -271,6 +288,14 @@ impl Put {
                 most(of)
             }
             Node::Op(code, of) => {
+                if let Some((by, others, last)) = self.digit
+                    && let Some(own) = digit_of(code, &of, self.level)
+                {
+                    let others = low_digit(&others, &Value::whole(own / by));
+                    let out = by_q(&others, &Q::from_integer(by.into())).plus(&last);
+                    self.nodes.insert(node, out);
+                    return out;
+                }
                 let of: Vec<Value> = of.iter().map(|of| self.sum(*of)).collect();
                 self.applied(code, of, known.reads, binds)
             }
@@ -314,6 +339,74 @@ impl Put {
             None => symbol::applied_with(op, &of, (reads & !bit(self.level)) | reads_of(&self.by)),
         }
     }
+}
+
+/// The number by which a node takes the last digit of the bare trip of `level`.
+fn digit_of(code: u64, of: &[u32], level: u64) -> Option<i64> {
+    if code != Code::of("low digit").0 {
+        return None;
+    }
+    let of: Vec<Value> = table(|t| of.iter().map(|of| t.value(*of)).collect());
+    (of[0].word == trip(level).word).then(|| of[1].as_whole())?
+}
+
+/// The least number by which `body` takes a last digit of the trip of `level`, where it goes into all the others.
+fn digits_in(body: &Value, level: u64) -> Option<i64> {
+    if !RULES.get().digits || CHANGING.get() || DIGITS.get() > 1 {
+        return None;
+    }
+    let mut found: Vec<i64> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut open = vec![at(body)];
+    while let Some(sum) = open.pop() {
+        if !seen.insert(sum) {
+            continue;
+        }
+        let held = table(|t| t.sums[sum as usize].clone());
+        if held.1.reads & bit(level) == 0 {
+            continue;
+        }
+        for (term, _) in &held.0.terms {
+            let nodes = table(|t| {
+                (t.terms[*term as usize].0.iter())
+                    .map(|(node, _)| t.nodes[*node as usize].0.clone())
+                    .collect::<Vec<_>>()
+            });
+            for node in nodes {
+                if let Node::Op(code, of) = &node {
+                    found.extend(digit_of(*code, of, level));
+                }
+            }
+            open.extend(table(|t| under(t, *term, true)));
+        }
+    }
+    let least = *found.iter().min()?;
+    found.iter().all(|by| by % least == 0).then_some(least)
+}
+
+/// `value` over `by`, where that is whole whatever the sizes are.
+fn shared(value: &Value, by: i64) -> Option<Value> {
+    let by = Q::from_integer(by.into());
+    let whole = table(|t| {
+        let held = t.of(value).clone();
+        (held.literal / &by).is_integer()
+            && (held.terms.iter()).all(|(term, q)| (q / &by).is_integer() && whole_term(t, *term))
+    });
+    whole.then(|| by_q(value, &by.recip()))
+}
+
+/// `body` with its trip as `by` times the trip of one loop and the trip of another, and the numbers of the two.
+fn in_digits(body: &Value, level: u64, by: i64) -> (Value, u64, u64) {
+    let (others, last) = (TURN + 4 + 2 * DIGITS.get(), TURN + 5 + 2 * DIGITS.get());
+    let whole = by_q(&trip(others), &Q::from_integer(by.into())).plus(&trip(last));
+    let mut put = Put {
+        level,
+        by: whole,
+        digit: Some((by, trip(others), trip(last))),
+        sums: HashMap::new(),
+        nodes: HashMap::new(),
+    };
+    (put.sum(at(body)), others, last)
 }
 
 fn tests(code: u64) -> bool {
@@ -404,6 +497,16 @@ struct Count {
 
 /// The ways that some place of `body` reads the trip bare: one for each sum with the trip in it, from its other terms.
 fn counts(body: &[Value], level: u64) -> Vec<Count> {
+    // Inside a remainder a start is known only up to the divisor, so it says where to count from only where no other
+    // place does.
+    let found = counts_in(body, level, false);
+    match found.is_empty() {
+        true => counts_in(body, level, true),
+        false => found,
+    }
+}
+
+fn counts_in(body: &[Value], level: u64, digits: bool) -> Vec<Count> {
     let rules = RULES.get();
     if !rules.shift && !rules.turn {
         return Vec::new();
@@ -435,7 +538,7 @@ fn counts(body: &[Value], level: u64) -> Vec<Count> {
                 } else {
                     lists.push((*term, by.clone(), list));
                 }
-                open.extend(under(t, *term));
+                open.extend(under(t, *term, digits));
             }
             let Some((by, rest)) = bare.filter(|_| !many) else {
                 continue;
@@ -532,17 +635,18 @@ fn without(list: &[(u32, u64)], gone: &[(u32, u64)]) -> Option<Vec<(u32, u64)>> 
 }
 
 /// The sums that the factors of a term are made of.
-fn under(t: &symbol::Table, term: u32) -> Vec<u32> {
+fn under(t: &symbol::Table, term: u32, digits: bool) -> Vec<u32> {
     let mut out = Vec::new();
     for (node, _) in &t.terms[term as usize].0 {
         match &t.nodes[*node as usize].0 {
             Node::Made(..) => {}
+            Node::Op(code, _) if !digits && *code == Code::of("low digit").0 => {}
             Node::Load(_, of) | Node::Op(_, of) => out.extend(of),
             Node::Most(of, _) => out.extend(of),
             Node::Sum(sum) => out.push(*sum),
             Node::Whole(factors) => {
                 for (term, _) in factors {
-                    out.extend(under(t, *term));
+                    out.extend(under(t, *term, digits));
                 }
             }
         }
@@ -571,7 +675,7 @@ fn height(body: &[Value], level: u64) -> u64 {
                         most = most.max(1 + held);
                     }
                 }
-                open.extend(under(t, *term));
+                open.extend(under(t, *term, true));
             }
         }
         most
@@ -581,7 +685,13 @@ fn height(body: &[Value], level: u64) -> u64 {
 /// `body` with its trip counted in the one way that follows neither where the loop starts nor which way it runs, the
 /// number its loop takes, and the way.
 fn counted(body: &Value, level: u64) -> (Value, u64, Count) {
-    let own = height(&[*body], level);
+    let taken = reads_of(body) & !bit(level);
+    // A loop around it may hold the number already, and it takes the next one that is free.
+    let own = (height(&[*body], level)..TURN).find(|own| taken & bit(*own) == 0);
+    let own = own.unwrap_or_else(|| {
+        symbol::passed();
+        level
+    });
     let bare = trip(own);
     let forward = Count {
         back: false,
@@ -712,6 +822,28 @@ fn running(body: &Value, level: u64, upto: &Value) -> Value {
             };
         }
         return out;
+    }
+    if let Some(by) = digits_in(body, level) {
+        // What is left over behind the last whole number of them stands by itself.
+        let left = low_digit(&q_whole(&lone), &Value::whole(by));
+        if let Some(count) = shared(&upto.minus(&left), by) {
+            let (body, others, last) = in_digits(body, level, by);
+            DIGITS.set(DIGITS.get() + 1);
+            let nought = Value::whole(0);
+            let inner = summed(&body, last, &nought, &Value::whole(by), true);
+            let mut out = summed(&inner, others, &nought, &count, true);
+            if !left.is_zero() {
+                out = out.plus(&summed(
+                    &put(&body, others, &count),
+                    last,
+                    &nought,
+                    &left,
+                    true,
+                ));
+            }
+            DIGITS.set(DIGITS.get() - 1);
+            return out;
+        }
     }
     if RULES.get().change
         && !CHANGING.get()
@@ -958,6 +1090,21 @@ pub(super) fn most_over(body: &Value, level: u64, from: &Value, count: &Value) -
         return trips
             .map(|trip| put(&body, own, &first.plus(&Value::whole(trip))))
             .collect();
+    }
+    if let Some(by) = digits_in(&body, own)
+        && let (Some(first), Some(count)) = (shared(&first, by), shared(count, by))
+    {
+        let (body, others, last) = in_digits(&body, own, by);
+        symbol::surely(&count);
+        DIGITS.set(DIGITS.get() + 1);
+        let inner = most_over(&body, last, &Value::whole(0), &Value::whole(by));
+        let inner = most(inner);
+        let out = match symbol::reads(&inner.word, others) {
+            true => most_over(&inner, others, &first, &count),
+            false => vec![inner],
+        };
+        DIGITS.set(DIGITS.get() - 1);
+        return out;
     }
     if RULES.get().change
         && !CHANGING.get()

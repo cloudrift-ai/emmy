@@ -1280,7 +1280,8 @@ impl Run<'_> {
         if crate::normalize::reads_a_fold_of(&l.body, l.axis.name) {
             names.extend(folds_over(l).iter().map(|accum| accum.name));
         }
-        let level = self.level_within(&l.body, names);
+        // A loop inside this one may become one for each digit of its trip, and they take a number each.
+        let level = self.level_within(&l.body, names) + crate::fingerprint::fold::spared();
         self.free().levels.insert(address(l), level);
         level
     }

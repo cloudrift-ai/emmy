@@ -1056,6 +1056,7 @@ mod tests {
                 turn: folds,
                 short: folds,
                 change: folds,
+                digits: folds,
             },
             ..probe::Settings::default()
         });
@@ -1115,18 +1116,14 @@ mod tests {
     fn a_symmetry_is_taken_where_it_maps_the_two() {
         let of = |[a, b, c, d]: [&str; 4], turn| {
             let body = format!(
-                "for i in 0..100:\n  for k in 0..N:\n    for j in 0..N:\n      a = load {a}[k]\n      b = load {b}[j]\n      c = load {c}[99 - k]\n      d = load {d}[j]\n      p = a - b\n      q = p + c\n      r = q * d\n      y = r * r\n      s <- add(s, y) over j\n    t <- add(t, s) over k\n  O[i] = t\n"
+                "for i in 0..100:\n  for k in 0..N:\n    for j in 0..N:\n      a = load {a}[k]\n      b = load {b}[j]\n      c = load {c}[99 - k]\n      d = load {d}[j]\n      p = sub(a, b)\n      q = add(p, c)\n      r = mul(q, d)\n      y = mul(r, r)\n      s <- add(s, y) over j\n    t <- add(t, s) over k\n  O[i] = t\n"
             );
             keyed(&body, true, turn)
         };
-        let base = of(["C", "B", "A", "D"], 0);
-        for names in [
-            ["C", "A", "B", "D"],
-            ["B", "A", "C", "D"],
-            ["B", "A", "D", "C"],
-            ["C", "A", "D", "B"],
-        ] {
-            assert_eq!(base, of(names, 5));
+        let names = ["A", "B", "C", "D"];
+        let base = of(names, 0);
+        for turn in [0, 1, 5] {
+            assert_eq!(base, of(["C", "D", "B", "A"], turn), "{turn}");
         }
     }
 
@@ -1155,6 +1152,22 @@ mod tests {
             };
             assert_eq!(whole, keyed(&cut("13", "13"), true, 0));
             assert_ne!(whole, keyed(&cut("13", "14"), true, 0));
+            // In digits, turned or not, it is the nest of them.
+            let read = |at: &str| {
+                let last = part("s", "0", "16 * N", &format!("({at}) / 16, ({at}) % 16"));
+                keyed(&(last + "O[0] = s\n"), true, 0)
+            };
+            let nest = |by: usize| {
+                let load = |of: &str| format!("    {of} = load {}[h, l]\n", of.to_uppercase());
+                format!(
+                    "for h in 0..N:\n  for l in 0..{by}:\n{}{}    p = a * b\n    s <- {op}(s, p) over l\n  t <- {op}(t, s) over h\nO[0] = t\n",
+                    load("a"),
+                    load("b")
+                )
+            };
+            assert_eq!(read("k"), keyed(&nest(16), true, 0));
+            assert_eq!(read("16 * N - 1 - k"), keyed(&nest(16), true, 0));
+            assert_ne!(read("k"), keyed(&nest(15), true, 0));
             // A maximum may take a trip twice, and a sum may not.
             assert_eq!(op == "maximum", whole == keyed(&cut("14", "13"), true, 0));
         }
