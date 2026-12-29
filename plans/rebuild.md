@@ -680,6 +680,25 @@ cut's reading only: `normalize_body`, `written_out` and `steps_written_out` are 
   scale of every norm.
 - `AGENTS.md` still says `reductions_outlined` makes "every reduction a subroutine"; to be brought up to date.
 
+**One recurrence, one name** (a sub-agent in a worktree; merged here). Two faults in the name.
+
+- *The stated type of a load.* The loop pass that writes each buffer's type on its loads did not run for a
+  pipeline that starts at the lift, so one recurrence had a typed and an untyped text, two names, and a pin by
+  the typed name missed the state. It also bore on stored evidence: before the fix none of the 8 kernels of the
+  RTX 4080 golden and 9 of 22 sampled from the H100 golden had the identity the whole pipeline gives them; after
+  it, all 8 and all 22. Mended where the paths part: the lift types the loads first, and the two splits type the
+  loads of the buffers they add.
+- *A word of the text taken for a name.* With a buffer called `seed`, the word `seed` of the text was renamed
+  with it; a value named as its own subroutine had the like. Mended in the identity's reading of a text.
+- Not taken: dropping a load's type from the name (a subroutine does not know its buffers' types, and an f16 and
+  an f32 version in one kernel would share a name), and naming a recurrence by its key (not needed here).
+- By the sub-agent's runs: 7 tests green (the pairwise splits of `test_carry_split`, the last of
+  `test_carried_state`), none newly red in 72 files. 12 stored bodies in 7 files get another name or identity; no
+  form case moves. Still red in those files and not about names: steps written out one after another with no
+  recurrence to pin (7), a masked step that keeps its clamp (5), a column with no free axis (1).
+- Seen by reading and left: after `call ... recur Y[...]` the identity does not treat the buffers in the brackets
+  as buffers.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
