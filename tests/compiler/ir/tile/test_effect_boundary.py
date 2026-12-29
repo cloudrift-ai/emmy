@@ -230,6 +230,28 @@ def test_sibling_nested_sweeps_share_the_outer_loop() -> None:
     assert apply_output_specs(pure, specs) == Body(stmts)
 
 
+def test_a_nest_that_reads_the_outer_sweep_only_through_a_value_shares_it() -> None:
+    """The first of two nests under one outer sweep stores at a cache slot computed from the outer coordinate, which
+    it never spells: the M-RoPE key store of a drafted verify step, its slot the position plus the row. The last
+    group still opens the outer loop around both nests."""
+    stmts = parse_body(
+        """
+        for a20 in 0..4:
+            for a27 in 0..8:
+                o1[slot, a27] = x
+            for a27b in 0..4:
+                o2[a20, a27b] = y
+        """
+    )
+
+    split = extract_output_specs(stmts)
+
+    assert split is not None
+    pure, specs = split
+    assert [[axis.name for axis in spec.sweep] for spec in specs] == [["a20", "a27"], ["a20", "a27b"]]
+    assert apply_output_specs(pure, specs) == Body(stmts)
+
+
 def test_nested_sweep_pure_prefix_rejoins_the_stream() -> None:
     """A pure prefix inside a nested write-only sweep rejoins the stream, exactly as a single
     sweep's does, and the trailing-run rule re-wraps it on reconstitution."""
