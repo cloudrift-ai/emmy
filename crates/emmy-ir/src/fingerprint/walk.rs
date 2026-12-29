@@ -717,6 +717,131 @@ impl Walk<'_> {
         )
     }
 
+    /// Where two values first differ, read place by place: what a refusal is logged with. Nothing where they
+    /// differ in no place, only in which names are matched.
+    fn difference(&self, one: &Rc<Node>, other: &Rc<Node>) -> Option<String> {
+        let shape =
+            |node: &Rc<Node>, of: &Graph| of.shapes.get(&(Rc::as_ptr(node) as usize)).copied();
+        if shape(one, self.one) == shape(other, self.other) {
+            return None;
+        }
+        let within = |ours: &[Rc<Node>], theirs: &[Rc<Node>]| {
+            let found = ours
+                .iter()
+                .zip(theirs)
+                .find_map(|(a, b)| self.difference(a, b));
+            found.or_else(|| Some("another number of operands".to_string()))
+        };
+        match (&**one, &**other) {
+            (
+                Node::Cell { dtype, index, .. },
+                Node::Cell {
+                    dtype: stated,
+                    index: at,
+                    ..
+                },
+            ) => match dtype == stated {
+                true => within(index, at).map(|inside| format!("the index of a load: {inside}")),
+                false => Some("a load at another type".to_string()),
+            },
+            (
+                Node::Leaf { dtype, text },
+                Node::Leaf {
+                    dtype: stated,
+                    text: its,
+                },
+            ) => Some(match dtype == stated {
+                true => format!("`{}` against `{}`", text.text, its.text),
+                false => "a number or a place stated at another type".to_string(),
+            }),
+            (
+                Node::Apply {
+                    op,
+                    dtype,
+                    operands,
+                    ..
+                },
+                Node::Apply {
+                    op: its,
+                    dtype: stated,
+                    operands: theirs,
+                    ..
+                },
+            ) => match (op == its, dtype == stated) {
+                (false, _) => Some(format!("the operation {op} against {its}")),
+                (true, false) => Some(format!("the operation {op} stated at another type")),
+                (true, true) => within(operands, theirs),
+            },
+            (
+                Node::Fold {
+                    op,
+                    dtype,
+                    start,
+                    loops,
+                    term,
+                },
+                Node::Fold {
+                    op: its,
+                    dtype: stated,
+                    start: at,
+                    loops: theirs,
+                    term: other,
+                },
+            ) => {
+                let texts = |loops: &[Text]| {
+                    loops
+                        .iter()
+                        .map(|text| text.text.clone())
+                        .collect::<Vec<String>>()
+                };
+                if op != its || dtype != stated {
+                    Some(format!(
+                        "a fold by {op} against one by {its}, or at another type"
+                    ))
+                } else if start != at {
+                    Some("a fold that stands at another depth".to_string())
+                } else if texts(loops) != texts(theirs) {
+                    Some("a fold over loops written another way".to_string())
+                } else {
+                    self.difference(term, other)
+                }
+            }
+            (ours, theirs) => {
+                let kind = |node: &Node| match node {
+                    Node::Cell { .. } => "a load",
+                    Node::Leaf { .. } => "a number or a place",
+                    Node::Apply { .. } => "an operation",
+                    Node::Fold { .. } => "a fold",
+                };
+                Some(format!("{} against {}", kind(ours), kind(theirs)))
+            }
+        }
+    }
+
+    /// Where the two kernels first differ, their stores taken in the order written.
+    fn differs(&self) -> String {
+        let texts = |loops: &[Text]| {
+            loops
+                .iter()
+                .map(|text| text.text.clone())
+                .collect::<Vec<String>>()
+        };
+        for (one, other) in self.one.stores.iter().zip(&self.other.stores) {
+            if texts(&one.loops) != texts(&other.loops) {
+                return "the loops around a store are written another way".to_string();
+            }
+            if one.tests.len() != other.tests.len() || one.mark != other.mark {
+                return "a store under other tests, or of another kind".to_string();
+            }
+            let ahead = one.tests.iter().chain(&one.index).chain([&one.value]);
+            let theirs = other.tests.iter().chain(&other.index).chain([&other.value]);
+            if let Some(found) = ahead.zip(theirs).find_map(|(a, b)| self.difference(a, b)) {
+                return found;
+            }
+        }
+        "the names of buffers and sizes are matched in no one way, or the types buffers are declared at differ".to_string()
+    }
+
     /// Every matching under which the stores from `at` on of the first kernel are stores of the second, each of
     /// `left` taken once, in any order.
     fn stores(&mut self, at: usize, left: &[usize], held: Matched) -> Result<Vec<Matched>> {
@@ -796,7 +921,7 @@ pub fn walk(one: (&Body, &Buffers), other: (&Body, &Buffers)) -> Walked {
         let found = walk.stores(0, &all, Matched::default())?;
         match found.into_iter().next() {
             Some(matched) => Ok((matched.buffers, matched.sizes)),
-            None => not_told("the two differ where the walk compared them"),
+            None => not_told(format!("the two differ: {}", walk.differs())),
         }
     })();
     match told {
