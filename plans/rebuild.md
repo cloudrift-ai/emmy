@@ -146,6 +146,34 @@ marked and not rewritten. What brings them back is one of: the kept cells readin
 form cases asking the walk; or the report's middle rule, every cell again where the kept cells refuse, which loses
 no key and costs the long run for each kernel the kept cells refuse.
 
+**Accepted by the proofs session as built** (its decision, by the owner's "Decide all three"): the shape stays out
+of the first label; three runs stay for a kernel with no named size; the key stands behind the walk in the lookup,
+and the count of "the walk says the same, two keys" stays in the log as the alarm. The times above correct what it
+had told the owner from the report. It passes two rows of the lookup's table to the owner as they stand: the 30
+kernels with their buffers in other roles, and the 322 with no stored kernel of their shape.
+
+## Lambdas: the key decides, and the cuts (the owner, 2026-12-29, relayed)
+
+His words, to the proofs session and the analysis session, relayed by them: "Why not use fingerprint for lambdas
+then?", "I think it allows removing a bunch of code, no?", "Yes, plan on it, let's do the cuts", and "Yes, just
+send the cutting plan to solver fixes so it can start working on it after finishing current task". This replaces
+"no key in front of the comparison of lambdas", which stood for an hour. It holds for values inside a kernel; for
+a whole stored kernel the fingerprint still proposes and the walk decides.
+
+The plan is the first section of `plans/lambdas-by-the-walk.md` on `claude/ir-against-theory-e67024`. Its steps:
+the key of a term and `same`, called by no compile; the count at every place that compares two terms, in three
+columns (today's answer, the key's, `same`'s), with the share of terms keyed and refused and the times; the
+switch; the cuts of the canonical forms, of the workarounds of spelling one at a time, of the order of statements
+at a lambda's construction, and of `numbering/` and what only it reads.
+
+Two conditions of his stand. The count is put to him in this window before anything changes; if a fusion is lost
+or most terms are refused a key, the work stops there for his word. And the key decides only in the class the
+proofs state (`key_decides`, #1867, with `walk/key-decides.md` in the proofs session's notes): every trip run where
+the term is small; four words of 61 bits kept through the run and no less than 128 bits compared; the reader of a
+term hands the key a buffer the kernel also stores, a recipe or an observer on a fold, and a fold's seed that is no
+literal, or refuses; and a constant factor moved out of a sum stays a step of its own, since the key does not find
+it.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
