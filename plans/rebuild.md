@@ -1388,6 +1388,35 @@ trip counts down to a statement stays within the bound (`COPIES` in `free.rs`, 1
 In this port no kernel is slow without the bound (the dearest takes 0.8 s), and without it no form case loses a
 match it has today.
 
+**For information: the design of a body written from the key** (the owner in the proofs' window: "the loop
+fusion based on symbolic key + volume minimizing optimization post-processing"; "minimize the volume, i.e. loop
+dims. Recomputation is fine, scheduler handles that"). Reported by another session (`join-on-key/report.md` in
+the proofs' notes; a model in Python on the key's text, `origin/claude/join-on-key-model`; nothing built in the
+compiler, no speed measured). What is built and when is the owner's.
+
+- The design: read the loops off the key's text; of all nests that fit the text take the one with the fewest
+  loops, each running only the trips the key asks for; ties to the order of the text; recomputation not counted.
+  Lean (#1890): any nest that fits the text computes what the text says.
+- One body for one key: of the golden's programs lowered with `89254c448`, 315 fresh kernels have the key of the
+  stored kernel for the same outputs, and all 315 get the same body from both sides, letter for letter.
+- Against this branch's body on 453 fresh kernels: fewer loops in 195, the same in 185, more in 73. 157 written
+  bodies do not come back with their key (31 a value rounded twice to one type; 121 the direction, origin, digits
+  or order of a loop, 33 of them a miss of the key, which numbers a loop a store goes through by its place in the
+  nest). 47 kernels are not written (29 recurrences). 125 written kernels do more than twice the stored body's
+  operations, at most 1,024 times; 340 less than half.
+- **Cuts named by the key**, which answers the 112 dead cut arms: take the value a cut makes as a kernel that
+  stores it at its free coordinates, and use that kernel's key as the cut's name, so the name of a cut and the
+  key of its piece are one thing. On the stored cuts, of 263 pieces that read only what their parent reads: 212
+  found in the parent by the key of the value as it stands, 253 if coordinates read only as `512 * a + b` count as
+  one coordinate. It names this the smallest useful step, buildable first and alone.
+- Its plan for the compiler: the writer behind `normalize_body`, in place of fusion's loop matching and of the
+  join put back for the lift, with the check "take the key again; if it differs keep the body that came in"; one
+  restamp, about half the kernels get another nest (746 of 1,595, 432 with rows that would have to be recorded
+  again); recurrences and windows keep the body they have.
+
+Both workers here stay as they are until he rules: the geometric join on a body is what this would replace and
+what it is measured against.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
