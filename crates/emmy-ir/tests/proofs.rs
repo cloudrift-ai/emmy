@@ -80,9 +80,20 @@ fn never_the_same(name: &str, pairs: &[Pair]) {
     );
 }
 
-/// Says how many pairs of one kernel the walk finds the same. A pair it does not is a lost match.
+/// Says how many pairs of one kernel the walk finds the same. A pair it does not is a lost match. A pair it does
+/// has one shape: a store of kernels is searched by shape ahead of a walk.
 fn found_the_same(name: &str, pairs: &[Pair]) {
-    let same = |pair: &&Pair| walked(&pair.1, &pair.2) == Some(true);
+    let none = fingerprint::Buffers::new();
+    let shape = |text: &str| fingerprint::shape_of(&parse_body(text).unwrap(), &none).unwrap();
+    let same = |pair: &&Pair| {
+        let found = walked(&pair.1, &pair.2) == Some(true);
+        assert!(
+            !found || shape(&pair.1) == shape(&pair.2),
+            "the same, with two shapes ({})",
+            pair.0
+        );
+        found
+    };
     let found = pairs.iter().filter(same).count();
     println!(
         "{name}, the walk: {found} of {} pairs of one kernel found the same",

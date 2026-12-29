@@ -944,9 +944,18 @@ mod tests {
         )
     }
 
+    /// The matching under which the walk calls the two the same. Every such pair has one shape: a store of kernels
+    /// is searched by shape ahead of a walk, so a pair the walk would confirm under two shapes is never asked.
     fn same(one: &str, other: &str) -> Vec<(String, String)> {
+        let none = Buffers::new();
+        let shape = |text: &str| shape_of(&parse_body(text).unwrap(), &none).unwrap();
         match walked(one, other) {
             Walked::Same { buffers, .. } => {
+                assert_eq!(
+                    shape(one),
+                    shape(other),
+                    "the same, with two shapes:\n{one}\nand\n{other}"
+                );
                 let mut pairs: Vec<(String, String)> = buffers
                     .iter()
                     .map(|(a, b)| (a.to_string(), b.to_string()))
