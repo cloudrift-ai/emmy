@@ -77,6 +77,7 @@ that a program answers whether a set of trips is empty: see "The decision proced
 | Does a lookup find a stored kernel, and what names it? | Exactly where the same one is stored: `lookup_right`, `key_same`. An exact hash of its stored body: `enter_right` | The same, and an exact hash that is one for one body only |
 | Does the walk compare choices rightly? | A match is right in every run: `walk_choices` | `x == y` and `y == x` have one answer |
 | Does it compare two functions, where no name may change? | Yes, started with every name matched to itself: `walk_fixed`. A yes is right for every argument: `fixed_right` | As for two kernels. Every value has a negative, so no `-inf` |
+| Are two functions one value, with their operands put in? | Where a walk matches the functions, and each two loads that meet have operands that are alike: `parts_right` | An operand is one value |
 | May a shared operation be written outside of a choice? | Yes: `join_says`, for all tests `written_says`, without all rows `quick_right` | "Kept apart" and "not read" are never a yes by mistake |
 | **A written body:** `Core/RightSteps`, `Core/Repeats`, `Core/RepeatsExamples`, `Core/Roll`, `Core/RollExamples`, `Core/AnyOrder`, `Core/HashLoads`, `Core/HashLoadsExamples` | | |
 | Is a body right at every size, with no run? | Where each step is right and every load is behind its store: `steps_right` | No cell depends on itself, and no value has a test on a loaded number |
@@ -103,8 +104,8 @@ that a program answers whether a set of trips is empty: see "The decision proced
 | Is this the same form under other names? | `key_right`; a shorter search: `labels_right` | The search reads no name |
 
 The data files are written by `Core/OpsJson`, `Core/ChoicesJson`, `Core/StretchesJson`, `Core/SizeRuns`,
-`Core/OneOrTwo`, `Core/RewritingsJson` and `Core/WalkJson`: see "The data files". "What is not covered" says where each
-of these stops.
+`Core/OneOrTwo`, `Core/RewritingsJson`, `Core/WalkJson` and `Core/WalkTermsJson`: see "The data files". "What is not
+covered" says where each of these stops.
 
 ## What a kernel computes
 
@@ -1223,6 +1224,13 @@ through both kernels decides (`Core/Walk`), and a collision costs one comparison
 - **Two functions are compared with every name matched to itself** (`walk_fixed`). The parameters are loads and the
   results are stores. The walk needs no new rule for that, only its start: a name that is matched can meet its own match
   alone. With names that are free it says yes to `x - y` and `y - x`, so its first answer may not be used here.
+- **A parameter that is bound to an operand is no name.** It stands for the operand. So the walk goes on into the
+  operand there, and every name that is left is matched to itself. The order of the parameters then says nothing, and
+  there is nothing to search. `a - b` over `(X, Y)` and `b - a` over `(Y, X)` are one value, and over `(X, Y)` both
+  are two. To compare the functions first and then the operands of the parameters that met is right too (`parts_right`),
+  and so an answer about two operands may be kept and used again. But a matching of the parameters one for one misses
+  `a * exp(b)` over `(X, X)` against `a * exp(a)` over `(X)`. Only a parameter with no operand, as in the pattern of a
+  recipe, is a name to match.
 - **A coordinate that a function does not bind** is a loop around both bodies, in one order that both share. To number
   the coordinates of each side on its own is wrong: `A[i, k]` and `A[j, k]` are then one text. The matcher of the
   recipes had this fault, and took the scores of one row and the maximum of another for one softmax. To compare such
@@ -2220,7 +2228,7 @@ values, or 268 MB, where only the finished maxima are kept.
 
 ## The data files
 
-Seven files are for a program to be held to. Lean writes each, and the build fails where one differs (`Core/DataFiles`,
+Eight files are for a program to be held to. Lean writes each, and the build fails where one differs (`Core/DataFiles`,
 which says how to write one again). So a file is never changed by hand. Nothing here reads the compiler: a test of the
 compiler has to replay the file. **Where a program answers otherwise, the fault is in the program.** The texts are in
 the grammar of the compiler.
@@ -2234,6 +2242,7 @@ the grammar of the compiler.
 | [`one_or_two.loop`](one_or_two.loop) | 52 pairs: those of "The method, for a program", "With types" and "Ruled out" | `# same`: one key. `# apart`: two keys. `# apart or one key`: two kernels that no run of the list of sizes tells apart, so either answer is right until there is a walk |
 | [`rewritings.json`](rewritings.json) | What each rewriting costs as floats | See "The columns of the table of rewritings" |
 | [`walk.json`](walk.json) | 51 pairs of kernels for a walk, with all right matchings of the buffers | Walk each pair both ways round. `the_same` (7): yes. `one_by_a_law` (16): either, since a walk may not know the law. `two_kernels` (28): never yes. A yes has to give one of the matchings in the file |
+| [`walk_terms.json`](walk_terms.json) | 34 pairs of functions with their operands, some under a sum or a maximum over a loop | Compare each pair both ways round, with the free coordinates `i` and `j` and every buffer matched to themselves. `one_value` (11): yes. `one_by_a_law` (5): either. `two_values` (18): never yes |
 
 **What the files do not say.**
 
@@ -2245,6 +2254,8 @@ the grammar of the compiler.
   tried. It is right where the two tables are then one, or for a pair with a choice where all of 12 runs give one value.
   One text is written by hand, beside the model that Lean answers: a test that is read again behind the store it guards.
   The kernels here cannot say types, declared sizes, named sizes, the mark of a window, or a name that is used twice.
+- *`walk_terms.json`.* Lean puts the operands in, writes every trip out and compares the spellings at all 16 trips of
+  `i` and `j` (`Core/WalkTermsJson`). No walk is asked. The terms have one type, and no range, no recipe and no observer.
 - *`one_or_two.loop`.* Each pair says who answers it. Lean computes 36 from the kernels that are printed, and 7 for a
   model that stands beside the text. It proves 6. For 3 it has `kept_apart`, on a pair of the same shape. It runs
   every trip, so a program that gives all the right answers can still join two kernels by the trips it leaves out. 22
