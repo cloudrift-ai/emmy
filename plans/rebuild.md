@@ -840,9 +840,14 @@ It also gave wrong values: two sums over 40 and 12 both came out over 12.
   a card's Kernel IR stores, three hand-written kernels, the symbolic case. 12 fail on the tree before. In nine
   groups of test files the red ids are the same before and after. Nothing ran on a card.
 - **Stored evidence:** 109 of the 482 fresh lifted kernels change identity, and none of them stored the right
-  trips before. Of the 1,642 stored kernels of the RTX 5090 golden, 5 lift to another identity (1621, 1623, 1625,
-  1639, 1641): a loop over 5120 or 2048 was lowered over 128, or the other way. **The rows measured for those
-  five are of a wrong kernel and are to be measured again.** The other cards' goldens were not checked.
+  trips before. Of the 1,642 stored kernels of the RTX 5090 golden, 5 lift to another identity on this branch
+  (1621, 1623, 1625, 1639, 1641). **Their measured rows are sound** (corrected: the sub-agent, and this plan after
+  it, said they were of a wrong kernel). The audit checked `main`, whose compiler measured them: there each of the
+  five stores every declared output at the count of cells Loop IR says, every loop has a name of its own, and the
+  small graph stores 40 of 40 and 12 of 12 columns. `main` is safe because its written-out form names every loop
+  of a kernel apart ahead of the lift; its lift has the same weak renaming. So the fault was this branch's own
+  lift, the other identity is that lift having been wrong before the mend, and no row is to be measured again for
+  it. The audit is running the same check over every card's hardware golden.
 - Two other faults it found, not mended: two nests that define a value under one name are lifted wrongly (`x =
   load X; O = x` beside `x = load Y; P = x` writes `Y` into `O`; only hand-written kernels, none of the fresh or
   stored ones); stored kernels 1597 and 1600 change identity from run to run, on the tree before too, so their
