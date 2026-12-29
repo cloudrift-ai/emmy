@@ -275,7 +275,8 @@ A deeper nest of `min` and `max` is refused, and so is a clamp of a digit.
 
 What decides that two kernels are one. The first four parts say what the key is and what one key means. Then comes what
 is done ahead of it, what a reader has to hand it, and what its code must get right. "The method, for a program" has the
-steps in order.
+steps in order. [`KERNEL_IDENTITY.md`](KERNEL_IDENTITY.md) is a report on it for a reader who is new to it: the designs
+that came before, what is measured, and how it stands beside prior work.
 
 ### A hash of what a kernel stores
 
