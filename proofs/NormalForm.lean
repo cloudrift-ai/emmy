@@ -1,4 +1,6 @@
 import NormalForm.Check
+import NormalForm.Core.AnyNest
+import NormalForm.Core.AnyNestExamples
 import NormalForm.Core.AnyOrder
 import NormalForm.Core.Box
 import NormalForm.Core.ChoicesJson

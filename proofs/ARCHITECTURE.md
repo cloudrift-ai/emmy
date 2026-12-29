@@ -88,7 +88,8 @@ see "The decision procedure".
 | Is this the nest of the kernel? | `settled_read`; computed from an index: `solved_back` | One nest for each computation, each settled |
 | Has a range one writing? | `ends_one`; the least of sums: `min_one`; a size alone: `size_one` | No range is empty, and a loop that is read takes two trips |
 | Are these sibling loops one loop? | `judged`, `two_of_three` | A guess, decided |
-| **A written body:** `Core/RightSteps`, `Core/Repeats`, `Core/RepeatsExamples`, `Core/Roll`, `Core/RollExamples`, `Core/AnyOrder`, `Core/HashLoads`, `Core/HashLoadsExamples` | | |
+| **A written body:** `Core/AnyNest`, `Core/AnyNestExamples`, `Core/RightSteps`, `Core/Repeats`, `Core/RepeatsExamples`, `Core/Roll`, `Core/RollExamples`, `Core/AnyOrder`, `Core/HashLoads`, `Core/HashLoadsExamples` | | |
+| Which loops may share a body that is written from a key, and in what order? | Any that fit: it is read back as the key's text and computes it (`read_back`, `computes`), and two such bodies of one key agree (`one_key`) | A name stands behind what it is computed from, a fold behind its loop. The trip of a loop is new where it starts, and a fold reads the trip of no other fold in its loop |
 | Is a body right at every size, with no run? | Where each step is right and every load is behind its store: `steps_right` | No cell depends on itself, and no value has a test on a loaded number |
 | Does a written body do what its kernel does? | Where the two have one hash at each cell: `checked` | Every trip runs, no two values collide, and the numbers are not those that guided the writer |
 | Is a value repeated, or a multiple of another? | Where every run says so: `repeats_hash`, `multiples_hash`, `one_core`. How often it is used: `found_by_hash` | For the count, no two values collide |
@@ -706,6 +707,27 @@ is not the dependence after the laws.
 because a value is loaded before it is stored, and it is tested on every example. A store at a loaded index, a cell
 stored by two trips, and two stores that may fill one cell stay outside the theory. None of the 4,752 different loop
 bodies in the golden files loads a buffer that it stores.
+
+### A body written from a key
+
+A key is a text: names, each with the operation or the fold that gives it. It does not say which folds share a loop, how the
+loops are ordered, or how the statements are. A writer has to choose. **No choice can be wrong if the nest fits the text**
+(`Core/AnyNest`): each name stands behind all that it is computed from, and a fold behind its loop. The trip of a loop is new
+where the loop starts, and a fold reads the trip of no other fold that shares its loop. `run_told` is the one statement,
+for any operations, and there is no lemma for joining, swapping or moving a loop. Its two uses are that the nest is read
+back as the text (`read_back`) and that it computes the values of the text (`computes`). So a writer checks that its nest
+fits, and how it chose needs no proof.
+
+Folds that share a loop keep a trip each, and the loop sets them together. So two folds whose trips have different
+numbers in the key can share a loop, and no number changes.
+
+A loop can be a reduction, a running sum `S(n)`, or one loop for `S(b) - S(a)` (`Line.span`), which is how a key holds a range. With
+nothing known of `a` and `b` that loop runs from the lower end to the upper, and its sum is taken away if `b` is below `a`. If
+`a ≤ b` it is the plain loop from `a` to `b`, and by `one_loop_iff` that is the only case where the plain loop will do.
+
+*Not proved:* which nest is best. A nest where no two loops can still be joined need not have the fewest loops. Of four sums
+of one length, where `c` reads `b` and `d` reads `a`, joining `a` with `c` leaves three loops, and two are enough. `free_key` has no carried
+state, no window and no store at a loaded place, so nor has `one_key`.
 
 ### The loops of a sum in one form
 
