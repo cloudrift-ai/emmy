@@ -17,7 +17,7 @@ use super::{extend_simplify_ctx, inner_ctx};
 use crate::axis::{Axis, Dim, SYMBOLIC_AXIS_HI};
 use crate::body::{Body, Seed, Subroutine};
 use crate::elementwise::Operation;
-use crate::expr::{ExprClass, Expression, Interval, Num, SimplifyCtx};
+use crate::expr::{ExprClass, Expression, Interval, SimplifyCtx};
 use crate::field::{Exprs, Names, SubroutineRef};
 use crate::statement::*;
 use crate::{Name, Result};
@@ -103,7 +103,7 @@ impl Outline {
             scope.named.extend(shared);
             scope.alike.clear();
         }
-        reading.into_two(&mut scope.named);
+        reading.name_what_goes_into_two(&mut scope.named);
         self.scope(body, &ctx, &mut around, &mut scope)
     }
 
@@ -250,7 +250,12 @@ impl Outline {
             let mut at = HashMap::new();
             let mut axes = Vec::with_capacity(sub.axes.len());
             for (place, axis) in sub.axes.iter().enumerate() {
-                let span = spans.get(&key(sub)).and_then(|spans| spans[place]);
+                let passed = spans.get(&key(sub)).map(|spans| spans[place]);
+                if passed == Some(None) && axis.extent.is_static() {
+                    let why = format!("no range is told of what {} is called at", sub.name);
+                    return Err(crate::Error::Value(why));
+                }
+                let span = passed.flatten();
                 axes.push(match span {
                     Some(span) => {
                         at.insert(axis.name, span.passed(&axis.name));
@@ -622,17 +627,18 @@ impl Arguments<'_> {
     }
 
     /// Leaves out of `body`, which reads the parameters, each one the others tell: a quotient of a loop that is a
-    /// parameter itself, and a sum of others, as `32 * h + c + 64` is beside `h` and `c`. The widest first.
+    /// parameter itself, and a sum of others, as `32 * h + c + 64` is beside `h` and `c`. The widest first, and of two as wide the longer.
     fn told_by_others(&mut self, body: &mut Body) {
         let names: Vec<Name> = (0..self.args.len())
             .map(|place| Name::new(&format!("{}{place}", self.stem)))
             .collect();
         let extent = |arg: &Expression| Span::of(arg, self.ctx).map_or(i64::MAX, Span::extent);
         let mut order: Vec<usize> = (0..names.len()).collect();
-        order.sort_by_key(|place| {
+        order.sort_by_cached_key(|place| {
             (
                 self.args[*place].as_var().is_some(),
                 -extent(&self.args[*place]),
+                std::cmp::Reverse(self.args[*place].text().len()),
             )
         });
         let mut left: Vec<usize> = (0..names.len()).collect();
@@ -756,7 +762,7 @@ fn whole(times: f64) -> f64 {
 }
 
 /// The numbers a parameter's calls pass it: from `lo` to `hi`, all of them `lo` and a whole number of `step`s.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Span {
     lo: i64,
     hi: i64,
@@ -964,7 +970,7 @@ impl Reading {
     /// Adds to `named` each value that goes into two of the computations the values of `named` and the reductions leave:
     /// left out, it would be computed in each. A value's readers stand behind it, so from the last value back each is
     /// asked once.
-    fn into_two(&self, named: &mut HashSet<Name>) {
+    fn name_what_goes_into_two(&self, named: &mut HashSet<Name>) {
         let mut goes: HashMap<Name, HashSet<Name>> = HashMap::new();
         for value in self.values.iter().rev() {
             let mut into: HashSet<Name> = HashSet::new();
@@ -1167,18 +1173,38 @@ fn moved_by(
     expression.each_child(&mut |child| moved_by(child, ctx, extents, out));
 }
 
-/// Whether `terms`, each of the loop `name` alone, take at each of its trips what they take at no other.
+/// Whether `terms`, each of the loop `name` alone, are digits of it that tell the trip between them: from the lowest
+/// up, `name / by % count` tells the next digit of a loop whose place in every `by` trips is told already.
 fn together(terms: &[Expression], name: Name, extent: Option<i64>) -> bool {
-    let mut seen: HashSet<Vec<i64>> = HashSet::new();
-    extent.is_some_and(|extent| {
-        (0..extent).all(|at| {
-            let here = HashMap::from([(name, Num::Int(at))]);
-            let taken: Option<Vec<i64>> = (terms.iter())
-                .map(|term| term.eval(&here).ok()?.as_int().ok())
-                .collect();
-            taken.is_some_and(|taken| seen.insert(taken))
-        })
-    })
+    let parts = |term: &Expression, of: &dyn Fn(Operation) -> bool| {
+        let (op, whole, by) = term.as_binary()?;
+        Some((
+            whole.clone(),
+            by.int_literal().filter(|by| of(op) && *by > 0)?,
+        ))
+    };
+    let digit = |term: &Expression| {
+        let (whole, count) = match parts(term, &|op| op == Operation::Remainder) {
+            Some((whole, count)) => (whole, Some(count)),
+            None => (term.clone(), None),
+        };
+        let (whole, by) = parts(&whole, &|op| op.is_division()).unwrap_or((whole, 1));
+        (whole.as_var() == Some(&name)).then_some((by, count))
+    };
+    let mut digits: Vec<(i64, Option<i64>)> = terms.iter().filter_map(digit).collect();
+    digits.sort();
+    let mut told: i64 = 1;
+    for (by, count) in digits {
+        if told % by != 0 {
+            continue;
+        }
+        let Some(count) = count else {
+            return true;
+        };
+        let block = by.saturating_mul(count);
+        told = if block % told == 0 { block } else { told };
+    }
+    extent.is_some_and(|extent| told >= extent)
 }
 
 #[cfg(test)]
@@ -1194,14 +1220,14 @@ mod tests {
         let out = body_text(&reductions_outlined(&body(given)).unwrap()).unwrap();
         let lines: Vec<&str> = out.lines().collect();
         assert!(
-            lines[0].starts_with("sub s_") && lines[0].ends_with("(i in 0..4) -> acc:"),
+            lines[0].starts_with("sub s_") && lines[0].ends_with("(p0 in 0..4) -> acc:"),
             "{out}"
         );
         assert_eq!(
             lines[1..4],
             [
                 "  for k in 0..8:",
-                "    x = load X[i, k]",
+                "    x = load X[p0, k]",
                 "    acc <- add(acc, x) over k"
             ]
         );
@@ -1237,5 +1263,97 @@ mod tests {
         let goes_on = "for k in 0..8:\n  x = load X[k]\n  acc <- add(acc, x) over k\nfor k in 0..8 seed=false:\n  z = load Y[k]\n  acc <- add(acc, z) over k\nf16 y = acc\nO[0] = y";
         let out = body_text(&reductions_outlined(&body(goes_on)).unwrap()).unwrap();
         assert!(out.contains("f16 y = acc\nO[0] = y"), "{out}");
+    }
+
+    fn outlined(given: &str) -> String {
+        body_text(&reductions_outlined(&body(given)).unwrap()).unwrap()
+    }
+
+    /// The header of each subroutine of `text`, without its name: its parameters and its value.
+    fn headers(text: &str) -> Vec<&str> {
+        let lines = text.lines().filter(|line| line.starts_with("sub "));
+        lines.map(|line| &line[line.find('(').unwrap()..]).collect()
+    }
+
+    /// A product a statistic folds is a subroutine as the one the output reads is, and the two are one.
+    #[test]
+    fn a_reduction_inside_a_reduction_is_a_subroutine_of_its_own() {
+        let given = "for i in 0..4:\n  for j in 0..6:\n    for k in 0..5:\n      a = load x[i, k]\n      b = load w[j, k]\n      p0 = a * b\n      h <- add(h, p0) over k\n    q = h * h\n    m <- add(m, q) over j\n  for c in 0..6:\n    for l in 0..5:\n      d = load x[i, l]\n      e = load w[c, l]\n      f = d * e\n      g <- add(g, f) over l\n    o = g / m\n    y[i, c] = o";
+        let out = outlined(given);
+        // A parameter takes no name the body has already.
+        assert_eq!(
+            headers(&out),
+            ["(p_0 in 0..4, p_1 in 0..6) -> h:", "(p0 in 0..4) -> m:"],
+            "{out}"
+        );
+        assert_eq!(out.matches("[x, w](").count(), 3, "{out}");
+    }
+
+    /// Reads at `2 * a`, `2 * a + 1` and `16 * b + c` are reads of one value over the columns; one alone is over `a`.
+    #[test]
+    fn a_parameter_is_what_the_body_reads() {
+        let sum = |name: &str, at: &str| {
+            format!(
+                "  for k_{name} in 0..8:\n    x_{name} = load x[k_{name}, {at}]\n    {name} <- add({name}, x_{name}) over k_{name}\n"
+            )
+        };
+        let pair = format!(
+            "for a in 0..16:\n{}{}  s = u + v\n  O[a] = s\nfor b in 0..2:\n  for c in 0..16:\n{}    top <- maximum(top, w) over c\n  P[b] = top",
+            sum("u", "2 * a"),
+            sum("v", "2 * a + 1"),
+            sum("w", "16 * b + c")
+                .replace("  for", "    for")
+                .replace("    x_", "      x_")
+                .replace("    w <-", "      w <-"),
+        );
+        let out = outlined(&pair);
+        assert_eq!(
+            headers(&out),
+            ["(p0 in 0..32) -> u:", "(p0 in 0..2) -> top:"],
+            "{out}"
+        );
+        assert!(out.contains("(2 * a + 1)"), "{out}");
+        let alone = format!("for a in 0..16:\n{}  O[a] = u", sum("u", "2 * a"));
+        assert_eq!(headers(&outlined(&alone)), ["(p0 in 0..16) -> u:"]);
+        // A row beside its quotient is over the row, not over the two.
+        let block = "for a in 0..16:\n  for k in 0..8:\n    x = load X[a, k]\n    y = load Y[a / 4, k]\n    z = x * y\n    u <- add(u, z) over k\n  O[a] = u";
+        assert_eq!(headers(&outlined(block)), ["(p0 in 0..16) -> u:"]);
+    }
+
+    /// An operand each column computes again is a subroutine, and what loads alone is none.
+    #[test]
+    fn a_value_a_loop_repeats_is_a_subroutine() {
+        let given = |operand: &str| {
+            format!(
+                "for i in 0..4:\n  for j in 0..6:\n    for k in 0..5:\n      a = load x[i, k]\n{operand}      b = load w[j, k]\n      c = v * b\n      s <- add(s, c) over k\n    O[i, j] = s"
+            )
+        };
+        let out = outlined(&given("      v = exp(a)\n"));
+        assert_eq!(
+            headers(&out),
+            [
+                "(p0 in 0..4, p1 in 0..5) -> v:",
+                "(p0 in 0..4, p1 in 0..6) -> s:"
+            ],
+            "{out}"
+        );
+        assert_eq!(headers(&outlined(&given("      v = a\n"))).len(), 1);
+    }
+
+    /// The exponential a sum and the output both take is one subroutine, whatever stands between its statements.
+    #[test]
+    fn a_value_two_computations_share_is_a_subroutine() {
+        let given = "for i in 0..4:\n  for k in 0..8:\n    x = load X[i, k]\n    m <- maximum(m, x) over k\n  for j in 0..8:\n    y = load X[i, j]\n    d = y - m\n    e = exp(d)\n    s <- add(s, e) over j\n  for c in 0..8:\n    z = load X[i, c]\n    f = z - m\n    g = exp(f)\n    o = g / s\n    O[i, c] = o";
+        let out = outlined(given);
+        assert_eq!(
+            headers(&out),
+            [
+                "(p0 in 0..4) -> m:",
+                "(p0 in 0..4, p1 in 0..8) -> e:",
+                "(p0 in 0..4) -> s:"
+            ],
+            "{out}"
+        );
+        assert!(reductions_outlined(&body(&out)).is_ok());
     }
 }
