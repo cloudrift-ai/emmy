@@ -1020,6 +1020,40 @@ own row, the stored body under the live buffers and the live body are run on a f
 host, and the stored body is taken only where they agree; a disagreement is logged with both texts. Its cost a
 lookup is to be measured when built.
 
+**A quotient in a value is the float quotient; a loop that may start below nought has no key** (`a20308f15`, a
+sub-agent on a brief, checked here; pushed).
+
+- `v = i / 3` gives 1/3, 2/3, 4/3 in the run over every cell (the mend is in the one place both the run and the
+  key apply an operation of a value; an index is untouched). `i / 3` and `i // 3` are two keys, in a value and in
+  a fold; `i / 2` still meets `0.5 * i` and `i // 3 // 2` still meets `i // 6`. A value divided by a trip that may
+  be nought is refused. The simplifier no longer folds a `/` in a value as a whole quotient, so `(6 * i) / 3` no
+  longer folds to `2 * i`.
+- Two form cases meant the whole quotient and spell `//` now (`quotient_in_a_value_whose_coordinate_cancels`,
+  `quotient_of_a_flat_index_in_a_value`); their forms stand and all 450 spellings answer as before by their keys;
+  the form cases in Python: the same 44 red. In `expressions/quotients.txt` the comment "A quotient of
+  coordinates is an index's anywhere" is now too broad (its row still holds: it tests the simplifier of an
+  expression, which a test and a `let` still use).
+- Open, for the proofs: in a test that is itself a value (`t = i / 3 < 2`) the quotient stays whole where it reads
+  a coordinate, and a float where it reads a loaded number.
+- "a loop that may start below nought": the lowest value the start can take, from the bounds of the trips and
+  sizes it reads; refused where below nought and where it cannot be told (a loaded start, `N - M..N`,
+  `N - 2..N`). Of 1,460 random kernels of the proofs' sizes test 42 lose their key to it.
+- No key of a stored kernel moved (5,160 texts, 4,110 groups, 83 refused, before and after). The search at a
+  large count, now drawing quotients in values and such starts: 850,210 kernels, 176,886 pairs, no wrong join.
+  Store version 66.
+
+**On `ecb49d472` (the five faults mended), on the VM:** the whole suite (s66) has 844 distinct red tests; against
+the run before, none newly red and none newly green. The stored kernels: 1,635 of 1,642 with a key, 1,632 groups,
+the same two joins, none gained or lost; 61 s in all. Fresh kernels: 477 of 479 with a key.
+
+**A trial restamp of the realization corpus** (on the VM in a copy of the tree at `2b71aadd8`; nothing of it is
+committed): 13 minutes; 243 case files restamped, 22 refused. 16 are refused because the restamped case no longer
+realizes where its name says it does (two softmax and sinkhorn cases for sm_70, three recurrence cases, the
+gate/up cases, two GDN convolution cases, two NVFP4 requant cuts, a packed block scales case, a fused norm with an
+escaping residual, a rowless grouped pair), and 6 because a schedule key names no site of the fresh kernel (three
+GDN recurrence joins, two head-major views, a recurrence step convolution). Those 22 are findings about the
+compiler, not about the files.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
