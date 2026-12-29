@@ -899,6 +899,24 @@ With a sub-agent now, in the key's files: the five faults A to E and the refusal
 name, each pair a test red first; and a random search in the crate's own tests at a small size, with the other
 session's generator beside one of the kind used here.
 
+**Why two loops came under one name here and not on `main`** (the audit corrected its reason; a sub-agent then
+found the cause; nothing changed). No step of this branch's lift is wrong. On `main` the last step of the normal
+form names every loop of a body in sequence (`rename_ssa_sequential`), so whatever the steps before it did, the
+lift saw each loop under a name of its own. This branch's `written_out` keeps the names it is given. Two places
+then bring two loops of other extents under one name:
+
+- fusion's `joined` stands two nests side by side and renames their values apart, not their loops (the small
+  graph: `a1` over 40 and `a1` over 12);
+- `storing_nests` expands each nest by a call of its own, and each expansion counts its new names from one
+  (`a0__c269` over 5120 in the nest that stores a state, and over 128 in the rest; the five stored kernels).
+  `main`'s `storing_nests` has the same text and clashes too, on a kernel with two recurrences; the rename hides
+  it.
+
+`loops_apart` sits behind both, ahead of the one reader that keeps one extent a name, so it stays the mend and no
+second one is added. To know: `stepped_at` in `assembly.py` also looks a loop up by its name and asks for exactly
+one, so a second nest that reuses a name could make a cut be refused (read, not shown); and the small graph peels
+to no free axis here where `main` peels its shared outer loop of 8.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
