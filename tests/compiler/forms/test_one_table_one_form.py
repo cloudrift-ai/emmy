@@ -1,20 +1,20 @@
-"""One table, one form: kernels that compute the same thing have the same normal form.
+"""One table, one computation: kernels are told to be one where they compute the same thing, and only there.
 
 ``unroll.py`` says what a kernel computes, its table, and what its normal form is. For a kernel ``K``:
 
 - **right answer**: ``table(form(K)) == table(K)``;
 - **final**: ``form(form(K)) == form(K)``;
-- **one form**: two kernels with one table have one ``form``.
+- **one computation**: two kernels have one table exactly where they have one number (``told``). The number is the run a
+  key is made of, taken over every cell. How the two are written, and written again, may differ.
 
 Two random kernels almost never share a table, so the kernels come from two sources. A chain of respellers (``respell/``)
-writes a part of a transformer layer (``layer/``) in other ways, step by step; each step is held to the form of the step
-ahead of it, so a failure names the one respeller that made it. And the enumeration (``enumerate.py``) lists every small
-kernel, which this file groups by table.
+writes a part of a transformer layer (``layer/``) in other ways, step by step; each step is held to the number of the
+step ahead of it, so a failure names the one respeller that made it. And the enumeration (``enumerate.py``) lists every
+small kernel, which this file groups by table.
 
-The claim does not hold yet. The gaps found are findings with a list of their own, and none is marked here as an expected
-failure. The suite runs the respellers no gap was met through, and the small sizes with the known gaps set aside
-(``gaps.py``). :func:`test_wide` runs everything and says how often it met each gap. It is for another machine than a
-laptop, and is asked for by ``FORMS_WIDE``, for example ``FORMS_WIDE="chains=40 steps=10 size=6 workers=16"``.
+The suite runs chains of the respellers that write what a number can be taken of, the others alone, and the small sizes.
+:func:`test_wide` runs everything. It is for another machine than a laptop, and is asked for by ``FORMS_WIDE``, for
+example ``FORMS_WIDE="chains=40 steps=10 size=6 workers=16"``.
 """
 
 from __future__ import annotations
@@ -32,12 +32,14 @@ from random import Random
 from time import monotonic
 
 import pytest
+from emmy.emmy_ir import NotTold
 
 from emmy.compiler.ir.stmt import Body, parse_body
 from tests.compiler.forms.enumerate import kernels
-from tests.compiler.forms.gaps import Refused, formed, law_of, loses_a_start, smallest, told_apart_by
+from tests.compiler.forms.gaps import Refused, formed, law_of, loses_a_start, smallest
 from tests.compiler.forms.respell import expressions, loops, reductions
-from tests.compiler.forms.unroll import Applied, OutsideOpset, Term, form, table
+from tests.compiler.forms.unroll import Applied, OutsideOpset, Term, table
+from tests.compiler.helpers import key, told
 
 SEEDS = {path.stem: parse_body(path.read_text().split("# body\n")[1]) for path in sorted((Path(__file__).parent / "layer").glob("*.loop"))}
 
@@ -69,8 +71,9 @@ RESPELLERS |= {
     for respell in (reductions.move_a_factor_into_a_sum, expressions.split_a_value_into_like_terms)
 }
 
-#: The respellers a gap was met through. They run in :func:`test_wide` alone.
-MEETS_A_GAP = {}
+#: The respellers that write what no number is taken of, a spelled infinity. The chains of the suite leave them out, and
+#: :func:`test_a_respeller_the_chains_leave_out_keeps_the_computation` fails on them.
+NOT_TOLD = {"take_the_maximum_with_minus_infinity"}
 
 
 # --- the checks ------------------------------------------------------------------------------------------------------
@@ -138,14 +141,11 @@ def alone(kernel: Body, want: dict) -> Failure | None:
 
 
 def apart(given: Body, other: Body) -> Failure | None:
-    """What fails of two kernels of one table: they have one form."""
+    """What fails of two kernels of one table: they have one number."""
     try:
-        gaps = () if formed(given) == formed(other) else told_apart_by(given, other)
-    except Refused as error:  # one of the two, or one of them with a gap set aside
-        return Failure("no form", str(error), error.kernel)
-    if gaps == ():
-        return None
-    return Failure("one form", gaps and " and ".join(gaps), str(given), str(other))
+        return None if told(given) == told(other) else Failure("one computation", None, str(given), str(other))
+    except NotTold as error:
+        return Failure("no number", str(error), str(given), str(other))
 
 
 # --- the two sources -------------------------------------------------------------------------------------------------
@@ -165,13 +165,13 @@ def _shrunk(failure: Failure) -> Failure:
     """``failure`` on the smallest kernel it shows on, with the same check, the same cause and the same last respeller."""
 
     def again(kernel: Body) -> Failure | None:
-        if failure.check != "one form":
+        if not failure.other:
             found = alone(kernel, table(kernel))
             return found if found and (found.check, found.cause) == (failure.check, failure.cause) else None
         for number in range(6):
             other = RESPELLERS[failure.chain[-1]](kernel, Random(number))
             found = other and table(other) == table(kernel) and apart(kernel, other)
-            if found and found.cause == failure.cause:
+            if found and (found.check, found.cause) == (failure.check, failure.cause):
                 return found
         return None
 
@@ -184,29 +184,40 @@ def _shrunk(failure: Failure) -> Failure:
 
 
 @pytest.mark.parametrize("seed", SEEDS)
-def test_a_seed_has_one_form(seed: str) -> None:
-    """A seed and its respellings, over chains of the respellers no gap was met through."""
+def test_a_seed_is_one_computation(seed: str) -> None:
+    """A seed and its respellings, over chains of the respellers."""
     given, want = SEEDS[seed], table(SEEDS[seed])
     failed = alone(given, want)
     assert failed is None, str(failed)
     for number in range(6):
         ahead, names = given, []
-        for name, respelled in chain(given, number, RESPELLERS.keys() - MEETS_A_GAP, 6):
+        for name, respelled in chain(given, number, RESPELLERS.keys() - NOT_TOLD, 6):
             names.append(name)
             failed = apart(ahead, respelled)
             assert failed is None, str(_shrunk(replace(failed, chain=tuple(names), seed=seed)))
             ahead = respelled
-        # One form is one table, so the last spelling speaks for the chain.
         failed = alone(ahead, want)
         assert failed is None, str(_shrunk(replace(failed, chain=tuple(names), seed=seed)))
 
 
-def test_a_small_kernel_has_one_form() -> None:
-    """Every kernel up to size 5: its form is final and has its table, and the kernels of a table have one form, but for
-    what a known gap explains."""
-    met = [failure for failures in map(_of_a_table, _by_table(map(_read, kernels(5)))) for failure in failures]
-    new = [failure for failure in met if failure.cause is None or failure.check in ("no form", "final")]
-    assert not new, f"{len(new)} failures\n\n{new[0]}"
+@pytest.mark.parametrize("name", sorted(NOT_TOLD))
+def test_a_respeller_the_chains_leave_out_keeps_the_computation(name: str) -> None:
+    """Every seed written by the respeller alone. It fails until a number is taken of what the respeller writes."""
+    for seed, given in SEEDS.items():
+        failed = apart(given, RESPELLERS[name](given, Random(0)))
+        assert failed is None, str(_shrunk(replace(failed, chain=(name,), seed=seed)))
+
+
+def test_small_kernels_are_one_exactly_where_their_tables_are() -> None:
+    """Every kernel up to size 5: its form is final and has its table, the kernels of a table have one number and one key,
+    and those of two tables have two numbers. A key follows no buffer name, so two tables may share one."""
+    small = [*kernels(5)]
+    failures = [failure for failed in _of_tables(map(_read, small)) for failure in failed]
+    assert not failures, f"{len(failures)} failures\n\n{failures[0]}"
+    keys = defaultdict(set)
+    for kernel in small:
+        keys[_digest(table(kernel))].add(key(kernel))
+    assert {len(of_a_table) for of_a_table in keys.values()} == {1}
 
 
 # --- the wide run ----------------------------------------------------------------------------------------------------
@@ -256,35 +267,33 @@ def _walk(job: tuple[str, int]) -> tuple[Counter, list[Failure]]:
     return steps, failures
 
 
+def _digest(table: dict) -> str:
+    return blake2b("".join(sorted(f"{cell}{term.digest}" for cell, term in table.items())).encode()).hexdigest()
+
+
 def _read(kernel: Body) -> tuple[str, str, str, Failure | None]:
-    """A digest of the table of ``kernel``, its form, its text, and what fails of it by itself."""
+    """A digest of the table of ``kernel``, its number, its text, and what fails of it by itself."""
     want = table(kernel)
-    failed = alone(kernel, want)
-    digest = blake2b("".join(sorted(f"{cell}{term.digest}" for cell, term in want.items())).encode()).hexdigest()
-    return digest, "" if failed and failed.check == "no form" else form(kernel), str(kernel), failed
+    return _digest(want), told(kernel), str(kernel), alone(kernel, want)
 
 
 def _read_all(texts: tuple[str, ...]) -> list[tuple[str, str, str, Failure | None]]:
     return [_read(parse_body(text)) for text in texts]
 
 
-def _by_table(read: Iterable[tuple[str, str, str, Failure | None]]) -> list[tuple[list[str], list[Failure]]]:
-    """For each table the first kernel of each form it has, and what failed of its kernels by themselves."""
-    tables: dict[str, tuple[dict[str, str], list[Failure]]] = defaultdict(lambda: ({}, []))
-    for digest, text, kernel, failed in read:
-        forms, failures = tables[digest]
-        if text:
-            forms.setdefault(text, kernel)
-        if failed:
-            failures.append(failed)
-    return [([*forms.values()], failures) for forms, failures in tables.values()]
-
-
-def _of_a_table(met: tuple[list[str], list[Failure]]) -> list[Failure]:
-    """Every failure of the kernels of one table: each form of it is compared with the first."""
-    kernels, failures = met
-    first, *others = map(parse_body, kernels or [""])
-    return [*failures, *(failure for other in others if (failure := apart(first, other)))]
+def _of_tables(read: Iterable[tuple[str, str, str, Failure | None]]) -> Iterator[list[Failure]]:
+    """For each kernel what fails of it by itself, and of it and the first kernel of its table, and of its number."""
+    tables: dict[str, tuple[str, str]] = {}
+    numbers: dict[str, tuple[str, str]] = {}
+    for digest, number, kernel, failed in read:
+        failures = [failed] if failed else []
+        first, held = tables.setdefault(digest, (kernel, number))
+        if held != number:
+            failures.append(Failure("one computation", None, first, kernel))
+        first, held = numbers.setdefault(number, (kernel, digest))
+        if held != digest:
+            failures.append(Failure("two computations", None, first, kernel))
+        yield failures
 
 
 def _tell(failures: list[Failure], pool) -> None:
@@ -325,10 +334,9 @@ def test_wide(source: str) -> None:
             covered = f"{len(jobs)} chains, {steps.total()} steps\n{', '.join(f'{name} {count}' for name, count in steps.most_common())}"
         else:
             texts = batched(map(str, kernels(WIDE["size"])), 200)
-            tables = _by_table(kernel for read in pool.imap(_read_all, texts) for kernel in read)
-            failures = [failure for failed in pool.imap_unordered(_of_a_table, tables, chunksize=20) for failure in failed]
-            shared = sum(len(met) > 1 for met, _ in tables)
-            covered = f"size {WIDE['size']}: {len(tables)} tables, {shared} with more than one form"
+            met = [*_of_tables(kernel for read in pool.imap(_read_all, texts) for kernel in read)]
+            failures = [failure for failed in met for failure in failed]
+            covered = f"size {WIDE['size']}: {len(met)} kernels"
         print(f"\n{covered}\nin {monotonic() - began:.0f} s\n", flush=True)
         _tell(failures, pool)
     assert all(failure.cause for failure in failures), "a failure has no known cause"
