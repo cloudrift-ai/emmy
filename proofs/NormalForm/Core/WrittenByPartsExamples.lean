@@ -1,11 +1,11 @@
-import NormalForm.Core.WalkChoicesExamples
-import NormalForm.Core.WalkJoin
+import NormalForm.Core.WrittenChoicesExamples
+import NormalForm.Core.WrittenByParts
 
 /-!
 # Bodies written with no list of rows, how many joins that takes, and bodies that are large
 -/
 
-namespace NormalForm.Core.Walk.Joins
+namespace NormalForm.Core.Graph.ByParts
 open Choices (less exp cell x y z a b c d t u)
 
 /-! ### A writer with every set in its order -/
@@ -74,7 +74,7 @@ def apart (ts : List Ask) (op : Op) (_ : ℚ) (l : List Node) : Bool :=
         (ends s).all fun e => zero e || match (scaled e).2 with | .apply .sum .. => false | _ => true) &&
       2 ≤ (l.filter fun s => !(ends s).any zero).length && ts.all (fun t => (l.filter (finds t)).length ≤ 1) &&
       (List.range l.length).all fun i => (List.range i).all fun j =>
-        !(ends (l.getD i 0)).any fun e => (ends (l.getD j 0)).any (Joins.meet e)
+        !(ends (l.getD i 0)).any fun e => (ends (l.getD j 0)).any (ByParts.meet e)
   | _ => false
 def passes (_ : List Ask) (_ : ℚ) (s : Node) : Bool := (ends s).all fun | .cell .. | .apply (.call _) .. => true | _ => false
 def rows (ts : List Ask) (s : Node) : Node := written same sort laws 20 ts (laws s)
@@ -150,4 +150,4 @@ def values : List Node := let atoms := [x, y, 0, 1]; level (level atoms atoms) a
 #guard values.length = 1600 && values.all fun s => same (fast [t, u] s) (rows [t, u] s)
 #guard (values.filter fun s => !same (oneAtATime [t, u] s) (rows [t, u] s)).length = 28
 
-end NormalForm.Core.Walk.Joins
+end NormalForm.Core.Graph.ByParts

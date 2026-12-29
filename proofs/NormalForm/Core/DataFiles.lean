@@ -1,10 +1,10 @@
 import NormalForm.Core.ChoicesJson
+import NormalForm.Core.KernelsJson
 import NormalForm.Core.OneOrTwo
 import NormalForm.Core.OpsJson
 import NormalForm.Core.RewritingsJson
 import NormalForm.Core.StretchesJson
-import NormalForm.Core.WalkJson
-import NormalForm.Core.WalkTermsJson
+import NormalForm.Core.ValuesJson
 
 /-!
 # The data files of `proofs/` are what Lean writes
@@ -26,8 +26,8 @@ run_cmd for (name, written, found) in [
     ("sizes.json", Sizes.file, include_str "../../sizes.json"),
     ("one_or_two.loop", OneOrTwo.file, include_str "../../one_or_two.loop"),
     ("rewritings.json", Rounding.Rewritings.file, include_str "../../rewritings.json"),
-    ("walk.json", WalkPairs.file, include_str "../../walk.json"),
-    ("walk_terms.json", WalkTerms.file, include_str "../../walk_terms.json")] do
+    ("kernels.json", KernelPairs.file, include_str "../../kernels.json"),
+    ("values.json", ValuePairs.file, include_str "../../values.json")] do
   unless written = found do
     Lean.logError m!"proofs/{name} is not what Lean writes: write it again, as the top of this file says"
 

@@ -2,7 +2,7 @@ import NormalForm.Core.HashLoads
 import NormalForm.Core.Repeats
 
 /-!
-# Copies that walk are one loop
+# Copies that move are one loop
 
 **Copies** are one computation written out several times, with one whole number in it that counts the copies. They are the trips of one loop:
 trip `t` is the body with `t` put in wherever the coordinate stands. That can be an index, which then moves by a fixed stride, the extent of
@@ -11,7 +11,7 @@ where each reads the result of the one before. The roll reads the body as it is 
 -/
 
 namespace NormalForm.Core.Roll
-open Hash Walk
+open Hash
 open NormalForm.Statement (term)
 
 attribute [-instance] List.LE' List.instLinearOrder
@@ -26,18 +26,16 @@ private theorem eval_congr {α : Type} {f g : α → V} {t : Expr α} (h : ∀ a
 /-- The cell of a walk at trip `t`: it starts at `c`, and moves by one stride from trip to trip. What does not move has the stride 0. -/
 def walked (c : Cell) (stride : List ℤ) (t : ℤ) : Cell := ⟨c.buffer, List.zipWith (fun p d => p + t * d) c.place stride⟩
 
-/-- **Copies are the trips of one loop body.** `a t` is the body of the loop with `t` put in, and `b t` is copy `t` as written. Each load is
-one of an argument, and `view t` says which cell that is. The walk matches the two, and returns the arguments. They are asked one thing
-(`walks`): each is at the cell that the loop has for it at trip `t`. For an argument that moves, `at_ t` is `walked · · t`. Where `t` stands
-in the arguments alone, every `a t` is the first copy. -/
-theorem copies {k n : ℕ} {near : Node → Node → Bool} {a b : ℕ → Body k} {m : ℕ → Walk.Names} {g : ℕ → Buffer → Buffer}
-    (one : ∀ t < n, (m t, 1) ∈ walk near (ofBody (a t)) (ofBody (b t)) []) (of : ∀ t < n, (m t).Of (g t))
-    {view : ℕ → Cell → Cell} {at_ : ℕ → α → Cell} (arg : Cell → α) (x : Trip k)
-    (walks : ∀ t < n, ∀ c ∈ leaves (term ((a t).at x)), view t ⟨g t c.buffer, c.place⟩ = at_ t (arg c)) :
-    ∀ t < n, Equal (map (view t) (term ((b t).at x))) (map (at_ t) (map arg (term ((a t).at x)))) := by
+/-- **Copies are the trips of one loop body.** `a t` is what the body of the loop stores with `t` put in, and `b t` is copy `t` as written. Each
+load is one of an argument. `put t` says which cell the copy has for it, and with these the two have to be one value (`one`). One key says so.
+`view t` is that cell as the table has it. The arguments are asked one thing (`moves`): each is at the cell that the loop has for it at trip `t`.
+For an argument that moves, `at_ t` is `walked · · t`. Where `t` stands in the arguments alone, every `a t` is the first copy. -/
+theorem copies {n : ℕ} {a b : ℕ → Term} {put view : ℕ → Cell → Cell} {at_ : ℕ → α → Cell} (arg : Cell → α)
+    (one : ∀ t < n, Equal (map (put t) (a t)) (b t)) (moves : ∀ t < n, ∀ c ∈ leaves (a t), view t (put t c) = at_ t (arg c)) :
+    ∀ t < n, Equal (map (view t) (b t)) (map (at_ t) (map arg (a t))) := by
   intro t ht
-  have := equal_map (view t) ((spell_iff _ _).2 (Repeats.call_right (V := Terms.Meaning) (one t ht) (of t ht) x).2)
-  rw [map_map _ _ (fun c => at_ t (arg c)) _ (walks t ht)] at this
+  have := equal_map (view t) (one t ht)
+  rw [map_map _ _ (fun c => at_ t (arg c)) _ (moves t ht)] at this
   rw [map_map _ _ (fun c => at_ t (arg c)) _ fun _ _ => rfl]
   exact this.symm
 

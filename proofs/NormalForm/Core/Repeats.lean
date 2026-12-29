@@ -1,21 +1,18 @@
-import Batteries.Tactic.OpenPrivate
 import NormalForm.Core.HashNests
 import NormalForm.Core.Nested
 import NormalForm.Core.Steps
-import NormalForm.Core.Walk
 
 /-!
 # Repeated work found by a fingerprint
 
 A value that a kernel computes at two places has one hash at both, however it is spelled there. So a run on hashes finds what
-repeats, and a walk through the two confirms it.
+repeats. That two values with one hash are one at every trip is said by a key (`free_key`, and `named_value` where the buffers differ).
 -/
 
 namespace NormalForm.Core.Repeats
-open Hash Walk
+open Hash
 open NormalForm.Statement (term)
 open Terms (Meaning)
-open private stores stores_entries stores_alike body_values from NormalForm.Core.Walk
 
 -- the order of codes is that of Lean, as in the definitions, and not Mathlib's
 attribute [-instance] List.LE' List.instLinearOrder
@@ -216,52 +213,6 @@ theorem checked (A : Model V) :
     · simp only [List.map_cons, List.cons.injEq, Prod.mk.injEq] at e ⊢
       exact ⟨⟨e.1.1, Terms.spell_congr (no s (by simp) t (by simp) e.1.2)⟩,
         ih (fun s h t h' => no s (by simp [h]) t (by simp [h'])) e.2⟩
-
-/-! ### One body, read twice -/
-
-/-- No operand has the multiple zero. -/
-inductive Whole : Node → Prop
-  | cell (b p) : Whole (.cell b p)
-  | many {q r s} : q ≠ 0 → Whole s → Whole (.many q r s)
-  | apply {op c l} : (∀ s ∈ l, Whole s) → Whole (.apply op c l)
-private theorem alike_self {s : Node} (h : Whole s) : Alike id 1 s s := by
-  induction h with
-  | cell b p => exact .cell b p
-  | @many q r s ne _ ih => simpa [ne] using Alike.many (q := q) (r := r) ne ih
-  | @apply op c l _ ih =>
-    have := Alike.apply (g := id) (op := op) (c := c) (d := c) (r := 1) (l := l) (l.map fun s => (1, s, s)) (by simpa using ih)
-      (by cases op <;> cases l <;> simp [ratio, Function.comp_def]) (by simpa [Function.comp_def] using Fits.refl l)
-    simpa [Function.comp_def] using this
-
-/-- **A body is found the same as itself,** with every name as it is, whatever guides the walk. It needs no law. The walk says no
-where an operand has the multiple zero, so there is none in it. -/
-theorem found_itself {s : Node} (h : Whole s) {near : Node → Node → Bool} (yes : ∀ r s t, Alike id r s t → near s t) :
-    ∃ m : Walk.Names, (m, 1) ∈ walk near s s [] ∧ m.Of id :=
-  walk_complete Function.injective_id yes (alike_self h) [] (by simp [Names.Of])
-
-/-! ### The walk confirms, and gives the arguments -/
-
-/-- **One subroutine.** A yes for two values, from any names that are matched already, says that the first with its buffers renamed is the
-second at every trip. The renaming is the list of arguments. With the names as they are the two are one value, so one can be a load
-of the other. The last part is what a table holds. -/
-theorem call_right {n : ℕ} {near : Node → Node → Bool} {b c : Body n} {m₀ m : Walk.Names} (found : (m, 1) ∈ walk near (ofBody b) (ofBody c) m₀)
-    {g : Buffer → Buffer} (of : m.Of g) (x : Trip n) :
-    (∀ A : Model V, (Hash.seeded A g).hash (term (b.at x)) = A.hash (term (c.at x))) ∧
-      spell (Hash.map (fun l => ⟨g l.buffer, l.place⟩) (term (b.at x))) = spell (term (c.at x)) := by
-  have al := (walk_sound _ _ _ _ found).2.2.2 g of
-  have all {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) : (Hash.seeded A g).hash (term (b.at x)) = A.hash (term (c.at x)) := by
-    simpa [body_values] using alike_gives A never Text.trips (fun _ _ _ => rfl) (fun _ => rfl) al ⟨n, x⟩
-  refine ⟨all, Terms.spell_congr ((symbols_exact _ _).1 (.trans ?_ (all symbols)))⟩
-  generalize term (b.at x) = t
-  unfold Model.hash; induction t <;> simp_all [Hash.map, fill, Model.eval, Hash.seeded]
-
-/-- **The fingerprint that proposes it** reads no name of a buffer: then two such values have one, on whatever trips are kept. -/
-theorem proposed {n : ℕ} {b c : Body n} {g : Buffer → Buffer} (al : Alike g 1 (ofBody b) (ofBody c)) (A : Model V)
-    {ask : Bool → Compare → V → V → Bool} (even : Fair ask) (trips : Text → Point → List Point) (here : ∀ x, trips .here x = [x])
-    (nameless : ∀ b c p, A.load ⟨b, p⟩ = A.load ⟨c, p⟩) (x : Point) :
-    (gives A ask trips (ofBody b) x).Perm (gives A ask trips (ofBody c) x) := by
-  have : Hash.seeded A g = A := by unfold Hash.seeded; congr; exact funext fun c => nameless _ _ _
-  simpa [this] using alike_gives A ask trips even here al x
 
 /-! ### The trips that are kept -/
 
