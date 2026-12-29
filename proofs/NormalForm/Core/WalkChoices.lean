@@ -51,7 +51,7 @@ theorem walk_choices (here : ∀ x, trips .here x = [x]) :
     ∀ (w is) (s : Fin 4 → Node) (t : Fin 4 → Hash.Gated) (x), (∀ i, R.value (t i) = val (pair R) R.answer trips (s i) x) →
       gives (pair R) R.answer trips (choice w is (s 0) (s 1) (s 2) (s 3)) x = [R.value (.choose w is (t 0) (t 1) (t 2) (t 3))] := by
   refine ⟨fun found g of x => ?_, fun w is s t x h => ?_⟩
-  · have := alike_gives (pair R) R.answer trips (fair R) here ((walk_sound _ _ _ _ found).2.2 g of) x
+  · have := alike_gives (pair R) R.answer trips (fair R) here ((walk_sound _ _ _ _ found).2.2.2 g of) x
     simp only [one_smul, List.map_id'] at this; exact this
   · simp only [choice, gives, take, List.map_cons, List.map_nil, Run.value, h]; rfl
 end
