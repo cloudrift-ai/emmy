@@ -317,6 +317,14 @@ def _dtypes(types: dict) -> dict[str, str]:
     return {buffer: dtype for buffer, (dtype, _shape) in types.items()}
 
 
+def _key(body, types: dict) -> str | None:
+    """The key of a kernel, which follows no name (``emmy_ir.fingerprint``); ``None`` for a kernel that has none."""
+    try:
+        return emmy_ir.fingerprint(body, 2_000_000, False, None, _dtypes(types))
+    except emmy_ir.NotTold:
+        return None
+
+
 def _renamed(typed: tuple, sizes: dict[str, str]) -> tuple:
     """A buffer's type and shape with each size under the name ``sizes`` gives it."""
     dtype, shape = typed
@@ -502,6 +510,10 @@ class SearchDB:
         (``canonical_buffers``), so that its rows, which name buffers by role and loops by their order, apply to
         ``op`` as they are spelled. ``None`` where there is none.
 
+        A walk's yes is held to the keys of the two (``emmy_ir.fingerprint``) where both have one: one kernel has
+        one key, so two keys mean the walk or the key is wrong, and nothing is taken. The key is asked last, of a
+        pair the walk confirmed, since it is the dear one of the two.
+
         A stored kernel of ``op``'s shape that the walk does not confirm, and one that is the same kernel with its
         buffers in other roles, is logged and counted (:attr:`walked`), and nothing is taken from it: compiling a
         stored body in place of a live one is what would use the second, and it is not built."""
@@ -530,8 +542,12 @@ class SearchDB:
             elif dict(zip(op.canonical_buffers(), twin.canonical_buffers(), strict=True)) != dict(buffers):
                 self.walked["other roles"] += 1
                 logger.info("walk: kernel %s is stored kernel %s with its buffers in other roles; its rows are not taken", own, stored)
+            elif None not in (keys := (_key(body, types), _key(theirs, their_types))) and keys[0] != keys[1]:
+                self.walked["two keys"] += 1
+                logger.warning("walk: kernel %s is stored kernel %s by the walk and has another key; its rows are not taken", own, stored)
             else:
                 self.walked["taken"] += 1
+                self.walked["taken, with one key" if None not in keys else "taken, with no key to hold it to"] += 1
                 return stored, sizes
         return None
 
