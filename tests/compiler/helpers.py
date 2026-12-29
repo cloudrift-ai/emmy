@@ -82,6 +82,23 @@ def key(kernel) -> str:
     return fingerprint(kernel, _FINGERPRINT_LIMIT, False)
 
 
+def same_computation(one, other) -> bool:
+    """Whether two Loop IR bodies store the same values into the same buffers: both have one fingerprint, the buffers
+    told by their names. The writer of the normal form owes no particular text, so a test that means a computation
+    spells it and asks this. The run over every cell is the exact answer; a body too long for it is asked by the cells
+    a lookup keeps."""
+    from emmy.emmy_ir import NotTold, fingerprint, fingerprints_alike
+
+    limit = 2_000_000
+    try:
+        first, second = (fingerprint(body, limit, True, "every") for body in (one, other))
+    except NotTold as refused:
+        if not str(refused).endswith("a run longer than its limit of statements"):
+            raise
+        first, second = fingerprints_alike([one, other], limit, True)
+    return first == second
+
+
 def golden_lane(path: Path) -> tuple:
     """The marks of a node that reads the repository golden at ``path``. The default suite holds the RTX 5090's
     goldens alone; every other card's runs nightly under ``-m goldens``, because all of them together outlast the

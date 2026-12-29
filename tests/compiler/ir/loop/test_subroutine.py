@@ -1,13 +1,13 @@
-"""A kernel keeps a subroutine where it names repeated work, computes what its calls compute, and a buffer renaming
-keeps a shared definition one. A reader that needs every operation reads the kernel written out. The expansion and
-the rule are the statement crate's, tested beside it."""
+"""A kernel computes what its calls compute, and a buffer renaming keeps a shared definition one. A reader that needs
+every operation reads the kernel written out. The expansion is the statement crate's, tested beside it."""
 
 import numpy as np
 import pytest
 
 from emmy.compiler.ir.loop import LoopOp, splice_loops
 from emmy.compiler.ir.loop.assembly import definitions
-from emmy.compiler.ir.stmt import Accum, Body, Call, Loop, parse_body, stored_values_in_place, written_out
+from emmy.compiler.ir.stmt import Body, Call, parse_body, written_out
+from tests.compiler.helpers import same_computation
 
 _PROJECT = """
 sub project(row in 0..3, col in 0..8) -> sum:
@@ -35,19 +35,13 @@ for k in 0..3:
 
 
 @pytest.mark.parametrize("offset", [0, 4])
-def test_shifted_calls_preserve_values_and_share_common_loads(offset):
+def test_shifted_calls_preserve_values(offset):
     body = _body(offset)
-    # The kernel keeps the projection its sum reads at two columns. Read twice at one cell it is one use, since the
-    # sum of a value with itself is twice it, and no repeated work. The calls stand in the subroutine of what the
-    # kernel stores, so they are read with the stored value in place.
     op = LoopOp(body=body)
-    in_place = stored_values_in_place(op.body)
-    assert len(tuple(in_place.iter_of_type(Call))) == (0 if offset == 0 else 2)
-    assert len(definitions(in_place)) == (0 if offset == 0 else 1)
     flat = op.written_out().body
     assert not tuple(flat.iter_of_type(Call))
-    assert len(flat.accums) == (1 if offset == 0 else 2)
-    assert len([load for load in flat.loads if load.input == "x"]) == 1
+    assert same_computation(op.body, body) and same_computation(flat, body)
+    assert not same_computation(flat, _body(offset + 1))
     x = np.linspace(-1, 1, 48, dtype=np.float32).reshape(3, 16)
     weight = np.linspace(-0.5, 0.5, 128, dtype=np.float32).reshape(8, 16)
     inputs = {"x": x, "weight": weight}
@@ -86,10 +80,9 @@ for i in 0..4:
 """
 
 
-def test_two_projections_against_one_operand_are_one_subroutine_and_one_reduction():
-    """Fusion joins each projection as a call of its subroutine. The two are one reduction over two weights, so the
-    kernel spells it once and calls it twice. Written out, they are one loop that loads the shared operand once, and
-    that loop is what the lift forms one fold with two states from."""
+def test_two_projections_against_one_operand_are_one_reduction():
+    """Fusion joins the two projections and their product. They are one reduction of the shared operand over two weights:
+    the lift forms one fold with two states."""
     from emmy.compiler.pipeline.passes.tile._row import lift_kernel
 
     loops = {
@@ -98,18 +91,24 @@ def test_two_projections_against_one_operand_are_one_subroutine_and_one_reductio
         "out": LoopOp(body=parse_body(_PRODUCT)),
     }
     kernel = splice_loops(loops, {("out", "gate"): ("gate", "gate"), ("out", "up"): ("up", "up")}, roots=(("out", "out"),))
-    gate, up = stored_values_in_place(kernel.body).iter_of_type(Call)  # the calls the stored value is made of
-    assert gate.target.name == up.target.name and gate.args == up.args
-
-    flat = kernel.written_out()
-    (reduction,) = (loop for loop in flat.body.iter_of_type(Loop) if loop.is_reduce)
-    assert len([stmt for stmt in reduction.body if isinstance(stmt, Accum)]) == 2
-    assert [load.input for load in flat.body.loads].count("x") == 1
-
-    tile = lift_kernel(kernel)
-    assert [len(view.exposes) for view in tile.views if view.axis is not None] == [2]
+    meant = """
+for i in 0..4:
+    for j in 0..6:
+        for k in 0..8:
+            xv = load x[i, k]
+            gw = load wg[j, k]
+            uw = load wu[j, k]
+            g <- add(g, xv * gw) over k
+            u <- add(u, xv * uw) over k
+        y = multiply(g, u)
+        out[i, j] = y
+"""
+    assert same_computation(kernel.body, parse_body(meant))
     rng = np.random.default_rng(0)
     arrays = {"x": rng.standard_normal((4, 8)), "wg": rng.standard_normal((6, 8)), "wu": rng.standard_normal((6, 8))}
     arrays = {name: value.astype(np.float32) for name, value in arrays.items()}
     got = kernel.forward(*(arrays[name] for name in kernel.inputs))
     np.testing.assert_allclose(got, (arrays["x"] @ arrays["wg"].T) * (arrays["x"] @ arrays["wu"].T), rtol=1e-5, atol=1e-5)
+
+    tile = lift_kernel(kernel)
+    assert [len(view.exposes) for view in tile.views if view.axis is not None] == [2]

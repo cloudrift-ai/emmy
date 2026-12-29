@@ -740,6 +740,34 @@ What the rewrite found of the key; in each the exact run says one computation:
 3. A spelled infinity is refused by the key and by the run over every cell.
 4. A false refusal: a loop of one trip that no index reads, around a store, is "a cell stored twice".
 
+**The tests that compared a written body with a fixed text** (a sub-agent in a worktree; merged, not yet in a
+suite run). 19 files, 89 red before and 10 after; no test deleted, no mark added. They ask the computation by the
+key with buffers told by name (`same_computation` in `tests/compiler/helpers.py`) and the values by a run.
+
+Real faults it found and left red:
+
+1. `LoopOp` refuses a name bound twice, or read ahead of its definition (`y = exp(x); y = negative(y)`; `a = x + b`
+   ahead of `b = exp(x)`), which the plan says are read by value: the writer leaves the body as given and
+   `_validate` raises. Three tests.
+2. The bound on writing a region out is gone: 16 loops that each read the one before at two cells splice to
+   262,143 lines in 2.7 s and raise nothing; the IR `ARCHITECTURE.md` still promises an `UnfusableStmt`. Two tests,
+   and the crate's `a_chain_of_subroutines_each_read_at_two_cells_is_not_written_out`.
+3. `floor`, `ceil` and `trunc` of an `i64` value do not compile ("no PTX rule for the integer operation floor").
+   Three tests; red before the opset's work too.
+4. Two projections of one operand, `(x @ wg) * (x @ wu)`, lift to two folds and nothing joins them into one
+   reduction with two states. One test; the two-channel NVFP4 tests may share the cause.
+
+Of the key: refused, a spelled infinity; refused, a choice of whole numbers under a stated type (`let i64 c = at <
+0 ? at + 16 : at`, "a conversion from f32 to i64": the choice seems typed f32); refused, the block of a split
+reduction ("a loop over a window"); two keys for `floor(x)` of an `i64` `x` against `x`. No pair of different
+kernels with one key. No test it touched checks any more that shared work is computed once in a Loop IR text.
+
+**The tune DB of this Mac was emptied by that sub-agent, by accident.** It ran `emmy compile` in-process outside
+pytest with no `EMMY_TUNE_DB` set; the command opened `~/.cache/emmy/autotune.db`, found tables of another
+version and re-created them empty, as the store does by design. What rows it held was not looked at first. A copy
+of the file as it was right after is kept beside it (`autotune-after-recreate-2026-12-29.db`); its free pages
+still hold about 18,000 rows that `sqlite3 .recover` finds. Told to the owner.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.

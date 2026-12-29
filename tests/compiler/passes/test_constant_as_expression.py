@@ -18,11 +18,12 @@ from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.frontend.ir import ReshapeOp
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import loops_in_their_digits, pretty_body, written_out
+from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.ir.tensor.ir import CastOp, ElementwiseOp, GatherOp, RangeOp
 from emmy.compiler.loader.binder import bind_constants
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.frontend.decomposition._broadcast import broadcast_to
+from tests.compiler.helpers import same_computation
 
 
 def _sequence(record: Graph, length: int, dtype: str = "i64", name: str = "i") -> str:
@@ -85,13 +86,12 @@ def _kernel(graph: Graph) -> Node:
     return kernel
 
 
-def _expression(graph: Graph) -> str:
-    """The Loop IR text of the program's one kernel, after checking it no longer reads the constant."""
+def _computes(graph: Graph, meant: str) -> bool:
+    """Whether the program's one kernel is the computation ``meant`` spells, after checking it no longer reads the
+    constant."""
     kernel = _kernel(graph)
     assert "c" not in kernel.inputs
-    # Every operation under the loops of the nest: the kernel written out, its one loop read in its digits. The normal
-    # form names what a store writes and writes a nest as one loop.
-    return "\n".join(pretty_body(loops_in_their_digits(written_out(kernel.op.body))))
+    return same_computation(kernel.op.body, parse_body(meant))
 
 
 def _assert_host_matches_reference(graph: Graph) -> None:
@@ -108,7 +108,7 @@ def _assert_host_matches_reference(graph: Graph) -> None:
 def test_a_constant_of_one_value_is_its_literal():
     """A one-element range, or any table whose values are all one value: the body states the value."""
     graph = _program(lambda r: _with(r, "add", _sequence(r, 1), 7, "moved"), over=(5,))
-    assert "= 7" in _expression(graph)
+    assert _computes(graph, "for i in 0..5:\n  i64 x = load x[i]\n  y = x + 7\n  out[i] = y")
     _assert_host_matches_reference(graph)
 
 
@@ -117,7 +117,17 @@ def test_a_strided_sequence_is_the_coordinate_times_its_step():
     graph = _program(
         lambda r: _with(r, "multiply", _sequence(r, 8, "i32"), 4, "shifts"), load_ops=(ReshapeOp(shape=(1, 8, 1)),), over=(3, 8, 2)
     )
-    assert "= 4 * a0_d1" in _expression(graph)
+    meant = """
+for i in 0..3:
+  for j in 0..8:
+    for k in 0..2:
+      i32 x = load x[i, j, k]
+      let i32 shift = 4 * j
+      y = x + shift
+      out[i, j, k] = y
+"""
+    assert _computes(graph, meant)
+    assert not _computes(graph, meant.replace("4 * j", "4 * k"))
     _assert_host_matches_reference(graph)
 
 
@@ -128,13 +138,13 @@ def test_a_sequence_however_it_was_computed_is_a_coordinate():
         return _with(record, "add", _with(record, "multiply", _sequence(record, 6), -3, "scaled"), 20, "moved")
 
     graph = _program(counted_down)
-    assert "= -(3 * a0) + 20" in _expression(graph)
+    assert _computes(graph, "for i in 0..6:\n  i64 x = load x[i]\n  let i64 c = 20 - 3 * i\n  y = x + c\n  out[i] = y")
     _assert_host_matches_reference(graph)
 
 
 def test_equal_blocks_of_a_sequence_are_a_quotient_of_the_coordinate():
     graph = _program(lambda r: _with(r, "floor_divide", _sequence(r, 22), 8, "block"))
-    assert "= a0 / 8" in _expression(graph)
+    assert _computes(graph, "for i in 0..22:\n  i64 x = load x[i]\n  let i64 c = i / 8\n  y = x + c\n  out[i] = y")
     _assert_host_matches_reference(graph)
 
 
@@ -145,7 +155,8 @@ def test_a_constant_broadcasts_along_the_axes_its_values_do_not_depend_on():
         return _with(record, "multiply", moved, 2, "scaled")
 
     graph = _program(rows_alike)
-    assert "= 2 * a0_d1 + 14" in _expression(graph)
+    meant = "for i in 0..4:\n  for j in 0..5:\n    i64 x = load x[i, j]\n    let i64 c = 2 * j + 14\n    y = x + c\n    out[i, j] = y"
+    assert _computes(graph, meant)
     _assert_host_matches_reference(graph)
 
 
@@ -157,29 +168,31 @@ def test_a_sequence_read_at_a_loaded_index_is_computed_from_that_index():
     graph.add_node(GatherOp(axis=0), ["c", "x"], Tensor("out", (6,), "i64"), node_id="out")
     graph.inputs, graph.outputs = ["x"], ["out"]
 
-    body = _expression(graph)
-    assert "load c" not in body and "3 * " in body
+    assert tuple(_kernel(graph).inputs) == ("x",)
     _assert_host_matches_reference(graph)
 
 
 @pytest.mark.parametrize(
     ("op", "rows", "cols", "row_offset", "test"),
     [
-        ("less", 8, 8, 0, "a0 + 1 <= a1"),  # i < j: a strict upper triangle
-        ("greater_equal", 8, 8, 0, "a1 < a0 + 1"),  # j <= i: a causal mask
-        ("less_equal", 6, 9, 0, "a0 <= a1"),
-        ("greater", 9, 6, -2, "a1 < a0 - 2"),  # a band moved off the diagonal
+        ("less", 8, 8, 0, "i < j"),  # a strict upper triangle
+        ("greater_equal", 8, 8, 0, "j <= i"),  # a causal mask
+        ("less_equal", 6, 9, 0, "i <= j"),
+        ("greater", 9, 6, -2, "j < i - 2"),  # a band moved off the diagonal
     ],
 )
 def test_a_mask_that_compares_two_coordinates_is_the_choice_by_that_comparison(op, rows, cols, row_offset, test):
     graph = _program(lambda r: _pair(r, op, rows, cols, row_offset))
-    body = _expression(graph)
-    assert "load c" not in body
-    # The mask is the comparison of the two coordinates, and the choice takes it as it is.
-    assert [line.strip() for line in body.splitlines() if "bool" in line or "where" in line] == [
-        f"let bool v0 = {test}",
-        "v1 = where(v0, in0, 0.0)",
-    ]
+    meant = f"""
+for i in 0..{rows}:
+  for j in 0..{cols}:
+    f32 x = load x[i, j]
+    let bool mask = {test}
+    y = where(mask, x, 0.0)
+    out[i, j] = y
+"""
+    assert _computes(graph, meant)
+    assert not _computes(graph, meant.replace(test, test.translate(str.maketrans("ij", "ji"))))
     _assert_host_matches_reference(graph)
 
 

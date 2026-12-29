@@ -11,9 +11,10 @@ import numpy as np
 import pytest
 
 from emmy.compiler.ir.elementwise import ElementwiseImpl
-from emmy.compiler.ir.stmt import normalize_body, parse_body
+from emmy.compiler.ir.stmt import parse_body
 from tests.compiler.forms.kernels import Run, cell
 from tests.compiler.forms.unroll import Applied, Cell, OutsideOpset, Term, form, table
+from tests.compiler.helpers import same_computation
 
 
 def _spelled(text: str) -> dict[str, str]:
@@ -316,12 +317,14 @@ def test_the_form_of_a_kernel_has_its_table_and_is_final(text: str) -> None:
     assert form(formed) == str(formed)
 
 
-def test_the_form_is_the_whole_normal_form_and_holds_no_subroutine() -> None:
-    """The row of a key head is read by two query heads, which the normal form makes a subroutine: written out it is
-    computed in place. The loops of a nest are the last step of the normal form, which ``written_out`` alone leaves
-    out: a copy walked by two loops and by one is one form."""
-    grouped = "for h in 0..4:\n  for k in 0..3:\n    x = load X[h / 2, k]\n    y = exp(x)\n    s <- add(s, y) over k\n  out[h] = s"
-    assert "call" in str(normalize_body(parse_body(grouped)))
-    assert "call" not in form(parse_body(grouped))
+def test_a_form_is_written_out_and_holds_no_subroutine() -> None:
+    """The row of a key head is read by two query heads, given as a call of a subroutine: written out it is computed in
+    place. A copy walked by two loops and by one is one computation."""
+    row = "  for k in 0..3:\n    x = load X[{head}, k]\n    y = exp(x)\n    s <- add(s, y) over k\n"
+    called = f"sub row(g in 0..2) -> s:\n{row.format(head='g')}for h in 0..4:\n  r = call row[X](h / 2)\n  out[h] = r"
+    whole = form(parse_body(called))
+    assert "call" not in whole
+    assert same_computation(parse_body(whole), parse_body(f"for h in 0..4:\n{row.format(head='h / 2')}  out[h] = s"))
     nested = "for a in 0..2:\n  for b in 0..4:\n    x = load X[4 * a + b]\n    out[4 * a + b] = x"
-    assert form(parse_body(nested)) == form(parse_body(_loaded("i")))
+    assert table(parse_body(nested)) == table(parse_body(_loaded("i")))
+    assert same_computation(parse_body(form(parse_body(nested))), parse_body(_loaded("i")))
