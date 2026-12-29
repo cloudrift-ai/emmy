@@ -189,6 +189,40 @@ theorem groupings_cost (t' : Precision K) (f' : α → Rounded K β) (o o' : Gro
   · rw [← sum_size]; exact mul_le_mul_of_nonneg_right (sub_le_sub_right (sum_growth t f hg o grown) 1) (Rounded.close F v _ h).nonneg
   · rw [← sum_size]; exact mul_le_mul_of_nonneg_right (sub_le_sub_right (sum_growth t' f' hg' o' grown') 1) (Rounded.close F v _ h').nonneg
 
+/-- A product with `c`, or a quotient by it, rounded once. `c` is a leaf: both sides of a rewriting read one computed number. -/
+def scaled (t : Precision K) (c : β) (divides : Bool) (x : Rounded K β) : Rounded K β :=
+  .round t (if divides then .div x (.leaf c) else .mul x (.leaf c))
+/-- The number that `scaled` multiplies with. -/
+def scale (v : β → K) (c : β) (divides : Bool) : K := if divides then (v c)⁻¹ else v c
+
+/-- **A factor moved out of a sum,** a multiple or a divisor that is one number for all terms. `f` has it in each term, wherever it stands
+there, and `f'` is the terms without it. It is one rounding behind the sum. The laws have this
+only for a literal multiple. -/
+theorem factor_cost (t' : Precision K) (f' : α → Rounded K β) (c : β) (divides : Bool) (o o' : Grouping α)
+    (perm : o.leaves.Perm o'.leaves) (same : ∀ a, (f a).exact F v = (f' a).exact F v * scale v c divides)
+    (h : (o.sum t f).Fits F v) (h' : (scaled t' c divides (o'.sum t' f')).Fits F v)
+    {g g' : K} (hg : 0 ≤ g) (hg' : 0 ≤ g') (grown : ∀ a, (f a).growth ≤ g) (grown' : ∀ a, (f' a).growth ≤ g') :
+    |(o.sum t f).computed v - (scaled t' c divides (o'.sum t' f')).computed v| ≤
+      (g * (1 + t.unit) ^ o.depth - 1) * ((o.leaves.map fun a => (f a).size F v).sum + (o.leaves.length - 1) * t.small) +
+      (g' * (1 + t'.unit) ^ (o'.depth + 1) - 1) *
+        (((o'.leaves.map fun a => (f' a).size F v).sum + (o'.leaves.length - 1) * t'.small) * |scale v c divides| + t'.small) := by
+  have exact_ : (scaled t' c divides (o'.sum t' f')).exact F v = (o'.sum t' f').exact F v * scale v c divides := by
+    cases divides <;> simp [scaled, scale, Rounded.exact, div_eq_mul_inv]
+  have size_ : (scaled t' c divides (o'.sum t' f')).size F v = (o'.sum t' f').size F v * |scale v c divides| + t'.small := by
+    cases divides
+    · simp [scaled, scale, Rounded.size]
+    · have : |v c| / v c ^ 2 = |v c|⁻¹ := by rw [← sq_abs, sq, ← div_div]; rcases eq_or_ne |v c| 0 with z | z <;> simp [z]
+      simp [scaled, scale, Rounded.size, Rounded.exact, mul_div_assoc, abs_inv, this]
+  have growth_ : (scaled t' c divides (o'.sum t' f')).growth = (o'.sum t' f').growth * (1 + t'.unit) := by
+    cases divides <;> simp [scaled, Rounded.growth]
+  have one : 0 ≤ 1 + t'.unit := by linarith [t'.unit_nonneg]
+  refine (Rounded.rewriting F v _ _ h h' ?_).trans (add_le_add ?_ ?_)
+  · rw [exact_, sum_exact, sum_exact, (perm.map _).sum_eq, ← List.sum_map_mul_right]; simp only [same]
+  · rw [← sum_size]; exact mul_le_mul_of_nonneg_right (sub_le_sub_right (sum_growth t f hg o grown) 1) (Rounded.close F v _ h).nonneg
+  · rw [← sum_size, ← size_]
+    refine mul_le_mul_of_nonneg_right (sub_le_sub_right ?_ 1) (Rounded.close F v _ h').nonneg
+    rw [growth_, pow_succ, ← mul_assoc]; exact mul_le_mul_of_nonneg_right (sum_growth t' f' hg' o' grown') one
+
 end Grouping
 
 /-! ### When a choice by a computed number is the exact one -/

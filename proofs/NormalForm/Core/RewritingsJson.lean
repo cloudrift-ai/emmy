@@ -125,8 +125,15 @@ def strict : List Rewriting := [
     mark := .argued, today := .always, note := "beside the error at f32" },
   { left := "a sum", right := "the sum of a tensor core, which cuts and does not round", ops := ["sum"], theory := .strict,
     bound := .says "that of the sum, with a unit of 2^-23", mark := .argued, today := .always },
-  { left := "a decode scale inside a sum", right := "the scale behind the sum", theory := .strict,
-    bound := .says "for each side its depth and 2 units, of the size of the terms", mark := .argued, today := .always },
+  { left := "a factor or a divisor in each term of a sum", right := "the factor or the divisor once, behind the sum",
+    ops := ["multiply", "divide", "sum"], theory := .strict,
+    bound := .says "for each side its depth and 1 unit, beside the other roundings of a term, of the size of the terms",
+    mark := .proved [``Grouping.factor_cost], today := .always,
+    needs := "it is one number for all terms, a divisor is not 0, and the sum without it fits its type",
+    note := "always means with FAST_MATH off too, in two places: where a softmax or a variance is then taken in one pass, and for " ++
+      "the scale of a stored weight that is decoded. Any other sum keeps its factor. The laws have it only for a literal multiple. " ++
+      "Drawn for 4,096 terms in a chain, of the size of the terms: 1.1e-6 for attention and 4.2e-6 for a variance, with a bound of " ++
+      "4.9e-4. Both sides are about as near to the exact sum" },
   free "max(a, b) * 2" "max(a * 2, b * 2)" (.proved [``Precision.Nearest.scale_max]) .no "the literal is not below 0",
   free "max(a, b) + c" "max(a + c, b + c)" (.proved [``Precision.Nearest.shift_max]),
   free "max(a, min(a, b))" "a" (.proved [``max_eq_left]) .no number,
