@@ -553,6 +553,35 @@ and plan are `opset/compact.md` and `opset/compact-plan.md` in the proofs sessio
   goldens, 22 corpus cases; a stored body with `sigmoid`, `relu`, `square`, `reciprocal` or `bitwise_not` cannot be
   compiled until then. The priors' features move (`S_pw_sigmoid` and five more no longer occur), so a refit.
 
+**The walk is out and the lookup goes by the key** (`d1e58e397`, a sub-agent on a brief, checked here; the opset's
+first two steps merged on top, `28c70c19f`).
+
+- `walk.rs`, `shape_of` and the two Python bindings are gone: 638 lines in, 1,828 out.
+- `fingerprint::labelled` gives the key with the label of each buffer (none for a buffer no stored cell depends
+  on) and the named sizes in the key's order. The store holds key, labels and sizes for each kernel in place of
+  the shape; version 62. The lookup: own row, else the stored kernels of the same key, buffers by label and sizes
+  by order, taken where types, shapes and roles agree; every other outcome counted by its reason (`db.matched`:
+  `taken`, `no key`, `a buffer with no label`, `other roles`, `another count of sizes`, `another type or shape of
+  a buffer`).
+- A test against a number past the bound of what is known stays a symbol (an unknown end is a value that stays
+  unknown through sums, products and quotients).
+- `proofs/kernels.json` against the key: `one_key` 18 pairs, 16 one key and 2 refused; `one_kernel_two_keys` 5
+  pairs, 3 one key, 1 two, 1 refused; `two_keys` 37 pairs, 31 two keys, 6 refused, none one key. Every matching
+  the labels give is one the file lists. The two refused pairs of `one_key` are "A stored cell loaded, or its
+  value read" and "A cell updated in place, with other names", both by "a kernel that loads a cell it stores";
+  the replay is left red on them, for the proofs' file to move.
+- `proofs/values.json`: the key of a term answers every pair as the file says (18 and 2 one key, 22 two keys).
+  The comparison of terms: 0 of 44 yes on two values, 34 of 36 on `one_key` (not found: an operand a maximum has
+  twice), 0 of 4 on the middle group.
+- Known costs, by the sub-agent: an import computes keys (on an older 5090 golden, identities 30 s and keys 53 s
+  on one process); where two buffers can be exchanged, any numbering is allowed, so a true match may be counted
+  `other roles`.
+
+With a sub-agent now, in the same files: the one run as the only way and the wider code deleted; loops read in
+their digits ahead of the key, counted with and without; and the code part of the opset's step 3 (the key's arms
+for named composites, the left-over constants, the strict list of the operations test, which the merge of `main`
+and of the opset turned red in three tests).
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
