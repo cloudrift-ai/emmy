@@ -1417,6 +1417,10 @@ compiler, no speed measured). What is built and when is the owner's.
 Both workers here stay as they are until he rules: the geometric join on a body is what this would replace and
 what it is measured against.
 
+**Decided by the owner, 2026-12-29: "No bound. Loops of up to 8 trips whole: 409 form matches, 9.1 s, 11.2 MB
+of text".** The bound on the product of the trip counts comes out of the key, the mechanism with it; with the
+port's worker. The store's version moves by one.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
