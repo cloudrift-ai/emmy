@@ -281,7 +281,7 @@ def one_step(tile: TileOp) -> TileOp | None:
         if carrying is not None:
             carrying = replace(
                 carrying,
-                op=rewrite_twisted(carrying.op, carrying.axes),
+                op=rewrite_twisted(carrying.op, carrying.axes, carrying.output_specs),
                 source=tile,
                 loop=tile.loop,
                 inputs=tile.inputs,
@@ -565,5 +565,10 @@ def reformed(piece: TileOp, shapes: Mapping) -> TileOp:
     # kernel row stores and an export lowers again is the one the lift was given.
     loop = LoopOp(body=body)
     return replace(
-        piece, op=rewrite_twisted(formed.op, formed.axes), place=place, axes=formed.axes, output_specs=formed.output_specs, source=loop
+        piece,
+        op=rewrite_twisted(formed.op, formed.axes, formed.output_specs),
+        place=place,
+        axes=formed.axes,
+        output_specs=formed.output_specs,
+        source=loop,
     )
