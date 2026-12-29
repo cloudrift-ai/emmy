@@ -795,17 +795,26 @@ cannot disable a measured read, distinct bodies with equal histograms never exch
 mints never reads its parent's rows. The index spans the deploy's own context key — one regime, one key, one lane —
 and the pick is the plain argmin over the matching measured rows.
 
-**Which stored kernel a live one is, the key decides** (`SearchDB.same_as`). The exact identity is a key of a
-kernel's text, so one kernel written in two ways has two. A kernel the DB holds no row of is asked for among the
-stored kernels with its key (`KernelKey`, the `emmy_ir.labelled_key` of its body), which follows no spelling and no
-name. The key is a text that says what the kernel stores. The `key` column holds a hash of it, which finds the rows that
-may have it, and `key_text` holds the text, which decides. The key comes with a label for each buffer and an order of the
-named sizes: buffers of one label are one buffer, and sizes at one place are one size. Where the matched buffers have one type and shape and fill the same roles, the
-pick reads the stored kernel's rows for the live one, at its sizes under the stored kernel's names: a row names buffers
-by role and loops by their order, so it applies as spelled. Nothing is taken for a kernel with no key, for one with a
-buffer that no stored cell depends on, which has no label, or for one with its buffers in other roles: compiling the
-stored body in place of the live one is what would use that last one, and it is not built. Each outcome is counted
-(`SearchDB.matched`) and logged. A live kernel's key is computed once per DB object.
+**Which stored kernel a live one is, the key decides** (`SearchDB.same_as`). The exact identity is a key of a kernel's
+text, so one kernel written in two ways has two. A kernel the DB holds no row of is asked for among the stored kernels
+with its key (`KernelKey`, the `emmy_ir.labelled_key` of its body), which follows no spelling and no name. The key is
+a text that says what the kernel stores. The `key` column holds a hash of it, which finds the rows that may have it,
+and `key_text` holds the text, which decides. The key comes with a label for each buffer and an order of the named
+sizes: buffers of one label are one buffer, and sizes at one place are one size. The matched buffers have to have one
+type and shape, compared by label.
+
+How much of the stored kernel's evidence applies depends on the order of its body (`Same.in_order`). Where the buffers
+fill the same roles, all of it does, at the live kernel's sizes under the stored kernel's names: a schedule row names
+buffers by role and places by the order of the body, so it applies as spelled. Where they fill other roles, a place
+such as `TILE@map.1/inner` may be another fold, so no schedule row is read, and neither is a split or a layout. A row
+whose keys name no place is left out too, since the one place it means is found by the order as well. A cut is named
+by the key (`passes/ARCHITECTURE.md`) and means one cut on both, so the cuts are read, each at the sum of its stored
+pieces' prices. A compile then takes such a cut on evidence, and the forks of the pieces it mints ask for their own
+rows under the same rule: a piece in another order than the stored one takes a schedule by the prior.
+
+Of several stored kernels of one key, one in the live kernel's order goes first, then one that holds a decision.
+Nothing is taken for a kernel with no key, or for one with a buffer that no stored cell depends on, which has no
+label. Each outcome is counted (`SearchDB.matched`) and logged. A live kernel's key is computed once per DB object.
 
 **Retries are decide-wrappers over a deterministic re-resolve** — every other choice replays identically (cheap
 non-chronological backtracking, no snapshots). A fragment kernel's refused row blocklists at that piece's own schedule

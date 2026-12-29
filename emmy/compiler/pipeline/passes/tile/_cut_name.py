@@ -28,6 +28,9 @@ logger = logging.getLogger(__name__)
 #: What the name of a value by its key starts with. A value with no key keeps its subroutine's name, ``s_<12 hex>``.
 VALUE = "v_"
 
+#: What the name of an output region by its kernel's key starts with (``region_name``).
+REGION = "store.b"
+
 _ZERO = Literal(0, "int")
 _STORED, _VALUE, _MARKS, _MARKED = "__cut_value", "__cut_v", "__cut_marks", "__cut_marked"
 
@@ -218,6 +221,12 @@ def _ordered(axes: list[Axis], cell: tuple[Statement, ...], types: dict[str, str
     body = Body((*marks, *_at(cell, (_ZERO,)), Write(_MARKED, (_ZERO,), (marks[-1].defines()[0],))))
     _, _, _, sizes = emmy_ir.labelled_key(body, KEY_LIMIT, {**types, _MARKS: "i64"})
     return sorted(axes, key=lambda axis: sizes.index(axis.name))
+
+
+def named_by_key(key: str) -> bool:
+    """Whether the ``PLACE`` key ``key`` is a name by a key, a value's or an output region's: one that means the same cut
+    on every kernel of the parent's key, whatever the order of its body."""
+    return key.startswith("PLACE@") and all(half.startswith((VALUE, REGION)) for half in key.partition("@")[2].split("+"))
 
 
 def buffer_labels(op) -> dict[str, int]:
