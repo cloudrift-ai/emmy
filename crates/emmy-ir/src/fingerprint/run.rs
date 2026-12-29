@@ -640,9 +640,10 @@ impl<'a> Run<'a> {
 
     /// Whether an operation at `dtype` is the exact one and then a rounding to it. A narrow whole type wraps, which
     /// is computed where its operands are numbers; where the run takes no side they are none, and the wrap is a
-    /// rounding like any other: a sum at such a type is one collection, wrapped once.
+    /// rounding like any other: a sum at such a type is one collection, wrapped once. A whole type of 32 bits or more is
+    /// none that an index passes ([`exact`]), in a fold as in an operation: a sum of such holds what its terms are.
     fn rounds(&self, dtype: DType) -> bool {
-        rounds(dtype) || (self.no_side && dtype.is_whole())
+        rounds(dtype) || (self.no_side && dtype.is_whole() && !exact(dtype))
     }
 
     /// The choice by `test` between `yes` and `no` where the run takes no side: `no` and, as often as the test

@@ -1092,4 +1092,24 @@ mod tests {
         assert_eq!(fold("x + c", "t * 1.0"), fold("x * 1.0", "12.0 * c + t"));
         assert_ne!(fold("x * c", "t * 1.0"), fold("x * 1.0", "t * c"));
     }
+
+    /// The number that each term of a sum of whole numbers has beside it comes out of the sum, since a type of 32 bits or
+    /// more does not round. A sum of 8 bits is wrapped, and what is added to it in a wider type stands behind the wrap.
+    #[test]
+    fn a_number_comes_out_of_a_sum_of_whole_numbers() {
+        let of = |dtype: &str, wide: &str, term: &str, last: &str| {
+            key(&format!(
+                "for i in 0..4:\n  for k in 0..256:\n    {dtype} x = load X[i, k]\n    {dtype} v = {term}\n    {dtype} s <- add(s, v) over k\n  {wide} s2 = copy(s)\n  {wide} w = {last}\n  O[i] = w\n"
+            ))
+        };
+        for dtype in ["i64", "i32"] {
+            let within = of(dtype, dtype, "x + 8", "copy(s2)");
+            assert_eq!(within, of(dtype, dtype, "copy(x)", "s2 + 2048"), "{dtype}");
+            assert_ne!(within, of(dtype, dtype, "copy(x)", "s2 + 2047"), "{dtype}");
+        }
+        assert_ne!(
+            of("u8", "i32", "x + 1", "copy(s2)"),
+            of("u8", "i32", "copy(x)", "s2 + 256")
+        );
+    }
 }
