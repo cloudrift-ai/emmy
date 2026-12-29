@@ -1156,6 +1156,13 @@ Until it is in, a lifted kernel with two outputs is not to be trusted on this br
   For the owner to confirm. If too large for one step, the 8 cases stay red with their cause; the narrow rule is
   not landed.
 
+**Decided by the owner, 2026-12-29: "Build general join".** The general join of loops of equal extent, to
+fixpoint, legality the only test, in the Tile lift's reading; the prototype's narrow rule is not landed. With the
+sub-agent that read the refused cases, after its mend of the scope fault: one mechanism with the join of the
+nests, the scope check run on the joined body, tests red first (pairs that must join, pairs that must not), and
+the join kept a reading for the grid, the placement and the tiles so that a kernel's exact identity and key do not
+move with it; where that is not clean, the counts of what moves.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
