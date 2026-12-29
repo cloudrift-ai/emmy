@@ -98,6 +98,22 @@ kept cells are about a million statements a run, taken for each of the sixteen r
 labels. The report's set had none of them: it got 882 keys where this branch gets 955, and its 140 kernels with a
 named size took 0.8 s together. What cuts these is fewer kept cells or fewer runs of them, not the three cuts.
 
+**The third cut is built in part: only buffers that tie take a run for a label.** A buffer alone under its first
+label, the type it is declared at and whether the kernel stores it, takes no run, and a round marks only the
+buffers that share a label. On the stored kernels: the same 940 keys in the same 937 groups, the same refusals;
+663 keys have a new number. Total 889 s where it was 975 s, 95th percentile 0.7 s; the 29 kernels over ten seconds
+stand, since their time is the sixteen rows of sizes over a million statements each and not the labels.
+
+Two parts of the report's third row are not taken, with the reason:
+
+- *The declared shape in the first label.* A shape with a named size holds that name, and a key follows no name.
+  The first label stays the type and whether the buffer is stored, so no new condition falls on the walk; the
+  lookup compares type and shape of the buffers a walk matches already.
+- *One run for a kernel with no named size.* Tried as "one run where the first meets no test on loaded values": it
+  breaks a law the fingerprint has, that a choice of one value on both sides is that value, since the kernel with
+  the test and the one without take other runs and get two numbers. One run for every kernel would keep the law
+  and answer each test on loaded values one way only. Left at three; these kernels are not where the time is.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.

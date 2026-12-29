@@ -386,7 +386,9 @@ pub fn fingerprint_of(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fing
 
 /// How many runs make a fingerprint of a kernel with no named size. A run answers each test on loaded values one
 /// way, so several are taken; no number of them tells every two kernels apart, and the exact comparison of two
-/// bodies is what decides. A kernel with a named size takes the runs of the table of sizes.
+/// bodies is what decides. A kernel with a named size takes the runs of the table of sizes. The number is the same
+/// for every kernel: a choice of one value on both sides is that value, so a kernel with a test on loaded values
+/// and one with none can be one kernel, and they have one key only if they take the same runs.
 const RUNS: u64 = 3;
 
 /// The fingerprint of `body` that does not follow the names of its buffers: its key.
@@ -434,15 +436,26 @@ pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
     };
     let plain = first(&|other| model::mix(700, &[start(other), 0]))?;
     let mut moved: Vec<(Name, u64)> = Vec::new();
-    let mut marks: Vec<Fingerprint> = Vec::new();
+    let mut marks: Vec<Option<Fingerprint>> = Vec::new();
     let mut still: Vec<Name> = Vec::new();
     for buffer in &seen {
+        // A buffer alone under its first label takes no run: a mark tells it from no other buffer, and if no stored
+        // cell depends on it, its label reaches no number.
+        if (seen.iter())
+            .filter(|other| start(**other) == start(*buffer))
+            .count()
+            == 1
+        {
+            moved.push((*buffer, start(*buffer)));
+            marks.push(None);
+            continue;
+        }
         let marked = first(&|other| model::mix(700, &[start(other), u64::from(other == *buffer)]))?;
         match marked != plain {
             true => {
                 let told = model::mix(701, &[0, marked.key as u64, (marked.key >> 64) as u64]);
                 moved.push((*buffer, told));
-                marks.push(marked);
+                marks.push(Some(marked));
             }
             false => still.push(*buffer),
         }
@@ -561,13 +574,14 @@ fn distinct(labels: &[(Name, u64)]) -> usize {
     found.len()
 }
 
-/// `labels` with each buffer under the fingerprint that marks it, until that tells no more buffers apart.
+/// `labels` with each buffer that shares its label under the fingerprint that marks it, until that tells no more
+/// buffers apart. A buffer alone under its label is told already and keeps it.
 ///
 /// `known` are the runs of the first round, where they were taken already.
 fn refined(
     kernel: Kernel,
     labels: Vec<(Name, u64)>,
-    known: Option<Vec<Fingerprint>>,
+    known: Option<Vec<Option<Fingerprint>>>,
 ) -> Result<Vec<(Name, u64)>> {
     let (mut labels, mut known) = (labels, known);
     for _ in 0..labels.len() {
@@ -578,11 +592,15 @@ fn refined(
         let first = known.take();
         let mut next = Vec::with_capacity(labels.len());
         for (at, (buffer, held)) in labels.iter().enumerate() {
+            if labels.iter().filter(|(_, other)| other == held).count() == 1 {
+                next.push((*buffer, *held));
+                continue;
+            }
             let marked = |other: Name| {
                 model::mix(700, &[under(&labels, other), u64::from(other == *buffer)])
             };
-            let found = match &first {
-                Some(known) => known[at],
+            let found = match first.as_ref().and_then(|known| known[at]) {
+                Some(known) => known,
                 None => of_run(kernel, &marked, kernel.labels_run())?,
             };
             // The label it had is part of the new one, or a round could give two buffers told apart one label.
@@ -607,7 +625,7 @@ fn least(
     kernel: Kernel,
     depth: usize,
     labels: Vec<(Name, u64)>,
-    known: Option<Vec<Fingerprint>>,
+    known: Option<Vec<Option<Fingerprint>>>,
 ) -> Result<Labelled> {
     // What picks among tied buffers is the key itself, over every run, and not one run of it.
     let plain = |labels: &[(Name, u64)]| fingerprint_of(kernel, &|buffer| under(labels, buffer));
