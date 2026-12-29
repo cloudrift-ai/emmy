@@ -487,24 +487,24 @@ impl Orders<'_> {
     /// that tie give one text, and its places have the same colours in both. `first` takes the first of each that tie and no
     /// other.
     fn all(&self, mut colours: Colours, first: bool) -> Result<Vec<Order>> {
-        loop {
+        // What a reading reaches, for another one may reach a buffer or a size that this one does not: it keeps its colour.
+        let reached = loop {
             let (next, doubt) = match self.read(&colours)? {
                 Told::Text(order) => return Ok(vec![order]),
                 Told::Colours(next, doubt) => (next, doubt),
             };
-            colours.retain(|label, _| next.contains_key(label));
+            let held: Colours = next.keys().map(|label| (*label, colours[label])).collect();
             // Where a form was a choice between two of one colour, what was read says nothing more of the colours.
             if doubt {
-                break;
+                break held;
             }
-            let more = distinct(&next) > distinct(&colours);
-            colours = next;
-            if !more {
-                break;
+            colours.extend(&next);
+            if distinct(&next) == distinct(&held) {
+                break next;
             }
-        }
-        let mut tied: Vec<(u64, u64)> = (colours.iter())
-            .filter(|(_, of)| colours.values().filter(|other| other == of).count() >= 2)
+        };
+        let mut tied: Vec<(u64, u64)> = (reached.iter())
+            .filter(|(_, of)| reached.values().filter(|other| other == of).count() >= 2)
             .map(|(label, of)| (*of, *label))
             .collect();
         tied.sort_unstable();
@@ -605,6 +605,17 @@ mod tests {
             assert_eq!(base, named(nest, names), "{names}");
         }
         assert_ne!(base, named(nest, "ABAD"));
+    }
+
+    /// A reading under other colours may reach a size that the one ahead of it did not.
+    #[test]
+    fn a_size_that_one_reading_does_not_reach_keeps_its_colour() {
+        let of = |n: &str, m: &str| {
+            text(&format!(
+                "for a in {n}..{n} + {m}:\n  for b in a + 1..{n}:\n    x = load X[a, b]\n    y = load Y[a, b]\n    v = min(b, min(b, a)) <= b ? x : y\n    O[a, 3 * {n} - b] = v\nw = load W[{n}, {m}]\nQ[0] = w\n"
+            ))
+        };
+        assert_eq!(of("N", "M"), of("M", "N"));
     }
 
     /// Sixteen buffers that nothing tells apart have a key, and thirty are refused by name.

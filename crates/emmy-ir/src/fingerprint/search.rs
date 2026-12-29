@@ -567,7 +567,7 @@ struct Plain<'a> {
 fn is_whole(e: &Expression) -> bool {
     match &**e {
         Expr::Literal(literal) => !matches!(literal.value, crate::expr::Num::Float(_)),
-        _ => e.children().iter().all(|part| is_whole(part)),
+        _ => e.children().iter().all(is_whole),
     }
 }
 
