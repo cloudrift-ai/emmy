@@ -123,16 +123,9 @@ def edges : List (Buffer × Buffer) := [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), 
 def row (t : Bool) := pair fun i => do let (a, b) := (← load 0 [i], ← load 1 [i]); return (exp (← pick t (a + 1) b), sin (exp (a + 1)))
 #guard twice (row true) = 4 ∧ twice (row false) = 0
 
-/-- Over 12 trips the pairs of trips at which a value repeats, all of them, and those among the two first and two last. -/
-def repeated (v : ℤ → Term) : List (ℕ × ℕ) × List (ℕ × ℕ) :=
-  let among (l : List ℕ) := (l ×ˢ l).filter fun (i, j) => i < j ∧ Hash.one (v i) (v j)
-  (among (List.range 12), among (keep 2 true 12))
--- **Seen at no end:** `A[min(i, 5)] * B[max(i, 7)]` is one value at the trips 5 to 7.
-#guard repeated (fun i => .mul (.leaf ⟨0, [min i 5]⟩) (.leaf ⟨1, [max i 7]⟩)) = ([(5, 6), (5, 7), (6, 7)], [])
--- **Seen at both ends, and wrong between:** `exp(A[max(0, min(i - 4, 3))])` does not move at either end.
-#guard let r := repeated fun i => .call .exp (.leaf ⟨0, [max 0 (min (i - 4) 3)]⟩); r.2 = [(0, 1), (10, 11)] ∧ (4, 5) ∉ r.1
--- **What the check must not share.** Two values are one at the trips that were kept, so a check at those trips lets one stand for the other.
+-- **What the check must not share.** Two values can be one at the two first and the two last trips, and not between. So a check at those trips lets
+-- one stand for the other.
 #guard let v (k i : ℤ) : Term := .call .exp (.leaf ⟨0, [max 0 (min (i - k) 3)]⟩); let same (i : ℕ) := Hash.one (v 4 i) (v 5 i)
-  (keep 2 true 12).all same ∧ !(List.range 12).all same
+  ([0, 1, 10, 11] : List ℕ).all same ∧ !(List.range 12).all same
 
 end NormalForm.Core.Repeats

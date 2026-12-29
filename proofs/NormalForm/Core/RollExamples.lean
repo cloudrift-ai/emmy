@@ -19,7 +19,7 @@ def out (n : ℕ) (f : ℕ → Expr Name → Expr Name) (at_ : ℕ → ℕ := id
   for i in List.range n do emit (.write 3 [.lit (at_ i)] (f i (← load 0 [.lit (at_ i)])))
 /-- The loop over `n` copies from `start`, with `cells` copies in each trip. -/
 def expLoop (start n : ℕ) (cells : List ℤ := [0]) (stride : ℤ := 1) : Linked :=
-  loop (fun _ => cells) (fun t x => walked ⟨3, [start + x]⟩ [stride] t) (fun t (c : Cell) => walked c [stride] t)
+  loop (fun _ => cells) (fun t x => strided ⟨3, [start + x]⟩ [stride] t) (fun t (c : Cell) => strided c [stride] t)
     (fun _ x => .call .exp (.leaf (came ⟨0, [start + x]⟩))) (List.range n)
 def sinAt (i : ℤ) : Linked := [(⟨3, [i]⟩, .call .sin (.leaf (came ⟨0, [i]⟩)))]
 def but (k : ℕ) (i : ℕ) (x : Expr Name) : Expr Name := .call (if i = k then .sin else .exp) x
@@ -47,7 +47,7 @@ def mean (rolled : Bool) : Kernel := kernel [(0, [8])] [(3, [1])] do
 
 /-- The state after `t` steps, at `x`. -/
 def S (t : ℕ) (x : List ℤ) : Cell := ⟨2, t :: x⟩
-def X (i : ℤ) (stride : ℤ := 1) : Expr (Arg (List ℤ)) := .leaf (.walk (came ⟨0, [i]⟩) [stride])
+def X (i : ℤ) (stride : ℤ := 1) : Expr (Arg (List ℤ)) := .leaf (.along (came ⟨0, [i]⟩) [stride])
 def s (x : List ℤ := []) : Expr (Arg (List ℤ)) := .leaf (.state x)
 def P : Term := .leaf (came ⟨1, [0]⟩)
 /-- A rolled body with one cell of state, whose step can depend on the trip, or is the same at each. -/
