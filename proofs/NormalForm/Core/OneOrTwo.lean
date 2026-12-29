@@ -123,7 +123,7 @@ def sizes : List Pair := [
 
 Each of these reads up to three sizes and gives one number: the place of a load, or 1 where a test holds and 0 where it fails. So the answer is
 computed from the indices that are printed. **No list of sizes decides:** 12 of these pairs are two kernels that agree in every run of
-`Core/SizeRuns`. A size that is kept free tells them (`every_size` in `Core/FreeKernel`), so each has to get two keys. -/
+`Core/SizeRuns`. A size that is kept free tells them (`free_kernel` in `Core/FreeKernel`), so each has to get two keys. -/
 
 /-- `N` first, and a third size is 7. All sizes up to 130, `M` equal, five times as large or running down, and a few far away. -/
 def manySizes : List (ℕ × ℕ) :=
