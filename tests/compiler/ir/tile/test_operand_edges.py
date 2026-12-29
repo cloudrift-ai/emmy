@@ -22,6 +22,7 @@ from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.pure import Fold
 from emmy.compiler.ir.stmt import Accum, Assign, Load, Loop, parse_body
 from emmy.compiler.ir.tile.ops import cone_stat_dtypes, edge_dtypes
+from tests.compiler.helpers import same_computation
 from tests.compiler.terms import contraction, projection, reduction, slab
 
 M_AXIS, N_AXIS, K_AXIS = Axis("m", Dim(256)), Axis("n", Dim(256)), Axis("k", Dim(256))
@@ -296,7 +297,7 @@ def test_a_store_over_a_coordinate_opened_ahead_of_its_term_is_placed() -> None:
 
     stored = LoopOp(body=lift_loop_op(kernel).stored_body)
 
-    assert stored.body == kernel.body
+    assert same_computation(stored.body, parse_body(body))
     given, want = {"a": a, "b": b}, {"o": a.sum(1), "q": np.tile(b * b, (4, 1))}
     computed = stored.forward(*(given[name] for name in stored.inputs))
     for write, got in zip(stored.writes, computed, strict=True):
