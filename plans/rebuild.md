@@ -582,6 +582,62 @@ their digits ahead of the key, counted with and without; and the code part of th
 for named composites, the left-over constants, the strict list of the operations test, which the merge of `main`
 and of the opset turned red in three tests).
 
+**The suite on the walk's removal, the new key and the opset's first two steps** (`28c70c19f`): of 17,453 tests
+both runs finished, 1,199 red before and 1,215 now. The 27 newly red are stored bodies that name `square` or
+`relu`, which the opset's rule no longer lets through to the code generator (24 corpus tests, 3 that hold a stored
+text): stale stored data until the restamp, as the opset's sub-agent said. 11 pass that did not. Nothing is newly
+red by the walk's removal or the key. Pushed at `47b8e9d7d`.
+
+**The lookup by key, on a fresh lowering of the RTX 5090 golden's programs** (423 programs, 479 kernels; the key
+before the one run and digits):
+
+| | By the walk, before | By the key |
+| --- | ---: | ---: |
+| Its own row | 9 | 7 |
+| A stored kernel taken | 124 | 157 |
+| The same kernel, its buffers in other roles | 30 | 60 |
+| The live kernel has no key | | 81 |
+| No stored kernel of its shape, or of its key | 322 | 174 |
+
+The import with keys took 81 s (90 s with the walk's shape). The 479 lookups took 52 s together where the walk's
+took 2.6 s, the worst 15 s: the price of a live kernel's key. Of the fresh kernels, 87 have no key: 45 store a cell
+twice, 40 store at a coordinate of loops that are no digits, 2 load a cell they store. The stored kernels have 10
+such in 1,642, so this is the fresh lowering of this branch writing its stores another way; to be counted again
+with digits read ahead of the key.
+
+**The one run, digits, and the opset's step 3** (`13531175e`, a sub-agent on a brief, checked here).
+
+- The decided key is the only way; the stretches and the second direction are deleted (`free.rs` 226 lines in,
+  514 out; 484 in and 777 out in all).
+- **Four wrong joins found and mended**, by comparing the key with the run over every cell on random small
+  kernels (short loops made free for the search): 248 in 60,000 before, none in 400,000 after. A sum did not say
+  which number its loop took (the prototype's setting had this); an update that names another loop inside a loop
+  that does not seed was dropped; a fold that takes in itself was read as nothing; a short loop that stores at a
+  loaded place shared its number with the loop around it. Each has a crate test. The search held no named sizes
+  and no stores at loaded places.
+- A key is taken of the body read in its digits, in one place (`Kernel::read`); where that reading refuses, of
+  the body as it stands. Form cases: 397 of 445 spellings have the key of their form with it, 281 without. No
+  line of the proofs' replays moves.
+- Lost against the wider key, all where either answer is allowed: six pairs of the stretches (five turned loops
+  and a loop with a test, turned).
+- The opset in the key: the arms and rows for `square`, `silu`, `fmod` and the second names are gone; `abs` is a
+  maximum of a value and its negation, a quotient by a number is a symbol of the ratio, a remainder is what the
+  quotient leaves. 128 of 131 groups of one result have one key; all 21 pairs of two values keep two. The strict
+  list has a reason for each line but three: the bitwise operations are not marked as having no order.
+- Stored kernels with the final key: 1,632 of 1,642, the same groups, 66 s in all, median 1.8 ms, 95th
+  percentile 66 ms, worst 9.8 s.
+- Open, by the sub-agent: reading in digits makes one large kernel ten times dearer (676: 0.37 s to 3.7 s; its
+  digit loops are short, so each nested one runs whole); a store on each side of a test of a trip in a long loop
+  should now be refused where the stretches told the two apart (read off the code, not run).
+
+**Five gaps closed** (a sub-agent in a worktree, merged at the same tip): a state's loop nest and its reader's run
+as one loop where they have equal trips, both walk a state's steps or neither does, and every load stays behind
+its store; the lift names each operation of a summed expression; a stride that comes to a number is written where
+it is read; the lift reads through a copy with no type; the value of a step is written out where it is read
+(`steps_written_out`). By its count 76 tests of the last suite run turn green. Still red there, by its reading: a
+recurrence is named by a hash of its text with the load types in it, and one path types the loads where another
+does not, so pins miss their state (258 stored form files hold such names; not touched); traced chains not rolled.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
