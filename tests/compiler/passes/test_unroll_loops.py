@@ -40,15 +40,22 @@ def test_a_guard_the_trip_decides_is_dropped() -> None:
     assert sorted(stores) == [("B", "0"), ("B", "1"), ("C", "0"), ("C", "1"), ("C", "2"), ("C", "3")]
 
 
-@pytest.mark.parametrize(("loop", "kept"), [("for k in 0..4 unroll=true:", 3), ("for k in 0..8 step 2 unroll=true:", 2)])
-def test_a_copy_reads_its_trip_as_an_integer_in_a_value_field(loop: str, kept: int) -> None:
+@pytest.mark.parametrize(
+    ("loop", "trips"), [("for k in 0..4 unroll=true:", (0, 1, 2, 3)), ("for k in 0..8 step 2 unroll=true:", (0, 2, 4, 6))]
+)
+def test_a_copy_reads_its_trip_as_an_integer_in_a_value_field(loop: str, trips: tuple[int, ...]) -> None:
     """A select's predicate over coordinates is a value field: ``i - k / 3 < 7`` reads ``k / 3`` as the integer
-    quotient in every copy: where the quotient is zero the other value is taken at the last of the eight rows, a select
-    whose quotient is not folds away under the row's range, and no predicate holds a float."""
+    quotient in every copy, so each copy takes the other value at the rows its trip says, and none where the row's
+    range decides the test: such a copy asks nothing."""
     select = "    v = select:\n        a when i - k / 3 < 7\n        z when true\n"
     op = _unrolled(f"let f32 z = 0.0\n{loop}\n    f32 a = load A[i, k]\n{select}    f32 O[i, k] = v")
-    predicates = [str(branch.select) for stmt in op.body.iter() if isinstance(stmt, Select) for branch in stmt.branches]
-    assert predicates == ["7 == i", "true"] * kept, predicates
+    selects = [stmt for stmt in op.body.iter() if isinstance(stmt, Select)]
+    assert len(selects) == len(trips)
+    for k, select in zip(trips, selects, strict=True):
+        taken = [str(next(branch.value for branch in select.branches if branch.select.eval({"i": i}))) for i in range(8)]
+        others = [i for i in range(8) if not i - k // 3 < 7]
+        assert [i for i, name in enumerate(taken) if name == "z"] == others, select
+        assert others or [str(branch.select) for branch in select.branches] == ["true"], select
 
 
 def test_the_copies_of_two_loops_keep_their_names_apart() -> None:
