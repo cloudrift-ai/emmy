@@ -38,6 +38,7 @@ import NormalForm.Core.OpsJson
 import NormalForm.Core.OpsLaws
 import NormalForm.Core.OpsPass
 import NormalForm.Core.OpsPassExamples
+import NormalForm.Core.OtherTrip
 import NormalForm.Core.Outcomes
 import NormalForm.Core.Partition
 import NormalForm.Core.Reader

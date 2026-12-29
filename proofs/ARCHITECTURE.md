@@ -47,10 +47,11 @@ see "The decision procedure".
 | **A kernel as nests:** `Core/Reader`, `Core/Nested`, `Core/NestedFinds`, `Core/NestedExamples`, `Core/Clamp` | | |
 | Which nests of loops say what a kernel stores, and when are they found? | `nested_says`, `nested_finds` | The cells are nests, and the loads tell the loops of each reduction apart |
 | Why does a thing have one form? | The reader sees the meaning alone: `Reader.one_form`. More guesses change no form: `first_grows` | Nothing |
-| **The key:** `Core/FreeTrips`, `Core/RunningSum`, `Core/FreeKernel`, `Core/FreeKey`, `Core/FreeTripsExamples`, `Core/KeyDecides`, `Core/Hash`, `Core/HashExamples`, `Core/HashLabels`, `Core/Leaves` | | |
+| **The key:** `Core/FreeTrips`, `Core/RunningSum`, `Core/OtherTrip`, `Core/FreeKernel`, `Core/FreeKey`, `Core/FreeTripsExamples`, `Core/KeyDecides`, `Core/Hash`, `Core/HashExamples`, `Core/HashLabels`, `Core/Leaves` | | |
 | Is one key with every trip free one kernel? | Yes, up to names and at every size: `free_kernel` | No two buffers of a kernel have one label, and the named sizes are free |
 | May a loop be run once, with its trip kept free? | Yes, to any depth: `free_key`, `free_tells`, `free_decides` | A loop has another number than a loop around it that its body depends on, and its fold says which |
 | May a key write a sum over a loop as a difference of two running sums? | Yes: `loop_sum`, `sum_running`. Then a loop that is cut, moved or turned is one statement: `runningSum_unique` | The loop has no fewer than no trips |
+| May a rule write the body of a loop again, with `a + d` or `d - a` for the trip `a`? | Yes: `put_value`, and for a whole loop `moved_inside`, `turned_inside` | No loop inside has the name of a trip that the new formula reads |
 | Which buffer is which then, and which buffers are dead? | Those with one label: `free_match`, `search_ends`. A new label tells: `dead_told` | Labels that differ for all live buffers. For `dead_told`, for all buffers |
 | Do the names of the buffers move a key? | No: `names_free`, `fingerprint_renamed` | Seeds by the labels |
 | May first labels come from what is declared, and only tied buffers be marked? May one pass give several runs? | Yes: `short_search`, `round_follows`, `side_by_side` | What is declared moves with its buffer, dead buffers are out, and all runs of a pass take the trips, cells and branches of one |
@@ -389,6 +390,10 @@ from `n` to `n + 1`. It holds below 0 too, so a loop may be counted from any tri
   (`maximum_told`), so two parts are joined where they meet.
 - **Two loops that change over are no rule inside the key.** It is right where neither range reads the other trip
   (`swapped`). Left out, it loses a match.
+- **A loop is moved or turned by writing its body again,** with `a + d` or `d - a` in the place of the trip `a`
+  (`Core/OtherTrip`). That asks one thing: no loop inside has the name of a trip that the new formula reads. Put `a + 1`
+  for `b` in the sum over two trips `a` of `X[b]`, and the load follows the loop inside, where it should stand still
+  (`Core/FreeTripsExamples`). So give the loop inside a name that is not taken, or leave the body as it is.
 - **Which trip is number 0, and which way a loop runs,** is free. A key has to choose it by what the body reads and not
   by a name. A bad choice loses a match.
 

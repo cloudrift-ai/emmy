@@ -2,6 +2,7 @@ import Mathlib.Algebra.MvPolynomial.CommRing
 import Mathlib.Algebra.MvPolynomial.Variables
 import Mathlib.Data.Finsupp.Encodable
 import NormalForm.Core.FreeKernel
+import NormalForm.Core.OtherTrip
 
 /-!
 # Pairs of kernels that a rule for free trips can join
@@ -142,4 +143,25 @@ example (ν g h : ℕ → ℕ) (u : ℕ) (one : g 0 = g 1) (two : h 0 = h 1) (ou
 example (ν g : ℕ → ℕ) (h : g 2 = g 3) : kernelKey polynomials g ν (hidden 2) = kernelKey polynomials g ν (hidden 3) := by
   simp [hidden, kernelKey, Body.named, h]
 
+
+/-! ### A body read at another trip -/
+
+/-- A polynomial in the place of a name. -/
+noncomputable def put : Puts polynomials where
+  put a q := aeval (update X a q)
+  at_put a q p e := by
+    rw [at_eq, at_eq, map_aeval, at_eq]
+    refine eval₂Hom_congr' (by ext; simp) (fun b _ _ => ?_) rfl
+    by_cases h : b = a
+    · subst h; simp
+    · simp [h]
+/-- **The condition can not be left out.** `X[b]` at the trip `a + 1` of the loop `b`, under a loop inside that is called `a`: the load follows the
+loop inside, and it should stand still. Two trips, with the number of the cell for each load. -/
+example : let x : B := sum 2 0 (.load 0 [X 1]); let e : Trips := fun _ => 0
+    let load (c : Cell) : ℚ := (c.place.getD 0 0 : ℚ)
+    on load ((x.put put 1 (X 0 + 1)).value polynomials e) = 3 ∧ on load (x.value polynomials (update e 1 (eval e (X 0 + 1)))) = 2 := by
+  constructor
+  · have two : constantCoeff (2 : MvPolynomial ℕ ℤ) = 2 := map_ofNat _ 2
+    simp [sum, Body.put, Body.value, Fold.value, total, put, two, Multiset.range_succ]; norm_num
+  · simp [sum, Body.value, Fold.value, total, Multiset.range_succ]; norm_num
 end NormalForm.Core.FreeTrips
