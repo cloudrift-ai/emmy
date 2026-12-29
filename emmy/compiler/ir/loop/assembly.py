@@ -43,6 +43,7 @@ from emmy.compiler.ir.stmt import (
     canonical_subroutine,
     expand_calls,
     loops_in_their_digits,
+    loops_shared,
     steps_written_out,
     stored_subroutine,
     stored_values_in_place,
@@ -587,7 +588,8 @@ def _over_shared_loops(nests: Body, states: Collection[str]) -> Body:
     with what reads the state: a read of the cell its scope has just stored is the value stored there."""
     # Each nest is written out alone: two that wait on each other stand behind their stores only over one loop.
     apart = Body(tuple(stmt for nest in nests for stmt in written_out(Body((nest,)))))
-    shared = written_out(_side_by_side_as_one(_behind_their_stores(apart), states))
+    # The join of the states' nests gives an order the kernel may run in; from there every loop is shared that may be.
+    shared = written_out(loops_shared(written_out(_side_by_side_as_one(_behind_their_stores(apart), states))))
 
     def scope(stmts: Body, stored: dict[tuple, str]) -> Body:
         stored, out = dict(stored), []

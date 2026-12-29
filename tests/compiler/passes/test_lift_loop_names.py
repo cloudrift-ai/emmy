@@ -53,6 +53,7 @@ _PROGRAMS = {
         ((6, 32), (6, 32)),
     ),
     "softmax": ("lambda x, y: torch.softmax(x, -1)", ((6, 32), (6, 32))),
+    "a-running-sum-and-a-map": ("lambda x, y: (x.cumsum(-1), torch.exp(y))", ((8, 32), (8, 32))),
     "two-products-of-one-operand": ("lambda x, wg, wu: (x @ wg) * (x @ wu)", ((5, 16), (16, 8), (16, 8))),
     "matmul-scores-under-another-rows-maximum": (
         "lambda x, y: torch.exp((x @ y.T)[None, :, :] - (x @ y.T).amax(-1)[:, None, None]).sum(-1)",
@@ -120,7 +121,7 @@ def test_a_lifted_kernel_stores_every_cell_of_every_output(name: str) -> None:
         np.testing.assert_allclose(array, want[output].numpy(), rtol=1e-4, atol=1e-4)
 
 
-@pytest.mark.parametrize("name", ["two-maps", "two-maps-the-narrow-one-first", "two-products", "three-maps"])
+@pytest.mark.parametrize("name", ["two-maps", "two-maps-the-narrow-one-first", "two-products", "three-maps", "a-running-sum-and-a-map"])
 def test_the_grid_of_a_kernel_is_the_loops_its_nests_share(name: str) -> None:
     """Fusion stands the nests of two outputs side by side. The lifted kernel runs them as one over their shared rows, so
     the rows are its grid; two nests with nothing around both leave a kernel no grid, and no schedule to offer."""

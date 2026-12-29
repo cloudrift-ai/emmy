@@ -40,6 +40,7 @@ from emmy.compiler.pipeline.passes.tile._fromloop import (
     own_ports,
     own_shared_shapes,
     ported,
+    running_sums,
     shared_state_bytes,
 )
 from emmy.compiler.pipeline.passes.tile._twist import rewrite_twisted
@@ -147,10 +148,12 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, launched: bool =
     # The kernel is read with its subroutines written out, each computed where it is read. Fusion stands the nests of a
     # region side by side: every loop they may share they share here, so the grid is the loops around all of them, and
     # two folds over one range are one fold with two states.
-    # A kernel with a recurrence joins its nests once its states are buffers, whose loads say what waits (``seeded``).
+    # A running sum is a fold by then. A kernel with a recurrence joins its nests once its states are buffers, whose
+    # loads say what waits (``seeded``).
     loop = loop.written_out()
-    if not recurrences(loop.body):
-        loop = replace(loop, body=loops_shared(loop.body))
+    summed, _ = running_sums(loop.body)
+    if not recurrences(summed):
+        loop = replace(loop, body=loops_shared(summed))
     if (body := canonical_free_axes(loop.body, shapes)) is not None:
         loop = replace(loop, body=body)
     tile = lift_loop_op(loop, launched=launched)
