@@ -248,7 +248,7 @@ theorem call_right {n : ℕ} {near : Node → Node → Bool} {b c : Body n} {m�
     {g : Buffer → Buffer} (of : m.Of g) (x : Trip n) :
     (∀ A : Model V, (Hash.seeded A g).hash (term (b.at x)) = A.hash (term (c.at x))) ∧
       spell (Hash.map (fun l => ⟨g l.buffer, l.place⟩) (term (b.at x))) = spell (term (c.at x)) := by
-  have al := (walk_sound _ _ _ _ found).2.2 g of
+  have al := (walk_sound _ _ _ _ found).2.2.2 g of
   have all {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) : (Hash.seeded A g).hash (term (b.at x)) = A.hash (term (c.at x)) := by
     simpa [body_values] using alike_gives A never Text.trips (fun _ _ _ => rfl) (fun _ => rfl) al ⟨n, x⟩
   refine ⟨all, Terms.spell_congr ((symbols_exact _ _).1 (.trans ?_ (all symbols)))⟩

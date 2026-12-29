@@ -32,7 +32,7 @@ that a program answers whether a set of trips is empty: see "The decision proced
 | **A kernel as nests:** `Core/Reader`, `Core/Nested`, `Core/NestedFinds`, `Core/NestedExamples`, `Core/Clamp` | | |
 | Which nests of loops say what a kernel stores, and when are they found? | `nested_says`, `nested_finds` | The cells are nests, and the loads tell the loops of each reduction apart |
 | Why does a thing have one form? | The reader sees the meaning alone: `Reader.one_form`. More guesses change no form: `first_grows` | Nothing |
-| **The fingerprint:** `Core/Hash`, `Core/HashExamples`, `Core/HashLimits`, `Core/HashLabels`, `Core/Leaves` | | |
+| **The fingerprint:** `Core/Hash`, `Core/KeyDecides`, `Core/HashExamples`, `Core/HashLimits`, `Core/HashLabels`, `Core/Leaves` | | |
 | Are two kernels the same, with no form taken? | The same gives one fingerprint: `same_fingerprint`. With symbols for values also the other way: `fingerprint_exact` | For the other way, well-formed kernels. With numbers it holds up to a chance |
 | May it be taken with smaller numbers? | No replacement of numbers serves every kernel: `no_shrink`. With a fixed number of operands a bound exists: `enough_trips`, `enough_sizes`. In general none can be computed: `no_bound` | For `enough_sizes`, the numbers of both are lines from some size on |
 | Do the names of the buffers move it? | No: `names_free`, `fingerprint_renamed` | Seeds by the labels |
@@ -67,11 +67,10 @@ that a program answers whether a set of trips is empty: see "The decision proced
 | A matrix product with less precision? | `operands_cost`, `chunks_cost`. On average over the signs of the weights: `average_cost` | For the average, each sign is as likely as the other, and the sum is exact |
 | An error in the scores of a softmax? | An error of `t` moves each weight by at most `exp(2 * t) - 1` of itself: `weight_moved` | The softmax itself is exact |
 | When is a choice by a computed number the exact one? | Where the margin is more than the error: `decides`, `floors` | As for a computed value |
-| **Two loops that are one reduction:** `Core/Twist`, `Core/TwistRecipes`, `Core/TwistMatch`, `Core/TwistMatchExamples` | | |
+| **Two loops that are one reduction:** `Core/Twist`, `Core/TwistRecipes`, `Core/TwistMatch`, `Core/TwistMatchExamples`, `Core/Shift`, `Core/ShiftRecipes`, `Core/ShiftLimits` | | |
 | May two loops, where the second reads the result of the first, be one pass? | Yes, by a recipe: `one_pass`. A softmax and attention: `softmax_right`, `attention_right`. A variance: `variance_right` | Exact numbers. For a softmax, `exp` of a sum is a product, and a part starts from the kernel's own start. For a variance, the divisor is the number of items |
 | Where does such a recipe match? | Where the pass gives the summand and the pattern one result: `find_right`. It finds every match: `find_all`, `find_text` | The score does not read the maximum, and a constant factor is taken out of the sum first |
-| **A one-pass reduction, derived:** `Core/Shift`, `Core/ShiftRecipes`, `Core/ShiftLimits`. For a person: [`SECRETLY_ASSOCIATIVE.md`](SECRETLY_ASSOCIATIVE.md) | | |
-| The second of two loops reads the result of the first. Can they be one pass, with no recipe written by hand? | Yes, where the summand has a shift law: `Law.recipe`, `Law.one_pass`. It gives back the softmax recipe, and the values of the variance recipe: `softmax_derived`, `variance_derived` | Exact numbers. The law of `exp` is a hypothesis, and joins no two kernels. For the variance no part is empty |
+| Can a recipe be derived? | Yes, where the summand has a shift law: `Law.recipe`, `Law.one_pass`. The softmax recipe is made so, and the derived variance has the values of the written one: `variance_derived` | Exact numbers. For the variance no part is empty |
 | Which summands have such a law? | Exactly the finite sums of products of an item's factor and one of the first result: `law_iff_products`. A distance has none: `no_law`. Every state of a mean absolute deviation tells all the items: `no_state` | For the last, the state is brought from item to item |
 | **Loops, with no trip listed:** `Core/Steps`, `Core/Listed`, `Core/Solve`, `Core/Writing`, `Core/Siblings` | | |
 | May this loop be rewritten so? | `step_keeps`, with `moved`, `swapped`, `in_digits`, `solved_keeps`; an operand that does not read the loop: `out_of_loop` | Old trips and new ones match one to one, and each does the same |
@@ -1237,9 +1236,16 @@ through both kernels decides (`Core/Walk`), and a collision costs one comparison
   and so an answer about two operands may be kept and used again. But a matching of the parameters one for one misses
   `a * exp(b)` over `(X, X)` against `a * exp(a)` over `(X)`. Only a parameter with no operand, as in the pattern of a
   recipe, is a name to match.
+- **Where each parameter has an operand, a key can decide without the walk** (`key_decides`, `Core/KeyDecides`), as no
+  name is left to match. The key has the free coordinates by name, in one order for both sides, and the fingerprint of
+  the value with its operands put in, each buffer and size under its own name. Two values have one key exactly where
+  they have the same coordinates and are one by the laws, if the kept places are a test set for them (`Tells`) and the
+  hash tells their terms there. With every trip run and symbols for hashes nothing is asked (`every_point`), and with
+  numbers it is so up to a chance. Such values stand for each other inside any larger one (`put_in`). What the
+  fingerprint refuses is not told, and stays alone. A stored buffer, a recipe and an observer are not in the term, so
+  the reader has to add or refuse them.
 - **A coordinate that a function does not bind** is a loop around both bodies, in one order that both share. To number
-  the coordinates of each side on its own is wrong: `A[i, k]` and `A[j, k]` are then one text. The matcher of the
-  recipes had this fault, and took the scores of one row and the maximum of another for one softmax. To compare such
+  the coordinates of each side on its own is wrong: `A[i, k]` and `A[j, k]` are then one text. To compare such
   coordinates by name is right too, where a bound one meets only the one that is bound with it *(argued)*.
 - **A fingerprint guides it.** Only operands with one fingerprint are paired. That loses no matching, as long as
   operands that are alike have one. So the fingerprint of an operand may read no name, and has to be taken up to a
@@ -2084,10 +2090,9 @@ A *secretly associative operation* is a reduction that looks sequential and is n
 `exp(s - m)`, and `m` is the maximum that the first loop finds. So the second loop seems to have to wait. But parts of
 the two can be computed together, each with the maximum of its own part, and two parts can be joined: scale each sum
 by `exp` of how far its maximum is below the new one. So one pass over a richer state does the work of two loops, in
-any grouping. `Core/Twist` is an add-on for this. Here a person writes the recipe. Whether a compiler can derive it is
-the question of [`SECRETLY_ASSOCIATIVE.md`](SECRETLY_ASSOCIATIVE.md). What is derived there is a recipe in the same
-sense, and it gives back the softmax recipe below, and the values of the variance recipe. Its `attention` is kept
-beside `attention_right` because it asks for no start: the maximum is that of the items alone.
+any grouping. `Core/Twist` is an add-on for this. A person may write the recipe, or it may be derived from a law of the
+summand. What a law is, what it gives, and where that stops is told in
+[`SECRETLY_ASSOCIATIVE.md`](SECRETLY_ASSOCIATIVE.md), and only there. What is derived is a recipe in the same sense.
 
 **The recipe** is the twist recipe of the [glossary](../GLOSSARY.md). It has four parts and one equation.
 
@@ -2096,7 +2101,7 @@ beside `attention_right` because it asks for no start: the maximum is that of th
 | `lift` | One item in the plain state | `(s, exp(s) * v)` |
 | `plain` | The plain combine: a maximum or a sum in each place | `(max, +)` |
 | `twist` | From a plain state to the one that the kernel keeps | `(m, O)` to `(m, exp(-m) * O)` |
-| `combine` | The combine that the kernel runs, as a person wrote it | scale both sums to the new maximum, and add |
+| `combine` | The combine that the kernel runs | scale both sums to the new maximum, and add |
 | `agrees` | The equation: `combine` does on twisted states what `plain` does on plain ones | `exp(a + b) = exp(a) * exp(b)` |
 
 From the equation follows the one theorem: a fold with `combine`, grouped in any way, is the twist of the plain fold
@@ -2113,15 +2118,17 @@ exists. It does not say which one. It is a method for a person who looks for a n
 **The two instances.** Both are for every list of items, in any order and grouping, with any number of empty parts.
 
 - *A softmax and attention* (`softmax_right`, `attention_right`). They are one recipe, whose value is a vector: the value
-  1 gives the sum of the weights, and `(1, v)` gives attention. Attention is stated as the kernel is written, with
-  the quotient inside of the sum, and one pass gives it with one quotient behind the loop. The two laws of `exp` that it
-  uses are a hypothesis (`Exponential`), and Mathlib's `exp` has them. No table and no pass has these laws, so they join
-  no two kernels: for the question which kernel it is, `exp` stays opaque.
+  1 gives the sum of the weights, and `(1, v)` gives attention. It is derived from the law of `exp`, and its combine is
+  the one that the compiler runs (`softmax_combine`). Attention is stated as the kernel is written, with the quotient
+  inside of the sum, and one pass gives it with one quotient behind the loop. The two laws of `exp` that it uses are a
+  hypothesis (`Exponential`), and Mathlib's `exp` has them. No table and no pass has these laws, so they join no two
+  kernels: for the question which kernel it is, `exp` stays opaque.
 - *A variance* (`variance_right`), after Welford. The state is the sum, the count, the mean, and the sum of the squared
   distances from the mean. The divisor in the kernel has to be the number of items folded.
 
 *The start.* The kernel's maximum starts from a very low number and not from minus infinity. Here the start is an item
-like any other, with the value 0. So nothing is asked of the scores, and no infinity is needed.
+like any other, with the value 0. So nothing is asked of the scores, and no infinity is needed. `attention` is the same
+with no start: the maximum is then that of the items alone.
 
 **The matcher.** A pattern is a summand with holes. The score, the maximum and the sum of the weights are known before
 matching, and so is the number of items. A summand matches where its pass is the pass of the filled pattern. So order,
@@ -2137,11 +2144,9 @@ needed. The value beside a weight is found by taking the weight out of the produ
   `exp(s - m) * (s - m)`: one pass does not have them yet.
 - *A constant factor is taken out of the sum first* (`outside`). `exp(s - m) * v / d` matches only then. Both recipes use
   this one statement. The compiler tries the step ahead of a match and keeps it only where a recipe then matches: any
-  other sum keeps its factor. It is no law of the table, since it moves roundings. `factor_cost` bounds it for one
-  factor. That the bound can be used once for each of several is argued.
+  other sum keeps its factor. It is no law of the table, since it moves roundings.
 
-Numbers are exact in all of this. What one pass costs on floats is in `rewritings.json`: a bound for the softmax, and
-for the variance only what was measured.
+Numbers are exact in all of this. What a step of it costs on floats is told in "How far a rewriting moves a result".
 
 ## Which cells and buffers a key reads
 
@@ -2313,7 +2318,7 @@ the grammar of the compiler.
 | [`one_or_two.loop`](one_or_two.loop) | 52 pairs: those of "The method, for a program", "With types" and "Ruled out" | `# same`: one key. `# apart`: two keys. `# apart or one key`: two kernels that no run of the list of sizes tells apart, so either answer is right until there is a walk |
 | [`rewritings.json`](rewritings.json) | What each rewriting costs as floats | See "The columns of the table of rewritings" |
 | [`walk.json`](walk.json) | 60 pairs of kernels for a walk, with all right matchings of the buffers | Walk each pair both ways round. `the_same` (7): yes. `one_by_a_law` (16): either, since a walk may not know the law. `two_kernels` (37): never yes. A yes has to give one of the matchings in the file |
-| [`walk_terms.json`](walk_terms.json) | 34 pairs of functions with their operands, some under a sum or a maximum over a loop | Compare each pair both ways round, with the free coordinates `i` and `j` and every buffer matched to themselves. `one_value` (11): yes. `one_by_a_law` (5): either. `two_values` (18): never yes |
+| [`walk_terms.json`](walk_terms.json) | 42 pairs of functions with their operands, some under a sum or a maximum over a loop | Compare each pair both ways round, with the free coordinates `i` and `j` and every buffer matched to themselves. `one_value` (11): yes. `one_key` (7): one key, and either from a walk. `one_by_a_law` (2): either. `two_values` (22): never yes |
 
 **What the files do not say.**
 
@@ -2437,12 +2442,17 @@ sizes that are numbers.
 **In copies and chains.** How a program finds them, and that a step has one text. A step that reads the result of two
 steps before. A chain whose number of steps is a named size: it arrives as a recurrence.
 
-**In two loops that are one reduction.** Any recipe but the two. A softmax with no maximum, a mean over a number that is
-not the count of the items, as with a mask, and a covariance have no written recipe. A kernel that keeps each prefix of the
-reduction: every prefix is a list, so the theorem holds for it, but nothing here says how to store them. The matcher is
-given the two loops, that they take the same trips, and which cell has the first result. It does not see a law of
-`exp`, as in `exp(s) / exp(m)`, or a product taken through a sum, as in `w * a + w * b` or an expanded square. A pattern
-whose hole stands in a product under a sum is refused, since to match one is hard in general.
+**In two loops that are one reduction.**
+
+- *Recipes.* There is none for a softmax with no maximum, for a mean over a number that is not the count of the items,
+  as with a mask, and for a covariance.
+- *Prefixes.* The theorem holds for each prefix of a reduction, and nothing says how a kernel stores them.
+- *What the matcher is given:* the two loops, that they take the same trips, and which cell has the first result.
+- *What it does not see:* a law of `exp`, as in `exp(s) / exp(m)`, and a product taken through a sum, as in
+  `w * a + w * b` or an expanded square.
+- *What it refuses:* a pattern whose hole stands in a product under a sum, since to match one is hard in general.
+- *Derived recipes.* How a program finds the law of a summand, and which law and which numbers on the way give the
+  stable form, is argued in [`SECRETLY_ASSOCIATIVE.md`](SECRETLY_ASSOCIATIVE.md).
 
 **In the error of a rewriting.** How the `FP8` instruction adds is not known, so it has no bound. A value that is not
 a number, how a card rounds, and the error of `exp` itself: that error is a hypothesis. The reading of types has one
@@ -2451,11 +2461,6 @@ an operation: it computes at `f32` and rounds twice. In a softmax, a weight belo
 outside, so the weight of a masked score is. The error of a variance in one pass has no proof: the one rule gives a
 useless factor of the number of terms. Several factors moved out of one sum at once: `factor_cost` is for one, and the
 compiler may move more.
-
-**In a derived reduction.** The law is given: how a program finds it in a written summand is argued. Which law is
-taken, and which number a part is held against on the way, are choices. Every one is right (`any_choice`), and a bad
-one loses every digit as floats. What a summand with no law does to the state is proved for the mean absolute
-deviation alone.
 
 **In an index.**
 
@@ -2554,8 +2559,8 @@ make proofs
 
 It needs [elan](https://github.com/leanprover/elan), which installs the Lean version the project pins. The target
 fetches Mathlib already compiled, several gigabytes the first time, and then builds the project. From nothing that
-takes about four minutes, and about two of them are `Core/StretchesJson`, which computes the keys of its pairs. Never
-build Mathlib from source: where `lake build` starts to compile it, the fetch did not work.
+takes about two minutes on twelve cores. Never build Mathlib from source: where `lake build` starts to compile it, the
+fetch did not work.
 
 A build that passes means every proof is complete. Two checks hold that:
 

@@ -1,41 +1,15 @@
-import NormalForm.Core.Shift
+import NormalForm.Core.TwistRecipes
 
 /-!
-# What the construction gives
+# A variance from its law
 
-A softmax with attention, and a variance, each written down from its law, and held against the recipe that a person wrote. Then what goes
-wrong when a part is held against another number than its own result.
+It is written down from the law of a square, and held against the recipe that a person wrote. Then what goes wrong when a part is held
+against another number than its own result. The softmax recipe needs no such comparison: it is the one that its law gives
+(`Core/TwistRecipes`).
 -/
 namespace NormalForm.Core.Shift
 open Rounding (Grouping)
-open Twist (fold Exponential Recipe scored softmax variance)
-
-/-- **The derived recipe is the softmax recipe, all of it:** what an item enters as, the plain sums, the twist and the combine. So
-`softmax_right` and `attention_right` are theorems about the derived one. The plain sums are the ones against 0. -/
-theorem softmax_derived {ι A K V : Type} [AddCommGroup A] [LinearOrder A] [Field K] [AddCommGroup V] [Module K V] {E : A → K}
-    (law : Exponential E) (low : A) (score : ι → A) (value : ι → V) :
-    let item := scored low score value
-    (exponential law (fun i => (item i).1) fun i => (item i).2).recipe (fun i => (item i).1) max id 0 = softmax law low score value := by
-  simp only [Law.recipe, softmax, exponential, sub_zero, Recipe.mk.injEq, true_and]
-  exact ⟨by funext x; simp [Law.twist], rfl⟩
-
-/-- **Attention with no start.** One pass gives the maximum `m`, the sum `d` of the weights, and the third loop up to one quotient behind
-it. `attention_right` asks that a part starts from the kernel's own low number. This one asks for no start: the maximum is that of the
-items. -/
-theorem attention {ι A K V : Type} [AddCommGroup A] [LinearOrder A] [Field K] [AddCommGroup V] [Module K V] {E : A → K}
-    (law : Exponential E) (score : ι → A) (value : ι → V) (o : Grouping ι) :
-    let L := exponential law score fun i => ((1 : K), value i)
-    let state := fold (L.combine max id) (L.inject score id) o
-    let m := fold max score o; let d := (o.leaves.map fun i => E (score i - m)).sum
-    state.1 = m ∧ state.2.1 = d ∧ d⁻¹ • state.2.2 = (o.leaves.map fun i => (E (score i - m) / d) • value i).sum := by
-  intro L state m d
-  have h : state = (m, L.total m o) := L.one_pass _ _ _ o
-  have left : (L.total m o).1 = d :=
-    (map_list_sum (AddMonoidHom.fst K V) _).trans (by simp [L, exponential, d, Function.comp_def])
-  have right : (L.total m o).2 = (o.leaves.map fun i => E (score i - m) • value i).sum :=
-    (map_list_sum (AddMonoidHom.snd K V) _).trans (by simp [L, exponential, Function.comp_def])
-  rw [h]
-  exact ⟨rfl, left, by simp [right, List.smul_sum, Function.comp_def, smul_smul, div_eq_inv_mul]⟩
+open Twist (fold fold_sum sum_pair Recipe variance)
 
 /-! ### A variance: the values of the written recipe, in another text
 
@@ -48,10 +22,7 @@ def moments (i : ι) : K × K := (w i * x i, w i)
 def mean (p : K × K) : K := p.1 / p.2
 
 theorem moments_total (o : Grouping ι) :
-    fold (· + ·) (moments w x) o = ((o.leaves.map fun i => w i * x i).sum, (o.leaves.map w).sum) := by
-  induction o with
-  | one => simp [fold, moments, Grouping.leaves]
-  | two _ _ hl hr => rw [fold, hl, hr]; simp [Grouping.leaves]
+    fold (· + ·) (moments w x) o = ((o.leaves.map fun i => w i * x i).sum, (o.leaves.map w).sum) := by rw [fold_sum, sum_pair]; rfl
 
 /-- **What the three members come to.** The first is the weight, which the first loop has already. **The second is always nought.** Only
 the third is new, so the state is the sum, the weight and the sum of the squares. The mean is no member: it is a quotient of the first
@@ -61,19 +32,13 @@ theorem variance_state (o : Grouping ι) (h : (fold (· + ·) (moments w x) o).2
     fold ((square w x).combine (· + ·) mean) ((square w x).inject (moments w x) mean) o =
       (p, p.2, 0, (o.leaves.map fun i => w i * (x i - mean p) ^ 2).sum) := by
   intro p
-  have sums (c : K) (l : List ι) : (l.map fun i => (square w x).family i c).sum =
-      ((l.map w).sum, (l.map fun i => w i * x i).sum - c * (l.map w).sum, (l.map fun i => w i * (x i - c) ^ 2).sum) := by
-    induction l with
-    | nil => ext <;> simp
-    | cons i l h => simp only [List.map_cons, List.sum_cons, h]; ext <;> simp [square]; ring
+  have plain (c : K) (l : List ι) : (l.map fun i => w i * (x i - c)).sum = (l.map fun i => w i * x i).sum - c * (l.map w).sum := by
+    induction l with | nil => simp | cons _ _ h => simp only [List.map_cons, List.sum_cons, h]; ring
+  have sum : (o.leaves.map fun i => w i * x i).sum = p.1 := (congrArg Prod.fst (moments_total w x o)).symm
+  have weight : (o.leaves.map w).sum = p.2 := (congrArg Prod.snd (moments_total w x o)).symm
   rw [Law.one_pass]
-  refine Prod.ext rfl ((sums _ _).trans ?_)
-  have h1 : (o.leaves.map fun i => w i * x i).sum = p.1 := (congrArg Prod.fst (moments_total w x o)).symm
-  have h2 : (o.leaves.map w).sum = p.2 := (congrArg Prod.snd (moments_total w x o)).symm
-  rw [h1, h2]
-  refine Prod.ext rfl (Prod.ext ?_ rfl)
-  change p.1 - p.1 / p.2 * p.2 = 0
-  rw [div_mul_cancel₀ _ h, sub_self]
+  refine Prod.ext rfl ((sum_pair _ _).trans (Prod.ext weight ((sum_pair _ _).trans (Prod.ext ((plain _ _).trans ?_) rfl))))
+  rw [sum, weight]; exact sub_eq_zero.2 (div_mul_cancel₀ _ h).symm
 
 /-- **The derived combine has the values of Welford's,** on the states that parts hold, where no part has weight 0. The derived one adds
 `n * (mean - new mean)²` of both sides. Welford's has one correction, and it updates the mean in place of dividing again. -/

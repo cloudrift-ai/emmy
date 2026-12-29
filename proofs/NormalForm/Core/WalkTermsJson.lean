@@ -88,12 +88,21 @@ def same : List Pair := [
   ⟨"Two results", fn [X, Y] ["a", "b"] [a, exp b], fn [Y, X] ["a", "b"] [b, exp a]⟩,
   ⟨"The scores of one row", sum "k" [cell "X" ["i", "k"], most "k" [cell "X" ["i", "k"]] ["a"] a] ["a", "b"] (exp (a - b)),
     sum "m" [most "k" [cell "X" ["i", "k"]] ["a"] a, cell "X" ["i", "m"]] ["a", "b"] (exp (b - a))⟩]
-/-- One value by a law. "Not told" is no fault. -/
-def law : List Pair := [
+/-- One value by the laws, at each trip of the loops as they stand. So a key that knows the laws has to be one, whatever trips it takes. For
+a walk "not told" is no fault. -/
+def oneKey : List Pair := [
   ⟨"A sum of three in another order", fn [X, Y, Z] ["a", "b", "c"] [(a + b) + c], fn [X, Y, Z] ["a", "b", "c"] [(c + b) + a]⟩,
   ⟨"A product of three in another order", fn [X, Y, Z] ["a", "b", "c"] [(a * b) * c], fn [X, Y, Z] ["a", "b", "c"] [(c * b) * a]⟩,
   ⟨"A sum in an operand", fn [fn [X, Y] ["a", "b"] [a + b], Z] ["a", "b"] [a + b], fn [X, fn [Y, Z] ["a", "b"] [a + b]] ["a", "b"] [a + b]⟩,
   ⟨"A multiple: 1 + 2 is 3", fn [X] ["a"] [a + .lit 2 * a], fn [X] ["a"] [.lit 3 * a]⟩,
+  ⟨"A quotient by a number whose reciprocal is exact", fn [X] ["a"] [.div a (.lit 4)], fn [X] ["a"] [.lit (1 / 4) * a]⟩,
+  ⟨"An operand that a maximum has twice", fn [X, Y] ["a", "b"] [.max a (.max b a)], fn [X, Y] ["a", "b"] [.max b a]⟩,
+  ⟨"The scores in another order, under a sum", sum "k" [cell "X" ["i", "k"], cell "Y" ["i", "k"], Z] ["a", "b", "c"] (exp ((a + b) - c)),
+    sum "k" [cell "X" ["i", "k"], cell "Y" ["i", "k"], Z] ["a", "b", "c"] (exp ((b - c) + a))⟩]
+/-- One value by a law on loops. For a walk and for a key "not told" is no fault. -/
+def law : List Pair := [
+  ⟨"A literal multiple in each term of a sum, or behind it", sum "k" [cell "X" ["i", "k"]] ["a"] (.lit 2 * a),
+    fn [sum "k" [cell "X" ["i", "k"]] ["a"] a] ["a"] [.lit 2 * a]⟩,
   ⟨"Two loops that change places", sum "k" [sum "m" [cell "X" ["k", "m"]] ["a"] (exp a)] ["a"] a,
     sum "k" [sum "m" [cell "X" ["m", "k"]] ["a"] (exp a)] ["a"] a⟩]
 /-- Two values. A yes puts one in the place of the other. -/
@@ -123,10 +132,17 @@ def two : List Pair := [
   ⟨"Scores that are sums, of two rows", most "k" [sum "m" [cell "X" ["i", "m"], cell "Y" ["m", "k"]] ["a", "b"] (a * b)] ["a"] a,
     most "k" [sum "m" [cell "X" ["j", "m"], cell "Y" ["m", "k"]] ["a", "b"] (a * b)] ["a"] a⟩,
   ⟨"The two factors of one product", sum "k" [cell "X" ["i", "k"], cell "Y" ["j", "k"]] ["a", "b"] (exp a + b),
-    sum "k" [cell "X" ["j", "k"], cell "Y" ["i", "k"]] ["a", "b"] (exp a + b)⟩]
+    sum "k" [cell "X" ["j", "k"], cell "Y" ["i", "k"]] ["a", "b"] (exp a + b)⟩,
+  -- no law of the opset, so a key keeps these apart too
+  ⟨"A product with a sum, multiplied out", fn [X, Y, Z] ["a", "b", "c"] [a * (b + c)], fn [X, Y, Z] ["a", "b", "c"] [a * b + a * c]⟩,
+  ⟨"A loaded factor in each term of a sum, or behind it", sum "k" [cell "X" ["i", "k"], Y] ["a", "b"] (a * b),
+    fn [sum "k" [cell "X" ["i", "k"]] ["a"] a, Y] ["a", "b"] [a * b]⟩,
+  ⟨"A quotient by a number whose reciprocal is rounded", fn [X] ["a"] [.div a (.lit 3)], fn [X] ["a"] [.lit (1 / 3) * a]⟩,
+  ⟨"A minus in each operand of a maximum, or behind it", most "k" [cell "X" ["i", "k"]] ["a"] (.lit (-1) * a),
+    fn [most "k" [cell "X" ["i", "k"]] ["a"] a] ["a"] [.lit (-1) * a]⟩]
 
 -- **What Lean says of each pair is what its group says.**
-#guard (same ++ law).all (fun q => one q.left q.right) ∧ two.all fun q => !one q.left q.right
+#guard (same ++ oneKey ++ law).all (fun q => one q.left q.right) ∧ two.all fun q => !one q.left q.right
 
 /-! ### The file -/
 
@@ -148,12 +164,14 @@ def Term.text : Term → String
         ("body", str ("\n".intercalate lines ++ "\n")), ("results", list names)])
 /-- How the file has to be used. -/
 def replay : String := "Compare the two terms of each pair, both ways round. A yes on `two_values` is a fault. `one_value` has to get \
-a yes. On `one_by_a_law` a no is no fault. The parameters of a body stand for the results of its operands, in order. A term with an axis \
+a yes. `one_key` has to get one key from a key that knows the laws, and a no of a walk is no fault there. On \
+`one_by_a_law` a no is no fault. The parameters of a body stand for the results of its operands, in order. A term with an axis \
 is the sum or the maximum of its result over that loop. The coordinates `i` and `j` are free, have 4 trips, and are the same in both terms. \
 Every buffer has the type f32."
 def file : String :=
   let pair (q : Pair) := object [("why", str q.why), ("terms", array [q.left.text, q.right.text])]
-  "{\n" ++ ",\n".intercalate [s!"  \"replay\": {str replay}", lines "one_value" (same.map pair), lines "one_by_a_law" (law.map pair),
+  "{\n" ++ ",\n".intercalate [s!"  \"replay\": {str replay}", lines "one_value" (same.map pair), lines "one_key" (oneKey.map pair),
+    lines "one_by_a_law" (law.map pair),
     lines "two_values" (two.map pair)] ++ "\n}\n"
 
 -- Every expression has a text.
