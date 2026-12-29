@@ -932,6 +932,23 @@ infinities), 1,632 groups, the same two joins, no key moved; 81 s in all at 24 a
 gives, **477 have a key** (392 before the lift's mend and the loop of one trip). The two left load a cell they
 store, a right refusal.
 
+**Three rulings of the proofs session on what the key's worker raised** (passed to the sub-agent in the key's
+files, each a red test first):
+
+- `/` and `//` are two operations, two values and two keys: `/` of two whole numbers is the true quotient, a
+  float; `//` is the whole one. First a run of `v = i / 3` says what comes out. If the float, the key follows the
+  type rule and the form case `quotient_in_a_value_whose_coordinate_cancels` is corrected to spell `//` where it
+  means the whole quotient. If a whole number, nothing changes and the run and the type rules disagree: a fault
+  of its own, to report.
+- The simplifier writing `//` as `/` in a computed value is a fault of the writer, to mend there; the key's
+  guard (the type written on the statement first) stays.
+- A kernel that reuses a loop name and stores at `i - i` stores a cell twice and is refused: the loops of a body
+  get names of their own before the key reads it.
+
+Also from it: `stepped_at` is the next place that looks a loop up by its name. And **no restamp is committed
+tonight**: the one restamp comes after the key is settled, and the owner has the choice of the symbolic key open.
+The trial restamp of the realization corpus on the VM is to say what it refuses, by reason.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
