@@ -57,11 +57,12 @@ struct Text {
 /// A value of a kernel.
 #[derive(Debug)]
 enum Node {
-    /// A load of a cell: its buffer, the type the load states, and its index.
+    /// A load of a cell: its buffer, the type it is loaded at, and its index, each coordinate a value of its own:
+    /// a text where it reads no loaded value.
     Cell {
         buffer: Name,
         dtype: Option<DType>,
-        index: Vec<Text>,
+        index: Vec<Rc<Node>>,
     },
     /// What reads no loaded value: a number, a trip, a size.
     Leaf { dtype: Option<DType>, text: Text },
@@ -81,12 +82,13 @@ enum Node {
     },
 }
 
-/// A store: its buffer, the loops around it from the outside in, its index, what else its statement says, and the
-/// value stored.
+/// A store: its buffer, the loops around it from the outside in, the tests it stands under, its index, what else
+/// its statement says, and the value stored.
 struct Store {
     buffer: Name,
     loops: Vec<Text>,
-    index: Vec<Text>,
+    tests: Vec<Rc<Node>>,
+    index: Vec<Rc<Node>>,
     mark: String,
     value: Rc<Node>,
 }
@@ -113,6 +115,8 @@ struct Reader<'a> {
     /// The loops around the statement read, the outermost first.
     depth: Vec<Name>,
     loops: Vec<Text>,
+    /// The tests around the statement read, the outermost first: of an `else`, the test negated.
+    tests: Vec<Rc<Node>>,
     stores: Vec<Store>,
     loaded: Vec<Name>,
 }
@@ -142,7 +146,7 @@ impl Reader<'_> {
             Some(Name::new(&format!("size__{at}")))
         });
         if let Some(name) = value {
-            return not_told(format!("a loaded value in an index or a range: {name}"));
+            return not_told(format!("a loaded value in the range of a loop: {name}"));
         }
         let simplified = renamed.simplify(&SimplifyCtx::empty()).unwrap_or(renamed);
         Ok(Text {
@@ -151,8 +155,9 @@ impl Reader<'_> {
         })
     }
 
-    fn texts(&self, of: &[Expression], env: &Env) -> Result<Vec<Text>> {
-        of.iter().map(|e| self.text(e, env)).collect()
+    /// The coordinates `of` an index, each a value.
+    fn index(&self, of: &[Expression], env: &Env) -> Result<Vec<Rc<Node>>> {
+        of.iter().map(|e| self.value(e, None, env)).collect()
     }
 
     /// The value `e` is, stated at `dtype`.
@@ -221,7 +226,7 @@ impl Reader<'_> {
                     let cell = Node::Cell {
                         buffer: load.input,
                         dtype: load.dtype.or(self.types.get(&load.input).copied()),
-                        index: self.texts(&load.index, env)?,
+                        index: self.index(&load.index, env)?,
                     };
                     env.insert(*name, Rc::new(cell));
                 }
@@ -286,15 +291,39 @@ impl Reader<'_> {
                     self.stores.push(Store {
                         buffer: write.output,
                         loops: self.loops.clone(),
-                        index: self.texts(&write.index, env)?,
+                        tests: self.tests.clone(),
+                        index: self.index(&write.index, env)?,
                         mark: format!("{:?} {} {}", write.value_dtype, write.atomic, write.swizzle),
                         value: value.clone(),
                     });
                 }
                 Statement::Loop(l) => {
-                    if l.axis.window.is_some() {
-                        return not_told("a loop over a window");
-                    }
+                    // A window is told by the loop it is a window of, by depth, and by whether it parts that loop.
+                    let window = match &l.axis.window {
+                        None => String::new(),
+                        Some(window) => {
+                            let of = match &window.parent {
+                                None => "none".to_string(),
+                                Some(parent) if parent.name == l.axis.name => {
+                                    format!(
+                                        "itself {}",
+                                        self.text(&parent.extent.expression, env)?.text
+                                    )
+                                }
+                                Some(parent) => {
+                                    match self.depth.iter().rposition(|held| *held == parent.name) {
+                                        Some(at) => format!("loop {at}"),
+                                        None => {
+                                            return not_told(
+                                                "a window of a loop that is not around it",
+                                            );
+                                        }
+                                    }
+                                }
+                            };
+                            format!(" window of {of} parts {}", window.partition)
+                        }
+                    };
                     let range = match &l.range {
                         Some((first, last)) => format!(
                             "{}..{}",
@@ -319,7 +348,7 @@ impl Reader<'_> {
                         text.sizes.extend(self.text(of, env)?.sizes);
                     }
                     text.text = format!(
-                        "{} range {range} step {} unroll {} {}",
+                        "{} range {range} step {} unroll {} {}{window}",
                         text.text,
                         step.map_or(String::new(), |step| step.text),
                         l.unroll,
@@ -349,7 +378,23 @@ impl Reader<'_> {
                     }
                 }
                 Statement::Call(_) | Statement::Recur(_) => return not_told("a recurrence"),
-                Statement::Cond(_) => return not_told("a statement under a test"),
+                Statement::Cond(cond) => {
+                    let test = self.value(&cond.cond, None, env)?;
+                    let fails = Node::Apply {
+                        op: "not".into(),
+                        dtype: None,
+                        loose: false,
+                        operands: vec![test.clone()],
+                    };
+                    for (test, held) in [(test, &cond.body), (Rc::new(fails), &cond.else_body)] {
+                        self.tests.push(test);
+                        let updated = self.body(held, &mut env.clone());
+                        self.tests.pop();
+                        if !updated?.is_empty() {
+                            return not_told("a fold under a test");
+                        }
+                    }
+                }
                 other => {
                     let text = crate::text::print::statement_text(stmt).unwrap_or_default();
                     let first = text.lines().next().unwrap_or_default().to_string();
@@ -380,7 +425,10 @@ fn shape(node: &Rc<Node>, shapes: &mut HashMap<usize, u64>) -> u64 {
             .collect::<Vec<String>>()
     };
     match &**node {
-        Node::Cell { dtype, index, .. } => ("cell", dtype, texts(index)).hash(&mut hasher),
+        Node::Cell { dtype, index, .. } => {
+            let inner: Vec<u64> = index.iter().map(|at| shape(at, shapes)).collect();
+            ("cell", dtype, inner).hash(&mut hasher);
+        }
         Node::Leaf { dtype, text } => ("leaf", dtype, &text.text).hash(&mut hasher),
         Node::Apply {
             op,
@@ -415,6 +463,7 @@ fn graph(body: &Body, types: &Buffers) -> Result<Graph> {
         types,
         depth: Vec::new(),
         loops: Vec::new(),
+        tests: Vec::new(),
         stores: Vec::new(),
         loaded: Vec::new(),
     };
@@ -433,7 +482,9 @@ fn graph(body: &Body, types: &Buffers) -> Result<Graph> {
     let ordered = twice || reader.loaded.iter().any(|buffer| stored.contains(buffer));
     let mut shapes = HashMap::new();
     for store in &reader.stores {
-        shape(&store.value, &mut shapes);
+        for node in store.tests.iter().chain(&store.index).chain([&store.value]) {
+            shape(node, &mut shapes);
+        }
     }
     Ok(Graph {
         stores: reader.stores,
@@ -521,8 +572,12 @@ impl Walk<'_> {
             ) => {
                 let mut held = held;
                 let declared = self.types.0.get(buffer) == self.types.1.get(its);
-                match dtype == stated && declared && meet(&mut held.buffers, *buffer, *its) {
-                    true => self.texts(index, at, held).into_iter().collect(),
+                match dtype == stated
+                    && declared
+                    && index.len() == at.len()
+                    && meet(&mut held.buffers, *buffer, *its)
+                {
+                    true => self.all(index, at, vec![held])?,
                     false => Vec::new(),
                 }
             }
@@ -621,10 +676,17 @@ impl Walk<'_> {
         let Some(held) = self.texts(&one.loops, &other.loops, held) else {
             return Ok(Vec::new());
         };
-        match self.texts(&one.index, &other.index, held) {
-            Some(held) => self.alike(&one.value, &other.value, held),
-            None => Ok(Vec::new()),
+        if one.tests.len() != other.tests.len() || one.index.len() != other.index.len() {
+            return Ok(Vec::new());
         }
+        let ahead: Vec<Rc<Node>> = one.tests.iter().chain(&one.index).cloned().collect();
+        let theirs: Vec<Rc<Node>> = other.tests.iter().chain(&other.index).cloned().collect();
+        let held = self.all(&ahead, &theirs, vec![held])?;
+        self.all(
+            std::slice::from_ref(&one.value),
+            std::slice::from_ref(&other.value),
+            held,
+        )
     }
 
     /// Every matching under which the stores from `at` on of the first kernel are stores of the second, each of
@@ -673,8 +735,16 @@ pub fn shape_of(body: &Body, types: &Buffers) -> Result<u64> {
     let mut stores: Vec<u64> = (read.stores.iter())
         .map(|store| {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            let value = read.shapes[&(Rc::as_ptr(&store.value) as usize)];
-            (texts(&store.loops), texts(&store.index), &store.mark, value).hash(&mut hasher);
+            let of = |node: &Rc<Node>| read.shapes[&(Rc::as_ptr(node) as usize)];
+            let ahead: Vec<u64> = store.tests.iter().chain(&store.index).map(of).collect();
+            (
+                texts(&store.loops),
+                store.tests.len(),
+                ahead,
+                &store.mark,
+                of(&store.value),
+            )
+                .hash(&mut hasher);
             hasher.finish()
         })
         .collect();
@@ -883,10 +953,37 @@ mod tests {
         not_told(sized, &sized.replace("M", "N"));
     }
 
+    /// A load at a loaded place, a store under a test and a loop over a window are compared as written.
+    #[test]
+    fn a_loaded_place_a_test_and_a_window_are_compared_as_written() {
+        let gathered = "for i in 0..8:\n  i32 at = load I[i]\n  x = load X[at + 1]\n  O[i] = x\n";
+        assert_eq!(
+            same(gathered, &gathered.replace("I[", "J[").replace("X[", "T[")).len(),
+            3
+        );
+        not_told(gathered, &gathered.replace("at + 1", "at + 2"));
+        not_told(gathered, &gathered.replace("X[at + 1]", "I[at + 1]"));
+        let under =
+            "for i in 0..8:\n  x = load X[i]\n  y = load Y[i]\n  if x < 0.5:\n    O[i] = y\n";
+        same(under, under);
+        not_told(under, &under.replace("x < 0.5", "x < 0.25"));
+        not_told(
+            under,
+            &under.replace("if x < 0.5:\n    O[i] = y", "O[i] = y"),
+        );
+        let window = "for q in 0..8 window(parent=q in 0..8, partition=true):\n  x = load X[q]\n  O[q] = x\n";
+        same(window, &window.replace("q", "r"));
+        not_told(
+            window,
+            &window.replace(" window(parent=q in 0..8, partition=true)", ""),
+        );
+        not_told(window, &window.replace("partition=true", "partition=false"));
+    }
+
     /// What the walk does not read is not told, by name.
     #[test]
     fn what_the_walk_does_not_read_is_not_told_by_name() {
-        let under = "for i in 0..8:\n  x = load X[i]\n  if i < 4:\n    O[i] = x\n";
-        assert_eq!(not_told(under, under), "a statement under a test");
+        let ranged = "i32 n = load N[0]\nfor i in 0..n:\n  x = load X[i]\n  O[i] = x\n";
+        assert!(not_told(ranged, ranged).starts_with("a loaded value in the range of a loop"));
     }
 }
