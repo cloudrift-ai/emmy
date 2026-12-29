@@ -24,3 +24,8 @@ built against `../tip` as seen from `tk/`):
 - `low.py`, `refuse.py`: every stored program as far as fusion, and its keys. `lift.py`, `liftsum.py`, `boxes.py`: the bodies the
   Tile lift derives, against fusion's. `apart.py`, `final.py`: the same with every loop under a name of its own.
 - `extents.py`, `kir.py`, `wrongval.py`: two loops of one name and two extents, down to Kernel IR and to values on the CPU.
+
+Is the wrong extent on a tree (`main`, or the prototype before and after `ca619ed73`): `entry.py` reads the body the lift is
+handed and looks for one loop name with two extents, the check that sees the fault. `renamed.py` names the loops apart ahead
+of the lift and lists the kernels that change. `onmain.py`, `dims.py` and `cmp3.py` count stored cells and loop lengths, and
+miss the fault in some or all of the known cases. `cells.py` counts the cells the small graph's Kernel IR stores.
