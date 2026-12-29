@@ -400,6 +400,29 @@ Handed to a sub-agent: close that gap, settle the eight tests of the fingerprint
 remove the kept cells and what serves them only, and make the two files ours. A second sub-agent sorts the red
 tests of the suite by cause, for the list of what can go green.
 
+**The walk goes: the owner, to the proofs session** (relayed with his words): "Let's drop the walk altogether
+then: from proofs and from the code. It is not particularly useful. Let's focus on the key." It agrees with his
+word in this window ("remove the walk"). The design, from the proofs session, with what this session decides:
+
+- `fingerprint/walk.rs` goes with its tests, the shape column of the store and the lookup's use of both. The key
+  decides for a whole kernel.
+- *The lookup:* the kernel's own row by exact identity, then the key. The store holds each kernel's key and the
+  label the key's search gave each of its buffers and sizes. A live kernel is a stored one where the keys are
+  equal and no two buffers of either share a label; its buffers are then matched by label (`free_kernel`, #1871:
+  one key and no shared label means the second is the first with its buffers renamed). Where two buffers share a
+  label at the end the key only proposes: nothing is taken, and it is counted. Types, shapes and roles of the
+  matched buffers are compared as today.
+- *Behind the key, now that no walk is:* the proofs' pair files replayed against the key (`walk.json` and
+  `walk_terms.json` stay as files of pairs), the red-first test of the two pairs the sampled key joined, a search
+  aimed at the key's reader. The check of a written body on real numbers at a sample of its cells is the
+  owner's to place; not built.
+- *Decided here, against the proofs session's reading:* `same` on terms stays and decides for lambdas. It is not
+  the walk; the owner switched lambdas to it tonight with "the new key comes after"; and his condition for a key
+  on terms was the count, which has to be taken again with the new key (the share refused and the cost). Then it
+  is put to him.
+
+Order: the new key first (the sub-agent has it), then the walk out and the lookup by key, in the same files.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
