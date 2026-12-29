@@ -1,11 +1,10 @@
 //! A kernel run with every trip kept free.
 //!
-//! One random number stands in place of each trip, and the body of a loop runs once at it. An index is computed from those
-//! numbers, so no formula is compared. A test, a minimum or a quotient that the ranges do not settle is a value of its
-//! operands. A loop of a few trips is run whole.
+//! One symbol stands in place of each trip, and the body of a loop runs once at it. A test, a minimum or a quotient that
+//! the ranges do not settle is a value of its operands. A loop of a few trips is run whole.
 //!
-//! - **Which number a loop takes.** Never that of a loop around it whose trip its body depends on, in whatever way
-//!   ([`Run::level`]). A fold says which number its loop took, but where its term reads no trip of it.
+//! - **Which symbol a trip is.** A loop takes the next number behind those of the loops open around it, so no two trips
+//!   that one value may read are one. A fold gives the trip its last number ([`fold`]).
 //! - **Stores.** A loop around a store takes the number of the coordinate it moves, and the cells are told by a box
 //!   beside the value ([`Item`]).
 //! - **One trip.** A loop of one trip is its body at that trip.
@@ -24,7 +23,10 @@ use crate::body::{Body, Seed, Subroutine, exposed_defines, free_names};
 use crate::dtype::{DType, promote};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, Expression, Num};
-use crate::fingerprint::model::{Code, FAR, Operands, Value, mix, started};
+use crate::fingerprint::fold;
+use crate::fingerprint::model::{Code, FAR, Operands, Value, started};
+use crate::fingerprint::order::Stored;
+use crate::fingerprint::symbol::{self, Free as Symbol};
 use crate::hash::WordMap;
 use crate::statement::*;
 use crate::{Error, Name, Result};
@@ -40,7 +42,11 @@ const DISTANT: i64 = 1 << 44;
 /// The most trips a loop takes whole.
 pub(in crate::fingerprint) const WHOLE: i64 = 8;
 
-/// One free number in a sum: how often, the number, and the least and the most it is.
+/// The most copies of a statement that loops run whole make of it: the product of their trips. Where the short loops down to
+/// a statement would make more, none of them is run whole, so two loops of 2 and 4 trips go the way that one of 8 goes.
+pub(in crate::fingerprint) const COPIES: i64 = 128;
+
+/// One symbol in a sum: how often, the symbol, and the least and the most it is.
 #[derive(Clone, Copy, Debug)]
 struct Term {
     by: i64,
@@ -54,7 +60,7 @@ struct Term {
     ends: Option<(usize, usize)>,
 }
 
-/// What is known of a whole number made of trips: a sum of free numbers.
+/// What is known of a whole number made of trips: a sum of symbols.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Span {
     literal: i64,
@@ -201,13 +207,6 @@ impl Span {
         held.any(|number| number.unsigned_abs() >= FAR as u64)
     }
 
-    /// The largest whole number that goes into every part of it.
-    fn common(&self) -> i64 {
-        (self.terms.iter()).fold(self.literal.saturating_abs(), |held, term| {
-            gcd(held, term.by)
-        })
-    }
-
     /// The words of all it says. `spans` are those of the run.
     fn words(&self, spans: &[Span], out: &mut Vec<i64>) {
         out.extend([self.literal, self.terms.len() as i64]);
@@ -235,7 +234,7 @@ struct Side {
     count: Value,
 }
 
-/// What one statement stores: its buffer, the coordinates and the value at the free numbers, and the box of the cells.
+/// What one statement stores: its buffer, the coordinates and the value at the symbols of its trips, and the box of the cells.
 #[derive(Clone, Debug)]
 pub(in crate::fingerprint) struct Item {
     pub output: Name,
@@ -292,25 +291,45 @@ impl Item {
         (start, out)
     }
 
-    pub fn words(&self, seed: u64) -> Vec<u64> {
-        let mut out = vec![seed, self.place.len() as u64];
-        out.extend(self.value.word);
+    /// What it says for a key: its values, and what else says which cells they are for.
+    pub fn told(&self) -> Stored {
+        let mut values = vec![self.value];
+        let mut cells = String::new();
         for (at, place) in self.place.iter().enumerate() {
             let (start, runs) = self.runs(at);
-            out.extend(place.word);
-            out.extend(start.word);
-            out.push(runs.len() as u64);
+            values.extend([*place, start]);
+            cells += &format!("[along {at}");
             for (step, count) in runs {
-                out.push(step as u64);
-                out.extend(count.word);
+                values.push(count);
+                cells += &format!(" by {step}");
             }
+            cells += "]";
         }
         for side in self.sides.iter().filter(|side| side.step == 0) {
-            out.extend(side.number.word);
-            out.extend(side.first.word);
-            out.extend(side.count.word);
+            values.extend([side.number, side.first, side.count]);
+            cells += "[loop]";
         }
-        out
+        Stored {
+            output: self.output,
+            values,
+            cells,
+        }
+    }
+
+    /// The same with the open loop `level`, which moves it through no sum, under its last number.
+    fn closed(mut self, level: u64) -> Item {
+        let sides = self.sides.iter_mut();
+        let sides = sides.flat_map(|side| [&mut side.number, &mut side.first, &mut side.count]);
+        let held: Vec<&mut Value> = (self.place.iter_mut())
+            .chain([&mut self.value])
+            .chain(sides)
+            .collect();
+        let values: Vec<Value> = held.iter().map(|value| **value).collect();
+        let own = fold::last_number(&values, level);
+        for value in held {
+            *value = fold::renumbered(value, level, own);
+        }
+        self
     }
 
     /// Whether no cell of it is one of `other`: along some coordinate the two never meet, in whole or in the part of
@@ -359,8 +378,18 @@ impl Item {
                     }),
             )
         };
+        // Two places that are plain numbers, as those of a loop written out are.
+        let numbers = |at: usize| {
+            let still = |item: &Item| {
+                let mut sides = item.sides.iter();
+                item.place[at].is_literal()
+                    && !sides.any(|side| side.coordinate == at && side.step != 0)
+            };
+            self.place[at].word != other.place[at].word && still(self) && still(other)
+        };
+        let mut places = 0..self.place.len();
         self.place.len() == other.place.len()
-            && (0..self.place.len()).any(|at| along(at) == Some(true))
+            && (places.clone().any(numbers) || places.any(|at| along(at) == Some(true)))
     }
 }
 
@@ -373,6 +402,25 @@ struct Given {
     step: i64,
     /// Where the trip is the coordinate less what is no loop, or that turned: the coordinate and the rest.
     from: Option<(Value, Typed)>,
+}
+
+/// What each fold of a loop starts from, and what a trip makes of them.
+struct Turns {
+    starts: Vec<Value>,
+    steps: Vec<Value>,
+}
+
+impl Turns {
+    /// What the folds hold behind `count` trips of the loop `level`, which are `sure` to be no fewer than none.
+    fn behind(&self, level: u64, count: &Value, sure: bool) -> Vec<Value> {
+        fold::carried(
+            &self.starts,
+            &self.steps,
+            level,
+            (&Value::whole(0), count),
+            sure,
+        )
+    }
 }
 
 /// What a run with every trip free holds beside the rest of a run.
@@ -388,6 +436,10 @@ pub(in crate::fingerprint) struct Free {
     /// The recurrences whose step is being run at a free step, and what each is.
     open: Vec<usize>,
     recurrences: WordMap<usize, Value>,
+    /// How many loops are open around what is run now.
+    depth: u64,
+    /// The product of the trips of the short loops around what is run now, where there is one.
+    around: Option<i64>,
     /// What a loop that only folds left in its names, by its shape and what they held.
     folded: WordMap<Vec<i64>, Vec<(usize, Slot)>>,
 }
@@ -396,18 +448,15 @@ pub(in crate::fingerprint) struct Free {
 #[derive(Default)]
 pub(in crate::fingerprint) struct Loops {
     loops: RefCell<WordMap<usize, Rc<Facts>>>,
-    levels: RefCell<WordMap<usize, u64>>,
+    /// For the statements of a body the most copies that the short loops within make of one.
+    copies: RefCell<WordMap<usize, i64>>,
     /// The shapes met, each with its number.
     shapes: RefCell<HashMap<String, usize>>,
-    /// For each subroutine whether it reaches a loop.
-    looped: RefCell<WordMap<usize, bool>>,
 }
 
 /// What a run reads off one loop.
 struct Facts {
     folds: Vec<Accum>,
-    /// Which of them hold a term that reads no trip of the loop, by the names its body computes from it.
-    still: Vec<bool>,
     /// Whether its body reads what it folds.
     carried: bool,
     /// The folds that start anew where the loop does.
@@ -425,20 +474,31 @@ struct Facts {
 }
 
 impl Loops {
-    /// Whether `sub` holds a loop: in its body, in what that calls or in its seed.
-    fn reached(&self, sub: &Arc<Subroutine>) -> bool {
-        if let Some(held) = self.looped.borrow().get(&object(sub)) {
+    /// The most copies that loops of at most `whole` trips in `body` make of a statement, through the calls in it.
+    fn copies(&self, body: &Body, whole: i64) -> i64 {
+        let place = body.stmts().as_ptr() as usize;
+        if let Some(held) = self.copies.borrow().get(&place) {
             return *held;
         }
-        let within = |stmt: &Arc<Statement>| match &**stmt {
-            Statement::Loop(_) => true,
-            Statement::Call(call) => self.reached(&call.target.0),
-            _ => false,
+        let of = |stmt: &Arc<Statement>| match &**stmt {
+            Statement::Loop(l) => {
+                let trips = trips(l).map_or(1, |(first, last)| last - first);
+                own_copies(trips, whole).saturating_mul(self.copies(&l.body, whole))
+            }
+            Statement::Call(call) => {
+                let sub = &call.target.0;
+                let seed = sub.seed.as_ref().and_then(Seed::value);
+                let seed = seed.map_or(1, |seed| self.copies(&seed.body, whole));
+                self.copies(&sub.body, whole).max(seed)
+            }
+            other => {
+                let nested = other.nested();
+                let nested = nested.iter().map(|body| self.copies(body, whole));
+                nested.max().unwrap_or(1)
+            }
         };
-        let seed = sub.seed.as_ref().and_then(Seed::value);
-        let held =
-            sub.body.iter_stmts().iter().any(within) || seed.is_some_and(|seed| self.reached(seed));
-        self.looped.borrow_mut().insert(object(sub), held);
+        let held = body.stmts().iter().map(of).max().unwrap_or(1);
+        self.copies.borrow_mut().insert(place, held);
         held
     }
 
@@ -447,7 +507,8 @@ impl Loops {
             return Ok(held.clone());
         }
         let crossing = l.body.escaping_states();
-        let started = (l.body.accums().iter())
+        // The first update of a fold says what it starts from, so it stands last.
+        let started = (l.body.accums().iter().rev())
             .filter_map(|held| match &**held.stmt() {
                 Statement::Accum(accum) if crossing.contains(&accum.name) => Some(accum.clone()),
                 _ => None,
@@ -466,14 +527,9 @@ impl Loops {
             false => Default::default(),
         };
         let folds = folds_over(l);
-        let mut moved = HashSet::from([l.axis.name]);
-        spread(&l.body, &mut moved);
         let mut shapes = self.shapes.borrow_mut();
         let known = shapes.len();
         let facts = Rc::new(Facts {
-            still: (folds.iter())
-                .map(|accum| !moved.contains(&accum.name))
-                .collect(),
             carried: carries(l, &folds),
             folds,
             started,
@@ -509,19 +565,19 @@ fn shape_of(l: &Loop, types: &Types) -> Result<(String, Vec<Name>)> {
     Ok((shape, values))
 }
 
-/// The words a place is hashed by.
+/// The words of a place.
 fn spelled(place: &[Value]) -> Vec<i64> {
-    let mut out = Vec::with_capacity(5 * place.len());
-    for value in place {
-        match value.as_whole() {
-            Some(number) => out.extend([0, number]),
-            None => {
-                out.push(1);
-                out.extend(value.word.map(|word| word as i64));
-            }
-        }
+    let words = place.iter().flat_map(|value| value.word);
+    words.map(|word| word as i64).collect()
+}
+
+/// The copies that a loop of `trips` makes, where it is one of at most `whole` trips.
+fn own_copies(trips: i64, whole: i64) -> i64 {
+    if (1..=whole).contains(&trips) {
+        trips
+    } else {
+        1
     }
-    out
 }
 
 fn address<T>(of: &T) -> usize {
@@ -541,11 +597,6 @@ fn trips(l: &Loop) -> Option<(i64, i64)> {
         Some((first, last)) => number(first).zip(number(last)),
         None => l.axis.extent.as_static().map(|last| (0, last)),
     }
-}
-
-/// Whether `l` is known to take every trip by itself, as a loop of at most `whole` does.
-fn short(l: &Loop, whole: i64) -> bool {
-    trips(l).is_some_and(|(first, last)| last - first <= whole)
 }
 
 /// The trip of `l` where it has one alone. Such a loop is its body at that trip, whatever it stores and folds.
@@ -570,8 +621,8 @@ fn read_by(stmt: &Statement) -> Vec<Name> {
     }
 }
 
-/// Whether a trip of `l` reads what the trips ahead of it left in one of `folds`, or folds it by a second operation: its
-/// folds are then no fold of a term each.
+/// Whether a trip of `l` reads what the trips ahead of it left in one of `folds`, folds it by a second operation or starts it
+/// again in a loop within: its folds are then no fold of a term each.
 fn carries(l: &Loop, folds: &[Accum]) -> bool {
     let fold = |name: &Name| folds.iter().find(|accum| accum.name == *name);
     l.body.iter_stmts().iter().any(|stmt| match &**stmt {
@@ -580,25 +631,13 @@ fn carries(l: &Loop, folds: &[Accum]) -> bool {
             fold(&accum.name).is_some_and(|held| held.op != accum.op)
                 || (accum.value.free_vars().iter().chain(&from)).any(|name| fold(name).is_some())
         }
+        Statement::Loop(l)
+            if l.seed && (l.body.escaping_states().iter()).any(|name| fold(name).is_some()) =>
+        {
+            true
+        }
         _ => read_by(stmt).iter().any(|name| fold(name).is_some()),
     })
-}
-
-/// `names` with every name of `body` that is computed from one of them.
-fn spread(body: &Body, names: &mut HashSet<Name>) {
-    let stmts = body.iter_stmts();
-    loop {
-        let before = names.len();
-        for stmt in &stmts {
-            let reads = read_by(stmt);
-            if reads.iter().any(|name| names.contains(name)) {
-                names.extend(exposed_defines(stmt));
-            }
-        }
-        if names.len() == before {
-            return;
-        }
-    }
 }
 
 /// Whether `body` gives `name` a value by a statement of its own, or of a loop in it, ahead of all else that names it.
@@ -710,14 +749,14 @@ impl Run<'_> {
         (self.span(end)).unwrap_or_else(|| Span::atom(end.value, UNKNOWN.0, UNKNOWN.1))
     }
 
-    /// A named size where every trip is free: a number of its own that is one or more, and that nothing more is known
-    /// of. So what is settled of it is settled for every size. `label` tells it from the other sizes.
+    /// A named size where every trip is free: a symbol that is one or more, and that nothing more is known of. So what is
+    /// settled of it is settled for every size. `label` tells it from the other sizes.
     pub(super) fn free_size(&mut self, label: u64) -> Typed {
-        let of = Value::free(1107, &[label]);
+        let of = symbol::free(Symbol::Size(label));
         self.on_span(of, Span::atom(of, 1, UNKNOWN.1), Ty::Of(DType::I64))
     }
 
-    /// `span`, one free number, as a trip of the range from `first` up to `last` and no further.
+    /// `span`, one symbol, as a trip of the range from `first` up to `last` and no further.
     fn between(&mut self, mut span: Span, first: Span, last: Span) -> Span {
         let spans = &mut self.free().spans;
         spans.extend([first, last]);
@@ -777,17 +816,13 @@ impl Run<'_> {
             }
             false => *value,
         };
-        let other = value.negated().minus(&Value::whole(1));
-        let (held, turned) = match other.word < value.word {
-            true => (other, true),
-            false => (value, false),
+        let below = fold::below(&value);
+        let flag = match symbol::is_atom(&below) {
+            true => below,
+            false => Value::whole(1).minus(&below),
         };
-        let flag = self.model.applied(Code::of("below nought"), &[held]);
         self.flags.insert(flag.word);
-        Ok(match turned {
-            true => Value::whole(1).minus(&flag),
-            false => flag,
-        })
+        Ok(below)
     }
 
     /// Refuses a quotient or a remainder by a whole number of trips and sizes that may be nought by all that is known of
@@ -906,13 +941,7 @@ impl Run<'_> {
                     (Some(1), _) | (_, Some(1)) => Value::whole(0),
                     (Some(0), Some(0)) => one,
                     _ => {
-                        let x = x.part(span.common().max(1));
-                        let held = if x.negated().word < x.word {
-                            x.negated()
-                        } else {
-                            x
-                        };
-                        let equal = self.model.applied(Code::of("is nought"), &[held]);
+                        let equal = fold::is_nought(&x);
                         self.flags.insert(equal.word);
                         equal
                     }
@@ -926,7 +955,8 @@ impl Run<'_> {
                 let (mut held, mut known) = (value(0), spans[0].clone());
                 for (other, span) in given[1..].iter().zip(&spans[1..]) {
                     let (mut x, mut y) = ((held, known), (other.value, span.clone()));
-                    if y.0.word < x.0.word {
+                    let (turned, doubt) = symbol::leads_below(&x.0.minus(&y.0));
+                    if turned {
                         std::mem::swap(&mut x, &mut y);
                     }
                     let test = x.0.minus(&y.0);
@@ -936,6 +966,9 @@ impl Run<'_> {
                         true => one,
                         false => self.negative(&test, &ahead)?,
                     };
+                    if doubt {
+                        symbol::doubted(&less);
+                    }
                     let (low, high) = match op {
                         O::Minimum => (x, y),
                         _ => (y, x),
@@ -1060,7 +1093,7 @@ impl Run<'_> {
             return Ok((valued(&out), out));
         }
         let value = valued(&rest);
-        let digit = low_digit(&value, by);
+        let digit = fold::low_digit(&value, &Value::whole(by));
         let quotient = value.minus(&digit).part(by);
         let mut of = Span::atom(quotient, blocks.0, blocks.1);
         of.terms[0].quotient = Some(self.free().quotients.len());
@@ -1242,8 +1275,7 @@ impl Run<'_> {
     }
 
     fn came_in_at(&self, item: &Item) -> Value {
-        let seed = mix(105, &[(self.seed)(item.output), self.run]);
-        self.model.load(seed, &spelled(&item.place))
+        symbol::load((self.seed)(item.output), &item.place)
     }
 
     fn free_places(&mut self, index: &[Expression], env: &Env) -> Result<Vec<Typed>> {
@@ -1254,7 +1286,7 @@ impl Run<'_> {
         if self.stores.contains(&load.input) {
             return outside("free trips of a kernel that loads a cell it stores");
         }
-        let seed = mix(105, &[(self.seed)(load.input), self.run]);
+        let label = (self.seed)(load.input);
         let index = self.free_places(&load.index, env)?;
         let declared = self.buffers.get(&load.input).copied();
         for (nth, name) in load.names.iter().enumerate() {
@@ -1264,7 +1296,7 @@ impl Run<'_> {
             if let Some(last) = place.last_mut() {
                 *last = last.plus(&Value::whole(nth as i64));
             }
-            let mut typed = Typed::of(self.model.load(seed, &spelled(&place)), Ty::Of(dtype));
+            let mut typed = Typed::of(symbol::load(label, &place), Ty::Of(dtype));
             typed.drawn = dtype.is_whole();
             if let Some(stated) = stated.filter(|stated| *stated != dtype) {
                 typed = self.converted(typed, stated)?;
@@ -1310,9 +1342,7 @@ impl Run<'_> {
         let types = self.known.types(&sub.body);
         if let Some(seed) = &sub.seed {
             let step = place.first().and_then(|step| step.value.as_whole());
-            // A loop it reaches would share its number with a loop around the call ([`Run::level_within`]).
-            let looped = self.known.loops.reached(sub);
-            if step.is_some_and(|step| step < 0) && !looped {
+            if step.is_some_and(|step| step < 0) {
                 return self.free_seed(seed, &place[1..]);
             }
             let ty = types
@@ -1328,9 +1358,8 @@ impl Run<'_> {
                     ty,
                 ));
             }
-            // A short recurrence that reaches no loop is run step by step.
-            let few = step.is_some_and(|step| step < self.whole);
-            if !few || looped {
+            // A short recurrence is run step by step.
+            if step.is_none_or(|step| step >= self.whole) {
                 let recurrence = self.recurrence(sub, seed, &types)?;
                 let of: Vec<Value> = std::iter::once(recurrence).chain(values).collect();
                 return Ok(Typed::of(
@@ -1349,6 +1378,8 @@ impl Run<'_> {
         }
         // What is read of a recurrence while its step is run is the step before.
         words.extend(self.free().open.iter().map(|open| *open as i64));
+        // And what loops are run whole in it follows the short loops around.
+        words.push(self.around());
         let key = (object(sub), walk.map_or(0, object), words);
         if let Some(value) = self.called.get(&key) {
             return Ok(*value);
@@ -1388,7 +1419,7 @@ impl Run<'_> {
         let mut env = self.sizes.clone();
         let mut cell = Vec::new();
         for (at, axis) in sub.axes.iter().enumerate() {
-            let of = Value::free(1106, &[at as u64]);
+            let of = symbol::free(Symbol::Step(at as u64));
             let extent = self.eval(&axis.extent.expression, &env.clone(), None)?;
             let most = self.span(&extent).map_or(UNKNOWN.1, |span| span.bounds().1);
             let param = self.on_span(of, Span::atom(of, 0, moved(most, -1)), Ty::Of(DType::I32));
@@ -1397,7 +1428,10 @@ impl Run<'_> {
         }
         let start = self.free_seed(seed, &cell[1..])?;
         self.free().open.push(object(sub));
+        // It is one value wherever it is read, so no loop around it counts.
+        let around = self.free().around.take();
         self.body(&sub.body, &mut env, types, Some(sub))?;
+        self.free().around = around;
         self.free().open.pop();
         let step = self.read(&env, &sub.result)?;
         // The step before is a number wherever it is read, and so is what a step gives.
@@ -1408,55 +1442,13 @@ impl Run<'_> {
         Ok(out)
     }
 
-    /// Which number the trip of `l` takes: one more than that of every loop within that reads it, by whatever way,
-    /// so two loops in one term never share one. A sum moved out of a loop that it does not read keeps its number.
-    fn level(&self, l: &Loop) -> u64 {
-        if let Some(level) = self.known.loops.levels.borrow().get(&address(l)) {
-            return *level;
+    /// The number of a loop that is opened here: the next behind those of the loops around it.
+    fn opened(&mut self) -> Result<u64> {
+        let level = symbol::OPEN + self.free().depth;
+        match level < symbol::CELLS {
+            true => Ok(level),
+            false => outside("more loops in each other than a key tells apart"),
         }
-        let mut names = HashSet::from([l.axis.name]);
-        let folds = folds_over(l);
-        if carries(l, &folds) {
-            names.extend(folds.iter().map(|accum| accum.name));
-        }
-        let level = self.level_within(&l.body, names);
-        (self.known.loops.levels.borrow_mut()).insert(address(l), level);
-        level
-    }
-
-    fn level_within(&self, body: &Body, mut names: HashSet<Name>) -> u64 {
-        spread(body, &mut names);
-        let mut most = 0;
-        for stmt in body.iter_stmts() {
-            match &*stmt {
-                // A loop that is run whole takes no number. One that stores is not always run so, but for one trip.
-                Statement::Loop(l)
-                    if !short(l, self.whole)
-                        || (one_trip(l).is_none() && !l.body.writes().is_empty()) =>
-                {
-                    let ends = l.range.iter().flat_map(|(first, last)| [first, last]);
-                    let ends = ends.chain([&l.axis.extent.expression]);
-                    let ends: Vec<Name> = ends.flat_map(|end| end.free_vars()).collect();
-                    let reads = free_names(&stmt).into_iter().chain(ends);
-                    if reads.into_iter().any(|name| names.contains(&name)) {
-                        most = most.max(1 + self.level(l));
-                    }
-                }
-                Statement::Call(call) if call.target.0.seed.is_none() => {
-                    let sub = &call.target.0;
-                    let read = |arg: &Expression| arg.free_vars().iter().any(|n| names.contains(n));
-                    let params: HashSet<Name> = (sub.params().into_iter().zip(call.args.iter()))
-                        .filter(|(_, arg)| read(arg))
-                        .map(|(param, _)| param)
-                        .collect();
-                    if !params.is_empty() {
-                        most = most.max(self.level_within(&sub.body, params));
-                    }
-                }
-                _ => {}
-            }
-        }
-        most
     }
 
     fn free_loop(
@@ -1478,6 +1470,11 @@ impl Run<'_> {
             env.remove(name);
         }
         ran
+    }
+
+    /// The product of the trips of the short loops around what is run now.
+    fn around(&mut self) -> i64 {
+        self.free().around.unwrap_or(1)
     }
 
     fn loop_within(
@@ -1509,10 +1506,33 @@ impl Run<'_> {
                 Ty::Of(DType::I32),
             ),
         });
+        // A loop is run whole where it has a few trips, and the short loops around it and within it make few copies.
+        let trips = (ends[0].value.as_whole().zip(ends[1].value.as_whole()))
+            .map_or(i64::MAX, |(first, last)| last - first);
+        let around = self.around();
+        let copies = around.saturating_mul(own_copies(trips, self.whole));
+        let most = copies.saturating_mul(self.known.loops.copies(&l.body, self.whole));
+        let short = trips <= self.whole && (trips <= 1 || most <= self.copies);
+        self.free().around = Some(copies);
+        let ran = self.loop_run(l, facts, (ends, short), env, types, walk);
+        self.free().around = Some(around);
+        ran
+    }
+
+    /// [`Run::loop_within`] over the trips from `ends`, each by itself where the loop is `short`.
+    fn loop_run(
+        &mut self,
+        l: &Loop,
+        facts: &Facts,
+        (ends, short): ([Typed; 2], bool),
+        env: &mut Env,
+        types: &Types,
+        walk: Option<&Arc<Subroutine>>,
+    ) -> Result<()> {
         let folds = !facts.folds.is_empty();
         if facts.writes.is_empty() {
             return match folds {
-                true => self.fold_once(l, ends, env, types, walk),
+                true => self.fold_once(l, (ends, short), env, types, walk),
                 false => Ok(()),
             };
         }
@@ -1522,22 +1542,22 @@ impl Run<'_> {
         let only = self.free().only;
         for write in (facts.writes.iter()).filter(|write| only.is_none_or(|only| only == **write)) {
             self.free().only = Some(*write);
-            self.store_loop(l, *write, ends, env, types, walk)?;
+            self.store_loop(l, *write, (ends, short), env, types, walk)?;
         }
         if folds {
             self.free().only = Some(0);
-            self.fold_loop(l, ends, env, types, walk)?;
+            self.fold_loop(l, (ends, short), env, types, walk)?;
         }
         self.free().only = only;
         Ok(())
     }
 
-    /// The body of `l` with its trip at `trip`, beside what is around it, and what is then stored. `states` is what
-    /// its folds start from: nothing folded where it is not said.
+    /// The body of the loop `l`, open under the number `level`, with its trip at `trip`, beside what is around it, and what
+    /// is then stored. `states` is what its folds start from: nothing folded where it is not said.
     #[allow(clippy::too_many_arguments)]
     fn once(
         &mut self,
-        l: &Loop,
+        (l, level): (&Loop, u64),
         folds: &[Accum],
         states: Option<&[Typed]>,
         trip: Typed,
@@ -1555,7 +1575,9 @@ impl Run<'_> {
         }
         beside.insert(l.axis.name, Slot::Value(trip));
         let around = std::mem::take(&mut self.free().out);
+        let depth = std::mem::replace(&mut self.free().depth, level + 1 - symbol::OPEN);
         let ran = self.body(&l.body, &mut beside, types, walk);
+        self.free().depth = depth;
         let stored = std::mem::replace(&mut self.free().out, around);
         ran?;
         let left = (folds.iter())
@@ -1593,14 +1615,20 @@ impl Run<'_> {
         ends[0].plus(&self.between(trips, Span::number(0), most))
     }
 
-    fn states(&self, folds: &[Accum], level: u64, types: &Types) -> Vec<Typed> {
-        (folds.iter().enumerate())
-            .map(|(at, accum)| {
-                let ty = types
-                    .get(&accum.name)
-                    .map_or(Ty::Float, |dtype| Ty::Of(*dtype));
-                Typed::of(Value::free(1104, &[level, at as u64]), ty)
-            })
+    /// The type each of `folds` folds at.
+    fn types_of(folds: &[Accum], types: &Types) -> Vec<Ty> {
+        let of = |accum: &Accum| {
+            types
+                .get(&accum.name)
+                .map_or(Ty::Float, |dtype| Ty::Of(*dtype))
+        };
+        folds.iter().map(of).collect()
+    }
+
+    /// What `folds` hold where a trip of the loop `level` starts, unsaid.
+    fn states(folds: &[Accum], level: u64, types: &Types) -> Vec<Typed> {
+        (Self::types_of(folds, types).into_iter().zip(0..))
+            .map(|(ty, at)| Typed::of(symbol::free(Symbol::State(level, at)), ty))
             .collect()
     }
 
@@ -1610,14 +1638,14 @@ impl Run<'_> {
     fn fold_once(
         &mut self,
         l: &Loop,
-        ends: [Typed; 2],
+        (ends, short): ([Typed; 2], bool),
         env: &mut Env,
         types: &Types,
         walk: Option<&Arc<Subroutine>>,
     ) -> Result<()> {
         let facts = self.known.loops.facts(l, types)?;
         let mut key = vec![facts.shape as i64, walk.map_or(0, object) as i64];
-        key.push(self.free().open.len() as i64);
+        key.extend([self.around(), self.free().open.len() as i64]);
         key.extend(self.free().open.iter().map(|open| *open as i64));
         for (at, name) in facts.names.iter().enumerate() {
             if let Some(slot) = env.get(name) {
@@ -1634,7 +1662,7 @@ impl Run<'_> {
             );
             return Ok(());
         }
-        self.fold_loop(l, ends, env, types, walk)?;
+        self.fold_loop(l, (ends, short), env, types, walk)?;
         let left = (facts.left.iter())
             .filter_map(|at| Some((*at, env.get(&facts.names[*at])?.clone())))
             .collect();
@@ -1681,14 +1709,14 @@ impl Run<'_> {
     fn fold_loop(
         &mut self,
         l: &Loop,
-        ends: [Typed; 2],
+        (ends, short): ([Typed; 2], bool),
         env: &mut Env,
         types: &Types,
         walk: Option<&Arc<Subroutine>>,
     ) -> Result<()> {
         let facts = self.known.loops.facts(l, types)?;
         let fixed = ends[0].value.as_whole().zip(ends[1].value.as_whole());
-        if let Some((first, last)) = fixed.filter(|(first, last)| last - first <= self.whole) {
+        if let Some((first, last)) = fixed.filter(|_| short) {
             return self.each_trip(l, (first, last), env, types, walk);
         }
         let spans = ends.map(|end| self.known(&end));
@@ -1696,16 +1724,32 @@ impl Run<'_> {
         if most <= 0 {
             return Ok(());
         }
-        let level = self.level(l);
-        let number = Value::free(1100, &[level]);
-        let states = (facts.carried).then(|| self.states(&facts.folds, level, types));
+        let level = self.opened()?;
+        let number = symbol::free(Symbol::Trip(level));
+        let states = (facts.carried).then(|| Self::states(&facts.folds, level, types));
         let span = self.counted(number, &spans);
         let trip = self.on_span(ends[0].value.plus(&number), span, Ty::Of(DType::I32));
-        let term = self.once(l, &facts.folds, states.as_deref(), trip, env, types, walk)?;
+        let term = self.once(
+            (l, level),
+            &facts.folds,
+            states.as_deref(),
+            trip,
+            env,
+            types,
+            walk,
+        )?;
         let count = ends[1].value.minus(&ends[0].value);
         match facts.carried {
-            true => self.carry(&facts.folds, (&count, level), &term.0, env, types),
-            false => self.fold_over(&facts, (&count, least, level), &term.0, env, types),
+            true => {
+                let turns = self.turns(&facts.folds, &term.0, env)?;
+                let held = turns.behind(level, &count, least >= 0);
+                let types = Self::types_of(&facts.folds, types);
+                for ((accum, value), ty) in facts.folds.iter().zip(held).zip(types) {
+                    env.insert(accum.name, Slot::Value(Typed::of(value, ty)));
+                }
+                Ok(())
+            }
+            false => self.fold_over(&facts.folds, (&count, least, level), &term.0, env, types),
         }
     }
 
@@ -1735,50 +1779,32 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// What a fold that its own loop reads holds behind `count` trips: a value of the count, of what it starts from
-    /// and of what one trip makes of a state that is not said.
-    fn carry(
-        &mut self,
-        folds: &[Accum],
-        (count, level): (&Value, u64),
-        step: &[Slot],
-        env: &mut Env,
-        types: &Types,
-    ) -> Result<()> {
-        // The number the loop took says whose trips these are.
-        let mut of = vec![*count, Value::whole(level as i64)];
-        for (accum, step) in folds.iter().zip(step) {
-            of.push(self.read(env, &accum.name)?.value);
-            of.push(self.value_of(step).value);
-        }
+    /// What each of `folds` starts from, as `env` holds it, and what a trip makes of them, for folds that their own loop
+    /// reads.
+    fn turns(&mut self, folds: &[Accum], steps: &[Slot], env: &Env) -> Result<Turns> {
+        let starts = folds
+            .iter()
+            .map(|accum| Ok(self.read(env, &accum.name)?.value));
+        let starts = starts.collect::<Result<Vec<Value>>>()?;
+        let steps: Vec<Value> = steps.iter().map(|step| self.value_of(step).value).collect();
         // What the trips ahead left is a number wherever a trip reads it.
-        ended((!of.iter().any(Value::may_be_infinite)).then_some(()))?;
-        for (at, accum) in folds.iter().enumerate() {
-            of.push(Value::whole(at as i64));
-            let value = self.model.applied(Code::of("carried"), &of);
-            of.pop();
-            let ty = types
-                .get(&accum.name)
-                .map_or(Ty::Float, |dtype| Ty::Of(*dtype));
-            env.insert(accum.name, Slot::Value(Typed::of(value, ty)));
-        }
-        Ok(())
+        let infinite = starts.iter().chain(&steps).any(Value::may_be_infinite);
+        ended((!infinite).then_some(Turns { starts, steps }))
     }
 
-    /// Folds into the totals of `env` what each fold of a loop gives over `count` trips, of which there are `least` at
-    /// least, from its term at a free trip.
+    /// Folds into the totals of `env` what each of `folds` gives over `count` trips, of which there are `least` at least,
+    /// from its term at the trip of the open loop `level`.
     fn fold_over(
         &mut self,
-        facts: &Facts,
+        folds: &[Accum],
         (count, least, level): (&Value, i64, u64),
         terms: &[Slot],
         env: &mut Env,
         types: &Types,
     ) -> Result<()> {
         use Operation as O;
-        for ((accum, term), still) in facts.folds.iter().zip(terms).zip(&facts.still) {
-            // The number the loop took says which trips these are, and there is none where the term reads no trip.
-            let level = if *still { -1 } else { level as i64 };
+        let first = Value::whole(0);
+        for (accum, term) in folds.iter().zip(terms) {
             let known = accum.op.known();
             let term = match known {
                 Some(O::Maximum | O::Minimum) => {
@@ -1797,10 +1823,7 @@ impl Run<'_> {
                             (held, typed.ty)
                         }
                     };
-                    let held = match *still && least >= 1 {
-                        true => held,
-                        false => self.model.over_trips(&held, (count, level), least >= 1),
-                    };
+                    let held = self.model.over_trips(&held, level, (count, least));
                     let value = self.model.packed(&held);
                     Typed::of(if least_of { value.negated() } else { value }, ty)
                 }
@@ -1821,12 +1844,10 @@ impl Run<'_> {
                         {
                             part
                         }
-                        Collection::Sum if *still && least >= 0 => self.model.times(count, &part),
-                        Collection::Sum => part.summed((count, level), least >= 0),
+                        Collection::Sum => fold::summed(&part, level, &first, count, least >= 0),
                         Collection::Product => {
                             ended((!part.may_be_infinite()).then_some(()))?;
-                            let of = [part, *count, Value::whole(level)];
-                            self.model.applied(Code::of("over trips"), &of)
+                            fold::multiplied(&part, level, &first, count)
                         }
                     };
                     let value = match part.may_be_infinite() {
@@ -1878,10 +1899,10 @@ impl Run<'_> {
     }
 
     /// The number of the loop `l` around the store at `index`, and of the loops within it that move the same
-    /// coordinate: the coordinate is a number of its own, and each loop is what is left of it, or one digit of that.
+    /// coordinate: the coordinate is a symbol of its own, and each loop is what is left of it, or one digit of that.
     fn give(
         &mut self,
-        l: &Loop,
+        (l, short): (&Loop, bool),
         path: &[&Loop],
         index: &[Expression],
         env: &Env,
@@ -1898,7 +1919,7 @@ impl Run<'_> {
             let Ok(rest) = self.eval(&rest, env, None) else {
                 continue;
             };
-            let number = Value::free(1101, &[coordinate as u64]);
+            let number = symbol::free(Symbol::Cell(coordinate as u64));
             let mut left = number.minus(&rest.value);
             let mut own: Vec<(&Loop, i64)> = (path.iter())
                 .filter_map(|l| by.get(&l.axis.name).map(|by| (*l, *by)))
@@ -1928,7 +1949,7 @@ impl Run<'_> {
                     .zip(count)
                     .map(|(cells, count)| cells.saturating_mul(count));
             }
-            if cells.is_some_and(|cells| cells <= self.whole) {
+            if short && cells.is_some_and(|cells| cells <= self.whole) {
                 return Ok(Vec::new());
             }
             let finest = own[0].1;
@@ -1956,7 +1977,7 @@ impl Run<'_> {
                     false => {
                         let count = ends.1.expect("a count");
                         block *= count;
-                        let digit = low_digit(&left, count);
+                        let digit = fold::low_digit(&left, &Value::whole(count));
                         left = left.minus(&digit).part(count);
                         digit
                     }
@@ -1979,7 +2000,7 @@ impl Run<'_> {
         &mut self,
         l: &Loop,
         write: usize,
-        ends: [Typed; 2],
+        (ends, short): ([Typed; 2], bool),
         env: &mut Env,
         types: &Types,
         walk: Option<&Arc<Subroutine>>,
@@ -2009,12 +2030,11 @@ impl Run<'_> {
             let index: Vec<Expression> = (index.expect("the store").iter())
                 .map(|at| at.substitute(&units))
                 .collect();
-            let found = self.give(l, &path, &index, env)?;
+            let found = self.give((l, short), &path, &index, env)?;
             digits = found.len() > 1;
             own = found.iter().find(|held| held.loop_ == address(l)).copied();
             self.free().given.extend(found);
         }
-        let short = fixed.is_some_and(|(first, last)| last - first <= self.whole);
         if short && !digits {
             let (first, last) = fixed.expect("numbers");
             let mut beside = env.clone();
@@ -2031,43 +2051,36 @@ impl Run<'_> {
             }
             out.truncate(stored);
         }
-        let level = self.level(l);
+        let level = self.opened()?;
         let spans = ends.map(|end| self.known(&end));
         let far = (spans[0].bounds().0, moved(spans[1].bounds().1, -1));
         if far.1 < far.0 {
             self.free().given.truncate(given);
             return Ok(());
         }
-        let free = Value::free(1100, &[level]);
+        let free = symbol::free(Symbol::Trip(level));
         let number = own.map_or(ends[0].value.plus(&free), |own| own.number);
-        // What a trip starts from, where the loop reads what it folds: a value of the trip, of what the fold starts
-        // from and of what one trip makes of it.
-        let mut carried: Option<Vec<Value>> = None;
-        let unsaid = self.states(folds, level, types);
+        // What a trip starts from, where the loop reads what it folds: what the trips ahead of it left.
+        let mut held: Option<Vec<Typed>> = None;
         if facts.carried {
             let only = self.free().only.replace(0);
             let value = ends[0].value.plus(&free);
             let span = self.counted(free, &spans);
             let trip = self.on_span(value, span, Ty::Of(DType::I32));
-            let step = self.once(l, folds, Some(&unsaid), trip, env, types, walk);
+            let unsaid = Self::states(folds, level, types);
+            let step = self.once((l, level), folds, Some(&unsaid), trip, env, types, walk);
             self.free().only = only;
-            let mut of = vec![Value::whole(level as i64)];
-            for (accum, step) in folds.iter().zip(&step?.0) {
-                of.push(self.read(env, &accum.name)?.value);
-                of.push(self.value_of(step).value);
-            }
-            ended((!of.iter().any(Value::may_be_infinite)).then_some(()))?;
-            carried = Some(of);
+            let turns = self.turns(folds, &step?.0, env)?;
+            let states = turns.behind(level, &number.minus(&ends[0].value), true);
+            let types = Self::types_of(folds, types).into_iter();
+            held = Some(
+                states
+                    .into_iter()
+                    .zip(types)
+                    .map(|(of, ty)| Typed::of(of, ty))
+                    .collect(),
+            );
         }
-        let states = |run: &Self, number: Value| -> Option<Vec<Typed>> {
-            let of = [&[number.minus(&ends[0].value)], carried.as_deref()?].concat();
-            let states = unsaid.iter().enumerate().map(|(at, state)| {
-                let of = [of.as_slice(), &[Value::whole(at as i64)]].concat();
-                let value = run.model.applied(Code::of("carried so far"), &of);
-                Typed::of(value, state.ty)
-            });
-            Some(states.collect())
-        };
         let mut span = match own {
             None => self.counted(free, &spans),
             Some(own) => {
@@ -2096,24 +2109,12 @@ impl Run<'_> {
         };
         span = span.within(far.0, far.1);
         let trip = self.on_span(number, span, Ty::Of(DType::I32));
-        let held = states(self, number);
-        let items = self.once(l, folds, held.as_deref(), trip, env, types, walk)?;
-        // A loop that moves the cell through no sum is run at another number too: where the cell is the same there, each
-        // trip stores it, whatever names its index is written with.
-        if own.is_none() {
-            let other = Value::free(1108, &[level]);
-            let span = self.counted(other, &spans).within(far.0, far.1);
-            let number = ends[0].value.plus(&other);
-            let trip = self.on_span(number, span, Ty::Of(DType::I32));
-            let held = states(self, number);
-            let again = self.once(l, folds, held.as_deref(), trip, env, types, walk)?;
-            let same = |(item, again): (&Item, &Item)| {
-                let mut places = item.place.iter().zip(&again.place);
-                places.all(|(at, again)| at.word == again.word)
-            };
-            if items.1.iter().zip(&again.1).any(same) {
-                return outside("a cell stored twice");
-            }
+        let items = self.once((l, level), folds, held.as_deref(), trip, env, types, walk)?;
+        // Where no coordinate reads the trip of a loop that moves the cell through no sum, each trip stores the cell,
+        // whatever names its index is written with.
+        let moves = |at: &Value| symbol::reads(at) & symbol::bit(level) != 0;
+        if own.is_none() && items.1.iter().any(|item| !item.place.iter().any(moves)) {
+            return outside("a cell stored twice");
         }
         let count = ends[1].value.minus(&ends[0].value);
         for mut item in items.1 {
@@ -2124,7 +2125,10 @@ impl Run<'_> {
                 first: ends[0].value,
                 count,
             });
-            self.free().out.push(item);
+            self.free().out.push(match own {
+                Some(_) => item,
+                None => item.closed(level),
+            });
         }
         self.free().given.truncate(given);
         Ok(())
@@ -2146,12 +2150,6 @@ impl Run<'_> {
         }
         Ok(())
     }
-}
-
-/// The low digit of `value` to the base `by`: a number of its own.
-fn low_digit(value: &Value, by: i64) -> Value {
-    let [a, b, c, d] = value.word;
-    Value::free(1103, &[a, b, c, d, by as u64])
 }
 
 #[cfg(test)]
@@ -2609,8 +2607,8 @@ mod tests {
         assert_ne!(folded("b < 1 ? x : 0.0"), folded("0.0 * x"));
     }
 
-    /// The key computes modulo a prime, so a whole number is told from another only where both are far below it. One past
-    /// every index is refused, spelled or computed, beside a trip and beside a loaded number.
+    /// What is known of the ends of a whole number is held in numbers that stop somewhere. One past every index is refused,
+    /// spelled or computed, beside a trip and beside a loaded number.
     #[test]
     fn a_whole_number_past_every_index_has_no_key() {
         let why = "a whole number past every index";
@@ -2752,5 +2750,53 @@ mod tests {
         // Read behind the loop it is what the last trip left, and read ahead of its value what the trip before left.
         untold(&within("", "O[0] = s\n"), "a name with no value: s");
         untold(&within("  p = copy(s)\n  P[i] = p\n", "  O[i] = s\n"), why);
+    }
+
+    /// Short loops are run whole by the product of their trips: two of 2 and 4 are one of 8, whatever else is around, and
+    /// neither the order of a nest nor a subroutine around a part of it says whether they are.
+    #[test]
+    fn short_loops_are_written_out_by_their_product() {
+        let of = |outer: &str, inner: &str| {
+            free(&format!(
+                "for a in 0..20:\n{outer}      for k in 0..30:\n        x = load X[a, i, j, k]\n        s <- add(s, x) over k\n{inner}"
+            ))
+        };
+        let nest = |n: usize, m: usize, turned: bool| {
+            let mut loops = [format!("i in 0..{n}"), format!("j in 0..{m}")];
+            if turned {
+                loops.reverse();
+            }
+            let [one, two] = loops;
+            of(
+                &format!("  for {one}:\n    for {two}:\n"),
+                "      O[a, i, j] = s\n",
+            )
+        };
+        for (n, m) in [(4, 8), (8, 8)] {
+            assert_eq!(nest(n, m, false), nest(n, m, true), "{n} {m}");
+        }
+        // Three loops of 8 make more copies than there are to be: the kernel is told by a few statements, and told right.
+        let three = |at: &str, limit: u64| {
+            let text = format!(
+                "for i in 0..8:\n  for j in 0..8:\n    for k in 0..8:\n      x = load X[{at}]\n      O[i, j, k] = x\n"
+            );
+            let body = parse_body(&text).unwrap();
+            key_of(Kernel::of(&body, &Buffers::new(), limit, Cells::Free)).map(|found| found.key)
+        };
+        assert_ne!(three("i, j, k", 20).unwrap(), three("k, j, i", 20).unwrap());
+        let call = "sub row(p in 0..8) -> s:\n  for k in 0..8:\n    x = load X[p, k]\n    s <- add(s, x) over k\n";
+        let called = |outer: usize| {
+            free(&format!(
+                "{call}for i in 0..{outer}:\n  for j in 0..8:\n    v = call row[X](j)\n    w = load W[i, j]\n    y = v * w\n    O[i, j] = y\n"
+            ))
+        };
+        let plain = |outer: usize| {
+            free(&format!(
+                "for i in 0..{outer}:\n  for j in 0..8:\n    for k in 0..8:\n      x = load X[j, k]\n      s <- add(s, x) over k\n    w = load W[i, j]\n    y = s * w\n    O[i, j] = y\n"
+            ))
+        };
+        for outer in [2, 3, 8] {
+            assert_eq!(called(outer), plain(outer), "{outer}");
+        }
     }
 }

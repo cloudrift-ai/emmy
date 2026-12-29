@@ -1,30 +1,35 @@
-//! The fingerprint of a kernel: one number for what it stores, whatever way it is written.
+//! The key of a kernel: what it stores, whatever way it is written.
 //!
-//! The kernel is run on hash values ([`run`]). Every load gets a value made of its buffer and its cell, every
-//! operation is replaced by one on such values that has the laws of the operation ([`model`]), and each stored cell
-//! ends with the value of what it holds. The fingerprint is the sum, over the stored cells, of a hash of the cell
-//! and its value. No form is taken: two kernels that store equal terms in equal cells have one fingerprint, since
-//! equal terms have one value. Two that differ have two, but for a collision of the hash.
+//! The kernel is run once with a symbol in place of every value ([`symbol`]). A trip and a named size are symbols that
+//! nothing is said of but their ranges, a load is one of its buffer and its place, and every operation is taken by its laws
+//! and no others. So each value the kernel stores ends as one form, held exactly, and equal terms have one form. What a loop
+//! makes of its terms has one too, wherever the loop starts, whichever way it runs and cut in two or not ([`fold`]). The key is the text of the stored values, their buffers in an order that follows no name
+//! ([`order`]). Two kernels with one text are one kernel. A hash of the text finds one that may have it, and the texts
+//! decide.
 //!
-//! A key is taken with every trip free: a random number stands in place of the trip of a loop, so a run takes the body
-//! of a loop once and not once a trip, and a store is told by its cell and its value at those numbers and by the box of
-//! its cells. The body is read in its digits first ([`nest`]), so a loop that is read by quotients and the nest it
-//! stands for are one kernel. A loop turned, or written as two loops, may have another key. A run over every cell
-//! ([`Cells::Every`]) is the plain reading of the same laws, for a short kernel. No fingerprint of the one is a
-//! fingerprint of the other.
+//! The body is read in its digits first ([`nest`]), so a loop that is read by quotients and the nest it stands for are one
+//! kernel. No body is written for a key beyond that: each rule on a loop is a law about values.
 //!
-//! A key decides whether two kernels are one, and its labels say which buffer and which size of one is which of the
-//! other ([`labelled`]). What the run does not cover it refuses by name, as [`Error::NotTold`]. With its trips
+//! A run over every cell ([`Cells::Every`]) is the plain reading of the same laws, for a short kernel: every trip of every
+//! loop is taken, on numbers in place of symbols ([`every`], [`model`]). It shares the reading of the statements with the
+//! key and none of its values, and it is what the key is held to.
+//!
+//! A key decides whether two kernels are one, and says which buffer and which size of one is which of the other
+//! ([`labelled`]). What the run does not cover it refuses by name, as [`Error::NotTold`]. With its trips
 //! free that is a load of a buffer the kernel stores, two stores that may meet in one cell, an infinity that may give
 //! no number, a loop that steps, and the statements of a launched kernel.
-//! A buffer is told by the seed its name is given, so two kernels over other names have two fingerprints here.
 
+mod every;
+mod fold;
 mod model;
 mod nest;
+mod order;
+mod ratio;
 mod run;
 #[cfg(test)]
 mod search;
 mod sizes;
+mod symbol;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -46,13 +51,15 @@ pub struct Kernel<'a> {
     pub limit: u64,
     pub cells: Cells,
     /// The row of the table of sizes the run takes, and the size in each of its columns. A key takes none: each named
-    /// size is a free number then ([`at_row`]).
+    /// size is a symbol then ([`at_row`]).
     row: Option<(usize, &'a [Name])>,
     /// What the runs of one key read off the body, held from run to run.
     known: Option<&'a Rc<run::Known>>,
     /// The most trips a loop takes whole. A key has one number for it; a test asks for less, to keep the trips of a small
     /// loop free.
     whole: i64,
+    /// The most copies of a statement that loops run whole make. A test asks for less here too.
+    copies: i64,
 }
 
 impl<'a> Kernel<'a> {
@@ -66,6 +73,7 @@ impl<'a> Kernel<'a> {
             row: None,
             known: None,
             whole: run::WHOLE,
+            copies: run::COPIES,
         }
     }
 
@@ -96,14 +104,6 @@ impl<'a> Kernel<'a> {
             body: &known.body,
             known: Some(known),
             ..self
-        }
-    }
-
-    /// The runs that make its number.
-    fn runs(&self) -> std::ops::Range<u64> {
-        match self.cells {
-            Cells::Free => 0..1,
-            Cells::Every => 0..RUNS,
         }
     }
 }
@@ -237,7 +237,7 @@ fn as_size(size: Name) -> Name {
     Name::new(&format!("size {size}"))
 }
 
-/// What a kernel stores, as one number, and how many cells that is.
+/// What a kernel stores, as one number, and how many cells or stores that is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fingerprint {
     pub key: u128,
@@ -257,7 +257,7 @@ impl Fingerprint {
 pub enum Cells {
     /// Every cell the kernel stores, at every trip of every loop.
     Every,
-    /// One random number in place of each trip, and the body of a loop once.
+    /// A symbol in place of each trip, and the body of a loop once.
     Free,
 }
 
@@ -278,81 +278,72 @@ pub fn by_name(buffer: Name) -> u64 {
     model::mix(700, &words)
 }
 
-/// What the run `number` of `body` stores, as one number: the sum, over the stored cells, of a hash of the cell and
-/// its value. Each buffer is under the seed `seed` gives it, and the run takes at most `limit` statements.
-///
-/// Two kernels that are one computation agree in every run. So two kernels are compared on the first run, and on
-/// the further ones only where they agree there and one of them is `tested`: a kernel that meets no test on a
-/// loaded value and no loaded whole number is told by one run.
-fn of_run(kernel: Kernel, seed: &dyn Fn(Name) -> u64, number: u64) -> Result<Fingerprint> {
-    if kernel.cells == Cells::Free {
-        let run = run::Run::of(kernel, seed, number, true)?;
-        let items = run.free.map(|free| free.out).unwrap_or_default();
-        // It starts from a number of its own, so it is no sum over every cell.
-        let start = u128::from(model::mix(604, &[3])) << 64 | u128::from(model::mix(604, &[2]));
-        let key = items.iter().fold(start, |sum, item: &run::Item| {
-            let words = item.words(seed(item.output));
-            let (low, high) = (model::mix(600, &words), model::mix(601, &words));
-            sum.wrapping_add(u128::from(high) << 64 | u128::from(low))
-        });
-        return Ok(Fingerprint {
-            key,
-            cells: items.len(),
-            tested: true,
-        });
-    }
-    let run = run::Run::of(kernel, seed, number, false)?;
-    let (cells, tested) = (run.stored.len(), run.tested.get());
-    // A run that met a test on a loaded value answered it one way, so what it stored says nothing of the other
-    // side. A second run takes no side, and each cell goes into the sum with what it holds in both. A run that
-    // met no such test is its own second run.
-    let second = match tested {
-        true => Some(run::Run::of(kernel, seed, number, true)?),
-        false => None,
-    };
-    let second = second.as_ref().map_or(&run.stored, |second| &second.stored);
-    let key = second.iter().fold(0u128, |sum, ((buffer, place), value)| {
-        let first = run.stored.get(&(*buffer, place.clone()));
-        let words: Vec<u64> = std::iter::once(seed(*buffer))
-            .chain(place.iter().map(|at| *at as u64))
-            .chain(first.map_or([0; 4], |first| first.word))
-            .chain(value.word)
-            .collect();
-        let (low, high) = (model::mix(600, &words), model::mix(601, &words));
-        sum.wrapping_add(u128::from(high) << 64 | u128::from(low))
-    });
-    Ok(Fingerprint { key, cells, tested })
+/// The answer for a kernel that stores nothing.
+fn no_cell<T>() -> Result<T> {
+    Err(Error::NotTold(
+        "the fingerprint is not told: a kernel that stores no cell".into(),
+    ))
 }
 
-/// The fingerprint of `body` as the list of all its runs, in one number: what a test that groups many kernels
-/// compares, since all of them then have the same list.
+/// Reads `kernel` with symbols for its values and gives what it stores to `work`. Each buffer and each size is under the
+/// label `seed` gives it, and hashed by the colour `colours` gives that. The symbols are gone behind it.
+fn read_symbols(
+    kernel: Kernel,
+    seed: &dyn Fn(Name) -> u64,
+    colours: &symbol::Colours,
+    work: &mut dyn FnMut(Vec<order::Stored>),
+) -> Result<()> {
+    symbol::with(colours, || {
+        let run = run::Run::of(kernel, seed, 0, true)?;
+        let items = run.free.map(|free| free.out).unwrap_or_default();
+        if items.is_empty() {
+            return no_cell();
+        }
+        work(items.iter().map(run::Item::told).collect());
+        match symbol::past() {
+            true => Err(Error::NotTold(
+                "the fingerprint is not told: a value too large to be held exactly".into(),
+            )),
+            false => Ok(()),
+        }
+    })
+}
+
+/// The hash that a kernel of `stores` stores is looked up by, of the text that says what it stores.
+fn of_text(text: &str, stores: usize) -> Fingerprint {
+    let hash = blake3::hash(text.as_bytes());
+    let bytes = hash.as_bytes().first_chunk().expect("sixteen bytes");
+    Fingerprint {
+        key: u128::from_be_bytes(*bytes),
+        cells: stores,
+        tested: true,
+    }
+}
+
+/// The hash of what `kernel` stores by symbols, its buffers and sizes under the labels of `seed`.
+fn under_labels(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fingerprint> {
+    let mut found = None;
+    read_symbols(kernel, seed, &Default::default(), &mut |stored| {
+        let stores = stored.len();
+        let text = order::text(stored, seed, &|label| format!("{label:x}"));
+        found = Some(of_text(&text, stores));
+    })?;
+    Ok(found.expect("what was read"))
+}
+
+/// The fingerprint of `body`, its trips free and its buffers told by the labels of `seed`.
 pub fn fingerprint(body: &Body, seed: &dyn Fn(Name) -> u64, limit: u64) -> Result<Fingerprint> {
     fingerprint_of(Kernel::of(body, &Buffers::new(), limit, Cells::Free), seed)
 }
 
-/// The fingerprint of `kernel` over the cells it asks for.
+/// The fingerprint of `kernel` over the cells it asks for, its buffers told by the labels of `seed`.
 pub fn fingerprint_of(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fingerprint> {
     let known = kernel.read()?;
     let kernel = kernel.with(&known);
-    let (mut key, mut cells, mut tested) = (0u128, 0, false);
-    for number in kernel.runs() {
-        let run = of_run(kernel, seed, number)?;
-        let words = [
-            key as u64,
-            (key >> 64) as u64,
-            run.key as u64,
-            (run.key >> 64) as u64,
-        ];
-        key = u128::from(model::mix(603, &words)) << 64 | u128::from(model::mix(602, &words));
-        cells = cells.max(run.cells);
-        tested |= run.tested;
+    match kernel.cells {
+        Cells::Free => under_labels(kernel, seed),
+        Cells::Every => every::fingerprint_of(kernel, seed),
     }
-    if cells == 0 {
-        return Err(Error::NotTold(
-            "the fingerprint is not told: a kernel that stores no cell".into(),
-        ));
-    }
-    Ok(Fingerprint { key, cells, tested })
 }
 
 /// What `kernel` stores where its named sizes are the numbers of the row `row` of the table of sizes, `sizes` in its
@@ -365,273 +356,94 @@ pub fn at_row(
     sizes: &[Name],
 ) -> Result<Fingerprint> {
     let known = kernel.read()?;
-    let row = Some((row, sizes));
-    of_run(
-        Kernel {
-            row,
-            ..kernel.with(&known)
-        },
-        seed,
-        0,
-    )
+    let kernel = Kernel {
+        row: Some((row, sizes)),
+        ..kernel.with(&known)
+    };
+    match kernel.cells {
+        Cells::Free => under_labels(kernel, seed),
+        Cells::Every => every::of_run(kernel, seed, 0),
+    }
 }
 
-/// How many runs over every cell make a fingerprint. Such a run answers each test on loaded values one way, so several
-/// are taken; no number of them tells every two kernels apart. The number is the same for every kernel: a choice of one value on both sides is that value, so a kernel with a test on loaded
-/// values and one with none can be one kernel, and they have one fingerprint only if they take the same runs. A run
-/// with every trip free takes no side, so one is enough.
-const RUNS: u64 = 3;
-
-/// The fingerprint of `body` that does not follow the names of its buffers and its sizes: its key.
-///
-/// A buffer is told by a label, and all start under one. A named size is a free number that its label decides, so it
-/// is labelled as a buffer is, and all that is said of buffers here holds of sizes. The label of a buffer is the
-/// fingerprint with that buffer marked and the others under theirs, taken again until no more buffers are told apart.
-/// Where buffers still tie, each of the least tied label in turn gets a label of its own, and the key is the least
-/// fingerprint of them: a renaming that keeps the kernel gives one fingerprint in every such numbering, so a tie
-/// needs no care.
+/// The key of `body`: a fingerprint that does not follow the names of its buffers and its sizes.
 pub fn key(body: &Body, limit: u64) -> Result<Fingerprint> {
     key_of(Kernel::of(body, &Buffers::new(), limit, Cells::Free))
 }
 
 /// The key of `kernel` over the cells it asks for.
 pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
-    Ok(numbered(kernel)?.found)
+    match kernel.cells {
+        Cells::Free => Ok(labelled(kernel)?.found),
+        Cells::Every => every::key_of(kernel),
+    }
 }
 
-/// A kernel's key with the numbering of its buffers and sizes that gives it. Two kernels with one key are one kernel
+/// A kernel's key with the numbering of its buffers and sizes that gives it. Two kernels with one text are one kernel
 /// with its buffers and sizes renamed: a buffer of one is the buffer of the other under the same label, and a size of
 /// one is the size of the other at the same place.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Labelled {
+    /// The hash of the text. Two kernels with two hashes are not told to be one, and of two with one the texts decide.
     pub found: Fingerprint,
-    /// Each buffer the body names, in the order it is met in, with its label. A buffer that no stored cell depends on
-    /// has none: the key says nothing of it.
+    /// What the kernel stores, each buffer and size under its number: the key itself.
+    pub text: String,
+    /// Each buffer the body names, in the order it is met in, with its number in the text. A buffer that no stored cell
+    /// depends on has none: the key says nothing of it.
     pub buffers: Vec<(Name, Option<u64>)>,
-    /// The named sizes in the order of their labels, and behind them those that no stored cell depends on.
+    /// The named sizes in the order of their numbers, and behind them those that no stored cell depends on.
     pub sizes: Vec<Name>,
 }
 
-/// The key of `kernel` with the labels and the order of sizes behind it. Where several numberings give the least
-/// key, any of them does: a renaming that keeps the kernel takes one to the other.
+/// The key of `kernel`, its trips free, with the labels and the order of sizes behind it. Where several numberings give
+/// the least text, any of them does: a renaming that keeps the kernel takes one to the other.
 pub fn labelled(kernel: Kernel) -> Result<Labelled> {
-    let given = kernel.body;
     let known = kernel.read()?;
+    let buffers = buffers_of(kernel.body);
     let kernel = kernel.with(&known);
-    let Numbering {
-        found,
-        mut labels,
-        unasked,
-    } = numbered(kernel)?;
-    // A buffer that took no run to label may be one that nothing stored depends on: another label moves no run then.
-    if !unasked.is_empty() {
-        let first = of_run(kernel, &|other| under(&labels, other), 0)?;
-        let mut dead = Vec::new();
-        for buffer in unasked {
-            let marked = |other: Name| match other == buffer {
-                true => model::mix(700, &[under(&labels, other), 1]),
-                false => under(&labels, other),
-            };
-            if of_run(kernel, &marked, 0)? == first && fingerprint_of(kernel, &marked)? == found {
-                dead.push(buffer);
-            }
-        }
-        labels.retain(|(buffer, _)| !dead.contains(buffer));
-    }
-    let label = |buffer: Name| (labels.iter().find(|(held, _)| *held == buffer)).map(|held| held.1);
-    let buffers = buffers_of(given).into_iter();
-    let mut sizes = known.sizes.clone();
-    sizes.sort_by_key(|size| {
-        let label = label(as_size(*size));
-        (label.is_none(), label)
-    });
-    Ok(Labelled {
-        found,
-        buffers: buffers.map(|buffer| (buffer, label(buffer))).collect(),
-        sizes,
-    })
-}
-
-/// The numbering that gives a kernel its key.
-struct Numbering {
-    found: Fingerprint,
-    labels: Vec<(Name, u64)>,
-    /// The buffers labelled by no run, since no other buffer had their first label.
-    unasked: Vec<Name>,
-}
-
-fn numbered(kernel: Kernel) -> Result<Numbering> {
-    let known = kernel.read()?;
-    let kernel = kernel.with(&known);
-    // The labels come from the first run alone: they are part of how a body is written, and one run tells them.
-    let first = |seed: &dyn Fn(Name) -> u64| of_run(kernel, seed, 0);
-    // The buffers, as the body names them, and the sizes: a run reads only those its trips and its tests reach.
-    let sizes: Vec<Name> = known.sizes.iter().map(|size| as_size(*size)).collect();
-    let seen = [buffers_of(kernel.body), sizes.clone()].concat();
-    // A buffer that no stored cell depends on is no buffer of the kernel: marking it moves nothing. Under one
-    // label for all, `(A - B) * (C - D)` is nought whichever buffer is marked, and all four would look like such
-    // buffers. So a buffer that does not move under one label is asked again with every buffer under a label of its
-    // own, by its place in the body: all that is kept of that is whether it moved, which follows no order. It is
-    // asked of every run then: a buffer that only another run reads is no dead one.
-    // The label a buffer starts under: the type it is declared at and whether the kernel stores it, so two
-    // buffers of two types are apart before any run. A buffer with no type declared starts under the one label, and a
-    // size under a label of the sizes.
     let stored: Vec<Name> = (kernel.body.writes().iter())
         .filter_map(|held| match &**held.stmt() {
             crate::statement::Statement::Write(write) => Some(write.output),
             _ => None,
         })
         .collect();
-    let start = |buffer: Name| match kernel.buffers.get(&buffer) {
-        _ if sizes.contains(&buffer) => model::mix(704, &[]),
-        Some(dtype) => {
-            let mut words: Vec<u64> = dtype.to_string().bytes().map(u64::from).collect();
-            words.push(u64::from(stored.contains(&buffer)));
-            model::mix(703, &words)
-        }
-        None => 0,
+    let declared = |buffer: Name| match kernel.buffers.get(&buffer) {
+        Some(dtype) => dtype.to_string(),
+        None => "?".to_string(),
     };
-    let plain = first(&|other| model::mix(700, &[start(other), 0]))?;
-    let mut labels: Vec<(Name, u64)> = Vec::new();
-    let mut marks: Vec<Option<Fingerprint>> = Vec::new();
-    let (mut still, mut unasked): (Vec<Name>, Vec<Name>) = (Vec::new(), Vec::new());
-    for buffer in &seen {
-        // A buffer alone under its first label takes no run: a mark tells it from no other buffer, and if no stored
-        // cell depends on it, its label reaches no number.
-        if (seen.iter())
-            .filter(|other| start(**other) == start(*buffer))
-            .count()
-            == 1
-        {
-            labels.push((*buffer, start(*buffer)));
-            marks.push(None);
-            unasked.push(*buffer);
-            continue;
-        }
-        let marked = first(&|other| model::mix(700, &[start(other), u64::from(other == *buffer)]))?;
-        match marked != plain {
-            true => {
-                labels.push((*buffer, start(*buffer)));
-                marks.push(Some(marked));
-            }
-            false => still.push(*buffer),
-        }
-    }
-    if !still.is_empty() {
-        let apart = |buffer: Name| {
-            let place = seen.iter().position(|held| *held == buffer);
-            model::mix(702, &[place.map_or(0, |at| at as u64 + 1)])
-        };
-        let plain = fingerprint_of(kernel, &|other| model::mix(700, &[apart(other), 0]))?;
-        for buffer in &still {
-            let marked =
-                |other: Name| model::mix(700, &[apart(other), u64::from(other == *buffer)]);
-            if fingerprint_of(kernel, &marked)? != plain {
-                labels.push((*buffer, start(*buffer)));
-            }
-        }
-    }
-    // The least fingerprint over the numberings of the tied buffers is the key.
-    // Where every buffer moved, the first round of labels marks each buffer under the labels these runs had: the
-    // same runs, which are not taken twice.
-    let known = still.is_empty().then_some(marks);
-    let (found, labels) = least(kernel, labels.len(), labels, known)?;
-    Ok(Numbering {
-        found,
-        labels,
-        unasked,
+    let start = |buffer: &Name| {
+        let mut words: Vec<u64> = declared(*buffer).bytes().map(u64::from).collect();
+        words.push(stored.contains(buffer).into());
+        model::mix(703, &words)
+    };
+    let sizes = known
+        .sizes
+        .iter()
+        .map(|size| (as_size(*size), model::mix(704, &[])));
+    let starts = buffers.iter().map(|buffer| (*buffer, start(buffer)));
+    let (names, starts): (Vec<Name>, Vec<u64>) = starts.chain(sizes).unzip();
+    let orders = order::Orders {
+        taken: Default::default(),
+        reader: &|seed, colours, work| read_symbols(kernel, seed, colours, work),
+        names,
+        buffers: buffers.len(),
+        declared: &declared,
+    };
+    let order = orders.least((0..).zip(starts).collect())?;
+    let label = |buffer: Name| (order.buffers.iter().zip(1..)).find(|(held, _)| **held == buffer);
+    let mut sizes = known.sizes.clone();
+    sizes.sort_by_key(|size| {
+        let place = order.sizes.iter().position(|held| *held == as_size(*size));
+        (place.is_none(), place)
+    });
+    Ok(Labelled {
+        found: of_text(&order.text, order.stores),
+        buffers: (buffers.iter())
+            .map(|buffer| (*buffer, label(*buffer).map(|(_, at)| at)))
+            .collect(),
+        text: order.text,
+        sizes,
     })
-}
-
-fn under(labels: &[(Name, u64)], buffer: Name) -> u64 {
-    (labels.iter().find(|(held, _)| *held == buffer)).map_or(0, |(_, label)| *label)
-}
-
-fn distinct(labels: &[(Name, u64)]) -> usize {
-    let found: std::collections::BTreeSet<u64> = labels.iter().map(|(_, label)| *label).collect();
-    found.len()
-}
-
-/// `labels` with each buffer that shares its label under the fingerprint that marks it, until that tells no more
-/// buffers apart. A buffer alone under its label is told already and keeps it.
-///
-/// `known` are the runs of the first round, where they were taken already.
-fn refined(
-    kernel: Kernel,
-    labels: Vec<(Name, u64)>,
-    known: Option<Vec<Option<Fingerprint>>>,
-) -> Result<Vec<(Name, u64)>> {
-    let (mut labels, mut known) = (labels, known);
-    for _ in 0..labels.len() {
-        // Where no two labels are one, a round tells no more buffers apart, and its labels are not kept.
-        if distinct(&labels) == labels.len() {
-            break;
-        }
-        let first = known.take();
-        let mut next = Vec::with_capacity(labels.len());
-        for (at, (buffer, held)) in labels.iter().enumerate() {
-            if labels.iter().filter(|(_, other)| other == held).count() == 1 {
-                next.push((*buffer, *held));
-                continue;
-            }
-            let marked = |other: Name| {
-                model::mix(700, &[under(&labels, other), u64::from(other == *buffer)])
-            };
-            let found = match first.as_ref().and_then(|known| known[at]) {
-                Some(known) => known,
-                None => of_run(kernel, &marked, 0)?,
-            };
-            // The label it had is part of the new one, or a round could give two buffers told apart one label.
-            next.push((
-                *buffer,
-                model::mix(701, &[*held, found.key as u64, (found.key >> 64) as u64]),
-            ));
-        }
-        if distinct(&next) == distinct(&labels) {
-            break;
-        }
-        labels = next;
-    }
-    Ok(labels)
-}
-
-/// The least fingerprint of the first run over the numberings of the buffers that tie, at most `depth` buffers
-/// deep, with the labels that give it.
-type Least = (Fingerprint, Vec<(Name, u64)>);
-
-fn least(
-    kernel: Kernel,
-    depth: usize,
-    labels: Vec<(Name, u64)>,
-    known: Option<Vec<Option<Fingerprint>>>,
-) -> Result<Least> {
-    // What picks among tied buffers is the key itself, over every run, and not one run of it.
-    let plain = |labels: &[(Name, u64)]| fingerprint_of(kernel, &|buffer| under(labels, buffer));
-    if depth == 0 {
-        return Ok((plain(&labels)?, labels));
-    }
-    let labels = refined(kernel, labels, known)?;
-    let tied = (labels.iter())
-        .map(|(_, label)| *label)
-        .filter(|label| labels.iter().filter(|(_, other)| other == label).count() >= 2)
-        .min();
-    let Some(tied) = tied else {
-        return Ok((plain(&labels)?, labels));
-    };
-    let mut best: Option<Least> = None;
-    for (buffer, _) in labels.iter().filter(|(_, label)| *label == tied) {
-        let own: Vec<(Name, u64)> = (labels.iter())
-            .map(|(other, label)| match other == buffer {
-                true => (*other, model::mix(800, &[*label])),
-                false => (*other, *label),
-            })
-            .collect();
-        let found = least(kernel, depth - 1, own, None)?;
-        if best.as_ref().is_none_or(|best| found.0.key < best.0.key) {
-            best = Some(found);
-        }
-    }
-    Ok(best.expect("a tied buffer"))
 }
 
 #[cfg(test)]
@@ -770,8 +582,8 @@ mod tests {
         let spelled = "for i in 0..4:\n  a = load X[i, 0]\n  b = load X[i, 1]\n  c = load X[i, 14]\n  d = load X[i, 15]\n  s = a + b + c + d\n  O[i] = s\n";
         assert_ne!(told(folded), told(spelled));
         assert_ne!(told(folded), told(&folded.replace("0..16", "0..17")));
-        // A fold is read from its first trip alone, so the loop turned has another key: a match the key does not find.
-        assert_ne!(
+        // The loop turned is the same fold.
+        assert_eq!(
             told(folded),
             told(&folded.replace("X[i, k]", "X[i, 15 - k]"))
         );
@@ -780,8 +592,9 @@ mod tests {
         assert_ne!(told(&still), told(&still.replace("0..16", "0..100")));
     }
 
-    /// A test of the trip, a clamp, a quotient and a remainder are each a value of what they read. The loop turned and
-    /// the loop written as two are the same kernel, and matches the key does not find.
+    /// A test of the trip, a clamp, a quotient and a remainder are each a value of what they read. The loop written as two is
+    /// the same kernel, and a match the key does not find. So is the loop turned where a term asks a test of the trip: the
+    /// key may find that match or not, and is held to neither.
     #[test]
     fn a_range_is_told_with_the_tests_of_its_trip() {
         let folded = "for i in 0..4:\n  for k in 0..80:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
@@ -807,7 +620,7 @@ mod tests {
         let number = folded.replace("s <- add(s, x)", "v = k * x\n    s <- add(s, v)");
         assert_ne!(told(&number), told(folded));
         let either = "for i in 0..4:\n  for k in 0..80:\n    y = load Y[i, 0]\n    z = load Z[i, 0]\n    v = k < 18 ? y : z\n    s <- add(s, v) over k\n  O[i] = s\n";
-        assert_ne!(told(either), told(&either.replace("k < 18", "79 - k < 18")));
+        assert_ne!(told(either), told(&either.replace("k < 18", "k < 19")));
         let two = "for i in 0..4:\n  for k in 0..18:\n    y = load Y[i, 0]\n    s <- add(s, y) over k\n  for k in 18..80 seed=false:\n    z = load Z[i, 0]\n    s <- add(s, z) over k\n  O[i] = s\n";
         assert_ne!(told(either), told(two));
         // A test of two loops, each longer than what runs whole.
@@ -826,8 +639,8 @@ mod tests {
             ))
         };
         assert_ne!(folded("a", "111 - a"), folded("10 * a", "111 - 10 * a"));
-        // The loop turned is the same kernel, and a match the key does not find.
-        assert_ne!(folded("a", "111 - a"), folded("11 - a", "100 + a"));
+        // The loop turned is the same kernel.
+        assert_eq!(folded("a", "111 - a"), folded("11 - a", "100 + a"));
         let called = |first: &str, second: &str| {
             told(&format!(
                 "sub f(p in 0..200) -> x:\n  x = load X[p]\nfor a in 0..12:\n  x = call f[X]({first})\n  y = call f[X]({second})\n  v = x * y\n  s <- add(s, v) over a\nO[0] = s\n"
@@ -1115,7 +928,7 @@ mod tests {
         assert_ne!(key(&plain, DType::F32), key(&plain, DType::F16));
     }
 
-    /// A kernel with a named size is told with the size a free number. Its key follows no name of a size, and tells apart
+    /// A kernel with a named size is told with the size a symbol. Its key follows no name of a size, and tells apart
     /// what reads the size another way.
     #[test]
     fn a_kernel_with_a_named_size_is_told_and_its_key_follows_no_name() {
