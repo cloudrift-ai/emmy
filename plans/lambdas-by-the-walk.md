@@ -166,6 +166,53 @@ From the proofs' side, coming: the exact class of terms in which the key decides
 theorem on test sets with names fixed, with its refusal in one sentence; and pairs in `walk_terms.json` where the
 key says one value and `same` says "not told", so a crate test holds the key to them.
 
+## The class in which the key decides, and what the reader of a term owes (2026-12-29)
+
+From the Lean session's note `walk/key-decides.md` in the proofs session's notes, with `key_decides` and `put_in`
+in `Core/KeyDecides` on `main` since #1867. This is the "exact class" that step 3 above waited for.
+
+**The class, in its one sentence:** two values have one key exactly where they have the same free coordinates and
+are one value by the laws, if the kept places are a test set for them. What the key cannot read, or what the kept
+places are not proved to tell, is "not told", and that value stays alone. `put_in` adds that one may then stand
+for the other inside any larger value. It does not depend on how trips are sampled.
+
+**What it asks of the build.**
+
+- *Run every trip where the term is small.* That is exact and asks nothing (`every_point`). With sampled trips a
+  softmax with the maximum of another row is refused at 80 trips ("loads one buffer more than three times, by
+  different steps"), so today's sample can refuse the recipes themselves. A key with every trip free is being
+  prototyped and should remove that refusal.
+- *How wide the key is.* The chance is below `2^-60` for a million operations only if each value keeps four words
+  of 61 bits through the run, two in each half, as `fingerprint/model.rs` does. A key cut to 64 bits does not
+  have it. My reading for the plan, to be confirmed: the run keeps the four words, and what two terms are
+  compared by is no narrower than the 128 bits the crate makes of them today.
+- *Three things the reader of a term must hand the key, or it gives a wrong yes with no second reader behind
+  it:* a buffer the kernel also stores and the value loads; a recipe or an observer on a fold; the seed of a
+  fold where it is no literal start. The fingerprint is not given these today, so a reader that forgets one
+  joins two folds that differ only there. `walk_terms.json` cannot say such pairs yet, so the reader is held to
+  pairs of the crate's own for the three.
+- *What fails loudly, and leaves the term alone:* a loop over a window, a read of a recurrence, a spelled
+  infinity, a quotient by a size that may be nought, a size read as a value only, and with sampled trips a trip
+  as a value or a test on two loops.
+
+**Two limits.**
+
+- At an infinite loaded value `p - 2p` and `-p` get one key and differ on the card. It rests on the standing
+  assumption that a loaded value is finite, and today's spelling of a lambda's values does the same.
+- A parameter with no operand, as in a recipe's pattern, is a free name and the key does not decide it. There
+  the walk stays, or the roles are tried one by one with the key.
+
+**What the key may not be used for.** Four new pairs of two values: `a * (b + c)` multiplied out, a loaded factor
+moved out of a sum, `x / 3` against `x * (1 / 3)`, a minus moved through a maximum. So moving a factor out of a
+sum, which a recipe and the scale of a stored weight do today, stays a step of its own and is not found by the
+key. That settles the open half of step 5 above: it stays.
+
+**The file.** `proofs/walk_terms.json` has 42 pairs with a new group `one_key` of 7 (a sum and a product of three
+in another order, a sum in an operand, `p + 2p` and `3p`, `p / 4` and `0.25 * p`, an operand twice in a maximum,
+scores in another order): the key must call them one, and a no of `same` is no fault. Shown by that session on
+the prototype's fingerprint with buffers seeded by name: every trip of 4, all 42 right; 80 trips with a few
+kept, no wrong join, 2 matches lost and 1 pair refused.
+
 ## Where this stands, and what is built to (2026-12-29)
 
 Read this section first. It replaces the later sections wherever they differ: the lowering of a lambda to a body,
