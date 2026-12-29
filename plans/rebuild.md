@@ -375,6 +375,31 @@ tests, for the cut that is the plan's next step. The crates lose 98 lines by the
 new key, make as many tests green as possible. Lean session will communicate exact designs. You're free to make
 decisions on your own."
 
+## The night of 2026-12-29: the new key, the walk, the opset
+
+The owner, in this window: "remove the walk, simplify the opset, integrate new key, make as many tests green as
+possible. Lean session will communicate exact designs. You're free to make decisions on your own", and then
+"Delegate build tasks to opus sub-agents to save tokens". So the building goes to sub-agents with a brief each;
+the designs, the checks against the proofs' pairs and the reports stay with this session.
+
+**The new key, first state** (`9a6fa326e`, local). The timing session's `free.rs` and `nest.rs` are in as they
+stand, hooked into this branch's run by hand, and a key is asked with every trip free whatever the kernel's
+length.
+
+- The two pairs of different kernels the sampled key joined have two keys.
+- The proofs' files replay with no pair of two kernels under one key. As taken: stretches 28 of 28 and 18 of 18
+  two keys, none refused; `one_or_two.loop` 21 of 25 two keys and 4 refused; choices 9 of 9.
+- Stored kernels: 1,612 of 1,642 with a key where the sampled key gave 940, none lost, the same two groups. The
+  30 refused: 20 pass the limit of statements, 5 store a cell twice, 3 spell an infinity, 2 hold a number `f16`
+  does not. The whole layers with a named size that took 45 s take 0.05 to 0.16 s.
+- Not right yet: all keys take 288 s together, with two kernels over a minute, where the prototype's report has
+  22 s and 1,632 keys. The prototype ran one run for a kernel with no named size, and its own run holds memos
+  this branch's does not.
+
+Handed to a sub-agent: close that gap, settle the eight tests of the fingerprint that speak of the kept cells,
+remove the kept cells and what serves them only, and make the two files ours. A second sub-agent sorts the red
+tests of the suite by cause, for the list of what can go green.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
