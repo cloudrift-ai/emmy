@@ -1519,6 +1519,18 @@ its own trip turns; a sum of `x + 8` over an i64. With the key's worker, each a 
 stand in another order reads the stored kernel's ROUTING rows, whose arm names no longer follow the order, and
 not its perf rows, whose places may be other folds there. With the cut's worker.
 
+**From the proofs session on the key's lost matches** (part 6 of `join-on-key/report.md`): one commit each, held to
+the search with both judges, the proofs' files and the time over the stored kernels. F (a sum cut where a test of
+its own trip turns) is wanted: the assertion that asks for two keys there records a limit. If F costs much time
+or text it is left out and reported. Two more for the list: `(a < 32 ? a : 0) < 16` where `a < 32` holds, against
+`a < 16`; `1 - (x == y)` against `x != y`. A pair to hold to two keys: over `0..N`, `i // 4294967296 < 2147483648
+? X[i] : Y[i]` against `X[i]`. To be looked at first, since it could be a wrong join: whether the text states the
+range of each place of a recurrence.
+
+For the restamp: of 463 fresh kernels 344 have a stored key. Of the rest 112 pair with a stored kernel of the same
+outputs, and in about 90 of those the lowering has changed since the golden was stored (`sigmoid`, `relu`,
+`square` as formulas; other roundings), so they are re-keyed under any key.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
