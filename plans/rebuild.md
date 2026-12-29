@@ -875,6 +875,30 @@ against 13.5 s for numbers on the same machine, the same two groups, a size as a
 key a text with a hash to find candidates. Whether it replaces the numeric key is the owner's; nothing is built
 on it here.
 
+**The key reads a loop of one trip, a spelled infinity and a number with no stated type** (`2b71aadd8`, a
+sub-agent on a brief, checked here; pushed).
+
+- A loop of one trip is its body at that trip. All 12 saved examples of "a cell stored twice" were that one shape.
+  The 12 of "loops that are no digits" were the lift's wrong extent, a right refusal; nothing was built for them.
+- A spelled infinity is a literal that stands for a number growing past every other; each value records which
+  infinities it may be, and what has no limit is refused by name. The run over every cell follows the same rules.
+  The three stored kernels refused for it have a key. A body that spells one is not read in its digits (the
+  simplifier turns `z - z` into nought), so a loop and its nest may get two keys there.
+- A number with no stated type divides as a float; a quotient that reads a coordinate stays whole, as the form
+  cases say.
+- An old wrong join found and mended: `maximum(1.0, b + maximum(24.0 - b, 24.0 - b))` had the key of `1.0`.
+- Its searches (kept in the scratch folder, not the crate): 840,307 kernels with stores against the run over
+  every cell, 802,834 with infinities against real floats, about 161,000 with quotients against exact fractions;
+  no wrong join. No key of a stored kernel moved; 3 gained one, 7 stay refused. Store version 64.
+- For the owner or the proofs to settle: the form cases call `v = i / 3` with a coordinate whole, and by the
+  sub-agent's reading of the type rules a real run makes it a float (not run); the key follows the cases. And the
+  simplifier writes `//` as `/` in a computed value, which loses the type. Left alone: a kernel that reuses a loop
+  name and stores at `i - i` gets a key though it stores a cell twice.
+
+With a sub-agent now, in the key's files: the five faults A to E and the refusal of a value bound to a fold's
+name, each pair a test red first; and a random search in the crate's own tests at a small size, with the other
+session's generator beside one of the kind used here.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
