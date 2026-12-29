@@ -4,8 +4,8 @@ import NormalForm.Core.Nested
 /-!
 # A value as a graph
 
-A value inside a kernel as nodes, each an operation with its operands, or a load. An operand can stand in loops. A choice is a node with the two
-sides of its test and its two arms. `gives` is what a node says at a trip, in any model and with any answers to the tests.
+A value inside a kernel as nodes, each an operation with its operands, or a load. An operand can stand in loops. A choice is a node with the
+two sides of its test and its two arms. `gives` is what a node says at a trip, in any model and with any answers to the tests.
 -/
 
 namespace NormalForm.Core.Graph

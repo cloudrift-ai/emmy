@@ -22,12 +22,14 @@ def x := cell 0  def y := cell 1  def z := cell 2  def a := cell 3  def b := cel
 def less (x y yes no : Node) : Node := choice false .less x y yes no
 def most (x y yes no : Node) : Node := choice false .most x y yes no
 
-/-- **Who says that two operands are one.** Here it is their text, where a sum, a product and a maximum have no order. In a program a key says it. -/
+/-- **Who says that two operands are one.** Here it is their text, where a sum, a product and a maximum have no order. In a program a key
+says it. -/
 partial def equal : Node → Node → Bool
   | .cell b p, .cell c q => b = c && p = q
   | .many q r s, .many q' r' s' => q = q' && r = r' && equal s s'
   | .apply op c l, .apply op' c' l' => op = op' && c = c' && l.length = l'.length &&
-    if op.free then (l.foldlM (fun (rest : List Node) s => (rest.findIdx? (equal s)).map rest.eraseIdx) l').isSome else (l.zip l').all fun p => equal p.1 p.2
+    if op.free then (l.foldlM (fun (rest : List Node) s => (rest.findIdx? (equal s)).map rest.eraseIdx) l').isSome
+    else (l.zip l').all fun p => equal p.1 p.2
   | _, _ => false
 /-- The laws of a settled arm, as far as the examples need them: a sum in a sum is one sum, a product in a product one product, `1 * x`
 is `x` and `0 * x` is `0`. -/

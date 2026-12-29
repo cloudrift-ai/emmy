@@ -3,8 +3,8 @@ import NormalForm.Core.Graph
 /-!
 # A choice on a loaded value, written in one form
 
-One value can have its choice around an operation or in an operand. This step writes an operation that both arms have outside of the choice. It is
-taken ahead of the key, so that two spellings meet there. It compares no two kernels.
+One value can have its choice around an operation or in an operand. This step writes an operation that both arms have outside of the choice.
+It is taken ahead of the key, so that two spellings meet there. It compares no two kernels.
 -/
 
 namespace NormalForm.Core.Graph

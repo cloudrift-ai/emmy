@@ -26,10 +26,11 @@ private theorem eval_congr {α : Type} {f g : α → V} {t : Expr α} (h : ∀ a
 /-- The cell of a walk at trip `t`: it starts at `c`, and moves by one stride from trip to trip. What does not move has the stride 0. -/
 def walked (c : Cell) (stride : List ℤ) (t : ℤ) : Cell := ⟨c.buffer, List.zipWith (fun p d => p + t * d) c.place stride⟩
 
-/-- **Copies are the trips of one loop body.** `a t` is what the body of the loop stores with `t` put in, and `b t` is copy `t` as written. Each
-load is one of an argument. `put t` says which cell the copy has for it, and with these the two have to be one value (`one`). One key says so.
-`view t` is that cell as the table has it. The arguments are asked one thing (`moves`): each is at the cell that the loop has for it at trip `t`.
-For an argument that moves, `at_ t` is `walked · · t`. Where `t` stands in the arguments alone, every `a t` is the first copy. -/
+/-- **Copies are the trips of one loop body.** `a t` is what the body of the loop stores with `t` put in, and `b t` is copy `t` as written.
+Each load is one of an argument. `put t` says which cell the copy has for it, and with these the two have to be one value (`one`). One key
+says so. `view t` is that cell as the table has it. The arguments are asked one thing (`moves`): each is at the cell that the loop has for
+it at trip `t`. For an argument that moves, `at_ t` is `walked · · t`. Where `t` stands in the arguments alone, every `a t` is the first
+copy. -/
 theorem copies {n : ℕ} {a b : ℕ → Term} {put view : ℕ → Cell → Cell} {at_ : ℕ → α → Cell} (arg : Cell → α)
     (one : ∀ t < n, Equal (map (put t) (a t)) (b t)) (moves : ∀ t < n, ∀ c ∈ leaves (a t), view t (put t c) = at_ t (arg c)) :
     ∀ t < n, Equal (map (view t) (b t)) (map (at_ t) (map arg (a t))) := by

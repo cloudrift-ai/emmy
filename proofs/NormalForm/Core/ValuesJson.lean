@@ -7,9 +7,9 @@ import NormalForm.Meaning
 # Pairs of functions with their operands
 
 A term is a function whose parameters are bound to operands, or a sum or a maximum of one over a loop. An operand is a term again. A
-program that takes the key of such a term is held to `proofs/values.json`. Two terms are one value where they are equal by the laws of the opset
-at every trip of the coordinates that no loop binds. A coordinate is itself in both terms. What a key says of a pair is computed beside that, with
-every trip free.
+program that takes the key of such a term is held to `proofs/values.json`. Two terms are one value where they are equal by the laws of the
+opset at every trip of the coordinates that no loop binds. A coordinate is itself in both terms. What a key says of a pair is computed
+beside that, with every trip free.
 -/
 namespace NormalForm.Core.ValuePairs
 open Hash Text
@@ -60,7 +60,8 @@ def Term.bodies : Term → List (FreeTrips.Body Index)
     | none => one
     | some l => one.map fun x => .fold (if l.most then .maximum else .add) (.lit l.trips) (axes.idxOf l.axis) x
 /-- **One key,** result by result. The two free coordinates have numbers of their own. -/
-def oneKeyed (s t : Term) : Bool := let key (s : Term) := s.bodies.map fun x => list (x.hash (↑) [(0, FreeTrips.trip 100), (1, FreeTrips.trip 101)])
+def oneKeyed (s t : Term) : Bool :=
+  let key (s : Term) := s.bodies.map fun x => list (x.hash (↑) [(0, FreeTrips.trip 100), (1, FreeTrips.trip 101)])
   key s = key t
 
 /-! ### The pairs -/
@@ -180,10 +181,11 @@ def Term.text : Term → String
       [("operands", array (operands.map (·.text))), ("params", list params),
         ("body", str ("\n".intercalate lines ++ "\n")), ("results", list names)])
 /-- How the file has to be used. -/
-def replay : String := "Take the key of each term, with the name of each buffer in it. One key on `two_keys` is a fault. `one_key` has to get one \
-key. On `one_value_two_keys` two keys are no fault: the match is lost. The parameters of a body stand for the results of its operands, in order. A \
-term with an axis is the sum or the maximum of its result over that loop. The coordinates `i` and `j` are free, have 4 trips, and are the same in \
-both terms. Every buffer has the type f32. The loops are small, so take each key as for a loop too long to run whole too: with every trip free."
+def replay : String := "Take the key of each term, with the name of each buffer in it. One key on `two_keys` is a fault. `one_key` has \
+  to get one key. On `one_value_two_keys` two keys are no fault: the match is lost. The parameters of a body stand for the results of \
+  its operands, in order. A term with an axis is the sum or the maximum of its result over that loop. The coordinates `i` and `j` are \
+  free, have 4 trips, and are the same in both terms. Every buffer has the type f32. The loops are small, so take each key as for a loop \
+  too long to run whole too: with every trip free."
 def file : String :=
   let pair (q : Pair) := object [("why", str q.why), ("terms", array [q.left.text, q.right.text])]
   "{\n" ++ ",\n".intercalate [s!"  \"replay\": {str replay}", lines "one_key" (oneKey.map pair), lines "one_value_two_keys" (lost.map pair),

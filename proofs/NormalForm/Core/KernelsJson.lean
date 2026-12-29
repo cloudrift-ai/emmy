@@ -5,11 +5,12 @@ import NormalForm.Core.OneOrTwo
 /-!
 # Pairs of kernels for a key
 
-A program that finds a kernel by a key is held to `proofs/kernels.json`: two kernels have two keys, and a kernel written in another way has one.
-This file has the pairs, answers them and writes them in the text of the compiler, and `Core/DataFiles` holds the two together.
+A program that finds a kernel by a key is held to `proofs/kernels.json`: two kernels have two keys, and a kernel written in another way has
+one. This file has the pairs, answers them and writes them in the text of the compiler, and `Core/DataFiles` holds the two together.
 
-What a pair is comes from the tables: every way to match the buffers of two kernels is tried, and it is right where the tables of the two are then
-one. What a key says of it is computed beside that, by `keyOf` with every trip free, or by the second hash where a value has a choice.
+What a pair is comes from the tables: every way to match the buffers of two kernels is tried, and it is right where the tables of the two
+are then one. What a key says of it is computed beside that, by `keyOf` with every trip free, or by the second hash where a value has a
+choice.
 -/
 namespace NormalForm.Core.KernelPairs
 open Hash Ops.File Text
@@ -147,8 +148,8 @@ def matchingsOf (same : Gated → Gated → Bool) (K L : List Gated) : List (Mat
   let read K := (K.flatMap Gated.reads).dedup; let places (K : List Gated) : List Buffer := (List.range K.length).map fun n => (n : ℕ)
   ((ways (places K) (places L)).flatMap fun s => (ways (read K) (read L)).map (s, ·)).filter fun (s, m) =>
     s.all fun (k, l) => same ((K.getD k 0).renamed m.apply) (L.getD l 0)
-/-- They are one where they are one value in every run of `agree`, and have one key where they have one second hash. The text of a model can be
-given: a model has every trip written out. -/
+/-- They are one where they are one value in every run of `agree`, and have one key where they have one second hash. The text of a model can
+be given: a model has every trip written out. -/
 def choice (why : String) (K L : List Gated) (text : List String × List String := (ofValues K, ofValues L)) : Pair :=
   let by_ same := (matchingsOf same K L).map (named outputs loaded); ⟨why, text, by_ agree, true, by_ fun s t => second s = second t⟩
 def less (x y yes no : Gated) : Gated := .choose false .less x y yes no
@@ -197,8 +198,8 @@ def oneKey : List Pair := [
   choice "Two arms that are one value" [less x y (a + b) (b + a) + x * y] [a + b + x * y],
   choice "An operand that both arms have" [less x y (a + 1) (b + 1)] [less x y a b + 1]]
 
-/-- One kernel, and a key may give two: a match that is lost, and never a wrong one. With every trip free a key does not see that a loop is turned
-or written out. The steps that bring the loops to one form ahead of it find that. -/
+/-- One kernel, and a key may give two: a match that is lost, and never a wrong one. With every trip free a key does not see that a loop is
+turned or written out. The steps that bring the loops to one form ahead of it find that. -/
 def lost : List Pair := [
   pair "A loop turned round" (over [4] (loop 4 fun i => copy A O i i)) (over [4] (loop 4 fun i => copy A O (.sub 3 i) (.sub 3 i))),
   pair "One loop, or two for its digits" (over [4] (loop 4 fun i => copy A O i i))
@@ -285,8 +286,8 @@ def folds : List Pair :=
 /-! ### The file -/
 
 -- **What the tables say of each pair is what its group says,** every kernel is read, and every one has a text.
--- **The key joins no two kernels,** and gives no wrong matching. It loses the matches of `lost`. It refuses three pairs, where a buffer that is
--- stored is loaded at another place, or has two stores.
+-- **The key joins no two kernels,** and gives no wrong matching. It loses the matches of `lost`. It refuses three pairs, where a buffer
+-- that is stored is loaded at another place, or has two stores.
 #guard let (one, lost, two) := (oneKey, lost, two ++ folds); let all := one ++ lost ++ two
   (one ++ lost).all (·.matchings ≠ []) ∧ two.all (·.matchings = []) ∧ all.all (fun p =>
     p.legal ∧ (p.kernels.1 ++ p.kernels.2).all fun l => !(l.replace " ? " "").contains '?') ∧
@@ -294,10 +295,11 @@ def folds : List Pair :=
   one.all (·.joined.any (· ≠ [])) ∧ lost.all (·.joined = some []) ∧ (two.filter (·.joined.isNone)).length = 3
 
 /-- How the file has to be used. -/
-def replay : String := "Take the key of each kernel, with no name of a buffer in it. One key on `two_keys` is a fault. `one_key` has to get one key. \
-On `one_kernel_two_keys` two keys are no fault: the match is lost. A kernel can be refused, but not in `one_key`. Where a key says one, the buffers \
-with one label have to give one of the matchings: each is a list of a buffer of the first kernel and the buffer of the second. Every buffer has the \
-type f32. These kernels are small, so take each key as for a kernel too large to run whole too: with every trip free."
+def replay : String := "Take the key of each kernel, with no name of a buffer in it. One key on `two_keys` is a fault. `one_key` has to \
+  get one key. On `one_kernel_two_keys` two keys are no fault: the match is lost. A kernel can be refused, but not in `one_key`. Where a \
+  key says one, the buffers with one label have to give one of the matchings: each is a list of a buffer of the first kernel and the \
+  buffer of the second. Every buffer has the type f32. These kernels are small, so take each key as for a kernel too large to run whole \
+  too: with every trip free."
 def file : String :=
   let text (l : List String) := str ("\n".intercalate l ++ "\n")
   let matched (m : List (String × String)) := array (m.map fun (a, b) => array [str a, str b])

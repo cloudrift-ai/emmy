@@ -4,9 +4,9 @@ import NormalForm.Core.HashExamples
 /-!
 # The key with every trip free, computed
 
-`Core/FreeTrips` says that one key is one value, for keys that are exact. Here is the key as a program has it, a hash, and a small reader that makes
-the value from the statements of a kernel. The pairs of `Core/KernelsJson` and `Core/ValuesJson` are answered with it. The reader refuses what it
-can not say: a load of a buffer that the kernel stores at another place, and a buffer with two stores.
+`Core/FreeTrips` says that one key is one value, for keys that are exact. Here is the key as a program has it, a hash, and a small reader
+that makes the value from the statements of a kernel. The pairs of `Core/KernelsJson` and `Core/ValuesJson` are answered with it. The reader
+refuses what it can not say: a load of a buffer that the kernel stores at another place, and a buffer with two stores.
 -/
 namespace NormalForm.Core.FreeTrips
 open Hash
@@ -25,8 +25,8 @@ def _root_.NormalForm.Index.free (e : List (ℕ × ℤ)) (i : Index) : ℤ :=
   | .div i n => mix 903 [i.free e, n] | .mod i n => let i := i.free e; i - n * mix 903 [i, n]
 /-- The trip of the loop with this number. -/
 def trip (number : ℕ) : ℤ := mix 907 [number]
-/-- **The key of a value,** where the trips around it are `e`. The number of a loop is how deep the loops in it go, so it is another one than that of
-any loop around it, as `Body.Right` asks. No name of a loop is read. -/
+/-- **The key of a value,** where the trips around it are `e`. The number of a loop is how deep the loops in it go, so it is another one
+than that of any loop around it, as `Body.Right` asks. No name of a loop is read. -/
 def Body.hash (label : ℕ → ℚ) (e : List (ℕ × ℤ)) : Body Index → Word
   | .lit q => q • 1
   | .number i => if i.closed then (i.free e : ℚ) • 1 else word 904 [i.free e]
@@ -87,13 +87,15 @@ def readOne (all : List (List Name × Buffer × List Index)) (loops : List (Name
     let one := (loops.filter fun l => over.contains l.1).foldl (fun x l => .fold op l.2 l.1 x) (← ofExpr (r.1.lookup ·) x)
     let two : Body Index → Body Index → Body Index := match op with | .add => .add | .maximum => .max
     -- a second update of one name goes on from the first
-    return ((v, match r.1.lookup v, op with | some old, _ => two old one | none, .add => one | none, .maximum => .max (.lit maximumStart) one) :: r.1, r.2)
+    return ((v, match r.1.lookup v, op with
+      | some old, _ => two old one | none, .add => one | none, .maximum => .max (.lit maximumStart) one) :: r.1, r.2)
   | .write b p x => if r.2.any (·.buffer = b) then none else return (r.1, ⟨loops, b, p, ← ofExpr (r.1.lookup ·) x⟩ :: r.2)
 def readAll (all : List (List Name × Buffer × List Index)) (loops : List (Name × Index)) (r : Reading) : List Stmt → Option Reading
   | [] => some r
   | s :: rest => do readAll all loops (← readOne all loops r s) rest
 end
-/-- **The key of a store.** A loop that is a coordinate of the cell has the number of the coordinate, and any other the number of its place. -/
+/-- **The key of a store.** A loop that is a coordinate of the cell has the number of that coordinate. Any other has the number of its
+place. -/
 def Put.hash (label : ℕ → ℚ) (s : Put) : ℤ :=
   let number (l : Name × Index) (depth : ℕ) : ℕ := if s.place.contains (.axis l.1) then 100 + s.place.idxOf (.axis l.1) else 200 + depth
   let numbered := s.loops.reverse.zipIdx.map fun (l, n) => (l, number l n)

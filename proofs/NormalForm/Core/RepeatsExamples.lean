@@ -94,9 +94,10 @@ def scaledProduct := pair fun i => do let (a, b) := (← load 0 [i], ← load 1 
 def softmaxes := kernel [(0, [4]), (1, [4])] [(4, [4]), (5, [4])] do
   for (a, p) in [(0, 4), (1, 5)] do loop 4 fun i => do
     emit (.write p [i] (.div (exp (← load a [i])) (← reduce .add 4 fun k => return exp (← load a [k]))))
--- **Arguments.** With one label for `A` and `B`, and one for `P` and `Q`, the two stores have one key: one subroutine, called with `A` and with `B`.
--- With each buffer under its own name they are two values.
-#guard [fun b => ((b / 4 : ℕ) : ℚ), (↑)].map (fun label => ((FreeTrips.keyOf softmaxes).map fun key => (key label).dedup.length)) = [some 1, some 2]
+-- **Arguments.** With one label for `A` and `B`, and one for `P` and `Q`, the two stores have one key: one subroutine, called with `A` and
+-- with `B`. With each buffer under its own name they are two values.
+#guard [fun b => ((b / 4 : ℕ) : ℚ), (↑)].map (fun label =>
+  ((FreeTrips.keyOf softmaxes).map fun key => (key label).dedup.length)) = [some 1, some 2]
 
 /-! ### Two members of a set with one fingerprint -/
 
