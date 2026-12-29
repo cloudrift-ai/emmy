@@ -109,6 +109,63 @@ faults is worth the fingerprint's refusals. A lambda the fingerprint refuses is 
 bodies are equal as they stand. So the count of step 3 has three columns: joined by the canonical form, by the
 key with the walk, and by equal text.
 
+## The key decides for lambdas: the owner's ruling, and the cuts it allows (2026-12-29)
+
+Read this section first. It replaces what the sections below say of a key, and puts the measuring ahead of
+everything else.
+
+**The ruling,** in the proofs session's window. He asked: "Why not use fingerprint for lambdas then?", and "I
+think it allows removing a bunch of code, no?". Asked whether the key should decide for lambdas where it is proved
+to tell, he said: **"Yes, plan on it, let's do the cuts"**. This overrules the pick recorded below ("No key in
+front"), which the proofs session had made by his leave an hour before.
+
+**What it says.**
+
+- For a value inside a kernel (a lambda, a fold, an operand), with names fixed, **the key decides where it is
+  proved to tell.** The key is the one of `walk/parameters.md`, section 4: the names of the free coordinates in
+  one order, and the fingerprint of the value with all its operands put in, one loop around it for each of those
+  coordinates, each buffer and size seeded by its own name. So there is no labelling and no search.
+- Where the key refuses, `same` decides, the comparison with names fixed that this plan already has. A term
+  neither tells stays alone: a lost match, never a wrong one.
+- It holds for lambdas only. For whole stored kernels the fingerprint still proposes and the walk decides.
+- The plan may not depend on which key it is. A key with every trip free is being prototyped beside the key of
+  sampled cells, and would refuse fewer terms.
+
+**Why it removes more than the comparison alone.** Any comparison by the theory's tools removes the private
+canonical forms. A key that follows the laws also removes the code that works around spelling, which a
+comparison of structure needs because it knows no law: operands put in an order by the name of a loop, the care
+for a reciprocal in a pattern, the search for a part spelled like the score. Each of these goes only where the
+key is shown to find what it found.
+
+**Not known yet, and measured before any code goes.**
+
+1. Of the terms `emmy-pure` compares, how many get a key and how many are refused, by the reason. Of the stored
+   kernels 758 of 1,642 are refused; nobody has counted terms.
+2. The time of a key on a term. A kernel's key is about 0.3 ms at the median with names fixed, after the cuts to
+   its time.
+3. That every pair of `proofs/walk_terms.json` gets the right answer by the key alone, and what the key says
+   where `same` says "not told" (a sum of three in another order, `p + 2p` against `3p`).
+
+If most terms are refused, `same` carries the load, the saving shrinks to the canonical forms, and that goes to
+the owner with the count before anything is cut.
+
+**The order.**
+
+| # | Step | Held by | Needs |
+| --- | --- | --- | --- |
+| 1 | The key of a term, and `same`. No compile calls them | `proofs/walk_terms.json` by each of the two alone; the fix's kernels | nothing |
+| 2 | **The count, three columns:** at every place that compares two terms, today's answer, the key's, and `same`'s; with the three measurements above | itself; it goes to the owner as pairs, as fusions that change, and as the share refused | 1 |
+| 3 | The switch: the key decides, `same` where it refuses. The comparisons in `fuse`, the two maps, a recipe's pattern | the count's fusions; the 52 spellings of the report on `emmy-pure`, none found today lost; the tests of twisted rewrites | 2, the owner sees the count |
+| 4 | Cut the canonical forms: `Lambda::canonical`, `alpha_eq`, `Fold::canonical`, their memos and bindings | the same tests | 3 |
+| 5 | Cut the workarounds of spelling, one at a time: the search for a part spelled like the score (`_factored`), the care for a reciprocal in `Fold::spelled`, the order of two operands by loop name. Moving a constant factor out of a sum stays unless the key is shown to find those rows without it | the 52 spellings after each cut | 3 |
+| 6 | Construction of a lambda takes the stable order of the dependencies | the hash-seed test; statements of lowered tiles change order, for the one restamp | 4 |
+| 7 | Prune: `numbering/`, `normalize/definitions.rs`, the ordering half of `canonical.rs`, the runs in `order.rs` | it compiles; the crate tests | 6 |
+| 8 | If the key tells nearly every term: `same` shrinks to what the refusals need, or goes | the count of step 2, taken again | 3 |
+
+From the proofs' side, coming: the exact class of terms in which the key decides, as a use of the general
+theorem on test sets with names fixed, with its refusal in one sentence; and pairs in `walk_terms.json` where the
+key says one value and `same` says "not told", so a crate test holds the key to them.
+
 ## Where this stands, and what is built to (2026-12-29)
 
 Read this section first. It replaces the later sections wherever they differ: the lowering of a lambda to a body,
@@ -153,7 +210,7 @@ needed, and the cost.
 one only where it has the outer one's type, and with that all 16 such pairs of the corpus are found. `p + 2p`
 against `3p` belongs to the normal form of expressions and not here.
 
-**No key in front: decided for the owner by the proofs session, 2026-12-29.** It showed him this point with two
+**Overruled by the owner the same day, see the first section.** *No key in front: decided for the owner by the proofs session, 2026-12-29.* It showed him this point with two
 others and he answered "Decide all three". Its decision, which he can overrule: compare by `same`, and take a key
 only where the two map lookups (`share_common_cones`, `survivors`) measure slow. Its reasons: the comparison
 with names fixed is linear on what was measured and searches nothing, and a key for a value inside a kernel is
