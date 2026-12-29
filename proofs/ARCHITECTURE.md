@@ -719,8 +719,9 @@ hash of the place and of the value there. The kept places are chosen from the cu
 2. the kept places are a **test set** (`Tells`): two functions of the class that agree there agree everywhere;
 3. the hash at a place tells the values there. With random numbers that is so up to a chance, and is argued.
 
-A test set for each piece is one for the whole (`pieces_tell`). And **no fixed list of places does**, where a test may
-turn anywhere: it tells all thresholds only if every place is on the list (`fixed_misses`). So the places come from the cut.
+A test set for each piece is one for the whole (`pieces_tell`). `stretches_tell` is that, with the stretches of a loop as
+pieces. And **no fixed list of places does**, where a test may turn anywhere: it tells all thresholds only if every place
+is on the list (`fixed_misses`). So the places come from the cut.
 
 | Rule | Places, and the class of functions | What is kept | Condition 2 | It asks for |
 | --- | --- | --- | --- | --- |
@@ -2822,6 +2823,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/KeptTrips` | How many trips to keep, chosen from the loads and the degree of a product | The same file |
 | `Core/SampledLoops`, `Core/SampledLoopsExamples` | A key that keeps a few trips of loops inside each other, where all loads of a buffer move by one step | `Core/SampledLoops` |
 | `Core/TestSets` | When a key of a few values tells two functions apart, for any function | The same file |
+| `Core/Leaves` | What stands at the leaves of an expression, and other names for them | The same file |
 | `Core/Steps` | Steps on the loops of a kernel, and what each asks | The same file |
 | `Core/Listed`, `Core/Solve` | The nest that the steps reach, and the one computed from an index | The same files |
 | `Core/OneForm` | One form for the body of a loop, however its loads are spelled | The same file |
