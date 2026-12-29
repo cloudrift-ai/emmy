@@ -13,7 +13,7 @@ computes, and never off how it was written.**
 - **The names of the buffers are not in it.** Each buffer has a label that is computed from the kernel. If all labels
   differ, they also say which buffer of the one kernel is which of the other.
 - **A reader hands the key all that the kernel says, or refuses the kernel.** What it leaves out no theorem sees:
-  see "What a reader must hand the key".
+  see "What a reader must hand the key". What the code of the key can get wrong itself is in the section behind it.
 - **No particular body is asked for.** A writer may take any step that is right, and its body is checked.
 
 *What is not covered.* These proofs are about a model, not about the code. They share the opset and the laws with the
@@ -274,7 +274,8 @@ A deeper nest of `min` and `max` is refused, and so is a clamp of a digit.
 ## The key
 
 What decides that two kernels are one. The first four parts say what the key is and what one key means. Then comes what
-is done ahead of it, and what a reader has to hand it. "The method, for a program" has the steps in order.
+is done ahead of it, what a reader has to hand it, and what its code must get right. "The method, for a program" has the
+steps in order.
 
 ### A hash of what a kernel stores
 
@@ -736,25 +737,28 @@ symbol.
 
 ### What a reader must hand the key
 
-A key says that two values are one, and nothing looks at the pair again. The theorems start at the values that a reader
-made from the text of a kernel. **What the reader leaves out, no theorem sees.** Every wrong yes that was found in the
-compiler came from there. So a reader hands over each of these, or it refuses the kernel. The names are those of pairs
-in [`kernels.json`](kernels.json), each of two kernels.
+A key says that two values are one, and nothing looks at the pair again. The wrong matches that were found in the
+compiler came from two places. Either the reader left something out, or the key's own code broke a rule. This list is
+for the reader, and the next section is for the key.
+
+The theorems start at the values that a reader made from the text of a kernel. **What the reader leaves out, no theorem
+sees.** Only the pairs of the data files and a random search hold a reader to this list. So it hands over each of these,
+or it refuses the kernel. The names are those of pairs in [`kernels.json`](kernels.json), each of two kernels.
 
 | What the reader hands over | Without it, one key for |
 | --- | --- |
 | *Of a buffer that the kernel also stores:* which store ran ahead of each load of it. The order of the stores alone does not say it | "The old value of a cell that is updated, or the new one", "A load of the next cell in the loop of an update, or behind it", "A cell stored twice, in one loop or in two", "A test read once, or read again behind the store it guards", "A stored cell that no other store needs, loaded ahead of its store or behind it" |
-| *A fold that is read while it runs:* its value at this trip, ahead of its update or behind it. It is no named size and no coordinate | "A running sum, of other summands", "A running sum, or a running maximum", "A running sum ahead of its update, or behind it", "The running sum of one buffer, or of another" |
+| *A fold that is read while it runs:* its value at this trip, ahead of its update or behind it. It is no named size and no coordinate, also in a test or in the range of an inner loop | "A running sum, of other summands", "A running sum, or a running maximum", "A running sum ahead of its update, or behind it", "The running sum of one buffer, or of another" |
 | *A name that is bound again:* the value it has now, and not that of an older fold with this name | "A running sum with the name of an older sum" |
 | *Every update of a fold,* and not the last one alone | "One sum with an update in each of two loops, or the last alone", "One sum with an update ahead of the inner loop, or without it" |
+| *The loops that an update names,* where they are not the loops it stands in, as an update over `i` alone inside a loop over `k` that does not start the fold again | None. Lost, the key is that of a fold with no update |
 | *A name in a test or an index:* what it is bound to, also where the text reads it ahead of its binding | "A test on a running sum, or on a running maximum: the third trip" |
 | *The seed of a fold:* it is an operand | "The start of a maximum" |
-| *Which loop an index reads.* A loop that is told by its depth needs the depth at which the loops of the sum start | "A maximum of the row ahead of the loop, or of the cell in it: loops counted from outside have one name" |
-| *A test, a clamp or a quotient on a named size:* as a symbol of its operands. No number of a size settles it | In `one_or_two.loop`: "A test between two sizes of the list", "A clamp above the list", "A remainder in the middle", "A divisor that does not divide 430080" |
 | *The trips of a fold,* also where the summand does not read them | "Another number of trips, that the summand does not read", "A range, or the whole loop" |
 | *A test:* its comparison, both sides and both arms, each in its place | "< and <=", "The arms turned round", "The sides of == with the arms" |
 | *A recipe on a fold, or an observer* | None: the text of the pairs has neither. Refuse the kernel, or give it an operation of its own, named by all of it |
-| *Types:* of every operation, load, literal and store, and each conversion, also those that nobody wrote | None here: `one_or_two.loop` has pairs with types |
+| *Which recurrence a call belongs to,* where the value of a call is kept and used again. "The step before" is another value in each recurrence | None: the text of the pairs has no subroutine |
+| *Types:* of every operation, load, literal and store, and each conversion, also those that nobody wrote. A number with no stated type has one too | None here: `one_or_two.loop` has pairs with types, as "A quotient in a value that is cut to a whole number" |
 | *What a buffer is declared as:* its type and its sizes, in its label. `X[i, 0]` with `X` 8 or 16 wide is one value, and the cells lie apart in memory | None: the kernels of the file have no declared sizes |
 | *The mark of a window,* with the extent of the axis it is cut from | None |
 
@@ -777,6 +781,24 @@ for the other anywhere (`same_index`). A key with free trips does not find every
 the decision procedure, ahead of the key. A loaded whole number is a variable there. A quotient and a remainder by a
 literal are inside it, and so is a type that wraps, as a remainder. *Outside of the procedure* are a product of two
 loaded whole numbers, a quotient by a loaded one, and a float cut to a whole number. There a match can be missed.
+
+### What the key's own code must get right
+
+Here the proofs speak: each theorem on the key has its rule as a condition. That a program keeps the rule is again held
+by pairs and a random search. The names are those of pairs in [`one_or_two.loop`](one_or_two.loop), if no other file is
+named.
+
+| The rule | Where the proofs have it | Broken, one key for |
+| --- | --- | --- |
+| *The number of a loop.* It is never that of a loop around it that its body depends on, in any way | The condition of `free_key` (`Body.Right`) | "A loop inside that takes the number of the loop around it, whose trip comes in through a value". No pair in the files for two more: a short loop around a store at a loaded place, and a loop inside a subroutine that a short recurrence calls |
+| *The number in the leaf of a fold.* The leaf says which one its loop took | The same (`Symbol.fold`) | "A fold whose key does not say which number its loop took" |
+| *The name of a loop.* A loop that is told by its depth needs the depth at which the loops of the sum start | The names are given in the theorems | In `kernels.json`: "A maximum of the row ahead of the loop, or of the cell in it: loops counted from outside have one name" |
+| *A test, a clamp or a quotient on a trip or a size.* It is a symbol of its operands, unless it comes out one way at every size and every trip. No list of sizes settles it | `free_kernel` has each size free. That bounds settle a test rightly is not proved | "A test between two sizes of the list", "A clamp above the list", "A remainder in the middle", "A divisor that does not divide 430080". No pair for two more: `b < 2` with `b` in `a % 3..M`, taken as never true, and a test against a number past the largest bound that the program computes |
+| *A dead buffer.* It is asked for with all labels different | The condition of `dead_told` | "Two buffers that do not move the key while two others have one label" |
+| *Tied buffers.* With one label for two of them a key only proposes | `free_labelled`, and the condition of `free_kernel` | "Two buffers that change places in both kernels" |
+| *The arithmetic of the hash.* Two whole numbers that lie a multiple of its prime apart are two numbers, so a literal is kept as an exact number beside the hash | Nowhere: values are exact in the proofs, and the chance is argued | None |
+
+That these are all is not proved. The pairs with no name here were found by a search against the compiler's key.
 
 ### The chance that two kernels have one
 
@@ -2391,9 +2413,9 @@ the tests on them, and `runs_same` has the other tests. That a kernel with both 
 from the two, and is not one theorem.
 
 **In the key.** That a reader hands it all that a kernel says: the theorems start at the values, and not at the text.
-That the list in "What a reader must hand the key" is all there is. That a hash tells two terms, which is a chance. A
-loop that folds a name which a loop inside it folds too has no stated meaning, so a reader has to refuse it, and
-`kernels.json` has no such pair.
+That the list in "What a reader must hand the key" is all there is, or the one behind it. That a program settles a test
+rightly by its bounds. That a hash tells two terms, which is a chance. A loop that folds a name which a loop inside it
+folds too has no stated meaning, so a reader has to refuse it, and `kernels.json` has no such pair.
 
 **In a choice that is written.** A reader from a kernel with tests to a graph. The laws done in a settled
 arm: `written` takes them as a step from outside. That the check for operands kept apart, as the examples do it, is

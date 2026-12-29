@@ -72,8 +72,8 @@ rewriting with a cost in rounding and no law, so it never makes two kernels one.
 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) has all else, under these headings:
 
 - "Decisions": every choice that does not follow from the rule and the laws, whose it is, and what was ruled out.
-- "The key": what it reads, why it is right, and what it asks for. "What a reader must hand the key" there says where a
-  wrong match comes from.
+- "The key": what it reads, why it is right, and what it asks for. It ends with two lists of where a wrong match comes
+  from: "What a reader must hand the key" and "What the key's own code must get right".
 - "Runs that are no part of a key": what tests a program or checks a body, and decides nothing.
 - "How far a rewriting moves a result": numbers are exact on this page, and there is what a float costs.
 - "A body that is right at every size" and "What is not covered": what is open.
