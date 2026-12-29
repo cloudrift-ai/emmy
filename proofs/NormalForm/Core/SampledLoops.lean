@@ -26,7 +26,7 @@ theorem still {V : Type} [AddAction (Step n) V] {v : V} {d : Step n} (h : d +ᵥ
   AddSubgroup.zsmul_mem (AddAction.stabilizer (Step n) v) h z
 
 /-- **Two trips are enough** for values that move by one step each. -/
-theorem two_trips {V : Type} [AddAction (Step n) V] (r : Rigid n V) {v w : V} {s t : Step n} {a b : ℤ} (ne : a ≠ b)
+theorem two_moves {V : Type} [AddAction (Step n) V] (r : Rigid n V) {v w : V} {s t : Step n} {a b : ℤ} (ne : a ≠ b)
     (ha : (a • s) +ᵥ v = (a • t) +ᵥ w) (hb : (b • s) +ᵥ v = (b • t) +ᵥ w) (c : ℤ) : (c • s) +ᵥ v = (c • t) +ᵥ w := by
   have back (z : ℤ) (h : (z • s) +ᵥ v = (z • t) +ᵥ w) : (z • (s - t)) +ᵥ v = w := by
     rw [show z • (s - t) = -(z • t) + z • s by module, add_vadd, h, neg_vadd_vadd]
@@ -219,7 +219,7 @@ theorem Told.stretch (h : Told (n := n) κ ok τ) :
       simp only [places, Matrix.cons_val_zero, Matrix.cons_val_one] at at0 at1
       rw [hs 1 one, hu 1 one, h.moves, h.moves] at at1
       rw [hs k hk, hu k hk, h.moves, h.moves]
-      exact two_trips h.rigid zero_ne_one (by simpa using at0) (by simpa using at1) k
+      exact two_moves h.rigid zero_ne_one (by simpa using at0) (by simpa using at1) k
     have either := Multiset.mem_cons_self (fun k => κ (v (places m k))) {fun k => κ (v (m - 1 - places m k))}
     rw [← Multiset.insert_eq_cons, e] at either
     simp only [Multiset.insert_eq_cons, Multiset.mem_cons, Multiset.mem_singleton] at either
@@ -474,7 +474,7 @@ theorem keys_along (x y : Code n d) {s t : Step n} {e f : ℕ → Trips} {m : �
   have at1 := same 1 (by omega) (by omega)
   rw [(moved 1 (by omega)).1, (moved 1 (by omega)).2] at at1
   rw [(moved k hk).1, (moved k hk).2]
-  exact two_trips told.rigid zero_ne_one (by simpa using same 0 (by omega) (by omega)) at1 k
+  exact two_moves told.rigid zero_ne_one (by simpa using same 0 (by omega) (by omega)) at1 k
 
 /-- **A store in two loops,** as a matrix product: `O[i, j]` with loops inside. The keys at `i` and `j` below 2 tell every cell. -/
 theorem stored (x y : Code n d) {m m' : ℕ} {s s' t t' : Step n}

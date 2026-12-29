@@ -1,12 +1,12 @@
 import NormalForm.Core.NestedFinds
-import NormalForm.Core.Parts
+import NormalForm.Core.Siblings
 
 /-!
 # Steps on the loops of a kernel as it is written
 
 A reader on the full table lists every trip. A normalizer has the loops alone, and rewrites them. Each rewrite says for a
 trip of the old loops which trip of the new ones does its work. **One statement serves every step** (`step_keeps`): the
-facts are those of `Parts`, asked of the trips that the parts are sent to. The steps after it only say which map it is, and
+facts are those of `Siblings`, asked of the trips that the parts are sent to. The steps after it only say which map it is, and
 which facts are left to ask.
 -/
 

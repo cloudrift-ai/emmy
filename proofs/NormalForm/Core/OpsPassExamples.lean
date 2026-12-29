@@ -2,7 +2,7 @@ import NormalForm.Core.OpsPass
 import NormalForm.Core.OpsExamples
 
 /-!
-# The pass at work
+# The pass at work, and what it does not find
 -/
 namespace NormalForm.Core.Ops.Examples
 
@@ -101,5 +101,61 @@ def writes : List (Extended × Extended) := [
 #guard writes.all fun (s, t) => passBy ((fun _ => [l 0]) :: rules.map Prod.snd) s = t
 -- With no rule at all, equal expressions still have one result.
 #guard together.all fun (_, ts) => (ts.map (passBy [])).dedup.length = 1
+
+/-! ### Same computation, two results
+
+Each pair computes one number whatever it is given, and the laws of the core do not say so. So the pass gives it two results.
+A pass that gives such a pair one result knows a law that is not proved here. -/
+
+structure Wall where
+  why : String
+  left : Extended
+  right : Extended
+
+def walls : List Wall := [
+  -- A sign is a multiple, and a multiple stays out of a quotient.
+  { why := "a minus and a quotient", left := (-a) / b, right := -(a / b) },
+  -- A maximum is a set of operands: nothing goes in or out.
+  { why := "a multiple and a maximum", left := l 2 * max2 a b, right := max2 (l 2 * a) (l 2 * b) },
+  { why := "a term and a maximum", left := max2 a b + c, right := max2 (a + c) (b + c) },
+  -- No law says that a value is not below zero.
+  { why := "a square is not below zero", left := .one .abs (a * a), right := a * a },
+  { why := "an absolute value is not below zero", left := .one .abs (.one .abs a), right := .one .abs a },
+  { why := "the square of an absolute value", left := .one .square (.one .abs a), right := a * a },
+  -- Nor that one is whole.
+  { why := "a floor of a whole number", left := f "floor" (f "floor" a), right := f "floor" a },
+  { why := "a quotient of a quotient", left := .two .floorDivide (.two .floorDivide a (l 2)) (l 2), right := .two .floorDivide a (l 4) },
+  -- An opaque function has no law.
+  { why := "an odd function", left := e .sin (-a), right := -(e .sin a) },
+  { why := "nested bits", left := com "bitwise_xor" (com "bitwise_xor" a b) c, right := com "bitwise_xor" a (com "bitwise_xor" b c) },
+  { why := "not of an and", left := l 1 - .two .logicalAnd (bin "less" a b) (bin "less" b c),
+    right := .two .logicalOr (l 1 - bin "less" a b) (l 1 - bin "less" b c) }]
+
+-- Where one of these fails, the core has a new law. The pair is then one value, and moves to `together`.
+#guard walls.all fun w => ¬ Same w.left w.right
+
+/-! ### Pairs that the compiler's own tests say are one value
+
+The compiler stores pairs of index expressions that it has to write alike (`tests/compiler/forms/expressions/`). These are the
+ones that the laws of the table decide, with `/` of an index written `//`, and each once. The rest need more than the table: what
+holds of whole numbers, or the ranges of the coordinates. -/
+
+def quot (a : Extended) (n : ℚ) : Extended := .two .floorDivide a (l n)
+def rem (a : Extended) (n : ℚ) : Extended := .two .remainder a (l n)
+
+def stored : List (Extended × Extended) := [
+  ((l 3 + l 4) * l 2 - l 1, l 13), (l 1.5 + l 1, l 2.5), (.one .square (l 4095), l 16769025), (max2 (l 16777217) (l 5), l 16777217),
+  (max2 (l 1) (l 2) * a, l 2 * a), (a + min2 (l 3) (l 1), a + l 1),
+  (a * l 1, a), (a + l 0, a), (a + l 1 + l 2, a + l 3), (a * l 2 * l 3, a * l 6), (a - l 1, a + -(l 1)),
+  -- a quotient and its remainder
+  (quot a 2 * l 2 + rem a 2, a), (quot a 512 * l 512 + rem a 512, a), (quot a 64 * l 128 + rem a 64 * l 2, l 2 * a),
+  (quot a 24 * l 12288 + rem a 24 * l 512, l 512 * a), (quot a 8 * l 64 + rem a 8 * l 8, l 8 * a),
+  (a * l 12288 + quot b 512 * l 512 + rem b 512, b + l 12288 * a),
+  (a - rem a 8, l 8 * quot a 8), (a + b - rem a 8, l 8 * quot a 8 + b), (-(l 1) * rem a 8 + a, l 8 * quot a 8),
+  (l 3 * a - l 3 * rem a 4, l 12 * quot a 4), (bin "less" (a - l 4 * quot a 4) (l 2), bin "less" (rem a 4) (l 2)),
+  -- a power of two that a value and its divisor share
+  (rem (a * l 8) 64, l 8 * rem a 8), (rem (a * l 2) 4, l 2 * rem a 2), (rem (a * l 4) 16, l 4 * rem a 4),
+  (rem (a * l 16) 128, l 16 * rem a 8), (rem (a * l 2) 8, l 2 * rem a 4), (quot (a * l 8) 64, quot a 8)]
+#guard stored.all fun (s, t) => pass s = pass t
 
 end NormalForm.Core.Ops.Examples

@@ -6,8 +6,8 @@ import NormalForm.Core.RoundingRelaxedExamples
 # The table of rewritings as a file
 
 `proofs/rewritings.json` has one row for each rewriting: what it costs in the strict theory and in the relaxed one, what that rests on,
-and what the compiler does today. This file writes it. Three things are computed and
-not typed in: the units of a rewriting between two expressions, whether the laws have it, and the numbers for a matrix product. A row
+and what the compiler does today. This file writes it. Three things are computed and not
+typed in: the units of a rewriting between two expressions, whether the laws have it, and the numbers for a matrix product. A row
 is proved only if it names a theorem, and the build looks each one up. What the compiler does was read in it, or seen in what it
 prints, and no proof here says so.
 -/
