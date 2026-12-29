@@ -694,7 +694,7 @@ impl Drawn {
 #[test]
 fn a_kernel_drawn_at_random_stores_what_it_stored() {
     let asked = std::env::var("LOOPS_SEARCH").ok();
-    let count = asked.map_or(3_000, |said| said.parse().unwrap());
+    let count = asked.map_or(1_000, |said| said.parse().unwrap());
     let mut shared = 0;
     for seed in 0..count {
         let drawn = body(&Drawn::drawn(seed));

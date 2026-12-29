@@ -268,7 +268,7 @@ impl Apart<'_> {
 
 /// How a loop walks: how many trips it takes, and what its first one is without the number in it, or both its ends as
 /// they are written. Two loops of one walk take the same trips, `start` further on for the one that starts later.
-#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct Walk {
     trips: String,
     from: String,
@@ -277,7 +277,6 @@ struct Walk {
 }
 
 /// A loop of a nest and what stands in it ahead of the next loop of the nest: all it holds, for the innermost.
-#[derive(Clone)]
 pub(super) struct Link {
     pub l: Loop,
     pub ahead: Vec<Arc<Statement>>,
