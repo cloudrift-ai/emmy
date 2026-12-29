@@ -359,7 +359,7 @@ pub fn at_row(
     };
     match kernel.cells {
         Cells::Free => under_labels(kernel, seed),
-        Cells::Every => every::of_run(kernel, seed, 0),
+        Cells::Every => every::of_answers(kernel, seed),
     }
 }
 
