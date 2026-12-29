@@ -949,6 +949,10 @@ inside a kernel (`free_decides`), if it tells two terms there.
   reads it rightly.
 - *It is one way.* Two loops of a sum changed over have two keys. So have two products whose loads meet at every trip
   of a short loop, as `X[a] * X[1 - a]` over 2 trips and `X[0] * X[1]` twice.
+- *Read once, a loop has another key when it is turned or cut at its test.* That is what the key decided on does. It
+  does not see that the two are one, and `one_kernel_two_keys` in `stretches.json` has seven such pairs. Bringing the
+  loops to one form ahead of the key is what finds them (`Core/Steps`, `Core/Listed`, `Core/Solve`, `Core/Writing`,
+  `Core/OneForm`).
 - *Outside:* a loop that reads what it folds (a carried state), types and infinities, and a load of what the kernel
   stores.
 
@@ -2356,7 +2360,7 @@ the grammar of the compiler.
 | --- | --- | --- |
 | [`ops.json`](ops.json) | `ops`: what each operation is read as, and its columns; `literal` marks a row for a literal last operand. `outside`: `bitcast`. `rules`: the rules of the pass. Then the groups below | See "Replaying the table of operations" |
 | [`choices.json`](choices.json) | Pairs with a choice on a loaded value. A kernel is the list of what its cells store, with the type of each load | `two_kernels`: two keys, whatever the names are. Write the maximum of a drawn number as a loop too. `one_key`: one key, with no step ahead. `one_when_written`: one key, after the step that writes choices. `one_and_told_apart`: one kernel that the second hash splits; one key there is no fault |
-| [`stretches.json`](stretches.json) | 57 pairs that try the sample of a loop with tests | **Over the kept trips and cells.** A run of every trip tests nothing of the sample. The program has to fold each summand by itself first. `two_keys` (28). `two_keys_or_refused` (18): the method refuses a loop in eight, and tells ten by the trips it chooses. `one_key` (10): the fifth to the seventh ask for one fold for each summand. `one_kernel_two_keys` (1): a lost match, allowed |
+| [`stretches.json`](stretches.json) | 57 pairs that try the sample of a loop with tests | **As for a kernel too large to run whole:** with every trip free, or over the kept trips and cells. A run of every trip does not test that. The program has to fold each summand by itself first. `two_keys` (28). `two_keys_or_refused` (18): the method refuses a loop in eight, and tells ten by the trips it chooses. `one_key` (3): the last two ask for one fold for each summand. `one_kernel_two_keys` (8): one kernel, and a key may give two. That is a lost match and never a wrong one |
 | [`sizes.json`](sizes.json) | The 16 runs, with numbers for six sizes each | Read or copy the list. Its numbers are part of every fingerprint with a named size |
 | [`one_or_two.loop`](one_or_two.loop) | 54 pairs: those of "The method, for a program", "With types" and "Ruled out", and two for "A loop with its trip kept free" | `# same`: one key. `# apart`: two keys. `# apart or one key`: two kernels that no run of the list of sizes tells apart, so either answer is right until there is a walk |
 | [`rewritings.json`](rewritings.json) | What each rewriting costs as floats | See "The columns of the table of rewritings" |
@@ -2369,6 +2373,7 @@ the grammar of the compiler.
   text back, and fails where that is not the kernel Lean computed from (`Core/StretchesRead`). No other file is read
   back. The first two and the last two trips of every loop, with no places and no counts, tell only the last 13 of
   `two_keys` apart, and five more. Those 13 have a sampled loop inside a sampled loop, with every load by one step.
+  Lean computes the key with every trip free too (`freeKey`): it tells all 46 pairs of two kernels.
 - *`walk.json`.* The answers do not come from the walk of the proofs (`Core/WalkJson`). Each way to match the buffers is
   tried. It is right where the two tables are then one, or for a pair with a choice where all of 12 runs give one value.
   Eight pairs have a text that is written by hand, beside the model that Lean answers: a test that is read again behind

@@ -118,32 +118,34 @@ def nested : List Pair :=
   [("a load at the sum of both loops, and at another sum", of (X [a + b]), of (X [a + 2 * b]))]
 /-- One kernel, and one key. -/
 def together : List Pair := [
+  ("a store with a test, turned", stored 80 (middle a), stored 80 (middle (79 - a)) [79 - a]),
+  ("two loads in one loop, and in two", folded 80 (X [a] + X [a + 1]), ⟨[⟨0, 80, X [a], 1, 0⟩, ⟨0, 80, X [a + 1], 1, 0⟩], []⟩),
+  ("a literal factor in a loop, and the loop twice", folded 80 (.lit 2 * X [a]), ⟨[⟨0, 80, X [a], 1, 0⟩, ⟨0, 80, X [a], 1, 0⟩], []⟩)]
+/-- One kernel, and a key may give two: a match that is lost, and never a wrong one. With every trip free a key does not see that a loop is turned or
+cut at its test. The steps that bring the loops to one form ahead of it find that. The last one is lost by the kept trips alone. -/
+def lost : List Pair := [
   ("a loop turned", folded 80 (X [a]), folded 80 (X [79 - a])),
   ("a loop with a test, turned", folded 80 (less a 18 (X [a]) (Y [a])), folded 80 (less a 62 (Y [79 - a]) (X [79 - a]))),
-  ("a store with a test, turned", stored 80 (middle a), stored 80 (middle (79 - a)) [79 - a]),
   ("a loop with a test, and two loops", folded 80 (less a 18 (X [a]) (Y [a])), ⟨[⟨0, 18, X [a], 1, 0⟩, ⟨18, 80, Y [a], 1, 0⟩], []⟩),
   ("two buffers, one of them turned", folded 80 (X [a] + Y [a]), folded 80 (X [a] + Y [79 - a])),
-  ("two loads in one loop, and in two", folded 80 (X [a] + X [a + 1]), ⟨[⟨0, 80, X [a], 1, 0⟩, ⟨0, 80, X [a + 1], 1, 0⟩], []⟩),
-  ("a literal factor in a loop, and the loop twice", folded 80 (.lit 2 * X [a]), ⟨[⟨0, 80, X [a], 1, 0⟩, ⟨0, 80, X [a], 1, 0⟩], []⟩),
   ("a matrix product, with the loop inside turned", folded 12 (A [a, b] * B [b, 3]) 12, folded 12 (A [a, 11 - b] * B [11 - b, 3]) 12),
   ("a matrix product, with the outer loop turned", folded 12 (A [a, b] * B [b, 3]) 12, folded 12 (A [11 - a, b] * B [b, 3]) 12),
-  ("a load at the sum of both loops, with the loop inside turned", folded 12 (X [a + b]) 12, folded 12 (X [a - b + 11]) 12)]
-/-- One kernel, and two keys: a match that is lost, and allowed. -/
-def lost : List Pair := [("a test that changes nothing", folded 80 (less a 18 (X [a]) (X [a])), folded 80 (X [a]))]
+  ("a load at the sum of both loops, with the loop inside turned", folded 12 (X [a + b]) 12, folded 12 (X [a - b + 11]) 12),
+  ("a test that changes nothing", folded 80 (less a 18 (X [a]) (X [a])), folded 80 (X [a]))]
 
 def joins (r : Rule) (p : Pair) : Bool := key r p.2.1 = key r p.2.2
 -- What each pair is, from every trip, and what the method makes of it.
 #guard (apart ++ nested ++ saidNo ++ counted).all fun p => !joins everyTrip p
 #guard (together ++ lost).all (joins everyTrip)
 #guard (apart ++ nested ++ counted).all fun p => !joins {} p
-#guard together.all (joins {}) ∧ lost.all fun p => !joins {} p
+#guard (together ++ lost).map (joins {}) = List.replicate 10 true ++ [false]
 #guard saidNo.all (fun p => p.2.1.refused || p.2.2.refused) ∧ (apart ++ nested ++ counted ++ together ++ lost).all fun p => !(p.2.1.refused || p.2.2.refused)
 -- **The first two and the last two trips of every loop join each of the thirty-three pairs of two kernels but five.** Those have a loop inside
 -- that needs all of its trips to be alike at four trips of the outer loop.
 #guard ((apart ++ saidNo ++ counted).filter (!joins ends ·)).map (·.1) = ((saidNo.drop 3).take 2 ++ counted.drop 7).map (·.1)
 #guard (apart ++ saidNo ++ counted).length = 33
 -- It has one key for a loop and the same loop turned, and two for a loop that is cut at its test or in its summands.
-#guard (together ++ lost).map (joins ends) = [true, true, true, false, true, false, false, true, true, true, true]
+#guard (together ++ lost).map (joins ends) = [true, false, false, true, true, false, true, true, true, true, true]
 -- **Where all loads move by one step** the places are not what tells the pairs, and the first two and the last two trips tell them too.
 #guard nested.all fun p => !joins ends p && !joins { places := false } p
 -- **No part can be left out:** without it a pair is joined. A short stretch that runs whole is another matter: with the places the pairs are
@@ -158,11 +160,52 @@ def joins (r : Rule) (p : Pair) : Bool := key r p.2.1 = key r p.2.2
 -- A short loop inside is written out: two loads that move by two steps, in a loop of 8 trips, are 16. By one step they count as one.
 #guard [X [a] * X [2 * a], X [a, b] * X [a, 0]].map (Body.need 8 [((0, 0), (1, 0))]) = [17, 4]
 -- **Without a fold for each summand** the three matches that split a loop by its summands are lost.
-#guard together.map (joins { summands := false }) = [true, true, true, true, false, false, false, true, true, true]
+#guard ((together ++ lost).take 10).map (joins { summands := false }) = [true, false, false, true, true, true, false, true, true, true]
 -- **Why it says no.** Without that a test on two loops joins two kernels, and so do a product of two loops and a range that slides past a cut.
 #guard saidNo.map (joins {}) = [true, true, true, true, true, false, true, true]
 -- With the tests run all along the loop inside, those on two loops and the ranges that slide are told apart. That it is so for all is argued.
-#guard (saidNo.take 3 ++ saidNo.drop 6 ++ apart ++ counted.take 9).all (fun p => !joins { rows := true } p) ∧ together.all (joins { rows := true })
+#guard (saidNo.take 3 ++ saidNo.drop 6 ++ apart ++ counted.take 9).all (fun p => !joins { rows := true } p) ∧ ((together ++ lost).take 10).all (joins { rows := true })
+
+/-! ### The key with every trip free
+
+`Core/FreeTrips` for the kernels of the file, with loops of up to 8 trips run whole. A free trip is a random number. -/
+
+/-- An index at a trip, where `free` says which of the two trips are free. What is no sum of free trips is a number made of its operands. -/
+def Num.free (free : Bool × Bool) (t : Trip) (x : Num) : ℤ :=
+  if !(free.1 && x.reads false || free.2 && x.reads true) then x.at t else match x with
+  | .add x y => x.free free t + y.free free t | .sub x y => x.free free t - y.free free t | .mul x y => x.free free t * y.free free t
+  | .min x y => mix 901 [x.free free t, y.free free t] | .max x y => mix 902 [x.free free t, y.free free t]
+  | .over x k => mix 903 [x.free free t, k] | .rest x k => let y := x.free free t; y - k * mix 903 [y, k]
+  | x => x.at t
+def Body.free (free : Bool × Bool) (t : Trip) : Body → Word
+  | .load k p => (model).load ⟨k, p.map (·.free free t)⟩
+  | .call x => (model).load ⟨0, [x.free free t]⟩
+  | .number x => if (x.reads false && free.1) || (x.reads true && free.2) then word 904 [x.free free t] else (x.at t : ℚ) • 1
+  | .lit q => q • 1
+  | .add x y => x.free free t + y.free free t
+  | .mul x y => (model).times (x.free free t) (y.free free t)
+  | .choose e x y p q =>
+    let test := Num.sub y x
+    if !(free.1 && test.reads false || free.2 && test.reads true) then if holds t e x y then p.free free t else q.free free t else
+      let (v, w) := (p.free free t, q.free free t)
+      if v = w then v else word 905 ((if e then 1 else 0) :: (test.free free t : ℚ) :: list v ++ list w)
+/-- A loop of `n` trips from `low` on, whose number is `number`. A loop that moves the coordinate `out` takes the number of the coordinate, and leaves
+its first and its last cell. Where `low` reads a free trip, as `moves` says, a trip is no plain number in a loop that runs whole either. -/
+def freeLoop (n : ℕ) (low : ℤ) (moves : Bool) (number : ℕ) (out : Option (ℤ → ℤ)) (value : Bool → ℤ → Word) : Word :=
+  if n ≤ 8 then ((List.range n).map fun k : ℕ => value moves (low + k)).sum else match out with
+  | none => word 906 (n :: number :: list (value true (low + mix 907 [number])))
+  | some f =>
+    let (one, two) := (f low, f (low + n - 1))
+    word 908 (min one two :: max one two :: number :: list (value true ((f 1 - f 0) * (mix 909 [number] - f 0))))
+def freeKey (K : Written) : Word := (K.loops.map fun l =>
+  let along inside := (K.out.find? (·.reads inside)).map fun x k => x.at (if inside then (0, k) else (k, 0))
+  let run (value : Bool × Bool → Trip → Word) := freeLoop (l.stop - l.start).toNat l.start false 1 (along false) fun f a =>
+    freeLoop l.inner (l.low.free (f, false) (a, 0)) (f && l.low.reads false) 0 (along true) fun g b => value (f, g) (a, b)
+  if K.out.isEmpty then (l.body.summands.map fun (q, x) => q • run x.free).sum
+  else run fun f t => word 600 (K.out.map (fun x => (x.free f t : ℚ)) ++ list (l.body.free f t))).sum
+-- It tells every pair of two kernels, and refuses none. Of the matches it loses the seven that ask for a loop to be turned or cut.
+#guard (apart ++ nested ++ saidNo ++ counted).all fun p => freeKey p.2.1 ≠ freeKey p.2.2
+#guard (together ++ lost).map (fun p => decide (freeKey p.2.1 = freeKey p.2.2)) = List.replicate 3 true ++ List.replicate 7 false ++ [true]
 
 /-! ### The file -/
 
@@ -202,7 +245,7 @@ def Written.code (K : Written) : String :=
   let sub := if K.loops.any (·.body.calls) then ["sub g(i in 0..1000) -> x:", "  x = load X[i]"] else []
   "\n".intercalate (sub ++ (K.loops.zipIdx.flatMap fun (l, k) => loop k l) ++ if K.out.isEmpty then ["O[0] = s", ""] else [""])
 /-- How the file has to be used. Every body in it is small enough to run whole, and then no trip is left out. -/
-def replay : String := "Take each key over the kept trips and cells, as for a kernel too large to run whole. These kernels are small, so a key taken the ordinary way runs every trip and tests nothing of the sample."
+def replay : String := "Take each key as for a kernel too large to run whole: with every trip free, or over the kept trips and cells. These kernels are small, so a key taken the ordinary way runs every trip and does not test that."
 /-- **The file.** A pair is its two bodies. -/
 def file : String :=
   let group (name : String) (l : List Pair) := lines name (l.map fun (why, K, L) => object [("why", str why), ("kernels", array [str K.code, str L.code])])
