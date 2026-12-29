@@ -718,6 +718,28 @@ cut's reading only: `normalize_body`, `written_out` and `steps_written_out` are 
   one kernel with two buffers changed over, where the row leaves a constant test open in one spelling. No
   disagreement in 330,000 pairs run over every cell at sizes up to 13.
 
+**The suite on the cut's reading, the recurrence's one name, the sizes free and the mended join** (`568d6f740`):
+of 17,545 tests both runs finished, 1,124 red before and 977 now, **none newly red**, 147 pass that did not (53
+replay tests, 37 of `test_cut_forks`, 17 of `test_cut_pieces`, 6 of the golden command, the store-order test).
+Distinct red tests in the run: 1,011, where the night began at 1,245.
+
+**The tests that asked for one written body** (a sub-agent in a worktree; merged, not yet in a suite run). Five
+files, 98 red before, 16 red now and 1 not finished. They ask "one computation" by the exact run over every cell
+(`told` in `tests/compiler/helpers.py`) and "one key" separately (`key`), so a gap of the key is a red test of its
+own. Left red on purpose: 7 tests that a default kernel walks a row once (the plan keeps that requirement, for the
+pass that writes such pairs), and the gaps of the key below. One choice to weigh: the chains of respellings in
+`test_one_table_one_form` leave out by name a respeller both runs refuse (a maximum with minus infinity), with a
+red test of its own for it.
+
+What the rewrite found of the key; in each the exact run says one computation:
+
+1. A fold beside a store in one loop against the two loops apart: two keys from extents of 9 (one key at 4 and
+   8, where loops run whole). Fusion writes the first, a stored kernel may hold the second.
+2. A range of 9 written in parts (two loops over `0..4` and `4..9`; a select with a load a row): two keys.
+   Expected with no stretches.
+3. A spelled infinity is refused by the key and by the run over every cell.
+4. A false refusal: a loop of one trip that no index reads, around a store, is "a cell stored twice".
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
