@@ -368,6 +368,8 @@ The owner may undo any of the last two kinds.
     2026-12-29)*. There the stored value and the written order can say two things. `O = P; P = A` gives `O` the old `P`
     when it is run, and `P = A; O = P` gives it `A`. An update in place, as `P = P + A`, is no such case. It costs no
     match today, since no loop body of the golden files loads a buffer that it stores.
+  - *A reader may refuse every kernel that loads a cell it stores* *(decided for the owner, 2026-12-29)*. That loses a
+    match and joins nothing.
 - **A cell that depends on itself, or leads to one that does,** is read by its place in the written order. *(the
   owner)* "Mb we can force the group split when we encounter such situations", and then: "I don't mean to force the
   split. I mean just use this trick for hash computation and comparison." So no compiled kernel is cut for it. "Seems
@@ -1175,13 +1177,15 @@ ends, `X[N - 1 - i]` and `X[min(i, N - 3)]` are plain cells, and nothing is left
   have one fingerprint: `N` and `min(N, 10 ** 9)`. No list closes that (`fixed_misses`), and with nothing behind the key
   it is a wrong match. So a test, a clamp and a quotient on a size are symbols of their operands, unless they come out
   one way at every size. *A quotient has to be one as well:* `(N + 7) // 16` and `(N + 8) // 16` have no test in them,
-  and agree in all 16 runs.
+  and agree in all 16 runs. A program can settle a test by bounds in symbols, with a size known only to be 1 or more:
+  `a < N` holds for `a` in `0..N`, and `a < 13000000` is left as it stands.
 
 **A size kept free** is what the proofs have for that. A size is one more name that no loop binds, in the extents of the
 stores and in the values. **One key is then one kernel at every size** (`every_size`), and no list is asked. It needs
-the rule for free trips, so no loop may take the number of a size that its body reads. Of the pairs in `one_or_two.loop`
-that try sizes, 18 are two kernels. 12 of them agree in every run of the list, and with the sizes free all 18 have two
-keys.
+the rule for free trips, so no loop may take the number of a size that its body reads. The two kernels have to call each
+size by one name: a size that has another name in the other kernel is numbered by its label ahead of the key, and that
+step is not proved. Of the pairs in `one_or_two.loop` that try sizes, 18 are two kernels. 12 of them agree in every run
+of the list, and with the sizes free all 18 have two keys.
 
 *What that loses.* A symbol tells by how it is written. `N // 32 // 2` and `N // 64` get two keys, and so do
 `min(M, N) + max(M, N)` and `M + N`, and a minimum with an operand that is never the least. A sum is told by the laws:
@@ -1274,8 +1278,8 @@ literal and which one. So no conversion is refused. What is lost: `int(x) < 3` a
 **A run** gives each named size a number, each loaded whole number a number, and every other load a hash.
 
 1. Take the 16 runs of the list of sizes, the same for all kernels. The number of a size goes into sums and products. A
-   test, a clamp or a quotient on a size is a symbol of its operands, also as the end of a range, unless it comes out one
-   way at every size.
+   test, a clamp or a quotient on a size is a symbol of its operands, also as the end of a range, unless it comes out
+   one way at every size.
 2. Give each buffer and each size a label. The number of a size is that of its place in the order of the labels.
 3. A load of a whole type is a fixed mix of the run, the label of its buffer and its cell. A boolean is 0 or 1. Draw
    half of the others from -3 to 4, and half from a power of two, give or take one, with either sign. Bring each into
@@ -2385,9 +2389,9 @@ the grammar of the compiler.
 | [`choices.json`](choices.json) | Pairs with a choice on a loaded value. A kernel is the list of what its cells store, with the type of each load | `two_kernels`: two keys, whatever the names are. Write the maximum of a drawn number as a loop too. `one_key`: one key, with no step ahead. `one_when_written`: one key, after the step that writes choices. `one_and_told_apart`: one kernel that the second hash splits; one key there is no fault |
 | [`stretches.json`](stretches.json) | 57 pairs that try the sample of a loop with tests | **As for a kernel too large to run whole:** with every trip free, or over the kept trips and cells. A run of every trip does not test that. The program has to fold each summand by itself first. `two_keys` (28). `two_keys_or_refused` (18): the method refuses a loop in eight, and tells ten by the trips it chooses. `one_key` (3): the last two ask for one fold for each summand. `one_kernel_two_keys` (8): one kernel, and a key may give two. That is a lost match and never a wrong one |
 | [`sizes.json`](sizes.json) | The 16 runs, with numbers for six sizes each | Read or copy the list. Its numbers are part of every fingerprint with a named size |
-| [`one_or_two.loop`](one_or_two.loop) | 56 pairs: those of "The method, for a program", "With types" and "Ruled out", and four for "A loop with its trip kept free", the last two of them for the labels of buffers | `# same`: one key. `# apart`: two keys, also where no run of the list of sizes tells the two apart. `# same or two keys` (4): one kernel, and a key may give two or refuse it. Three spell a quotient or a clamp of sizes in two ways, and one loads a cell ahead of its store |
+| [`one_or_two.loop`](one_or_two.loop) | 56 pairs: those of "The method, for a program", "With types" and "Ruled out", and four for "A loop with its trip kept free", the last two of them for the labels of buffers | `# same`: one key. `# apart`: two keys or a refusal, also where no run of the list of sizes tells the two apart. `# same or two keys` (4): one kernel, and a key may give two or refuse it. Three spell a quotient or a clamp of sizes in two ways, and one loads a cell ahead of its store |
 | [`rewritings.json`](rewritings.json) | What each rewriting costs as floats | See "The columns of the table of rewritings" |
-| [`kernels.json`](kernels.json) | 60 pairs of kernels, and for one kernel all right matchings of the buffers | Take the key of each kernel, with no name of a buffer in it, and with every trip free too. `two_keys` (38): one key is a fault, and a refusal is none. `one_key` (18): one key is asked. `one_kernel_two_keys` (4): one kernel, and a key may give two, which is a lost match. One key has to give one of the matchings in the file |
+| [`kernels.json`](kernels.json) | 60 pairs of kernels, and for one kernel all right matchings of the buffers | Take the key of each kernel, with no name of a buffer in it, and with every trip free too. `two_keys` (38): one key is a fault, and a refusal is none. `one_key` (16): one key is asked. `one_kernel_two_keys` (6): one kernel, and a key may give two or refuse it, which is a lost match. One key has to give one of the matchings in the file |
 | [`values.json`](values.json) | 42 pairs of functions with their operands, some under a sum or a maximum over a loop | Take the key of each value, with every buffer and the free coordinates `i` and `j` under their own names. `two_keys` (22): one key is a fault. `one_key` (18): one key is asked. `one_value_two_keys` (2): either |
 
 **What the files do not say.**
@@ -2401,12 +2405,13 @@ the grammar of the compiler.
   It is right where the two tables are then one, or for a pair with a choice where all of 12 runs give one value. Beside
   that Lean takes the key with every trip free (`keyOf` in `Core/FreeKey`), or the second hash for a choice. It joins no
   two kernels, gives no wrong matching, and refuses three pairs of `two_keys`: a stored buffer that is loaded at another
-  place, or that has two stores. The four it loses have a loop turned, cut into digits or written out, and two tests in
-  the other order. One pair of `two_keys` is one kernel by the rule that a load reads the stored value. It loads a cell
-  ahead of its store, so it is to be refused, and one key is a fault there. Eight pairs have a text that is written by
-  hand, beside the model that Lean answers: a test that is read again behind the store it guards, and seven folds that
-  are read while they run. The model of such a fold folds again at each trip. The kernels here cannot say types,
-  declared sizes, named sizes, the mark of a window, or a name that is used twice.
+  place, or that has two stores. The four it loses, all in `one_kernel_two_keys`, have a loop turned, cut into digits or
+  written out, and two tests in the other order. The other two of that group load a buffer that they store, so a reader
+  may refuse them. The key here finds both. One pair of `two_keys` is one kernel by the rule that a load reads the
+  stored value. It loads a cell ahead of its store, so it is to be refused, and one key is a fault there. Eight pairs
+  have a text that is written by hand, beside the model that Lean answers: a test that is read again behind the store it
+  guards, and seven folds that are read while they run. The model of such a fold folds again at each trip. The kernels
+  here cannot say types, declared sizes, named sizes, the mark of a window, or a name that is used twice.
 - *`values.json`.* Lean puts the operands in, writes every trip out and compares the spellings at all 16 trips of `i`
   and `j` (`Core/ValuesJson`). The key with every trip free is taken beside that, and joins no two values. The terms
   have one type, and no range, no recipe and no observer.

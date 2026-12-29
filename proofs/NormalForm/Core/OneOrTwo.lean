@@ -392,6 +392,7 @@ def How.text : How → String
   | .proved => "Proved in Lean." | .shape => "Proved in Lean for a pair of this shape, with a wide and a narrow type."
 def file : String := "\n".intercalate (
   ["# Pairs of kernels: `same` is one kernel in another spelling and has one key, `apart` is another kernel and has another.",
+   "# A kernel that is `apart` may be refused too: that joins nothing.",
    "# `same or two keys` is one kernel, and a key may give two or refuse it: a match is lost, and nothing is joined.",
    "# `apart` holds for a kernel with named sizes even where no run of sizes.json tells the two apart. One key there was no fault while a",
    "# comparison came behind the key. Now nothing does, and one key runs one kernel for the other. So a run may compute with the number of",
