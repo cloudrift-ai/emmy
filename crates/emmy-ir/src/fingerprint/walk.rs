@@ -6,11 +6,13 @@
 //! renaming. Where it does not, nothing is told: the two stay two kernels, and the pair is for a log.
 //!
 //! It is strict on differences and simple on sameness. It compares what a graph of values does not hold too: the
-//! type each value and each load states, the type each buffer is declared at, the range of every loop as written,
-//! and the order of the stores where a buffer is stored twice or a cell the kernel stores is loaded. It knows one
-//! freedom beside the names: the two operands of an operation that commutes may stand either way, and the stores
-//! of a kernel in any order. It knows no other law, so two spellings of one value that differ by a law are not
-//! told, and neither are two kernels whose loops are written in two ways.
+//! type each value and each load states, the type each buffer is declared at, and the range of every loop as
+//! written. It knows one freedom beside the names: the two operands of an operation that commutes may stand either
+//! way, and the stores of a kernel in any order. It knows no other law, so two spellings of one value that differ
+//! by a law are not told, and neither are two kernels whose loops are written in two ways.
+//!
+//! A kernel that loads a buffer it stores, or stores one twice, is not told at all: what it computes depends on
+//! where each load stands among the stores and on which statements share a loop, and the graph holds neither.
 //!
 //! The names of loops and of values are no part of a kernel: a loop is told by how deep it stands, and a value by
 //! what it is.
@@ -73,10 +75,13 @@ enum Node {
         loose: bool,
         operands: Vec<Rc<Node>>,
     },
-    /// A fold of a term over loops, the outermost first.
+    /// A fold of a term over loops, the outermost first, and the depth the first of them stands at. A text of the
+    /// term names a loop by its depth, and a fold is read in loops it was not folded in, so without its depth a
+    /// loop of the fold and a loop around its reader would be one name.
     Fold {
         op: String,
         dtype: Option<DType>,
+        start: usize,
         loops: Vec<Text>,
         term: Rc<Node>,
     },
@@ -96,8 +101,6 @@ struct Store {
 /// A kernel as the walk reads it.
 struct Graph {
     stores: Vec<Store>,
-    /// Whether the stores are compared in the order written: a buffer is stored twice, or a stored buffer loaded.
-    ordered: bool,
     shapes: HashMap<usize, u64>,
 }
 
@@ -347,6 +350,16 @@ impl Reader<'_> {
                         // The sizes of the range and the step keep their places behind those of the extent.
                         text.sizes.extend(self.text(of, env)?.sizes);
                     }
+                    // And those of the loop a window is of.
+                    if let Some(parent) = l
+                        .axis
+                        .window
+                        .as_ref()
+                        .and_then(|window| window.parent.as_ref())
+                    {
+                        text.sizes
+                            .extend(self.text(&parent.extent.expression, env)?.sizes);
+                    }
                     text.text = format!(
                         "{} range {range} step {} unroll {} {}{window}",
                         text.text,
@@ -357,6 +370,13 @@ impl Reader<'_> {
                     self.depth.push(l.axis.name);
                     self.loops.push(text.clone());
                     let mut inside = env.clone();
+                    // A name the loop folds is its running value inside the loop, which no node here stands for:
+                    // an older value of that name is not what a statement of the loop reads.
+                    for stmt in l.body.iter_stmts().iter() {
+                        if let Statement::Accum(accum) = &**stmt {
+                            inside.remove(&accum.name);
+                        }
+                    }
                     let updated = self.body(&l.body, &mut inside);
                     self.depth.pop();
                     self.loops.pop();
@@ -367,6 +387,7 @@ impl Reader<'_> {
                             false => folds.push((name, partial)),
                             true => {
                                 let fold = Node::Fold {
+                                    start: self.depth.len(),
                                     op: partial.op,
                                     dtype: partial.dtype,
                                     loops: partial.loops,
@@ -448,9 +469,10 @@ fn shape(node: &Rc<Node>, shapes: &mut HashMap<usize, u64>) -> u64 {
         Node::Fold {
             op,
             dtype,
+            start,
             loops,
             term,
-        } => ("fold", op, dtype, texts(loops), shape(term, shapes)).hash(&mut hasher),
+        } => ("fold", op, dtype, start, texts(loops), shape(term, shapes)).hash(&mut hasher),
     }
     let found = hasher.finish();
     shapes.insert(at, found);
@@ -479,7 +501,10 @@ fn graph(body: &Body, types: &Buffers) -> Result<Graph> {
         .iter()
         .enumerate()
         .any(|(at, buffer)| stored[..at].contains(buffer));
-    let ordered = twice || reader.loaded.iter().any(|buffer| stored.contains(buffer));
+    // Where a load stands among the stores of its buffer, and which statements share a loop, is not in the graph.
+    if twice || reader.loaded.iter().any(|buffer| stored.contains(buffer)) {
+        return not_told("a kernel that loads a buffer it stores or stores one twice");
+    }
     let mut shapes = HashMap::new();
     for store in &reader.stores {
         for node in store.tests.iter().chain(&store.index).chain([&store.value]) {
@@ -488,7 +513,6 @@ fn graph(body: &Body, types: &Buffers) -> Result<Graph> {
     }
     Ok(Graph {
         stores: reader.stores,
-        ordered,
         shapes,
     })
 }
@@ -616,19 +640,23 @@ impl Walk<'_> {
                 Node::Fold {
                     op,
                     dtype,
+                    start,
                     loops,
                     term,
                 },
                 Node::Fold {
                     op: its,
                     dtype: stated,
+                    start: at,
                     loops: theirs,
                     term: other,
                 },
-            ) if op == its && dtype == stated => match self.texts(loops, theirs, held) {
-                Some(held) => self.alike(term, other, held)?,
-                None => Vec::new(),
-            },
+            ) if op == its && dtype == stated && start == at => {
+                match self.texts(loops, theirs, held) {
+                    Some(held) => self.alike(term, other, held)?,
+                    None => Vec::new(),
+                }
+            }
             _ => Vec::new(),
         };
         let mut out: Vec<Matched> = Vec::new();
@@ -689,19 +717,140 @@ impl Walk<'_> {
         )
     }
 
+    /// Where two values first differ, read place by place: what a refusal is logged with. Nothing where they
+    /// differ in no place, only in which names are matched.
+    fn difference(&self, one: &Rc<Node>, other: &Rc<Node>) -> Option<String> {
+        let shape =
+            |node: &Rc<Node>, of: &Graph| of.shapes.get(&(Rc::as_ptr(node) as usize)).copied();
+        if shape(one, self.one) == shape(other, self.other) {
+            return None;
+        }
+        let within = |ours: &[Rc<Node>], theirs: &[Rc<Node>]| {
+            let found = ours
+                .iter()
+                .zip(theirs)
+                .find_map(|(a, b)| self.difference(a, b));
+            found.or_else(|| Some("another number of operands".to_string()))
+        };
+        match (&**one, &**other) {
+            (
+                Node::Cell { dtype, index, .. },
+                Node::Cell {
+                    dtype: stated,
+                    index: at,
+                    ..
+                },
+            ) => match dtype == stated {
+                true => within(index, at).map(|inside| format!("the index of a load: {inside}")),
+                false => Some("a load at another type".to_string()),
+            },
+            (
+                Node::Leaf { dtype, text },
+                Node::Leaf {
+                    dtype: stated,
+                    text: its,
+                },
+            ) => Some(match dtype == stated {
+                true => format!("`{}` against `{}`", text.text, its.text),
+                false => "a number or a place stated at another type".to_string(),
+            }),
+            (
+                Node::Apply {
+                    op,
+                    dtype,
+                    operands,
+                    ..
+                },
+                Node::Apply {
+                    op: its,
+                    dtype: stated,
+                    operands: theirs,
+                    ..
+                },
+            ) => match (op == its, dtype == stated) {
+                (false, _) => Some(format!("the operation {op} against {its}")),
+                (true, false) => Some(format!("the operation {op} stated at another type")),
+                (true, true) => within(operands, theirs),
+            },
+            (
+                Node::Fold {
+                    op,
+                    dtype,
+                    start,
+                    loops,
+                    term,
+                },
+                Node::Fold {
+                    op: its,
+                    dtype: stated,
+                    start: at,
+                    loops: theirs,
+                    term: other,
+                },
+            ) => {
+                let texts = |loops: &[Text]| {
+                    loops
+                        .iter()
+                        .map(|text| text.text.clone())
+                        .collect::<Vec<String>>()
+                };
+                if op != its || dtype != stated {
+                    Some(format!(
+                        "a fold by {op} against one by {its}, or at another type"
+                    ))
+                } else if start != at {
+                    Some("a fold that stands at another depth".to_string())
+                } else if texts(loops) != texts(theirs) {
+                    Some("a fold over loops written another way".to_string())
+                } else {
+                    self.difference(term, other)
+                }
+            }
+            (ours, theirs) => {
+                let kind = |node: &Node| match node {
+                    Node::Cell { .. } => "a load",
+                    Node::Leaf { .. } => "a number or a place",
+                    Node::Apply { .. } => "an operation",
+                    Node::Fold { .. } => "a fold",
+                };
+                Some(format!("{} against {}", kind(ours), kind(theirs)))
+            }
+        }
+    }
+
+    /// Where the two kernels first differ, their stores taken in the order written.
+    fn differs(&self) -> String {
+        let texts = |loops: &[Text]| {
+            loops
+                .iter()
+                .map(|text| text.text.clone())
+                .collect::<Vec<String>>()
+        };
+        for (one, other) in self.one.stores.iter().zip(&self.other.stores) {
+            if texts(&one.loops) != texts(&other.loops) {
+                return "the loops around a store are written another way".to_string();
+            }
+            if one.tests.len() != other.tests.len() || one.mark != other.mark {
+                return "a store under other tests, or of another kind".to_string();
+            }
+            let ahead = one.tests.iter().chain(&one.index).chain([&one.value]);
+            let theirs = other.tests.iter().chain(&other.index).chain([&other.value]);
+            if let Some(found) = ahead.zip(theirs).find_map(|(a, b)| self.difference(a, b)) {
+                return found;
+            }
+        }
+        "the names of buffers and sizes are matched in no one way, or the types buffers are declared at differ".to_string()
+    }
+
     /// Every matching under which the stores from `at` on of the first kernel are stores of the second, each of
-    /// `left` taken once: in the order written, or in any.
+    /// `left` taken once, in any order.
     fn stores(&mut self, at: usize, left: &[usize], held: Matched) -> Result<Vec<Matched>> {
         let (first, second) = (self.one, self.other);
         let Some(store) = first.stores.get(at) else {
             return Ok(vec![held]);
         };
-        let tried: &[usize] = match first.ordered || second.ordered {
-            true => &left[..1],
-            false => left,
-        };
         let mut out = Vec::new();
-        for (place, candidate) in tried.iter().enumerate() {
+        for (place, candidate) in left.iter().enumerate() {
             let rest: Vec<usize> = (left.iter().enumerate())
                 .filter(|(other, _)| *other != place)
                 .map(|(_, kept)| *kept)
@@ -748,9 +897,7 @@ pub fn shape_of(body: &Body, types: &Buffers) -> Result<u64> {
             hasher.finish()
         })
         .collect();
-    if !read.ordered {
-        stores.sort_unstable();
-    }
+    stores.sort_unstable();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     stores.hash(&mut hasher);
     Ok(hasher.finish())
@@ -774,7 +921,7 @@ pub fn walk(one: (&Body, &Buffers), other: (&Body, &Buffers)) -> Walked {
         let found = walk.stores(0, &all, Matched::default())?;
         match found.into_iter().next() {
             Some(matched) => Ok((matched.buffers, matched.sizes)),
-            None => not_told("the two differ where the walk compared them"),
+            None => not_told(format!("the two differ: {}", walk.differs())),
         }
     })();
     match told {
@@ -868,19 +1015,15 @@ mod tests {
         ));
     }
 
-    /// The stores of a kernel have no order, unless a buffer is stored twice or a stored buffer is loaded: then
-    /// the order written is part of the kernel.
+    /// The stores of a kernel have no order.
     #[test]
-    fn stores_have_no_order_unless_one_reads_or_overwrites_another() {
+    fn stores_have_no_order() {
         let first = "for i in 0..8:\n  x = load X[i]\n  O[i] = x\n";
         let second = "for j in 0..4:\n  y = load Y[j]\n  z = exp(y)\n  P[j] = z\n";
         assert_eq!(
             same(&format!("{first}{second}"), &format!("{second}{first}")).len(),
             4
         );
-        let again = "for j in 0..8:\n  y = load Y[j]\n  z = exp(y)\n  O[j] = z\n";
-        not_told(&format!("{first}{again}"), &format!("{again}{first}"));
-        same(&format!("{first}{again}"), &format!("{first}{again}"));
     }
 
     /// A fold is its operation over its loops as written, and a choice is compared as it stands.
@@ -978,6 +1121,108 @@ mod tests {
             &window.replace(" window(parent=q in 0..8, partition=true)", ""),
         );
         not_told(window, &window.replace("partition=true", "partition=false"));
+    }
+
+    /// Pairs of two kernels that the walk called the same, found by the proofs' session on this code. A fold's own
+    /// loops were told by a depth that a reader inside another loop took for its own loop: the shape of a softmax.
+    #[test]
+    fn a_fold_read_inside_another_loop_keeps_its_own_loops() {
+        // A sum ahead of `j` over `X[k]`, against a sum inside `j` over `X[j]`.
+        not_told(
+            "for i in 0..4:\n  for k in 0..8:\n    f32 x = load X[k]\n    s <- add(s, x) over k\n  for j in 0..8:\n    O[i, j] = s\n",
+            "for i in 0..4:\n  for j in 0..8:\n    for k in 0..8:\n      f32 x = load X[j]\n      s <- add(s, x) over k\n    O[i, j] = s\n",
+        );
+        // A maximum over a row, taken off each element of the row, against a maximum over one element.
+        let soft = |ahead: &str, row: &str| {
+            format!(
+                "for i in 0..4:\n{ahead}  for j in 0..8:\n{row}    f32 y = load X[i, j]\n    f32 d = y - m\n    \
+                 f32 e = exp(d)\n    s <- add(s, e) over j\n  O[i] = s\n"
+            )
+        };
+        not_told(
+            &soft(
+                "  for k in 0..8:\n    f32 x = load X[i, k]\n    m <- maximum(m, x) over k\n",
+                "",
+            ),
+            &soft(
+                "",
+                "    for k in 0..8:\n      f32 x = load X[i, j]\n      m <- maximum(m, x) over k\n",
+            ),
+        );
+        // A maximum ahead of a loop and tested in it, against one taken in the loop.
+        let tested = |ahead: &str, inside: &str| {
+            format!(
+                "{ahead}for i in 0..8:\n{inside}  f32 y = load Y[i]\n  v = y < m ? y : m\n  O[i] = v\n"
+            )
+        };
+        not_told(
+            &tested(
+                "for k in 0..8:\n  f32 x = load X[k]\n  m <- maximum(m, x) over k\n",
+                "",
+            ),
+            &tested(
+                "",
+                "  for k in 0..8:\n    f32 x = load X[i]\n    m <- maximum(m, x) over k\n",
+            ),
+        );
+        // A subroutine called ahead of a loop, against one over the loop's trip called inside it.
+        let called = |cell: &str, ahead: &str, inside: &str| {
+            format!(
+                "sub f(r in 0..4) -> s:\n  for k in 0..4:\n    x = load A[{cell}]\n    s <- add(s, x) over k\n{ahead}\
+                 for j in 0..4:\n{inside}  Y[j] = p\n"
+            )
+        };
+        not_told(
+            &called("k, k", "p = call f[A](0)\n", ""),
+            &called("r, r", "", "  p = call f[A](j)\n"),
+        );
+        // The same fold at the same depth is still found.
+        let kept = soft(
+            "  for k in 0..8:\n    f32 x = load X[i, k]\n    m <- maximum(m, x) over k\n",
+            "",
+        );
+        same(&kept, &kept.replace("X[", "Z["));
+    }
+
+    /// More such pairs. Where a load stands among the stores of its buffer, and which statements share a loop, is
+    /// not in the graph, so a kernel that loads a buffer it stores, or stores one twice, is not told at all.
+    #[test]
+    fn a_kernel_whose_stores_have_an_order_is_not_told() {
+        let named = "a kernel that loads a buffer it stores or stores one twice";
+        // A cell updated in place: another buffer takes the old value, or the new one loaded again.
+        let old = "x = load O[0]\ny = load X[0]\nf32 z = x + y\nO[0] = z\nP[0] = x\n";
+        let new =
+            "x = load O[0]\ny = load X[0]\nf32 z = x + y\nO[0] = z\nw = load O[0]\nP[0] = w\n";
+        assert_eq!(not_told(old, new), named);
+        // Two stores of one buffer in one loop, against one loop for each.
+        let one = "for i in 0..8:\n  x = load X[i]\n  O[i] = x\n  y = load Y[i]\n  O[i + 1] = y\n";
+        let two = "for i in 0..8:\n  x = load X[i]\n  O[i] = x\nfor i in 0..8:\n  y = load Y[i]\n  O[i + 1] = y\n";
+        assert_eq!(not_told(one, two), named);
+        // A test read once that guards two stores, against the test read again behind the first.
+        let once =
+            "x = load O[0]\ny = load Y[0]\nif x < 1.0:\n  O[0] = y\nif x < 1.0:\n  O[1] = y\n";
+        let again = "x = load O[0]\ny = load Y[0]\nif x < 1.0:\n  O[0] = y\nz = load O[0]\nif z < 1.0:\n  O[1] = y\n";
+        assert_eq!(not_told(once, again), named);
+        // Such a kernel is not told from itself either: a lost match, until the place of each load is in the graph.
+        assert_eq!(not_told(old, old), named);
+    }
+
+    /// Two more: a running sum under the name of an earlier sum, and a window whose loop has another size.
+    #[test]
+    fn a_name_folded_twice_and_the_sizes_of_a_window_are_read() {
+        let first = "for k in 0..8:\n  f32 x = load X[k]\n  s <- add(s, x) over k\nP[0] = s\n";
+        let running = format!(
+            "{first}for k in 0..8:\n  f32 y = load Y[k]\n  O[k] = s\n  s <- add(s, y) over k\n"
+        );
+        let plain = format!("{first}for k in 0..8:\n  O[k] = s\n");
+        assert!(not_told(&running, &plain).starts_with("a value read ahead of its binding"));
+        let window = |size: &str| {
+            format!(
+                "for q in 0..N window(parent=q in 0..{size}, partition=true):\n  x = load X[q + M]\n  O[q] = x\n"
+            )
+        };
+        not_told(&window("N"), &window("M"));
+        same(&window("N"), &window("N"));
     }
 
     /// What the walk does not read is not told, by name.

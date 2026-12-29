@@ -16,19 +16,8 @@ open NormalForm.Terms (Meaning)
 /-- A term whose loads have indices of one variable: a trip of a loop, or a size. -/
 abbrev Along := Expr (Buffer × List Formula)
 def cellOf (x : ℕ) (l : Buffer × List Formula) : Cell := ⟨l.1, l.2.map (·.eval x)⟩
-/-- Another name for each leaf. -/
-abbrev map {α β : Type} (f : α → β) : Expr α → Expr β := fill fun a => .leaf (f a)
-def leaves {α : Type} : Expr α → List α
-  | .lit _ => []
-  | .leaf a => [a]
-  | .neg x | .call _ x => leaves x
-  | .add x y | .sub x y | .mul x y | .max x y | .div x y => leaves x ++ leaves y
 /-- The test `a = b`. -/
 def tie (a b : Formula) : Test := .and (.le a b) (.le b a)
-
-private theorem map_map {α β γ : Type} (f : β → γ) (g : α → β) (h : α → γ) (t : Expr α)
-    (same : ∀ a ∈ leaves t, f (g a) = h a) : map f (map g t) = map h t := by
-  induction t <;> simp_all [map, fill, leaves]
 
 /-- Equal terms stay equal when their cells are put in the place of others. -/
 theorem equal_map {s t : Term} (f : Cell → Cell) (h : Equal s t) : Equal (map f s) (map f t) := by

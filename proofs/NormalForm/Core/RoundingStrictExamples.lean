@@ -112,6 +112,21 @@ example (o o' : Grouping (ℕ × ℕ)) (perm : o.leaves.Perm o'.leaves) (F : Fun
 example : ¬ (rounded (0, 0)).Fits (fun _ x => x) (fun _ => 300) := by
   simp only [rounded, Rounded.Fits, true_and]; decide +kernel
 
+/-! ### A factor moved out of a sum -/
+
+/-- Attention: `(w * v) / d` in each term, with `d` at leaf 0, and `/ d` behind the sum. -/
+def divided (i : ℕ × ℕ) : Rounded ℚ ℕ := .round f32 (.div (weighted i) (.leaf 0))
+where weighted (i : ℕ × ℕ) : Rounded ℚ ℕ := .round f32 (.mul (.leaf i.1) (.leaf i.2))
+example (o o' : Grouping (ℕ × ℕ)) (perm : o.leaves.Perm o'.leaves) (F : Function → ℚ → ℚ) (v : ℕ → ℚ)
+    (h : (o.sum f32 divided).Fits F v) (h' : (Grouping.scaled f32 0 true (o'.sum f32 divided.weighted)).Fits F v) :=
+  Grouping.factor_cost f32 F v divided f32 divided.weighted 0 true o o' perm
+    (fun _ => by simp [divided, Grouping.scale, Rounded.exact, div_eq_mul_inv]) h h' (g := (1 + f32.unit) ^ 2) (g' := 1 + f32.unit)
+    (by decide +kernel) (by decide +kernel) (fun _ => by simp [divided, divided.weighted, Rounded.growth, sq])
+    (fun _ => by simp [divided.weighted, Rounded.growth])
+-- The laws have it for a literal multiple, and not for a loaded factor or a divisor.
+#guard spell (r (.add (r (.mul a c)) (r (.mul b c)))).erase ≠ spell (r (.mul (r (.add a b)) c)).erase
+#guard spell (r (.add (r (.div a (.lit 3))) (r (.div b (.lit 3))))).erase ≠ spell (r (.div (r (.add a b)) (.lit 3))).erase
+
 /-! ### A choice by a computed number: no bound, and exact where the margin holds -/
 
 /-- `x / 41` and `x * (1 / 41)`. At 41 the floors are 1 and 0, and the exact value is on the edge, so no error is below the margin. -/

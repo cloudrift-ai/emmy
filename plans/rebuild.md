@@ -1153,6 +1153,27 @@ The three pairs of one shape that are not told differ in the type a buffer is de
 kernels. The two groups that share a key, {24, 962, 1615} and {748, 1614}, are now decided and not only read by
 eye: they differ in a type that their buffers imply.
 
+**The walk was broken by the proofs' session and mended** (its note `walk/built.md`: eleven pairs of different
+kernels called the same, on the walk as first built, from four causes in how a kernel is read into a graph; the
+matching was at fault in none). Each pair is a crate test, red first.
+
+- *A fold did not say at which depth its own loops stand.* A loop is told by its depth, and a sum taken ahead of a
+  loop is read inside it, so a loop of the sum and the loop around its reader were one name. The shape of a
+  softmax: the maximum over a row, taken off each element, against the maximum over one element. A fold holds the
+  depth its loops start at.
+- *Where a load stands among the stores of its buffer, and which statements share a loop, is not in the graph.*
+  A kernel that loads a buffer it stores, or stores one twice, is not told at all, also from itself. The better
+  mend, a mark on each load for the stores of its buffer behind it, is not built.
+- *A name a loop folds was read inside the loop as an older value of that name.* A loop takes the names it folds
+  out of scope, so such a read is not told.
+- *The sizes of the loop a window is of were dropped.* They are matched like the others.
+
+After the mends: the proofs' 90 pairs of two kernels are still never called the same; on the stored kernels the
+walk reads 1,582 (6 fewer, the kernels that load a buffer they store), and agrees with the keys on every pair.
+The proofs' own file of pairs for the walk (#1854) is not on `main` yet; until it replays clean the walk is not
+to be trusted to name a kernel, and the lookup below takes rows by it, which costs a wrong schedule row at worst
+and never a wrong value.
+
 **The walk in the lookup of a stored kernel, first slice** (the owner, here: "Use it in lookup. A key match is
 confirmed by the walk before a stored kernel is taken; refusals are logged").
 
@@ -1180,10 +1201,23 @@ confirmed by the walk before a stored kernel is taken; refusals are logged").
   now read off the same lift as the identity, in the import's forked workers, and that compile takes 150 s.
 
 **Counted before anything is taught to it** (his rule: "refused pairs are logged and counted on the goldens
-first"). The form cases hold spellings of one computation: of their 168 pairs of spellings the walk finds 27 the
-same and tells nothing of 141: 111 differ where it compares them, by a law or by how the loops are written; 12
-have another number of stores; 8 hold a recurrence, 5 a fold with two updates, 3 a fold under a test. On the
-stored kernels there is nothing to count yet: no two of them are one kernel but the four pairs it finds.
+first"). The walk says where two kernels first differ, and the form cases hold spellings of one computation: of
+their 168 pairs of spellings the mended walk finds 25 the same and tells nothing of 143. As a list of work, by
+what each group waits for:
+
+| Not told because | Pairs | Waits for |
+| --- | ---: | --- |
+| A place or a number is written another way: a choice or digits in an index, a clamp, a literal | 32 | Indices read in one form: the least digits, a range cut at its tests |
+| The kernel loads a buffer it stores, or stores one twice | 25 | A mark on each load for the stores of its buffer behind it |
+| Loops are written another way: around a store 11, of a fold 8, a fold at another depth 1 | 20 | Loops in one form before the walk: digits, cuts, a loop turned or joined |
+| An operation stands where a load, a number or a fold stands, or another operation | 45 | The laws: a neutral element, a nesting, a sum written out, a sign, a multiple; one fold for each summand |
+| A recurrence 8, a fold with two updates 5, a fold under a test 3, a window of a loop not around it 2 | 18 | The walk reading them |
+| Another number of stores, or names matched in no one way | 3 | Looking at each |
+
+Of the 45, about five differ by a multiple through a sum alone (a sum given in parts, a sum written out over a
+buffer), so that one law would move about five pairs; the proofs session rules it is not built until a count says
+it pays, and this one says it does not yet. On the stored kernels there is nothing to count: no two of them are
+one kernel but the four pairs the walk finds.
 
 Not built of the walk: the one law of a multiple through a sum and a product; a recurrence and a fold with two
 updates; the log of refused pairs in a compile; the comparison of the values of one body, which names a repeated value
