@@ -172,7 +172,7 @@ for element in 0..4:
     right_input = load Y[element]
     right_value_0 = exp(right_input)
     B0[element] = right_value_0
-    right_value_1 = reciprocal(right_input)
+    right_value_1 = 1.0 / right_input
     B1[element] = right_value_1
 
 # Two chains a store of a scalar and a load of one do not join.

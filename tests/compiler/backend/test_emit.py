@@ -103,16 +103,14 @@ def test_boolean_bitwise_not_lowers_from_graph_loop_to_a_logical_not():
     loop_graph = Pipeline.build(LOOP_PASSES).run(_boolean_not_graph())
     loops = [node.op for node in loop_graph.nodes.values() if isinstance(node.op, LoopOp)]
     assert len(loops) == 1
-    next(
-        stmt
-        for stmt in loops[0].written_out()  # the kernel holds its stored value as a subroutine
-        if isinstance(stmt, Assign) and stmt.value.operation is not None and stmt.value.operation.name == "bitwise_not"
-    )
+    # The kernel holds its stored value as a subroutine: one less the mask, a truth value.
+    (inverted,) = [stmt for stmt in loops[0].written_out() if isinstance(stmt, Assign)]
+    assert inverted.value.operation.name == "subtract" and inverted.dtype == BOOL
 
     compiled = CudaBackend().compile(loop_graph)
-    # The negation is a comparison of the mask with zero, its truth stored as a byte.
+    # The mask is a comparison of its byte with zero, and its complement is stored as a byte.
     source = _cuda_nodes(compiled)[0].op.kernel_source
-    assert "setp." in source and "st.global.u8" in source
+    assert "setp." in source and "not.pred" in source and "st.global.u8" in source
 
 
 def test_reduce_emits_k_loop():

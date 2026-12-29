@@ -117,7 +117,7 @@ def matmul_decompose(frag: Graph, a: Node | str, b: Node | str, *, name: str, dt
     red_shape = reduction_shape(mul_shape, k_axis)
     row = k_axis % len(mul_shape) - 1
     red = frag.add_node(
-        op=ReduceOp(op="sum", axis=k_axis, range=None if range is None else range(placeholder(row))),
+        op=ReduceOp(op="add", axis=k_axis, range=None if range is None else range(placeholder(row))),
         inputs=[ew],
         output=Tensor(f"{name}_reduce", red_shape, dtype),
     )
@@ -149,7 +149,7 @@ def softmax_decompose(frag: Graph, x: Node | str, axis: int, *, name: str, dtype
         output=Tensor(f"{name}_exp", out_shape, dtype),
     )
     sum_id = frag.add_node(
-        op=ReduceOp(op="sum", axis=axis, range=range),
+        op=ReduceOp(op="add", axis=axis, range=range),
         inputs=[exp_id],
         output=Tensor(f"{name}_sum", red_shape, dtype),
     )

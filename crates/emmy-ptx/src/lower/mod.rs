@@ -968,7 +968,7 @@ impl Lowerer {
                     Statement::Accum(accum) => {
                         accum.dtype == dtype
                             && reads(&accum.value)
-                            && matches!(accum.op.known(), Some(Operation::Add | Operation::Sum))
+                            && matches!(accum.op.known(), Some(Operation::Add))
                     }
                     _ => false,
                 })
@@ -1067,10 +1067,10 @@ impl Lowerer {
             None => Val::reg(state, ty),
         };
         let opcode = match accum.op.known() {
-            Some(Operation::Add | Operation::Sum) => Opcode::Add,
-            Some(Operation::Multiply | Operation::Prod) => Opcode::Mul,
-            Some(Operation::Maximum | Operation::Amax | Operation::Fmax) => Opcode::Max,
-            Some(Operation::Minimum | Operation::Fmin) => Opcode::Min,
+            Some(Operation::Add) => Opcode::Add,
+            Some(Operation::Multiply) => Opcode::Mul,
+            Some(Operation::Maximum) => Opcode::Max,
+            Some(Operation::Minimum) => Opcode::Min,
             _ => return Err(self.no_rule(format_args!("an accumulator of {}", accum.op.name()))),
         };
         let selection = matches!(opcode, Opcode::Max | Opcode::Min);

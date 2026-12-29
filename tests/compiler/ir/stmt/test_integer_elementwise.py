@@ -223,7 +223,7 @@ def _computed(line: str):
         ("v = maximum(x, y)", _PAST_F32),
         ("v = minimum(x, 2 * x)", _PAST_F32),
         ("v = abs(-x)", _PAST_F32),
-        ("v = bitwise_not(x)", ~_PAST_F32),
+        ("v = -1 - x", ~_PAST_F32),
         ("v = c + x", _PAST_F32 + 1),
         ("v = c * 3 + x", _PAST_F32 + 3),
         ("v = where(c, 16777217, 2)", _PAST_F32),
@@ -231,7 +231,7 @@ def _computed(line: str):
         ("v = x * 9 + i", _PAST_F32 * 9 + 1),
         ("v = (i64)k + x", _PAST_F32 + 3),
         ("v = maximum(where(c, x, y), 0)", _PAST_F32),
-        ("v = square(k) + x", _PAST_F32 + 9),
+        ("v = k * k + x", _PAST_F32 + 9),
         ("v = x / y", float(np.float32(_PAST_F32) / np.float32(5))),
     ],
 )

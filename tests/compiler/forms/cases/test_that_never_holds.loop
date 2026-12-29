@@ -23,7 +23,7 @@ for i in 0..4:
         z when true
       sb <- add(sb, hb) over eb
     p = exp(sa)
-    q = sigmoid(sb)
+    q = tanh(sb)
     r = p * q
     out[i, j] = r
 # form

@@ -22,7 +22,7 @@ for i in 0..4:
         z when true
       sb <- add(sb, hb) over eb
     p = exp(sa)
-    q = sigmoid(sb)
+    q = tanh(sb)
     r = p * q
     out[i, j] = r
 # form
@@ -41,6 +41,6 @@ for a0 in 0..4:
     v0 = call s_564f0e52ac8d[X](a0 + 6, a1 + 1)
     v1 = exp(v0)
     v2 = call s_564f0e52ac8d[X](a1, a0 + a1)
-    v3 = sigmoid(v2)
+    v3 = tanh(v2)
     v4 = v1 * v3
     out[a0, a1] = v4

@@ -39,8 +39,8 @@ _SKIP_FIELDS = frozenset({"source", "knobs", "inputs", "outputs"})
 _WRAP = 118
 # Class names whose lowercased form is not the torch spelling.
 _OP_SPELLING = {"RmsNormOp": "rms_norm", "LayerNormOp": "layer_norm"}
-# Reduce combines whose library name differs from the elementwise one.
-_REDUCE_SPELLING = {"maximum": "amax", "minimum": "amin"}
+# What the libraries call the reduction by each combine.
+_REDUCE_SPELLING = {"add": "sum", "multiply": "prod", "maximum": "amax", "minimum": "amin"}
 
 
 def fmt_type(shape: tuple, dtype, syms: dict[str, Var] | None = None) -> str:

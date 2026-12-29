@@ -3,7 +3,6 @@
 # "row": a column of the row is not the crate's. "one result": texts of one value that do not get one key.
 # "two values, one key" and "two values, one text simplified": two values a key or the simplifier joins, which is
 # a wrong kernel. None today.
-one result a neutral element goes | a | a + 0.0 | 1.0 * a | -(-a) | positive(a)
 one result a quotient and its remainder | a | b * (a // b) + a % b
 one result a quotient rounded up | -floor(-a / 8.0) | ceil(a / 8.0)
 one result a reciprocal square root as a power | rsqrt(a) | pow(a, -0.5)
@@ -41,13 +40,10 @@ one result softplus | softplus(a) | maximum(a, 0.0) + log(1.0 + exp(-abs(a)))
 one result the low bits | a & 15 | a % 16 | a - 16 * (a >> 4)
 one result the row of abs | abs(a) | maximum(a, -1.0 * a)
 one result the row of absolute | absolute(a) | maximum(a, -1.0 * a)
-one result the row of amax | amax(a, b) | maximum(a, b)
 one result the row of bitwise_and | a & 15 | a + -1 * (16 * (a // 16))
 one result the row of bitwise_not | bitwise_not(a) | -1 * a + -1
 one result the row of ceil | ceil(a) | -1.0 * floor(-1.0 * a)
 one result the row of fabs | fabs(a) | maximum(a, -1.0 * a)
-one result the row of fmax | fmax(a, b) | maximum(a, b)
-one result the row of fmin | fmin(a, b) | -1.0 * maximum(-1.0 * a, -1.0 * b)
 one result the row of fmod | fmod(a, b) | a + -1 * (b * trunc_divide(a, b))
 one result the row of gelu | gelu(a) | a * 0.5 * (1.0 + erf(a * 0.7071067811865475))
 one result the row of gelu_tanh | gelu_tanh(a) | a * 0.5 * (1.0 + tanh((a + a * a * a * 0.044715) * 0.7978845608028654))
@@ -56,8 +52,6 @@ one result the row of logical_and | a && b | -1.0 * maximum(-1.0 * a, -1.0 * b)
 one result the row of logical_or | a || b | maximum(a, b)
 one result the row of mod | mod(a, b) | a + -1 * (b * (a // b))
 one result the row of not_equal | a != b | 1.0 + -1.0 * (a == b)
-one result the row of pad | pad(a) | a
-one result the row of positive | positive(a) | a
 one result the row of pow | pow(a, -0.5) | rsqrt(a)
 one result the row of pow | pow(a, 0.5) | sqrt(a)
 one result the row of pow | pow(a, 2.0) | a * a
@@ -65,7 +59,6 @@ one result the row of reciprocal | reciprocal(a) | 1.0 / a
 one result the row of relu | relu(a) | maximum(0.0, a)
 one result the row of remainder | a % b | a + -1 * (b * (a // b))
 one result the row of right_shift | a >> 4 | a // 16
-one result the row of round | round(a) | rint(a)
 one result the row of sigmoid | sigmoid(a) | 1.0 / (1.0 + exp(-1.0 * a))
 one result the row of sigmoid_fast | sigmoid_fast(a) | reciprocal_fast(1.0 + exp_fast(-1.0 * a))
 one result the row of silu | silu(a) | a / (1.0 + exp(-1.0 * a))
@@ -79,52 +72,63 @@ one result what a rule writes | a - b * trunc_divide(a, b) | fmod(a, b)
 one result what a rule writes | maximum(a, -a) | abs(a)
 one result what a rule writes | maximum(a, 0.0) | relu(a)
 one result what a rule writes | reciprocal_fast(1.0 + exp_fast(-a)) | sigmoid_fast(a)
+place no row of the proofs says where its operation lives
 row abs: reading
 row absolute: reading
 row amax: reading
+row arccos: no such operation
+row arcsin: no such operation
+row arctan: no such operation
 row bitwise_and where n is y + 1, a power of two: reading
 row bitwise_and where none of the above: commutative, reading
-row bitwise_not: reading
+row bitwise_not: no such operation
 row bitwise_or: commutative
 row bitwise_xor: commutative
-row ceil: reading
+row ceil: no such operation
+row cosh: no such operation
+row exp2: no such operation
+row expm1: no such operation
 row fabs: reading
 row floor_divide: reading
-row fmax: commutative, associative, reading
-row fmin: commutative, associative, reading
+row fmax: reading
+row fmin: reading
 row fmod: reading
 row from_f4e2m1: no such operation
 row from_f8e4m3: no such operation
 row from_f8e5m2: no such operation
-row gelu: reading
-row gelu_tanh: reading
+row gelu: no such operation
+row gelu_tanh: no such operation
 row greater: reading
 row greater_equal: reading
 row left_shift where n is 2 to the y: reading
 row left_shift where none of the above: reading
+row log10: no such operation
+row log1p: no such operation
+row log2: no such operation
 row logical_and: reading
 row logical_or: reading
 row maximum: reading
 row minimum: reading
 row mod: reading
 row not_equal: reading
-row pad: reading
-row positive: reading
 row pow where none of the above: reading
 row pow where y is -0.5: reading
 row pow where y is 0.5: reading
 row pow where y is 2: reading
-row prod: reading
-row relu: reading
+row reciprocal: no such operation
+row relu: no such operation
 row remainder: reading
 row right_shift where n is 2 to the y: reading
 row right_shift where none of the above: reading
+row sigmoid: no such operation
+row sigmoid_fast: no such operation
+row sign: no such operation
 row silu: reading
-row softplus: reading
-row sub: reading
-row sum: reading
+row sinh: no such operation
+row softplus: no such operation
+row square: reading
+row tan: no such operation
 row to_f4e2m1: no such operation
 row to_f8e4m3: no such operation
 row to_f8e5m2: no such operation
-row true_divide: reading
 row trunc_divide: reading

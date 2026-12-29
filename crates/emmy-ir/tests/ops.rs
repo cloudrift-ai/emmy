@@ -13,8 +13,8 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use emmy_ir::elementwise::{AffineRole, ElementwiseOp};
-use emmy_ir::expr::{Expression, SimplifyCtx, parse};
+use emmy_ir::elementwise::{AffineRole, ElementwiseOp, Place};
+use emmy_ir::expr::{SimplifyCtx, parse};
 use emmy_ir::fingerprint;
 use emmy_ir::text::parse_body;
 use serde_json::Value;
@@ -59,7 +59,7 @@ fn spelled(text: &str) -> String {
 }
 
 /// What the crate reads `op` as today, as a text over `x` and `y`: its role in a sum, its operand where it is a
-/// copy, or its definition. Nothing where the crate has no reading of it.
+/// copy. Nothing where the crate has no reading of it.
 fn read_today(op: &ElementwiseOp) -> Option<String> {
     let role = op.affine().map(|role| match role {
         AffineRole::Sum => "x + y",
@@ -74,11 +74,7 @@ fn read_today(op: &ElementwiseOp) -> Option<String> {
     if op.copies() {
         return Some(spelled("x"));
     }
-    let operand = Expression::var("x");
-    let defined = op
-        .known()
-        .and_then(|known| known.definition(&operand).ok().flatten());
-    defined.map(|defined| defined.text())
+    None
 }
 
 #[test]
@@ -93,6 +89,11 @@ fn each_row_of_the_proofs_is_a_row_of_the_table() {
         let op = ElementwiseOp::new(name);
         let mut columns: Vec<&str> = Vec::new();
         match op.info() {
+            // A text and an operation with no code have no row of the crate, and no conversion has.
+            None if matches!(
+                row["place"].as_str(),
+                Some("text" | "nowhere" | "conversion")
+            ) => {}
             None => columns.push("no such operation"),
             Some(info) => {
                 if row["commutative"] != info.commutative {
@@ -123,6 +124,48 @@ fn each_row_of_the_proofs_is_a_row_of_the_table() {
         }
     }
     held_to_the_list("row ", differs);
+}
+
+/// Where an operation lives, as the table of the proofs says it and as the crate does: an operation of a loop kernel,
+/// a text over the others, a form of the card, a conversion the types spell, or no operation with code. A second name
+/// is a text: its first name over the same operands.
+#[test]
+fn each_operation_lives_where_the_proofs_say() {
+    let file = table();
+    let mut differs = BTreeSet::new();
+    let mut stated = false;
+    for row in file["ops"].as_array().expect("the rows") {
+        let (Some(name), Some(place)) = (row["name"].as_str(), row["place"].as_str()) else {
+            continue;
+        };
+        stated = true;
+        // The rows of one name that differ by a literal operand: the row of the operation itself is the last.
+        if row["literal"]
+            .as_str()
+            .is_some_and(|at| at != "none of the above")
+        {
+            continue;
+        }
+        let op = ElementwiseOp::new(name);
+        let ours = match op.info() {
+            None if matches!(place, "text" | "nowhere" | "conversion") => place,
+            None => "no such operation",
+            Some(_) if op.name() != name => "text",
+            Some(info) => match info.place {
+                Place::Loop => "itself",
+                Place::Index => "an index",
+                Place::Text => "text",
+                Place::Below => "below",
+            },
+        };
+        if ours != place {
+            differs.insert(format!("{name}: {place} there, {ours} here"));
+        }
+    }
+    if !stated {
+        differs.insert("no row of the proofs says where its operation lives".to_string());
+    }
+    held_to_the_list("place ", differs);
 }
 
 /// The key of the kernel that loads each name of `names` at `loads` and stores the value of `text`. Each load is

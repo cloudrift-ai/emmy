@@ -413,7 +413,7 @@ def test_trace_inventory_embeds_loop_ir_when_frontend_provenance_is_missing(monk
     assert set(document.to_wire()) == {"compute_cap", "programs", "kernels", "rows"}
     assert kernel.origins == ()
     assert isinstance(Graph.from_wire(kernel.loop_ir).nodes["y"].op, LoopOp)
-    assert stamps(kernel.op())["S_pw_relu"] == 1.0
+    assert stamps(kernel.op())["S_pw_maximum"] == 1.0
 
 
 def test_trace_inventory_stamps_the_card_its_context_is_for(tmp_path) -> None:

@@ -13,7 +13,7 @@ for i in 0..4:
       u = load U[j, k]
       q = y * u
       t <- add(t, q) over k
-    e = sigmoid(s)
+    e = tanh(s)
     a = s * e
     r = a * t
     out[i, j] = r
@@ -26,7 +26,7 @@ sub s_63d7d7ba7775(p0 in 0..4, p1 in 0..8) -> acc0:
     acc0 <- add(acc0, v0) over a0
 sub s_a66061a30692(p0 in 0..4, p1 in 0..8) -> v4:
   v0 = call s_63d7d7ba7775[X, G](p0, p1)
-  v1 = sigmoid(v0)
+  v1 = tanh(v0)
   v2 = v0 * v1
   v3 = call s_63d7d7ba7775[X, U](p0, p1)
   v4 = v2 * v3

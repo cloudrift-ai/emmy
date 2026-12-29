@@ -10,7 +10,6 @@ readers as it merges any recurrence. The lift reads a running sum back as one or
 from __future__ import annotations
 
 from emmy.compiler.graph import Graph, Node
-from emmy.compiler.ir.elementwise import ElementwiseImpl, reduce_canon
 from emmy.compiler.ir.expression import BinaryExpression, Literal, Var, apply
 from emmy.compiler.ir.loop import Assign, Load, Write
 from emmy.compiler.ir.stmt import Body, Call, Recur, Subroutine, canonical_subroutine
@@ -33,7 +32,7 @@ def rewrite(match: Match, root: Node) -> Graph | None:
         raise RuleSkipped("scan input is scalar")
     if tuple(root.output.shape) != src_shape or root.output.dtype != source.dtype:
         raise RuleSkipped("scan must preserve input shape and dtype")
-    combine = ElementwiseImpl(reduce_canon(root.op.name))
+    combine = root.op.op
     if combine.identity is None:
         raise RuleSkipped(f"a scan by {root.op.name!r} has no identity to start from")
 

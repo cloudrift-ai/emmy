@@ -117,9 +117,9 @@ def test_label_contains_op_name_and_shape():
     mul_line = next(line for line in dot.splitlines() if line.lstrip().startswith('"m" '))
     assert "multiply" in mul_line
     assert "(4,8)" in mul_line
-    # ReduceOp(sum) — label shows "sum"
+    # ReduceOp(sum) — the label shows the combine, "add"
     sum_line = next(line for line in dot.splitlines() if line.lstrip().startswith('"r" '))
-    assert "sum" in sum_line
+    assert "add" in sum_line
 
 
 # ---------- CompilerDump: per-kernel Torch reproducer ----------

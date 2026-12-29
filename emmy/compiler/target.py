@@ -62,12 +62,9 @@ _NATIVE_F16_OPS: frozenset[str] = frozenset(
         "sqrt",
         "rsqrt",
         "tanh",
-        "fabs",
         "abs",
         "negative",
         "copy",
-        "reciprocal",
-        "relu",
         "where",
     }
 )
@@ -99,27 +96,14 @@ THREAD_START_LEAST = 24
 MATH_INSTRUCTIONS: dict[str, int] = {
     "exp": 14,
     "exp_fast": 2,
-    "expm1": 27,
     "log": 28,
     "log_fast": 2,
-    "log2": 30,
-    "log10": 29,
-    "log1p": 32,
     "sin": 88,
     "cos": 89,
-    "tan": 87,
     "tanh": 17,
-    "sinh": 30,
-    "cosh": 21,
-    "arctan": 20,
-    "arcsin": 24,
-    "arccos": 27,
     "erf": 26,
     "pow": 113,
-    "power": 113,
     "pow_fast": 3,
-    "sigmoid": 15,
-    "sigmoid_fast": 4,
 }
 
 

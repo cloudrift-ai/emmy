@@ -440,12 +440,13 @@ op names. The per-op trait *properties* (`op.semiring_product` — is this op a 
 in some semiring) and the binary method `⊗.distributes_over(⊕)` (does this product
 distribute over that reduce — the `_SEMIRING` table, only `(+, ×)` today) live on
 `ElementwiseImpl`; the module's op-name-free **role queries** the planner /
-atom-cell matchers ask round them out: `reduce_canon` (alias →
-base combine, `sum` → `add` …) and the `_REDUCE_SPELLING` registry
+atom-cell matchers ask round them out with the `_REDUCE_SPELLING` registry
 (`reduce_spelling`) — the single op-keyed table
-behind the four sites that used to switch on the reduce op name (`Accum`'s render's
-`+=` / `*=` / `fmax` / `fmin`, `kernel/ir._binary_combine_expression`, and
-`ReduceOp.forward` / `ScanOp.forward`'s numpy reductions). `op.selecting` (the
+behind the sites that used to switch on the reduce op name (`Accum`'s render and
+`ReduceOp.forward` / `ScanOp.forward`'s numpy reductions). A second name of an operation (`sum` for `add`, `amax`
+for `maximum`) is read at construction, in Rust (`ALIASES`) and through it here, so no other table holds one. Whether
+a traced name is an elementwise function is asked before that: a traced `prod` is a reduction, not a `multiply` of
+two operands. The host's `maximum` and `minimum` follow the card at a NaN: they give the other operand. `op.selecting` (the
 max/min family) drives the init-placement dtype choice. `op.decodes` names the storage
 dtype an op is the decode cast for (the f8 family today) — the trait the tile binding
 arm's factor hoist queries instead of matching op names.
@@ -695,15 +696,17 @@ Body walkers: `iter_body(body)` (pre-order; powers `for s in loop_op`),
 `str(stmt)` (the statement's text, the lines kernel dumps show; block stmts
 recurse via `pretty_body`).
 
-Host scalar rendering goes through `op_to_expression` in `ir/loop/render.py`. It spells primitive operations only:
-a composite function (`sigmoid`, `relu`, `square`, `reciprocal`) is its definition in the operations' table
-(`Expression.definition`), which kernel lowering writes into a kernel body (`125_spell_composites`) and the code
-generators read for the statements that keep one operation (`FragmentApply`, a carried program). An approximate
+Host scalar rendering goes through `op_to_expression` in `ir/loop/render.py`. A value of a loop kernel holds one of
+these operations, and an expression over them stands for any other: `add`, `multiply`, `maximum` and `divide`; `less`,
+`less_equal`, `equal` and `where`; `floor`, `trunc` and `rint`; `floor_divide`, `remainder` and `trunc_divide`;
+`minimum` and `abs`; the two shifts, `bitwise_and`, `bitwise_or`, `bitwise_xor` and `bitwise_count`; `exp`, `log`,
+`sqrt`, `rsqrt`, `sin`, `cos`, `tanh`, `erf` and `pow`; `copy` and `bitcast`; and the two conversions of a 4-bit float.
+That is 35. A difference and a sign are spellings of a sum, and the four 8-bit conversions and `divide_rn_f32` are held
+too (`ElementwiseImpl.in_loop`). An index, a range and a test keep their own words (`>`, `!=`, `&&`, …). The frontend
+writes the text of an operation outside the set, with the type of each step (`020_operation_texts`). An approximate
 instruction is an operation a kernel body names (`exp_fast`, `divide_fast`, `reciprocal_fast`, `sqrt_fast`,
 `log_fast`, …, picked by `130_approximate_math`): the PTX compiler writes the hardware's approximate instruction,
-with `.ftz` when the kernel flushes to zero, and the host reference computes it exactly. `bitwise_not` is the
-integer complement of an integer and the logical not of a truth value; a mask held as a float keeps the zero-test
-(`mask == 0`).
+with `.ftz` when the kernel flushes to zero, and the host reference computes it exactly.
 
 No code generator decides a type. A body reaches it typed in full by `ir/types.py`, the one place the conversion rules
 live, over the crate's promotion rule (`promoted_dtype`). `stamp_types` gives each `Load` and `Write` its dtype by

@@ -277,16 +277,14 @@ fn whatever(types: &HashMap<Name, DType>, promotes: Promotes) -> Option<DType> {
 
 /// The type the operation of `assign` computes at ahead of any conversion of what it gives: `f16` where its operands and
 /// its value are, and `f32` for any other floats. Integer algebra said to be a wider integer computes at that width, as
-/// the compiler types it: `i32 v = -x` of a byte does not wrap. Said to be a narrower one, or a bitwise not, it computes
-/// at its operands' type and converts, as torch does: `i32 v = x // y` of i64 values, `i64 v = bitwise_not(c)`.
+/// the compiler types it: `i32 v = -x` of a byte does not wrap. Said to be a narrower one, it computes at its operands'
+/// type and converts, as torch does: `i32 v = x // y` of i64 values.
 pub(crate) fn computes(assign: &Assign, types: &HashMap<Name, DType>) -> Option<DType> {
     let given = type_under(&assign.value, types);
     let algebra = || {
         let floats = |e: &Expression| matches!(e.as_literal(), Some(literal) if literal.dtype == LitType::Float);
         let operation = assign.value.operation();
-        operation.is_some_and(|(op, operands)| {
-            op.info().integer && op != Operation::BitwiseNot && !operands.iter().any(floats)
-        })
+        operation.is_some_and(|(op, operands)| op.info().integer && !operands.iter().any(floats))
     };
     match (given, assign.dtype) {
         (Some(DType::F16), Some(to)) if to != DType::F16 => Some(DType::F32),
@@ -653,9 +651,6 @@ mod tests {
             ("abs(x)", i64),
             ("square(x)", i64),
             ("copy(x)", i64),
-            ("positive(x)", i64),
-            ("bitwise_not(x)", i64),
-            ("bitwise_not(c)", DType::Bool),
             ("c & e", DType::Bool),
             ("c + x", i64),
             ("c * u", DType::U8),

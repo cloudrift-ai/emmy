@@ -306,7 +306,7 @@ def test_trace_sum_reduction():
 
     reduces = [n for n in g.nodes.values() if isinstance(n.op, ReduceOp)]
     assert len(reduces) >= 1
-    assert reduces[0].op.name == "sum"
+    assert reduces[0].op.name == "add"
 
 
 def test_trace_cumsum_as_static_scan_preserves_axis_and_values():
@@ -327,7 +327,7 @@ def test_trace_cumsum_as_static_scan_preserves_axis_and_values():
     scans = [node for node in graph.nodes.values() if isinstance(node.op, ScanOp)]
 
     assert len(scans) == 1
-    assert scans[0].op.name == "sum"
+    assert scans[0].op.name == "add"
     assert scans[0].op.axis == -2
     result, _ = NumpyBackend().run(graph, input_data={graph.inputs[0]: x.numpy()})
     np.testing.assert_array_equal(result.outputs[graph.outputs[0]], CumulativeSum()(x).numpy())
@@ -371,8 +371,39 @@ def test_trace_cumsum_rejects_dtype_override():
         trace_module(WideningCumulativeSum(), (torch.randn(2, 3, dtype=torch.float16),))
 
 
+def test_a_product_over_an_axis_is_not_traced_as_a_product_of_two_operands():
+    """``aten.prod`` has no mapping. Its name is a second name of the multiply a fold by it combines with, and read so
+    it would trace to a multiply of the operand by its axis."""
+    import torch
+    import torch.nn as nn
+
+    from emmy.compiler.trace.torch import trace_module
+
+    class Product(nn.Module):
+        def forward(self, x):
+            return x.prod(dim=-1)
+
+    with pytest.raises(NotImplementedError, match="aten.prod"):
+        trace_module(Product(), (torch.randn(4, 8),))
+
+
+def test_a_shift_by_the_operator_traces_to_the_right_shift():
+    import torch
+    import torch.nn as nn
+
+    from emmy.compiler.ir.tensor.ir import ElementwiseOp
+    from emmy.compiler.trace.torch import trace_module
+
+    class Shift(nn.Module):
+        def forward(self, x):
+            return x >> 3
+
+    graph = trace_module(Shift(), (torch.arange(64),))
+    assert [n.op.name for n in graph.nodes.values() if isinstance(n.op, ElementwiseOp)] == ["right_shift"]
+
+
 def test_trace_max_reduction():
-    """aten.amax traces to ReduceOp(amax) — torch's name is preserved."""
+    """aten.amax traces to a reduction by the maximum: ``amax`` is a second name of it."""
     import torch
     import torch.nn as nn
 
@@ -389,7 +420,7 @@ def test_trace_max_reduction():
 
     reduces = [n for n in g.nodes.values() if isinstance(n.op, ReduceOp)]
     assert len(reduces) >= 1
-    assert reduces[0].op.name == "amax"
+    assert reduces[0].op.name == "maximum"
 
 
 # ---------------------------------------------------------------------------

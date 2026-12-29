@@ -76,7 +76,7 @@ entry. `tests/compiler/conftest.py` owns the `run_graph` parametrized fixture.
 | `008_conv_transpose1d.py` | `ConvTranspose1dOp` | —          | ✓ (polyphase, ± padding) |
 | `009_conv2d.py`    | `Conv2dOp`              | —          | ✓ (± padding)     |
 | `010_sdpa.py`      | `SdpaOp`                | ✓          | ✓                 |
-| `020_silu.py`      | `ElementwiseOp("silu")` | ✓ (f16/bf16 opmath; f32/f64 controls) | ✓                 |
+| `020_operation_texts.py` | every operation Loop IR does not hold | ✓ (types, PTX) | ✓ (against torch, at f16, bf16 and f32) |
 | `030_pow.py`       | `ElementwiseOp("pow")`  | ✓          | ✓                 |
 | `040_linear.py`    | `LinearOp`              | ✓          | ✓ (± bias)        |
 | `070_matmul.py`    | `MatmulOp`              | ✓          | ✓ (± bias)        |

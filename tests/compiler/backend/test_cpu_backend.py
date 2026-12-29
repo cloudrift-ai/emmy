@@ -210,13 +210,13 @@ def test_split_reduction_is_the_same_bits_on_any_thread_count():
 
 
 def test_unsupported_piece_fails_the_compile():
-    # The generator has no ``pow``.
+    # The generator has no ``rint``.
     graph = _graph(
-        {"x": (64, 300), "e": (64, 1)},
-        [(ReduceOp("sum", -1), ["x"], "s", (64, 1)), (ElementwiseOp("pow"), ["s", "e"], "o", (64, 1))],
+        {"x": (64, 300)},
+        [(ReduceOp("sum", -1), ["x"], "s", (64, 1)), (ElementwiseOp("rint"), ["s"], "o", (64, 1))],
         dt.F32,
     )
-    with pytest.raises(Unsupported, match="pow"):
+    with pytest.raises(Unsupported, match="rint"):
         CpuBackend().compile(graph)
 
 

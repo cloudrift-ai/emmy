@@ -10,7 +10,6 @@ range, its bounds over the free axes.
 from __future__ import annotations
 
 from emmy.compiler.graph import Graph, Node
-from emmy.compiler.ir.elementwise import ElementwiseImpl, reduce_canon
 from emmy.compiler.ir.expression import PLACEHOLDER_PREFIX, Expression, Literal, Var
 from emmy.compiler.ir.loop import Accum, Axis, Load, Loop, Write
 from emmy.compiler.ir.stmt import Body
@@ -47,10 +46,6 @@ def rewrite(match: Match, root: Node) -> Graph | None:
     reduce_axis_name = f"a{axis}"
     load_index = tuple(Var(a.name) for a in axes)
 
-    # ReduceOp.fn ("sum"/"maximum"/"minimum"/"prod") canonicalizes to the combine
-    # op ``Accum`` carries (sum→add, prod→multiply). Accum init is derived from
-    # this op by the Loop IR identity table, so no separate init lookup is needed.
-    combine = ElementwiseImpl(reduce_canon(root.op.name))
     write_index = _build_write_index(axes, reduce_axis_name, tuple(root.output.shape))
 
     # Nested body: Loop(reduce_axis, [Load + Accum]) + Write wrapped in
@@ -67,7 +62,7 @@ def rewrite(match: Match, root: Node) -> Graph | None:
             range=walked,
             body=(
                 Load(names=("in0",), input=src_id, index=load_index),
-                Accum(name="acc", value="in0", op=combine, axes=(reduce_axis_name,)),
+                Accum(name="acc", value="in0", op=root.op.op, axes=(reduce_axis_name,)),
             ),
         ),
         Write(output=f"loop_{root.id}", index=write_index, values=("acc",)),

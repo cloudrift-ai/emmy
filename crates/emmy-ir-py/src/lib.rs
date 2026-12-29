@@ -15,7 +15,7 @@ mod statement;
 
 /// The elementwise tables the Python `ElementwiseImpl` reads, each a view of the operations' properties.
 fn elementwise_tables(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    use emmy_ir::elementwise::{ALIASES, Operation, OperationInfo};
+    use emmy_ir::elementwise::{ALIASES, Operation, OperationInfo, Place};
     let py = m.py();
     fn texts(keep: fn(&OperationInfo) -> bool) -> Vec<&'static str> {
         Operation::ALL
@@ -25,6 +25,10 @@ fn elementwise_tables(m: &Bound<'_, PyModule>) -> PyResult<()> {
             .map(Operation::text)
             .collect()
     }
+    m.add(
+        "LOOP_OPS",
+        PyFrozenSet::new(py, texts(|info| info.place == Place::Loop))?,
+    )?;
     m.add(
         "COMMUTATIVE_OPS",
         PyFrozenSet::new(py, texts(|info| info.commutative))?,

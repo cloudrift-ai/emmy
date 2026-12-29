@@ -93,16 +93,15 @@ and `identity.rs`. Every file imports what it uses by name; no child module take
   slab's swizzle, a tile's raster orientation. An elementwise operation is `ElementwiseOp::Known(Operation)` or
   `ElementwiseOp::Other(name)`, a spelling only a renderer knows; the dtype promotion reads an `Other` as an operation
   with no property, so an fp8 or fp4 conversion promotes its operands as one with no integer form. A spelling that
-  means a known operation (`ALIASES`: `max` and `min` for `maximum` and `minimum`, a right shift's two names) is that
+  means a known operation (`ALIASES`: `sum` for `add`, `amax` and `max` for `maximum`, a right shift's two names) is that
   operation from construction on, on both sides of the extension, so a fold spelled `max` selects as `maximum` does.
   The known
   operations are one declaration (`operations!` in `elementwise.rs`): each variant with its spelling and its
   properties, which generates the enum, its `Display`/`FromStr` pair and the table `OPS` the enum indexes, one
   `OperationInfo` row per operation
-  (commutative, associative, the neutral element, integer arithmetic, whether it copies or
-  selects its operand, its affine role, its host evaluator, its infix spelling and precedence, and for a composite
-  function its definition in primitive operations, which `Operation::definition` gives over an operand and kernel
-  lowering writes into a body). An approximate instruction is an operation of its own, named after the exact one
+  (where it lives — in the values of a loop kernel, in an index alone, or below Loop IR — commutative, associative, the
+  neutral element, integer arithmetic, whether it copies or selects its operand, its affine role, its host evaluator,
+  its infix spelling and precedence). An approximate instruction is an operation of its own, named after the exact one
   (`exp_fast`, `divide_fast`, `sqrt_fast`, …): the same function and the same host value, a faster instruction with a
   documented error on a device. Every reader of an operation's nature (the affine fold, the alias reads of placement
   and the ties, the dtype promotion, the Python tables) reads a property; none matches a name.

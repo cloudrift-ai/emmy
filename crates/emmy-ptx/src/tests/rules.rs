@@ -367,9 +367,7 @@ fn a_quotient_rounded_toward_zero_is_the_divide_instruction_alone() {
         i64 q = trunc_divide(x, 2)
         i64 r = trunc_divide(x, q)
         i32 h = trunc_divide(i, 2)
-        i64 m = fmod(x, 4)
-        i32 l = fmod(i, 4)
-        i64 s = q + r + h + m + l
+        i64 s = q + r + h
         i64 o[i] = s
         ",
         &[
@@ -392,8 +390,6 @@ fn a_quotient_rounded_toward_zero_is_the_divide_instruction_alone() {
             "div.s64 %rd5, %rd4, 2",
             "div.s64 %rd6, %rd4, %rd5",
             "shr.s32 %r4, %r3, 1",
-            "rem.s64 %rd7, %rd4, 4",
-            "and.b32 %r5, %r3, 3",
         ]
     );
 }
@@ -453,27 +449,6 @@ fn a_byte_wraps_where_it_is_defined() {
     );
 }
 
-/// A composite operation over integers is its definition, as it is over floats: a square is a product, and a `relu`
-/// the larger of the value and zero.
-#[test]
-fn a_composite_over_integers_is_its_definition() {
-    let got = under_grid(
-        "
-        i32 x = load b[i]
-        i32 a = relu(x)
-        i32 q = square(x)
-        i32 s = a + q
-        i32 o[i] = s
-        ",
-        &[("b", Input, Some(I32)), ("o", Output, Some(I32))],
-        EXACT,
-    );
-    assert_eq!(
-        got[3..5],
-        ["max.s32 %r5, 0, %r4", "mul.lo.s32 %r6, %r4, %r4"]
-    );
-}
-
 /// A value has the range of its expression only where its type holds every value of it, else the range of its type.
 /// `i * 300` passes an `i16`, so half of its values are negative and a quotient of one is a signed division; the
 /// negation of a coordinate is no value below zero once a `u32` holds it, so its maximum with 5 is the unsigned one.
@@ -501,11 +476,11 @@ fn a_value_that_wraps_has_the_range_of_its_type() {
     assert_eq!(larger[1], "max.u32 %r5, %r4, 5");
 }
 
-/// The negation, the complement and the shift left of a 16-bit integer may pass 16 bits in the register that holds it, so
+/// The negation and the shift left of a 16-bit integer may pass 16 bits in the register that holds it, so
 /// each keeps its low bits before anything reads it.
 #[test]
 fn a_16_bit_value_keeps_its_low_bits_whatever_defines_it() {
-    for value in ["-x", "bitwise_not(x)", "x << 3"] {
+    for value in ["-x", "x << 3"] {
         let body = format!(
             "\n        u16 x = load b[i]\n        u16 v = {value}\n        u16 q = v // 2\n        u16 o[i] = q\n        "
         );
@@ -866,20 +841,17 @@ fn the_float_operations_are_one_instruction_each() {
         "
         f32 x = load a[i]
         f32 a1 = x / 3.0
-        f32 a2 = true_divide(x, a1)
+        f32 a2 = x / a1
         f32 a3 = maximum(x, a2)
         f32 a4 = minimum(x, a3)
         f32 a5 = sqrt(a4)
-        f32 a6 = reciprocal(a5)
+        f32 a6 = 1.0 / a5
         f32 a7 = floor(a6)
-        f32 a8 = ceil(a7)
-        f32 a9 = trunc(a8)
+        f32 a9 = trunc(a7)
         f32 b1 = rint(a9)
         f32 b2 = abs(b1)
         f32 b3 = -b2
-        f32 b4 = relu(b3)
-        f32 b5 = square(b4)
-        f32 b6 = where(b5 > x, b5, x)
+        f32 b6 = where(b3 > x, b3, x)
         f32 b7 = b6 != x ? b6 : 0.25
         f32 o[i] = b7
         ",
@@ -887,7 +859,7 @@ fn the_float_operations_are_one_instruction_each() {
         EXACT,
     );
     assert_eq!(
-        got[3..21],
+        got[3..18],
         [
             "div.rn.f32 %f1, %f0, 0f40400000",
             "div.rn.f32 %f2, %f0, %f1",
@@ -896,17 +868,14 @@ fn the_float_operations_are_one_instruction_each() {
             "sqrt.rn.f32 %f5, %f4",
             "rcp.rn.f32 %f6, %f5",
             "cvt.rmi.f32.f32 %f7, %f6",
-            "cvt.rpi.f32.f32 %f8, %f7",
-            "cvt.rzi.f32.f32 %f9, %f8",
-            "cvt.rni.f32.f32 %f10, %f9",
-            "abs.f32 %f11, %f10",
-            "neg.f32 %f12, %f11",
-            "max.f32 %f13, %f12, 0f00000000",
-            "mul.rn.f32 %f14, %f13, %f13",
-            "setp.gt.f32 %p0, %f14, %f0",
-            "selp.f32 %f15, %f14, %f0, %p0",
-            "setp.neu.f32 %p1, %f15, %f0",
-            "selp.f32 %f16, %f15, 0f3E800000, %p1",
+            "cvt.rzi.f32.f32 %f8, %f7",
+            "cvt.rni.f32.f32 %f9, %f8",
+            "abs.f32 %f10, %f9",
+            "neg.f32 %f11, %f10",
+            "setp.gt.f32 %p0, %f11, %f0",
+            "selp.f32 %f12, %f11, %f0, %p0",
+            "setp.neu.f32 %p1, %f12, %f0",
+            "selp.f32 %f13, %f12, 0f3E800000, %p1",
         ]
     );
 }
@@ -1622,7 +1591,7 @@ fn a_statement_outside_the_rules_is_an_error_that_names_it() {
         ),
         (
             "    f32 v = log2(x)",
-            "no PTX rule for the operation log2 at f32: `f32 v = log2(x)`",
+            "no PTX rule for the operation log2: `f32 v = log2(x)`",
         ),
         (
             "    WgmmaFence",
@@ -2187,13 +2156,8 @@ fn an_operation_over_integers_runs_integer_instructions() {
         ("i64 v = maximum(x, y)", "max.s64 %rd8, %rd5, %rd7"),
         ("i64 v = minimum(x, 3)", "min.s64 %rd8, %rd5, 3"),
         ("i64 v = abs(x)", "abs.s64 %rd8, %rd5"),
-        ("i64 v = square(x)", "mul.lo.s64 %rd8, %rd5, %rd5"),
-        ("i64 v = bitwise_not(x)", "not.b64 %rd8, %rd5"),
         ("bool d = c | e\n        i64 v = d", "or.pred %p2, %p0, %p1"),
-        (
-            "bool d = bitwise_not(c)\n        i64 v = d",
-            "not.pred %p2, %p0",
-        ),
+        ("bool d = 1 - c\n        i64 v = d", "not.pred %p2, %p0"),
         ("bool d = c + e\n        i64 v = d", "or.pred %p2, %p0, %p1"),
         (
             "bool d = c * e\n        i64 v = d",

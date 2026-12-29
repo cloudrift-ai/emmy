@@ -23,13 +23,13 @@ WgmmaWait
 zero acc_buf words=16
 for k in 0..8:
   v = load x[k]
-  w = relu(v)
+  w = maximum(v, 0.0)
   acc <- add(acc, w) over k
 o[] = acc
 # same
 zero differently_named words=16
 for k in 0..8:
   v = load x[k]
-  w = relu(v)
+  w = maximum(v, 0.0)
   acc <- add(acc, w) over k
 o[] = acc

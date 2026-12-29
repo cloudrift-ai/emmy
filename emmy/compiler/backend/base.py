@@ -258,7 +258,9 @@ class Backend(ABC):
             # (``Tensor.alias``) is an edge the body never loads: it seeds the output instead.
             aliased = {t.name: values[t.alias] for t in node.outputs if t.alias is not None}
             op_inputs = set(getattr(node.op, "inputs", ()))
-            order = list(node.op.inputs) if op_inputs == set(node.inputs) - {t.alias for t in node.outputs} else list(node.inputs)
+            # An elementwise op takes its operands by position, one buffer twice in ``x * x``.
+            by_name = not isinstance(node.op, ElementwiseOp) and op_inputs == set(node.inputs) - {t.alias for t in node.outputs}
+            order = list(node.op.inputs) if by_name else list(node.inputs)
             args = [
                 decode_bf16(values[inp]) if not isinstance(node.op, BitcastOp) and compiled.buffer(inp).dtype == BF16 else values[inp]
                 for inp in order

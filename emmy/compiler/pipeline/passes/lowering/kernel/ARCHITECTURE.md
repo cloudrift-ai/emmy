@@ -964,14 +964,6 @@ A loop already `unrolled` is taken no further, which keeps the pass idempotent.
 which cicc merged after it unrolled. A loop stepping `C` trips states its step, so the alignment proof holds on its
 copies as on any strided loop; a remainder copy's offset is the launch's and stays scalar.
 
-`125_spell_composites` follows. A composite function (`sigmoid`, `relu`, `square`, `reciprocal`) is defined by
-primitive operations in one table, beside the operations' declarations in the crate. The pass turns each `Assign` of
-a composite into its definition, one `Assign` per primitive, so a code generator finds primitives only and the
-body's optimization shares a primitive two composites compute. It follows `120` because where a composite computes
-is decided on the whole function: an f16 `sigmoid` computes in f32 and converts once, where its primitives, typed
-one by one, would each round at f16. After `120` the `Assign` holds that dtype and its operand is already there, so
-the primitives take it. A `FragmentApply` and a carried program (a combine, a `RegStore` epilogue) keep their
-composite; the PTX compiler compiles it through the same table.
 Register-partial merges use the same accumulator policy as streaming updates: selecting folds retain the input dtype,
 while accumulating folds promote to f32. A merge reassigns the existing carrier and cannot change its declaration.
 Integer algebra is always restamped from its typed operands, repairing a
@@ -1061,16 +1053,13 @@ reciprocal instruction), `FAST_SQRT` the square root, and `FAST_MATH` with `FAST
 instruction, the approximate one, in every regime, so it has no second form.
 
 An approximate instruction is an f32 instruction. An operation is picked where it computes in f32 and stays as it is
-where it computes natively in f16 or over integers, which is why the pass runs after `120` has typed the body and `125`
-has written the composites out. Two operations are picked at a half too, and the type rules then compute them in f32
-and round back: the exponential, by its knob's own rule, and the hyperbolic tangent, whose native form (CUDA's
+where it computes natively in f16 or over integers, which is why the pass runs after `120` has typed the body. Two
+operations are picked at a half too, and the type rules then compute them in f32 and round back: the exponential, by its knob's own rule, and the hyperbolic tangent, whose native form (CUDA's
 `htanh`) is the f32 function on the converted value. The pass walks the four places an operation sits: an `Assign`
 of the body, a cooperative combine's merge (`WarpShuffle` / `TreeHalve` `combine_states`), a `FragmentApply`'s
 operation with its unary tail, and an `Assign` of a `RegStore` epilogue, the stores grouped with it included, typed
-like one of the body. The last three hold one operation where the body holds a definition, so a composite stays
-whole there: a
-`reciprocal` becomes `reciprocal_fast`, and a `sigmoid` becomes `sigmoid_fast` when the exponential and the division
-are both approximate; it keeps both exact otherwise. It records `FAST_EXP` on the kernel for idempotence. Host
+like one of the body. The one of a division of one may be a constant the body names, as in the text of a `sigmoid`.
+It records `FAST_EXP` on the kernel for idempotence. Host
 evaluation computes every approximate form as the exact operation.
 
 A `FragmentApply` compiles to one operation per fragment register, at each element's own row and column (the ROW
