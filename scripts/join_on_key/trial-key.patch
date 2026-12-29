@@ -1,0 +1,418 @@
+diff -ru a/crates/emmy-ir/src/fingerprint/fold.rs b/crates/emmy-ir/src/fingerprint/fold.rs
+--- a/crates/emmy-ir/src/fingerprint/fold.rs	2026-12-29 11:50:24
++++ b/crates/emmy-ir/src/fingerprint/fold.rs	2026-12-29 13:36:17
+@@ -147,6 +147,8 @@
+     /// The number the states of the loop take.
+     own: u64,
+     done: Done,
++    /// SCRATCH: the tests that are decided, by their nodes.
++    decided: Vec<(u32, bool)>,
+ }
+ 
+ /// What a value put in the place of a trip made of the sums and the atoms of a run so far.
+@@ -170,6 +172,7 @@
+         by: *by,
+         own,
+         done: held.unwrap_or_default(),
++        decided: Vec::new(),
+     };
+     // From the parts up, so that a long value is no deep one.
+     for sum in table(|t| moving(t, value, level, |sum| put.done.sums.contains_key(&sum))) {
+@@ -238,6 +241,9 @@
+         if known.reads & bit(self.level) == 0 {
+             return table(|t| t.of_atom(node));
+         }
++        if let Some((_, is)) = self.decided.iter().find(|(of, _)| *of == node) {
++            return Value::whole((*is).into());
++        }
+         let out = match held {
+             Node::Free(Free::Trip(_)) => self.by,
+             Node::Free(Free::State(_, at)) => symbol::free(Free::State(self.own, at)),
+@@ -306,6 +312,23 @@
+     })
+ }
+ 
++/// SCRATCH: whether `value` is made of trips, sizes, coordinates, digits and tests of such: nothing of it is loaded.
++pub(super) fn is_counted(value: &Value) -> bool {
++    fn sum(t: &Table, of: u32) -> bool {
++        t.sum_of(of).0.terms.iter().all(|(one, _)| term(t, *one))
++    }
++    fn term(t: &Table, of: u32) -> bool {
++        t.term_of(of).0.iter().all(|(node, _)| match &t.node_of(*node).0 {
++            Node::Free(free) => matches!(free, Free::Trip(_) | Free::Cell(_) | Free::Size(_)),
++            Node::Op(name, of) => [DIGIT, BELOW, NOUGHT].contains(&name.as_str()) && of.iter().all(|of| sum(t, *of)),
++            Node::Whole(factors) => factors.iter().all(|(one, _)| term(t, *one)),
++            Node::Sum(of) => sum(t, *of),
++            _ => false,
++        })
++    }
++    table(|t| sum(t, at(value)))
++}
++
+ /// The low digit of the whole number `value` to the base `by`: what `by` goes into says nothing of it.
+ pub(super) fn low_digit(value: &Value, by: &Value) -> Value {
+     let base = literal(by);
+@@ -442,8 +465,30 @@
+                 t.readings.contains_key(&(sum, level))
+             }) {
+                 let mut held = Reading::default();
+-                held.ways[0].extend(way_of(t, sum, level));
++                // SCRATCH: a choice multiplied out reads the trip in more than one term. Each answer to its tests is a sum
++                // of its own, and says where to count from; a test turned round only gives the answers in another order.
++                for answer in answers(t, sum, level) {
++                    if let Some(way) = way_of(t, answer, level) {
++                        Reading::add(t, &mut held.ways[0], way);
++                    }
++                }
+                 let mut parts = [Vec::new(), Vec::new()];
++                // SCRATCH: a test and its opposite are held in one spelling, so a test reads the trip both ways.
++                let mut tests = Vec::new();
++                for (term, _) in &t.sum_of(sum).0.terms {
++                    tests_in(t, *term, &mut tests);
++                }
++                for test in tests {
++                    let value = t.value(test);
++                    let turned = t.by_number(&value, &Q::whole(-1));
++                    let turned = t.of(&turned).clone();
++                    let opposite = t.sum(&turned.literal - &Q::ONE, turned.terms);
++                    for answer in answers(t, opposite, level) {
++                        if let Some(way) = way_of(t, answer, level) {
++                            Reading::add(t, &mut held.ways[0], way);
++                        }
++                    }
++                }
+                 for (term, _) in t.sum_of(sum).0.terms.clone() {
+                     held.height = held.height.max(bound(t, term, level));
+                     under(t, term, &mut parts);
+@@ -484,6 +529,56 @@
+     found
+ }
+ 
++/// What the tests in `term` ask of being below nought.
++fn tests_in(t: &Table, term: u32, out: &mut Vec<u32>) {
++    for (node, _) in &t.term_of(term).0 {
++        match &t.node_of(*node).0 {
++            Node::Op(name, of) if name.as_str() == BELOW => out.extend(of),
++            Node::Whole(factors) => factors.iter().for_each(|(term, _)| tests_in(t, *term, out)),
++            _ => {}
++        }
++    }
++}
++
++/// The sums that `sum` is for each answer to the tests that multiply the trip of `level` in it.
++fn answers(t: &mut Table, sum: u32, level: u64) -> Vec<u32> {
++    let test = |t: &Table, term: u32| matches!(t.term_of(term).0[..], [(node, 1)] if is_test(&t.node_of(node).0));
++    let held = t.sum_of(sum).0.clone();
++    let terms: Vec<(Factors, Q)> = held.terms.iter().map(|(term, by)| (t.whole_factors(*term), by.clone())).collect();
++    let mut tests: Vec<u32> = Vec::new();
++    for (factors, _) in &terms {
++        let trip = factors.iter().any(|(term, _)| matches!(t.term_of(*term).0[..], [(node, 1)]
++            if t.node_of(node).0 == Node::Free(Free::Trip(level))));
++        for (term, _) in factors.iter().filter(|_| trip && factors.len() > 1) {
++            if test(t, *term) && !tests.contains(term) {
++                tests.push(*term);
++            }
++        }
++    }
++    if tests.is_empty() || tests.len() > 4 {
++        return vec![sum];
++    }
++    (0..1u32 << tests.len())
++        .map(|answer| {
++            let mut literal = held.literal.clone();
++            let mut parts = Vec::new();
++            for (factors, by) in &terms {
++                let on = |term: &u32| tests.iter().position(|test| test == term).map(|at| answer >> at & 1 == 1);
++                if factors.iter().any(|(term, _)| on(term) == Some(false)) {
++                    continue;
++                }
++                let left: Factors = factors.iter().filter(|(term, _)| on(term).is_none()).cloned().collect();
++                match left.is_empty() {
++                    true => literal += by,
++                    false => parts.push((t.whole_product(left), by.clone())),
++                }
++            }
++            let of = t.collected(literal, parts);
++            at(&of)
++        })
++        .collect()
++}
++
+ /// The way that the sum `sum` reads the trip of `level`, where one term alone holds it. That term may be the trip times
+ /// other numbers, and the start is then what the other terms are times those. A term that reads a loop within `level` is no
+ /// part of it: such a loop has a number below that of `level`, and is bound where that is still open.
+@@ -594,7 +689,12 @@
+     for way in ways {
+         let (by, start) = (way.trip(&bare), way.first(first, count));
+         let found: Vec<Value> = of.iter().map(|of| put(of, level, &by, own)).collect();
+-        let hashes: Vec<[u64; 2]> = found.iter().map(hash).collect();
++        // SCRATCH: a number that multiplies the whole of a part stands before its sum, so it does not say which way is first.
++        let bare_hash = |of: &Value| match of.is_literal() {
++            true => hash(of),
++            false => hash(&table(|t| t.unscaled(of))),
++        };
++        let hashes: Vec<[u64; 2]> = found.iter().map(bare_hash).chain(found.iter().map(hash)).collect();
+         if let Some((least, held, held_start)) = &best {
+             match hashes.cmp(least) {
+                 std::cmp::Ordering::Less => doubt = false,
+@@ -623,6 +723,9 @@
+ /// The sum of `term` over `count` trips of the loop `level` from `first` on. `sure` says that there are no fewer than
+ /// none. It goes to each part of the term by itself, and a part that the trip does not move is taken `count` times.
+ pub(super) fn summed(term: &Value, level: u64, first: &Value, count: &Value, sure: bool) -> Value {
++    if let Some(found) = in_pieces(term, level, first, count, sure) {
++        return found;
++    }
+     let [term_at, first_at, count_at] = [term, first, count].map(|of| u64::from(at(of)));
+     once([term_at, level, first_at, count_at, sure.into()], || {
+         let (lone, parts) = terms(term);
+@@ -637,6 +740,97 @@
+         }
+         out.whole()
+     })
++}
++
++/// SCRATCH: a sum over a range of numbers, cut where a test of its trip alone turns: each piece knows what the test is.
++fn in_pieces(term: &Value, level: u64, first: &Value, count: &Value, sure: bool) -> Option<Value> {
++    if !first.is_literal() || !count.is_literal() || !moves(term, level) || (!sure && count.number < 0.0) {
++        return None;
++    }
++    let (start, end) = table(|t| (t.of(first).literal.clone(), &t.of(first).literal + &t.of(count).literal));
++    let own = at(&trip(level));
++    let tests: Vec<(u32, bool, Q, Q)> = table(|t| {
++        let mut nodes = Vec::new();
++        for sum in moving(t, term, level, |_| false) {
++            for (term, _) in &t.sum_of(sum).0.terms {
++                test_nodes(t, *term, &mut nodes);
++            }
++        }
++        nodes.sort_unstable();
++        nodes.dedup();
++        let own = t.sum_of(own).0.terms[0].0;
++        nodes.into_iter().filter_map(|node| {
++            let Node::Op(name, of) = &t.node_of(node).0 else { return None };
++            let held = &t.sum_of(of[0]).0;
++            match &held.terms[..] {
++                [(term, by)] if *term == own => Some((node, name.as_str() == BELOW, by.clone(), held.literal.clone())),
++                _ => None,
++            }
++        }).collect()
++    });
++    if tests.is_empty() || start == end {
++        return None;
++    }
++    let (low, high) = if start < end { (&start, &end) } else { (&end, &start) };
++    let mut cuts = vec![start.clone(), end.clone()];
++    for (_, below, by, literal) in &tests {
++        let turn = &(literal * &Q::whole(-1)) * &by.over();
++        let whole = turn.floor();
++        let next = &whole + &Q::ONE;
++        match below {
++            // The first trip on the other side.
++            true if !by.is_negative() && whole == turn => cuts.push(whole),
++            true => cuts.push(next),
++            false if whole == turn => cuts.extend([whole, next]),
++            false => {}
++        }
++    }
++    cuts.retain(|cut| low <= cut && cut <= high);
++    cuts.sort();
++    cuts.dedup();
++    let mut out = Value::whole(0);
++    for ends in cuts.windows(2) {
++        let decided = (tests.iter()).map(|(node, below, by, literal)| {
++            let value = &(by * &ends[0]) + literal;
++            (*node, if *below { value.is_negative() } else { value.is_zero() })
++        });
++        let mut with = Put {
++            level,
++            by: trip(level),
++            own: level,
++            done: Done::default(),
++            decided: decided.collect(),
++        };
++        for sum in table(|t| moving(t, term, level, |_| false)) {
++            with.sum(sum);
++        }
++        let piece = with.sum(at(term));
++        let (first, count) = table(|t| (t.literal(ends[0].clone()), t.literal(&ends[1] - &ends[0])));
++        // A piece as short as a loop that is written out is written out.
++        out = out.plus(&match count.number <= short() {
++            true => (0..count.number as i64).fold(Value::whole(0), |out, trip| {
++                out.plus(&put(&piece, level, &first.plus(&Value::whole(trip)), level))
++            }),
++            false => summed(&piece, level, &first, &count, true),
++        });
++    }
++    Some(if start < end { out } else { out.negated() })
++}
++
++/// The most trips a loop has that is written out.
++fn short() -> f64 {
++    std::env::var("SCRATCH_WHOLE").ok().and_then(|w| w.parse().ok()).unwrap_or(super::run::WHOLE) as f64
++}
++
++/// The tests that `term` multiplies.
++fn test_nodes(t: &Table, term: u32, out: &mut Vec<u32>) {
++    for (node, _) in &t.term_of(term).0 {
++        match &t.node_of(*node).0 {
++            Node::Whole(factors) => factors.iter().for_each(|(term, _)| test_nodes(t, *term, out)),
++            held if is_test(held) => out.push(*node),
++            _ => {}
++        }
++    }
+ }
+ 
+ /// The sum of a part that no trip moves.
+diff -ru a/crates/emmy-ir/src/fingerprint/free.rs b/crates/emmy-ir/src/fingerprint/free.rs
+--- a/crates/emmy-ir/src/fingerprint/free.rs	2026-12-29 11:50:24
++++ b/crates/emmy-ir/src/fingerprint/free.rs	2026-12-29 12:18:59
+@@ -688,7 +688,7 @@
+     }
+ 
+     /// What is known of `typed`, where it is a number or a sum of trips.
+-    fn span(&self, typed: &Typed) -> Option<Span> {
++    pub(super) fn span(&self, typed: &Typed) -> Option<Span> {
+         if typed.trip != 0 {
+             let free = self.free.as_ref().expect("a run with every trip free");
+             return Some(free.spans[typed.trip as usize - 1].clone());
+diff -ru a/crates/emmy-ir/src/fingerprint/mod.rs b/crates/emmy-ir/src/fingerprint/mod.rs
+--- a/crates/emmy-ir/src/fingerprint/mod.rs	2026-12-29 11:50:24
++++ b/crates/emmy-ir/src/fingerprint/mod.rs	2026-12-29 12:02:21
+@@ -70,7 +70,7 @@
+             cells,
+             row: None,
+             known: None,
+-            whole: run::WHOLE,
++            whole: std::env::var("SCRATCH_WHOLE").ok().and_then(|w| w.parse().ok()).unwrap_or(run::WHOLE),
+         }
+     }
+ 
+diff -ru a/crates/emmy-ir/src/fingerprint/nest.rs b/crates/emmy-ir/src/fingerprint/nest.rs
+--- a/crates/emmy-ir/src/fingerprint/nest.rs	2026-12-29 11:50:24
++++ b/crates/emmy-ir/src/fingerprint/nest.rs	2026-12-29 13:09:50
+@@ -291,16 +291,39 @@
+ /// `l` over a range of numbers that starts past nought, with its trips counted from nought.
+ fn from_nought(l: &Loop) -> Option<Loop> {
+     let (first, last) = l.range.as_ref()?;
+-    let (first, last) = (first.int_literal()?, last.int_literal()?);
+-    let clear = first >= 0 && l.step.is_none() && !l.body.axis_names().contains(&l.axis.name);
+-    if !clear || last <= first {
++    // SCRATCH: a range whose start is no number has a number of trips all the same.
++    let trips = match (first.int_literal(), last.int_literal(), &**last) {
++        (Some(first), Some(last), _) => last - first,
++        (None, _, Expr::Apply(op, sides)) if op.known() == Some(Operation::Add) && sides[0] == *first => {
++            sides[1].int_literal()?
++        }
++        _ => return None,
++    };
++    let clear = first.int_literal().is_none_or(|first| first >= 0)
++        && l.step.is_none()
++        && !l.body.axis_names().contains(&l.axis.name);
++    if !clear || trips <= 0 {
+         return None;
+     }
+     let trip = Expression::var(&l.axis.name);
+-    let at = Expression::binary(Operation::Add, trip, Expression::int(first));
++    let at = Expression::binary(Operation::Add, first.clone(), trip);
++    // SCRATCH: a fold over the trips of this loop is over them still, and not over what the start reads.
++    let around = first.free_vars();
++    let folds = |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Accum(accum)
++        if accum.axes.iter().any(|axis| around.contains(axis)));
++    if l.body.iter_stmts().iter().any(folds) {
++        return None;
++    }
++    let body = placed(&l.body, &HashMap::from([(l.axis.name, at)])).map_stmts(&mut |stmt| match &**stmt {
++        Statement::Accum(accum) => Some(Arc::new(Statement::Accum(Accum {
++            axes: accum.axes.iter().copied().filter(|axis| !around.contains(axis)).collect(),
++            ..accum.clone()
++        }))),
++        _ => Some(stmt.clone()),
++    });
+     Some(Loop {
+-        axis: Axis::new(&l.axis.name, Dim::static_(last - first), None),
+-        body: placed(&l.body, &HashMap::from([(l.axis.name, at)])),
++        axis: Axis::new(&l.axis.name, Dim::static_(trips), None),
++        body,
+         range: None,
+         ..l.clone()
+     })
+diff -ru a/crates/emmy-ir/src/fingerprint/run.rs b/crates/emmy-ir/src/fingerprint/run.rs
+--- a/crates/emmy-ir/src/fingerprint/run.rs	2026-12-29 11:50:24
++++ b/crates/emmy-ir/src/fingerprint/run.rs	2026-12-29 13:01:33
+@@ -639,7 +639,7 @@
+             if held.iter().all(|d| d.is_whole()) && (yes.ty == Ty::Float || no.ty == Ty::Float) {
+                 held.push(DType::F32);
+             }
+-            let ty = promote(None, &held);
++            let ty = promote(Some(Operation::Where), &held);
+             yes = self.converted(yes, ty)?;
+             no = self.converted(no, ty)?;
+         }
+@@ -684,7 +684,14 @@
+             false => (*test, yes, no),
+         };
+         let ((low, high), (least, most)) = (yes.infinities(), no.infinities());
+-        let value = no.plus(&self.model.times(&flag, &yes.minus(no)));
++        // SCRATCH: a choice between two numbers that loops count is multiplied out, as a product of them is.
++        let counted = super::symbol::on() && [&flag, &yes, &no].into_iter().all(super::fold::is_counted);
++        let value = no.plus(&match counted {
++            true => flag.by_place(&yes.minus(no)),
++            // SCRATCH: a product with a test is exact term by term, so a choice is one with the opposite choice.
++            _ if super::symbol::on() && !yes.is_zero() && !no.is_zero() => super::symbol::multiplied(&flag, &yes.minus(no)),
++            _ => self.model.times(&flag, &yes.minus(no)),
++        });
+         match yes.may_be_infinite() || no.may_be_infinite() {
+             true => value.ending((low || least, high || most)),
+             false => value,
+@@ -857,6 +864,7 @@
+         let given = given?;
+         // A quotient of two whole numbers is a float in a value, and the whole one in a test and in an index.
+         let whole = known == Some(O::Divide) && given.iter().all(|operand| operand.ty.is_whole());
++        if known == Some(O::Divide) && std::env::var("SCRATCH_SAY").is_ok() { eprintln!("divide {:?} computes {} compared {}", given.iter().map(|g| (g.ty, g.trip)).collect::<Vec<_>>(), self.computes, self.compared); }
+         let mut out = match whole {
+             true if self.computes && !self.compared => self.true_quotient(&given)?,
+             true => self.operated(&O::FloorDivide.into(), Some(O::FloorDivide), &given, top)?,
+diff -ru a/crates/emmy-ir/src/fingerprint/symbol.rs b/crates/emmy-ir/src/fingerprint/symbol.rs
+--- a/crates/emmy-ir/src/fingerprint/symbol.rs	2026-12-29 11:50:24
++++ b/crates/emmy-ir/src/fingerprint/symbol.rs	2026-12-29 13:01:33
+@@ -255,6 +255,11 @@
+     }
+ 
+     pub fn term(&mut self, mut factors: Factors) -> u32 {
++        for (node, times) in factors.iter_mut() {
++            if *times > 1 && self.is_test(*node) {
++                *times = 1;
++            }
++        }
+         factors.sort_by_key(|(node, _)| (self.node_of(*node).1.hash, *node));
+         if let Some(at) = self.of_term.get(&factors) {
+             return *at;
+@@ -531,7 +536,19 @@
+     }
+ 
+     /// The term that is the product of whole numbers.
++    /// SCRATCH: whether a node is one or nought.
++    fn is_test(&self, node: u32) -> bool {
++        matches!(&self.node_of(node).0, Node::Op(name, _)
++            if ["below nought", "is nought", "less", "equal", "most"].contains(&name.as_str()))
++    }
++
+     pub fn whole_product(&mut self, mut factors: Factors) -> u32 {
++        // SCRATCH: a test is one or nought, so it is itself however often it is taken.
++        for (term, times) in factors.iter_mut() {
++            if matches!(self.term_of(*term).0[..], [(node, 1)] if self.is_test(node)) {
++                *times = 1;
++            }
++        }
+         if let [(term, 1)] = factors[..] {
+             return term;
+         }
+@@ -658,7 +675,7 @@
+ }
+ 
+ /// The product of an infinity and a value, each term by itself.
+-fn multiplied(by: &Value, of: &Value) -> Value {
++pub(super) fn multiplied(by: &Value, of: &Value) -> Value {
+     table(|t| {
+         let (one, two) = (t.of(by).clone(), t.of(of).clone());
+         let mut parts: Vec<(u32, Q)> = Vec::new();

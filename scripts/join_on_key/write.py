@@ -1,3 +1,4 @@
+import math
 """A body written from the text of a symbolic key, and from nothing else.
 
 Steps: read the text; put back what the key took apart (folds of one sum over one loop are one fold, `S(b) - S(a)` is
@@ -45,7 +46,7 @@ def mk(k,a):
     key=(k,a); n=NODES.get(key)
     if n is None:
         n=Node(); n.k=k; n.a=a; n.id=len(NODES); n.free=free_of(k,a); NODES[key]=n
-        n.h=H((k,[x.h if isinstance(x,Sum) else [([(m.h,c) for m,c in x[0]],x[1])] if k=='whole' else x for x in a]))
+        n.h=H((k,[x.h if isinstance(x,(Sum,Node)) else [([(m.h,c) for m,c in x[0]],x[1])] if k=='whole' else x for x in a]))
     return n
 def S(L,terms):
     held={}
@@ -127,12 +128,64 @@ def parse(text):
     if runs!=1: raise No('more than one run')
     return bufs,stores
 
+FOLD2={'sum':'sum over trips','sum of':'sum over trips','product':'over trips','maximum':'most over trips','maximum of':'most over trips'}
+def parse2(text):
+    "The text of the compiler branch's key (`emmy_ir.labelled_key`)."
+    V={};bufs={};stores=[]
+    def sum_(e):
+        L=Q(0);ts=[]
+        for p in e.split(' + '):
+            q=Q(1);fs=[]
+            for f in p.split('*'):
+                if f[0]=='v':
+                    a,_,k=f.partition('^'); n=single(V[a])
+                    if n is None: raise No('a factor that is no node: '+p[:60])
+                    fs.append((n,int(k or 1)))
+                else: q*=Q(f)
+            if fs: ts.append((tuple(fs),q))
+            else: L+=q
+        return mks(L,tuple(ts))
+    vals=lambda t:tuple(V[x] for x in t.split(', ') if x)
+    for l in text.split('\n'):
+        if not l: continue
+        if l[0]=='v':
+            a,e=l.split(' = ',1)
+            if e[0] in 'v-0123456789': V[a]=sum_(e); continue
+            if e[0]=='(':  n=mk('a sum in a product',(V[e[1:-1]],))
+            elif e.startswith('whole '):
+                n=mk('whole',tuple((tuple((single(V[x.partition('^')[0]]),int(x.partition('^')[2] or 1)) for x in g.split('*')),int(k)) for g,k in re.findall(r'\((.*?)\)\^(\d+)',e)))
+            elif e=='endless': n=mk('endless',())
+            elif m:=re.match(r'(trip|cell|step) (\d+)$',e): n=mk({'trip':'trip','cell':'coordinate','step':'step or cell of a recurrence'}[m[1]],(int(m[2]),))
+            elif m:=re.match(r'state (\d+) (\d+)$',e): n=mk('state',(int(m[1]),int(m[2])))
+            elif m:=re.match(r'size n(\d+)$',e): n=mk('size',(int(m[1]),))
+            elif m:=re.match(r'load (b\d+)\[(.*)\]$',e): n=mk('load',(m[1],)+vals(m[2]))
+            elif m:=re.match(r'greatest\((.*?)(?:; (v\d+))?\)$',e): n=mk('maximum',vals(m[1])+((V[m[2]],'|') if m[2] else ()))
+            elif m:=re.match(r'carried (\d+) (true|false) over (\d+)\((.*)\)$',e): x=vals(m[4]); n=mk('carried',x[:2]+(lit(int(m[3])),)+x[2:]+(lit(int(m[1])),))
+            elif m:=re.match(r'(sum|sum of|product|maximum|maximum of) over (\d+)\((.*)\)$',e): n=mk(FOLD2[m[1]],vals(m[3])+(lit(int(m[2])),))
+            elif m:=re.match(r'at a step\((v\d+), (.*)\)$',e): n=mk('at a step',(single(V[m[1]]),)+vals(m[2]))
+            elif m:=re.match(r'(round to i\d+)\((v\d+)\)$',e): n=mk(m[1],(constant_back(V[m[2]]),))
+            elif m:=re.match(r'([\w ]+)\((.*)\)$',e): n=mk(m[1],vals(m[2]))
+            else: raise No('a line I do not read: '+e[:60])
+            V[a]=one(n); continue
+        if l.startswith('store'):
+            m=re.match(r'store (b\d+) (.*): (v\d+(?:, v\d+)*)$',l); vs=[V[x] for x in m[3].split(', ')]; value=vs.pop(0); dims=[]; loops=[]
+            for g in re.findall(r'\[(.*?)\]',m[2]):
+                if g=='loop': loops.append((vs.pop(0),vs.pop(0),vs.pop(0))); continue
+                place=vs.pop(0); start=vs.pop(0); dims.append((place,start,[(int(x),vs.pop(0)) for x in re.findall(r'by (\d+)',g)]))
+            assert not vs; stores.append((m[1],value,dims,loops)); continue
+        m=re.match(r'(b\d+) (\S+)$',l)
+        if not m: raise No('a line I do not read: '+l[:60])
+        bufs[m[1]]=(m[2],'')
+    return bufs,stores
+
 # ---- what a value reads of the trips around it
 OWN={'trip':'t','coordinate':'c','state':'z','step or cell of a recurrence':'p'}
 def free_of(k,a):
     if k in OWN: return frozenset({(OWN[k],a[0])})
     if k in('var','acc','size','other trip','free number'): return frozenset()
     if k=='whole': return frozenset().union(*[n.free for t,_ in a for n,_ in t])
+    if k=='a recurrence': return frozenset()
+    if k=='at a step': return frozenset().union(*[x.free for x in a[1:]])
     inner=frozenset().union(*[x.free for x in a if isinstance(x,Sum)])
     if k in FOLDS: return bound_out(k,a)
     if k=='a recurrence': return frozenset(x for x in inner if x[0]!='p')
@@ -164,6 +217,7 @@ def whole_times(a,b):
             for x,c in fs(u).items(): h[x]=h.get(x,0)+c
             n=mk('whole',tuple(sorted(h.items(),key=lambda x:[y.id for y,_ in x[0]]))); parts.append((((n,1),),q*r))
     return S(a.lit*b.lit,parts)
+HELD=set()  # what is a whole number whatever its parts say, and what became of it
 def rebuild(x,by,memo,only):
     "`x` with sums in the place of the nodes of `by`; what reads none of `only` stays."
     if x in memo: return memo[x]
@@ -173,6 +227,7 @@ def rebuild(x,by,memo,only):
         p=[lit(q)]
         for n,k in t: p+=[rebuild_node(n,by,memo,only)]*k
         out=plus(out,product(p))
+    if x in HELD: HELD.add(out)
     memo[x]=out; return out
 def rebuild_node(n,by,memo,only):
     if n in by: return by[n]
@@ -196,6 +251,7 @@ def rebuild_node(n,by,memo,only):
             s=rebuild(one_term(t),by,memo,only)
             for _ in range(c): out=whole_times(out,s)
     else: out=smaller(mk(n.k,tuple(rebuild(x,by,memo,only) if isinstance(x,Sum) else x for x in n.a)))
+    if n in HELD: HELD.update({out,single(out) or out})
     memo[n]=out; return out
 def subst(x,by): return rebuild(x,by,{},frozenset((OWN[n.k],n.a[0]) for n in by) if all(n.k in OWN for n in by) else None)
 
@@ -219,7 +275,7 @@ class Back:
         if k=='a sum in a product': out=b.value(a[0],memo)
         elif k in KINDS_BARE: out=one(n)
         else:
-            m=mk(k,tuple(b.value(x,memo) if isinstance(x,Sum) else x for x in a)); a=m.a
+            m=mk(k,tuple(b.value(x,memo) if isinstance(x,Sum) else single(b.node(x,memo)) if isinstance(x,Node) else x for x in a)); a=m.a
             if k=='sum over trips' and len(a)==4: m=fold(*a[:3],int(a[3].lit))
             elif k=='most over trips' and a[1] is not lit(0): m=mk(k,(subst(a[0],{mk('trip',(int(a[3].lit),)):plus(one(mk('trip',(int(a[3].lit),))),a[1])}),lit(0),a[2],a[3]))
             out=one(m)
@@ -253,7 +309,7 @@ class Back:
         for (first,count),l in ranges.items():
             "folds over one range are one fold"
             level=max(int(n.a[3].lit) for n,_ in l); parts=[]
-            q=min(l,key=lambda x:x[0].a[0].id)[1]
+            q=before(l)
             for n,c in l:
                 own=int(n.a[3].lit); body=n.a[0]
                 if own!=level:
@@ -263,7 +319,7 @@ class Back:
             if parts is None or len(l)==1: rest+=[(((n,1),),c) for n,c in l]; continue
             rest.append((((fold(b.sum(plus(*parts),memo),first,count,level),1),),q)); b.regrouped+=1
         x=S(x.lit,rest+[(((n,1),),q) for l in groups.values() for n,q in l])
-        if sum(map(len,groups.values()))<2: return x
+        if sum(map(len,groups.values()))<2 and all(b.known(lit(0),n) for n in groups): return x
         folds=[]
         for count,l in groups.items():
             if len(l)==1: folds.append(l[0]); continue
@@ -277,7 +333,7 @@ class Back:
             else:
                 # one fold, its coefficient taken out where all have one
                 qs={q for _,q in l}
-                q=min(l,key=lambda x:x[0].a[0].id)[1]
+                q=before(l)
                 body=b.sum(plus(*[scale(p,1/q) for p in parts]),memo); b.regrouped+=1
                 m=mk('sum over trips',(body,count,lit(level))); folds.append((m,q)); continue
             folds+=l
@@ -297,8 +353,18 @@ class Back:
                     e[1]+=q; h[1]-=q; b.pairs+=1
                     m=mk('sum over trips',(body,lo_,plus(hi_,scale(lo_,-1)),level)); out.append((((m,1),),g))
             for e in l:
-                if e[1]: m=mk('sum over trips',(body,e[0],level)); out.append((((m,1),),e[1]))
+                if not e[1]: continue
+                if not b.known(lit(0),e[0]):
+                    if not b.known(e[0],lit(0)): b.unsure=getattr(b,'unsure',0)+1
+                    else: m=mk('sum over trips',(body,e[0],scale(e[0],-1),level)); out.append((((m,1),),-e[1])); continue
+                m=mk('sum over trips',(body,e[0],level)); out.append((((m,1),),e[1]))
         return S(x.lit,rest+out)
+
+def before(l):
+    "What stands before the one fold that several become: of whole numbers what all have, so that whole numbers stay whole."
+    q=min(l,key=lambda x:x[0].a[0].id)[1]; qs=[q for _,q in l]
+    if any(q.denominator!=1 for q in qs): return q
+    return Q(math.gcd(*(int(q) for q in qs)))
 
 def fold(body,first,count,level):
     "A sum counted from nought: what it adds is told where it stands, so it reads no trip that its value does not turn on."
@@ -315,13 +381,20 @@ def chained(k,loops,body):
     for l,f,c in reversed(loops): body=one(mk(k,(body,c,lit(l)) if k=='sum over trips' and f is lit(0) else (body,f,c,lit(l))))
     return single(body)
 def may_lead(loops):
+    if not SWAP: return [0]
+    return may_lead_(loops)
+def may_lead_(loops):
     "Those whose ends read no other trip of the nest."
     return [j for j,(l,f,c) in enumerate(loops) if not any(('t',o[0]) in f.free|c.free for o in loops if o is not loops[j])]
 def leading(n,level):
     "The same folds with the loop `level` outermost."
     loops,b=chain(n); j=next(j for j,x in enumerate(loops) if x[0]==level)
     return n if j==0 else chained(n.k,[loops[j]]+loops[:j]+loops[j+1:],b)
+SWAP=False   # whether the key holds two sums right within each other to be one either way round
 def in_one_order(n):
+    if not SWAP: return n
+    return in_one_order_(n)
+def in_one_order_(n):
     "The folds of a nest in an order that is read off what each loop does, so that two copies are one."
     loops,b=chain(n)
     if len(loops)<2 or len({x[0] for x in loops})<len(loops): return n
@@ -469,11 +542,19 @@ class Put:
         p.bufs=bufs; p.blocks=[[]]; p.vars={}; p.name={}; p.ty={}; p.nv=p.na=p.ns=0; p.loops=0; p.joined=0; p.folds=0; p.states=0
         p.widened={}; p.where={}; p.acc={}; p.accdepth={}; p.subs=[]; p.recs={}
         roots=[Store.of(*s) for s in stores]
+        p.within=None; p.top=p; p.called_at={}; HELD.clear(); p.held=HELD
+        for s in roots:
+            if p.bufs[s.label][0] in INTS: p.hold(s.value)
+            for x in nodes_in(s.value):
+                if x.k in('round to f32','round to i64','round to i32'): p.hold(x.a[0])
         if least:
             import least as M
             p.cost,_,p.ways=least.scope([M.St(s) for s in roots],-1)
         p.scope(roots)
-    def text(p): return '\n'.join(p.subs+p.blocks[0])+'\n'
+    def text(p):
+        out=[]
+        for r in p.recs.values(): out+=r.lines()
+        return '\n'.join(out+p.blocks[0])+'\n'
 
     # -- the tree
     def bound(p,free): return not free
@@ -615,19 +696,41 @@ class Put:
         memo[x]=d; return d
     def wide(p,name):
         "A narrow float is widened before arithmetic."
-        if p.ty.get(name) not in('f16','bf16'): return name
+        if p.ty.get(name) not in('f16','bf16','u8','i8','u16','i16'): return name
         if name in p.widened: return p.widened[name]
-        d=p.where[name]; w='v%d'%p.nv; p.nv+=1; p.blocks[d].append('f32 %s = %s'%(w,name)); p.widened[name]=w; p.ty[w]='f32'; p.where[w]=d; return w
-    def line(p,x,ty,expr,let=False):
+        d=p.where[name]; w='v%d'%p.nv; p.nv+=1; ty='f32' if 'f' in p.ty[name] else 'i32'; p.blocks[d].append('%s %s = %s'%(ty,w,name)); p.widened[name]=w; p.ty[w]=ty; p.where[w]=d; return w
+    def line(p,x,ty,expr,let=False,said=None):
         d=p.depth(x); name='v%d'%p.nv; p.nv+=1
-        p.blocks[d].append(('let ' if let else '')+(ty+' ' if ty else '')+name+' = '+expr)
+        p.blocks[d].append(('let ' if let else '')+((ty if said is None else said)+' ' if (ty if said is None else said) else '')+name+' = '+expr)
         p.name[x]=(name,d); p.ty[name]=ty; p.where[name]=d; return name
     def number(p,q):
         f=float(q)
         if Q(f)!=q: raise No('a number that is no f64')
         return repr(f)
+    def literal(p,q,ty):
+        "A literal beside whole numbers has their type, so that nothing is widened to a float."
+        if ty not in INTS or ty=='bool' or q.denominator!=1: return p.number(q)
+        x=mk('constant '+ty,(lit(q),)); return p.name[x][0] if x in p.name else p.line(x,ty,str(q.numerator),True)
+    def hold(p,x):
+        "What is rounded to a type, or stored, as a whole number is one, and so is all that it is computed from."
+        got=set()
+        def whole(x):
+            if x in got or x in p.held: return True
+            if isinstance(x,Sum):
+                if x.lit.denominator==1 and all(n.k in('trip','coordinate','size','low digit','whole') for t,_ in x.terms for n,_ in t): pass
+                elif x.lit.denominator!=1 or any(q.denominator!=1 for _,q in x.terms) or not all(whole(n) for t,_ in x.terms for n,_ in t): return False
+            elif x.k=='a sum in a product':
+                if not whole(x.a[0]): return False
+            elif x.k in FOLDS and x.k!='carried':
+                if not whole(fold_parts(x.k,x.a)[1]): return False
+            elif x.k=='maximum':
+                if not all(whole(y) for y in x.a if isinstance(y,Sum)): return False
+            else: return x.k in('trip','coordinate','below nought','is nought') or p.tyof(x) in INTS or p.tyof(x)=='any'
+            got.add(x); return True
+        if x.terms and whole(x) and any(n.k in FOLDS or n.k in('maximum','a sum in a product') for t,_ in x.terms for n,_ in t): p.held|=got
     def tyof(p,x):
         "The type of a value: whole where all of it is."
+        if x in p.top.held: return 'i64'
         if isinstance(x,Sum):
             ts={p.tyof(n) for t,_ in x.terms for n,_ in t}-{'any'}
             if ts and ts<=INTS and (x.lit.denominator>1 or any(q.denominator>1 for _,q in x.terms)): return 'f32'
@@ -640,23 +743,28 @@ class Put:
         if k.startswith('convert '): return k.split(' to ')[1]
         if k in FLAG: return 'bool'
         if k=='to_f4e2m1': return 'i32'
-        if k in('var','size','low digit','whole'): return 'any'
+        if k=='size': return 'i64'
+        if k in('var','low digit','whole'): return 'any'
         if k=='a sum in a product' or k in('bitwise_and','bitwise_or','left_shift','right_shift','bitwise_xor','invert','abs','maximum'): 
-            t=p.tyof(x.a[0]); return t if t in INTS else 'f32'
+            ts={p.tyof(y) for y in x.a if isinstance(y,Sum) and y.terms}-{'any'}
+            if any(y.lit.denominator!=1 for y in x.a if isinstance(y,Sum) and not y.terms): return 'f32'
+            return 'f32' if not ts or not ts<=INTS else ts.pop() if len(ts)==1 else 'i64' if 'i64' in ts else 'i32'
         if k in FOLDS:
             t=p.tyof(fold_parts(k,x.a)[1]) if k!='carried' else 'f32'; return t if t in INTS and t!='bool' else 'f32'
         return 'f32'
-    def value(p,s):
-        "The name of the value of a sum, or a literal."
+    def value(p,s,bools='f32'):
+        "The name of the value of a sum, or a literal. `bools` is the type of a sum of tests."
         if not s.terms: return p.number(s.lit)
-        n=single(s)
+        s=opened(p,s); n=single(s)
         if n: return p.node(n)
         if s in p.name: return p.name[s][0]
+        if s.lit.denominator==1 and all(p.is_whole(t) and (q.denominator==1 or s in p.held) for t,q in s.terms) and not flag_in(s,False): return p.line(s,'i64',p.index(s),True)
         f=flag_in(s,False)
-        ty=p.tyof(s); ty='f32' if ty not in INTS or ty=='bool' else ty
+        ty=p.tyof(s); ty=('i64' if f and p.counts(s) else bools) if ty=='bool' else 'f32' if ty not in INTS else ty; said=ty; ints=ty in INTS and not all(p.is_whole(t) for t,_ in s.terms)
+        if ints: said=''
         if f:
             yes,no=sides(s,f); c=p.node(f); y,n=p.value(yes),p.value(no)
-            return p.line(s,ty,'where(%s, %s, %s)'%(c,y,n))
+            return p.line(s,ty,'where(%s, %s, %s)'%(c,y if yes.terms else p.literal(yes.lit,ty),n if no.terms else p.literal(no.lit,ty)))
         whole=[(t,q) for t,q in s.terms if p.is_whole(t)]
         if whole and all(q.denominator==1 for _,q in whole) and ty not in INTS:
             rest=[(t,q) for t,q in s.terms if not p.is_whole(t)]
@@ -664,24 +772,28 @@ class Put:
             if not rest and not L: return p.line(s,'i64',p.index(w),True)
             parts=[(p.value(w),Q(1))]; 
         else: rest=s.terms; L=s.lit; parts=[]
-        for t,q in rest:
+        num=lambda q:p.literal(q,ty) if ints else p.number(q)
+        for t,q in map(exact,rest):
             if len(t)==1 and t[0][1]==1: parts.append((p.wide(p.node(t[0][0])),q)); continue
             u=one_term(t)
             if u not in p.name:
                 names=[p.wide(p.node(n)) for n,k in t for _ in range(k)]
                 if q!=1 and len(s.terms)==1 and not L:
-                    return p.line(s,ty,(p.number(q)+' * ' if q!=-1 else '-')+' * '.join(names))
-                p.line(u,ty,' * '.join(names))
+                    return p.line(s,ty,(num(q)+' * ' if q!=-1 else '-')+' * '.join(names),said=said)
+                p.line(u,ty,' * '.join(names),said=said)
             parts.append((p.name[u][0],q))
         if len(parts)==1 and parts[0][1]==1 and not L: return parts[0][0]
         parts.sort(key=lambda x:x[1]<0)
         out=''
         for name,q in parts:
-            sign=' - ' if q<0 else ' + '; q=abs(q); body=name if q==1 else p.number(q)+' * '+name
+            sign=' - ' if q<0 else ' + '; q=abs(q); body=name if q==1 else num(q)+' * '+name
             out=(out+sign+body) if out else ('-'+body if sign==' - ' else body)
-        if L: out+=(' - ' if L<0 else ' + ')+p.number(abs(L))
-        return p.line(s,ty,out)
-    def is_whole(p,t): return all(n.k in('var','size','low digit','whole','below nought','is nought') for n,_ in t)
+        if L: out+=(' - ' if L<0 else ' + ')+num(abs(L))
+        return p.line(s,ty,out,said=said)
+    def counts(p,s):
+        "Whether a sum of tests is a whole number that a loop counts: some term takes a trip or a size."
+        return s.lit.denominator==1 and all(q.denominator==1 for _,q in s.terms) and any(n.k in('var','size','low digit','whole') or n.k=='a sum in a product' and p.counts(n.a[0]) for t,_ in s.terms for n,_ in t)
+    def is_whole(p,t): return all(n.k in('var','size','low digit','below nought','is nought') or n.k=='whole' and all(p.is_whole(u) for u,_ in n.a) for n,_ in t)
     def node(p,n):
         if n in p.name: return p.name[n][0]
         k,a=n.k,n.a
@@ -695,8 +807,9 @@ class Put:
             p.blocks[d].append('%s = load %s[%s]'%(name,a[0],at)); p.name[n]=(name,d); p.ty[name]=p.bufs[a[0]][0]; p.where[name]=d; return name
         if k.startswith('round to '): 
             x=a[0]
-            if x.terms and not flag_in(x,False) and all(p.is_whole(t) for t,_ in x.terms) and all(q.denominator==1 for _,q in x.terms): return p.line(n,k[9:],p.index(x),True)
-            return p.line(n,k[9:],p.value(x))
+            if x.terms and not flag_in(x,False) and all(p.is_whole(t) for t,_ in x.terms) and all(q.denominator==1 for _,q in x.terms): return p.line(n,k[9:],p.index(x),True) if k!='round to i32' or x.terms==() else p.line(n,'i32',p.long(x),said='i32')
+            v=p.value(x,'i32' if k=='round to f32' else 'f32'); m=single(x)
+            return p.line(n,k[9:],'1.0 * '+p.wide(v) if m and m.k==k else v)
         if k.startswith('convert '): return p.line(n,k.split(' to ')[1],p.value(a[0]))
         if k in('less','equal','most'): return p.line(n,'bool',p.value(a[0])+{'less':' < ','equal':' == ','most':' <= '}[k]+p.value(a[1]))
         if k=='quotient': return p.line(n,'f32',p.wide(p.value(a[0]))+' / '+p.wide(p.value(a[1])))
@@ -704,30 +817,35 @@ class Put:
             ops=[x for x in a if isinstance(x,Sum)]; L=None
             if a[-1]=='|': L=ops.pop()
             if L and L.lit==Q(LEAST) and any(single(x) and single(x).k=='most over trips' for x in ops): L=None
-            names=[p.value(x) for x in ops]+([p.number(L.lit)] if L else [])
-            ty=p.tyof(n); out=names[0]
+            ty=p.tyof(n); ty='i32' if ty in('u8','i8','u16','i16') else ty; ints=ty in INTS; names=[p.wide(p.value(x)) if x.terms else p.literal(x.lit,ty) for x in ops]+([p.literal(L.lit,ty)] if L else [])
+            out=names[0]
             if len(names)==1: return out
             for i,x in enumerate(names[1:]):
                 last=i==len(names)-2
-                if last: return p.line(n,ty,'maximum(%s, %s)'%(out,x))
-                d=p.depth(n); name='v%d'%p.nv; p.nv+=1; p.blocks[d].append('%s %s = maximum(%s, %s)'%(ty,name,out,x)); out=name
+                if last: return p.line(n,ty,'maximum(%s, %s)'%(out,x),said='' if ints else None)
+                d=p.depth(n); name='v%d'%p.nv; p.nv+=1; p.blocks[d].append('%s%s = maximum(%s, %s)'%('' if ints else ty+' ',name,out,x)); out=name
         if k in('bitwise_and','bitwise_or','bitwise_xor','left_shift','right_shift'):
-            ty=p.tyof(n); return p.line(n,ty,p.whole(a[0],ty)+{'bitwise_and':' & ','bitwise_or':' | ','bitwise_xor':' ^ ','left_shift':' << ','right_shift':' >> '}[k]+p.whole(a[1],ty))
-        if k in('at a step','a step before','a recurrence','over trips','state','other trip','free number','trip','coordinate'): raise No('kind: '+k)
+            ty=p.tyof(n); ty='i32' if ty in('u8','i8','u16','i16') else ty; return p.line(n,ty,p.wide(p.whole(a[0],ty))+{'bitwise_and':' & ','bitwise_or':' | ','bitwise_xor':' ^ ','left_shift':' << ','right_shift':' >> '}[k]+p.wide(p.whole(a[1],ty)),said='')
+        if k=='at a step':
+            r=p.top.recs.get(a[0]) or Recurrence(p.top,a[0]); r.reads(a[1:]); 
+            return p.line(n,'f32','call %s[%s](%s)'%(r.name,', '.join(r.bufs),', '.join(p.index(x) for x in a[1:])),said='')
+        if k=='a step before':
+            if p.within is None: raise No('a step read outside of its recurrence')
+            p.within.reads(a); return p.line(n,'f32','recur(%s)'%', '.join(p.index(x) for x in a),said='')
+        if k in('a recurrence','over trips','state','other trip','free number','trip','coordinate'): raise No('kind: '+k)
         ty={'to_f8e4m3':'f8e4m3'}.get(k) or p.tyof(n)
         return p.line(n,ty,'%s(%s)'%(k,', '.join(p.value(x) for x in a)))
     def whole(p,s,ty):
         if s.terms and not all(p.is_whole(t) and q.denominator==1 for t,q in s.terms): return p.value(s)
         x=mk('constant '+ty,(s,)); return p.name[x][0] if x in p.name else p.line(x,ty,p.index(s),True)
+    def long(p,x):
+        "A whole number that a loop counts, as an i64 value of its own."
+        y=mk('constant i64',(x,)); return p.name[y][0] if y in p.name else p.line(y,'i64',p.index(x),True)
     def index(p,s):
         "A whole number as an index is written."
         f=flag_in(s,True)
         if f: 
             yes,no=sides(s,f); d=plus(yes,scale(no,-1))
-            if f.k=='below nought':
-                w=f.a[0]
-                if d in(w,plus(w,lit(1))): return 'minimum(%s, %s)'%(p.index(yes),p.index(no))
-                if d in(scale(w,-1),plus(scale(w,-1),lit(-1))): return 'maximum(%s, %s)'%(p.index(yes),p.index(no))
             return '(%s ? %s : %s)'%(p.test(f),p.index(yes),p.index(no))
         # a digit taken in part is a quotient
         for _ in range(20):
@@ -740,8 +858,10 @@ class Put:
                 w,m=L.a; F=one(mk('floor',(w,m))); by=plus(w,scale(F,-m.lit))
                 s=plus(mks(s.lit,tuple(x for x in s.terms if x[0]!=t)),scale(rebuild(one_term(t),{L:by},{},None),q)); break
             else: break
-        if any(q.denominator!=1 for _,q in s.terms) or s.lit.denominator!=1: raise No('an index with a part of a whole number')
-        out=''
+        if s.lit.denominator!=1: raise No('an index with a part of a whole number')
+        part=tuple((t,q) for t,q in s.terms if q.denominator!=1); out=''
+        if part:  # The parts are a whole number together, or the kernel would read no cell.
+            m=math.lcm(*(q.denominator for _,q in part)); out='((%s) / %d)'%(p.index(mks(Q(0),tuple((t,q*m) for t,q in part))),m); s=mks(s.lit,tuple(x for x in s.terms if x not in part))
         for t,q in sorted(s.terms,key=lambda x:x[1]<0):
             body=' * '.join(([str(abs(q))] if abs(q)!=1 else [])+[p.index_node(n) for n,k in t for _ in range(k)])
             out=(out+(' - ' if q<0 else ' + ')+body) if out else ('-' if q<0 else '')+body
@@ -761,6 +881,32 @@ class Put:
         if f.k=='is nought': return p.index(f.a[0])+' == 0'
         return p.index(f.a[0])+{'less':' < ','equal':' == ','most':' <= '}[f.k]+p.index(f.a[1])
 
+def opened(p,s):
+    "A product of whole numbers that are read from a buffer is a product as any other."
+    if not any(n.k=='whole' and not p.is_whole(((n,1),)) for t,_ in s.terms for n,_ in t): return s
+    out=lit(s.lit)
+    for t,q in s.terms:
+        f={}
+        for n,k in t:
+            for m,c in ([(m,c*j) for u,j in n.a for m,c in u] if n.k=='whole' and not p.is_whole(((n,1),)) else [(n,1)]): f[m]=f.get(m,0)+c*k
+        out=plus(out,mks(Q(0),((tuple(sorted(f.items(),key=lambda x:x[0].id)),q),)))
+    return out
+def constant_back(s):
+    "A whole number that each trip of a sum adds, back in the sum: the key moves it out, and a sum of whole numbers is rounded where it ends."
+    if not s.lit: return s
+    for t,q in s.terms:
+        n=single(mks(Q(0),((t,Q(1)),)))
+        if n and n.k=='sum over trips' and len(n.a)==3 and not n.a[1].terms and n.a[1].lit and (each:=s.lit/q/n.a[1].lit).denominator==1:
+            return plus(mks(Q(0),tuple(x for x in s.terms if x[0]!=t)),scale(one(mk(n.k,(plus(n.a[0],lit(each)),)+n.a[1:])),q))
+    return s
+def exact(x):
+    "A term whose sum has a coefficient that no f64 holds has the number before it moved into that sum, where it does."
+    t,q=x; held=lambda q:Q(float(q))==q
+    for j,(n,k) in enumerate(t):
+        if n.k!='a sum in a product' or k!=1: continue
+        a=n.a[0]; b=scale(a,q)
+        if not all(held(c) for _,c in a.terms+(((),a.lit),)) and all(held(c) for _,c in b.terms+(((),b.lit),)): return t[:j]+((mk('a sum in a product',(b,)),1),)+t[j+1:],Q(1)
+    return x
 def fold_key(n): return named_by_height(n) if n.k!='carried' else mk('carried loop',n.a[:-1])
 HEIGHT={}
 def named_by_height(n):
@@ -810,6 +956,74 @@ class Fold:
         for i,x in enumerate(f.names): by[mk('state',(l,i))]=one(f.held[i])
         return Leaf(f,[subst(x,by) for x in f.n.a[4:-1:2]])
     def close(f,p,depth): p.acc[fold_key(f.n)]=(f.names,depth)
+def most(s):
+    "The largest that a whole number is, from the counts of the loops it reads."
+    out=lit(s.lit)
+    for t,q in s.terms:
+        n=t[0][0]
+        if len(t)!=1 or t[0][1]!=1: raise No('a place of a recurrence whose range is not plain')
+        if n.k=='var': c=n.a[2]
+        elif n.k=='low digit' and not n.a[1].terms: c=n.a[1]
+        elif n.k in('below nought','is nought'): c=lit(2)
+        elif n.k=='size': out=plus(out,scale(one(n),q)); continue
+        else: raise No('a place of a recurrence whose range is not plain')
+        if q>0: out=plus(out,scale(plus(c,lit(-1)),q))
+    return out
+def larger(a,b):
+    if a is None or at_most(a,b): return b
+    if at_most(b,a): return a
+    raise No('a place of a recurrence with two ranges')
+class Recurrence:
+    """A recurrence is written as it is defined: a subroutine of the step and the cell, and one for what it starts from."""
+    def __init__(r,p,n):
+        r.p=p; r.n=n; r.name='s_r%d'%len(p.recs); p.recs[n]=r; step,seed=n.a[0].a if False else n.a[:2]
+        idx={x.a[0] for v in(step,seed) for x in nodes_in(v) if x.k=='step or cell of a recurrence'}
+        r.rank=None; r.ranges={}; r.done=[]
+        r.bodies=[]
+        for value,first in((step,0),(seed,1)):
+            r.bodies.append((value,first))
+        r.bufs=sorted({x.a[0] for x in nodes_in(step)|nodes_in(seed) if x.k=='load'},key=lambda b:int(b[1:])); r.seedbufs=sorted({x.a[0] for x in nodes_in(seed) if x.k=='load'},key=lambda b:int(b[1:]))
+        r.pending=True
+    def reads(r,args):
+        r.rank=len(args)
+        for j,x in enumerate(args): r.ranges[j]=larger(r.ranges.get(j),most(x))
+        if r.pending: r.pending=False; r.write()
+    def write(r):
+        p=r.p; counts=[plus(r.ranges[j],lit(1)) for j in range(r.rank)]; out=[]
+        for value,first in r.bodies:
+            by={mk('step or cell of a recurrence',(j,)):one(mk('var',('P',-1,counts[j],j))) for j in range(first,r.rank)}
+            for j in range(first,r.rank):
+                if not counts[j].terms: COUNT[single(by[mk('step or cell of a recurrence',(j,))])]=counts[j].lit
+            q=Put.__new__(Put); q.sub(p,r,subst(value,by),{single(x):'p%d'%(j-first) for j,x in zip(range(first,r.rank),by.values())}); out.append((q,first))
+        r.done=out
+        # A call binds its buffers by place: those of the step in the order it reads them, then those of the seed.
+        met=[[b for l in q.blocks[0] for b in re.findall(r'load (\w+)\[',l)+[x for c in re.findall(r'call \w+\[(.*?)\]',l) for x in c.split(', ')]] for q,_ in out]
+        r.seedbufs=list(dict.fromkeys(met[1])); r.bufs=list(dict.fromkeys(met[0]+met[1]))
+    def lines(r):
+        out=[]
+        for (q,first),name,bufs in reversed(list(zip(r.done,(r.name,r.name+'_seed'),(r.bufs,r.seedbufs)))):
+            head=', '.join('p%d in 0..%s'%(j-first,q.index(plus(r.ranges[j],lit(1)))) for j in range(first,r.rank))
+            out+=['sub %s(%s) -> %s%s:'%(name,head,q.gives,'' if first else ' seed %s_seed[%s]'%(r.name,', '.join(r.seedbufs)))]+['  '+l for l in q.blocks[0]]
+        return out
+def nodes_in(x):
+    seen=set(); open_=[x]; out=set()
+    while open_:
+        y=open_.pop()
+        if y in seen: continue
+        seen.add(y)
+        if isinstance(y,Sum): open_+=[n for t,_ in y.terms for n,_ in t]; continue
+        out.add(y)
+        if y.k=='whole': open_+=[n for t,_ in y.a for n,_ in t]
+        open_+=[z for z in y.a if isinstance(z,(Sum,Node))]
+    return out
+def sub_(q,p,r,value,params):
+    "What a subroutine computes, in the writer's own way: one value that is given back."
+    import least as M
+    q.least=type(p.least)(p.least.order,p.least.limit,p.least.most) if p.least else None
+    q.called=dict(params); q.bufs=p.bufs; q.blocks=[[]]; q.vars={v:0 for v in params}; q.name={}; q.ty={}; q.nv=q.na=q.ns=0; q.loops=0; q.joined=0; q.folds=0; q.states=0
+    q.widened={}; q.where={}; q.acc={}; q.accdepth={}; q.subs=[]; q.recs={}; q.back=None; q.within=r; q.top=p
+    root=Store('given back',value,[],[]); q.scope([root])
+Put.sub=sub_
 class Leaf:
     "What a trip adds to a fold."
     def __init__(l,f,values): l.f=f; l.values=values
@@ -919,6 +1133,7 @@ class Store:
         n,_,_=max(ready,key=lambda r:sum((OWN[r[0].k],r[0].a[0]) in f.free for f in l)); by={n:v}
         return Store(s.label,subst(s.value,by),[subst(x,by) for x in s.places],[(m,subst(c,by),w) for m,c,w in s.runs if m is not n])
     def put(s,p):
+        if s.label=='given back': p.gives=p.value(s.value) if s.value.terms else p.line(mk('literal',(s.value,)),'f32',p.number(s.value.lit)); return
         d=len(p.blocks)-1; at=s.places; own=mk('load',(s.label,)+tuple(at)); x=s.value; tests=[]
         # a store under a test is the choice between its value and what the cell held
         while True:
@@ -949,7 +1164,7 @@ Put.reads=reads_acc
 
 def write(text,least=None):
     reset(); COUNT.clear()
-    bufs,stores=parse(text); back=Back(at_most); memo={}
+    bufs,stores=(parse if '\nrun ' in text else parse2)(text); back=Back(at_most); memo={}
     stores=[(l,back.value(v,memo),[(back.value(a,memo),back.value(b,memo),[(q,back.value(c,memo)) for q,c in r]) for a,b,r in d],[tuple(back.value(x,memo) for x in t) for t in lo]) for l,v,d,lo in stores]
     p=Put(bufs,stores,least); p.back=back
     return p

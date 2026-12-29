@@ -27,3 +27,11 @@ The objective now is the fewest loops, `least.Least((2,))`; recomputation is not
 
 - `fewest.py`, `fsum.py`: the search with one more choice, a sum put off to a loop it does not read. It counts, and writes no body yet.
 - `again2.py`, `tab4.py`: every stored kernel with the fewest loops, and the summary. `pairs176.py`: the compiler session's pairs.
+
+The third stage, against the key on the compiler's branch (`527995bab`), with recurrences:
+
+- `trial-key.patch`: the trial changes to `crates/emmy-ir/src/fingerprint/`. Not for merging. One fingerprint test fails with it.
+- `misses.py`: two spellings of each miss of the key. `newkey.py` asks a built `emmy_ir` for a key; `ALT` names its folder.
+- `allk.py`, `rt.py`, `real.py`, `stay.py`: the keys of all kernels, the round trip, the guard under the real key, and writing again until the key stays.
+- `shrink.py`: the smallest body that does not come back with its key. `df.py`: where two texts part.
+- `run6.py`: both bodies on the same numbers, recurrences too. `table.py`: the loop tables. `cause.py`, `why.py`: fresh kernels with another key.
