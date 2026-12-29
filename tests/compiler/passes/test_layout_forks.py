@@ -31,7 +31,8 @@ from tests.compiler.terms import contraction
 
 def _graph(*, grouped: bool = False) -> Graph:
     n, k = Axis("n", 4), Axis("k", 8)
-    xv, wv, w2v = parse_body("xv = load x[k]\nwv = load w[k, n]\nw2v = load w2[k, n]")
+    # Each load says its buffer's type, as the lift leaves it.
+    xv, wv, w2v = parse_body("f32 xv = load x[k]\nf32 wv = load w[k, n]\nf32 w2v = load w2[k, n]")
     channels = [(wv, "acc"), *([(w2v, "acc2")] if grouped else [])]
     tile = TileOp(
         op=contraction(k, xv, *channels),
