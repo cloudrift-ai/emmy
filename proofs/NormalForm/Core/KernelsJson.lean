@@ -40,6 +40,13 @@ def named (stored loaded : List String) (m : Matching × Matching) : List (Strin
 
 /-! ### Kernels -/
 
+/-- `O[0]` from `X`, `Y` and `Z` with 48 cells each. -/
+def long (m : M (Expr Name)) : Kernel :=
+  kernel [(0, [48]), (1, [48]), (2, [48])] [(3, [1])] do loop 1 fun i => do emit (.write 3 [i] (← m))
+/-- `sum over i in 0..12 of X[i] * Y[max(0, min(i - k, 3))]`. For `k` of 4 and 5 two of these differ at the trips 5 to 7 alone. -/
+def middle (k : ℕ) : Kernel := long (reduce .add 12 fun i => do
+  return (← load 0 [i]) * (← load 1 [.max 0 (.min (.sub i (.lit k)) 3)]))
+
 /-- What the kernel leaves in each cell. Where a cell is stored twice the last store counts, and such a kernel may load no cell that it
 stores. -/
 def cells (K : Kernel) : Option (List (Cell × Tree)) := do

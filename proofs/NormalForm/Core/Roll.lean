@@ -1,5 +1,5 @@
 import NormalForm.Core.HashLoads
-import NormalForm.Core.HashNests
+import NormalForm.Core.NestedFinds
 import NormalForm.Core.Repeats
 
 /-!
@@ -62,6 +62,11 @@ theorem stores {T rest : Linked} {cells : ℕ → List ι} {store : ℕ → ι �
 
 /-- The operation of a collection, for two values. -/
 def two : Head → V → V → V | .product => A.times | .maximum => A.join | _ => (· + ·)
+/-- Like operands, put together by the operation. -/
+def fold : Head → List V → V
+  | .product, l => l.foldl A.times A.one
+  | .maximum, a :: l => l.foldl A.join a
+  | _, l => l.sum
 /-- The operations whose operands are a collection. -/
 def Collects : Head → Prop | .sum .. | .product | .maximum => True | _ => False
 
@@ -218,17 +223,20 @@ theorem together (load : Cell → V) (step : ℕ → ι → Expr (Arg ι)) :
 
 variable {W : Type} [AddCommMonoid W]
 
+/-- Of `m` trips the first few and the last few. -/
+def keep (few m : ℕ) : List ℕ := (List.range m).filter fun a => a < few || m ≤ a + few
+
 /-- **The fingerprint of a few steps.** Every load of a stored cell has the value `stand` of that cell. The seed is run, and then the first
 `few` steps and the last. The number of steps goes in with `mark`. -/
 def short (few : ℕ) (mark : ℕ → V → V) (place : Cell → V → W) (stand : Cell → V) (S : ℕ → ι → Cell) (cells : ℕ → List ι) (seed : ι → Term)
     (step : ℕ → ι → Expr (Arg ι)) (n : ℕ) : W :=
-  ((rows S cells seed step (keep few true n)).map fun e => place e.1 (mark n ((A.linked stand).hash e.2))).sum
+  ((rows S cells seed step (keep few n)).map fun e => place e.1 (mark n ((A.linked stand).hash e.2))).sum
 
 /-- **What "in one form" has to mean.** The state has the same cells and as many steps. By the laws the seed is the same, and so is each step
 that is kept, *with the load of the state as a load like any other*. Then two spellings have one short fingerprint, whatever stands in. -/
 theorem few_steps (few : ℕ) (mark : ℕ → V → V) (place : Cell → V → W) (stand : Cell → V) {S : ℕ → ι → Cell} {cells : ℕ → List ι}
     {seed seed' : ι → Term} {step step' : ℕ → ι → Expr (Arg ι)} {n : ℕ} (start : ∀ x ∈ cells 0, Equal (seed x) (seed' x))
-    (same : ∀ t ∈ keep few true n, ∀ x ∈ cells (t + 1), Equal (map (Arg.at S t) (step t x)) (map (Arg.at S t) (step' t x))) :
+    (same : ∀ t ∈ keep few n, ∀ x ∈ cells (t + 1), Equal (map (Arg.at S t) (step t x)) (map (Arg.at S t) (step' t x))) :
     short A few mark place stand S cells seed step n = short A few mark place stand S cells seed' step' n := by
   simp only [short, rows, loop, List.map_append, List.map_flatMap, List.map_map]
   congr 2
