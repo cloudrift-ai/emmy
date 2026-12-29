@@ -602,8 +602,14 @@ def test_a_recipe_fuses_two_passes_over_one_row_only(name: str) -> None:
         "lambda x, y: torch.exp(x[None, :, :] - x.amax(-1)[:, None, None]).sum(-1)",
         "lambda x, y: ((x[None, :, :] - x.mean(-1)[:, None, None]) ** 2).sum(-1)",
         "lambda x, y: ((torch.exp(x)[:, None] + y[None]) * (torch.exp(x)[None] + y[:, None])).sum(-1)",
+        "lambda x, y: torch.exp((x @ y.T)[None, :, :] - (x @ y.T).amax(-1)[:, None, None]).sum(-1)",
     ],
-    ids=["scores-under-another-rows-maximum", "distance-to-another-rows-mean", "product-of-crossed-rows"],
+    ids=[
+        "scores-under-another-rows-maximum",
+        "distance-to-another-rows-mean",
+        "product-of-crossed-rows",
+        "matmul-scores-under-another-rows-maximum",
+    ],
 )
 def test_a_traced_program_over_two_rows_computes_what_torch_does(program: str) -> None:
     graph, _, _ = graph_from_code(f"({program})(torch.randn(6, 32), torch.randn(6, 32))")
