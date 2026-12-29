@@ -129,11 +129,12 @@ does nothing at all. That is a law too, and it gives plain sums of `x` and `x²`
 
 There is no search in this step. What is PROVED of it (`Core/Shift`):
 
-- **It is right:** in any grouping, one pass gives the values of both loops (`one_pass`).
-- **It is a recipe** in the sense of the twisted monoid: on twisted states the combine does what plain sums do on
-  plain ones (`agrees`), and the twist can be undone (`undone`). A *twisted monoid* is no more than that: plain sums
-  in other coordinates. The twist is the move from a fixed number, so it is derived too. Taken from 0 it is the known
-  one: `D * exp(-m)`, and `W - T² / n`.
+- **It is a recipe** of the kind that a person writes (`Law.recipe`, an instance of `Recipe` in `Core/Twist`): on
+  twisted states the combine does what plain sums do on plain ones (`agrees`), and the twist can be undone (`undone`).
+  A *twisted monoid* is no more than that: plain sums in other coordinates. The twist is the move from a fixed number,
+  so it is derived too. Taken from 0 it is the known one: `D * exp(-m)`, and `W - T² / n`.
+- **It is right:** in any grouping, one pass gives the values of both loops (`Law.one_pass`). This follows from the one
+  theorem on all recipes.
 - **It is associative** where the first loop is, on all states and not only on those that items reach (`associative`).
   Where the first loop has an empty state, so has the pair (`neutral`). At f32 an empty chunk needs a guard: `-∞ - -∞`
   and `0 / 0` are no numbers.
@@ -161,19 +162,20 @@ Three small rules go with it, and each is seen in the examples:
   a copy or to nought.
 - **Two loops at a time.** A fused pair is again a plain reduction, so it can be the first loop of a third.
 
-**Where the law of `exp` is used.** Only inside such a derivation, and in Lean only as a hypothesis (`Exponential`).
-For the question which kernel it is, `exp` stays opaque. The stable softmax and the unstable one stay two kernels.
+**Where the law of `exp` is used.** Only inside such a derivation, and in Lean only as a hypothesis (`Exponential`),
+the same one that the written recipe has. For the question which kernel it is, `exp` stays opaque. The stable softmax
+and the unstable one stay two kernels.
 
-## What it derives, beside the recipes
+## What it derives, beside the written recipes
 
-| | Derived | The compiler's recipe | |
+| | Derived | The written recipe, in `Core/TwistRecipes` | |
 | --- | --- | --- | --- |
-| Softmax | `exp(m_A - m) d_A + exp(m_B - m) d_B` | the same text | PROVED: `softmax_combine`, `softmax_inject` |
-| Attention | the same with values `v`; `/ d` behind the loop | the same text | PROVED: `softmax_combine` for the text, `attention` for the values |
-| Variance | state `S`, `n`, `M2`; the combine of step 6 | state `S`, `n`, `mean`, `M2`; `M2_A + M2_B + δ² n_A n_B / n`, with `δ = μ_B - μ_A` | **Equal in value and written differently.** PROVED: `variance_state`, `variance_combine` |
+| Softmax | `exp(m_A - m) d_A + exp(m_B - m) d_B` | the same | **One recipe, in all its parts.** PROVED: `softmax_derived` |
+| Attention | the same with values `v`; `/ d` behind the loop | the same | PROVED: `softmax_derived`, with `(1, v)` for the value. So `attention_right` holds for the derived one |
+| Variance | state `S`, `n`, `M2`; the combine of step 6 | state `S`, `n`, `mean`, `M2`; `M2_A + M2_B + δ² n_A n_B / n`, with `δ = μ_B - μ_A` | **Equal in value and written differently.** PROVED: `variance_derived`, where no chunk is empty; `variance_state` |
 
-The recipe's formulas were READ in the compiler and typed into Lean by hand. The recipe keeps the mean so as not to
-divide again. It is always `S / n`. The base-2 form of the blog post is no other derivation: any function with
+The written recipes in Lean follow the compiler's, and that was READ. The one for the variance keeps the mean so as
+not to divide again. It is always `S / n`. The base-2 form of the blog post is no other derivation: any function with
 `E(a + b) = E(a) * E(b)` and `E(0) = 1` will do.
 
 **Others that come out of the same construction:**
@@ -181,9 +183,9 @@ divide again. It is always `S / n`. The base-2 form of the blog post is no other
 | Reduction | Terms | |
 | --- | --- | --- |
 | Log-sum-exp | 1 | The softmax, and `m + log d` at the end: ARGUED |
-| Softmax with a temperature, `exp((s - m) / τ)` | 1 | CHECKED. The compiler was found to miss `exp(0.5 * (s - m))` today |
+| Softmax with a temperature, `exp((s - m) / τ)` | 1 | CHECKED. The compiler's pattern is `exp(s - m)`, with no factor |
 | Entropy of a softmax, `Σ exp(s - m) * (s - m)` | 2 | The law is PROVED: `entropy`. The compiler has to refuse it today: its recipe for a softmax takes no value that reads the maximum |
-| Weighted variance; moment of inertia along one axis | 3 | PROVED: the same theorems, where no chunk has weight 0. In space it is one such sum for each axis |
+| Weighted variance; moment of inertia along one axis | 3 | PROVED: `variance_state`, `variance_combine`, where no chunk has weight 0. In space it is one such sum for each axis |
 | Covariance | 4 | CHECKED. The two sums of plain distances are nought |
 | Third and fourth moment | 4, 5 | The law is PROVED for every power: `powers`. Only the sum of plain distances is nought |
 | `Σ (x / m)²` with `m = max abs(x)` | 1 | CHECKED. `m` must not be 0 |
@@ -313,7 +315,7 @@ classical theorems are not.
 
 | | |
 | --- | --- |
-| **PROVED** | The construction in any grouping, as a recipe, associative and with an empty state where the first loop has them. Any choice on the way is right. The laws of `exp`, of a square with weights, of the entropy, of every power, and of every space closed under shifts. Softmax and attention are the compiler's text, and the variance has its values. A law exists exactly for a finite sum of products. `\|x - c\|` has none. Every state of a mean absolute deviation tells all the items |
+| **PROVED** | The construction in any grouping, as a recipe, associative and with an empty state where the first loop has them. Any choice on the way is right. The laws of `exp`, of a square with weights, of the entropy, of every power, and of every space closed under shifts. The derived softmax with attention is the written recipe, and the derived variance has the values of the written one. A law exists exactly for a finite sum of products. `\|x - c\|` has none. Every state of a mean absolute deviation tells all the items |
 | **ARGUED** | The walk that finds a law, and that it is not complete. The conditions for stability. That no `k` numbers do for a mean absolute deviation. The edge for smooth summands |
 | **CHECKED** | Covariance, temperature, scaling by a maximum, `Σ \|x - max\|`, attention with `/ d` inside, RedFuser's test on the square |
 | **MEASURED** | The table at f32. There is no bound for it |

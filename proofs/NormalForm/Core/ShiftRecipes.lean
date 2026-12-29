@@ -1,52 +1,25 @@
-import Mathlib.Analysis.Complex.Exponential
 import NormalForm.Core.Shift
 
 /-!
 # What the construction gives
 
-A softmax, attention and a variance, each written down from its law, and held against the combine that the compiler runs. Then what goes
+A softmax with attention, and a variance, each written down from its law, and held against the recipe that a person wrote. Then what goes
 wrong when a part is held against another number than its own result.
 -/
 namespace NormalForm.Core.Shift
 open Rounding (Grouping)
+open Twist (fold Exponential Recipe scored softmax variance)
 
-/-! ### Softmax and attention: the compiler's text -/
+/-- **The derived recipe is the softmax recipe, all of it:** what an item enters as, the plain sums, the twist and the combine. So
+`softmax_right` and `attention_right` are theorems about the derived one. The plain sums are the ones against 0. -/
+theorem softmax_derived {ι A K V : Type} [AddCommGroup A] [LinearOrder A] [Field K] [AddCommGroup V] [Module K V] {E : A → K}
+    (law : Exponential E) (low : A) (score : ι → A) (value : ι → V) :
+    let item := scored low score value
+    (exponential law (fun i => (item i).1) fun i => (item i).2).recipe (fun i => (item i).1) max id 0 = softmax law low score value := by
+  simp only [Law.recipe, softmax, exponential, sub_zero, Recipe.mk.injEq, true_and]
+  exact ⟨by funext x; simp [Law.twist], rfl⟩
 
-section
-variable {ι A K V : Type} [AddCommGroup A] [LinearOrder A] [Field K] [AddCommGroup V] [Module K V]
-variable {E : A → K} (law : Exponential E) (score : ι → A)
-
-/-- **The derived combine is the one written by hand,** to the letter. -/
-theorem softmax_combine (value : ι → V) (x y : A × V) : (exponential law score value).combine max id x y =
-    let m := max x.1 y.1; (m, E (x.1 - m) • x.2 + E (y.1 - m) • y.2) := rfl
-
-omit [LinearOrder A] in
-/-- And an item enters as its score and its value: `exp(s - s)` is 1. -/
-theorem softmax_inject (value : ι → V) (i : ι) : (exponential law score value).inject score id i = (score i, value i) := by
-  simp [exponential, Law.inject, law.zero]
-
-/-- **Attention.** One pass gives the maximum `m`, the sum `d` of the weights, and the third loop up to one quotient behind it. -/
-theorem attention (value : ι → V) (o : Grouping ι) :
-    let L := exponential law score fun i => ((1 : K), value i)
-    let state := fold (L.combine max id) (L.inject score id) o
-    let m := fold max score o; let d := (o.leaves.map fun i => E (score i - m)).sum
-    state.1 = m ∧ state.2.1 = d ∧ d⁻¹ • state.2.2 = (o.leaves.map fun i => (E (score i - m) / d) • value i).sum := by
-  intro L state m d
-  have split (l : List ι) : (l.map fun i => E (score i - m) • ((1 : K), value i)).sum =
-      ((l.map fun i => E (score i - m)).sum, (l.map fun i => E (score i - m) • value i).sum) := by
-    induction l with
-    | nil => rfl
-    | cons _ _ h => rw [List.map_cons, List.sum_cons, h]; simp
-  have h : state = (m, d, (o.leaves.map fun i => E (score i - m) • value i).sum) := (L.one_pass _ _ _ o).trans (Prod.ext rfl (split _))
-  refine ⟨by rw [h], by rw [h], ?_⟩
-  simp [h, List.smul_sum, Function.comp_def, smul_smul, div_eq_inv_mul]
-
-/-- With `exp` itself. -/
-example (score : ι → ℝ) (value : ι → ℝ) (o : Grouping ι) := attention ⟨Real.exp_add, Real.exp_zero⟩ score value o
-
-end
-
-/-! ### A variance: the compiler's values, in another text
+/-! ### A variance: the values of the written recipe, in another text
 
 With all weights 1 it is the variance, and with weights it is the weighted one. The first loop finds the sum and the weight. -/
 
@@ -84,8 +57,8 @@ theorem variance_state (o : Grouping ι) (h : (fold (· + ·) (moments w x) o).2
   change p.1 - p.1 / p.2 * p.2 = 0
   rw [div_mul_cancel₀ _ h, sub_self]
 
-/-- **The derived combine has the values of the compiler's,** on the states that parts hold. The derived one adds `n * (mean - new mean)²`
-of both sides. The compiler's has one correction, and it updates the mean in place of dividing again. -/
+/-- **The derived combine has the values of Welford's,** on the states that parts hold, where no part has weight 0. The derived one adds
+`n * (mean - new mean)²` of both sides. Welford's has one correction, and it updates the mean in place of dividing again. -/
 theorem variance_combine {S n q S' n' q' : K} (hn : n ≠ 0) (hn' : n' ≠ 0) (both : n + n' ≠ 0) :
     let δ := mean (S', n') - mean (S, n)
     let new := (square w x).combine (· + ·) mean ((S, n), n, 0, q) ((S', n'), n', 0, q')
@@ -93,6 +66,24 @@ theorem variance_combine {S n q S' n' q' : K} (hn : n ≠ 0) (hn' : n' ≠ 0) (b
   constructor
   · ext <;> simp only [Law.combine, square, mean, LinearMap.coe_mk, AddHom.coe_mk, Prod.mk_add_mk] <;> field_simp <;> ring
   · simp only [Law.combine, mean, Prod.mk_add_mk]; field_simp; ring
+
+/-- What the variance recipe keeps of a derived state: the sum, the count, the mean and the sum of the squares. -/
+def kept (s : (K × K) × K × K × K) : K × K × K × K := (s.1.1, s.1.2, mean s.1, s.2.2.2)
+
+/-- **Item by item and part by part the derived reduction is the variance recipe,** where every weight is 1 and no part is empty. -/
+theorem variance_derived [LinearOrder K] [IsStrictOrderedRing K] :
+    let L := square (fun _ => 1) x
+    (∀ i, kept (L.inject (moments (fun _ => 1) x) mean i) = (variance x).inject (some i)) ∧
+      ∀ (S q S' q' : K) (n n' : ℕ), n ≠ 0 → n' ≠ 0 →
+        kept (L.combine (· + ·) mean ((S, n), n, 0, q) ((S', n'), n', 0, q')) =
+          (variance x).combine (kept ((S, n), n, 0, q)) (kept ((S', n'), n', 0, q')) := by
+  refine ⟨fun i => by simp [kept, Law.inject, moments, mean, square, variance, Recipe.inject, Twist.moments],
+    fun S q S' q' n n' hn hn' => ?_⟩
+  have one : (1 : K) ≤ n + n' := by exact_mod_cast (Nat.one_le_iff_ne_zero.2 hn).trans (Nat.le_add_right n n')
+  have ⟨state, mid⟩ := variance_combine (fun _ => 1) x (S := S) (q := q) (S' := S') (q' := q') (n := (n : K)) (n' := n')
+    (by exact_mod_cast hn) (by exact_mod_cast hn') (by positivity)
+  rw [kept, mid, state]
+  simp [variance, kept, max_eq_left one]
 
 end
 
@@ -114,8 +105,7 @@ def literal (o : Grouping ℚ) : ℚ := (fold (· + ·) (moments one id) o).1 / 
 #guard L.held own left = (2, 0, 1 / 2) ∧ L.held literal left = (2, 203 / 2, 41213 / 8)
 
 /-- The entropy of a softmax, with a power of two for `exp`, on whole scores: the sum of the weights, and the sum of each times `s - m`. -/
-def two (k : ℤ) : ℚ := 2 ^ k
-def H := entropy (E := two) ⟨fun a b => zpow_add₀ two_ne_zero a b, zpow_zero 2⟩ (Int.castAddHom ℚ) id
+def H := entropy Twist.Examples.exponential_two (Int.castAddHom ℚ) id
 #guard fold (H.combine max id) (H.inject id id) (.two (.two (.one 1) (.one 3)) (.one 2)) = (3, 1 + 1 / 4 + 1 / 2, -2 / 4 - 1 / 2)
 
 end Examples
