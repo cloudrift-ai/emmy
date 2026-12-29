@@ -498,16 +498,28 @@ m(torch.tensor([0, 1, 1, 3, 3, 3, 0, 2]))
 """
 
 
-def test_a_running_sum_the_step_computes_from_stays_a_recurrence() -> None:
-    """A step that compares the running sum with a bound and counts the result reads the running state for more than
-    a store: no scan's observer has a place for that, so the sum stays a recurrence, and the kernel lifts and
-    computes what the program does."""
-    graph, _, (module, _, _) = graph_from_code(_BOUNDED_STEPS)
+_SUM_OF_SUMS = """
+import torch, torch.nn as nn
+class M(nn.Module):
+    def forward(self, x):
+        return x.cumsum(0).sum()
+m = M()
+m(torch.tensor([0, 1, 1, 3, 3, 3, 0, 2]))
+"""
+
+
+@pytest.mark.parametrize("code", [_BOUNDED_STEPS, _SUM_OF_SUMS], ids=["bounded-count", "sum-of-sums"])
+def test_a_running_sum_the_step_computes_from_stays_a_recurrence(code: str) -> None:
+    """A step that compares the running sum with a bound and counts the result, or adds the running sum itself to
+    another sum, reads the running state for more than a store: no scan's observer has a place for that, so the sum
+    stays a recurrence, and the kernel lifts and computes what the program does."""
+    graph, _, (module, _, _) = graph_from_code(code)
     lifted = _lifted(graph)
     x = np.array([0, 1, 1, 3, 3, 3, 0, 2], dtype=np.int64)
     arrays = _run(lifted, {"x": x})
     (name,) = graph.outputs
-    np.testing.assert_array_equal(arrays[name], module(torch.from_numpy(x)).numpy())
+    want = module(torch.from_numpy(x)).numpy()
+    np.testing.assert_array_equal(arrays[name].reshape(want.shape), want)
 
 
 def test_a_port_holds_a_slot_for_every_step_of_a_symbolic_count() -> None:
