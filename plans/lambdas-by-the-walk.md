@@ -1,0 +1,184 @@
+# Lambdas told by the walk, then the value numbering pruned
+
+Asked by the owner on 2026-12-28: "Run an opus agent to do the audit and come up with a plan for fingerprint for
+lambdas and then pruning." An agent read the tip of `prototype/subroutine-three-steps` (`ca1249a2b`) and wrote the
+audit and the plan below. "Checked" at the end says what the session that started it verified, and where the plan
+departs from the owner's words. Nothing was run, and no code was changed.
+
+The decisions it rests on: "Yes, lambdas are told by a fingerprint too", and, on what decides until the walk
+exists, "Wait for the walk". The walk landed on the branch the same day (`fingerprint/walk.rs`).
+
+## In short
+
+- About 2,800 lines can go for 150 to 210 added.
+- **No place that compares lambdas needs a hash.** Each one already holds the two lambdas, so the walk alone can
+  answer. The plan uses a fingerprint only in its count. This is the one point where it departs from the owner's
+  words, and it is put to him.
+- The one likely gap is a sum of three or more terms, or a sum split over several definitions. The proved walk
+  pairs the operands of a sum in any order; the walk as built pairs two.
+- Two things the brief assumed do not hold. A lambda never holds a loop or a fold: it refuses every statement
+  that is not pure, and only a load, an assignment, a constant, a choice and a read of a recurrence are. And
+  `tests/compiler/numbering/` is no data of the numbering module: it states the walk's step that compares the
+  values of one body, and it stays.
+
+## The audit: who reads the numbering and a lambda's canonical form
+
+Paths are under `crates/` unless they start with `emmy/`. The kinds: (a) are two lambdas the same, (b) a key in a
+map, (c) an order a later reader depends on.
+
+| Reader | What it asks | Kind | Can the walk serve it? |
+| --- | --- | --- | --- |
+| `emmy-pure/src/lambda.rs:61` `normal_body`, at every construction and rename | the order of statements by value numbers, then the spelling of each value | c | No walk needed: any order that follows the dependencies and is a function of the input does |
+| `lambda.rs:328, 359` `canonical`, `alpha_eq` | one operation a definition, the order, names by place | a | Yes |
+| `fuse.rs:140, 307` | two lambdas equal | a | Yes |
+| `fuse.rs:120-137` `alike` | the exact key of two lowered folds | a | Yes, and it should find more: today it finds only folds written alike |
+| `fold.rs:780` `Fold::canonical` | names by place, re-sorted through `normal_body` | a | Yes, with a comparison that goes down the operands |
+| `tree.rs:250-283` | a map keyed by a canonical lambda and two lists of names | b | Yes: key on the two lists and compare inside |
+| `emmy/compiler/pipeline/passes/tile/_fromloop.py:357` | a dict keyed by a canonical fold and its free axes | b | Yes: a scan does, the edges being the arguments of a few products |
+| `emmy-ir-py/src/body.rs` `normalize_lambda_body` | the same body | none | One caller, a test on one statement. It goes |
+| `emmy-ir/src/body.rs:296` `exact_hash` | what equality of two bodies leaves out | b, in one process | No walk. The bits of each literal in order are enough, so it needs no `Key` |
+| `body.rs:1296` `Subroutine::number` | the number of a call | none | Only the numbering calls it. It goes with the module |
+| `normalize/canonical.rs` `ranked`, `affine_sum` | `Key` as an order of operands | c | A small order of its own, about 25 lines |
+
+**Nothing stored or read across processes depends on it directly.** One indirect effect: a tile's identity is the
+text of the Loop IR its term lowers to, so the order of statements inside a lift reaches it.
+
+**No later pass relies on a rewrite of it.** `one_operation_per_definition` has one caller, `Lambda::canonical`,
+and its result is only compared. `canonical_values` does change what is written, and it stays.
+
+| What keeps what alive | Lines |
+| --- | ---: |
+| The order of statements: `numbering/values.rs`, `block.rs`, most of `key.rs`, the runs in `order.rs`, `ordered` and `fragment_order` | about 2,350 |
+| Equality of lambdas: `normalize/definitions.rs`, `Lambda::canonical` | about 350 |
+| Equality of folds: `Fold::canonical` | about 80 |
+| The key of a memo and the order of operands: a corner of `key.rs` | about 60 |
+
+## What a lambda is to the walk
+
+**The least machinery: lower the lambda to a body, and walk it with every name matched to itself.**
+
+```text
+p  = load _p0[0]     a parameter that is read as a value
+...                  the statements, as they are
+r0 = <result 0>
+_r0[0] = r0
+```
+
+- A parameter read in an index stays a free name, renamed by its place. The walk reads it as a size. As a load it
+  would be refused as a loaded value in an index.
+- Every other parameter is a load. An expression over free names alone is one leaf of text to the walk, where
+  `a * b` and `b * a` differ.
+- A result goes through an assignment, since a store of a free name is refused.
+- The walk returns the first renaming it finds, which is wrong here: `load X` must not match `load Y`. So one
+  more entry point, where a name is matched with itself alone. With `_p<i>` and `_r<i>` on both sides that one
+  rule covers parameters, results and buffers.
+
+It is the least because the walk's graph, its budget and its refusals are used as they are, and `run.rs` is not
+touched.
+
+**Folds.** A comparison of two folds goes down their operands in place, compares the two lifts by the walk, and
+then the start, the combine, the twist, the observer and the range. `alike` keeps lowering the two folds, since it
+has to see through another split between lift and operands; it answers "equal exact key, or walked the same".
+
+**Unchanged from today:** parameters in another order are two lambdas, and so are results in another order. A
+stated type is part of the comparison.
+
+| Spelling | The canonical form today | The walk as built |
+| --- | --- | --- |
+| Other names; another order of statements | one | one |
+| Named steps, or one nested expression | one | one |
+| Operands of a commuting operation the other way | one | one |
+| `a > b` as `b < a`; a fold of literals; a sum inside one expression | one | one, since the spelling of each value still runs at construction |
+| **A sum of three or more terms under other names:** `(x + y) + z` against `(z + y) + x` | one | **two** |
+| **A sum split over definitions that state no type and are read once** | one | **two** |
+| One value computed twice; a definition nothing reads | two | one |
+| An index computed inside the lambda; a read of a recurrence; a load of several values | one | refused |
+
+**To lose nothing on the two rows of sums,** the walk reads a sum as its set of terms with their multiples,
+through nodes that state no type. That is no new law: the proved walk pairs the operands of a sum in any order and
+knows that a multiple goes through it. Patterns in the recipes are mostly sums of two terms, so the count may be
+nought (inferred).
+
+**For what the walk refuses,** two lowered bodies that are equal as they stand are the same. That is one line and
+keeps lambdas that are written alike.
+
+## The plan
+
+| # | Adds | Removes | Held by | Needs |
+| --- | --- | --- | --- | --- |
+| 1 | The bits of each literal in `Material`, about 10 lines | `Key` in `body.rs`, about 10 | the two tests of the exact key in `body.rs` | nothing |
+| 2 | The walk with names matched to themselves (about 15); a comparison of two lambdas with its lowering (about 40); a comparison of two folds (about 50); two bindings. No compile calls them | nothing | crate tests, one for each row of the table above | nothing |
+| 3 | **The count** (below) | nothing | itself | 2 |
+| 4 | Only if the count finds sums: the set of terms in the walk, about 60 | nothing | the proofs' pairs stay at no wrong join; the count reaches nought | 3 |
+| 5 | The switch at `fuse.rs:140, 307, 120`, `tree.rs:278`, `_fromloop.py:357` | `Lambda::canonical`, `alpha_eq`, `Fold::canonical`, their memos and bindings, about 140 | the Tile tests of twisted rewrites, normalization and the total lift; the count's fusions | 3, 4, the owner |
+| 6 | Construction takes the stable order of the dependencies | `ordered`, `fragment_order`, `normalize_lambda_body`, about 145 | the lambda tests; the test that a golden program lowers alike under every hash seed | 5 |
+| 7 | A small order for operands in `canonical.rs`, about 25 | `numbering/` (2,130), `normalize/definitions.rs` (310), the runs in `order.rs` (about 80), `Subroutine::number`, three helpers of `subroutines.rs` | it compiles; the crate tests | 5, 6 |
+| 8 | The documents: both crates' `ARCHITECTURE.md`, `emmy/compiler/ir/ARCHITECTURE.md`, `README.md` | the text on numbering | a search for the word | 7 |
+
+Step 5 comes before step 6: `Fold::canonical` relies on construction to sort the statements, so the other order
+loses matches without saying so.
+
+**The count, in two parts.**
+
+1. *A test that stays until step 5.* `case_target_tile` in `tests/compiler/helpers.py` lifts a case of the
+   realization corpus with no card; there are 265 case files. Take every lift, observer and combine, and the cone
+   of each definition. Compare all pairs of one case with as many parameters and results. Fail on a pair the
+   canonical form joins and the walk does not. Print the other direction. Say how many cases do not lift today.
+2. *One run of the suite on a branch that is not merged,* with each place that compares lambdas asking both ways
+   and logging each disagreement. It is needed because one of the comparisons exists only inside fusion. The
+   writer's cleanup was counted the same way. `alike` is logged apart: it should only gain.
+
+Both go to the owner as pairs, and as fusions that change.
+
+**Net:** about 2,800 lines out and 150 to 210 in.
+
+**Not needed:** a fingerprint or a hash kept on a lambda or a fold; one operation a definition; a change to the
+run; loops, folds or windows on this path; parameters matched in any order; deleting `tests/compiler/numbering/`.
+
+## Risks
+
+- Step 5 can change fusions both ways. More matches in `alike` mean more twisted folds.
+- Step 6 changes the order of statements in lowered tiles, so tile identities and the emitted code. Operands and
+  roles are found by name and not by place in the code read (inferred), so roles should hold. The change belongs
+  in the one restamp at the end.
+- Step 6 can expose an order that follows a hash set, which the canonical order hides today. The hash-seed test
+  is the guard.
+- **A possible fault today, not shown:** `Fold::canonical` renames the bound axis to `_a0`, and the agent reads a
+  fold as not holding its axis's extent. If so, a sum over `k < 4` and the same sum over `m < 8` look equal at
+  `_fromloop.py:357`. The glossary says a fold keeps the range of the axis it binds, so this may be wrong. Write
+  the test in step 2.
+
+## For the owner
+
+| Question | The agent's recommendation |
+| --- | --- |
+| Every place that compares lambdas already holds the two. May the walk decide alone, with no fingerprint in front? | Yes. It keeps "no canonical form is owed" with less code. If no, the fingerprint of the lowered body is the key at the two lookups |
+| If the count finds sums the walk misses, is the walk taught the pairing of a sum's operands that the proofs already give it? | Yes, and only if the count is above nought |
+| May lambdas the walk refuses stay apart, if the count shows no fusion changes? | Yes |
+| May the statements of a lowered kernel keep the order they were written in, with the change taken by the final restamp? | Yes |
+
+## For the proofs
+
+1. Does `walk_sound` cover a lambda as a kernel whose parameters are loads of their own buffers and whose results
+   are stores, with every name matched to itself?
+2. A loaded value is taken to be finite. A lambda's parameter can be `-inf`, the start of a maximum. Do the
+   walk's steps hold there, above all like terms that cancel in a sum?
+3. Is a sum taken through definitions that state no type one sum, rounded once?
+
+## Checked by the session that started the agent
+
+Read in the copy of `ca1249a2b`: a lambda refuses a statement that is not pure (`emmy-pure/src/lambda.rs:94-97`);
+`_fromloop.py:357` keys a dict by `edge.canonical()` and the free axes; the walk has one entry point, `walk`, and
+its `meet` takes the first pairing of two names (`fingerprint/walk.rs:454-463, 691`); `Fold::canonical` renames
+the bound axis to `_a0` (`fold.rs:780-793`). Not checked: the line counts, the claim on a fold's extent, and how
+many corpus cases lift.
+
+**Where the plan departs from the owner's words.** He said a lambda is told by a fingerprint too. The plan uses no
+fingerprint: the walk decides each pair it is handed. It meets what the decision was for, that no canonical form
+is owed, and it is his to accept. I agree with it: a fingerprint is for finding a kernel among many stored ones,
+and here both lambdas are in hand.
+
+**One thing to add to the plan.** `canonical_values`, the spelling of each value at construction, stays. It is a
+required form at the level of expressions, which the theory keeps, and it is what makes four rows of the table
+come out as one. It is to be replaced by the proved pass over the table of operations when that is built, and
+that change needs the same count.
