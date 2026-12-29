@@ -29,7 +29,7 @@ def opaqueFunctions : List Function := table.filterMap fun r => match r.op with
 -- An operation has one row, or one for each literal its last operand may be.
 #guard (table.map fun r => (r.name, r.literal)).Nodup
 -- How many rows there are of each kind.
-#guard [Kind.head, .text, .opaque].map (fun k => (table.filter (·.op.kind = k)).length) = [9, 38, 53]
+#guard [Kind.head, .text, .opaque].map (fun k => (table.filter (·.op.kind = k)).length) = [10, 38, 52]
 
 /-! ### Which are one value -/
 

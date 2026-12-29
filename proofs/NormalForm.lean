@@ -40,6 +40,7 @@ import NormalForm.Core.OneForm
 import NormalForm.Core.OneOrTwo
 import NormalForm.Core.Ops
 import NormalForm.Core.OpsExamples
+import NormalForm.Core.OpsCompact
 import NormalForm.Core.OpsJson
 import NormalForm.Core.OpsLaws
 import NormalForm.Core.OpsPass
@@ -77,6 +78,7 @@ import NormalForm.Core.TestSets
 import NormalForm.Core.Text
 import NormalForm.Core.Ties
 import NormalForm.Core.Twist
+import NormalForm.Core.TwistKey
 import NormalForm.Core.TwistMatch
 import NormalForm.Core.TwistMatchExamples
 import NormalForm.Core.TwistRecipes

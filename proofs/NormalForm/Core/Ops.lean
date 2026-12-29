@@ -39,7 +39,7 @@ def names : List String := ["first", "second", "third",
   "log2", "log10", "log1p", "rint", "sign", "bitwise_count",
   "exp_fast", "log_fast", "sin_fast", "cos_fast", "tanh_fast", "sqrt_fast", "reciprocal_fast",
   "from_f8e4m3", "from_f8e5m2", "from_f4e2m1", "to_f8e4m3", "to_f8e5m2", "to_f4e2m1",
-  "less", "less_equal", "divide_fast", "divide_rn_f32", "pow", "power", "pow_fast", "left_shift", "right_shift",
+  "less", "less_equal", "divide_fast", "pow", "pow_fast", "left_shift", "right_shift",
   "equal", "bitwise_and", "bitwise_or", "bitwise_xor", "where", "fma"]
 def number (name : String) : ℕ := names.idxOf name
 
@@ -124,7 +124,7 @@ structure Row where
 /-- **The table.** Who adds a row has two things to judge, since no proof here does. The text has to be the one the operation is
 computed by, or take the same roundings: `silu(x)` is `x / (1 + exp(-x))` and not `x * sigmoid(x)`, which rounds once more. Read
 that in a compiled kernel, and not in what the operation is for: `pow(x, 3)` is no `x * x * x`, since the compiler keeps the power
-function. `fmax` is a second name of `maximum`: the compiler has one instruction for both. And `needs` is a sentence: it has to be enough, as whole numbers are for a shift. A `sigmoid` of an `f16` value is
+function. `fmax` is a second name of `maximum`: the compiler has one instruction for both. So is `divide_rn_f32` one of `divide`: it asks that no fast form is picked for it. And `needs` is a sentence: it has to be enough, as whole numbers are for a shift. A `sigmoid` of an `f16` value is
 computed at `f32` and rounded once, and its text would round at each operation. A condition stands with its reason, since
 `ops.json` has it for the compiler. -/
 def table : List Row :=
@@ -138,6 +138,7 @@ def table : List Row :=
    { name := "multiply", operands := 2, op := .mul }, { name := "prod", operands := 2, op := .mul },
    { name := "maximum", operands := 2, op := .max }, { name := "amax", operands := 2, op := .max },
    { name := "divide", operands := 2, op := .div }, { name := "true_divide", operands := 2, op := .div },
+   { name := "divide_rn_f32", operands := 2, op := .div },
    { name := "subtract", operands := 2, op := .sub }, { name := "sub", operands := 2, op := .sub },
    { name := "negative", operands := 1, op := .neg },
    { name := "square", operands := 1, op := .square, needs := typed },
@@ -145,6 +146,7 @@ def table : List Row :=
    { name := "pow", operands := 2, op := .halfPower, needs := typed, literal := "y is 0.5" },
    { name := "pow", operands := 2, op := .minusHalfPower, needs := typed, literal := "y is -0.5" },
    { name := "pow", operands := 2, op := .ordered (number "pow"), literal := other },
+   { name := "power", operands := 2, op := .ordered (number "pow") },
    { name := "fmax", operands := 2, op := .max },
    { name := "minimum", operands := 2, op := .min }, { name := "fmin", operands := 2, op := .min },
    { name := "abs", operands := 1, op := .abs }, { name := "absolute", operands := 1, op := .abs }, { name := "fabs", operands := 1, op := .abs },
@@ -175,7 +177,7 @@ def table : List Row :=
     "log2", "log10", "log1p", "rint", "sign", "bitwise_count", "exp_fast", "log_fast", "sin_fast", "cos_fast", "tanh_fast",
     "sqrt_fast", "reciprocal_fast", "from_f8e4m3", "from_f8e5m2", "from_f4e2m1", "to_f8e4m3", "to_f8e5m2", "to_f4e2m1"] 1
     (.call <| .other ·) ++
-  each ["less", "less_equal", "divide_fast", "divide_rn_f32", "power", "pow_fast"] 2 .ordered ++
+  each ["less", "less_equal", "divide_fast", "pow_fast"] 2 .ordered ++
   each ["equal", "bitwise_or", "bitwise_xor"] 2 .unordered ++ each ["where", "fma"] 3 .three
 
 /-! ### Extended expressions -/
