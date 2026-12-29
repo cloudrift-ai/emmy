@@ -1531,6 +1531,16 @@ For the restamp: of 463 fresh kernels 344 have a stored key. Of the rest 112 pai
 outputs, and in about 90 of those the lowering has changed since the golden was stored (`sigmoid`, `relu`,
 `square` as formulas; other roundings), so they are re-keyed under any key.
 
+**Two questions open on the lift's reading of shared loops**, with its worker:
+
+- The 67 of 893 stored bodies whose symbolic key differs after `loops_shared`: a match the key misses, or a
+  shared body that computes something else. Each is compared by values, stored body against shared body. **One
+  that differs is a wrong kernel, and then the reading comes out of the lift until it is mended.** Those with the
+  same values are grouped by the first place the texts differ, and counted again when the key's lost matches land.
+- Whether a greedy compile with nothing measured takes a cut that removes the added work of the kernel that does
+  86 times the fold rounds. The owner accepts recomputation because the scheduler handles it; that is not shown.
+  No gate comes of the answer: with no cut taken it is the cut's or the prior's problem.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
