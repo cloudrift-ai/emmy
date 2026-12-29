@@ -32,7 +32,7 @@ that a program answers whether a set of trips is empty: see "The decision proced
 | **A kernel as nests:** `Core/Reader`, `Core/Nested`, `Core/NestedFinds`, `Core/NestedExamples`, `Core/Clamp` | | |
 | Which nests of loops say what a kernel stores, and when are they found? | `nested_says`, `nested_finds` | The cells are nests, and the loads tell the loops of each reduction apart |
 | Why does a thing have one form? | The reader sees the meaning alone: `Reader.one_form`. More guesses change no form: `first_grows` | Nothing |
-| **The fingerprint:** `Core/Hash`, `Core/HashExamples`, `Core/HashLimits`, `Core/HashLabels`, `Core/Leaves` | | |
+| **The fingerprint:** `Core/Hash`, `Core/KeyDecides`, `Core/HashExamples`, `Core/HashLimits`, `Core/HashLabels`, `Core/Leaves` | | |
 | Are two kernels the same, with no form taken? | The same gives one fingerprint: `same_fingerprint`. With symbols for values also the other way: `fingerprint_exact` | For the other way, well-formed kernels. With numbers it holds up to a chance |
 | May it be taken with smaller numbers? | No replacement of numbers serves every kernel: `no_shrink`. With a fixed number of operands a bound exists: `enough_trips`, `enough_sizes`. In general none can be computed: `no_bound` | For `enough_sizes`, the numbers of both are lines from some size on |
 | Do the names of the buffers move it? | No: `names_free`, `fingerprint_renamed` | Seeds by the labels |
@@ -1236,6 +1236,14 @@ through both kernels decides (`Core/Walk`), and a collision costs one comparison
   and so an answer about two operands may be kept and used again. But a matching of the parameters one for one misses
   `a * exp(b)` over `(X, X)` against `a * exp(a)` over `(X)`. Only a parameter with no operand, as in the pattern of a
   recipe, is a name to match.
+- **Where each parameter has an operand, a key can decide without the walk** (`key_decides`, `Core/KeyDecides`), as no
+  name is left to match. The key has the free coordinates by name, in one order for both sides, and the fingerprint of
+  the value with its operands put in, each buffer and size under its own name. Two values have one key exactly where
+  they have the same coordinates and are one by the laws, if the kept places are a test set for them (`Tells`) and the
+  hash tells their terms there. With every trip run and symbols for hashes nothing is asked (`every_point`), and with
+  numbers it is so up to a chance. Such values stand for each other inside any larger one (`put_in`). What the
+  fingerprint refuses is not told, and stays alone. A stored buffer, a recipe and an observer are not in the term, so
+  the reader has to add or refuse them.
 - **A coordinate that a function does not bind** is a loop around both bodies, in one order that both share. To number
   the coordinates of each side on its own is wrong: `A[i, k]` and `A[j, k]` are then one text. To compare such
   coordinates by name is right too, where a bound one meets only the one that is bound with it *(argued)*.
@@ -2310,7 +2318,7 @@ the grammar of the compiler.
 | [`one_or_two.loop`](one_or_two.loop) | 52 pairs: those of "The method, for a program", "With types" and "Ruled out" | `# same`: one key. `# apart`: two keys. `# apart or one key`: two kernels that no run of the list of sizes tells apart, so either answer is right until there is a walk |
 | [`rewritings.json`](rewritings.json) | What each rewriting costs as floats | See "The columns of the table of rewritings" |
 | [`walk.json`](walk.json) | 60 pairs of kernels for a walk, with all right matchings of the buffers | Walk each pair both ways round. `the_same` (7): yes. `one_by_a_law` (16): either, since a walk may not know the law. `two_kernels` (37): never yes. A yes has to give one of the matchings in the file |
-| [`walk_terms.json`](walk_terms.json) | 34 pairs of functions with their operands, some under a sum or a maximum over a loop | Compare each pair both ways round, with the free coordinates `i` and `j` and every buffer matched to themselves. `one_value` (11): yes. `one_by_a_law` (5): either. `two_values` (18): never yes |
+| [`walk_terms.json`](walk_terms.json) | 42 pairs of functions with their operands, some under a sum or a maximum over a loop | Compare each pair both ways round, with the free coordinates `i` and `j` and every buffer matched to themselves. `one_value` (11): yes. `one_key` (7): one key, and either from a walk. `one_by_a_law` (2): either. `two_values` (22): never yes |
 
 **What the files do not say.**
 
