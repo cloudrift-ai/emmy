@@ -53,7 +53,9 @@ test = ["pytest<9.2", "pytest-asyncio", "pytest-xdist<3.9", "ruff"]
 # speaks the linear-attention cache protocol of 5.14 too. Known gap: vllm 0.23 (the `serving` extra) cannot build
 # gemma-4's ModelConfig on 5.15+ (AmbiguousGlobalPerLayerAttributeError on per-layer head_dim), so a local gemma-4
 # `emmy serve` through that extra fails; deployed images are unaffected.
-compile = ["torch", "transformers>=5.19,<5.20", "cppyy==3.5.0", "safetensors", "llvmlite>=0.49,<0.50"]
+compile = ["torch", "transformers>=5.19,<5.20", "safetensors"]
+# CPU LLVM backend (Context.for_cpu) and Loop C++ JIT runner; cpycppyy builds from sdist on Linux and needs python3.12-dev.
+cpu = ["cppyy==3.5.0", "llvmlite>=0.49,<0.50"]
 image = ["diffusers>=0.39,<0.40"]
 # vLLM out-of-tree embedding plugin (emmy/serving); vllm pins its own torch.
 # >=0.23: 0.22.1's FlashInfer dispatch cannot run gemma-4's 512-dim global attention
@@ -61,7 +63,7 @@ image = ["diffusers>=0.39,<0.40"]
 # fastapi<0.137 workaround cap is gone: vllm 0.23 pins `fastapi[standard]<0.137`
 # upstream, and prometheus-fastapi-instrumentator 8.0.1 fixed the underlying
 # `_IncludedRouter` crash anyway.
-serving = ["vllm>=0.23,<0.24"]
+serving = ["vllm>=0.23,<0.24", "transformers>=5.19,<5.20", "safetensors"]
 # lm-eval harness for the output-correctness gate (scripts/run_lmeval_gate.py);
 # [api] carries the local-completions client deps (aiohttp, tenacity, tiktoken).
 eval = ["lm-eval[api]>=0.4.9"]
