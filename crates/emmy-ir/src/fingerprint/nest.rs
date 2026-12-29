@@ -156,6 +156,36 @@ fn divisors(body: &Body, name: Name, ctx: &SimplifyCtx) -> BTreeSet<i64> {
     out
 }
 
+/// Whether `body` stores at a place it computes: which trip stores a cell last is then part of the kernel.
+fn stores_where_loaded(body: &Body) -> bool {
+    let axes = body.axis_names();
+    let computed = |name: &Name| body.defined().contains(name) && !axes.contains(name);
+    body.iter_stmts().iter().any(|stmt| match &**stmt {
+        Statement::Write(write) => {
+            (write.index.iter()).any(|place| place.free_vars().iter().any(&computed))
+        }
+        _ => false,
+    })
+}
+
+/// `l` over a range of numbers that starts past nought, with its trips counted from nought.
+fn from_nought(l: &Loop) -> Option<Loop> {
+    let (first, last) = l.range.as_ref()?;
+    let (first, last) = (first.int_literal()?, last.int_literal()?);
+    let clear = l.step.is_none() && !l.body.axis_names().contains(&l.axis.name);
+    if !clear || last <= first {
+        return None;
+    }
+    let trip = Expression::var(&l.axis.name);
+    let at = Expression::binary(Operation::Add, trip, Expression::int(first));
+    Some(Loop {
+        axis: Axis::new(&l.axis.name, Dim::static_(last - first), None),
+        body: placed(&l.body, &HashMap::from([(l.axis.name, at)])),
+        range: None,
+        ..l.clone()
+    })
+}
+
 /// `body` with each loop its trips are divided in as the loops of its digits.
 fn nested(body: &Body, ctx: &SimplifyCtx) -> Body {
     body.map_each(&mut |stmt| {
@@ -169,6 +199,8 @@ fn nested(body: &Body, ctx: &SimplifyCtx) -> Body {
                 ),
             };
         };
+        let started = from_nought(l);
+        let l = started.as_ref().unwrap_or(l);
         let ctx = ranged([&l.axis], ctx);
         let inner = nested(&l.body, &ctx);
         // A fold its own loop reads runs through every trip in order, so its loop stays one.
@@ -186,12 +218,22 @@ fn nested(body: &Body, ctx: &SimplifyCtx) -> Body {
                 .all(|accum| *accum.axes == [l.axis.name] && accum.base.is_none())
             && !reads_a_fold_of(&inner, l.axis.name)
             && !inner.axis_names().contains(&l.axis.name);
-        let digits = (l.axis.extent.as_static().filter(|_| whole)).and_then(|extent| {
-            let by = divisors(&inner, l.axis.name, &ctx);
-            cut(l.axis.name, extent, &by, false)
+        let name = l.axis.name;
+        let turned = (l.axis.extent.as_static()).map(|extent| {
+            let last = Expression::int(extent - 1);
+            Expression::binary(Operation::Subtract, last, Expression::var(&name))
         });
-        let Some(digits) = digits else {
-            return match inner.ptr_eq(&l.body) {
+        let digits = (l.axis.extent.as_static().filter(|_| whole)).and_then(|extent| {
+            let of = |body: &Body| cut(name, extent, &divisors(body, name, &ctx), false);
+            of(&inner).map(|digits| (digits, false)).or_else(|| {
+                // Read as digits from its other end alone, the loop runs from there, where its order is nothing.
+                let at = HashMap::from([(name, turned.clone()?)]);
+                let digits = of(&placed(&inner, &at)).filter(|_| !stores_where_loaded(&inner))?;
+                Some((digits, true))
+            })
+        });
+        let Some((digits, turn)) = digits else {
+            return match inner.ptr_eq(&l.body) && started.is_none() {
                 true => stmt.clone(),
                 false => Arc::new(Statement::Loop(Loop {
                     body: inner,
@@ -199,7 +241,12 @@ fn nested(body: &Body, ctx: &SimplifyCtx) -> Body {
                 })),
             };
         };
-        let at = HashMap::from([(l.axis.name, digits.sum().expression())]);
+        let sum = digits.sum().expression();
+        let sum = match turned.filter(|_| turn) {
+            Some(turned) => turned.substitute(&HashMap::from([(name, sum)])),
+            None => sum,
+        };
+        let at = HashMap::from([(name, sum)]);
         // Each digit's loop folds into a name of its own, which the loop around it folds again.
         let named = |accum: &Accum, place: usize| match place + 1 == digits.len() {
             true => accum.name,

@@ -1981,6 +1981,11 @@ mod tests {
         let other = "for a in 0..600:\n  x = load X[a % 30, a / 30]\n  O[a % 30, a / 30] = x\n";
         assert_eq!(free(nest), free(loop_));
         assert_ne!(free(nest), free(other));
+        // Turned, or counted from another number, it is that nest still.
+        let turned = "for a in 0..600:\n  x = load X[(599 - a) % 30, (599 - a) / 30]\n  O[(599 - a) / 30, (599 - a) % 30] = x\n";
+        let moved = "for a in 2..602:\n  x = load X[(a - 2) % 30, (a - 2) / 30]\n  O[(a - 2) / 30, (a - 2) % 30] = x\n";
+        assert_eq!(free(nest), free(turned));
+        assert_eq!(free(nest), free(moved));
         let sum = "for a in 0..600:\n  x = load X[a / 30]\n  y = load Y[a]\n  v = x * y\n  s <- add(s, v) over a\nO[0] = s\n";
         let sums = "for i in 0..20:\n  for j in 0..30:\n    x = load X[i]\n    y = load Y[30 * i + j]\n    v = x * y\n    t <- add(t, v) over j\n  s <- add(s, t) over i\nO[0] = s\n";
         assert_eq!(free(sum), free(sums));
