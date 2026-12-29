@@ -1,0 +1,1049 @@
+//! One form for what a loop makes of its terms, however the loop is written.
+//!
+//! The term of a fold is a value that reads the trip of the loop, so it can be read at another trip: [`put`] puts a value
+//! in the place of the trip and applies the laws again. Three rules follow, each a law about values. No body is written by
+//! one.
+//!
+//! - *Shifted and turned.* The trip is counted so that some place of the term reads it bare and forward ([`counted`]).
+//!   That settles where a loop starts and which way it runs.
+//! - *Cut.* A sum from `a` to `b` is `S(b) - S(a)`, with `S(n)` the sum of the first `n` trips ([`running`]). So the
+//!   parts of a loop add up by the laws of a sum. The parts of a maximum are joined where they meet ([`most`]), and a
+//!   carried fold goes on where the state before it stopped ([`carried`]).
+//!
+//! Two loops changed over with each other are not brought together: a match lost, and never two kernels joined.
+//!
+//! While a loop is being read its trip has the number [`OPEN`] and how many loops are open around it, so no two trips
+//! are one symbol. A fold gives the loop its last number, one more than the largest of the loops in its term that read
+//! the trip: that follows the value, and no loop around it.
+
+use super::model::{Value, Word};
+use super::ratio::Q;
+use super::symbol::{self, Factors, Fold, Free, Node, OPEN, Table, at, bit, folded, reads, table};
+use crate::Name;
+use crate::hash::{WordMap, WordSet};
+
+/// The operations whose operands are read again where a value is put in them.
+const BELOW: &str = "below nought";
+const NOUGHT: &str = "is nought";
+const DIGIT: &str = "low digit";
+
+fn trip(level: u64) -> Value {
+    symbol::free(Free::Trip(level))
+}
+
+fn one() -> Value {
+    Value::whole(1)
+}
+
+fn applied(name: &str, of: &[Value]) -> Value {
+    symbol::applied(Name::new(name), of)
+}
+
+fn literal(of: &Value) -> Q {
+    table(|t| t.of(of).literal.clone())
+}
+
+fn hash(value: &Value) -> [u64; 2] {
+    [value.word[0], value.word[1]]
+}
+
+fn moves(value: &Value, level: u64) -> bool {
+    reads(value) & bit(level) != 0
+}
+
+/// The terms of `value`, each with how often it is taken, and its literal.
+fn terms(value: &Value) -> (Q, Vec<(Q, Value)>) {
+    table(|t| {
+        let held = t.of(value).clone();
+        let terms = held.terms.into_iter();
+        let terms = terms.map(|(term, by)| (by, t.one_term(term)));
+        (held.literal, terms.collect())
+    })
+}
+
+/// A sum that is still taking terms.
+#[derive(Default)]
+struct Adding(Vec<(u32, Q)>, Option<Q>);
+
+impl Adding {
+    /// Takes in `value`, `by` times.
+    fn take(&mut self, value: &Value, by: &Q) {
+        table(|t| {
+            let held = t.of(value);
+            let lone = &held.literal * by;
+            self.1 = Some(self.1.as_ref().map_or(lone.clone(), |held| held + &lone));
+            self.0
+                .extend(held.terms.iter().map(|(term, of)| (*term, of * by)));
+        });
+    }
+
+    fn whole(self) -> Value {
+        table(|t| t.collected(self.1.unwrap_or(Q::ZERO), self.0))
+    }
+}
+
+/// The number of the loop and the operands of the fold `value` is, where it is one of the kind `of`.
+fn fold_of(value: &Value, of: impl Fn(Fold) -> bool) -> Option<(Fold, u64, Vec<Value>)> {
+    table(|t| match &t.node_of(t.single(value)?).0 {
+        Node::Fold(fold, level, operands) if of(*fold) => {
+            let operands = operands.iter().map(|of| t.value(*of)).collect();
+            Some((*fold, *level, operands))
+        }
+        _ => None,
+    })
+}
+
+/// `work`, done once for `key` in a run.
+fn once(key: [u64; 5], work: impl FnOnce() -> Value) -> Value {
+    if let Some(held) = table(|t| t.done.get(&key).copied()) {
+        return held;
+    }
+    let found = work();
+    table(|t| t.done.insert(key, found));
+    found
+}
+
+/// The sums that the factors of `term` are made of, those of a low digit in the second list.
+fn under(t: &Table, term: u32, out: &mut [Vec<u32>; 2]) {
+    for (node, _) in &t.term_of(term).0 {
+        match &t.node_of(*node).0 {
+            Node::Free(_) => {}
+            Node::Op(name, of) if name.as_str() == DIGIT => out[1].extend(of),
+            Node::Load(_, of) | Node::Op(_, of) | Node::Most(of, _) | Node::Fold(_, _, of) => {
+                out[0].extend(of);
+            }
+            Node::Sum(sum) => out[0].push(*sum),
+            Node::Whole(factors) => {
+                for (term, _) in factors {
+                    under(t, *term, out);
+                }
+            }
+        }
+    }
+}
+
+/// The sums in `value`, itself with them, that read the trip or the state of the loop `level`, but for those `known` holds
+/// and what they are made of. A sum stands behind those it is made of.
+fn moving(t: &Table, value: &Value, level: u64, known: impl Fn(u32) -> bool) -> Vec<u32> {
+    let mut seen = WordSet::default();
+    let mut open = [vec![at(value)], Vec::new()];
+    while let Some(sum) = open[0].pop().or_else(|| open[1].pop()) {
+        if t.sum_of(sum).1.reads & bit(level) == 0 || known(sum) || !seen.insert(sum) {
+            continue;
+        }
+        for (term, _) in &t.sum_of(sum).0.terms {
+            under(t, *term, &mut open);
+        }
+    }
+    let mut found: Vec<u32> = seen.into_iter().collect();
+    found.sort_unstable();
+    found
+}
+
+/// A value put in the place of the trip of one loop.
+struct Put {
+    level: u64,
+    by: Value,
+    /// The number the states of the loop take.
+    own: u64,
+    done: Done,
+}
+
+/// What a value put in the place of a trip made of the sums and the atoms of a run so far.
+#[derive(Default)]
+pub(super) struct Done {
+    sums: WordMap<u32, Value>,
+    nodes: WordMap<u32, Value>,
+}
+
+/// `value` with `by` for the trip of the loop `level`, whose states become those of the loop `own`.
+fn put(value: &Value, level: u64, by: &Value, own: u64) -> Value {
+    if !moves(value, level) || (own == level && by.word == trip(level).word) {
+        return *value;
+    }
+    let (key, held) = table(|t| {
+        let key = (level, at(by), own);
+        (key, t.put.remove(&key))
+    });
+    let mut put = Put {
+        level,
+        by: *by,
+        own,
+        done: held.unwrap_or_default(),
+    };
+    // From the parts up, so that a long value is no deep one.
+    for sum in table(|t| moving(t, value, level, |sum| put.done.sums.contains_key(&sum))) {
+        put.sum(sum);
+    }
+    let found = put.sum(at(value));
+    table(|t| t.put.insert(key, put.done));
+    found
+}
+
+impl Put {
+    fn sum(&mut self, sum: u32) -> Value {
+        if let Some(held) = self.done.sums.get(&sum) {
+            return *held;
+        }
+        let (held, known) = table(|t| t.sum_of(sum).clone());
+        if known.reads & bit(self.level) == 0 {
+            return table(|t| t.value(sum));
+        }
+        let mut out = Adding(Vec::new(), Some(held.literal));
+        for (term, by) in &held.terms {
+            out.take(&self.term(*term), by);
+        }
+        let out = out.whole();
+        self.done.sums.insert(sum, out);
+        out
+    }
+
+    fn all(&mut self, of: &[u32]) -> Vec<Value> {
+        of.iter().map(|of| self.sum(*of)).collect()
+    }
+
+    fn term(&mut self, term: u32) -> Value {
+        let (factors, known) = table(|t| t.term_of(term).clone());
+        if known.reads & bit(self.level) == 0 {
+            return table(|t| t.one_term(term));
+        }
+        let mut out = one();
+        // A test that the new trip turned round: `(1 - test) * x` is `x - test * x`, as a choice is held.
+        let mut turned: Vec<Value> = Vec::new();
+        for (node, times) in factors {
+            let value = self.node(node);
+            let single = |of: &Value| table(|t| t.single(of).is_some());
+            if table(|t| is_test(&t.node_of(node).0)) && !single(&value) {
+                let opposite = one().minus(&value);
+                if single(&opposite) {
+                    turned.push(opposite);
+                    continue;
+                }
+            }
+            for _ in 0..times {
+                out = symbol::times(&out, &value);
+            }
+        }
+        for test in turned {
+            out = out.minus(&symbol::times(&test, &out));
+        }
+        out
+    }
+
+    fn node(&mut self, node: u32) -> Value {
+        if let Some(held) = self.done.nodes.get(&node) {
+            return *held;
+        }
+        let (held, known) = table(|t| t.node_of(node).clone());
+        if known.reads & bit(self.level) == 0 {
+            return table(|t| t.of_atom(node));
+        }
+        let out = match held {
+            Node::Free(Free::Trip(_)) => self.by,
+            Node::Free(Free::State(_, at)) => symbol::free(Free::State(self.own, at)),
+            Node::Free(_) => table(|t| t.of_atom(node)),
+            Node::Load(label, place) => symbol::load(label, &self.all(&place)),
+            Node::Sum(sum) => self.sum(sum),
+            Node::Whole(factors) => (factors.iter()).fold(one(), |out, (term, times)| {
+                let value = self.term(*term);
+                (0..*times).fold(out, |out, _| out.by_place(&value))
+            }),
+            Node::Most(of, literal) => {
+                let of: Vec<u32> = of.into_iter().chain(literal).collect();
+                most(self.all(&of))
+            }
+            Node::Op(name, of) => {
+                let of = self.all(&of);
+                match name.as_str() {
+                    DIGIT => low_digit(&of[0], &of[1]),
+                    BELOW => below(&of[0]),
+                    NOUGHT => is_nought(&of[0]),
+                    _ => symbol::applied(name, &of),
+                }
+            }
+            Node::Fold(fold, level, of) => {
+                if moves(&self.by, level) {
+                    // What is put would be read as the trip of this loop.
+                    symbol::passed();
+                }
+                let of = self.all(&of);
+                match fold {
+                    Fold::Sum => summed(&of[0], level, &Value::whole(0), &of[1], true),
+                    Fold::Terms => summed(&of[0], level, &of[1], &of[2], false),
+                    Fold::Product => multiplied(&of[0], level, &of[1], &of[2]),
+                    Fold::Most(sure) => most(most_over(&of[0], level, &of[1], &of[2], sure)),
+                    Fold::Carried(at, sure) => {
+                        let (starts, steps) = in_turn(&of[2..]);
+                        carried(&starts, &steps, level, (&of[1], &of[0]), sure)[at as usize]
+                    }
+                }
+            }
+        };
+        self.done.nodes.insert(node, out);
+        out
+    }
+}
+
+/// What stands at the even places of `of`, and what at the odd ones.
+fn in_turn(of: &[Value]) -> (Vec<Value>, Vec<Value>) {
+    of.chunks(2).map(|pair| (pair[0], pair[1])).unzip()
+}
+
+fn is_test(node: &Node) -> bool {
+    matches!(node, Node::Op(name, _) if matches!(name.as_str(), BELOW | NOUGHT))
+}
+
+/// Whether a term is a whole number for sure: made of trips, sizes, coordinates and digits.
+fn whole_term(t: &Table, term: u32) -> bool {
+    (t.term_of(term).0.iter()).all(|(node, _)| match &t.node_of(*node).0 {
+        Node::Free(free) => matches!(free, Free::Trip(_) | Free::Cell(_) | Free::Size(_)),
+        Node::Op(name, _) => name.as_str() == DIGIT,
+        Node::Whole(factors) => factors.iter().all(|(term, _)| whole_term(t, *term)),
+        _ => false,
+    })
+}
+
+/// The low digit of the whole number `value` to the base `by`: what `by` goes into says nothing of it.
+pub(super) fn low_digit(value: &Value, by: &Value) -> Value {
+    let base = literal(by);
+    let kept = table(|t| {
+        let held = t.of(value).clone();
+        let gone = |q: &Q| (q / &base).is_whole();
+        let terms = (held.terms.into_iter()).filter(|(term, q)| !(gone(q) && whole_term(t, *term)));
+        let terms = terms.collect();
+        let literal = &held.literal - &(&(&held.literal / &base).floor() * &base);
+        let sum = t.sum(literal, terms);
+        t.value(sum)
+    });
+    match kept.is_literal() {
+        true => kept,
+        false => applied(DIGIT, &[kept, *by]),
+    }
+}
+
+/// Whether the whole number `value` is below nought: one or nought. `x < 0` is one less `-x - 1 < 0`, and `4 * a - 5 < 0`
+/// is `a - 2 < 0`: what goes into every number but the literal is divided out, and the literal rounded down.
+pub(super) fn below(value: &Value) -> Value {
+    if value.is_literal() {
+        return Value::whole(literal(value).is_negative().into());
+    }
+    let value = table(|t| {
+        let held = t.of(value).clone();
+        let whole = |(term, by): &(u32, Q)| by.is_whole() && whole_term(t, *term);
+        if !held.literal.is_whole() || !held.terms.iter().all(whole) {
+            return *value;
+        }
+        let common = (held.terms.iter()).fold(Q::ZERO, |held, (_, by)| held.common(by));
+        let terms = held.terms.iter().map(|(term, by)| (*term, by / &common));
+        let sum = t.sum((&held.literal / &common).floor(), terms.collect());
+        t.value(sum)
+    });
+    let other = value.negated().minus(&one());
+    match symbol::ahead(&other, &value) {
+        true => one().minus(&applied(BELOW, &[other])),
+        false => applied(BELOW, &[value]),
+    }
+}
+
+/// Whether `value` is nought: one or nought. So is every multiple of it then.
+pub(super) fn is_nought(value: &Value) -> Value {
+    if value.is_literal() {
+        return Value::whole(value.is_zero().into());
+    }
+    applied(NOUGHT, &[table(|t| t.unscaled(value))])
+}
+
+/// A way to count the trips of a loop: the trip is `bare - from`, or that turned.
+#[derive(Clone, Copy)]
+struct Way {
+    back: bool,
+    from: Value,
+}
+
+impl Way {
+    /// The trip where the new one is `bare`.
+    fn trip(&self, bare: &Value) -> Value {
+        let trip = bare.minus(&self.from);
+        if self.back { trip.negated() } else { trip }
+    }
+
+    /// The first of the new trips where the old ones are `count` from `first` on.
+    fn first(&self, first: &Value, count: &Value) -> Value {
+        match self.back {
+            true => self.from.minus(first).minus(count).plus(&one()),
+            false => self.from.plus(first),
+        }
+    }
+}
+
+/// How the parts of a value read the trip of one loop.
+#[derive(Clone, Default)]
+pub(super) struct Reading {
+    /// One more than the largest number of the loops within that read it.
+    height: u64,
+    /// The ways that some place reads it bare: one for each sum with the trip in it, from its other terms. Those of a place
+    /// inside a digit stand apart. Of those that differ by a number the least is held: a window of cells is counted from its
+    /// first.
+    ways: [Vec<Way>; 2],
+}
+
+impl Reading {
+    fn add(t: &mut Table, ways: &mut Vec<Way>, way: Way) {
+        let rest = |t: &mut Table, way: &Way| {
+            let held = t.of(&way.from).terms.clone();
+            t.sum(Q::ZERO, held)
+        };
+        let own = rest(t, &way);
+        for held in ways.iter_mut() {
+            if held.back == way.back && rest(t, held) == own {
+                if t.of(&way.from).literal < t.of(&held.from).literal {
+                    *held = way;
+                }
+                return;
+            }
+        }
+        ways.push(way);
+    }
+
+    fn join(&mut self, t: &mut Table, other: &Reading, digit: bool) {
+        self.height = self.height.max(other.height);
+        for (at, ways) in other.ways.iter().enumerate() {
+            let at = if digit { 1 } else { at };
+            for way in ways {
+                Reading::add(t, &mut self.ways[at], *way);
+            }
+        }
+    }
+}
+
+/// One more than the largest number of the loops bound in `term` that read the trip of `level`.
+fn bound(t: &Table, term: u32, level: u64) -> u64 {
+    let factors = t.term_of(term).0.iter().map(|(node, _)| t.node_of(*node));
+    let factors = factors.filter(|(_, known)| known.reads & bit(level) != 0);
+    let bound = factors.map(|(node, _)| match node {
+        Node::Fold(_, own, _) => own + 1,
+        Node::Whole(of) => {
+            let of = of.iter().map(|(term, _)| bound(t, *term, level));
+            of.max().unwrap_or(0)
+        }
+        _ => 0,
+    });
+    bound.max().unwrap_or(0)
+}
+
+/// How the values `of` read the trip of the loop `level`. What is read off a sum is held for the run.
+fn reading(of: &[Value], level: u64) -> Reading {
+    table(|t| {
+        for value in of {
+            for sum in moving(t, value, level, |sum| {
+                t.readings.contains_key(&(sum, level))
+            }) {
+                let mut held = Reading::default();
+                held.ways[0].extend(way_of(t, sum, level));
+                let mut parts = [Vec::new(), Vec::new()];
+                for (term, _) in t.sum_of(sum).0.terms.clone() {
+                    held.height = held.height.max(bound(t, term, level));
+                    under(t, term, &mut parts);
+                }
+                for (digit, parts) in parts.iter_mut().enumerate() {
+                    parts.sort_unstable();
+                    parts.dedup();
+                    for part in parts {
+                        if let Some(part) = t.readings.get(&(*part, level)).cloned() {
+                            held.join(t, &part, digit == 1);
+                        }
+                    }
+                }
+                t.readings.insert((sum, level), held);
+            }
+        }
+        let mut found = Reading::default();
+        for value in of {
+            if let Some(held) = t.readings.get(&(at(value), level)).cloned() {
+                found.join(t, &held, false);
+            }
+        }
+        found
+    })
+}
+
+/// The ways to count the trips of the loop `level` that `of` reads.
+fn ways(of: &[Value], level: u64) -> Vec<Way> {
+    let [plain, digits] = reading(of, level).ways;
+    // Inside a digit a start is known only up to the divisor, so it says where to count from only where no other place
+    // does.
+    let mut found = if plain.is_empty() { digits } else { plain };
+    // One that reads no trip around the loop is ahead of all that do.
+    let still = |way: &Way| reads(&way.from) == 0;
+    if found.iter().any(still) {
+        found.retain(still);
+    }
+    found
+}
+
+/// The way that the sum `sum` reads the trip of `level`, where one term alone holds it. That term may be the trip times
+/// other numbers, and the start is then what the other terms are times those. A term that reads a loop within `level` is no
+/// part of it: such a loop has a number below that of `level`, and is bound where that is still open.
+fn way_of(t: &mut Table, sum: u32, level: u64) -> Option<Way> {
+    let inner = bit(level) | (bit(level.min(OPEN)) - 1);
+    let held = t.sum_of(sum).0.clone();
+    let mut bare: Option<(Q, Factors)> = None;
+    let mut others = Vec::with_capacity(held.terms.len());
+    for (term, by) in &held.terms {
+        let factors = t.whole_factors(*term);
+        let own = |(term, times): &(u32, u64)| {
+            let trip = matches!(t.term_of(*term).0[..], [(node, 1)]
+                if t.node_of(node).0 == Node::Free(Free::Trip(level)));
+            *times == 1 && trip
+        };
+        match factors.iter().position(own) {
+            Some(_) if bare.is_some() => return None,
+            Some(place) => {
+                let mut rest = factors;
+                rest.remove(place);
+                bare = Some((by.clone(), rest));
+            }
+            None => others.push((*term, by, factors)),
+        }
+    }
+    let (by, rest) = bare?;
+    let size = by.abs();
+    let mut lone = match rest.is_empty() {
+        true => (&held.literal / &size).floor(),
+        false => Q::ZERO,
+    };
+    let mut parts: Vec<(u32, Q)> = Vec::new();
+    for (term, by, factors) in others {
+        let count = (by / &size).floor();
+        let Some(left) = without(&factors, &rest) else {
+            continue;
+        };
+        if count.is_zero() || t.term_of(term).1.reads & inner != 0 {
+            continue;
+        }
+        match left.is_empty() {
+            true => lone += &count,
+            false if left.iter().all(|(term, _)| whole_term(t, *term)) => {
+                parts.push((t.whole_product(left), count));
+            }
+            false => {}
+        }
+    }
+    Some(Way {
+        back: by.is_negative(),
+        from: t.collected(lone, parts),
+    })
+}
+
+/// `of` with the factors `gone` taken out, where it holds them.
+fn without(of: &Factors, gone: &Factors) -> Option<Factors> {
+    let mut left = of.clone();
+    for (term, times) in gone {
+        let held = left.iter_mut().find(|(held, _)| held == term)?;
+        held.1 = held.1.checked_sub(*times)?;
+    }
+    left.retain(|(_, times)| *times > 0);
+    Some(left)
+}
+
+/// The last number of the loop `level` around `of`: one more than those of the loops within that read it. What `taken`
+/// says is read besides is left out.
+pub(super) fn last_number(of: &[Value], level: u64) -> u64 {
+    let within = reading(of, level).height;
+    let taken = of.iter().fold(0, |held, of| held | reads(of)) & !bit(level);
+    let own = (within..OPEN).find(|own| taken & bit(*own) == 0);
+    own.unwrap_or_else(|| {
+        symbol::passed();
+        0
+    })
+}
+
+/// `of` with the loop `level` under the number `own`.
+pub(super) fn renumbered(of: &Value, level: u64, own: u64) -> Value {
+    put(of, level, &trip(own), own)
+}
+
+/// `of` counted in the one way that follows neither where the loop starts nor, where it may be `turned`, which way it
+/// runs; the number its loop takes; and the way.
+fn counted(of: &[Value], level: u64, turned: bool) -> (Vec<Value>, u64, Way) {
+    let own = last_number(of, level);
+    let bare = trip(own);
+    let mut ways = ways(of, level);
+    if !turned {
+        // It has one direction: a place that reads the trip backward says where it starts alone.
+        for way in &mut ways {
+            if way.back {
+                (way.back, way.from) = (false, way.from.negated());
+            }
+        }
+    }
+    if ways.is_empty() {
+        let from = Value::whole(0);
+        ways.push(Way { back: false, from });
+    }
+    let mut best: Option<(Vec<[u64; 2]>, Vec<Value>, Way)> = None;
+    for way in ways {
+        let by = way.trip(&bare);
+        let found: Vec<Value> = of.iter().map(|of| put(of, level, &by, own)).collect();
+        let hashes: Vec<[u64; 2]> = found.iter().map(hash).collect();
+        let held = best
+            .as_ref()
+            .map(|(least, held, _)| (hashes.cmp(least), held));
+        let taken = match held {
+            None | Some((std::cmp::Ordering::Less, _)) => true,
+            Some((std::cmp::Ordering::Greater, _)) => false,
+            Some((_, held)) if held.iter().zip(&found).any(|(a, b)| a.word != b.word) => {
+                symbol::doubted();
+                false
+            }
+            // A term that is one both ways keeps the count it has.
+            Some(_) => !way.back && way.from.is_zero(),
+        };
+        if taken {
+            best = Some((hashes, found, way));
+        }
+    }
+    let (_, found, way) = best.expect("a way to count");
+    (found, own, way)
+}
+
+/// The sum of `term` over `count` trips of the loop `level` from `first` on. `sure` says that there are no fewer than
+/// none. It goes to each part of the term by itself, and a part that the trip does not move is taken `count` times.
+pub(super) fn summed(term: &Value, level: u64, first: &Value, count: &Value, sure: bool) -> Value {
+    let [term_at, first_at, count_at] = [term, first, count].map(|of| u64::from(at(of)));
+    once([term_at, level, first_at, count_at, sure.into()], || {
+        let (lone, parts) = terms(term);
+        let mut out = Adding::default();
+        out.take(&still(&one(), count, sure), &lone);
+        for (by, part) in parts {
+            let part = match moves(&part, level) {
+                false => still(&part, count, sure),
+                true => moved(&part, level, first, count, sure),
+            };
+            out.take(&part, &by);
+        }
+        out.whole()
+    })
+}
+
+/// The sum of a part that no trip moves.
+fn still(part: &Value, count: &Value, sure: bool) -> Value {
+    match sure {
+        true => symbol::times(count, part),
+        false => folded(Fold::Terms, 0, &[*part, Value::whole(0), *count]),
+    }
+}
+
+/// The sum of a part that the trip moves.
+fn moved(part: &Value, level: u64, first: &Value, count: &Value, sure: bool) -> Value {
+    let (found, own, way) = counted(&[*part], level, true);
+    let first = way.first(first, count);
+    let (lone, parts) = terms(&found[0]);
+    let mut out = Adding::default();
+    out.take(&still(&one(), count, sure), &lone);
+    for (by, part) in parts {
+        // The new trip may make several parts of one, as of a product with a test that it turned.
+        let part = match moves(&part, own) {
+            false => still(&part, count, sure),
+            true if sure => {
+                let upto = |upto: &Value| running(&part, own, upto);
+                upto(&first.plus(count)).minus(&upto(&first))
+            }
+            true => folded(Fold::Terms, own, &[part, first, *count]),
+        };
+        out.take(&part, &by);
+    }
+    out.whole()
+}
+
+/// The sum of a counted part over the trips from nought to `upto`, less the trips from `upto` to nought where that is
+/// below.
+fn running(part: &Value, level: u64, upto: &Value) -> Value {
+    if upto.is_zero() {
+        return *upto;
+    }
+    folded(Fold::Sum, level, &[*part, *upto])
+}
+
+/// The product of `term` over `count` trips of the loop `level` from `first` on.
+pub(super) fn multiplied(term: &Value, level: u64, first: &Value, count: &Value) -> Value {
+    if !moves(term, level) {
+        return folded(Fold::Product, 0, &[*term, Value::whole(0), *count]);
+    }
+    let (found, own, way) = counted(&[*term], level, true);
+    folded(
+        Fold::Product,
+        own,
+        &[found[0], way.first(first, count), *count],
+    )
+}
+
+/// A loop around a fold: its number, its first trip and how many there are.
+type Around = (u64, Value, Value);
+
+/// The loops of the maximum `value` that stand straight in each other, from the outermost in, and the term of the innermost:
+/// no trip of one moves the ends of another. Nothing where it is no maximum over trips there are never fewer of than none.
+fn straight(value: &Value) -> Option<(Vec<Around>, Value)> {
+    let (mut loops, mut term, mut around): (Vec<Around>, _, _) = (Vec::new(), *value, 0);
+    while let Some((_, own, of)) = fold_of(&term, |fold| fold == Fold::Most(true)) {
+        if (reads(&of[1]) | reads(&of[2]) | bit(own)) & around != 0 {
+            break;
+        }
+        around |= bit(own);
+        loops.push((own, of[1], of[2]));
+        term = of[0];
+    }
+    (!loops.is_empty()).then_some((loops, term))
+}
+
+/// The maximum of `term` over `count` trips of the loop `level` from `first` on, as the operands of it. It goes to each
+/// operand of the term by itself. `sure` says that there are no fewer trips than none.
+pub(super) fn most_over(
+    term: &Value,
+    level: u64,
+    first: &Value,
+    count: &Value,
+    sure: bool,
+) -> Vec<Value> {
+    let over = |term: &Value| -> Vec<Value> {
+        if !moves(term, level) {
+            return vec![folded(
+                Fold::Most(sure),
+                0,
+                &[*term, Value::whole(0), *count],
+            )];
+        }
+        let (found, own, way) = counted(&[*term], level, true);
+        let (term, first) = (&found[0], way.first(first, count));
+        if symbol::operands(term).len() > 1 {
+            // The new trip made a maximum of it.
+            return most_over(term, own, &first, count, sure);
+        }
+        vec![folded(Fold::Most(sure), own, &[*term, first, *count])]
+    };
+    symbol::operands(term).iter().flat_map(over).collect()
+}
+
+/// The maximum of `of`: what is one stands once, the largest literal alone, and folds over ranges that meet are one.
+pub(super) fn most(of: Vec<Value>) -> Value {
+    let (mut set, mut lone): (Vec<Value>, Option<Value>) = (Vec::new(), None);
+    let mut take = |set: &mut Vec<Value>, value: Value| match value.is_literal() {
+        true => {
+            let larger = lone.is_none_or(|held| symbol::more(&value, &held));
+            lone = if larger { Some(value) } else { lone };
+        }
+        false if set.iter().any(|held| held.word == value.word) => {}
+        false => set.push(value),
+    };
+    for value in of.iter().flat_map(symbol::operands) {
+        take(&mut set, value);
+    }
+    while let Some((gone, whole)) = met(&set) {
+        set.retain(|value| !gone.contains(&value.word));
+        for value in whole {
+            take(&mut set, value);
+        }
+    }
+    match (&set[..], lone) {
+        ([], Some(lone)) => lone,
+        ([one], None) => *one,
+        _ => symbol::most(&set, lone),
+    }
+}
+
+/// Two maxima of `set` that are one, over ranges that meet or overlap along one loop: the two, and what the whole is.
+fn met(set: &[Value]) -> Option<([Word; 2], Vec<Value>)> {
+    let boxes: Vec<(Value, Vec<Around>, Value)> = (set.iter())
+        .filter_map(|value| straight(value).map(|(loops, term)| (*value, loops, term)))
+        .collect();
+    for (one, loops, term) in &boxes {
+        for (other, others, other_term) in &boxes {
+            if one.word == other.word || term.word != other_term.word || loops.len() != others.len()
+            {
+                continue;
+            }
+            let same = |a: &Around, b: &Around| a.1.word == b.1.word && a.2.word == b.2.word;
+            let differ: Vec<usize> = (0..loops.len())
+                .filter(|at| !same(&loops[*at], &others[*at]))
+                .collect();
+            let [along] = differ[..] else { continue };
+            let ((_, first, count), (_, second, more)) = (&loops[along], &others[along]);
+            // The second starts in the first or right behind it. A cell that both hold is the maximum of one value.
+            let ends = [first.plus(count), second.plus(more)];
+            let behind = second.minus(first).as_whole().is_some_and(|by| by >= 0);
+            let count = match (
+                ends[0].minus(second).as_whole(),
+                ends[1].minus(&ends[0]).as_whole(),
+            ) {
+                (Some(0), _) => count.plus(more),
+                (Some(left), Some(past)) if behind && left > 0 => match past <= 0 {
+                    true => *count,
+                    false => ends[1].minus(first),
+                },
+                _ => continue,
+            };
+            let mut loops = loops.clone();
+            loops[along].2 = count;
+            let whole = loops
+                .iter()
+                .rev()
+                .fold(vec![*term], |held, (level, first, count)| {
+                    let of = held.iter();
+                    of.flat_map(|term| most_over(term, *level, first, count, true))
+                        .collect()
+                });
+            return Some(([one.word, other.word], whole));
+        }
+    }
+    None
+}
+
+/// What the folds of a loop hold behind `count` trips from `first` on, from what each starts from and what a trip makes of
+/// it. Where each starts from what the same steps left behind the trips ahead, the two are one. `sure` says that there are
+/// no fewer trips than none.
+pub(super) fn carried(
+    starts: &[Value],
+    steps: &[Value],
+    level: u64,
+    (first, count): (&Value, &Value),
+    sure: bool,
+) -> Vec<Value> {
+    let (steps, own, way) = counted(steps, level, false);
+    let (mut first, mut count, mut starts) = (way.first(first, count), *count, starts.to_vec());
+    let made = |starts: &[Value], first: &Value, count: &Value, at: usize| {
+        let turns = starts
+            .iter()
+            .zip(&steps)
+            .flat_map(|(start, step)| [*start, *step]);
+        let of: Vec<Value> = [*count, *first].into_iter().chain(turns).collect();
+        folded(Fold::Carried(at as u64, sure), own, &of)
+    };
+    while let Some((_, _, of)) = fold_of(&starts[0], |fold| fold == Fold::Carried(0, true)) {
+        let (ahead, from) = (of[0], of[1]);
+        let old = in_turn(&of[2..]).0;
+        let whole = sure
+            && (starts.iter().enumerate())
+                .all(|(at, start)| start.word == made(&old, &from, &ahead, at).word);
+        if old.len() != starts.len() || !whole || from.plus(&ahead).word != first.word {
+            break;
+        }
+        (first, count, starts) = (from, ahead.plus(&count), old);
+    }
+    let folds = 0..starts.len();
+    folds.map(|at| made(&starts, &first, &count, at)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::fingerprint::{Buffers, Cells, Kernel, labelled};
+    use crate::text::parse_body;
+
+    /// The key of `text`, as its text, with a loop of at most `whole` trips run whole.
+    fn text(of: &str, whole: i64) -> String {
+        let body = parse_body(of).unwrap_or_else(|why| panic!("{why}:\n{of}"));
+        let none = Buffers::new();
+        let kernel = Kernel {
+            whole,
+            ..Kernel::of(&body, &none, 1_000_000, Cells::Free)
+        };
+        labelled(kernel)
+            .unwrap_or_else(|why| panic!("{why}:\n{of}"))
+            .text
+    }
+
+    fn key(of: &str) -> String {
+        text(of, 8)
+    }
+
+    fn part(op: &str, s: &str, (from, to): (&str, &str), at: &str) -> String {
+        format!(
+            "for k in {from}..{to}:\n  a = load A[{at}]\n  b = load B[{at}]\n  p = a * b\n  {s} <- {op}({s}, p) over k\n"
+        )
+    }
+
+    /// One fold in the ways that a loop can be written: shifted, turned, cut and both. A cut that leaves a trip out is
+    /// another kernel, and so is one that takes a trip twice, but for a maximum.
+    #[test]
+    fn a_fold_is_one_however_its_loop_is_written() {
+        for op in ["add", "maximum", "minimum"] {
+            let one =
+                |range: (&str, &str), at: &str| key(&(part(op, "s", range, at) + "O[0] = s\n"));
+            let sized = one(("0", "N"), "k");
+            assert_eq!(sized, one(("3", "N + 3"), "k - 3"));
+            assert_eq!(sized, one(("0", "N"), "N - 1 - k"));
+            assert_eq!(sized, one(("M", "N + M"), "k - M"));
+            assert_ne!(sized, one(("0", "N"), "k + 1"));
+            assert_ne!(sized, one(("0", "N + 1"), "k"));
+            let whole = one(("0", "40"), "k");
+            let cut = |one: (&str, &str), other: (&str, &str), at: &str| {
+                let parts = part(op, "s", one, "k") + &part(op, "t", other, at);
+                key(&(parts + &format!("z = {op}(s, t)\nO[0] = z\n")))
+            };
+            assert_eq!(whole, cut(("0", "13"), ("13", "40"), "k"));
+            assert_eq!(whole, cut(("0", "13"), ("0", "27"), "k + 13"));
+            assert_eq!(whole, cut(("0", "13"), ("0", "27"), "39 - k"));
+            assert_ne!(whole, cut(("0", "13"), ("14", "40"), "k"));
+            assert_ne!(whole, cut(("0", "13"), ("13", "40"), "39 - k"));
+            assert_eq!(op != "add", whole == cut(("0", "14"), ("13", "40"), "k"));
+            // At a size, where each part has trips at every size.
+            let sizes = one(("0", "N + M"), "k");
+            assert_eq!(sizes, cut(("0", "N"), ("N", "N + M"), "k"));
+            assert_ne!(sizes, cut(("0", "N"), ("M", "N + M"), "k"));
+        }
+    }
+
+    /// Where a loop may have no trip at some size, two of them are no one loop: `0..N` and `N..9` take more than `0..9`
+    /// where `N` is ten.
+    #[test]
+    fn a_loop_that_may_have_no_trip_is_not_joined() {
+        for op in ["add", "maximum"] {
+            let parts = part(op, "s", ("0", "N"), "k") + &part(op, "t", ("N", "9"), "k");
+            let cut = key(&(parts + &format!("z = {op}(s, t)\nO[0] = z\n")));
+            assert_ne!(cut, key(&(part(op, "s", ("0", "9"), "k") + "O[0] = s\n")));
+        }
+        let state = |range: &str, seed: &str| {
+            format!(
+                "for k in {range}{seed}:\n  x = load X[k]\n  p = s * x\n  q = p + x\n  s <- add(s, q) over k\n"
+            )
+        };
+        let cut = state("0..N", "") + &state("N..9", " seed=false") + "O[0] = s\n";
+        assert_ne!(key(&cut), key(&(state("0..9", "") + "O[0] = s\n")));
+    }
+
+    /// A place that reads the trip inside a quotient knows its start only up to the divisor, so another place says where
+    /// the loop starts. The nest of the digits, and the loop turned, are one kernel with the loop.
+    #[test]
+    fn a_start_is_not_read_inside_a_digit() {
+        for op in ["add", "maximum"] {
+            let one = |at: &str| {
+                let place = format!("({at}) // 16, ({at}) % 16");
+                key(&(part(op, "s", ("0", "16 * N"), &place) + "O[0] = s\n"))
+            };
+            assert_eq!(one("k"), one("16 * N - 1 - k"));
+            assert_ne!(one("k"), one("k + 1"));
+        }
+        let beside = |at: &str| {
+            key(&format!(
+                "for k in 0..40:\n  a = load A[({at}) % 7]\n  b = load B[{at}]\n  p = a * b\n  s <- add(s, p) over k\nO[0] = s\n"
+            ))
+        };
+        assert_eq!(beside("k"), beside("39 - k"));
+    }
+
+    /// Two loops changed over are one kernel that the key tells apart: no rule brings them together. Where the two places are
+    /// changed over too it is another kernel.
+    #[test]
+    fn two_loops_changed_over_are_a_match_lost() {
+        let nest = |outer: &str, inner: &str| {
+            key(&format!(
+                "for {outer}:\n  for {inner}:\n    x = load X[i, j]\n    s <- add(s, x) over {}\n  t <- add(t, s) over {}\nO[0] = t\n",
+                &inner[..1],
+                &outer[..1]
+            ))
+        };
+        assert_ne!(
+            nest("i in 0..30", "j in 0..20"),
+            nest("j in 0..20", "i in 0..30")
+        );
+        assert_ne!(
+            nest("i in 0..30", "j in 0..20"),
+            nest("i in 0..20", "j in 0..30")
+        );
+    }
+
+    /// No two loops of one nest share a number: a sum over a nest of three says which trip stands at which place.
+    #[test]
+    fn the_loops_of_a_nest_share_no_number() {
+        let of = |place: &str| {
+            key(&format!(
+                "for a in 0..12:\n  y = load Y[a]\n  for b in 0..12:\n    for c in 0..12:\n      x = load X[{place}]\n      v = x * x\n      s <- add(s, v) over c\n    t <- add(t, s) over b\n  u = t * y\n  r <- add(r, u) over a\nO[0] = r\n"
+            ))
+        };
+        let keys = [
+            "a, b, c", "b, a, c", "b, c, a", "a, a, c", "a, b, b", "b, b, c",
+        ]
+        .map(of);
+        for (at, key) in keys.iter().enumerate() {
+            assert!(!keys[..at].contains(key), "{at}");
+        }
+    }
+
+    /// A fold that its own loop reads goes on where the state before it stopped, in order only.
+    #[test]
+    fn a_state_goes_on_where_it_stopped() {
+        let state = |(from, to): (&str, &str), at: &str, seed: &str| {
+            format!(
+                "for k in {from}..{to}{seed}:\n  x = load X[{at}]\n  y = load Y[{at}]\n  p = s * x\n  q = p + y\n  s <- add(s, q) over k\n"
+            )
+        };
+        let whole = key(&(state(("0", "100"), "k", "") + "O[0] = s\n"));
+        let cut = |from: &str, at: &str| {
+            let on = state((from, "100"), at, " seed=false");
+            key(&(state(("0", "40"), "k", "") + &on + "O[0] = s\n"))
+        };
+        assert_eq!(whole, cut("40", "k"));
+        assert_ne!(whole, cut("41", "k"));
+        assert_ne!(whole, cut("40", "139 - k"));
+        assert_eq!(
+            whole,
+            key(&(state(("7", "107"), "k - 7", "") + "O[0] = s\n"))
+        );
+        assert_ne!(
+            whole,
+            key(&(state(("0", "100"), "99 - k", "") + "O[0] = s\n"))
+        );
+    }
+
+    /// What a loop does with its folds, where it is easily lost: which loop a sum is over, an update that names another loop,
+    /// a fold that takes in itself, a second operation, and a start in every trip.
+    #[test]
+    fn a_loop_says_all_it_does_with_its_folds() {
+        let map = |of: &str| {
+            format!(
+                "for k in 0..40:\n  for d in 0..20 seed=false:\n    v = load V[k, d]\n    w = {of}(v)\n    s <- add(s, w) over k\nO[0] = s\n"
+            )
+        };
+        let start = "s = load X[0]\n";
+        let itself =
+            format!("{start}for a in 0..12 seed=false:\n  s <- add(s, s) over a\nO[0] = s\n");
+        let twice = |one: &str, two: &str| {
+            format!(
+                "for a in 0..12:\n  x = load X[a]\n  y = load Y[a]\n  s <- {one}(s, x) over a\n  s <- {two}(s, y) over a\nO[0] = s\n"
+            )
+        };
+        let inner = |seed: &str| {
+            format!(
+                "w = load W[0]\nfor a in 0..12:\n  for b in 0..10{seed}:\n    x = load X[b]\n    s <- add(s, x) over b\n  s <- add(s, w) over a\nO[0] = s\n"
+            )
+        };
+        let sum = |inner: &str, outer: &str| {
+            format!(
+                "for b in 0..12:\n  for c in 0..12:\n    h = load H[b, c]\n    s <- add(s, h) over c\n  k = load K[b]\n  for a in 0..12:\n    f = load F[a]\n    g = load K[a]\n    v = f + {inner}\n    t <- add(t, v) over a\n  w = t + {outer}\n  z <- add(z, w) over b\nO[0] = z\n"
+            )
+        };
+        for (one, two) in [
+            (map("exp"), map("sin")),
+            (itself, format!("{start}O[0] = s\n")),
+            (twice("add", "maximum"), twice("add", "add")),
+            (twice("add", "maximum"), twice("maximum", "add")),
+            (inner(""), inner(" seed=false")),
+            (sum("s", "k"), sum("g", "s")),
+        ] {
+            for whole in [1, 8] {
+                assert_ne!(text(&one, whole), text(&two, whole), "{one}and\n{two}");
+            }
+        }
+    }
+
+    /// A term that the trip does not move comes out of a sum, though another beside it moves.
+    #[test]
+    fn a_still_term_comes_out_of_a_sum() {
+        let fold = |term: &str, last: &str| {
+            key(&format!(
+                "c = load C[0]\nfor i in 0..12:\n  x = load X[i]\n  v = {term}\n  t <- add(t, v) over i\nz = {last}\nO[0] = z\n"
+            ))
+        };
+        assert_eq!(fold("x + c", "t * 1.0"), fold("x * 1.0", "12.0 * c + t"));
+        assert_ne!(fold("x * c", "t * 1.0"), fold("x * 1.0", "t * c"));
+    }
+}

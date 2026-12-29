@@ -560,8 +560,8 @@ impl Plain<'_> {
             match &**stmt {
                 Statement::Loop(l) => {
                     if l.seed {
-                        for stmt in l.body.iter_stmts() {
-                            if let Statement::Accum(accum) = &*stmt
+                        for stmt in l.body.iter_stmts().iter().rev() {
+                            if let Statement::Accum(accum) = &**stmt
                                 && l.body.escaping_states().contains(&accum.name)
                             {
                                 let start = accum.op.seed().unwrap_or(0.0).max(-1e15) as i64;
