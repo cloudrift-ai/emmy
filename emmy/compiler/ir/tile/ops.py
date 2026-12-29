@@ -587,10 +587,15 @@ def _coordinate(digits: tuple[Axis, ...]) -> Axis:
 
 
 def loaded_buffers(term):
-    """Every ``Load`` the STORED tree reads — each lift body's loads, through the operand edges."""
-    yield from term.lift.body.loads
-    for edge in term.operands:
-        yield from loaded_buffers(edge)
+    """Every ``Load`` the STORED tree reads — each lift body's loads, through the operand edges, a term several edges
+    share once."""
+    seen, pending = set(), [term]
+    while pending:
+        each = pending.pop()
+        if id(each) not in seen:
+            seen.add(id(each))
+            yield from each.lift.body.loads
+            pending.extend(reversed(each.operands))
 
 
 def swept_projection(op: Fold, output_specs: tuple, root: Fold, axes: tuple) -> tuple[list[Statement], tuple] | None:
