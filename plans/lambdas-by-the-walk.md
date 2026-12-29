@@ -166,6 +166,30 @@ From the proofs' side, coming: the exact class of terms in which the key decides
 theorem on test sets with names fixed, with its refusal in one sentence; and pairs in `walk_terms.json` where the
 key says one value and `same` says "not told", so a crate test holds the key to them.
 
+## Where the key decides, it is the key over every trip (2026-12-29)
+
+A constraint from the proofs session, from a finding of that night (shown, its note `fingerprint-time/free-trips.md`;
+not run here). It replaces every line below that lets a long term be read by its kept cells.
+
+**The kept-cells key gives one key to two different kernels once they are too long for the run over every cell.**
+Two pairs: `s <- add(s, x)` against `s <- multiply(s, x)` over many trips, which shows from about 5,000 trips;
+and `X[a / 1000, b / 1000]` against `X[b / 1000, b / 1000]`. For a whole kernel that costs a walk. For a term,
+where the key decides with nothing behind it, it is a wrong fusion.
+
+**So:**
+
+- Where the key decides, it is the key over every trip, which is exact (`every_point` in `Core/KeyDecides`).
+- A term too long for that is "not told" and falls to `same`. The kept-cells key never decides for a term.
+- Step 1 as built reads a long term by its kept cells. That part has to go before step 3, the switch. The
+  building session is asked by the proofs session to say what its key of a term runs.
+- "The key of a term" is one function whose inside may change. What may replace the run of every trip is a key
+  with every trip free: one random number for each trip and one run of the body. Measured by the proofs side on
+  the stored kernels it gives 1,632 of 1,642 a key with no wrong join found, at a cost linear in the body. Its
+  Lean statement, `free_key`, is in #1869, being built. Whether it is taken is the owner's.
+
+The count of step 2 therefore says, for the terms `emmy-pure` compares: how many run every trip, and how many
+are too long and fall to `same`. The earlier third class, "sampled", is gone.
+
 ## Built so far
 
 **Step 1, the key of a term and `same`** (on `prototype/subroutine-three-steps`, by the building session; its
