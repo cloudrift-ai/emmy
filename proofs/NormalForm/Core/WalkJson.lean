@@ -94,6 +94,27 @@ def storedTwice (one : Bool) : Kernel := over [4] (stored := [5]) (twoStores one
 def andCopy (b : Buffer) : Kernel := over [4] (outputs := [O, P]) <|
   twoStores true (fun i => do emit (.write O [i] ((← load A [i]) * exp (← load B [i])))) fun i => copy b P i i
 
+/-! ### Folds that are read while they run -/
+
+/-- `O[i] = f(i, the fold of the trips up to i)`, over 4 trips. `ahead` leaves out trip `i` itself: the fold is read ahead of its update.
+The model folds again at each trip, since a kernel of the proofs reads a fold behind its loops alone. -/
+def running (op : Reduction) (ahead : Bool) (item : Index → M (Expr Name)) (f : Index → Expr Name → M (Expr Name)) : M Unit :=
+  let start : Expr Name := match op with | .add => 0 | .maximum => .lit maximumStart
+  loop 4 fun i => do
+    let s ← reduce op 4 (fun k => do let y ← item k; if ahead then give (.choose · (.add k 1) i y start) else return y) (some (.add i 1))
+    emit (.write O [i] (← f i s))
+/-- The text of such a kernel: the lines of the trip, with the update behind them or ahead of them. -/
+def runningText (update : String) (ahead : Bool) (item lines : List String) : List String :=
+  "for i in 0..4:" :: (item ++ if ahead then lines ++ [update] else update :: lines).map ("  " ++ ·)
+/-- `O[0] = the fold of B[i, k] over both loops`, behind another update of the same fold: over a loop of its own, or at each trip `i`. The
+inner loops hand the fold on, and the text says so. -/
+def handedOn (first : List Stmt) : Kernel × List String :=
+  let K : Kernel := ⟨[(A, [4, 4]), (B, [4, 4])], [(O, [1])], [.loop 0 4 none (first ++
+    [.loop 2 4 none [.load 4 B [.axis 0, .axis 2], .accum 5 .add (.leaf 4) [0, 2]]]), .write O [0] (.leaf 5)]⟩
+  (K, (ofKernel K names).map fun l => if l.startsWith "  for" then (l.dropEnd 1).toString ++ " seed=false:" else l)
+/-- A pair with the texts given beside the kernels that Lean answers for. -/
+def beside (why : String) (K L : Kernel × List String) : Pair := { pair why K.1 L.1 with kernels := (K.2, L.2) }
+
 /-! ### Values with a choice -/
 
 def _root_.NormalForm.Core.Hash.Gated.renamed (g : Buffer → Buffer) : Gated → Gated
@@ -206,10 +227,41 @@ def two : List Pair := [
     ["f32 x = load O[0]", "f32 y = load Y[0]", "if x < 1.0:", "  O[0] = y", "if x < 1.0:", "  P[0] = y"],
     ["f32 x = load O[0]", "f32 y = load Y[0]", "if x < 1.0:", "  O[0] = y", "f32 z = load O[0]", "if z < 1.0:", "  P[0] = y"])]
 
+/-- Two kernels as well. A walk that knows a fold only behind its loops takes the running value for something else, as a named size. -/
+def folds : List Pair :=
+  let trip (op : Reduction) (ahead : Bool) (square := false) (b := B) (own := false) : Kernel × List String :=
+    let update := s!"s <- {match op with | .add => "add" | .maximum => "maximum"}(s, {if square then "z" else "y"}) over i"
+    (over [4] (running op ahead (fun k => do let y ← load b [k]; return if square then y * y else y) fun i s => do
+        if own then return (← load A [i]) + s else return exp s),
+      runningText update ahead ([s!"f32 y = load {names.getD b "?"}[i]"] ++ (if square then ["f32 z = y * y"] else []) ++
+        if own then ["f32 x = load A[i]"] else []) [s!"f32 t = {if own then "x + s" else "exp(s)"}", "O[i] = t"])
+  let rows (op : Reduction) : Kernel × List String :=
+    (over [4, 4] (stored := [4]) (running op false (fun i => reduce op 4 fun k => load B [i, k]) fun _ s => return exp s),
+      ["for i in 0..4:", "  for k in 0..4 seed=false:", "    f32 y = load B[i, k]",
+        s!"    s <- {match op with | .add => "add" | .maximum => "maximum"}(s, y) over i, k", "  f32 t = exp(s)", "  O[i] = t"])
+  let older (K : Kernel × List String) : Kernel × List String := (⟨K.1.inputs, K.1.outputs ++ [(P, [1])], K.1.body ++
+      [.loop 90 4 none [.load 91 A [.axis 90], .accum 92 .add (.leaf 91) [90]], .write P [0] (.leaf 92)]⟩,
+    ["for k in 0..4:", "  f32 x = load A[k]", "  s <- add(s, x) over k", "P[0] = s"] ++ K.2)
+  [beside "A running sum, of other summands" (trip .add true) (trip .add true (square := true)),
+    beside "A running sum, or a running maximum" (trip .add false) (trip .maximum false),
+    beside "A running sum ahead of its update, or behind it" (trip .add true) (trip .add false),
+    beside "The running sum of one buffer, or of another" (trip .add true (b := A) (own := true)) (trip .add true (own := true)),
+    beside "A running sum with the name of an older sum" (older (trip .add true)) (older (trip .add true (square := true))),
+    choice "A test on a running sum, or on a running maximum: the third trip" [less (a + b) 1 c 2]
+      [less (.plain (.max (.leaf ⟨3, [0]⟩) (.leaf ⟨4, [0]⟩))) 1 c 2] (
+      runningText "s <- add(s, y) over i" true ["f32 y = load B[i]"] ["f32 t = s < 1.0 ? y : 2.0", "O[i] = t"],
+      runningText "s <- maximum(s, y) over i" true ["f32 y = load B[i]"] ["f32 t = s < 1.0 ? y : 2.0", "O[i] = t"]),
+    beside "A running sum over two loops, or a maximum" (rows .add) (rows .maximum),
+    beside "One sum with an update in each of two loops, or the last alone" (handedOn [.loop 1 4 none
+      [.load 3 A [.axis 0, .axis 1], .accum 5 .add (.leaf 3) [0, 1]]]) (handedOn []),
+    beside "One sum with an update ahead of the inner loop, or without it"
+      (handedOn [.load 3 A [.axis 0, .lit 0], .accum 5 .add (.leaf 3) [0]])
+      (handedOn [])]
+
 /-! ### The file -/
 
 -- **What Lean says of each pair is what its group says,** every kernel is read, and every one has a text.
-#guard (same ++ law).all (·.matchings ≠ []) ∧ two.all (·.matchings = []) ∧ (same ++ law ++ two).all fun p =>
+#guard (same ++ law).all (·.matchings ≠ []) ∧ (two ++ folds).all (·.matchings = []) ∧ (same ++ law ++ two ++ folds).all fun p =>
   p.legal ∧ (p.kernels.1 ++ p.kernels.2).all fun l => !(l.replace " ? " "").contains '?'
 
 /-- How the file has to be used. -/
@@ -222,6 +274,6 @@ def file : String :=
   let kernels (p : Pair) := [("why", str p.why), ("kernels", array [text p.kernels.1, text p.kernels.2])]
   let one (p : Pair) := object (kernels p ++ [("matchings", array (p.matchings.map matched))])
   "{\n" ++ ",\n".intercalate [s!"  \"replay\": {str replay}", lines "the_same" (same.map one), lines "one_by_a_law" (law.map one),
-    lines "two_kernels" (two.map fun p => object (kernels p))] ++ "\n}\n"
+    lines "two_kernels" ((two ++ folds).map fun p => object (kernels p))] ++ "\n}\n"
 
 end NormalForm.Core.WalkPairs

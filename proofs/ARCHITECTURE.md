@@ -2312,7 +2312,7 @@ the grammar of the compiler.
 | [`sizes.json`](sizes.json) | The 16 runs, with numbers for six sizes each | Read or copy the list. Its numbers are part of every fingerprint with a named size |
 | [`one_or_two.loop`](one_or_two.loop) | 52 pairs: those of "The method, for a program", "With types" and "Ruled out" | `# same`: one key. `# apart`: two keys. `# apart or one key`: two kernels that no run of the list of sizes tells apart, so either answer is right until there is a walk |
 | [`rewritings.json`](rewritings.json) | What each rewriting costs as floats | See "The columns of the table of rewritings" |
-| [`walk.json`](walk.json) | 51 pairs of kernels for a walk, with all right matchings of the buffers | Walk each pair both ways round. `the_same` (7): yes. `one_by_a_law` (16): either, since a walk may not know the law. `two_kernels` (28): never yes. A yes has to give one of the matchings in the file |
+| [`walk.json`](walk.json) | 60 pairs of kernels for a walk, with all right matchings of the buffers | Walk each pair both ways round. `the_same` (7): yes. `one_by_a_law` (16): either, since a walk may not know the law. `two_kernels` (37): never yes. A yes has to give one of the matchings in the file |
 | [`walk_terms.json`](walk_terms.json) | 34 pairs of functions with their operands, some under a sum or a maximum over a loop | Compare each pair both ways round, with the free coordinates `i` and `j` and every buffer matched to themselves. `one_value` (11): yes. `one_by_a_law` (5): either. `two_values` (18): never yes |
 
 **What the files do not say.**
@@ -2323,7 +2323,8 @@ the grammar of the compiler.
   `two_keys` apart, and five more. Those 13 have a sampled loop inside a sampled loop, with every load by one step.
 - *`walk.json`.* The answers do not come from the walk of the proofs (`Core/WalkJson`). Each way to match the buffers is
   tried. It is right where the two tables are then one, or for a pair with a choice where all of 12 runs give one value.
-  One text is written by hand, beside the model that Lean answers: a test that is read again behind the store it guards.
+  Eight pairs have a text that is written by hand, beside the model that Lean answers: a test that is read again behind
+  the store it guards, and seven folds that are read while they run. The model of such a fold folds again at each trip.
   The kernels here cannot say types, declared sizes, named sizes, the mark of a window, or a name that is used twice.
 - *`walk_terms.json`.* Lean puts the operands in, writes every trip out and compares the spellings at all 16 trips of
   `i` and `j` (`Core/WalkTermsJson`). No walk is asked. The terms have one type, and no range, no recipe and no observer.
@@ -2421,7 +2422,8 @@ from the two, and is not one theorem.
 
 **In the walk.** That kernels which are the same by the laws have graphs that are alike, once their loops are in one
 form that reads no name. A kernel with no nested form has no graph here. Its loops can be compared as they are
-written, and then a spelling with other loops is missed.
+written, and then a spelling with other loops is missed. A loop that folds a name which a loop inside it folds too has
+no stated meaning, so a walk has to refuse it, and `walk.json` has no such pair.
 
 **In a choice that is compared or written.** A reader from a kernel with tests to a graph. The laws done in a settled
 arm: `written` takes them as a step from outside. That the check for operands kept apart, as the examples do it, is
