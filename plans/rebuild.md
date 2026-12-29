@@ -1595,6 +1595,14 @@ runs finished, 60 newly green and 39 newly red.
   count ran beside the suite, which was this session's mistake. They are run again alone. **The count and the suite
   are not run side by side again.**
 
+**Two fixes from the cut's worker, merged as `de9d42a35`.**
+
+- The lift's scope check knew a size only where a buffer or a loop of the kernel had it, and stopped a piece that
+  holds nothing but a count down from `n_pages1 - 1`. It takes the sizes the program declares now, and no other
+  free name. Not looked into: such a piece stored alone in a golden file does not say that the size exists.
+- For a kernel in another order the stored kernel's fastest whole time is read beside a priced cut, as the price
+  of keeping the kernel whole and never as a schedule. It changes no pick of the golden.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
