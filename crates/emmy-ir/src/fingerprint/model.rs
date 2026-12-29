@@ -46,8 +46,31 @@ fn power(mut base: u64, mut exponent: u64) -> u64 {
     out
 }
 
+/// `a` to the power `P - 2`, its inverse. That power is 59 ones, a nought and a one in binary, and the powers to a
+/// row of ones are put together from shorter rows, which takes 69 products where squaring bit by bit takes 119.
 fn inverse(a: u64) -> u64 {
-    power(a, P - 2)
+    // `of` squared `times` times, then times `by`: a row of ones made longer by the ones of `by`.
+    let longer =
+        |of: u64, by: u64, times: usize| mul((0..times).fold(of, |held, _| mul(held, held)), by);
+    let two = longer(a, a, 1);
+    let three = longer(two, a, 1);
+    let six = longer(three, three, 3);
+    let twelve = longer(six, six, 6);
+    let all = longer(twelve, twelve, 12);
+    let all = longer(all, all, 24);
+    let all = longer(all, six, 6);
+    let all = longer(all, three, 3);
+    let all = longer(all, two, 2);
+    longer(all, a, 2)
+}
+
+/// The inverses of three numbers by one inverse, of their product. A nought has none and is given a one.
+fn inverses(of: [u64; 3]) -> [u64; 3] {
+    let [x, y, z] = of.map(|one| if one == 0 { 1 } else { one });
+    let xy = mul(x, y);
+    let all = inverse(mul(xy, z));
+    let of_xy = mul(all, z);
+    [mul(of_xy, y), mul(of_xy, x), mul(all, xy)]
 }
 
 /// One step of a hash of words that is the same in every process.
@@ -167,13 +190,12 @@ fn lead(word: &Word) -> u64 {
 }
 
 /// `word` through the scramble of a product: a function of the ratios of its last two numbers is added to its first
-/// two, `times` its lead, and nothing for a literal. `back` undoes it.
-fn scrambled(word: &Word, back: bool) -> Word {
+/// two, `times` its lead, and nothing for a literal. `back` undoes it. `over` is the inverse of the lead.
+fn scrambled(word: &Word, back: bool, over: u64) -> Word {
     let lead = lead(word);
     if lead == 0 {
         return *word;
     }
-    let over = inverse(lead);
     let hash = mix(200, &[mul(word[2], over), mul(word[3], over)]);
     let moved = |at: usize| {
         let by = mul(lead, number(hash, at as u64));
@@ -237,10 +259,17 @@ impl Model {
         if y.is_literal() {
             return x.scaled(y);
         }
-        let (x, y) = (scrambled(&x.word, false), scrambled(&y.word, false));
+        // The scramble leaves the last two numbers of a word, so the lead of the product is known ahead of it, and
+        // one inverse gives the three a product needs.
+        let last = |at: usize| mul(x.word[at], y.word[at]);
+        let over = inverses([lead(&x.word), lead(&y.word), sub(last(3), last(2))]);
+        let (x, y) = (
+            scrambled(&x.word, false, over[0]),
+            scrambled(&y.word, false, over[1]),
+        );
         let product: Word = std::array::from_fn(|at| mul(x[at], y[at]));
         Value {
-            word: scrambled(&product, true),
+            word: scrambled(&product, true, over[2]),
             number: 0.0,
         }
     }
@@ -364,6 +393,16 @@ mod tests {
         let load = |at| model.load(7, &[at]);
         let (x, y, z) = (load(0), load(1), load(2));
         (model, x, y, z)
+    }
+
+    /// An inverse by the shorter chain is the power it stands for, and three by one inverse are the three.
+    #[test]
+    fn an_inverse_is_the_power_it_stands_for() {
+        for a in [1, 2, 3, P - 1, 123_456_789_012_345, embedded(0.1)] {
+            assert_eq!(inverse(a), power(a, P - 2));
+            assert_eq!(mul(a, inverse(a)), 1);
+            assert_eq!(inverses([a, 0, 7]), [inverse(a), 1, inverse(7)]);
+        }
     }
 
     /// The laws of a sum, a product and a quotient, and what they must not have.

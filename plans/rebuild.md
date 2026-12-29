@@ -41,6 +41,101 @@ kernels only by an operation at f64, and Loop IR computes a float operation at f
 Two groups share a key and both are right joins: one f16 matmul over differently named sizes (24, 962, 1615), and
 one f16 linear written two ways (748, 1614). The three rotary kernels that were joined wrongly are refused.
 
+## The time of a key, cut (2026-12-28, night)
+
+**Decided, by the proofs session on the owner's leave** ("Decide all three", his words to it): take the three
+measured cuts of the timing session (`fingerprint-time/report.md` in the proofs session's notes, prototype on
+`claude/fp-time-8535b2`), in order. Not taken: a buffer named by its place, a run over many cells at once, any cut
+to the table of sixteen sizes. After the cuts the lookup asks the kernel's own row, then the shape, then the key
+where the kernel has one, then the walk; a pair the walk calls the same with two keys is refused and logged.
+
+**The first cut is built: the same key with less work.** A product of the model takes one inverse where it took
+three, by a chain of 69 products and not 119. Where every buffer moved when it was marked, the first round of
+labels uses those runs again. A round of labels where no two labels are one is not taken, and one named size takes
+no run to label it. A run over every cell that is sure to pass its limit, by a count of the loops that walk their
+whole extent, is not started. Left out of the prototype's first row, as not worth its code: what a run reads off
+the kernel held from run to run by its place in memory, and tables that hash by words (a fifth of the time there).
+
+| The 1,640 stored kernels both ways answer in 300 s, as a key is taken | Before | After |
+| --- | ---: | ---: |
+| Keys | 955 | 955, each equal |
+| Refused | 685 | 685 |
+| Total | 5,315 s | 1,610 s |
+| Median | 1,539 ms | 1.9 ms |
+| 95th percentile | 10.3 s | 4.1 s |
+| Worst | 110 s | 52 s |
+
+Asked over every cell alone and over the kept cells alone, the keys are equal too (174 and 936), and every refusal
+has the reason it had. As a key is taken, 91 of the 685 refusals now name another reason: the run over every cell
+that named the first one is not started, and the kept cells name theirs. No kernel gained a key by that here; the
+rule does change by this much, that a kernel sure to pass the limit is asked over its kept cells whatever the long
+run would have refused it by. Two kernels that did not answer in 300 s are refused at once. The times are of 24
+at once on the VM, the Python start left out; what is left is the runs over every cell that end under the limit.
+
+**The second cut is built: no long run over every cell.** A run over every cell is for a kernel of at most
+10,000 statements (`SHORT`); a longer one is run over its kept cells, under the caller's limit, and is not asked
+over every cell again.
+
+| The 1,642 stored kernels, as a key is taken | First cut | Second cut |
+| --- | ---: | ---: |
+| Keys | 955 | 940 |
+| of them the key they had | | 811 |
+| of them now the key of their kept cells | | 129 |
+| Lost a key | | 15 |
+| Total | 1,610 s | 975 s |
+| Median | 1.9 ms | 1.4 ms |
+| 95th percentile | 3.9 s | 1.0 s |
+| Worst | 51 s | 45 s |
+
+The 15 that lose a key: 12 have a test of what a test cuts, 2 a store under a test, 1 a store at an index that is
+no sum of its loops. The 940 keys are 937 groups, the two right joins and no other. The proofs' pairs replay as
+before. In the crate's form cases, four more forms are refused on their kept cells (`sum_of_sums_of_a_row`,
+`two_halves_of_a_row`, `two_rows_of_a_block_swapped`, `value_read_at_a_quotient`), in tests that were red.
+
+**The time that is left is not where the timing report has it.** 1,558 kernels answer in under a second, 42 s
+together. 84 take longer and 29 of them over ten seconds, 746 s together: whole layers with a named size, whose
+kept cells are about a million statements a run, taken for each of the sixteen rows of sizes and again for the
+labels. The report's set had none of them: it got 882 keys where this branch gets 955, and its 140 kernels with a
+named size took 0.8 s together. What cuts these is fewer kept cells or fewer runs of them, not the three cuts.
+
+**The third cut is built in part: only buffers that tie take a run for a label.** A buffer alone under its first
+label, the type it is declared at and whether the kernel stores it, takes no run, and a round marks only the
+buffers that share a label. On the stored kernels: the same 940 keys in the same 937 groups, the same refusals;
+663 keys have a new number. Total 889 s where it was 975 s, 95th percentile 0.7 s; the 29 kernels over ten seconds
+stand, since their time is the sixteen rows of sizes over a million statements each and not the labels.
+
+Two parts of the report's third row are not taken, with the reason:
+
+- *The declared shape in the first label.* A shape with a named size holds that name, and a key follows no name.
+  The first label stays the type and whether the buffer is stored, so no new condition falls on the walk; the
+  lookup compares type and shape of the buffers a walk matches already.
+- *One run for a kernel with no named size.* Tried as "one run where the first meets no test on loaded values": it
+  breaks a law the fingerprint has, that a choice of one value on both sides is that value, since the kernel with
+  the test and the one without take other runs and get two numbers. One run for every kernel would keep the law
+  and answer each test on loaded values one way only. Left at three; these kernels are not where the time is.
+
+**The key is in the lookup, behind the walk.** `SearchDB.same_as` asks the kernel's own row, then the stored
+kernels of its shape, then the walk, and holds a walk's yes to the keys of the two where both have one: two keys
+and nothing is taken, logged and counted. The proofs session put the key ahead of the walk; it is asked behind it
+here, of a confirmed pair alone, since a key can cost seconds and the walk does not, and what is taken is the same
+either way. No key is stored, so the store's version stands.
+
+| A fresh lowering of the RTX 5090 golden's programs, each kernel looked up in the golden | Kernels |
+| --- | ---: |
+| Its own row, by exact identity | 9 |
+| A stored kernel by the walk, the two with one key | 117 |
+| A stored kernel by the walk, a side with no key | 7 |
+| The walk says the same, two keys | 0 |
+| The same kernel with its buffers in other roles, nothing taken | 30 |
+| A stored kernel of its shape that the walk does not tell | 0 |
+| No stored kernel of its shape | 322 |
+| All | 485 |
+
+That is 425 of the 439 traced programs at their sizes; 14 did not finish lowering in 20 minutes, which is the
+fusion of whole layers on this branch and not the lookup. The 485 lookups take 2.6 s together, the worst 0.19 s.
+The key decided none of them: where the walk says yes the keys agree. The walk finds 124 stored kernels where the
+exact identity finds 9.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.

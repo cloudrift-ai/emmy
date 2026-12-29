@@ -504,12 +504,14 @@ def test_a_kernel_measured_at_two_sizes_is_ranked_at_the_size_it_compiles_at() -
     assert len(kernels(131072, greedy.greedy_decide(prior=None, db=db))) == 2, "the long matvec's whole time is its own 300 us"
 
 
-def test_a_kernel_a_walk_confirms_to_be_a_stored_one_reads_its_rows() -> None:
+def test_a_kernel_a_walk_confirms_to_be_a_stored_one_reads_its_rows(monkeypatch) -> None:
     """Two spellings of one kernel, a type its buffers imply stated in one and not in the other, have two exact
     identities. A walk confirms the second is the stored first, with its buffers in the same roles, and the pick
-    reads the first's rows for it. A kernel that differs in a number is no stored kernel, and is logged as walked."""
+    reads the first's rows for it. A kernel that differs in a number is no stored kernel, and is logged as walked.
+    The walk's yes is held to the keys of the two: with two keys nothing is taken."""
     from emmy.compiler.context import Context
     from emmy.compiler.ir.stmt import parse_body
+    from emmy.compiler.pipeline.search import db as store
     from emmy.compiler.pipeline.search.dataset.kernel import KernelDef
     from emmy.compiler.pipeline.search.db import SearchDB
     from emmy.compiler.wire import formed_from, kernel_bindings, kernel_wire
@@ -542,10 +544,17 @@ def test_a_kernel_a_walk_confirms_to_be_a_stored_one_reads_its_rows() -> None:
     assert db.same_as(stored) == (key, {})
     assert db.same_as(live) == (key, {})
     assert greedy._measured(db, ctx, *greedy._evidence_key(db, live)) == [({"WORK": "w1x8"}, 10.0)]
-    assert db.walked == {"taken": 2}
+    assert db.walked == {"taken": 2, "taken, with one key": 2}
     # Another number is another shape to search by: no stored kernel is walked, and none is taken.
     assert db.same_as(kernel(plain.replace("0..64", "0..32").replace("64", "32"))) is None
-    assert db.walked == {"taken": 2}
+    assert db.walked == {"taken": 2, "taken, with one key": 2}
+    # A key that tells the two apart overrules the walk; a kernel with no key leaves the walk to decide.
+    keys = iter(["a", "b", None, "b"])
+    monkeypatch.setattr(store, "_key", lambda body, types: next(keys))
+    assert db.same_as(live) is None
+    assert db.walked["two keys"] == 1
+    assert db.same_as(live) == (key, {})
+    assert db.walked["taken, with no key to hold it to"] == 1
 
 
 def _kernel_sets(decide, case: str = "fused/linear-add-place-cut-sm70.json"):
