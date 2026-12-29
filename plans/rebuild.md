@@ -1564,6 +1564,11 @@ by values goes on all the same.
   owner: a finding about the prior.** The priors are to be refit after the restamp in any case; whether a refit
   mends this is not known.
 
+Two facts asked for on the RMS norm before the owner weighs it (with the same worker): whether `main` keeps the
+norm whole too with nothing measured, and what a compile picks with the RTX 5090 golden in scope, as a deployed one
+does. If a stored row says the whole norm is the faster kernel, the prior is right and the count of fold rounds
+misleads. Nothing changes in fusion either way: a slow fused kernel is a cut's or a schedule's problem.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
