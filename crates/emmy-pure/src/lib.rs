@@ -4,6 +4,7 @@
 
 pub mod fold;
 pub mod fuse;
+pub mod key;
 pub mod lambda;
 pub mod lower;
 pub mod range;

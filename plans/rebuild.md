@@ -174,6 +174,29 @@ term hands the key a buffer the kernel also stores, a recipe or an observer on a
 literal, or refuses; and a constant factor moved out of a sum stays a step of its own, since the key does not find
 it.
 
+**Step 1, built in the crate: the comparison of two terms and the key of a term.** No compile calls either.
+
+- `emmy_pure::same::same` compares two terms with every name fixed: a parameter of a lift is the operand it is
+  bound to, a coordinate, a buffer and a size are matched to themselves but for the axes two folds bind, operands
+  with no order take the first partner that is the same, and a sum or product inside one of the same stated type
+  is one collection. Nothing is searched and no term is lowered.
+- `Fold::key` is the names of the free coordinates and of the sizes, and the fingerprint of the term lowered with
+  a loop for each free coordinate and a store of each result, buffers seeded by name, every trip run where the
+  term is short. It refuses by name the three things the body does not hold: a fold with a recipe or an observer,
+  a fold that starts at another value than its operation's own, and a load of a buffer the kernel stores.
+
+| `proofs/walk_terms.json`, 42 pairs | `same`, both ways round | The key |
+| --- | --- | --- |
+| `one_value`, 11 | 22 of 22 yes | 11 of 11 one key |
+| `one_key`, 7 | 12 of 14 yes | 7 of 7 one key |
+| `one_by_a_law`, 2 | 0 of 4 yes | 2 of 2 one key |
+| `two_values`, 22 | 0 of 44 yes | 0 of 22 one key, none refused |
+
+The pair of `one_key` that `same` does not find is an operand a maximum has twice. A crate test of its own holds
+the key's three refusals. Still to do of step 1: both through the Python extension, and held to the kernels of the
+fix (#1853), which are Python tests. A term of the file names the values of every lift alike, and the lowering
+takes a kernel's names to be its own, so the test gives each lift names of its own.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
