@@ -31,16 +31,13 @@ pub enum Eval {
     Ternary(fn(f32, f32, f32) -> f32),
 }
 
-/// Where an operation lives.
+/// Where an operation lives. One that is a text over the others, which the frontend writes, has no row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Place {
     /// A value of a loop kernel may hold it.
     Loop,
     /// An index, a range or a test may hold it, and no value: a value holds its text (`y < x` for `x > y`).
     Index,
-    /// No body of a loop kernel holds it: it is a text over the others, which the frontend writes. The table has a row
-    /// for the ones the fingerprint's arms still name, and no other; the rows leave with those arms.
-    Text,
     /// A form of the card, which a pass below Loop IR picks.
     Below,
 }
@@ -121,7 +118,6 @@ operations! {
     Negative = "negative" { integer: true, affine: Some(AffineRole::Negation), eval: Eval::Unary(|x| -x) },
     Multiply = "multiply" { commutative: true, associative: true, neutral: Some(1.0), integer: true, affine: Some(AffineRole::Scale), eval: Eval::Binary(|a, b| a * b), infix: Some(("*", 6)) },
     Fma = "fma" { place: Place::Below },
-    Square = "square" { place: Place::Text, integer: true, eval: Eval::Unary(|x| x * x) },
     Abs = "abs" { integer: true, eval: Eval::Unary(f32::abs) },
     Maximum = "maximum" { integer: true, commutative: true, associative: true, neutral: Some(f64::NEG_INFINITY), selecting: true, eval: Eval::Binary(f32::max) },
     Minimum = "minimum" { integer: true, commutative: true, associative: true, neutral: Some(f64::INFINITY), selecting: true, eval: Eval::Binary(f32::min) },
@@ -131,7 +127,6 @@ operations! {
     FloorDivide = "floor_divide" { integer: true, eval: Eval::Binary(|a, b| (a / b).floor()), infix: Some(("//", 6)) },
     TruncDivide = "trunc_divide" { integer: true, eval: Eval::Binary(|a, b| (a / b).trunc()) },
     Remainder = "remainder" { integer: true, eval: Eval::Binary(|a, b| a - (a / b).floor() * b), infix: Some(("%", 6)) },
-    Fmod = "fmod" { place: Place::Text, integer: true, eval: Eval::Binary(|a, b| a % b) },
     ReciprocalFast = "reciprocal_fast" { place: Place::Below, eval: Eval::Unary(|x| 1.0 / x) },
     Sqrt = "sqrt" { eval: Eval::Unary(f32::sqrt) },
     SqrtFast = "sqrt_fast" { place: Place::Below, eval: Eval::Unary(f32::sqrt) },
@@ -149,7 +144,6 @@ operations! {
     Floor = "floor" { integer: true, eval: Eval::Unary(f32::floor) },
     Trunc = "trunc" { integer: true, eval: Eval::Unary(f32::trunc) },
     Rint = "rint" { integer: true, eval: Eval::Unary(libm::rintf) },
-    Silu = "silu" { place: Place::Text, eval: Eval::Unary(|x| x / (1.0 + (-x).exp())) },
     Erf = "erf" { eval: Eval::Unary(libm::erff) },
     Pow = "pow" { eval: Eval::Binary(f32::powf) },
     PowFast = "pow_fast" { place: Place::Below, eval: Eval::Binary(f32::powf) },
@@ -193,18 +187,6 @@ pub const ALIASES: [(&str, Operation); 18] = [
     ("__rshift__", Operation::RightShift),
     ("bitwise_right_shift", Operation::RightShift),
 ];
-
-/// The second names the fingerprint's arms still spell. They leave with those arms, when the key reads the compact set.
-#[allow(non_upper_case_globals)]
-impl Operation {
-    pub const Sum: Operation = Operation::Add;
-    pub const Sub: Operation = Operation::Subtract;
-    pub const Prod: Operation = Operation::Multiply;
-    pub const TrueDivide: Operation = Operation::Divide;
-    pub const Mod: Operation = Operation::Remainder;
-    pub const Absolute: Operation = Operation::Abs;
-    pub const Fabs: Operation = Operation::Abs;
-}
 
 impl Operation {
     /// The infix spelling an expression gives this operation, when it has one (`+`, `<`, `&&`, …).
@@ -260,12 +242,11 @@ impl Operation {
         matches!(self, Operation::Divide | Operation::FloorDivide)
     }
 
-    /// The floor operation that a quotient rounded toward zero, or its remainder, is where neither operand is negative.
+    /// The floor operation that a quotient rounded toward zero is where neither operand is negative.
     /// It is no floor operation otherwise, so no rule of one reads it ([`Operation::is_division`]).
     pub fn floored(self) -> Option<Operation> {
         match self {
             Operation::TruncDivide => Some(Operation::FloorDivide),
-            Operation::Fmod => Some(Operation::Remainder),
             _ => None,
         }
     }
@@ -298,14 +279,12 @@ impl Operation {
         match (self, operands) {
             (O::Negative, [x]) => x.checked_neg().ok_or_else(past).map(Some),
             (O::Abs, [x]) => x.checked_abs().ok_or_else(past).map(Some),
-            (O::Square, [x]) => x.checked_mul(*x).ok_or_else(past).map(Some),
             (O::Maximum, [_, ..]) => folded(|a, b| Some(a.max(b))),
             (O::Minimum, [_, ..]) => folded(|a, b| Some(a.min(b))),
             (O::Add, [_, ..]) => folded(i64::checked_add),
             (O::Multiply, [_, ..]) => folded(i64::checked_mul),
-            (O::TruncDivide | O::Fmod, [_, 0]) => Err(crate::Error::ZeroDivision),
+            (O::TruncDivide, [_, 0]) => Err(crate::Error::ZeroDivision),
             (O::TruncDivide, [x, y]) => x.checked_div(*y).ok_or_else(past).map(Some),
-            (O::Fmod, [x, y]) => x.checked_rem(*y).ok_or_else(past).map(Some),
             (_, [x, y]) if self.infix().is_some() => {
                 use crate::expr::{Num, apply_binop};
                 Ok(match apply_binop(self, Num::Int(*x), Num::Int(*y))? {
@@ -438,7 +417,6 @@ mod tests {
                 "negative",
                 "multiply",
                 "fma",
-                "square",
                 "abs",
                 "maximum",
                 "minimum",
@@ -448,7 +426,6 @@ mod tests {
                 "floor_divide",
                 "trunc_divide",
                 "remainder",
-                "fmod",
                 "reciprocal_fast",
                 "sqrt",
                 "sqrt_fast",
@@ -466,7 +443,6 @@ mod tests {
                 "floor",
                 "trunc",
                 "rint",
-                "silu",
                 "erf",
                 "pow",
                 "pow_fast",

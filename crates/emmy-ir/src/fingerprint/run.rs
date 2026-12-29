@@ -313,9 +313,11 @@ fn object<T>(shared: &Arc<T>) -> usize {
 }
 
 /// What the runs of one key read off the kernel and not off its values: each fact is taken once, by the place in
-/// memory of the body or the loop it is of. The kernel stands as long as its key is taken.
-#[derive(Default)]
+/// memory of the body or the loop it is of. The body stands as long as its key is taken: it is held here.
 pub(super) struct Known {
+    /// The body as the runs read it, and the named sizes of the body as it was given.
+    pub body: Body,
+    pub sizes: Vec<Name>,
     types: RefCell<WordMap<usize, Types>>,
     /// For each body the statements that have to run in another order than written for a name read ahead of its
     /// binding: the one that runs first, the one that runs behind it, and the name.
@@ -324,6 +326,16 @@ pub(super) struct Known {
 }
 
 impl Known {
+    pub fn of(body: Body, sizes: Vec<Name>) -> Known {
+        Known {
+            body,
+            sizes,
+            types: RefCell::default(),
+            waits: RefCell::default(),
+            loops: free::Loops::default(),
+        }
+    }
+
     /// The types of the values of `body`.
     fn types(&self, body: &Body) -> Types {
         (self
@@ -381,12 +393,14 @@ pub(crate) struct Run<'a> {
     pub free: Option<Box<free::Free>>,
 }
 
-/// The folds over the loop `l`: one update of each accumulator its trips carry.
+/// The folds over the loop `l`: one update of each accumulator its trips carry. A trip updates every one its body
+/// leaves behind, whatever loops the update names.
 pub(super) fn folds_over(l: &Loop) -> Vec<Accum> {
+    let crossing = l.body.escaping_states();
     let mut out: Vec<Accum> = Vec::new();
     for stmt in l.body.iter_stmts() {
         if let Statement::Accum(accum) = &*stmt
-            && (accum.axes.is_empty() || accum.axes.contains(&l.axis.name))
+            && crossing.contains(&accum.name)
             && !out.iter().any(|held| held.name == accum.name)
         {
             out.push(accum.clone());
@@ -423,7 +437,7 @@ impl<'a> Run<'a> {
             read_by: HashMap::new(),
             marked: HashSet::new(),
             called: HashMap::new(),
-            known: kernel.known.cloned().unwrap_or_default(),
+            known: kernel.read()?,
             left: limit,
             tested: std::cell::Cell::new(false),
             run,
@@ -795,16 +809,14 @@ impl<'a> Run<'a> {
         let run = self.run;
         let model = &mut self.model;
         let out = match known {
-            Some(O::Add | O::Sum) => {
+            Some(O::Add) => {
                 (given.iter().skip(1)).fold(value(0), |sum, term| sum.plus(&term.value))
             }
-            Some(O::Subtract | O::Sub) if given.len() == 2 => value(0).minus(&value(1)),
+            Some(O::Subtract) if given.len() == 2 => value(0).minus(&value(1)),
             Some(O::Negative) if given.len() == 1 => value(0).negated(),
-            Some(O::Multiply | O::Prod) => (given.iter().skip(1))
-                .fold(value(0), |product, factor| {
-                    model.times(&product, &factor.value)
-                }),
-            Some(O::Square) if given.len() == 1 => model.times(&value(0), &value(0)),
+            Some(O::Multiply) => (given.iter().skip(1)).fold(value(0), |product, factor| {
+                model.times(&product, &factor.value)
+            }),
             Some(O::Maximum) => {
                 (given.iter().skip(1)).fold(value(0), |most, other| model.join(&most, &other.value))
             }
@@ -814,7 +826,32 @@ impl<'a> Run<'a> {
                     model.join(&most, &other.value.negated())
                 })
                 .negated(),
-            Some(O::Divide | O::TrueDivide) if given.len() == 2 && !whole => {
+            Some(O::Abs) if given.len() == 1 => model.join(&value(0), &value(0).negated()),
+            // A quotient of whole numbers is one of their ratio where the divisor is a number, so `8 * a // 64` is
+            // `a // 8`, and a remainder is what the quotient leaves.
+            Some(op @ (O::FloorDivide | O::TruncDivide | O::Remainder))
+                if given.len() == 2 && whole =>
+            {
+                let by = value(1);
+                if by.is_zero() {
+                    return outside("a quotient by zero");
+                }
+                let named = match op {
+                    O::TruncDivide => op,
+                    _ => O::FloorDivide,
+                };
+                let code = Code::of(named.text());
+                let quotient = match by.as_whole() {
+                    Some(1) => value(0),
+                    Some(number) => model.applied(code, &[value(0).part(number)]),
+                    None => model.applied(code, &[value(0), by]),
+                };
+                match op {
+                    O::Remainder => value(0).minus(&model.times(&by, &quotient)),
+                    _ => quotient,
+                }
+            }
+            Some(O::Divide) if given.len() == 2 && !whole => {
                 match model.over(&value(0), &value(1)) {
                     Some(quotient) => quotient,
                     None => return outside("a quotient by zero"),
@@ -939,10 +976,8 @@ impl<'a> Run<'a> {
         let ty = Ty::Of(dtype);
         // An operation that picks one of its operands or turns its sign rounds nothing, and neither does one at a
         // type that holds what the laws compute with.
-        let exact_here = matches!(
-            known,
-            Some(O::Maximum | O::Minimum | O::Negative | O::Abs | O::Absolute | O::Fabs)
-        ) || known.is_some_and(|op| op.info().selecting);
+        let exact_here = matches!(known, Some(O::Maximum | O::Minimum | O::Negative | O::Abs))
+            || known.is_some_and(|op| op.info().selecting);
         if out.is_literal() || exact(dtype) {
             return Ok(Typed::of(out, ty));
         }
@@ -966,26 +1001,22 @@ impl<'a> Run<'a> {
         // rounded once, and so is a product.
         let part = |at: usize, kind| given[at].part(ty, kind);
         let collected = match known {
-            Some(O::Add | O::Sum) => Some((
+            Some(O::Add) => Some((
                 Collection::Sum,
                 (1..given.len()).fold(part(0, Collection::Sum), |sum, at| {
                     sum.plus(&part(at, Collection::Sum))
                 }),
             )),
-            Some(O::Subtract | O::Sub) if given.len() == 2 => Some((
+            Some(O::Subtract) if given.len() == 2 => Some((
                 Collection::Sum,
                 part(0, Collection::Sum).minus(&part(1, Collection::Sum)),
             )),
-            Some(O::Multiply | O::Prod) => Some((
+            Some(O::Multiply) => Some((
                 Collection::Product,
                 (1..given.len()).fold(part(0, Collection::Product), |product, at| {
                     self.model.times(&product, &part(at, Collection::Product))
                 }),
             )),
-            Some(O::Square) if given.len() == 1 => {
-                let factor = part(0, Collection::Product);
-                Some((Collection::Product, self.model.times(&factor, &factor)))
-            }
             _ => None,
         };
         Ok(self.rounded(collected.map_or(out, |(_, exact)| exact), dtype, collected))
@@ -1508,8 +1539,8 @@ impl<'a> Run<'a> {
         let held = self.read(env, &from)?;
         // A sum at a type that rounds is one collection, rounded once, and so is a product.
         let kind = match accum.op.known() {
-            Some(O::Add | O::Sum) => Some(Collection::Sum),
-            Some(O::Multiply | O::Prod) => Some(Collection::Product),
+            Some(O::Add) => Some(Collection::Sum),
+            Some(O::Multiply) => Some(Collection::Product),
             _ => None,
         };
         if let (Some(kind), Some(stated)) = (kind, stated.filter(|stated| self.rounds(*stated))) {
@@ -1525,8 +1556,8 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         let value = match accum.op.known() {
-            Some(O::Add | O::Sum) => held.value.plus(&term.value),
-            Some(O::Multiply | O::Prod) => self.model.times(&held.value, &term.value),
+            Some(O::Add) => held.value.plus(&term.value),
+            Some(O::Multiply) => self.model.times(&held.value, &term.value),
             _ => self
                 .model
                 .applied(Code::of(accum.op.name()), &[held.value, term.value]),
@@ -1640,7 +1671,7 @@ fn literal_value(model: &Model, op: Operation, of: &Typed) -> Option<Value> {
     let number = of.value.number;
     match op {
         O::Exp | O::Cos if number == 0.0 => Some(Value::whole(1)),
-        O::Sin | O::Silu if number == 0.0 => Some(Value::whole(0)),
+        O::Sin if number == 0.0 => Some(Value::whole(0)),
         O::Rsqrt if number > 0.0 && number.sqrt().powi(2) == number => {
             model.over(&Value::whole(1), &Value::literal(number.sqrt()))
         }

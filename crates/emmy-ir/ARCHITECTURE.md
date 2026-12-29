@@ -184,12 +184,24 @@ why none is: a store under a test, an index that is no sum of its loops, a coord
 range that follows a loop the row does not name. No step of the writer calls it yet.
 
 **A key keeps every trip free** (`fingerprint/free.rs`). A random number stands in place of the trip of a loop, and the
-body runs once for each stretch its tests cut the loop into and once from each end. A test that no one loop decides is
-a value of its operands, and so is every choice, so a run takes no side. A named size is a random number too in the
-first run, where a test of it is settled only if every size settles it; the runs of the table of sizes follow. The end
-of a number that is not known stays unknown whatever is added to it, so it settles no test. A loop of up to 8 trips is
-run whole. A loop that only folds is run once for each set of values its names hold, whatever its names are: a kernel
-written out holds one sum at every place that reads it. A load of a buffer the kernel stores is refused.
+body runs once at it. So a fold is read once, from its first trip, and says which number its loop took. A test that the
+ranges do not settle is a value of its operands, and so is every choice, so a run takes no side and no test cuts a
+loop. A loop turned, or written as two loops, may have another key: a match lost, and never two kernels joined. A
+named size is a random number too in the first run, where a test of it is settled only if every size settles it; the
+runs of the table of sizes follow. The end of a number that is not known stays unknown whatever is added to it, so it
+settles no test. A loop of up to 8 trips is run whole. A loop that only folds is run once for each set of values its
+names hold, whatever its names are: a kernel written out holds one sum at every place that reads it. A load of a buffer
+the kernel stores is refused.
+
+**A key reads the body in its digits** (`fingerprint/nest.rs`). A loop whose trip is read as `trip / n` and `trip % n`
+is written as the nest of those digits first, so the loop and the nest have one key. `Kernel::read` is the one place
+that does it, and every way to ask for a key starts there. A body with no such reading is taken as it stands. The two
+mix, since each is a body that stores what the kernel stores.
+
+**The operations a key reads** (`fingerprint/run.rs`) are those with a law: a sum, a difference, a sign, a product, a
+quotient, a maximum, a minimum, an absolute value, the three operations on whole numbers that divide, the tests and a
+choice. Every other one is a symbol of its operands. A value of Loop IR holds no second name and no composite, so the
+key has no reading of one.
 
 **A key decides whether two kernels are one, and gives the matching** (`fingerprint::labelled`). Two kernels with one
 key are one kernel with its buffers and named sizes renamed. The key is taken under a label for each buffer and an

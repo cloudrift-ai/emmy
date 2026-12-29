@@ -7,9 +7,11 @@
 //! equal terms have one value. Two that differ have two, but for a collision of the hash.
 //!
 //! A key is taken with every trip free: a random number stands in place of the trip of a loop, so a run takes the body
-//! a few times and not once a trip, and a store is told by its cell and its value at those numbers and by the box of
-//! its cells. A run over every cell ([`Cells::Every`]) is the plain reading of the same laws, for a short kernel. No
-//! fingerprint of the one is a fingerprint of the other.
+//! of a loop once and not once a trip, and a store is told by its cell and its value at those numbers and by the box of
+//! its cells. The body is read in its digits first ([`nest`]), so a loop that is read by quotients and the nest it
+//! stands for are one kernel. A loop turned, or written as two loops, may have another key. A run over every cell
+//! ([`Cells::Every`]) is the plain reading of the same laws, for a short kernel. No fingerprint of the one is a
+//! fingerprint of the other.
 //!
 //! A key decides whether two kernels are one, and its labels say which buffer and which size of one is which of the
 //! other ([`labelled`]). What the run does not cover it refuses by name, as [`Error::NotTold`]. With its trips
@@ -21,8 +23,6 @@ mod model;
 mod nest;
 mod run;
 mod sizes;
-
-pub use nest::in_digits;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -63,10 +63,29 @@ impl<'a> Kernel<'a> {
         }
     }
 
-    /// The kernel with `known` to hold what its runs read off it, where nothing does yet.
+    /// The kernel as its runs read it. Every way to ask for a number starts here.
+    ///
+    /// With its trips free the body is read in its digits, or as it stands where it has no such reading. The two mix:
+    /// each is a body that stores what the kernel stores, so one key for a body in digits and for one that stands as it
+    /// was given still says that the two kernels store the same.
+    fn read(&self) -> Result<Rc<run::Known>> {
+        if let Some(known) = self.known {
+            return Ok(known.clone());
+        }
+        let digits = match self.cells {
+            Cells::Free => nest::in_digits(self.body).ok(),
+            Cells::Every => None,
+        };
+        let sizes = named_sizes(self.body)?;
+        let body = digits.unwrap_or_else(|| self.body.clone());
+        Ok(Rc::new(run::Known::of(body, sizes)))
+    }
+
+    /// The kernel as `known` read it.
     fn with(self, known: &'a Rc<run::Known>) -> Kernel<'a> {
         Kernel {
-            known: self.known.or(Some(known)),
+            body: &known.body,
+            known: Some(known),
             ..self
         }
     }
@@ -241,7 +260,7 @@ impl Fingerprint {
 pub enum Cells {
     /// Every cell the kernel stores, at every trip of every loop.
     Every,
-    /// One random number in place of each trip, the body once for each stretch and each end of a loop.
+    /// One random number in place of each trip, and the body of a loop once.
     Free,
 }
 
@@ -268,7 +287,7 @@ pub fn by_name(buffer: Name) -> u64 {
 /// Two kernels that are one computation agree in every run. So two kernels are compared on the first run, and on
 /// the further ones only where they agree there and one of them is `tested`: a kernel that meets no test on a
 /// loaded value and no loaded whole number is told by one run.
-pub fn of_run(kernel: Kernel, seed: &dyn Fn(Name) -> u64, number: u64) -> Result<Fingerprint> {
+fn of_run(kernel: Kernel, seed: &dyn Fn(Name) -> u64, number: u64) -> Result<Fingerprint> {
     if kernel.cells == Cells::Free {
         let run = run::Run::of(kernel, seed, number, true)?;
         let items = run.free.map(|free| free.out).unwrap_or_default();
@@ -316,15 +335,15 @@ pub fn fingerprint(body: &Body, seed: &dyn Fn(Name) -> u64, limit: u64) -> Resul
 
 /// The fingerprint of `kernel` over the cells it asks for.
 pub fn fingerprint_of(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fingerprint> {
-    let known = Rc::default();
+    let known = kernel.read()?;
     let kernel = kernel.with(&known);
     // Sizes a caller did not place stand in the order of their names, as buffers under `seed` go by theirs.
-    let named = named_sizes(kernel.body)?;
+    let named = &known.sizes;
     if kernel.places.is_empty() && !named.is_empty() {
         if named.len() > sizes::PLACES {
             return too_many_sizes();
         }
-        let places: Vec<(Name, usize)> = named.into_iter().zip(0..).collect();
+        let places: Vec<(Name, usize)> = named.iter().copied().zip(0..).collect();
         let placed = Kernel {
             places: &places,
             ..kernel
@@ -390,7 +409,8 @@ pub struct Labelled {
 /// The key of `kernel` with the labels and the order of sizes behind it. Where several numberings give the least
 /// key, any of them does: a renaming that keeps the kernel takes one to the other.
 pub fn labelled(kernel: Kernel) -> Result<Labelled> {
-    let known = Rc::default();
+    let given = kernel.body;
+    let known = kernel.read()?;
     let kernel = kernel.with(&known);
     let Numbering {
         found,
@@ -421,7 +441,7 @@ pub fn labelled(kernel: Kernel) -> Result<Labelled> {
         labels.retain(|(buffer, _)| !dead.contains(buffer));
     }
     let label = |buffer: Name| (labels.iter().find(|(held, _)| *held == buffer)).map(|held| held.1);
-    let buffers = buffers_of(kernel.body).into_iter();
+    let buffers = buffers_of(given).into_iter();
     Ok(Labelled {
         found,
         buffers: buffers.map(|buffer| (buffer, label(buffer))).collect(),
@@ -439,11 +459,10 @@ struct Numbering {
 }
 
 fn numbered(kernel: Kernel) -> Result<Numbering> {
-    let known = Rc::default();
+    let known = kernel.read()?;
     let kernel = kernel.with(&known);
-    let named = named_sizes(kernel.body)?;
-    if kernel.places.is_empty() && !named.is_empty() {
-        return numbered_sized(kernel, &named);
+    if kernel.places.is_empty() && !known.sizes.is_empty() {
+        return numbered_sized(kernel, &known.sizes);
     }
     // The labels come from the first run alone: they are part of how a body is written, and one run tells them.
     let first = |seed: &dyn Fn(Name) -> u64| of_run(kernel, seed, kernel.labels_run());
@@ -828,8 +847,8 @@ mod tests {
         let spelled = "for i in 0..4:\n  a = load X[i, 0]\n  b = load X[i, 1]\n  c = load X[i, 14]\n  d = load X[i, 15]\n  s = a + b + c + d\n  O[i] = s\n";
         assert_ne!(told(folded), told(spelled));
         assert_ne!(told(folded), told(&folded.replace("0..16", "0..17")));
-        // The order of the trips of a sum is no part of it.
-        assert_eq!(
+        // A fold is read from its first trip alone, so the loop turned has another key: a match the key does not find.
+        assert_ne!(
             told(folded),
             told(&folded.replace("X[i, k]", "X[i, 15 - k]"))
         );
@@ -838,8 +857,8 @@ mod tests {
         assert_ne!(told(&still), told(&still.replace("0..16", "0..100")));
     }
 
-    /// A test of the trip, a clamp, a quotient and a remainder are told by where their answers change, and the loop
-    /// turned and the loop written as two are the same kernel.
+    /// A test of the trip, a clamp, a quotient and a remainder are each a value of what they read. The loop turned and
+    /// the loop written as two are the same kernel, and matches the key does not find.
     #[test]
     fn a_range_is_told_with_the_tests_of_its_trip() {
         let folded = "for i in 0..4:\n  for k in 0..80:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
@@ -865,9 +884,9 @@ mod tests {
         let number = folded.replace("s <- add(s, x)", "v = k * x\n    s <- add(s, v)");
         assert_ne!(told(&number), told(folded));
         let either = "for i in 0..4:\n  for k in 0..80:\n    y = load Y[i, 0]\n    z = load Z[i, 0]\n    v = k < 18 ? y : z\n    s <- add(s, v) over k\n  O[i] = s\n";
-        assert_eq!(told(either), told(&either.replace("k < 18", "79 - k < 18")));
+        assert_ne!(told(either), told(&either.replace("k < 18", "79 - k < 18")));
         let two = "for i in 0..4:\n  for k in 0..18:\n    y = load Y[i, 0]\n    s <- add(s, y) over k\n  for k in 18..80 seed=false:\n    z = load Z[i, 0]\n    s <- add(s, z) over k\n  O[i] = s\n";
-        assert_eq!(told(either), told(two));
+        assert_ne!(told(either), told(two));
         // A test of two loops, each longer than what runs whole.
         let against = "for i in 0..80:\n  for k in 0..80:\n    x = load X[i, k]\n    y = load Y[i, k]\n    v = k < i ? x : y\n    s <- add(s, v) over k\n  O[i] = s\n";
         assert_ne!(told(against), told(&against.replace("k < i", "k <= i")));
@@ -884,8 +903,8 @@ mod tests {
             ))
         };
         assert_ne!(folded("a", "111 - a"), folded("10 * a", "111 - 10 * a"));
-        // The loop turned is the same kernel.
-        assert_eq!(folded("a", "111 - a"), folded("11 - a", "100 + a"));
+        // The loop turned is the same kernel, and a match the key does not find.
+        assert_ne!(folded("a", "111 - a"), folded("11 - a", "100 + a"));
         let called = |first: &str, second: &str| {
             told(&format!(
                 "sub f(p in 0..200) -> x:\n  x = load X[p]\nfor a in 0..12:\n  x = call f[X]({first})\n  y = call f[X]({second})\n  v = x * y\n  s <- add(s, v) over a\nO[0] = s\n"
@@ -1711,7 +1730,7 @@ mod tests {
     fn a_run_says_whether_it_met_a_test() {
         let met = |text: &str| {
             let body = parse_body(text).unwrap();
-            of_run(asked(&body, 100_000, Cells::Every), &by_name, 0)
+            fingerprint_of(asked(&body, 100_000, Cells::Every), &by_name)
                 .unwrap()
                 .tested
         };

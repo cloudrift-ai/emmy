@@ -197,12 +197,12 @@ impl Value {
         }
     }
 
-    /// What a sum of `count` trips is of the term `self`, which holds the trip once from each end: a
-    /// linear function of the term that `count` decides. Where the count is `sure`, a term that is a literal gives
-    /// it as often as there are trips.
-    pub fn summed(&self, count: &Value, sure: bool) -> Value {
-        let hash = mix(1200, &count.word);
-        let half = inverse(2);
+    /// What a sum of `count` trips is of its term `self` at a free trip: a linear function of the term that `count` and
+    /// the number `level` the loop took decide. Where the count is `sure`, a term that is a literal gives it as often as
+    /// there are trips.
+    pub fn summed(&self, (count, level): (&Value, i64), sure: bool) -> Value {
+        let [a, b, c, d] = count.word;
+        let hash = mix(1200, &[a, b, c, d, level as u64]);
         let word = std::array::from_fn(|row| {
             let (mut out, mut used) = (0, 0);
             for at in 0..3 {
@@ -211,7 +211,7 @@ impl Value {
                 used = add(used, by);
             }
             let last = match sure {
-                true => sub(mul(count.word[row], half), used),
+                true => sub(count.word[row], used),
                 false => number(hash, (4 * row + 3) as u64),
             };
             add(out, mul(last, self.word[3]))
@@ -219,7 +219,7 @@ impl Value {
         Value {
             word,
             number: if sure {
-                self.number * count.number / 2.0
+                self.number * count.number
             } else {
                 0.0
             },
@@ -268,11 +268,6 @@ pub(crate) struct Operands {
 }
 
 impl Operands {
-    /// Whether one value is an operand of both.
-    pub fn meets(&self, other: &Operands) -> bool {
-        self.values.iter().any(|word| other.values.contains(word))
-    }
-
     /// The words of all it holds.
     pub fn words(&self, out: &mut Vec<i64>) {
         out.push(self.values.len() as i64);
@@ -373,40 +368,32 @@ impl Model {
         };
     }
 
-    /// The operands of the maximum over `count` trips, from those of its term at a trip counted from each
-    /// end. The maximum goes to each operand by itself. A literal is itself where there is `sure` to be a trip, and
-    /// so is an operand of both ends that `third`, the operands at another trip, holds too: no trip moves it.
+    /// The operands of the maximum over `count` trips, from those of its term at a free trip. The maximum goes to each
+    /// operand by itself. A literal is itself where there is `sure` to be a trip.
     pub fn over_trips(
         &self,
-        ends: &[Operands],
-        third: Option<&Operands>,
-        (count, level): (&Value, u64),
+        term: &Operands,
+        (count, level): (&Value, i64),
         sure: bool,
     ) -> Operands {
-        let number = Value::whole(level as i64);
+        let number = Value::whole(level);
         let code = Code::of("most over trips");
-        let mut out = Operands::default();
-        for end in ends {
-            for word in &end.values {
-                let of = Value {
-                    word: *word,
-                    number: 0.0,
-                };
-                let still = sure
-                    && third.is_some_and(|third| third.values.contains(word))
-                    && ends.iter().all(|end| end.values.contains(word));
-                out.values.insert(match still {
-                    true => *word,
-                    false => self.applied(code, &[of, *count, number]).word,
-                });
-            }
-            if let Some(literal) = end.literal {
-                let held = match sure || literal.number.abs() > 1e29 {
-                    true => literal,
-                    false => self.applied(code, &[literal, *count]),
-                };
-                self.joined(&mut out, &held);
-            }
+        let of = |word: &Word| Value {
+            word: *word,
+            number: 0.0,
+        };
+        let mut out = Operands {
+            values: (term.values.iter())
+                .map(|word| self.applied(code, &[of(word), *count, number]).word)
+                .collect(),
+            literal: None,
+        };
+        if let Some(literal) = term.literal {
+            let held = match sure || literal.number.abs() > 1e29 {
+                true => literal,
+                false => self.applied(code, &[literal, *count]),
+            };
+            self.joined(&mut out, &held);
         }
         out
     }

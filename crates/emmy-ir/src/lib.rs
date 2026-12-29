@@ -8,8 +8,6 @@ pub mod dtype;
 pub mod elementwise;
 pub mod expr;
 pub mod field;
-// Its arms spell second names (`O::Add | O::Sum`), which are one operation now: they leave with the arms.
-#[allow(unreachable_patterns)]
 pub mod fingerprint;
 pub mod fragment;
 mod hash;

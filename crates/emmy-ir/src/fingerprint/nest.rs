@@ -1,6 +1,6 @@
 //! A loop whose trip is read by its quotients, as the nest it stands for.
 //!
-//! The key does not call this: a caller that wants one key for the loop and for its nest gives the body in digits.
+//! The key of a kernel is taken of its body in digits, so the loop and its nest have one key.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -22,7 +22,7 @@ type Cuts = HashMap<usize, Vec<Option<Digits>>>;
 /// its subroutines too, and each parameter so read as those digits. One loop over 32 trips that stores at
 /// `O[a / 8, a % 8]` and a nest of 4 by 8 that stores at `O[i, j]` are one kernel, and only the nest has a number for
 /// each coordinate.
-pub fn in_digits(body: &Body) -> Result<Body> {
+pub(super) fn in_digits(body: &Body) -> Result<Body> {
     let mut cuts = Cuts::new();
     let mut kept: Vec<Arc<Subroutine>> = Vec::new();
     let made = body.map_reached(&mut |sub: Arc<Subroutine>| {

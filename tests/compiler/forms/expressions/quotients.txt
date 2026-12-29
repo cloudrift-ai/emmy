@@ -9,13 +9,10 @@ with k in 0..16384
 with k in 0..256, n in -8..256
 trunc_divide(k, 8) ~ k // 8
 trunc_divide(8 * k, 8) -> k
-fmod(k + 512, 7) ~ (k + 512) % 7
 trunc_divide(n, 8) -> trunc_divide(n, 8)
 trunc_divide(k, n) -> trunc_divide(k, n)
 trunc_divide(x, 1) -> trunc_divide(x, 1)
-fmod(n, 8) -> fmod(n, 8)
 trunc_divide(-7, 2) -> -3
-fmod(-7, 2) -> -1
 
 with i in 0..8, k in 0..2
 (i * 2 + k) / 2 -> i

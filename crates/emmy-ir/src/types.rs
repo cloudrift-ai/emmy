@@ -649,7 +649,6 @@ mod tests {
             ("minimum(x, 3)", i64),
             ("maximum(i, 3)", i32),
             ("abs(x)", i64),
-            ("square(x)", i64),
             ("copy(x)", i64),
             ("c & e", DType::Bool),
             ("c + x", i64),

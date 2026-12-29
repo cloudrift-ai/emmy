@@ -1,134 +1,64 @@
-# What differs today between proofs/ops.json and the crate, one line a row or a case. The test beside this file
-# holds the list strictly: a line that differs no more is taken out, and a difference that is not here is a failure.
-# "row": a column of the row is not the crate's. "one result": texts of one value that do not get one key.
+# What differs today between proofs/ops.json and the crate, one line a row or a case, each group under its reason. The
+# test beside this file holds the list strictly: a line that differs no more is taken out, and a difference that is not
+# here is a failure.
+# "row": a column of the row is not the crate's. "place": where the operation lives is not. "one result": texts of one
+# value that do not get one key, each written in the operations of a loop kernel first.
 # "two values, one key" and "two values, one text simplified": two values a key or the simplifier joins, which is
 # a wrong kernel. None today.
-one result a quotient and its remainder | a | b * (a // b) + a % b
-one result a quotient rounded up | -floor(-a / 8.0) | ceil(a / 8.0)
-one result a reciprocal square root as a power | rsqrt(a) | pow(a, -0.5)
-one result a reciprocal | reciprocal(a) | 1.0 / a
-one result a remainder | a % b | a - b * (a // b)
-one result a shift to the right | a >> 4 | a // 16
-one result a square root as a power | sqrt(a) | pow(a, 0.5)
-one result a square | a * a | square(a) | pow(a, 2.0)
-one result a stored case of the compiler | -1 * (a % 8) + a | 8 * (a // 8)
-one result a stored case of the compiler | 3 * a - 3 * (a % 4) | 12 * (a // 4)
-one result a stored case of the compiler | a * 12288 + b // 512 * 512 + b % 512 | b + 12288 * a
-one result a stored case of the compiler | a * 16 % 128 | 16 * (a % 8)
-one result a stored case of the compiler | a * 2 % 4 | 2 * (a % 2)
-one result a stored case of the compiler | a * 2 % 8 | 2 * (a % 4)
-one result a stored case of the compiler | a * 4 % 16 | 4 * (a % 4)
-one result a stored case of the compiler | a * 8 % 64 | 8 * (a % 8)
-one result a stored case of the compiler | a * 8 // 64 | a // 8
-one result a stored case of the compiler | a + b - a % 8 | 8 * (a // 8) + b
-one result a stored case of the compiler | a - 4 * (a // 4) < 2 | a % 4 < 2
-one result a stored case of the compiler | a - a % 8 | 8 * (a // 8)
-one result a stored case of the compiler | a // 2 * 2 + a % 2 | a
-one result a stored case of the compiler | a // 24 * 12288 + a % 24 * 512 | 512 * a
-one result a stored case of the compiler | a // 512 * 512 + a % 512 | a
-one result a stored case of the compiler | a // 64 * 128 + a % 64 * 2 | 2 * a
-one result a stored case of the compiler | a // 8 * 64 + a % 8 * 8 | 8 * a
-one result an absolute difference | abs(a - b) | abs(b - a) | maximum(a - b, b - a)
-one result an absolute value | abs(a) | maximum(a, -a) | abs(-a)
-one result equal operands of a sum are a multiple | a + a | 2 * a | 3 * a - a | a << 1
-one result gelu | gelu(a) | 0.5 * a * (erf(0.7071067811865475 * a) + 1.0)
-one result inequality | a != b | b != a | 1.0 - (a == b)
-one result relu | relu(a) | maximum(a, 0.0) | maximum(0.0, relu(a))
-one result sigmoid | sigmoid(a) | 1.0 / (1.0 + exp(-a))
-one result silu | silu(a) | a / (1.0 + exp(-a))
-one result softplus | softplus(a) | maximum(a, 0.0) + log(1.0 + exp(-abs(a)))
-one result the low bits | a & 15 | a % 16 | a - 16 * (a >> 4)
-one result the row of abs | abs(a) | maximum(a, -1.0 * a)
-one result the row of absolute | absolute(a) | maximum(a, -1.0 * a)
-one result the row of bitwise_and | a & 15 | a + -1 * (16 * (a // 16))
-one result the row of bitwise_not | bitwise_not(a) | -1 * a + -1
-one result the row of ceil | ceil(a) | -1.0 * floor(-1.0 * a)
-one result the row of fabs | fabs(a) | maximum(a, -1.0 * a)
-one result the row of fmod | fmod(a, b) | a + -1 * (b * trunc_divide(a, b))
-one result the row of gelu | gelu(a) | a * 0.5 * (1.0 + erf(a * 0.7071067811865475))
-one result the row of gelu_tanh | gelu_tanh(a) | a * 0.5 * (1.0 + tanh((a + a * a * a * 0.044715) * 0.7978845608028654))
-one result the row of left_shift | a << 4 | 16 * a
-one result the row of logical_and | a && b | -1.0 * maximum(-1.0 * a, -1.0 * b)
-one result the row of logical_or | a || b | maximum(a, b)
-one result the row of mod | mod(a, b) | a + -1 * (b * (a // b))
-one result the row of not_equal | a != b | 1.0 + -1.0 * (a == b)
-one result the row of pow | pow(a, -0.5) | rsqrt(a)
-one result the row of pow | pow(a, 0.5) | sqrt(a)
-one result the row of pow | pow(a, 2.0) | a * a
-one result the row of reciprocal | reciprocal(a) | 1.0 / a
-one result the row of relu | relu(a) | maximum(0.0, a)
-one result the row of remainder | a % b | a + -1 * (b * (a // b))
-one result the row of right_shift | a >> 4 | a // 16
-one result the row of sigmoid | sigmoid(a) | 1.0 / (1.0 + exp(-1.0 * a))
+# `divide_rn_f32` becomes `divide` in the last step of the design, and is an operation of its own until then.
+one result the row of divide_rn_f32 | divide_rn_f32(a, b) | a / b
+place divide_rn_f32: text there, itself here
+row divide_rn_f32: reading
+# `sigmoid_fast` goes: the pass for the approximate forms writes its text, and the crate has no row for it.
 one result the row of sigmoid_fast | sigmoid_fast(a) | reciprocal_fast(1.0 + exp_fast(-1.0 * a))
-one result the row of silu | silu(a) | a / (1.0 + exp(-1.0 * a))
-one result the row of softplus | softplus(a) | maximum(a, 0.0) + log(1.0 + exp(-1.0 * maximum(a, -1.0 * a)))
-one result what a rule writes | -floor(-a) | ceil(a)
-one result what a rule writes | 1.0 - (a == b) | a != b
-one result what a rule writes | 1.0 / (1.0 + exp(-a)) | sigmoid(a)
-one result what a rule writes | 1.0 / a | reciprocal(a)
-one result what a rule writes | a - b * (a // b) | a % b
-one result what a rule writes | a - b * trunc_divide(a, b) | fmod(a, b)
-one result what a rule writes | maximum(a, -a) | abs(a)
-one result what a rule writes | maximum(a, 0.0) | relu(a)
 one result what a rule writes | reciprocal_fast(1.0 + exp_fast(-a)) | sigmoid_fast(a)
-place no row of the proofs says where its operation lives
+place sigmoid_fast: below there, no such operation here
+row sigmoid_fast: no such operation
+# The two 4-bit conversions are operations of a loop kernel and have no row of the crate's table.
+place from_f4e2m1: itself there, no such operation here
+place to_f4e2m1: itself there, no such operation here
+row from_f4e2m1: no such operation
+row to_f4e2m1: no such operation
+# A difference and a sign stay as spellings of a sum.
+place negative: text there, itself here
+place subtract: text there, itself here
+# An index, a range and a test keep these words. A value holds their texts.
+place greater: text there, an index here
+place greater_equal: text there, an index here
+place logical_and: text there, an index here
+place logical_or: text there, an index here
+place not_equal: text there, an index here
+# The table has no column for what an operation is read as: few are left to read, so the arms of the fingerprint do.
 row abs: reading
 row absolute: reading
 row amax: reading
-row arccos: no such operation
-row arcsin: no such operation
-row arctan: no such operation
-row bitwise_and where n is y + 1, a power of two: reading
-row bitwise_and where none of the above: commutative, reading
-row bitwise_not: no such operation
-row bitwise_or: commutative
-row bitwise_xor: commutative
-row ceil: no such operation
-row cosh: no such operation
-row exp2: no such operation
-row expm1: no such operation
 row fabs: reading
 row floor_divide: reading
 row fmax: reading
 row fmin: reading
-row fmod: reading
-row from_f4e2m1: no such operation
-row from_f8e4m3: no such operation
-row from_f8e5m2: no such operation
-row gelu: no such operation
-row gelu_tanh: no such operation
 row greater: reading
 row greater_equal: reading
-row left_shift where n is 2 to the y: reading
-row left_shift where none of the above: reading
-row log10: no such operation
-row log1p: no such operation
-row log2: no such operation
 row logical_and: reading
 row logical_or: reading
 row maximum: reading
 row minimum: reading
 row mod: reading
 row not_equal: reading
+row remainder: reading
+row trunc_divide: reading
+# The same, for an operation whose text follows from a literal operand. No rule of the frontend writes the texts of the
+# shifts and of the low bits, so a value holds the operation there and a key reads it by its name.
+row bitwise_and where n is y + 1, a power of two: reading
+row left_shift where n is 2 to the y: reading
+row left_shift where none of the above: reading
 row pow where none of the above: reading
 row pow where y is -0.5: reading
 row pow where y is 0.5: reading
 row pow where y is 2: reading
-row reciprocal: no such operation
-row relu: no such operation
-row remainder: reading
 row right_shift where n is 2 to the y: reading
 row right_shift where none of the above: reading
-row sigmoid: no such operation
-row sigmoid_fast: no such operation
-row sign: no such operation
-row silu: reading
-row sinh: no such operation
-row softplus: no such operation
-row square: reading
-row tan: no such operation
-row to_f4e2m1: no such operation
-row to_f8e4m3: no such operation
-row to_f8e5m2: no such operation
-row trunc_divide: reading
+# The table does not say that the operands of the three bit operations have no order, and the design says nothing of it.
+# So `a | b` and `b | a` have two keys, which joins nothing.
+row bitwise_and where none of the above: commutative, reading
+row bitwise_or: commutative
+row bitwise_xor: commutative

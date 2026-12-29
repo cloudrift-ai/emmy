@@ -28,7 +28,9 @@ for d in 0..4:
       f32 b = load U[k, m]
       q = y * b
       u <- add(u, q) over k
-    h = silu(g)
+    n = exp(-g)
+    o = 1.0 + n
+    h = g / o
     c = u * h
     f32 w = load D[m, d]
     r = w * c
@@ -46,7 +48,9 @@ for d0 in 0..4:
       f32 b0 = load U[l0, m0]
       q0 = y0 * b0
       u0 <- add(u0, q0) over l0
-    h0 = silu(g0)
+    n0 = exp(-g0)
+    o0 = 1.0 + n0
+    h0 = g0 / o0
     c0 = u0 * h0
     f32 w0 = load D[m0, d0]
     r0 = w0 * c0

@@ -6,15 +6,16 @@
 //! registered, and this test is what keeps the two in agreement. A row is found by its name, so a second name is
 //! held to the row of its first.
 //!
-//! What differs today is listed in `ops_not_yet.txt` beside this file, a line a row or a case, and the list is
-//! strict: a line that no longer differs fails the test until it is taken out, and so does a difference that is not
-//! listed. So a row the proofs change shows as one line.
+//! What differs today is listed in `ops_not_yet.txt` beside this file, a line a row or a case under its reason, and the
+//! list is strict: a line that no longer differs fails the test until it is taken out, and so does a difference that
+//! is not listed. So a row the proofs change shows as one line.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
+use emmy_ir::Name;
 use emmy_ir::elementwise::{AffineRole, ElementwiseOp, Place};
-use emmy_ir::expr::{SimplifyCtx, parse};
+use emmy_ir::expr::{Expr, Expression, SimplifyCtx, parse};
 use emmy_ir::fingerprint;
 use emmy_ir::text::parse_body;
 use serde_json::Value;
@@ -154,7 +155,6 @@ fn each_operation_lives_where_the_proofs_say() {
             Some(info) => match info.place {
                 Place::Loop => "itself",
                 Place::Index => "an index",
-                Place::Text => "text",
                 Place::Below => "below",
             },
         };
@@ -187,8 +187,46 @@ fn key(loads: &str, names: &[&str], text: &str) -> Result<u128, String> {
         .map_err(|refused| refused.to_string())
 }
 
+/// `of` with each operation a value of a loop kernel does not hold written as the text the proofs' table states for one
+/// (`loop`), as a rule of the frontend writes it ahead of Loop IR. A key is asked of such a value and of no other.
+fn written(of: &Expression, rows: &[Value]) -> Expression {
+    let Expr::Apply(op, operands) = &**of else {
+        return of.clone();
+    };
+    let operands: Vec<Expression> = operands.iter().map(|x| written(x, rows)).collect();
+    let literal = operands.get(1).and_then(|y| y.text().parse::<f64>().ok());
+    for row in rows.iter().filter(|row| row["name"] == op.name()) {
+        let Some(text) = row["loop"].as_str() else {
+            continue;
+        };
+        // What stands for `n` in the text of a row that a literal operand picks.
+        let n = match (row["literal"].as_str(), literal) {
+            (None, _) if op.info().is_none_or(|info| info.place != Place::Loop) => None,
+            (Some("y is 2"), Some(2.0))
+            | (Some("y is 0.5"), Some(0.5))
+            | (Some("y is -0.5"), Some(-0.5)) => None,
+            (Some("n is 2 to the y"), Some(y)) => Some(1 << y as i64),
+            (Some("n is y + 1, a power of two"), Some(y)) => Some(y as i64 + 1),
+            _ => continue,
+        };
+        let names = ["x", "y", "z"].into_iter().map(Name::new);
+        let mut at: HashMap<Name, Expression> = names.zip(operands.iter().cloned()).collect();
+        at.extend(n.map(|n| (Name::new("n"), Expression::int(n))));
+        // Beside an operand that is a whole number a whole literal of the text is one.
+        let text = match row["needs"]
+            .as_str()
+            .is_some_and(|needs| needs.starts_with("whole"))
+        {
+            true => text.replace(".0", ""),
+            false => text.to_string(),
+        };
+        return parse(&text).expect("a text").substitute(&at);
+    }
+    Expression::call(op.name(), operands)
+}
+
 /// The keys of the texts of `case`, each over every name a text of the case reads.
-fn keys(case: &Value) -> Vec<Result<u128, String>> {
+fn keys(case: &Value, rows: &[Value]) -> Vec<Result<u128, String>> {
     let loads = case["loads"].as_str().expect("a type");
     let read = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let names = ["a", "b", "c"].into_iter().filter(|name| {
@@ -203,7 +241,10 @@ fn keys(case: &Value) -> Vec<Result<u128, String>> {
     let names: Vec<&str> = names.collect();
     texts(case)
         .iter()
-        .map(|text| key(loads, &names, text))
+        .map(|text| {
+            let read = parse(text).map_err(|refused| format!("not read: {refused}"))?;
+            key(loads, &names, &written(&read, rows).text())
+        })
         .collect()
 }
 
@@ -226,9 +267,10 @@ fn named(case: &Value) -> String {
 #[test]
 fn texts_of_one_result_have_one_key() {
     let file = table();
+    let rows = file["ops"].as_array().expect("the rows");
     let mut differs = BTreeSet::new();
     for case in file["one_result"].as_array().expect("the groups") {
-        let keys = keys(case);
+        let keys = keys(case, rows);
         if keys.iter().any(|key| key.is_err() || *key != keys[0]) {
             differs.insert(named(case));
         }
@@ -239,11 +281,12 @@ fn texts_of_one_result_have_one_key() {
 #[test]
 fn texts_of_two_values_have_two_keys_and_no_rewriting_joins_them() {
     let file = table();
+    let rows = file["ops"].as_array().expect("the rows");
     let (mut joined, mut rewritten) = (BTreeSet::new(), BTreeSet::new());
     for case in file["two_values"].as_array().expect("the pairs") {
         let pair = texts(case);
         // A key that joins two values costs a wrong kernel: two keys, or a refusal by name.
-        if let [Ok(one), Ok(other)] = &keys(case)[..]
+        if let [Ok(one), Ok(other)] = &keys(case, rows)[..]
             && one == other
         {
             joined.insert(named(case));
@@ -267,8 +310,9 @@ fn texts_of_two_values_have_two_keys_and_no_rewriting_joins_them() {
 #[test]
 fn texts_of_two_results_are_counted() {
     let file = table();
+    let rows = file["ops"].as_array().expect("the rows");
     let pairs = file["two_results"].as_array().expect("the pairs");
-    let one = |case: &&Value| matches!(&keys(case)[..], [Ok(one), Ok(other)] if one == other);
+    let one = |case: &&Value| matches!(&keys(case, rows)[..], [Ok(one), Ok(other)] if one == other);
     println!(
         "two results: {} of {} pairs have one key",
         pairs.iter().filter(one).count(),
