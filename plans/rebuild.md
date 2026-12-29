@@ -451,6 +451,39 @@ the normal form. Three pairs for the crate's own tests before that matcher decid
 the sum of the weights inside a choice, a pivot put in as a value where the other key has a load. Not built; the
 plain comparison decides for lambdas until the count is taken again.
 
+**The red tests, sorted by cause** (a sub-agent, read-only, on the suite run of the lambdas' switch): 1,245
+distinct red tests. Its diagnoses are leads from in-memory probes, not facts.
+
+| Cause | Tests | What it is |
+| --- | ---: | --- |
+| Stored corpus kernels no longer match | 560 | Stale stored data: the one restamp at the end. 129 of them also wait on a gap below |
+| The cut finds no seam, or the wrong ones | 160 | A gap: the cut's reading names only the outermost reduction |
+| A test reads old text, names or order | 81 | Tests to rewrite |
+| A recurrence kernel is not seen as one launch a step | 64 | A gap: a state's loop nest is not joined with its reader's |
+| A test expects the writer to split a store from its fold | 52 | Tests to rewrite (about 44), 8 wait on the kernel optimizer |
+| Form cases | 44 | Mixed: about 24 "not told", 8 loads ahead of their store |
+| A traced chain of steps is not rolled | 34 | A gap: the roll, not built |
+| Over 240 s | 31 | Timeouts, repeatable |
+| "One form per computation" | 27 | Tests of a requirement the owner dropped |
+| A Loop IR value computed twice | 19 | Tests of the old writer |
+| A copy hides a load from the chunk tier | 18 | A gap |
+| A loop and its digits are not one axis | 18 | A gap |
+| Kept values, other | 18 | Unknown |
+| A softmax kernel holds two folds, not one | 13 | A gap |
+| The value of a step is not written out | 9 | A crash: `steps_written_out` returns its input |
+| The lift expects a sum to add a name | 5 | A crash |
+| A literal with no type | 2 | A crash |
+| Single failures | 90 | Mostly not opened |
+
+Of the 265 corpus cases, a restamp in memory left 234 realized with their rows, 4 with a row's knobs changed, 16
+with every row lost because their cut is gone, 8 no longer realized, 2 refused, 1 over the probe's limit. So the
+restamp comes after the cut's gap is closed, or those 16 lose their rows.
+
+A sub-agent in a worktree of its own has five of the gaps: the recurrence as one launch a step, the lift reading
+a sum of an expression, the literal with no type, the copy that hides a load, and the value of a step. The cut's
+reading of nested reductions is the largest (up to 160 tests, and it unblocks 85 corpus tests) and goes to a
+sub-agent next.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
