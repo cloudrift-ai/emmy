@@ -110,25 +110,27 @@ fn told(given: &Body) -> Result<String, String> {
     Ok(key.text())
 }
 
-/// What `told` gives for each of `bodies`, all over the same cells: as a key is taken, and over every cell where
-/// that refuses one. A case's kernels are small enough to run whole and that run is the exact answer, so a case
-/// asks for it where the kept cells refuse; a lookup does not.
+/// What `told` gives for each of `bodies`, all over the same cells: every cell, under the case's own limit, and as
+/// a key is taken where a run over every cell is longer than that. A case's kernels are small enough to run whole
+/// and that run is the exact answer; the key of the kept cells gives one key to kernels that differ (a crate test
+/// of the fingerprint holds two such pairs), so a case does not read it where it need not.
 fn over_the_same_cells(
     bodies: &[&Body],
     told: &dyn Fn(fingerprint::Kernel) -> emmy_ir::Result<fingerprint::Fingerprint>,
 ) -> Vec<Result<fingerprint::Fingerprint, String>> {
     let none = Default::default();
-    let mut found = fingerprint::alike(bodies, &none, LIMIT, told);
-    if found.iter().any(Result::is_err) {
-        let whole = |body: &&Body| {
-            told(fingerprint::Kernel::of(
-                body,
-                &none,
-                LIMIT,
-                fingerprint::Cells::Every,
-            ))
-        };
-        found = bodies.iter().map(whole).collect();
+    let whole = |body: &&Body| {
+        told(fingerprint::Kernel::of(
+            body,
+            &none,
+            LIMIT,
+            fingerprint::Cells::Every,
+        ))
+    };
+    let mut found: Vec<_> = bodies.iter().map(whole).collect();
+    let long = |found: &emmy_ir::Result<fingerprint::Fingerprint>| matches!(found, Err(refused) if refused.to_string().ends_with("a run longer than its limit of statements"));
+    if found.iter().any(long) {
+        found = fingerprint::alike(bodies, &none, LIMIT, told);
     }
     (found.into_iter())
         .map(|found| found.map_err(|refused| refused.to_string()))
