@@ -728,13 +728,15 @@ turn anywhere: it tells all thresholds only if every place is on the list (`fixe
 | Stretches of a loop with tests | Trips; one sum on each stretch | Trips at both ends of each stretch, and its count | `stretches_tell` | No test and no product in an index reads two loops, and no test reads a loop inside whose range moves with the loop |
 | How many trips | Trips of a stretch; a number that depends on the trip, times loads | One more than the loads of one buffer and the degree, never fewer than four | `trips_tell`, and `kept_key` for the key | One product, so each summand by itself. Its loads are counted with every call written out |
 | Loads that move by one step | The same | Two more than the degree | `steps_tell` | One step for each buffer. A load that stands still beside others that move has another step |
-| The same with a loop inside | Trips of both loops | As above. The loads count once for each trip of an inner stretch that runs whole, and twice for each that is sampled. Steps are read on every sampled stretch, those of the inner loop at every stretch of the outer | **Argued,** no theorem | The last three versions of this count were each broken by a new pair. **So for nested sampled loops a key only proposes, and the walk decides** |
+| Sampled loops inside each other, by one step | Trips of all the loops | Two at each end of each stretch, each with its place. No load is counted | `one_key_one_value`, to any depth, for the key with the laws in it | **The conditions** of "Loops sampled inside each other" |
+| The same, by different steps | Trips of both loops | As for one loop. The loads count once for each trip of an inner stretch that runs whole, and twice for each that is sampled. Steps are read on every sampled stretch, those of the inner loop at every stretch of the outer | **Argued,** no theorem | The last three versions of this count were each broken by a new pair. **So here a key only proposes, and the walk decides** |
 | A choice on a loaded value | Answers of the tests; the value of the arm | A second hash that takes no side | `both_arms` | Choices in one form ahead of it |
 | A dead buffer | The kernel, and the same with the buffer marked | **All that the key keeps**, with every other label told apart | That of the key itself | One run alone is a smaller set, and can miss it |
 | Named sizes | Sizes from 1 | A fixed list | `two_periods_told` for one size with a period up to 4; `one_size`, `prime_sizes`, each for its own class | By `fixed_misses`, a test on a size is told only where it turns between two sizes of the list |
 
-The proofs of these rules do not go through `one_key`, but for `kept_key`. Where a theorem is named, it is condition 2 as it
-stands. What the one statement adds is the list of what to ask of a new rule, and `fixed_misses`.
+The proofs of these rules do not go through `one_key`, but for `kept_key`. `one_key_one_value` speaks of the key
+itself. Where a theorem is named, it is condition 2 as it stands. What the one statement adds is the list of what to
+ask of a new rule, and `fixed_misses`.
 
 **One kernel, two cuts.** A cut that is read off the text can differ for one computation, and then a match is lost. For
 the body of a loop there is a form that can not (`Core/OneForm`). From some trip on, the trips fall into classes, and on
@@ -890,6 +892,7 @@ nothing else (`mem_cuts`), where the answer of each test only goes up or only go
 `stretches_tell` is the reason: two indices that are one sum on each stretch, and agree at its corners, agree at every
 trip. It speaks of one index against one index. A trip with several loads is the matter of `Core/Loads`, below. **That the
 method as a whole joins no two kernels is argued, and no theorem says it.** A key made so proposes, and the walk decides.
+One part of it has a theorem, with loops in loops: see "Loops sampled inside each other".
 
 **The method** has seven parts. Without the first, the second, the third, the sixth or the last, a pair in
 `Core/StretchesJson` is joined.
@@ -967,6 +970,49 @@ kernels can be paired in another way. With the third part a trip is compared wit
   too few trips to say which load is which. Keep more trips of the outer loop there, or refuse it. That is **argued**
   too, and no pair shows it.
 
+**Loops sampled inside each other** (`Core/SampledLoops`). Two trips at each end of each stretch, each with its place,
+are enough, to any depth (`one_key_one_value`). If two bodies have one key they compute one value over all trips, up to
+the laws. The conditions (`Code.Asked`, `Code.Moved`), for each sampled loop, on each of its stretches:
+
+- *One step.* From trip to trip every load of a buffer moves by the same step, in the loops inside and in every arm that
+  is taken there. **A load that stands still counts, with the step nought.** So `X[a] * X[0]` is by two steps and is
+  outside, and a buffer whose loads all stand still is inside. Buffers may have different steps, and so may stretches.
+  Each loop is asked by itself.
+- *An index may be a sum of both loops, and no product of them:* with `a * b` the step along `a` depends on `b`.
+- *Nothing else reads the loop.* No test, clamp or quotient changes within the stretch, no count of trips and no test
+  of a loop inside reads it, and its trip is no number in a value.
+- *A loop that runs whole is asked nothing along itself.*
+
+No load is counted, so what broke the counts is not in it. A trip is the first trip, moved. Where two loops agree at
+two trips, the difference of their steps leaves a value as it is, and the value reads finitely many cells, so it moves
+none of them. The key of a loop moves as its trips do, so the loop around it is no other case.
+
+- *A key here is a hash after the laws.* A sampled loop is a leaf of the term around it, and the leaf is the key of the
+  stretch. Two hashes are one where they are one in every model of `Core/Hash`. So it holds **up to a collision**, as
+  everywhere.
+- *A store in two loops,* as a matrix product, is told by the cells at two places of each loop (`stored`,
+  `keys_along`).
+- *It is one way.* Two spellings of one kernel can have two keys, as with the two loops changed over.
+- *What it does not cover:* the names of the buffers, which are given. A minimum or a product over a loop, types and
+  infinities: it has the operations of the small opset. That a program finds the stretches, the steps and the key
+  rightly.
+
+**Loads by different steps.** Refuse a loop inside another one there until the walk decides it. That is a
+**judgement**: the count has no theorem, and was wrong three times. **But first run whole only the loops along which
+the steps differ,** and sample the others. In `A[i, k] * A[j, k]` those are `i` and `j`, and `k` has one step. The
+theorem covers what is left, since it asks nothing along a loop that runs whole. It helps only where those loops are
+short. In a count of 2026-12-28, 566 stored kernels had only their steps against them, and along the worst nest they
+would run a median of 1,048,576 trips whole. For 131 it was 4,096 or fewer. For the rest it is a refusal or the walk. A
+proof for loops with nothing inside would not change that: 505 of the 566 fail along a loop that has a loop inside it,
+and of the other 61 one alone is sums of products.
+
+**No fixed number of trips more makes up for a load that stands still** beside one that moves. In the pair with two
+loads of each of four buffers, one stands still along the outer loop and one moves, and the two kernels are alike at
+four trips. With five buffers they are alike at five, and so on for six and seven, each time at all the trips that
+would be kept (`alike` in `Core/SampledLoopsExamples`). The inner loop runs whole there. Where nothing is folded
+inside, the count holds: a product of two loads of one buffer asks for three trips, and four are kept (`trips_tell`,
+for loads as they are written).
+
 **A store** is cut in the same way, where each test reads one loop and each loop is one coordinate. The pieces are then
 boxes, and of each the cells at both ends of every coordinate are kept: the first two and the last two (`kept_main`), or more
 where the sixth part asks for them. It needs no count, since each cell is hashed with its place. A test on a loop that is one
@@ -977,21 +1023,26 @@ nothing, as `a < 18 ? X[a] : X[a]`, still cuts and gives a second key. A loop, a
 have one key.
 
 **The pairs are a file,** [`stretches.json`](stretches.json), as bodies of the compiler. Lean writes it, and the build
-fails where the two differ (`Core/OpsFile`). It has 41 pairs, and Lean computes all of them: what a pair is from every trip,
-and its keys by the method. The build also reads each text back, and fails where that is not the kernel Lean computed from
-(`Core/StretchesRead`).
+fails where the two differ (`Core/OpsFile`). **A replay has to take each key over the kept trips and cells,** as the
+head of the file says. Every body in it is small enough to run whole, and a run of every trip tests nothing of the
+sample. It has 57 pairs, and Lean computes all of them: what a pair is from every trip, and its keys by the method. The
+build also reads each text back, and fails where that is not the kernel Lean computed from (`Core/StretchesRead`).
 
-- `two_keys`: 15 pairs of two kernels.
-- `two_keys_or_refused`: 18 pairs of two kernels. The method refuses a loop in eight of them. It tells the other ten apart by
-  the trips that it chooses. A method that always keeps four joins some of them, and may refuse a loop instead.
-- `one_key`: 7 pairs of one kernel. The last three ask for one fold for each summand.
+- `two_keys`: 28 pairs of two kernels. The last 13 are matrix products and kernels near to them, with a sampled loop
+  inside a sampled loop and every load by one step.
+- `two_keys_or_refused`: 18 pairs of two kernels. The method refuses a loop in eight of them. It tells the other ten
+  apart by the trips that it chooses. A method that always keeps four joins some of them, and may refuse a loop
+  instead.
+- `one_key`: 10 pairs of one kernel. The fifth to the seventh ask for one fold for each summand. The last three are
+  loops in loops, with one of them turned.
 - `one_kernel_two_keys`: 1 pair, a match that is lost and allowed.
 
 *Before the keys of a program are compared with these,* the program has to fold each summand by itself, as the fifth part
 says. The compiler's fingerprint does not do so yet.
 
-The first two and the last two trips of every loop join all 33 pairs of two kernels but five. Those five have a loop inside
-that needs all of its trips to be alike at four trips of the outer loop.
+The first two and the last two trips of every loop, with no places and no counts, tell those 13 pairs apart. They join
+all the other 33 pairs of two kernels but five. Those five have a loop inside that needs all of its trips to be alike
+at four trips of the outer loop.
 
 ### The loops in their one form, with no trip listed
 
@@ -2769,6 +2820,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/Halving` | The cuts of a loop, found by halving | The same file |
 | `Core/Loads` | How many kept trips tell the loads of one buffer apart | The same file |
 | `Core/KeptTrips` | How many trips to keep, chosen from the loads and the degree of a product | The same file |
+| `Core/SampledLoops`, `Core/SampledLoopsExamples` | A key that keeps a few trips of loops inside each other, where all loads of a buffer move by one step | `Core/SampledLoops` |
 | `Core/TestSets` | When a key of a few values tells two functions apart, for any function | The same file |
 | `Core/Steps` | Steps on the loops of a kernel, and what each asks | The same file |
 | `Core/Listed`, `Core/Solve` | The nest that the steps reach, and the one computed from an index | The same files |
