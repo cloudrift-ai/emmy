@@ -1219,6 +1219,15 @@ With a sub-agent in a worktree (branch `loops-shared`): the crate half first (th
 of pairs that must share and pairs that must not), then a hand-back, then the lift. The general join queued with
 the lift's worker is withdrawn; that worker finishes the scope fault and the scope check only.
 
+**For information, from the proofs session (the owner in its window, 2026-12-29): "Let's try the join on key's
+canonical form. Run an agent to design the algorithm, and prove that this algorithm joins all that key sees
+through."** A join that reads a body depends on how the body is written; a join run on the key's canonical form,
+every tie broken by the key's own order, gives a nest that is a function of the key. Then a fresh and a stored
+kernel of one key would be one text and a stored row would apply as spelled. Another session designs and proves
+it (`join-on-key/` in the proofs' notes). Both workers here stay as they are: the join on a body is ordered and is
+what the other is measured against. The count for the lookup also says, for each pair of one key, whether the two
+bodies differ only in the order of statements or in which sums share a loop.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
