@@ -1173,15 +1173,17 @@ walk reads 1,582 (6 fewer, the kernels that load a buffer they store), and agree
 
 **Broken a second time, and mended** (the same session, a new search over folds that are read while they run or
 that share a name: 5,976 and 5,832 pairs with two keys called the same in two sets of 60,000 kernels; fifteen
-pairs of it are a crate test, red first). Three causes, all in how a fold is read, all older than the first mends:
+pairs of it are a crate test, red first). Two causes, both in how a fold is read, both older than the first mends:
 
 - *A running value read in an expression was taken for a size,* so the fold was not in the graph at all. A name
   that some statement of the kernel binds, read where nothing has bound it yet, is not told now: a running value
   and a value read ahead of its statement alike.
 - *Of two loops that hand on one fold the last won, and a name a loop inside folded was folded again by the loop
   around.* A second fold of a name is not told, where it is updated and where a loop hands it on.
-- *The loops an update names were not read.* An update that names the loops it folds over is read only where
-  those are the loops from its own to the one that starts it.
+- *Taken back:* a third refusal, of an update that names other loops than the ones that start its fold. The pair
+  it was built for is one kernel: a loop that seeds starts every sum its body holds, whatever loops the update
+  names, and the key gives the two one key. The refusal stopped no wrong yes and lost that match; it is gone, the
+  pair is held as the same, and the pair it was meant to be, with `seed=false` on the inner loop, is held as two.
 
 On the stored kernels nothing moved: the walk still reads 1,582, and the 22 it refused as a fold with two updates
 are the ones it now refuses as a value read ahead of its binding. So no stored kernel was read wrongly by this.

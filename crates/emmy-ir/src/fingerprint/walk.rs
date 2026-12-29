@@ -108,9 +108,6 @@ struct Graph {
 struct Partial {
     op: String,
     dtype: Option<DType>,
-    /// The loops its update says it folds over, where it says any, and the loops it has run over so far.
-    stated: Vec<Name>,
-    over: Vec<Name>,
     loops: Vec<Text>,
     term: Rc<Node>,
 }
@@ -281,8 +278,6 @@ impl Reader<'_> {
                     let partial = Partial {
                         op: accum.op.name().to_string(),
                         dtype: accum.dtype,
-                        stated: accum.axes.to_vec(),
-                        over: Vec::new(),
                         loops: Vec::new(),
                         term: self.value(&accum.value, None, env)?,
                     };
@@ -406,23 +401,9 @@ impl Reader<'_> {
                             return not_told("a fold with two updates");
                         }
                         partial.loops.insert(0, text.clone());
-                        partial.over.push(l.axis.name);
                         match l.seed {
                             // A loop that does not start its fold hands it to the loop around.
                             false => folds.push((name, partial)),
-                            // An update that says which loops it folds over is read only where those are the
-                            // loops from its own up to the one that starts it.
-                            true if !partial.stated.is_empty()
-                                && partial
-                                    .stated
-                                    .iter()
-                                    .collect::<std::collections::HashSet<_>>()
-                                    != partial.over.iter().collect() =>
-                            {
-                                return not_told(
-                                    "a fold over other loops than the ones that start it",
-                                );
-                            }
                             true => {
                                 let fold = Node::Fold {
                                     start: self.depth.len(),
@@ -1335,10 +1316,10 @@ mod tests {
                 "for i in 0..4:\n  f32 x = load X[i]\n  s <- add(s, x) over i\n  for k in 0..8:\n    f32 y = load Y[i, k]\n    s <- add(s, y) over i, k\nO[0] = s\n",
                 "for i in 0..4:\n  for k in 0..8:\n    f32 y = load Y[i, k]\n    s <- add(s, y) over i, k\nO[0] = s\n",
             ),
-            // U3 a sum that starts again at each trip, or runs on
+            // X1 a sum that starts again at each trip, against one the loop inside hands on to the loop around
             (
                 "for i in 0..4:\n  for k in 0..8:\n    f32 y = load Y[i, k]\n    s <- add(s, y) over k\n  O[i] = s\n",
-                "for i in 0..4:\n  for k in 0..8:\n    f32 y = load Y[i, k]\n    s <- add(s, y) over i, k\n  O[i] = s\n",
+                "for i in 0..4:\n  for k in 0..8 seed=false:\n    f32 y = load Y[i, k]\n    s <- add(s, y) over i, k\n  O[i] = s\n",
             ),
             // V1 a name that the loop inside folds too, and then the loop around
             (
@@ -1364,6 +1345,13 @@ mod tests {
         for (one, other) in pairs {
             not_told(one, other);
         }
+        // A loop that seeds starts every sum its body holds, whatever loops the update names: one kernel.
+        let starts = |over: &str| {
+            format!(
+                "for i in 0..4:\n  for k in 0..8:\n    f32 y = load Y[i, k]\n    s <- add(s, y) over {over}\n  O[i] = s\n"
+            )
+        };
+        same(&starts("k"), &starts("i, k"));
     }
 
     /// What the walk does not read is not told, by name.
