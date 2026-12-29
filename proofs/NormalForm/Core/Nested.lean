@@ -131,11 +131,6 @@ def flatIn (all : List (List ℤ)) (k : List ℤ) : ℤ :=
 def boxed : Way where
   ahead all k := let S := (all.map (flatIn all)).toFinset; stepsTo S (readBox S).2 (flatIn all k)
 
-/-- The tuples are a box. -/
-def boxes (all : List (List ℤ)) : Bool :=
-  let S := (all.map (flatIn all)).toFinset
-  cells (readBox S).1 (readBox S).2 = S
-
 /-! ### The reader
 
 A *family* is a list of trips, with what stands at each. -/

@@ -13,14 +13,11 @@ where each reads the result of the one before. The roll reads the body as it is 
 namespace NormalForm.Core.Roll
 open Hash Walk
 open NormalForm.Statement (term)
-open private map_map from NormalForm.Core.HashLimits
 
 attribute [-instance] List.LE' List.instLinearOrder
 
 variable {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V) {ι α : Type}
 
-private theorem eval_map {α β : Type} (f : β → V) (g : α → β) (t : Expr α) : A.eval f (map g t) = A.eval (f ∘ g) t := by
-  induction t <;> simp_all [map, fill, Model.eval]
 private theorem eval_congr {α : Type} {f g : α → V} {t : Expr α} (h : ∀ a ∈ leaves t, f a = g a) : A.eval f t = A.eval g t := by
   induction t <;> simp_all [leaves, Model.eval, or_imp, forall_and]
 

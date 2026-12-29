@@ -1,28 +1,23 @@
-import NormalForm.Core.OpsJson
+import NormalForm.Core.Text
 import NormalForm.Core.WalkChoicesExamples
 
 /-!
 # Pairs of kernels with a choice, as a file
 
 `proofs/choices.json` has the pairs of `Core/HashTestsExamples` on the arm that no run takes. This file writes it, in the grammar of the
-compiler, and `Core/OpsFile` holds the two together. The file says the type of each load.
+compiler. The file says the type of each load.
 -/
 namespace NormalForm.Core.Ops.File
-open Hash
+open Hash Text
 
 /-- The loads by their buffer, with their types. -/
 def loads : List (String × String) :=
   [("x", "i32"), ("y", "i32"), ("z", "f32"), ("a", "f32"), ("b", "f32"), ("c", "f32"), ("m", "bool"), ("h", "f16")]
-/-- With `whole` a literal is a whole number. -/
-def saidExpr {α : Type} (whole : Bool) (f : α → Said) : Expr α → Said
-  | .lit q => if whole then (toString q, if q < 0 then 7 else 9) else literal q
-  | .leaf v => f v
-  | .add s t => between "+" 5 (saidExpr whole f s) (saidExpr whole f t)
-  | .mul s t => between "*" 6 (saidExpr whole f s) (saidExpr whole f t)
-  | .sub s t => between "-" 5 (saidExpr whole f s) (saidExpr whole f t)
-  | .max s t => callOf "maximum" [saidExpr whole f s, saidExpr whole f t]
-  | .call (.other 16) s => ("(f16)" ++ bound 8 (saidExpr whole f s), 7)
-  | _ => ("?", 9)
+/-- With `whole` a literal is a whole number. The one call is the rounding to a narrower type. -/
+def saidExpr {α : Type} (whole : Bool) : (α → Said) → Expr α → Said :=
+  ofExpr (if whole then fun q => (toString q, if q < 0 then 7 else 9) else literal) fun
+    | .other 16, s => ("(f16)" ++ bound 8 s, 7)
+    | _, _ => ("?", 9)
 def saidGated (whole : Bool) : Gated → Said
   | .plain t => saidExpr whole (fun l => ((loads.map Prod.fst).getD l.buffer "?", 9)) t
   | .apply e parts => saidExpr whole (fun i => saidGated whole (parts i)) e
@@ -44,5 +39,7 @@ def choices : String :=
     lines "one_key" (oneAtOnce.map fun (why, s, t) => pair why [s] [t]),
     lines "one_when_written" (oneWritten.map fun (why, s, t) => pair why [s] [t]),
     lines "one_and_told_apart" (leftApart.map fun (why, s, t) => pair why [s] [t])] ++ "\n}\n"
+-- The only `?` are those of the choices.
+#guard !choices.contains "\"?" ∧ !choices.contains "(?"
 
 end NormalForm.Core.Ops.File

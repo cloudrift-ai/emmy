@@ -11,7 +11,6 @@ each class every index is a line: a start and a step. So the indices are linear 
 * `one_body`: where every index is a line, two bodies that are equal at enough trips are one body.
 * `form_exists`, `one_form`: every body has a form, and two bodies are equal at every trip exactly where they have one form.
 * `loop_in_classes`: a loop of any length is its classes, the last trips included.
-* `settled_same`: for the loops of a whole kernel, where they are read to settled nests.
 
 The number of classes is the least that the *body* needs. The digits that a body writes do not count, and neither do those that one
 index needs and the body does not (the last example).
@@ -59,10 +58,6 @@ theorem name_injective : Function.Injective Moving.name := by
     · simp at h
     simp only [List.flatMap_cons, List.cons_append, List.nil_append, List.cons.injEq] at h
     exact congrArg₂ _ (Prod.ext h.1 h.2.1) (ih m h.2.2)
-
-private theorem map_map {α β γ : Type} (f : β → γ) (g : α → β) (h : α → γ) (t : Expr α)
-    (same : ∀ a ∈ leaves t, f (g a) = h a) : map f (map g t) = map h t := by
-  induction t <;> simp_all [map, fill, leaves]
 
 /-- **One body on a piece.** Two bodies whose indices are lines are equal at more trips than there are pairs of different loads in
 the two. Then they are one body, whatever cells the loads stand for. With `n` loads in each that is more than `n * (2 * n - 1)` trips,
@@ -236,16 +231,6 @@ theorem loop_in_classes {E : ℕ → Term} {past period : ℕ} {B : ℕ → Expr
   refine congrArg _ (ext fun x => ?_)
   simp only [mem_disjUnion, mem_range, mem_Ico]
   omega
-
-/-- **One computation, one set of nests.** Two kernels that compute the same and are both read to settled nests are read to the same
-ones. So every key of what is read is one key. -/
-theorem settled_same {K L : Kernel} {D D' : List Stored} (same : NormalForm.table K = NormalForm.table L)
-    (hK : List.Forall₂ (fun N p => N.Settled ∧ N.entries.Perm p) D (parts (NormalForm.table K)))
-    (keptK : said D = NormalForm.table K)
-    (hL : List.Forall₂ (fun N p => N.Settled ∧ N.entries.Perm p) D' (parts (NormalForm.table L)))
-    (keptL : said D' = NormalForm.table L) :
-    D = D' :=
-  Option.some.inj ((settled_read (more := []) hK keptK).symm.trans ((congrArg _ same).trans (settled_read hL keptL)))
 
 /-! ### The spellings that were asked about -/
 

@@ -13,11 +13,6 @@ def functions : Reading → List Function
   | .neg a => functions a
   | .add a b | .sub a b | .mul a b | .max a b | .div a b => functions a ++ functions b
   | .call f a => f :: functions a
-def leaves : Reading → List ℕ
-  | .lit _ => []
-  | .leaf i => [i]
-  | .neg a | .call _ a => leaves a
-  | .add a b | .sub a b | .mul a b | .max a b | .div a b => leaves a ++ leaves b
 
 /-- The functions that are a row of their own. -/
 def opaqueFunctions : List Function := table.filterMap fun r => match r.op with
@@ -30,7 +25,7 @@ def opaqueFunctions : List Function := table.filterMap fun r => match r.op with
 -- A name that is misspelled would get the number behind the last one, and two of them would be one function.
 #guard names.Nodup && opaqueFunctions.all fun | .other k => 3 ≤ k && k < names.length | _ => true
 -- A text reads only operands that the operation has, and the literal it holds.
-#guard table.all fun r => (leaves r.op.read).all fun i => i < r.operands || i = 3 && r.op.held ≠ 0
+#guard table.all fun r => (Hash.leaves r.op.read).all fun i => i < r.operands || i = 3 && r.op.held ≠ 0
 -- An operation has one row, or one for each literal its last operand may be.
 #guard (table.map fun r => (r.name, r.literal)).Nodup
 -- How many rows there are of each kind.

@@ -27,18 +27,6 @@ def keep (few : ℕ) (number : Bool) (m : ℕ) : List ℕ := (List.range m).filt
 def keptOperands (few : ℕ) : {n : ℕ} → Loops n → Trip n → List Tree
   | _, .one b, x => [b.at x]
   | _, .loop c l, x => (keep few (isNumber c) (c.at x).toNat).flatMap fun a : ℕ => keptOperands few l (x.more a)
-/-- **What is kept are operands of the table,** in their order. -/
-theorem kept_operands (few : ℕ) {n : ℕ} (l : Loops n) (x : Trip n) : (keptOperands few l x).Sublist (l.at x) := by
-  have flat {α β : Type} {f g : α → List β} {l m : List α} (h : l.Sublist m) (k : ∀ a, (f a).Sublist (g a)) :
-      (l.flatMap f).Sublist (m.flatMap g) := by
-    induction h with
-    | slnil => exact .slnil
-    | cons a _ ih => exact ih.trans (List.sublist_append_right ..)
-    | cons_cons a _ ih => exact (k a).append ih
-  induction l using Loops.rec (motive_1 := fun _ _ => True) (motive_2 := fun _ _ => True) with
-  | one b => rw [keptOperands, Loops.at]
-  | loop c l ih => rw [keptOperands, Loops.at]; exact flat List.filter_sublist fun a => ih _
-  | _ => trivial
 
 /-! ### The run on what is kept -/
 
