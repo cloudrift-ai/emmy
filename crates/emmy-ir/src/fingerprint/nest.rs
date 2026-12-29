@@ -110,8 +110,7 @@ fn parted(body: &Body) -> Body {
             out.push(stmt.clone());
             continue;
         }
-        let stmt =
-            Statement::rebuild_bodies(stmt, nested.iter().map(|body| parted(body)).collect());
+        let stmt = Statement::rebuild_bodies(stmt, nested.iter().map(parted).collect());
         match &*stmt {
             Statement::Loop(l) => out.extend(loops_of(l).unwrap_or_else(|| vec![stmt.clone()])),
             _ => out.push(stmt),
@@ -142,8 +141,8 @@ fn loops_of(l: &Loop) -> Option<Vec<Arc<Statement>>> {
         let mut open = vec![at];
         while let Some(at) = open.pop() {
             let named = |name: &Name| reads[at].contains(name) || defines[at].contains(name);
-            for other in 0..stmts.len() {
-                if defines[other].iter().any(named) && part.insert(other) {
+            for (other, defined) in defines.iter().enumerate() {
+                if defined.iter().any(named) && part.insert(other) {
                     open.push(other);
                 }
             }

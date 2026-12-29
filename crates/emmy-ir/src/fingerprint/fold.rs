@@ -346,11 +346,16 @@ pub(super) fn below(value: &Value) -> Value {
         let sum = t.sum((&held.literal / &common).floor(), terms.collect());
         t.value(sum)
     });
-    let other = value.negated().minus(&one());
-    match other.word < value.word {
-        true => one().minus(&applied(BELOW, &[other])),
+    // The side is told by what moves, so that tests of one line are asked from one side: of two then one says the other.
+    let (turned, doubt) = symbol::leads_below(&value);
+    let test = match turned {
+        true => one().minus(&applied(BELOW, &[value.negated().minus(&one())])),
         false => applied(BELOW, &[value]),
+    };
+    if doubt {
+        symbol::doubted(&test);
     }
+    test
 }
 
 /// Whether `value` is nought: one or nought. So is every multiple of it then.
@@ -1640,5 +1645,35 @@ mod tests {
         // Two less a test is no test: a bool of it is one.
         assert_ne!(taken("2", "bool", "x == y"), plain("x != y"));
         assert_ne!(taken("2", "i32", "x == y"), plain("x != y"));
+    }
+
+    /// Of two tests of one line one says the other, or that it does not hold.
+    #[test]
+    fn a_test_that_another_one_settles_is_not_asked() {
+        let of = |first: &str, second: &str| {
+            key(&format!(
+                "for a in 0..64:\n  for b in 0..64:\n    x = load X[a, b]\n    y = load Y[a, b]\n    v = {first} ? x : y\n    w = {second} ? v : y\n    O[a, b] = w\n"
+            ))
+        };
+        let never = of("a < 0", "a < b");
+        for (first, second) in [
+            ("b < a", "a < b"),
+            ("b <= a", "a < b"),
+            ("b < 9", "b >= 9"),
+            ("b < a", "a + 3 < b"),
+        ] {
+            assert_eq!(of(first, second), never, "{first} {second}");
+        }
+        assert_eq!(of("b < 9", "b < 7"), of("b < 7", "b < 8"));
+        assert_ne!(of("b < 9", "b < 7"), of("b < 8", "b < 8"));
+        assert_eq!(of("a < b + 2", "a < b"), of("a < b", "a <= b"));
+        for (first, second) in [
+            ("b <= a", "a <= b"),
+            ("b < 10", "b >= 9"),
+            ("b < a", "a < b + 2"),
+            ("b < 2 * a", "a < b"),
+        ] {
+            assert_ne!(of(first, second), never, "{first} {second}");
+        }
     }
 }

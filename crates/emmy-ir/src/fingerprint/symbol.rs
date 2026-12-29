@@ -497,12 +497,60 @@ impl Table {
         &self.sum_of(at(value)).0
     }
 
+    /// Of the tests `nodes`, those that another one of them says: `a < b` says `a < b + 2`.
+    fn said(&self, nodes: &[u32]) -> Vec<u32> {
+        let below = nodes
+            .iter()
+            .filter_map(|node| match &self.node_of(*node).0 {
+                Node::Op(name, of) if name.as_str() == BELOW => {
+                    Some((*node, &self.sum_of(of[0]).0))
+                }
+                _ => None,
+            });
+        let below: Vec<(u32, &Sum)> = below.collect();
+        let weaker = below.iter().filter(|(_, one)| {
+            let mut others = below.iter().map(|(_, other)| other);
+            others.any(|other| other.terms == one.terms && other.literal > one.literal)
+        });
+        weaker.map(|(node, _)| *node).collect()
+    }
+
+    /// `term` with no test that another one it multiplies says.
+    fn without_said(&mut self, term: u32) -> u32 {
+        let nodes: Vec<u32> = self.term_of(term).0.iter().map(|(node, _)| *node).collect();
+        if let [node] = nodes[..] {
+            let Node::Whole(factors) = self.node_of(node).0.clone() else {
+                return term;
+            };
+            let flags = factors.iter().filter_map(|(term, _)| self.flag_of(*term));
+            let said = self.said(&flags.collect::<Vec<u32>>());
+            if said.is_empty() {
+                return term;
+            }
+            let kept = factors
+                .into_iter()
+                .filter(|(term, _)| self.flag_of(*term).is_none_or(|flag| !said.contains(&flag)));
+            let kept = kept.collect();
+            return self.whole_product(kept);
+        }
+        if !self.term_of(term).1.flag {
+            return term;
+        }
+        let said = self.said(&nodes);
+        if said.is_empty() {
+            return term;
+        }
+        let factors = self.term_of(term).0.iter().copied();
+        let kept = factors.filter(|(node, _)| !said.contains(node)).collect();
+        self.term(kept)
+    }
+
     /// The terms of `parts` put together.
     pub fn collected(&mut self, literal: Q, parts: Vec<(u32, Q)>) -> Value {
         use std::collections::hash_map::Entry;
         let mut held: WordMap<u32, Q> = WordMap::default();
         for (term, by) in parts {
-            match held.entry(term) {
+            match held.entry(self.without_said(term)) {
                 Entry::Occupied(mut held) => *held.get_mut() += &by,
                 Entry::Vacant(held) => {
                     held.insert(by);

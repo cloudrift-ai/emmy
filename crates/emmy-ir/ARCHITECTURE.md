@@ -232,8 +232,9 @@ changed over with each other keep two keys: a match lost, and never two kernels 
 
 **A choice is told by its answers** (`fingerprint/symbol.rs`). A test is one or nought, so a product with one is what each
 answer makes of it, exact at every type, and `f * (x - y)` is `f * x - f * y`. A choice and the opposite choice are one
-then, and so is a choice in a choice whichever is asked first. Which side a test is held from follows a hash, so a test
-in a term offers a way to count the loop from both sides.
+then, and so is a choice in a choice whichever is asked first. Which side a test is held from follows a hash of what
+moves in it, so a test in a term offers a way to count the loop from both sides, and of two tests of one line that a
+product holds only the stronger one stays.
 
 **Short loops are run whole.** A loop of up to 8 trips (`WHOLE`) is run trip by trip, however many copies of a statement
 that makes. So loops of 2 and 4 trips go the way of one of 8, and a sum written out is the sum of its loop.
