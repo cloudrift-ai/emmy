@@ -225,4 +225,15 @@ def nest (n : ℕ) : Reader (Nest.trips (n := n)) := .first _ fun U => [readNest
 theorem nest_finds {n : ℕ} {U : Finset (Trip n)} (h : Level n U) : (nest n).read U = some (readNest n U) :=
   Reader.first_one (readNest_finds h)
 
+/-! A nest. `for i in 0..5: for j in i..3` has two empty rows, and is read as the triangle it is. -/
+
+private def triangle (past : ℤ) : Nest 2 := (((), (0 : ℤ), past), ((0 : ℤ), 1), ((3 : ℤ), 0))
+
+example : (nest 2).read (triangle 5).trips = some (triangle 3) := by decide +kernel
+
+/-- **Where it breaks.** `for i in 0..6: for j in (i + 1) / 2 ..= i / 2` has a row for even `i` alone. Its rows have no
+gap, and its outer trips do. So with quotients as ends a guard still may leave no nest. -/
+example : let U := inside (Finset.Ico (0 : ℤ) 6) (fun i => (i + 1) / 2) fun i => i / 2 + 1
+    outer U = {0, 2, 4} := by decide +kernel
+
 end NormalForm.Core

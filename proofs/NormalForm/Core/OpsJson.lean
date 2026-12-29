@@ -1,12 +1,11 @@
-import NormalForm.Core.OpsCases
+import NormalForm.Core.OpsPassExamples
 import NormalForm.Core.Text
 
 /-!
 # The table of operations as a file
 
 `proofs/ops.json` has the table, the names of the rules, and groups of texts with the results of the pass: those of
-`Core/OpsPassExamples`, `Core/OpsCases` and `Core/OpsWalls`, and one for each row of the
-table. This file writes it, in the grammar of the compiler.
+`Core/OpsPassExamples`, and one for each row of the table. This file writes it, in the grammar of the compiler.
 -/
 namespace NormalForm.Core.Ops.File
 open Text Examples

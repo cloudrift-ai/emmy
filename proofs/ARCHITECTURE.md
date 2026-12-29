@@ -568,7 +568,7 @@ cells exactly when one function gives the writer's trip for the reader's (`tie`)
 ### Sibling loops that are one loop
 
 `for i in 0..4: O[i] = X[i]` beside `for i in 4..8: O[i] = X[i]` is one loop written in parts, and two triangles can be
-a square. Each part is a finite set of trips. **Guess one shape for all of them together, and check it** (`Core/Parts`).
+a square. Each part is a finite set of trips. **Guess one shape for all of them together, and check it** (`Core/Siblings`).
 
 - **The check** is three questions: does a part reach outside the shape, do two parts share a trip, and is some trip of
   the shape in no part? Each asks whether a set is empty. Where the sizes are known, a count answers one of the last two
@@ -891,7 +891,7 @@ nothing else (`mem_cuts`), where the answer of each test only goes up or only go
 - *A test of what a test cuts,* as a clamp of a clamp, need not do so. Refuse it, or run every trip.
 
 `stretches_tell` is the reason: two indices that are one sum on each stretch, and agree at its corners, agree at every
-trip. It speaks of one index against one index. A trip with several loads is the matter of `Core/Loads`, below. **That the
+trip. It speaks of one index against one index. A trip with several loads is the matter of `Core/KeptTrips`, below. **That the
 method as a whole joins no two kernels is argued, and no theorem says it.** A key made so proposes, and the walk decides.
 One part of it has a theorem, with loops in loops: see "Loops sampled inside each other".
 
@@ -952,7 +952,7 @@ range moves with this one, and the trip is a number in a product alone, with no 
   loads change places with `e`, so that trip does not show `e`. With five buffers, each with a number of its own in place of
   the 2, and 16 stretches for the values of `e`, two kernels are alike at five trips.
 
-**How many loads** (`Core/Loads`). A product does not say which operand comes first, so at each trip the loads of two
+**How many loads** (`Core/KeptTrips`). A product does not say which operand comes first, so at each trip the loads of two
 kernels can be paired in another way. With the third part a trip is compared with the same trip.
 
 - *More kept trips than loads* tell the loads (`more_trips_than_loads`). Four trips tell three.
@@ -2429,7 +2429,7 @@ theorem is for a reader to compare.
 ### Same computation, two results
 
 The pass gives one result to expressions that are equal by the laws. These pairs compute one number and are not equal by
-the laws, so they get two. `Core/OpsWalls` has them all, 11 pairs, and the build fails if one of them becomes one. A
+the laws, so they get two. `Core/OpsPassExamples` has them all, 11 pairs, and the build fails if one of them becomes one. A
 program that gives such a pair one result knows a law that is not proved here.
 
 | Why | For example |
@@ -2679,7 +2679,7 @@ a multiple: it is linear algebra, and `nest_corners` takes it as given. How a pr
 or solves an end with a `min`. A named size: a run picks its number first.
 
 **In a loop with tests.** That two kernels with one key by the method are one, up to a collision. It is argued from
-`stretches_tell` and `Core/Loads`. What is argued about the count of loads is marked there, and so is what is argued
+`stretches_tell` and `Core/KeptTrips`. What is argued about the count of loads is marked there, and so is what is argued
 about two loops, one in the other.
 
 **In the walk.** That kernels which are the same by the laws have graphs that are alike, once their loops are in one
@@ -2804,8 +2804,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/Text`, `Core/DataFiles` | How a text is written, and the check that each data file is what Lean writes | The same files |
 | `Core/Ops`, `Core/OpsExamples` | The table of operations: what each is read as, and its columns | The same file |
 | `Core/OpsLaws` | When two expressions are equal by that table | The same file |
-| `Core/OpsWalls` | Pairs that compute one number and get two results | Examples only |
-| `Core/OpsPass`, `Core/OpsPassExamples` | The pass that writes one result for equal expressions, its rules, and what each writes | The same file |
+| `Core/OpsPass`, `Core/OpsPassExamples` | The pass that writes one result for equal expressions, its rules, what each writes, and pairs that compute one number and get two results | The same file |
 | `Core/Rounding`, `Core/RoundingExamples` | How far a computed value is from the exact one: types, sizes, growths and the one rule | The same file |
 | `Core/RewritingsJson` | The table of rewritings as a file, with the cost of each | The same file |
 | `Core/RoundingStrict`, `Core/RoundingSoftmax`, `Core/RoundingStrictExamples` | What a rewriting costs with FAST_MATH off, what costs nothing, a sum grouped another way, a softmax in one pass, and a choice with a margin | The same files |
@@ -2814,14 +2813,14 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashLoads`, `Core/HashLoadsExamples` | A load of a stored cell: marks, links, the term of a cell, and kernels with a cycle | The same file |
 | `Core/AnyOrder` | A body that runs in the order written, and its table | The same file |
 | `Core/RightSteps` | A body that is reached by right steps computes the table of the kernel | The same file |
-| `Core/StretchesJson` | The trips kept of a loop with tests, on pairs of kernels, and those pairs as a file | Examples only |
+| `Core/Stretches` | The trips kept of a loop with tests, and where the method says no | The same file |
+| `Core/StretchesJson` | Pairs of kernels that try it, as a file | Examples only |
 | `Core/StretchesRead` | The text of each pair read back as its kernel | Examples only |
 | `Core/Corners`, `Core/HashCorners`, `Core/HashCornersExamples` | The corners of a set of cells, a fingerprint on them, and kernels with one | The same files |
 | `Core/HashNests`, `Core/HashNestsExamples` | A fingerprint of a few cells of a store and a few trips of a sum, and kernels with one | `Core/HashNests` |
 | `Core/HashTests`, `Core/HashTestsExamples` | Runs of kernels with tests on loaded values, and an index as a line in a named size | `Core/HashTests` |
 | `Core/Halving` | The cuts of a loop, found by halving | The same file |
-| `Core/Loads` | How many kept trips tell the loads of one buffer apart | The same file |
-| `Core/KeptTrips` | How many trips to keep, chosen from the loads and the degree of a product | The same file |
+| `Core/KeptTrips` | How many kept trips tell the loads of one buffer apart, and how many to keep, chosen from the loads and the degree of a product | The same file |
 | `Core/SampledLoops`, `Core/SampledLoopsExamples` | A key that keeps a few trips of loops inside each other, where all loads of a buffer move by one step | `Core/SampledLoops` |
 | `Core/TestSets` | When a key of a few values tells two functions apart, for any function | The same file |
 | `Core/Leaves` | What stands at the leaves of an expression, and other names for them | The same file |

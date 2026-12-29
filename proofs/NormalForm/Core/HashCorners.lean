@@ -1,11 +1,10 @@
 import NormalForm.Core.Corners
-import NormalForm.Core.TestSets
 
 /-!
 # A fingerprint on the cells at the corners
 
 The cells that are kept are a function of the set of stored cells, and so of the table. Here is that function for a kernel, that no
-loop order is in it, what it keeps of a box, and what is kept of a loop with tests.
+loop order is in it, and what it keeps of a box.
 -/
 
 namespace NormalForm.Core.Corners
@@ -103,38 +102,5 @@ theorem kept_main {s t : Fin n → ℤ} (some_ : ∀ k, s k < t k) {S : Finset (
     exact ⟨hp k, by omega⟩
   · refine fun h => ⟨fun k => (h k).1, fun k => if p k < s k + 2 then s k else t k - 1, (at_ _).2 fun k => by split_ifs <;> simp, fun k => ?_⟩
     have := h k; dsimp only; split_ifs <;> rw [abs_le] <;> omega
-
-/-! ### A loop with tests
-
-Its trips are cut into stretches, on each of which every test answers one way. -/
-
-/-- The indices that are one whole-number sum. -/
-def sums (n : ℕ) : Set ((Fin n → ℤ) → ℤ) := {f | ∃ v a, ∀ p, f p = v ⬝ᵥ p + a}
-/-- **Each stretch by itself.** Two indices that are one sum on each stretch `S i`, and agree at the corners of every stretch, agree at every
-trip. A clamp, a quotient and a remainder count as tests, so that an index is one sum on a stretch. This is `pieces_tell`: the stretches are
-the pieces, and `corners_tell` tells the sums on each. -/
-theorem stretches_tell {ι : Type} (S : ι → Finset (Fin n → ℤ)) :
-    Tells (⋃ i, (corners (S i) : Set (Fin n → ℤ))) (⋃ i, (S i : Set (Fin n → ℤ))) {f | ∀ i, ∃ g ∈ sums n, Set.EqOn f g (S i)} :=
-  pieces_tell (fun i => by
-    rintro f ⟨v, a, hf⟩ g ⟨w, b, hg⟩ same p hp
-    rw [hf, hg]
-    exact corners_tell (fun c hc => by rw [← hf, ← hg]; exact same hc) p hp) fun _ => corners_sub
-
-/-- The trips `s..t` of one loop. -/
-def trips (s t : ℤ) : Finset (Fin 1 → ℤ) := (Ico s t).image fun a _ => a
-/-- **Taken together the stretches lose their inner ends.** The corners of `s..m` and `m..t` as one set are trips at the ends of `s..t`. So
-`corners_of_parts` does not give the sample of a loop with tests. -/
-theorem inner_ends_lost {s m t : ℤ} (hs : s ≤ m) (ht : m ≤ t) : ∀ c ∈ corners (trips s m ∪ trips m t), c 0 = s ∨ c 0 = t - 1 := fun c hc => by
-  rw [trips, trips, ← image_union, Ico_union_Ico_eq_Ico hs ht] at hc
-  obtain ⟨mem, w, least⟩ := mem_corners.1 hc
-  obtain ⟨a, ha, rfl⟩ := mem_image.1 mem
-  have ha := mem_Ico.1 ha
-  by_contra no
-  have no : a ≠ s ∧ a ≠ t - 1 := not_or.1 no
-  have step (d : ℤ) (hd : d = 1 ∨ d = -1) := least (fun _ => a + d) (mem_image.2 ⟨a + d, mem_Ico.2 (by omega), rfl⟩)
-    fun e => by have : a + d = a := congrFun e 0; omega
-  have up := step 1 (.inl rfl); have down := step (-1) (.inr rfl)
-  simp only [dotProduct, univ_unique, sum_singleton] at up down
-  linarith
 
 end NormalForm.Core.Corners
