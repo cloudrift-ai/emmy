@@ -584,7 +584,9 @@ def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
 def _over_shared_loops(nests: Body, states: Collection[str]) -> Body:
     """``nests`` written out, the loops two of them share one loop. The nest of a state's steps then stands in one loop
     with what reads the state: a read of the cell its scope has just stored is the value stored there."""
-    shared = _side_by_side_as_one(written_out(_behind_their_stores(nests)), states)
+    # Each nest is written out alone: two that wait on each other stand behind their stores only over one loop.
+    apart = Body(tuple(stmt for nest in nests for stmt in written_out(Body((nest,)))))
+    shared = written_out(_side_by_side_as_one(_behind_their_stores(apart), states))
 
     def scope(stmts: Body, stored: dict[tuple, str]) -> Body:
         stored, out = dict(stored), []
@@ -604,11 +606,13 @@ def _over_shared_loops(nests: Body, states: Collection[str]) -> Body:
 
 def _side_by_side_as_one(body: Body, states: Collection[str]) -> Body:
     """``body`` with each loop run as one with the loop right ahead of it, at any depth, where the two take the same
-    trips and may: neither carries a fold, and every load of the one loop still stands behind the store of its cell."""
+    trips and may: neither carries a fold, and every load of the one loop still stands behind the store of its cell. A
+    loop over the steps of a state runs as one with a loop over steps alone: one over its cells may be as long, and is
+    no such loop."""
     out: list[Statement] = []
     for stmt in body:
         spellings = _steps_outermost(stmt, states) if out else ()
-        one = next((one for spelled in spellings if (one := _as_one(out[-1], spelled)) is not None), None)
+        one = next((one for spelled in spellings if (one := _as_one(out[-1], spelled, states)) is not None), None)
         if one is None:
             out.append(stmt)
         else:
@@ -627,7 +631,7 @@ def _steps_outermost(stmt: Statement, states: Collection[str]) -> Iterator[State
     over, one is an entry of the store's index."""
     yield stmt
     chain, held = nest_of(stmt)
-    steps = {name for load in Body((stmt,)).loads if load.input in states for name in load.index[0].free_vars()}
+    steps = _steps(stmt, states)
     for at, moved in enumerate(chain):
         over = chain[:at]
         named = [{entry.name for entry in write.index if isinstance(entry, Var)} for write in moved.body.writes]
@@ -641,12 +645,22 @@ def _steps_outermost(stmt: Statement, states: Collection[str]) -> Iterator[State
         yield moved.replace(body=body)
 
 
-def _as_one(first: Statement, second: Statement) -> Loop | None:
+def _steps(stmt: Statement, states: Collection[str]) -> set[str]:
+    """The coordinates ``stmt`` reads or stores ``states`` at a step of."""
+    body = Body((stmt,))
+    at = [load.index[0] for load in body.loads if load.input in states]
+    at += [write.index[0] for write in body.writes if write.output in states]
+    return {name for step in at for name in step.free_vars()}
+
+
+def _as_one(first: Statement, second: Statement, states: Collection[str]) -> Loop | None:
     """The two loops as one over ``first``'s coordinate, the statements of ``second`` last and under names of their
     own, or ``None`` where they are no two loops that may run as one."""
     if not (isinstance(first, Loop) and isinstance(second, Loop)) or first.is_reduce or second.is_reduce:
         return None
     if second.replace(axis=first.axis, body=first.body) != first or second.axis.extent != first.axis.extent:
+        return None
+    if (first.axis.name in _steps(first, states)) != (second.axis.name in _steps(second, states)):
         return None
     ahead, behind = Body((first,)), Body((second,))
     held = {*ahead.defined, *ahead.axis_names}
@@ -658,26 +672,38 @@ def _as_one(first: Statement, second: Statement) -> Loop | None:
     for name in sorted(own & (held | ahead.free)):
         names[name] = next(fresh for count in itertools.count(1) if (fresh := f"{name}__{count}") not in taken)
         taken.add(names[name])
-    one = first.replace(body=Body((*first.body, *second.rename(names).body)))
+    one = first.replace(body=_behind_their_stores(Body((*first.body, *second.rename(names).body)), first))
+    return one if _loads_behind_stores(one) else None
+
+
+def _loads_behind_stores(loop: Loop) -> bool:
+    """Whether every load of ``loop`` stands behind the store of its cell. What a kernel owes its loads is asked in one
+    place, the writer's: it refuses a kernel that does not."""
     try:
-        # What a kernel owes its loads is asked in one place: this refuses a load ahead of the store of its cell.
-        written_out(Body((one,)))
+        written_out(Body((loop,)))
     except ValueError:
-        return None
-    return one
+        return False
+    return True
 
 
-def _behind_their_stores(nests: Body) -> Body:
+def _behind_their_stores(nests: Body, around: Loop | None = None) -> Body:
     """``nests``, given in no order, each behind the nests that store a buffer it loads or bind a name it reads, and in
-    the order given where it waits on none. A kernel runs in the order it is written, and the normal form refuses one
-    that loads a cell ahead of its store; so the order is made here, where the nests are. Nests that wait on each
-    other stand as given, for that refusal."""
+    the order given where it waits on none. In the trips of ``around`` one waits on another only where it loads a cell
+    that one stores in the same trip: a state read a step back is there already. A kernel runs in the order it is
+    written, and the normal form refuses one that loads a cell ahead of its store; so the order is made here, where
+    the nests are. Nests that wait on each other stand as given, for that refusal."""
     read = [Body((stmt,)) for stmt in nests]
+
+    def loads_from(each: Body, behind: Body) -> bool:
+        if not set(behind.buffers[1]) & set(each.buffers[0]):
+            return False
+        return around is None or not _loads_behind_stores(around.replace(body=Body((*each, *behind))))
+
     waits = [
         {
             other
             for other, behind in enumerate(read)
-            if other != at and (set(behind.buffers[1]) & set(each.buffers[0]) or (other < at and behind.defined & each.free))
+            if other != at and (loads_from(each, behind) or (other < at and behind.defined & each.free))
         }
         for at, each in enumerate(read)
     ]
