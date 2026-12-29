@@ -20,6 +20,23 @@ def search (sign : X → (B → S) → W) (refine : X → (B → S) → B → S)
   | n + 1, l => if tied x (refine x l) = ∅ then ↑(sign x (refine x l)) else
       (tied x (refine x l)).inf fun b => search sign refine tied own x n (Function.update (refine x l) b (own (refine x l b)))
 
+omit [Group G] [MulAction G X] [MulAction G B] in
+/-- **An answer of the search is the fingerprint under labels with no tie.** So where it gives one answer for two kernels, `free_match` holds for the two
+labellings that gave it. -/
+theorem search_ends (sign : X → (B → S) → W) (refine : X → (B → S) → B → S) (tied : X → (B → S) → Finset B) (own : S → S) (x : X) :
+    ∀ n l (w : W), search sign refine tied own x n l = w → ∃ m, tied x m = ∅ ∧ sign x m = w := by
+  intro n
+  induction n with
+  | zero => exact fun _ _ h => absurd h (by simp [search])
+  | succ n ih =>
+    intro l w h
+    rw [search] at h
+    split_ifs at h with e
+    · exact ⟨_, e, WithTop.coe_injective h⟩
+    · obtain ⟨b, _, hb⟩ := Finset.exists_mem_eq_inf (tied x (refine x l)) (Finset.ne_empty_iff_nonempty.1 e) fun b =>
+        search sign refine tied own x n (Function.update (refine x l) b (own (refine x l b)))
+      exact ih _ w (hb.symm.trans h)
+
 /-- **The key reads no name, from any first labels that move with the buffers.** `x` is a kernel with its declarations, and `g • x` is
 that kernel renamed, so a declared type or shape moves with its buffer and may be the first label. How often the labels are refined, and
 which ties are searched, is free as long as it follows a renaming too. Where the fingerprints under labels with no tie tell apart all that
@@ -52,22 +69,10 @@ theorem short_search (sign : X → (B → S) → W) (refine : X → (B → S) �
   have same (g : G) x : key (g • x) = key x := by
     change search _ _ _ _ _ _ _ = search _ _ _ _ _ _ _
     rw [← all g x n (start x), show start (g • x) = fun b => start x (g⁻¹ • b) from funext fun b => by simpa using starts g x (g⁻¹ • b)]
-  have found x : ∀ n l (w : W), search sign refine tied own x n l = w → ∃ m, tied x m = ∅ ∧ sign x m = w := by
-    intro n
-    induction n with
-    | zero => exact fun _ _ h => absurd h (by simp [search])
-    | succ n ih =>
-      intro l w h
-      rw [search] at h
-      split_ifs at h with e
-      · exact ⟨_, e, WithTop.coe_injective h⟩
-      · obtain ⟨b, _, hb⟩ := Finset.exists_mem_eq_inf (tied x (refine x l)) (Finset.ne_empty_iff_nonempty.1 e) fun b =>
-          search sign refine tied own x n (Function.update (refine x l) b (own (refine x l b)))
-        exact ih _ w (hb.symm.trans h)
   refine ⟨same, fun exact_ x y top => ⟨fun e => ?_, fun ⟨g, h⟩ => h ▸ (same g x).symm⟩⟩
   obtain ⟨w, hw⟩ := WithTop.ne_top_iff_exists.1 top
-  obtain ⟨l, hl, a⟩ := found x n _ w hw.symm
-  obtain ⟨m, hm, b⟩ := found y n _ w (e.symm.trans hw.symm)
+  obtain ⟨l, hl, a⟩ := search_ends sign refine tied own x n _ w hw.symm
+  obtain ⟨m, hm, b⟩ := search_ends sign refine tied own y n _ w (e.symm.trans hw.symm)
   exact exact_ x y l m hl hm (a.trans b.symm)
 
 omit [LinearOrder W] in

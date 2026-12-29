@@ -37,15 +37,17 @@ that a program answers whether a set of trips is empty: see "The decision proced
 | May it be taken with smaller numbers? | No replacement of numbers serves every kernel: `no_shrink`. With a fixed number of operands a bound exists: `enough_trips`, `enough_sizes`. In general none can be computed: `no_bound` | For `enough_sizes`, the numbers of both are lines from some size on |
 | Do the names of the buffers move it? | No: `names_free`, `fingerprint_renamed` | Seeds by the labels |
 | May first labels come from what is declared, and only tied buffers be marked? May one pass give several runs? | Yes: `short_search`, `round_follows`, `side_by_side` | What is declared moves with its buffer, dead buffers are out, and all runs of a pass take the trips, cells and branches of one |
-| **What is kept:** `Core/TestSets`, `Core/Corners`, `Core/HashCorners`, `Core/HashCornersExamples`, `Core/HashNests`, `Core/HashNestsExamples`, `Core/Stretches`, `Core/Halving`, `Core/KeptTrips`, `Core/SampledLoops`, `Core/SampledLoopsExamples`, `Core/FreeKernel`, `Core/FreeTrips`, `Core/FreeTripsExamples`, `Core/OneForm` | | |
+| **What is kept:** `Core/TestSets`, `Core/Corners`, `Core/HashCorners`, `Core/HashCornersExamples`, `Core/HashNests`, `Core/HashNestsExamples`, `Core/Stretches`, `Core/Halving`, `Core/KeptTrips`, `Core/SampledLoops`, `Core/SampledLoopsExamples`, `Core/FreeKernel`, `Core/FreeTrips`, `Core/Outcomes`, `Core/FreeTripsExamples`, `Core/OneForm` | | |
 | When do a few places tell two functions apart? | Exactly where the cut is told and the places are a test set: `one_key`, `pieces_tell`. No fixed list of places does: `fixed_misses` | See "The rules as one statement" |
 | Which cells of a store? | Those at its corners, with no loop asked: `no_order`, `kept_main`. No index that is a sum is missed: `corners_tell` | To compute them from a body: ends and indices that are sums, `nest_corners`, `corners_of_parts` |
 | May a few trips of a sum be kept too? | Yes, where the table chooses them: `shrunk_same`; for any reader, `read_same`. Two trips miss no index that is a sum: `two_trips`. Only the loops have to be in one form: `loops_only` | Every loop takes a trip wherever it is reached |
 | Which trips of a loop with tests? | Both ends of every stretch where all tests answer one way: `stretches_tell`. As one set the stretches lose their inner ends: `inner_ends_lost`. The cuts are found by halving: `mem_cuts` | Each index is one sum on a stretch |
+| Is one run for each outcome of the tests on trips enough? | Yes, for any tests: `outcomes_decide`, `outcomes_key`. Tests on one trip add up: `outcomes_add_up` | Every trip is free in each run, and the key says which trips have which outcome |
 | How many trips? | One more than the loads of one buffer and the degree of the number: `trips_tell`, `more_trips_than_loads`. Two where all loads move by one step: `one_step_told`, `steps_tell` | One product, and a trip is compared with the same trip |
 | May a sampled loop stand in a sampled loop? | Yes, to any depth: `one_key_one_value` | On each stretch every load of a buffer moves by one step |
 | May a loop be run once, with its trip kept free? | Yes, to any depth: `free_key`, `free_tells`, `free_decides` | A loop has another number than a loop around it that its body depends on, and its fold says which |
 | Is one key with every trip free one kernel? | Yes, up to names: `free_kernel` | No two buffers of a kernel have one label |
+| Which buffer is which then, and which buffers are dead? | Those with one label: `free_match`, `search_ends`. A new label tells: `dead_told` | Labels that differ for all live buffers. For `dead_told`, for all buffers |
 | Has the body of a loop one form, however its loads are spelled? | `one_form`, `form_exists` | One loop, and indices that are formulas in its trip |
 | **Numbers in a run:** `Core/HashTests`, `Core/HashTestsExamples`, `Core/HashInputs`, `Core/HashInputsExamples`, `Core/SizeRuns`, `Core/SizesTold` | | |
 | How are tests on loaded values answered? | Each run is a possible row, and one computation has one fingerprint: `one_row`, `runs_same`. A test as a value: `flag_says`. A store under a test: `held_says` | Whole numbers do not wrap |
@@ -965,6 +967,26 @@ inside a kernel (`free_decides`), if it tells two terms there.
 - *Outside:* a loop that reads what it folds (a carried state), types and infinities, and a load of what the kernel
   stores.
 
+**One run for each outcome of the tests** (`Core/Outcomes`). A key can do more with tests on trips than to keep them as
+symbols. It answers them ahead of a run, and runs the body once for each way that they come out together at some trip.
+Each trip stays free in such a run. **If two bodies give one value at each outcome that some trip has, they are one at
+every trip** (`outcomes_decide`). A loop with no test has one outcome, so it has the one run from above.
+
+- *Any tests will do,* and each kernel may have its own. A comparison, the edge of a clamp and the end of a window are
+  tests. A loop that is run whole has a test for each trip. A test that is not answered stays a symbol, which joins
+  nothing and can miss a match.
+- *The key holds each value with the set of its trips* (`outcomes_key`). Without the set, `a < 18` and `a < 19` have
+  one key. Outcomes with one value are one entry. A piece of a loop is written from 0 on, and then a loop with a test
+  and the two loops it is cut in are one value (`loop_cut`).
+- *No trip of the loop will do for the free one,* the first and the last included. At each trip two indices can meet
+  that are not one (`no_trip_is_free`).
+- *The outcomes have to be taken together.* Two values can differ only where both of two loops are off their first
+  outcome (`one_at_a_time`).
+- *How many.* `t` comparisons of one trip with a number have at most `t + 1` outcomes (`outcomes_add_up`). Tests on
+  loops that share no test multiply, where both meet in one value.
+- *A named size is a number in a run.* A test that only a larger size than those can turn has one outcome there. So a
+  test may be taken for settled only where it is settled at every size.
+
 **The key of a whole kernel** (`Core/FreeKernel`) has the buffer, the sizes and the key of each stored value, and a
 buffer goes into it as its label. **If all labels of a kernel differ, one key is one kernel, up to names**
 (`free_kernel`): the cells of the one are the cells of the other with the buffers renamed.
@@ -978,6 +1000,15 @@ buffer goes into it as its label. **If all labels of a kernel differ, one key is
 - *The search over the orders of tied buffers* gives each buffer a number of its own (`names_free`). Those are labels
   that differ, so the key it ends with is one that `free_kernel` speaks of. A search that stops at any one order loses
   matches, and joins nothing.
+- *Which buffer is which* (`free_match`). Take one numbering of each kernel, so that the two keys are one. A buffer of
+  the one is the buffer of the other with the same label. So any numbering that gives the least key will do, also where
+  several give it. An answer of the search is a key under labels with no tie (`search_ends`).
+- *A dead buffer may have any label.* `Dead` says that any other buffer may stand in its place. To find one, give it
+  another label: if the key stays the same it is dead, **as long as all labels differ** (`dead_told`).
+- *With labels that tie, a live buffer can look dead.* In `(P[0] - Q[0]) * (P[0] - Q[0]) * (B[0] * C[1])` a mark on `P`
+  and one on `Q` give the same key. With these as labels `P - Q` is 0, and no mark on `B` or `C` moves the key. If
+  both are then taken for dead and get one label, `B[0] * C[1]` and `B[0] * B[1]` there have one key. So in the run
+  that asks for dead buffers each buffer needs a label of its own, and those that moved ahead of it do too.
 - *What it leaves open:* a hash in place of the exact key, a named size, which a run knows as a number only, and what is
   outside above.
 
@@ -1134,9 +1165,10 @@ ends, `X[N - 1 - i]` and `X[min(i, N - 3)]` are plain cells, and nothing is left
   size 1 they are not. So at a small size run every trip of the kernel as it is written, and take a few trips at the
   large sizes alone.
 - **What it cannot claim.** Two kernels that agree at the sizes that ran and differ at another have one fingerprint:
-  `N` and `min(N, 10 ** 9)`. **With nothing behind the key such a pair is a wrong match.** A size that is kept free, as
-  a trip is, has none of that: `free_key` holds for any name that no loop binds. `N < 100` is then a symbol of its two
-  sides, and two spellings of one test on a size can be a lost match.
+  `N` and `min(N, 10 ** 9)`. **With nothing behind the key such a pair is a wrong match.** For a value, a size that is
+  kept free, as a trip is, closes that: `free_key` holds for any name that no loop binds. For a whole kernel it is not
+  proved, since `free_kernel` has the sizes as numbers. `N < 100` is then a symbol of its two sides, so two spellings of
+  one test on a size can be a lost match.
 
 **Which numbers.** They are a fixed list, the same for all kernels ([`sizes.json`](sizes.json), `Core/SizeRuns`). A
 change to a number changes the fingerprint of every kernel with a named size.
@@ -1157,7 +1189,8 @@ change to a number changes the fingerprint of every kernel with a named size.
 - **Two sizes get two numbers in each run** past the small ones and but for the equal one, or a swap of them is not
   seen. Each of two sizes has to be the larger one in some run, or `min(M, N)` is `M` in all. Their numbers should be
   no multiple of each other.
-- **No list closes the middle:** `N < 100` and `N < 90` still agree in every run. A size that is kept free tells them.
+- **No list closes the middle:** `N < 100` and `N < 90` still agree in every run. A size that is kept free
+  tells them, as a value.
 
 **What the list tells** (`Core/SizesTold`). Take a function of one size with a period `p` up to 4: `p` more in the
 size adds one fixed number, as in `N`, `N / 2`, `(N + 3) / 4` and `N % 3`. If two such functions agree in the runs,
@@ -1335,10 +1368,11 @@ loaded whole numbers, a quotient by a loaded one, and a float cut to a whole num
 A caller of a stored kernel has to know which of its buffers is which. The key gives that too.
 
 - **All labels of a kernel differ:** one key, and the second kernel is the first with each buffer renamed to the one
-  with its label (`free_kernel`). So the labels are the matching.
+  with its label (`free_kernel`). So the labels are the matching. Dead buffers may have any labels (`free_match`).
 - **Two buffers share a label:** one key says only that the kernels are one once each buffer is called by its label
   (`free_labelled`). It proposes, and gives no matching. The search over the orders of tied buffers goes on until each
-  has a number of its own (`names_free`), and the key that it ends with is of the first kind.
+  has a number of its own (`search_ends`), and the key that it ends with is of the first kind. Where several numberings
+  give that key, each of them will do.
 - **A search that is cut short** says "not told", and hands out no matching. Stopped at any one order, with all numbers
   apart, it is right and can lose a match.
 - **A kernel with a symmetry** has several matchings, as a hexagon of products has 12. Each is right, for all that the
@@ -2245,9 +2279,10 @@ label, and in `2 * A` it keeps its own. That would be two keys. A size that no c
 **The first round is only half of the test for that.** A buffer that moves the fingerprint is live. One that does not
 may still be live: with equal labels `(A - B) * (C - D)` is `0 * 0`, and a mark of one buffer leaves the other 0. So a
 buffer that did not move is asked again, in a run of its own where all labels differ. Its name will do as a label
-there, since only yes or no is kept. That answer may not hang on which branch a run took, so in that run a test is a
-value made of its two sides and both arms. A choice with two equal arms then keeps the buffers of its test, which
-costs runs and can miss a match. A buffer that is alone under its label need not be asked.
+there, since only yes or no is kept. What a mark gave will not do: two buffers can have the same one (`dead_told`).
+That answer may not hang on which branch a run took, so in that run a test is a value made of its two sides and both
+arms. A choice with two equal arms then keeps the buffers of its test, which costs runs and can miss a match. A buffer
+that is alone under its label need not be asked.
 
 **A round marks the tied buffers alone** (`round_follows`). It splits ties and makes none, if the new label holds the
 old one. So the search stops as soon as no two labels are equal, or where a round splits nothing. Where the first
@@ -2298,7 +2333,7 @@ the grammar of the compiler.
 | [`choices.json`](choices.json) | Pairs with a choice on a loaded value. A kernel is the list of what its cells store, with the type of each load | `two_kernels`: two keys, whatever the names are. Write the maximum of a drawn number as a loop too. `one_key`: one key, with no step ahead. `one_when_written`: one key, after the step that writes choices. `one_and_told_apart`: one kernel that the second hash splits; one key there is no fault |
 | [`stretches.json`](stretches.json) | 57 pairs that try the sample of a loop with tests | **As for a kernel too large to run whole:** with every trip free, or over the kept trips and cells. A run of every trip does not test that. The program has to fold each summand by itself first. `two_keys` (28). `two_keys_or_refused` (18): the method refuses a loop in eight, and tells ten by the trips it chooses. `one_key` (3): the last two ask for one fold for each summand. `one_kernel_two_keys` (8): one kernel, and a key may give two. That is a lost match and never a wrong one |
 | [`sizes.json`](sizes.json) | The 16 runs, with numbers for six sizes each | Read or copy the list. Its numbers are part of every fingerprint with a named size |
-| [`one_or_two.loop`](one_or_two.loop) | 54 pairs: those of "The method, for a program", "With types" and "Ruled out", and two for "A loop with its trip kept free" | `# same`: one key. `# apart`: two keys. `# apart or one key`: two kernels that no run of the list of sizes tells apart, so a key over that list gives one. **That is a wrong match,** since nothing stands behind the key. With the sizes free there are two |
+| [`one_or_two.loop`](one_or_two.loop) | 56 pairs: those of "The method, for a program", "With types" and "Ruled out", and four for "A loop with its trip kept free", the last two of them for the labels of buffers | `# same`: one key. `# apart`: two keys. `# apart or one key`: two kernels that no run of the list of sizes tells apart, so a key over that list gives one. **That is a wrong match,** since nothing stands behind the key: see "With a named size" |
 | [`rewritings.json`](rewritings.json) | What each rewriting costs as floats | See "The columns of the table of rewritings" |
 | [`kernels.json`](kernels.json) | 60 pairs of kernels, and for one kernel all right matchings of the buffers | Take the key of each kernel, with no name of a buffer in it, and with every trip free too. `two_keys` (37): two kernels, and one key is a fault. `one_key` (18): one key is asked. `one_kernel_two_keys` (5): one kernel, and a key may give two, which is a lost match. One key has to give one of the matchings in the file |
 | [`values.json`](values.json) | 42 pairs of functions with their operands, some under a sum or a maximum over a loop | Take the key of each value, with every buffer and the free coordinates `i` and `j` under their own names. `two_keys` (22): one key is a fault. `one_key` (18): one key is asked. `one_value_two_keys` (2): either |
@@ -2322,7 +2357,7 @@ the grammar of the compiler.
 - *`values.json`.* Lean puts the operands in, writes every trip out and compares the spellings at all 16 trips of `i`
   and `j` (`Core/ValuesJson`). The key with every trip free is taken beside that, and joins no two values. The terms
   have one type, and no range, no recipe and no observer.
-- *`one_or_two.loop`.* Each pair says who answers it. Lean computes 38 from the kernels that are printed, and 7 for a
+- *`one_or_two.loop`.* Each pair says who answers it. Lean computes 40 from the kernels that are printed, and 7 for a
   model that stands beside the text. It proves 6. For 3 it has `kept_apart`, on a pair of the same shape. It runs
   every trip, so a program that gives all the right answers can still join two kernels by the trips it leaves out. 22
   pairs try the list of sizes. Of the 18 that are two kernels the runs tell 6. No pair has an `f64`, since the

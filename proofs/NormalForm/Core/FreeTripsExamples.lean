@@ -7,7 +7,7 @@ import NormalForm.Core.FreeKernel
 # Pairs of kernels that a rule for free trips can join
 
 Of the first two, each is two kernels, and one part of the rule tells it. Both are in `one_or_two.loop`, over more trips. The last pair is joined
-where two buffers have one label.
+where two buffers have one label, and in the end is how a live buffer gets the label of a dead one.
 -/
 namespace NormalForm.Core.FreeTrips
 open Hash MvPolynomial
@@ -112,5 +112,26 @@ example (g : Equiv.Perm ℕ) : onto g '' cells polynomials (pairs 0 1) ≠ cells
   have ne : g 0 ≠ g 1 := g.injective.ne zero_ne_one
   by_cases a : g 0 = 0 <;> simp [Body.named, Body.value, a] at this ne
   simp [ne] at this
+
+/-- **A live buffer that looks dead.** `(P[0] - Q[0])` twice, times `B[0]` and `u[1]`, where `u` is `B` or `C`. -/
+noncomputable def hidden (u : ℕ) : List (Stored (MvPolynomial ℕ ℤ)) :=
+  let at_ (b : ℕ) (i : ℤ) : B := .load b [C i]
+  let d : B := .add (at_ 0 0) (.mul (.lit (-1)) (at_ 1 0))
+  [⟨4, [], .mul (.mul d d) (.mul (at_ 2 0) (at_ u 1))⟩]
+/-- While `P` and `Q` have one label no label of `B` or `C` moves the key, -/
+example (ν g h : ℕ → ℕ) (u : ℕ) (one : g 0 = g 1) (two : h 0 = h 1) (out : g 4 = h 4) :
+    kernelKey polynomials g ν (hidden u) = kernelKey polynomials h ν (hidden u) := by
+  have zero (x : Meaning) : x + symbols.times (-1) x = 0 := by
+    rw [show (-1 : Meaning) = (-1 : ℚ) • 1 by module]
+    have := symbols.times_scale (-1) symbols.one x
+    rw [symbols.times_one] at this
+    exact (congrArg (x + ·) this).trans (by module)
+  have none (x : Meaning) : symbols.times 0 x = 0 := by
+    have := symbols.times_scale 0 symbols.one x
+    rwa [zero_smul, zero_smul] at this
+  simp [hidden, kernelKey, Body.named, Body.key, one, two, out, zero, none]
+/-- and with one label for `B` and `C`, as for two dead ones, a kernel of three buffers has one key with a kernel of four. -/
+example (ν g : ℕ → ℕ) (h : g 2 = g 3) : kernelKey polynomials g ν (hidden 2) = kernelKey polynomials g ν (hidden 3) := by
+  simp [hidden, kernelKey, Body.named, h]
 
 end NormalForm.Core.FreeTrips
