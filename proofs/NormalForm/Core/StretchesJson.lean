@@ -289,6 +289,25 @@ def counted : List Pair := [
   ("two loads of each of four buffers, in a loop of 8 trips inside", digits 8 b 0 [1, 2, 8, 9] 0, digits 8 b 0 [1, 2, 8, 9] 1),
   ("two loads of each of five buffers, in a loop of 16 stretches inside",
     digits 144 (.over b 9) (100 * .rest b 9) [1, 2, 3, 8, 9] 0, digits 144 (.over b 9) (100 * .rest b 9) [1, 2, 3, 8, 9] 1)]
+/-- The place of a load in a matrix product over 12 by 12 trips, with the loop of the third index at the trip 3: `A[a, b] * B[b, 3]`. -/
+def A := X
+def B := Y
+def D (p : List Num) : Body := .load 2 p
+/-- **A sampled loop inside a sampled loop,** where all loads of a buffer move by one step (`Core/SampledLoops`): two kernels that are nearly one. -/
+def nested : List Pair :=
+  let of x := folded 12 x 12
+  let near (why : String) (x : Body) (y : Body := A [a, b] * B [b, 3]) : Pair := ("a matrix product, and " ++ why, of y, of x)
+  [near "one with a factor turned over" (A [3, a] * B [b, a]) (A [3, a] * B [a, b]),
+  near "one with a factor shifted" (A [a, b + 1] * B [b, 3]),
+  near "one with the other factor turned over" (A [b, a] * B [b, 3]),
+  near "one with a factor backwards" (A [a, 11 - b] * B [b, 3]),
+  near "one with a factor that stands still" (A [a, 3] * B [b, 3]),
+  ("two products, with a shift in one factor or in the other", of (A [a, b] * B [b, 3] + A [a, b + 1] * B [b, 3]), of (A [a, b] * B [b, 3] + A [a, b] * B [b + 1, 3])),
+  ("two products, with two shifts in one of them or one in each", of (A [a, b] * B [b, 3] + A [a, b + 1] * B [b + 1, 3]),
+    of (A [a, b + 1] * B [b, 3] + A [a, b] * B [b + 1, 3])),
+  ("two products, shifted by 0 and 2 or both by 1", of (A [a, b] * B [b, 3] + A [a, b + 2] * B [b, 3]), of (A [a, b + 1] * B [b, 3] + A [a, b + 1] * B [b, 3]))] ++
+  [[3, a], [a, b], [b, 3], [a, 4]].map (fun p => ("a product of three, the last at another place", of (A [a, b] * B [b, 3] * D [a, 3]), of (A [a, b] * B [b, 3] * D p))) ++
+  [("a load at the sum of both loops, and at another sum", of (X [a + b]), of (X [a + 2 * b]))]
 /-- One kernel, and one key. -/
 def together : List Pair := [
   ("a loop turned", folded 80 (X [a]), folded 80 (X [79 - a])),
@@ -297,23 +316,28 @@ def together : List Pair := [
   ("a loop with a test, and two loops", folded 80 (less a 18 (X [a]) (Y [a])), ⟨[⟨0, 18, X [a], 1, 0⟩, ⟨18, 80, Y [a], 1, 0⟩], []⟩),
   ("two buffers, one of them turned", folded 80 (X [a] + Y [a]), folded 80 (X [a] + Y [79 - a])),
   ("two loads in one loop, and in two", folded 80 (X [a] + X [a + 1]), ⟨[⟨0, 80, X [a], 1, 0⟩, ⟨0, 80, X [a + 1], 1, 0⟩], []⟩),
-  ("a literal factor in a loop, and the loop twice", folded 80 (.lit 2 * X [a]), ⟨[⟨0, 80, X [a], 1, 0⟩, ⟨0, 80, X [a], 1, 0⟩], []⟩)]
+  ("a literal factor in a loop, and the loop twice", folded 80 (.lit 2 * X [a]), ⟨[⟨0, 80, X [a], 1, 0⟩, ⟨0, 80, X [a], 1, 0⟩], []⟩),
+  ("a matrix product, with the loop inside turned", folded 12 (A [a, b] * B [b, 3]) 12, folded 12 (A [a, 11 - b] * B [11 - b, 3]) 12),
+  ("a matrix product, with the outer loop turned", folded 12 (A [a, b] * B [b, 3]) 12, folded 12 (A [11 - a, b] * B [b, 3]) 12),
+  ("a load at the sum of both loops, with the loop inside turned", folded 12 (X [a + b]) 12, folded 12 (X [a - b + 11]) 12)]
 /-- One kernel, and two keys: a match that is lost, and allowed. -/
 def lost : List Pair := [("a test that changes nothing", folded 80 (less a 18 (X [a]) (X [a])), folded 80 (X [a]))]
 
 def joins (r : Rule) (p : Pair) : Bool := key r p.2.1 = key r p.2.2
 -- What each pair is, from every trip, and what the method makes of it.
-#guard (apart ++ saidNo ++ counted).all fun p => !joins everyTrip p
+#guard (apart ++ nested ++ saidNo ++ counted).all fun p => !joins everyTrip p
 #guard (together ++ lost).all (joins everyTrip)
-#guard (apart ++ counted).all fun p => !joins {} p
+#guard (apart ++ nested ++ counted).all fun p => !joins {} p
 #guard together.all (joins {}) ∧ lost.all fun p => !joins {} p
-#guard saidNo.all (fun p => p.2.1.refused || p.2.2.refused) ∧ (apart ++ counted ++ together ++ lost).all fun p => !(p.2.1.refused || p.2.2.refused)
+#guard saidNo.all (fun p => p.2.1.refused || p.2.2.refused) ∧ (apart ++ nested ++ counted ++ together ++ lost).all fun p => !(p.2.1.refused || p.2.2.refused)
 -- **The first two and the last two trips of every loop join each of the thirty-three pairs of two kernels but five.** Those have a loop inside
 -- that needs all of its trips to be alike at four trips of the outer loop.
 #guard ((apart ++ saidNo ++ counted).filter (!joins today ·)).map (·.1) = ((saidNo.drop 3).take 2 ++ counted.drop 7).map (·.1)
 #guard (apart ++ saidNo ++ counted).length = 33
 -- It has one key for a loop and the same loop turned, and two for a loop that is cut at its test or in its summands.
-#guard (together ++ lost).map (joins today) = [true, true, true, false, true, false, false, true]
+#guard (together ++ lost).map (joins today) = [true, true, true, false, true, false, false, true, true, true, true]
+-- **Where all loads move by one step** the places are not what tells the pairs, and today's trips tell them too.
+#guard nested.all fun p => !joins today p && !joins { places := false } p
 -- **No part can be left out:** without it a pair is joined. A short stretch that runs whole is another matter: with the places the pairs are
 -- told apart with 4 for `whole` too, and without them they are not.
 #guard [{ tests := false }, { bends := false }, { counts := false }, ({ places := false } : Rule)].all fun r => apart.any (joins r)
@@ -325,8 +349,8 @@ def joins (r : Rule) (p : Pair) : Bool := key r p.2.1 = key r p.2.2
   (counted.take 4).map (joins { chosen := false, summands := false }) = [false, false, true, true]
 -- A short loop inside is written out: two loads that move by two steps, in a loop of 8 trips, are 16. By one step they count as one.
 #guard [X [a] * X [2 * a], X [a, b] * X [a, 0]].map (Body.need 8 [((0, 0), (1, 0))]) = [17, 4]
--- **Without a fold for each summand** the last three matches are lost.
-#guard together.map (joins { summands := false }) = [true, true, true, true, false, false, false]
+-- **Without a fold for each summand** the three matches that split a loop by its summands are lost.
+#guard together.map (joins { summands := false }) = [true, true, true, true, false, false, false, true, true, true]
 -- **Why it says no.** Without that a test on two loops joins two kernels, and so do a product of two loops and a range that slides past a cut.
 #guard saidNo.map (joins {}) = [true, true, true, true, true, false, true, true]
 -- With the tests run all along the loop inside, those on two loops and the ranges that slide are told apart. That it is so for all is argued.
@@ -372,7 +396,7 @@ def Written.code (K : Written) : String :=
 /-- **The file.** A pair is its two bodies. -/
 def file : String :=
   let group (name : String) (l : List Pair) := lines name (l.map fun (why, K, L) => object [("why", str why), ("kernels", array [str K.code, str L.code])])
-  "{\n" ++ ",\n".intercalate [group "two_keys" apart, group "two_keys_or_refused" (saidNo ++ counted), group "one_key" together, group "one_kernel_two_keys" lost] ++ "\n}\n"
+  "{\n" ++ ",\n".intercalate [group "two_keys" (apart ++ nested), group "two_keys_or_refused" (saidNo ++ counted), group "one_key" together, group "one_kernel_two_keys" lost] ++ "\n}\n"
 #guard !file.contains '?'
 
 end NormalForm.Core.Stretches

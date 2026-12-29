@@ -159,7 +159,7 @@ def read (text : String) : Option Written := do
   if K.loops.any (·.body.calls) = calls then some K else none
 
 -- **Each text of the file is the kernel that its row was computed from.**
-#guard (apart ++ saidNo ++ counted ++ together ++ lost).all fun (_, K, L) => read K.code = some K ∧ read L.code = some L
+#guard (apart ++ nested ++ saidNo ++ counted ++ together ++ lost).all fun (_, K, L) => read K.code = some K ∧ read L.code = some L
 -- A range that is written without its start is another kernel.
 #guard (saidNo.drop 6).all fun (_, K, _) => K.code.contains "for b in a..a + " ∧
   ((read (K.code.replace "for b in a..a + " "for b in 0..")).map fun K' => decide (K' = K)) = some false
