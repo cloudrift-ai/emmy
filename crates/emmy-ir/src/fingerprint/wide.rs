@@ -34,8 +34,12 @@ impl Col {
     fn picked(&self, lanes: &[u32]) -> Col {
         match self {
             Col::One(_) => self.clone(),
-            Col::Many(held) => Col::Many(Rc::new(lanes.iter().map(|at| held[*at as usize]).collect())),
-            Col::Whole(held) => Col::Whole(Rc::new(lanes.iter().map(|at| held[*at as usize]).collect())),
+            Col::Many(held) => {
+                Col::Many(Rc::new(lanes.iter().map(|at| held[*at as usize]).collect()))
+            }
+            Col::Whole(held) => {
+                Col::Whole(Rc::new(lanes.iter().map(|at| held[*at as usize]).collect()))
+            }
         }
     }
 }
@@ -65,7 +69,11 @@ impl At<'_> {
     }
 
     fn put(&mut self, name: Name, col: Col) {
-        self.frames.last_mut().expect("a frame").cols.insert(name, col);
+        self.frames
+            .last_mut()
+            .expect("a frame")
+            .cols
+            .insert(name, col);
     }
 
     /// The lane of the frame `to` that each lane of the innermost frame stands in.
@@ -119,7 +127,12 @@ impl Run<'_> {
         Ok(true)
     }
 
-    fn fits(&mut self, l: &Loop, bound: &HashSet<Name>, seeded: &mut HashSet<Name>) -> Result<bool> {
+    fn fits(
+        &mut self,
+        l: &Loop,
+        bound: &HashSet<Name>,
+        seeded: &mut HashSet<Name>,
+    ) -> Result<bool> {
         if l.step.is_some() || l.axis.window.is_some() {
             return Ok(false);
         }
@@ -131,7 +144,9 @@ impl Run<'_> {
             };
             let tests = self.told.cuts.get(&(l as *const Loop as usize));
             let own = |test: &Expression| {
-                test.free_vars().iter().all(|name| *name == l.axis.name || !bound.contains(name))
+                test.free_vars()
+                    .iter()
+                    .all(|name| *name == l.axis.name || !bound.contains(name))
             };
             if ends || !tests.is_none_or(|tests| tests.iter().all(own)) {
                 return Ok(false);
@@ -145,13 +160,16 @@ impl Run<'_> {
                     match &*stmt {
                         Statement::Accum(a) if a.name == name => {
                             updates += 1;
-                            if a.base.is_some_and(|base| base != name) || a.value.free_vars().contains(&name) {
+                            if a.base.is_some_and(|base| base != name)
+                                || a.value.free_vars().contains(&name)
+                            {
                                 return Ok(false);
                             }
                         }
                         other => {
                             let mut reads = other.deps();
-                            reads.extend(other.own_expressions().iter().flat_map(|e| e.free_vars()));
+                            reads
+                                .extend(other.own_expressions().iter().flat_map(|e| e.free_vars()));
                             if reads.contains(&name) && !matches!(other, Statement::Loop(_)) {
                                 return Ok(false);
                             }
@@ -167,14 +185,21 @@ impl Run<'_> {
         self.body_fits(&l.body, bound, &mut seeded)
     }
 
-    fn body_fits(&mut self, body: &Body, bound: &HashSet<Name>, seeded: &mut HashSet<Name>) -> Result<bool> {
+    fn body_fits(
+        &mut self,
+        body: &Body,
+        bound: &HashSet<Name>,
+        seeded: &mut HashSet<Name>,
+    ) -> Result<bool> {
         if self.order(body, &Env::default())?.is_some() {
             return Ok(false);
         }
         for stmt in body.stmts() {
             let fits = match &**stmt {
                 Statement::Loop(l) => self.fits(l, bound, seeded)?,
-                Statement::Load(load) => !self.stores.contains(&load.input) && load.index.len() <= PLACE,
+                Statement::Load(load) => {
+                    !self.stores.contains(&load.input) && load.index.len() <= PLACE
+                }
                 Statement::Write(write) => !write.atomic,
                 Statement::Accum(accum) => seeded.contains(&accum.name),
                 Statement::Assign(_) | Statement::Let(_) | Statement::Select(_) => true,
@@ -218,10 +243,17 @@ impl Run<'_> {
         }
         let read = "a range that reads a loaded value";
         let (first, last) = match &l.range {
-            Some((first, last)) => (self.wholes(first, here, read)?, self.wholes(last, here, read)?),
+            Some((first, last)) => (
+                self.wholes(first, here, read)?,
+                self.wholes(last, here, read)?,
+            ),
             None => (
                 Whole::One(0),
-                self.wholes(&l.axis.extent.expression, here, "a size that reads a loaded value")?,
+                self.wholes(
+                    &l.axis.extent.expression,
+                    here,
+                    "a size that reads a loaded value",
+                )?,
             ),
         };
         let one = match (&first, &last) {
@@ -350,8 +382,17 @@ impl Run<'_> {
     }
 
     /// Folds `term` of each of `lanes` of the innermost frame into the fold that is open for it.
-    fn fold_in(&mut self, accum: &Accum, here: &mut At, lanes: &[u32], term: &mut dyn FnMut(usize) -> Typed) -> Result<()> {
-        let open = here.frames.iter().rposition(|frame| frame.folds.contains_key(&accum.name));
+    fn fold_in(
+        &mut self,
+        accum: &Accum,
+        here: &mut At,
+        lanes: &[u32],
+        term: &mut dyn FnMut(usize) -> Typed,
+    ) -> Result<()> {
+        let open = here
+            .frames
+            .iter()
+            .rposition(|frame| frame.folds.contains_key(&accum.name));
         let open = open.expect("a fold that a loop around it seeds");
         let within = match open + 1 == here.frames.len() {
             true => None,
@@ -360,7 +401,9 @@ impl Run<'_> {
         let stated = here.types.get(&accum.name).copied();
         let mut slots = (here.frames[open].folds.remove(&accum.name)).expect("the fold");
         for (nth, lane) in lanes.iter().enumerate() {
-            let at = within.as_ref().map_or(*lane, |within| within[*lane as usize]) as usize;
+            let at = within
+                .as_ref()
+                .map_or(*lane, |within| within[*lane as usize]) as usize;
             let held = std::mem::replace(&mut slots[at], Slot::Value(Typed::whole(0)));
             slots[at] = self.fold_slot(accum, held, term(nth), stated)?;
         }
@@ -379,7 +422,8 @@ impl Run<'_> {
                 Statement::Loop(l) => {
                     self.lanes_of(l, here)?;
                 }
-                Statement::Assign(Assign { name, value, .. }) | Statement::Let(Let { name, value, .. }) => {
+                Statement::Assign(Assign { name, value, .. })
+                | Statement::Let(Let { name, value, .. }) => {
                     let stated = here.types.get(name).copied();
                     let mut col = self.col(value, here, stated)?;
                     if let Some(stated) = stated {
@@ -433,10 +477,15 @@ impl Run<'_> {
             Expr::Ternary(test, yes, no) => self.lanes_choice(test, yes, no, here, top),
             Expr::Cast(target, inner) => {
                 let inner = self.col(inner, here, None)?;
-                if matches!((&inner, cast_dtype(target)), (Col::Whole(_), Some(DType::I32))) {
+                if matches!(
+                    (&inner, cast_dtype(target)),
+                    (Col::Whole(_), Some(DType::I32))
+                ) {
                     return Ok(inner);
                 }
-                self.each(here.lanes(), &[inner], &mut |run, given| run.cast(target, given[0]))
+                self.each(here.lanes(), &[inner], &mut |run, given| {
+                    run.cast(target, given[0])
+                })
             }
             Expr::Apply(op, operands) => {
                 let known = op.known();
@@ -450,7 +499,9 @@ impl Run<'_> {
                 if op.copies() && given.len() == 1 {
                     return Ok(given.remove(0));
                 }
-                if let Some(whole) = known.map_or(Ok(None), |op| wholes_of(op, &given, here.lanes()))? {
+                if let Some(whole) =
+                    known.map_or(Ok(None), |op| wholes_of(op, &given, here.lanes()))?
+                {
                     return Ok(whole);
                 }
                 if let Some(col) = self.at_once(op, known, &given, here.lanes(), top)? {
@@ -503,7 +554,9 @@ impl Run<'_> {
             (Some(O::Multiply | O::Prod), 2) | (Some(O::Square), 1) => Collection::Product,
             _ => return Ok(None),
         };
-        if given.iter().all(|col| matches!(col, Col::One(_))) || given.iter().any(|col| matches!(col, Col::Whole(_))) {
+        if given.iter().all(|col| matches!(col, Col::One(_)))
+            || given.iter().any(|col| matches!(col, Col::Whole(_)))
+        {
             return Ok(None);
         }
         let firsts: Vec<Typed> = given.iter().map(|col| col.at(0)).collect();
@@ -545,10 +598,16 @@ impl Run<'_> {
             }
         };
         let left = part(0);
-        let right = if given.len() == 2 { part(1) } else { left.clone() };
+        let right = if given.len() == 2 {
+            part(1)
+        } else {
+            left.clone()
+        };
         let exacts: Vec<Value> = match known {
             Some(O::Add | O::Sum) => left.iter().zip(&right).map(|(x, y)| x.plus(y)).collect(),
-            Some(O::Subtract | O::Sub) => left.iter().zip(&right).map(|(x, y)| x.minus(y)).collect(),
+            Some(O::Subtract | O::Sub) => {
+                left.iter().zip(&right).map(|(x, y)| x.minus(y)).collect()
+            }
             _ => times_all(&left, &right),
         };
         if exacts.iter().any(Value::is_literal) {
@@ -561,13 +620,18 @@ impl Run<'_> {
                 collected: Some((kind, exact)),
                 ..like
             },
-            false => Typed { value: exact, ..like },
+            false => Typed {
+                value: exact,
+                ..like
+            },
         });
         Ok(Some(Col::Many(Rc::new(out.collect()))))
     }
 
     fn all_converted(&mut self, col: Col, to: DType) -> Result<Col> {
-        let stands = |typed: &Typed| typed.ty == Ty::Of(to) && typed.held.is_some() && !typed.value.is_literal();
+        let stands = |typed: &Typed| {
+            typed.ty == Ty::Of(to) && typed.held.is_some() && !typed.value.is_literal()
+        };
         match &col {
             Col::Whole(_) if to == DType::I32 => return Ok(col),
             Col::Many(held) if held.iter().all(stands) => return Ok(col),
@@ -599,12 +663,16 @@ impl Run<'_> {
         let open = (0..all).filter(|lane| loaded(&test.at(*lane))).count();
         if open == all {
             let (yes, no) = (self.col(yes, here, top)?, self.col(no, here, top)?);
-            return self.each(lanes, &[test, yes, no], &mut |run, given| run.chosen(&given[0], given[1], given[2]));
+            return self.each(lanes, &[test, yes, no], &mut |run, given| {
+                run.chosen(&given[0], given[1], given[2])
+            });
         }
         if open > 0 {
             return outside("lanes that are not all open");
         }
-        let holds: Vec<bool> = (0..all).map(|lane| self.truth(&test.at(lane))).collect::<Result<_>>()?;
+        let holds: Vec<bool> = (0..all)
+            .map(|lane| self.truth(&test.at(lane)))
+            .collect::<Result<_>>()?;
         let told = |run: &mut Self, typed: Typed, lane: usize| {
             let test = test.at(lane);
             let mut out = typed;
@@ -617,12 +685,16 @@ impl Run<'_> {
             if (0..all).all(|lane| !test.at(lane).drawn && test.at(lane).value.is_literal()) {
                 return Ok(taken);
             }
-            let out: Vec<Typed> = (0..lanes).map(|lane| told(self, taken.at(lane), lane.min(all - 1))).collect();
+            let out: Vec<Typed> = (0..lanes)
+                .map(|lane| told(self, taken.at(lane), lane.min(all - 1)))
+                .collect();
             return Ok(Col::Many(Rc::new(out)));
         }
         let mut out = vec![Typed::whole(0); lanes];
         for (side, e) in [(true, yes), (false, no)] {
-            let some: Vec<u32> = (0..lanes as u32).filter(|lane| holds[*lane as usize] == side).collect();
+            let some: Vec<u32> = (0..lanes as u32)
+                .filter(|lane| holds[*lane as usize] == side)
+                .collect();
             here.frames.push(Frame {
                 lanes: some.len(),
                 around: Rc::new(some.clone()),
@@ -637,8 +709,13 @@ impl Run<'_> {
             }
         }
         // A place that is whole in every lane stays one.
-        let place = |typed: &Typed| typed.ty == Ty::Of(DType::I32) && typed.held == Some(DType::I32) && !typed.drawn;
-        if out.iter().all(|typed| place(typed) && typed.value.as_whole().is_some()) {
+        let place = |typed: &Typed| {
+            typed.ty == Ty::Of(DType::I32) && typed.held == Some(DType::I32) && !typed.drawn
+        };
+        if out
+            .iter()
+            .all(|typed| place(typed) && typed.value.as_whole().is_some())
+        {
             let whole = out.iter().filter_map(|typed| typed.value.as_whole());
             return Ok(Col::Whole(Rc::new(whole.collect())));
         }
@@ -692,10 +769,13 @@ impl Run<'_> {
                         self.came_in(seed, &place[..index.len()], dtype)
                     }
                     false if dtype.is_whole() && !self.no_side => {
-                        return outside("a whole number loaded at an index that is no whole number");
+                        return outside(
+                            "a whole number loaded at an index that is no whole number",
+                        );
                     }
                     false => {
-                        let mut operands: Vec<Value> = index.iter().map(|col| col.at(lane).value).collect();
+                        let mut operands: Vec<Value> =
+                            index.iter().map(|col| col.at(lane).value).collect();
                         operands.push(Value::whole(nth as i64));
                         self.model.applied(Code(seed), &operands)
                     }
@@ -718,14 +798,23 @@ impl Run<'_> {
 
     fn lanes_store(&mut self, write: &Write, here: &mut At) -> Result<()> {
         let lanes = here.lanes();
-        let digits = self.told.digits.get(&(write as *const Write as usize)).cloned();
+        let digits = self
+            .told
+            .digits
+            .get(&(write as *const Write as usize))
+            .cloned();
         let mut kept = vec![true; lanes];
         for (loops, cells) in digits.iter().flatten() {
             let mut at = vec![0i64; lanes];
             for (name, by) in loops {
                 let col = self.named(name, here)?;
                 for (lane, at) in at.iter_mut().enumerate() {
-                    *at += by * col.at(lane).value.as_whole().expect("a loop is at a whole number");
+                    *at += by
+                        * col
+                            .at(lane)
+                            .value
+                            .as_whole()
+                            .expect("a loop is at a whole number");
                 }
             }
             for (kept, at) in kept.iter_mut().zip(at) {
@@ -782,7 +871,10 @@ impl Run<'_> {
                 taken = Some(run.chosen(&test, value, behind)?);
             }
             let Some(typed) = taken else {
-                return Err(Error::Value(format!("no branch of {} is taken", select.name)));
+                return Err(Error::Value(format!(
+                    "no branch of {} is taken",
+                    select.name
+                )));
             };
             stated.map_or(Ok(typed), |stated| run.converted(typed, stated))
         })?;
@@ -850,7 +942,9 @@ impl Run<'_> {
         }
         let col = match one {
             true => Col::One(known[&place(0)]),
-            false => Col::Many(Rc::new((0..lanes).map(|lane| known[&place(lane)]).collect())),
+            false => Col::Many(Rc::new(
+                (0..lanes).map(|lane| known[&place(lane)]).collect(),
+            )),
         };
         self.at_places.insert(id, known);
         Ok(col)
@@ -896,14 +990,21 @@ impl Gathered {
 /// bits. `None` where it is no such operation.
 fn wholes_of(op: Operation, given: &[Col], lanes: usize) -> Result<Option<Col>> {
     use Operation as O;
-    if op.is_comparison() || matches!(op, O::LogicalAnd | O::LogicalOr) || !given.iter().any(|col| matches!(col, Col::Whole(_))) {
+    if op.is_comparison()
+        || matches!(op, O::LogicalAnd | O::LogicalOr)
+        || !given.iter().any(|col| matches!(col, Col::Whole(_)))
+    {
         return Ok(None);
     }
     let mut held: Vec<Whole> = Vec::with_capacity(given.len());
     for col in given {
         held.push(match col {
             Col::Whole(held) => Whole::Many(held.clone()),
-            Col::One(typed) if !typed.drawn && typed.ty.is_whole() && matches!(typed.held, None | Some(DType::I32)) => {
+            Col::One(typed)
+                if !typed.drawn
+                    && typed.ty.is_whole()
+                    && matches!(typed.held, None | Some(DType::I32)) =>
+            {
                 match typed.value.as_whole() {
                     Some(at) => Whole::One(at),
                     None => return Ok(None),

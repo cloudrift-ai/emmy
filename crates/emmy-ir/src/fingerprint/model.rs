@@ -51,7 +51,8 @@ fn power(mut base: u64, mut exponent: u64) -> u64 {
 /// `a` to the power `P - 2`, which is 59 ones, a nought and a one: the powers to a row of ones are put together, so
 /// it takes 69 products and not 119.
 fn inverse(a: u64) -> u64 {
-    let ones = |of: u64, by: u64, times: usize| mul((0..times).fold(of, |held, _| mul(held, held)), by);
+    let ones =
+        |of: u64, by: u64, times: usize| mul((0..times).fold(of, |held, _| mul(held, held)), by);
     let two = ones(a, a, 1);
     let three = ones(two, a, 1);
     let six = ones(three, three, 3);

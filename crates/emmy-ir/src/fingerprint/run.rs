@@ -11,8 +11,8 @@ use super::model::{Code, Model, Operands, Value, mix, mixed, started};
 use crate::body::{Body, Seed, Subroutine, free_names, ordered_sibling_defs};
 use crate::dtype::{DType, promote};
 use crate::elementwise::{ElementwiseOp, Operation};
-use crate::hash::{WordMap, WordSet};
 use crate::expr::{CastTarget, Expr, Expression, LitType, Num, apply_binop};
+use crate::hash::{WordMap, WordSet};
 use crate::statement::*;
 use crate::types::value_types;
 use crate::{Error, Name, Result};
@@ -234,13 +234,20 @@ struct Scope(Vec<(Name, Option<Slot>)>);
 impl Scope {
     fn own(body: &Body) -> Vec<Name> {
         let crossing = body.escaping_states();
-        let own = body.defined().iter().filter(|name| !crossing.contains(*name));
+        let own = body
+            .defined()
+            .iter()
+            .filter(|name| !crossing.contains(*name));
         own.copied().collect()
     }
 
     /// [`Scope::of`] with the names known: those `body` binds for itself, but for what crosses.
     fn over(own: &[Name], env: &Env) -> Scope {
-        Scope(own.iter().map(|name| (*name, env.get(name).cloned())).collect())
+        Scope(
+            own.iter()
+                .map(|name| (*name, env.get(name).cloned()))
+                .collect(),
+        )
     }
 
     /// `env` with the body's own names as they were around it.
@@ -711,6 +718,9 @@ fn tests_of_its_trip(body: &Body, axis: Name, others: &HashSet<Name>) -> Result<
         let one_step = loads
             .iter()
             .all(|(_, step)| step.is_some() && *step == loads[0].1);
+        if !one_step {
+            super::probe::by_steps();
+        }
         if many && !one_step {
             return outside(
                 "kept trips of a loop that loads one buffer at its trip more than three times, by different steps",
@@ -945,7 +955,9 @@ impl Known {
             true => kept_cells_told(body, &stores)?,
             false => Kept::default(),
         };
-        let loads_stored = super::buffers_met(body, false).iter().any(|name| stores.contains(name));
+        let loads_stored = super::buffers_met(body, false)
+            .iter()
+            .any(|name| stores.contains(name));
         Ok(Known {
             loads_stored,
             stores: Arc::new(stores.into_iter().collect()),
@@ -1034,11 +1046,12 @@ impl<'a> Run<'a> {
         loop {
             run.body(body, &mut run.sized(), &types, None)?;
             run.ahead.retain(|cell| run.stored.contains_key(cell));
-            let settled = !run.ahead.is_empty() && (run.stored.iter()).all(|(cell, value)| {
-                run.before
-                    .get(cell)
-                    .is_some_and(|before| before.word == value.word)
-            });
+            let settled = !run.ahead.is_empty()
+                && (run.stored.iter()).all(|(cell, value)| {
+                    run.before
+                        .get(cell)
+                        .is_some_and(|before| before.word == value.word)
+                });
             if run.ahead.is_empty() || settled {
                 let known = Known {
                     stores: run.stores.clone(),
@@ -1814,7 +1827,11 @@ impl<'a> Run<'a> {
         if l.axis.window.is_some() {
             return outside("a loop over a window");
         }
-        if self.lanes && walk.is_none() && self.sides.is_empty() && self.over_lanes(l, env, types)? {
+        if self.lanes
+            && walk.is_none()
+            && self.sides.is_empty()
+            && self.over_lanes(l, env, types)?
+        {
             return Ok(());
         }
         // A loop that seeds starts every reduction that escapes its body, each from what folding nothing gives.
@@ -2212,7 +2229,13 @@ impl<'a> Run<'a> {
     }
 
     /// What `held` is with `term` folded in by `accum`, which says the type `stated`.
-    fn fold_slot(&mut self, accum: &Accum, held: Slot, term: Typed, stated: Option<DType>) -> Result<Slot> {
+    fn fold_slot(
+        &mut self,
+        accum: &Accum,
+        held: Slot,
+        term: Typed,
+        stated: Option<DType>,
+    ) -> Result<Slot> {
         use Operation as O;
         // A maximum takes one more operand, and a minimum the same operand negated.
         if let Some(least) = match accum.op.known() {
@@ -2222,9 +2245,8 @@ impl<'a> Run<'a> {
         } {
             let signed = |value: Value| if least { value.negated() } else { value };
             let (mut operands, ty, reads) = match (held, least) {
-                (Slot::Maximum(operands, ty, reads), false) | (Slot::Minimum(operands, ty, reads), true) => {
-                    (operands, ty, reads)
-                }
+                (Slot::Maximum(operands, ty, reads), false)
+                | (Slot::Minimum(operands, ty, reads), true) => (operands, ty, reads),
                 (held, _) => {
                     let held = self.value_of(&held);
                     let mut operands = Operands::default();
@@ -2324,14 +2346,16 @@ fn rounding(dtype: DType) -> Code {
     thread_local! {
         static CODES: std::cell::RefCell<Vec<(DType, Code)>> = const { std::cell::RefCell::new(Vec::new()) };
     }
-    CODES.with_borrow_mut(|codes| match codes.iter().find(|(held, _)| *held == dtype) {
-        Some((_, code)) => *code,
-        None => {
-            let code = Code::of(&format!("round to {dtype}"));
-            codes.push((dtype, code));
-            code
-        }
-    })
+    CODES.with_borrow_mut(
+        |codes| match codes.iter().find(|(held, _)| *held == dtype) {
+            Some((_, code)) => *code,
+            None => {
+                let code = Code::of(&format!("round to {dtype}"));
+                codes.push((dtype, code));
+                code
+            }
+        },
+    )
 }
 
 /// Whether `test` reads a loaded value: a number of this run and no number of the kernel, or a value that is no

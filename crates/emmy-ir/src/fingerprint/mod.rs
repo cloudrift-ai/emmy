@@ -319,7 +319,11 @@ pub fn of_run(kernel: Kernel, seed: &dyn Fn(Name) -> u64, number: u64) -> Result
     let key = second.iter().fold(start, |sum, (cell, value)| {
         let (buffer, place) = cell;
         // A run that is its own second run holds the cell already.
-        let first = if twice { run.stored.get(cell) } else { Some(value) };
+        let first = if twice {
+            run.stored.get(cell)
+        } else {
+            Some(value)
+        };
         let words = std::iter::once(seed(*buffer))
             .chain(place.iter().map(|at| *at as u64))
             .chain(first.map_or([0; 4], |first| first.word))
@@ -345,7 +349,9 @@ fn timed<'a>(
         every: kernel.cells == Cells::Every,
         second: no_side,
         seconds: start.elapsed().as_secs_f64(),
-        statements: run.as_ref().map_or(kernel.limit, |run| run.statements(kernel.limit)),
+        statements: run
+            .as_ref()
+            .map_or(kernel.limit, |run| run.statements(kernel.limit)),
         cells: run.as_ref().map_or(0, |run| run.stored.len()),
         passes: run.as_ref().map_or(0, |run| run.passes),
         told: run.is_ok(),
@@ -463,6 +469,14 @@ fn key_held(kernel: Kernel) -> Result<Fingerprint> {
         Some(dtype) => {
             let mut words: Vec<u64> = dtype.to_string().bytes().map(u64::from).collect();
             words.push(u64::from(stored.contains(&buffer)));
+            words.extend(
+                settings
+                    .shapes
+                    .get(&buffer)
+                    .iter()
+                    .flat_map(|shape| shape.bytes())
+                    .map(u64::from),
+            );
             model::mix(703, &words)
         }
         None => 0,
@@ -475,7 +489,12 @@ fn key_held(kernel: Kernel) -> Result<Fingerprint> {
     let mut marks: Vec<Fingerprint> = Vec::new();
     for buffer in &seen {
         // A buffer alone under its first label needs no run: if it is dead, its label reaches no number.
-        let alone = || seen.iter().filter(|other| start(**other) == start(*buffer)).count() == 1;
+        let alone = || {
+            seen.iter()
+                .filter(|other| start(**other) == start(*buffer))
+                .count()
+                == 1
+        };
         if settings.labels == probe::Labels::Tied && alone() {
             moved.push((*buffer, start(*buffer)));
             continue;
@@ -508,7 +527,11 @@ fn key_held(kernel: Kernel) -> Result<Fingerprint> {
         let mut live = |marked: &dyn Fn(Name) -> u64| -> Result<bool> {
             for (at, number) in runs_of(&kernel).into_iter().enumerate() {
                 if plains.len() == at {
-                    plains.push(of_run(kernel, &|other| model::mix(700, &[apart(other), 0]), number)?);
+                    plains.push(of_run(
+                        kernel,
+                        &|other| model::mix(700, &[apart(other), 0]),
+                        number,
+                    )?);
                 }
                 if of_run(kernel, marked, number)?.key != plains[at].key {
                     return Ok(true);
@@ -539,7 +562,8 @@ fn key_held(kernel: Kernel) -> Result<Fingerprint> {
         }
     }
     // The least fingerprint over the numberings of the tied buffers is the key.
-    let marks = (settings.reuse && still.is_empty() && marks.len() == labels.len()).then_some(marks);
+    let marks =
+        (settings.reuse && still.is_empty() && marks.len() == labels.len()).then_some(marks);
     Ok(least(kernel, labels.len(), labels, marks)?.0)
 }
 

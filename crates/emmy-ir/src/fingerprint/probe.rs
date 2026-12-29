@@ -51,6 +51,9 @@ pub struct Settings {
     pub lanes: bool,
     /// How buffers are told apart.
     pub labels: Labels,
+    /// The declared shape of each buffer, a size that is no number under one mark: part of its first label, where it
+    /// is given.
+    pub shapes: std::collections::HashMap<crate::Name, String>,
 }
 
 /// How the buffers of a kernel are told apart.
@@ -73,12 +76,14 @@ impl Default for Settings {
             reuse: false,
             lanes: false,
             labels: Labels::Rounds,
+            shapes: Default::default(),
         }
     }
 }
 
 thread_local! {
     static PURPOSE: Cell<Purpose> = const { Cell::new(Purpose::Number) };
+    static BY_STEPS: Cell<bool> = const { Cell::new(false) };
     static RAN: RefCell<Vec<Ran>> = const { RefCell::new(Vec::new()) };
     static SETTINGS: RefCell<Settings> = RefCell::new(Settings::default());
 }
@@ -100,6 +105,16 @@ pub(super) fn purpose() -> Purpose {
 
 pub(super) fn ran(run: Ran) {
     RAN.with_borrow_mut(|held| held.push(run));
+}
+
+/// A sampled loop holds loads of one buffer by different steps: what the statement for loops in loops leaves out.
+pub(super) fn by_steps() {
+    BY_STEPS.set(true);
+}
+
+/// Whether that was met since this was last asked.
+pub fn met_steps() -> bool {
+    BY_STEPS.replace(false)
 }
 
 /// The runs taken since this was last asked.
