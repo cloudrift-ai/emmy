@@ -636,6 +636,7 @@ mod tests {
         };
         assert_eq!(of("N", "M", "K"), of("K", "N", "M"));
         assert_ne!(of("N", "M", "K"), of("N", "M", "M"));
+        assert_eq!(of("N", "M", "N * N * M"), of("M", "N", "M * M * N"));
         assert_ne!(of("N", "M", "(M + 7) // 16"), of("N", "M", "(M + 8) // 16"));
         assert_ne!(of("N", "M", "min(M, 20000000)"), of("N", "M", "M"));
         assert_eq!(of("N", "M", "(M + 32) // 32"), of("N", "M", "M // 32 + 1"));

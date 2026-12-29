@@ -332,12 +332,15 @@ impl Table {
                 7
             }
             Node::Whole(factors) => {
+                let mut held = Vec::with_capacity(factors.len());
                 for (term, times) in factors {
                     let known = self.term_of(*term).1;
                     reads |= known.reads;
-                    words.extend(known.hash);
-                    words.push(*times);
+                    held.push([known.hash[0], known.hash[1], *times]);
                 }
+                // Two factors that no hash tells apart stand in the order of their labels.
+                held.sort_unstable();
+                words = held.concat();
                 8
             }
             Node::Fold(fold, level, operands) => {

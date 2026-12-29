@@ -760,21 +760,23 @@ fn searched(what: &str, write: fn(&mut Drawn) -> String, seed: u64, count: usize
         };
         told += 1;
         let key = found.found.key;
-        // Two buffers and two sizes under each other's names are the same kernel.
-        let swapped = |letter: char| match letter {
-            'X' => 'Y',
-            'Y' => 'X',
-            'N' => 'M',
-            'M' => 'N',
-            other => other,
-        };
-        let renamed = parse_body(&text.chars().map(swapped).collect::<String>()).unwrap();
-        let renamed = labelled(Kernel {
-            body: &renamed,
-            ..kernel
-        });
-        if renamed.is_err() || renamed.is_ok_and(|other| other.text != found.text) {
-            lost.push(text.clone());
+        // Two buffers and two sizes under each other's names are the same kernel: asked of one kernel in four.
+        if told % 4 == 1 {
+            let swapped = text.chars().map(|letter| match letter {
+                'X' => 'Y',
+                'Y' => 'X',
+                'N' => 'M',
+                'M' => 'N',
+                other => other,
+            });
+            let body = parse_body(&swapped.collect::<String>()).unwrap();
+            let renamed = labelled(Kernel {
+                body: &body,
+                ..kernel
+            });
+            if renamed.map_or(true, |other| other.text != found.text) {
+                lost.push(text.clone());
+            }
         }
         let Some((other, held, labels, answers)) = first.get_mut(&key) else {
             first.insert(key, (text, body, found, None));

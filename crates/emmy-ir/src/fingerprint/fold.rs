@@ -931,8 +931,10 @@ mod tests {
                 "for k in {range}{seed}:\n  x = load X[k]\n  p = s * x\n  q = p + x\n  s <- add(s, q) over k\n"
             )
         };
-        let cut = state("0..N", "") + &state("N..9", " seed=false") + "O[0] = s\n";
-        assert_ne!(key(&cut), key(&(state("0..9", "") + "O[0] = s\n")));
+        for (one, other, whole) in [("0..N", "N..9", "0..9"), ("N..9", "9..12", "N..12")] {
+            let cut = state(one, "") + &state(other, " seed=false") + "O[0] = s\n";
+            assert_ne!(key(&cut), key(&(state(whole, "") + "O[0] = s\n")));
+        }
     }
 
     /// A place that reads the trip inside a quotient knows its start only up to the divisor, so another place says where
