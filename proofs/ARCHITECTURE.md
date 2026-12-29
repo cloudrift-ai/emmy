@@ -103,7 +103,8 @@ that a program answers whether a set of trips is empty: see "The decision proced
 | Is this the same form under other names? | `key_right`; a shorter search: `labels_right` | The search reads no name |
 
 The data files are written by `Core/OpsJson`, `Core/ChoicesJson`, `Core/StretchesJson`, `Core/SizeRuns`,
-`Core/OneOrTwo` and `Core/RewritingsJson`: see "The data files". "What is not covered" says where each of these stops.
+`Core/OneOrTwo`, `Core/RewritingsJson` and `Core/WalkJson`: see "The data files". "What is not covered" says where each
+of these stops.
 
 ## What a kernel computes
 
