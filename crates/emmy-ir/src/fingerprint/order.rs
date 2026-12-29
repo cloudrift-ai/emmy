@@ -163,6 +163,11 @@ impl Graph {
             (Some(by), false, true) => q_hash(&-by),
             (Some(by), false, false) => q_hash(by),
         };
+        // A product turns with each of its factors that does.
+        let odd = |at: usize, unsure: &[bool]| {
+            let turns = |edge: &&Edge<usize>| unsure[edge.to] && edge.role % 2 == 1;
+            self.edges[at].iter().filter(turns).count() % 2 == 1
+        };
         for at in 0..count {
             let mut own = self.own[at].clone();
             own.extend(self.named[at].map(|label| colours[&label]));
@@ -179,13 +184,13 @@ impl Graph {
                     let whole = table(|t| t.sum_of(sum).0.literal.is_zero());
                     even[at] = whole && gathered(true) == forward;
                 }
-                Part::Term(_) => {
-                    let odd = |edge: &&Edge<usize>| unsure[edge.to] && edge.role % 2 == 1;
-                    unsure[at] = self.edges[at].iter().filter(odd).count() % 2 == 1;
-                }
+                Part::Term(_) => unsure[at] = odd(at, &unsure),
                 Part::Node(node) => {
-                    let sum = table(|t| matches!(t.node_of(node).0, Node::Sum(_)));
-                    unsure[at] = sum && even[self.edges[at][0].to];
+                    unsure[at] = match table(|t| t.node_of(node).0.clone()) {
+                        Node::Sum(_) => even[self.edges[at][0].to],
+                        Node::Whole(_) => odd(at, &unsure),
+                        _ => false,
+                    };
                 }
             }
             hash[at] = mix(3202, &own);
