@@ -279,6 +279,20 @@ fn reads_its_cells(link: &Arc<Subroutine>, written: &Body, before: &Arc<Subrouti
     within(written, &ctx, before)
 }
 
+/// Whether a run of `link`, whose statements are `written` with what stands between it and `before` in them, is worth a
+/// recurrence. A step of one subroutine is one as it stands. A step that was put together is one where it reads the state
+/// before at several places, since the chain then doubles at every link; read at one, the chain written out has each
+/// step once.
+fn pays(link: &Arc<Subroutine>, written: &Body, before: &Arc<Subroutine>) -> bool {
+    let calls = |body: &Body, of: &dyn Fn(&Arc<Subroutine>) -> bool| {
+        (body.iter_stmts().iter())
+            .filter(|stmt| matches!(&***stmt, Statement::Call(call) if of(&call.target.0)))
+            .count()
+    };
+    calls(&link.body, &|sub| !Arc::ptr_eq(sub, before)) == 0
+        || calls(written, &|sub| Arc::ptr_eq(sub, before)) > 1
+}
+
 /// A run of links that are one step: the state ahead of it, the links, and the step they are.
 struct Run {
     seed: Arc<Subroutine>,
@@ -422,7 +436,7 @@ fn depth(
 }
 
 /// The longest run of two links or more in `body`, the first of them where several are as long.
-fn longest(body: &Body) -> Option<Run> {
+fn longest(body: &Body, every: bool) -> Option<Run> {
     let mut found = Called::new();
     reached(body, &mut found);
     let mut known = HashMap::new();
@@ -563,7 +577,10 @@ fn longest(body: &Body) -> Option<Run> {
                         _ => links[from - 1].0.clone(),
                     };
                     let (first, written) = &links[from];
-                    if let Some((step, stepped)) = stepped(first, written, &seed, &strides, count) {
+                    if (every || pays(first, written, &seed))
+                        && let Some((step, stepped)) =
+                            stepped(first, written, &seed, &strides, count)
+                    {
                         let links = links[from..upto]
                             .iter()
                             .map(|(link, _)| link.clone())
@@ -698,12 +715,13 @@ fn calling(
     })
 }
 
-/// `body` with each chain of steps that are one step taken again one recurrence.
-pub(super) fn chains_rolled(body: &Body) -> Result<Body> {
+/// `body` with each chain of steps that are one step taken again one recurrence, where that pays ([`pays`]), or `every`
+/// chain of them.
+pub(super) fn chains_rolled(body: &Body, every: bool) -> Result<Body> {
     let mut held = body.clone();
     // Each turn takes one chain away, and a kernel reaches only so many subroutines.
     for turn in 0..64 {
-        let Some(run) = longest(&held) else {
+        let Some(run) = longest(&held, every) else {
             break;
         };
         let first = &run.links[0];
@@ -754,7 +772,8 @@ mod tests {
                 "  a = call {before}(i)\n  b = call {before}(7 - i)\n  x = load X[{row}, i]\n  u = a + b\n  v = u * x\n"
             )
         };
-        let rolled = body_text(&chains_rolled(&body(&chain(5, true, &step))).unwrap()).unwrap();
+        let rolled =
+            body_text(&chains_rolled(&body(&chain(5, true, &step)), false).unwrap()).unwrap();
         assert!(
             rolled.contains("(t in 0..5, i in 0..8) -> v seed s0[B]:"),
             "{rolled}"
@@ -771,7 +790,8 @@ mod tests {
             3 => format!("  a = call {before}(i)\n  v = sin(a)\n"),
             _ => format!("  a = call {before}(i)\n  v = exp(a)\n"),
         };
-        let parted = body_text(&chains_rolled(&body(&chain(5, false, &sine))).unwrap()).unwrap();
+        let parted =
+            body_text(&chains_rolled(&body(&chain(5, false, &sine)), false).unwrap()).unwrap();
         assert_eq!(parted.matches(" seed ").count(), 2, "{parted}");
         assert!(
             parted.contains("sub s3(i in 0..8) -> v:\n  a = call"),
@@ -781,7 +801,7 @@ mod tests {
         let past =
             |_: usize, before: &str| format!("  a = call {before}(2 * i + 1)\n  v = exp(a)\n");
         let given = body(&chain(4, false, &past));
-        assert!(chains_rolled(&given).unwrap().ptr_eq(&given));
+        assert!(chains_rolled(&given, false).unwrap().ptr_eq(&given));
         // Two strides in one hole end the roll.
         let uneven = |at: usize, before: &str| {
             format!(
@@ -789,7 +809,8 @@ mod tests {
                 at * at
             )
         };
-        let left = body_text(&chains_rolled(&body(&chain(4, true, &uneven))).unwrap()).unwrap();
+        let left =
+            body_text(&chains_rolled(&body(&chain(4, true, &uneven)), false).unwrap()).unwrap();
         assert!(left.contains("(t in 0..2, i in 0..8)"), "{left}");
     }
 
@@ -809,7 +830,7 @@ mod tests {
             );
         }
         text += "for i in 0..8:\n  y = call s4[B](i)\n  O[i] = y";
-        let rolled = body_text(&chains_rolled(&body(&text)).unwrap()).unwrap();
+        let rolled = body_text(&chains_rolled(&body(&text), false).unwrap()).unwrap();
         assert!(
             rolled.contains("(t in 0..4, i in 0..8) -> v seed s0[B]:"),
             "{rolled}"

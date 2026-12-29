@@ -334,12 +334,14 @@ fn single_trips(body: &Body) -> Body {
 pub(super) fn written_out(body: &Body) -> Result<Body> {
     // A chain of subroutines that are one step is one recurrence before anything is written out: written out, a
     // chain that reads the link before at two cells doubles at every link.
-    let rolled = super::roll::chains_rolled(body)?;
-    let out = simplify_body(&single_trips(&expanded(
-        &rolled,
-        Expanded::Plain,
-        HashSet::new(),
-    )?))?;
+    let expanded_from = |every: bool| {
+        let rolled = super::roll::chains_rolled(body, every)?;
+        expanded(&rolled, Expanded::Plain, HashSet::new())
+    };
+    // A chain read at one place is written out in as many statements as it has, and stays so where the body ends. Where
+    // it does not, its steps may read a long value each: then every chain is one recurrence.
+    let held = expanded_from(false).or_else(|_| expanded_from(true))?;
+    let out = simplify_body(&single_trips(&held))?;
     super::behind::loads_behind_stores(&out)?;
     out.map_reached(&mut |kept| super::subroutines::canonical_subroutine(&kept))
 }
