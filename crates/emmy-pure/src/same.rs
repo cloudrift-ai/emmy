@@ -190,7 +190,7 @@ impl Reader {
         match &**expression {
             Expr::Var(name) => stated(named(env, *name)),
             Expr::Literal(_) | Expr::Builtin(_) => {
-                stated(Rc::new(Node::Leaf(format!("{:?}", &**expression))))
+                stated(Rc::new(Node::Leaf(expression.to_string())))
             }
             Expr::Apply(operation, args) => {
                 let operands = args.iter().map(|arg| self.expr(arg, env, None)).collect();
@@ -356,10 +356,33 @@ impl Same<'_> {
                     ..
                 },
             ) => {
+                // A sum is its summands with their signs, however it is cut into operations.
+                if is_sum(op) && is_sum(op2) && dtype == dtype2 {
+                    let (mut left, mut right) = (Vec::new(), Vec::new());
+                    summands(u, *dtype, false, true, &mut left);
+                    summands(v, *dtype, false, true, &mut right);
+                    if left.len() != right.len() {
+                        return Ok(false);
+                    }
+                    for (minus, part) in &left {
+                        let mut partner = None;
+                        for (at, (other_minus, other)) in right.iter().enumerate() {
+                            if minus == other_minus && self.same(part, other, bound)? {
+                                partner = Some(at);
+                                break;
+                            }
+                        }
+                        match partner {
+                            Some(at) => right.remove(at),
+                            None => return Ok(false),
+                        };
+                    }
+                    return Ok(true);
+                }
                 if (op, dtype) != (op2, dtype2) {
                     return Ok(false);
                 }
-                let joined = matches!(op.as_str(), "add" | "multiply");
+                let joined = op == "multiply";
                 let parts = |operands: &[Rc<Node>]| match joined {
                     true => (operands.iter())
                         .flat_map(|part| collected(part, op, *dtype))
@@ -478,6 +501,49 @@ impl Same<'_> {
         };
         Ok(one_fold && c == d && f.init() == g.init() && self.all(&lift, &lift2, &inner)?)
     }
+}
+
+fn is_sum(op: &str) -> bool {
+    matches!(op, "add" | "subtract" | "negative")
+}
+
+/// The summands of the sum `node` is, each with whether it is taken away: through a sum, a difference and a minus
+/// at the stated type `dtype` or at none, and through a product by a literal one. `top` is the node asked about,
+/// whose stated type is its own.
+fn summands(
+    node: &Rc<Node>,
+    dtype: Option<DType>,
+    minus: bool,
+    top: bool,
+    out: &mut Vec<(bool, Rc<Node>)>,
+) {
+    if let Node::Op {
+        op,
+        dtype: stated,
+        operands,
+        ..
+    } = &**node
+        && (top || stated.is_none() || *stated == dtype)
+    {
+        match (op.as_str(), operands.as_slice()) {
+            ("add", parts) => {
+                return parts
+                    .iter()
+                    .for_each(|part| summands(part, dtype, minus, false, out));
+            }
+            ("subtract", [left, right]) => {
+                summands(left, dtype, minus, false, out);
+                return summands(right, dtype, !minus, false, out);
+            }
+            ("negative", [part]) => return summands(part, dtype, !minus, false, out),
+            ("multiply", [one, part]) | ("multiply", [part, one]) if matches!(&**one, Node::Leaf(text) if text == "1.0" || text == "1") =>
+            {
+                return summands(part, dtype, minus, false, out);
+            }
+            _ => {}
+        }
+    }
+    out.push((minus, node.clone()));
 }
 
 /// The operands of the collection `node` is part of: its own where it is the same operation at the same stated type

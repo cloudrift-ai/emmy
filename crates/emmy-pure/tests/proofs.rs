@@ -217,3 +217,28 @@ fn the_pairs_of_terms_the_proofs_state_are_compared_as_they_say() {
     assert_eq!(asked(&file, "one_key"), (12, 0, 14));
     assert_eq!(asked(&file, "one_by_a_law"), (0, 0, 4));
 }
+
+/// A sum is its summands with their signs, however it is cut into statements: `1.0 * m - s` and then
+/// `0.0625 * t + that` is the one sum `m + 0.0625 * t - s`. The count of term comparisons found this pair in an
+/// attention over a cache, where the comparison lost a fusion the canonical form found. A subtraction turned round,
+/// and a summand with the other sign, are two values.
+#[test]
+fn a_sum_cut_into_two_statements_is_the_one_sum() {
+    let free = |name: &str| Axis::new(name, Dim::static_(4), None);
+    let axes = vec![free("i"), free("j")];
+    let load = |buffer: &str| format!("f32 l = load {buffer}[i, j]\nr = l\n");
+    let term = |body: &str| {
+        let operands: Vec<Value> = (["M", "S", "T"].iter())
+            .map(|buffer| serde_json::json!({"operands": [], "params": [], "body": load(buffer), "results": ["r"]}))
+            .collect();
+        let row = serde_json::json!({"params": ["m", "s", "t"], "body": body, "results": ["v"], "operands": operands});
+        term(&row, &mut Vec::new())
+    };
+    let one = term("u = 1.0 * m - s\nv = 0.0625 * t + u\n");
+    let same_as = |body: &str| same(&one, &term(body), [&axes, &axes], &[]).unwrap();
+    assert!(same_as("v = m + 0.0625 * t - s\n"));
+    assert!(same_as("u = 0.0625 * t - s\nv = u + m\n"));
+    assert!(!same_as("v = s + 0.0625 * t - m\n"));
+    assert!(!same_as("v = m + 0.0625 * t + s\n"));
+    assert!(!same_as("v = m + 0.125 * t - s\n"));
+}
