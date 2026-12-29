@@ -1617,4 +1617,28 @@ mod tests {
         assert_eq!(of("(b < 9 ? b : a) < 16"), of("(b >= 9 ? a : b) < 16"));
         assert_ne!(of("(b < 9 ? b : a) < 16"), of("(b < 9 ? a : b) < 16"));
     }
+
+    /// A test and one less a test are one or nought, which every type holds: nothing is rounded.
+    #[test]
+    fn one_less_a_test_is_the_opposite_test_at_every_type() {
+        let of = |lines: &str| {
+            key(&format!(
+                "for a in 0..64:\n  for b in 0..64:\n    x = load X[a, b]\n    y = load Y[a, b]\n{lines}    O[a, b] = w\n"
+            ))
+        };
+        let taken = |from: &str, dtype: &str, test: &str| {
+            of(&format!(
+                "    let i32 c = {from}\n    bool t = {test}\n    {dtype} u = c - t\n    f32 w = u\n"
+            ))
+        };
+        let plain = |test: &str| of(&format!("    bool t = {test}\n    f32 w = t\n"));
+        for dtype in ["bool", "i32", "f16", "f32"] {
+            assert_eq!(taken("1", dtype, "x == y"), plain("x != y"), "{dtype}");
+            assert_ne!(taken("1", dtype, "x == y"), plain("x == y"), "{dtype}");
+            assert_ne!(taken("1", dtype, "x < y"), plain("x != y"), "{dtype}");
+        }
+        // Two less a test is no test: a bool of it is one.
+        assert_ne!(taken("2", "bool", "x == y"), plain("x != y"));
+        assert_ne!(taken("2", "i32", "x == y"), plain("x != y"));
+    }
 }

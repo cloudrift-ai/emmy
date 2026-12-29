@@ -727,13 +727,18 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// Whether `value` is known to be one or nought: a test, or one less a test.
+    fn is_flag(&self, value: &Value) -> bool {
+        let opposite = Value::whole(1).minus(value);
+        self.flags.contains(&value.word) || self.flags.contains(&opposite.word)
+    }
+
     /// The test as a value that is one or nought.
     fn flag(&mut self, test: &Typed) -> Value {
         match test.ty {
             Ty::Of(DType::Bool) => test.value,
             _ => {
-                let known = Value::whole(1).minus(&test.value).word;
-                if self.flags.contains(&test.value.word) || self.flags.contains(&known) {
+                if self.is_flag(&test.value) {
                     return test.value;
                 }
                 let mut sides = [test.value, Value::whole(0)];
@@ -1229,7 +1234,8 @@ impl<'a> Run<'a> {
 
     /// `exact` rounded to `dtype`, where `collected` says the sum or the product it is, if it is one.
     fn rounded(&self, exact: Value, dtype: DType, collected: Option<(Collection, Value)>) -> Typed {
-        if exact.is_literal() {
+        // Every type holds one and nought.
+        if exact.is_literal() || (collected.is_none() && self.is_flag(&exact)) {
             return Typed::of(exact, Ty::Of(dtype));
         }
         let code = Code::of(&format!("round to {dtype}"));
