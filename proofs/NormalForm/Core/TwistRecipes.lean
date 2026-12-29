@@ -1,5 +1,5 @@
 import Mathlib.Analysis.Complex.Exponential
-import NormalForm.Core.Twist
+import NormalForm.Core.Shift
 
 /-!
 # The two recipes: a softmax with attention, and a variance
@@ -12,17 +12,16 @@ namespace NormalForm.Core.Twist
 open Rounding (Grouping)
 
 /-- What the items of a grouping are, with the empty parts left out. -/
-def items {α : Type} : Grouping (Option α) → List α
-  | .one i => i.toList
-  | .two l r => items l ++ items r
+def items {α : Type} (o : Grouping (Option α)) : List α := o.leaves.reduceOption
+
+/-- An empty part adds nothing. -/
+theorem sum_items {α S : Type} [AddCommMonoid S] {f : Option α → S} (empty : f none = 0) (o : Grouping (Option α)) :
+    (o.leaves.map f).sum = ((items o).map fun i => f (some i)).sum := by
+  unfold items; induction o.leaves with
+  | nil => rfl
+  | cons i l h => cases i <;> simp [h, empty, List.reduceOption]
 
 /-! ### Softmax and attention -/
-
-/-- **What a recipe asks of `exp`,** as a hypothesis. No table and no pass has it, so it joins no two kernels: for the laws, and so for
-which kernel it is, `exp` stays opaque. -/
-structure Exponential {A K : Type} [AddMonoid A] [MulOneClass K] (E : A → K) : Prop where
-  add a b : E (a + b) = E a * E b
-  zero : E 0 = 1
 
 theorem exponential_exp : Exponential Real.exp := ⟨Real.exp_add, Real.exp_zero⟩
 
@@ -35,21 +34,20 @@ def scored : Option ι → A × V
   | none => (low, 0)
   | some i => (score i, value i)
 
-/-- **The softmax recipe.** The state is the maximum so far, and the sum of `exp(score - maximum) * value`. A value is a vector: with
-the values 1 the sum is that of the weights, and with `(1, v)` it is what attention needs. The maximum starts from `low`. -/
-def softmax : Recipe (Option ι) (A × V) (A × V) where
-  lift i := ((scored low score value i).1, E (scored low score value i).1 • (scored low score value i).2)
-  plain x y := (max x.1 y.1, x.2 + y.2)
-  twist x := (x.1, E (-x.1) • x.2)
-  combine x y := let m := max x.1 y.1; (m, E (x.1 - m) • x.2 + E (y.1 - m) • y.2)
-  agrees l r := by
-    have back (a m : A) : a - m + -a = -m := by abel
-    generalize fold _ _ l = a, fold _ _ r = b
-    simp [smul_smul, ← law.add, back]
+/-- **The softmax recipe,** written down from the law of `exp`. The state is the maximum so far, and the sum of
+`exp(score - maximum) * value`. A value is a vector: with the values 1 the sum is that of the weights, and with `(1, v)` it is what
+attention needs. The maximum starts from `low`. -/
+def softmax : Recipe (Option ι) (A × V) (A × V) :=
+  (Shift.exponential law (fun i => (scored low score value i).1) fun i => (scored low score value i).2).recipe
+    (fun i => (scored low score value i).1) max id 0
+
+/-- The combine as the kernel runs it: both sums are scaled to the new maximum, and added. -/
+theorem softmax_combine (x y : A × V) : (softmax law low score value).combine x y =
+    let m := max x.1 y.1; (m, E (x.1 - m) • x.2 + E (y.1 - m) • y.2) := rfl
 
 /-- No `exp` is taken of an item. -/
 theorem softmax_inject : (softmax law low score value).inject = scored low score value := by
-  funext i; simp [softmax, Recipe.inject, smul_smul, ← law.add, law.zero]
+  rw [softmax, Shift.Law.recipe_inject]; funext i; simp [Shift.Law.inject, Shift.exponential, law.zero]
 
 /-- The kernel's first loop: the maximum of the scores, from `low` on. -/
 def top (l : List ι) : A := (l.map score).foldr max low
@@ -60,30 +58,24 @@ def weighted (E : A → K) (l : List ι) : V := (l.map fun i => E (score i - top
 starts from `low`, as the kernel's maximum does. -/
 theorem softmax_right (o : Grouping (Option ι)) (starts : none ∈ o.leaves) {l : List ι} (perm : (items o).Perm l) :
     fold (softmax law low score value).combine (scored low score value) o = (top low score l, weighted low score value E l) := by
-  let r := softmax law low score value
-  have high (o : Grouping (Option ι)) (b : A) (h : low ≤ b) :
-      max (fold r.plain r.lift o).1 b = ((items o).map score).foldr max b := by
-    induction o generalizing b with
-    | one i => cases i <;> simp [fold, r, softmax, scored, items, h]
-    | two x y hx hy =>
-      simp only [items, List.map_append, List.foldr_append]
-      rw [← hy b h, ← hx _ (h.trans (le_max_right _ _))]; exact max_assoc _ _ _
-  have least (o : Grouping (Option ι)) (h : none ∈ o.leaves) : low ≤ (fold r.plain r.lift o).1 := by
-    induction o with
-    | one i => obtain rfl : none = i := by simpa [Grouping.leaves] using h
-               exact le_rfl
-    | two x y hx hy => exact (List.mem_append.1 h).elim (fun h => (hx h).trans (le_max_left _ _)) fun h => (hy h).trans (le_max_right _ _)
-  have sum (o : Grouping (Option ι)) : (fold r.plain r.lift o).2 = ((items o).map fun i => E (score i) • value i).sum := by
-    induction o with
-    | one i => cases i <;> simp [fold, r, softmax, scored, items]
-    | two x y hx hy => exact (congrArg₂ (· + ·) hx hy).trans (by simp [items])
-  have m : (fold r.plain r.lift o).1 = top low score l := by
-    rw [← max_eq_left (least o starts), high o low le_rfl]; exact (perm.map score).foldr_eq _
-  rw [← softmax_inject law, Recipe.one_pass]
-  refine Prod.ext m ?_
-  change E (-(fold r.plain r.lift o).1) • (fold r.plain r.lift o).2 = _
-  rw [m, sum, ← outside, (perm.map _).sum_eq, weighted]
-  simp only [smul_smul, ← law.add, neg_add_eq_sub]
+  let first (i : Option ι) := (scored low score value i).1
+  have below (c : A) : fold max first o ≤ c ↔ ∀ i ∈ o.leaves, first i ≤ c := by
+    clear starts perm; induction o <;> simp_all [fold, Grouping.leaves, or_imp, forall_and]
+  have below' (l : List ι) (c : A) : top low score l ≤ c ↔ low ≤ c ∧ ∀ i ∈ l, score i ≤ c := by
+    clear perm; induction l <;> simp_all [top, and_left_comm]
+  have m : fold max first o = top low score l := eq_of_forall_ge_iff fun c => by
+    rw [below, below']; simp [← perm.mem_iff, items, List.reduceOption, Option.forall, first, scored, starts]
+  rw [← softmax_inject law, softmax, Shift.Law.recipe_inject]
+  refine (Shift.Law.one_pass _ _ _ _ o).trans (Prod.ext m ?_)
+  change (o.leaves.map fun i => E (first i - fold max first o) • (scored low score value i).2).sum = _
+  rw [m, sum_items (by simp [scored]), (perm.map _).sum_eq]; rfl
+
+/-- **The quotient stands behind the loop:** with `(1, value)` for the value, the sum has the sum of the weights, and beside it the shares. -/
+theorem shares_sum (weight : ι → K) (l : List ι) :
+    let d := (l.map weight).sum; let s := (l.map fun i => weight i • ((1 : K), value i)).sum
+    s.1 = d ∧ d⁻¹ • s.2 = (l.map fun i => (weight i / d) • value i).sum := by
+  intro d s
+  simp [s, d, sum_pair, ← outside, smul_smul, div_eq_inv_mul]
 
 /-- **Attention.** The kernel has three loops: the maximum `m`, the sum `d` of `exp(score - m)`, and the sum of
 `exp(score - m) / d * value`. One pass gives all of it, with one quotient behind the loop. -/
@@ -92,16 +84,19 @@ theorem attention_right (o : Grouping (Option ι)) (starts : none ∈ o.leaves) 
     let m := top low score l; let d := (l.map fun i => E (score i - m)).sum
     state.1 = m ∧ state.2.1 = d ∧ d⁻¹ • state.2.2 = (l.map fun i => (E (score i - m) / d) • value i).sum := by
   intro state m d
-  have pairs (f : ι → K) (g : ι → V) (l : List ι) : (l.map fun i => (f i, g i)).sum = ((l.map f).sum, (l.map g).sum) := by
-    induction l with
-    | nil => rfl
-    | cons _ _ h => simp [h]
-  have split : weighted low score (fun i => ((1 : K), value i)) E l = (d, (l.map fun i => E (score i - m) • value i).sum) := by
-    rw [← pairs]; simp [weighted, m]
-  have h : state = (m, d, (l.map fun i => E (score i - m) • value i).sum) := by
-    rw [← split]; exact softmax_right law low score _ o starts perm
-  refine ⟨by rw [h], by rw [h], ?_⟩
-  rw [h, ← outside]; simp only [smul_smul, div_eq_inv_mul]
+  rw [show state = _ from softmax_right law low score _ o starts perm]
+  exact ⟨rfl, shares_sum value (fun i => E (score i - m)) l⟩
+
+/-- **Attention with no start.** This one does not ask that a part starts from the kernel's own low number: the maximum is that of the
+items. -/
+theorem attention (o : Grouping ι) :
+    let L := Shift.exponential law score fun i => ((1 : K), value i)
+    let state := fold (L.combine max id) (L.inject score id) o
+    let m := fold max score o; let d := (o.leaves.map fun i => E (score i - m)).sum
+    state.1 = m ∧ state.2.1 = d ∧ d⁻¹ • state.2.2 = (o.leaves.map fun i => (E (score i - m) / d) • value i).sum := by
+  intro L state m d
+  rw [show state = _ from L.one_pass _ _ _ o]
+  exact ⟨rfl, shares_sum value (fun i => E (score i - m)) o.leaves⟩
 
 end
 
@@ -118,9 +113,7 @@ def moments : Option ι → ℕ × K × K
 omit [LinearOrder K] [IsStrictOrderedRing K] in
 theorem moments_sum (o : Grouping (Option ι)) :
     fold (· + ·) (moments x) o = ((items o).length, ((items o).map x).sum, ((items o).map fun i => x i ^ 2).sum) := by
-  induction o with
-  | one i => cases i with | none => rfl | some => simp [fold, moments, items]
-  | two _ _ hl hr => rw [fold, hl, hr]; simp [items]
+  rw [fold_sum, sum_items rfl, sum_pair, sum_pair]; simp [moments]
 
 /-- **The variance recipe** (Welford). The state is the sum, the count, the mean, and the sum of the squared distances from the mean. The
 plain state has the count, the sum and the sum of squares. The divisor is held at 1 or more, so two empty parts give an empty part. -/

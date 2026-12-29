@@ -1,5 +1,5 @@
 import Mathlib.LinearAlgebra.Dual.Lemmas
-import NormalForm.Core.TwistRecipes
+import NormalForm.Core.Twist
 
 /-!
 # A one-pass reduction, derived
@@ -74,18 +74,13 @@ theorem Law.recipe_inject (c₀ : C) : (L.recipe enter join read c₀).inject = 
   funext i; simp [Recipe.inject, recipe, twist, inject, L.moved]
 
 /-- **One pass, in any grouping, gives the values of both loops.** It holds at each part too: what a part holds is what the two loops
-give on the items of that part alone. That is the choice `read` of its own result. -/
+give on the items of that part alone. It is `any_choice`, with `read` of its own result for each part. -/
 theorem Law.one_pass (o : Grouping Item) :
     fold (L.combine join read) (L.inject enter read) o = (fold join enter o, L.total (read (fold join enter o)) o) := by
-  have plain (c₀ : C) (o : Grouping Item) :
-      fold (L.recipe enter join read c₀).plain (L.recipe enter join read c₀).lift o = (fold join enter o, L.total c₀ o) := by
-    induction o with
-    | one => simp [fold, recipe, total, Grouping.leaves]
-    | two _ _ hl hr => rw [fold, hl, hr]; simp [fold, recipe, total, Grouping.leaves]
-  let r := L.recipe enter join read (read (fold join enter o))
-  have h := r.one_pass o
-  rw [L.recipe_inject, plain] at h
-  exact h.trans (Prod.ext rfl (L.stay _ _))
+  have own : fold (L.combine join read) (L.inject enter read) o =
+      (fold join enter o, L.held (fun o => read (fold join enter o)) o) := by
+    induction o with | one => rfl | two _ _ hl hr => rw [fold, hl, hr]; rfl
+  rw [own, L.any_choice]
 
 /-- The twist loses nothing: moving back undoes it. -/
 theorem Law.undone (c₀ : C) (x : P × V) : L.move (read x.1) c₀ (L.twist read c₀ x).2 = x.2 := by
