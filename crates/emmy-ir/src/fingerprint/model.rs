@@ -394,6 +394,50 @@ fn exact_reciprocal(q: f64) -> bool {
     bits & 0x000f_ffff_ffff_ffff == 0 && (-126..=126).contains(&exponent)
 }
 
+/// The products of `x` and `y`, lane by lane: [`Model::times`] with one inverse for all the lanes.
+pub(crate) fn times_all(x: &[Value], y: &[Value]) -> Vec<Value> {
+    let model = Model::default();
+    let plain: Vec<bool> = (x.iter().zip(y))
+        .map(|(x, y)| !x.is_literal() && !y.is_literal())
+        .collect();
+    // The leads, their products so far, and from the inverse of the whole product back to each one.
+    let mut leads: Vec<u64> = Vec::with_capacity(3 * x.len());
+    for ((x, y), _) in x.iter().zip(y).zip(&plain).filter(|(_, plain)| **plain) {
+        let last = |at: usize| mul(x.word[at], y.word[at]);
+        leads.extend([lead(&x.word), lead(&y.word), sub(last(3), last(2))].map(|one| one.max(1)));
+    }
+    let mut so_far = Vec::with_capacity(leads.len());
+    let mut all = 1;
+    for one in &leads {
+        so_far.push(all);
+        all = mul(all, *one);
+    }
+    let mut left = inverse(all);
+    for (one, so_far) in leads.iter_mut().zip(so_far).rev() {
+        let own = mul(left, so_far);
+        left = mul(left, *one);
+        *one = own;
+    }
+    let mut over = leads.chunks_exact(3);
+    (x.iter().zip(y).zip(plain))
+        .map(|((x, y), plain)| match plain {
+            true => {
+                let over = over.next().expect("three inverses");
+                let (x, y) = (
+                    scrambled(&x.word, false, over[0]),
+                    scrambled(&y.word, false, over[1]),
+                );
+                let product: Word = std::array::from_fn(|at| mul(x[at], y[at]));
+                Value {
+                    word: scrambled(&product, true, over[2]),
+                    number: 0.0,
+                }
+            }
+            false => model.times(x, y),
+        })
+        .collect()
+}
+
 /// The operands of a maximum that starts from the literal `start`.
 pub(crate) fn started(start: f64) -> Operands {
     Operands {

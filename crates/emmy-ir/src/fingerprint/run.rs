@@ -17,6 +17,9 @@ use crate::statement::*;
 use crate::types::value_types;
 use crate::{Error, Name, Result};
 
+#[path = "wide.rs"]
+mod wide;
+
 /// What a run past its limit of statements is refused by.
 pub(super) const TOO_LONG: &str = "a run longer than its limit of statements";
 
@@ -300,6 +303,8 @@ struct Made {
     waits: WordMap<usize, Waits>,
     own: WordMap<usize, Arc<Vec<Name>>>,
     folds: WordMap<usize, Arc<Vec<Accum>>>,
+    /// Whether a loop is run over lanes.
+    fits: WordMap<usize, bool>,
 }
 
 /// What is known of a kernel before a run: the buffers it stores, what a run of the kept cells was told, the types
@@ -310,6 +315,7 @@ struct Known {
     told: Arc<Kept>,
     types: Types,
     made: Made,
+    loads_stored: bool,
 }
 
 thread_local! {
@@ -348,6 +354,11 @@ pub(crate) struct Run<'a> {
     /// written.
     marked: WordSet<Cell>,
     called: WordMap<(usize, usize, Vec<i64>), Typed>,
+    /// What each subroutine is at each place, for a run over lanes.
+    at_places: WordMap<usize, WordMap<[i64; wide::ARGS], Typed>>,
+    /// Whether loops are run over lanes, and whether the kernel loads a buffer that it stores.
+    lanes: bool,
+    loads_stored: bool,
     /// The types in each subroutine; and for each body, by its place in memory, the statements that have to run in
     /// another order than written for a name read ahead of its binding: the one that runs first, the one that runs
     /// behind it, and the name.
@@ -934,7 +945,9 @@ impl Known {
             true => kept_cells_told(body, &stores)?,
             false => Kept::default(),
         };
+        let loads_stored = super::buffers_met(body, false).iter().any(|name| stores.contains(name));
         Ok(Known {
+            loads_stored,
             stores: Arc::new(stores.into_iter().collect()),
             told: Arc::new(told),
             types: Arc::new(value_types(body)),
@@ -972,6 +985,7 @@ impl<'a> Run<'a> {
             told,
             types,
             made,
+            loads_stored,
         } = known;
         let mut run = Run {
             model: Model::default(),
@@ -986,6 +1000,10 @@ impl<'a> Run<'a> {
             marked: WordSet::default(),
             called: WordMap::default(),
             made,
+            at_places: WordMap::default(),
+            // Lanes keep no record of the stored cells a value was computed from.
+            lanes: super::probe::settings().lanes && !loads_stored,
+            loads_stored,
             cut: WordMap::default(),
             left: limit,
             tested: std::cell::Cell::new(false),
@@ -1016,7 +1034,7 @@ impl<'a> Run<'a> {
         loop {
             run.body(body, &mut run.sized(), &types, None)?;
             run.ahead.retain(|cell| run.stored.contains_key(cell));
-            let settled = (run.stored.iter()).all(|(cell, value)| {
+            let settled = !run.ahead.is_empty() && (run.stored.iter()).all(|(cell, value)| {
                 run.before
                     .get(cell)
                     .is_some_and(|before| before.word == value.word)
@@ -1027,6 +1045,7 @@ impl<'a> Run<'a> {
                     told: run.told.clone(),
                     types,
                     made: std::mem::take(&mut run.made),
+                    loads_stored,
                 };
                 HELD.with_borrow_mut(|held| {
                     if held.0 == at {
@@ -1071,17 +1090,23 @@ impl<'a> Run<'a> {
         self.sizes.iter().map(held).collect()
     }
 
-    fn read(&mut self, env: &Env, name: &Name) -> Result<Typed> {
-        match env.get(name) {
-            Some(Slot::Value(typed)) => Ok(*typed),
-            Some(Slot::Maximum(operands, ty, reads)) => Ok(Typed {
+    fn value_of(&mut self, slot: &Slot) -> Typed {
+        match slot {
+            Slot::Value(typed) => *typed,
+            Slot::Maximum(operands, ty, reads) => Typed {
                 reads: *reads,
                 ..Typed::of(self.model.packed(operands), *ty)
-            }),
-            Some(Slot::Minimum(operands, ty, reads)) => Ok(Typed {
+            },
+            Slot::Minimum(operands, ty, reads) => Typed {
                 reads: *reads,
                 ..Typed::of(self.model.packed(operands).negated(), *ty)
-            }),
+            },
+        }
+    }
+
+    fn read(&mut self, env: &Env, name: &Name) -> Result<Typed> {
+        match env.get(name) {
+            Some(slot) => Ok(self.value_of(slot)),
             None => outside(format!("a named size, or a name with no value: {name}")),
         }
     }
@@ -1242,20 +1267,24 @@ impl<'a> Run<'a> {
             }
             Expr::Cast(target, inner) => {
                 let inner = self.eval(inner, env, None)?;
-                let Some(to) = cast_dtype(target) else {
-                    return outside(format!("a cast to {target}"));
-                };
-                match inner.value.is_literal() && to.is_whole() && !inner.ty.is_whole() {
-                    true => Ok(Typed::of(
-                        Value::whole(to.wrapped(inner.value.number.trunc() as i64)),
-                        Ty::Of(to),
-                    )),
-                    false => self.converted(inner, to),
-                }
+                self.cast(target, inner)
             }
             Expr::Apply(op, operands) => self.applied(op, operands, env, top),
             Expr::Builtin(_) => outside("a built-in of a launched kernel"),
             Expr::FlatIndex(..) => outside("a flat index"),
+        }
+    }
+
+    fn cast(&self, target: &CastTarget, inner: Typed) -> Result<Typed> {
+        let Some(to) = cast_dtype(target) else {
+            return outside(format!("a cast to {target}"));
+        };
+        match inner.value.is_literal() && to.is_whole() && !inner.ty.is_whole() {
+            true => Ok(Typed::of(
+                Value::whole(to.wrapped(inner.value.number.trunc() as i64)),
+                Ty::Of(to),
+            )),
+            false => self.converted(inner, to),
         }
     }
 
@@ -1785,6 +1814,9 @@ impl<'a> Run<'a> {
         if l.axis.window.is_some() {
             return outside("a loop over a window");
         }
+        if self.lanes && walk.is_none() && self.sides.is_empty() && self.over_lanes(l, env, types)? {
+            return Ok(());
+        }
         // A loop that seeds starts every reduction that escapes its body, each from what folding nothing gives.
         if l.seed {
             let started_here = l.body.escaping_states();
@@ -2147,9 +2179,11 @@ impl<'a> Run<'a> {
                 false => Ok(()),
             };
         }
-        let known = self.cells.len() as u32 + 1;
-        let number = *self.cells.entry(cell.clone()).or_insert(known);
-        self.read_by.insert(number, reads);
+        if self.loads_stored {
+            let known = self.cells.len() as u32 + 1;
+            let number = *self.cells.entry(cell.clone()).or_insert(known);
+            self.read_by.insert(number, reads);
+        }
         match self.stored.insert(cell, value).is_some() && !chosen {
             true => outside("a cell stored twice"),
             false => Ok(()),
@@ -2163,9 +2197,23 @@ impl<'a> Run<'a> {
 
     /// The fold of `accum` with `term` taken in.
     fn folded(&mut self, accum: &Accum, term: Typed, env: &mut Env, types: &Types) -> Result<()> {
-        use Operation as O;
         let from = accum.base.unwrap_or(accum.name);
-        let stated = types.get(&accum.name).copied();
+        // The operands so far are taken, and not copied at every trip, where the fold goes on under its own name.
+        let held = match from == accum.name {
+            true => env.remove(&from),
+            false => env.get(&from).cloned(),
+        };
+        let Some(held) = held else {
+            return outside(format!("a named size, or a name with no value: {from}"));
+        };
+        let slot = self.fold_slot(accum, held, term, types.get(&accum.name).copied())?;
+        env.insert(accum.name, slot);
+        Ok(())
+    }
+
+    /// What `held` is with `term` folded in by `accum`, which says the type `stated`.
+    fn fold_slot(&mut self, accum: &Accum, held: Slot, term: Typed, stated: Option<DType>) -> Result<Slot> {
+        use Operation as O;
         // A maximum takes one more operand, and a minimum the same operand negated.
         if let Some(least) = match accum.op.known() {
             Some(O::Maximum) => Some(false),
@@ -2173,28 +2221,12 @@ impl<'a> Run<'a> {
             _ => None,
         } {
             let signed = |value: Value| if least { value.negated() } else { value };
-            let folding = match env.get(&from) {
-                Some(Slot::Maximum(..)) => !least,
-                Some(Slot::Minimum(..)) => least,
-                _ => false,
-            };
-            let (mut operands, ty, reads) = match folding {
-                // The operands so far are taken, and not copied at every trip, where the fold goes on under its
-                // own name.
-                true => {
-                    let held = match from == accum.name {
-                        true => env.remove(&from),
-                        false => env.get(&from).cloned(),
-                    };
-                    match held {
-                        Some(
-                            Slot::Maximum(operands, ty, reads) | Slot::Minimum(operands, ty, reads),
-                        ) => (operands, ty, reads),
-                        _ => unreachable!("a maximum or a minimum is folding"),
-                    }
+            let (mut operands, ty, reads) = match (held, least) {
+                (Slot::Maximum(operands, ty, reads), false) | (Slot::Minimum(operands, ty, reads), true) => {
+                    (operands, ty, reads)
                 }
-                false => {
-                    let held = self.read(env, &from)?;
+                (held, _) => {
+                    let held = self.value_of(&held);
                     let mut operands = Operands::default();
                     self.model.joined(&mut operands, &signed(held.value));
                     (operands, held.ty, held.reads)
@@ -2205,15 +2237,12 @@ impl<'a> Run<'a> {
                 stated.map_or(ty, Ty::Of),
                 self.reads.join(reads, term.reads),
             );
-            let slot = if least {
-                Slot::Minimum(operands, ty, reads)
-            } else {
-                Slot::Maximum(operands, ty, reads)
-            };
-            env.insert(accum.name, slot);
-            return Ok(());
+            return Ok(match least {
+                true => Slot::Minimum(operands, ty, reads),
+                false => Slot::Maximum(operands, ty, reads),
+            });
         }
-        let held = self.read(env, &from)?;
+        let held = self.value_of(&held);
         // A sum at a type that rounds is one collection, rounded once, and so is a product.
         let kind = match accum.op.known() {
             Some(O::Add | O::Sum) => Some(Collection::Sum),
@@ -2229,8 +2258,7 @@ impl<'a> Run<'a> {
             };
             let mut folded = self.rounded(exact, stated, Some((kind, exact)));
             folded.reads = self.reads.join(held.reads, term.reads);
-            env.insert(accum.name, Slot::Value(folded));
-            return Ok(());
+            return Ok(Slot::Value(folded));
         }
         let value = match accum.op.known() {
             Some(O::Add | O::Sum) => held.value.plus(&term.value),
@@ -2242,16 +2270,14 @@ impl<'a> Run<'a> {
         let mut folded = Typed::of(value, term.ty);
         folded.drawn = held.drawn || term.drawn;
         folded.reads = self.reads.join(held.reads, term.reads);
-        let typed = match stated {
+        Ok(Slot::Value(match stated {
             // A sum holds what its terms are at the type it folds at; a narrower one rounds at every update.
             Some(stated) if exact(stated) || value.is_literal() => {
                 self.converted(folded, stated)?
             }
             Some(stated) => return outside(format!("a fold computed at {stated}")),
             None => folded,
-        };
-        env.insert(accum.name, Slot::Value(typed));
-        Ok(())
+        }))
     }
 
     /// The value of `sub` at `place`, where `walk` is the recurrence it reads if it is a value of a step.

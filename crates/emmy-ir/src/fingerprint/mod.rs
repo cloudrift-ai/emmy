@@ -152,12 +152,17 @@ pub fn named_sizes(body: &Body) -> Result<Vec<Name>> {
 
 /// The buffers `body` loads and stores, by itself or in a subroutine it reaches, in the order they are met in.
 fn buffers_of(body: &Body) -> Vec<Name> {
+    buffers_met(body, true)
+}
+
+/// [`buffers_of`], or those it loads alone.
+fn buffers_met(body: &Body, stored: bool) -> Vec<Name> {
     use crate::statement::Statement;
-    fn read(body: &Body, subs: &mut Vec<usize>, out: &mut Vec<Name>) {
+    fn read(body: &Body, stored: bool, subs: &mut Vec<usize>, out: &mut Vec<Name>) {
         for stmt in body.iter_stmts() {
             let buffer = match &*stmt {
                 Statement::Load(load) => Some(load.input),
-                Statement::Write(write) => Some(write.output),
+                Statement::Write(write) if stored => Some(write.output),
                 Statement::Call(call) => {
                     let mut sub = Some(call.target.0.clone());
                     while let Some(held) = sub.take() {
@@ -166,7 +171,7 @@ fn buffers_of(body: &Body) -> Vec<Name> {
                             break;
                         }
                         subs.push(at);
-                        read(&held.body, subs, out);
+                        read(&held.body, stored, subs, out);
                         sub = held
                             .seed
                             .as_ref()
@@ -183,7 +188,7 @@ fn buffers_of(body: &Body) -> Vec<Name> {
         }
     }
     let mut out = Vec::new();
-    read(body, &mut Vec::new(), &mut out);
+    read(body, stored, &mut Vec::new(), &mut out);
     out
 }
 
@@ -309,15 +314,17 @@ pub fn of_run(kernel: Kernel, seed: &dyn Fn(Name) -> u64, number: u64) -> Result
         true => Some(timed(kernel, seed, number, true)?),
         false => None,
     };
+    let twice = second.is_some();
     let second = second.as_ref().map_or(&run.stored, |second| &second.stored);
-    let key = second.iter().fold(start, |sum, ((buffer, place), value)| {
-        let first = run.stored.get(&(*buffer, place.clone()));
-        let words: Vec<u64> = std::iter::once(seed(*buffer))
+    let key = second.iter().fold(start, |sum, (cell, value)| {
+        let (buffer, place) = cell;
+        // A run that is its own second run holds the cell already.
+        let first = if twice { run.stored.get(cell) } else { Some(value) };
+        let words = std::iter::once(seed(*buffer))
             .chain(place.iter().map(|at| *at as u64))
             .chain(first.map_or([0; 4], |first| first.word))
-            .chain(value.word)
-            .collect();
-        let (low, high) = (model::mix(600, &words), model::mix(601, &words));
+            .chain(value.word);
+        let (low, high) = (model::mixed(600, words.clone()), model::mixed(601, words));
         sum.wrapping_add(u128::from(high) << 64 | u128::from(low))
     });
     Ok(Fingerprint { key, cells, tested })

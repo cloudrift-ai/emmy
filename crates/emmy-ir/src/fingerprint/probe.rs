@@ -47,6 +47,8 @@ pub struct Settings {
     /// Whether a run that was taken already is used again, and a round of labels that can split nothing is left out.
     /// Moves no key.
     pub reuse: bool,
+    /// Whether a loop is run with each operation over many cells at once. Moves no key.
+    pub lanes: bool,
     /// How buffers are told apart.
     pub labels: Labels,
 }
@@ -69,6 +71,7 @@ impl Default for Settings {
             plain: super::RUNS,
             skip: false,
             reuse: false,
+            lanes: false,
             labels: Labels::Rounds,
         }
     }
