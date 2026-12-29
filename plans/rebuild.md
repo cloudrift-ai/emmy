@@ -484,6 +484,31 @@ a sum of an expression, the literal with no type, the copy that hides a load, an
 reading of nested reductions is the largest (up to 160 tests, and it unblocks 85 corpus tests) and goes to a
 sub-agent next.
 
+**The new key is in** (`e31fa3cd0`, built by a sub-agent on a brief, checked here; local until the walk is out).
+
+| The 1,642 stored kernels of the RTX 5090 golden | Sampled key, after the cuts | Key with free trips |
+| --- | ---: | ---: |
+| With a key | 940 | 1,632 |
+| Groups | 937 | 1,629, the same two joins and no other |
+| Refused | 702 | 10: 5 store a cell twice, 3 spell an infinity, 2 hold a number `f16` does not |
+| Time for all, 24 at once | 889 s | 82 s |
+| Median, 95th percentile, worst | 1.1 ms, 0.7 s, 44 s | 2.4 ms, 83 ms, 10 s |
+
+- What went: `Cells::Kept` and all that served it; 790 lines in, 1,248 out.
+- What the sub-agent added beyond the prototype: a loop that only folds is run once for each set of values its
+  names hold, and what a run reads off the body is held across the runs of one key. That is what gave the 20
+  largest kernels a key; the prototype's own code refuses the same texts.
+- A kernel with named sizes takes one run ahead of the sixteen with each size a free number, where a test is
+  settled only by bounds in symbols. The sub-agent notes that with that run alone every pair of the proofs answers
+  as with the table, but for a kernel that divides by `N - M`; the table is kept, as ruled.
+- Lost by the rule for sizes: `min(2N, 100)` against `min(min(2N, N + 95), 100)`, one equal pair.
+- Fragile, by the sub-agent's reading, with no failing pair: the memo of calls leaves out which recurrence is
+  being run; bounds stop at `2^44`, so a test against a larger number is settled. The stretches (about 120
+  lines) and the second direction (about 100) are still in, for the timing session's one-run commit.
+- `in_digits` is not called by the key.
+
+The walk's removal and the lookup by key are with a sub-agent; `main` is merged with the renamed pair files.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
