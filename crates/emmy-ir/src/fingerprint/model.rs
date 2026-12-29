@@ -46,8 +46,29 @@ fn power(mut base: u64, mut exponent: u64) -> u64 {
     out
 }
 
+/// `a` to the power `P - 2`, which is 59 ones, a nought and a one: the powers to a row of ones are put together, so
+/// it takes 69 products and not 119.
 fn inverse(a: u64) -> u64 {
-    power(a, P - 2)
+    let ones = |of: u64, by: u64, times: usize| mul((0..times).fold(of, |held, _| mul(held, held)), by);
+    let two = ones(a, a, 1);
+    let three = ones(two, a, 1);
+    let six = ones(three, three, 3);
+    let twelve = ones(six, six, 6);
+    let all = ones(twelve, twelve, 12);
+    let all = ones(all, all, 24);
+    let all = ones(all, six, 6);
+    let all = ones(all, three, 3);
+    let all = ones(all, two, 2);
+    ones(all, a, 2)
+}
+
+/// The inverses of three numbers by one inverse of their product. A nought has none and counts as a one.
+fn inverses(of: [u64; 3]) -> [u64; 3] {
+    let [x, y, z] = of.map(|one| if one == 0 { 1 } else { one });
+    let xy = mul(x, y);
+    let all = inverse(mul(xy, z));
+    let of_xy = mul(all, z);
+    [mul(of_xy, y), mul(of_xy, x), mul(all, xy)]
 }
 
 /// One step of a hash of words that is the same in every process.
@@ -168,12 +189,12 @@ fn lead(word: &Word) -> u64 {
 
 /// `word` through the scramble of a product: a function of the ratios of its last two numbers is added to its first
 /// two, `times` its lead, and nothing for a literal. `back` undoes it.
-fn scrambled(word: &Word, back: bool) -> Word {
+/// `over` is the inverse of the lead.
+fn scrambled(word: &Word, back: bool, over: u64) -> Word {
     let lead = lead(word);
     if lead == 0 {
         return *word;
     }
-    let over = inverse(lead);
     let hash = mix(200, &[mul(word[2], over), mul(word[3], over)]);
     let moved = |at: usize| {
         let by = mul(lead, number(hash, at as u64));
@@ -237,10 +258,18 @@ impl Model {
         if y.is_literal() {
             return x.scaled(y);
         }
-        let (x, y) = (scrambled(&x.word, false), scrambled(&y.word, false));
+        // The scramble leaves the last two numbers, so the lead of the product is known ahead of it, and one inverse
+        // gives all three.
+        let last = |at: usize| mul(x.word[at], y.word[at]);
+        let leads = [lead(&x.word), lead(&y.word), sub(last(3), last(2))];
+        let over = inverses(leads);
+        let (x, y) = (
+            scrambled(&x.word, false, over[0]),
+            scrambled(&y.word, false, over[1]),
+        );
         let product: Word = std::array::from_fn(|at| mul(x[at], y[at]));
         Value {
-            word: scrambled(&product, true),
+            word: scrambled(&product, true, over[2]),
             number: 0.0,
         }
     }
@@ -364,6 +393,14 @@ mod tests {
         let load = |at| model.load(7, &[at]);
         let (x, y, z) = (load(0), load(1), load(2));
         (model, x, y, z)
+    }
+
+    #[test]
+    fn an_inverse_is_the_power_it_was() {
+        for a in [1, 2, 3, P - 1, 123_456_789_012_345, embedded(0.1)] {
+            assert_eq!(inverse(a), power(a, P - 2));
+            assert_eq!(inverses([a, 0, 7]), [inverse(a), 1, inverse(7)]);
+        }
     }
 
     /// The laws of a sum, a product and a quotient, and what they must not have.
