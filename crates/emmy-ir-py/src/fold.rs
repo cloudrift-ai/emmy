@@ -1319,21 +1319,23 @@ impl PyFold {
             .transpose()
     }
 
-    /// Whether this term and `other` leave the same values, with every name fixed (`emmy_pure::same`): a parameter
-    /// is the operand it is bound to, and nothing is searched. `axes` is the kernel's axes by name; `start` pairs
-    /// coordinates that are one in the caller. Raises `NotTold` where a term holds what the comparison does not read.
-    #[pyo3(signature = (other, axes, start = Vec::new()))]
-    fn same(
+    /// The first of `terms` that leaves the values this one leaves, with every name fixed (`emmy_pure::same`), or
+    /// `None`: a parameter is the operand it is bound to, and nothing is searched. `axes` is the kernel's axes by
+    /// name. A term the comparison does not read is known to be no other.
+    fn same_of<'py>(
         &self,
-        other: &Bound<'_, PyFold>,
-        axes: &Bound<'_, PyAny>,
-        start: Vec<(String, String)>,
-    ) -> PyResult<bool> {
+        terms: Vec<Bound<'py, PyFold>>,
+        axes: &Bound<'py, PyAny>,
+    ) -> PyResult<Option<Bound<'py, PyFold>>> {
+        use emmy_pure::same::{same, told};
         let axes = axes_from_py(Some(&axes.call_method0("values")?))?;
-        let start: Vec<(Name, Name)> = (start.iter())
-            .map(|(one, other)| (Name::new(one), Name::new(other)))
-            .collect();
-        emmy_pure::same::same(&self.fold, &other.get().fold, [&axes, &axes], &start).py()
+        for term in terms {
+            let fold = &term.get().fold;
+            if fold.ptr_eq(&self.fold) || told(same(fold, &self.fold, [&axes, &axes], &[])).py()? {
+                return Ok(Some(term));
+            }
+        }
+        Ok(None)
     }
 
     /// The key of this term (`Fold::key`): its free coordinates and sizes by name, and the fingerprint of the value

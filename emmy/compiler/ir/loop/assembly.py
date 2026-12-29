@@ -43,6 +43,7 @@ from emmy.compiler.ir.stmt import (
     canonical_subroutine,
     expand_calls,
     loops_in_their_digits,
+    loops_shared,
     steps_written_out,
     stored_subroutine,
     stored_values_in_place,
@@ -587,7 +588,8 @@ def _over_shared_loops(nests: Body, states: Collection[str]) -> Body:
     with what reads the state: a read of the cell its scope has just stored is the value stored there."""
     # Each nest is written out alone: two that wait on each other stand behind their stores only over one loop.
     apart = Body(tuple(stmt for nest in nests for stmt in written_out(Body((nest,)))))
-    shared = written_out(side_by_side_as_one(_behind_their_stores(apart), states))
+    # The join of the states' nests gives an order the kernel may run in; from there every loop is shared that may be.
+    shared = written_out(loops_shared(written_out(_side_by_side_as_one(_behind_their_stores(apart), states))))
 
     def scope(stmts: Body, stored: dict[tuple, str]) -> Body:
         stored, out = dict(stored), []
@@ -660,12 +662,14 @@ def copies_read_through(body: Body, values: Collection[str] | None = None) -> Bo
     return Body(tuple(out))
 
 
-def side_by_side_as_one(body: Body, states: Collection[str] = ()) -> Body:
-    """``body`` with each loop run as one with the loop right ahead of it, at any depth, where the two take the same
-    trips and may: neither carries a fold, the two store no buffer in common, and every load of the one loop still
-    stands behind the store of its cell. A
-    loop over the steps of a state runs as one with a loop over steps alone: one over its cells may be as long, and is
-    no such loop."""
+def _side_by_side_as_one(body: Body, states: Collection[str]) -> Body:
+    """``body``, the nests of ``states`` and of what reads them, with each loop run as one with the loop right ahead of
+    it, at any depth, where the two take the same trips and may: neither carries a fold, the two store no buffer in
+    common, and every load of the one loop stands behind the store of its cell. A loop over the steps of a state runs
+    as one with a loop over steps alone: one over its cells may be as long, and is no such loop.
+
+    ``loops_shared`` does not do this. It reads a kernel that may run as it is written, and two nests that wait on
+    each other a step back, a state and a value kept of its step, may run in neither order until they are one loop."""
     out: list[Statement] = []
     for stmt in body:
         spellings = _steps_outermost(stmt, states) if out else ()
@@ -677,7 +681,7 @@ def side_by_side_as_one(body: Body, states: Collection[str] = ()) -> Body:
 
     def inside(stmt: Statement) -> Statement:
         nested = stmt.nested()
-        return stmt.with_bodies(tuple(side_by_side_as_one(child, states) for child in nested)) if nested else stmt
+        return stmt.with_bodies(tuple(_side_by_side_as_one(child, states) for child in nested)) if nested else stmt
 
     return Body(tuple(map(inside, out)))
 

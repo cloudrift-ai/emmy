@@ -54,7 +54,6 @@ from emmy.compiler.ir.stmt import (
     Let,
     Load,
     Loop,
-    NotTold,
     Recur,
     Select,
     SelectBranch,
@@ -366,23 +365,15 @@ def _factor_products(
     ]  # raw names are exposed
     # Argument edges that are one value (two loads of one slab, two spellings of one cone) are ONE edge:
     # the first survives and the later products read its names, so the channels share A outright.
-    # The two are compared as terms with every name fixed (``Fold.same``); a refusal keeps them apart.
+    # The two are compared as terms with every name fixed (``Fold.same_of``); a refusal keeps them apart.
     survivors: list[Fold] = []
     renames: dict[str, str] = {}
     table = {axis.name: axis for axis in (*axes, *(axis for level in levels for axis in level.axes)) if hasattr(axis, "extent")}
 
-    def one_value(keep, edge) -> bool:
-        if keep is edge:
-            return True
-        try:
-            return keep.same(edge, table)
-        except NotTold:
-            return False
-
     def unified(edge):
         if edge is None:
             return None
-        keep = next((held for held in survivors if one_value(held, edge)), None)
+        keep = edge.same_of(survivors, table)
         if keep is None:
             survivors.append(edge)
             return edge

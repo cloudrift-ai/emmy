@@ -22,14 +22,14 @@ from functools import lru_cache
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import Expression, Literal, Var, affine_form
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import recurrences, side_by_side_as_one
+from emmy.compiler.ir.loop.assembly import recurrences
 from emmy.compiler.ir.pure import Fold
 from emmy.compiler.ir.schedule.choices import Stage, Tile, Work
 from emmy.compiler.ir.schedule.classic import ClassicProblem
 from emmy.compiler.ir.schedule.classic.schedule import classic_state_keys
 from emmy.compiler.ir.schedule.classic.sites import site_offers
 from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.stmt import Body, Load, Loop, Statement, Write
+from emmy.compiler.ir.stmt import Body, Load, Loop, Statement, Write, loops_shared
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection, output_regions
 from emmy.compiler.ir.tile.path import sites
@@ -40,6 +40,7 @@ from emmy.compiler.pipeline.passes.tile._fromloop import (
     own_ports,
     own_shared_shapes,
     ported,
+    running_sums,
     shared_state_bytes,
 )
 from emmy.compiler.pipeline.passes.tile._twist import rewrite_twisted
@@ -145,11 +146,14 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, launched: bool =
     The kernel keeps ``loop`` as the program it was formed from (``wire.formed_from``)."""
     given, shapes = loop, io_shapes(loop) if shapes is None else shapes
     # The kernel is read with its subroutines written out, each computed where it is read. Fusion stands the nests of a
-    # region side by side, and the kernel's grid is the loops around all of them: nests run as one over what they share.
-    # A kernel with a recurrence joins its nests once its states are buffers, whose loads say what waits (``seeded``).
+    # region side by side: every loop they may share they share here, so the grid is the loops around all of them, and
+    # two folds over one range are one fold with two states.
+    # A running sum is a fold by then. A kernel with a recurrence joins its nests once its states are buffers, whose
+    # loads say what waits (``seeded``).
     loop = loop.written_out()
-    if not recurrences(loop.body):
-        loop = replace(loop, body=side_by_side_as_one(loop.body))
+    summed, _ = running_sums(loop.body)
+    if not recurrences(summed):
+        loop = replace(loop, body=loops_shared(summed))
     if (body := canonical_free_axes(loop.body, shapes)) is not None:
         loop = replace(loop, body=body)
     tile = lift_loop_op(loop, launched=launched)

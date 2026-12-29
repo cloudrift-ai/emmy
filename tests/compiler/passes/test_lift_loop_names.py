@@ -23,11 +23,13 @@ from emmy.compiler.ir.kernel.ir import Grid
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import loops_apart
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Body, Loop, Write, optimize_body, parse_body
+from emmy.compiler.ir.stmt import Accum, Body, Loop, Write, loops_shared, optimize_body, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+from emmy.compiler.pipeline.passes.tile._free_axes import canonical_free_axes
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
+from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, realize
 from tests.compiler.helpers import compile_with_kernels, host_kernel, uncut
 
 _SILU = "lambda h, x, y: (x * torch.nn.functional.silu(h), y * torch.nn.functional.silu(h))"
@@ -50,6 +52,9 @@ _PROGRAMS = {
         "lambda x, y: ((torch.exp(x)[:, None] + y[None]) * (torch.exp(x)[None] + y[:, None])).sum(-1)",
         ((6, 32), (6, 32)),
     ),
+    "softmax": ("lambda x, y: torch.softmax(x, -1)", ((6, 32), (6, 32))),
+    "a-running-sum-and-a-map": ("lambda x, y: (x.cumsum(-1), torch.exp(y))", ((8, 32), (8, 32))),
+    "two-products-of-one-operand": ("lambda x, wg, wu: (x @ wg) * (x @ wu)", ((5, 16), (16, 8), (16, 8))),
     "matmul-scores-under-another-rows-maximum": (
         "lambda x, y: torch.exp((x @ y.T)[None, :, :] - (x @ y.T).amax(-1)[:, None, None]).sum(-1)",
         ((6, 32), (6, 32)),
@@ -116,7 +121,7 @@ def test_a_lifted_kernel_stores_every_cell_of_every_output(name: str) -> None:
         np.testing.assert_allclose(array, want[output].numpy(), rtol=1e-4, atol=1e-4)
 
 
-@pytest.mark.parametrize("name", ["two-maps", "two-maps-the-narrow-one-first", "two-products", "three-maps"])
+@pytest.mark.parametrize("name", ["two-maps", "two-maps-the-narrow-one-first", "two-products", "three-maps", "a-running-sum-and-a-map"])
 def test_the_grid_of_a_kernel_is_the_loops_its_nests_share(name: str) -> None:
     """Fusion stands the nests of two outputs side by side. The lifted kernel runs them as one over their shared rows, so
     the rows are its grid; two nests with nothing around both leave a kernel no grid, and no schedule to offer."""
@@ -125,6 +130,85 @@ def test_the_grid_of_a_kernel_is_the_loops_its_nests_share(name: str) -> None:
     lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(graph)
     (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
     assert [axis.extent for axis in node.op.place.free] == [Dim(8)]
+
+
+def _lifted(program: str, shapes) -> TileOp:
+    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(_fused(program, shapes)[0])
+    (tile,) = (node.op for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+    return tile
+
+
+def test_two_products_of_one_operand_are_one_fold_of_two_states() -> None:
+    """``(x @ wg) * (x @ wu)``: the two sums walk one range and neither reads the other, so they share their loop and are
+    one contraction over the shared operand with a channel each, which one tile takes."""
+    tile = _lifted(*_PROGRAMS["two-products-of-one-operand"])
+    (contraction,) = (site.node for site in tile.sites if site.node.as_contraction() is not None)
+    assert len(contraction.bilinear_channels()) == 2 and len(contraction.operands) == 3
+
+
+def test_a_softmax_keeps_its_sums_and_its_division_apart() -> None:
+    """The division reads the sum, which stands behind its last round: the two loops of 32 stay two."""
+    body = _lifted(*_PROGRAMS["softmax"]).loop_body
+    assert [loop.axis.extent for loop in body.iter_of_type(Loop) if not loop.is_reduce] == [Dim(6), Dim(32)]
+    assert any(loop.is_reduce for loop in body.iter_of_type(Loop))
+
+
+def test_two_sums_of_one_loop_are_asked_apart_for_their_free_axes() -> None:
+    """One sum reads the columns whole, the other a block of them alone. The loops over blocks and columns stay two free
+    axes, whether the two sums have a loop each or share one."""
+    apart = parse_body(
+        dedent(
+            """
+            for i in 0..8:
+              for b in 0..4:
+                for c in 0..16:
+                  for k in 0..32:
+                    x = load X[i, k]
+                    w = load W[k, 16 * b + c]
+                    p = x * w
+                    s <- add(s, p) over k
+                  for l in 0..32:
+                    y = load Y[i, l]
+                    v = load V[l, b]
+                    q = y * v
+                    t <- add(t, q) over l
+                  r = s * t
+                  O[i, 16 * b + c] = r
+            """
+        )
+    )
+    shared = loops_shared(apart)
+    assert [sum(loop.is_reduce for loop in body.iter_of_type(Loop)) for body in (apart, shared)] == [2, 1]
+    free = lambda body: [loop.axis.extent for loop in (canonical_free_axes(body, {}) or body).iter_of_type(Loop) if not loop.is_reduce]  # noqa: E731
+    assert free(apart) == free(shared)
+
+
+def _fold_rounds(tile: TileOp) -> int:
+    """How many rounds of its folds one launch of ``tile`` runs: each cell of the grid runs the body."""
+    grid = {axis.name for axis in tile.place.free}
+
+    def walk(stmts, rounds: int) -> int:
+        total = 0
+        for stmt in stmts:
+            inner = rounds * stmt.axis.extent.as_static() if isinstance(stmt, Loop) and stmt.axis.name not in grid else rounds
+            total += rounds * isinstance(stmt, Accum) + sum(walk(nested, inner) for nested in stmt.nested())
+        return total
+
+    return walk(tile.loop_body, prod(axis.extent.as_static() for axis in tile.place.free))
+
+
+def test_a_cut_takes_out_the_sum_that_sharing_a_loop_repeats() -> None:
+    """Two rows scaled by their own mean of squares share the loop over their columns, so each column computes the mean
+    again. The cut offers each mean, and with both in pieces of their own every sum is computed once."""
+    scaled = "{0} * torch.rsqrt(({0} * {0}).mean(-1, keepdim=True))"
+    graph, _ = _fused(f"lambda a, b: ({scaled.format('a')}, {scaled.format('b')})", ((3, 6, 32), (2, 6, 32)))
+    (root,) = (n for n in Pipeline.build(["tile/lift"], select=["lift"]).run(graph).nodes.values() if isinstance(n.op, TileOp))
+    once = (3 + 2) * 6 * 32
+    assert [axis.extent for axis in root.op.place.free] == [Dim(6), Dim(32)]
+    assert _fold_rounds(root.op) == 32 * once
+    means = tuple(seam for seam in cuttable_seams(root.op) if seam.target is not None)
+    pieces = [node.op for node in realize(root, means).nodes.values() if isinstance(node.op, TileOp)]
+    assert sum(map(_fold_rounds, pieces)) == once
 
 
 def test_the_kernel_of_a_card_stores_every_cell() -> None:

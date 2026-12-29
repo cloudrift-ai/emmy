@@ -189,13 +189,13 @@ over one range are one fold with two states. This reading makes every loop one w
 Legality is the only test: the second loop reads no total of the first, no cell changes hands between a later trip of
 the first and an earlier trip of the second where one of them stores it, and what stands between the two goes ahead of
 both or behind both. The decision of whole-number tests answers for the cells, and what it does not tell is not joined.
-Loops that move along one coordinate of one buffer are taken together first, those of a fold by the cells it loads,
-and then loops that are only as long. A loop inside a nest is brought outside it only to be shared, with the values
-ahead of it computed again inside it; a later cut removes work that adds. The parts of a loop are made one loop first
+Loops that move along one coordinate of one buffer are taken together first, those of a fold by the cells it loads, and
+then loops that are only as long. A loop inside a nest is brought outside it only to be shared, with the values ahead
+of it computed again inside it; a later cut removes work that adds. The parts of a loop are made one loop first
 (`normalize/parts.rs`): where the polyhedron that covers them (`normalize/cover.rs`) has as many points as they have
-together and no two overlap, all of them or none. It is no step of the normal form, the key reads the kernel as it was,
-and no pass calls it yet. The body it returns stores the same cells with the same values and reads each name where it is
-bound, or it answers an error; its tests hold drawn kernels to a run in the order written.
+together and no two overlap, all of them or none. It is no step of the normal form and the key reads the kernel as it
+was. The Tile lift calls it. The body it returns stores the same cells with the same values and reads each name where
+it is bound, or it answers an error; its tests hold drawn kernels to a run in the order written.
 
 **A key is the text of what a kernel stores** (`fingerprint/symbol.rs`). The kernel is run once with a symbol in place
 of every value, and each symbol has one form, held exactly. A value is a literal and terms with rational coefficients. A

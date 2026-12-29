@@ -56,12 +56,21 @@ fn with_lift(
     Fold::new(parts)
 }
 
-/// Dissolve pass-throughs and take carriers apart, bottom-up. No memo: a term shared by two positions is normalized
-/// at each, as the sharing pass after it expects.
-fn normalize_fold(fold: &Fold) -> Result<Fold> {
+/// Dissolve pass-throughs and take carriers apart, bottom-up. A term that several positions share is normalized once
+/// and stays shared: a kernel whose folds share their loops has few terms and very many paths to them.
+fn normalize_fold(fold: &Fold, done: &mut HashMap<usize, Fold>) -> Result<Fold> {
+    if let Some(found) = done.get(&fold.address()) {
+        return Ok(found.clone());
+    }
+    let normal = normalize_term(fold, done)?;
+    done.insert(fold.address(), normal.clone());
+    Ok(normal)
+}
+
+fn normalize_term(fold: &Fold, done: &mut HashMap<usize, Fold>) -> Result<Fold> {
     let mut operands = Vec::new();
     for edge in fold.operands() {
-        let child = normalize_fold(edge)?;
+        let child = normalize_fold(edge, done)?;
         match passthrough(&child) {
             Some(parts) if !parts.is_empty() => operands.extend(parts),
             _ => operands.push(child),
@@ -252,7 +261,19 @@ fn share_common_cones(root: &Fold) -> Result<Fold> {
     /// The terms kept so far, by the names they expose: only terms that expose the same names can be one.
     type Kept = HashMap<Vec<Name>, Vec<Fold>>;
     fn inside(term: &Fold, part: &Fold) -> bool {
-        (term.operands().iter()).any(|operand| operand.ptr_eq(part) || inside(operand, part))
+        let mut seen = HashSet::new();
+        let mut pending = vec![term];
+        while let Some(term) = pending.pop() {
+            for operand in term.operands() {
+                if operand.ptr_eq(part) {
+                    return true;
+                }
+                if seen.insert(operand.address()) {
+                    pending.push(operand);
+                }
+            }
+        }
+        false
     }
     fn visit(node: &Fold, kept: &mut Kept, seen: &mut HashMap<usize, Fold>) -> Result<Fold> {
         if let Some(found) = seen.get(&node.address()) {
@@ -316,7 +337,7 @@ impl Fold {
         }
         let mut normalized = share_common_cones(self)?;
         loop {
-            let again = prune_unread(&normalize_fold(&normalized)?, &stored)?;
+            let again = prune_unread(&normalize_fold(&normalized, &mut HashMap::new())?, &stored)?;
             if again == normalized {
                 break;
             }
