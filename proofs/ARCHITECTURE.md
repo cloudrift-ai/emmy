@@ -788,7 +788,7 @@ and two halves, and with two trips for each loop these are four different sums. 
   coordinate at a time. Parts of a loop are one loop there, since the reader sees only their cells together.
 - **What is kept of a sum** is read off the range: the first few trips, and the last few where both ends are numbers. A
   range that reads a loop around it, or a named size, keeps the first few of each row. What is kept are operands of the
-  table (`kept_operands`). The range goes into the hash as it is written in the nest, so `0..4095` and `0..4096` differ
+  table. The range goes into the hash as it is written in the nest, so `0..4095` and `0..4096` differ
   though the trips that run are alike.
 - **What is kept of a store** are the cells at the corners of what is stored (`atCorners`), see the next section. No
   range of a loop around a store is in the hash.

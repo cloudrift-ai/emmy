@@ -51,10 +51,7 @@ theorem injOn_pi {ι : Type} {A B : ι → Type} {S : ∀ i, Set (A i)} (some : 
     · simpa using same
     · simp [ne])) i
 
-/-! ### Four uses -/
-
-theorem line_injective {a : ℤ} (b : ℤ) (h : a ≠ 0) : (fun v => a * v + b).Injective :=
-  (add_left_injective b).comp (mul_right_injective₀ h)
+/-! ### Uses -/
 
 theorem quotient_injective (D : ℤ) : (fun v : ℤ => (v / D, v % D)).Injective :=
   Function.LeftInverse.injective (g := fun p => D * p.1 + p.2) fun v => Int.mul_ediv_add_emod v D
