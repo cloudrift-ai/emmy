@@ -646,6 +646,49 @@ impl Body {
         })
     }
 
+    /// Each read of a name with no definition ahead of it in the scopes around the read, the statement first: what a
+    /// kernel that runs in the order it is written would read before it holds a value. The state a loop folds is held
+    /// through the whole of its body. A name this body reads from outside itself is among them.
+    pub fn unbound_reads(&self) -> Vec<(Arc<Statement>, Name)> {
+        fn walk(body: &Body, held: &mut WordSet<Name>, found: &mut Vec<(Arc<Statement>, Name)>) {
+            let mut own: Vec<Name> = Vec::new();
+            let mut bind = |names: Vec<Name>, held: &mut WordSet<Name>| {
+                own.extend(names.into_iter().filter(|name| held.insert(*name)));
+            };
+            for stmt in body.stmts() {
+                let nested = stmt.nested();
+                let mut reads: Vec<Name> = stmt.deps();
+                reads.extend((stmt.own_expressions().iter()).flat_map(|e| e.free_vars()));
+                let states = match &**stmt {
+                    Statement::Accum(_) => stmt.defines(),
+                    Statement::Loop(_) => bound_behind(stmt),
+                    _ => Vec::new(),
+                };
+                for name in unique(reads) {
+                    if !held.contains(&name) && !states.contains(&name) {
+                        found.push((stmt.clone(), name));
+                    }
+                }
+                let inside: Vec<Name> = (stmt.binds_axes().into_iter().chain(states))
+                    .filter(|name| held.insert(*name))
+                    .collect();
+                for child in &nested {
+                    walk(child, held, found);
+                }
+                for name in inside {
+                    held.remove(&name);
+                }
+                bind(bound_behind(stmt), held);
+            }
+            for name in own {
+                held.remove(&name);
+            }
+        }
+        let mut found = Vec::new();
+        walk(self, &mut WordSet::default(), &mut found);
+        found
+    }
+
     /// The external buffers this body reads and writes, at any depth, each once in first-use order, less the buffers
     /// a statement of it declares kernel-local.
     pub fn buffers(&self) -> &(Vec<Name>, Vec<Name>) {
@@ -673,27 +716,32 @@ impl Body {
     /// a carried state may be read ahead of its update.
     pub fn pruned(&self, roots: &[Name]) -> Result<Body> {
         self.cut(&mut roots.iter().copied().collect(), &mut Vec::new(), true)
+            .map(|(kept, _)| kept)
     }
 
     /// What the values `roots` name are computed from: [`Body::pruned`] with no statement kept for the buffer it
     /// writes.
     pub fn cone(&self, roots: &[Name]) -> Result<Body> {
         self.cut(&mut roots.iter().copied().collect(), &mut Vec::new(), false)
+            .map(|(kept, _)| kept)
     }
 
     /// [`Body::pruned`] to what `needed` holds, which gains what the kept statements read; `stores` says a statement
     /// that writes a buffer is kept. The names of the statements it drops, at any depth, join `dropped`. One pass from
     /// the last statement is the whole cut unless a statement it dropped defines a name a statement ahead of it
-    /// turned out to read: then the pass is taken again.
+    /// turned out to read: then the pass is taken again. Beside the cut body stand the names it reads with no
+    /// definition ahead of the read. A block may define a name again behind such a read, as a lowered term does where
+    /// each reader stands, and the definition around the block is then still read.
     fn cut(
         &self,
         needed: &mut WordSet<Name>,
         dropped: &mut Vec<Name>,
         stores: bool,
-    ) -> Result<Body> {
+    ) -> Result<(Body, WordSet<Name>)> {
         let mark = dropped.len();
         loop {
             let mut kept: Vec<Arc<Statement>> = Vec::new();
+            let mut open: WordSet<Name> = WordSet::default();
             for stmt in self.stmts().iter().rev() {
                 let nested = stmt.nested();
                 let stmt = if nested.is_empty() {
@@ -703,6 +751,12 @@ impl Body {
                         dropped.extend(stmt.defines());
                         continue;
                     }
+                    for name in stmt.defines() {
+                        open.remove(&name);
+                    }
+                    let own = matches!(&**stmt, Statement::Accum(_)).then(|| stmt.defines());
+                    let reads = free_names(stmt).into_iter();
+                    open.extend(reads.filter(|n| !own.iter().flatten().any(|state| state == n)));
                     stmt.clone()
                 } else {
                     // A block that defines nothing needed, and stores nothing where stores are kept, is cut whole.
@@ -719,9 +773,17 @@ impl Body {
                     let inner = nested
                         .iter()
                         .map(|child| child.cut(&mut needed.clone(), dropped, stores))
-                        .collect::<Result<Vec<Body>>>()?;
+                        .collect::<Result<Vec<_>>>()?;
+                    let (inner, reads): (Vec<Body>, Vec<WordSet<Name>>) = inner.into_iter().unzip();
                     if inner.iter().all(Body::is_empty) {
                         continue;
+                    }
+                    for name in bound_behind(stmt) {
+                        open.remove(&name);
+                    }
+                    for name in reads.into_iter().flatten() {
+                        needed.insert(name);
+                        open.insert(name);
                     }
                     if inner.iter().zip(&nested).all(|(new, old)| new.ptr_eq(old)) {
                         stmt.clone()
@@ -738,7 +800,7 @@ impl Body {
             }
             if !dropped[mark..].iter().any(|name| needed.contains(name)) {
                 kept.reverse();
-                return Ok(self.rebuilt(kept));
+                return Ok((self.rebuilt(kept), open));
             }
             dropped.truncate(mark);
         }
@@ -1041,6 +1103,19 @@ pub fn free_ssa(stmt: &Statement) -> HashSet<Name> {
         reads.extend(child.free_ssa().iter().cloned());
     }
     reads
+}
+
+/// The names bound behind `stmt` in its scope: its own, and the states its child bodies fold.
+fn bound_behind(stmt: &Statement) -> Vec<Name> {
+    let mut out = stmt.defines();
+    for inner in stmt.nested().iter().flat_map(|child| child.stmts()) {
+        match &**inner {
+            Statement::Accum(_) => out.extend(inner.defines()),
+            Statement::Cond(_) => out.extend(bound_behind(inner)),
+            _ => {}
+        }
+    }
+    unique(out)
 }
 
 /// SSA names `stmt` makes visible at its own scope level: its own and every nested definition.
@@ -1514,6 +1589,45 @@ mod tests {
         );
         assert!(two.is_err(), "two loads of one buffer say two types");
     }
+    /// A lowered term defines a value where each reader stands, so a loop may define behind a read the name the scope
+    /// around it holds. The read is of the one around it.
+    #[test]
+    fn a_name_read_ahead_of_its_second_definition_keeps_the_first() {
+        let kernel = body(
+            "
+      for m in 0..6:
+        n = load N[m]
+        r = exp(n)
+        for a in 0..8:
+          y = load Y[m, a]
+          z = r * y
+          r = exp(n)
+          w = r * z
+          d <- add(d, w) over a
+        C[m] = d
+    ",
+        );
+        assert_eq!(kernel.unbound_reads(), []);
+        assert_eq!(kernel.pruned(&[]).unwrap(), kernel);
+    }
+
+    #[test]
+    fn a_read_is_unbound_where_no_scope_around_it_defines_the_name_ahead() {
+        let reads = |text: &str| -> Vec<String> {
+            let found = body(text).unbound_reads();
+            found.iter().map(|(_, name)| name.to_string()).collect()
+        };
+        assert_eq!(
+            reads("for i in 0..4:\n  y = exp(x)\n  x = load X[i]\n  O[i] = y"),
+            ["x"]
+        );
+        let beside =
+            "for i in 0..4:\n  x = load X[i]\n  O[i] = x\nfor i in 0..4:\n  y = exp(x)\n  P[i] = y";
+        assert_eq!(reads(beside), ["x"]);
+        let folded = "for i in 0..4:\n  x = load X[i]\n  s <- add(s, x)\ny = exp(s)\nO[0] = y";
+        assert_eq!(reads(folded), [""; 0]);
+    }
+
     /// The seed of a state and what reads its last step share a loop over its cells; the steps stand between the two.
     #[test]
     fn a_loop_whose_stores_another_one_parts_runs_once_for_each_run_of_them() {

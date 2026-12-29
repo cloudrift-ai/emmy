@@ -23,10 +23,11 @@ from emmy.compiler.ir.kernel.ir import Grid
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import loops_apart
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Body, Loop, Write, parse_body
+from emmy.compiler.ir.stmt import Body, Loop, Write, optimize_body, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
+from emmy.compiler.pipeline.passes.tile._row import lift_kernel
 from tests.compiler.helpers import compile_with_kernels, host_kernel, uncut
 
 _SILU = "lambda h, x, y: (x * torch.nn.functional.silu(h), y * torch.nn.functional.silu(h))"
@@ -96,6 +97,7 @@ def test_a_lifted_kernel_stores_every_cell_of_every_output(name: str) -> None:
 
     lifted = Pipeline.build(["tile/lift"], select=["lift", "twisted"]).run(graph)
     (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+    assert node.op.loop_body.unbound_reads() == []
     extents = _extents_by_name(node.op.loop_body)
     assert all(len(own) == 1 for own in extents.values()), extents
     assert all(own == {node.op.axis_of(axis).extent} for axis, own in extents.items())
@@ -179,7 +181,9 @@ _KERNELS = {
 @pytest.mark.parametrize("name", list(_KERNELS))
 def test_a_kernel_stores_what_it_stored_before_the_lift(name: str) -> None:
     loop = LoopOp(body=parse_body(dedent(_KERNELS[name])))
-    lifted = LoopOp(body=lift_loop_op(loop).loop_body)
+    body = lift_loop_op(loop).loop_body
+    assert body.unbound_reads() == []
+    lifted = LoopOp(body=body)
     assert all(len(own) == 1 for own in _extents_by_name(lifted.body).values())
     rng = np.random.default_rng(1)
     given = {"X": rng.standard_normal((4, 9), np.float32), "Y": rng.standard_normal((4, 5), np.float32)}
@@ -187,6 +191,71 @@ def test_a_kernel_stores_what_it_stored_before_the_lift(name: str) -> None:
     assert loop.outputs.keys() == lifted.outputs.keys()
     for output, array in zip(lifted.outputs, got, strict=True):
         np.testing.assert_allclose(array, want[tuple(loop.outputs).index(output)], rtol=1e-5)
+
+
+def _three_stores() -> LoopOp:
+    """Three stores in one loop, the second over a value the loop does not reach, so the lift stores it from a nest of its
+    own and the loop runs once for each side of it. In the third, ``r`` is read by a fold and by what reads the fold."""
+    return LoopOp(
+        body=parse_body(
+            dedent(
+                """
+                for g in 0..3:
+                  for i in 0..5:
+                    p = load P[g, i]
+                    A[g, i] = p
+                  for j in 0..4:
+                    for k in 0..7:
+                      x = load X[j, k]
+                      s <- add(s, x) over k
+                    B[g, j] = s
+                  for m in 0..6:
+                    for a in 0..8:
+                      n = load N[m]
+                      r = exp(n)
+                      for c in 0..8:
+                        y = load Y[m, a, c]
+                        z = y * r
+                        t <- add(t, z) over c
+                      q = load Q[g, a]
+                      v = t * r
+                      w = v * q
+                      u <- add(u, w) over a
+                    d <- add(d, u) over m
+                  C[g] = d
+                """
+            )
+        )
+    )
+
+
+def test_a_value_a_fold_and_its_reader_read_is_bound_ahead_of_both() -> None:
+    """The lowered term binds ``r`` around the loop of the fold's reader and again in it, behind the fold. Each stays: the
+    fold reads the one around it."""
+    body = lift_kernel(_three_stores()).loop_body
+    assert body.unbound_reads() == []
+    kernel = LoopOp(body=optimize_body(body))  # each value once, in the written order: a Loop kernel binds a name once
+    rng = np.random.default_rng(1)
+    shapes = {"P": (3, 5), "X": (4, 7), "N": (6,), "Y": (6, 8, 8), "Q": (3, 8)}
+    given = {name: rng.standard_normal(shape, np.float32) for name, shape in shapes.items()}
+    got = dict(zip(kernel.outputs, kernel.forward(*(given[name] for name in kernel.inputs)), strict=True))
+    want = {
+        "A": given["P"],
+        "B": np.broadcast_to(given["X"].sum(-1), (3, 4)),
+        "C": np.einsum("m,mac,ga->g", np.exp(given["N"]) ** 2, given["Y"], given["Q"]),
+    }
+    assert got.keys() == want.keys()
+    for output, array in got.items():
+        np.testing.assert_allclose(array, want[output], rtol=1e-4, atol=1e-4, err_msg=output)
+
+
+def test_the_lift_refuses_to_write_a_read_nothing_ahead_binds(monkeypatch) -> None:
+    """A body that reads a name out of its scope is a fault of the compiler, and the lift says so by the kernel, the
+    statement and the name."""
+    late = parse_body("for m in 0..6:\n  y = exp(n)\n  n = load N[m]\n  C[m] = y")
+    monkeypatch.setattr(TileOp, "stored_body", late)
+    with pytest.raises(RuntimeError, match=r"stores C reads 'n' where nothing ahead binds it: `y = exp\(n\)`"):
+        lift_kernel(_three_stores())
 
 
 def test_loops_named_apart_lift_to_one_kernel() -> None:
