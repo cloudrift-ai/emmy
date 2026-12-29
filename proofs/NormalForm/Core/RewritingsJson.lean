@@ -1,3 +1,4 @@
+import Lean.Util.CollectAxioms
 import NormalForm.Core.OpsJson
 import NormalForm.Core.RoundingRelaxedExamples
 
@@ -5,13 +6,14 @@ import NormalForm.Core.RoundingRelaxedExamples
 # The table of rewritings as a file
 
 `proofs/rewritings.json` has one row for each rewriting: what it costs in the strict theory and in the relaxed one, what that rests on,
-and what the compiler does today. This file writes it, and `Core/RewritingsFile` holds the two together. Three things are computed and
+and what the compiler does today. This file writes it. Three things are computed and
 not typed in: the units of a rewriting between two expressions, whether the laws have it, and the numbers for a matrix product. A row
 is proved only if it names a theorem, and the build looks each one up. What the compiler does was read in it, or seen in what it
 prints, and no proof here says so.
 -/
 namespace NormalForm.Core.Rounding.Rewritings
-open Ops.File
+open Text
+open Ops.File (spoken)
 open StrictExamples (r q)
 
 /-- What a rewriting costs, to first order. A unit is `2 ^ -bits`, half a unit in the last place of 1. It is taken `of` the size of the
@@ -235,5 +237,21 @@ def file : String := "{\n" ++ ",\n".intercalate [
   lines "rewritings" (rewritings.map row),
   "  " ++ str "terms_over_greatest_output_measured" ++ ": " ++ decimal ratio,
   lines "matrix_product_4096" products] ++ "\n}\n"
+
+-- Every operation of a row is one of `ops.json`, and every operation that has a text there has a row here.
+#guard rewritings.all fun w => w.ops.all fun s => Ops.table.any (·.name = s)
+#guard Ops.table.all fun o => o.op.kind ≠ .text || texts.any (·.ops.contains o.name)
+-- Where a rewriting is between two expressions, the laws have it or it is one of the relaxed theory. No number of roundings is missing.
+#guard pairs.map (·.theory) = [.strict, .strict, .strict, .strict, .relaxed, .relaxed, .relaxed]
+#guard !file.contains '?' ∧ pairs.all fun w => match w.bound with | .units n _ _ => n < 9 | _ => false
+
+-- A row that is proved names a proof, and it rests on no axiom but those of Lean.
+open Lean Elab Command in
+run_cmd for w in rewritings do
+  if let .proved theorems := w.mark then
+    if theorems.isEmpty then throwError "a proved row names no theorem: {w.left}"
+    for name in theorems do
+      for used in ← liftCoreM (collectAxioms name) do
+        unless [``propext, ``Classical.choice, ``Quot.sound].contains used do throwError "{name} rests on {used}"
 
 end NormalForm.Core.Rounding.Rewritings

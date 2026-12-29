@@ -4,6 +4,7 @@ import NormalForm.Core.Box
 import NormalForm.Core.ChoicesJson
 import NormalForm.Core.Clamp
 import NormalForm.Core.Corners
+import NormalForm.Core.DataFiles
 import NormalForm.Core.Examples
 import NormalForm.Core.Halving
 import NormalForm.Core.Hash
@@ -33,11 +34,9 @@ import NormalForm.Core.NestedFinds
 import NormalForm.Core.OneForm
 import NormalForm.Core.OneSize
 import NormalForm.Core.OneOrTwo
-import NormalForm.Core.OneOrTwoFile
 import NormalForm.Core.Ops
 import NormalForm.Core.OpsCases
 import NormalForm.Core.OpsExamples
-import NormalForm.Core.OpsFile
 import NormalForm.Core.OpsJson
 import NormalForm.Core.OpsLaws
 import NormalForm.Core.OpsPass
@@ -48,7 +47,6 @@ import NormalForm.Core.Parts
 import NormalForm.Core.Reader
 import NormalForm.Core.Repeats
 import NormalForm.Core.RepeatsExamples
-import NormalForm.Core.RewritingsFile
 import NormalForm.Core.RightSteps
 import NormalForm.Core.Roll
 import NormalForm.Core.RollExamples
@@ -63,13 +61,13 @@ import NormalForm.Core.RoundingTypes
 import NormalForm.Core.SampledLoops
 import NormalForm.Core.SampledLoopsExamples
 import NormalForm.Core.SizeRuns
-import NormalForm.Core.SizesFile
 import NormalForm.Core.SizesTold
 import NormalForm.Core.Solve
 import NormalForm.Core.Steps
 import NormalForm.Core.StretchesJson
 import NormalForm.Core.StretchesRead
 import NormalForm.Core.TestSets
+import NormalForm.Core.Text
 import NormalForm.Core.Ties
 import NormalForm.Core.Walk
 import NormalForm.Core.WalkChoices

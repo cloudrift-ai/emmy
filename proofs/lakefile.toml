@@ -10,7 +10,7 @@ rev = "v4.37.1"
 
 [[lean_lib]]
 name = "NormalForm"
-# `Core/OpsFile`, `Core/SizesFile`, `Core/OneOrTwoFile` and `Core/RewritingsFile` compare them with what Lean has, so a change to one builds again.
+# `Core/DataFiles` compares them with what Lean writes, so a change to one builds again.
 needs = ["ops", "choices", "sizes", "one_or_two", "stretches", "rewritings"]
 
 [[input_file]]

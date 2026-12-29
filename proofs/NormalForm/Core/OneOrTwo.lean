@@ -1,19 +1,18 @@
 import NormalForm.Core.HashInputsExamples
 import NormalForm.Core.HashLoadsExamples
 import NormalForm.Core.HashTyped
-import NormalForm.Core.OpsJson
 import NormalForm.Core.SizeRuns
+import NormalForm.Core.Text
 
 /-!
 # Pairs of kernels that are one, or two
 
 A program that gives kernels a key is held to `proofs/one_or_two.loop`: each pair in it has one key or two. The pairs are the rows of
 the tables "A test for the program" in `ARCHITECTURE.md`, those under "Ruled out" there, and pairs that try the list of sizes. This file
-has them as data, answers each where a definition of the proofs can, and writes them in the text of the compiler. `Core/OneOrTwoFile`
-holds the two together.
+has them as data, answers each where a definition of the proofs can, and writes them in the text of the compiler.
 -/
 namespace NormalForm.Core.OneOrTwo
-open Hash Ops.File
+open Hash Text
 
 /-- Where an answer comes from. -/
 inductive How
@@ -51,21 +50,11 @@ def ofIndex : Index → Said
   | .mod i n => between "%" 6 (ofIndex i) (toString n, 9)
   | .min i j => callOf "minimum" [ofIndex i, ofIndex j]
   | .max i j => callOf "maximum" [ofIndex i, ofIndex j]
-def ofExpr {α : Type} (f : α → String) : Expr α → Said
-  | .lit q => literal q
-  | .leaf a => (f a, 9)
-  | .add x y => between "+" 5 (ofExpr f x) (ofExpr f y)
-  | .sub x y => between "-" 5 (ofExpr f x) (ofExpr f y)
-  | .neg x => minusOf (ofExpr f x)
-  | .mul x y => between "*" 6 (ofExpr f x) (ofExpr f y)
-  | .max x y => callOf "maximum" [ofExpr f x, ofExpr f y]
-  | .div x y => between "/" 6 (ofExpr f x) (ofExpr f y)
-  | .call .exp x => callOf "exp" [ofExpr f x]
-  | .call _ _ => ("?", 9)
 /-- The lines of statements. A store takes a name, so what it stores gets one. -/
 def ofStmts (buffers : List String) : List Stmt → List String :=
   let at_ (b : Buffer) (i : List Index) := s!"{buffers.getD b "?"}[{", ".intercalate (i.map fun i => (ofIndex i).1)}]"
-  let e (x : Expr Name) := (ofExpr (fun v => s!"v{v}") x).1
+  let call : Function → Said → Said | .exp, x => callOf "exp" [x] | _, _ => ("?", 9)
+  let e (x : Expr Name) := (ofExpr literal call (fun v => (s!"v{v}", 9)) x).1
   let rec go : List Stmt → List String
     | [] => []
     | .loop a n range body :: l => s!"for a{a} in 0..{(range.map fun i => (ofIndex i).1).getD ((marks.lookup n).getD (toString n))}:" ::

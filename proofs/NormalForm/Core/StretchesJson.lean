@@ -1,16 +1,16 @@
 import NormalForm.Core.HashCorners
 import NormalForm.Core.HashExamples
-import NormalForm.Core.OpsJson
+import NormalForm.Core.Text
 
 /-!
 # The trips that are kept of a loop with tests, on pairs of kernels
 
 A *stretch* is a longest run of trips on which every test answers one way. `key` keeps the trips at the ends of each stretch, and
-`refused` says where it may not. The pairs are written to `proofs/stretches.json` as bodies of the compiler, and `Core/OpsFile` holds the
-two together. Every row is computed here.
+`refused` says where it may not. The pairs are written to `proofs/stretches.json` as bodies of the compiler. Every
+row is computed here.
 -/
 namespace NormalForm.Core.Stretches
-open Hash Ops.File
+open Hash Text
 
 /-! ### Kernels of one or two loops -/
 

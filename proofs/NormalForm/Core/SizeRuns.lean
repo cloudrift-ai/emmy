@@ -5,7 +5,7 @@ import Mathlib.Tactic.NormNum.Prime
 
 A run gives each named size a number (`Core/HashInputs`). These are the runs, one list for all kernels. The place of a number is
 that of the size in the order of the labels. "Which numbers" in `ARCHITECTURE.md` says why each kind is there, and each theorem
-below is one of its rules. A program reads the list from `proofs/sizes.json`, and `Core/SizesFile` holds the two together.
+below is one of its rules. A program reads the list from `proofs/sizes.json`.
 -/
 namespace NormalForm.Core.Sizes
 
