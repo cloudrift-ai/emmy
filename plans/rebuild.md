@@ -1119,6 +1119,19 @@ differ brings all 566 of the middle two rows under the wording, at a cost: the t
 nest have a median of 1,048,576; 131 kernels stay at 4,096 or fewer (84 of them have a key today), 259 at a
 million or fewer, and 13 have such a loop with no number of trips.
 
+**The replay asked every cell, not the sample, and that hid a wrong join.** It took each key as a caller takes
+one, which is over every cell for kernels as short as the proofs' pairs, so its clean results on the stretches
+said nothing of the kept cells. It holds the stretches over the kept cells alone too now. That found one key for
+two kernels at once: two loads of a buffer in a loop run whole inside a sampled loop, one standing still along
+the sampled loop and one moving. A load that stands still is now a load of its buffer by a step of nought, so
+beside one that moves the two move by different steps, refused past three. Over the kept cells the stretches
+give: 15 pairs of two kernels, 14 two keys and 1 refused; 18 that may be refused, 1 two keys and 17 refused; of 7
+pairs of one kernel, 3 two keys, the ones waiting for one fold for each summand.
+
+On the stored kernels the mend takes 140 keys: over the kept cells 933 kernels have a key and 702 are refused
+(1,072 and 559 before); read in all, 950 (173 over every cell, 777 by kept cells alone). Only the two right joins
+share a key. It is the second row of the table above, as the strict reading has it.
+
 **Checked, the whole suite on the commits since the cleanup** (the table of sizes, the two refusals, the test of the
 operations table): of 17,669 tests both runs finished, 1,234 red before and 1,235 now, the one more by the 240 s
 limit. Step 2 of the operations table is not in that run.

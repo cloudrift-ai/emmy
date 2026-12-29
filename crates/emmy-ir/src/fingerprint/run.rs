@@ -587,8 +587,8 @@ fn tests_of_its_trip(body: &Body, axis: Name, others: &HashSet<Name>) -> Result<
                             self.tests.push(nonempty);
                             // Its own test would be cut at a place that slides with this trip: the kept trips of
                             // this loop can all lie on one side of it.
-                            let own = tests_of_its_trip(&inner.body, inner.axis.name, self.others);
-                            if !own.is_ok_and(|tests| tests.is_empty()) {
+                            let own = tests_of_its_trip(&inner.body, inner.axis.name, self.others)?;
+                            if !own.is_empty() {
                                 return outside(
                                     "kept trips of a loop around a range that follows a kept loop, with a test of \
                                      its own",
