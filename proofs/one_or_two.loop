@@ -1,5 +1,8 @@
 # Pairs of kernels: `same` is one kernel in another spelling and has one key, `apart` is another kernel and has another.
-# `apart or one key` is another kernel, and no run of sizes.json tells the two apart: one key is no fault, and neither are two.
+# `same or two keys` is one kernel, and a key may give two or refuse it: a match is lost, and nothing is joined.
+# `apart` holds for a kernel with named sizes even where no run of sizes.json tells the two apart. One key there was no fault while a
+# comparison came behind the key. Now nothing does, and one key runs one kernel for the other. So a run may compute with the number of
+# a size, and it may not settle a test, a clamp or a quotient by it, unless that comes out one way at every size.
 # Lean writes this file and never a person: see proofs/NormalForm/Core/OneOrTwo.lean.
 # The type of a line is that of its value. A float operation is computed at f16 where all its operands and its value are f16, and at
 # f32 everywhere else. Then it is converted to the type of the line. An operation on whole numbers alone is computed at their common
@@ -205,7 +208,7 @@ f32 a = load A[0]
 f32 b = load B[0]
 f32 v = N < 100 ? a : b
 O[0] = v
-# apart or one key
+# apart
 f32 a = load A[0]
 f32 b = load B[0]
 f32 v = N < 90 ? a : b
@@ -217,7 +220,7 @@ f32 a = load A[0]
 f32 b = load B[0]
 f32 v = N == 100 ? a : b
 O[0] = v
-# apart or one key
+# apart
 f32 a = load A[0]
 f32 b = load B[0]
 f32 v = N < 0 ? a : b
@@ -229,7 +232,7 @@ f32 a = load A[0]
 f32 b = load B[0]
 f32 v = M < 5 * N ? a : b
 O[0] = v
-# apart or one key
+# apart
 f32 a = load A[0]
 f32 b = load B[0]
 f32 v = M < 6 * N ? a : b
@@ -239,7 +242,7 @@ O[0] = v
 # kernel
 f32 v = load X[minimum(4 * N, 100)]
 O[0] = v
-# apart or one key
+# apart
 f32 v = load X[minimum(minimum(4 * N, N + 60), 100)]
 O[0] = v
 
@@ -247,7 +250,7 @@ O[0] = v
 # kernel
 f32 v = load X[minimum(N, 20000000)]
 O[0] = v
-# apart or one key
+# apart
 f32 v = load X[N]
 O[0] = v
 
@@ -255,7 +258,7 @@ O[0] = v
 # kernel
 f32 v = load X[(N + 7) // 16]
 O[0] = v
-# apart or one key
+# apart
 f32 v = load X[(N + 8) // 16]
 O[0] = v
 
@@ -263,7 +266,7 @@ O[0] = v
 # kernel
 f32 v = load X[N % 16 // 4]
 O[0] = v
-# apart or one key
+# apart
 f32 v = load X[3 * (N % 16 // 8)]
 O[0] = v
 
@@ -273,7 +276,7 @@ f32 a = load A[0]
 f32 b = load B[0]
 f32 v = N % 16 == 7 ? a : b
 O[0] = v
-# apart or one key
+# apart
 f32 a = load A[0]
 f32 b = load B[0]
 f32 v = N < 0 ? a : b
@@ -285,7 +288,7 @@ f32 a = load A[0]
 f32 b = load B[0]
 f32 v = N % 16 == 0 ? a : b
 O[0] = v
-# apart or one key
+# apart
 f32 a = load A[0]
 f32 b = load B[0]
 f32 v = N % 32 == 0 ? a : b
@@ -295,7 +298,7 @@ O[0] = v
 # kernel
 f32 v = load X[(N + 8) // 9]
 O[0] = v
-# apart or one key
+# apart
 f32 v = load X[N // 9 + 1]
 O[0] = v
 
@@ -303,7 +306,7 @@ O[0] = v
 # kernel
 f32 v = load X[(N + 8191) // 8192]
 O[0] = v
-# apart or one key
+# apart
 f32 v = load X[N // 8192 + 1]
 O[0] = v
 
@@ -313,7 +316,7 @@ f32 a = load A[0]
 f32 b = load B[0]
 f32 v = N % 9 == 0 ? a : b
 O[0] = v
-# apart or one key
+# apart
 f32 a = load A[0]
 f32 b = load B[0]
 f32 v = N < 0 ? a : b
@@ -331,7 +334,7 @@ O[0] = v
 # kernel
 f32 v = load X[N // 32 // 2]
 O[0] = v
-# same
+# same or two keys
 f32 v = load X[N // 64]
 O[0] = v
 
@@ -339,7 +342,7 @@ O[0] = v
 # kernel
 f32 v = load X[minimum(M, N) + maximum(M, N)]
 O[0] = v
-# same
+# same or two keys
 f32 v = load X[M + N]
 O[0] = v
 
@@ -347,7 +350,7 @@ O[0] = v
 # kernel
 f32 v = load X[minimum(2 * N, 100)]
 O[0] = v
-# same
+# same or two keys
 f32 v = load X[minimum(minimum(2 * N, N + 95), 100)]
 O[0] = v
 
@@ -566,7 +569,7 @@ f32 x = load X[0]
 f32 v0 = x + 1.00000011920928955078125
 O[0] = v0
 
-# Only the cells on a cycle read in the written order. Computed in Lean.
+# Only the cells on a cycle read in the written order. A cell is loaded ahead of its store, so it may be refused. Computed in Lean.
 # kernel
 f32 v0 = load A[0]
 E[0] = v0
@@ -577,7 +580,7 @@ A[0] = v3
 f32 v4 = load A[0]
 f32 w = 2.0 * v4
 C[0] = w
-# same
+# same or two keys
 f32 v0 = load A[0]
 E[0] = v0
 f32 v1 = load C[0]

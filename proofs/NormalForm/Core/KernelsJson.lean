@@ -28,6 +28,8 @@ structure Pair where
   matchings : List (List (String × String))
   /-- Both kernels are read. -/
   legal : Bool
+  /-- No cell is loaded ahead of another statement that stores it. -/
+  behind : Bool
   /-- The matchings under which the two have one key. There is no list where the key refuses one of them. -/
   joined : Option (List (List (String × String)))
 def named (stored loaded : List String) (m : Matching × Matching) : List (String × String) :=
@@ -64,8 +66,11 @@ def matchings (K L : Kernel) : List (Matching × Matching) := let U := cells L
 def joined (K L : Kernel) : Option (List (Matching × Matching)) := do
   let k ← FreeTrips.keyOf K; let l := (← FreeTrips.keyOf L) (↑)
   return (tried K L).filter fun (m, n) => k (fun b => (Matching.apply (m ++ n) b : ℕ)) = l
+/-- No statement loads a cell that a later one stores. A cell that is updated in place is loaded by the statement that stores it. -/
+def behind (K : Kernel) : Bool := let T := (marks K).getD []
+  T.all fun e => T.all fun f => f.1 = e.1 || !(leaves e.2).contains (came f.1)
 def pair (why : String) (K L : Kernel) : Pair := ⟨why, (ofKernel K names, ofKernel L names), (matchings K L).map (named names names),
-  (cells K).isSome ∧ (cells L).isSome, (joined K L).map (·.map (named names names))⟩
+  (cells K).isSome ∧ (cells L).isSome, behind K ∧ behind L, (joined K L).map (·.map (named names names))⟩
 
 def A : Buffer := 0  def B : Buffer := 1  def C : Buffer := 2  def O : Buffer := 6  def P : Buffer := 7
 /-- Buffers of one shape. `both` are stored and loaded. -/
@@ -151,7 +156,7 @@ def matchingsOf (same : Gated → Gated → Bool) (K L : List Gated) : List (Mat
 /-- They are one where they are one value in every run of `agree`, and have one key where they have one second hash. The text of a model can
 be given: a model has every trip written out. -/
 def choice (why : String) (K L : List Gated) (text : List String × List String := (ofValues K, ofValues L)) : Pair :=
-  let by_ same := (matchingsOf same K L).map (named outputs loaded); ⟨why, text, by_ agree, true, by_ fun s t => second s = second t⟩
+  let by_ same := (matchingsOf same K L).map (named outputs loaded); ⟨why, text, by_ agree, true, true, by_ fun s t => second s = second t⟩
 def less (x y yes no : Gated) : Gated := .choose false .less x y yes no
 def most (x y yes no : Gated) : Gated := .choose false .most x y yes no
 def equal (x y yes no : Gated) : Gated := .choose false .equal x y yes no
@@ -206,9 +211,13 @@ def lost : List Pair := [
     (over [4] (loop 2 fun i => loop 2 fun j => let k := .add (.mul 2 i) j; copy A O k k)),
   pair "A sum written out" (summed 2 fun i k => load A [i, k])
     (over [4, 4] (stored := [4]) (loop 4 fun i => do emit (.write O [i] ((← load A [i, 0]) + (← load A [i, 1]))))),
-  pair "A stored cell that no other store needs, loaded ahead of its store or behind it"
-    (over [4] (do copy P O 0 0; copy A P 0 0) (both := [P])) (over [4] (do copy A P 0 0; copy P O 0 0) (both := [P])),
   choice "Two tests, one in the other" [less x 1 (less y 1 a b) c] [less y 1 (less x 1 a c) (less x 1 b c)]]
+
+/-- **A cell loaded ahead of its store.** A load reads the stored value wherever the store stands, and by that the two are one. Run in the
+order written, the first gives `O` the old `P`. So a reader refuses the first, and one key for the two is a fault. -/
+def refused : List Pair := [
+  pair "A stored cell that no other store needs, loaded ahead of its store or behind it"
+    (over [4] (do copy P O 0 0; copy A P 0 0) (both := [P])) (over [4] (do copy A P 0 0; copy P O 0 0) (both := [P]))]
 
 /-- Two kernels. With one key for them one runs in place of the other. -/
 def two : List Pair := [
@@ -287,8 +296,9 @@ def folds : List Pair :=
 
 -- **What the tables say of each pair is what its group says,** every kernel is read, and every one has a text.
 -- **The key joins no two kernels,** and gives no wrong matching. It loses the matches of `lost`. It refuses three pairs, where a buffer
--- that is stored is loaded at another place, or has two stores.
+-- that is stored is loaded at another place, or has two stores. No kernel that has to get its key loads a cell ahead of its store.
 #guard let (one, lost, two) := (oneKey, lost, two ++ folds); let all := one ++ lost ++ two
+  (one ++ lost).all (·.behind) ∧ refused.all (fun p => p.legal ∧ !p.behind ∧ p.matchings ≠ [] ∧ p.joined = some []) ∧
   (one ++ lost).all (·.matchings ≠ []) ∧ two.all (·.matchings = []) ∧ all.all (fun p =>
     p.legal ∧ (p.kernels.1 ++ p.kernels.2).all fun l => !(l.replace " ? " "").contains '?') ∧
   all.all (fun p => (p.joined.getD []).all (p.matchings.contains ·)) ∧
@@ -299,13 +309,13 @@ def replay : String := "Take the key of each kernel, with no name of a buffer in
   get one key. On `one_kernel_two_keys` two keys are no fault: the match is lost. A kernel can be refused, but not in `one_key`. Where a \
   key says one, the buffers with one label have to give one of the matchings: each is a list of a buffer of the first kernel and the \
   buffer of the second. Every buffer has the type f32. These kernels are small, so take each key as for a kernel too large to run whole \
-  too: with every trip free."
+  too: with every trip free. A kernel that loads a cell ahead of another statement that stores it is to be refused."
 def file : String :=
   let text (l : List String) := str ("\n".intercalate l ++ "\n")
   let matched (m : List (String × String)) := array (m.map fun (a, b) => array [str a, str b])
   let kernels (p : Pair) := [("why", str p.why), ("kernels", array [text p.kernels.1, text p.kernels.2])]
   let one (p : Pair) := object (kernels p ++ [("matchings", array (p.matchings.map matched))])
   "{\n" ++ ",\n".intercalate [s!"  \"replay\": {str replay}", lines "one_key" (oneKey.map one), lines "one_kernel_two_keys" (lost.map one),
-    lines "two_keys" ((two ++ folds).map fun p => object (kernels p))] ++ "\n}\n"
+    lines "two_keys" ((refused ++ two ++ folds).map fun p => object (kernels p))] ++ "\n}\n"
 
 end NormalForm.Core.KernelPairs
