@@ -9,7 +9,7 @@ graph nodes or LoopOps: the splicer chooses graph regions and wraps the resultin
 from __future__ import annotations
 
 import itertools
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from functools import partial, reduce
 from graphlib import TopologicalSorter
 
@@ -584,7 +584,7 @@ def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
 def _over_shared_loops(nests: Body, states: Collection[str]) -> Body:
     """``nests`` written out, the loops two of them share one loop. The nest of a state's steps then stands in one loop
     with what reads the state: a read of the cell its scope has just stored is the value stored there."""
-    shared = written_out(_behind_their_stores(nests))
+    shared = _side_by_side_as_one(written_out(_behind_their_stores(nests)), states)
 
     def scope(stmts: Body, stored: dict[tuple, str]) -> Body:
         stored, out = dict(stored), []
@@ -600,6 +600,71 @@ def _over_shared_loops(nests: Body, states: Collection[str]) -> Body:
 
     read = scope(shared, {})
     return shared if read == shared else written_out(read)
+
+
+def _side_by_side_as_one(body: Body, states: Collection[str]) -> Body:
+    """``body`` with each loop run as one with the loop right ahead of it, at any depth, where the two take the same
+    trips and may: neither carries a fold, and every load of the one loop still stands behind the store of its cell."""
+    out: list[Statement] = []
+    for stmt in body:
+        spellings = _steps_outermost(stmt, states) if out else ()
+        one = next((one for spelled in spellings if (one := _as_one(out[-1], spelled)) is not None), None)
+        if one is None:
+            out.append(stmt)
+        else:
+            out[-1] = one
+
+    def inside(stmt: Statement) -> Statement:
+        nested = stmt.nested()
+        return stmt.with_bodies(tuple(_side_by_side_as_one(child, states) for child in nested)) if nested else stmt
+
+    return Body(tuple(map(inside, out)))
+
+
+def _steps_outermost(stmt: Statement, states: Collection[str]) -> Iterator[Statement]:
+    """``stmt``, then the nest it is with a loop over the steps it reads a state at outermost, as the nest that stores
+    the state has it. Every store keeps the order it fills a cell in: of the loop that moves and each loop it moves
+    over, one is an entry of the store's index."""
+    yield stmt
+    chain, held = nest_of(stmt)
+    steps = {name for load in Body((stmt,)).loads if load.input in states for name in load.index[0].free_vars()}
+    for at, moved in enumerate(chain):
+        over = chain[:at]
+        named = [{entry.name for entry in write.index if isinstance(entry, Var)} for write in moved.body.writes]
+        if not at or moved.is_reduce or moved.axis.name not in steps:
+            continue
+        if any(not {moved.axis.name, loop.axis.name} & names for loop in over for names in named):
+            continue
+        body = moved.body
+        for loop, before in zip(reversed(over), reversed(held[:at]), strict=True):
+            body = Body((loop.replace(body=Body((*before, *body))),))
+        yield moved.replace(body=body)
+
+
+def _as_one(first: Statement, second: Statement) -> Loop | None:
+    """The two loops as one over ``first``'s coordinate, the statements of ``second`` last and under names of their
+    own, or ``None`` where they are no two loops that may run as one."""
+    if not (isinstance(first, Loop) and isinstance(second, Loop)) or first.is_reduce or second.is_reduce:
+        return None
+    if second.replace(axis=first.axis, body=first.body) != first or second.axis.extent != first.axis.extent:
+        return None
+    ahead, behind = Body((first,)), Body((second,))
+    held = {*ahead.defined, *ahead.axis_names}
+    if held & behind.free:
+        return None
+    own = {*behind.defined, *behind.axis_names} - {second.axis.name}
+    taken = held | ahead.free | behind.free | own
+    names = {second.axis.name: first.axis.name}
+    for name in sorted(own & (held | ahead.free)):
+        names[name] = next(fresh for count in itertools.count(1) if (fresh := f"{name}__{count}") not in taken)
+        taken.add(names[name])
+    one = first.replace(body=Body((*first.body, *second.rename(names).body)))
+    try:
+        # What a kernel owes its loads is asked in one place: this refuses a load ahead of the store of its cell.
+        written_out(Body((one,)))
+    except ValueError:
+        return None
+    return one
 
 
 def _behind_their_stores(nests: Body) -> Body:
