@@ -574,9 +574,10 @@ def realize_walk_split(match: Match, root: Node) -> Graph:
     shapes |= {name: shapes[stored] for _, stores in made for name in stores}
     frag = input_fragment(root, match.graph.buffer)
     fresh: list[str] = []  # the buffers the kernels before this one stored
+    types = {name: F32 for _, stores in made[:-1] for name in stores}  # as in :func:`realize_carry_split`
 
     def piece(body: Body) -> tuple[TileOp, list[str]]:
-        lifted = lift_nest(body, shapes)
+        lifted = lift_nest(typed(body, types), shapes)
         reads = {load.input for load in body.loads}
         inputs = _piece_inputs(root, body, *(name for name in fresh if name in reads))
         return replace(lifted, knobs=consume_kernel_row(lifted.knobs)), inputs
