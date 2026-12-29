@@ -6,39 +6,97 @@ use std::sync::Arc;
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
-use crate::expr::{Expression, Interval, SimplifyCtx};
+use crate::expr::{Digit, Digits, Expression, Interval, SimplifyCtx};
 use crate::normalize::{reads_a_fold_of, simplify_in};
 use crate::solver::digits::{cut, divisors_in};
 use crate::statement::{Accum, Loop, Statement};
 use crate::{Error, Name, Result};
 
-/// What each subroutine divides its parameters by, by the object it is.
-type Divided = HashMap<usize, Vec<BTreeSet<i64>>>;
+/// The digits each parameter of a subroutine was cut in, by the object the subroutine is.
+type Cuts = HashMap<usize, Vec<Option<Digits>>>;
 
 /// `body` with each loop whose trip is read as `trip / n` or `trip % n` written as the loops of those digits, inside
-/// its subroutines too. One loop over 32 trips that stores at `O[a / 8, a % 8]` and a nest of 4 by 8 that stores at
-/// `O[i, j]` are one kernel, and only the nest has a number for each coordinate.
+/// its subroutines too, and each parameter so read as those digits. One loop over 32 trips that stores at
+/// `O[a / 8, a % 8]` and a nest of 4 by 8 that stores at `O[i, j]` are one kernel, and only the nest has a number for
+/// each coordinate.
 pub fn in_digits(body: &Body) -> Result<Body> {
-    let mut divided = Divided::new();
+    let mut cuts = Cuts::new();
     let mut kept: Vec<Arc<Subroutine>> = Vec::new();
     let made = body.map_reached(&mut |sub: Arc<Subroutine>| {
         let ranges = ranged(sub.axes.iter(), &SimplifyCtx::empty());
-        let nested = simplified(&sub.body, &ranges, &divided)?;
-        let sub = sub.with_parts(sub.axes.clone(), nested, sub.seed.clone())?;
-        let by = (sub.axes.iter())
-            .map(|axis| divisors(&sub.body, axis.name, &ranges, &divided))
-            .collect();
-        divided.insert(Arc::as_ptr(&sub) as usize, by);
-        kept.push(sub.clone());
+        let mut body = simplified(&sub.body, &ranges, &cuts)?;
+        let mut axes: Vec<Arc<Axis>> = Vec::new();
+        let mut of: Vec<Option<Digits>> = Vec::new();
+        let mut at = HashMap::new();
+        // The parameters of a recurrence are read a step back too, and stay as they are.
+        let plain = sub.seed.is_none() && sub.open.is_none();
+        for axis in sub.axes.iter() {
+            let digits = (axis.extent.as_static().filter(|_| plain)).and_then(|extent| {
+                cut(
+                    axis.name,
+                    extent,
+                    &divisors(&body, axis.name, &ranges),
+                    false,
+                )
+            });
+            match &digits {
+                Some(digits) => {
+                    axes.extend(digits.iter().rev().map(counted));
+                    at.insert(axis.name, digits.sum().expression());
+                }
+                None => axes.push(axis.clone()),
+            }
+            of.push(digits);
+        }
+        if !at.is_empty() {
+            let ranges = ranged(axes.iter(), &SimplifyCtx::empty());
+            body = simplify_in(&body.substitute(&at), &ranges)?;
+        }
+        let sub = sub.with_parts(axes.into(), body, sub.seed.clone())?;
+        if !at.is_empty() {
+            cuts.insert(Arc::as_ptr(&sub) as usize, of);
+            kept.push(sub.clone());
+        }
         Ok::<_, Error>(sub)
     })?;
-    simplified(&made, &SimplifyCtx::empty(), &divided)
+    simplified(&made, &SimplifyCtx::empty(), &cuts)
 }
 
-/// `body` with its loops in digits, and its expressions simplified where one was: a quotient that is one digit now
-/// reads the loop of that digit alone.
-fn simplified(body: &Body, ctx: &SimplifyCtx, divided: &Divided) -> Result<Body> {
-    let nested = nested(body, ctx, divided);
+/// The axis of a digit.
+fn counted(digit: &Digit) -> Arc<Axis> {
+    Axis::new(&digit.name, Dim::static_(digit.extent), None)
+}
+
+/// `body` with its calls at the digits of the parameters that were cut and its loops in digits, simplified where
+/// that changed one: a quotient that is one digit now reads the loop of that digit alone.
+fn simplified(body: &Body, ctx: &SimplifyCtx, cuts: &Cuts) -> Result<Body> {
+    let called = body.map_stmts(&mut |stmt| {
+        let Statement::Call(call) = &**stmt else {
+            return Some(stmt.clone());
+        };
+        let Some(of) = cuts.get(&(Arc::as_ptr(&call.target.0) as usize)) else {
+            return Some(stmt.clone());
+        };
+        let mut args: Vec<Expression> = Vec::new();
+        for (arg, digits) in call.args.iter().zip(of) {
+            let Some(digits) = digits else {
+                args.push(arg.clone());
+                continue;
+            };
+            let by = |op, of: Expression, by: i64| Expression::binary(op, of, Expression::int(by));
+            args.extend(digits.iter().rev().enumerate().map(|(place, digit)| {
+                let quotient = by(Operation::FloorDivide, arg.clone(), digit.by);
+                match place {
+                    0 => quotient,
+                    _ => by(Operation::Remainder, quotient, digit.extent),
+                }
+            }));
+        }
+        let mut call = call.clone();
+        call.args = args.into();
+        Some(Arc::new(Statement::Call(call)))
+    });
+    let nested = nested(&called, ctx);
     match nested.ptr_eq(body) {
         true => Ok(nested),
         false => simplify_in(&nested, ctx),
@@ -54,8 +112,8 @@ fn ranged<'a>(axes: impl IntoIterator<Item = &'a Arc<Axis>>, ctx: &SimplifyCtx) 
         })
 }
 
-/// The numbers `body` divides `name` by, itself and through the subroutines it calls.
-fn divisors(body: &Body, name: Name, ctx: &SimplifyCtx, divided: &Divided) -> BTreeSet<i64> {
+/// The numbers `body` divides `name` by.
+fn divisors(body: &Body, name: Name, ctx: &SimplifyCtx) -> BTreeSet<i64> {
     let mut out = BTreeSet::new();
     let stmts = body.iter_stmts();
     let within = stmts.iter().filter_map(|stmt| match &**stmt {
@@ -67,26 +125,12 @@ fn divisors(body: &Body, name: Name, ctx: &SimplifyCtx, divided: &Divided) -> BT
         for read in stmt.own_expressions() {
             divisors_in(&read, name, &ctx, &mut out);
         }
-        if let Statement::Call(call) = &**stmt
-            && let Some(by) = divided.get(&(Arc::as_ptr(&call.target.0) as usize))
-        {
-            for (arg, by) in call.args.iter().zip(by) {
-                for by in by {
-                    let quotient = Expression::binary(
-                        Operation::FloorDivide,
-                        arg.clone(),
-                        Expression::int(*by),
-                    );
-                    divisors_in(&quotient, name, &ctx, &mut out);
-                }
-            }
-        }
     }
     out
 }
 
 /// `body` with each loop its trips are divided in as the loops of its digits.
-fn nested(body: &Body, ctx: &SimplifyCtx, divided: &Divided) -> Body {
+fn nested(body: &Body, ctx: &SimplifyCtx) -> Body {
     body.map_each(&mut |stmt| {
         let Statement::Loop(l) = &**stmt else {
             let inner = stmt.nested();
@@ -94,15 +138,12 @@ fn nested(body: &Body, ctx: &SimplifyCtx, divided: &Divided) -> Body {
                 true => stmt.clone(),
                 false => Statement::rebuild_bodies(
                     stmt,
-                    inner
-                        .iter()
-                        .map(|body| nested(body, ctx, divided))
-                        .collect(),
+                    inner.iter().map(|body| nested(body, ctx)).collect(),
                 ),
             };
         };
         let ctx = ranged([&l.axis], ctx);
-        let inner = nested(&l.body, &ctx, divided);
+        let inner = nested(&l.body, &ctx);
         // A fold its own loop reads runs through every trip in order, so its loop stays one.
         let folds: Vec<Accum> = (inner.stmts().iter())
             .filter_map(|stmt| match &**stmt {
@@ -118,7 +159,7 @@ fn nested(body: &Body, ctx: &SimplifyCtx, divided: &Divided) -> Body {
                 .all(|accum| *accum.axes == [l.axis.name] && accum.base.is_none())
             && !reads_a_fold_of(&inner, l.axis.name);
         let digits = (l.axis.extent.as_static().filter(|_| whole)).and_then(|extent| {
-            let by = divisors(&inner, l.axis.name, &ctx, divided);
+            let by = divisors(&inner, l.axis.name, &ctx);
             cut(l.axis.name, extent, &by, false)
         });
         let Some(digits) = digits else {
@@ -154,9 +195,8 @@ fn nested(body: &Body, ctx: &SimplifyCtx, divided: &Divided) -> Body {
         // The digits stand the least significant first, so the last is the outermost loop.
         for (place, digit) in digits.iter().enumerate() {
             fold(place, &mut inner);
-            let axis = Axis::new(&digit.name, Dim::static_(digit.extent), None);
             inner = vec![Arc::new(Statement::Loop(Loop {
-                axis,
+                axis: counted(digit),
                 body: Body::new(inner),
                 ..l.clone()
             }))];
