@@ -109,6 +109,25 @@ faults is worth the fingerprint's refusals. A lambda the fingerprint refuses is 
 bodies are equal as they stand. So the count of step 3 has three columns: joined by the canonical form, by the
 key with the walk, and by equal text.
 
+## Step 0 is a draft pull request (2026-12-28)
+
+The owner: "Sure, start an opus subsession for the fix". The session's pull request is #1853 against `main`,
+"Fix wrong values from a softmax or variance fused across two different rows", a draft while the full suite and
+the other cards' golden tests run on kenshin. Read here in its diff, not run:
+
+- Two coordinates are equal only under one name (`fuse.rs`); a fold's canonical form keeps every coordinate's
+  name, the axis it binds too (`fold.rs`); an operand is looked up by the name it exposes. The core is 15 lines
+  shorter.
+- **A fourth wrong answer, found by that session:** two sums over loops of different lengths were merged as one
+  factor of a product. This is the possible fault this plan's agent named under "Risks", and it was real. The
+  same repair mends it.
+- It reports ten tests red on `main` and green on the branch, and no stored kernel moved: all 10,039, goldens
+  and corpus, with the same identity and lowered text.
+- **What the repair gives up:** a fold's canonical form no longer ignores the name of the loop it binds. So two
+  equal reductions over loops of two names are two terms at the two map lookups. That is a lost match and never
+  a wrong one, the count on the stored kernels says it does not occur there, and the walk of this plan gets it
+  back by matching the bound axes.
+
 ## Parameters are matched by the walk's own search (the owner, 2026-12-28)
 
 His words, on the matches lost with every name fixed: "The parameter matching can probably be fixed by
