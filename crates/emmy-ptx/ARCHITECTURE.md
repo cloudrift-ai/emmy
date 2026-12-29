@@ -159,9 +159,8 @@ A math function is a sequence of f32 instructions written through the builder. E
 `.rn`, a fused multiply-add stands only where the sequence writes one, and no sequence reads the fusion decision; the
 flush-to-zero decision reaches every instruction that takes the modifier. A half computes its function in f32 and
 converts once. Only the functions kernels hold are written: `exp`, `log`, `tanh`, `erf`, `rsqrt` (the hardware
-instruction), `sin`, `cos` and `pow`; `sqrt`, `divide` and `reciprocal` are one correctly rounded instruction each. A
-composite such as `sigmoid` is compiled as its definition in the operations table. A math function outside this list
-is an error that names it.
+instruction), `sin`, `cos` and `pow`; `sqrt` and `divide` are one correctly rounded instruction each, and a division of one is the
+reciprocal instruction. A math function outside this list is an error that names it.
 
 Each sequence is held to the bound NVIDIA's CUDA math documentation states for the same single-precision function,
 with the special values the CUDA function gives; `test_math.py` measures that on a card. The polynomial coefficients

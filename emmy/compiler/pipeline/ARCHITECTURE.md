@@ -1787,9 +1787,12 @@ of algebraic rewrites they may apply are documented there too.
 | `lowering/kernel/`        | `010_materialize` lowers the selected schedule through `_factor.factorize`, followed by the Kernel IR peepholes. See [`passes/lowering/kernel/ARCHITECTURE.md`](passes/lowering/kernel/ARCHITECTURE.md). |
 | `lowering/cuda/`          | `delegate_zero_init` (first) moves an atomic accumulator's per-launch zero-init off the runtime memset and into a dataflow-predecessor kernel as a `ZeroPrologue` stmt (every thread of the grid writes a stride of zero words ahead of the kernel's own work; stream order guarantees happen-before) — one CUDA-graph MEMSET node saved per site; the capture's first launch and symbolic-shaped accumulators keep their memset, and the slab planner starts the buffer's live interval at the delegating launch (`CudaOp.zero_prologues`). `lower_kernelop` then compiles the kernel to PTX with the Kernel IR to PTX compiler (`ir/kernel/ptx.py`, the `emmy-ptx` crate) and mutates the node's op to `CudaOp` in place; a refusal of the compiler is an error. |
 
-SiLU decomposition follows PyTorch opmath precision: f16 and bf16 inputs widen once to f32, the primitive
-negative/exp/denominator/reciprocal chain and final product compute in f32, and the result converts once to the
-declared output dtype. F32 and f64 inputs retain their dtype, so decomposition never demotes a wider input.
+`020_operation_texts` holds one table: each operation Loop IR does not hold, as its text over the ones it does. One
+rule gives the types. The steps of a text compute at f32 where the value is f16 or bf16, and the last step has the type
+of the operation, so a composite (`silu`, `sigmoid`, `softplus`, `gelu`) rounds once, as PyTorch's does. A text of one
+step has the type of the operation, a text of truth values is a truth value, and one of whole numbers or f64 keeps its
+type. The lift into Loop IR (`010_lower_elementwise`) refuses an operation outside the set, which is what holds the
+rule to having run everywhere.
 
 ## Dump hooks (`dump.py`)
 

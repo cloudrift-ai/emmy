@@ -1,12 +1,9 @@
-//! What a statement knows of an elementwise operation: its name, whether its operands commute, its neutral element,
-//! its value on literal operands, and, for a composite one, its definition
-//! in primitive operations. The callable behind a name lives in Python (`ElementwiseImpl`); these properties are the
-//! one source, which that module reads back through the extension's tables.
+//! What a statement knows of an elementwise operation: its name, where it lives, whether its operands commute, its
+//! neutral element and its value on literal operands. The callable behind a name lives in Python (`ElementwiseImpl`);
+//! these properties are the one source, which that module reads back through the extension's tables.
 
-use std::collections::HashMap;
 use std::fmt;
 
-use crate::expr::Expression;
 use crate::{Name, Result, closed_set};
 
 /// How the affine form (`normalize::canonical::affine_terms`) reads an operation: as a term of a sum.
@@ -41,7 +38,8 @@ pub enum Place {
     Loop,
     /// An index, a range or a test may hold it, and no value: a value holds its text (`y < x` for `x > y`).
     Index,
-    /// No body of a loop kernel holds it: it is a text over the others, which the frontend writes.
+    /// No body of a loop kernel holds it: it is a text over the others, which the frontend writes. The table has a row
+    /// for the ones the fingerprint's arms still name, and no other; the rows leave with those arms.
     Text,
     /// A form of the card, which a pass below Loop IR picks.
     Below,
@@ -73,10 +71,6 @@ pub struct OperationInfo {
     pub eval: Eval,
     /// The infix spelling an expression gives it, and how tightly that binds (higher binds tighter).
     pub infix: Option<(&'static str, u8)>,
-    /// A composite operation's definition over its operand `x`, in primitive operations: what one machine
-    /// instruction or one math-library call computes. `None` for a primitive. Every code generator computes a
-    /// composite as its definition says, in this order, so two generators give the same bits.
-    pub definition: Option<&'static str>,
 }
 
 impl OperationInfo {
@@ -91,7 +85,6 @@ impl OperationInfo {
         affine: None,
         eval: Eval::None,
         infix: None,
-        definition: None,
     };
 }
 
@@ -128,7 +121,7 @@ operations! {
     Negative = "negative" { integer: true, affine: Some(AffineRole::Negation), eval: Eval::Unary(|x| -x) },
     Multiply = "multiply" { commutative: true, associative: true, neutral: Some(1.0), integer: true, affine: Some(AffineRole::Scale), eval: Eval::Binary(|a, b| a * b), infix: Some(("*", 6)) },
     Fma = "fma" { place: Place::Below },
-    Square = "square" { place: Place::Text, integer: true, eval: Eval::Unary(|x| x * x), definition: Some("x * x") },
+    Square = "square" { place: Place::Text, integer: true, eval: Eval::Unary(|x| x * x) },
     Abs = "abs" { integer: true, eval: Eval::Unary(f32::abs) },
     Maximum = "maximum" { integer: true, commutative: true, associative: true, neutral: Some(f64::NEG_INFINITY), selecting: true, eval: Eval::Binary(f32::max) },
     Minimum = "minimum" { integer: true, commutative: true, associative: true, neutral: Some(f64::INFINITY), selecting: true, eval: Eval::Binary(f32::min) },
@@ -139,7 +132,6 @@ operations! {
     TruncDivide = "trunc_divide" { integer: true, eval: Eval::Binary(|a, b| (a / b).trunc()) },
     Remainder = "remainder" { integer: true, eval: Eval::Binary(|a, b| a - (a / b).floor() * b), infix: Some(("%", 6)) },
     Fmod = "fmod" { place: Place::Text, integer: true, eval: Eval::Binary(|a, b| a % b) },
-    Reciprocal = "reciprocal" { place: Place::Text, eval: Eval::Unary(|x| 1.0 / x), definition: Some("1.0 / x") },
     ReciprocalFast = "reciprocal_fast" { place: Place::Below, eval: Eval::Unary(|x| 1.0 / x) },
     Sqrt = "sqrt" { eval: Eval::Unary(f32::sqrt) },
     SqrtFast = "sqrt_fast" { place: Place::Below, eval: Eval::Unary(f32::sqrt) },
@@ -155,20 +147,12 @@ operations! {
     Tanh = "tanh" { eval: Eval::Unary(f32::tanh) },
     TanhFast = "tanh_fast" { place: Place::Below, eval: Eval::Unary(f32::tanh) },
     Floor = "floor" { integer: true, eval: Eval::Unary(f32::floor) },
-    Ceil = "ceil" { place: Place::Text, integer: true, eval: Eval::Unary(f32::ceil) },
     Trunc = "trunc" { integer: true, eval: Eval::Unary(f32::trunc) },
     Rint = "rint" { integer: true, eval: Eval::Unary(libm::rintf) },
-    Sigmoid = "sigmoid" { place: Place::Text, eval: Eval::Unary(|x| 1.0 / (1.0 + (-x).exp())), definition: Some("1.0 / (1.0 + exp(-x))") },
-    SigmoidFast = "sigmoid_fast" { place: Place::Below, eval: Eval::Unary(|x| 1.0 / (1.0 + (-x).exp())), definition: Some("reciprocal_fast(1.0 + exp_fast(-x))") },
     Silu = "silu" { place: Place::Text, eval: Eval::Unary(|x| x / (1.0 + (-x).exp())) },
-    // np.logaddexp(0, x) = max(0, x) + log1p(exp(-|x|))
-    Softplus = "softplus" { place: Place::Text, eval: Eval::Unary(|x| x.max(0.0) + (-x.abs()).exp().ln_1p()) },
     Erf = "erf" { eval: Eval::Unary(libm::erff) },
-    Gelu = "gelu" { place: Place::Text, eval: Eval::Unary(|x| 0.5 * x * (1.0 + libm::erff(x / 2f32.sqrt()))) },
-    GeluTanh = "gelu_tanh" { place: Place::Text, eval: Eval::Unary(|x| 0.5 * x * (1.0 + ((2.0f32 / std::f32::consts::PI).sqrt() * (x + 0.044715 * x * x * x)).tanh())) },
     Pow = "pow" { eval: Eval::Binary(f32::powf) },
     PowFast = "pow_fast" { place: Place::Below, eval: Eval::Binary(f32::powf) },
-    Relu = "relu" { place: Place::Text, integer: true, eval: Eval::Unary(|x| x.max(0.0)), definition: Some("maximum(0, x)") },
     Where = "where" { integer: true, eval: Eval::Ternary(|c, a, b| if c != 0.0 { a } else { b }) },
     Copy = "copy" { integer: true, copies: true, eval: Eval::Unary(|x| x) },
     Bitcast = "bitcast" { eval: Eval::Unary(|x| x) },
@@ -177,7 +161,6 @@ operations! {
     BitwiseAnd = "bitwise_and" { integer: true, infix: Some(("&", 4)) },
     BitwiseOr = "bitwise_or" { integer: true, infix: Some(("|", 4)) },
     BitwiseXor = "bitwise_xor" { integer: true, infix: Some(("^", 4)) },
-    BitwiseNot = "bitwise_not" { place: Place::Text, integer: true },
     Less = "less" { infix: Some(("<", 4)) },
     Greater = "greater" { place: Place::Index, infix: Some((">", 4)) },
     LessEqual = "less_equal" { infix: Some(("<=", 4)) },
@@ -297,15 +280,6 @@ impl Operation {
         self.info()
             .neutral
             .map(|neutral| neutral.clamp(-SEED_BOUND, SEED_BOUND))
-    }
-
-    /// A composite operation over `operand` as its definition in primitive operations; `None` for a primitive.
-    pub fn definition(self, operand: &Expression) -> Result<Option<Expression>> {
-        let Some(text) = self.info().definition else {
-            return Ok(None);
-        };
-        let operand = HashMap::from([(Name::from("x"), operand.clone())]);
-        Ok(Some(crate::expr::parse(text)?.substitute(&operand)))
     }
 
     /// The operation on whole numbers, as an index computes it: the one evaluator every reader folds whole literals
@@ -475,7 +449,6 @@ mod tests {
                 "trunc_divide",
                 "remainder",
                 "fmod",
-                "reciprocal",
                 "reciprocal_fast",
                 "sqrt",
                 "sqrt_fast",
@@ -491,19 +464,12 @@ mod tests {
                 "tanh",
                 "tanh_fast",
                 "floor",
-                "ceil",
                 "trunc",
                 "rint",
-                "sigmoid",
-                "sigmoid_fast",
                 "silu",
-                "softplus",
                 "erf",
-                "gelu",
-                "gelu_tanh",
                 "pow",
                 "pow_fast",
-                "relu",
                 "where",
                 "copy",
                 "bitcast",
@@ -512,7 +478,6 @@ mod tests {
                 "bitwise_and",
                 "bitwise_or",
                 "bitwise_xor",
-                "bitwise_not",
                 "less",
                 "greater",
                 "less_equal",
@@ -540,63 +505,5 @@ mod tests {
             assert!(second.parse::<Operation>().is_err());
             assert_eq!(ElementwiseOp::new(second), ElementwiseOp::Known(first));
         }
-    }
-
-    /// A definition holds primitive operations only, and computes what the operation's host form computes.
-    #[test]
-    fn a_composite_is_defined_by_primitives_and_computes_the_same() {
-        /// `expression` over float literals, each operation on `f32`.
-        fn value(expression: &Expression) -> f32 {
-            match expression.operation() {
-                Some((op, operands)) => {
-                    let operands: Vec<f32> = operands.iter().map(value).collect();
-                    op.evaluate_f32(&operands).unwrap()
-                }
-                None => expression.literal_value().unwrap().as_f64() as f32,
-            }
-        }
-        let composites: Vec<Operation> = Operation::ALL
-            .iter()
-            .copied()
-            .filter(|op| op.info().definition.is_some())
-            .collect();
-        assert_eq!(
-            composites,
-            [
-                Operation::Square,
-                Operation::Reciprocal,
-                Operation::Sigmoid,
-                Operation::SigmoidFast,
-                Operation::Relu
-            ]
-        );
-        for op in composites {
-            for sample in [-3.5f32, -0.25, 0.5, 7.0] {
-                let operand = Expression::float(f64::from(sample));
-                let definition = op.definition(&operand).unwrap().unwrap();
-                for node in definition.subterms() {
-                    if let Some((inner, _)) = node.operation() {
-                        assert!(inner.info().definition.is_none(), "{op}: {inner}");
-                    }
-                }
-                assert_eq!(
-                    value(&definition),
-                    op.evaluate_f32(&[sample]).unwrap(),
-                    "{op}({sample})"
-                );
-            }
-        }
-        assert_eq!(
-            Operation::Exp.definition(&Expression::var("v")).unwrap(),
-            None
-        );
-        assert_eq!(
-            Operation::Sigmoid
-                .definition(&Expression::var("v"))
-                .unwrap()
-                .unwrap()
-                .text(),
-            "1.0 / (1.0 + exp(-v))"
-        );
     }
 }

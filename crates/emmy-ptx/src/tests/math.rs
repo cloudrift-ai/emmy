@@ -297,30 +297,6 @@ fn an_approximate_operation_is_the_hardware_instruction_of_its_row() {
     );
 }
 
-/// A composite function a kernel pass left as it was is compiled as its definition in the operations table:
-/// `sigmoid` is `1 / (1 + exp(-x))` with the accurate exponential and a rounded division, and `sigmoid_fast` the
-/// hardware's reciprocal of one plus the hardware's power of two.
-#[test]
-fn a_composite_function_is_its_definition_in_primitive_operations() {
-    assert_eq!(
-        sequence("sigmoid_fast", 1, FLUSHING),
-        [
-            "neg.ftz.f32 %f1, %f0",
-            "mul.rn.ftz.f32 %f2, %f1, 0f3FB8AA3B",
-            "ex2.approx.ftz.f32 %f3, %f2",
-            "add.rn.ftz.f32 %f4, 0f3F800000, %f3",
-            "rcp.approx.ftz.f32 %f5, %f4"
-        ]
-    );
-    // The accurate form: the exponential's own sequence, with the negation ahead of it and the sum and the
-    // division behind.
-    let (accurate, exponential) = (sequence("sigmoid", 1, EXACT), sequence("exp", 1, EXACT));
-    assert_eq!(accurate.len(), exponential.len() + 3);
-    assert_eq!(accurate[0], "neg.f32 %f1, %f0");
-    assert!(accurate[accurate.len() - 2].starts_with("add.rn.f32 "));
-    assert!(accurate[accurate.len() - 1].starts_with("div.rn.f32 "));
-}
-
 /// Two calls of one function on one operand are one sequence: the value table shares every instruction.
 #[test]
 fn a_function_computed_twice_is_written_once() {

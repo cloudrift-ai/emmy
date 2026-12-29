@@ -1,23 +1,8 @@
 """Unit tests for ``op_to_expression`` — elementwise op-name → Expression translation."""
 
-import pytest
-
 from emmy.compiler.ir.expression import BinaryExpression, FunctionCallExpression, Literal, TernaryExpression
 from emmy.compiler.ir.loop.render import op_to_expression
 from emmy.compiler.ir.stmt import dtype_promote
-
-
-def test_square_renders_to_self_multiply():
-    """``square`` lowers to ``x * x``.
-
-    ReLU²/squared-ReLU MLPs (e.g. AFM-4.5B) emit a ``square`` elementwise op; the CUDA
-    renderer previously had no case for it and raised ``NotImplementedError``.
-    """
-    x = Literal(3.0, "float")
-    e = op_to_expression("square", [x])
-    assert isinstance(e, BinaryExpression)
-    assert e.op == "*"
-    assert e.left == x and e.right == x
 
 
 def test_copy_is_identity_passthrough():
@@ -56,17 +41,6 @@ def test_mask_ops_render():
 
     w = op_to_expression("where", [a, b, Literal(3.0, "float")])
     assert isinstance(w, TernaryExpression) and w.cond == a
-
-
-def test_boolean_bitwise_not_is_logical_zero_test_and_integer_fails_closed():
-    a = Literal(1.0, "float")
-    for dtype in (None, "f32", "bool"):
-        expression = op_to_expression("bitwise_not", [a], dtype=dtype)
-        assert isinstance(expression, BinaryExpression) and expression.op == "=="
-
-
-    with pytest.raises(NotImplementedError, match="boolean masks only"):
-        op_to_expression("bitwise_not", [a], dtype="u32")
 
 
 def test_integer_ops_keep_integer_spelling_without_changing_mask_semantics():

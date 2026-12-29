@@ -9,7 +9,7 @@ for c in 0..2:
         w = load W[k, j]
         p = x * w
         s <- add(s, p) over k
-      a = sigmoid(s)
+      a = tanh(s)
       b = a * s
       m = load M[c, i]
       u = m * b
@@ -24,7 +24,7 @@ sub s_296a53199de2(p0 in 0..4, p1 in 0..8) -> acc0:
     acc0 <- add(acc0, v0) over a0
 sub s_f64cbfe87809(p0 in 0..4, p1 in 0..8) -> v2:
   v0 = call s_296a53199de2[W, X](p0, p1)
-  v1 = sigmoid(v0)
+  v1 = tanh(v0)
   v2 = v0 * v1
 sub s_5e8e04e95339(p0 in 0..2, p1 in 0..8, p2 in 0..4) -> v3:
   v0 = call s_f64cbfe87809[W, X](p2, p1)

@@ -176,7 +176,7 @@ def _make_silu_graph(dtype=F32):
 
 
 def test_silu_decomposes():
-    result = _apply(_make_silu_graph(), "020_silu.py")
+    result = _apply(_make_silu_graph(), "020_operation_texts.py")
     fns = {n.op.name for n in result.nodes.values() if isinstance(n.op, ElementwiseOp)}
     assert "silu" not in fns
     assert "exp" in fns
@@ -187,7 +187,7 @@ def test_silu_decomposes():
     ((F16, F32), (BF16, F32), (F32, F32), (F64, F64)),
 )
 def test_silu_uses_the_input_opmath_dtype(dtype, opmath_dtype):
-    result = _apply(_make_silu_graph(dtype), "020_silu.py")
+    result = _apply(_make_silu_graph(dtype), "020_operation_texts.py")
     elementwise = [n for n in result.nodes.values() if isinstance(n.op, ElementwiseOp)]
     by_name = {n.op.name: n for n in elementwise}
 
@@ -218,36 +218,8 @@ def test_silu_correctness():
     x = rng.standard_normal((4, 32)).astype(np.float32)
     inputs = {"x": x}
     before = _run(g, inputs)
-    after = _run(_apply(g, "020_silu.py"), inputs)
+    after = _run(_apply(g, "020_operation_texts.py"), inputs)
     _assert_close(before, after)
-
-
-# ===================================================================
-# Softplus decomposition: stable max(x, 0) + log(1 + exp(-abs(x)))
-# ===================================================================
-
-
-def _make_softplus_graph():
-    g = Graph()
-    g.add_node(op=InputOp(), inputs=[], output=Tensor("x", (4, 32)), node_id="x")
-    g.add_node(op=ElementwiseOp(op="softplus"), inputs=["x"], output=Tensor("out", (4, 32)), node_id="out")
-    g.inputs, g.outputs = ["x"], ["out"]
-    return g
-
-
-def test_softplus_decomposes_to_stable_primitives():
-    result = _apply(_make_softplus_graph(), "025_softplus.py")
-    fns = {n.op.name for n in result.nodes.values() if isinstance(n.op, ElementwiseOp)}
-    assert "softplus" not in fns
-    assert {"abs", "negative", "exp", "log", "maximum", "add"} <= fns
-
-
-def test_softplus_correctness_including_large_magnitudes():
-    g = _make_softplus_graph()
-    x = np.linspace(-100.0, 100.0, 128, dtype=np.float32).reshape(4, 32)
-    before = _run(g, {"x": x})
-    after = _run(_apply(g, "025_softplus.py"), {"x": x})
-    _assert_close(before, after, rtol=1e-6, atol=1e-6)
 
 
 # ===================================================================

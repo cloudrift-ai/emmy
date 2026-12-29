@@ -96,8 +96,8 @@ def _rank_one_compiled(
 
 
 def _computed_grouped_graph(mirrored: bool) -> Graph:
-    vector = projection((slab("av", "a", "b", "k"),), parse_body("f16 ac = relu(av)"), ("ac",))
-    matrix = projection((slab("wv", "w", "b", "g", "n", "k"),), parse_body("f16 wc = relu(wv)"), ("wc",))
+    vector = projection((slab("av", "a", "b", "k"),), parse_body("f16 ac = maximum(av, 0.0)"), ("ac",))
+    matrix = projection((slab("wv", "w", "b", "g", "n", "k"),), parse_body("f16 wc = maximum(wv, 0.0)"), ("wc",))
     root = contraction("k", matrix if mirrored else vector, (vector if mirrored else matrix, "sum"))
     inputs = {"a": Tensor("a", (2, 32), "f16"), "w": Tensor("w", (2, 3, 128, 32), "f16")}
     output = Tensor("out", (2, 3, 128), "f32")

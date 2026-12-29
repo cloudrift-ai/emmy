@@ -68,7 +68,7 @@ fn comparison(op: Operation) -> Option<Cmp> {
 /// selects, compares or changes a sign, and rounds nothing.
 fn exact_through_f32(op: Operation) -> bool {
     use Operation as O;
-    matches!(op, O::Maximum | O::Minimum | O::Relu | O::Negative | O::Abs)
+    matches!(op, O::Maximum | O::Minimum | O::Negative | O::Abs)
 }
 
 fn logical(op: Operation) -> Option<Opcode> {
@@ -234,18 +234,6 @@ impl Lowerer {
             Expr::Ternary(cond, if_true, if_false) => {
                 self.float_select(cond, if_true, if_false, ty, ctx)
             }
-            // The negation of a truth value a traced mask holds as a float: 1 where it is zero, else 0.
-            Expr::Apply(ElementwiseOp::Known(Operation::BitwiseNot), args) if args.len() == 1 => {
-                let holds = self.pred(&args[0], ctx)?;
-                let (one, zero) = (self.float_constant(ty, 1.0), self.float_constant(ty, 0.0));
-                let inst = Inst::new(
-                    Opcode::Selp,
-                    ty.held(),
-                    Vec::new(),
-                    vec![zero, one, holds.into()],
-                );
-                Ok(self.b.value(inst, ty.bank()).into())
-            }
             Expr::Apply(ElementwiseOp::Known(op), args) => {
                 let through = match ty {
                     VTy::F16 => !self.native_f16(*op),
@@ -329,9 +317,9 @@ impl Lowerer {
     fn native_f16(&self, op: Operation) -> bool {
         use Operation as O;
         match op {
-            O::Add | O::Subtract | O::Multiply | O::Fma | O::Square | O::Negative => true,
+            O::Add | O::Subtract | O::Multiply | O::Fma | O::Negative => true,
             O::Abs | O::Where | O::Copy => true,
-            O::Maximum | O::Minimum | O::Relu => self.target.sm() >= SM_AMPERE,
+            O::Maximum | O::Minimum => self.target.sm() >= SM_AMPERE,
             op => comparison(op).is_some(),
         }
     }
@@ -425,8 +413,12 @@ impl Lowerer {
                 self.float_value(Opcode::Mul, ty, operands)
             }
             (O::Divide | O::DivideRnF32, [x, y]) => {
-                let operands = vec![self.float(x, ty, ctx)?, self.float(y, ty, ctx)?];
-                self.float_value(Opcode::Div, ty, operands)
+                let (x, y) = (self.float(x, ty, ctx)?, self.float(y, ty, ctx)?);
+                // A quotient of one has an instruction of its own, which rounds as the quotient does.
+                if x == self.float_constant(ty, 1.0) {
+                    return self.float_value(Opcode::Rcp, ty, vec![y]);
+                }
+                self.float_value(Opcode::Div, ty, vec![x, y])
             }
             (O::Maximum, [x, y]) => {
                 let operands = vec![self.float(x, ty, ctx)?, self.float(y, ty, ctx)?];
@@ -444,14 +436,6 @@ impl Lowerer {
                 ];
                 self.float_value(Opcode::Fma, ty, operands)
             }
-            (O::Square, [x]) => {
-                let x = self.float(x, ty, ctx)?;
-                self.float_value(Opcode::Mul, ty, vec![x.clone(), x])
-            }
-            (O::Relu, [x]) => {
-                let operands = vec![self.float(x, ty, ctx)?, self.float_constant(ty, 0.0)];
-                self.float_value(Opcode::Max, ty, operands)
-            }
             (O::Negative, [x]) => {
                 let x = self.float(x, ty, ctx)?;
                 self.float_value(Opcode::Neg, ty, vec![x])
@@ -464,14 +448,9 @@ impl Lowerer {
                 let x = self.float(x, ty, ctx)?;
                 self.float_value(Opcode::Sqrt, ty, vec![x])
             }
-            (O::Reciprocal, [x]) => {
-                let x = self.float(x, ty, ctx)?;
-                self.float_value(Opcode::Rcp, ty, vec![x])
-            }
-            (O::Floor | O::Ceil | O::Trunc | O::Rint, [x]) if ty == VTy::F32 => {
+            (O::Floor | O::Trunc | O::Rint, [x]) if ty == VTy::F32 => {
                 let mode = match op {
                     O::Floor => Round::Rmi,
-                    O::Ceil => Round::Rpi,
                     O::Trunc => Round::Rzi,
                     _ => Round::Rni,
                 };
@@ -499,12 +478,6 @@ impl Lowerer {
             _ => {
                 if let Some(value) = self.math(op, args, ty, ctx)? {
                     return Ok(value);
-                }
-                // A composite a kernel pass left as it was is its definition in primitive operations.
-                if let [operand] = args
-                    && let Some(definition) = op.definition(operand)?
-                {
-                    return self.float(&definition, ty, ctx);
                 }
                 Err(self.no_rule(format_args!("the operation {op} at {}", ty.text())))
             }
@@ -651,9 +624,10 @@ impl Lowerer {
                 return Ok(self.b.value(inst, Bank::Pred));
             }
         }
-        // The negation of a truth value: the predicate's complement.
-        if let Some((Operation::BitwiseNot, [x])) = expression.operation()
-            && self.infer(expression) == Some(VTy::Bool)
+        // One less a truth value: the predicate's complement.
+        if let Some((Operation::Subtract, [one, x])) = expression.operation()
+            && one.literal_value().is_some_and(|one| one.as_f64() == 1.0)
+            && self.infer(x) == Some(VTy::Bool)
         {
             let inst = Inst::new(
                 Opcode::Not,

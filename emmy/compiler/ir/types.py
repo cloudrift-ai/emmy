@@ -278,6 +278,8 @@ class _Conversions:
     #: The names some statement of the body defines. One with no declared dtype is f32 (a fragment statement's
     #: scalar); a name the body only reads is an integer: an axis, a symbolic size, a thread coordinate.
     defined: set[str]
+    #: The names bound to the literal one.
+    ones: set[str] = field(default_factory=set)
 
     def body(self, body: Body, conversions: dict[tuple[str, str], str]) -> Body:
         """``body`` converted. ``conversions`` are the conversions in scope, ``(source, dtype) -> name``: a scope reads
@@ -341,6 +343,8 @@ class _Conversions:
         else:
             if isinstance(s, (Init, Let)) and s.dtype is not None:
                 self.types[s.name] = s.dtype
+            if isinstance(s, Let) and s.value == Literal(1, "int"):
+                self.ones.add(s.name)
             nested = s.nested()
             out.append(s.with_bodies(tuple(self.body(b, conversions) for b in nested)) if nested else s)
             for inner in nested:
@@ -399,6 +403,11 @@ class _Conversions:
         A nested operation stays in place where it computes at its reader's dtype (a node of one affine region), and
         is a definition of its own ahead of the reader otherwise."""
         op = node.operation
+        if op.name == "subtract" and result == BOOL and isinstance(node.operands[1], Var) and self.dtype(node.operands[1].name) == BOOL:
+            one, truth = node.operands
+            if one == Literal(1, "int") or (isinstance(one, Var) and one.name in self.ones):
+                # One less a truth value, declared a truth value, is its complement: nothing leaves the predicate.
+                return node.with_children([Literal(1, "int"), truth]), BOOL
         operands: list[tuple[Expression, DataType | None]] = []  # a literal has no dtype of its own, nor a test
         for position, o in enumerate(node.operands):
             if isinstance(o, Literal):
@@ -449,11 +458,11 @@ class _Conversions:
         whole = all(d in _WHOLE for d in named)
         if whole and promoted in _WHOLE:
             # Integer algebra (integer literals alone included) declared a wider integer computes at that width
-            # (``i32 v = -x`` of a byte does not wrap); declared a narrower one, a float, or a bitwise not, at its
+            # (``i32 v = -x`` of a byte does not wrap); declared a narrower one or a float, at its
             # operands' promotion, as torch does, and the result converts once: ``(float)(a + b)``, never
             # ``(float)a + (float)b``. The crate's ``computes`` says the same.
             wider = result in INTEGER_NAMES and dtype_get(result).nbytes >= dtype_get(promoted).nbytes
-            return result if wider and op != "bitwise_not" else promoted
+            return result if wider else promoted
         if whole and named:
             if op in _INTEGER_OPERATORS and all(o.dtype != "float" for o in literals):
                 return dtype_promote("add", named)

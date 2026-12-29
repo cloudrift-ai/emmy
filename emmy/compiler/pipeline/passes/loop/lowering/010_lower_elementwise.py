@@ -47,6 +47,8 @@ def rewrite(match: Match, root: Node) -> Graph | None:
         op = root.op.op
     elif isinstance(root.op, BitcastOp):
         op = ElementwiseImpl("bitcast")
+    if not op.in_loop:
+        raise ValueError(f"{root.id}: a value of a loop kernel cannot hold {op.name!r}, and no rule wrote its text")
     # ``copy`` is also the generic spelling used by rewrites that deliberately
     # keep a numerical precision boundary inside a fused contraction. Unlike
     # ordinary pointwise arithmetic, its declared output dtype is the operation

@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use emmy_ir::elementwise::{AffineRole, ElementwiseOp, Place};
-use emmy_ir::expr::{Expression, SimplifyCtx, parse};
+use emmy_ir::expr::{SimplifyCtx, parse};
 use emmy_ir::fingerprint;
 use emmy_ir::text::parse_body;
 use serde_json::Value;
@@ -59,7 +59,7 @@ fn spelled(text: &str) -> String {
 }
 
 /// What the crate reads `op` as today, as a text over `x` and `y`: its role in a sum, its operand where it is a
-/// copy, or its definition. Nothing where the crate has no reading of it.
+/// copy. Nothing where the crate has no reading of it.
 fn read_today(op: &ElementwiseOp) -> Option<String> {
     let role = op.affine().map(|role| match role {
         AffineRole::Sum => "x + y",
@@ -74,11 +74,7 @@ fn read_today(op: &ElementwiseOp) -> Option<String> {
     if op.copies() {
         return Some(spelled("x"));
     }
-    let operand = Expression::var("x");
-    let defined = op
-        .known()
-        .and_then(|known| known.definition(&operand).ok().flatten());
-    defined.map(|defined| defined.text())
+    None
 }
 
 #[test]

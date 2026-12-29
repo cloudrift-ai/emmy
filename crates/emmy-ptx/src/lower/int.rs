@@ -425,7 +425,7 @@ impl Lowerer {
             (O::LeftShift | O::RightShift, [x, y]) => self.shift(expression, op, x, y, ctx),
             (O::Divide | O::FloorDivide, [x, y]) => self.quotient(x, y, false, ctx),
             (O::Remainder, [x, y]) => self.quotient(x, y, true, ctx),
-            (O::TruncDivide | O::Fmod, [x, y]) => self.truncated(op, x, y, ctx),
+            (O::TruncDivide, [x, y]) => self.truncated(x, y, ctx),
             (O::Minimum | O::Maximum, [x, y]) => {
                 let (a, b) = (self.int(x, ctx)?, self.int(y, ctx)?);
                 if let Some(folded) = self.folded(op, &a, &b)? {
@@ -461,30 +461,13 @@ impl Lowerer {
                     }
                 }
             }
-            (O::BitwiseNot, [x]) => {
-                let a = self.int(x, ctx)?;
-                if let Some(value) = a.op.int() {
-                    return Ok(Val::int(!value));
-                }
-                let operand = self.register(&a).into();
-                let ty = a.ty.register();
-                Ok(self.int_value(Opcode::Not, bits(ty), ty, vec![operand], 1))
-            }
             (O::BitwiseCount, [x]) => {
                 let a = self.int(x, ctx)?;
                 let operand = self.register(&a).into();
                 Ok(self.int_value(Opcode::Popc, bits(a.ty), VTy::I32, vec![operand], 1))
             }
             (O::Copy, [x]) => self.int(x, ctx),
-            _ => {
-                // A composite is its definition in primitive operations, as it is over floats.
-                if let [operand] = args
-                    && let Some(definition) = op.definition(operand)?
-                {
-                    return self.int(&definition, ctx);
-                }
-                Err(self.no_rule(format_args!("the integer operation {op}")))
-            }
+            _ => Err(self.no_rule(format_args!("the integer operation {op}"))),
         }
     }
 
@@ -753,25 +736,17 @@ impl Lowerer {
 
     /// A quotient rounded toward zero, or the remainder it leaves: what the divide instruction gives, and the floor
     /// form where neither side is negative.
-    fn truncated(
-        &mut self,
-        op: Operation,
-        x: &Expression,
-        y: &Expression,
-        ctx: &SimplifyCtx,
-    ) -> Result<Val> {
-        let remainder = op == Operation::Fmod;
+    fn truncated(&mut self, x: &Expression, y: &Expression, ctx: &SimplifyCtx) -> Result<Val> {
         if self.non_negative(x, ctx) && self.non_negative(y, ctx) {
-            return self.quotient(x, y, remainder, ctx);
+            return self.quotient(x, y, false, ctx);
         }
         let (a, b) = (self.int(x, ctx)?, self.int(y, ctx)?);
-        if let Some(folded) = self.folded(op, &a, &b)? {
+        if let Some(folded) = self.folded(Operation::TruncDivide, &a, &b)? {
             return Ok(folded);
         }
         let ty = self.common(&a, x.range(ctx), &b, y.range(ctx));
         let operands = vec![self.as_int(&a, ty), self.as_int(&b, ty)];
-        let opcode = if remainder { Opcode::Rem } else { Opcode::Div };
-        Ok(self.int_value(opcode, ty.arith(), ty, operands, 1))
+        Ok(self.int_value(Opcode::Div, ty.arith(), ty, operands, 1))
     }
 
     /// Whether no value of `expression` is negative: its range says so, or it is a built-in, a symbolic size or a
@@ -818,7 +793,6 @@ impl Lowerer {
                 }
                 // A floor remainder takes the divisor's sign, and one of a quotient rounded toward zero the dividend's.
                 Some((O::Remainder, [_, divisor])) => self.non_negative(divisor, ctx),
-                Some((O::Fmod, [value, _])) => self.non_negative(value, ctx),
                 Some((O::RightShift | O::LeftShift, [value, _])) => self.non_negative(value, ctx),
                 Some((O::Copy, [value])) => self.non_negative(value, ctx),
                 _ => false,

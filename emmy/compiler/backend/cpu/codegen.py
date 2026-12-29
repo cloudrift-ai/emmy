@@ -35,7 +35,7 @@ IDENTITY = {"add": 0.0, "multiply": 1.0, "maximum": float("-inf"), "minimum": fl
 # every other operation keeps IEEE rounding.
 REASSOC = ("reassoc", "nsz")
 CONTRACT = ("contract",)
-EXPENSIVE_OPS = frozenset({"exp", "exp_fast", "log", "erf", "tanh", "sin", "cos", "sigmoid", "silu", "rsqrt", "sqrt"})
+EXPENSIVE_OPS = frozenset({"exp", "exp_fast", "log", "erf", "tanh", "sin", "cos", "rsqrt", "sqrt"})
 # Waking the pool costs tens of microseconds, so smaller kernels stay on one thread. Work is loop
 # iterations x statements, a transcendental counting as eight.
 PARALLEL_MIN_COST = 1 << 20
@@ -490,43 +490,20 @@ class _Fn:
             return args[0]
         if op == "where":
             return b.select(b.fcmp_unordered("!=", args[0], ir.Constant(F32, 0.0)), args[1], args[2])
-        if op == "reciprocal":
-            return b.fdiv(one, args[0])
-        if op == "square":
-            return b.fmul(args[0], args[0])
         if op == "pow":
             return b.call(self.intrinsic("llvm.pow"), args)
-        if op in ("floor", "ceil"):
+        if op == "floor":
             return b.call(self.intrinsic("llvm." + op), args)
-        if op == "softplus":
-            x = args[0]
-            tail = b.call(self.libm("log1pf"), [self.exp(b.fneg(b.call(self.intrinsic("llvm.fabs"), [x])))])
-            return b.fadd(b.call(self.intrinsic("llvm.maxnum"), [x, ir.Constant(F32, 0.0)]), tail)
-        if op == "gelu":
-            x = args[0]
-            cdf = b.fadd(one, b.call(self.libm("erff"), [b.fmul(x, ir.Constant(F32, 0.7071067811865476))]))
-            return b.fmul(b.fmul(ir.Constant(F32, 0.5), x), cdf)
-        if op == "gelu_tanh":
-            x = args[0]
-            inner = b.fadd(x, b.fmul(ir.Constant(F32, 0.044715), b.fmul(x, b.fmul(x, x))))
-            t = b.call(self.libm("tanhf"), [b.fmul(ir.Constant(F32, 0.7978845608028654), inner)])
-            return b.fmul(b.fmul(ir.Constant(F32, 0.5), x), b.fadd(one, t))
         if op == "from_f8e4m3":
             return self.from_f8e4m3(args[0])
         if op == "negative":
             return b.fneg(args[0])
         if op == "abs":
             return b.call(self.intrinsic("llvm.fabs"), args)
-        if op == "relu":
-            return b.call(self.intrinsic("llvm.maxnum"), [args[0], ir.Constant(F32, 0.0)])
         if op in ("maximum", "minimum"):
             return b.call(self.intrinsic("llvm.maxnum" if op == "maximum" else "llvm.minnum"), args)
         if op in ("exp", "exp_fast"):
             return self.exp(args[0])
-        if op == "sigmoid":
-            return b.fdiv(one, b.fadd(one, self.exp(b.fneg(args[0]))))
-        if op == "silu":
-            return b.fdiv(args[0], b.fadd(one, self.exp(b.fneg(args[0]))))
         if op in ("sqrt", "log"):
             return b.call(self.intrinsic("llvm." + op), args)
         if op == "rsqrt":

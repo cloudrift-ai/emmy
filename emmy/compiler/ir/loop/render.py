@@ -138,7 +138,6 @@ _INTEGER_BINARY_OP: dict[str, str] = {
     "floor_divide": "//",
     "trunc_divide": "//",
     "remainder": "%",
-    "fmod": "%",
     "left_shift": "<<",
     "right_shift": ">>",
     "bitwise_or": "|",
@@ -186,15 +185,6 @@ def op_to_expression(fn: str, inputs: list[Expression], *, dtype: str | None = N
         # e2m1 encode — NOT the fp8 encodes' identity: the codes land on an ordinary integer carrier, where the
         # identity would truncate the value instead of rounding it.
         return FunctionCallExpression("emmy_to_f4e2m1", (inputs[0],))
-    if len(inputs) == 1 and (definition := FunctionCallExpression(fn, (Var("x"),)).definition) is not None:
-        # A composite function has no spelling here: the operations' table defines it by primitive ones.
-        def spelled_at(node: Expression) -> Expression:
-            if isinstance(node, Literal):
-                return _literal_at(node, dtype)
-            return node if node.operation is None else op_to_expression(node.operation.name, list(node.operands), dtype=dtype)
-
-        spelled = definition.rebuild(spelled_at)
-        return spelled.substitute({"x": inputs[0]})
     if fn in _UNARY_CALLS:
         return FunctionCallExpression(fn, tuple(inputs))
     if fn == "abs":
@@ -203,16 +193,6 @@ def op_to_expression(fn: str, inputs: list[Expression], *, dtype: str | None = N
         # np.where(cond, a, b) — the mask-apply tail of the explicit-mask subgraph. A float or truth-value cond is
         # C-truthy (nonzero) in ``?:``.
         return TernaryExpression(inputs[0], inputs[1], inputs[2])
-    if fn == "bitwise_not":
-        # Torch spells ``~mask`` as bitwise_not even when ``mask`` is bool. Loop IR promotes boolean mask values to
-        # f32, so both the f32 convention and an explicitly bool-stamped value mean logical-not. Never infer integer
-        # complement here: that requires a separately typed and tested ``~`` path.
-        if dtype not in (None, "f32", "bool"):
-            raise NotImplementedError(f"render: bitwise_not supports boolean masks only, got dtype={dtype!r}")
-        if len(inputs) != 1:
-            raise ValueError(f"render: bitwise_not requires one input, got {len(inputs)}")
-        zero = Literal(0.0, "float") if dtype in (None, "f32") else Literal(0, "int")
-        return BinaryExpression("==", inputs[0], zero)
     raise NotImplementedError(f"render: elementwise fn={fn!r} not supported")
 
 

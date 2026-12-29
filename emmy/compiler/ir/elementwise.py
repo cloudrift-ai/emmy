@@ -25,7 +25,7 @@ import numpy as np
 
 from emmy.compiler.dtype import DataType, decode_f4, decode_f8, encode_f4, encode_f8, held
 from emmy.compiler.wire import Wire
-from emmy.emmy_ir import ASSOCIATIVE_OPS, COMMUTATIVE_OPS, OP_ALIASES, OP_IDENTITY, SELECTING_OPS
+from emmy.emmy_ir import ASSOCIATIVE_OPS, COMMUTATIVE_OPS, LOOP_OPS, OP_ALIASES, OP_IDENTITY, SELECTING_OPS
 
 
 # Names whose callable isn't a plain ``getattr(np, name)`` — non-numpy
@@ -49,7 +49,6 @@ _NAME_TO_FN: dict[str, object] = {
     "cos_fast": np.cos,
     "tanh_fast": np.tanh,
     "pow_fast": np.power,
-    "sigmoid_fast": lambda x: 1.0 / (1.0 + np.exp(-x)),
     # What the card computes where an operand is a NaN: the other operand.
     "maximum": np.fmax,
     "minimum": np.fmin,
@@ -157,6 +156,9 @@ class ElementwiseImpl(Wire):
     # format registers its decode op here (one ``_NAME_TO_FN`` entry + one row)
     # and the binding arm covers it without change.
     _DECODES: dict[str, str] = {"from_f8e4m3": "f8e4m3", "from_f8e5m2": "f8e5m2"}
+    # The operations a value of a loop kernel may hold: those of the crate's table, and the conversions of the packed
+    # float types, which have no row there.
+    _IN_LOOP: frozenset[str] = LOOP_OPS | _DECODES.keys() | {"to_f8e4m3", "to_f8e5m2", "from_f4e2m1", "to_f4e2m1"}
 
     def __init__(self, name: str) -> None:
         name = _ALIASES.get(name, name)
@@ -207,6 +209,11 @@ class ElementwiseImpl(Wire):
         family) instead of accumulating magnitude — an Accum over one may keep
         the input dtype rather than promote to the accumulating dtype."""
         return self.name in self._SELECTING
+
+    @property
+    def in_loop(self) -> bool:
+        """Whether a value of a loop kernel may hold this operation. The frontend writes the text of any other one."""
+        return self.name in self._IN_LOOP
 
     @property
     def decodes(self) -> str | None:

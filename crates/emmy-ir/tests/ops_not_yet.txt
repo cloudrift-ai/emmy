@@ -81,10 +81,10 @@ row arcsin: no such operation
 row arctan: no such operation
 row bitwise_and where n is y + 1, a power of two: reading
 row bitwise_and where none of the above: commutative, reading
-row bitwise_not: reading
+row bitwise_not: no such operation
 row bitwise_or: commutative
 row bitwise_xor: commutative
-row ceil: reading
+row ceil: no such operation
 row cosh: no such operation
 row exp2: no such operation
 row expm1: no such operation
@@ -96,8 +96,8 @@ row fmod: reading
 row from_f4e2m1: no such operation
 row from_f8e4m3: no such operation
 row from_f8e5m2: no such operation
-row gelu: reading
-row gelu_tanh: reading
+row gelu: no such operation
+row gelu_tanh: no such operation
 row greater: reading
 row greater_equal: reading
 row left_shift where n is 2 to the y: reading
@@ -115,14 +115,18 @@ row pow where none of the above: reading
 row pow where y is -0.5: reading
 row pow where y is 0.5: reading
 row pow where y is 2: reading
-row relu: reading
+row reciprocal: no such operation
+row relu: no such operation
 row remainder: reading
 row right_shift where n is 2 to the y: reading
 row right_shift where none of the above: reading
+row sigmoid: no such operation
+row sigmoid_fast: no such operation
 row sign: no such operation
 row silu: reading
 row sinh: no such operation
-row softplus: reading
+row softplus: no such operation
+row square: reading
 row tan: no such operation
 row to_f4e2m1: no such operation
 row to_f8e4m3: no such operation

@@ -32,8 +32,7 @@ pub(super) enum Fast {
 
 /// The approximate operations: what `--use_fast_math` and the fast intrinsics gave a CUDA kernel, each the hardware
 /// instruction of its row. An instruction flushes to zero when the kernel's decision says. The reciprocal square
-/// root has no row: `rsqrt` is the hardware's instruction already. `sigmoid_fast` has none either: it is a
-/// composite, compiled through its definition in the operations table.
+/// root has no row: `rsqrt` is the hardware's instruction already.
 const FAST: [(Operation, Fast); 9] = [
     (Operation::ExpFast, Fast::OfScaled(Opcode::Ex2, LOG2_E)),
     (

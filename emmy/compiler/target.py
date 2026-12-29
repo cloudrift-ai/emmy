@@ -65,8 +65,6 @@ _NATIVE_F16_OPS: frozenset[str] = frozenset(
         "abs",
         "negative",
         "copy",
-        "reciprocal",
-        "relu",
         "where",
     }
 )
@@ -106,8 +104,6 @@ MATH_INSTRUCTIONS: dict[str, int] = {
     "erf": 26,
     "pow": 113,
     "pow_fast": 3,
-    "sigmoid": 15,
-    "sigmoid_fast": 4,
 }
 
 
