@@ -23,11 +23,13 @@ from emmy.compiler.ir.kernel.ir import Grid
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import loops_apart
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Body, Loop, Write, optimize_body, parse_body
+from emmy.compiler.ir.stmt import Accum, Body, Loop, Write, loops_shared, optimize_body, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+from emmy.compiler.pipeline.passes.tile._free_axes import canonical_free_axes
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
+from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, realize
 from tests.compiler.helpers import compile_with_kernels, host_kernel, uncut
 
 _SILU = "lambda h, x, y: (x * torch.nn.functional.silu(h), y * torch.nn.functional.silu(h))"
@@ -148,6 +150,64 @@ def test_a_softmax_keeps_its_sums_and_its_division_apart() -> None:
     body = _lifted(*_PROGRAMS["softmax"]).loop_body
     assert [loop.axis.extent for loop in body.iter_of_type(Loop) if not loop.is_reduce] == [Dim(6), Dim(32)]
     assert any(loop.is_reduce for loop in body.iter_of_type(Loop))
+
+
+def test_two_sums_of_one_loop_are_asked_apart_for_their_free_axes() -> None:
+    """One sum reads the columns whole, the other a block of them alone. The loops over blocks and columns stay two free
+    axes, whether the two sums have a loop each or share one."""
+    apart = parse_body(
+        dedent(
+            """
+            for i in 0..8:
+              for b in 0..4:
+                for c in 0..16:
+                  for k in 0..32:
+                    x = load X[i, k]
+                    w = load W[k, 16 * b + c]
+                    p = x * w
+                    s <- add(s, p) over k
+                  for l in 0..32:
+                    y = load Y[i, l]
+                    v = load V[l, b]
+                    q = y * v
+                    t <- add(t, q) over l
+                  r = s * t
+                  O[i, 16 * b + c] = r
+            """
+        )
+    )
+    shared = loops_shared(apart)
+    assert [sum(loop.is_reduce for loop in body.iter_of_type(Loop)) for body in (apart, shared)] == [2, 1]
+    free = lambda body: [loop.axis.extent for loop in (canonical_free_axes(body, {}) or body).iter_of_type(Loop) if not loop.is_reduce]  # noqa: E731
+    assert free(apart) == free(shared)
+
+
+def _fold_rounds(tile: TileOp) -> int:
+    """How many rounds of its folds one launch of ``tile`` runs: each cell of the grid runs the body."""
+    grid = {axis.name for axis in tile.place.free}
+
+    def walk(stmts, rounds: int) -> int:
+        total = 0
+        for stmt in stmts:
+            inner = rounds * stmt.axis.extent.as_static() if isinstance(stmt, Loop) and stmt.axis.name not in grid else rounds
+            total += rounds * isinstance(stmt, Accum) + sum(walk(nested, inner) for nested in stmt.nested())
+        return total
+
+    return walk(tile.loop_body, prod(axis.extent.as_static() for axis in tile.place.free))
+
+
+def test_a_cut_takes_out_the_sum_that_sharing_a_loop_repeats() -> None:
+    """Two rows scaled by their own mean of squares share the loop over their columns, so each column computes the mean
+    again. The cut offers each mean, and with both in pieces of their own every sum is computed once."""
+    scaled = "{0} * torch.rsqrt(({0} * {0}).mean(-1, keepdim=True))"
+    graph, _ = _fused(f"lambda a, b: ({scaled.format('a')}, {scaled.format('b')})", ((3, 6, 32), (2, 6, 32)))
+    (root,) = (n for n in Pipeline.build(["tile/lift"], select=["lift"]).run(graph).nodes.values() if isinstance(n.op, TileOp))
+    once = (3 + 2) * 6 * 32
+    assert [axis.extent for axis in root.op.place.free] == [Dim(6), Dim(32)]
+    assert _fold_rounds(root.op) == 32 * once
+    means = tuple(seam for seam in cuttable_seams(root.op) if seam.target is not None)
+    pieces = [node.op for node in realize(root, means).nodes.values() if isinstance(node.op, TileOp)]
+    assert sum(map(_fold_rounds, pieces)) == once
 
 
 def test_the_kernel_of_a_card_stores_every_cell() -> None:

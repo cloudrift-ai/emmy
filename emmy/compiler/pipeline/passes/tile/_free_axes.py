@@ -123,7 +123,10 @@ def _held_whole(body: Body, name: str, shapes: dict) -> bool:
     def reads(stmts: Body) -> list[Load]:
         return [load for load in stmts.iter_of_type(Load) if any(name in e.free_vars() for e in load.index)]
 
-    reductions = [loads for loop in body.iter_of_type(Loop) if loop.is_reduce and (loads := reads(loop.body))]
+    # Reductions that share a loop are asked each for its own operands: what a fold is computed from.
+    folds = [(loop, fold) for loop in body.iter_of_type(Loop) for fold in loop.body if isinstance(fold, Accum)]
+    summed = [Body(loop.body.backward_cone(tuple(fold.value.free_vars())).members) for loop, fold in folds]
+    reductions = [loads for each in summed if (loads := reads(each))]
     return all(any(_access_ok(load.index, shapes.get(load.input), name) for load in loads) for loads in reductions or [reads(body)])
 
 
