@@ -3,8 +3,9 @@
 Some computations are two loops, where the second loop reads what the first one found. Written so, they need two
 passes over the data. A few of them are *secretly associative*: with the right state for a chunk of the items, one
 pass does both loops, and the chunks can be joined in any order. A softmax, attention and a variance are such. The
-compiler knows them by recipes that a person wrote. The question of this report: **can it derive them from what its
-operations do, with no recipe?** This is research. Nothing in the compiler changes.
+compiler knows them by recipes that a person wrote. What a recipe is, and how one is matched, is told in
+[`ARCHITECTURE.md`](ARCHITECTURE.md), "Two loops that are one reduction". The question of this report: **can the
+compiler derive them from what its operations do, with no recipe?** This is research. Nothing in the compiler changes.
 
 **The answer.** In principle yes, for a class with a clear edge. It is the class where the summand of the second loop
 is a *finite sum of products*, each product one factor of the item and one factor of what the first loop found.
@@ -19,7 +20,7 @@ Each claim has a mark:
 
 | Mark | It means |
 | --- | --- |
-| **PROVED** | In Lean, in `NormalForm/Core/Shift`, `ShiftRecipes` or `ShiftLimits`. The name is given |
+| **PROVED** | In Lean, in `NormalForm/Core/Shift`, `ShiftRecipes`, `ShiftLimits` or `TwistRecipes`. The name is given |
 | **ARGUED** | By hand here, and not proved |
 | **CHECKED** | A script ran it on random rationals and found no fault |
 | **MEASURED** | A script ran it at f32 against f64 |
@@ -133,8 +134,8 @@ There is no search in this step. What is PROVED of it (`Core/Shift`):
   twisted states the combine does what plain sums do on plain ones (`agrees`), and the twist can be undone (`undone`).
   A *twisted monoid* is no more than that: plain sums in other coordinates. The twist is the move from a fixed number,
   so it is derived too. Taken from 0 it is the known one: `D * exp(-m)`, and `W - T² / n`.
-- **It is right:** in any grouping, one pass gives the values of both loops (`Law.one_pass`). This follows from the one
-  theorem on all recipes.
+- **It is right:** in any grouping, one pass gives the values of both loops (`Law.one_pass`). A chunk may be held
+  against any number on the way (`any_choice`), and this is the choice of its own result.
 - **It is associative** where the first loop is, on all states and not only on those that items reach (`associative`).
   Where the first loop has an empty state, so has the pair (`neutral`). At f32 an empty chunk needs a guard: `-∞ - -∞`
   and `0 / 0` are no numbers.
@@ -170,8 +171,8 @@ and the unstable one stay two kernels.
 
 | | Derived | The written recipe, in `Core/TwistRecipes` | |
 | --- | --- | --- | --- |
-| Softmax | `exp(m_A - m) d_A + exp(m_B - m) d_B` | the same | **One recipe, in all its parts.** PROVED: `softmax_derived` |
-| Attention | the same with values `v`; `/ d` behind the loop | the same | PROVED: `softmax_derived`, with `(1, v)` for the value. So `attention_right` holds for the derived one. `attention` says the same with no start value |
+| Softmax | `exp(m_A - m) d_A + exp(m_B - m) d_B` | the same | **One recipe:** the one in Lean is the derived one, `softmax`. That its combine is this text is PROVED: `softmax_combine` |
+| Attention | the same with values `v`; `/ d` behind the loop | the same | The same recipe, with `(1, v)` for the value. PROVED: `attention_right`, and `attention` with no start value |
 | Variance | state `S`, `n`, `M2`; the combine of step 6 | state `S`, `n`, `mean`, `M2`; `M2_A + M2_B + δ² n_A n_B / n`, with `δ = μ_B - μ_A` | **Equal in value and written differently.** PROVED: `variance_derived`, where no chunk is empty; `variance_state` |
 
 The written recipes in Lean follow the compiler's, and that was READ. The one for the variance keeps the mean so as
@@ -311,18 +312,6 @@ For the edge: Székelyhidi, *Note on exponential polynomials*, Pacific J. Math. 
 for two loops in a compiler; and machine-checked proofs of the construction and of `no_state`. The formulas and the
 classical theorems are not.
 
-## What is proved, and what is not
-
-| | |
-| --- | --- |
-| **PROVED** | The construction in any grouping, as a recipe, associative and with an empty state where the first loop has them. Any choice on the way is right. The laws of `exp`, of a square with weights, of the entropy, of every power, and of every space closed under shifts. The derived softmax with attention is the written recipe, and the derived variance has the values of the written one. A law exists exactly for a finite sum of products. `\|x - c\|` has none. Every state of a mean absolute deviation tells all the items |
-| **ARGUED** | The walk that finds a law, and that it is not complete. The conditions for stability. That no `k` numbers do for a mean absolute deviation. The edge for smooth summands |
-| **CHECKED** | Covariance, temperature, scaling by a maximum, `Σ \|x - max\|`, attention with `/ d` inside, RedFuser's test on the square |
-| **MEASURED** | The table at f32. There is no bound for it |
-
-What rounding costs belongs to [`rewritings.json`](rewritings.json). It has a proved bound for the softmax in one
-pass. For the variance it has only what was measured.
-
 ## If it were built
 
 The table of operations would get one column: how an operation takes a split operand apart. The recipes would be its
@@ -340,4 +329,5 @@ more states cost up to `k²` products in each join, so that is a question for ev
   equations.
 - **How are signs brought in,** so that `|x - max|` is found?
 - **Is the general edge provable in Lean?** It needs a theorem on continuous maps between dimensions.
-- **Does a variance in one pass have an error bound?** The measurements suggest one, and nothing here proves it.
+- **Does a variance in one pass have an error bound?** The measurements suggest one, and nothing here proves it. The
+  softmax has one, in [`rewritings.json`](rewritings.json).
