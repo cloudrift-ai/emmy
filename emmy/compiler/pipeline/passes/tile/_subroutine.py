@@ -65,7 +65,7 @@ from emmy.compiler.ir.tile.ops import assign_dtype, owns_outputs_it_cannot_bind
 from emmy.compiler.ir.types import folded_dtype
 from emmy.compiler.pipeline.fork import DeferredFork
 from emmy.compiler.pipeline.knob import consume_kernel_row
-from emmy.compiler.pipeline.passes.tile._cut_name import Buffers, Named, buffer_labels, value_name
+from emmy.compiler.pipeline.passes.tile._cut_name import REGION, Buffers, Named, buffer_labels, value_name
 from emmy.compiler.pipeline.passes.tile._fromloop import node_ports, read_whole
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
 from emmy.compiler.pipeline.passes.tile._split import input_fragment, state_ports
@@ -592,7 +592,7 @@ def region_name(outputs, labels: dict[str, int]) -> str | None:
     kernel's key (``buffer_labels``). It follows no buffer's name and no order of the body. ``None`` where the key
     does not say."""
     at = [labels.get(name) for name in outputs]
-    return None if not at or None in at else f"store.b{min(at)}"
+    return None if not at or None in at else f"{REGION}{min(at)}"
 
 
 def region_seams(tile: TileOp, cut: tuple = ()) -> tuple[Seam, ...]:
