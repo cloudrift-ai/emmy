@@ -42,7 +42,8 @@ and a view are values: they compare by what they hold.
   and the checks, which refuse and never repair (the positional binding, the monoid arity, the observer, a lift
   that applies). Then the reads every pass asks: `exposes`, `bindings`, `applied`, `axis`, `free_axes`, `combine`,
   `canonical`, which renumbers values and keeps the name of every coordinate. A reducing term may state the `range` its
-  axis walks; the coordinates the range reads join the lift's trailing params, so they are part of what the term is evaluated over.
+  axis walks; the coordinates the range reads join the lift's trailing params, so they are part of what the term is
+  evaluated over.
   A range may also read the value of an operand that is one value for the whole walk, spelled as the lift's param
   for it (`applied_range` spells it as the operand result, as `applied` does the lift): the tree's pruning and the
   lowering's demand walk count that read, so the operand stays bound and is placed ahead of the loop.
