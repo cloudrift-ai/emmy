@@ -8,7 +8,7 @@ import NormalForm.Core.Text
 # Pairs of kernels that are one, or two
 
 A program that gives kernels a key is held to `proofs/one_or_two.loop`: each pair in it has one key or two. The pairs are the rows of
-the tables "A test for the program" in `ARCHITECTURE.md`, those under "Ruled out" there, and pairs that try the list of sizes. This file
+the tables "A test for the program" in `ARCHITECTURE.md`, those under "Ruled out" there, pairs that try the list of sizes, and two for free trips. This file
 has them as data, answers each where a definition of the proofs can, and writes them in the text of the compiler.
 -/
 namespace NormalForm.Core.OneOrTwo
@@ -330,13 +330,30 @@ def ruledOut : List Pair :=
    ofLoad "The label of a buffer from the text around its loads" (fun x => x + 2 * x) (fun x => 3 * x),
    ofLoad "The label of a buffer from a derivative" (fun x => .max (.max x x) x) fun x => .max x (.max x x)]
 
+/-! ### Loops that are read once, with free trips -/
+
+/-- Two kernels each. A program that runs these loops whole tests nothing of the rule for free trips (`Core/FreeTrips`). -/
+def freeTrips : List Pair :=
+  let of (why : String) (shapes : List (List ℕ)) (m l : M (Expr Name)) : Pair :=
+    let K (m : M (Expr Name)) := kernel (shapes.zipIdx.map fun (s, b) => (b, s)) [(2, [1])] do emit (.write 2 [0] (← m))
+    { why, one := false, how := .computed, holds := apart (K m) (K l)
+      left := ofKernel (K m) ["X", "Y", "O"], right := ofKernel (K l) ["X", "Y", "O"] }
+  let half (x : Expr Name) : Expr Name := .lit (1 / 2) * x
+  let three (i : Index → Index → Index) := reduce .add 12 fun a => reduce .add 9 fun b => reduce .add 10 fun c => load 0 [i a b, c]
+  [of "A loop inside that takes the number of the loop around it, whose trip comes in through a value" [[12], [12]]
+      (reduce .add 12 fun a => do let x ← load 0 [a]; reduce .add 12 fun b => do return x * (← load 1 [b]))
+      (reduce .add 12 fun a => do
+        let x ← load 0 [a]; let y ← load 1 [a]; let z ← load 1 [.sub 11 a]
+        reduce .add 12 fun _ => return half (x * y) + half (x * z)),
+   of "A fold whose key does not say which number its loop took" [[12, 10]] (three fun a _ => a) (three fun _ b => b)]
+
 /-! ### The file -/
 
-def pairs : List Pair := sizes ++ listed ++ tests ++ types ++ ruledOut
+def pairs : List Pair := sizes ++ listed ++ tests ++ types ++ ruledOut ++ freeTrips
 -- Every answer that Lean can give is the one that is stated, and every kernel has a text.
 #guard pairs.all fun p => p.holds ∧ (p.left ++ p.right).all fun l => !(l.replace " ? " "").contains '?'
 -- How many answers have which ground.
-#guard [How.computed, .modelled, .proved, .shape].map (fun h => (pairs.filter (·.how = h)).length) = [36, 7, 6, 3]
+#guard [How.computed, .modelled, .proved, .shape].map (fun h => (pairs.filter (·.how = h)).length) = [38, 7, 6, 3]
 
 def How.text : How → String
   | .computed => "Computed in Lean." | .modelled => "Computed in Lean, for a model that stands beside this text."

@@ -606,3 +606,42 @@ O[0] = w
 f32 v0 = load X[0]
 f32 w = maximum(v0, maximum(v0, v0))
 O[0] = w
+
+# A loop inside that takes the number of the loop around it, whose trip comes in through a value. Computed in Lean.
+# kernel
+for a1 in 0..12:
+  f32 v2 = load X[a1]
+  for a4 in 0..12:
+    f32 v5 = load Y[a4]
+    v3 <- add(v3, v2 * v5) over a4
+  v0 <- add(v0, v3) over a1
+O[0] = v0
+# apart
+for a1 in 0..12:
+  f32 v2 = load X[a1]
+  f32 v3 = load Y[a1]
+  f32 v4 = load Y[11 - a1]
+  for a6 in 0..12:
+    v5 <- add(v5, 0.5 * (v2 * v3) + 0.5 * (v2 * v4)) over a6
+  v0 <- add(v0, v5) over a1
+O[0] = v0
+
+# A fold whose key does not say which number its loop took. Computed in Lean.
+# kernel
+for a1 in 0..12:
+  for a3 in 0..9:
+    for a5 in 0..10:
+      f32 v6 = load X[a1, a5]
+      v4 <- add(v4, v6) over a5
+    v2 <- add(v2, v4) over a3
+  v0 <- add(v0, v2) over a1
+O[0] = v0
+# apart
+for a1 in 0..12:
+  for a3 in 0..9:
+    for a5 in 0..10:
+      f32 v6 = load X[a3, a5]
+      v4 <- add(v4, v6) over a5
+    v2 <- add(v2, v4) over a3
+  v0 <- add(v0, v2) over a1
+O[0] = v0
