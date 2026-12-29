@@ -195,6 +195,15 @@ def listed : List Pair :=
 #guard (listed.filter (!·.one)).map (·.told) = List.replicate 6 true ++ List.replicate 12 false ∧
   (listed.filter (·.one)).map (·.lost) = [false, true, true, true]
 
+/-- A test of a trip against a number that a loop over `0..N` can reach, and no run of `Core/SizeRuns` does. A key may not settle it. -/
+def farTests : List Pair := [("A test of a trip against a number that no size of the list reaches", 13000000),
+    ("A test of a trip against a number past 2^44", 20000000000000)].map fun (why, (n : ℕ)) =>
+  let text (v : String) := ["for i in 0..N:", "  f32 x = load X[i]", "  f32 y = load Y[i]", s!"  f32 v = {v}", "  O[i] = v"]
+  let (i, before) : Index × Index := (.axis 0, .sub (.lit n) (.axis 0)); let x : FreeTrips.Body Index := .load 0 [i]
+  let key (v : FreeTrips.Body Index) := Hash.list (v.hash (↑) [(0, FreeTrips.trip 100)])
+  { why, one := false, how := .modelled, told := false, left := text s!"i < {n} ? x : y", right := text "copy(x)"
+    holds := key (.choose before x (.load 1 [i])) ≠ key x ∧ before.eval [(0, n - 1)] = some 1 ∧ before.eval [(0, n)] = some 0 }
+
 /-! ### Tests on loaded values
 
 Five pairs of the table are left out. Each is one computation, and a key that has both arms of a choice in it tells the two apart: always
@@ -385,11 +394,11 @@ def ties : List Pair :=
 
 /-! ### The file -/
 
-def pairs : List Pair := sizes ++ listed ++ tests ++ types ++ ruledOut ++ freeTrips ++ ties
+def pairs : List Pair := sizes ++ listed ++ farTests ++ tests ++ types ++ ruledOut ++ freeTrips ++ ties
 -- Every answer that Lean can give is the one that is stated, and every kernel has a text.
 #guard pairs.all fun p => p.holds ∧ (p.left ++ p.right).all fun l => !(l.replace " ? " "").contains '?'
 -- How many answers have which ground.
-#guard [How.computed, .modelled, .proved, .shape].map (fun h => (pairs.filter (·.how = h)).length) = [40, 8, 6, 3]
+#guard [How.computed, .modelled, .proved, .shape].map (fun h => (pairs.filter (·.how = h)).length) = [40, 10, 6, 3]
 
 def How.text : How → String
   | .computed => "Computed in Lean." | .modelled => "Computed in Lean, for a model that stands beside this text."
