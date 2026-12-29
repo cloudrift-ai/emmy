@@ -509,6 +509,16 @@ sub-agent next.
 
 The walk's removal and the lookup by key are with a sub-agent; `main` is merged with the renamed pair files.
 
+**The one run, from the timing session** (`bd7f93120` on `claude/fp-time-8535b2`): three switches, off by default
+there: a test of a trip cuts its loop or is a symbol; a fold is read from both ends, from one, or once; short
+loops are run whole. The decided key is: a test of a trip is a symbol, a fold is read once, short loops whole.
+That becomes the only way here, and the stretches and the second direction are deleted, after the walk's removal
+lands (the same files). What it loses against the wider build is read off this branch's own replay; it should
+show in the group of `stretches.json` a key may give two, and nowhere as a join. After it: loops read in their
+digits ahead of the key (`in_digits`), which found 397 of 445 spellings of the form cases where the key alone
+found 282, switched on and counted. And a bound: a test against a number past `2^44` stays a symbol (with the
+sub-agent that removes the walk).
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
