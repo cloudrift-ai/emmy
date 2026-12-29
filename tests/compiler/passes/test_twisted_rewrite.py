@@ -32,7 +32,7 @@ from emmy.compiler.ir.stmt import Assign, Let, Loop, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
-from emmy.compiler.pipeline.passes.tile._twist import _hoist_invariant, _replace, rewrite_twisted
+from emmy.compiler.pipeline.passes.tile._twist import _candidates, _hoist_invariant, _reads_reduce, _replace, _terms, rewrite_twisted
 from tests.compiler.helpers import compile_with_kernels, host_kernel, statements
 from tests.compiler.ir.stmt import listing
 from tests.compiler.terms import contraction, projection, reduction, slab
@@ -594,6 +594,70 @@ def test_a_recipe_fuses_two_passes_over_one_row_only(name: str) -> None:
     want, got = (execute_loop_op_cpp(op, arrays, {"out": (5, 5)}) for op in (kernel, LoopOp(body=rewritten.loop_body)))
     np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-5)
     assert bool(_twisted_folds(rewritten.op)) == fuses
+
+
+def _flat_passes(first: str, second: str, *, variance: bool = False, weight: str = "") -> str:
+    """:func:`_two_passes` with one operation in each statement, no copy of the first pass's result and the second
+    loop named ``l``: the spelling the lift reads whatever the normal form does to a body. ``weight`` names a value of
+    the second pass that each summand is multiplied by."""
+    summand = ["      u = t - m", "      v = u * u"] if variance else ["      u = t - m0", "      v = exp(u)"]
+    summand = [*summand[:-1], summand[-1].replace("v =", "e ="), f"      v = e * {weight}"] if weight else summand
+    head = [
+        "for i in 0..5:",
+        "  for j in 0..5:",
+        "    for k in 0..5:",
+        first,
+        f"      m0 <- {'add' if variance else 'maximum'}(m0, s) over k",
+    ]
+    mean = ["    m = m0 / 5.0"] if variance else []
+    lines = [*head, *mean, "    for l in 0..5:", second, *summand, "      d <- add(d, v) over l", "    out[i, j] = d"]
+    return "\n".join(indent(part, " " * 6) if part in (first, second) else part for part in lines)
+
+
+def _flat_matmul(value: str, row: str, along: str, axis: str) -> str:
+    q, w, o = (f"{part}{value}" for part in "qwo")
+    loads = f"  {q} = load y[{row}, {axis}]\n  {w} = load z[{along}, {axis}]"
+    return f"for {axis} in 0..5:\n{loads}\n  {o} = {q} * {w}\n  {value} <- add({value}, {o}) over {axis}"
+
+
+_FLAT_SQUARED = "f{1} = load x[{0}]\n{1} = f{1} * f{1}"
+
+# (the kernel, whether a value of the second pass is the score of the first)
+_FLAT_ROWS = {
+    "softmax-one-row": (_flat_passes("s = load x[i, k]", "t = load x[i, l]"), True),
+    "softmax-two-rows": (_flat_passes("s = load x[i, k]", "t = load x[j, l]"), False),
+    # Each summand has a factor over another row: that row is no coordinate of the score.
+    "softmax-one-row-with-a-factor-of-another": (_flat_passes("s = load x[i, k]", "g = load y[j, l]\nt = load x[i, l]", weight="g"), True),
+    "softmax-a-row-and-a-column": (_flat_passes("s = load x[i, k]", "t = load x[l, i]"), False),
+    "softmax-computed-scores-one-row": (_flat_passes(_FLAT_SQUARED.format("i, k", "s"), _FLAT_SQUARED.format("i, l", "t")), True),
+    "softmax-computed-scores-two-rows": (_flat_passes(_FLAT_SQUARED.format("i, k", "s"), _FLAT_SQUARED.format("j, l", "t")), False),
+    "softmax-matmul-scores-one-row": (_flat_passes(_flat_matmul("s", "i", "k", "a"), _flat_matmul("t", "i", "l", "b")), True),
+    "softmax-matmul-scores-two-rows": (_flat_passes(_flat_matmul("s", "i", "k", "a"), _flat_matmul("t", "j", "l", "b")), False),
+    "variance-one-row": (_flat_passes("s = load x[i, k]", "t = load x[i, l]", variance=True), True),
+    "variance-two-rows": (_flat_passes("s = load x[i, k]", "t = load x[j, l]", variance=True), False),
+}
+
+
+@pytest.mark.parametrize("name", list(_FLAT_ROWS))
+def test_the_comparison_and_the_key_of_terms_tell_a_score_as_the_fusion_does(name: str) -> None:
+    """Wherever a fusion asks whether a value of one pass is the score of the other, the comparison of two terms with
+    names fixed and the keys of the two give the fusion's answer, and tell every time: a yes over one row, and none
+    over two rows, over a row and a column, or of another value of the pass. No compile reads either yet."""
+    text, one_row = _FLAT_ROWS[name]
+    tile = lift_loop_op(LoopOp(body=parse_body(text)))
+    table = {axis.name: axis for axis in tile.axes}
+    buffers = dict.fromkeys("xyz", "f32")
+    asked = []
+    for term in _terms(tile.op):
+        if term.axis is None or not any(edge.axis is not None or _reads_reduce(edge) for edge in term.operands):
+            continue
+        for candidate, _ in _candidates(term):
+            for pivot in (edge for edge in candidate.operands if edge.axis is not None):
+                asked += candidate.score_asked(pivot, table, buffers)
+    assert asked, "the kernel has a pass that reads another's result"
+    for value, today, same, key, why in asked:
+        assert (same, key) == (today, today), f"`{value}`: the fusion says {today}, the comparison {same}, the keys {key} ({why})"
+    assert any(today for _, today, *_ in asked) == one_row
 
 
 @pytest.mark.parametrize(

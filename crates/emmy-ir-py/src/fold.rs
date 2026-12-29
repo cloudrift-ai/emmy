@@ -6,7 +6,7 @@
 //! a wrapper keeps every object it hands out, so every term reached by walking from a held one keeps its object, and
 //! with it its `id`, for the whole walk.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use emmy_ir::Name;
@@ -1319,6 +1319,82 @@ impl PyFold {
             .transpose()
     }
 
+    /// Whether this term and `other` leave the same values, with every name fixed (`emmy_pure::same`): a parameter
+    /// is the operand it is bound to, and nothing is searched. `axes` is the kernel's axes by name; `start` pairs
+    /// coordinates that are one in the caller. Raises `NotTold` where a term holds what the comparison does not read.
+    #[pyo3(signature = (other, axes, start = Vec::new()))]
+    fn same(
+        &self,
+        other: &Bound<'_, PyFold>,
+        axes: &Bound<'_, PyAny>,
+        start: Vec<(String, String)>,
+    ) -> PyResult<bool> {
+        let axes = axes_from_py(Some(&axes.call_method0("values")?))?;
+        let start: Vec<(Name, Name)> = (start.iter())
+            .map(|(one, other)| (Name::new(one), Name::new(other)))
+            .collect();
+        emmy_pure::same::same(&self.fold, &other.get().fold, [&axes, &axes], &start).py()
+    }
+
+    /// The key of this term (`Fold::key`): its free coordinates and sizes by name, and the fingerprint of the value
+    /// with its operands put in, as text. `buffers` maps a buffer to the dtype it is declared at and `stored` names
+    /// the buffers the kernel stores. Raises `NotTold` for a term that has none.
+    #[pyo3(signature = (axes, buffers = HashMap::new(), stored = Vec::new()))]
+    fn key(
+        &self,
+        py: Python<'_>,
+        axes: &Bound<'_, PyAny>,
+        buffers: HashMap<String, String>,
+        stored: Vec<String>,
+    ) -> PyResult<String> {
+        let axes = axes_from_py(Some(&axes.call_method0("values")?))?;
+        let (buffers, stored) = key_reads(&buffers, &stored)?;
+        let key = (self.fold.key(&axes, &extents(py)?, &buffers, &stored)).py()?;
+        Ok(format!("{key:?}"))
+    }
+
+    /// Each value of this fold's lift that a fusion onto `pivot` asks about (`Fold::score_asked`): its name, what the
+    /// fusion answers today, what the comparison with names fixed answers and what the keys answer, the last two
+    /// `None` with a reason where they do not tell.
+    #[pyo3(signature = (pivot, axes, buffers = HashMap::new(), stored = Vec::new()))]
+    #[allow(clippy::type_complexity)]
+    fn score_asked(
+        &self,
+        py: Python<'_>,
+        pivot: &Bound<'_, PyFold>,
+        axes: &Bound<'_, PyAny>,
+        buffers: HashMap<String, String>,
+        stored: Vec<String>,
+    ) -> PyResult<Vec<(String, bool, Option<bool>, Option<bool>, String)>> {
+        let axes = axes_from_py(Some(&axes.call_method0("values")?))?;
+        let scope = Scope {
+            axes: &axes,
+            extents: &extents(py)?,
+        };
+        let (buffers, stored) = key_reads(&buffers, &stored)?;
+        let asked = (self
+            .fold
+            .score_asked(&pivot.get().fold, &scope, &buffers, &stored))
+        .py()?;
+        Ok((asked.into_iter())
+            .map(|asked| {
+                let why =
+                    [&asked.same, &asked.key].map(|told| told.clone().err().unwrap_or_default());
+                let why = why
+                    .into_iter()
+                    .filter(|why| !why.is_empty())
+                    .collect::<Vec<_>>();
+                (
+                    asked.name.to_string(),
+                    asked.today,
+                    asked.same.ok(),
+                    asked.key.ok(),
+                    why.join("; "),
+                )
+            })
+            .collect())
+    }
+
     /// Every SSA and axis name this tree spells: what a rename by a function is asked about.
     fn _names<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         str_tuple(py, &self.fold.names())
@@ -1485,4 +1561,18 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyAffineView>()?;
     m.add_class::<PyFold>()?;
     Ok(())
+}
+
+/// What a key reads of the kernel, from Python: the dtype each buffer is declared at, and the buffers stored.
+fn key_reads(
+    buffers: &HashMap<String, String>,
+    stored: &[String],
+) -> PyResult<(emmy_ir::fingerprint::Buffers, HashSet<Name>)> {
+    let buffers: emmy_ir::Result<emmy_ir::fingerprint::Buffers> = (buffers.iter())
+        .map(|(name, dtype)| Ok((Name::new(name), dtype.parse()?)))
+        .collect();
+    Ok((
+        buffers.py()?,
+        stored.iter().map(|name| Name::new(name)).collect(),
+    ))
 }

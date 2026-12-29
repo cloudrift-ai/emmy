@@ -168,7 +168,128 @@ impl Scope<'_> {
     }
 }
 
+/// One value of a fold's lift asked whether it is the score of the fold's pivot, by three means: the comparison of
+/// canonical forms a fusion reads today, the comparison of two terms with names fixed ([`crate::same`]), and the keys
+/// of the two ([`Fold::key`]). `Err` holds why the last two do not tell.
+pub struct Asked {
+    pub name: Name,
+    pub today: bool,
+    pub same: std::result::Result<bool, String>,
+    pub key: std::result::Result<bool, String>,
+}
+
 impl Fold {
+    /// The values of this fold's lift that may be the score of `pivot`: every parameter but the axis and the
+    /// pivot's states, and every value the lift defines.
+    fn candidates(&self, pivot: &Fold) -> Vec<Name> {
+        let lift = self.lift();
+        let of_pivot = |param: &Name| {
+            (self.bindings().iter())
+                .any(|b| b.param == *param && self.operands()[b.operand].ptr_eq(pivot))
+        };
+        (lift.params()[1..].iter())
+            .filter(|param| !of_pivot(param))
+            .copied()
+            .chain(lift.body().stmts().iter().flat_map(|stmt| stmt.defines()))
+            .collect()
+    }
+
+    /// The value `name` of this fold's lift as a term of its own: the fold's axis is a free coordinate of it, read
+    /// as `axis`. It holds the operands and the coordinates the value reads and no other, so its free coordinates
+    /// are the value's.
+    fn value_along(&self, name: Name, axis: Name) -> Result<Fold> {
+        let lift = self.lift();
+        let own = lift.params()[0];
+        let cone = lift.cone(name)?;
+        let reads = |param: &Name| cone.params().contains(param);
+        let kept: Vec<Arc<Statement>> = (lift.body().stmts().iter())
+            .filter(|stmt| cone.body().stmts().contains(stmt))
+            .cloned()
+            .collect();
+        // An operand the value reads keeps every parameter it binds, at its place; then the coordinates read, the
+        // axis last.
+        let bound = self.bindings();
+        let mut operands = Vec::new();
+        let mut params = Vec::new();
+        for (at, operand) in self.operands().iter().enumerate() {
+            let own: Vec<Name> = (bound.iter().filter(|binding| binding.operand == at))
+                .map(|binding| binding.param)
+                .collect();
+            if own.iter().any(reads) {
+                operands.push(operand.clone());
+                params.extend(own);
+            }
+        }
+        let free = lift.params()[1 + bound.len()..]
+            .iter()
+            .filter(|param| reads(param));
+        params.extend(free.copied());
+        if reads(&own) {
+            params.push(own);
+        }
+        let mut value = Lambda::new(params, &Body::new(kept), vec![name])?;
+        if own != axis {
+            if lift.params().contains(&axis) {
+                return Err(Error::NotTold(format!(
+                    "a term has no key: its axis read as `{axis}`, a name its lift has"
+                )));
+            }
+            value = value.rename(&HashMap::from([(own, axis)]))?;
+            let sigma = HashMap::from([(own, Expression::new(Expr::Var(axis)))]);
+            for operand in &mut operands {
+                *operand = operand.rewrite(&TermRewrite {
+                    sigma: sigma.clone(),
+                    ..TermRewrite::default()
+                })?;
+            }
+        }
+        Fold::new(Parts {
+            operands,
+            lift: Some(value),
+            ..Parts::default()
+        })
+    }
+
+    /// Each value of this fold's lift that a fusion onto `pivot` asks about, with the three answers ([`Asked`]).
+    /// `buffers` and `stored` are what a key reads of the kernel ([`Fold::key`]).
+    pub fn score_asked(
+        &self,
+        pivot: &Fold,
+        scope: &Scope,
+        buffers: &emmy_ir::fingerprint::Buffers,
+        stored: &HashSet<Name>,
+    ) -> Result<Vec<Asked>> {
+        let two = || Error::Value("a fused pair is two reduces".into());
+        let (old, new) = (self.axis().ok_or_else(two)?, pivot.axis().ok_or_else(two)?);
+        let score_name = pivot.lift().results()[0];
+        let score = cone(pivot, score_name)?;
+        let said = |found: Result<bool>| found.map_err(|refused| refused.to_string());
+        let key = |term: Result<Fold>| term?.key(scope.axes, scope.extents, buffers, stored);
+        let theirs = key(pivot.value_along(score_name, new));
+        let mut asked = Vec::new();
+        for name in self.candidates(pivot) {
+            let today = scope.same(&cone(self, name)?.along(old, new)?, &score)?;
+            let same = crate::same::same_values(
+                (self, name),
+                (pivot, score_name),
+                [scope.axes, scope.axes],
+                &[(old, new)],
+            );
+            let keys = match (key(self.value_along(name, new)), &theirs) {
+                (Ok(mine), Ok(theirs)) => Ok(mine == *theirs),
+                (Err(refused), _) => Err(refused),
+                (_, Err(refused)) => Err(Error::NotTold(refused.to_string())),
+            };
+            asked.push(Asked {
+                name,
+                today,
+                same: said(same),
+                key: said(keys),
+            });
+        }
+        Ok(asked)
+    }
+
     /// This reduce fused onto the reduce it reads, by `recipe`: one fold carrying both states under the recipe's
     /// twisted ⊕, or `None` when no channel of the recipe clicks.
     pub fn fuse(&self, recipe: &Recipe, scope: &Scope) -> Result<Option<Fold>> {
@@ -263,13 +384,7 @@ impl Fold {
             .collect();
         let g = pivot_params[0];
         let score = cone(pivot, pivot.lift().results()[0])?;
-        let candidates: Vec<Name> = lift.params()[1..]
-            .iter()
-            .filter(|p| !pivot_params.contains(p))
-            .copied()
-            .chain(lift.body().stmts().iter().flat_map(|stmt| stmt.defines()))
-            .collect();
-        for x in candidates {
+        for x in self.candidates(pivot) {
             // The cone may read coordinates free: this fold's own axis is the pivot's once fused, so it is compared
             // under the pivot's name, while the residual below is cut by the cone's own statements.
             let found = cone(self, x)?;
