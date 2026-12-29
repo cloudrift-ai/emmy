@@ -1024,7 +1024,7 @@ nothing, as `a < 18 ? X[a] : X[a]`, still cuts and gives a second key. A loop, a
 have one key.
 
 **The pairs are a file,** [`stretches.json`](stretches.json), as bodies of the compiler. Lean writes it, and the build
-fails where the two differ (`Core/OpsFile`). **A replay has to take each key over the kept trips and cells,** as the
+fails where the two differ (`Core/DataFiles`). **A replay has to take each key over the kept trips and cells,** as the
 head of the file says. Every body in it is small enough to run whole, and a run of every trip tests nothing of the
 sample. It has 57 pairs, and Lean computes all of them: what a pair is from every trip, and its keys by the method. The
 build also reads each text back, and fails where that is not the kernel Lean computed from (`Core/StretchesRead`).
@@ -1196,7 +1196,7 @@ matches has one second hash. That is argued.
 
 **The pairs are also a file,** [`choices.json`](choices.json), for a program to be held to. A kernel in it is the list
 of what its cells store, in the grammar of the compiler. It says the type of each load. Lean writes it from the lists
-that its examples check (`Core/ChoicesJson`), and the build fails where the two differ (`Core/OpsFile`). It has:
+that its examples check (`Core/ChoicesJson`), and the build fails where the two differ (`Core/DataFiles`). It has:
 
 - `two_kernels`: a program has to give the two different keys. Another way to take the key joins them: the set of the
   arms not taken, or a second hash without one of the conditions above. The two are two whatever their buffers and
@@ -1279,7 +1279,7 @@ copy. It has 16 runs: three small ones, two of multiples, one of sizes that are 
 primes, three in the middle and one with all sizes equal. What the rules above ask of each kind is proved there for this
 list. That two sizes differ, and that neither divides the other, is proved for all but the small runs and the equal one.
 That the large numbers are far above what kernels hold is not proved. The build fails where the file is not the list
-(`Core/SizesFile`). A change to a number changes the fingerprint of the kernels with a named size. Each run has numbers for
+(`Core/DataFiles`). A change to a number changes the fingerprint of the kernels with a named size. Each run has numbers for
 six sizes, and what to do with a kernel that has more is open.
 
 **A size that cannot be.** A kernel can be meant for multiples of 4 alone. Its text does not say so, and by the decision
@@ -1418,7 +1418,7 @@ buffer is a load like any other.
 under "Ruled out", in the text of the compiler. `# same` is one kernel in another spelling, and has one key. `# apart` is
 another kernel, and has another key. `# apart or one key` is another kernel too, but no run of the list of sizes tells it.
 There one key is no fault, and neither are two keys. Lean writes the file (`Core/OneOrTwo`), and the build fails where it
-differs (`Core/OneOrTwoFile`). Where a program answers otherwise, the fault is in the program.
+differs (`Core/DataFiles`). Where a program answers otherwise, the fault is in the program.
 
 - **Each pair says who answers it.** Of 52 pairs, Lean computes 36 from the kernels that are printed. It computes 7 for a
   model that stands beside the text: for two of these it rounds one number. It proves 6 of what is printed. For 3 it has
@@ -2251,7 +2251,7 @@ does not take apart. `fma` rounds once and `a * b + c` twice, so it is opaque.
 The core has a `silu` with no law, and no row uses it.
 
 **The table is also a file,** [`ops.json`](ops.json), in the grammar of the compiler, for a program to be held to. Lean
-writes it (`Core/OpsJson`), and the build fails where the two differ (`Core/OpsFile`, which says how to write it again).
+writes it (`Core/OpsJson`), and the build fails where the two differ (`Core/DataFiles`, which says how to write it again).
 Nothing here reads the compiler, so a test of the compiler has to compare its own table with the file. The file has:
 
 - `ops`: the rows, with what each is read as and its columns. `literal` says that a row is for a literal last operand.
@@ -2403,7 +2403,7 @@ exact value, or larger ones, so the one rule bounds it.
 
 **The table of rewritings is a file,** [`rewritings.json`](rewritings.json), for a decision on what a compiler may
 simplify or relax, and for a program that reads the rounding of an operation. Lean writes it (`Core/RewritingsJson`),
-and the build fails where the two differ (`Core/RewritingsFile`, which says how to write it again). Each row has:
+and the build fails where the two differ (`Core/DataFiles`, which says how to write it again). Each row has:
 
 - `left` and `right`: the two ways to compute, and `ops`: the operations it is about, by their names in `ops.json`. An
   operation that is read as a text there has a row here.
@@ -2797,16 +2797,17 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashLabels` | How few runs a key needs: first labels, ties, and runs side by side | The same file |
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
 | `Core/HashTyped`, `Core/HashInfinite` | A fingerprint with types, with infinities, a minimum and a product over a loop | The same files |
-| `Core/OneOrTwo`, `Core/OneOrTwoFile` | Pairs of kernels that are one or two, and the check of the file | The same files |
+| `Core/OneOrTwo` | Pairs of kernels that are one or two | The same file |
 | `Core/SizesTold` | Which functions of a size the list tells apart, and pairs that it joins | The same files |
-| `Core/SizeRuns`, `Core/SizesFile` | The sizes that the runs take, what holds of them, and the check of the file | The same files |
-| `Core/OpsFile`, `Core/OpsJson`, `Core/ChoicesJson` | The table and the pairs with a choice as files, and the check that these and `stretches.json` are what Lean writes | The same files |
+| `Core/SizeRuns` | The sizes that the runs take, and what holds of them | The same file |
+| `Core/OpsJson`, `Core/ChoicesJson` | The table and the pairs with a choice as files | The same files |
+| `Core/Text`, `Core/DataFiles` | How a text is written, and the check that each data file is what Lean writes | The same files |
 | `Core/Ops`, `Core/OpsExamples` | The table of operations: what each is read as, and its columns | The same file |
 | `Core/OpsLaws` | When two expressions are equal by that table | The same file |
 | `Core/OpsWalls` | Pairs that compute one number and get two results | Examples only |
 | `Core/OpsPass`, `Core/OpsPassExamples` | The pass that writes one result for equal expressions, its rules, and what each writes | The same file |
 | `Core/Rounding`, `Core/RoundingExamples` | How far a computed value is from the exact one: types, sizes, growths and the one rule | The same file |
-| `Core/RewritingsJson`, `Core/RewritingsFile` | The table of rewritings as a file, with the cost of each, and the check that it is what Lean writes | The same files |
+| `Core/RewritingsJson` | The table of rewritings as a file, with the cost of each | The same file |
 | `Core/RoundingStrict`, `Core/RoundingSoftmax`, `Core/RoundingStrictExamples` | What a rewriting costs with FAST_MATH off, what costs nothing, a sum grouped another way, a softmax in one pass, and a choice with a margin | The same files |
 | `Core/RoundingRelaxed`, `Core/RoundingRelaxedExamples` | What FAST_MATH costs: a matrix product with less precision, its average over signs, fast forms, a flush to nought, and an error in the scores of a softmax | The same files |
 | `Core/RoundingTypes` | At which type an operation computes, and where a typed expression rounds | The same file |
