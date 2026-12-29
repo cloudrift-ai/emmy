@@ -509,6 +509,7 @@ name = "emmy-pure"
 version = "0.1.0"
 dependencies = [
  "emmy-ir",
+ "serde_json",
 ]
 
 [[package]]
