@@ -1127,6 +1127,71 @@ mod tests {
         }
     }
 
+    /// Pairs of two kernels, and of one, that turn on what a loop does with its folds: which loop a sum is over, an update
+    /// that names another loop, a fold that takes in itself, a second operation, a start in every trip, and two loops
+    /// around a store at a loaded place.
+    #[test]
+    fn a_loop_says_all_it_does_with_its_folds() {
+        let sum = |read: &str| {
+            format!(
+                "for a in 0..13:\n  for b in 0..12:\n    for c in 0..11:\n      x = load X[{read}]\n      s <- add(s, x) over c\n    z = b <= a ? s : s\n    t <- add(t, z) over b\n  r <- add(r, t) over a\nO[0] = r\n"
+            )
+        };
+        let map = |of: &str, over: &str| {
+            format!(
+                "for k in 0..40:\n  for d in 0..20 seed=false:\n    v = load V[k, d]\n    w = {of}(v)\n    s <- add(s, w) over {over}\nO[0] = s\n"
+            )
+        };
+        let start = "s = load X[0]\n";
+        let itself =
+            format!("{start}for a in 0..12 seed=false:\n  s <- add(s, s) over a\nO[0] = s\n");
+        let twice = |one: &str, two: &str| {
+            format!(
+                "for a in 0..12:\n  x = load X[a]\n  y = load Y[a]\n  s <- {one}(s, x) over a\n  s <- {two}(s, y) over a\nO[0] = s\n"
+            )
+        };
+        let inner = |seed: &str| {
+            format!(
+                "w = load W[0]\nfor a in 0..12:\n  for b in 0..10{seed}:\n    x = load X[b]\n    s <- add(s, x) over b\n  s <- add(s, w) over a\nO[0] = s\n"
+            )
+        };
+        let at = |read: &str| {
+            format!(
+                "x = load X[0]\nfor a in 0..80:\n  for b in 0..4:\n    i32 at = load I[{read}]\n    O[at] = x\n"
+            )
+        };
+        // A state that a second loop goes on with.
+        let state = |from: &str, to: &str, at: &str, seed: &str| {
+            format!(
+                "for k in {from}..{to}{seed}:\n  x = load X[{at}]\n  y = load Y[{at}]\n  p = s * x\n  q = p + y\n  s <- add(s, q) over k\n"
+            )
+        };
+        let whole = state("0", "100", "k", "") + "O[0] = s\n";
+        let cut = |from: &str, at: &str| {
+            state("0", "40", "k", "") + &state(from, "100", at, " seed=false") + "O[0] = s\n"
+        };
+        for folds in [false, true] {
+            for (one, two) in [
+                (sum("a"), sum("b")),
+                (map("exp", "k"), map("sin", "k")),
+                (itself.clone(), format!("{start}O[0] = s\n")),
+                (twice("add", "maximum"), twice("add", "add")),
+                (twice("add", "maximum"), twice("maximum", "add")),
+                (inner(""), inner(" seed=false")),
+                (at("a, b"), at("b, a")),
+                (whole.clone(), cut("41", "k")),
+                (whole.clone(), cut("40", "139 - k")),
+            ] {
+                assert_ne!(keyed(&one, folds, 0), keyed(&two, folds, 0), "{one}{two}");
+            }
+            assert_eq!(
+                keyed(&map("exp", "k"), folds, 0),
+                keyed(&map("exp", "k, d"), folds, 0)
+            );
+        }
+        assert_eq!(keyed(&whole, true, 0), keyed(&cut("40", "k"), true, 0));
+    }
+
     /// One fold in the ways that a loop can be written, for a sum and for a maximum.
     #[test]
     fn a_fold_has_one_form() {

@@ -512,23 +512,49 @@ fn short(l: &Loop, whole: i64) -> bool {
     trips.is_some_and(|trips| trips <= whole.max(1))
 }
 
+/// The names `stmt` reads: by itself, where it holds a body.
+fn read_by(stmt: &Statement) -> Vec<Name> {
+    match (stmt, stmt.nested().is_empty()) {
+        (_, true) => free_names(stmt),
+        (Statement::Loop(l), _) => {
+            let ends = l.range.iter().flat_map(|(first, last)| [first, last]);
+            let ends = ends.chain([&l.axis.extent.expression]);
+            ends.flat_map(|end| end.free_vars()).collect()
+        }
+        _ => (stmt.own_expressions().iter().flat_map(|e| e.free_vars()))
+            .chain(stmt.deps())
+            .collect(),
+    }
+}
+
+/// Whether a trip of `l` reads what the trips ahead of it left in one of `folds`, folds it by a second operation, or
+/// starts it again: its folds are then no fold of a term each.
+fn carries(l: &Loop, folds: &[Accum]) -> bool {
+    let fold = |name: &Name| folds.iter().find(|accum| accum.name == *name);
+    l.body.iter_stmts().iter().any(|stmt| match &**stmt {
+        Statement::Accum(accum) => {
+            let from = accum.base.filter(|from| *from != accum.name);
+            fold(&accum.name).is_some_and(|held| held.op != accum.op)
+                || (accum.value.free_vars().iter().chain(&from)).any(|name| fold(name).is_some())
+        }
+        stmt => {
+            let started = match stmt {
+                Statement::Loop(inner) if inner.seed => inner.body.escaping_states(),
+                Statement::Loop(_) | Statement::Cond(_) => HashSet::new(),
+                _ => stmt.defines().into_iter().collect(),
+            };
+            (read_by(stmt).iter().chain(&started)).any(|name| fold(name).is_some())
+        }
+    })
+}
+
 /// `names` with every name of `body` that is computed from one of them.
 fn spread(body: &Body, names: &mut HashSet<Name>) {
     let stmts = body.iter_stmts();
     loop {
         let before = names.len();
         for stmt in &stmts {
-            let reads: Vec<Name> = match (&**stmt, stmt.nested().is_empty()) {
-                (_, true) => free_names(stmt),
-                (Statement::Loop(l), _) => {
-                    let ends = l.range.iter().flat_map(|(first, last)| [first, last]);
-                    let ends = ends.chain([&l.axis.extent.expression]);
-                    ends.flat_map(|end| end.free_vars()).collect()
-                }
-                _ => (stmt.own_expressions().iter().flat_map(|e| e.free_vars()))
-                    .chain(stmt.deps())
-                    .collect(),
-            };
+            let reads = read_by(stmt);
             if reads.iter().any(|name| names.contains(name)) {
                 names.extend(exposed_defines(stmt));
             }
@@ -1277,8 +1303,9 @@ impl Run<'_> {
             return *level;
         }
         let mut names = HashSet::from([l.axis.name]);
-        if crate::normalize::reads_a_fold_of(&l.body, l.axis.name) {
-            names.extend(folds_over(l).iter().map(|accum| accum.name));
+        let folds = folds_over(l);
+        if carries(l, &folds) {
+            names.extend(folds.iter().map(|accum| accum.name));
         }
         // A loop inside this one may become one for each digit of its trip, and they take a number each.
         let level = self.level_within(&l.body, names) + crate::fingerprint::fold::spared();
@@ -1291,7 +1318,10 @@ impl Run<'_> {
         let mut most = 0;
         for stmt in body.iter_stmts() {
             match &*stmt {
-                Statement::Loop(l) if !short(l, Self::whole_trips()) => {
+                // A loop that is run whole takes no number. One that stores is not always run so.
+                Statement::Loop(l)
+                    if !short(l, Self::whole_trips()) || !l.body.writes().is_empty() =>
+                {
                     let ends = l.range.iter().flat_map(|(first, last)| [first, last]);
                     let ends = ends.chain([&l.axis.extent.expression]);
                     let ends: Vec<Name> = ends.flat_map(|end| end.free_vars()).collect();
@@ -1503,7 +1533,7 @@ impl Run<'_> {
         walk: Option<&Arc<Subroutine>>,
     ) -> Result<()> {
         let folds = folds_over(l);
-        let carried = crate::normalize::reads_a_fold_of(&l.body, l.axis.name);
+        let carried = carries(l, &folds);
         let level = self.level(l);
         let number = Value::free(1100, &[level]);
         let states = carried.then(|| self.states(&folds, level, types));
@@ -2000,7 +2030,7 @@ impl Run<'_> {
         // What a trip starts from, where the loop reads what it folds: a value of the trip, of what the fold starts
         // from and of what one trip makes of it.
         let mut states: Option<Vec<Typed>> = None;
-        if crate::normalize::reads_a_fold_of(&l.body, l.axis.name) {
+        if carries(l, &folds) {
             let unsaid = self.states(&folds, level, types);
             let only = self.free().only.replace(0);
             self.free().depth += 1;

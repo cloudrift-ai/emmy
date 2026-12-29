@@ -936,10 +936,11 @@ fn load_buffer(stmt: &Arc<Statement>) -> Name {
 
 /// The folds over the loop `l`: one update of each accumulator its trips carry.
 pub(super) fn folds_over(l: &Loop) -> Vec<Accum> {
+    let crossing = l.body.escaping_states();
     let mut out: Vec<Accum> = Vec::new();
     for stmt in l.body.iter_stmts() {
         if let Statement::Accum(accum) = &*stmt
-            && (accum.axes.is_empty() || accum.axes.contains(&l.axis.name))
+            && crossing.contains(&accum.name)
             && !out.iter().any(|held| held.name == accum.name)
         {
             out.push(accum.clone());
