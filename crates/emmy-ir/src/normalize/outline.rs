@@ -1,12 +1,13 @@
 //! The kernel a cut reads: every value a piece could compute ahead of its readers, a call of a subroutine.
 //!
-//! The values are the reductions, at any depth, and what a loop repeats ([`repeated`]). It is a reading of a kernel
-//! and no part of its normal form: no body is written so, and no identity is taken of it.
+//! The values are the reductions, at any depth, and the repeated work: what a loop repeats ([`Reading::repeated`]) and
+//! what goes into two computations ([`Scope::shared`], [`Reading::name_what_goes_into_two`]). It is a reading of a
+//! kernel and no part of its normal form: no body is written so, and no identity is taken of it.
 //!
 //! A value is made a subroutine with everything it is computed from, the values it reads first, so a subroutine calls
 //! the ones its value reads. Its parameters are what its body reads of the loops around it, as it reads them: a
 //! column read at `2 * a + b` is a value over the columns, and a key head read at `h / 2` a value over the key heads
-//! ([`Outline::over_what_it_reads`]). Two values whose bodies are one text over their parameters are calls of one
+//! ([`over_what_it_reads`]). Two values whose bodies are one text over their parameters are calls of one
 //! subroutine, over the box of what the calls read between them ([`Outline::boxed`]).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -22,7 +23,7 @@ use crate::field::{Exprs, Names, SubroutineRef};
 use crate::statement::*;
 use crate::{Name, Result};
 
-/// `body` with each reduction and each value a loop repeats a call of a subroutine, named by its content: what the cut
+/// `body` with each reduction and each value that is repeated work a call of a subroutine, named by its content: what the cut
 /// reads. A value of a step stays where it stands, since no kernel ahead of the steps can compute it.
 pub(super) fn reductions_outlined(body: &Body) -> Result<Body> {
     let mut outline = Outline::default();
@@ -67,9 +68,6 @@ fn parameters(cone: &Body) -> String {
     stem
 }
 
-/// A loop around a statement: its axis, and whether it folds.
-type Around = (Arc<Axis>, bool);
-
 /// The subroutines of one kernel while it is outlined.
 #[derive(Default)]
 struct Outline {
@@ -84,7 +82,7 @@ struct Outline {
 impl Outline {
     /// `body`, over the coordinates `axes` and with its value `result` read outside it, with its values calls.
     fn body(&mut self, body: &Body, axes: &[Arc<Axis>], result: Option<Name>) -> Result<Body> {
-        let mut around: Vec<Around> = axes.iter().map(|axis| (axis.clone(), false)).collect();
+        let mut around: Vec<Arc<Axis>> = axes.to_vec();
         let ctx = axes.iter().fold(SimplifyCtx::empty(), |ctx, axis| {
             extend_simplify_ctx(&ctx, axis)
         });
@@ -111,7 +109,7 @@ impl Outline {
         &mut self,
         body: &Body,
         ctx: &SimplifyCtx,
-        around: &mut Vec<Around>,
+        around: &mut Vec<Arc<Axis>>,
         held: &mut Scope,
     ) -> Result<Body> {
         let mark = held.ahead.len();
@@ -124,7 +122,7 @@ impl Outline {
                 continue;
             }
             if let Statement::Loop(l) = &**stmt {
-                around.push((l.axis.clone(), l.is_reduce()));
+                around.push(l.axis.clone());
                 let outside = held.inside;
                 if l.is_reduce() {
                     held.folds += 1;
@@ -138,7 +136,9 @@ impl Outline {
                     out.push(stmt);
                     continue;
                 };
-                let mut left = false;
+                let count = totals.len();
+                // The loop goes where every total of it is a call, and stands as it is where one is not.
+                let mut calls = Vec::with_capacity(count);
                 for total in totals {
                     // A total its one reader only converts is the value that reader holds: the subroutine gives it
                     // converted, as the reader takes it.
@@ -150,18 +150,20 @@ impl Outline {
                         .chain(reader.map(|one| stmts[one].clone()))
                         .collect();
                     match self.call(root, with, ctx, around, held)? {
-                        Some(call) => {
-                            taken.extend(reader);
-                            held.seen(total, &call, around, true);
-                            held.ahead.push(call.clone());
-                            out.push(call);
-                        }
-                        None => left = true,
+                        Some(call) => calls.push((total, reader, call)),
+                        None => break,
                     }
                 }
-                if left {
+                if calls.len() < count {
                     held.ahead.push(stmt.clone());
                     out.push(stmt);
+                    continue;
+                }
+                for (total, reader, call) in calls {
+                    taken.extend(reader);
+                    held.seen(total, &call, around, true);
+                    held.ahead.push(call.clone());
+                    out.push(call);
                 }
                 continue;
             }
@@ -202,7 +204,7 @@ impl Outline {
         root: Name,
         with: Vec<Arc<Statement>>,
         ctx: &SimplifyCtx,
-        around: &[Around],
+        around: &[Arc<Axis>],
         held: &Scope,
     ) -> Result<Option<Arc<Statement>>> {
         if held.result == Some(root) {
@@ -242,11 +244,11 @@ impl Outline {
     /// of what its calls pass it.
     fn boxed(self, body: &Body) -> Result<Body> {
         let mut spans: HashMap<Key, Vec<Option<Span>>> = HashMap::new();
-        let mut held = self.held;
+        let held = self.held;
         self::spans(body, &SimplifyCtx::empty(), &self.made, &mut spans);
         // The callers first: what a subroutine passes on is told over its own box.
-        let mut own: Vec<Body> = Vec::with_capacity(held.len());
-        for sub in held.iter_mut().rev() {
+        let mut own: Vec<(Vec<Arc<Axis>>, Body)> = Vec::with_capacity(held.len());
+        for sub in held.iter().rev() {
             let mut at = HashMap::new();
             let mut axes = Vec::with_capacity(sub.axes.len());
             for (place, axis) in sub.axes.iter().enumerate() {
@@ -272,20 +274,11 @@ impl Outline {
                 false => super::simplify_in(&sub.body.substitute(&at), &ctx)?,
             };
             self::spans(&stated, &ctx, &self.made, &mut spans);
-            own.push(stated);
+            own.push((axes, stated));
         }
         // Then the callees first: a subroutine is named by what it calls.
         let mut given: HashMap<Key, Arc<Subroutine>> = HashMap::new();
-        for (sub, stated) in held.iter().zip(own.into_iter().rev()) {
-            let axes: Vec<Arc<Axis>> = (sub.axes.iter().enumerate())
-                .map(|(place, axis)| {
-                    let span = spans.get(&key(sub)).and_then(|spans| spans[place]);
-                    span.map_or_else(
-                        || axis.clone(),
-                        |span| Axis::new(&axis.name, Dim::static_(span.extent()), None),
-                    )
-                })
-                .collect();
+        for (sub, (axes, stated)) in held.iter().zip(own.into_iter().rev()) {
             let seed = sub.seed.as_ref().map(|seed| match seed {
                 Seed::Value(seed) => Seed::Value(given[&key(seed)].clone()),
                 number => number.clone(),
@@ -327,10 +320,10 @@ struct Met {
 }
 
 impl Scope {
-    fn seen(&mut self, name: Name, call: &Arc<Statement>, around: &[Around], called: bool) {
+    fn seen(&mut self, name: Name, call: &Arc<Statement>, around: &[Arc<Axis>], called: bool) {
         if let Statement::Call(call) = &**call {
             let depth: HashMap<Name, Name> = (around.iter().enumerate())
-                .map(|(at, (axis, _))| (axis.name, Name::new(&format!("a{at}"))))
+                .map(|(at, axis)| (axis.name, Name::new(&format!("a{at}"))))
                 .collect();
             let args = call.args.iter().map(|arg| arg.rename_by(&depth));
             let met = Met {
@@ -515,11 +508,11 @@ fn standing_as(body: &Body, given: &Body) -> Body {
 fn over_what_it_reads(
     cone: &Body,
     ctx: &SimplifyCtx,
-    around: &[Around],
+    around: &[Arc<Axis>],
 ) -> (Body, Vec<Expression>, Vec<Arc<Axis>>) {
     let mut taken = Arguments {
         around: (around.iter())
-            .map(|(axis, _)| (axis.name, axis.extent.clone()))
+            .map(|axis| (axis.name, axis.extent.clone()))
             .collect(),
         ctx,
         stem: parameters(cone),
@@ -627,7 +620,8 @@ impl Arguments<'_> {
     }
 
     /// Leaves out of `body`, which reads the parameters, each one the others tell: a quotient of a loop that is a
-    /// parameter itself, and a sum of others, as `32 * h + c + 64` is beside `h` and `c`. The widest first, and of two as wide the longer.
+    /// parameter itself, and a sum of others, as `32 * h + c + 64` is beside `h` and `c`. The widest first, and of two
+    /// as wide the longer.
     fn told_by_others(&mut self, body: &mut Body) {
         let names: Vec<Name> = (0..self.args.len())
             .map(|place| Name::new(&format!("{}{place}", self.stem)))
@@ -893,11 +887,10 @@ struct Moves {
     through: BTreeMap<Name, Vec<Expression>>,
 }
 
-/// A value that computes, the loops around it, each with its extent and whether it folds, and the value it is a copy
-/// of.
+/// A value that computes, the loops around it, each with its extent, and the value it is a copy of.
 struct Value {
     name: Name,
-    around: Vec<(Name, Option<i64>, bool)>,
+    around: Vec<(Name, Option<i64>)>,
     copies: Option<Name>,
     /// Whether it stands under no condition: one that does is named nowhere.
     plain: bool,
@@ -916,14 +909,12 @@ struct Reading {
     stored: HashSet<Name>,
     /// Per value, a number that two copies of one computation share: what it does and to what, and not where.
     does: HashMap<Name, u64>,
-    /// The loops that are no one nest with the loop around them: a reduction stands between the two.
-    apart: HashSet<Name>,
 }
 
 impl Reading {
     fn of(body: &Body, axes: &[Arc<Axis>], result: Option<Name>) -> Reading {
         let mut reading = Reading::default();
-        let mut around: Vec<Around> = axes.iter().map(|axis| (axis.clone(), false)).collect();
+        let mut around: Vec<Arc<Axis>> = axes.to_vec();
         reading.scope(body, &SimplifyCtx::empty(), &mut around, true);
         if let Some(result) = result {
             let all = axes.iter().map(|axis| axis.name).collect();
@@ -933,32 +924,24 @@ impl Reading {
     }
 
     /// The values a loop repeats: it computes one at each of its trips, the same as at another trip, for a reader that
-    /// is another at each. The loop is one the value does not move with, and the value moves with a loop inside that
-    /// one, or with a loop around it that the two are one nest with, so no place of its own is ahead of the loop. A
-    /// reduction is no such value, since each is a subroutine, and neither is a load, a constant or a copy of a value
-    /// that is one already: they compute nothing.
+    /// is another at each. The loop is one the value does not move with, around a loop that it reads, so no place of
+    /// its own is ahead of the loop. A reduction is no such value, since each is a subroutine, and neither is a load, a
+    /// constant or a copy of a value that is one already: they compute nothing.
     fn repeated(&self) -> HashSet<Name> {
         let mut named = HashSet::new();
         for value in self.values.iter().filter(|value| value.plain) {
             let moves = &self.moves[&value.name];
             let read = |name| moves.of.contains(name) || moves.through.contains_key(name);
-            let Some(innermost) = value.around.iter().rposition(|(name, ..)| read(name)) else {
+            let Some(innermost) = value.around.iter().rposition(|(name, _)| read(name)) else {
                 continue;
             };
             let readers = self.readers.get(&value.name);
-            let repeats = |(at, (name, extent, folds)): (usize, &(Name, Option<i64>, bool))| {
-                let one_nest = || {
-                    let inside = innermost + 1..=at;
-                    !folds
-                        && !(value.around[inside].iter())
-                            .any(|(name, ..)| self.apart.contains(name))
-                };
+            let repeats = |(name, extent): &(Name, Option<i64>)| {
                 *extent != Some(1)
                     && !moves.of.contains(name)
                     && readers.is_some_and(|read| read.iter().any(|moves| moves.contains(name)))
-                    && (at <= innermost || one_nest())
             };
-            if value.around.iter().enumerate().any(repeats)
+            if value.around[..=innermost].iter().any(repeats)
                 && !value.copies.is_some_and(|held| named.contains(&held))
             {
                 named.insert(value.name);
@@ -1034,13 +1017,13 @@ impl Reading {
         state.finish()
     }
 
-    fn scope(&mut self, body: &Body, ctx: &SimplifyCtx, around: &mut Vec<Around>, plain: bool) {
+    fn scope(&mut self, body: &Body, ctx: &SimplifyCtx, around: &mut Vec<Arc<Axis>>, plain: bool) {
         for stmt in body.stmts() {
             let mut moves = self.moved(stmt, ctx, around);
             // A store is another at each trip of every loop around it, and a fold at each trip of what it folds.
             let mut read = moves.of.clone();
             match &**stmt {
-                Statement::Write(_) => read.extend(around.iter().map(|(axis, _)| axis.name)),
+                Statement::Write(_) => read.extend(around.iter().map(|axis| axis.name)),
                 Statement::Accum(accum) => read.extend(accum.axes.iter().copied()),
                 _ => {}
             }
@@ -1056,17 +1039,15 @@ impl Reading {
                 self.into.entry(name).or_default().extend(&given);
             }
             if let Statement::Loop(l) = &**stmt {
-                around.push((l.axis.clone(), l.is_reduce()));
+                around.push(l.axis.clone());
                 self.scope(&l.body, &inner_ctx(ctx, stmt), around, plain);
                 around.pop();
-                let folded = l.body.defined_states();
-                for name in folded {
+                for name in l.body.defined_states() {
                     if let Some(moves) = self.moves.get_mut(name) {
                         moves.of.remove(&l.axis.name);
                         moves.through.remove(&l.axis.name);
                     }
                 }
-                self.stands_apart(folded, around);
                 continue;
             }
             let nested = stmt.nested();
@@ -1091,7 +1072,7 @@ impl Reading {
             };
             self.computed.insert(name);
             let around = (around.iter())
-                .map(|(axis, folds)| (axis.name, axis.extent.as_static(), *folds))
+                .map(|axis| (axis.name, axis.extent.as_static()))
                 .collect();
             self.values.push(Value {
                 name,
@@ -1102,20 +1083,10 @@ impl Reading {
         }
     }
 
-    /// The totals `folded` of a loop stand at the innermost loop of `around` they read, ahead of the loop inside it.
-    fn stands_apart(&mut self, folded: &[Name], around: &[Around]) {
-        for moves in folded.iter().filter_map(|name| self.moves.get(name)) {
-            let read = |name: &Name| moves.of.contains(name) || moves.through.contains_key(name);
-            let innermost = around.iter().rposition(|(axis, _)| read(&axis.name));
-            let next = innermost.and_then(|at| around.get(at + 1));
-            self.apart.extend(next.map(|(axis, _)| axis.name));
-        }
-    }
-
     /// What `stmt` moves with: what its own expressions do, and what the values it reads do.
-    fn moved(&self, stmt: &Statement, ctx: &SimplifyCtx, around: &[Around]) -> Moves {
+    fn moved(&self, stmt: &Statement, ctx: &SimplifyCtx, around: &[Arc<Axis>]) -> Moves {
         let extents: HashMap<Name, Option<i64>> = (around.iter())
-            .map(|(axis, _)| (axis.name, axis.extent.as_static()))
+            .map(|axis| (axis.name, axis.extent.as_static()))
             .collect();
         let mut out = Moves::default();
         for expression in stmt.own_expressions() {
