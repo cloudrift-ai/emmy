@@ -1459,6 +1459,37 @@ lookup on 485 fresh kernels: its own row 125, taken by the key 43, a stored kern
 no stored kernel of its key 174, no key 2: as under the numeric key. The 141 stay because a kernel's roles still
 follow the order of its body, not the key's order of buffers.
 
+**A wrong join of the key, found by the session that designs the writer from the key** (on `527995bab`): `X[2 *
+((a1 < 4 ? a0 : 0) / 2)]` and `X[a1 < 4 ? a0 : 0]` have one key, and read cell 0 and cell 1 at `a0 = 1, a1 = 0`.
+A choice between two whole numbers is typed with no operation named and comes out a float, so a `/` on it is an
+exact ratio where it is the whole quotient. With the port's worker: the pair red first, the mend at the cause,
+the search made to draw such a choice, the store's version. About 200 texts of the stored RTX 5090 kernels change
+with the mend (roundings to f32 that were never in the kernel go away); the groups are to stay.
+
+**The suite under the symbolic key** (s69, on `abaa92208`, the bound of 128 still in): 847 distinct red tests
+(840); on tests both runs finished 9 newly red and 2 newly green. The 9: eight in
+`test_one_form_per_computation.py` (respellings that no longer come to one key) and one in
+`test_fold_loop_stores.py`. Being run again on the tip without the bound.
+
+**The lift takes `loops_shared`** (a sub-agent, branch `loops-shared` at `6ea962b67`; to be merged after that
+check). The reading runs in `lift_kernel` right after the written-out form and ahead of the free axes, in place of
+the join of nests; running sums are read as folds first; a recurrence's body ends with it too. The old join stays,
+private, for a state's nests only (a state and a value kept of its step wait on each other until they are one
+loop; replacing it turned five kept-value tests red).
+
+- Corpus, all 265 cases restamped in memory: 245 realized before, 253 now. The 8 two-folds cases realize; none
+  lost. Still not: both head-major-views (the binder builds around the first term), the three gdn-recurrence (one
+  key with no site), softmax-pair-join-sm70 (the restamp leaves it no rows), both gdn-conv, sinkhorn-two-chains,
+  three recurrence cases.
+- On 194 fresh kernels: exact identity changes for 34; the key for none under the symbolic key; a grid for 192
+  (191). On 893 stored bodies whose loops get shared the symbolic key differs for 67 (73 numeric); cause not
+  found, small bodies kept in the scratch folder (`loops_shared/k1.loop` and on).
+- Added work is real: one stored kernel goes from 1.76e9 to 1.52e11 fold rounds (86 times), with as many cuts on
+  offer as before; in a small pair of RMS norms the sums run 32 times as often and cutting both brings them back
+  (a test). Whether a pick takes those cuts with nothing measured is not checked.
+- The lift on program 155: 7.3 s before, 20.2 s now; three walks visit a shared term once.
+- Of 746 tests run on both sides, 76 red before and 67 now; none newly red.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
