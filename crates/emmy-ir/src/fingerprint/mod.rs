@@ -220,8 +220,11 @@ pub enum Cells {
     Kept,
 }
 
-/// What `told` gives for the kernel of `body` over every cell, and over the kept cells where a run of every cell
-/// is past its limit.
+/// The most statements a run over every cell takes for a key: a longer kernel is run over its kept cells, where the
+/// limit of statements is the caller's. A run over every cell costs its statements again for each run of sizes and
+/// of labels, and nearly all the time of a key went into such runs.
+pub const SHORT: u64 = 10_000;
+
 /// The fewest statements a run over every cell of `body` takes: for each loop that walks its whole extent, its
 /// trips times its statements. What a call runs, what a loop with a range walks and what a test picks count for
 /// one statement, so a run takes at least this many.
@@ -237,16 +240,22 @@ fn at_least(body: &Body) -> u64 {
     body.stmts().iter().map(of).fold(0, u64::saturating_add)
 }
 
+/// What `told` gives for the kernel of `body` over every cell where it is [`SHORT`], and over the kept cells where
+/// it is not.
 pub fn or_kept(
     body: &Body,
     buffers: &Buffers,
     limit: u64,
     told: &dyn Fn(Kernel) -> Result<Fingerprint>,
 ) -> Result<Fingerprint> {
-    let over = |cells| Kernel::of(body, buffers, limit, cells);
+    let short = limit.min(SHORT);
+    let over = |cells| {
+        let limit = if cells == Cells::Every { short } else { limit };
+        Kernel::of(body, buffers, limit, cells)
+    };
     // A run at a large size ends on its kept cells alone.
     // And so does one whose run over every cell is sure to pass its limit: that run is not started.
-    if !named_sizes(body)?.is_empty() || at_least(body) > limit {
+    if !named_sizes(body)?.is_empty() || at_least(body) > short {
         return told(over(Cells::Kept));
     }
     match told(over(Cells::Every)) {
@@ -264,12 +273,14 @@ pub fn alike(
     limit: u64,
     told: &dyn Fn(Kernel) -> Result<Fingerprint>,
 ) -> Vec<Result<Fingerprint>> {
+    let short = limit.min(SHORT);
     let over = |cells| {
+        let limit = if cells == Cells::Every { short } else { limit };
         let each = (bodies.iter()).map(|body| told(Kernel::of(body, buffers, limit, cells)));
         each.collect::<Vec<_>>()
     };
     let kept = |body: &&Body| {
-        named_sizes(body).is_ok_and(|sizes| !sizes.is_empty()) || at_least(body) > limit
+        named_sizes(body).is_ok_and(|sizes| !sizes.is_empty()) || at_least(body) > short
     };
     if bodies.iter().any(kept) {
         return over(Cells::Kept);
@@ -1148,6 +1159,9 @@ mod tests {
         let told = key(&body, 10_000).unwrap();
         assert_eq!(told, key_of(asked(&body, 10_000, Cells::Kept)).unwrap());
         assert_eq!(told.cells, 4);
+        // And so it is whatever limit the caller gives: a run over every cell is for a short kernel alone, and the
+        // limit of the caller is the limit of the kept cells.
+        assert_eq!(told, key(&body, 100_000_000).unwrap());
         let short = "for i in 0..4:\n  x = load X[i]\n  O[i] = x\n";
         let body = parse_body(short).unwrap();
         assert_eq!(

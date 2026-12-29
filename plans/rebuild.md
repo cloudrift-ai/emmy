@@ -72,6 +72,32 @@ rule does change by this much, that a kernel sure to pass the limit is asked ove
 run would have refused it by. Two kernels that did not answer in 300 s are refused at once. The times are of 24
 at once on the VM, the Python start left out; what is left is the runs over every cell that end under the limit.
 
+**The second cut is built: no long run over every cell.** A run over every cell is for a kernel of at most
+10,000 statements (`SHORT`); a longer one is run over its kept cells, under the caller's limit, and is not asked
+over every cell again.
+
+| The 1,642 stored kernels, as a key is taken | First cut | Second cut |
+| --- | ---: | ---: |
+| Keys | 955 | 940 |
+| of them the key they had | | 811 |
+| of them now the key of their kept cells | | 129 |
+| Lost a key | | 15 |
+| Total | 1,610 s | 975 s |
+| Median | 1.9 ms | 1.4 ms |
+| 95th percentile | 3.9 s | 1.0 s |
+| Worst | 51 s | 45 s |
+
+The 15 that lose a key: 12 have a test of what a test cuts, 2 a store under a test, 1 a store at an index that is
+no sum of its loops. The 940 keys are 937 groups, the two right joins and no other. The proofs' pairs replay as
+before. In the crate's form cases, four more forms are refused on their kept cells (`sum_of_sums_of_a_row`,
+`two_halves_of_a_row`, `two_rows_of_a_block_swapped`, `value_read_at_a_quotient`), in tests that were red.
+
+**The time that is left is not where the timing report has it.** 1,558 kernels answer in under a second, 42 s
+together. 84 take longer and 29 of them over ten seconds, 746 s together: whole layers with a named size, whose
+kept cells are about a million statements a run, taken for each of the sixteen rows of sizes and again for the
+labels. The report's set had none of them: it got 882 keys where this branch gets 955, and its 140 kernels with a
+named size took 0.8 s together. What cuts these is fewer kept cells or fewer runs of them, not the three cuts.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
