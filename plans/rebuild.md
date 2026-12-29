@@ -114,6 +114,28 @@ Two parts of the report's third row are not taken, with the reason:
   the test and the one without take other runs and get two numbers. One run for every kernel would keep the law
   and answer each test on loaded values one way only. Left at three; these kernels are not where the time is.
 
+**The key is in the lookup, behind the walk.** `SearchDB.same_as` asks the kernel's own row, then the stored
+kernels of its shape, then the walk, and holds a walk's yes to the keys of the two where both have one: two keys
+and nothing is taken, logged and counted. The proofs session put the key ahead of the walk; it is asked behind it
+here, of a confirmed pair alone, since a key can cost seconds and the walk does not, and what is taken is the same
+either way. No key is stored, so the store's version stands.
+
+| A fresh lowering of the RTX 5090 golden's programs, each kernel looked up in the golden | Kernels |
+| --- | ---: |
+| Its own row, by exact identity | 9 |
+| A stored kernel by the walk, the two with one key | 117 |
+| A stored kernel by the walk, a side with no key | 7 |
+| The walk says the same, two keys | 0 |
+| The same kernel with its buffers in other roles, nothing taken | 30 |
+| A stored kernel of its shape that the walk does not tell | 0 |
+| No stored kernel of its shape | 322 |
+| All | 485 |
+
+That is 425 of the 439 traced programs at their sizes; 14 did not finish lowering in 20 minutes, which is the
+fusion of whole layers on this branch and not the lookup. The 485 lookups take 2.6 s together, the worst 0.19 s.
+The key decided none of them: where the walk says yes the keys agree. The walk finds 124 stored kernels where the
+exact identity finds 9.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
