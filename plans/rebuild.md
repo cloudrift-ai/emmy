@@ -949,6 +949,54 @@ Also from it: `stepped_at` is the next place that looks a loop up by its name. A
 tonight**: the one restamp comes after the key is settled, and the owner has the choice of the symbolic key open.
 The trial restamp of the realization corpus on the VM is to say what it refuses, by reason.
 
+**The key after two searches** (`ecb49d472`, a sub-agent on a brief, checked here; pushed). Faults A to E and W1
+all showed on the tip; each is mended with a crate test that was red first.
+
+- A: the memo of calls holds which recurrences are being run. B: "no loop" looks into what a step calls and into
+  its seed. C: two stores at loaded places are told apart only by two starts that are plain numbers, else
+  refused. D: a test of a trip is settled only by what holds at every trip (the difference of the two sides is a
+  sum of free numbers with bounds; settled if an end of that sum settles it, with each trip put at the end of its
+  range, innermost first, forgetting any bound that held that trip); in the search's `p11.txt` 66 wrong joins are
+  gone and the 26 right ones stay. E was wider than the pairs: any two whole numbers the prime apart joined, and
+  with `2^61 - 1` a power `2^61` counted as one (`x * 2^61` had the key of `x`). Whole numbers from 9e15 on are
+  refused and the prime is another. W1 is refused as a name bound twice.
+- Found beside them and mended: a name bound a trip and folded in an inner loop, read behind the outer loop, had
+  the key of a sum; a maximum that goes on from a value took in its start number.
+- The rulings: a loop that moves the cell of a store through no sum is run at a second number and refused where
+  the cell is the same (one plain loop with `O[i - i]` had a key too, so names were not the whole cause); loops
+  nested under one name get names of their own first. The simplifier keeps `//` and `/` of a computed value as
+  given. **`v = i / 3` is not changed:** the run over every cell gives 0, 0, 1 at 1, 2, 4 (it floors a quotient
+  that reads a coordinate), the type rule says float, and the PTX compiler refuses the statement as it stands;
+  the run shares the key's own reading, so it is weak evidence. Back to the proofs session.
+- A random search is in the crate's tests (`fingerprint/search.rs`): four generators (three ported from the other
+  session's Python, one of nests of one to three loops), each kernel drawn beside five that differ in one choice,
+  two judges (the run over every cell; a plain run on small whole numbers in the order written). At a large
+  count 1.85 million kernels and 408,228 pairs with one key: no wrong join. With each mend taken out it finds A,
+  B, C, D, the seed and the maximum again. 15 s in a debug build.
+- The pairs of the proofs answer line for line as before. The crate: 237 pass, the six old red. Store version 65.
+- Left: a range that starts below nought (`a - 3..37`) still gets a wrong key, and nothing refuses such a loop;
+  a loaded whole number times literals whose product passes 2^61; two stores whose starts differ by a named size
+  beside a scatter loop are refused though they never meet.
+
+**The lookup on a fresh lowering, on `2b71aadd8`** (485 kernels of 425 programs; import 78 s, lookups 75 s):
+
+| | Before the lift's mend | Now |
+| --- | --- | --- |
+| Its own row | 7 | 121 |
+| Taken by the key | 157 | 42 |
+| A stored kernel of its key, in other roles | 60 | 146 |
+| No stored kernel of its key | 174 | 174 |
+| No key | 81 | 2 |
+
+The lift's mend brought 114 kernels back to the exact identity of a stored kernel. **All 142 mismatches of roles
+looked at are the same buffers under the same labels in another order:** the kernel is the stored kernel, written
+with its statements in another order (the fresh body loads q, k, v; the stored one k, v, q), and the roles follow
+the order of the body. A stored row names buffers by role and loops by their order, so it does not apply as
+spelled. With those taken, 305 of 485 fresh kernels would have a stored kernel. Not built; for the owner: the
+restamp makes the stored body the fresh one (and today a re-keyed row loses its microseconds, where the key says
+it is the same kernel); or roles follow the key's labels and the key says which loop is which; or a kernel found
+by its key is lowered from the stored body with its buffers renamed, which makes a wrong join a wrong kernel.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
