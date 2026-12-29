@@ -338,8 +338,8 @@ pub(super) fn written_out(body: &Body) -> Result<Body> {
         let rolled = super::roll::chains_rolled(body, every)?;
         expanded(&rolled, Expanded::Plain, HashSet::new())
     };
-    // A chain read at one place is written out in as many statements as it has, and stays so where the body ends. Where
-    // it does not, its steps may read a long value each: then every chain is one recurrence.
+    // A chain whose steps are several subroutines is written out where the body ends so, and is one recurrence where it
+    // does not.
     let held = expanded_from(false).or_else(|_| expanded_from(true))?;
     let out = simplify_body(&single_trips(&held))?;
     super::behind::loads_behind_stores(&out)?;

@@ -279,18 +279,12 @@ fn reads_its_cells(link: &Arc<Subroutine>, written: &Body, before: &Arc<Subrouti
     within(written, &ctx, before)
 }
 
-/// Whether a run of `link`, whose statements are `written` with what stands between it and `before` in them, is worth a
-/// recurrence. A step of one subroutine is one as it stands. A step that was put together is one where it reads the state
-/// before at several places, since the chain then doubles at every link; read at one, the chain written out has each
-/// step once.
-fn pays(link: &Arc<Subroutine>, written: &Body, before: &Arc<Subroutine>) -> bool {
-    let calls = |body: &Body, of: &dyn Fn(&Arc<Subroutine>) -> bool| {
-        (body.iter_stmts().iter())
-            .filter(|stmt| matches!(&***stmt, Statement::Call(call) if of(&call.target.0)))
-            .count()
-    };
-    calls(&link.body, &|sub| !Arc::ptr_eq(sub, before)) == 0
-        || calls(written, &|sub| Arc::ptr_eq(sub, before)) > 1
+/// Whether `link` is a step of one subroutine: it calls `before` and nothing else.
+fn alone(link: &Arc<Subroutine>, before: &Arc<Subroutine>) -> bool {
+    link.body.iter_stmts().iter().all(|stmt| match &**stmt {
+        Statement::Call(call) => Arc::ptr_eq(&call.target.0, before),
+        _ => true,
+    })
 }
 
 /// A run of links that are one step: the state ahead of it, the links, and the step they are.
@@ -577,7 +571,7 @@ fn longest(body: &Body, every: bool) -> Option<Run> {
                         _ => links[from - 1].0.clone(),
                     };
                     let (first, written) = &links[from];
-                    if (every || pays(first, written, &seed))
+                    if (every || alone(first, &seed))
                         && let Some((step, stepped)) =
                             stepped(first, written, &seed, &strides, count)
                     {
@@ -715,8 +709,8 @@ fn calling(
     })
 }
 
-/// `body` with each chain of steps that are one step taken again one recurrence, where that pays ([`pays`]), or `every`
-/// chain of them.
+/// `body` with each chain of subroutines that are one step taken again one recurrence, or, with `every`, each chain of
+/// steps of several subroutines too.
 pub(super) fn chains_rolled(body: &Body, every: bool) -> Result<Body> {
     let mut held = body.clone();
     // Each turn takes one chain away, and a kernel reaches only so many subroutines.
@@ -830,7 +824,7 @@ mod tests {
             );
         }
         text += "for i in 0..8:\n  y = call s4[B](i)\n  O[i] = y";
-        let rolled = body_text(&chains_rolled(&body(&text), false).unwrap()).unwrap();
+        let rolled = body_text(&chains_rolled(&body(&text), true).unwrap()).unwrap();
         assert!(
             rolled.contains("(t in 0..4, i in 0..8) -> v seed s0[B]:"),
             "{rolled}"
@@ -841,5 +835,81 @@ mod tests {
             rolled.contains("(3, i)") && !rolled.contains("sub u2"),
             "{rolled}"
         );
+    }
+
+    /// A chain of `steps` steps over the state `s0`, `made(at)` the subroutines of step `at`, the last of them `s{at}`.
+    fn stepped_chain(
+        ahead: &str,
+        steps: usize,
+        last: &str,
+        made: &dyn Fn(usize) -> String,
+    ) -> Body {
+        let mut text = format!("{ahead}sub s0(i in 0..8) -> v:\n  v = load B[i]\n");
+        for at in 1..=steps {
+            text += &made(at);
+        }
+        text += &format!("for i in 0..8:\n  y = call s{steps}[{last}](i)\n  O[i] = y");
+        body(&text)
+    }
+
+    /// What stands between two states may have their parameters and stand on the first of them too: a sum over the
+    /// state, and its product by the row of the step. The chain goes on from the state all the same, to its end.
+    #[test]
+    fn a_step_with_values_of_its_own_beside_the_state_is_one_recurrence() {
+        let given = stepped_chain("", 5, "B, W", &|at| {
+            let held = if at > 1 { "B, W" } else { "B" };
+            let before = at - 1;
+            format!(
+                "sub m{at}(i in 0..8) -> acc:\n  for j in 0..8:\n    w = load W[{at}, i, j]\n    x = call s{before}[{held}](j)\n    p = w * x\n    \
+                 acc <- add(acc, p) over j\nsub c{at}(i in 0..8) -> v:\n  a = call m{at}[W, B](i)\n  v = a * 0.5\nsub s{at}(i in 0..8) -> v:\n  \
+                 a = call s{before}[{held}](i)\n  b = call c{at}[W, B](i)\n  v = a + b\n"
+            )
+        });
+        let rolled = body_text(&chains_rolled(&given, true).unwrap()).unwrap();
+        assert!(
+            rolled.contains("(t in 0..5, i in 0..8) -> v seed s0[B]:"),
+            "{rolled}"
+        );
+        assert!(rolled.contains("load W[1 + t, i, j"), "{rolled}");
+    }
+
+    /// Two states in turn, each scaled by a sum of the other: a step is the two of them.
+    #[test]
+    fn a_step_of_two_states_in_turn_is_one_recurrence() {
+        let given = stepped_chain("", 8, "B", &|at| {
+            let (before, scale) = (at - 1, ["exp", "sin"][at % 2]);
+            format!(
+                "sub s{at}(i in 0..8) -> v:\n  a = call s{before}[B](i)\n  b = call s{before}[B](7 - i)\n  c = {scale}(b)\n  v = a * c\n"
+            )
+        });
+        let rolled = body_text(&chains_rolled(&given, true).unwrap()).unwrap();
+        assert!(
+            rolled.contains("(t in 0..4, i in 0..8) -> v seed s0[B]:"),
+            "{rolled}"
+        );
+        assert_eq!(rolled.matches("recur(").count(), 4, "{rolled}");
+    }
+
+    /// A step may read what is no state and computed of none: here the rows of one subroutine, a row a step. The first
+    /// step alone reaches it beside the state, and stays ahead of the chain. A step of several subroutines is left to be
+    /// written out where not every chain is asked for.
+    #[test]
+    fn a_step_reads_the_inputs_of_its_chain() {
+        let ahead = "sub rows(r in 0..9, i in 0..8) -> v:\n  x = load X[r, i]\n  v = exp(x)\n";
+        let given = stepped_chain(ahead, 4, "B, X", &|at| {
+            let held = if at > 1 { "B, X" } else { "B" };
+            format!(
+                "sub s{at}(i in 0..8) -> v:\n  a = call s{before}[{held}](i)\n  b = call s{before}[{held}](7 - i)\n  u = a + b\n  \
+                 r = call rows[X]({at}, i)\n  v = u * r\n",
+                before = at - 1
+            )
+        });
+        assert!(chains_rolled(&given, false).unwrap().ptr_eq(&given));
+        let rolled = body_text(&chains_rolled(&given, true).unwrap()).unwrap();
+        assert!(
+            rolled.contains("(t in 0..3, i in 0..8) -> v seed s1[B, X]:"),
+            "{rolled}"
+        );
+        assert!(rolled.contains("call rows[X](2 + t, i)"), "{rolled}");
     }
 }
