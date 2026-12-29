@@ -2,9 +2,9 @@
 //!
 //! It is the names of the term's free coordinates, in one order, and the fingerprint (`emmy_ir::fingerprint`) of the
 //! value with all its operands put in, one loop around it for each of those coordinates, each buffer seeded by its
-//! own name. So there is nothing to label and nothing to search. The coordinates and the named sizes are part of
-//! the key by name: a loop is a dummy to the fingerprint, and a size is told by its place among the sizes, so the
-//! values `x[i]` and `x[j]` would else be one.
+//! own name, and so is each named size. So there is nothing to label and nothing to search. The coordinates are part of
+//! the key by name: a loop is a dummy to the fingerprint, so the values `x[i]` and `x[j]` would else be one. The sizes
+//! stand beside them.
 //!
 //! A fingerprint is given a body, and three things a term holds are not in the body it is given. Each is refused
 //! here by name, since a key that missed one would call two values one with nothing behind it to say no: a fold

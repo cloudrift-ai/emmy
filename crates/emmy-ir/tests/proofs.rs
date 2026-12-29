@@ -6,8 +6,11 @@
 //! A pair of one kernel is held to one key where the proofs say a key has to give it; where they allow two, the
 //! replay says how many it found and holds nothing.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
+use emmy_ir::Name;
+use emmy_ir::body::Body;
 use emmy_ir::fingerprint;
 use emmy_ir::text::parse_body;
 use serde_json::Value;
@@ -167,12 +170,13 @@ fn the_choices_of_the_proofs_are_told_as_they_say() {
     }
 }
 
-#[test]
-fn the_pairs_of_the_proofs_are_one_kernel_or_two_as_they_say() {
-    // Each pair: a comment, a kernel, and under a mark the same kernel in another spelling or another kernel.
-    // `apart or one key` is another kernel that no run of the table of sizes tells: a limit of any fixed list of
-    // sizes, stated by the proofs. The key settles no test by the table, so it has to tell these too.
-    const MARKS: [&str; 3] = ["same", "apart", "apart or one key"];
+/// The marks of a pair of `one_or_two.loop`: the same kernel in another spelling, or another kernel.
+/// `apart or one key` is another kernel that no run of the table of sizes tells: a limit of any fixed list of sizes,
+/// stated by the proofs. The key reads no table, so it has to tell these too.
+const MARKS: [&str; 3] = ["same", "apart", "apart or one key"];
+
+/// The pairs of `one_or_two.loop`, each a comment, a kernel, and under its mark the other kernel.
+fn one_or_two() -> Vec<(&'static str, Pair)> {
     let file = proofs("one_or_two.loop");
     let mut pairs: Vec<(&str, Pair)> = Vec::new();
     let (mut why, mut part, mut kernel, mut held) =
@@ -208,6 +212,12 @@ fn the_pairs_of_the_proofs_are_one_kernel_or_two_as_they_say() {
         }
     }
     close(part, &mut held, &mut kernel, &why);
+    pairs
+}
+
+#[test]
+fn the_pairs_of_the_proofs_are_one_kernel_or_two_as_they_say() {
+    let pairs = one_or_two();
     let of = |mark: &str| -> Vec<Pair> {
         let marked = pairs.iter().filter(|(held, _)| *held == mark);
         marked.map(|(_, pair)| pair.clone()).collect()
@@ -292,4 +302,209 @@ fn the_kernels_of_the_proofs_are_told_and_matched_as_they_say() {
         println!("  {group}: {counts}");
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// How many random kernels with named sizes are held to the table.
+const KERNELS: usize = 2_000;
+
+/// The rows of the table of sizes.
+const ROWS: usize = 16;
+
+/// The kernel `text`, and its key with the matching.
+fn matched(text: &str) -> Option<(Body, fingerprint::Labelled)> {
+    let body = parse_body(text).unwrap_or_else(|refused| panic!("{refused}:\n{text}"));
+    let none = fingerprint::Buffers::new();
+    let kernel = fingerprint::Kernel::of(&body, &none, LIMIT, fingerprint::Cells::Free);
+    let found = fingerprint::labelled(kernel).ok()?;
+    Some((body, found))
+}
+
+/// What a kernel stores at each row of the table, its buffers and sizes told as the key matches them: with every trip
+/// free, and at the small sizes, which the first three rows hold, at every cell too.
+fn in_the_table((body, found): &(Body, fingerprint::Labelled)) -> Vec<Result<u128, String>> {
+    use fingerprint::Cells;
+    let none = fingerprint::Buffers::new();
+    let seed = |buffer: Name| {
+        let held = found.buffers.iter().find(|(name, _)| *name == buffer);
+        held.and_then(|(_, label)| *label).unwrap_or(0)
+    };
+    let rows = (0..ROWS).map(|row| (Cells::Free, row));
+    rows.chain((0..3).map(|row| (Cells::Every, row)))
+        .map(|(cells, row)| {
+            let kernel = fingerprint::Kernel::of(body, &none, LIMIT, cells);
+            let held = fingerprint::at_row(kernel, &seed, row, &found.sizes);
+            held.map(|held| held.key)
+                .map_err(|refused| refused.to_string())
+        })
+        .collect()
+}
+
+/// Kernels with named sizes, drawn at random: sums, products, clamps, quotients and remainders of sizes, trips and
+/// small numbers, in the ends of loops, in indices and in tests.
+struct Drawn(u64);
+
+impl Drawn {
+    fn below(&mut self, most: usize) -> usize {
+        self.0 = (self.0)
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) as usize % most
+    }
+
+    fn of<'a>(&mut self, all: &[&'a str]) -> &'a str {
+        all[self.below(all.len())]
+    }
+
+    fn whole(&mut self, depth: usize, names: &[&str]) -> String {
+        if depth == 0 || self.below(4) == 0 {
+            return match self.below(4) {
+                0 => self.below(5).to_string(),
+                _ => self.of(names).to_string(),
+            };
+        }
+        let one = self.whole(depth - 1, names);
+        match self.below(9) {
+            0 | 1 => format!("({one} + {})", self.whole(depth - 1, names)),
+            2 | 3 => format!("({one} - {})", self.whole(depth - 1, names)),
+            4 => format!("({one} * {})", self.whole(depth - 1, names)),
+            5 => format!("minimum({one}, {})", self.whole(depth - 1, names)),
+            6 => format!("maximum({one}, {})", self.whole(depth - 1, names)),
+            7 => format!(
+                "({one} // {})",
+                self.of(&["2", "3", "4", "N", "M", "(N + 1)", "(N - M)"])
+            ),
+            _ => format!(
+                "({one} % {})",
+                self.of(&["2", "3", "4", "N", "M", "(M + 2)", "(N - M)"])
+            ),
+        }
+    }
+
+    fn value(&mut self, names: &[&str]) -> String {
+        if self.below(3) == 0 {
+            return self.of(&["copy(x)", "copy(y)"]).to_string();
+        }
+        let (one, other) = (self.whole(2, names), self.whole(1, names));
+        let test = self.of(&["<", "<=", "==", "!="]);
+        let arms = self.of(&["x : y", "y : x", "x : 0.0"]);
+        format!("{one} {test} {other} ? {arms}")
+    }
+
+    fn kernel(&mut self) -> String {
+        let sizes = ["N", "M"];
+        let loads = |at: &str, tab: &str| format!("{tab}x = load X[{at}]\n{tab}y = load Y[{at}]\n");
+        match self.below(4) {
+            0 => {
+                let last = self.whole(2, &sizes);
+                let at = self.of(&["a", "a", "N - a"]);
+                let value = self.value(&["a", "N", "M"]);
+                format!(
+                    "for a in 0..{last}:\n{}  v = {value}\n  O[a] = v\n",
+                    loads(at, "  ")
+                )
+            }
+            1 => {
+                let (first, last) = (self.whole(1, &sizes), self.whole(1, &sizes));
+                let value = self.value(&["a", "N", "M"]);
+                let op = self.of(&["add", "maximum"]);
+                format!(
+                    "for a in {first}..{last}:\n{}  v = {value}\n  s <- {op}(s, v) over a\nO[0] = s\n",
+                    loads("a", "  ")
+                )
+            }
+            2 => {
+                let first = self.of(&["0", "a", "a + 1"]);
+                let last = self.of(&["N", "M", "a + 1", "a", "N - a"]);
+                let value = self.value(&["a", "b", "N", "M"]);
+                format!(
+                    "for a in 0..N:\n  for b in {first}..{last}:\n{}    v = {value}\n    s <- add(s, v) over b\n  O[a] = s\n",
+                    loads("b", "    ")
+                )
+            }
+            _ => {
+                let at = self.whole(3, &sizes);
+                format!("{}O[0] = x\nO[1] = y\n", loads(&at, ""))
+            }
+        }
+    }
+}
+
+/// The key of a kernel with named sizes takes each size as a free number, and settles a test only by bounds that hold
+/// at every size. So two kernels with one key agree at every row of the table of sizes, which settles each test by its
+/// numbers. A pair that does not is two kernels with one key, or one kernel whose row leaves a test open in one of its
+/// spellings: the trips of a row are free too, so it is no exact answer at the large sizes. The runs over every cell at
+/// the small ones are.
+#[test]
+fn two_kernels_with_one_key_agree_at_every_row_of_the_table_of_sizes() {
+    let mut wrong: Vec<String> = Vec::new();
+    let mut compared = 0;
+    let mut agree = |one: &str, other: &str, held: [&[Result<u128, String>]; 2]| {
+        for (row, (mine, its)) in held[0].iter().zip(held[1]).enumerate() {
+            // A row that is refused, as a number past every index is, says nothing. But a kernel that divides by nought
+            // at a row has no key.
+            let apart = match (mine, its) {
+                (Ok(mine), Ok(its)) => mine != its,
+                (mine, its) => [mine, its].iter().any(|held| {
+                    (held.as_ref()).is_err_and(|why| why.contains("zero") || why.contains("nought"))
+                }),
+            };
+            compared += usize::from(mine.is_ok() && its.is_ok());
+            if apart {
+                wrong.push(format!(
+                    "row {row}: {mine:?} and {its:?}:\n{one}and\n{other}"
+                ));
+                break;
+            }
+        }
+    };
+    let (mut asked, mut one_key) = (0, 0);
+    for (_, (_, one, other)) in one_or_two() {
+        let [Some(mine), Some(its)] = [matched(&one), matched(&other)] else {
+            continue;
+        };
+        if mine.1.sizes.is_empty() && its.1.sizes.is_empty() {
+            continue;
+        }
+        asked += 1;
+        if mine.1.found.key == its.1.found.key {
+            one_key += 1;
+            agree(&one, &other, [&in_the_table(&mine), &in_the_table(&its)]);
+        }
+    }
+    println!("sizes: {asked} pairs of the proofs with a key each, {one_key} with one key");
+    assert!(one_key > 0);
+    let mut drawn = Drawn(7);
+    // The first kernel met under each key, with what it stores in the table.
+    let mut first: HashMap<u128, (String, Vec<Result<u128, String>>)> = HashMap::new();
+    let (mut told, mut one_key) = (0, 0);
+    for _ in 0..KERNELS {
+        let text = drawn.kernel();
+        let Some(kernel) = matched(&text) else {
+            continue;
+        };
+        told += 1;
+        let held = in_the_table(&kernel);
+        match first.get(&kernel.1.found.key) {
+            None => {
+                first.insert(kernel.1.found.key, (text, held));
+            }
+            Some((other, its)) if *other != text => {
+                one_key += 1;
+                agree(other, &text, [its, &held]);
+            }
+            Some(_) => {}
+        }
+    }
+    println!(
+        "sizes: {KERNELS} random kernels, {told} with a key, {} keys, {one_key} with the key of another text",
+        first.len()
+    );
+    println!("sizes: {compared} runs of two kernels with one key compared");
+    assert!(one_key > 0);
+    assert!(
+        wrong.is_empty(),
+        "{} pairs with one key that a row tells:\n{}",
+        wrong.len(),
+        wrong[..wrong.len().min(12)].join("\n")
+    );
 }

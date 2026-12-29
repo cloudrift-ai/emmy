@@ -387,8 +387,9 @@ pub(crate) struct Run<'a> {
     /// What the sides of the tests on loaded values now running have stored: the cells of the innermost side
     /// last. A side stores nothing for good; its test leaves each cell the choice between its two sides.
     sides: Vec<HashMap<Cell, Value>>,
-    /// What each named size of the kernel is in this run.
+    /// What each named size of the kernel is in this run, and whether that is its number in a row of the table.
     sizes: Env,
+    in_row: bool,
     /// What a run that keeps every trip free holds, where this is one.
     pub free: Option<Box<free::Free>>,
 }
@@ -446,12 +447,13 @@ impl<'a> Run<'a> {
             flags: HashSet::new(),
             sides: Vec::new(),
             sizes: Env::default(),
+            in_row: kernel.row.is_some(),
             free: None,
         };
         if kernel.cells == super::Cells::Free {
             run.free = Some(Box::default());
         }
-        run.sizes = run.sized(kernel.places);
+        run.sizes = run.sized(kernel.row)?;
         let types = run.known.types(body);
         if kernel.cells == super::Cells::Free {
             run.body(body, &mut run.sizes.clone(), &types, None)?;
@@ -498,21 +500,28 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// The names a body starts with: each named size at its number in this run, or a free number of its own in the
-    /// first one ([`super::Kernel::runs`]). A size is a whole number of the input, known as a trip of a loop is.
-    fn sized(&mut self, places: &[(Name, usize)]) -> Env {
-        let row = (self.run as usize)
-            .checked_sub(1)
-            .map(|row| super::sizes::RUNS[row]);
+    /// The names a body starts with: each named size a free number that is its own, or its number in a row of the table
+    /// ([`super::at_row`]). A size is a whole number of the input, known as a trip of a loop is.
+    fn sized(&mut self, row: Option<(usize, &[Name])>) -> Result<Env> {
+        let known = self.known.clone();
         let mut held = Env::default();
-        for (size, place) in places {
+        for size in &known.sizes {
             let typed = match row {
-                Some(row) => Typed::of(Value::whole(row[*place]), Ty::Of(DType::I64)),
-                None => self.free_size(*place),
+                Some((row, sizes)) => {
+                    let column = sizes.iter().position(|held| held == size);
+                    let row = super::sizes::RUNS[row];
+                    match column.and_then(|column| row.get(column)) {
+                        Some(number) => Typed::of(Value::whole(*number), Ty::Of(DType::I64)),
+                        None => return outside("a named size with no column in the table"),
+                    }
+                }
+                None if self.free.is_some() => self.free_size((self.seed)(super::as_size(*size))),
+                // A size has no last number, and neither have the cells at every size.
+                None => return outside(TOO_LONG),
             };
             held.insert(*size, Slot::Value(typed));
         }
-        held
+        Ok(held)
     }
 
     /// The value a name holds.
@@ -769,9 +778,11 @@ impl<'a> Run<'a> {
         }
         if self.free.is_some()
             && let Some(op) = known
-            && let Some(out) = self.on_trips(op, given)?
         {
-            return Ok(out);
+            self.divides(op, given)?;
+            if let Some(out) = self.on_trips(op, given)? {
+                return Ok(out);
+            }
         }
         let literal = given.iter().all(|operand| operand.value.is_literal());
         let whole = given.iter().all(|operand| operand.ty.is_whole());
@@ -800,6 +811,10 @@ impl<'a> Run<'a> {
                 (Ty::Whole, Some(number)) if !held.is_empty() => {
                     // The whole type its operands have in common: a quotient of whole numbers is one too.
                     let dtype = promote(Some(O::Add), &held);
+                    // An index passes no whole type of 32 bits, so a row whose numbers do is none of the kernel's.
+                    if self.in_row && exact(dtype) && dtype.wrapped(number) != number {
+                        return outside("a whole number past every index");
+                    }
                     Typed::of(Value::whole(dtype.wrapped(number)), Ty::Of(dtype))
                 }
                 _ => out,

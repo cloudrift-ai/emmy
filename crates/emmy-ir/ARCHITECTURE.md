@@ -186,12 +186,23 @@ range that follows a loop the row does not name. No step of the writer calls it 
 **A key keeps every trip free** (`fingerprint/free.rs`). A random number stands in place of the trip of a loop, and the
 body runs once at it. So a fold is read once, from its first trip, and says which number its loop took. A test that the
 ranges do not settle is a value of its operands, and so is every choice, so a run takes no side and no test cuts a
-loop. A loop turned, or written as two loops, may have another key: a match lost, and never two kernels joined. A
-named size is a random number too in the first run, where a test of it is settled only if every size settles it; the
-runs of the table of sizes follow. The end of a number that is not known stays unknown whatever is added to it, so it
-settles no test. A loop of up to 8 trips is run whole. A loop that only folds is run once for each set of values its
-names hold, whatever its names are: a kernel written out holds one sum at every place that reads it. A load of a buffer
-the kernel stores is refused.
+loop. A loop turned, or written as two loops, may have another key: a match lost, and never two kernels joined. The end
+of a number that is not known stays unknown whatever is added to it, so it settles no test. A loop of up to 8 trips is
+run whole. A loop that only folds is run once for each set of values its names hold, whatever its names are: a kernel
+written out holds one sum at every place that reads it. A load of a buffer the kernel stores is refused.
+
+**A named size is a free number too.** All that is known of it is that it is one or more, so a test, a clamp or a
+quotient is settled only where every size settles it, and is a value of its operands everywhere else. The number comes
+from the label of the size, as that of a load comes from the label of its buffer, so one search labels both and a kernel
+may have any number of sizes. A quotient or a remainder by a whole number that its bounds do not show to be other than
+nought is refused: as a value of its operands it could fall out of a sum or a product, and a kernel that divides by
+nought at some size would have the key of one that does not.
+
+**The table of sizes is a test and no part of a key** (`fingerprint/sizes.rs`). `fingerprint::at_row` runs a kernel with
+its sizes at the numbers of one row, which settle every test on them. Two kernels with one key have to agree in all
+sixteen rows, their buffers and sizes matched by the key: `tests/proofs.rs` asks that of the pairs of the proofs and of
+random kernels. A pair that does not agree is a fault of the settling by bounds, or one kernel whose row leaves a test
+open in one spelling, since the trips of a row are free too; the runs over every cell at the small sizes are exact.
 
 **A key reads the body in its digits** (`fingerprint/nest.rs`). A loop whose trip is read as `trip / n` and `trip % n`
 is written as the nest of those digits first, so the loop and the nest have one key. `Kernel::read` is the one place
@@ -204,11 +215,12 @@ choice. Every other one is a symbol of its operands. A value of Loop IR holds no
 key has no reading of one.
 
 **A key decides whether two kernels are one, and gives the matching** (`fingerprint::labelled`). Two kernels with one
-key are one kernel with its buffers and named sizes renamed. The key is taken under a label for each buffer and an
-order of the sizes, and `labelled` returns the two with it: a buffer of one kernel is the buffer of the other under the
-same label, and a size is the size at the same place. Where a kernel stays itself under a renaming, several numberings
-give the least key, and any of them does. A buffer that no stored cell depends on has no label, since the key says
-nothing of it. A kernel the key refuses is told from no other and matched to none.
+key are one kernel with its buffers and named sizes renamed. The key is taken under a label for each buffer and each
+size, and `labelled` returns the labels of the buffers and the sizes in the order of theirs: a buffer of one kernel is
+the buffer of the other under the same label, and a size is the size at the same place. A size that no stored cell
+depends on stands behind the others. Where a kernel stays itself under a renaming, several numberings give the least
+key, and any of them does. A buffer that no stored cell depends on has no label, since the key says nothing of it. A
+kernel the key refuses is told from no other and matched to none.
 
 **One requirement on a body: every load stands behind the store of its cell** (`normalize/behind.rs`). A load of a
 cell the kernel stores reads what the kernel stores there. Run in the order written, that holds where the store of

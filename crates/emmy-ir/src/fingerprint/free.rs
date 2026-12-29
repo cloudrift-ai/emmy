@@ -145,6 +145,9 @@ impl Span {
         if let Some(known) = self.known {
             return known;
         }
+        if is_unknown(self.literal) {
+            return UNKNOWN;
+        }
         (self.terms.iter()).fold((self.literal, self.literal), |(low, high), term| {
             let ends = [term.low, term.high].map(|end| times(end, term.by));
             (
@@ -159,8 +162,8 @@ impl Span {
             return Span::number(0);
         }
         let mut out = self.clone();
-        out.literal *= by;
-        (out.terms.iter_mut()).for_each(|term| term.by = term.by.saturating_mul(by));
+        out.literal = times(out.literal, by);
+        (out.terms.iter_mut()).for_each(|term| term.by = times(term.by, by));
         if let Some((low, high)) = out.known {
             let ends = [low, high].map(|end| times(end, by));
             out.known = Some((ends[0].min(ends[1]), ends[0].max(ends[1])));
@@ -172,13 +175,13 @@ impl Span {
         let mut terms = self.terms.clone();
         for term in &other.terms {
             match terms.iter_mut().find(|held| held.of.word == term.of.word) {
-                Some(held) => held.by += term.by,
+                Some(held) => held.by = moved(held.by, term.by),
                 None => terms.push(*term),
             }
         }
         terms.retain(|term| term.by != 0);
         let out = Span {
-            literal: self.literal + other.literal,
+            literal: moved(self.literal, other.literal),
             terms,
             known: None,
         };
@@ -191,9 +194,17 @@ impl Span {
         }
     }
 
+    /// Whether a number of it is past what is counted with. It then stays one end or the other ([`moved`], [`times`]),
+    /// so no bound follows from it.
+    fn past(&self) -> bool {
+        is_unknown(self.literal) || self.terms.iter().any(|term| is_unknown(term.by))
+    }
+
     /// The largest whole number that goes into every part of it.
     fn common(&self) -> i64 {
-        (self.terms.iter()).fold(self.literal.abs(), |held, term| gcd(held, term.by))
+        (self.terms.iter()).fold(self.literal.saturating_abs(), |held, term| {
+            gcd(held, term.by)
+        })
     }
 
     /// The words of all it says. `spans` are those of the run.
@@ -593,9 +604,9 @@ impl Run<'_> {
     }
 
     /// A named size where every trip is free: a number of its own that is one or more, and that nothing more is known
-    /// of. So what is settled of it is settled for every size.
-    pub(super) fn free_size(&mut self, place: usize) -> Typed {
-        let of = Value::free(1107, &[place as u64]);
+    /// of. So what is settled of it is settled for every size. `label` tells it from the other sizes.
+    pub(super) fn free_size(&mut self, label: u64) -> Typed {
+        let of = Value::free(1107, &[label]);
         self.on_span(of, Span::atom(of, 1, UNKNOWN.1), Ty::Of(DType::I64))
     }
 
@@ -642,14 +653,21 @@ impl Run<'_> {
     }
 
     /// Whether the whole number `value`, known by `span`, is below nought: a number where that is settled, else a flag.
-    /// `x < 0` is one less `-x - 1 < 0`, and a common factor says nothing.
+    /// `x < 0` is one less `-x - 1 < 0`, and `4 * a - 5 < 0` is `a - 2 < 0`: what goes into every number but the literal
+    /// is divided out, and the literal rounded down.
     fn negative(&mut self, value: &Value, span: &Span) -> Result<Value> {
         let (low, high) = self.reach(span);
         if high < 0 || low >= 0 {
             return Ok(Value::whole((high < 0).into()));
         }
-        let common = span.common().max(1);
-        let value = value.part(common);
+        let common = (span.terms.iter()).fold(0, |held, term| gcd(held, term.by));
+        let value = match common > 1 && !span.past() {
+            true => {
+                let moving = value.minus(&Value::whole(span.literal)).part(common);
+                moving.plus(&Value::whole(floor(span.literal, common)))
+            }
+            false => *value,
+        };
         let other = value.negated().minus(&Value::whole(1));
         let (held, turned) = match other.word < value.word {
             true => (other, true),
@@ -663,6 +681,27 @@ impl Run<'_> {
         })
     }
 
+    /// Refuses a quotient or a remainder by a whole number of trips and sizes that may be nought by all that is known of
+    /// it. As a symbol it could fall out of a sum or a product, and a kernel that divides by nought at some size would
+    /// have the key of one that does not.
+    pub(super) fn divides(&self, op: Operation, given: &[Typed]) -> Result<()> {
+        use Operation as O;
+        let divides = matches!(
+            op,
+            O::Divide | O::FloorDivide | O::TruncDivide | O::Remainder
+        );
+        if let (true, [_, by]) = (divides, given)
+            && by.value.as_whole().is_none_or(|by| by == 0)
+            && let Some(span) = self.span(by)
+            && let (low, high) = self.reach(&span)
+            && low <= 0
+            && high >= 0
+        {
+            return outside("a quotient by a number that may be nought");
+        }
+        Ok(())
+    }
+
     /// `op` on whole numbers of which one at least is made of free trips, or nothing where that is not what it is
     /// given.
     pub(super) fn on_trips(&mut self, op: Operation, given: &[Typed]) -> Result<Option<Typed>> {
@@ -670,12 +709,20 @@ impl Run<'_> {
         if given.iter().all(|one| one.trip == 0) {
             return Ok(None);
         }
+        // A run at a row of the table answers by its numbers, and none is held past an index.
+        let far = |one: &Typed| one.value.is_literal() && one.value.as_whole().is_none();
+        if self.in_row && given.iter().any(|one| one.ty.is_whole() && far(one)) {
+            return outside("a whole number past every index");
+        }
         let Some(spans) = (given.iter())
             .map(|one| self.span(one))
             .collect::<Option<Vec<Span>>>()
         else {
             return Ok(None);
         };
+        if spans.iter().any(Span::past) {
+            return outside("a whole number past every index");
+        }
         let held: Vec<DType> = (given.iter())
             .filter_map(|one| match one.ty {
                 Ty::Of(dtype) => Some(dtype),
@@ -774,7 +821,12 @@ impl Run<'_> {
                         std::mem::swap(&mut x, &mut y);
                     }
                     let test = x.0.minus(&y.0);
-                    let less = self.negative(&test, &x.1.plus(&y.1.scaled(-1)))?;
+                    let ahead = x.1.plus(&y.1.scaled(-1));
+                    // Which of the two is `x` says nothing: one no more than the other is the smaller either way.
+                    let less = match self.reach(&ahead).1 <= 0 {
+                        true => one,
+                        false => self.negative(&test, &ahead)?,
+                    };
                     let (low, high) = match op {
                         O::Minimum => (x, y),
                         _ => (y, x),
@@ -842,9 +894,6 @@ impl Run<'_> {
             };
         }
         let by = step.literal;
-        if by == 0 {
-            return Err(Error::ZeroDivision);
-        }
         if by < 0 {
             return self.quotient(
                 op,
@@ -929,6 +978,9 @@ impl Run<'_> {
             let Some(product) = by.checked_mul(inside).filter(|product| *product < FAR) else {
                 return (x, by);
             };
+            if x.scaled(inside).past() {
+                return (x, by);
+            }
             let (low, high) = x.bounds();
             x.terms.remove(at);
             x.known = None;

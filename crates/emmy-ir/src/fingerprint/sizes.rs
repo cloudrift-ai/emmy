@@ -1,17 +1,20 @@
-//! The numbers a run of a fingerprint takes for the named sizes of a kernel.
+//! The table of sizes: numbers for the named sizes of a kernel, to hold the key to.
 //!
-//! One run is one possible input, and a size is part of the input. A size takes the column of its place among the
-//! sizes of the kernel, and the row of the run. The table is fixed, the same for every kernel, so no number of it is
-//! read off a kernel's text. It is the table the proofs state and check, `proofs/sizes.json`, which says what each
-//! run is for: small sizes, where a structure can be wrong at a small size alone; multiples of 430,080, where every
-//! block of a common size is whole; sizes two more than a multiple of four; primes one more and one less than a
-//! multiple of 430,080, where a last block is always cut off; sizes in the middle, which a test against a literal
-//! there tells; and one run with every size equal, which tells a test that two sizes are.
+//! No key reads it. A key takes each size as a free number, and settles a test only where its bounds do at every size.
+//! A run at a row of the table ([`super::at_row`]) takes the numbers of the row, so it settles each test by numbers: two
+//! kernels with one key have to agree there, in every row. One run is one possible input, and a size is part of the
+//! input. A size takes the column of its place in the order the key gives, and the row of the run. The table is fixed,
+//! the same for every kernel, so no number of it is read off a kernel's text. It is the table the proofs state and
+//! check, `proofs/sizes.json`, which says what each row is for: small sizes, where a structure can be wrong at a small
+//! size alone; multiples of 430,080, where every block of a common size is whole; sizes two more than a multiple of
+//! four; primes one more and one less than a multiple of 430,080, where a last block is always cut off; sizes in the
+//! middle, which a test against a literal there tells; and one row with every size equal, which tells a test that two
+//! sizes are.
 
-/// How many named sizes a kernel may have: the columns of the table.
+/// The columns of the table: how many named sizes a kernel may have in a run at a row.
 pub(super) const PLACES: usize = 6;
 
-/// The runs: the number each takes for each place.
+/// The rows: the number each has for each place.
 #[rustfmt::skip]
 pub(super) const RUNS: [[i64; PLACES]; 16] = [
     [1, 2, 3, 1, 2, 3],
