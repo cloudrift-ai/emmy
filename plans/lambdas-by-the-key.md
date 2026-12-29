@@ -41,6 +41,28 @@ group `one_key` is simply what the key must find; and the crate's own pairs for 
    lookup's and not this plan's; my reading is that the numbering of the buffers under which the key is least
    gives it.
 
+**The two placements are confirmed by the Lean, on `main`** (relayed by the proofs session; not read here).
+
+*A weight found by its key* (`find_key`, #1873). The factor and the filled weight have one key, so one value at
+every trip; so the summand is the weight times the rest by the laws; so the matcher finds the rest as the value,
+and the statements for the softmax and for attention apply as they stand. What it asks of the reader:
+
+- take out one copy of the weight and not every copy: in `W * W` the value is `W`, which reads the pivot, so it
+  is refused;
+- check both later results: the value may read neither the pivot nor, for attention, the sum of the weights,
+  and the check looks inside the value's own loops and choices, which a key hides in one leaf;
+- keep the pivot and the sum of the weights as loads of their cells in both keys;
+- flatten the product first, with signs and constants in front, or `(W * v) * u` and `(-W) * v` are missed;
+- run the check for the pivot on the normal form, or `v + m - m` is refused.
+
+Still missed, as today: `W * v / d` until `1 / d` is moved out of the sum, `W * v + W * u`, and a score whose
+own loop is cut or turned another way. The variance has no hole, so its whole summand is compared by one key.
+
+*The matching of buffers for the lookup* (`free_match`, #1872). The same label is the same buffer, and any
+numbering that gives the least key will do: the stored kernel with each buffer replaced by the live buffer of its
+label stores what the live one stores, in every cell. One fault of the built key was found on the way, two live
+buffers taken for dead after a squared difference, and sent to the building session with its mend.
+
 **The steps.**
 
 | # | Step | Held by | Needs |

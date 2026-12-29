@@ -94,6 +94,12 @@ kernel in place of another. Three things hold it:
   kernel" on generated kernels. With the walk gone this is the only independent check there is, and I would move
   it ahead of the cuts.
 
+**How far that judge reaches today** (the proofs session, its note `test-sets/after-the-walk.md`, part 3). The
+Lean program that prints a kernel's table reads the core: folds by a sum and by a maximum, choices on loops,
+ranges. It reads no choice on a loaded value, no call, no recurrence and no type. So it can judge a random
+search of that core, and beyond the core the judges are the files of pairs and a run of both kernels on real
+numbers.
+
 ## Reconciled with the proofs (2026-12-28, `main` at `d71228487`)
 
 The owner asked the proofs session: "Once proven, reconcile with Lean to Rust". Its message lists what the proofs
