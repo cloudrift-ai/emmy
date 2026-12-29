@@ -1603,6 +1603,18 @@ runs finished, 60 newly green and 39 newly red.
 - For a kernel in another order the stored kernel's fastest whole time is read beside a priced cut, as the price
   of keeping the kernel whole and never as a schedule. It changes no pick of the golden.
 
+**A correction to every total of the suite above: some tests never finished and were not counted.** The runs were
+stopped with a few tests still going. Of 17,930 collected tests, neither finished nor red: 87 in s68, 81 in s69, 46
+in s71; 25 in none of the three. Of the 25, 15 are the final-form gate on the largest programs of the RTX 5090
+golden, and 8 are the gated delta rule's chunk or row loop. So s71 stands at 826 red and 46 not finished. From here
+on both numbers are given. The time limit of 240 s does not stop a test that is inside the crate.
+
+**Loop fusion does not finish on the largest programs.** Programs 196, 197, 430 and 431, each alone on an idle
+machine: not done in 15 minutes, 14 to 16 GB each; 85% of the first minute of 196 is in `splice_loops`. It is not
+new: they finished in no run of this branch. The groups that never finish in the counts are of the same family.
+With the cut's worker: the cause on the smallest program that shows it, and a faster way to write the same region.
+**No gate:** the fused kernels have to stay the same.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
