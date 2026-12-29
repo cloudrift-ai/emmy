@@ -84,24 +84,25 @@ def apply_output_specs(stmts, specs, *, observed: frozenset = frozenset(), outsi
     each such value to the buffers it loads. A TERM places its stores itself (:meth:`Fold.lower`), in that order too."""
     out = list(stmts)
     stores = list(specs)
-    # Where the first store or loop stands that rides a loop a group left open for a later one with the same prefix.
+    # Where the first store or loop stands of the groups that left the loop of a path open for a later group.
     opened: dict[tuple, int] = {}
 
-    def riding(path: tuple, built: int) -> tuple[int, range]:
-        """Where the run of the loop ``path`` ends in starts at the latest, and the stores and loops of ``out`` up to
-        ``built`` that ride it: an earlier group left them for this loop whether or not they spell its axis (a
-        cache slot computed from the row). Every group between rides it too: the stores of one loop are consecutive."""
-        first = opened.pop(path, built)
-        return first, range(first, built + 1)
-
-    def leave_open(path: tuple, depth: int, at: int) -> None:
-        for length in range(1, depth + 1):
+    def leave_open(path: tuple, at: int) -> None:
+        for length in range(1, len(path) + 1):
             opened.setdefault(path[:length], at)
 
-    def moved(start: int) -> None:
-        """A loop now stands at ``start`` around the run that followed it, a later position's statement among them."""
-        for path, at in opened.items():
-            opened[path] = min(at, start)
+    def open_loop(path: tuple, built: int, writes: tuple = ()) -> int:
+        """Wrap the loop of ``path`` around its run, the stores and loops up to ``built`` that earlier groups left for
+        it among them, whether or not they spell its axis (a cache slot computed from the row), and return where the
+        loop stands. The groups between ride it too: the stores of one loop are consecutive."""
+        nonlocal out
+        first = opened.pop(path, built)
+        start = min(_sweep_start(out, path[-1].name), first)
+        held = [at for at in range(first, built + 1) if at < len(out) and not out[at].pure]
+        out, built = _swept(out, start, path[-1], writes, holding=held)
+        for each, at in opened.items():
+            opened[each] = min(at, start)  # what stood after the loop's start now stands in it or after it
+        return built
 
     index = 0
     while index < len(stores):
@@ -119,25 +120,17 @@ def apply_output_specs(stmts, specs, *, observed: frozenset = frozenset(), outsi
         later = stores[end:]
         writes = tuple(store.stmt() for store in stores[index:end])
         if _shares_prefix(later, st.sweep, len(st.sweep)):
-            leave_open(st.sweep, len(st.sweep), len(out))
+            leave_open(st.sweep, len(out))
             out.extend(writes)  # the last group with this path opens the loop and collects these
         else:
-            first, held = riding(st.sweep, len(out))
-            start = min(_sweep_start(out, st.sweep[-1].name), first)
-            out, built = _swept(out, start, st.sweep[-1], writes, holding=[at for at in held if at < len(out) and not out[at].pure])
-            moved(start)
+            built = open_loop(st.sweep, len(out), writes)
             for depth in range(len(st.sweep) - 1, 0, -1):
                 if _shares_prefix(later, st.sweep, depth):
-                    leave_open(st.sweep, depth, built)
+                    leave_open(st.sweep[:depth], built)
                     break  # a shared prefix stays open for its last carrier (sharing is monotone)
-                axis = st.sweep[depth - 1]
                 # The loop just built rides this path too, whether or not its stores spell the axis (a scatter's
-                # row is a value computed over it), so the run reaches at least to it, and to what an earlier group
-                # left open for it.
-                first, held = riding(st.sweep[:depth], built)
-                start = min(_sweep_start(out, axis.name), first)
-                out, built = _swept(out, start, axis, holding=[at for at in held if not out[at].pure])
-                moved(start)
+                # row is a value computed over it), so the run reaches at least to it.
+                built = open_loop(st.sweep[:depth], built)
         index = end
     return in_store_order(out, [spec.write for spec in specs], outside)
 
