@@ -1171,6 +1171,8 @@ confirmed by the walk before a stored kernel is taken; refusals are logged").
   golden that is kernels 1615 and 1614 against 24 and 748.
 - *Not built:* compiling the stored body, renamed, in place of the live one, which is what the owner's design
   says and what would use a stored kernel with its buffers in other roles or its stores in another order.
+- *Checked:* the whole suite on the lookup against the run before it: of 17,672 tests both finished, 1,228 red
+  before and 1,227 now, none newly red, and the new test of two spellings green.
 - *What it cost, and the mend.* The shape of a stored kernel is a column of its row, written with the row under
   the store's version (61), so a lookup lifts only the kernels of its own shape. Getting there cost two tries:
   reading every stored kernel's shape once a process, and then lifting each imported kernel a second time to
