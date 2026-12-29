@@ -699,6 +699,25 @@ cut's reading only: `normalize_body`, `written_out` and `steps_written_out` are 
 - Seen by reading and left: after `call ... recur Y[...]` the identity does not treat the buffers in the brackets
   as buffers.
 
+**The table of sizes is out of the key** (`568d6f740`, a sub-agent on a brief, checked here; pushed).
+
+- The key of a kernel with named sizes is the run with each size a free number, alone. A size's number comes from
+  its label, as a load's from its buffer's; one label search tells buffers and sizes apart. The sixteen runs, the
+  numbering of sizes of its own and the limit of six named sizes are gone. Store version 63.
+- The table is a test: two kernels with one key must agree in all sixteen runs, over the proofs' pairs with named
+  sizes (21 with a key on both sides, 5 with one key) and 2,000 random kernels (1,460 with a key, 509 sharing a
+  key with a kernel of another text, 9,766 runs compared), every cell run at the three small rows. It goes red
+  when a size is wrongly taken as 2 or more, and when sizes are ordered by name.
+- A quotient or a remainder by a whole number of sizes and trips that the bounds do not show to be other than
+  nought is refused by name; a symbol could fall out of a product with nought.
+- Found by the search and mended: a clamp settled or not by which operand's hash came first, which matched sizes
+  wrongly; a 64-bit overflow in the bounds at the large rows; a common factor in a test is taken out.
+- Every line of the proofs' replays is as before. Stored kernels: 1,632 with a key, the same 1,629 groups; 62 s
+  in all, median 1.4 ms, 95th percentile 48 ms, worst 9.2 s.
+- Open: in a search of 6 seeds of 150,000 kernels, 5 pairs still disagree with a row of the table; each read is
+  one kernel with two buffers changed over, where the row leaves a constant test open in one spelling. No
+  disagreement in 330,000 pairs run over every cell at sizes up to 13.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
