@@ -1228,6 +1228,22 @@ it (`join-on-key/` in the proofs' notes). Both workers here stay as they are: th
 what the other is measured against. The count for the lookup also says, for each pair of one key, whether the two
 bodies differ only in the order of statements or in which sums share a loop.
 
+**From the symbolic key's author, passed to the port's worker** (`symbolic-key/handoff.md` and 45 pairs in
+`handoff-pairs.json` in the proofs' notes, each to be a crate test held to the right answer):
+
+- Port its values, folds and labels, not its reader: three things this branch's reader gained are wrong joins on
+  the prototype (a call remembered under the wrong recurrence; a loop in a subroutine a short recurrence calls;
+  `i / 3` and `i // 3` in a value).
+- Each loop gets a symbol of its own while reading and is numbered when its fold is built.
+- Three rules on a sum's loop, not four: shifted, turned, cut. "Two loops changed over" is left out (stored
+  kernel 676 takes over a minute with it, under half a second without; it adds no form case); the refusal where
+  two loops changed over would take one number stays.
+- Short loops: written out only while the product of the trip counts down to a statement stays within 128. The
+  number is its measured pick (form cases with one key 399 to 390 of 445; the stored kernels group as before;
+  kernel 61 from 12 s to instant). **A limit that is a number is the owner's to confirm:** the worker reports the
+  count with it and with today's rule.
+- A limit that refuses where many buffers are all alike (a sum of 32 equal buffers takes about 10 s to label).
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
