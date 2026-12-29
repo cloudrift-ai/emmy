@@ -1,4 +1,5 @@
 import NormalForm.Core.HashLoads
+import NormalForm.Core.HashNests
 import NormalForm.Core.Repeats
 
 /-!
@@ -23,13 +24,13 @@ private theorem eval_congr {α : Type} {f g : α → V} {t : Expr α} (h : ∀ a
 
 /-! ### Copies -/
 
-/-- The cell of a walk at trip `t`: it starts at `c`, and moves by one stride from trip to trip. What does not move has the stride 0. -/
-def walked (c : Cell) (stride : List ℤ) (t : ℤ) : Cell := ⟨c.buffer, List.zipWith (fun p d => p + t * d) c.place stride⟩
+/-- A cell that moves by one stride from trip to trip, at trip `t`. It starts at `c`. What does not move has the stride 0. -/
+def strided (c : Cell) (stride : List ℤ) (t : ℤ) : Cell := ⟨c.buffer, List.zipWith (fun p d => p + t * d) c.place stride⟩
 
 /-- **Copies are the trips of one loop body.** `a t` is what the body of the loop stores with `t` put in, and `b t` is copy `t` as written.
 Each load is one of an argument. `put t` says which cell the copy has for it, and with these the two have to be one value (`one`). One key
 says so. `view t` is that cell as the table has it. The arguments are asked one thing (`moves`): each is at the cell that the loop has for
-it at trip `t`. For an argument that moves, `at_ t` is `walked · · t`. Where `t` stands in the arguments alone, every `a t` is the first
+it at trip `t`. For an argument that moves, `at_ t` is `strided · · t`. Where `t` stands in the arguments alone, every `a t` is the first
 copy. -/
 theorem copies {n : ℕ} {a b : ℕ → Term} {put view : ℕ → Cell → Cell} {at_ : ℕ → α → Cell} (arg : Cell → α)
     (one : ∀ t < n, Equal (map (put t) (a t)) (b t)) (moves : ∀ t < n, ∀ c ∈ leaves (a t), view t (put t c) = at_ t (arg c)) :
@@ -95,14 +96,14 @@ theorem operands {h : Head} (c : Collects h) {l rest : List V} {n : ℕ} (some_ 
 
 /-! ### Copies in a chain -/
 
-/-- What a step loads: the state at `x`, as the step before left it, or a cell that walks. -/
+/-- What a step loads: the state at `x`, as the step before left it, or a cell that moves by a stride. -/
 inductive Arg (ι : Type)
   | state (x : ι)
-  | walk (first : Cell) (stride : List ℤ)
+  | along (first : Cell) (stride : List ℤ)
 /-- What step `t` loads, where the state after `t` steps is in the cells `S t`. -/
 def Arg.at (S : ℕ → ι → Cell) (t : ℕ) : Arg ι → Cell
   | .state x => back (S t x)
-  | .walk c d => walked c d t
+  | .along c d => strided c d t
 
 /-- **The rolled chain:** `S[0, x] = seed x`, and `for t in ts: S[t + 1, x] = step t x`, which loads `S[t, ·]`. It is a loop as in `stores`.
 Cell 0 is the seed, and there is a cell for every step. The state after `t` steps has the cells of `cells t`. -/
@@ -147,8 +148,8 @@ def text : Head → Expr (Arg ι) → Expr (Arg ι) → Expr (Arg ι) | .product
 /-- **Prefix sums:** `c[0] = seed`, and `c[t + 1] = c[t] + x[t]`. At every size cell `t` is the whole collection: the seed with the first
 `t` operands. The same for a product and a maximum. -/
 theorem running {h : Head} (c : Collects h) {S : ℕ → Unit → Cell} {seed : Term} {x : Cell} {stride : List ℤ} {n : ℕ} {τ : Cell → V}
-    (hτ : A.Solves (rows S (fun _ => [()]) (fun _ => seed) (fun _ _ => text h (.leaf (.state ())) (.leaf (.walk x stride))) (List.range n)) τ) :
-    ∀ t ≤ n, τ (S t ()) = fold A h ((A.linked τ).hash seed :: (List.range t).map fun i : ℕ => (A.linked τ).load (walked x stride i)) := by
+    (hτ : A.Solves (rows S (fun _ => [()]) (fun _ => seed) (fun _ _ => text h (.leaf (.state ())) (.leaf (.along x stride))) (List.range n)) τ) :
+    ∀ t ≤ n, τ (S t ()) = fold A h ((A.linked τ).hash seed :: (List.range t).map fun i : ℕ => (A.linked τ).load (strided x stride i)) := by
   intro t
   induction t with
   | zero => exact fun _ => (hτ (S 0 (), seed) (by simp [rows])).trans (by rw [fold_cons A c]; rfl)
@@ -158,8 +159,8 @@ theorem running {h : Head} (c : Collects h) {S : ℕ → Unit → Cell} {seed : 
       have (b : ℕ) : (2 * b + 1) / 2 = b := by omega
       simp [Model.linked, back, this]
     refine (hτ (S (t + 1) (), _) (List.mem_append_right _ (List.mem_flatMap.2 ⟨t, List.mem_range.2 ht, List.mem_map_of_mem (by simp)⟩))).trans ?_
-    rw [collected A c (φ := id) (C := (A.linked τ).hash seed :: (List.range t).map fun i : ℕ => (A.linked τ).load (walked x stride i))
-      (D := [(A.linked τ).load (walked x stride t)]) (fun _ _ => rfl) (by simp) (by simp [List.range_succ]), id,
+    rw [collected A c (φ := id) (C := (A.linked τ).hash seed :: (List.range t).map fun i : ℕ => (A.linked τ).load (strided x stride i))
+      (D := [(A.linked τ).load (strided x stride t)]) (fun _ _ => rfl) (by simp) (by simp [List.range_succ]), id,
       ← ih (Nat.le_of_succ_le ht), fold_cons A c, ← held]
     cases h <;> rfl
 
@@ -168,7 +169,7 @@ theorem running {h : Head} (c : Collects h) {S : ℕ → Unit → Cell} {seed : 
 /-- What an argument holds at step `t`. -/
 def hold (load : Cell → V) (s : ι → V) (t : ℕ) : Arg ι → V
   | .state x => s x
-  | .walk c d => load (walked c d t)
+  | .along c d => load (strided c d t)
 /-- **A loop that carries a value.** It is what a recurrence of the frontend says, and what the rolled body stores. -/
 def run (load : Cell → V) (step : ℕ → ι → Expr (Arg ι)) (first : ι → V) : ℕ → ι → V
   | 0 => first
@@ -177,7 +178,7 @@ def run (load : Cell → V) (step : ℕ → ι → Expr (Arg ι)) (first : ι �
 /-- `j` steps written into one another, as the text of step `t` of a loop that takes `k` at a time. -/
 def several (k : ℕ) (step : ℕ → ι → Expr (Arg ι)) (t : ℕ) : ℕ → ι → Expr (Arg ι)
   | 0, x => .leaf (.state x)
-  | j + 1, x => fill (fun | .state y => several k step t j y | .walk c d => .leaf (.walk (walked c d j) (d.map (k * ·)))) (step (k * t + j) x)
+  | j + 1, x => fill (fun | .state y => several k step t j y | .along c d => .leaf (.along (strided c d j) (d.map (k * ·)))) (step (k * t + j) x)
 
 /-- **One chain.** Whatever follows step by step is what the loop carries. And `k` steps at a time give every `k`-th value of the
 chain of single steps, with `k` times the strides. So both are written from one table. -/
@@ -204,8 +205,8 @@ theorem together (load : Cell → V) (step : ℕ → ι → Expr (Arg ι)) :
         refine eval_congr A fun a _ => ?_
         cases a with
         | state y => exact ih y
-        | walk c d =>
-          simp only [Model.eval, hold, walked]
+        | along c d =>
+          simp only [Model.eval, hold, strided]
           congr 2
           refine List.ext_getElem (by simp) fun i _ _ => ?_
           simp only [List.getElem_zipWith, List.getElem_map]

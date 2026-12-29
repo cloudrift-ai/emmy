@@ -131,13 +131,13 @@ theorem together_succ {p : ℕ → ν → ℕ} {d : ℕ} {a b : ν} :
     K.Together p (d + 1) a b ↔ K.Together p d a b ∧ K.SameLoop d a b ∧ p d a = p d b := Nat.forall_lt_succ_right
 
 /-- Follow a load inwards. Its two nests stay together, in one trip, until the load finds its cell stored. -/
-theorem Written.walk {p : ℕ → ν → ℕ} (h : K.Written p) {l : Load ν} (hl : l ∈ K.loads) : ∀ d,
+theorem Written.follow {p : ℕ → ν → ℕ} (h : K.Written p) {l : Load ν} (hl : l ∈ K.loads) : ∀ d,
     (∃ e < d, K.Together p e l.reader l.writer ∧ l.Same e ∧ (p e l.writer < p e l.reader ∨
       K.Together p (e + 1) l.reader l.writer ∧ l.trip.getD e .eq = .lt)) ∨
     K.Together p d l.reader l.writer ∧ l.Same d
   | 0 => .inr ⟨fun _ h => absurd h (Nat.not_lt_zero _), fun _ h => absurd h (Nat.not_lt_zero _)⟩
   | d + 1 => by
-    refine (h.walk hl d).elim (fun ⟨e, he, r⟩ => .inl ⟨e, by omega, r⟩) fun ⟨t, s⟩ => ?_
+    refine (h.follow hl d).elim (fun ⟨e, he, r⟩ => .inl ⟨e, by omega, r⟩) fun ⟨t, s⟩ => ?_
     rcases ((h d).1 _ _ ⟨t, l, hl, rfl, rfl, s⟩).lt_or_eq with lt | eq
     · exact .inl ⟨d, by omega, t, s, .inl lt⟩
     have no := not_or.1 fun o => ((h d).2 _ _ ⟨t, l, hl, rfl, rfl, s, o⟩).ne eq
@@ -156,7 +156,7 @@ theorem Written.respects [Finite ν] {p : ℕ → ν → ℕ} (h : K.Written p) 
       f l.writer < f l.reader := ⟨e, fun j hj => by simp [f, (t j hj).2], by simpa [f, he] using lt⟩
   have key {l} (hl : l ∈ K.loads) (s : l.Same d) :
       f l.writer < f l.reader ∨ K.Together p d l.reader l.writer ∧ p d l.writer = p d l.reader := by
-    rcases h.walk hl d with ⟨e, he, t, _, r⟩ | ⟨t, _⟩
+    rcases h.follow hl d with ⟨e, he, t, _, r⟩ | ⟨t, _⟩
     · exact .inl (less he.le t (r.resolve_right fun r => nomatch (s e he).symm.trans r.2))
     · exact ((h d).1 _ _ ⟨t, l, hl, rfl, rfl, s⟩).lt_or_eq.imp (less le_rfl t) (⟨t, ·⟩)
   have down (y x) : K.LoadsAt level d y x → f x ≤ f y := by
@@ -186,7 +186,7 @@ theorem levels_by_depth : Statement.levels_by_depth := fun κ ν _ K => by
   exact Classical.epsilon_spec (exists_least (h.respects _ d))
 
 theorem levels_legal : Statement.levels_legal := fun _ _ K _ h l hl =>
-  (h.walk hl ((K.loops l.reader).length + 1)).elim (fun ⟨e, _, r⟩ => ⟨e, r⟩)
+  (h.follow hl ((K.loops l.reader).length + 1)).elim (fun ⟨e, _, r⟩ => ⟨e, r⟩)
     fun ⟨t, _⟩ => absurd (t _ (Nat.lt_succ_self _)).1.1 (lt_irrefl _)
 
 theorem legal_exactly : Statement.legal_exactly := fun κ ν K p => by

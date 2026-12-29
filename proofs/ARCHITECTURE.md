@@ -1388,11 +1388,6 @@ than its twin, the two can have two keys, and the match is lost. Such pairs, eac
 **A repeat that not every run has** is refused. `exp(t ? a + 1 : b)` and `exp(a + 1)` repeat where `t` holds, and only
 there. The same for the number that a run picks for a named size.
 
-**The trips that are kept.** Where each index is a whole-number sum, the first two trips of each loop decide for all
-trips whether two loads read one cell, and so whether a loop moves a value (`ends_stand`). With a clamp they do not.
-`A[min(i, 5)] * B[max(i, 7)]` over 12 trips is one value at the trips 5 to 7, and no trip at an end shows it. A value
-can also stand still at both ends and move between. So these trips do not decide for such an index.
-
 ### Ties under the labels
 
 The statements of a level, sibling loops, and the operands of a sum, a product or a maximum are sets. A text needs an
@@ -1893,7 +1888,7 @@ hold. Two expressions are equal so exactly where their expansions are equal in t
 where those are spelled as one tree (`same_iff`). For the core's own terms nothing changes (`same_core`). So a program
 decides it: expand, spell, compare.
 
-**The pass** (`Core/OpsPass`) has two walks. The first expands every operation and spells the result, which forgets
+**The pass** (`Core/OpsPass`) has two steps. The first expands every operation and spells the result, which forgets
 how the expression was written. The second writes the spelling back, with the operations that rules prefer:
 `-maximum(-a, -b)` is written `minimum(a, b)`, and `a - b * (a // b)` is `a % b`.
 
