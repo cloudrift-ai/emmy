@@ -645,3 +645,35 @@ for a1 in 0..12:
     v2 <- add(v2, v4) over a3
   v0 <- add(v0, v2) over a1
 O[0] = v0
+
+# Two buffers that do not move the key while two others have one label. Computed in Lean.
+# kernel
+f32 v0 = load P[0]
+f32 v1 = load Q[0]
+f32 v2 = load B[0]
+f32 v3 = load C[1]
+f32 w = (v0 - v1) * (v0 - v1) * (v2 * v3)
+O[0] = w
+# apart
+f32 v0 = load P[0]
+f32 v1 = load Q[0]
+f32 v2 = load B[0]
+f32 v3 = load B[1]
+f32 w = (v0 - v1) * (v0 - v1) * (v2 * v3)
+O[0] = w
+
+# Two buffers that change places in both kernels. Computed in Lean.
+# kernel
+f32 v0 = load P[0]
+f32 v1 = load Q[0]
+f32 v2 = load P[1]
+f32 v3 = load Q[1]
+f32 w = v0 * v2 + v1 * v3
+O[0] = w
+# apart
+f32 v0 = load P[0]
+f32 v1 = load Q[0]
+f32 v2 = load Q[1]
+f32 v3 = load P[1]
+f32 w = v0 * v2 + v1 * v3
+O[0] = w

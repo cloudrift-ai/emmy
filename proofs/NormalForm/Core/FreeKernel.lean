@@ -9,6 +9,7 @@ the cells of the other with the buffers renamed. `Core/FreeTripsExamples` has a 
 -/
 namespace NormalForm.Core.FreeTrips
 open Hash
+open _root_.Function (update comp_apply update_of_ne)
 open NormalForm.Terms (Meaning)
 open SampledLoops (total)
 
@@ -105,6 +106,61 @@ theorem free_labelled {g h : ℕ → ℕ} (hK : Ruled F ν K) (hL : Ruled F μ L
       (fun a ha => by rw [(hK s hs).2 a (named_reads F g _ ▸ ha)]) fun a ha => by rw [(hL t ht).2 a (named_reads F h _ ▸ ha)]).symm
   exact (part hK hL one.subset).antisymm (part hL hK one.superset)
 
+private theorem onto_onto (g h : ℕ → ℕ) (C : Set (Cell × Meaning)) : onto h '' (onto g '' C) = onto (h ∘ g) '' C := by
+  rw [Set.image_image]; exact Set.image_congr fun c _ => Prod.ext rfl (under_under g h c.2)
+private theorem onto_id (C : Set (Cell × Meaning)) : onto id '' C = C := by
+  rw [show onto id = id from funext fun c => Prod.ext rfl (under_id c.2), Set.image_id]
+
+/-- **A dead buffer:** any other may stand in its place, and the kernel computes what it did. `X` in `X[i] - X[i]` is one. -/
+def Dead (K : List (Stored I)) (b : ℕ) : Prop := ∀ c, onto (update id b c) '' cells F K = cells F K
+/-- **How to find one.** Give the buffer another label. If the key stays the same it is dead, *as long as the labels of all buffers differ,* both
+before and after. With one label for two buffers a live one can look dead. -/
+theorem dead_told {g : ℕ → ℕ} {b n : ℕ} (hK : Ruled F ν K) (one : g.Injective) (two : (update g b n).Injective) (new : g b ≠ n)
+    (same : kernelKey F g ν K = kernelKey F (update g b n) ν K) : Dead F K b := fun c => by
+  have old : ∀ a, update g b n a ≠ g b := fun a h => by
+    rcases eq_or_ne a b with rfl | ne
+    · exact new (by simpa using h.symm)
+    · exact ne (one (by simpa [ne] using h))
+  -- takes each new label back to its buffer, and the label that `b` had to `c`
+  let r := update (Function.invFun (update g b n)) (g b) c
+  have back : r ∘ update g b n = id := funext fun a => by simp only [r, comp_apply, update_of_ne (old a)]; exact Function.leftInverse_invFun two a
+  have there : r ∘ g = update id b c := funext fun a => by
+    rcases eq_or_ne a b with rfl | ne
+    · simp [r]
+    · simpa [r, one.ne ne, ne] using congrFun back a
+  have := congrArg (onto r '' ·) (free_labelled F hK hK same)
+  simpa only [onto_onto, back, there, onto_id] using this
+omit [Countable I] in
+private theorem dead_all (X : Finset ℕ) : (∀ b ∈ X, Dead F K b) → ∀ f : ℕ → ℕ, (∀ b ∉ X, f b = b) → onto f '' cells F K = cells F K := by
+  induction X using Finset.induction_on with
+  | empty => intro _ f h; rw [show f = id from funext fun b => h b (by simp)]; exact onto_id _
+  | insert b X hb ih =>
+    intro dead f h
+    -- `f` and the same with `b` left alone differ at `b`, and that is told by a buffer `c` that both leave alone
+    obtain ⟨c, hc⟩ := Infinite.exists_notMem_finset (insert b X)
+    have ne : c ≠ b := fun e => hc (by simp [e])
+    have less := ih (fun a ha => dead a (by simp [ha])) (update f b b) fun a ha => by
+      rcases eq_or_ne a b with rfl | e
+      · simp
+      · simpa [e] using h a (by simp [e, ha])
+    have at_ := dead b (by simp) c
+    rw [← at_, onto_onto] at less ⊢
+    rw [← less]
+    congr 2; funext a
+    rcases eq_or_ne a b with rfl | e <;> simp [*]
+
+/-- **One key, one kernel, if the labels of all live buffers differ,** and which buffer is which. `X` are buffers of the second kernel that are dead,
+and they may have any labels. `r` takes the label of each other buffer back to it. So the second kernel is the first with each buffer replaced by the
+one that has its label. A stored kernel that has the key is compiled so. With the kernels changed over it is the way back, for the live buffers of
+the first.
+
+It asks nothing of how the labels were found. Where a search over the orders of tied buffers has several that give one key, each of them will do. -/
+theorem free_match {g h r : ℕ → ℕ} {X : Finset ℕ} (hK : Ruled F ν K) (hL : Ruled F μ L) (one : kernelKey F g ν K = kernelKey F h μ L)
+    (dead : ∀ b ∈ X, Dead F L b) (back : ∀ b ∉ X, r (h b) = b) : onto (r ∘ g) '' cells F K = cells F L := by
+  have := congrArg (onto r '' ·) (free_labelled F hK hL one)
+  simp only [onto_onto] at this
+  exact this.trans (dead_all F X dead _ back)
+
 /-- **One key, one kernel, if all labels differ.** `g` and `h` are the labels of the two kernels, and each is one to one: no two buffers of a kernel
 have one label, be they loaded or stored. Then the second kernel is the first with each buffer renamed to the one that has its label. There is no
 condition on where the labels come from. Where two buffers tie, a search over their orders gives each a number of its own, and those are such
@@ -112,12 +168,7 @@ labels again. Stopped ahead of that, with one label for two buffers, a key only 
 
 A key here is exact, where a program has a hash of it. The sizes are numbers. -/
 theorem free_kernel {g h : Equiv.Perm ℕ} (hK : Ruled F ν K) (hL : Ruled F μ L) (one : kernelKey F g ν K = kernelKey F h μ L) :
-    onto (g.trans h.symm) '' cells F K = cells F L := by
-  have again (g h : ℕ → ℕ) (c) : onto h (onto g c) = onto (h ∘ g) c := Prod.ext rfl (under_under g h c.2)
-  have back (c) : onto h.symm (onto h c) = c := by
-    rw [again, show ⇑h.symm ∘ ⇑h = id from funext h.symm_apply_apply]; exact Prod.ext rfl (under_id c.2)
-  have := congrArg (onto h.symm '' ·) (free_labelled F hK hL one)
-  simp only [Set.image_image, back, Set.image_id'] at this
-  simp only [again] at this; exact this
+    onto (g.trans h.symm) '' cells F K = cells F L :=
+  free_match F (X := ∅) (g := g) (h := h) (r := h.symm) hK hL one (by simp) fun b _ => h.symm_apply_apply b
 
 end NormalForm.Core.FreeTrips
