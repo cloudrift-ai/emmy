@@ -96,6 +96,8 @@ pub(super) struct Known {
     pub hash: [u64; 2],
     /// The loops whose trip or state it reads, and the coordinates: a bit for each ([`bit`]).
     pub reads: u128,
+    /// Of those, the ones that a test in it reads, however deep it stands.
+    pub asked: u128,
     /// Whether its sign was chosen between two that no hash tells apart: buffers of one colour stand in it.
     unsure: bool,
     /// Whether it reads nothing: a number, or an infinity.
@@ -113,6 +115,8 @@ pub(super) struct Table {
     sums: Vec<(Sum, Known)>,
     of_sum: WordMap<Sum, u32>,
     colours: Colours,
+    /// The most trips a loop has that is written out, trip by trip.
+    pub whole: i64,
     /// What [`super::fold`] worked out already.
     pub done: WordMap<[u64; 5], Value>,
     pub put: WordMap<(u64, u32, u64), super::fold::Done>,
@@ -258,6 +262,7 @@ impl Table {
         let known = Known {
             hash: self.sum_hash(&made, &Q::ONE),
             reads: parts.clone().fold(0, |reads, part| reads | part.reads),
+            asked: parts.clone().fold(0, |asked, part| asked | part.asked),
             unsure: false,
             fixed: parts.clone().all(|part| part.fixed),
             flag: parts.clone().any(|part| part.flag),
@@ -280,10 +285,11 @@ impl Table {
             return *at;
         }
         let mut held = Vec::with_capacity(factors.len());
-        let (mut reads, mut unsure, mut fixed, mut flag) = (0, false, true, false);
+        let (mut reads, mut asked, mut unsure, mut fixed, mut flag) = (0, 0, false, true, false);
         for (node, times) in &factors {
             let known = self.node_of(*node).1;
             reads |= known.reads;
+            asked |= known.asked;
             unsure ^= known.unsure && times % 2 == 1;
             fixed &= known.fixed;
             flag |= known.flag;
@@ -293,6 +299,7 @@ impl Table {
         let known = Known {
             hash: hashed(2, &held.concat()),
             reads,
+            asked,
             unsure,
             fixed,
             flag,
@@ -307,11 +314,12 @@ impl Table {
         if let Some(at) = self.of_node.get(&node) {
             return *at;
         }
-        let (mut words, mut reads) = (Vec::new(), 0);
+        let (mut words, mut reads, mut asked) = (Vec::new(), 0, 0);
         let mut of = |table: &Table, sums: &[u32]| {
             for sum in sums {
                 let known = table.sum_of(*sum).1;
                 reads |= known.reads;
+                asked |= known.asked;
                 words.extend(known.hash);
             }
         };
@@ -358,6 +366,7 @@ impl Table {
                 for (term, times) in factors {
                     let known = self.term_of(*term).1;
                     reads |= known.reads;
+                    asked |= known.asked;
                     unsure ^= known.unsure && times % 2 == 1;
                     held.push([known.hash[0], known.hash[1], *times]);
                 }
@@ -371,15 +380,18 @@ impl Table {
                 words.extend(fold.words());
                 words.push(*level);
                 reads &= !bit(*level);
+                asked &= !bit(*level);
                 9
             }
         };
+        let flag = matches!(&node, Node::Op(name, _) if is_test(*name));
         let known = Known {
             hash: hashed(tag, &words),
             reads,
+            asked: if flag { reads } else { asked },
             unsure,
             fixed: node == Node::Free(Free::Endless),
-            flag: matches!(&node, Node::Op(name, _) if is_test(*name)),
+            flag,
         };
         let at = self.nodes.len() as u32;
         self.nodes.push((node.clone(), known));

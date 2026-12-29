@@ -589,9 +589,8 @@ mod tests {
         assert_ne!(told(&still), told(&still.replace("0..16", "0..100")));
     }
 
-    /// A test of the trip, a clamp, a quotient and a remainder are each a value of what they read. The loop written as two is
-    /// the same kernel, and a match the key does not find. So is the loop turned where a term asks a test of the trip: the
-    /// key may find that match or not, and is held to neither.
+    /// A test of the trip, a clamp, a quotient and a remainder are each a value of what they read. The loop written as two,
+    /// one for each answer, is the same kernel.
     #[test]
     fn a_range_is_told_with_the_tests_of_its_trip() {
         let folded = "for i in 0..4:\n  for k in 0..80:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n";
@@ -619,7 +618,8 @@ mod tests {
         let either = "for i in 0..4:\n  for k in 0..80:\n    y = load Y[i, 0]\n    z = load Z[i, 0]\n    v = k < 18 ? y : z\n    s <- add(s, v) over k\n  O[i] = s\n";
         assert_ne!(told(either), told(&either.replace("k < 18", "k < 19")));
         let two = "for i in 0..4:\n  for k in 0..18:\n    y = load Y[i, 0]\n    s <- add(s, y) over k\n  for k in 18..80 seed=false:\n    z = load Z[i, 0]\n    s <- add(s, z) over k\n  O[i] = s\n";
-        assert_ne!(told(either), told(two));
+        assert_eq!(told(either), told(two));
+        assert_ne!(told(either), told(&two.replace("18", "19")));
         // A test of two loops, each longer than what runs whole.
         let against = "for i in 0..80:\n  for k in 0..80:\n    x = load X[i, k]\n    y = load Y[i, k]\n    v = k < i ? x : y\n    s <- add(s, v) over k\n  O[i] = s\n";
         assert_ne!(told(against), told(&against.replace("k < i", "k <= i")));

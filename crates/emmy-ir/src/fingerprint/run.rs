@@ -523,6 +523,7 @@ impl<'a> Run<'a> {
         };
         if kernel.cells == super::Cells::Free {
             run.free = Some(Box::default());
+            symbol::table(|t| t.whole = kernel.whole);
         }
         run.sizes = run.sized(kernel.row)?;
         let types = run.known.types(body);

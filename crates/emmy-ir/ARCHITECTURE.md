@@ -223,9 +223,17 @@ values that writes no body:
   are one, and a fold that its own loop reads goes on where the state before it stopped. All three need as many trips as
   the count says: where a loop may have an end ahead of its start, it is told by its first trip and its count.
 
+- *Cut at a test.* A sum over a range of numbers whose term asks a test of the trip and numbers alone is cut where the
+  test turns, so a choice by the trip is the loops of its answers. Only the products that a test changes are cut. A part
+  of up to 8 trips is written out, as a loop of that length is.
+
 The loop then takes its last number, one more than the largest of the loops in the term that read its trip. Two loops
-changed over with each other keep two keys, and so may a loop turned whose term asks a test of the trip: a match lost,
-and never two kernels joined.
+changed over with each other keep two keys: a match lost, and never two kernels joined.
+
+**A choice is told by its answers** (`fingerprint/symbol.rs`). A test is one or nought, so a product with one is what each
+answer makes of it, exact at every type, and `f * (x - y)` is `f * x - f * y`. A choice and the opposite choice are one
+then, and so is a choice in a choice whichever is asked first. Which side a test is held from follows a hash, so a test
+in a term offers a way to count the loop from both sides.
 
 **Short loops are run whole.** A loop of up to 8 trips (`WHOLE`) is run trip by trip, however many copies of a statement
 that makes. So loops of 2 and 4 trips go the way of one of 8, and a sum written out is the sum of its loop.
