@@ -1677,6 +1677,8 @@ then converted. `Core/RoundingTypes` has the rule in Lean for five operations.
 - **A quotient `/` in a value is the float quotient,** also of two whole numbers, and `//` is the whole one. They are
   two operations. In a test, an index and a range, `/` of two whole numbers is the whole quotient, and with a float
   operand the float one. *(decided for the owner, 2026-12-29)*
+  A choice between two whole numbers is a whole number, so that holds for `/` on it too. The pair in `kernels.json`: "A
+  choice between two whole numbers in an index, rounded down to even or not".
 - **An operation of whole numbers alone** is computed at their widest type: `i32` and `u16` give `i32`. Where the
   widest type without a sign is as wide as the widest with one, it has no sign: `i32` and `u32` give `u32`. Where the
   line has a whole type that is wider, it is computed at that type, so `i32 s = i + j` of two bytes does not wrap.
@@ -2300,7 +2302,7 @@ the grammar of the compiler.
 | [`sizes.json`](sizes.json) | The 16 runs, with numbers for six sizes each | A test, and no part of a key: two kernels with one key have to agree in all 16 runs |
 | [`one_or_two.loop`](one_or_two.loop) | 60 pairs: those of "The method, for a program", "With types" and "Ruled out", and four for "Every trip is free", the last two of them for the labels of buffers | `# same`: one key. `# apart`: two keys or a refusal, also where no run of the list of sizes tells the two apart. `# same or two keys` (8): one kernel, and a key may give two or refuse it. Three spell a quotient or a clamp of sizes in two ways, one a quotient of a loaded number, three have a conversion that is exact, and one loads a cell ahead of its store |
 | [`rewritings.json`](rewritings.json) | What each rewriting costs as floats | See "The columns of the table of rewritings" |
-| [`kernels.json`](kernels.json) | 75 pairs of kernels, and for one kernel all right matchings of the buffers | Take the key of each kernel, with no name of a buffer in it, and with every trip free too. `two_keys` (52): one key is a fault, and a refusal is none. `one_key` (17): one key is asked. `one_kernel_two_keys` (6): one kernel, and a key may give two or refuse it, which is a lost match. One key has to give one of the matchings in the file |
+| [`kernels.json`](kernels.json) | 76 pairs of kernels, and for one kernel all right matchings of the buffers | Take the key of each kernel, with no name of a buffer in it, and with every trip free too. `two_keys` (53): one key is a fault, and a refusal is none. `one_key` (17): one key is asked. `one_kernel_two_keys` (6): one kernel, and a key may give two or refuse it, which is a lost match. One key has to give one of the matchings in the file |
 | [`values.json`](values.json) | 42 pairs of functions with their operands, some under a sum or a maximum over a loop | Take the key of each value, with every buffer and the free coordinates `i` and `j` under their own names. `two_keys` (22): one key is a fault. `one_key` (18): one key is asked. `one_value_two_keys` (2): either |
 
 **What the files do not say.**
@@ -2316,7 +2318,7 @@ the grammar of the compiler.
   place, or that has two stores. The four it loses, all in `one_kernel_two_keys`, have a loop turned, cut into digits or
   written out, and two tests in the other order. The other two of that group load a buffer that they store, so a reader
   may refuse them. The key here finds both. One pair of `two_keys` is one kernel by the rule that a load reads the
-  stored value. It loads a cell ahead of its store, so it is to be refused, and one key is a fault there. 19 pairs
+  stored value. It loads a cell ahead of its store, so it is to be refused, and one key is a fault there. 20 pairs
   have a text that is written by hand, beside the model that Lean answers. The model of a fold that is read while it
   runs folds again at each trip. That of a recurrence has each step and each call written out. For a store at a loaded
   place it has one list of numbers for the loaded index: kernels that differ there are two. That such a text says what

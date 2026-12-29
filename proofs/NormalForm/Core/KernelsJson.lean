@@ -369,6 +369,12 @@ def found : List Pair :=
           emit (.write O [a, b] (← if test then give (.choose · b 1 x y) else pure y)),
       ["for a in 5..14:", "  for b in a % 3..9:", "    f32 x = load A[a, b]", "    f32 y = load B[a, b]",
         s!"    f32 v = {if test then "b < 2 ? x : y" else "copy(y)"}", "    O[a, b] = v"])
+  -- a load at a choice is the choice between two loads
+  let placed (even : Bool) : Kernel × List String :=
+    (kernel [(A, [12])] [(O, [12, 12])] <| loop 12 fun i => loop 12 fun k => do
+        let x ← load A [if even then .mul 2 (.div i 2) else i]; let y ← load A [0]
+        emit (.write O [i, k] (← give (.choose · k 3 x y))),
+      ["for a0 in 0..12:", "  for a1 in 0..12:", s!"    f32 x = load A[{if even then "2 * ((a1 < 4 ? a0 : 0) / 2)" else "a1 < 4 ? a0 : 0"}]", "    O[a0, a1] = x"])
   let wide (more : ℤ) (f : Expr Name → Expr Name) : Kernel := kernel [(A, [2 ^ 61 + 12])] [(O, [12])] <|
     loop 12 fun i => do emit (.write O [i] (f (← load A [if more = 0 then i else .add i (.lit more)])))
   let sum (test : Bool) : Gated × List String :=
@@ -385,6 +391,7 @@ def found : List Pair :=
     beside "A sum that takes in itself" (itself 12 ["for i in 0..12 seed=false:", "  s <- add(s, s) over i"]) (itself 0 []),
     choice "A sum under a test of itself, or under none" [(sum true).1] [(sum false).1] ((sum true).2, (sum false).2),
     beside "A test of a trip that starts at a remainder, or none" (started true) (started false),
+    beside "A choice between two whole numbers in an index, rounded down to even or not" (placed true) (placed false),
     -- two numbers that are one modulo the prime 2^61 - 1
     pair "A cell, or the cell 2^61 - 1 behind it" (wide 0 id) (wide (2 ^ 61 - 1) id),
     pair "A factor of 2^61, or none" (wide 0 fun x => .lit (2 ^ 61) * x) (wide 0 id),
