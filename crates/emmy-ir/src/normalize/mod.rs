@@ -62,16 +62,17 @@ pub fn inner_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> SimplifyCtx {
 }
 
 /// The body `body` is written as ([`plain`]): its chains of copies rolled, every plain value computed where it is
-/// read, every expression simplified, and every load behind the store of its cell. A recurrence's call stays. No
-/// loops are joined or shared, and no repeated value is named.
+/// read, every expression simplified, and every load behind the store of its cell. A recurrence's call stays, and so
+/// does a value of its steps the kernel was given: the value a kernel may keep. No loops are joined or shared, and no
+/// repeated value is named.
 pub fn normalize_body(body: &Body) -> Result<Body> {
-    plain::written_out(body)
+    plain::plain_values_written_out(body)
 }
 
-/// `body` with the values of its steps computed where they are read and what its stores write computed where it is
-/// stored: what the cut reads. A kernel as it came has neither as a subroutine, so it is the kernel.
+/// `body` with the values of its steps computed where they are read, its other subroutines kept: what the cut reads
+/// ([`plain`]).
 pub fn steps_written_out(body: &Body) -> Result<Body> {
-    Ok(body.clone())
+    plain::steps_written_out(body)
 }
 
 /// `body` with what each store writes computed where it is stored: what fusion's join reads. A kernel as it came
@@ -124,9 +125,10 @@ pub fn expand_calls(body: &Body) -> Result<Body> {
     plain::expand_calls(body)
 }
 
-/// `body` with every plain value computed where it is read, but a recurrence's steps, which are a loop.
+/// `body` with every value computed where it is read, a value of a step among them, but a recurrence's steps, which
+/// are a loop.
 pub fn written_out(body: &Body) -> Result<Body> {
-    plain::written_out(body)
+    plain::plain_values_written_out(&plain::steps_written_out(body)?)
 }
 
 /// The value `body` stores to `output`, as a subroutine of the cell, and the cell it is stored at: what fusion joins a
