@@ -596,11 +596,12 @@ def test_a_recipe_fuses_two_passes_over_one_row_only(name: str) -> None:
     assert bool(_twisted_folds(rewritten.op)) == fuses
 
 
-def _flat_passes(first: str, second: str, *, variance: bool = False) -> str:
+def _flat_passes(first: str, second: str, *, variance: bool = False, weight: str = "") -> str:
     """:func:`_two_passes` with one operation in each statement, no copy of the first pass's result and the second
-    loop named ``l``: the spelling the lift reads whatever the normal form does to a body."""
-    tail = ["    m = m0 / 5.0", "    for l in 0..5:", second, "      u = t - m", "      v = u * u"] if variance else None
-    tail = tail or ["    for l in 0..5:", second, "      u = t - m0", "      v = exp(u)"]
+    loop named ``l``: the spelling the lift reads whatever the normal form does to a body. ``weight`` names a value of
+    the second pass that each summand is multiplied by."""
+    summand = ["      u = t - m", "      v = u * u"] if variance else ["      u = t - m0", "      v = exp(u)"]
+    summand = [*summand[:-1], summand[-1].replace("v =", "e ="), f"      v = e * {weight}"] if weight else summand
     head = [
         "for i in 0..5:",
         "  for j in 0..5:",
@@ -608,7 +609,8 @@ def _flat_passes(first: str, second: str, *, variance: bool = False) -> str:
         first,
         f"      m0 <- {'add' if variance else 'maximum'}(m0, s) over k",
     ]
-    lines = [*head, *tail, "      d <- add(d, v) over l", "    out[i, j] = d"]
+    mean = ["    m = m0 / 5.0"] if variance else []
+    lines = [*head, *mean, "    for l in 0..5:", second, *summand, "      d <- add(d, v) over l", "    out[i, j] = d"]
     return "\n".join(indent(part, " " * 6) if part in (first, second) else part for part in lines)
 
 
@@ -624,6 +626,8 @@ _FLAT_SQUARED = "f{1} = load x[{0}]\n{1} = f{1} * f{1}"
 _FLAT_ROWS = {
     "softmax-one-row": (_flat_passes("s = load x[i, k]", "t = load x[i, l]"), True),
     "softmax-two-rows": (_flat_passes("s = load x[i, k]", "t = load x[j, l]"), False),
+    # Each summand has a factor over another row: that row is no coordinate of the score.
+    "softmax-one-row-with-a-factor-of-another": (_flat_passes("s = load x[i, k]", "g = load y[j, l]\nt = load x[i, l]", weight="g"), True),
     "softmax-a-row-and-a-column": (_flat_passes("s = load x[i, k]", "t = load x[l, i]"), False),
     "softmax-computed-scores-one-row": (_flat_passes(_FLAT_SQUARED.format("i, k", "s"), _FLAT_SQUARED.format("i, l", "t")), True),
     "softmax-computed-scores-two-rows": (_flat_passes(_FLAT_SQUARED.format("i, k", "s"), _FLAT_SQUARED.format("j, l", "t")), False),

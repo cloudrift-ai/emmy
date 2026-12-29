@@ -195,19 +195,39 @@ impl Fold {
     }
 
     /// The value `name` of this fold's lift as a term of its own: the fold's axis is a free coordinate of it, read
-    /// as `axis`.
+    /// as `axis`. It holds the operands and the coordinates the value reads and no other, so its free coordinates
+    /// are the value's.
     fn value_along(&self, name: Name, axis: Name) -> Result<Fold> {
         let lift = self.lift();
         let own = lift.params()[0];
         let cone = lift.cone(name)?;
+        let reads = |param: &Name| cone.params().contains(param);
         let kept: Vec<Arc<Statement>> = (lift.body().stmts().iter())
             .filter(|stmt| cone.body().stmts().contains(stmt))
             .cloned()
             .collect();
-        // The parameters the operands bind keep their places; the axis follows the coordinates.
-        let params = [&lift.params()[1..], &[own]].concat();
+        // An operand the value reads keeps every parameter it binds, at its place; then the coordinates read, the
+        // axis last.
+        let bound = self.bindings();
+        let mut operands = Vec::new();
+        let mut params = Vec::new();
+        for (at, operand) in self.operands().iter().enumerate() {
+            let own: Vec<Name> = (bound.iter().filter(|binding| binding.operand == at))
+                .map(|binding| binding.param)
+                .collect();
+            if own.iter().any(reads) {
+                operands.push(operand.clone());
+                params.extend(own);
+            }
+        }
+        let free = lift.params()[1 + bound.len()..]
+            .iter()
+            .filter(|param| reads(param));
+        params.extend(free.copied());
+        if reads(&own) {
+            params.push(own);
+        }
         let mut value = Lambda::new(params, &Body::new(kept), vec![name])?;
-        let mut operands = self.operands().to_vec();
         if own != axis {
             if lift.params().contains(&axis) {
                 return Err(Error::NotTold(format!(
