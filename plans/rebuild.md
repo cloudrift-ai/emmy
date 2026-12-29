@@ -1195,12 +1195,19 @@ walk says the same with a stored one, and the walk's reading of this crate's ker
 no proof.
 
 **With the fix of the recipe matcher merged from `main`** (#1853), eight of its tests are red here, none of them
-a wrong value: five hold kernels whose fold sums an expression, which the lift of this branch does not read (it
-wants one operation a definition, which the old normal form gave it); three expect a recipe to fuse two passes
-over one row, and no recipe matches here, as with the two layer-norm tests that were red before. The matcher's
-comparison of two terms took the whole-kernel key, which numbers coordinates away, so two different rows could
-look alike; it takes a key that keeps every name a value reads from around it now (`canonicalize_value`). No
-kernel here showed the wrong fuse, since nothing fuses, so that mend is by reading and its own test.
+a wrong value. The session that wrote the report ran them (its note `pure/for-solver-fixes.md`): all eight are
+red by how their kernels are spelled, since a body keeps its spelling on this branch where `main`'s normal form
+removed it. Five hold a fold that sums an expression, which the lift does not read. Three do not fuse because
+the second loop is named `c`, so the coordinates come in another order of names, and for a bare copy and two
+operations in one statement. Respelled, all eight pass; they are left as `main` wrote them, since that a test's
+outcome follows a loop's name is the fault to keep in view. Recipes do fuse here: a traced softmax fuses. A
+traced variance does not, because the traced length is a statement of its own (`let f32 n = 100.0`), which is
+also the two red layer-norm tests.
+
+The matcher's comparison of two terms took the whole-kernel key, which numbers coordinates away, so two different
+rows could look alike: a softmax over matrix-product scores of two rows fused and was wrong by 3,900 at the merge.
+It takes a key that keeps every name a value reads from around it (`canonicalize_value`), and that program,
+traced, is a test. The two-row tests of the fix as spelled pass here only because nothing in them can fuse.
 
 **The walk in the lookup of a stored kernel, first slice** (the owner, here: "Use it in lookup. A key match is
 confirmed by the walk before a stored kernel is taken; refusals are logged").
