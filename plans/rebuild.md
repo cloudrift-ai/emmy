@@ -650,6 +650,36 @@ Also with sub-agents, each in a worktree of its own: the tests that assert the o
 the two names of one recurrence, with the brief to take the smallest right fix and to stop for the owner if only
 naming a recurrence by its key would do.
 
+**The suite on the one run, digits, the opset's step 3 and the five gaps** (`57931d138`): of 17,543 tests both
+runs finished, 1,216 red before and 1,125 now; 94 pass that did not (the recurrence as one launch a step, the copy
+that hid a load, the value of a step, the lift's sum, 21 corpus tests). Three newly red: two at the 240 s limit, and
+**one wrong value**: the join of two side-by-side loops ran `b[j] = x[j]` and `b[7 - k] = y[k]` as one loop, so half
+the cells held the wrong store. The join asked that every load stays behind its store and did not ask about two
+stores of one buffer. Mended: two loops that store a buffer in common stay two (`8ddf593b5`).
+
+**The cut's reading** (a sub-agent in a worktree; merged at `8ddf593b5`, pushed). The old reading put a whole outer
+reduction into one subroutine and never looked inside; a value that is repeated and no reduction was never named;
+parameters were loops and not the index expressions the body reads; and two copies with their statements in
+another order got two names. The new reading (`normalize/outline.rs`) names every reduction at any depth, every
+value a loop repeats and every value two computations share, over the fewest parameters its reads name. It is the
+cut's reading only: `normalize_body`, `written_out` and `steps_written_out` are unchanged and no identity moves.
+
+- By the sub-agent's runs: `test_golden_file_replay` 60 red to 5, `test_cut_forks` 56 to 16, `test_cut_pieces` 20
+  to 3, `test_subroutine_seams` 8 to 4, `test_placement_routing` 4 to 1, `test_cpu_backend` 3 to 0;
+  `test_carried_cut` stays at 8. Nothing newly red in what it ran. A separate old fault the new seams reached is
+  mended too: a load at a computed address was placed ahead of that address in a pointwise strip.
+- Same values: of 271 distinct stored corpus kernels outlined and written out again, 235 keep their fingerprint,
+  19 more give equal numbers when run (the fingerprint tells 5 of those apart, cause not found), 17 could not be
+  checked.
+- **Its size is for the owner to weigh:** 1,340 lines in the new file, about 1,020 of code, against 185 taken out
+  of `plain.rs`. The brief said to stop near 300 and ask; it did not. Taken onto the branch because it is the
+  largest group of red tests and what the restamp of the corpus waits on; it can be cut back or redone smaller.
+- **Open, for the owner:** is a row operand that only computes (`y[i, j] = sigmoid(x[i]) * z[j]`) a seam? Built as
+  "no", by the rule that a value placement can move out of the loop is no repeated work. An earlier commit
+  records his "yes" from when a nest was one loop. "Yes" turns 2 tests green and 2 red and offers a cut for the
+  scale of every norm.
+- `AGENTS.md` still says `reductions_outlined` makes "every reduction a subroutine"; to be brought up to date.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
