@@ -43,7 +43,7 @@ that a program answers whether a set of trips is empty: see "The decision proced
 | May a few trips of a sum be kept too? | Yes, where the table chooses them: `shrunk_same`; for any reader, `read_same`. Two trips miss no index that is a sum: `two_trips`. Only the loops have to be in one form: `loops_only` | Every loop takes a trip wherever it is reached |
 | Is one run for each outcome of the tests on trips enough? | Yes, for any tests: `outcomes_decide`, `outcomes_key`. Tests on one trip add up: `outcomes_add_up` | Every trip is free in each run, and the key says which trips have which outcome |
 | May a loop be run once, with its trip kept free? | Yes, to any depth: `free_key`, `free_tells`, `free_decides` | A loop has another number than a loop around it that its body depends on, and its fold says which |
-| Is one key with every trip free one kernel? | Yes, up to names: `free_kernel`. With the named sizes free too, at every size: `every_size`, `every_kernel` | No two buffers of a kernel have one label |
+| Is one key with every trip free one kernel? | Yes, up to names and at every size: `free_kernel` | No two buffers of a kernel have one label, and the named sizes are free |
 | Which buffer is which then, and which buffers are dead? | Those with one label: `free_match`, `search_ends`. A new label tells: `dead_told` | Labels that differ for all live buffers. For `dead_told`, for all buffers |
 | Has the body of a loop one form, however its loads are spelled? | `one_form`, `form_exists` | One loop, and indices that are formulas in its trip |
 | **Numbers in a run:** `Core/HashTests`, `Core/HashTestsExamples`, `Core/HashInputs`, `Core/HashInputsExamples`, `Core/SizeRuns`, `Core/SizesTold` | | |
@@ -688,7 +688,7 @@ the list (`fixed_misses`). A place where every trip is free is on no such list, 
 | Loops inside each other, read once | Trips of all the loops, and one point more | That point: every trip is free | `free_tells`, to any depth | The two parts in "A loop with its trip kept free" |
 | A choice on a loaded value | Answers of the tests; the value of the arm | A second hash that takes no side | `both_arms` | Choices in one form ahead of it |
 | A dead buffer | The kernel, and the same with the buffer marked | **All that the key keeps**, with every other label told apart | That of the key itself | One run alone is a smaller set, and can miss it |
-| Named sizes | Sizes from 1, and one point more | That point: every size is free | `every_size` | No loop takes the number of a size that its body reads |
+| Named sizes | Sizes from 1, and one point more | That point: every size is free | `free_labelled` | No loop takes the number of a size that its body reads |
 | Named sizes, in the test of a program | Sizes from 1 | A fixed list | `two_periods_told` for one size with a period up to 4; `one_size`, `prime_sizes`, each for its own class | By `fixed_misses`, a test on a size is told only where it turns between two sizes of the list |
 
 Only `free_decides` goes through `one_key`. Where another theorem is named, it is condition 2 as it stands. What the one
@@ -884,8 +884,8 @@ buffer goes into it as its label. **If all labels of a kernel differ, one key is
   and one on `Q` give the same key. With these as labels `P - Q` is 0, and no mark on `B` or `C` moves the key. If
   both are then taken for dead and get one label, `B[0] * C[1]` and `B[0] * B[1]` there have one key. So in the run
   that asks for dead buffers each buffer needs a label of its own, and those that moved ahead of it do too.
-- *A named size can be kept free too.* Its name is one that no loop binds. Then one key is one kernel at every size
-  (`every_size`, and `every_kernel` where all labels differ). See "With a named size".
+- *A named size is free too.* Its name is one that no loop binds, as that of a coordinate. So all of this holds at every
+  size. See "With a named size".
 - *What it leaves open:* a hash in place of the exact key, and what is outside above.
 
 **As a program has it** (`Core/FreeKey`) the key is a hash, with a random number for each trip. A small reader makes the
@@ -1041,7 +1041,7 @@ ends, `X[N - 1 - i]` and `X[min(i, N - 3)]` are plain cells, and nothing is left
   `a < N` holds for `a` in `0..N`, and `a < 13000000` is left as it stands.
 
 **A size kept free** is the rule for that. A size is one more name that no loop binds, in the extents of the
-stores and in the values. **One key is then one kernel at every size** (`every_size`), and no list is asked. It needs
+stores and in the values. **One key is then one kernel at every size** (`free_kernel`), and no list is asked. It needs
 the rule for free trips, so no loop may take the number of a size that its body reads. The two kernels have to call each
 size by one name: a size that has another name in the other kernel is numbered by its label ahead of the key, and that
 step is not proved. Of the pairs in `one_or_two.loop` that try sizes, 18 are two kernels. 12 of them agree in every run
