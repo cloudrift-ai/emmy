@@ -227,17 +227,15 @@ The loop then takes its last number, one more than the largest of the loops in t
 changed over with each other keep two keys, and so may a loop turned whose term asks a test of the trip: a match lost,
 and never two kernels joined.
 
-**Short loops are run whole, by the product of their trips.** A loop of up to 8 trips (`WHOLE`) is run trip by trip, as
-long as the short loops around it and within it, through calls, make at most 128 copies of a statement (`COPIES`). Where
-they would make more, none of them is run whole. So loops of 2 and 4 trips go the way of one of 8, in any order.
+**Short loops are run whole.** A loop of up to 8 trips (`WHOLE`) is run trip by trip, however many copies of a statement
+that makes. So loops of 2 and 4 trips go the way of one of 8, and a sum written out is the sum of its loop.
 
 **When a comparison is settled.** What is known of the difference of its two sides is a sum of symbols, each with
 a least and a most, and bounds of the whole. It is settled where an end of that settles it, or where one does with the
 trips put at the ends of their ranges, the innermost first. Bounds of the whole that were known with a trip in it are
 dropped when the trip is replaced. Everything else, a range that may be empty included, leaves the test open.
 
-**What a run remembers and shares.** A value of a step is remembered under the recurrences being run and the copies that
-the short loops around it make. A loop with the name of
+**What a run remembers and shares.** A value of a step is remembered under the recurrences being run. A loop with the name of
 one around it takes a name of its own first (`nest::own_names`). A name that a trip binds by a value and that the loop
 folds is refused. A fold starts from what its first update says. A loop whose fold is started again or gone on with by a
 loop within is not split in digits, and one whose fold is started again is a state that each trip carries.
