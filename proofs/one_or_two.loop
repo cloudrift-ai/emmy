@@ -355,6 +355,34 @@ O[0] = v
 f32 v = load X[minimum(minimum(2 * N, N + 95), 100)]
 O[0] = v
 
+# A test of a trip against a number that no size of the list reaches. Computed in Lean, for a model that stands beside this text.
+# kernel
+for i in 0..N:
+  f32 x = load X[i]
+  f32 y = load Y[i]
+  f32 v = i < 13000000 ? x : y
+  O[i] = v
+# apart
+for i in 0..N:
+  f32 x = load X[i]
+  f32 y = load Y[i]
+  f32 v = copy(x)
+  O[i] = v
+
+# A test of a trip against a number past 2^44. Computed in Lean, for a model that stands beside this text.
+# kernel
+for i in 0..N:
+  f32 x = load X[i]
+  f32 y = load Y[i]
+  f32 v = i < 20000000000000 ? x : y
+  O[i] = v
+# apart
+for i in 0..N:
+  f32 x = load X[i]
+  f32 y = load Y[i]
+  f32 v = copy(x)
+  O[i] = v
+
 # Float tests answered with numbers. Computed in Lean, for a model that stands beside this text.
 # kernel
 f32 x = load X[0]

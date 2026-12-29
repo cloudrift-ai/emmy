@@ -748,16 +748,17 @@ or it refuses the kernel. The names are those of pairs in [`kernels.json`](kerne
 | What the reader hands over | Without it, one key for |
 | --- | --- |
 | *Of a buffer that the kernel also stores:* which store ran ahead of each load of it. The order of the stores alone does not say it | "The old value of a cell that is updated, or the new one", "A load of the next cell in the loop of an update, or behind it", "A cell stored twice, in one loop or in two", "A test read once, or read again behind the store it guards", "A stored cell that no other store needs, loaded ahead of its store or behind it" |
-| *A fold that is read while it runs:* its value at this trip, ahead of its update or behind it. It is no named size and no coordinate, also in a test or in the range of an inner loop | "A running sum, of other summands", "A running sum, or a running maximum", "A running sum ahead of its update, or behind it", "The running sum of one buffer, or of another" |
+| *Which of two stores is the last* in a cell that both may store, at one trip or at two. At loaded places nothing says that they never meet | "Two stores at loaded places that meet at two trips, in one loop or in two" |
+| *A fold that is read while it runs:* its value at this trip, ahead of its update or behind it. It is no named size and no coordinate, also in a test or in the range of an inner loop | "A running sum, of other summands", "A running sum, or a running maximum", "A running sum ahead of its update, or behind it", "The running sum of one buffer, or of another", "A sum under a test of itself, or under none", "A sum that takes in itself" |
 | *A name that is bound again:* the value it has now, and not that of an older fold with this name | "A running sum with the name of an older sum" |
 | *Every update of a fold,* and not the last one alone | "One sum with an update in each of two loops, or the last alone", "One sum with an update ahead of the inner loop, or without it" |
-| *The loops that an update names,* where they are not the loops it stands in, as an update over `i` alone inside a loop over `k` that does not start the fold again | None. Lost, the key is that of a fold with no update |
+| *The loops that an update names,* where they are not the loops it stands in, as an update over `i` alone inside a loop over `k` that does not start the fold again | "An update that names another loop than the one it stands in". Lost, the key is that of a fold with no update |
 | *A name in a test or an index:* what it is bound to, also where the text reads it ahead of its binding | "A test on a running sum, or on a running maximum: the third trip" |
 | *The seed of a fold:* it is an operand | "The start of a maximum" |
 | *The trips of a fold,* also where the summand does not read them | "Another number of trips, that the summand does not read", "A range, or the whole loop" |
 | *A test:* its comparison, both sides and both arms, each in its place | "< and <=", "The arms turned round", "The sides of == with the arms" |
 | *A recipe on a fold, or an observer* | None: the text of the pairs has neither. Refuse the kernel, or give it an operation of its own, named by all of it |
-| *Which recurrence a call belongs to,* where the value of a call is kept and used again. "The step before" is another value in each recurrence | None: the text of the pairs has no subroutine |
+| *Which recurrence a call belongs to,* where the value of a call is kept and used again. "The step before" is another value in each recurrence | "The first step of one recurrence, or of another", "A call inside a step of a recurrence, and the same call behind it" |
 | *Types:* of every operation, load, literal and store, and each conversion, also those that nobody wrote. A number with no stated type has one too | None here: `one_or_two.loop` has pairs with types, as "A quotient in a value that is cut to a whole number" |
 | *What a buffer is declared as:* its type and its sizes, in its label. `X[i, 0]` with `X` 8 or 16 wide is one value, and the cells lie apart in memory | None: the kernels of the file have no declared sizes |
 | *The mark of a window,* with the extent of the axis it is cut from | None |
@@ -790,15 +791,16 @@ named.
 
 | The rule | Where the proofs have it | Broken, one key for |
 | --- | --- | --- |
-| *The number of a loop.* It is never that of a loop around it that its body depends on, in any way | The condition of `free_key` (`Body.Right`) | "A loop inside that takes the number of the loop around it, whose trip comes in through a value". No pair in the files for two more: a short loop around a store at a loaded place, and a loop inside a subroutine that a short recurrence calls |
-| *The number in the leaf of a fold.* The leaf says which one its loop took | The same (`Symbol.fold`) | "A fold whose key does not say which number its loop took" |
+| *The number of a loop.* It is never that of a loop around it that its body depends on, in any way | The condition of `free_key` (`Body.Right`) | "A loop inside that takes the number of the loop around it, whose trip comes in through a value". In `kernels.json`: "A short loop around a store at a loaded place, and the loop around it", "A loop in a subroutine that a short recurrence calls, and the loop around the recurrence" |
+| *The number in the leaf of a fold.* The leaf says which one its loop took | The same (`Symbol.fold`) | "A fold whose key does not say which number its loop took". In `kernels.json`: "A sum whose term names a trip and does not follow it" |
 | *The name of a loop.* A loop that is told by its depth needs the depth at which the loops of the sum start | The names are given in the theorems | In `kernels.json`: "A maximum of the row ahead of the loop, or of the cell in it: loops counted from outside have one name" |
-| *A test, a clamp or a quotient on a trip or a size.* It is a symbol of its operands, unless it comes out one way at every size and every trip. No list of sizes settles it | `free_kernel` has each size free. That bounds settle a test rightly is not proved | "A test between two sizes of the list", "A clamp above the list", "A remainder in the middle", "A divisor that does not divide 430080". No pair for two more: `b < 2` with `b` in `a % 3..M`, taken as never true, and a test against a number past the largest bound that the program computes |
+| *A test, a clamp or a quotient on a trip or a size.* It is a symbol of its operands, unless it comes out one way at every size and every trip. No list of sizes settles it | `free_kernel` has each size free. That bounds settle a test rightly is not proved | "A test between two sizes of the list", "A clamp above the list", "A remainder in the middle", "A divisor that does not divide 430080", "A test of a trip against a number that no size of the list reaches", "A test of a trip against a number past 2^44". In `kernels.json`: "A test of a trip that starts at a remainder, or none" |
 | *A dead buffer.* It is asked for with all labels different | The condition of `dead_told` | "Two buffers that do not move the key while two others have one label" |
 | *Tied buffers.* With one label for two of them a key only proposes | `free_labelled`, and the condition of `free_kernel` | "Two buffers that change places in both kernels" |
-| *The arithmetic of the hash.* Two whole numbers that lie a multiple of its prime apart are two numbers, so a literal is kept as an exact number beside the hash | Nowhere: values are exact in the proofs, and the chance is argued | None |
+| *The arithmetic of the hash.* Two whole numbers that lie a multiple of its prime apart are two numbers, so a literal is kept as an exact number beside the hash | Nowhere: values are exact in the proofs, and the chance is argued. The pairs guard the arithmetic of a program alone | In `kernels.json`, for the prime `2^61 - 1`: "A cell, or the cell 2^61 - 1 behind it", "A factor of 2^61, or none", "2^61 more, or 1 more", "A maximum with the least normal number, or with 2^122 times that" |
 
-That these are all is not proved. The pairs with no name here were found by a search against the compiler's key.
+That these are all is not proved. A search against the compiler's key found many of the faults in both tables, and each
+of those has a pair.
 
 ### The chance that two kernels have one
 
@@ -2298,9 +2300,9 @@ the grammar of the compiler.
 | [`choices.json`](choices.json) | Pairs with a choice on a loaded value. A kernel is the list of what its cells store, with the type of each load | `two_kernels`: two keys, whatever the names are. Write the maximum of a drawn number as a loop too. `one_key`: one key, with no step ahead. `one_when_written`: one key, after the step that writes choices. `one_and_told_apart`: one kernel that the second hash splits; one key there is no fault |
 | [`stretches.json`](stretches.json) | 57 pairs that try how a key reads a loop | With every trip free, as for a kernel too large to run whole. A run of every trip does not test that. The program has to fold each summand by itself first. `two_keys` (28). `two_keys_or_refused` (18): a key may refuse one of the two. `one_key` (3): the last two ask for one fold for each summand. `one_kernel_two_keys` (8): one kernel, and a key may give two. That is a lost match and never a wrong one |
 | [`sizes.json`](sizes.json) | The 16 runs, with numbers for six sizes each | A test, and no part of a key: two kernels with one key have to agree in all 16 runs |
-| [`one_or_two.loop`](one_or_two.loop) | 57 pairs: those of "The method, for a program", "With types" and "Ruled out", and four for "Every trip is free", the last two of them for the labels of buffers | `# same`: one key. `# apart`: two keys or a refusal, also where no run of the list of sizes tells the two apart. `# same or two keys` (4): one kernel, and a key may give two or refuse it. Three spell a quotient or a clamp of sizes in two ways, and one loads a cell ahead of its store |
+| [`one_or_two.loop`](one_or_two.loop) | 59 pairs: those of "The method, for a program", "With types" and "Ruled out", and four for "Every trip is free", the last two of them for the labels of buffers | `# same`: one key. `# apart`: two keys or a refusal, also where no run of the list of sizes tells the two apart. `# same or two keys` (4): one kernel, and a key may give two or refuse it. Three spell a quotient or a clamp of sizes in two ways, and one loads a cell ahead of its store |
 | [`rewritings.json`](rewritings.json) | What each rewriting costs as floats | See "The columns of the table of rewritings" |
-| [`kernels.json`](kernels.json) | 60 pairs of kernels, and for one kernel all right matchings of the buffers | Take the key of each kernel, with no name of a buffer in it, and with every trip free too. `two_keys` (38): one key is a fault, and a refusal is none. `one_key` (16): one key is asked. `one_kernel_two_keys` (6): one kernel, and a key may give two or refuse it, which is a lost match. One key has to give one of the matchings in the file |
+| [`kernels.json`](kernels.json) | 75 pairs of kernels, and for one kernel all right matchings of the buffers | Take the key of each kernel, with no name of a buffer in it, and with every trip free too. `two_keys` (52): one key is a fault, and a refusal is none. `one_key` (17): one key is asked. `one_kernel_two_keys` (6): one kernel, and a key may give two or refuse it, which is a lost match. One key has to give one of the matchings in the file |
 | [`values.json`](values.json) | 42 pairs of functions with their operands, some under a sum or a maximum over a loop | Take the key of each value, with every buffer and the free coordinates `i` and `j` under their own names. `two_keys` (22): one key is a fault. `one_key` (18): one key is asked. `one_value_two_keys` (2): either |
 
 **What the files do not say.**
@@ -2312,23 +2314,25 @@ the grammar of the compiler.
 - *`kernels.json`.* What a pair is comes from the tables (`Core/KernelsJson`). Each way to match the buffers is tried.
   It is right where the two tables are then one, or for a pair with a choice where all of 12 runs give one value. Beside
   that Lean takes the key with every trip free (`keyOf` in `Core/FreeKey`), or the second hash for a choice. It joins no
-  two kernels, gives no wrong matching, and refuses three pairs of `two_keys`: a stored buffer that is loaded at another
+  two kernels, gives no wrong matching, and refuses four pairs of `two_keys`: a stored buffer that is loaded at another
   place, or that has two stores. The four it loses, all in `one_kernel_two_keys`, have a loop turned, cut into digits or
   written out, and two tests in the other order. The other two of that group load a buffer that they store, so a reader
   may refuse them. The key here finds both. One pair of `two_keys` is one kernel by the rule that a load reads the
-  stored value. It loads a cell ahead of its store, so it is to be refused, and one key is a fault there. Eight pairs
-  have a text that is written by hand, beside the model that Lean answers: a test that is read again behind the store it
-  guards, and seven folds that are read while they run. The model of such a fold folds again at each trip. The kernels
-  here cannot say types, declared sizes, named sizes, the mark of a window, or a name that is used twice.
+  stored value. It loads a cell ahead of its store, so it is to be refused, and one key is a fault there. 19 pairs
+  have a text that is written by hand, beside the model that Lean answers. The model of a fold that is read while it
+  runs folds again at each trip. That of a recurrence has each step and each call written out. For a store at a loaded
+  place it has one list of numbers for the loaded index: kernels that differ there are two. That such a text says what
+  its model computes is read, and not checked in Lean. The kernels here cannot say types, declared sizes, named sizes,
+  the mark of a window, or a name that is used twice.
 - *`values.json`.* Lean puts the operands in, writes every trip out and compares the spellings at all 16 trips of `i`
   and `j` (`Core/ValuesJson`). The key with every trip free is taken beside that, and joins no two values. The terms
   have one type, and no range, no recipe and no observer.
-- *`one_or_two.loop`.* Each pair says who answers it. Lean computes 40 from the kernels that are printed, and 8 for a
-  model that stands beside the text. It proves 6. For 3 it has `kept_apart`, on a pair of the same shape. The loops
-  of these pairs are short, and a program that runs them whole tests nothing of the rule for free trips. 22 pairs
-  try named sizes. Of the 18 that are two kernels the runs of the list tell 6, and a key with the sizes free tells all
-  18. No pair has an `f64`, since the compiler computes nothing at that type. `N % 2` as a range has no trip at an even
-  size, so the file has `N % 2 + 1` and `2`.
+- *`one_or_two.loop`.* Each pair says who answers it. Lean computes 40 from the kernels that are printed, and 10 for a
+  model that stands beside the text. It proves 6. For 3 it has `kept_apart`, on a pair of the same shape. The loops of
+  these pairs are short, and a program that runs them whole tests nothing of the rule for free trips. 22 pairs try
+  named sizes. Of the 18 that are two kernels the runs of the list tell 6, and a key with the sizes free tells all 18.
+  Two more test a trip against a number that no run of the list reaches. No pair has an `f64`, since the compiler
+  computes nothing at that type. `N % 2` as a range has no trip at an even size, so the file has `N % 2 + 1` and `2`.
 
 ### Replaying the table of operations
 
