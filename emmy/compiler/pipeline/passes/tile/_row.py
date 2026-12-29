@@ -164,8 +164,28 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, launched: bool =
     for position in row_candidates(loop, tile, shapes):
         bound = lift_loop_op(loop, body=row_bound_body(loop, position, ROW_AXIS, shapes), launched=launched)
         if bound is not None and binds_the_row(bound, ROW_AXIS) and (stores := _stores(bound)) is not None and stores == _stores(tile):
-            return replace(bound, loop=given)
-    return replace(_store_ordered(tile), loop=given)
+            return _in_scope(replace(bound, loop=given))
+    return _in_scope(replace(_store_ordered(tile), loop=given))
+
+
+def _in_scope(tile: TileOp) -> TileOp:
+    """``tile``, whose lowered body binds every name ahead of each statement that reads it, in a scope around it. Loop IR
+    lets a name of one definition be read ahead of it, but the lift writes the order a card runs, so here such a read
+    is a compiler fault. The states of a recurrence are buffers in this body. A term whose lowering refuses a store has
+    no body to check: whoever lowers it takes the refusal."""
+    try:
+        body = tile.stored_body
+    except ValueError:
+        return tile
+    outside = tile.extents | tile.loop.body.free
+    if unbound := [(stmt, name) for stmt, name in body.unbound_reads() if name not in outside]:
+        (stmt, name), *more = unbound
+        # No refusal, which a cut or a restamp that tries one would pass over.
+        raise RuntimeError(
+            f"the lift of the kernel that stores {', '.join(dict.fromkeys(body.buffers[1]))} reads {name!r} where nothing ahead binds it: "
+            f"`{stmt}` ({len(more)} more such reads)"
+        )
+    return tile
 
 
 def schedule_terms(tile: TileOp, ctx, prefix: str) -> tuple[ClassicProblem, ...]:
