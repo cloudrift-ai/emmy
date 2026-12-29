@@ -624,7 +624,8 @@ def copies_read_through(body: Body, values: Collection[str] | None = None) -> Bo
 
 def _side_by_side_as_one(body: Body, states: Collection[str]) -> Body:
     """``body`` with each loop run as one with the loop right ahead of it, at any depth, where the two take the same
-    trips and may: neither carries a fold, and every load of the one loop still stands behind the store of its cell. A
+    trips and may: neither carries a fold, the two store no buffer in common, and every load of the one loop still
+    stands behind the store of its cell. A
     loop over the steps of a state runs as one with a loop over steps alone: one over its cells may be as long, and is
     no such loop."""
     out: list[Statement] = []
@@ -681,6 +682,10 @@ def _as_one(first: Statement, second: Statement, states: Collection[str]) -> Loo
     if (first.axis.name in _steps(first, states)) != (second.axis.name in _steps(second, states)):
         return None
     ahead, behind = Body((first,)), Body((second,))
+    # Two loops that store one buffer run in the order given: nothing says they fill other cells, and as one loop the
+    # second would store a cell ahead of a later trip of the first.
+    if set(ahead.buffers[1]) & set(behind.buffers[1]):
+        return None
     held = {*ahead.defined, *ahead.axis_names}
     if held & behind.free:
         return None
