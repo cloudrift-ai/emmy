@@ -1,8 +1,12 @@
 //! The values a kernel is run on, and the operations on them.
 //!
-//! A value is four numbers modulo a prime. Sums and multiples by a literal are the plain ones, so a sum is a linear
-//! combination and a literal `q` is `q` in every place. A product is the plain one seen through a scramble that reads
-//! ratios, so a multiple goes through it and it does not distribute over a sum. A maximum keeps its operands in a
+//! The key of a kernel takes symbols for values ([`super::symbol`]), which are held exactly. The run over every cell takes
+//! numbers, and this is what they are. Both have the operations of a run in common, and those are here: each asks which
+//! of the two the values of this run are.
+//!
+//! A value of numbers is four of them modulo a prime. Sums and multiples by a literal are the plain ones, so a sum is a
+//! linear combination and a literal `q` is `q` in every place. A product is the plain one seen through a scramble that
+//! reads ratios, so a multiple goes through it and it does not distribute over a sum. A maximum keeps its operands in a
 //! table, since a value of fixed size cannot hold them. These are the operations the proofs call lawful: two terms
 //! the laws call equal get one value, whatever the loads are.
 //!
@@ -13,6 +17,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use super::{fold, symbol};
+use crate::Name;
+
 /// How far the prime is below `2^61`: what `2^61` is modulo it. Modulo `2^61 - 1` it would be one, and a float would be
 /// every number that is 61 powers of two away from it. This one is no number that a kernel holds, and no power of two up
 /// to the largest float is one.
@@ -21,8 +28,8 @@ const SHORT: u64 = 1_857_006_519;
 /// The prime every number is taken modulo.
 pub(crate) const P: u64 = (1 << 61) - SHORT;
 
-/// The end of the whole numbers a key tells apart. Two of them, and two sums or differences of a few, are less than the
-/// prime apart.
+/// The end of the whole numbers an index is. Up to here a float holds each, and two of them, and two sums or differences of a
+/// few, are less than the prime apart.
 pub(crate) const FAR: f64 = 9.0e15;
 
 fn reduce(x: u128) -> u64 {
@@ -113,7 +120,8 @@ fn number(hash: u64, at: u64) -> u64 {
     stir(hash, at) % P
 }
 
-/// The four numbers of a value: the first two are scrambled by the last two.
+/// The four numbers of a value: the first two are scrambled by the last two. A symbol is held by its hash, its number in
+/// the table and what kind of value it is.
 pub(crate) type Word = [u64; 4];
 
 /// A value, and beside it the number its literal part is, as a float. The float follows sums and multiples exactly
@@ -149,6 +157,9 @@ fn embedded(value: f64) -> u64 {
 impl Value {
     /// The literal `value`, which is a number or an infinity.
     pub fn literal(value: f64) -> Value {
+        if symbol::on() {
+            return symbol::literal(value);
+        }
         Value {
             word: [embedded(value); 4],
             number: value,
@@ -157,6 +168,9 @@ impl Value {
 
     /// The whole number `value`.
     pub fn whole(value: i64) -> Value {
+        if symbol::on() {
+            return symbol::whole(value);
+        }
         let field = (value.rem_euclid(P as i64)) as u64;
         Value {
             word: [field; 4],
@@ -166,11 +180,17 @@ impl Value {
 
     /// Whether it is a literal: the same number in every place.
     pub fn is_literal(&self) -> bool {
+        if symbol::on() {
+            return symbol::is_literal(self);
+        }
         self.word.iter().all(|place| *place == self.word[0])
     }
 
     /// The whole number it is, where it is a literal that is one.
     pub fn as_whole(&self) -> Option<i64> {
+        if symbol::on() {
+            return symbol::as_whole(self);
+        }
         (self.is_literal() && self.number.fract() == 0.0 && self.number.abs() < FAR)
             .then_some(self.number as i64)
     }
@@ -216,18 +236,40 @@ impl Value {
         }
     }
 
+    /// Whether this literal is more than the literal `other`.
+    fn more(&self, other: &Value) -> bool {
+        match symbol::on() {
+            true => symbol::more(self, other),
+            false => self.number > other.number,
+        }
+    }
+
     pub fn is_zero(&self) -> bool {
         self.word == [0; 4]
     }
 
     pub fn plus(&self, other: &Value) -> Value {
+        if symbol::on() {
+            return symbol::plus(self, other).marked(self.number + other.number);
+        }
         Value {
             word: std::array::from_fn(|at| add(self.word[at], other.word[at])),
             number: self.number + other.number,
         }
     }
 
+    /// The same symbol, with `number` where that says which infinities it may be.
+    fn marked(self, number: f64) -> Value {
+        match number.is_finite() {
+            true => self,
+            false => Value { number, ..self },
+        }
+    }
+
     pub fn negated(&self) -> Value {
+        if symbol::on() {
+            return self.scaled(&symbol::whole(-1));
+        }
         Value {
             word: self.word.map(neg),
             number: -self.number,
@@ -238,22 +280,16 @@ impl Value {
         self.plus(&other.negated())
     }
 
-    /// A number no law reads, from `words`: what stands for a trip that is kept free. Its places are four
-    /// numbers of their own, so it is no literal.
-    pub fn free(seed: u64, words: &[u64]) -> Value {
-        Model::default().made(seed, words)
-    }
-
-    /// The product of two whole numbers that are read place by place, as an index is.
+    /// The product of two whole numbers of an index, which is multiplied out.
     pub fn by_place(&self, other: &Value) -> Value {
-        Value {
-            word: std::array::from_fn(|at| mul(self.word[at], other.word[at])),
-            number: self.number * other.number,
-        }
+        symbol::whole_times(self, other)
     }
 
     /// This whole number over the literal `by`, which is not nought.
     pub fn part(&self, by: i64) -> Value {
+        if symbol::on() {
+            return symbol::scaled(self, &symbol::whole(by), true);
+        }
         let over = inverse(Value::whole(by).word[0]);
         Value {
             word: self.word.map(|place| mul(place, over)),
@@ -261,37 +297,11 @@ impl Value {
         }
     }
 
-    /// What a sum of `count` trips is of its term `self` at a free trip: a linear function of the term that `count` and
-    /// the number `level` the loop took decide. Where the count is `sure`, a term that is a literal gives it as often as
-    /// there are trips.
-    pub fn summed(&self, (count, level): (&Value, i64), sure: bool) -> Value {
-        let [a, b, c, d] = count.word;
-        let hash = mix(1200, &[a, b, c, d, level as u64]);
-        let word = std::array::from_fn(|row| {
-            let (mut out, mut used) = (0, 0);
-            for at in 0..3 {
-                let by = number(hash, (4 * row + at) as u64);
-                out = add(out, mul(by, self.word[at]));
-                used = add(used, by);
-            }
-            let last = match sure {
-                true => sub(count.word[row], used),
-                false => number(hash, (4 * row + 3) as u64),
-            };
-            add(out, mul(last, self.word[3]))
-        });
-        Value {
-            word,
-            number: if sure {
-                self.number * count.number
-            } else {
-                0.0
-            },
-        }
-    }
-
     /// This value times the literal `by`.
     fn scaled(&self, by: &Value) -> Value {
+        if symbol::on() {
+            return symbol::times(self, by).marked(self.number * by.number);
+        }
         Value {
             word: self.word.map(|place| mul(place, by.word[0])),
             number: self.number * by.number,
@@ -343,6 +353,15 @@ impl Operands {
         start.values.is_empty() && number(self) >= number(start)
     }
 
+    /// The values it holds, the literal behind the others.
+    fn each(&self) -> Vec<Value> {
+        let values = self.values.iter().map(|(word, number)| Value {
+            word: *word,
+            number: *number,
+        });
+        values.chain(self.literal).collect()
+    }
+
     /// The words of all it holds.
     pub fn words(&self, out: &mut Vec<i64>) {
         out.push(self.values.len() as i64);
@@ -353,15 +372,15 @@ impl Operands {
     }
 }
 
-/// What an operation that has no law is told apart by: its code, the same in every process.
+/// What an operation that has no law is told apart by: a code of its name, the same in every process, and the name.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Code(pub u64);
+pub(crate) struct Code(pub u64, pub Name);
 
 impl Code {
     /// The code of the operation spelled `name`.
     pub fn of(name: &str) -> Code {
         let words: Vec<u64> = name.bytes().map(u64::from).collect();
-        Code(mix(300, &words))
+        Code(mix(300, &words), Name::new(name))
     }
 }
 
@@ -391,6 +410,9 @@ impl Model {
 
     /// The product: the plain one seen through the scramble.
     pub fn times(&self, x: &Value, y: &Value) -> Value {
+        if symbol::on() {
+            return symbol::times(x, y);
+        }
         if x.is_literal() {
             return y.scaled(x);
         }
@@ -431,10 +453,22 @@ impl Model {
 
     /// The operands `value` is the maximum of: itself where it is none.
     fn known(&self, value: &Value) -> Operands {
+        let (low, endless) = value.infinities();
+        if symbol::on() {
+            let (literals, values): (Vec<Value>, Vec<Value>) = symbol::operands(value)
+                .iter()
+                .partition(|one| one.is_literal());
+            let number = if values.len() == 1 { value.number } else { 0.0 };
+            return Operands {
+                values: values.iter().map(|one| (one.word, number)).collect(),
+                literal: literals.first().copied(),
+                bounded: !low,
+                endless,
+            };
+        }
         if let Some(operands) = self.maxima.get(&value.word) {
             return operands.clone();
         }
-        let (low, endless) = value.infinities();
         let literal = value.is_literal();
         Operands {
             values: (!literal)
@@ -452,11 +486,7 @@ impl Model {
         let more = self.known(value);
         operands.values.extend(more.values);
         operands.literal = match (operands.literal, more.literal) {
-            (Some(one), Some(other)) => Some(if other.number > one.number {
-                other
-            } else {
-                one
-            }),
+            (Some(one), Some(other)) => Some(if other.more(&one) { other } else { one }),
             (one, other) => one.or(other),
         };
         operands.bounded |= more.bounded;
@@ -470,35 +500,34 @@ impl Model {
         }
     }
 
-    /// The operands of the maximum over `count` trips, from those of its term at a free trip. The maximum goes to each
-    /// operand by itself. A literal is itself where there is `sure` to be a trip.
+    /// The operands of the maximum over `count` trips, of which there are `least` at least, from those of its term at the
+    /// open trip of the loop `level`. An operand that no trip moves is itself where there is a trip, and so is a literal.
+    /// The number a maximum starts at is itself always.
     pub fn over_trips(
         &self,
         term: &Operands,
-        (count, level): (&Value, i64),
-        sure: bool,
+        level: u64,
+        (count, least): (&Value, i64),
     ) -> Operands {
-        let number = Value::whole(level);
-        let code = Code::of("most over trips");
-        let of = |word: &Word| Value {
-            word: *word,
-            number: 0.0,
-        };
         let mut out = Operands {
-            values: (term.values.keys())
-                .map(|word| (self.applied(code, &[of(word), *count, number]).word, 0.0))
-                .collect(),
+            values: BTreeMap::new(),
             literal: None,
             ..*term
         };
-        if let Some(literal) = term.literal {
-            let least = literal.number.abs() > 1e29 && literal.number != f64::INFINITY;
-            let held = match sure || least {
-                true => literal,
-                false => self.applied(code, &[literal, *count]),
+        let start = |one: &Value| one.number.abs() > 1e29 && one.number != f64::INFINITY;
+        let first = Value::whole(0);
+        for one in term.each() {
+            let itself = match one.is_literal() {
+                true => least >= 1 || start(&one),
+                false => least >= 1 && symbol::reads(&one) & symbol::bit(level) == 0,
             };
-            self.joined(&mut out, &held);
+            let over = match itself {
+                true => vec![one],
+                false => fold::most_over(&one, level, &first, count, least >= 0),
+            };
+            over.iter().for_each(|one| self.joined(&mut out, one));
         }
+        (out.bounded, out.endless) = (term.bounded, term.endless);
         out
     }
 
@@ -515,6 +544,7 @@ impl Model {
                 }
                 .ending(ends)
             }
+            _ if symbol::on() => fold::most(operands.each()).ending(ends),
             _ => {
                 // The operands have no order, so their hashes are added.
                 let sum = operands.values.keys().fold([0u64; 2], |sum, word| {
@@ -552,6 +582,9 @@ impl Model {
                 // A number over nothing is no number.
                 return None;
             }
+            if symbol::on() && (x.is_literal() || exact_reciprocal(y.number)) {
+                return Some(symbol::scaled(x, y, true).marked(x.number / y.number));
+            }
             if x.is_literal() || exact_reciprocal(y.number) {
                 return Some(Value {
                     word: x.word.map(|place| mul(place, inverse(y.word[0]))),
@@ -559,11 +592,14 @@ impl Model {
                 });
             }
         }
-        Some(self.applied(Code(400), &[*x, *y]))
+        Some(self.applied(Code::of("quotient"), &[*x, *y]))
     }
 
     /// An operation with no law, on its operands in their order.
     pub fn applied(&self, code: Code, operands: &[Value]) -> Value {
+        if symbol::on() {
+            return symbol::applied(code.1, operands);
+        }
         let words: Vec<u64> = std::iter::once(code.0)
             .chain(operands.iter().flat_map(|operand| operand.word))
             .collect();

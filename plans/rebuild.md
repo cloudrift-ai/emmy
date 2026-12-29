@@ -1309,6 +1309,156 @@ pieces by what they read and write today), or a routing row is found by the piec
 name. The 18 kernels in another order with schedule rows wait for the symbolic key, whose order of buffers would
 make their roles one.
 
+**The cover and the loop tree are back as one reading, `loops_shared`** (merged as `0b48134c2`; a sub-agent, the
+crate half; nothing calls it yet; the crate: 245 pass, the six old red).
+
+- The cover (`normalize/cover.rs`, the algorithm as of `a1c3c772b^`) and a caller written new (`parts.rs`): all or
+  nothing; as many points as the parts together, no two overlapping, no part that loads its own buffer.
+- The loop tree (`levels.rs`): the old file only said which stores share which loops and made no body. Its ideas
+  are kept (ties by a buffer's coordinate, ties ahead of equal extents, the most widely shared loop outermost) and
+  it now works on the body's own loops, scope by scope, until no two can be joined. For one kind of loop the
+  fewest loops; across kinds a fixed pick with no search.
+- The loops of a sum: fold loops are tied like store loops, by the cells their operands load. Two folds join where
+  the second reads no total of the first and nothing between them has to stand in the middle; the order of cells
+  is asked of the solver. A fold's loops change order only where its operation is associative and commutative and
+  no trip reads the running value.
+- Left out: cutting a loop into digits to meet another nest; halves of one sum added together; turning a loop and
+  any canonical order; splitting a loop given whole; loops over a window and loops that step are never joined.
+- Guards on every body it returns: cells stored a buffer equal, values equal by the run over every cell and by a
+  run in the order written, no name at two extents, a second reading changes nothing, and an error where the body
+  made reads a name out of scope. 36 fixed bodies (pairs that must share, pairs that must not), random kernels.
+  A fault found on the way and mended: two loops with a `minimum` in their end and other starts taken as equally
+  long.
+- On 3,270 stored bodies: 893 share loops, from 27,015 loops down to 11,191, no error; with sizes shrunk, 916 of
+  957 store the same values and none differ (31 too long to run, 10 not runnable by its runner). The 52,460-line
+  kernel takes about 1 s, 2,453 loops to 107.
+- **Keys:** of the 893, 818 keep their key under the numeric key and 73 differ (four read: a fold with a fold
+  inside it changed place or company, the known gap of numbering a loop by what its fold reads). Five test bodies
+  differ, all loops written in parts.
+- To know for the lift: sharing can add work (in one stored kernel a loop of 256 columns moves outside and the RMS
+  sum ahead of it is computed again for each column), which the design leaves to a later cut; a fold can join a
+  grid loop of its length, so one loop both stores and folds; two joined folds each keep their own load of one
+  cell.
+
+The second half is with the same worker: `lift_kernel` takes the reading in place of the join of nests, with the
+corpus cases, the counts of identities and keys that move, and the kernels with a grid.
+
+**The symbolic key decides** (merged as `abaa92208`; a sub-agent, eight commits; checked here: the crate 267
+pass, the six old red; the replay of the proofs 6 of 6; clippy and fmt clean; pushed).
+
+- Ported: values, folds and labels (`fingerprint/symbol.rs`, `fold.rs`, `order.rs`), on this branch's reader. Each
+  loop has a symbol of its own while it is read and gets its number when its fold is built (room for 56 open
+  loops). Three rules on a fold's loop: shifted, turned, cut, for sums and for maxima; a carried state is only
+  shifted and cut. Labelling refuses after 1,500 readings ("too many buffers that nothing tells apart"; sixteen
+  equal buffers pass, no stored kernel takes more than 26). Coefficients are two machine words or a long number
+  (`ratio.rs`; new crates `num-bigint`, `num-integer`, `num-rational`).
+- Dropped from the prototype: its probes, switches and measuring code, the rules for digits and for written-out
+  trips, the joining of cut stores, "two loops changed over". Kept for the run over every cell: the numbers modulo
+  the prime and their labelling. The refusal of whole numbers past 9e15 stays (bounds of trips are `i64`).
+- **Wrong joins of the numeric key that the handoff pairs showed, mended:** a fold that starts from its first
+  update, a fold that starts again in every trip, a loop within that goes on with the fold; the first was in the
+  run over every cell too. Faults of the reader, not of the numbers; no stored kernel had one.
+- The pairs of the proofs: no pair of two kernels has one key, every line as before, but "one kernel a key may
+  tell apart" of the stretches goes from 1 of 8 to **6 of 8 one key** (a loop turned; two buffers, one of them
+  turned; a matrix product with the loop inside turned, and with the outer loop turned; a load at the sum of both
+  loops with the loop inside turned). The 44 handoff pairs are crate tests.
+- The search (a fifth family: folds that two loops update; a check that a key follows no name): 30,000 draws, 6
+  seeds, no wrong join. With 13 mends taken out in turn, 11 are found again; "an unknown end settles a test" has
+  nothing that catches it.
+- Stored kernels (3,270 distinct texts over all cards): 3,235 with a key, 2,584 groups, the same groups and
+  refusals as the numeric key; 14.2 s to 7.7 s of CPU. On six stored kernels, rewriting a finished sum once more
+  gave another text (a match that can be lost, not traced).
+- Form cases with one key: 393 of 450 with the numeric key, 396 now (7 gained, all recurrences and walks; 4 lost
+  to the bound on short loops).
+- The store: `key` holds a 128-bit hash of the text, a new `key_text` column holds the text and `same_as` asks
+  for both. Version 68. `Fold::key` of a term goes through the same entry and is a hash of the symbolic text.
+
+**For the owner: the bound on short loops is a number.** A loop is written out only while the product of the
+trip counts down to a statement stays within the bound (`COPIES` in `free.rs`, 128 in the code).
+
+| Short loops | Form cases with one key, of 450 | RTX 5090 CPU, 1,642 kernels | Dearest kernel | Text | Stored groups |
+| --- | --- | --- | --- | --- | --- |
+| Numeric key, before | 393 | 10.9 s | 0.99 s | none | 1,632 |
+| Up to 8 trips whole, no bound | 409 | 9.1 s | 0.80 s | 11.2 MB | the same |
+| Bound 256 | 398 | 6.0 s | 0.25 s | 6.9 MB | the same |
+| Bound 128 (in the code) | 396 | 5.0 s | 0.26 s | 5.6 MB | the same |
+| Bound 64 | 385 | 4.7 s | 0.28 s | 4.8 MB | the same |
+| None written out | 344 | 2.8 s | 0.16 s | 2.2 MB | the same |
+
+In this port no kernel is slow without the bound (the dearest takes 0.8 s), and without it no form case loses a
+match it has today.
+
+**For information: the design of a body written from the key** (the owner in the proofs' window: "the loop
+fusion based on symbolic key + volume minimizing optimization post-processing"; "minimize the volume, i.e. loop
+dims. Recomputation is fine, scheduler handles that"). Reported by another session (`join-on-key/report.md` in
+the proofs' notes; a model in Python on the key's text, `origin/claude/join-on-key-model`; nothing built in the
+compiler, no speed measured). What is built and when is the owner's.
+
+- The design: read the loops off the key's text; of all nests that fit the text take the one with the fewest
+  loops, each running only the trips the key asks for; ties to the order of the text; recomputation not counted.
+  Lean (#1890): any nest that fits the text computes what the text says.
+- One body for one key: of the golden's programs lowered with `89254c448`, 315 fresh kernels have the key of the
+  stored kernel for the same outputs, and all 315 get the same body from both sides, letter for letter.
+- Against this branch's body on 453 fresh kernels: fewer loops in 195, the same in 185, more in 73. 157 written
+  bodies do not come back with their key (31 a value rounded twice to one type; 121 the direction, origin, digits
+  or order of a loop, 33 of them a miss of the key, which numbers a loop a store goes through by its place in the
+  nest). 47 kernels are not written (29 recurrences). 125 written kernels do more than twice the stored body's
+  operations, at most 1,024 times; 340 less than half.
+- **Cuts named by the key**, which answers the 112 dead cut arms: take the value a cut makes as a kernel that
+  stores it at its free coordinates, and use that kernel's key as the cut's name, so the name of a cut and the
+  key of its piece are one thing. On the stored cuts, of 263 pieces that read only what their parent reads: 212
+  found in the parent by the key of the value as it stands, 253 if coordinates read only as `512 * a + b` count as
+  one coordinate. It names this the smallest useful step, buildable first and alone.
+- Its plan for the compiler: the writer behind `normalize_body`, in place of fusion's loop matching and of the
+  join put back for the lift, with the check "take the key again; if it differs keep the body that came in"; one
+  restamp, about half the kernels get another nest (746 of 1,595, 432 with rows that would have to be recorded
+  again); recurrences and windows keep the body they have.
+
+Both workers here stay as they are until he rules: the geometric join on a body is what this would replace and
+what it is measured against.
+
+**Decided by the owner, 2026-12-29: "No bound. Loops of up to 8 trips whole: 409 form matches, 9.1 s, 11.2 MB
+of text".** The bound on the product of the trip counts comes out of the key, the mechanism with it; with the
+port's worker. The store's version moves by one.
+
+**Decided by the owner, 2026-12-29, in the proofs' window and relayed: "1. Yes 2. Wait for the new key-based
+fusion algorithm".**
+
+1. **A cut is named by the key, built now.** The name of a cut's arm is a function of the key of the value it
+   cuts at, as a kernel that stores that value at its free coordinates (and of its pieces' keys where a piece
+   reads another piece), not of the subroutine's spelling; the part that says which store follows the key's order
+   of buffers. A stored arm gets its name by key in the store, from the keys of its pieces, so stored rows meet
+   the new names with no restamp of the files; the golden format gains no field; the store's version moves. The
+   test of success is the count: 112 stored cut arms on 105 kernels found by their key, none offered today. With a
+   sub-agent in a worktree (branch `cut-by-key`), tests first: one kernel under two namings and two orders of its
+   statements offers the same arm names.
+2. **The writer from the key does not go into the compiler now.** `loops_shared` and its lift half go on as
+   ordered; fusion's own code is not changed for the writer; nothing is restamped for it.
+
+To look at when the suite is in: six stored kernels where rewriting a finished sum once more gives another text
+(a lost match; "the canonical form of a canonical form is itself" can be a crate test over every stored kernel).
+
+**The bound on short loops is out** (`1e42a5107`, merged as `1f62cbb94`; the crate 267 pass, the six old red;
+the replay 6 of 6). A correction to the row the owner chose: the "no bound" run had a limit of 9,999,999 copies
+that still held kernel 676 back. With no limit at all: RTX 5090 CPU 9.8 s (reported 9.1), the dearest kernel
+1.28 s (reported 0.80; the numeric key's dearest took 0.99 s), text 11.2 MB, form cases with one key 409 of 450
+as reported. Over all cards: 3,270 texts, 2,584 groups, the same groups and refusals, 13.0 s, 14.8 MB of text.
+Store version 69.
+
+- "An unknown end settles a test" is caught by a test now.
+- A finished sum rewritten once more gives another text on six stored kernels: the cause is found and not mended.
+  Which side a test of the trip is held from (`x < 0` or its opposite) is chosen by a hash, the hash changes when a
+  loop around takes its last number, and the test then offers another place to count the loop from. Letting each
+  test offer both sides moved no group but made 18 kernels change when rewritten, so it was taken back. A match
+  that can be lost; nothing joined.
+
+**The symbolic key on the VM** (on `abaa92208`, with the bound of 128 still in): the stored kernels of the RTX
+5090 golden, 1,635 of 1,642 with a key, 1,632 groups, the same groups as the numeric key, none gained or lost;
+34 s in all at 24 at once (53 s numeric), the dearest 7.8 s there. Fresh kernels: 477 of 479 with a key. The
+lookup on 485 fresh kernels: its own row 125, taken by the key 43, a stored kernel of its key in other roles 141,
+no stored kernel of its key 174, no key 2: as under the numeric key. The 141 stay because a kernel's roles still
+follow the order of its body, not the key's order of buffers.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.

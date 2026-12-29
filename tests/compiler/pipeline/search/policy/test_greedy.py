@@ -564,6 +564,12 @@ def test_a_kernel_with_the_key_of_a_stored_one_reads_its_rows() -> None:
     assert db.same_as(renamed) == (windowed.exact_identity, {"m": "n"})
     assert greedy._evidence_key(db, renamed) == (windowed.exact_identity, {"n": 64})
 
+    # The hash of the key finds a kernel, and its text decides: with another text under one hash it is another kernel.
+    other = SearchDB()
+    other.record_kernel(definition(plain))
+    other._conn.execute("UPDATE kernel SET key_text = 'another kernel'")
+    assert other.same_as(live) is None
+
     # The same difference with its two buffers under each other's names: the roles go by the text, the labels do not.
     pair = {"A": (8,), "B": (8,)}
     difference = "for i in 0..8:\n  a = load A[i]\n  b = load B[i]\n  c = a - b\n  O[i] = c\n"

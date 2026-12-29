@@ -306,6 +306,14 @@ fn from_nought(l: &Loop) -> Option<Loop> {
     })
 }
 
+/// Whether a loop or a branch in `body` folds into one of `folds` too: a trip then starts it again or goes on with it, and
+/// what it leaves is no term of `body` alone.
+fn folded_within(body: &Body, folds: &[Accum]) -> bool {
+    let nested = body.stmts().iter().flat_map(|stmt| stmt.nested());
+    let states: Vec<Name> = nested.flat_map(|body| body.escaping_states()).collect();
+    folds.iter().any(|accum| states.contains(&accum.name))
+}
+
 /// `body` with each loop its trips are divided in as the loops of its digits.
 fn nested(body: &Body, ctx: &SimplifyCtx) -> Body {
     body.map_each(&mut |stmt| {
@@ -337,6 +345,7 @@ fn nested(body: &Body, ctx: &SimplifyCtx) -> Body {
                 .iter()
                 .all(|accum| *accum.axes == [l.axis.name] && accum.base.is_none())
             && !reads_a_fold_of(&inner, l.axis.name)
+            && !folded_within(&inner, &folds)
             && !inner.axis_names().contains(&l.axis.name);
         let name = l.axis.name;
         let turned = (l.axis.extent.as_static()).map(|extent| {

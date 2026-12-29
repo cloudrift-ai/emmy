@@ -1,4 +1,4 @@
-//! A kernel run on the values of the model: every stored cell with what it holds.
+//! A kernel run on the values of the model, numbers or symbols: what is stored with what it holds.
 //!
 //! The run takes the statements as they are given and every trip of every loop. A call is the body of its subroutine
 //! at the place it passes, and a recurrence is its step at the step before. What the proofs do not cover is refused
@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::model::{Code, FAR, Model, Operands, Value, mix, started};
+use super::symbol::EQUAL;
 use crate::body::{Body, Seed, Subroutine, free_names, ordered_sibling_defs};
 use crate::dtype::{DType, promote};
 use crate::elementwise::{ElementwiseOp, Operation};
@@ -546,7 +547,7 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// The names a body starts with: each named size a free number that is its own, or its number in a row of the table
+    /// The names a body starts with: each named size a symbol of its own, or its number in a row of the table
     /// ([`super::at_row`]). A size is a whole number of the input, known as a trip of a loop is.
     fn sized(&mut self, row: Option<(usize, &[Name])>) -> Result<Env> {
         let known = self.known.clone();
@@ -668,7 +669,7 @@ impl<'a> Run<'a> {
                 }
                 let mut sides = [test.value, Value::whole(0)];
                 sides.sort_by_key(|side| side.word);
-                let equal = self.model.applied(Code::of("equal"), &sides);
+                let equal = self.model.applied(Code::of(EQUAL), &sides);
                 self.flags.insert(equal.word);
                 Value::whole(1).minus(&equal)
             }
@@ -868,8 +869,8 @@ impl<'a> Run<'a> {
         self.near(out)
     }
 
-    /// `typed`, or a refusal where it is a whole number past those a key tells apart: the model has one value for two that
-    /// are the prime apart, and nought for the prime itself.
+    /// `typed`, or a refusal where it is a whole number past every index: what is known of the ends of one is held in
+    /// numbers that stop there.
     fn near(&self, typed: Typed) -> Result<Typed> {
         let far = typed.value.is_literal() && typed.value.number.abs() >= FAR;
         match self.free.is_some() && typed.ty.is_whole() && far {
@@ -1039,7 +1040,7 @@ impl<'a> Run<'a> {
                         O::Equal | O::NotEqual => {
                             let mut sides = [value(0), value(1)];
                             sides.sort_by_key(|side| side.word);
-                            let equal = told("equal", sides[0], sides[1]);
+                            let equal = told(EQUAL, sides[0], sides[1]);
                             match op {
                                 O::Equal => equal,
                                 _ => one.minus(&equal),
@@ -1423,7 +1424,8 @@ impl<'a> Run<'a> {
         // A loop that seeds starts every reduction that escapes its body, each from what folding nothing gives.
         if l.seed {
             let started_here = l.body.escaping_states();
-            for held in l.body.accums() {
+            // The first update of a fold says what it starts from.
+            for held in l.body.accums().iter().rev() {
                 let Statement::Accum(accum) = &**held.stmt() else {
                     continue;
                 };
@@ -1558,7 +1560,7 @@ impl<'a> Run<'a> {
                 None => {
                     let mut operands = index.clone();
                     operands.push(Value::whole(nth as i64));
-                    self.model.applied(Code(seed), &operands)
+                    self.model.applied(Code(seed, load.input), &operands)
                 }
             };
             let mut typed = Typed::of(value, Ty::Of(dtype));
