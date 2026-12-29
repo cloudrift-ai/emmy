@@ -217,7 +217,7 @@ and never two kernels joined.
 long as the short loops around it and within it, through calls, make at most 128 copies of a statement (`COPIES`). Where
 they would make more, none of them is run whole. So loops of 2 and 4 trips go the way of one of 8, in any order.
 
-**When a comparison is settled.** What is known of the difference of its two sides is a sum of free numbers, each with
+**When a comparison is settled.** What is known of the difference of its two sides is a sum of symbols, each with
 a least and a most, and bounds of the whole. It is settled where an end of that settles it, or where one does with the
 trips put at the ends of their ranges, the innermost first. Bounds of the whole that were known with a trip in it are
 dropped when the trip is replaced. Everything else, a range that may be empty included, leaves the test open.

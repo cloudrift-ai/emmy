@@ -927,7 +927,7 @@ mod tests {
         assert_ne!(key(&plain, DType::F32), key(&plain, DType::F16));
     }
 
-    /// A kernel with a named size is told with the size a free number. Its key follows no name of a size, and tells apart
+    /// A kernel with a named size is told with the size a symbol. Its key follows no name of a size, and tells apart
     /// what reads the size another way.
     #[test]
     fn a_kernel_with_a_named_size_is_told_and_its_key_follows_no_name() {

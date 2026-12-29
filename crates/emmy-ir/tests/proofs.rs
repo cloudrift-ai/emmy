@@ -443,7 +443,7 @@ impl Drawn {
     }
 }
 
-/// The key of a kernel with named sizes takes each size as a free number, and settles a test only by bounds that hold
+/// The key of a kernel with named sizes takes each size as a symbol, and settles a test only by bounds that hold
 /// at every size. So two kernels with one key agree at every row of the table of sizes, which settles each test by its
 /// numbers. A pair that does not is two kernels with one key, or one kernel whose row leaves a test open in one of its
 /// spellings: the trips of a row are free too, so it is no exact answer at the large sizes. The runs over every cell at

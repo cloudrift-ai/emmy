@@ -46,7 +46,7 @@ pub(in crate::fingerprint) const WHOLE: i64 = 8;
 /// a statement would make more, none of them is run whole, so two loops of 2 and 4 trips go the way that one of 8 goes.
 pub(in crate::fingerprint) const COPIES: i64 = 128;
 
-/// One free number in a sum: how often, the number, and the least and the most it is.
+/// One symbol in a sum: how often, the symbol, and the least and the most it is.
 #[derive(Clone, Copy, Debug)]
 struct Term {
     by: i64,
@@ -60,7 +60,7 @@ struct Term {
     ends: Option<(usize, usize)>,
 }
 
-/// What is known of a whole number made of trips: a sum of free numbers.
+/// What is known of a whole number made of trips: a sum of symbols.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Span {
     literal: i64,
@@ -234,7 +234,7 @@ struct Side {
     count: Value,
 }
 
-/// What one statement stores: its buffer, the coordinates and the value at the free numbers, and the box of the cells.
+/// What one statement stores: its buffer, the coordinates and the value at the symbols of its trips, and the box of the cells.
 #[derive(Clone, Debug)]
 pub(in crate::fingerprint) struct Item {
     pub output: Name,
@@ -756,7 +756,7 @@ impl Run<'_> {
         self.on_span(of, Span::atom(of, 1, UNKNOWN.1), Ty::Of(DType::I64))
     }
 
-    /// `span`, one free number, as a trip of the range from `first` up to `last` and no further.
+    /// `span`, one symbol, as a trip of the range from `first` up to `last` and no further.
     fn between(&mut self, mut span: Span, first: Span, last: Span) -> Span {
         let spans = &mut self.free().spans;
         spans.extend([first, last]);
@@ -1899,7 +1899,7 @@ impl Run<'_> {
     }
 
     /// The number of the loop `l` around the store at `index`, and of the loops within it that move the same
-    /// coordinate: the coordinate is a number of its own, and each loop is what is left of it, or one digit of that.
+    /// coordinate: the coordinate is a symbol of its own, and each loop is what is left of it, or one digit of that.
     fn give(
         &mut self,
         (l, short): (&Loop, bool),
@@ -2607,8 +2607,8 @@ mod tests {
         assert_ne!(folded("b < 1 ? x : 0.0"), folded("0.0 * x"));
     }
 
-    /// The key computes modulo a prime, so a whole number is told from another only where both are far below it. One past
-    /// every index is refused, spelled or computed, beside a trip and beside a loaded number.
+    /// What is known of the ends of a whole number is held in numbers that stop somewhere. One past every index is refused,
+    /// spelled or computed, beside a trip and beside a loaded number.
     #[test]
     fn a_whole_number_past_every_index_has_no_key() {
         let why = "a whole number past every index";

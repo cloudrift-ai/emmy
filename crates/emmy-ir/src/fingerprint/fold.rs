@@ -567,8 +567,13 @@ pub(super) fn renumbered(of: &Value, level: u64, own: u64) -> Value {
 }
 
 /// `of` counted in the one way that follows neither where the loop starts nor, where it may be `turned`, which way it
-/// runs; the number its loop takes; and the way.
-fn counted(of: &[Value], level: u64, turned: bool) -> (Vec<Value>, u64, Way) {
+/// runs; the number its loop takes; and the first of its `count` trips, which was `first`.
+fn counted(
+    of: &[Value],
+    level: u64,
+    (first, count): (&Value, &Value),
+    turned: bool,
+) -> (Vec<Value>, u64, Value) {
     let own = last_number(of, level);
     let bare = trip(own);
     let mut ways = ways(of, level);
@@ -584,42 +589,36 @@ fn counted(of: &[Value], level: u64, turned: bool) -> (Vec<Value>, u64, Way) {
         let from = Value::whole(0);
         ways.push(Way { back: false, from });
     }
-    let mut best: Option<(Rank, Vec<Value>, Way)> = None;
+    let mut best: Option<(Vec<[u64; 2]>, Vec<Value>, Value)> = None;
     let mut doubt = false;
     for way in ways {
-        let by = way.trip(&bare);
+        let (by, start) = (way.trip(&bare), way.first(first, count));
         let found: Vec<Value> = of.iter().map(|of| put(of, level, &by, own)).collect();
-        // Terms that are one in two ways of counting keep the count they have, where they are counted from nought already.
-        let plain = !way.back && way.from.is_zero();
-        let rank = (
-            found.iter().map(hash).collect(),
-            !plain,
-            way.back,
-            hash(&way.from),
-        );
-        if let Some((least, held, held_way)) = &best {
-            match rank.cmp(least) {
+        let hashes: Vec<[u64; 2]> = found.iter().map(hash).collect();
+        if let Some((least, held, held_start)) = &best {
+            match hashes.cmp(least) {
                 std::cmp::Ordering::Less => doubt = false,
                 std::cmp::Ordering::Greater => continue,
                 std::cmp::Ordering::Equal => {
-                    let ahead = held.iter().chain([&held_way.from]);
-                    let mut both = ahead.zip(found.iter().chain([&way.from]));
-                    doubt |= both.any(|(a, b)| a.word != b.word);
-                    continue;
+                    doubt |= held.iter().zip(&found).any(|(a, b)| a.word != b.word);
+                    // Terms that are one in both ways, as `X[k] * X[9 - k]` is, start at the lower of the two: so do the
+                    // parts of a loop that is cut.
+                    let (lower, unsure) = symbol::leads_below(&start.minus(held_start));
+                    doubt |= unsure;
+                    if !lower {
+                        continue;
+                    }
                 }
             }
         }
-        best = Some((rank, found, way));
+        best = Some((hashes, found, start));
     }
-    let (_, found, way) = best.expect("a way to count");
+    let (_, found, start) = best.expect("a way to count");
     if doubt {
         found.iter().for_each(symbol::doubted);
     }
-    (found, own, way)
+    (found, own, start)
 }
-
-/// What says which way to count is taken: the hashes of the terms, and then the way itself.
-type Rank = (Vec<[u64; 2]>, bool, bool, [u64; 2]);
 
 /// The sum of `term` over `count` trips of the loop `level` from `first` on. `sure` says that there are no fewer than
 /// none. It goes to each part of the term by itself, and a part that the trip does not move is taken `count` times.
@@ -650,8 +649,7 @@ fn still(part: &Value, count: &Value, sure: bool) -> Value {
 
 /// The sum of a part that the trip moves.
 fn moved(part: &Value, level: u64, first: &Value, count: &Value, sure: bool) -> Value {
-    let (found, own, way) = counted(&[*part], level, true);
-    let first = way.first(first, count);
+    let (found, own, first) = counted(&[*part], level, (first, count), true);
     let (lone, parts) = terms(&found[0]);
     let mut out = Adding::default();
     out.take(&still(&one(), count, sure), &lone);
@@ -684,12 +682,8 @@ pub(super) fn multiplied(term: &Value, level: u64, first: &Value, count: &Value)
     if !moves(term, level) {
         return folded(Fold::Product, 0, &[*term, Value::whole(0), *count]);
     }
-    let (found, own, way) = counted(&[*term], level, true);
-    folded(
-        Fold::Product,
-        own,
-        &[found[0], way.first(first, count), *count],
-    )
+    let (found, own, first) = counted(&[*term], level, (first, count), true);
+    folded(Fold::Product, own, &[found[0], first, *count])
 }
 
 /// A loop around a fold: its number, its first trip and how many there are.
@@ -727,8 +721,8 @@ pub(super) fn most_over(
                 &[*term, Value::whole(0), *count],
             )];
         }
-        let (found, own, way) = counted(&[*term], level, true);
-        let (term, first) = (&found[0], way.first(first, count));
+        let (found, own, first) = counted(&[*term], level, (first, count), true);
+        let term = &found[0];
         if symbol::operands(term).len() > 1 {
             // The new trip made a maximum of it.
             return most_over(term, own, &first, count, sure);
@@ -822,8 +816,8 @@ pub(super) fn carried(
     (first, count): (&Value, &Value),
     sure: bool,
 ) -> Vec<Value> {
-    let (steps, own, way) = counted(steps, level, false);
-    let (mut first, mut count, mut starts) = (way.first(first, count), *count, starts.to_vec());
+    let (steps, own, mut first) = counted(steps, level, (first, count), false);
+    let (mut count, mut starts) = (*count, starts.to_vec());
     let made = |starts: &[Value], first: &Value, count: &Value, at: usize| {
         let turns = starts
             .iter()
@@ -904,6 +898,23 @@ mod tests {
             assert_eq!(sizes, cut(("0", "N"), ("N", "N + M"), "k"));
             assert_ne!(sizes, cut(("0", "N"), ("M", "N + M"), "k"));
         }
+    }
+
+    /// A term that is one with its trip turned has two ways to count it, and the parts of a loop take the same one.
+    #[test]
+    fn a_term_that_is_one_both_ways_is_counted_from_its_lower_end() {
+        let sum = |(s, from, to): (&str, usize, usize), one: &str, other: &str| {
+            format!(
+                "for k in {from}..{to}:\n  a = load A[{one}]\n  b = load A[{other}]\n  p = a * b\n  {s} <- add({s}, p) over k\n"
+            )
+        };
+        let whole = key(&(sum(("s", 0, 20), "k", "111 - k") + "O[0] = s\n"));
+        assert_eq!(
+            whole,
+            key(&(sum(("s", 0, 20), "19 - k", "92 + k") + "O[0] = s\n"))
+        );
+        let parts = sum(("s", 0, 9), "k", "111 - k") + &sum(("t", 9, 20), "k", "111 - k");
+        assert_eq!(whole, key(&(parts + "z = s + t\nO[0] = z\n")));
     }
 
     /// Where a loop may have no trip at some size, two of them are no one loop: `0..N` and `N..9` take more than `0..9`

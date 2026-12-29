@@ -1,6 +1,6 @@
 //! The table of sizes: numbers for the named sizes of a kernel, to hold the key to.
 //!
-//! No key reads it. A key takes each size as a free number, and settles a test only where its bounds do at every size.
+//! No key reads it. A key takes each size as a symbol, and settles a test only where its bounds do at every size.
 //! A run at a row of the table ([`super::at_row`]) takes the numbers of the row, so it settles each test by numbers: two
 //! kernels with one key have to agree there, in every row. One run is one possible input, and a size is part of the
 //! input. A size takes the column of its place in the order the key gives, and the row of the run. The table is fixed,

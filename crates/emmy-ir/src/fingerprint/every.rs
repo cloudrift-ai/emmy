@@ -108,6 +108,17 @@ pub(super) fn key_of(kernel: Kernel) -> Result<Fingerprint> {
     let mut told = None;
     let mut labels = Labels::new();
     for buffer in &seen {
+        // One alone under its first label takes no run: a mark tells it from no other, and if no stored cell depends on it,
+        // its label reaches no number.
+        if seen
+            .iter()
+            .filter(|other| start(**other) == start(*buffer))
+            .count()
+            == 1
+        {
+            labels.push((*buffer, start(*buffer)));
+            continue;
+        }
         let mark = |other: Name| u64::from(other == *buffer);
         let marked = |other: Name| model::mix(700, &[start(other), mark(other)]);
         let mut moves = of_run(kernel, &marked, 0)? != plain;
