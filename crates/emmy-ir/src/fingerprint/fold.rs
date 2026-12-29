@@ -208,24 +208,11 @@ impl Put {
             return table(|t| t.one_term(term));
         }
         let mut out = one();
-        // A test that the new trip turned round: `(1 - test) * x` is `x - test * x`, as a choice is held.
-        let mut turned: Vec<Value> = Vec::new();
         for (node, times) in factors {
             let value = self.node(node);
-            let single = |of: &Value| table(|t| t.single(of).is_some());
-            if table(|t| is_test(&t.node_of(node).0)) && !single(&value) {
-                let opposite = one().minus(&value);
-                if single(&opposite) {
-                    turned.push(opposite);
-                    continue;
-                }
-            }
             for _ in 0..times {
                 out = symbol::times(&out, &value);
             }
-        }
-        for test in turned {
-            out = out.minus(&symbol::times(&test, &out));
         }
         out
     }
@@ -290,10 +277,6 @@ impl Put {
 /// What stands at the even places of `of`, and what at the odd ones.
 fn in_turn(of: &[Value]) -> (Vec<Value>, Vec<Value>) {
     of.chunks(2).map(|pair| (pair[0], pair[1])).unzip()
-}
-
-fn is_test(node: &Node) -> bool {
-    matches!(node, Node::Op(name, _) if matches!(name.as_str(), BELOW | NOUGHT))
 }
 
 /// Whether a term is a whole number for sure: made of trips, sizes, coordinates, digits and tests.
@@ -673,9 +656,9 @@ fn counted(
         let (by, start) = (way.trip(&bare), way.first(first, count));
         let found: Vec<Value> = of.iter().map(|of| put(of, level, &by, own)).collect();
         // How often the whole of a term is taken says nothing of which way is first: it stands ahead of the sum.
-        let once = |of: &Value| match of.is_literal() {
-            true => hash(of),
-            false => hash(&table(|t| t.unscaled(of))),
+        let once = |of: &Value| match tested(of, own) {
+            of if of.is_literal() => hash(&of),
+            of => hash(&table(|t| t.unscaled(&of))),
         };
         let hashes = found.iter().map(once).chain(found.iter().map(hash));
         let hashes: Vec<[u64; 2]> = hashes.collect();
@@ -702,6 +685,35 @@ fn counted(
         found.iter().for_each(symbol::doubted);
     }
     (found, own, start)
+}
+
+/// Whether `term` multiplies a test of the trip of `level`.
+fn tests_trip(t: &Table, term: u32, level: u64) -> bool {
+    let mut nodes = t.term_of(term).0.iter().map(|(node, _)| *node);
+    nodes.any(|node| t.is_flag(node) && t.node_of(node).1.reads & bit(level) != 0)
+}
+
+fn asks(of: &Value, level: u64) -> bool {
+    table(|t| {
+        let mut terms = t.of(of).terms.iter();
+        terms.any(|(term, _)| tests_trip(t, *term, level))
+    })
+}
+
+/// What says which way to count `of` is first: the part of it that multiplies a test of the trip of `level`, where there is
+/// one. A test and its opposite are held as one, so `f * x` turned is `x - f * x`, and either may stand for both.
+fn tested(of: &Value, level: u64) -> Value {
+    table(|t| {
+        let held = t.of(of).clone();
+        let parts = held
+            .terms
+            .iter()
+            .filter(|(term, _)| tests_trip(t, *term, level));
+        match parts.cloned().collect::<Vec<_>>() {
+            parts if parts.is_empty() => *of,
+            parts => t.collected(Q::ZERO, parts),
+        }
+    })
 }
 
 /// The sum of `term` over `count` trips of the loop `level` from `first` on. `sure` says that there are no fewer than
@@ -735,12 +747,15 @@ fn still(part: &Value, count: &Value, sure: bool) -> Value {
 fn moved(part: &Value, level: u64, first: &Value, count: &Value, sure: bool) -> Value {
     let (found, own, first) = counted(&[*part], level, (first, count), true);
     let (lone, parts) = terms(&found[0]);
+    let tested = asks(part, level);
     let mut out = Adding::default();
     out.take(&still(&one(), count, sure), &lone);
     for (by, part) in parts {
-        // The new trip may make several parts of one, as of a product with a test that it turned.
+        // The new trip may make several parts of one, as of a product with a test that it turned. A part with no test is
+        // counted in its own way.
         let part = match moves(&part, own) {
             false => still(&part, count, sure),
+            true if tested && !asks(&part, own) => summed(&part, own, &first, count, sure),
             true if sure => {
                 let upto = |upto: &Value| running(&part, own, upto);
                 upto(&first.plus(count)).minus(&upto(&first))
@@ -1265,5 +1280,50 @@ mod tests {
         };
         assert_eq!(sum("k < 32 ? 31 - k : k"), sum("k < 32 ? 63 - k : k - 32"));
         assert_ne!(sum("k < 32 ? 31 - k : k"), sum("k < 32 ? 63 - k : k - 31"));
+    }
+
+    /// A choice between two values is told by its answers: so it is one with the opposite choice, one with a choice that is
+    /// asked first, and goes through a product. The arms are as they are: a rounding, or a sum in one, is not taken apart.
+    #[test]
+    fn a_choice_between_values_is_told_by_its_answers() {
+        let of = |value: &str| {
+            key(&format!(
+                "for a in 0..64:\n  for b in 0..64:\n    x = load X[a, b]\n    y = load Y[a, b]\n    z = load Z[a, b]\n    v = {value}\n    O[a, b] = v\n"
+            ))
+        };
+        let same = |one: &str, other: &str| assert_eq!(of(one), of(other), "{one}, {other}");
+        let apart = |one: &str, other: &str| assert_ne!(of(one), of(other), "{one}, {other}");
+        for test in ["b < 32", "z < x", "x == z"] {
+            let one = format!("({test} ? x : y) * z");
+            same(&one, &format!("{test} ? x * z : y * z"));
+            apart(&one, &format!("{test} ? x * z : y"));
+            same(
+                &format!("({test} ? x : 0.0) + ({test} ? 0.0 : y)"),
+                &format!("{test} ? x : y"),
+            );
+            // A product of sums is one still, in an arm and beside a choice.
+            let sum = format!("({test} ? x : 0.0) * (y + z)");
+            same(&sum, &format!("{test} ? x * (y + z) : 0.0"));
+            apart(&sum, &format!("{test} ? x * y + x * z : 0.0"));
+            apart(
+                &format!("exp({test} ? x : y)"),
+                &format!("{test} ? exp(x) : y"),
+            );
+            same(
+                &format!("a < 9 ? ({test} ? x : y) : z"),
+                &format!("{test} ? (a < 9 ? x : z) : (a < 9 ? y : z)"),
+            );
+        }
+        // The loop turned.
+        let sum = |place: &str, one: &str, other: &str| {
+            key(&format!(
+                "p = load P[0]\nq = load Q[0]\nfor k in 0..64:\n  x = load X[{place}]\n  w = k < 32 ? {one} : {other}\n  v = x * w\n  s <- add(s, v) over k\nO[0] = s\n"
+            ))
+        };
+        assert_eq!(sum("k", "p", "q"), sum("63 - k", "q", "p"));
+        assert_ne!(sum("k", "p + q", "q"), sum("63 - k", "p + q", "q"));
+        assert_eq!(sum("k", "p + q", "q"), sum("63 - k", "q", "p + q"));
+        // The two buffers are alike but for the side, and each is told from the other by the places it is read at.
+        assert_ne!(sum("k", "p", "0.0"), sum("k + 32", "p", "0.0"));
     }
 }

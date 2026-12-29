@@ -100,6 +100,8 @@ pub(super) struct Known {
     unsure: bool,
     /// Whether it reads nothing: a number, or an infinity.
     fixed: bool,
+    /// Whether it is a test, or multiplies one.
+    flag: bool,
 }
 
 #[derive(Default)]
@@ -258,6 +260,7 @@ impl Table {
             reads: parts.clone().fold(0, |reads, part| reads | part.reads),
             unsure: false,
             fixed: parts.clone().all(|part| part.fixed),
+            flag: parts.clone().any(|part| part.flag),
         };
         let at = self.sums.len() as u32;
         self.sums.push((made.clone(), known));
@@ -277,12 +280,13 @@ impl Table {
             return *at;
         }
         let mut held = Vec::with_capacity(factors.len());
-        let (mut reads, mut unsure, mut fixed) = (0, false, true);
+        let (mut reads, mut unsure, mut fixed, mut flag) = (0, false, true, false);
         for (node, times) in &factors {
             let known = self.node_of(*node).1;
             reads |= known.reads;
             unsure ^= known.unsure && times % 2 == 1;
             fixed &= known.fixed;
+            flag |= known.flag;
             held.push([known.hash[0], known.hash[1], *times]);
         }
         held.sort_unstable();
@@ -291,6 +295,7 @@ impl Table {
             reads,
             unsure,
             fixed,
+            flag,
         };
         let at = self.terms.len() as u32;
         self.terms.push((factors.clone(), known));
@@ -374,6 +379,7 @@ impl Table {
             reads,
             unsure,
             fixed: node == Node::Free(Free::Endless),
+            flag: matches!(&node, Node::Op(name, _) if is_test(*name)),
         };
         let at = self.nodes.len() as u32;
         self.nodes.push((node.clone(), known));
@@ -539,7 +545,7 @@ impl Table {
 
     /// Whether the atom `node` is a test: one or nought.
     pub fn is_flag(&self, node: u32) -> bool {
-        matches!(&self.node_of(node).0, Node::Op(name, _) if is_test(*name))
+        self.node_of(node).1.flag
     }
 
     /// The test that `term` is alone.
@@ -683,7 +689,7 @@ pub(super) fn scaled(value: &Value, by: &Value, over: bool) -> Value {
     })
 }
 
-/// The product of two values. A literal goes to each term.
+/// The product of two values. A literal goes to each term, and a product with a test is told for each answer to it.
 pub(super) fn times(one: &Value, two: &Value) -> Value {
     let (by, of) = if is_literal(one) {
         (one, two)
@@ -693,12 +699,108 @@ pub(super) fn times(one: &Value, two: &Value) -> Value {
     match is_literal(by) {
         true if by.number.is_finite() => scaled(of, by, false),
         true => multiplied(by, of),
-        false => table(|t| {
-            let ((a, one), (b, two)) = (t.factors(one), t.factors(two));
-            let term = t.term(joined(&one, &two));
-            let sum = t.sum(Q::ZERO, vec![(term, &a * &b)]);
-            t.value(sum)
+        false => table(|t| match t.by_answers(one, two) {
+            Some(product) => product,
+            None => t.plain_times(one, two),
         }),
+    }
+}
+
+/// The most tests that a product is told by the answers to, and the most terms a choice or such a product has.
+const ANSWERS: usize = 4;
+const SPREAD: usize = 64;
+
+impl Table {
+    /// The product of two values of which none is a literal, as one term.
+    fn plain_times(&mut self, one: &Value, two: &Value) -> Value {
+        let ((a, one), (b, two)) = (self.factors(one), self.factors(two));
+        let term = self.term(joined(&one, &two));
+        let sum = self.sum(Q::ZERO, vec![(term, &a * &b)]);
+        self.value(sum)
+    }
+
+    /// The product of two values that multiply tests. A test is one or nought, so the product is the one that each answer
+    /// gives, with nothing multiplied out within it: exact, whatever type it is at. So a choice goes through a product, and
+    /// `f * (x - y)` is `f * x - f * y`. Nothing where there is no test, or where that would be long.
+    fn by_answers(&mut self, one: &Value, two: &Value) -> Option<Value> {
+        let mut tests: Vec<u32> = Vec::new();
+        for value in [one, two] {
+            if !self.sum_of(at(value)).1.flag {
+                continue;
+            }
+            for (term, _) in &self.of(value).terms {
+                let nodes = self.term_of(*term).0.iter().map(|(node, _)| *node);
+                tests.extend(nodes.filter(|node| self.is_flag(*node)));
+            }
+        }
+        tests.sort_unstable();
+        tests.dedup();
+        if tests.is_empty() || tests.len() > ANSWERS {
+            return None;
+        }
+        // What the product is where the tests of a set hold, and what that is more than it is where fewer do.
+        let mut held: Vec<Vec<(Factors, Q)>> = Vec::new();
+        for set in 0..1usize << tests.len() {
+            let on = |node: u32| tests.iter().position(|test| *test == node);
+            let on = |node: u32| on(node).map(|at| set >> at & 1 == 1);
+            let [one, two] = [one, two].map(|value| self.answered(value, &on));
+            let product = match (is_literal(&one), is_literal(&two)) {
+                (true, _) => self.by_number(&two, &self.of(&one).literal.clone()),
+                (_, true) => self.by_number(&one, &self.of(&two).literal.clone()),
+                _ => self.plain_times(&one, &two),
+            };
+            let product = self.of(&product).clone();
+            let mut parts = vec![(Vec::new(), product.literal)];
+            let terms = product.terms.into_iter();
+            parts.extend(terms.map(|(term, by)| (self.term_of(term).0.clone(), by)));
+            held.push(parts);
+        }
+        if held.iter().map(Vec::len).sum::<usize>() > SPREAD {
+            return None;
+        }
+        let (mut literal, mut out) = (Q::ZERO, Vec::new());
+        for set in 0..held.len() {
+            let flags = tests
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| set >> at & 1 == 1);
+            let flags: Factors = flags.map(|(_, node)| (*node, 1)).collect();
+            for (within, parts) in held
+                .iter()
+                .enumerate()
+                .filter(|(within, _)| within & set == *within)
+            {
+                let odd = (set.count_ones() - within.count_ones()) % 2 == 1;
+                for (factors, by) in parts {
+                    let by = if odd { -by } else { by.clone() };
+                    match flags.is_empty() && factors.is_empty() {
+                        true => literal += &by,
+                        false => out.push((self.term(joined(&flags, factors)), by)),
+                    }
+                }
+            }
+        }
+        Some(self.collected(literal, out))
+    }
+
+    /// `value` with each test that `on` answers one or nought.
+    fn answered(&mut self, value: &Value, on: &dyn Fn(u32) -> Option<bool>) -> Value {
+        let held = self.of(value).clone();
+        let (mut literal, mut parts) = (held.literal, Vec::new());
+        for (term, by) in held.terms {
+            let factors = self.term_of(term).0.clone();
+            if factors.iter().any(|(node, _)| on(*node) == Some(false)) {
+                continue;
+            }
+            let left: Factors = (factors.into_iter())
+                .filter(|(node, _)| on(*node).is_none())
+                .collect();
+            match left.is_empty() {
+                true => literal += &by,
+                false => parts.push((self.term(left), by)),
+            }
+        }
+        self.collected(literal, parts)
     }
 }
 
@@ -718,9 +820,6 @@ fn multiplied(by: &Value, of: &Value) -> Value {
         t.collected(&one.literal * &two.literal, parts)
     })
 }
-
-/// The most terms that a choice is multiplied out to.
-const SPREAD: usize = 64;
 
 /// The choice by the test `flag` of a whole number that is `more` than another, multiplied out where that is not long: a
 /// choice in a choice is then one sum, whichever of the two is asked first.
@@ -937,7 +1036,7 @@ mod tests {
     /// A test of a whole number has one form: with its common factor out, and asked from one of its two sides.
     #[test]
     fn a_test_of_a_whole_number_has_one_form() {
-        values(|_, _| {
+        values(|_, [x, ..]| {
             let [a, n] = [Free::Trip(OPEN), Free::Size(7)].map(free);
             let times = |value: &Value, by| value.by_place(&whole(by));
             // `4 * a - 5 < 0` is `a - 2 < 0`, and `a - n < 0` is no `n - a <= 0`, which is one less `a - n <= 0`.
@@ -955,10 +1054,14 @@ mod tests {
                 &fold::is_nought(&a.minus(&n)),
                 &fold::is_nought(&times(&n, 3).minus(&times(&a, 3))),
             );
-            // A choice is no whole number for sure, so nothing is taken out of a test of one.
+            // A load is no whole number for sure, so nothing is taken out of a test of one. A choice between whole numbers is.
+            let twice = |of: &Value| times(of, 2).minus(&whole(1));
+            two(&fold::below(&twice(&x)), &fold::below(&x.minus(&whole(1))));
             let chosen = Model::default().times(&less, &a.plus(&times(&n, 3)));
-            let twice = times(&chosen, 2).minus(&whole(1));
-            two(&fold::below(&twice), &fold::below(&chosen.minus(&whole(1))));
+            one(
+                &fold::below(&twice(&chosen)),
+                &fold::below(&chosen.minus(&whole(1))),
+            );
         });
     }
 
