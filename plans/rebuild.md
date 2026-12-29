@@ -1438,6 +1438,27 @@ fusion algorithm".**
 To look at when the suite is in: six stored kernels where rewriting a finished sum once more gives another text
 (a lost match; "the canonical form of a canonical form is itself" can be a crate test over every stored kernel).
 
+**The bound on short loops is out** (`1e42a5107`, merged as `1f62cbb94`; the crate 267 pass, the six old red;
+the replay 6 of 6). A correction to the row the owner chose: the "no bound" run had a limit of 9,999,999 copies
+that still held kernel 676 back. With no limit at all: RTX 5090 CPU 9.8 s (reported 9.1), the dearest kernel
+1.28 s (reported 0.80; the numeric key's dearest took 0.99 s), text 11.2 MB, form cases with one key 409 of 450
+as reported. Over all cards: 3,270 texts, 2,584 groups, the same groups and refusals, 13.0 s, 14.8 MB of text.
+Store version 69.
+
+- "An unknown end settles a test" is caught by a test now.
+- A finished sum rewritten once more gives another text on six stored kernels: the cause is found and not mended.
+  Which side a test of the trip is held from (`x < 0` or its opposite) is chosen by a hash, the hash changes when a
+  loop around takes its last number, and the test then offers another place to count the loop from. Letting each
+  test offer both sides moved no group but made 18 kernels change when rewritten, so it was taken back. A match
+  that can be lost; nothing joined.
+
+**The symbolic key on the VM** (on `abaa92208`, with the bound of 128 still in): the stored kernels of the RTX
+5090 golden, 1,635 of 1,642 with a key, 1,632 groups, the same groups as the numeric key, none gained or lost;
+34 s in all at 24 at once (53 s numeric), the dearest 7.8 s there. Fresh kernels: 477 of 479 with a key. The
+lookup on 485 fresh kernels: its own row 125, taken by the key 43, a stored kernel of its key in other roles 141,
+no stored kernel of its key 174, no key 2: as under the numeric key. The 141 stay because a kernel's roles still
+follow the order of its body, not the key's order of buffers.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
