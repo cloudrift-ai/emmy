@@ -79,7 +79,7 @@ theorem fixed_misses {T S : Set ℤ} {u v : V} (ne : u ≠ v) :
 
 /-! ## A small kernel with one test
 
-`a < c ? X[f a] : X[g a]` over 40 trips, where both indices are lines. The value at a trip is the index. -/
+`a < c ? X[a] : X[2 * a]` over 40 trips. The value at a trip is the index. -/
 
 namespace OneTest
 
@@ -102,46 +102,33 @@ def ends (c : ℤ) (left : Bool) : Set ℤ := if left then {0, c - 1} else {c, 3
 /-- The key: the index at the ends of the two pieces. It has no mark. -/
 abbrev atEnds (c : ℤ) (f : ℤ → ℤ) := key (fun _ => ()) (fun c => ⋃ i, ends c i) (fun _ v => v) ⟨c, f⟩
 
+/-- `a < c ? X[a] : X[2 * a]`. -/
+def picked (c a : ℤ) : ℤ := if a < c then a else 2 * a
+
 /-- **One threshold, taken at the ends of its pieces.** Its places alone tell the threshold. -/
-theorem threshold_told {c d : ℤ} (hc : c ∈ Icc 2 38) (hd : d ∈ Icc 2 38) {f g : ℤ → ℤ}
-    (hf : ∀ i, ∃ l ∈ lines, EqOn f l (side c i)) (hg : ∀ i, ∃ l ∈ lines, EqOn g l (side d i)) :
-    atEnds c f = atEnds d g ↔ c = d ∧ EqOn f g (Ico 0 40) := by
+theorem threshold_told {c d : ℤ} (hc : c ∈ Icc 2 38) (hd : d ∈ Icc 2 38) :
+    atEnds c (picked c) = atEnds d (picked d) ↔ c = d := by
+  have made (c : ℤ) : ∀ i, ∃ l ∈ lines, EqOn (picked c) l (side c i)
+    | true => ⟨id, ⟨1, 0, fun x => by simp⟩, fun x hx => ite_eq_left (by simp [side] at hx; omega)⟩
+    | false => ⟨(2 * ·), ⟨2, 0, fun x => by ring⟩, fun x hx => ite_eq_right (by simp [side] at hx; omega)⟩
   have within : ∀ c ∈ Icc (2 : ℤ) 38, ∀ i, ends c i ⊆ side c i := by
     rintro c ⟨h, h'⟩ (_ | _) x hx <;> simp only [ends, side] at hx ⊢ <;> simp at hx ⊢ <;> omega
-  have whole : ∀ c ∈ Icc (2 : ℤ) 38, ⋃ i, side c i = Ico 0 40 := by
-    rintro c ⟨h, h'⟩
-    ext x
-    simp [side, mem_iUnion]
-    omega
-  rw [one_key (S := fun c => ⋃ i, side c i) (C := fun c => {f | ∀ i, ∃ l ∈ lines, EqOn f l (side c i)})
-    (allowed := Icc 2 38)
-    ?_ (fun c hc => pieces_tell (fun i => ?_) (within c hc)) (fun c hc => iUnion_mono (within c hc))
-    (fun _ _ _ _ _ _ _ _ h => h)
-    ⟨hc, hf⟩ ⟨hd, hg⟩, whole c hc]
-  · rintro c ⟨h, h'⟩ d ⟨k, k'⟩ - same
-    have h1 := Set.ext_iff.1 same c
+  refine (one_key (S := fun c => ⋃ i, side c i) (C := fun c => {f | ∀ i, ∃ l ∈ lines, EqOn f l (side c i)}) (allowed := Icc 2 38)
+    (fun c ⟨_, _⟩ d ⟨_, _⟩ _ same => ?_) (fun c hc => pieces_tell (fun i => ?_) (within c hc)) (fun c hc => iUnion_mono (within c hc))
+    (fun _ _ _ _ _ _ _ _ h => h) ⟨hc, made c⟩ ⟨hd, made d⟩).trans ⟨And.left, fun e => ⟨e, e ▸ fun _ _ => rfl⟩⟩
+  · have h1 := Set.ext_iff.1 same c
     have h2 := Set.ext_iff.1 same (c - 1)
     simp [ends, mem_iUnion] at h1 h2
     omega
   · obtain ⟨h, h'⟩ := hc
     cases i <;> exact two_tell_lines (by omega) _
 
-/-- `a < c ? X[a] : X[2 * a]`. -/
-def picked (c a : ℤ) : ℤ := if a < c then a else 2 * a
-
 /-- **The threshold moved by one.** The two kernels differ at trip 18. Their keys differ too, and the first two and the last two
 trips alone do not tell them apart. -/
 example : atEnds 18 (picked 18) ≠ atEnds 19 (picked 19) ∧
-    picked 18 18 ≠ picked 19 18 ∧ EqOn (picked 18) (picked 19) {0, 1, 38, 39} := by
-  have made (c : ℤ) : ∀ i, ∃ l ∈ lines, EqOn (picked c) l (side c i) := by
-    rintro (_ | _)
-    · exact ⟨(2 * ·), ⟨2, 0, fun x => by ring⟩, fun x hx => ite_eq_right (by simp [side] at hx; omega)⟩
-    · exact ⟨id, ⟨1, 0, fun x => by simp⟩, fun x hx => ite_eq_left (by simp [side] at hx; omega)⟩
-  refine ⟨fun same => ?_, by decide, fun x hx => ?_⟩
-  · have := ((threshold_told (by decide) (by decide) (made 18) (made 19)).1 same).1
-    omega
-  · simp at hx
-    rcases hx with rfl | rfl | rfl | rfl <;> decide
+    picked 18 18 ≠ picked 19 18 ∧ EqOn (picked 18) (picked 19) {0, 1, 38, 39} :=
+  ⟨fun same => absurd ((threshold_told (by decide) (by decide)).1 same) (by decide), by decide, by
+    rintro x (rfl | rfl | rfl | rfl) <;> decide⟩
 
 end OneTest
 

@@ -52,6 +52,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | What do a few trips miss? | `two_trips`: no index that is a sum. A clamp can be missed | Every loop takes a trip wherever it is reached |
 | Are two kernels with one fingerprint the same, up to the names of their buffers? | `kernels_same`: yes, where the walk matches them. No fingerprint is trusted for it | Both have a nested form, and the second is well-formed |
 | Does the walk find every such match? | `walk_complete`: yes, whatever fingerprint guides it | The loops of both are in one form, whatever the names are |
+| Does the walk compare two functions, where no name may change? | `walk_fixed`: yes. Start it with every name matched to itself, and it says yes exactly where the two are alike as they stand. `fixed_right`: they then give one result for every argument | As for the row above |
 | Does a lookup by fingerprint, then walk, find a stored kernel? | `lookup_right`: exactly where the same one is stored; `key_same`: the fingerprint of a few trips is a key | The same |
 | What names a kernel? | `enter_right`: an exact hash of its stored body. The fingerprint finds the candidates; one key for a kernel in one store | The same, and an exact hash that is one for one body only |
 | Have kernels with several types one fingerprint? | `Typed.same_fingerprint`: yes. That a conversion does nothing where it can do nothing, and that a minus and a maximum go through a widening: `facts` | The loops have run. The other way is not proved |
@@ -719,8 +720,9 @@ hash of the place and of the value there. The kept places are chosen from the cu
 2. the kept places are a **test set** (`Tells`): two functions of the class that agree there agree everywhere;
 3. the hash at a place tells the values there. With random numbers that is so up to a chance, and is argued.
 
-A test set for each piece is one for the whole (`pieces_tell`). And **no fixed list of places does**, where a test may
-turn anywhere: it tells all thresholds only if every place is on the list (`fixed_misses`). So the places come from the cut.
+A test set for each piece is one for the whole (`pieces_tell`). `stretches_tell` is that, with the stretches of a loop as
+pieces. And **no fixed list of places does**, where a test may turn anywhere: it tells all thresholds only if every place
+is on the list (`fixed_misses`). So the places come from the cut.
 
 | Rule | Places, and the class of functions | What is kept | Condition 2 | It asks for |
 | --- | --- | --- | --- | --- |
@@ -1023,7 +1025,7 @@ nothing, as `a < 18 ? X[a] : X[a]`, still cuts and gives a second key. A loop, a
 have one key.
 
 **The pairs are a file,** [`stretches.json`](stretches.json), as bodies of the compiler. Lean writes it, and the build
-fails where the two differ (`Core/OpsFile`). **A replay has to take each key over the kept trips and cells,** as the
+fails where the two differ (`Core/DataFiles`). **A replay has to take each key over the kept trips and cells,** as the
 head of the file says. Every body in it is small enough to run whole, and a run of every trip tests nothing of the
 sample. It has 57 pairs, and Lean computes all of them: what a pair is from every trip, and its keys by the method. The
 build also reads each text back, and fails where that is not the kernel Lean computed from (`Core/StretchesRead`).
@@ -1195,7 +1197,7 @@ matches has one second hash. That is argued.
 
 **The pairs are also a file,** [`choices.json`](choices.json), for a program to be held to. A kernel in it is the list
 of what its cells store, in the grammar of the compiler. It says the type of each load. Lean writes it from the lists
-that its examples check (`Core/ChoicesJson`), and the build fails where the two differ (`Core/OpsFile`). It has:
+that its examples check (`Core/ChoicesJson`), and the build fails where the two differ (`Core/DataFiles`). It has:
 
 - `two_kernels`: a program has to give the two different keys. Another way to take the key joins them: the set of the
   arms not taken, or a second hash without one of the conditions above. The two are two whatever their buffers and
@@ -1278,7 +1280,7 @@ copy. It has 16 runs: three small ones, two of multiples, one of sizes that are 
 primes, three in the middle and one with all sizes equal. What the rules above ask of each kind is proved there for this
 list. That two sizes differ, and that neither divides the other, is proved for all but the small runs and the equal one.
 That the large numbers are far above what kernels hold is not proved. The build fails where the file is not the list
-(`Core/SizesFile`). A change to a number changes the fingerprint of the kernels with a named size. Each run has numbers for
+(`Core/DataFiles`). A change to a number changes the fingerprint of the kernels with a named size. Each run has numbers for
 six sizes, and what to do with a kernel that has more is open.
 
 **A size that cannot be.** A kernel can be meant for multiples of 4 alone. Its text does not say so, and by the decision
@@ -1417,7 +1419,7 @@ buffer is a load like any other.
 under "Ruled out", in the text of the compiler. `# same` is one kernel in another spelling, and has one key. `# apart` is
 another kernel, and has another key. `# apart or one key` is another kernel too, but no run of the list of sizes tells it.
 There one key is no fault, and neither are two keys. Lean writes the file (`Core/OneOrTwo`), and the build fails where it
-differs (`Core/OneOrTwoFile`). Where a program answers otherwise, the fault is in the program.
+differs (`Core/DataFiles`). Where a program answers otherwise, the fault is in the program.
 
 - **Each pair says who answers it.** Of 52 pairs, Lean computes 36 from the kernels that are printed. It computes 7 for a
   model that stands beside the text: for two of these it rounds one number. It proves 6 of what is printed. For 3 it has
@@ -1460,6 +1462,16 @@ through both kernels decides (`Core/Walk`), and a collision costs one comparison
   to a whole number. There the walk compares the text, with the parts inside compared as above. Equal text is always
   right, and other text can miss a match. The walk of `Core/Walk` compares ranges and indices as text only. That it
   stays right with this question in its place is not proved as one statement.
+- **A sum in a sum is joined ahead of the walk,** by who reads the kernel, and only where all its terms have one type.
+  That the inner sum states no type is not the test: `x + y` at `f16` is still a sum at `f16` where `z` is `f32`, so
+  `(x + y) + z` and `(z + y) + x` are then two kernels. The walk itself says no to a sum in a sum in another order.
+- **Two functions are compared with every name matched to itself** (`walk_fixed`). The parameters are loads and the
+  results are stores. The walk needs no new rule for that, only its start: a name that is matched can meet its own match
+  alone. With names that are free it says yes to `x - y` and `y - x`, so its first answer may not be used here.
+- **A coordinate that a function does not bind** is a loop around both bodies, in one order that both share. To number
+  the coordinates of each side on its own is wrong: `A[i, k]` and `A[j, k]` are then one text. The matcher of the
+  recipes had this fault, and took the scores of one row and the maximum of another for one softmax. To compare such
+  coordinates by name is right too, where a bound one meets only the one that is bound with it *(argued)*.
 - **A multiple goes through a product.** `(x + 2 * y) * z` is `2 * (y + x / 2) * z`, and which of the two is written
   depends on the names. No rule on names can choose: `x - y` with the names changed is `-1` times itself. So two
   operands are compared up to a multiple. In a sum all multiples have to be one, in a product they are multiplied, and
@@ -1528,8 +1540,8 @@ that is. Everything in its last column is argued, and the examples run rows 2, 4
 | Which stores ran ahead of a load | As for the written order, above | For each load of a buffer that is stored: which of its stores ran ahead of it. The order of the stores alone does not say it. Else refuse the kernel |
 | A test on a loaded value | Yes, with `walk_choices`: a match is right in every run. See "A choice, compared and written" | A choice as an operation of its own, named by the comparison and the type of its sides, with the two sides and the two arms in order, each with the multiple 1. The two sides of `==` are tried in both orders |
 
-**The pairs are a file,** [`walk.json`](walk.json), for a program to be held to. Lean answers them and writes them in the
-text of the compiler (`Core/WalkJson`), and the build fails where the file differs. The answers do not come from the
+**The pairs are a file,** [`walk.json`](walk.json), for a program to be held to. Lean answers them and writes them in
+the text of the compiler (`Core/WalkJson`), and the build fails where the file differs. The answers do not come from the
 walk of the proofs. Each way to match the buffers is tried. It is right where the two tables are then one, or for a
 pair with a choice where all of 12 runs give one value. All right matchings of a pair are in the file. One text is
 written by hand, beside the model that Lean answers: a test that is read again behind the store it guards.
@@ -2113,6 +2125,18 @@ things of the numbers: a literal has its own, and a product has the product. Wit
   `-inf`. `0.0 * M[i]` was folded to 0, and `M[i] - M[i]` too. As written the kernel gives no number there, and the
   folded one a finite one. `X[i] + M[i]` and `max(X[i], M[i])` stay right.
 
+**What a yes of the walk means at an infinity.** A parameter of a function can be `-inf`, as the start of a maximum is.
+
+- `walk_sound` and `walk_complete` use nothing about a value, finite or not. They speak of graphs, and hold as they are.
+- `alike_gives`, and with it `named_right`, `walk_choices` and `fixed_right`, are stated for values that all have a
+  negative. An infinity has none (`Core/HashInfinite`), so they do not cover one as they stand. Their proof needs less:
+  a sum and a maximum in any order, and a multiple that goes through a sum and a product. The values with infinities
+  keep that. *This was checked on a copy of the proof, which is not here.*
+- `kernels_same` is about the tables of two kernels, and a table is written by laws that cancel. `x - x` is 0 there. So
+  it says nothing for an `x` that is infinite.
+- So a yes is not what fails there. A step ahead of the walk is, if it cancels `x - x` or drops `0 * x`. It has to know
+  that `x` is finite.
+
 **The walk has no runs,** and compares bodies as they are written. These can be folded for real, with no run: a sum with
 one sign of infinity whose other operands have no infinity in them, a maximum with an infinity (with `-inf`, only beside
 such operands), an infinity times a literal that is not 0, and a function of a literal or of an infinity. `-inf + inf`
@@ -2274,7 +2298,7 @@ does not take apart. `fma` rounds once and `a * b + c` twice, so it is opaque.
 The core has a `silu` with no law, and no row uses it.
 
 **The table is also a file,** [`ops.json`](ops.json), in the grammar of the compiler, for a program to be held to. Lean
-writes it (`Core/OpsJson`), and the build fails where the two differ (`Core/OpsFile`, which says how to write it again).
+writes it (`Core/OpsJson`), and the build fails where the two differ (`Core/DataFiles`, which says how to write it again).
 Nothing here reads the compiler, so a test of the compiler has to compare its own table with the file. The file has:
 
 - `ops`: the rows, with what each is read as and its columns. `literal` says that a row is for a literal last operand.
@@ -2426,7 +2450,7 @@ exact value, or larger ones, so the one rule bounds it.
 
 **The table of rewritings is a file,** [`rewritings.json`](rewritings.json), for a decision on what a compiler may
 simplify or relax, and for a program that reads the rounding of an operation. Lean writes it (`Core/RewritingsJson`),
-and the build fails where the two differ (`Core/RewritingsFile`, which says how to write it again). Each row has:
+and the build fails where the two differ (`Core/DataFiles`, which says how to write it again). Each row has:
 
 - `left` and `right`: the two ways to compute, and `ops`: the operations it is about, by their names in `ops.json`. An
   operation that is read as a text there has a row here.
@@ -2820,16 +2844,17 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/HashLabels` | How few runs a key needs: first labels, ties, and runs side by side | The same file |
 | `Core/HashLimits` | Smaller sizes, other names and the maximum of a fingerprint | The same file |
 | `Core/HashTyped`, `Core/HashInfinite` | A fingerprint with types, with infinities, a minimum and a product over a loop | The same files |
-| `Core/OneOrTwo`, `Core/OneOrTwoFile` | Pairs of kernels that are one or two, and the check of the file | The same files |
+| `Core/OneOrTwo` | Pairs of kernels that are one or two | The same file |
 | `Core/SizesTold` | Which functions of a size the list tells apart, and pairs that it joins | The same files |
-| `Core/SizeRuns`, `Core/SizesFile` | The sizes that the runs take, what holds of them, and the check of the file | The same files |
-| `Core/OpsFile`, `Core/OpsJson`, `Core/ChoicesJson` | The table and the pairs with a choice as files, and the check that these, `stretches.json` and `walk.json` are what Lean writes | The same files |
+| `Core/SizeRuns` | The sizes that the runs take, and what holds of them | The same file |
+| `Core/OpsJson`, `Core/ChoicesJson` | The table and the pairs with a choice as files | The same files |
+| `Core/Text`, `Core/DataFiles` | How a text is written, and the check that each data file is what Lean writes | The same files |
 | `Core/Ops`, `Core/OpsExamples` | The table of operations: what each is read as, and its columns | The same file |
 | `Core/OpsLaws` | When two expressions are equal by that table | The same file |
 | `Core/OpsWalls` | Pairs that compute one number and get two results | Examples only |
 | `Core/OpsPass`, `Core/OpsPassExamples` | The pass that writes one result for equal expressions, its rules, and what each writes | The same file |
 | `Core/Rounding`, `Core/RoundingExamples` | How far a computed value is from the exact one: types, sizes, growths and the one rule | The same file |
-| `Core/RewritingsJson`, `Core/RewritingsFile` | The table of rewritings as a file, with the cost of each, and the check that it is what Lean writes | The same files |
+| `Core/RewritingsJson` | The table of rewritings as a file, with the cost of each | The same file |
 | `Core/RoundingStrict`, `Core/RoundingSoftmax`, `Core/RoundingStrictExamples` | What a rewriting costs with FAST_MATH off, what costs nothing, a sum grouped another way, a softmax in one pass, and a choice with a margin | The same files |
 | `Core/RoundingRelaxed`, `Core/RoundingRelaxedExamples` | What FAST_MATH costs: a matrix product with less precision, its average over signs, fast forms, a flush to nought, and an error in the scores of a softmax | The same files |
 | `Core/RoundingTypes` | At which type an operation computes, and where a typed expression rounds | The same file |
@@ -2846,6 +2871,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/KeptTrips` | How many trips to keep, chosen from the loads and the degree of a product | The same file |
 | `Core/SampledLoops`, `Core/SampledLoopsExamples` | A key that keeps a few trips of loops inside each other, where all loads of a buffer move by one step | `Core/SampledLoops` |
 | `Core/TestSets` | When a key of a few values tells two functions apart, for any function | The same file |
+| `Core/Leaves` | What stands at the leaves of an expression, and other names for them | The same file |
 | `Core/Steps` | Steps on the loops of a kernel, and what each asks | The same file |
 | `Core/Listed`, `Core/Solve` | The nest that the steps reach, and the one computed from an index | The same files |
 | `Core/OneForm` | One form for the body of a loop, however its loads are spelled | The same file |

@@ -5,11 +5,11 @@ import NormalForm.Core.OneOrTwo
 # Pairs of kernels for a walk
 
 A program that compares two kernels by a walk is held to `proofs/walk.json`. This file has the pairs, answers them and writes them in the
-text of the compiler, and `Core/OpsFile` holds the two together. No answer is taken from the walk of the proofs. Every way to match the
+text of the compiler, and `Core/DataFiles` holds the two together. No answer is taken from the walk of the proofs. Every way to match the
 buffers of two kernels is tried, and it is right where the tables of the two are then one.
 -/
 namespace NormalForm.Core.WalkPairs
-open Hash Ops.File
+open Hash Ops.File Text
 open OneOrTwo (ofKernel)
 
 /-- The buffers by their numbers. The last two are only stored, or are stored and loaded. -/

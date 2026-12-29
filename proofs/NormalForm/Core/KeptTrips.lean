@@ -45,39 +45,34 @@ theorem same_number {T : Finset ℤ} {p q : ℚ[X]} (hp : p.natDegree < #T) (hq 
   rw [filter_false_of_mem fun t ht => by simpa [on, sub_eq_zero] using h t ht, card_empty, zero_add] at this
   exact absurd (natDegree_sub_le p q) (by omega)
 
+/-- Alike at the kept trips, two products are one where the loads are told by the trips at which the number is not nothing. -/
+theorem one_product {T : Finset ℤ} {P Q : Product n} (hP : P.number.natDegree < #T) (hQ : Q.number.natDegree < #T)
+    (same : Set.EqOn P.at Q.at T) (tell : ∀ b, ∀ R : Finset ℤ, #T ≤ #R + P.number.natDegree →
+      (∀ t ∈ R, (P.loads b).map (·.at t) = (Q.loads b).map (·.at t)) → P.loads b = Q.loads b) : P.at = Q.at := by
+  obtain ⟨p, F⟩ := P; obtain ⟨q, G⟩ := Q
+  obtain rfl : p = q := same_number hP hQ fun t ht => congrArg Prod.fst (same ht)
+  by_cases ne : p = 0
+  · funext t; simp [Product.at, on, ne]
+  rw [show F = G from funext fun b => tell b _ (some_left T ne) fun t ht => by
+    obtain ⟨ht, ne⟩ := mem_filter.1 ht; simpa [Product.at, ne] using congrFun (congrArg Prod.snd (same ht)) b]
+
 /-- **Loads and degree.** The products whose loads of one buffer, with the degree of the number, are fewer than the kept trips. -/
 theorem trips_tell (T : Finset ℤ) (S : Set ℤ) :
     Tells (T : Set ℤ) S {f | ∃ P : Product n, (∀ b, (P.loads b).card + P.number.natDegree < #T) ∧ f = P.at} := by
-  rintro _ ⟨⟨p, F⟩, hF, rfl⟩ _ ⟨⟨q, G⟩, hG, rfl⟩ same t -
-  dsimp only at hF hG
-  have numbers : p = q := same_number (by have := hF 0; omega) (by have := hG 0; omega) fun t ht => congrArg Prod.fst (same ht)
-  subst numbers
-  by_cases ne : p = 0
-  · simp [Product.at, on, ne]
-  have loads : F = G := funext fun b => more_trips_than_loads {t ∈ T | on p t ≠ 0} _ _
-    (by have := some_left T ne; have := hG b; omega) fun t ht => by
-      obtain ⟨ht, ne⟩ := mem_filter.1 ht
-      simpa [Product.at, ne] using congrFun (congrArg Prod.snd (same ht)) b
-  rw [loads]
+  rintro _ ⟨P, hP, rfl⟩ _ ⟨Q, hQ, rfl⟩ same t -
+  have deg := same_number (T := T) (by have := hP 0; omega) (by have := hQ 0; omega) fun t ht => congrArg Prod.fst (same ht)
+  exact congrFun (one_product (by have := hP 0; omega) (by have := hQ 0; omega) same fun b R hR => more_trips_than_loads R _ _
+    (by have := hQ b; rw [← deg] at this; omega)) t
 
 /-- **Loads that move by one step,** in each buffer. Two trips more than the degree tell them, however many they are. -/
 theorem steps_tell (T : Finset ℤ) (S : Set ℤ) :
     Tells (T : Set ℤ) S {f | ∃ P : Product n, P.number.natDegree + 1 < #T ∧ (∀ b, ∃ s, ∀ l ∈ P.loads b, l.2 = s) ∧ f = P.at} := by
-  rintro _ ⟨⟨p, F⟩, hp, hF, rfl⟩ _ ⟨⟨q, G⟩, hq, hG, rfl⟩ same t -
-  dsimp only at hp hq hF hG
-  have numbers : p = q := same_number (by omega) (by omega) fun t ht => congrArg Prod.fst (same ht)
-  subst numbers
-  by_cases ne : p = 0
-  · simp [Product.at, on, ne]
-  obtain ⟨s, hs, t', ht, st⟩ := one_lt_card.1 (by have := some_left T ne; omega : 1 < #{t ∈ T | on p t ≠ 0})
-  have loads : F = G := funext fun b => by
-    obtain ⟨u, hu⟩ := hF b
-    obtain ⟨v, hv⟩ := hG b
-    have at_ {t} (ht : t ∈ ({t ∈ T | on p t ≠ 0} : Finset ℤ)) : (F b).map (·.at t) = (G b).map (·.at t) := by
-      obtain ⟨ht, ne⟩ := mem_filter.1 ht
-      simpa [Product.at, ne] using congrFun (congrArg Prod.snd (same ht)) b
-    exact one_step_told _ _ u v hu hv st (at_ hs) (at_ ht)
-  rw [loads]
+  rintro _ ⟨P, hp, hF, rfl⟩ _ ⟨Q, hq, hG, rfl⟩ same t -
+  refine congrFun (one_product (by omega) (by omega) same fun b R hR at_ => ?_) t
+  obtain ⟨s, hs, t', ht, st⟩ := one_lt_card.1 (by omega : 1 < #R)
+  obtain ⟨u, hu⟩ := hF b
+  obtain ⟨v, hv⟩ := hG b
+  exact one_step_told _ _ u v hu hv st (at_ s hs) (at_ t' ht)
 
 /-- **A key with the number of kept trips in it.** `c.1` is the count of a stretch and `c.2` how many of its trips are kept, wherever they
 are. Two such keys are one exactly where the counts are, and the products are one at every trip. -/

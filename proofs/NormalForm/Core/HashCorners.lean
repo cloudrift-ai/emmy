@@ -1,4 +1,5 @@
 import NormalForm.Core.Corners
+import NormalForm.Core.TestSets
 
 /-!
 # A fingerprint on the cells at the corners
@@ -107,12 +108,17 @@ theorem kept_main {s t : Fin n → ℤ} (some_ : ∀ k, s k < t k) {S : Finset (
 
 Its trips are cut into stretches, on each of which every test answers one way. -/
 
-/-- **Each stretch by itself.** Two kernels have the indices `v i ⬝ᵥ p + a i` and `w i ⬝ᵥ p + b i` on the stretch `S i`. Where these agree at
-the corners of every stretch, they agree at every trip. On a stretch each index has to be one sum, so a clamp, a quotient and a remainder
-count as tests. -/
-theorem stretches_tell {ι : Type} {P : Finset ι} {S : ι → Finset (Fin n → ℤ)} {v w : ι → Fin n → ℤ} {a b : ι → ℤ}
-    (h : ∀ i ∈ P, ∀ c ∈ corners (S i), v i ⬝ᵥ c + a i = w i ⬝ᵥ c + b i) : ∀ i ∈ P, ∀ p ∈ S i, v i ⬝ᵥ p + a i = w i ⬝ᵥ p + b i :=
-  fun i hi => corners_tell (h i hi)
+/-- The indices that are one whole-number sum. -/
+def sums (n : ℕ) : Set ((Fin n → ℤ) → ℤ) := {f | ∃ v a, ∀ p, f p = v ⬝ᵥ p + a}
+/-- **Each stretch by itself.** Two indices that are one sum on each stretch `S i`, and agree at the corners of every stretch, agree at every
+trip. A clamp, a quotient and a remainder count as tests, so that an index is one sum on a stretch. This is `pieces_tell`: the stretches are
+the pieces, and `corners_tell` tells the sums on each. -/
+theorem stretches_tell {ι : Type} (S : ι → Finset (Fin n → ℤ)) :
+    Tells (⋃ i, (corners (S i) : Set (Fin n → ℤ))) (⋃ i, (S i : Set (Fin n → ℤ))) {f | ∀ i, ∃ g ∈ sums n, Set.EqOn f g (S i)} :=
+  pieces_tell (fun i => by
+    rintro f ⟨v, a, hf⟩ g ⟨w, b, hg⟩ same p hp
+    rw [hf, hg]
+    exact corners_tell (fun c hc => by rw [← hf, ← hg]; exact same hc) p hp) fun _ => corners_sub
 
 /-- The trips `s..t` of one loop. -/
 def trips (s t : ℤ) : Finset (Fin 1 → ℤ) := (Ico s t).image fun a _ => a

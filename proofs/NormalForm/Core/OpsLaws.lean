@@ -9,6 +9,7 @@ equality in the core after expanding. So the spelling of the core decides it, an
 -/
 namespace NormalForm.Core.Ops
 open Statement
+open Hash (fill)
 
 /-- A reading over extended expressions, written with the operations of the table. -/
 def write {α : Type} (f : α → Extended) : Expr α → Extended
