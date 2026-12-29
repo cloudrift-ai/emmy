@@ -163,12 +163,12 @@ mod outline;
 mod parts;
 mod plain;
 mod roll;
-#[cfg(test)]
-mod zz;
 mod simplify;
 mod states;
 mod stores;
 pub(crate) mod subroutines;
+#[cfg(test)]
+mod zz;
 
 pub use canonical::{
     AffineTerms, affine_node, affine_sum, affine_terms, canonical_values, canonicalize_expressions,

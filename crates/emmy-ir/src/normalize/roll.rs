@@ -392,7 +392,10 @@ fn depth(
         return *held;
     }
     let on = after.get(&key(sub)).into_iter().flatten();
-    let deep = on.map(|sub| 1 + depth(sub, after, known)).max().unwrap_or(0);
+    let deep = on
+        .map(|sub| 1 + depth(sub, after, known))
+        .max()
+        .unwrap_or(0);
     known.insert(key(sub), deep);
     deep
 }
@@ -419,10 +422,10 @@ fn longest(body: &Body) -> Option<Run> {
     let mut own: HashMap<usize, String> = HashMap::new();
     let mut skeletons: HashMap<usize, u64> = HashMap::new();
     let mut best: Option<(usize, Run)> = None;
-    let mut cells: HashMap<usize, bool> = HashMap::new();
+    let mut cells: HashMap<(usize, usize), bool> = HashMap::new();
     // A link written out, with what tells it from another: made once, and for a link of a chain alone. A candidate
     // that is no link of a chain is never written out, and its state may be far.
-    let mut read: HashMap<usize, Option<(Body, Shape)>> = HashMap::new();
+    let mut read: HashMap<(usize, usize), Option<(Body, Shape)>> = HashMap::new();
     for start in &subs {
         if depth(start, &after, &mut deep) < 2 {
             continue;
@@ -441,8 +444,8 @@ fn longest(body: &Body) -> Option<Run> {
                     (sub, told)
                 })
                 .collect();
-            let alike = (chain.last())
-                .and_then(|(_, before)| told.iter().find(|(_, told)| told == before));
+            let alike =
+                (chain.last()).and_then(|(_, before)| told.iter().find(|(_, told)| told == before));
             let deepest = (told.iter().rev())
                 .max_by_key(|(sub, _)| depth(sub, &after, &mut deep))
                 .expect("a state something stands on");
@@ -450,92 +453,111 @@ fn longest(body: &Body) -> Option<Run> {
             chain.push(((*next).clone(), *told));
             held = (*next).clone();
         }
-        // A link is written out where the one beside it has its skeleton: a link of no run may have a far state.
-        let mut links: Vec<(Arc<Subroutine>, Body)> = Vec::new();
-        let mut shapes: Vec<Shape> = Vec::new();
-        for (at, (next, told)) in chain.iter().enumerate() {
-            let before = match at {
-                0 => start,
-                at => &chain[at - 1].0,
+        // A step of `period` subroutines of the state's parameters has a link at every `period`-th of the chain; the
+        // other starts give the other places a link may stand at.
+        for period in 1..=chain.len() / 2 {
+            let ends: Vec<&[(Arc<Subroutine>, u64)]> = chain.chunks_exact(period).collect();
+            let told = |at: usize| ends.get(at).map(|part| part.iter().map(|(_, told)| *told));
+            let same = |one: usize, other: usize| match (told(one), told(other)) {
+                (Some(one), Some(other)) => one.eq(other),
+                _ => false,
             };
-            let beside = [at.checked_sub(1), Some(at + 1)];
-            let alike = (beside.into_iter().flatten())
-                .filter_map(|at| chain.get(at))
-                .any(|(_, other)| other == told);
-            let made = match alike {
-                false => None,
-                true => (read.entry(key(next)))
-                    .or_insert_with(|| {
-                        let written = super::plain::expand_calls_but(&next.body, before).ok()?;
-                        let shape = shape(next, &written, Some(before))?;
-                        Some((written, shape))
-                    })
-                    .clone(),
+            // Of several steps in a row that are one step, each alone is the link.
+            let repeats = |at: usize| {
+                (1..period)
+                    .filter(|by| period % by == 0)
+                    .any(|by| (by..period).all(|place| ends[at][place].1 == ends[at][place - by].1))
             };
-            // One that is not written out is like no other.
-            let (written, shape) =
-                made.unwrap_or_else(|| (next.body.clone(), (format!("apart {at}"), Vec::new())));
-            links.push((next.clone(), written));
-            shapes.push(shape);
-        }
-        // The longest stretch of the chain whose links are one step with one stride a hole.
-        let mut from = 0;
-        while from + 1 < links.len() {
-            let (text, first) = &shapes[from];
-            let strides: Vec<(i64, i64)> = (first.iter().zip(&shapes[from + 1].1))
-                .map(|(first, second)| (*first, second - first))
-                .collect();
-            let mut upto = from + 1;
-            while upto < links.len() {
-                let (other, numbers) = &shapes[upto];
-                let step = (upto - from) as i64;
-                let moved = numbers.len() == first.len()
-                    && (numbers.iter().zip(&strides))
-                        .all(|(number, (first, stride))| *number == first + step * stride);
-                if other != text || !moved {
-                    break;
-                }
-                upto += 1;
+            if !(1..ends.len()).any(|at| same(at - 1, at) && !repeats(at)) {
+                continue;
             }
-            // A link that reads a cell its state does not have is no link: the chain ends ahead of it, and one
-            // starts on it. Asked of the links whose texts are one step alone, since the range of an index is the
-            // costly question here.
-            let mut within = |at: usize| {
-                *cells.entry(key(&links[at].0)).or_insert_with(|| {
+            // A link is written out where the one beside it has its skeleton: a link of no run may have a far state.
+            let mut links: Vec<(Arc<Subroutine>, Body)> = Vec::new();
+            let mut shapes: Vec<Shape> = Vec::new();
+            for (at, part) in ends.iter().enumerate() {
+                let next = &part[period - 1].0;
+                let before = match at {
+                    0 => start,
+                    at => &ends[at - 1][period - 1].0,
+                };
+                let alike = (at > 0 && same(at - 1, at)) || same(at, at + 1);
+                let made = match alike && !repeats(at) {
+                    false => None,
+                    true => (read.entry((key(next), key(before))))
+                        .or_insert_with(|| {
+                            let written =
+                                super::plain::expand_calls_but(&next.body, before).ok()?;
+                            let shape = shape(next, &written, Some(before))?;
+                            Some((written, shape))
+                        })
+                        .clone(),
+                };
+                // One that is not written out is like no other.
+                let (written, shape) = made
+                    .unwrap_or_else(|| (next.body.clone(), (format!("apart {at}"), Vec::new())));
+                links.push((next.clone(), written));
+                shapes.push(shape);
+            }
+            // The longest stretch of the chain whose links are one step with one stride a hole.
+            let mut from = 0;
+            while from + 1 < links.len() {
+                let (text, first) = &shapes[from];
+                let strides: Vec<(i64, i64)> = (first.iter().zip(&shapes[from + 1].1))
+                    .map(|(first, second)| (*first, second - first))
+                    .collect();
+                let mut upto = from + 1;
+                while upto < links.len() {
+                    let (other, numbers) = &shapes[upto];
+                    let step = (upto - from) as i64;
+                    let moved = numbers.len() == first.len()
+                        && (numbers.iter().zip(&strides))
+                            .all(|(number, (first, stride))| *number == first + step * stride);
+                    if other != text || !moved {
+                        break;
+                    }
+                    upto += 1;
+                }
+                // A link that reads a cell its state does not have is no link: the chain ends ahead of it, and one
+                // starts on it. Asked of the links whose texts are one step alone, since the range of an index is the
+                // costly question here.
+                let mut within = |at: usize| {
                     let before = match at {
                         0 => start,
                         at => &links[at - 1].0,
                     };
-                    reads_its_cells(&links[at].0, &links[at].1, before)
-                })
-            };
-            if upto - from >= 2 {
-                upto = (from..upto).find(|at| !within(*at)).unwrap_or(upto);
-            }
-            let count = upto - from;
-            if count >= 2 && best.as_ref().is_none_or(|(held, _)| count > *held) {
-                let seed = match from {
-                    0 => start.clone(),
-                    _ => links[from - 1].0.clone(),
+                    let pair = (key(&links[at].0), key(before));
+                    *cells
+                        .entry(pair)
+                        .or_insert_with(|| reads_its_cells(&links[at].0, &links[at].1, before))
                 };
-                let (first, written) = &links[from];
-                if let Some((step, stepped)) = stepped(first, written, &seed, &strides, count) {
-                    let links = links[from..upto]
-                        .iter()
-                        .map(|(link, _)| link.clone())
-                        .collect();
-                    best = Some((
-                        count,
-                        Run {
-                            seed,
-                            links,
-                            step,
-                            stepped,
-                        },
-                    ));
+                if upto - from >= 2 {
+                    upto = (from..upto).find(|at| !within(*at)).unwrap_or(upto);
                 }
+                let count = upto - from;
+                if count >= 2 && best.as_ref().is_none_or(|(held, _)| count > *held) {
+                    let seed = match from {
+                        0 => start.clone(),
+                        _ => links[from - 1].0.clone(),
+                    };
+                    let (first, written) = &links[from];
+                    if let Some((step, stepped)) = stepped(first, written, &seed, &strides, count) {
+                        let links = links[from..upto]
+                            .iter()
+                            .map(|(link, _)| link.clone())
+                            .collect();
+                        best = Some((
+                            count,
+                            Run {
+                                seed,
+                                links,
+                                step,
+                                stepped,
+                            },
+                        ));
+                    }
+                }
+                from = upto.max(from + 1);
             }
-            from = upto.max(from + 1);
         }
     }
     best.map(|(_, run)| run)
