@@ -1,8 +1,5 @@
-import Mathlib.Data.Set.Lattice.Image
 import Mathlib.Order.Interval.Set.Basic
 import Mathlib.Tactic.Linarith
-import Mathlib.Tactic.LinearCombination
-import Mathlib.Tactic.Ring
 
 /-!
 # When a key of a few values tells two functions apart
@@ -11,8 +8,8 @@ A fingerprint runs a kernel at a few places and hashes what it finds. Here that 
 read as a **cut**, which says how its domain falls into pieces, and a **value** at each point. The key has a mark of the cut,
 and the hashed values at the places that the cut asks for. `one_key` says when that is enough.
 
-A trip of a loop is no input of the function that a kernel computes, since a sum binds it. So a key that takes some trips, or
-that cuts a loop by its tests, reads the text. Two spellings of one function with two cuts have two keys, which is a lost match
+A trip of a loop is no input of the function that a kernel computes, since a sum binds it. So a key that reads the trips of a loop
+reads the text. Two spellings of one function with two cuts have two keys, which is a lost match
 and never a wrong one.
 -/
 
@@ -20,7 +17,7 @@ namespace NormalForm.Core
 
 open Set
 
-variable {X V D M H ι : Type*}
+variable {X V D M H : Type*}
 
 /-- `T` is a test set on `S` for the functions `C`: two of them that agree on `T` agree on `S`. -/
 def Tells (T S : Set X) (C : Set (X → V)) : Prop := ∀ f ∈ C, ∀ g ∈ C, EqOn f g T → EqOn f g S
@@ -55,17 +52,6 @@ theorem one_key {mark : D → M} {T S : D → Set X} {hash : X → V → H} {C :
   · rintro ⟨rfl, same⟩
     exact ⟨rfl, image_congr fun x hx => by rw [same (inside d hp.1 hx)]⟩
 
-/-- **Pieces.** Places that tell the functions of each piece tell the functions that are made of such pieces. -/
-theorem pieces_tell {T S : ι → Set X} {C : ι → Set (X → V)} (tells : ∀ i, Tells (T i) (S i) (C i))
-    (inside : ∀ i, T i ⊆ S i) :
-    Tells (⋃ i, T i) (⋃ i, S i) {f | ∀ i, ∃ g ∈ C i, EqOn f g (S i)} := by
-  intro f hf g hg same x hx
-  obtain ⟨i, hi⟩ := mem_iUnion.1 hx
-  obtain ⟨f', hf', ef⟩ := hf i
-  obtain ⟨g', hg', eg⟩ := hg i
-  exact (ef hi).trans ((tells i f' hf' g' hg' (fun y hy => (ef (inside i hy)).symm.trans
-    ((same (mem_iUnion.2 ⟨i, hy⟩)).trans (eg (inside i hy)))) hi).trans (eg hi).symm)
-
 /-- **A fixed set of places does not do.** Places that are the same for every threshold tell all thresholds only if every
 point is one of the places. -/
 theorem fixed_misses {T S : Set ℤ} {u v : V} (ne : u ≠ v) :
@@ -76,60 +62,5 @@ theorem fixed_misses {T S : Set ℤ} {u v : V} (ne : u ≠ v) :
   · simpa using this
   · have : y ≠ x := fun h => no (h ▸ hy)
     exact if_congr (by omega) rfl rfl
-
-/-! ## A small kernel with one test
-
-`a < c ? X[a] : X[2 * a]` over 40 trips. The value at a trip is the index. -/
-
-namespace OneTest
-
-/-- The indices that are a line. -/
-def lines : Set (ℤ → ℤ) := {f | ∃ s c, ∀ x, f x = s * x + c}
-
-/-- Two places tell a line. -/
-theorem two_tell_lines {a b : ℤ} (ne : a ≠ b) (S : Set ℤ) : Tells {a, b} S lines := by
-  rintro f ⟨s, c, hf⟩ g ⟨s', c', hg⟩ same x -
-  have ha := same (mem_insert a {b})
-  have hb := same (mem_insert_of_mem a rfl)
-  rw [hf, hg] at ha hb ⊢
-  obtain rfl : s = s' := mul_right_cancel₀ (sub_ne_zero.2 ne) (by linear_combination ha - hb)
-  linarith
-
-/-- The two pieces of the trips, and the ends of each. -/
-def side (c : ℤ) (left : Bool) : Set ℤ := if left then Ico 0 c else Ico c 40
-def ends (c : ℤ) (left : Bool) : Set ℤ := if left then {0, c - 1} else {c, 39}
-
-/-- The key: the index at the ends of the two pieces. It has no mark. -/
-abbrev atEnds (c : ℤ) (f : ℤ → ℤ) := key (fun _ => ()) (fun c => ⋃ i, ends c i) (fun _ v => v) ⟨c, f⟩
-
-/-- `a < c ? X[a] : X[2 * a]`. -/
-def picked (c a : ℤ) : ℤ := if a < c then a else 2 * a
-
-/-- **One threshold, taken at the ends of its pieces.** Its places alone tell the threshold. -/
-theorem threshold_told {c d : ℤ} (hc : c ∈ Icc 2 38) (hd : d ∈ Icc 2 38) :
-    atEnds c (picked c) = atEnds d (picked d) ↔ c = d := by
-  have made (c : ℤ) : ∀ i, ∃ l ∈ lines, EqOn (picked c) l (side c i)
-    | true => ⟨id, ⟨1, 0, fun x => by simp⟩, fun x hx => ite_eq_left (by simp [side] at hx; omega)⟩
-    | false => ⟨(2 * ·), ⟨2, 0, fun x => by ring⟩, fun x hx => ite_eq_right (by simp [side] at hx; omega)⟩
-  have within : ∀ c ∈ Icc (2 : ℤ) 38, ∀ i, ends c i ⊆ side c i := by
-    rintro c ⟨h, h'⟩ (_ | _) x hx <;> simp only [ends, side] at hx ⊢ <;> simp at hx ⊢ <;> omega
-  refine (one_key (S := fun c => ⋃ i, side c i) (C := fun c => {f | ∀ i, ∃ l ∈ lines, EqOn f l (side c i)}) (allowed := Icc 2 38)
-    (fun c ⟨_, _⟩ d ⟨_, _⟩ _ same => ?_) (fun c hc => pieces_tell (fun i => ?_) (within c hc)) (fun c hc => iUnion_mono (within c hc))
-    (fun _ _ _ _ _ _ _ _ h => h) ⟨hc, made c⟩ ⟨hd, made d⟩).trans ⟨And.left, fun e => ⟨e, e ▸ fun _ _ => rfl⟩⟩
-  · have h1 := Set.ext_iff.1 same c
-    have h2 := Set.ext_iff.1 same (c - 1)
-    simp [ends, mem_iUnion] at h1 h2
-    omega
-  · obtain ⟨h, h'⟩ := hc
-    cases i <;> exact two_tell_lines (by omega) _
-
-/-- **The threshold moved by one.** The two kernels differ at trip 18. Their keys differ too, and the first two and the last two
-trips alone do not tell them apart. -/
-example : atEnds 18 (picked 18) ≠ atEnds 19 (picked 19) ∧
-    picked 18 18 ≠ picked 19 18 ∧ EqOn (picked 18) (picked 19) {0, 1, 38, 39} :=
-  ⟨fun same => absurd ((threshold_told (by decide) (by decide)).1 same) (by decide), by decide, by
-    rintro x (rfl | rfl | rfl | rfl) <;> decide⟩
-
-end OneTest
 
 end NormalForm.Core

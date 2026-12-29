@@ -19,10 +19,9 @@ one table have one hash (`same_fingerprint`). A table is too long to list, so th
 
 - *With every trip free* a loop is read once, and its trip is a name (`Core/FreeTrips`). Loops are brought to one form
   ahead of that. Two spellings that these steps do not bring together are a lost match and never a wrong one.
-- *With a few trips and cells kept* the cells of a store need no form (`no_order`), and the trips of a sum are sampled
-  after the steps on loops (`shrunk_same`, `few_steps`). Every rule for what is kept is one statement: the kept places
-  tell any two functions of the class apart (`one_key` in `Core/TestSets`). Where that is not proved, such a key only
-  proposes.
+- *A run of a few trips and cells* is for a check, and no key. The cells of a store need no form there (`no_order`), and
+  the trips of a sum are taken after the steps on loops (`shrunk_same`, `few_steps`). When a few places are enough is
+  one statement: they tell any two functions of the class apart (`one_key` in `Core/TestSets`).
 - The key holds a second hash for each stored cell, which takes no side of a choice. A run takes one arm, and the other
   may differ unseen. With one second hash both arms are the same, whatever the tests answer (`both_arms`). Choices are
   read in one form ahead of the key (`written`).
@@ -36,7 +35,7 @@ behind it.
 - The key is that of the kernel as read: every stored cell, with the value of each cell that it loads. It is never that
   of a written body. So what a writer is free to do costs no match.
 - A named size is kept free too, and then one key is one kernel at every size (`every_size`). A list of sizes computes,
-  and it settles no test, clamp or quotient.
+  and it settles no test, clamp or quotient. It is a test of a program, and no part of a key.
 - Two keys mean "not told", and not "two kernels". The two stay two until a step ahead of the key brings them together.
 
 **A writer writes a body.** It owes three things, and no more:
@@ -74,7 +73,7 @@ rewriting with a cost in rounding and no law, so it never makes two kernels one.
 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) has all else, under these headings:
 
 - "Decisions": every choice that does not follow from the rule and the laws, whose it is, and what was ruled out.
-- "The rules as one statement" and "A loop with tests": what a fingerprint keeps, and which loops it refuses.
+- "The rules as one statement" and "A loop with its trip kept free": what a key reads, and what it asks for.
 - "What a reader must hand the key": where a wrong match comes from, and which buffer is which.
 - "How far a rewriting moves a result": numbers are exact on this page, and there is what a float costs.
 - "A body that is right at every size" and "What is not covered": what is open.
