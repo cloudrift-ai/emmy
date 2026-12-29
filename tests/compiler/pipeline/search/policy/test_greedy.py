@@ -66,6 +66,9 @@ class _Failures:
     def has_perf(self, _ctx) -> bool:
         return False
 
+    def same_as(self, _op) -> None:
+        return None
+
     def measured(self, _ctx, _kernel, *, bindings) -> list:
         return []
 
@@ -499,6 +502,50 @@ def test_a_kernel_measured_at_two_sizes_is_ranked_at_the_size_it_compiles_at() -
 
     assert len(kernels(4096, greedy.greedy_decide(prior=None, db=db))) == 1, "measured whole at 4,096, the matvec stays whole"
     assert len(kernels(131072, greedy.greedy_decide(prior=None, db=db))) == 2, "the long matvec's whole time is its own 300 us"
+
+
+def test_a_kernel_a_walk_confirms_to_be_a_stored_one_reads_its_rows() -> None:
+    """Two spellings of one kernel, a type its buffers imply stated in one and not in the other, have two exact
+    identities. A walk confirms the second is the stored first, with its buffers in the same roles, and the pick
+    reads the first's rows for it. A kernel that differs in a number is no stored kernel, and is logged as walked."""
+    from emmy.compiler.context import Context
+    from emmy.compiler.ir.stmt import parse_body
+    from emmy.compiler.pipeline.search.dataset.kernel import KernelDef
+    from emmy.compiler.pipeline.search.db import SearchDB
+    from emmy.compiler.wire import formed_from, kernel_bindings, kernel_wire
+    from tests.compiler.helpers import one_kernel
+    from tests.compiler.pipeline.search.helpers import GPU_5090
+
+    plain = (
+        "for i in 0..8:\n  for k in 0..64:\n    x = load X[i, k]\n    w = load W[k]\n    p = x * w\n    s <- add(s, p) over k\n  O[i] = s\n"
+    )
+    stated = plain.replace("x = load", "f32 x = load").replace("w = load", "f32 w = load")
+
+    def definition(text: str) -> KernelDef:
+        """The kernel of ``text`` as a compile stores it and lifts it again."""
+        graph = one_kernel(parse_body(text), {"X": (8, 64), "W": (64,)}, {"O": (8,)})
+        [node] = [node for node in graph.nodes.values() if isinstance(node.op, TileOp)]
+        tile = node.op.with_io(graph, node)
+        return KernelDef(loop_ir=kernel_wire(tile), formed=formed_from(tile) is not None)
+
+    def kernel(text: str):
+        return definition(text).op()
+
+    ctx = Context.from_target((12, 0), gpu_name=GPU_5090)
+    stored, live = kernel(plain), kernel(stated)
+    key = stored.identity_key(with_io=True)
+    assert key != live.identity_key(with_io=True), "the two spellings are two exact identities"
+    db = SearchDB()
+    db.record_kernel(definition(plain))
+    db.record_perf(ctx, key, bindings=kernel_bindings(stored), knobs={"WORK": "w1x8"}, status="ok", us=10.0)
+
+    assert db.same_as(stored) == (key, {})
+    assert db.same_as(live) == (key, {})
+    assert greedy._measured(db, ctx, *greedy._evidence_key(db, live)) == [({"WORK": "w1x8"}, 10.0)]
+    assert db.walked == {"taken": 2}
+    # Another number is another shape to search by: no stored kernel is walked, and none is taken.
+    assert db.same_as(kernel(plain.replace("0..64", "0..32").replace("64", "32"))) is None
+    assert db.walked == {"taken": 2}
 
 
 def _kernel_sets(decide, case: str = "fused/linear-add-place-cut-sm70.json"):

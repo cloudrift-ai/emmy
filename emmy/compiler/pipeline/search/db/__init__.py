@@ -66,13 +66,17 @@ import fcntl
 import hashlib
 import json
 import logging
+import re
 import sqlite3
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from emmy import emmy_ir
+from emmy.compiler.ir.base import buffer_types
 from emmy.compiler.pipeline.knob import family_of
 from emmy.compiler.pipeline.search.dataset.kernel import KernelDef
 from emmy.compiler.structural import digest
@@ -302,6 +306,31 @@ def schedule_of(knobs) -> tuple[tuple[str, str], ...]:
     return tuple(sorted(out))
 
 
+def _walk_reads(op) -> tuple[str, object, dict] | None:
+    """What a walk reads of the kernel ``op``: the shape it is searched by, the body its identity digests, and the
+    type and shape of each of its buffers. ``None`` for an op with no body and for a kernel the walk does not read."""
+    body = getattr(op, "loop_body", None)
+    body = getattr(op, "body", None) if body is None else body
+    if body is None:
+        return None
+    types = buffer_types(op, body)
+    try:
+        return emmy_ir.walk_shape(body, _dtypes(types)), body, types
+    except emmy_ir.NotTold:
+        return None
+
+
+def _dtypes(types: dict) -> dict[str, str]:
+    """The dtype of each buffer of ``types`` (``buffer_types``), as the walk takes them."""
+    return {buffer: dtype for buffer, (dtype, _shape) in types.items()}
+
+
+def _renamed(typed: tuple, sizes: dict[str, str]) -> tuple:
+    """A buffer's type and shape with each size under the name ``sizes`` gives it."""
+    dtype, shape = typed
+    return dtype, tuple(re.sub(r"[A-Za-z_]\w*", lambda name: sizes.get(name.group(), name.group()), dim) for dim in shape)
+
+
 def _wire_json(wire: dict) -> str:
     return json.dumps(wire, sort_keys=True, separators=(",", ":"))
 
@@ -313,6 +342,9 @@ class SearchDB:
     explicit path like ``~/.cache/emmy/autotune.db``)."""
 
     def __init__(self, path: Path | str | None = None) -> None:
+        #: What :meth:`same_as` found of the stored kernels it walked, by outcome.
+        self.walked: Counter[str] = Counter()
+        self._shapes: tuple[int, dict[str, list[tuple]]] | None = None
         self._path = Path(path) if path is not None else None
         if path is None:
             self._conn = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
@@ -470,6 +502,61 @@ class SearchDB:
             "SELECT exact_identity, loop_ir, formed FROM kernel ORDER BY exact_identity"
         ).fetchall():
             yield KernelDef(json.loads(loop_ir), formed=bool(formed)).keyed(exact)
+
+    def same_as(self, op) -> tuple[str, dict[str, str]] | None:
+        """The stored kernel ``op`` is, and each size of ``op`` under the name that kernel gives it.
+
+        ``op``'s own row where the DB holds one. Else a stored kernel that a walk of the two confirms to be the same
+        kernel (``emmy_ir.walk``), whose matched buffers have one type and shape and fill the same roles
+        (``canonical_buffers``), so that its rows, which name buffers by role and loops by their order, apply to
+        ``op`` as they are spelled. ``None`` where there is none.
+
+        A stored kernel of ``op``'s shape that the walk does not confirm, and one that is the same kernel with its
+        buffers in other roles, is logged and counted (:attr:`walked`), and nothing is taken from it: compiling a
+        stored body in place of a live one is what would use the second, and it is not built."""
+        own = op.identity_key(with_io=True)
+        if own is None or self._conn.execute("SELECT 1 FROM kernel WHERE exact_identity = ?", (own,)).fetchone():
+            return None if own is None else (own, {})
+        read = _walk_reads(op)
+        if read is None:
+            return None
+        shape, body, types = read
+        for stored, theirs, their_types, roles in self._by_shape().get(shape, ()):
+            found, why = emmy_ir.walk(body, theirs, _dtypes(types), _dtypes(their_types))
+            if found is None:
+                self.walked["not told"] += 1
+                logger.info("walk: kernel %s is not told to be stored kernel %s: %s", own, stored, why)
+                continue
+            buffers, sizes = found
+            sizes = dict(sizes)
+            if any(_renamed(types[mine], sizes) != their_types[its] for mine, its in buffers):
+                self.walked["another type or shape of a buffer"] += 1
+                logger.info("walk: kernel %s is stored kernel %s but for the type or shape of a buffer", own, stored)
+            elif dict(zip(op.canonical_buffers(), roles, strict=True)) != dict(buffers):
+                self.walked["other roles"] += 1
+                logger.info("walk: kernel %s is stored kernel %s with its buffers in other roles; its rows are not taken", own, stored)
+            else:
+                self.walked["taken"] += 1
+                return stored, sizes
+        return None
+
+    def _by_shape(self) -> dict[str, list[tuple]]:
+        """The stored kernels the walk reads, by the shape it is searched by (``emmy_ir.walk_shape``): each with its
+        key, the body its identity digests, its buffers' types and its buffers by role. Read once for the
+        kernels the DB holds, and again when it holds more."""
+        count = self._conn.execute("SELECT COUNT(*) FROM kernel").fetchone()[0]
+        if self._shapes is None or self._shapes[0] != count:
+            index: dict[str, list[tuple]] = {}
+            for row in self.iter_kernels():
+                try:
+                    op = row.op()
+                except ValueError:  # a wire that decodes to no kernel is no candidate
+                    continue
+                read = _walk_reads(op)
+                if read is not None:
+                    index.setdefault(read[0], []).append((row.exact_identity, read[1], read[2], op.canonical_buffers()))
+            self._shapes = (count, index)
+        return self._shapes[1]
 
     # ------------------------------------------------------------------
     # Routing

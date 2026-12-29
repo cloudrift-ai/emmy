@@ -791,6 +791,16 @@ cannot disable a measured read, distinct bodies with equal histograms never exch
 mints never reads its parent's rows. The index spans the deploy's own context key — one regime, one key, one lane —
 and the pick is the plain argmin over the matching measured rows.
 
+**Which stored kernel a live one is, a walk decides** (`SearchDB.same_as`). The exact identity is a key of a
+kernel's text, so one kernel written in two ways has two. A kernel the DB holds no row of is asked for among the
+stored kernels of its shape (`emmy_ir.walk_shape`), and a walk of the two (`emmy_ir.walk`) says whether they are
+one kernel and which buffer and size of one is which of the other. Where they are, and their buffers have one type
+and shape and fill the same roles, the pick reads the stored kernel's rows for the live one, at its sizes under the
+stored kernel's names: a row names buffers by role and loops by their order, so it applies as spelled. A stored
+kernel the walk does not confirm, and one with its buffers in other roles, is logged and counted
+(`SearchDB.walked`) and gives nothing: compiling the stored body in place of the live one is what would use it,
+and that is not built. The walk is taught no law, so two spellings that differ by one stay two kernels.
+
 **Retries are decide-wrappers over a deterministic re-resolve** — every other choice replays identically (cheap
 non-chronological backtracking, no snapshots). A fragment kernel's refused row blocklists at that piece's own schedule
 fork, so the route of several seams replays while the piece re-ranks, across as many retries as the piece has rows. Only once
