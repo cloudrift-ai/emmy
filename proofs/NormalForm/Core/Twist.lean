@@ -19,6 +19,10 @@ def fold {α S : Type} (combine : S → S → S) (inject : α → S) : Grouping 
   | .one a => inject a
   | .two l r => combine (fold combine inject l) (fold combine inject r)
 
+/-- A sum is that of the items, however it is grouped. -/
+theorem fold_sum {α S : Type} [AddCommMonoid S] (f : α → S) (o : Grouping α) : fold (· + ·) f o = (o.leaves.map f).sum := by
+  induction o <;> simp_all [fold, Grouping.leaves]
+
 /-- **A recipe.** `agrees` is asked of the states that some items reach. -/
 structure Recipe (Item Plain State : Type) where
   /-- One item as a plain state. -/
@@ -57,6 +61,17 @@ the table, and joins no two kernels. -/
 theorem outside {K V ι : Type} [Semiring K] [AddCommMonoid V] [Module K V] (c : K) (f : ι → V) (l : List ι) :
     (l.map fun i => c • f i).sum = c • (l.map f).sum := by
   rw [List.smul_sum, List.map_map]; rfl
+
+/-- The sum of pairs is the pair of the sums. -/
+theorem sum_pair {ι S T : Type} [AddMonoid S] [AddMonoid T] (f : ι → S × T) (l : List ι) :
+    (l.map f).sum = ((l.map fun i => (f i).1).sum, (l.map fun i => (f i).2).sum) := by
+  induction l <;> simp_all [Prod.ext_iff]
+
+/-- **What a recipe asks of `exp`,** as a hypothesis. No table and no pass has it, so it joins no two kernels: for the laws, and so for
+which kernel it is, `exp` stays opaque. -/
+structure Exponential {A K : Type} [AddMonoid A] [MulOneClass K] (E : A → K) : Prop where
+  add a b : E (a + b) = E a * E b
+  zero : E 0 = 1
 
 /-! A small one: growth by `x` and then by `y` is growth by `x + y + x * y`. That is a product, seen through `p - 1`. -/
 

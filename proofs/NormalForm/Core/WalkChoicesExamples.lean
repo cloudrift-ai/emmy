@@ -29,7 +29,7 @@ example : ∀ s t, equal s t → Alike id 1 s t := fun s t h => by
   obtain ⟨⟨m, r⟩, found, h⟩ := List.any_eq_true.1 h
   simp only [Bool.decide_and, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
   obtain ⟨rfl, h⟩ := h
-  exact (walk_sound _ _ _ _ found).2.2 id h
+  exact (walk_sound _ _ _ _ found).2.2.2 id h
 /-- The laws of a settled arm, as far as the examples need them: a sum in a sum is one sum, a product in a product one product, `1 * x`
 is `x` and `0 * x` is `0`. -/
 def tidy : Node → Node

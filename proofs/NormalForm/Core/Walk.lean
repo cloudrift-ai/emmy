@@ -330,18 +330,21 @@ end
 
 /-! ### The walk is right -/
 
+/-- The buffers that a graph loads. -/
+def Node.loads : Node → List Buffer | .cell b _ => [b] | .many _ _ s => s.loads | .apply _ _ l => l.flatMap loads
 /-- `g` names the buffers as the matching does. -/
 def Names.Of (m : Names) (g : Buffer → Buffer) : Prop := ∀ p ∈ m, g p.1 = p.2
 /-- No buffer is matched twice. -/
 def Names.One (m : Names) : Prop := (m.map (·.1)).Nodup ∧ (m.map (·.2)).Nodup
 
 private theorem meet_sound {m m' : Names} {b c : Buffer} (h : meet m b c = some m') :
-    m ⊆ m' ∧ (m.One → m'.One) ∧ (b, c) ∈ m' := by
+    m <:+ m' ∧ (∀ p ∈ m', p ∈ m ∨ p.1 = b) ∧ (m.One → m'.One) ∧ (b, c) ∈ m' := by
   unfold meet at h
   split at h
-  · cases h; exact ⟨List.Subset.refl _, id, ‹_›⟩
+  · cases h; exact ⟨List.suffix_refl _, fun _ => .inl, id, ‹_›⟩
   · split at h <;> cases h
-    exact ⟨List.subset_cons_self _ _, fun one => ⟨List.nodup_cons.2 ⟨‹_ ∧ _›.1, one.1⟩, List.nodup_cons.2 ⟨‹_ ∧ _›.2, one.2⟩⟩, by simp⟩
+    exact ⟨List.suffix_cons _ _, fun p hp => (List.mem_cons.1 hp).symm.imp_right (congrArg _),
+      fun one => ⟨List.nodup_cons.2 ⟨‹_ ∧ _›.1, one.1⟩, List.nodup_cons.2 ⟨‹_ ∧ _›.2, one.2⟩⟩, by simp⟩
 theorem picks_perm : ∀ {l : List Node} {p}, p ∈ picks l → (p.1 :: p.2).Perm l
   | t :: l, p, h => by
     rcases List.mem_cons.1 h with rfl | h; · rfl
@@ -375,41 +378,42 @@ variable {near : Node → Node → Bool}
 
 mutual
 /-- **Sound.** Whatever `near` is, a matching that is found makes the graphs alike. It keeps the matches that were there, and matches no
-buffer twice. -/
+buffer twice. The new matches stand ahead of the old ones, and are of buffers that are loaded. -/
 theorem walk_sound : ∀ (s t : Node) (m : Names), ∀ u ∈ walk near s t m,
-    m ⊆ u.1 ∧ (m.One → u.1.One) ∧ ∀ g, u.1.Of g → Alike g u.2 s t
+    m <:+ u.1 ∧ (∀ p ∈ u.1, p ∈ m ∨ p.1 ∈ s.loads) ∧ (m.One → u.1.One) ∧ ∀ g, u.1.Of g → Alike g u.2 s t
   | .cell b p, t, m, u, h => by
     cases t <;> simp only [walk, List.not_mem_nil] at h
     split at h <;> simp only [List.not_mem_nil, List.mem_map, Option.mem_toList] at h
     obtain ⟨m', h, rfl⟩ := h; subst_vars
-    obtain ⟨sub, one, mem⟩ := meet_sound h
-    exact ⟨sub, one, fun g of => by have e : g b = _ := of _ mem; subst e; exact .cell ..⟩
+    obtain ⟨sub, new, one, mem⟩ := meet_sound h
+    exact ⟨sub, by simpa [Node.loads] using new, one, fun g of => by have e : g b = _ := of _ mem; subst e; exact .cell ..⟩
   | .many q r s, t, m, u, h => by
     cases t <;> simp only [walk, List.not_mem_nil] at h
     split at h <;> simp only [List.not_mem_nil, List.mem_map] at h
     obtain ⟨v, h, rfl⟩ := h
     obtain ⟨rfl, ne⟩ := ‹_ ∧ _›
-    obtain ⟨sub, one, al⟩ := walk_sound s _ m v h
-    exact ⟨sub, one, fun g of => .many ne (al g of)⟩
+    obtain ⟨sub, new, one, al⟩ := walk_sound s _ m v h
+    exact ⟨sub, by simpa [Node.loads] using new, one, fun g of => .many ne (al g of)⟩
   | .apply op c l, t, m, u, h => by
     cases t <;> simp only [walk, List.not_mem_nil] at h
     split at h <;> simp only [List.not_mem_nil, List.mem_filterMap, Option.map_eq_some_iff] at h
     obtain ⟨v, h, r, fit, rfl⟩ := h; subst_vars
-    obtain ⟨sub, one, left, order, al⟩ := walkAll_sound l _ _ m v h
-    exact ⟨sub, one, fun g of => left ▸ .apply v.2 (al g of) fit order⟩
+    obtain ⟨sub, new, one, left, order, al⟩ := walkAll_sound l _ _ m v h
+    exact ⟨sub, by simpa [Node.loads] using new, one, fun g of => left ▸ .apply v.2 (al g of) fit order⟩
 private theorem walkAll_sound : ∀ (l : List Node) (n : ℕ) (l' : List Node) (m : Names), ∀ u ∈ walkAll near l n l' m,
-    m ⊆ u.1 ∧ (m.One → u.1.One) ∧ u.2.map (·.2.1) = l ∧ Fits n (u.2.map (·.2.2)) l' ∧
-      ∀ g, u.1.Of g → ∀ t ∈ u.2, Alike g t.1 t.2.1 t.2.2
+    m <:+ u.1 ∧ (∀ p ∈ u.1, p ∈ m ∨ p.1 ∈ l.flatMap Node.loads) ∧ (m.One → u.1.One) ∧
+      u.2.map (·.2.1) = l ∧ Fits n (u.2.map (·.2.2)) l' ∧ ∀ g, u.1.Of g → ∀ t ∈ u.2, Alike g t.1 t.2.1 t.2.2
   | [], n, l', m, u, h => by
     cases l' <;> simp [walkAll] at h
     subst h; simp [Fits]
   | s :: l, n, l', m, u, h => by
     simp only [walkAll, List.mem_flatMap, List.mem_map, List.mem_filter] at h
     obtain ⟨⟨t, rest⟩, ⟨pick, -⟩, v, hv, w, hw, rfl⟩ := h
-    obtain ⟨sub, one, al⟩ := walk_sound s t m v hv
-    obtain ⟨sub', one', left, order, al'⟩ := walkAll_sound l (n - 1) rest v.1 w hw
-    refine ⟨sub.trans sub', one' ∘ one, by simp [left], choices_fit pick order,
-      fun g of => List.forall_mem_cons.2 ⟨al g fun p hp => of p (sub' hp), al' g of⟩⟩
+    obtain ⟨sub, new, one, al⟩ := walk_sound s t m v hv
+    obtain ⟨sub', new', one', left, order, al'⟩ := walkAll_sound l (n - 1) rest v.1 w hw
+    refine ⟨sub.trans sub', fun p hp => ?_, one' ∘ one, by simp [left], choices_fit pick order,
+      fun g of => List.forall_mem_cons.2 ⟨al g fun p hp => of p (sub'.subset hp), al' g of⟩⟩
+    have := new' p hp; have := new p; simp only [List.flatMap_cons, List.mem_append]; tauto
 end
 
 /-- **Complete, whatever guides it.** If the graphs are alike under a renaming, the walk finds a part of that renaming. `near` may be any
@@ -446,52 +450,31 @@ theorem walk_complete {g : Buffer → Buffer} (inj : g.Injective) (yes : ∀ r s
 
 /-! ### Every name matched to itself -/
 
-/-- The buffers that a graph loads. -/
-def Node.loads : Node → List Buffer | .cell b _ => [b] | .many _ _ s => s.loads | .apply _ _ l => l.flatMap loads
 /-- The names of `l`, each matched to itself. -/
 def own (l : List Buffer) : Names := l.dedup.map fun b => (b, b)
-private theorem own_one (l : List Buffer) : (own l).One := by simp [own, Names.One, Function.comp_def, List.nodup_dedup]
-private theorem meet_own {l : List Buffer} {b c : Buffer} {m : Names} (mem : b ∈ l) (h : meet (own l) b c = some m) : m = own l := by
-  have : b ∈ (own l).map (·.1) := by simpa [own] using mem
-  unfold meet at h; split at h
-  · exact (Option.some.inj h).symm
-  · simp [this] at h
-mutual
-private theorem walk_own {l : List Buffer} : ∀ (s t : Node), s.loads ⊆ l → ∀ u ∈ walk near s t (own l), u.1 = own l
-  | .cell b p, t, sub, u, h => by
-    cases t <;> simp only [walk, List.not_mem_nil] at h
-    split at h <;> simp only [List.not_mem_nil, List.mem_map, Option.mem_toList] at h
-    obtain ⟨m, h, rfl⟩ := h; exact meet_own (sub (by simp [Node.loads])) h
-  | .many q r s, t, sub, u, h => by
-    cases t <;> simp only [walk, List.not_mem_nil] at h
-    split at h <;> simp only [List.not_mem_nil, List.mem_map] at h
-    obtain ⟨v, h, rfl⟩ := h; exact walk_own s _ (by simpa [Node.loads] using sub) v h
-  | .apply op c k, t, sub, u, h => by
-    cases t <;> simp only [walk, List.not_mem_nil] at h
-    split at h <;> simp only [List.not_mem_nil, List.mem_filterMap, Option.map_eq_some_iff] at h
-    obtain ⟨v, h, r, -, rfl⟩ := h; exact walkAll_own k _ _ (by simpa [Node.loads] using sub) v h
-private theorem walkAll_own {l : List Buffer} : ∀ (k : List Node) (n : ℕ) (k' : List Node), k.flatMap Node.loads ⊆ l →
-    ∀ u ∈ walkAll near k n k' (own l), u.1 = own l
-  | [], n, k', _, u, h => by cases k' <;> simp [walkAll] at h; simp [h]
-  | s :: k, n, k', sub, u, h => by
-    simp only [walkAll, List.mem_flatMap, List.mem_map] at h
-    obtain ⟨p, -, v, hv, w, hw, rfl⟩ := h
-    rw [List.flatMap_cons, List.append_subset] at sub
-    rw [walk_own s p.1 sub.1 v hv] at hw; exact walkAll_own k _ _ sub.2 w hw
-end
 /-- **With every name matched to itself from the start,** the walk says yes exactly where the graphs are alike with each name as it is. No
 other rule is needed for names that are fixed, as the parameters of a function are. -/
 theorem walk_fixed {l : List Buffer} (yes : ∀ r s t, Alike id r s t → near s t) {s t : Node} (sub : s.loads ⊆ l) (r : ℚ) :
     (own l, r) ∈ walk near s t (own l) ↔ Alike id r s t := by
   have of : (own l).Of id := by simp [own, Names.Of]
-  refine ⟨fun h => (walk_sound _ _ _ _ h).2.2 id of, fun h => ?_⟩
+  refine ⟨fun h => (walk_sound _ _ _ _ h).2.2.2 id of, fun h => ?_⟩
   obtain ⟨m, found, -⟩ := walk_complete Function.injective_id yes h _ of
-  exact walk_own s t sub _ found ▸ found
+  obtain ⟨⟨new, rfl⟩, loaded, one, -⟩ := walk_sound _ _ _ _ found
+  -- A new match would be of a name that has one.
+  have keys := (one (by simp [own, Names.One, Function.comp_def, List.nodup_dedup])).1
+  obtain rfl : new = [] := List.eq_nil_iff_forall_not_mem.2 fun p hp => by
+    have mem : p.1 ∈ (own l).map (·.1) := by
+      rcases loaded p (by simp [hp]) with h | h
+      · exact List.mem_map_of_mem h
+      · simpa [own] using sub h
+    rw [List.map_append] at keys
+    exact (List.disjoint_of_nodup_append keys) (List.mem_map_of_mem hp) mem
+  exact found
 /-- So a yes is right for every argument. -/
 theorem fixed_right {V : Type} [AddCommGroup V] [Module ℚ V] {l : List Buffer} {s t : Node} (found : (own l, 1) ∈ walk near s t (own l))
     (A : Model V) {ask} (even : Fair ask) {trips} (here : ∀ x, trips .here x = [x]) (x : Point) :
     (gives A ask trips s x).Perm (gives A ask trips t x) := by
-  have := alike_gives A ask trips even here ((walk_sound _ _ _ _ found).2.2 id (by simp [own, Names.Of])) x
+  have := alike_gives A ask trips even here ((walk_sound _ _ _ _ found).2.2.2 id (by simp [own, Names.Of])) x
   simp only [one_smul, List.map_id'] at this; exact this
 
 /-! ### Compared by parts -/
@@ -523,7 +506,7 @@ the operand of its partner. Then the functions with their operands put in are al
 theorem parts_right {F G : Buffer → Text → Node} {h : Buffer → Buffer} (one : ∀ b p, (F b p).single) {s t : Node} {m m' : Names} {r : ℚ}
     (found : (m', r) ∈ walk near s t m) {g : Buffer → Buffer} (of : m'.Of g)
     (link : ∀ b ∈ s.loads, ∀ p, Alike h 1 (F b p) (G (g b) p)) : Alike h r (s.fill F) (t.fill G) :=
-  fill_alike one ((walk_sound _ _ _ _ found).2.2 g of) link
+  fill_alike one ((walk_sound _ _ _ _ found).2.2.2 g of) link
 
 /-! ### Kernels -/
 
@@ -644,7 +627,7 @@ theorem named_right {near : Node → Node → Bool} {D E : List Stored} {m : Nam
     {g : Buffer → Buffer} (of : m.Of g) (A : Model V) :
     ((D.flatMap Stored.entries).map fun e => ((⟨g e.1.buffer, e.1.place⟩ : Cell), (seeded A g).hash (term e.2))).Perm
       ((E.flatMap Stored.entries).map fun e => (e.1, A.hash (term e.2))) := by
-  have al := (walk_sound _ _ _ _ found).2.2 g of
+  have al := (walk_sound _ _ _ _ found).2.2.2 g of
   generalize e : graph D = s at al
   generalize e' : graph E = t at al
   generalize (1 : ℚ) = r at al
@@ -683,7 +666,7 @@ theorem kernels_same {near : Node → Node → Bool} {ways : List Way} {K L : Ke
     (found : (m, 1) ∈ walk near (graph D) (graph E) []) :
     (∃ g : Buffer → Buffer, g.Injective ∧ m.Of g) ∧
       ∀ g : Buffer → Buffer, g.Injective → m.Of g → table (Hash.renameKernel g K) = table L := by
-  obtain ⟨-, one, al⟩ := walk_sound _ _ _ _ found
+  obtain ⟨-, -, one, al⟩ := walk_sound _ _ _ _ found
   refine ⟨let ⟨g, of⟩ := names_one (one ⟨.nil, .nil⟩); ⟨g, g.injective, of⟩, fun g inj of => ?_⟩
   have al := al g of
   let told (B : Model Meaning) (h : Buffer → Buffer) (T : List (Cell × Tree)) := T.map fun e => ((⟨h e.1.buffer, e.1.place⟩ : Cell), B.hash (term e.2))
@@ -883,7 +866,7 @@ private theorem alike_trans {g h : Buffer → Buffer} {r s t} (a : Alike g r s t
 /-- The renaming can be one that has an inverse: a walk matches the buffers that are there, and others need no name. -/
 private theorem same_symm {D E : List Stored} : Same D E → Same E D := fun ⟨_, inj, h⟩ => by
   obtain ⟨m, h, -⟩ := walk_complete (near := fun _ _ => true) inj (by simp) h [] (by simp [Names.Of])
-  obtain ⟨-, one, al⟩ := walk_sound _ _ _ _ h
+  obtain ⟨-, -, one, al⟩ := walk_sound _ _ _ _ h
   obtain ⟨g, of⟩ := names_one (one ⟨.nil, .nil⟩)
   exact ⟨g.symm, g.symm.injective, by simpa using alike_symm (al g of) one_ne_zero⟩
 private theorem same_trans {D E F : List Stored} : Same D E → Same E F → Same D F := fun ⟨_, i, a⟩ ⟨_, j, b⟩ =>
@@ -912,7 +895,7 @@ theorem lookup_right {W : Type} [DecidableEq W] {key : List Stored → W} {near 
     simp only [List.any_eq_true, decide_eq_true_eq]
     constructor
     · rintro ⟨⟨m, r⟩, h, rfl⟩
-      obtain ⟨-, one, al⟩ := walk_sound _ _ _ _ h
+      obtain ⟨-, -, one, al⟩ := walk_sound _ _ _ _ h
       obtain ⟨g, of⟩ := names_one (one ⟨.nil, .nil⟩)
       exact ⟨g, g.injective, al g of⟩
     · rintro ⟨g, inj, al⟩
