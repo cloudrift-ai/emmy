@@ -34,7 +34,7 @@ behind it.
 - A reader hands the key all that the kernel says, or refuses the kernel. What it leaves out no theorem sees.
 - The key is that of the kernel as read: every stored cell, with the value of each cell that it loads. It is never that
   of a written body. So what a writer is free to do costs no match.
-- A named size is kept free too, and then one key is one kernel at every size (`every_size`). A list of sizes computes,
+- A named size is kept free too, and then one key is one kernel at every size (`free_kernel`). A list of sizes computes,
   and it settles no test, clamp or quotient. It is a test of a program, and no part of a key.
 - Two keys mean "not told", and not "two kernels". The two stay two until a step ahead of the key brings them together.
 

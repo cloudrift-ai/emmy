@@ -98,13 +98,13 @@ example : (three 3 2 2 0).value polynomials 0 ≠ (three 3 2 2 1).value polynomi
   norm_num [three, sum_value, Body.value, Multiset.range_succ, update] at this
 
 /-- **One label for two buffers.** `A[0] * A[1] + B[0] * B[1]` and `A[0] * B[1] + B[0] * A[1]`, each stored in one cell of a third buffer. -/
-noncomputable def pairs (u v : ℕ) : List (Stored (MvPolynomial ℕ ℤ)) :=
+noncomputable def pairs (u v : ℕ) : List (Stored (MvPolynomial ℕ ℤ) ℕ) :=
   let at_ (b : ℕ) (i : ℤ) : B := .load b [C i]
   [⟨2, [], .add (.mul (at_ 0 0) (at_ u 1)) (.mul (at_ 1 0) (at_ v 1))⟩]
 example (ν : ℕ → ℕ) (one : ℕ → ℕ) (h : one 0 = one 1) :
     kernelKey polynomials one ν (pairs 0 1) = kernelKey polynomials one ν (pairs 1 0) := by simp [pairs, kernelKey, Body.named, h]
 /-- No renaming makes the one the other. -/
-example (g : Equiv.Perm ℕ) : onto g '' cells polynomials (pairs 0 1) ≠ cells polynomials (pairs 1 0) := fun h => by
+example (g : Equiv.Perm ℕ) : onto g '' cells polynomials id 0 (pairs 0 1) ≠ cells polynomials id 0 (pairs 1 0) := fun h => by
   have ⟨_, hs, p, _, e⟩ := h.subset ⟨_, ⟨_, List.mem_singleton_self _, [], .nil, rfl⟩, rfl⟩
   obtain rfl := List.mem_singleton.1 hs
   have := congrArg (on fun c => if g 0 = c.buffer then 1 else 0) (congrArg Prod.snd e)
@@ -114,7 +114,7 @@ example (g : Equiv.Perm ℕ) : onto g '' cells polynomials (pairs 0 1) ≠ cells
   simp [ne] at this
 
 /-- **A live buffer that looks dead.** `(P[0] - Q[0])` twice, times `B[0]` and `u[1]`, where `u` is `B` or `C`. -/
-noncomputable def hidden (u : ℕ) : List (Stored (MvPolynomial ℕ ℤ)) :=
+noncomputable def hidden (u : ℕ) : List (Stored (MvPolynomial ℕ ℤ) ℕ) :=
   let at_ (b : ℕ) (i : ℤ) : B := .load b [C i]
   let d : B := .add (at_ 0 0) (.mul (.lit (-1)) (at_ 1 0))
   [⟨4, [], .mul (.mul d d) (.mul (at_ 2 0) (at_ u 1))⟩]
