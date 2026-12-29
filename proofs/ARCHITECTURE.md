@@ -69,9 +69,9 @@ that a program answers whether a set of trips is empty: see "The decision proced
 | A matrix product with less precision? | `operands_cost`, `chunks_cost`. On average over the signs of the weights: `average_cost` | For the average, each sign is as likely as the other, and the sum is exact |
 | An error in the scores of a softmax? | An error of `t` moves each weight by at most `exp(2 * t) - 1` of itself: `weight_moved` | The softmax itself is exact |
 | When is a choice by a computed number the exact one? | Where the margin is more than the error: `decides`, `floors` | As for a computed value |
-| **Two loops that are one reduction:** `Core/Twist`, `Core/TwistRecipes`, `Core/TwistMatch`, `Core/TwistMatchExamples`, `Core/Shift`, `Core/ShiftRecipes`, `Core/ShiftLimits` | | |
+| **Two loops that are one reduction:** `Core/Twist`, `Core/TwistRecipes`, `Core/TwistMatch`, `Core/TwistMatchExamples`, `Core/TwistKey`, `Core/Shift`, `Core/ShiftRecipes`, `Core/ShiftLimits` | | |
 | May two loops, where the second reads the result of the first, be one pass? | Yes, by a recipe: `one_pass`. A softmax and attention: `softmax_right`, `attention_right`. A variance: `variance_right` | Exact numbers. For a softmax, `exp` of a sum is a product, and a part starts from the kernel's own start. For a variance, the divisor is the number of items |
-| Where does such a recipe match? | Where the pass gives the summand and the pattern one result: `find_right`. It finds every match: `find_all`, `find_text` | The score does not read the maximum, and a constant factor is taken out of the sum first |
+| Where does such a recipe match? | Where the pass gives the summand and the pattern one result: `find_right`. It finds every match: `find_all`, `find_text`. The weight may be found by its key: `find_key` | The score does not read the maximum, and a constant factor is taken out of the sum first |
 | Can a recipe be derived? | Yes, where the summand has a shift law: `Law.recipe`, `Law.one_pass`. The softmax recipe is made so, and the derived variance has the values of the written one: `variance_derived` | Exact numbers. For the variance no part is empty |
 | Which summands have such a law? | Exactly the finite sums of products of an item's factor and one of the first result: `law_iff_products`. A distance has none: `no_law`. Every state of a mean absolute deviation tells all the items: `no_state` | For the last, the state is brought from item to item |
 | **Loops, with no trip listed:** `Core/Steps`, `Core/Listed`, `Core/Solve`, `Core/Writing`, `Core/Siblings` | | |
@@ -2204,6 +2204,12 @@ needed. The value beside a weight is found by taking the weight out of the produ
 - *A match is right* (`find_right`), and the kernel then has the values of the one pass (`softmax_found`,
   `attention_found`, `variance_found`).
 - *It finds every match* that the laws of the table give, and the value is the only one (`find_all`, `find_text`).
+- *The weight may be found by its key* (`find_key`, `Core/TwistKey`): a factor with the key of the filled pattern is the
+  weight, so what is left of the product is the value. The product has to be read flat, with signs and constants in
+  front, or the weight in `(-w * v) * u` is not seen. One copy of the weight is taken out, and not each. The maximum
+  and the sum of the weights stay loads of their cells. The value may read neither, and that holds inside its own loops
+  and selects as well. A score with a loop in it may give the weight another key, as when that loop is cut in two. Such a
+  weight is missed. A wrong one is found only where the hash joins two terms: a chance.
 - *A load is compared with its cell* (`one_cell`). `exp(x[j, k] - m)` is no softmax where `m` is the maximum of row `i`
   of `x`. A matcher that compares the loads and not their rows gives a wrong kernel there.
 - *The value waits for nothing.* A value that reads the maximum or the sum of the weights is refused, as in
