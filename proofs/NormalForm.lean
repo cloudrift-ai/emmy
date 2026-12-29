@@ -3,7 +3,6 @@ import NormalForm.Core.AnyOrder
 import NormalForm.Core.Box
 import NormalForm.Core.ChoicesJson
 import NormalForm.Core.Clamp
-import NormalForm.Core.Corners
 import NormalForm.Core.DataFiles
 import NormalForm.Core.FreeKernel
 import NormalForm.Core.FreeKey
@@ -11,8 +10,6 @@ import NormalForm.Core.FreeTrips
 import NormalForm.Core.FreeTripsExamples
 import NormalForm.Core.Graph
 import NormalForm.Core.Hash
-import NormalForm.Core.HashCorners
-import NormalForm.Core.HashCornersExamples
 import NormalForm.Core.HashExamples
 import NormalForm.Core.HashInfinite
 import NormalForm.Core.HashInputs
@@ -21,8 +18,6 @@ import NormalForm.Core.HashLabels
 import NormalForm.Core.HashLimits
 import NormalForm.Core.HashLoads
 import NormalForm.Core.HashLoadsExamples
-import NormalForm.Core.HashNests
-import NormalForm.Core.HashNestsExamples
 import NormalForm.Core.HashTests
 import NormalForm.Core.HashTestsExamples
 import NormalForm.Core.HashTyped

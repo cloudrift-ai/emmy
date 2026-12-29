@@ -4,6 +4,7 @@ import NormalForm.Core.HashLoadsExamples
 import NormalForm.Core.HashTyped
 import NormalForm.Core.SizeRuns
 import NormalForm.Core.Text
+import NormalForm.Examples.Notation
 
 /-!
 # Pairs of kernels that are one, or two
