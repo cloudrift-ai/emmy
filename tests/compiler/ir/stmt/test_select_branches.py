@@ -9,7 +9,7 @@ from emmy.compiler.dtype import F16, F32, U32
 from emmy.compiler.graph import Node, Tensor
 from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.ir.loop.render import RenderCtx
-from emmy.compiler.ir.stmt import parse_body
+from emmy.compiler.ir.stmt import Assign, parse_body
 from tests.compiler.helpers import render_typed
 
 
@@ -39,9 +39,10 @@ def test_select_preserves_the_common_type_in_its_consumers(left, right, result, 
     stamped = import_module("emmy.compiler.pipeline.passes.lowering.materialize.030_stamp_types").rewrite(
         Node(id="out", op=op, inputs=["lhs", "rhs"], outputs=(output,))
     )
-    lines = str(stamped.body).splitlines()
-    assert f"{result.name} product = a * chosen" in lines
-    assert f"{result.name} out[0] = product" in lines
+    (product,) = stamped.body.iter_of_type(Assign)
+    assert product.dtype == result and product.value.operation.name == "multiply" and product.value.free_vars() == {"a", "chosen"}
+    (store,) = stamped.body.writes
+    assert store.value_dtype == result and store.values == ("product",)
     ctx = RenderCtx(ssa_dtypes={"a": left.name, "b": right.name})
     assert render_typed([selection], ctx)[-1].startswith(f"    {ctype} chosen = ")
     assert ctx.ssa_dtypes["chosen"] == result.name
