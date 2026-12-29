@@ -1188,6 +1188,13 @@ prototype `origin/claude/symbolic-key-2aee17` at `31cad39b5`):
 With a sub-agent in a worktree (branch `symbolic-key-port`): a port by hand onto this branch's reader, in stages
 that each leave the crate green; the store keeps the hash in its key column and a text column decides on a hit.
 
+**The lookup: the owner left the choice here ("Pick some decision", 2026-12-29). Taken: count first.** How many
+fresh kernels get measured rows that apply, by stage of the lookup: the sites of a stored kernel's perf rows and
+the arms of its routing rows, asked of the fresh kernel as it stands, and of the stored body lowered today. A
+sub-agent writes the script (it changes nothing in the tree); the run is on the VM. What is built next follows the
+count: the pairs in another order whose rows apply as spelled, then the stored body with its numeric guard, then
+the cut's names.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
