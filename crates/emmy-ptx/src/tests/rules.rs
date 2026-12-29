@@ -1020,6 +1020,46 @@ fn a_bfloat16_selection_accumulator_steps_at_f32() {
     );
 }
 
+/// An `f16` loop accumulator of a maximum or a minimum seeds at the finite binary16 bound (`0xfbff` = `-65504.0`,
+/// `0x7bff` = `65504.0`) instead of overflowing `+/-1e30` to `+/-inf` (`0xfc00` / `0x7c00`), while `bf16` keeps
+/// `-1e30` (`0xf14a`) and an explicit `init` literal `-inf` keeps `0xfc00`.
+#[test]
+fn a_half_selection_accumulator_is_seeded_at_its_finite_bound() {
+    let f16_got = under_grid(
+        "
+        init f16 z = -inf
+        for j in 0..8:
+            f16 x = load a[j]
+            f16 mx <- maximum(mx, x) over j
+            f16 mn <- minimum(mn, x) over j
+        f16 v = maximum(mx, z) + mn
+        f16 o[i] = v
+        ",
+        &[("a", Input, Some(F16)), ("o", Output, Some(F16))],
+        EXACT,
+    );
+    assert_eq!(
+        f16_got[..3],
+        [
+            "mov.b16 %h0, 64512",
+            "mov.b16 %h1, 64511",
+            "mov.b16 %h2, 31743",
+        ]
+    );
+
+    let bf16_got = under_grid(
+        "
+        for j in 0..8:
+            bf16 x = load a[j]
+            bf16 mx <- maximum(mx, x) over j
+        bf16 o[i] = mx
+        ",
+        &[("a", Input, Some(BF16)), ("o", Output, Some(BF16))],
+        EXACT,
+    );
+    assert_eq!(bf16_got[0], "mov.b16 %h0, 61770");
+}
+
 /// The half forms the other tests leave out: a product and a sum apart, a minimum, the truth of a half against a
 /// zero in a register, and the conversions between a half and the integers.
 #[test]
