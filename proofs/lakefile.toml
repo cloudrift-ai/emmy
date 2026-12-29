@@ -11,7 +11,7 @@ rev = "v4.37.1"
 [[lean_lib]]
 name = "NormalForm"
 # `Core/DataFiles` compares them with what Lean writes, so a change to one builds again.
-needs = ["ops", "choices", "sizes", "one_or_two", "stretches", "rewritings", "walk", "walk_terms"]
+needs = ["ops", "choices", "sizes", "one_or_two", "stretches", "rewritings", "kernels", "values"]
 
 [[input_file]]
 name = "ops"
@@ -44,13 +44,13 @@ path = "rewritings.json"
 text = true
 
 [[input_file]]
-name = "walk"
-path = "walk.json"
+name = "kernels"
+path = "kernels.json"
 text = true
 
 [[input_file]]
-name = "walk_terms"
-path = "walk_terms.json"
+name = "values"
+path = "values.json"
 text = true
 
 # Reads a kernel and prints its table: `lake build check`, then `.lake/build/bin/check < kernel.json`.

@@ -1,13 +1,14 @@
+import NormalForm.Core.FreeKey
+import NormalForm.Core.HashLimits
 import NormalForm.Core.NestedExamples
 import NormalForm.Core.Repeats
-import NormalForm.Core.WalkExamples
 
 /-!
 # Kernels with repeated work
 -/
 
 namespace NormalForm.Core.Repeats
-open Hash Walk
+open Hash
 
 /-- `P[i]` and `Q[i]` over 4 trips, from the inputs `A` to `D` of 4 cells each. -/
 def pair (m : Index → M (Expr Name × Expr Name)) : Kernel :=
@@ -87,17 +88,16 @@ def scaledProduct := pair fun i => do let (a, b) := (← load 0 [i], ← load 1 
 #guard twice (pair fun i => do let (a, b, c) := (← load 0 [i], ← load 1 [i], ← load 2 [i])
                                return (exp (a + b) + exp (b + c), a + b + c)) = 0
 
-/-! ### The walk -/
--- **Arguments.** `softmax(A)` and `softmax(B)`: the sums are one subroutine, called with `A`, and with `B` for `A`.
-instance : Inhabited Node := ⟨.cell 0 .here⟩
+/-! ### One subroutine -/
+
+/-- `P = softmax(A)` and `Q = softmax(B)`. -/
 def softmaxes := kernel [(0, [4]), (1, [4])] [(4, [4]), (5, [4])] do
   for (a, p) in [(0, 4), (1, 5)] do loop 4 fun i => do
     emit (.write p [i] (.div (exp (← load a [i])) (← reduce .add 4 fun k => return exp (← load a [k]))))
-#guard let b := bodies softmaxes; sign (b[0]!) ⟨1, ((), 0)⟩ = sign (b[1]!) ⟨1, ((), 0)⟩ ∧ matchings every b[0]! b[1]! = [[(0, 1)]]
--- **Lost:** `a * 2` and `a + a`, each as its text has it. One fingerprint, and the walk has no law that adds like operands. In
--- the table they are one value.
-#guard let a := Node.cell 0 (.place 1 [{ sum := ((0 : ℤ), (1 : ℤ)) }]); let sum l := Node.apply .sum 0 (l.map (.many · .here a))
-  sign (sum [2]) ⟨1, ((), 0)⟩ = sign (sum [1, 1]) ⟨1, ((), 0)⟩ ∧ matchings every (sum [2]) (sum [1, 1]) = []
+-- **Arguments.** With one label for `A` and `B`, and one for `P` and `Q`, the two stores have one key: one subroutine, called with `A` and
+-- with `B`. With each buffer under its own name they are two values.
+#guard [fun b => ((b / 4 : ℕ) : ℚ), (↑)].map (fun label =>
+  ((FreeTrips.keyOf softmaxes).map fun key => (key label).dedup.length)) = [some 1, some 2]
 
 /-! ### Two members of a set with one fingerprint -/
 

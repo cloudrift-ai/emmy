@@ -77,7 +77,7 @@ def q (a b : Gated) : Gated := .choose true .less y 100 a b
 
 -- **The fault:** no run tells `p ? a : b` from `a`. The arms not taken do, as a set, and so does the second hash.
 #guard agree (p a b) a ∧ !oneSet [p a b] [a] ∧ second (p a b) ≠ second a
-/-- **The set is refuted:** kernels that it joins, by what each cell stores. No renaming makes a pair one (`Core/WalkChoicesExamples`). -/
+/-- **The set is refuted:** kernels that it joins, by what each cell stores. No renaming makes a pair one (`Core/KernelsJson`). -/
 def joinedBySet : List (String × List Gated × List Gated) := [
   ("which choice an arm is of", [p a b, q c z, a * b], [p a z, q c b, a * b]),
   ("where a choice is used", [p a b * c, a], [a * c, p a b]),
