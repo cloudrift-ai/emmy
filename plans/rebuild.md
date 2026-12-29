@@ -1195,6 +1195,30 @@ sub-agent writes the script (it changes nothing in the tree); the run is on the 
 count: the pairs in another order whose rows apply as spelled, then the stored body with its numeric guard, then
 the cut's names.
 
+**Decided by the owner, 2026-12-29, in the proofs session's window and relayed: "Yes, tell solver to put it
+back"**, on his geometric algorithm for joining loops. It corrects how the general join is built: not a new joiner
+and not the narrow rule for two folds, but the algorithm that was deleted on 12-27 and 12-28 with the steps that
+served one written body.
+
+- What comes back: the cover and the count for the parts of a loop (`normalize/cover.rs` as of `a1c3c772b^`), all
+  or nothing; the loop tree (`normalize/levels.rs` as of `0eba232ce^`; it gave the old form's loops on 1,948 of
+  2,060 golden kernels); and the part never built, the loops of a sum, read off the cells its operands load, so
+  that two folds over one range share their loop (one condition: neither reads the other's running value).
+- Where it lives: a reading of a body for the lift and the schedule, an exported reading of the crate that no
+  entry point of normalization calls, in the place of "the nests of a kernel as one over the loops they share"
+  (`713e23939`, `d33533a20`). Legality is its only test.
+- What does not come back: turning a loop, reordering for a canonical text, the reading of a cycle, one final
+  form, any tie-break for the text.
+- The key stays blind to it; held by a test that a body has one key before and after the reading.
+- Guards on its output: every name read is bound in scope; `loops_apart`; the cells stored are those Loop IR
+  says; the corpus's answers on the CPU.
+- To report: the 22 refused cases again by cause, kernels with a grid before and after, the old count of loop
+  trees, the stored kernels' keys unchanged, the suite, lines back against lines replaced.
+
+With a sub-agent in a worktree (branch `loops-shared`): the crate half first (the three parts, the reading, tests
+of pairs that must share and pairs that must not), then a hand-back, then the lift. The general join queued with
+the lift's worker is withdrawn; that worker finishes the scope fault and the scope check only.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
