@@ -528,7 +528,7 @@ def test_replacing_shared_components_rebinds_every_reader() -> None:
     """Two old edges may land on the same fused component under different reader names."""
     first, second = slab("first", "x", "j"), slab("second", "x", "j")
     reader = projection((first, second), parse_body("sum = add(first, second)"))
-    rewritten = _replace(reader, {id(second): (first, {0: 0})})
+    rewritten = _replace(reader, {id(second): {0: (first, 0)}})
     assert rewritten.operands == (first,)
     assert rewritten.lift.params == ("first",)
     assert str(rewritten.lift.body) == "sum = 2 * first"
@@ -594,6 +594,44 @@ def test_a_recipe_fuses_two_passes_over_one_row_only(name: str) -> None:
     want, got = (execute_loop_op_cpp(op, arrays, {"out": (5, 5)}) for op in (kernel, LoopOp(body=rewritten.loop_body)))
     np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-5)
     assert bool(_twisted_folds(rewritten.op)) == fuses
+
+
+_MAX, _SUM_Y = "a = load x[i, k]\nm <- maximum(m, a) over k", "b = load y[i, k]\np <- add(p, b) over k"
+_EXP = "s = load x[i, c]\nd = s - m\ne = exp(d)\nl <- add(l, e) over c"
+_ALONE, _WEIGHTED = "z = load y[i, c]\nq <- add(q, z) over c", "z = load y[i, c]\nw = e * z\nq <- add(q, w) over c"
+_AGAIN = "t = load x[i, c]\nn <- maximum(n, t) over c"
+
+# (what the loop of the maximum folds, what the loop of the exponentials folds, the values stored, the carrier's
+# states, the states left in plain folds)
+_SHARED_LOOPS = {
+    "a-sum-beside-the-second-pass": ((_MAX,), (_EXP, _ALONE), "lq", {"m", "l"}, {"q"}),
+    "a-sum-beside-the-first-pass": ((_MAX, _SUM_Y), (_EXP,), "lp", {"m", "l"}, {"p"}),
+    "a-sum-beside-each": ((_MAX, _SUM_Y), (_EXP, _ALONE), "lpq", {"m", "l"}, {"p", "q"}),
+    "both-channels-in-one-loop": ((_MAX,), (_EXP, _WEIGHTED), "lq", {"m", "l", "q"}, set()),
+    "both-channels-beside-a-sum": ((_MAX, _SUM_Y), (_EXP, _WEIGHTED), "lpq", {"m", "l", "q"}, {"p"}),
+    "the-maximum-again-beside-the-second-pass": ((_MAX,), (_EXP, _AGAIN), "ln", {"m", "l"}, set()),
+}
+
+
+@pytest.mark.parametrize("name", list(_SHARED_LOOPS))
+def test_a_recipe_finds_its_pair_among_the_states_of_shared_loops(name: str) -> None:
+    """Folds share a loop wherever that is legal, so either pass may carry a state the recipe has no part for. The pair
+    fuses all the same, the other state keeps a fold of its own, a second fold of the first pass's value reads the
+    carrier, and the kernel computes what it did."""
+    first, second, stored, carried, plain = _SHARED_LOOPS[name]
+    loops = [f"  for {axis} in 0..5:\n" + indent("\n".join(folds), " " * 4) for axis, folds in (("k", first), ("c", second))]
+    kernel = LoopOp(body=parse_body("\n".join(("for i in 0..5:", *loops, *(f"  out_{value}[i] = {value}" for value in stored)))))
+    tile = lift_loop_op(kernel)
+    rewritten = replace(tile, op=rewrite_twisted(tile.op, tile.axes))
+    (carrier,) = _twisted_folds(rewritten.op)
+    left = {state for fold in _folds(rewritten.op) if fold.axis is not None and fold is not carrier for state in fold.exposes}
+    assert (set(carrier.exposes), left) == (carried, plain)
+    rng = np.random.default_rng(0)
+    arrays = {buffer: rng.standard_normal((5, 5), np.float32) for buffer in kernel.inputs}
+    shapes = {f"out_{value}": (5,) for value in stored}
+    want, got = (execute_loop_op_cpp(op, arrays, shapes) for op in (kernel, LoopOp(body=rewritten.loop_body)))
+    for value, (one, other) in enumerate(zip(want, got, strict=True)):
+        np.testing.assert_allclose(other, one, rtol=1e-5, atol=1e-5, err_msg=stored[value])
 
 
 def _flat_passes(first: str, second: str, *, variance: bool = False, weight: str = "") -> str:

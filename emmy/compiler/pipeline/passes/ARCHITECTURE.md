@@ -924,7 +924,9 @@ without a placement or value-cut analysis.
 `020_twisted` is a separate algebraic rewrite over the canonical tree. It fuses every reduce that reads a reduce
 into the twisted monoid a recipe recognizes (`Fold.fuse` — the pivot's state is the operand binding, the score the
 sub-cone alpha-equal to the pivot's own map, the rest a channel's pattern by canonical form), hoisting factors
-constant along the axis out of the fold first. The fused fold stores the recipe's authored INJECTION as its lift —
+constant along the axis out of the fold first. The pair is two states, not two loops: the lift shares a loop wherever
+that is legal, so either of the two may sit beside a state the recipe has no part for, which then keeps a fold of its
+own. Every other fold that is the pivot's value (`Fold.same_of`) reads the carrier. The fused fold stores the recipe's authored INJECTION as its lift —
 the singleton in the carrier's own coordinates — and names the recipe in its `twist`, so the stable ⊕ derives from it
 and the base contribution is a derived reading (`Fold.based`) that only a matcher asks for. Nothing is hoisted to make
 attention's expectation channel read bilinear: A is what `operands[0]` supplies, so the weight may stay a value the
