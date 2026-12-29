@@ -11,6 +11,7 @@ number, never as a slow kernel.
 from __future__ import annotations
 
 from dataclasses import replace
+from textwrap import indent
 
 import numpy as np
 import pytest
@@ -21,6 +22,7 @@ from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.loop import LoopOp
+from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.stmt import Assign, Body, Load, Loop, parse_body
 from emmy.compiler.ir.tensor.ir import ReduceOp
@@ -602,3 +604,56 @@ def test_a_size_only_an_output_carries_lifts_as_an_extent() -> None:
     graph.inputs, graph.outputs = ["x"], ["out"]
     tile = Pipeline.build(["tile/lift"], select=["lift"]).run(graph).nodes["out"].op
     assert [spec.write.output for spec in tile.output_specs] == ["out"]
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "acc <- add(acc, p * q) over k",
+        "z = load u[k, i]\nacc <- add(acc, p * z) over k\nother <- add(other, q * z) over k",
+    ],
+    ids=["one-product", "two-products"],
+)
+def test_factors_that_read_crossed_rows_are_two_operands(step: str) -> None:
+    """``exp(x[i, k]) + y[j, k]`` and ``exp(x[j, k]) + y[i, k]`` read the same buffers over the same coordinates, and
+    are two values: each coordinate stands in another place."""
+    stored = "r = acc - other" if "other" in step else "r = acc"
+    text = f"""
+for i in 0..5:
+  for j in 0..5:
+    for k in 0..5:
+      a = load x[i, k]
+      b = load y[j, k]
+      c = load x[j, k]
+      d = load y[i, k]
+      p = exp(a) + b
+      q = exp(c) + d
+{indent(step, " " * 6)}
+    {stored}
+    out[i, j] = r
+"""
+    kernel = LoopOp(body=parse_body(text))
+    rng = np.random.default_rng(0)
+    arrays = {buffer: rng.standard_normal((5, 5), np.float32) for buffer in kernel.inputs}
+    want, got = (execute_loop_op_cpp(op, arrays, {"out": (5, 5)}) for op in (kernel, LoopOp(body=lift_loop_op(kernel).loop_body)))
+    np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-5)
+
+
+def test_factors_that_sum_over_loops_of_other_lengths_are_two_operands() -> None:
+    """``Σ_{a<3} x[i, k, a]`` and ``Σ_{b<5} x[i, k, b]`` differ only in the loop they sum over."""
+    text = """
+for i in 0..5:
+  for k in 0..5:
+    for a in 0..3:
+      v = load x[i, k, a]
+      s <- add(s, v) over a
+    for b in 0..5:
+      w = load x[i, k, b]
+      t <- add(t, w) over b
+    acc <- add(acc, s * t) over k
+  out[i] = acc
+"""
+    kernel = LoopOp(body=parse_body(text))
+    x = np.random.default_rng(0).standard_normal((5, 5, 5), np.float32)
+    got = execute_loop_op_cpp(LoopOp(body=lift_loop_op(kernel).loop_body), {"x": x}, {"out": (5,)})
+    np.testing.assert_allclose(got, (x[:, :, :3].sum(-1) * x.sum(-1)).sum(-1), rtol=1e-5, atol=1e-5)

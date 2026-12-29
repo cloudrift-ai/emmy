@@ -758,24 +758,17 @@ impl Fold {
         })
     }
 
-    /// The α-canonical form of this TERM, a `Fold`: every bound name renumbered positionally (the axis `_a0`, the
-    /// trailing coordinates `_a<i>`, what it exposes `_r<i>`, what it binds from each operand `_e<i>`, its own
-    /// definitions `_v<i>`, the ⊕'s second operand `_c<i>`), each operand canonicalized first. Free names pass through,
-    /// so equal canonical forms mean equal value under the same environment. Computed once.
+    /// The α-canonical form of this TERM, a `Fold`: every VALUE name renumbered positionally (what it exposes `_r<i>`,
+    /// what it binds from each operand `_e<i>`, its own definitions `_v<i>`, the ⊕'s second operand `_c<i>`), each
+    /// operand canonicalized first. A coordinate keeps its name, the axis the term binds too: the name is what says
+    /// which row an operand reads, and how far a loop runs is the axis table's to say. So equal canonical forms mean
+    /// equal value under one axis table. Computed once.
     pub fn canonical(&self) -> Result<Fold> {
         if let Some(found) = self.0.canonical.get() {
             return Ok(found.clone());
         }
         let lift = &self.0.lift;
-        let lead: Vec<Name> = self.axis().into_iter().collect();
         let mut mapping: HashMap<Name, Name> = HashMap::new();
-        let trailing = lift
-            .params()
-            .get(lead.len() + self.bindings().len()..)
-            .unwrap_or(&[]);
-        for (index, name) in lead.iter().chain(trailing).enumerate() {
-            mapping.insert(*name, Name::new(&format!("_a{index}")));
-        }
         let own: Vec<Name> = if self.0.base.is_none() {
             lift.results().to_vec()
         } else {

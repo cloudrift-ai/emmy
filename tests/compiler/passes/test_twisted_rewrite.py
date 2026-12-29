@@ -10,9 +10,12 @@ slow kernel, and no numerics assert downstream would attribute the wrong answer 
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from textwrap import indent
 
+import numpy as np
 import pytest
+import torch
 
 from emmy import config
 from emmy.commands.trace import graph_from_code
@@ -22,6 +25,7 @@ from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.kernel.ir import MmaSyncPtx, RegStore
 from emmy.compiler.ir.loop import LoopOp
+from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.pure import Fold, Lambda
 from emmy.compiler.ir.pure.twist import SOFTMAX, WELFORD
 from emmy.compiler.ir.stmt import Assign, Let, Loop, parse_body
@@ -29,7 +33,7 @@ from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
 from emmy.compiler.pipeline.passes.tile._twist import _hoist_invariant, _replace, rewrite_twisted
-from tests.compiler.helpers import compile_with_kernels, statements
+from tests.compiler.helpers import compile_with_kernels, host_kernel, statements
 from tests.compiler.ir.stmt import listing
 from tests.compiler.terms import contraction, projection, reduction, slab
 
@@ -529,3 +533,86 @@ def test_replacing_shared_components_rebinds_every_reader() -> None:
     assert rewritten.lift.params == ("first",)
     assert str(rewritten.lift.body) == "sum = 2 * first"
     assert rewritten.free_axes == reader.free_axes
+
+
+# ===================================================================
+# Two rows of one buffer are two values
+# ===================================================================
+
+
+def _two_passes(first: str, second: str, *, op: str = "maximum", mean: str = "", term: str = "exp(t - m)") -> str:
+    """A reduction of ``first`` over ``k``, and the sum of ``term``, which reads its result ``m`` and ``second``, over
+    ``c``. The rows around the two are ``i`` and ``j``."""
+    return "\n".join(
+        (
+            "for i in 0..5:",
+            "  for j in 0..5:",
+            "    for k in 0..5:",
+            indent(listing(first), " " * 6),
+            f"      m0 <- {op}(m0, s) over k",
+            f"    m = m0{mean}",
+            "    for c in 0..5:",
+            indent(listing(second), " " * 6),
+            f"      v = {term}",
+            "      d <- add(d, v) over c",
+            "    out[i, j] = d",
+        )
+    )
+
+
+def _matmul_score(value: str, row: str, along: str, axis: str) -> str:
+    return f"for {axis} in 0..5:\n  q = load y[{row}, {axis}]\n  w = load z[{along}, {axis}]\n  {value} <- add({value}, q * w) over {axis}"
+
+
+_SQUARED = "f = load x[{}]\n{} = f * f"
+_VARIANCE = {"op": "add", "mean": " / 5.0", "term": "(t - m) * (t - m)"}
+
+# (the kernel, whether a recipe fuses it)
+_ROWS = {
+    "softmax-one-row": (_two_passes("s = load x[i, k]", "t = load x[i, c]"), True),
+    "softmax-two-rows": (_two_passes("s = load x[i, k]", "t = load x[j, c]"), False),
+    "softmax-a-row-and-a-column": (_two_passes("s = load x[i, k]", "t = load x[c, i]"), False),
+    "softmax-computed-scores-one-row": (_two_passes(_SQUARED.format("i, k", "s"), _SQUARED.format("i, c", "t")), True),
+    "softmax-computed-scores-two-rows": (_two_passes(_SQUARED.format("i, k", "s"), _SQUARED.format("j, c", "t")), False),
+    "softmax-matmul-scores-one-row": (_two_passes(_matmul_score("s", "i", "k", "a"), _matmul_score("t", "i", "c", "b")), True),
+    "softmax-matmul-scores-two-rows": (_two_passes(_matmul_score("s", "i", "k", "a"), _matmul_score("t", "j", "c", "b")), False),
+    "variance-one-row": (_two_passes("s = load x[i, k]", "t = load x[i, c]", **_VARIANCE), True),
+    "variance-two-rows": (_two_passes("s = load x[i, k]", "t = load x[j, c]", **_VARIANCE), False),
+}
+
+
+@pytest.mark.parametrize("name", list(_ROWS))
+def test_a_recipe_fuses_two_passes_over_one_row_only(name: str) -> None:
+    """The second pass reads what the first one reduced only where both read one row. Over two rows the pair stays two
+    folds, and either way the kernel computes what it did."""
+    text, fuses = _ROWS[name]
+    kernel = LoopOp(body=parse_body(text))
+    tile = lift_loop_op(kernel)
+    rewritten = replace(tile, op=rewrite_twisted(tile.op, tile.axes))
+    rng = np.random.default_rng(0)
+    arrays = {buffer: rng.standard_normal((5, 5), np.float32) for buffer in kernel.inputs}
+    want, got = (execute_loop_op_cpp(op, arrays, {"out": (5, 5)}) for op in (kernel, LoopOp(body=rewritten.loop_body)))
+    np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-5)
+    assert bool(_twisted_folds(rewritten.op)) == fuses
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "lambda x, y: torch.exp(x[None, :, :] - x.amax(-1)[:, None, None]).sum(-1)",
+        "lambda x, y: ((x[None, :, :] - x.mean(-1)[:, None, None]) ** 2).sum(-1)",
+        "lambda x, y: ((torch.exp(x)[:, None] + y[None]) * (torch.exp(x)[None] + y[:, None])).sum(-1)",
+    ],
+    ids=["scores-under-another-rows-maximum", "distance-to-another-rows-mean", "product-of-crossed-rows"],
+)
+def test_a_traced_program_over_two_rows_computes_what_torch_does(program: str) -> None:
+    graph, _, _ = graph_from_code(f"({program})(torch.randn(6, 32), torch.randn(6, 32))")
+    graph = Pipeline.build(LOOP_PASSES).run(graph)
+    graph = Pipeline.build(["tile/lift"], select=["lift", "twisted"]).run(graph)
+    (node,) = (node for node in graph.nodes.values() if isinstance(node.op, TileOp))
+    rng = np.random.default_rng(1)
+    given = [rng.standard_normal((6, 32), np.float32) for _ in range(2)]
+    kernel = host_kernel(node)
+    got = execute_loop_op_cpp(kernel, dict(zip(graph.inputs, given, strict=False)), {name: (6, 6) for name in kernel.outputs})
+    want = eval(program, {"torch": torch})(*map(torch.from_numpy, given))  # noqa: S307 - the program above
+    np.testing.assert_allclose(got, want.numpy(), rtol=1e-4, atol=1e-4)

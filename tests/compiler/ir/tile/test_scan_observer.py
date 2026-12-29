@@ -100,7 +100,10 @@ def test_scan_keys_apart_from_sum_and_alpha_invariantly() -> None:
     renamed = _observed(_sum_fold(acc="total"), obs="total__obs")
     assert scan.canonical() == renamed.canonical(), "SSA spelling must not enter identity"
     other_axis = _observed(_sum_fold(axis_name="j"))
-    assert scan.canonical() == other_axis.canonical(), "axis spelling must not enter identity"
+    assert scan.canonical() != other_axis.canonical(), "how far each loop runs is the axis table's to say"
+    row = Axis("m", 4)
+    (one, other) = (fold.lower(axes=(row, Axis(fold.axis, 16))).identity() for fold in (scan, other_axis))
+    assert one == other, "axis spelling must not enter a kernel's identity"
 
 
 def test_rewrite_threads_the_observer() -> None:

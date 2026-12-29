@@ -244,11 +244,11 @@ fn tree_names(root: &Fold) -> HashSet<Name> {
 }
 
 /// Restore object sharing between same-value cones: every term hash-consed bottom-up onto the first occurrence in
-/// walk order with the same canonical form, the same exposed names and the same free coordinates by name.
+/// walk order with the same canonical form and the same exposed names.
 // A term's memos sit behind interior mutability, but its hash and equality read only its stored parts.
 #[allow(clippy::mutable_key_type)]
 fn share_common_cones(root: &Fold) -> Result<Fold> {
-    type Key = (Fold, Vec<Name>, Vec<Name>);
+    type Key = (Fold, Vec<Name>);
     let mut canon: HashMap<Key, Fold> = HashMap::new();
     let mut seen: HashMap<usize, Fold> = HashMap::new();
     fn visit(
@@ -273,9 +273,7 @@ fn share_common_cones(root: &Fold) -> Result<Fold> {
         } else {
             node.clone()
         };
-        let mut free: Vec<Name> = current.free_axes().iter().copied().collect();
-        free.sort();
-        let key = (current.canonical()?, current.exposes().to_vec(), free);
+        let key = (current.canonical()?, current.exposes().to_vec());
         let prior = canon.entry(key).or_insert(current).clone();
         seen.insert(node.address(), prior.clone());
         Ok(prior)
