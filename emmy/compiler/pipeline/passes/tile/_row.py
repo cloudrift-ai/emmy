@@ -24,6 +24,7 @@ from emmy.compiler.ir.expression import Expression, Literal, Var, affine_form
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import recurrences
 from emmy.compiler.ir.pure import Fold
+from emmy.compiler.ir.pure.fold import EXTENTS
 from emmy.compiler.ir.schedule.choices import Stage, Tile, Work
 from emmy.compiler.ir.schedule.classic import ClassicProblem
 from emmy.compiler.ir.schedule.classic.schedule import classic_state_keys
@@ -181,7 +182,8 @@ def _in_scope(tile: TileOp) -> TileOp:
         body = tile.stored_body
     except ValueError:
         return tile
-    outside = tile.extents | tile.loop.body.free
+    # A size of the program is bound by the launch, whether or not a buffer or a loop of this kernel has it.
+    outside = tile.extents | EXTENTS.get() | tile.loop.body.free
     if unbound := [(stmt, name) for stmt, name in body.unbound_reads() if name not in outside]:
         (stmt, name), *more = unbound
         # No refusal, which a cut or a restamp that tries one would pass over.

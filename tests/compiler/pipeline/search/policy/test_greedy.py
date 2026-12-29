@@ -655,7 +655,18 @@ def test_a_kernel_in_another_order_reads_the_cuts_and_no_schedule() -> None:
     point = SimpleNamespace(
         options=fork, splices=[], root_op=live, ctx=ctx, match=SimpleNamespace(root=_root(live)), leaves=lambda: iter(fork)
     )
-    assert [(option.knobs, us) for option, us in greedy._route_candidates(point, db)] == [(cut.knobs, 7.0)]
+    assert [(option.knobs, us) for option, us in greedy._route_candidates(point, db)] == [(cut.knobs, 7.0), ({"PLACE": "fuse"}, 1.0)]
+
+    # The whole kernel's own time is a price to compare the cut with, under no schedule of the live kernel.
+    def picked() -> dict:
+        priced = greedy._route_candidates(point, db)
+        return min(priced, key=lambda each: each[1])[0].knobs
+
+    assert picked() == {"PLACE": "fuse"}, "the stored kernel ran whole in 1 us, the cut in 7"
+    db.record_perf(ctx, key, bindings={}, knobs={"WORK": "w1x8"}, status="ok", us=9.0)
+    assert picked() == cut.knobs
+    db._conn.execute("DELETE FROM routing")
+    assert greedy._route_candidates(point, db) == [], "with no cut to compare, the whole kernel's time decides nothing"
 
     wide = _tile(_NORMED, {"a": "b", "b": "a"}, {**shapes, "b": (1, 4, 6)})
     db.matched.clear()

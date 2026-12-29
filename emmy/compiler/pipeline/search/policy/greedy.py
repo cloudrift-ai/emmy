@@ -451,8 +451,9 @@ def _route_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
     DB stores on this kernel that its pieces' rows price at the fork's bindings
     (:meth:`SearchDB.priced_arms`), while the fork it was taken at still lies ahead of the kernel
     (:func:`~emmy.compiler.pipeline.search.pins.fork_ahead`). The option is the cut pass's own
-    offer; the pieces it mints are brand-new kernels whose own forks consult their own rows. A
-    schedule fork has none."""
+    offer; the pieces it mints are brand-new kernels whose own forks consult their own rows. Where
+    the DB's kernel is this one in another order, the time it ran whole in joins any arm priced so, as the price of
+    keeping it whole. A schedule fork has none."""
     from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
     from emmy.compiler.pipeline.pipeline import _structural_domain  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import fork_ahead, spelled_arm  # noqa: PLC0415
@@ -477,6 +478,10 @@ def _route_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
         # dozens of seams would otherwise realize every one of them to learn that.
         parallel_expand(list(fp.splices), workers=config.workers())
         out.extend((splice, us) for splice in fp.splices if (us := _pieces_price(splice, fp.ctx, db)) is not None)
+    if out and not in_order and (us := db.whole_time(fp.ctx, kernel, bindings=bindings)) is not None:
+        # No row of a kernel in another order is read, but a cut must not win for that: a row that names nothing spells
+        # the arm that keeps the kernel whole.
+        out.append((spelled_arm(fp, {})[0], us))
     return out
 
 

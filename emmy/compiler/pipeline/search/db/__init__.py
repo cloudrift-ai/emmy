@@ -800,6 +800,11 @@ class SearchDB:
         )
         return [(json.loads(schedule), us) for schedule, us in rows]
 
+    def whole_time(self, ctx: Context, kernel: str, *, bindings: dict) -> float | None:
+        """The fastest time ``kernel`` ran whole in, of the rows :meth:`measured` reads, or ``None``: a price to compare
+        a cut of it with, whatever order the asker's body is in. It says nothing of the schedule."""
+        return min((us for _, us in self.measured(ctx, kernel, bindings=bindings)), default=None)
+
     def sizes(self, ctx: Context, kernel: str) -> list[dict]:
         """Every set of sizes ``kernel`` has a clean measurement at under ``ctx``, in content order."""
         rows = self._conn.execute(

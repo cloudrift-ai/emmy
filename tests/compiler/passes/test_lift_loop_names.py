@@ -23,6 +23,7 @@ from emmy.compiler.ir.kernel.ir import Grid
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import loops_apart
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
+from emmy.compiler.ir.pure.fold import binding_extents
 from emmy.compiler.ir.stmt import Accum, Body, Loop, Write, loops_shared, optimize_body, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
@@ -30,6 +31,7 @@ from emmy.compiler.pipeline.passes.tile._free_axes import canonical_free_axes
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, realize
+from emmy.compiler.tensor import Tensor
 from tests.compiler.helpers import compile_with_kernels, host_kernel, uncut
 
 _SILU = "lambda h, x, y: (x * torch.nn.functional.silu(h), y * torch.nn.functional.silu(h))"
@@ -339,6 +341,40 @@ def test_the_lift_refuses_to_write_a_read_nothing_ahead_binds(monkeypatch) -> No
     late = parse_body("for m in 0..6:\n  y = exp(n)\n  n = load N[m]\n  C[m] = y")
     monkeypatch.setattr(TileOp, "stored_body", late)
     with pytest.raises(RuntimeError, match=r"stores C reads 'n' where nothing ahead binds it: `y = exp\(n\)`"):
+        lift_kernel(_three_stores())
+
+
+#: A count down from a named size, which nothing but the seed of the count reads.
+_COUNTED_FROM_A_SIZE = """
+sub f(p in 0..1) -> v:
+  let i64 a = n - 1
+  let i64 b = 1
+  v = a + b
+sub s(t in 0..2, p in 0..1) -> r seed f[]:
+  q = recur(t - 1, 0)
+  let i64 d = 1
+  r = q - d
+for a0 in 0..4:
+  i64 x = load X[a0]
+  y = call s[](1, 0)
+  z = minimum(x, y)
+  O[a0] = z
+"""
+
+
+def test_the_lift_reads_a_size_of_the_program_and_no_other_free_name(monkeypatch) -> None:
+    """A piece of a cut may read a named size that no buffer and no loop of its own has: the last index of a range the
+    rest of the kernel runs. The launch binds it, as a size of the program, so it is no fault. Any other name that
+    nothing binds is one, beside a size of the program too."""
+    counted = LoopOp(body=parse_body(_COUNTED_FROM_A_SIZE), outputs={"O": Tensor("O", (4,), "i64")})
+    assert "n" not in counted.body.free, "the seed of the count reads it, inside a subroutine"
+    with binding_extents({"n"}):
+        assert "n" in {name for _, name in lift_kernel(counted).stored_body.unbound_reads()}
+    late = parse_body("for m in 0..6:\n  let i64 v = n - 1\n  y = exp(other)\n  C[m] = y")
+    monkeypatch.setattr(TileOp, "stored_body", late)
+    with binding_extents({"n"}), pytest.raises(RuntimeError, match=r"stores C reads 'other' where nothing ahead binds it"):
+        lift_kernel(_three_stores())
+    with pytest.raises(RuntimeError, match=r"stores C reads 'n' where nothing ahead binds it"):
         lift_kernel(_three_stores())
 
 

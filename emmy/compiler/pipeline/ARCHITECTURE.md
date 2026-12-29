@@ -809,7 +809,8 @@ buffers by role and places by the order of the body, so it applies as spelled. W
 such as `TILE@map.1/inner` may be another fold, so no schedule row is read, and neither is a split or a layout. A row
 whose keys name no place is left out too, since the one place it means is found by the order as well. A cut is named
 by the key (`passes/ARCHITECTURE.md`) and means one cut on both, so the cuts are read, each at the sum of its stored
-pieces' prices. A compile then takes such a cut on evidence, and the forks of the pieces it mints ask for their own
+pieces' prices. Where one is priced, the time the stored kernel ran whole in is read beside it (`SearchDB.whole_time`),
+as the price of keeping the kernel whole and never as a schedule. A compile then takes such a cut on evidence, and the forks of the pieces it mints ask for their own
 rows under the same rule: a piece in another order than the stored one takes a schedule by the prior.
 
 Of several stored kernels of one key, one in the live kernel's order goes first, then one that holds a decision.
