@@ -1,0 +1,806 @@
+//! Two kernels compared by a walk: what decides where a fingerprint only proposes.
+//!
+//! A fingerprint can give two kernels one key. The walk reads each kernel as a graph, every stored cell with the
+//! value it holds down to the cells it loads, and goes through the two graphs side by side, matching the names of
+//! their buffers and of their sizes on the way. Where it says they are the same, they are one kernel under that
+//! renaming. Where it does not, nothing is told: the two stay two kernels, and the pair is for a log.
+//!
+//! It is strict on differences and simple on sameness. It compares what a graph of values does not hold too: the
+//! type each value and each load states, the type each buffer is declared at, the range of every loop as written,
+//! and the order of the stores where a buffer is stored twice or a cell the kernel stores is loaded. It knows one
+//! freedom beside the names: the two operands of an operation that commutes may stand either way, and the stores
+//! of a kernel in any order. It knows no other law, so two spellings of one value that differ by a law are not
+//! told, and neither are two kernels whose loops are written in two ways.
+//!
+//! The names of loops and of values are no part of a kernel: a loop is told by how deep it stands, and a value by
+//! what it is.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use super::Buffers;
+use crate::body::Body;
+use crate::dtype::DType;
+use crate::expr::{Expr, Expression, SimplifyCtx};
+use crate::statement::*;
+use crate::{Error, Name, Result};
+
+/// What the walk says of two kernels.
+#[derive(Debug, PartialEq)]
+pub enum Walked {
+    /// One kernel: each buffer and each size of the first with the one of the second it stands for.
+    Same {
+        buffers: Vec<(Name, Name)>,
+        sizes: Vec<(Name, Name)>,
+    },
+    /// Nothing is told, and why: the two stay two kernels.
+    NotTold(String),
+}
+
+/// The comparisons one walk may make. Past it nothing is told.
+const BUDGET: u64 = 2_000_000;
+
+/// The matchings of names one walk may hold at once: a kernel with many like parts has many.
+const MATCHINGS: usize = 64;
+
+fn not_told<T>(why: impl Into<String>) -> Result<T> {
+    Err(Error::NotTold(why.into()))
+}
+
+/// A text as written, with each loop by its depth and each size by a place of its own.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+struct Text {
+    text: String,
+    sizes: Vec<Name>,
+}
+
+/// A value of a kernel.
+#[derive(Debug)]
+enum Node {
+    /// A load of a cell: its buffer, the type the load states, and its index.
+    Cell {
+        buffer: Name,
+        dtype: Option<DType>,
+        index: Vec<Text>,
+    },
+    /// What reads no loaded value: a number, a trip, a size.
+    Leaf { dtype: Option<DType>, text: Text },
+    /// An operation on values, at the type its statement states. `loose`: its two operands have no order.
+    Apply {
+        op: String,
+        dtype: Option<DType>,
+        loose: bool,
+        operands: Vec<Rc<Node>>,
+    },
+    /// A fold of a term over loops, the outermost first.
+    Fold {
+        op: String,
+        dtype: Option<DType>,
+        loops: Vec<Text>,
+        term: Rc<Node>,
+    },
+}
+
+/// A store: its buffer, the loops around it from the outside in, its index, what else its statement says, and the
+/// value stored.
+struct Store {
+    buffer: Name,
+    loops: Vec<Text>,
+    index: Vec<Text>,
+    mark: String,
+    value: Rc<Node>,
+}
+
+/// A kernel as the walk reads it.
+struct Graph {
+    stores: Vec<Store>,
+    /// Whether the stores are compared in the order written: a buffer is stored twice, or a stored buffer loaded.
+    ordered: bool,
+    shapes: HashMap<usize, u64>,
+}
+
+/// A fold that the loop it is met in does not start: the loops it runs over so far, the innermost last.
+struct Partial {
+    op: String,
+    dtype: Option<DType>,
+    loops: Vec<Text>,
+    term: Rc<Node>,
+}
+
+struct Reader {
+    /// The loops around the statement read, the outermost first.
+    depth: Vec<Name>,
+    loops: Vec<Text>,
+    stores: Vec<Store>,
+    loaded: Vec<Name>,
+}
+
+type Env = HashMap<Name, Rc<Node>>;
+
+impl Reader {
+    /// `e` as written here: its loops by depth, its sizes by place, simplified so that one sum has one text.
+    fn text(&self, e: &Expression, env: &Env) -> Result<Text> {
+        let mut sizes: Vec<Name> = Vec::new();
+        let mut value = None;
+        let renamed = e.rename(&mut |name| {
+            if let Some(at) = self.depth.iter().rposition(|held| *held == name) {
+                return Some(Name::new(&format!("loop__{at}")));
+            }
+            if env.contains_key(&name) {
+                value = Some(name);
+                return None;
+            }
+            let at = sizes
+                .iter()
+                .position(|held| *held == name)
+                .unwrap_or_else(|| {
+                    sizes.push(name);
+                    sizes.len() - 1
+                });
+            Some(Name::new(&format!("size__{at}")))
+        });
+        if let Some(name) = value {
+            return not_told(format!("a loaded value in an index or a range: {name}"));
+        }
+        let simplified = renamed.simplify(&SimplifyCtx::empty()).unwrap_or(renamed);
+        Ok(Text {
+            text: simplified.text(),
+            sizes,
+        })
+    }
+
+    fn texts(&self, of: &[Expression], env: &Env) -> Result<Vec<Text>> {
+        of.iter().map(|e| self.text(e, env)).collect()
+    }
+
+    /// The value `e` is, stated at `dtype`.
+    fn value(&self, e: &Expression, dtype: Option<DType>, env: &Env) -> Result<Rc<Node>> {
+        if !e.free_vars().iter().any(|name| env.contains_key(name)) {
+            let text = self.text(e, env)?;
+            return Ok(Rc::new(Node::Leaf { dtype, text }));
+        }
+        let apply = |op: String, loose: bool, operands: Vec<Rc<Node>>| {
+            Rc::new(Node::Apply {
+                op,
+                dtype,
+                loose,
+                operands,
+            })
+        };
+        let plain = |of: &[Expression]| -> Result<Vec<Rc<Node>>> {
+            of.iter()
+                .map(|operand| self.value(operand, None, env))
+                .collect()
+        };
+        Ok(match &**e {
+            Expr::Var(name) => match (env.get(name), dtype) {
+                (Some(held), None) => held.clone(),
+                // A name stated at a type is that value at that type.
+                (Some(held), Some(_)) => apply("as".into(), false, vec![held.clone()]),
+                (None, _) => return not_told(format!("a value read ahead of its binding: {name}")),
+            },
+            Expr::Apply(op, operands) => {
+                let loose = operands.len() == 2 && op.commutative();
+                apply(op.name().to_string(), loose, plain(operands)?)
+            }
+            Expr::Cast(target, inner) => apply(
+                format!("cast {target:?}"),
+                false,
+                plain(std::slice::from_ref(inner))?,
+            ),
+            Expr::Ternary(test, yes, no) => apply(
+                "?:".into(),
+                false,
+                plain(&[test.clone(), yes.clone(), no.clone()])?,
+            ),
+            other => {
+                return not_told(format!(
+                    "an expression the walk does not read: {:?}",
+                    other.ty()
+                ));
+            }
+        })
+    }
+
+    /// Reads the statements of `body`, binding their values in `env`, and gives the folds they update that the
+    /// loop around them is to close.
+    fn body(&mut self, body: &Body, env: &mut Env) -> Result<Vec<(Name, Partial)>> {
+        let mut folds: Vec<(Name, Partial)> = Vec::new();
+        for stmt in body.stmts() {
+            match &**stmt {
+                Statement::Load(load) => {
+                    let [name] = &load.names[..] else {
+                        return not_told("a load of several values");
+                    };
+                    if !load.carried.as_str().is_empty() {
+                        return not_told("a load that carries a value");
+                    }
+                    self.loaded.push(load.input);
+                    let cell = Node::Cell {
+                        buffer: load.input,
+                        dtype: load.dtype,
+                        index: self.texts(&load.index, env)?,
+                    };
+                    env.insert(*name, Rc::new(cell));
+                }
+                Statement::Assign(Assign { name, value, dtype })
+                | Statement::Let(Let { name, value, dtype }) => {
+                    let told = self.value(value, *dtype, env)?;
+                    env.insert(*name, told);
+                }
+                Statement::Select(choice) => {
+                    let mut operands = Vec::new();
+                    for branch in choice.branches.iter() {
+                        operands.push(self.value(&branch.select, None, env)?);
+                        let Some(value) = env.get(&branch.value) else {
+                            return not_told(format!(
+                                "a value read ahead of its binding: {}",
+                                branch.value
+                            ));
+                        };
+                        operands.push(value.clone());
+                    }
+                    let told = Node::Apply {
+                        op: "select".into(),
+                        dtype: None,
+                        loose: false,
+                        operands,
+                    };
+                    env.insert(choice.name, Rc::new(told));
+                }
+                Statement::Accum(accum) => {
+                    if accum.base.is_some() || folds.iter().any(|(name, _)| *name == accum.name) {
+                        return not_told("a fold with two updates");
+                    }
+                    let partial = Partial {
+                        op: accum.op.name().to_string(),
+                        dtype: accum.dtype,
+                        loops: Vec::new(),
+                        term: self.value(&accum.value, None, env)?,
+                    };
+                    folds.push((accum.name, partial));
+                }
+                Statement::Write(write) => {
+                    let [value] = &write.values[..] else {
+                        return not_told("a store of several values");
+                    };
+                    let Some(value) = env.get(value) else {
+                        return not_told(format!("a value read ahead of its binding: {value}"));
+                    };
+                    self.stores.push(Store {
+                        buffer: write.output,
+                        loops: self.loops.clone(),
+                        index: self.texts(&write.index, env)?,
+                        mark: format!("{:?} {} {}", write.value_dtype, write.atomic, write.swizzle),
+                        value: value.clone(),
+                    });
+                }
+                Statement::Loop(l) => {
+                    if l.axis.window.is_some() {
+                        return not_told("a loop over a window");
+                    }
+                    let range = match &l.range {
+                        Some((first, last)) => format!(
+                            "{}..{}",
+                            self.text(first, env)?.text,
+                            self.text(last, env)?.text
+                        ),
+                        None => String::new(),
+                    };
+                    let step = l
+                        .step
+                        .as_ref()
+                        .map(|step| self.text(step, env))
+                        .transpose()?;
+                    let mut text = self.text(&l.axis.extent.expression, env)?;
+                    for of in l
+                        .range
+                        .iter()
+                        .flat_map(|(first, last)| [first, last])
+                        .chain(&l.step)
+                    {
+                        // The sizes of the range and the step keep their places behind those of the extent.
+                        text.sizes.extend(self.text(of, env)?.sizes);
+                    }
+                    text.text = format!(
+                        "{} range {range} step {} unroll {} {}",
+                        text.text,
+                        step.map_or(String::new(), |step| step.text),
+                        l.unroll,
+                        l.unrolled
+                    );
+                    self.depth.push(l.axis.name);
+                    self.loops.push(text.clone());
+                    let mut inside = env.clone();
+                    let updated = self.body(&l.body, &mut inside);
+                    self.depth.pop();
+                    self.loops.pop();
+                    for (name, mut partial) in updated? {
+                        partial.loops.insert(0, text.clone());
+                        match l.seed {
+                            // A loop that does not start its fold hands it to the loop around.
+                            false => folds.push((name, partial)),
+                            true => {
+                                let fold = Node::Fold {
+                                    op: partial.op,
+                                    dtype: partial.dtype,
+                                    loops: partial.loops,
+                                    term: partial.term,
+                                };
+                                env.insert(name, Rc::new(fold));
+                            }
+                        }
+                    }
+                }
+                Statement::Call(_) | Statement::Recur(_) => return not_told("a recurrence"),
+                Statement::Cond(_) => return not_told("a statement under a test"),
+                other => {
+                    let text = crate::text::print::statement_text(stmt).unwrap_or_default();
+                    let first = text.lines().next().unwrap_or_default().to_string();
+                    return not_told(format!(
+                        "a statement the walk does not read: {first} ({:?})",
+                        other.ty()
+                    ));
+                }
+            }
+        }
+        Ok(folds)
+    }
+}
+
+/// The hash of a node that follows no name: what two nodes that are alike share. Nodes are told by their place in
+/// memory, so one that is read twice is hashed once.
+fn shape(node: &Rc<Node>, shapes: &mut HashMap<usize, u64>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let at = Rc::as_ptr(node) as usize;
+    if let Some(found) = shapes.get(&at) {
+        return *found;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let texts = |texts: &[Text]| {
+        texts
+            .iter()
+            .map(|text| text.text.clone())
+            .collect::<Vec<String>>()
+    };
+    match &**node {
+        Node::Cell { dtype, index, .. } => ("cell", dtype, texts(index)).hash(&mut hasher),
+        Node::Leaf { dtype, text } => ("leaf", dtype, &text.text).hash(&mut hasher),
+        Node::Apply {
+            op,
+            dtype,
+            loose,
+            operands,
+        } => {
+            let mut inner: Vec<u64> = operands
+                .iter()
+                .map(|operand| shape(operand, shapes))
+                .collect();
+            if *loose {
+                inner.sort_unstable();
+            }
+            ("apply", op, dtype, inner).hash(&mut hasher);
+        }
+        Node::Fold {
+            op,
+            dtype,
+            loops,
+            term,
+        } => ("fold", op, dtype, texts(loops), shape(term, shapes)).hash(&mut hasher),
+    }
+    let found = hasher.finish();
+    shapes.insert(at, found);
+    found
+}
+
+fn graph(body: &Body) -> Result<Graph> {
+    let written = crate::normalize::expand_calls(body)?;
+    let mut reader = Reader {
+        depth: Vec::new(),
+        loops: Vec::new(),
+        stores: Vec::new(),
+        loaded: Vec::new(),
+    };
+    let open = reader.body(&written, &mut Env::new())?;
+    if !open.is_empty() {
+        return not_told("a fold no loop starts");
+    }
+    if reader.stores.is_empty() {
+        return not_told("a kernel that stores no cell");
+    }
+    let stored: Vec<Name> = reader.stores.iter().map(|store| store.buffer).collect();
+    let twice = stored
+        .iter()
+        .enumerate()
+        .any(|(at, buffer)| stored[..at].contains(buffer));
+    let ordered = twice || reader.loaded.iter().any(|buffer| stored.contains(buffer));
+    let mut shapes = HashMap::new();
+    for store in &reader.stores {
+        shape(&store.value, &mut shapes);
+    }
+    Ok(Graph {
+        stores: reader.stores,
+        ordered,
+        shapes,
+    })
+}
+
+/// The names matched so far, and the pairs of nodes found alike under them.
+#[derive(Clone, PartialEq, Default)]
+struct Matched {
+    buffers: Vec<(Name, Name)>,
+    sizes: Vec<(Name, Name)>,
+    nodes: Vec<(usize, usize)>,
+}
+
+/// One more pair of names in `held`, or nothing where one of the two is matched with another already.
+fn meet(held: &mut Vec<(Name, Name)>, one: Name, other: Name) -> bool {
+    if held.contains(&(one, other)) {
+        return true;
+    }
+    if held.iter().any(|(a, b)| *a == one || *b == other) {
+        return false;
+    }
+    held.push((one, other));
+    true
+}
+
+struct Walk<'a> {
+    one: &'a Graph,
+    other: &'a Graph,
+    types: (&'a Buffers, &'a Buffers),
+    steps: u64,
+}
+
+impl Walk<'_> {
+    fn step(&mut self) -> Result<()> {
+        self.steps += 1;
+        match self.steps > BUDGET {
+            true => not_told("a walk past its budget of steps"),
+            false => Ok(()),
+        }
+    }
+
+    /// The matchings under which the texts `one` and `other` are one text.
+    fn texts(&self, one: &[Text], other: &[Text], mut held: Matched) -> Option<Matched> {
+        if one.len() != other.len() {
+            return None;
+        }
+        for (a, b) in one.iter().zip(other) {
+            if a.text != b.text || a.sizes.len() != b.sizes.len() {
+                return None;
+            }
+            for (size, its) in a.sizes.iter().zip(&b.sizes) {
+                if !meet(&mut held.sizes, *size, *its) {
+                    return None;
+                }
+            }
+        }
+        Some(held)
+    }
+
+    /// Every matching that extends `held` under which the two nodes are alike.
+    fn alike(&mut self, one: &Rc<Node>, other: &Rc<Node>, held: Matched) -> Result<Vec<Matched>> {
+        self.step()?;
+        let at = (Rc::as_ptr(one) as usize, Rc::as_ptr(other) as usize);
+        if held.nodes.contains(&at) {
+            return Ok(vec![held]);
+        }
+        if self.one.shapes.get(&at.0) != self.other.shapes.get(&at.1) {
+            return Ok(Vec::new());
+        }
+        let found = match (&**one, &**other) {
+            (
+                Node::Cell {
+                    buffer,
+                    dtype,
+                    index,
+                },
+                Node::Cell {
+                    buffer: its,
+                    dtype: stated,
+                    index: at,
+                },
+            ) => {
+                let mut held = held;
+                let declared = self.types.0.get(buffer) == self.types.1.get(its);
+                match dtype == stated && declared && meet(&mut held.buffers, *buffer, *its) {
+                    true => self.texts(index, at, held).into_iter().collect(),
+                    false => Vec::new(),
+                }
+            }
+            (
+                Node::Leaf { dtype, text },
+                Node::Leaf {
+                    dtype: stated,
+                    text: its,
+                },
+            ) if dtype == stated => {
+                let (text, its) = (std::slice::from_ref(text), std::slice::from_ref(its));
+                self.texts(text, its, held).into_iter().collect()
+            }
+            (
+                Node::Apply {
+                    op,
+                    dtype,
+                    loose,
+                    operands,
+                },
+                Node::Apply {
+                    op: its,
+                    dtype: stated,
+                    operands: theirs,
+                    ..
+                },
+            ) if op == its && dtype == stated && operands.len() == theirs.len() => {
+                let mut found = self.all(operands, theirs, vec![held.clone()])?;
+                if *loose {
+                    let turned = [theirs[1].clone(), theirs[0].clone()];
+                    found.extend(self.all(operands, &turned, vec![held])?);
+                }
+                found
+            }
+            (
+                Node::Fold {
+                    op,
+                    dtype,
+                    loops,
+                    term,
+                },
+                Node::Fold {
+                    op: its,
+                    dtype: stated,
+                    loops: theirs,
+                    term: other,
+                },
+            ) if op == its && dtype == stated => match self.texts(loops, theirs, held) {
+                Some(held) => self.alike(term, other, held)?,
+                None => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        let mut out: Vec<Matched> = Vec::new();
+        for mut matched in found {
+            matched.nodes.push(at);
+            if !out.contains(&matched) {
+                out.push(matched);
+            }
+        }
+        if out.len() > MATCHINGS {
+            return not_told("a walk with more matchings of its names than it holds");
+        }
+        Ok(out)
+    }
+
+    /// Every matching under which each node of `one` is alike the node of `other` at its place.
+    fn all(
+        &mut self,
+        one: &[Rc<Node>],
+        other: &[Rc<Node>],
+        held: Vec<Matched>,
+    ) -> Result<Vec<Matched>> {
+        let mut held = held;
+        for (a, b) in one.iter().zip(other) {
+            let mut next = Vec::new();
+            for matched in held {
+                next.extend(self.alike(a, b, matched)?);
+            }
+            held = next;
+            if held.is_empty() {
+                break;
+            }
+        }
+        Ok(held)
+    }
+
+    /// Every matching under which the store `one` is the store `other`.
+    fn store(&mut self, one: &Store, other: &Store, held: Matched) -> Result<Vec<Matched>> {
+        let mut held = held;
+        let declared = self.types.0.get(&one.buffer) == self.types.1.get(&other.buffer);
+        if one.mark != other.mark || !declared || !meet(&mut held.buffers, one.buffer, other.buffer)
+        {
+            return Ok(Vec::new());
+        }
+        let Some(held) = self.texts(&one.loops, &other.loops, held) else {
+            return Ok(Vec::new());
+        };
+        match self.texts(&one.index, &other.index, held) {
+            Some(held) => self.alike(&one.value, &other.value, held),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Every matching under which the stores from `at` on of the first kernel are stores of the second, each of
+    /// `left` taken once: in the order written, or in any.
+    fn stores(&mut self, at: usize, left: &[usize], held: Matched) -> Result<Vec<Matched>> {
+        let (first, second) = (self.one, self.other);
+        let Some(store) = first.stores.get(at) else {
+            return Ok(vec![held]);
+        };
+        let tried: &[usize] = match first.ordered || second.ordered {
+            true => &left[..1],
+            false => left,
+        };
+        let mut out = Vec::new();
+        for (place, candidate) in tried.iter().enumerate() {
+            let rest: Vec<usize> = (left.iter().enumerate())
+                .filter(|(other, _)| *other != place)
+                .map(|(_, kept)| *kept)
+                .collect();
+            for matched in self.store(store, &second.stores[*candidate], held.clone())? {
+                out.extend(self.stores(at + 1, &rest, matched)?);
+                if out.len() > MATCHINGS {
+                    return not_told("a walk with more matchings of its names than it holds");
+                }
+            }
+            if !out.is_empty() {
+                // One order of the stores that fits is enough: the names it matches are the renaming.
+                break;
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Whether the kernels `one` and `other`, each with the types its buffers are declared at, are one kernel under a
+/// renaming of their buffers and sizes, as far as a walk of the two tells.
+pub fn walk(one: (&Body, &Buffers), other: (&Body, &Buffers)) -> Walked {
+    let told = (|| {
+        let (first, second) = (graph(one.0)?, graph(other.0)?);
+        if first.stores.len() != second.stores.len() {
+            return not_told("another number of stores");
+        }
+        let mut walk = Walk {
+            one: &first,
+            other: &second,
+            types: (one.1, other.1),
+            steps: 0,
+        };
+        let all: Vec<usize> = (0..second.stores.len()).collect();
+        let found = walk.stores(0, &all, Matched::default())?;
+        match found.into_iter().next() {
+            Some(matched) => Ok((matched.buffers, matched.sizes)),
+            None => not_told("the two differ where the walk compared them"),
+        }
+    })();
+    match told {
+        Ok((buffers, sizes)) => Walked::Same { buffers, sizes },
+        Err(Error::NotTold(why)) => Walked::NotTold(why),
+        Err(other) => Walked::NotTold(format!("a kernel the walk does not read: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::parse_body;
+
+    fn walked(one: &str, other: &str) -> Walked {
+        let none = Buffers::new();
+        walk(
+            (&parse_body(one).unwrap(), &none),
+            (&parse_body(other).unwrap(), &none),
+        )
+    }
+
+    fn same(one: &str, other: &str) -> Vec<(String, String)> {
+        match walked(one, other) {
+            Walked::Same { buffers, .. } => {
+                let mut pairs: Vec<(String, String)> = buffers
+                    .iter()
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+                    .collect();
+                pairs.sort();
+                pairs
+            }
+            Walked::NotTold(why) => panic!("not told: {why}\n{one}\nand\n{other}"),
+        }
+    }
+
+    fn not_told(one: &str, other: &str) -> String {
+        match walked(one, other) {
+            Walked::NotTold(why) => why,
+            Walked::Same { .. } => panic!("the same:\n{one}\nand\n{other}"),
+        }
+    }
+
+    const KERNEL: &str = "for i in 0..8:\n  f32 x = load X[i]\n  f32 y = load Y[i + 1]\n  s = x * y\n  t = s + 2.0\n  O[i] = t\n";
+
+    /// One kernel is the same under other names of its buffers, its loops and its values, with the two operands
+    /// of a sum or a product either way, and the renaming says which buffer is which.
+    #[test]
+    fn a_kernel_is_the_same_under_other_names() {
+        let renamed = "for a in 0..8:\n  f32 q = load B[a + 1]\n  f32 p = load A[a]\n  m = q * p\n  n = 2.0 + m\n  R[a] = n\n";
+        let pairs =
+            [("O", "R"), ("X", "A"), ("Y", "B")].map(|(a, b)| (a.to_string(), b.to_string()));
+        assert_eq!(same(KERNEL, renamed), pairs);
+        assert_eq!(same(KERNEL, KERNEL).len(), 3);
+    }
+
+    /// Whatever differs is not told: an index, a number, an operation, a stated type, a range, a buffer loaded
+    /// twice where two are.
+    #[test]
+    fn what_differs_is_not_told() {
+        for (from, to) in [
+            ("X[i]", "X[i + 2]"),
+            ("2.0", "3.0"),
+            ("x * y", "x - y"),
+            ("f32 x", "f16 x"),
+            ("0..8", "0..9"),
+            ("load Y[i + 1]", "load X[i + 1]"),
+            ("O[i] = t", "O[7 - i] = t"),
+        ] {
+            assert!(KERNEL.contains(from), "{from}");
+            not_told(KERNEL, &KERNEL.replace(from, to));
+        }
+        // An operation that does not commute keeps its order.
+        let ordered = KERNEL.replace("x * y", "x - y");
+        not_told(&ordered, &ordered.replace("x - y", "y - x"));
+    }
+
+    /// A buffer is declared at a type, and two buffers that are matched have one type.
+    #[test]
+    fn matched_buffers_have_one_declared_type() {
+        let body = parse_body(KERNEL).unwrap();
+        let typed = |dtype: DType| Buffers::from([(Name::new("X"), dtype)]);
+        let (half, single) = (typed(DType::F16), typed(DType::F32));
+        assert!(matches!(
+            walk((&body, &half), (&body, &half)),
+            Walked::Same { .. }
+        ));
+        assert!(matches!(
+            walk((&body, &half), (&body, &single)),
+            Walked::NotTold(_)
+        ));
+    }
+
+    /// The stores of a kernel have no order, unless a buffer is stored twice or a stored buffer is loaded: then
+    /// the order written is part of the kernel.
+    #[test]
+    fn stores_have_no_order_unless_one_reads_or_overwrites_another() {
+        let first = "for i in 0..8:\n  x = load X[i]\n  O[i] = x\n";
+        let second = "for j in 0..4:\n  y = load Y[j]\n  z = exp(y)\n  P[j] = z\n";
+        assert_eq!(
+            same(&format!("{first}{second}"), &format!("{second}{first}")).len(),
+            4
+        );
+        let again = "for j in 0..8:\n  y = load Y[j]\n  z = exp(y)\n  O[j] = z\n";
+        not_told(&format!("{first}{again}"), &format!("{again}{first}"));
+        same(&format!("{first}{again}"), &format!("{first}{again}"));
+    }
+
+    /// A fold is its operation over its loops as written, and a choice is compared as it stands.
+    #[test]
+    fn a_fold_and_a_choice_are_compared_as_written() {
+        let folded = "for i in 0..4:\n  for k in 0..80:\n    x = load X[i, k]\n    y = load W[k]\n    p = x * y\n    s <- add(s, p) over k\n  O[i] = s\n";
+        let renamed = folded.replace("k", "m").replace("X", "A").replace("W", "B");
+        assert_eq!(same(folded, &renamed).len(), 3);
+        not_told(folded, &folded.replace("0..80", "0..81"));
+        not_told(folded, &folded.replace("add(s, p)", "maximum(s, p)"));
+        not_told(folded, &folded.replace("W[k]", "W[79 - k]"));
+        let chosen =
+            "for i in 0..8:\n  x = load X[i]\n  y = load Y[i]\n  v = x < 0.5 ? x : y\n  O[i] = v\n";
+        same(chosen, chosen);
+        not_told(chosen, &chosen.replace("? x : y", "? y : x"));
+        not_told(chosen, &chosen.replace("0.5", "0.25"));
+    }
+
+    /// A size is matched like a buffer: one size of the first kernel is one size of the second everywhere.
+    #[test]
+    fn sizes_are_matched_like_buffers() {
+        let sized = "for i in 0..N:\n  x = load X[i + M]\n  O[i] = x\n";
+        let told = walked(sized, &sized.replace("N", "K").replace("M", "L"));
+        let Walked::Same { sizes, .. } = told else {
+            panic!("{told:?}");
+        };
+        assert_eq!(sizes.len(), 2);
+        not_told(sized, &sized.replace("M", "N"));
+    }
+
+    /// What the walk does not read is not told, by name.
+    #[test]
+    fn what_the_walk_does_not_read_is_not_told_by_name() {
+        let under = "for i in 0..8:\n  x = load X[i]\n  if i < 4:\n    O[i] = x\n";
+        assert_eq!(not_told(under, under), "a statement under a test");
+    }
+}
