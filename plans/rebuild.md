@@ -1541,6 +1541,12 @@ outputs, and in about 90 of those the lowering has changed since the golden was 
   86 times the fold rounds. The owner accepts recomputation because the scheduler handles it; that is not shown.
   No gate comes of the answer: with no cut taken it is the cut's or the prior's problem.
 
+**A likely cause of the 67 moved keys, not checked on them** (from the join-on-key session, its case L): two
+sums over one range, only one of which reads the trip by its digits, have one key in one loop and another in a
+loop each. The guess is that a shared loop is cut into digits for both. Whether a loop is cut has to follow from
+what each fold reads by itself. With the key's worker, ahead of the other lost matches; the comparison of the 67
+by values goes on all the same.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
