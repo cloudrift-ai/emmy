@@ -200,7 +200,6 @@ fn the_power_holds_its_logarithm_and_its_product_as_pairs() {
         ]
     );
     assert!(got[got.len() - 5].contains("0f7FC00000") && got[got.len() - 1].contains("0f3F800000"));
-    assert_eq!(sequence("power", 2, EXACT), got);
     assert_eq!(sequence("pow", 2, FLUSHING).len(), got.len());
 }
 
@@ -357,13 +356,8 @@ fn a_half_operand_computes_in_f32_and_an_unwritten_function_is_refused_by_name()
             .iter()
             .any(|line| line.starts_with("lg2.approx"))
     );
-    for function in ["log2", "expm1"] {
-        let message = refusal(&kernel(function, 1), A_O);
-        let expected = format!("no PTX rule for the operation {function} at f32");
-        assert!(message.contains(&expected), "{message}");
-    }
     // A name the operations table does not hold is no operation: there is no approximate reciprocal square root.
-    for function in ["cbrt_fast", "rsqrt_fast"] {
+    for function in ["log2", "expm1", "cbrt_fast", "rsqrt_fast"] {
         let message = refusal(&kernel(function, 1), A_O);
         let expected = format!("no PTX rule for the operation {function}");
         assert!(message.contains(&expected), "{message}");

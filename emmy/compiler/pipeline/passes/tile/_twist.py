@@ -83,7 +83,7 @@ def _hoist_invariant(fold: Fold) -> tuple[Fold, Fold] | None:
     its state under the original name, or ``None`` when nothing is invariant. Divisors hoist as
     divisions; a varying divisor keeps the fold whole, and so does an observer, which reads every partial sum."""
     view = fold.as_reduction()
-    if view is None or view.ops is None or len(view.states) != 1 or view.ops[0].reduce_canon != "add" or fold.observe is not None:
+    if view is None or view.ops is None or len(view.states) != 1 or view.ops[0].name != "add" or fold.observe is not None:
         return None
     result = fold.lift.results[0]
     body = fold.lift.body
@@ -283,7 +283,7 @@ def _report(root: Fold, axes: dict) -> None:
     pivots = {recipe.pivot for recipe in RECIPES}
     for fold in reduces:
         view = fold.as_reduction()
-        if view.ops is None or view.ops[0].reduce_canon not in pivots:
+        if view.ops is None or view.ops[0].name not in pivots:
             continue
         siblings = [other for other in reduces if other is not fold and axes[other.axis].extent == axes[fold.axis].extent]
         if siblings:

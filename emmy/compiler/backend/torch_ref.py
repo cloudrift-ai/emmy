@@ -111,7 +111,7 @@ def is_runnable(graph: Graph) -> bool:
                 _elementwise_callable(node.op.op.name)
             except NotImplementedError:
                 return False
-        if type(node.op).__name__ == "ScanOp" and node.op.op.name not in ("sum", "add"):
+        if type(node.op).__name__ == "ScanOp" and node.op.op.name != "add":
             return False
     return True
 
@@ -155,14 +155,10 @@ def _build_elementwise_table(validate: bool = True) -> dict[str, Callable]:
 
     return {
         "add": lambda a: a[0] + a[1],
-        "sum": lambda a: a[0] + a[1],
         "subtract": lambda a: a[0] - a[1],
-        "sub": lambda a: a[0] - a[1],
         "multiply": lambda a: a[0] * a[1],
-        "prod": lambda a: a[0] * a[1],
         "divide": lambda a: a[0] / a[1],
         "divide_rn_f32": lambda a: a[0].float() / a[1].float(),
-        "true_divide": lambda a: a[0] / a[1],
         "floor_divide": lambda a: torch.floor_divide(a[0], a[1]),
         "trunc_divide": lambda a: torch.div(a[0], a[1], rounding_mode="trunc"),
         "remainder": lambda a: torch.remainder(a[0], a[1]),
@@ -204,7 +200,6 @@ def _build_elementwise_table(validate: bool = True) -> dict[str, Callable]:
         "to_f4e2m1": to_f4,
         "from_f4e2m1": from_f4,
         "copy": lambda a: a[0],
-        "pad": lambda a: a[0],
     }
 
 
@@ -282,18 +277,18 @@ def _eval(node, ins: list, sym_env: dict[str, int] | None = None, device=None):
         x, ax, fn = ins[0], op.axis, op.op.name
         if (inside := op.inside(tuple(x.shape))) is not None:
             x = torch.where(torch.as_tensor(inside, device=x.device), x, torch.full_like(x, op.identity))
-        if fn in ("sum", "add"):
+        if fn == "add":
             return x.sum(dim=ax, keepdim=True)
-        if fn in ("prod", "multiply"):
+        if fn == "multiply":
             return x.prod(dim=ax, keepdim=True)
-        if fn in ("maximum", "amax", "max"):
+        if fn == "maximum":
             return x.amax(dim=ax, keepdim=True)
-        if fn in ("minimum", "amin", "min"):
+        if fn == "minimum":
             return x.amin(dim=ax, keepdim=True)
         raise NotImplementedError(f"torch_ref: reduce {fn!r} unmapped")
     if name == "ScanOp":
         fn = op.op.name
-        if fn in ("sum", "add"):
+        if fn == "add":
             return torch.cumsum(ins[0], dim=op.axis)
         raise NotImplementedError(f"torch_ref: scan {fn!r} unmapped")
     if name == "LinearOp":

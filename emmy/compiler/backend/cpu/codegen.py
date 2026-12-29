@@ -486,7 +486,7 @@ class _Fn:
             return b.fmul(*args, flags=CONTRACT)
         if op in binary:
             return binary[op](*args)
-        if op in ("copy", "pad"):
+        if op == "copy":
             return args[0]
         if op == "where":
             return b.select(b.fcmp_unordered("!=", args[0], ir.Constant(F32, 0.0)), args[1], args[2])
@@ -494,7 +494,7 @@ class _Fn:
             return b.fdiv(one, args[0])
         if op == "square":
             return b.fmul(args[0], args[0])
-        if op == "power":
+        if op == "pow":
             return b.call(self.intrinsic("llvm.pow"), args)
         if op in ("floor", "ceil"):
             return b.call(self.intrinsic("llvm." + op), args)

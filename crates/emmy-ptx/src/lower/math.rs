@@ -783,7 +783,7 @@ impl Lowerer {
         ctx: &SimplifyCtx,
     ) -> Result<Option<Operand>> {
         use Operation as O;
-        if matches!(op, O::Pow | O::Power) {
+        if op == O::Pow {
             let [x, y] = self.math_operands(op.text(), args, ty, ctx)?;
             return Ok(Some(Seq(self).pow(x, y).into()));
         }

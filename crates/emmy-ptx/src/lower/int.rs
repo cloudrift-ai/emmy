@@ -424,7 +424,7 @@ impl Lowerer {
             ) => self.wrapping(expression, op, x, y, ctx),
             (O::LeftShift | O::RightShift, [x, y]) => self.shift(expression, op, x, y, ctx),
             (O::Divide | O::FloorDivide, [x, y]) => self.quotient(x, y, false, ctx),
-            (O::Remainder | O::Mod, [x, y]) => self.quotient(x, y, true, ctx),
+            (O::Remainder, [x, y]) => self.quotient(x, y, true, ctx),
             (O::TruncDivide | O::Fmod, [x, y]) => self.truncated(op, x, y, ctx),
             (O::Minimum | O::Maximum, [x, y]) => {
                 let (a, b) = (self.int(x, ctx)?, self.int(y, ctx)?);
@@ -450,7 +450,7 @@ impl Lowerer {
                 let at = if ty.is_wide() { Ty::S64 } else { Ty::S32 };
                 Ok(self.int_value(Opcode::Neg, at, ty, vec![operand], multiple))
             }
-            (O::Abs | O::Absolute, [x]) => {
+            (O::Abs, [x]) => {
                 let a = self.int(x, ctx)?;
                 match (a.op.int(), a.ty.register()) {
                     (Some(value), _) => Ok(Val::int(value.wrapping_abs())),
@@ -475,7 +475,7 @@ impl Lowerer {
                 let operand = self.register(&a).into();
                 Ok(self.int_value(Opcode::Popc, bits(a.ty), VTy::I32, vec![operand], 1))
             }
-            (O::Copy | O::Positive, [x]) => self.int(x, ctx),
+            (O::Copy, [x]) => self.int(x, ctx),
             _ => {
                 // A composite is its definition in primitive operations, as it is over floats.
                 if let [operand] = args
@@ -817,10 +817,10 @@ impl Lowerer {
                     args.iter().any(|arg| self.non_negative(arg, ctx))
                 }
                 // A floor remainder takes the divisor's sign, and one of a quotient rounded toward zero the dividend's.
-                Some((O::Remainder | O::Mod, [_, divisor])) => self.non_negative(divisor, ctx),
+                Some((O::Remainder, [_, divisor])) => self.non_negative(divisor, ctx),
                 Some((O::Fmod, [value, _])) => self.non_negative(value, ctx),
                 Some((O::RightShift | O::LeftShift, [value, _])) => self.non_negative(value, ctx),
-                Some((O::Copy | O::Positive, [value])) => self.non_negative(value, ctx),
+                Some((O::Copy, [value])) => self.non_negative(value, ctx),
                 _ => false,
             },
         }

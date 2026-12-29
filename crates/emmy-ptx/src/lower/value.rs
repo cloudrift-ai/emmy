@@ -68,18 +68,7 @@ fn comparison(op: Operation) -> Option<Cmp> {
 /// selects, compares or changes a sign, and rounds nothing.
 fn exact_through_f32(op: Operation) -> bool {
     use Operation as O;
-    matches!(
-        op,
-        O::Maximum
-            | O::Fmax
-            | O::Minimum
-            | O::Fmin
-            | O::Relu
-            | O::Negative
-            | O::Abs
-            | O::Absolute
-            | O::Fabs
-    )
+    matches!(op, O::Maximum | O::Minimum | O::Relu | O::Negative | O::Abs)
 }
 
 fn logical(op: Operation) -> Option<Opcode> {
@@ -341,8 +330,8 @@ impl Lowerer {
         use Operation as O;
         match op {
             O::Add | O::Subtract | O::Multiply | O::Fma | O::Square | O::Negative => true,
-            O::Abs | O::Absolute | O::Fabs | O::Where | O::Copy | O::Positive => true,
-            O::Maximum | O::Fmax | O::Minimum | O::Fmin | O::Relu => self.target.sm() >= SM_AMPERE,
+            O::Abs | O::Where | O::Copy => true,
+            O::Maximum | O::Minimum | O::Relu => self.target.sm() >= SM_AMPERE,
             op => comparison(op).is_some(),
         }
     }
@@ -435,15 +424,15 @@ impl Lowerer {
                 let operands = vec![self.float(x, ty, ctx)?, self.float(y, ty, ctx)?];
                 self.float_value(Opcode::Mul, ty, operands)
             }
-            (O::Divide | O::TrueDivide | O::DivideRnF32, [x, y]) => {
+            (O::Divide | O::DivideRnF32, [x, y]) => {
                 let operands = vec![self.float(x, ty, ctx)?, self.float(y, ty, ctx)?];
                 self.float_value(Opcode::Div, ty, operands)
             }
-            (O::Maximum | O::Fmax, [x, y]) => {
+            (O::Maximum, [x, y]) => {
                 let operands = vec![self.float(x, ty, ctx)?, self.float(y, ty, ctx)?];
                 self.float_value(Opcode::Max, ty, operands)
             }
-            (O::Minimum | O::Fmin, [x, y]) => {
+            (O::Minimum, [x, y]) => {
                 let operands = vec![self.float(x, ty, ctx)?, self.float(y, ty, ctx)?];
                 self.float_value(Opcode::Min, ty, operands)
             }
@@ -467,7 +456,7 @@ impl Lowerer {
                 let x = self.float(x, ty, ctx)?;
                 self.float_value(Opcode::Neg, ty, vec![x])
             }
-            (O::Abs | O::Absolute | O::Fabs, [x]) => {
+            (O::Abs, [x]) => {
                 let x = self.float(x, ty, ctx)?;
                 self.float_value(Opcode::Abs, ty, vec![x])
             }
@@ -479,7 +468,7 @@ impl Lowerer {
                 let x = self.float(x, ty, ctx)?;
                 self.float_value(Opcode::Rcp, ty, vec![x])
             }
-            (O::Floor | O::Ceil | O::Trunc | O::Rint | O::Round, [x]) if ty == VTy::F32 => {
+            (O::Floor | O::Ceil | O::Trunc | O::Rint, [x]) if ty == VTy::F32 => {
                 let mode = match op {
                     O::Floor => Round::Rmi,
                     O::Ceil => Round::Rpi,
@@ -495,7 +484,7 @@ impl Lowerer {
             (O::Where, [cond, if_true, if_false]) => {
                 self.float_select(cond, if_true, if_false, ty, ctx)
             }
-            (O::Copy | O::Positive, [x]) => self.float(x, ty, ctx),
+            (O::Copy, [x]) => self.float(x, ty, ctx),
             // The logical combine of two truth values a traced mask holds as floats: 1 where it holds, else 0.
             (O::BitwiseAnd | O::BitwiseOr | O::LogicalAnd | O::LogicalOr, [x, y]) => {
                 let opcode = logical(op).expect("a logical operation");

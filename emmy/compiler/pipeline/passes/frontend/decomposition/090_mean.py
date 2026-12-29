@@ -25,7 +25,7 @@ def rewrite(match: Match, root: Node, inp_x: Node, out: Tensor) -> Graph | None:
 
     frag = open_fragment(graph, [inp_x])
     sum_id = frag.add_node(
-        op=ReduceOp(op="sum", axis=axis),
+        op=ReduceOp(op="add", axis=axis),
         inputs=[inp_x],
         output=Tensor(f"{out.name}_sum", out.shape, out.dtype),
     )

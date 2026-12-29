@@ -653,7 +653,6 @@ mod tests {
             ("abs(x)", i64),
             ("square(x)", i64),
             ("copy(x)", i64),
-            ("positive(x)", i64),
             ("bitwise_not(x)", i64),
             ("bitwise_not(c)", DType::Bool),
             ("c & e", DType::Bool),

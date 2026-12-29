@@ -1622,7 +1622,7 @@ fn a_statement_outside_the_rules_is_an_error_that_names_it() {
         ),
         (
             "    f32 v = log2(x)",
-            "no PTX rule for the operation log2 at f32: `f32 v = log2(x)`",
+            "no PTX rule for the operation log2: `f32 v = log2(x)`",
         ),
         (
             "    WgmmaFence",

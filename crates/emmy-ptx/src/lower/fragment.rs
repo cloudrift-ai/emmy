@@ -1380,10 +1380,10 @@ impl Lowerer {
     /// the table's shuffles. Every lane of the warp takes part, and each then holds its row's whole fold.
     pub(super) fn fragment_row_reduce(&mut self, node: &FragmentRowReduce) -> Result<()> {
         let opcode = match node.op.known() {
-            Some(Operation::Add | Operation::Sum) => Opcode::Add,
-            Some(Operation::Maximum | Operation::Amax | Operation::Fmax) => Opcode::Max,
-            Some(Operation::Minimum | Operation::Fmin) => Opcode::Min,
-            Some(Operation::Multiply | Operation::Prod) => Opcode::Mul,
+            Some(Operation::Add) => Opcode::Add,
+            Some(Operation::Maximum) => Opcode::Max,
+            Some(Operation::Minimum) => Opcode::Min,
+            Some(Operation::Multiply) => Opcode::Mul,
             _ => {
                 let name = node.op.name().to_string();
                 return Err(self.no_rule(format_args!("a row reduction of {name}")));

@@ -34,9 +34,23 @@ pub enum Eval {
     Ternary(fn(f32, f32, f32) -> f32),
 }
 
+/// Where an operation lives.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Place {
+    /// A value of a loop kernel may hold it.
+    Loop,
+    /// An index, a range or a test may hold it, and no value: a value holds its text (`y < x` for `x > y`).
+    Index,
+    /// No body of a loop kernel holds it: it is a text over the others, which the frontend writes.
+    Text,
+    /// A form of the card, which a pass below Loop IR picks.
+    Below,
+}
+
 /// Everything the compiler knows of a known operation, in one row of the table `OPS` indexes by `Operation`.
 #[derive(Clone, Copy)]
 pub struct OperationInfo {
+    pub place: Place,
     /// A binary combine where `op(a, b) == op(b, a)`.
     pub commutative: bool,
     /// A binary combine where `op(op(a, b), c) == op(a, op(b, c))`: the reassociable reduce combines.
@@ -46,17 +60,16 @@ pub struct OperationInfo {
     /// The operation has an integer meaning: over whole operands alone it computes at their integer type (the dtype
     /// promotion rule). A true division and the float functions have none.
     pub integer: bool,
-    /// The copy alias: the one operation the alias reads of normalization (placement, the ties, the constant fold)
-    /// read through. `positive` and `pad` also return their operand and are not aliases: marking them would move
-    /// identities.
+    /// The operation gives its one operand back: the alias reads of normalization (placement, the ties, the constant
+    /// fold) read through it.
     pub copies: bool,
     /// The operation chooses one of its operands (the max/min family) rather than accumulate a magnitude, so an
     /// accumulation over it may stay in the input dtype.
     pub selecting: bool,
     /// How the affine form reads it, when it is a term of a sum.
     pub affine: Option<AffineRole>,
-    /// Its value on `f32` operands, as NumPy computes it for `np.float32` scalars (a NaN operand gives NaN, which
-    /// no fold takes).
+    /// Its value on `f32` operands, as NumPy computes it for `np.float32` scalars. A maximum and a minimum follow the
+    /// card: where one operand is a NaN they give the other.
     pub eval: Eval,
     /// The infix spelling an expression gives it, and how tightly that binds (higher binds tighter).
     pub infix: Option<(&'static str, u8)>,
@@ -68,6 +81,7 @@ pub struct OperationInfo {
 
 impl OperationInfo {
     const DEFAULT: OperationInfo = OperationInfo {
+        place: Place::Loop,
         commutative: false,
         associative: false,
         neutral: None,
@@ -110,104 +124,104 @@ macro_rules! operations {
 // approximate one.
 operations! {
     Add = "add" { commutative: true, associative: true, neutral: Some(0.0), integer: true, affine: Some(AffineRole::Sum), eval: Eval::Binary(|a, b| a + b), infix: Some(("+", 5)) },
-    Sum = "sum" { commutative: true, associative: true, neutral: Some(0.0) },
     Subtract = "subtract" { integer: true, affine: Some(AffineRole::Difference), eval: Eval::Binary(|a, b| a - b), infix: Some(("-", 5)) },
-    Sub = "sub" {},
     Negative = "negative" { integer: true, affine: Some(AffineRole::Negation), eval: Eval::Unary(|x| -x) },
     Multiply = "multiply" { commutative: true, associative: true, neutral: Some(1.0), integer: true, affine: Some(AffineRole::Scale), eval: Eval::Binary(|a, b| a * b), infix: Some(("*", 6)) },
-    Prod = "prod" { commutative: true, associative: true, neutral: Some(1.0) },
-    Fma = "fma" {},
-    Square = "square" { integer: true, eval: Eval::Unary(|x| x * x), definition: Some("x * x") },
+    Fma = "fma" { place: Place::Below },
+    Square = "square" { place: Place::Text, integer: true, eval: Eval::Unary(|x| x * x), definition: Some("x * x") },
     Abs = "abs" { integer: true, eval: Eval::Unary(f32::abs) },
-    Absolute = "absolute" { integer: true, eval: Eval::Unary(f32::abs) },
-    Fabs = "fabs" { eval: Eval::Unary(f32::abs) },
-    Maximum = "maximum" { integer: true, commutative: true, associative: true, neutral: Some(f64::NEG_INFINITY), selecting: true, eval: Eval::Binary(|a, b| if a.is_nan() || b.is_nan() { f32::NAN } else { a.max(b) }) },
-    Minimum = "minimum" { integer: true, commutative: true, associative: true, neutral: Some(f64::INFINITY), selecting: true, eval: Eval::Binary(|a, b| if a.is_nan() || b.is_nan() { f32::NAN } else { a.min(b) }) },
-    Amax = "amax" { commutative: true, associative: true, neutral: Some(f64::NEG_INFINITY), selecting: true },
-    Fmax = "fmax" { eval: Eval::Binary(f32::max) },
-    Fmin = "fmin" { eval: Eval::Binary(f32::min) },
-    Sign = "sign" { eval: Eval::Unary(|x| if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 }) },
+    Maximum = "maximum" { integer: true, commutative: true, associative: true, neutral: Some(f64::NEG_INFINITY), selecting: true, eval: Eval::Binary(f32::max) },
+    Minimum = "minimum" { integer: true, commutative: true, associative: true, neutral: Some(f64::INFINITY), selecting: true, eval: Eval::Binary(f32::min) },
     Divide = "divide" { affine: Some(AffineRole::Quotient), eval: Eval::Binary(|a, b| a / b), infix: Some(("/", 6)) },
     DivideRnF32 = "divide_rn_f32" { eval: Eval::Binary(|a, b| a / b) },
-    DivideFast = "divide_fast" { eval: Eval::Binary(|a, b| a / b) },
-    TrueDivide = "true_divide" { eval: Eval::Binary(|a, b| a / b) },
+    DivideFast = "divide_fast" { place: Place::Below, eval: Eval::Binary(|a, b| a / b) },
     FloorDivide = "floor_divide" { integer: true, eval: Eval::Binary(|a, b| (a / b).floor()), infix: Some(("//", 6)) },
     TruncDivide = "trunc_divide" { integer: true, eval: Eval::Binary(|a, b| (a / b).trunc()) },
     Remainder = "remainder" { integer: true, eval: Eval::Binary(|a, b| a - (a / b).floor() * b), infix: Some(("%", 6)) },
-    Fmod = "fmod" { integer: true, eval: Eval::Binary(|a, b| a % b) },
-    Mod = "mod" { integer: true, eval: Eval::Binary(|a, b| a - (a / b).floor() * b) },
-    Reciprocal = "reciprocal" { eval: Eval::Unary(|x| 1.0 / x), definition: Some("1.0 / x") },
-    ReciprocalFast = "reciprocal_fast" { eval: Eval::Unary(|x| 1.0 / x) },
+    Fmod = "fmod" { place: Place::Text, integer: true, eval: Eval::Binary(|a, b| a % b) },
+    Reciprocal = "reciprocal" { place: Place::Text, eval: Eval::Unary(|x| 1.0 / x), definition: Some("1.0 / x") },
+    ReciprocalFast = "reciprocal_fast" { place: Place::Below, eval: Eval::Unary(|x| 1.0 / x) },
     Sqrt = "sqrt" { eval: Eval::Unary(f32::sqrt) },
-    SqrtFast = "sqrt_fast" { eval: Eval::Unary(f32::sqrt) },
+    SqrtFast = "sqrt_fast" { place: Place::Below, eval: Eval::Unary(f32::sqrt) },
     Rsqrt = "rsqrt" { eval: Eval::Unary(|x| 1.0 / x.sqrt()) },
     Exp = "exp" { eval: Eval::Unary(f32::exp) },
-    ExpFast = "exp_fast" { eval: Eval::Unary(f32::exp) },
-    Exp2 = "exp2" { eval: Eval::Unary(f32::exp2) },
-    Expm1 = "expm1" { eval: Eval::Unary(f32::exp_m1) },
+    ExpFast = "exp_fast" { place: Place::Below, eval: Eval::Unary(f32::exp) },
     Log = "log" { eval: Eval::Unary(f32::ln) },
-    LogFast = "log_fast" { eval: Eval::Unary(f32::ln) },
-    Log2 = "log2" { eval: Eval::Unary(f32::log2) },
-    Log10 = "log10" { eval: Eval::Unary(f32::log10) },
-    Log1p = "log1p" { eval: Eval::Unary(f32::ln_1p) },
+    LogFast = "log_fast" { place: Place::Below, eval: Eval::Unary(f32::ln) },
     Sin = "sin" { eval: Eval::Unary(f32::sin) },
-    SinFast = "sin_fast" { eval: Eval::Unary(f32::sin) },
+    SinFast = "sin_fast" { place: Place::Below, eval: Eval::Unary(f32::sin) },
     Cos = "cos" { eval: Eval::Unary(f32::cos) },
-    CosFast = "cos_fast" { eval: Eval::Unary(f32::cos) },
-    Tan = "tan" { eval: Eval::Unary(f32::tan) },
+    CosFast = "cos_fast" { place: Place::Below, eval: Eval::Unary(f32::cos) },
     Tanh = "tanh" { eval: Eval::Unary(f32::tanh) },
-    TanhFast = "tanh_fast" { eval: Eval::Unary(f32::tanh) },
-    Sinh = "sinh" { eval: Eval::Unary(f32::sinh) },
-    Cosh = "cosh" { eval: Eval::Unary(f32::cosh) },
-    Arctan = "arctan" { eval: Eval::Unary(f32::atan) },
-    Arcsin = "arcsin" { eval: Eval::Unary(f32::asin) },
-    Arccos = "arccos" { eval: Eval::Unary(f32::acos) },
+    TanhFast = "tanh_fast" { place: Place::Below, eval: Eval::Unary(f32::tanh) },
     Floor = "floor" { integer: true, eval: Eval::Unary(f32::floor) },
-    Ceil = "ceil" { integer: true, eval: Eval::Unary(f32::ceil) },
+    Ceil = "ceil" { place: Place::Text, integer: true, eval: Eval::Unary(f32::ceil) },
     Trunc = "trunc" { integer: true, eval: Eval::Unary(f32::trunc) },
     Rint = "rint" { integer: true, eval: Eval::Unary(libm::rintf) },
-    Round = "round" { integer: true, eval: Eval::Unary(libm::rintf) },
-    Sigmoid = "sigmoid" { eval: Eval::Unary(|x| 1.0 / (1.0 + (-x).exp())), definition: Some("1.0 / (1.0 + exp(-x))") },
-    SigmoidFast = "sigmoid_fast" { eval: Eval::Unary(|x| 1.0 / (1.0 + (-x).exp())), definition: Some("reciprocal_fast(1.0 + exp_fast(-x))") },
-    Silu = "silu" { eval: Eval::Unary(|x| x / (1.0 + (-x).exp())) },
+    Sigmoid = "sigmoid" { place: Place::Text, eval: Eval::Unary(|x| 1.0 / (1.0 + (-x).exp())), definition: Some("1.0 / (1.0 + exp(-x))") },
+    SigmoidFast = "sigmoid_fast" { place: Place::Below, eval: Eval::Unary(|x| 1.0 / (1.0 + (-x).exp())), definition: Some("reciprocal_fast(1.0 + exp_fast(-x))") },
+    Silu = "silu" { place: Place::Text, eval: Eval::Unary(|x| x / (1.0 + (-x).exp())) },
     // np.logaddexp(0, x) = max(0, x) + log1p(exp(-|x|))
-    Softplus = "softplus" { eval: Eval::Unary(|x| x.max(0.0) + (-x.abs()).exp().ln_1p()) },
+    Softplus = "softplus" { place: Place::Text, eval: Eval::Unary(|x| x.max(0.0) + (-x.abs()).exp().ln_1p()) },
     Erf = "erf" { eval: Eval::Unary(libm::erff) },
-    Gelu = "gelu" { eval: Eval::Unary(|x| 0.5 * x * (1.0 + libm::erff(x / 2f32.sqrt()))) },
-    GeluTanh = "gelu_tanh" { eval: Eval::Unary(|x| 0.5 * x * (1.0 + ((2.0f32 / std::f32::consts::PI).sqrt() * (x + 0.044715 * x * x * x)).tanh())) },
+    Gelu = "gelu" { place: Place::Text, eval: Eval::Unary(|x| 0.5 * x * (1.0 + libm::erff(x / 2f32.sqrt()))) },
+    GeluTanh = "gelu_tanh" { place: Place::Text, eval: Eval::Unary(|x| 0.5 * x * (1.0 + ((2.0f32 / std::f32::consts::PI).sqrt() * (x + 0.044715 * x * x * x)).tanh())) },
     Pow = "pow" { eval: Eval::Binary(f32::powf) },
-    PowFast = "pow_fast" { eval: Eval::Binary(f32::powf) },
-    Power = "power" { eval: Eval::Binary(f32::powf) },
-    Relu = "relu" { integer: true, eval: Eval::Unary(|x| x.max(0.0)), definition: Some("maximum(0, x)") },
+    PowFast = "pow_fast" { place: Place::Below, eval: Eval::Binary(f32::powf) },
+    Relu = "relu" { place: Place::Text, integer: true, eval: Eval::Unary(|x| x.max(0.0)), definition: Some("maximum(0, x)") },
     Where = "where" { integer: true, eval: Eval::Ternary(|c, a, b| if c != 0.0 { a } else { b }) },
     Copy = "copy" { integer: true, copies: true, eval: Eval::Unary(|x| x) },
-    Pad = "pad" { eval: Eval::Unary(|x| x) },
-    Positive = "positive" { integer: true, eval: Eval::Unary(|x| x) },
     Bitcast = "bitcast" { eval: Eval::Unary(|x| x) },
     LeftShift = "left_shift" { integer: true, infix: Some(("<<", 4)) },
     RightShift = "right_shift" { integer: true, infix: Some((">>", 4)) },
     BitwiseAnd = "bitwise_and" { integer: true, infix: Some(("&", 4)) },
     BitwiseOr = "bitwise_or" { integer: true, infix: Some(("|", 4)) },
     BitwiseXor = "bitwise_xor" { integer: true, infix: Some(("^", 4)) },
-    BitwiseNot = "bitwise_not" { integer: true },
+    BitwiseNot = "bitwise_not" { place: Place::Text, integer: true },
     Less = "less" { infix: Some(("<", 4)) },
-    Greater = "greater" { infix: Some((">", 4)) },
+    Greater = "greater" { place: Place::Index, infix: Some((">", 4)) },
     LessEqual = "less_equal" { infix: Some(("<=", 4)) },
-    GreaterEqual = "greater_equal" { infix: Some((">=", 4)) },
+    GreaterEqual = "greater_equal" { place: Place::Index, infix: Some((">=", 4)) },
     Equal = "equal" { commutative: true, infix: Some(("==", 3)) },
-    NotEqual = "not_equal" { commutative: true, infix: Some(("!=", 3)) },
-    LogicalAnd = "logical_and" { commutative: true, associative: true, infix: Some(("&&", 2)) },
-    LogicalOr = "logical_or" { commutative: true, associative: true, infix: Some(("||", 1)) },
+    NotEqual = "not_equal" { place: Place::Index, commutative: true, infix: Some(("!=", 3)) },
+    LogicalAnd = "logical_and" { place: Place::Index, commutative: true, associative: true, infix: Some(("&&", 2)) },
+    LogicalOr = "logical_or" { place: Place::Index, commutative: true, associative: true, infix: Some(("||", 1)) },
     BitwiseCount = "bitwise_count" { integer: true },
 }
 
-/// Spellings that mean an operation the renderers know under another name, normalized at construction.
-pub const ALIASES: [(&str, Operation); 4] = [
+/// Second names of an operation, read at construction: a statement holds the one name of its operation.
+pub const ALIASES: [(&str, Operation); 18] = [
+    ("sum", Operation::Add),
+    ("sub", Operation::Subtract),
+    ("prod", Operation::Multiply),
+    ("true_divide", Operation::Divide),
+    ("mod", Operation::Remainder),
+    ("amax", Operation::Maximum),
+    ("fmax", Operation::Maximum),
+    ("max", Operation::Maximum),
+    ("fmin", Operation::Minimum),
+    ("min", Operation::Minimum),
+    ("absolute", Operation::Abs),
+    ("fabs", Operation::Abs),
+    ("round", Operation::Rint),
+    ("power", Operation::Pow),
+    ("positive", Operation::Copy),
+    ("pad", Operation::Copy),
     ("__rshift__", Operation::RightShift),
     ("bitwise_right_shift", Operation::RightShift),
-    ("max", Operation::Maximum),
-    ("min", Operation::Minimum),
 ];
+
+/// The second names the fingerprint's arms still spell. They leave with those arms, when the key reads the compact set.
+#[allow(non_upper_case_globals)]
+impl Operation {
+    pub const Sum: Operation = Operation::Add;
+    pub const Sub: Operation = Operation::Subtract;
+    pub const Prod: Operation = Operation::Multiply;
+    pub const TrueDivide: Operation = Operation::Divide;
+    pub const Mod: Operation = Operation::Remainder;
+    pub const Absolute: Operation = Operation::Abs;
+    pub const Fabs: Operation = Operation::Abs;
+}
 
 impl Operation {
     /// The infix spelling an expression gives this operation, when it has one (`+`, `<`, `&&`, …).
@@ -309,12 +323,12 @@ impl Operation {
         };
         match (self, operands) {
             (O::Negative, [x]) => x.checked_neg().ok_or_else(past).map(Some),
-            (O::Abs | O::Absolute, [x]) => x.checked_abs().ok_or_else(past).map(Some),
+            (O::Abs, [x]) => x.checked_abs().ok_or_else(past).map(Some),
             (O::Square, [x]) => x.checked_mul(*x).ok_or_else(past).map(Some),
             (O::Maximum, [_, ..]) => folded(|a, b| Some(a.max(b))),
             (O::Minimum, [_, ..]) => folded(|a, b| Some(a.min(b))),
-            (O::Add | O::Sum, [_, ..]) => folded(i64::checked_add),
-            (O::Multiply | O::Prod, [_, ..]) => folded(i64::checked_mul),
+            (O::Add, [_, ..]) => folded(i64::checked_add),
+            (O::Multiply, [_, ..]) => folded(i64::checked_mul),
             (O::TruncDivide | O::Fmod, [_, 0]) => Err(crate::Error::ZeroDivision),
             (O::TruncDivide, [x, y]) => x.checked_div(*y).ok_or_else(past).map(Some),
             (O::Fmod, [x, y]) => x.checked_rem(*y).ok_or_else(past).map(Some),
@@ -437,40 +451,30 @@ mod tests {
         for op in Operation::ALL {
             assert_eq!(op.text().parse::<Operation>().unwrap(), *op);
         }
-        assert!(Operation::Copy.info().copies && !Operation::Positive.info().copies);
+        assert!(Operation::Copy.info().copies && !Operation::Bitcast.info().copies);
         assert!(Operation::Maximum.info().selecting && !Operation::Add.info().selecting);
-        assert_eq!(Operation::Maximum.evaluate_f32(&[1.0, f32::NAN]), None);
+        assert_eq!(Operation::Maximum.evaluate_f32(&[1.0, f32::NAN]), Some(1.0));
+        assert_eq!(Operation::Minimum.evaluate_f32(&[f32::NAN, 1.0]), Some(1.0));
         let texts: Vec<&str> = Operation::ALL.iter().map(|op| op.text()).collect();
         assert_eq!(
             texts,
             [
                 "add",
-                "sum",
                 "subtract",
-                "sub",
                 "negative",
                 "multiply",
-                "prod",
                 "fma",
                 "square",
                 "abs",
-                "absolute",
-                "fabs",
                 "maximum",
                 "minimum",
-                "amax",
-                "fmax",
-                "fmin",
-                "sign",
                 "divide",
                 "divide_rn_f32",
                 "divide_fast",
-                "true_divide",
                 "floor_divide",
                 "trunc_divide",
                 "remainder",
                 "fmod",
-                "mod",
                 "reciprocal",
                 "reciprocal_fast",
                 "sqrt",
@@ -478,30 +482,18 @@ mod tests {
                 "rsqrt",
                 "exp",
                 "exp_fast",
-                "exp2",
-                "expm1",
                 "log",
                 "log_fast",
-                "log2",
-                "log10",
-                "log1p",
                 "sin",
                 "sin_fast",
                 "cos",
                 "cos_fast",
-                "tan",
                 "tanh",
                 "tanh_fast",
-                "sinh",
-                "cosh",
-                "arctan",
-                "arcsin",
-                "arccos",
                 "floor",
                 "ceil",
                 "trunc",
                 "rint",
-                "round",
                 "sigmoid",
                 "sigmoid_fast",
                 "silu",
@@ -511,12 +503,9 @@ mod tests {
                 "gelu_tanh",
                 "pow",
                 "pow_fast",
-                "power",
                 "relu",
                 "where",
                 "copy",
-                "pad",
-                "positive",
                 "bitcast",
                 "left_shift",
                 "right_shift",
@@ -547,6 +536,10 @@ mod tests {
             ElementwiseOp::Known(Operation::RightShift)
         );
         assert!(ElementwiseOp::new("unknown_op").info().is_none());
+        for (second, first) in ALIASES {
+            assert!(second.parse::<Operation>().is_err());
+            assert_eq!(ElementwiseOp::new(second), ElementwiseOp::Known(first));
+        }
     }
 
     /// A definition holds primitive operations only, and computes what the operation's host form computes.

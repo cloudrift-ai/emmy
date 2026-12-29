@@ -267,7 +267,7 @@ def test_mean_decomposes():
     result = _apply(_make_mean_graph(), "090_mean.py")
     has_mean = any(isinstance(n.op, MeanOp) for n in result.nodes.values())
     assert not has_mean
-    has_sum = any(isinstance(n.op, ReduceOp) and n.op.name == "sum" for n in result.nodes.values())
+    has_sum = any(isinstance(n.op, ReduceOp) and n.op.name == "add" for n in result.nodes.values())
     has_div = any(isinstance(n.op, ElementwiseOp) and n.op.name == "divide" for n in result.nodes.values())
     assert has_sum and has_div
 
@@ -444,7 +444,7 @@ def test_softmax_decomposes():
     fns = {n.op.name for n in result.nodes.values() if isinstance(n.op, ElementwiseOp)}
     assert {"subtract", "exp", "divide"} <= fns
     reduce_fns = {n.op.name for n in result.nodes.values() if isinstance(n.op, ReduceOp)}
-    assert {"maximum", "sum"} <= reduce_fns
+    assert {"maximum", "add"} <= reduce_fns
 
 
 def test_softmax_preserves_io_shape():
@@ -507,7 +507,7 @@ def test_sdpa_produces_transpose():
 def test_sdpa_produces_two_matmuls():
     result = _apply(_make_sdpa_graph(), "010_sdpa.py")
     muls = [n for n in result.nodes.values() if isinstance(n.op, ElementwiseOp) and n.op.name == "multiply"]
-    sums = [n for n in result.nodes.values() if isinstance(n.op, ReduceOp) and n.op.name == "sum"]
+    sums = [n for n in result.nodes.values() if isinstance(n.op, ReduceOp) and n.op.name == "add"]
     assert len(muls) >= 3
     assert len(sums) >= 2
 
@@ -529,7 +529,7 @@ def test_a_causal_sdpa_folds_each_rows_keys_over_a_range():
         (n.op.name, tuple(str(bound) for bound in n.op.range)) for n in result.nodes.values() if isinstance(n.op, ReduceOp) and n.op.range
     }
     row, product_row = placeholder(1), placeholder(1)
-    assert ranges == {("maximum", ("0", str(row + Literal(1, "int")))), ("sum", ("0", str(product_row + Literal(1, "int"))))}
+    assert ranges == {("maximum", ("0", str(row + Literal(1, "int")))), ("add", ("0", str(product_row + Literal(1, "int"))))}
     assert sum(isinstance(n.op, ReduceOp) and n.op.range is not None for n in result.nodes.values()) == 3
     assert not any(isinstance(n.op, ConstantOp) and "mask" in n.op.name for n in result.nodes.values())
     assert not any(isinstance(n.op, ReduceOp) and n.op.range for n in _apply(_make_sdpa_graph(), "010_sdpa.py").nodes.values())

@@ -440,12 +440,13 @@ op names. The per-op trait *properties* (`op.semiring_product` — is this op a 
 in some semiring) and the binary method `⊗.distributes_over(⊕)` (does this product
 distribute over that reduce — the `_SEMIRING` table, only `(+, ×)` today) live on
 `ElementwiseImpl`; the module's op-name-free **role queries** the planner /
-atom-cell matchers ask round them out: `reduce_canon` (alias →
-base combine, `sum` → `add` …) and the `_REDUCE_SPELLING` registry
+atom-cell matchers ask round them out with the `_REDUCE_SPELLING` registry
 (`reduce_spelling`) — the single op-keyed table
-behind the four sites that used to switch on the reduce op name (`Accum`'s render's
-`+=` / `*=` / `fmax` / `fmin`, `kernel/ir._binary_combine_expression`, and
-`ReduceOp.forward` / `ScanOp.forward`'s numpy reductions). `op.selecting` (the
+behind the sites that used to switch on the reduce op name (`Accum`'s render and
+`ReduceOp.forward` / `ScanOp.forward`'s numpy reductions). A second name of an operation (`sum` for `add`, `amax`
+for `maximum`) is read at construction, in Rust (`ALIASES`) and through it here, so no other table holds one. Whether
+a traced name is an elementwise function is asked before that: a traced `prod` is a reduction, not a `multiply` of
+two operands. The host's `maximum` and `minimum` follow the card at a NaN: they give the other operand. `op.selecting` (the
 max/min family) drives the init-placement dtype choice. `op.decodes` names the storage
 dtype an op is the decode cast for (the f8 family today) — the trait the tile binding
 arm's factor hoist queries instead of matching op names.

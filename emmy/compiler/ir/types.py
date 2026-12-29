@@ -37,7 +37,7 @@ _WHOLE = INTEGER_NAMES | {BOOL.name}
 
 
 #: The operations that yield their operand: a copy, and the fp8 casts, whose value is the conversion of the operand.
-_IDENTITIES = frozenset({"copy", "pad", "from_f8e4m3", "from_f8e5m2", "to_f8e4m3", "to_f8e5m2"})
+_IDENTITIES = frozenset({"copy", "from_f8e4m3", "from_f8e5m2", "to_f8e4m3", "to_f8e5m2"})
 
 
 @dataclass

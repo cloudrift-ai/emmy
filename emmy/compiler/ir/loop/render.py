@@ -120,7 +120,6 @@ _BINARY_OP: dict[str, str] = {
     "subtract": "-",
     "multiply": "*",
     "divide": "/",
-    "mod": "%",
     # Comparisons and the boolean combines of a traced mask, whose operands are floats or truth values: C's
     # nonzero→bool conversion makes the logical spellings valid on them. Integer operands use ``_INTEGER_BINARY_OP``
     # instead, including packed bitwise decode operations.
@@ -140,7 +139,6 @@ _INTEGER_BINARY_OP: dict[str, str] = {
     "trunc_divide": "//",
     "remainder": "%",
     "fmod": "%",
-    "mod": "%",
     "left_shift": "<<",
     "right_shift": ">>",
     "bitwise_or": "|",
@@ -159,8 +157,9 @@ _UNARY_CALLS = frozenset(
 def op_to_expression(fn: str, inputs: list[Expression], *, dtype: str | None = None) -> Expression:
     """Translate an elementwise op name to an ``Expression`` tree.
 
-    Emits abstract intrinsic names (``"exp"``, ``"fmax"``, ``"fabs"``, ...) that the runner translates to libm
-    spellings via ``RenderCtx.intrinsics``. ``dtype`` distinguishes integer bit manipulation from the traced mask
+    Emits abstract intrinsic names (``"exp"``, ``"sqrt"``, ...) that the runner translates to libm spellings via
+    ``RenderCtx.intrinsics``, and the C++ function of a maximum, a minimum or a magnitude, which has a form for each
+    type of number (``std::fmax``). ``dtype`` distinguishes integer bit manipulation from the traced mask
     convention: integer ``bitwise_and``/``bitwise_or`` render as ``&``/``|``, while the f32 mask path is logical
     ``&&``/``||``.
     """
@@ -173,14 +172,14 @@ def op_to_expression(fn: str, inputs: list[Expression], *, dtype: str | None = N
     if fn == "divide_rn_f32":
         return FunctionCallExpression(fn, tuple(inputs))
     if fn == "maximum":
-        return FunctionCallExpression("fmax", tuple(inputs))
+        return FunctionCallExpression("std::fmax", tuple(inputs))
     if fn == "minimum":
-        return FunctionCallExpression("fmin", tuple(inputs))
+        return FunctionCallExpression("std::fmin", tuple(inputs))
     if fn in ("pow", "pow_fast", "divide_fast"):
         return FunctionCallExpression(fn, tuple(inputs))
     if fn == "negative":
         return BinaryExpression("-", Literal(0, "int") if dtype in INTEGER_NAMES else Literal(0.0, "float"), inputs[0])
-    if fn in ("copy", "pad", "from_f8e4m3", "from_f8e5m2", "to_f8e4m3", "to_f8e5m2"):
+    if fn in ("copy", "from_f8e4m3", "from_f8e5m2", "to_f8e4m3", "to_f8e5m2"):
         # An fp8 cast is the conversion the typed body spells ahead of it, the identity on the host's floats.
         return inputs[0]
     if fn == "to_f4e2m1":
@@ -199,7 +198,7 @@ def op_to_expression(fn: str, inputs: list[Expression], *, dtype: str | None = N
     if fn in _UNARY_CALLS:
         return FunctionCallExpression(fn, tuple(inputs))
     if fn == "abs":
-        return FunctionCallExpression("fabs", tuple(inputs))
+        return FunctionCallExpression("std::fabs", tuple(inputs))
     if fn == "where":
         # np.where(cond, a, b) — the mask-apply tail of the explicit-mask subgraph. A float or truth-value cond is
         # C-truthy (nonzero) in ``?:``.
@@ -429,7 +428,7 @@ def _(stmt: Accum, ctx: RenderCtx) -> list[str]:
     rhs = render_expression(stmt.value, ctx)
     # Left operand of the fold: ``base`` (a rescaled state, already at acc_dt) when set, else the carried ``name``.
     base = stmt.base if stmt.base is not None else stmt.name
-    # Spelling (``+=`` / ``*=`` / ``fmax`` / ``fmin``) from the shared reduce registry.
+    # Spelling (``+=`` / ``*=`` / ``std::fmax`` / ``std::fmin``) from the shared reduce registry.
     spelling = reduce_spelling(stmt.op)
     if spelling.intrinsic is not None:
         fn = intrinsic(spelling.intrinsic, acc_dt)
