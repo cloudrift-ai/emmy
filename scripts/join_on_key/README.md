@@ -22,3 +22,8 @@ The second stage, a search for the nest with the fewest trips, then loops, then 
 - `runboth.py`: the stored and the written body as one C++ program on the same random numbers.
 - `lower.py`: lowers the golden's programs with a checkout of the compiler; `fresh.py` writes those kernels and compares.
 - `cutkey3.py`: stored cut pieces looked for in their parent by the key of their value.
+
+The objective now is the fewest loops, `least.Least((2,))`; recomputation is not counted:
+
+- `fewest.py`, `fsum.py`: the search with one more choice, a sum put off to a loop it does not read. It counts, and writes no body yet.
+- `again2.py`, `tab4.py`: every stored kernel with the fewest loops, and the summary. `pairs176.py`: the compiler session's pairs.
