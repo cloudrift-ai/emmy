@@ -54,6 +54,9 @@ import NormalForm.Core.RoundingStrictExamples
 import NormalForm.Core.RoundingTypes
 import NormalForm.Core.SampledLoops
 import NormalForm.Core.SampledLoopsExamples
+import NormalForm.Core.Shift
+import NormalForm.Core.ShiftLimits
+import NormalForm.Core.ShiftRecipes
 import NormalForm.Core.Siblings
 import NormalForm.Core.SizeRuns
 import NormalForm.Core.SizesTold
