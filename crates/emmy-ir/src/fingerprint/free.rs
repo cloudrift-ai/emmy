@@ -1358,15 +1358,9 @@ impl Run<'_> {
             return outside("a loop that steps");
         }
         if l.seed {
-            let started_here = l.body.escaping_states();
-            for held in l.body.accums() {
-                let Statement::Accum(accum) = &**held.stmt() else {
-                    continue;
-                };
-                if started_here.contains(&accum.name) {
-                    let slot = self.nothing_folded(accum, types)?;
-                    env.insert(accum.name, slot);
-                }
+            for accum in folds_over(l) {
+                let slot = self.nothing_folded(&accum, types)?;
+                env.insert(accum.name, slot);
             }
         }
         let ends = match &l.range {

@@ -934,18 +934,26 @@ fn load_buffer(stmt: &Arc<Statement>) -> Name {
     }
 }
 
-/// The folds over the loop `l`: one update of each accumulator its trips carry.
+/// The folds over the loop `l`, those it leaves behind: the first update of each, which says what it starts from. A loop
+/// in it that starts its own holds none of them.
 pub(super) fn folds_over(l: &Loop) -> Vec<Accum> {
-    let crossing = l.body.escaping_states();
-    let mut out: Vec<Accum> = Vec::new();
-    for stmt in l.body.iter_stmts() {
-        if let Statement::Accum(accum) = &*stmt
-            && crossing.contains(&accum.name)
-            && !out.iter().any(|held| held.name == accum.name)
-        {
-            out.push(accum.clone());
+    fn within(body: &Body, out: &mut Vec<Accum>) {
+        for stmt in body.stmts() {
+            match &**stmt {
+                Statement::Accum(accum) if !out.iter().any(|held| held.name == accum.name) => {
+                    out.push(accum.clone())
+                }
+                Statement::Loop(l) if !l.seed => within(&l.body, out),
+                Statement::Cond(c) => {
+                    within(&c.body, out);
+                    within(&c.else_body, out);
+                }
+                _ => {}
+            }
         }
     }
+    let mut out = Vec::new();
+    within(&l.body, &mut out);
     out
 }
 
@@ -1885,15 +1893,8 @@ impl<'a> Run<'a> {
         }
         // A loop that seeds starts every reduction that escapes its body, each from what folding nothing gives.
         if l.seed {
-            let started_here = l.body.escaping_states();
-            for held in l.body.accums() {
-                let Statement::Accum(accum) = &**held.stmt() else {
-                    continue;
-                };
-                if !started_here.contains(&accum.name) {
-                    continue;
-                }
-                let slot = self.nothing_folded(accum, types)?;
+            for accum in folds_over(l) {
+                let slot = self.nothing_folded(&accum, types)?;
                 env.insert(accum.name, slot);
             }
         }

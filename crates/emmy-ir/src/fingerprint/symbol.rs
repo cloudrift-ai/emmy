@@ -1142,6 +1142,12 @@ mod tests {
                 "for k in 0..40:\n  for d in 0..20 seed=false:\n    v = load V[k, d]\n    w = {of}(v)\n    s <- add(s, w) over {over}\nO[0] = s\n"
             )
         };
+        // What such a fold starts from is of its first update.
+        let from = |op: &str| {
+            format!(
+                "for a in 0..12:\n  s <- {op}(s, s) over a\n  s <- add(s, s) over a\nO[0] = s\n"
+            )
+        };
         let start = "s = load X[0]\n";
         let itself =
             format!("{start}for a in 0..12 seed=false:\n  s <- add(s, s) over a\nO[0] = s\n");
@@ -1177,6 +1183,8 @@ mod tests {
                 (itself.clone(), format!("{start}O[0] = s\n")),
                 (twice("add", "maximum"), twice("add", "add")),
                 (twice("add", "maximum"), twice("maximum", "add")),
+                (from("multiply"), from("maximum")),
+                (from("multiply"), from("add")),
                 (inner(""), inner(" seed=false")),
                 (at("a, b"), at("b, a")),
                 (whole.clone(), cut("41", "k")),

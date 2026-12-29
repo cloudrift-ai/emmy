@@ -228,17 +228,11 @@ impl Run<'_> {
         let lanes = here.lanes();
         let mut seeded: Vec<Name> = Vec::new();
         if l.seed {
-            let started = l.body.escaping_states();
-            for held in l.body.accums() {
-                let Statement::Accum(accum) = &**held.stmt() else {
-                    continue;
-                };
-                if started.contains(&accum.name) && !seeded.contains(&accum.name) {
-                    let slot = self.nothing_folded(accum, &here.types)?;
-                    let frame = here.frames.last_mut().expect("a frame");
-                    frame.folds.insert(accum.name, vec![slot; lanes]);
-                    seeded.push(accum.name);
-                }
+            for accum in folds_over(l) {
+                let slot = self.nothing_folded(&accum, &here.types)?;
+                let frame = here.frames.last_mut().expect("a frame");
+                frame.folds.insert(accum.name, vec![slot; lanes]);
+                seeded.push(accum.name);
             }
         }
         let read = "a range that reads a loaded value";
