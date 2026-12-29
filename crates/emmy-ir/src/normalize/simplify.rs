@@ -6,9 +6,10 @@ use std::sync::Arc;
 use super::{inner_ctx, launch_ctx, with_bodies};
 use crate::body::Body;
 use crate::dtype::DType;
-use crate::elementwise::Operation;
+use crate::elementwise::{ElementwiseOp, Operation};
 use crate::expr::{
-    ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx, presburger,
+    Expr, ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx, presburger,
+    true_quotient,
 };
 use crate::statement::*;
 use crate::types::{folded, promoted, value_types};
@@ -127,74 +128,105 @@ pub(crate) fn literal_as(name: Name, value: &Expression, dtype: Option<DType>) -
     }))
 }
 
-/// `made`, the simplified `given`, with the quotients of the value it computes as they were given: a whole one `//` and a
-/// float one `/`. An index is whole either way, and the simplifier writes both `/` there. A value that lost its float
-/// quotient says the type that gave it.
-fn quotients_kept(given: &Arc<Statement>, made: Arc<Statement>) -> Arc<Statement> {
-    fn quotients(e: &Expression, by: Operation, out: &mut Vec<[Expression; 2]>) {
-        if let Some((op, of, over)) = e.as_binary()
-            && op == by
-        {
-            out.push([of.clone(), over.clone()]);
-        }
-        e.children().iter().for_each(|e| quotients(e, by, out));
+/// The value `given` of a statement or a fold, simplified. A `/` in it is a float quotient whatever it reads, and only a
+/// `//` is whole: the simplifier takes the first for whole where the ranges prove its sides integers, as an index does,
+/// so it sees each as an operation it knows nothing of. A test and what a cast takes are read as an index is. With
+/// `integer` the statement says a whole type, and a quotient of two numbers stays as it is.
+fn simplified_value(given: &Expression, ctx: &SimplifyCtx, integer: bool) -> Result<Expression> {
+    const FLOAT: &str = "float quotient";
+    fn divides(e: &Expression) -> bool {
+        e.operation().is_some_and(|(op, _)| {
+            op.is_division() || matches!(op, Operation::Remainder | Operation::TruncDivide)
+        }) || e.children().iter().any(divides)
     }
-    fn written(e: &Expression, whole: &dyn Fn(&[Expression; 2]) -> bool) -> Expression {
-        let to = match e.as_binary() {
-            Some((Operation::Divide, of, over)) if whole(&[of.clone(), over.clone()]) => {
+    fn read_as_an_index(e: &Expression) -> bool {
+        matches!(&**e, Expr::Cast(..))
+            || e.operation().is_some_and(|(op, _)| {
+                op.is_comparison() || matches!(op, Operation::LogicalAnd | Operation::LogicalOr)
+            })
+    }
+    /// `e` with `f` of each part of it that is a value: the test of a choice is none.
+    fn parts(
+        e: &Expression,
+        f: &mut dyn FnMut(&Expression) -> Result<Expression>,
+    ) -> Result<Expression> {
+        let (test, held) = (e.choice().is_some(), e.children());
+        let children = held
+            .iter()
+            .enumerate()
+            .map(|(at, part)| match at == 0 && test {
+                true => Ok(part.clone()),
+                false => f(part),
+            });
+        e.with_children(children.collect::<Result<_>>()?)
+    }
+    fn float(of: Expression, by: Expression) -> Expression {
+        let op = ElementwiseOp::Other(Name::new(FLOAT));
+        Expression::new(Expr::Apply(op, vec![of, by].into()))
+    }
+    fn hidden(e: &Expression, ctx: &SimplifyCtx, integer: bool) -> Result<Expression> {
+        let within = &mut |e: &Expression| hidden(e, ctx, integer);
+        if read_as_an_index(e) {
+            return Ok(e.clone());
+        }
+        let Some((Operation::Divide, of, by)) = e.as_binary() else {
+            return parts(e, within);
+        };
+        let [of, by] = [within(of)?, within(by)?].map(|e| e.simplify_as(ctx, ExprClass::Value));
+        let (of, by) = (of?, by?);
+        let given = Expression::binary(Operation::Divide, of.clone(), by.clone());
+        if of.as_literal().is_some() && by.as_literal().is_some() {
+            // One of what a coordinate left is a number.
+            return Ok(match (of.int_literal(), by.int_literal()) {
+                _ if e.free_vars().is_empty() => given,
+                (Some(over), Some(under)) if under != 0 && !integer => {
+                    Expression::float(true_quotient(over, under))
+                }
+                _ => float(of, by),
+            });
+        }
+        if of.has_range(ctx) && by.has_range(ctx) {
+            return Ok(float(of, by));
+        }
+        let made = given.simplify_as(ctx, ExprClass::Value)?;
+        Ok(match made.as_binary() {
+            Some((Operation::Divide, of, by)) => float(of.clone(), by.clone()),
+            _ => made,
+        })
+    }
+    fn shown(e: &Expression) -> Result<Expression> {
+        if read_as_an_index(e) {
+            return Ok(e.clone());
+        }
+        let e = parts(e, &mut shown)?;
+        let to = match (&*e, e.as_binary()) {
+            (Expr::Apply(ElementwiseOp::Other(name), _), _) if name.as_str() == FLOAT => {
+                Operation::Divide
+            }
+            (_, Some((Operation::Divide, of, by)))
+                if of.as_literal().is_none() || by.as_literal().is_none() =>
+            {
                 Operation::FloorDivide
             }
-            Some((op, ..)) => op,
-            None => return e.map_children(&mut |e| written(e, whole)),
+            _ => return Ok(e),
         };
-        let e = e.map_children(&mut |e| written(e, whole));
-        let (_, of, over) = e.as_binary().expect("two operands");
-        Expression::binary(to, of.clone(), over.clone())
+        let sides = e.children();
+        Ok(Expression::binary(to, sides[0].clone(), sides[1].clone()))
     }
-    // The type a value has where every name in it is a whole number.
+    if !divides(given) {
+        return given.simplify_as(ctx, ExprClass::Value);
+    }
+    shown(&hidden(given, ctx, integer)?.simplify_as(ctx, ExprClass::Value)?)
+}
+
+/// Whether `was` is a float where every name in it is a whole number, and `is` is not: a quotient folded away, and with it
+/// the type it gave.
+fn lost_its_type(was: &Expression, is: &Expression) -> bool {
     let float = |value: &Expression| {
         let whole = &mut |_: &Name| Ok::<_, crate::Error>(Some(DType::I32));
         promoted(value, whole).is_ok_and(|dtype| dtype == DType::F32)
     };
-    let kept = |was: &Expression, is: &Expression| {
-        let (mut floats, mut wholes) = (Vec::new(), Vec::new());
-        quotients(was, Operation::Divide, &mut floats);
-        quotients(was, Operation::FloorDivide, &mut wholes);
-        let whole = |of: &[Expression; 2]| {
-            floats.is_empty() || (wholes.contains(of) && !floats.contains(of))
-        };
-        let value = written(is, &whole);
-        let lost = !floats.is_empty() && float(was) && !float(&value);
-        (value, lost)
-    };
-    match (&**given, &*made) {
-        (Statement::Assign(was), Statement::Assign(is)) => {
-            let (value, lost) = kept(&was.value, &is.value);
-            let dtype = is.dtype.or(lost.then_some(DType::F32));
-            match value == is.value && dtype == is.dtype {
-                true => made,
-                false => Arc::new(Statement::Assign(Assign {
-                    value,
-                    dtype,
-                    ..is.clone()
-                })),
-            }
-        }
-        (Statement::Accum(was), Statement::Accum(is)) => {
-            let (value, lost) = kept(&was.value, &is.value);
-            let selecting = is.op.info().is_some_and(|op| op.selecting);
-            let dtype = is.dtype.or(lost.then_some(folded(selecting, DType::F32)));
-            match value == is.value && dtype == is.dtype {
-                true => made,
-                false => Arc::new(Statement::Accum(Accum {
-                    value,
-                    dtype,
-                    ..is.clone()
-                })),
-            }
-        }
-        _ => made,
-    }
+    was != is && float(was) && !float(is)
 }
 
 /// `stmt` with every expression simplified as its field's class (an index under the integer rules, a value under them
@@ -203,9 +235,39 @@ fn quotients_kept(given: &Arc<Statement>, made: Arc<Statement>) -> Arc<Statement
 pub(crate) fn simplify_stmt(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
     let launch = launch_ctx(ctx, stmt);
     let ctx = launch.as_ref().unwrap_or(ctx);
-    let made =
-        Statement::try_map_classed_expressions(stmt, &mut |class, e| e.simplify_as(ctx, class))?;
-    let stmt = quotients_kept(stmt, made);
+    let integer = stmt.dtype().is_some_and(|dtype| dtype.is_whole());
+    let stmt = match &**stmt {
+        Statement::Assign(a) => {
+            let value = simplified_value(&a.value, ctx, integer)?;
+            let lost = lost_its_type(&a.value, &value).then_some(DType::F32);
+            let dtype = a.dtype.or(lost);
+            match value == a.value {
+                true => stmt.clone(),
+                false => Arc::new(Statement::Assign(Assign {
+                    value,
+                    dtype,
+                    ..a.clone()
+                })),
+            }
+        }
+        Statement::Accum(a) => {
+            let value = simplified_value(&a.value, ctx, integer)?;
+            let selecting = a.op.info().is_some_and(|op| op.selecting);
+            let lost = lost_its_type(&a.value, &value).then(|| folded(selecting, DType::F32));
+            let dtype = a.dtype.or(lost);
+            match value == a.value {
+                true => stmt.clone(),
+                false => Arc::new(Statement::Accum(Accum {
+                    value,
+                    dtype,
+                    ..a.clone()
+                })),
+            }
+        }
+        _ => {
+            Statement::try_map_classed_expressions(stmt, &mut |class, e| e.simplify_as(ctx, class))?
+        }
+    };
     match &*stmt {
         // A value that is a literal is a constant: a `Let`, typed as declared, else `f32` for a float literal and
         // untyped for an integer one (`x - x` over integers is the integer zero, not a float), its literal a float
@@ -387,7 +449,17 @@ mod tests {
             ("i // 3", "i // 3", DType::I32),
             ("i / 3", "i / 3", DType::F32),
             ("(2 * i) // 6", "i // 3", DType::I32),
-            ("(2 * i) / 6", "i / 3", DType::F32),
+            ("(2 * i) / 6", "2 * i / 6", DType::F32),
+            ("(i // 3) / 2", "i // 3 / 2", DType::F32),
+            ("(0 * i + 3) / 2", "1.5", DType::F32),
+            ("(i + 3 - i) // 2", "1", DType::I32),
+            ("4 * (i / 4) + i % 4", "4 * (i / 4) + i % 4", DType::F32),
+            ("4 * (i // 4) + i % 4", "i", DType::I32),
+            (
+                "i // 3 < 2 ? 1.5 : 2.5",
+                "i / 3 < 2 ? 1.5 : 2.5",
+                DType::F32,
+            ),
             ("(i // 3) // 2", "i // 6", DType::I32),
             ("(i + 1) // 3 + 1", "(i + 1) // 3 + 1", DType::I32),
             ("i // 8 % 2", "i // 8 % 2", DType::I32),
@@ -395,8 +467,8 @@ mod tests {
             ("i // 3 + i / 4", "i // 3 + i / 4", DType::F32),
             ("i // 1", "i", DType::I32),
             ("(4 * i) // 2", "2 * i", DType::I32),
-            ("(4 * i) / 2", "2 * i", DType::F32),
-            ("i / 50", "0", DType::F32),
+            ("(4 * i) / 2", "4 * i / 2", DType::F32),
+            ("i / 50", "i / 50", DType::F32),
             ("i // 50", "0", DType::I32),
         ];
         for (given, wanted, dtype) in kept {

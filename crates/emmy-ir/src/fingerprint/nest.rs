@@ -142,7 +142,7 @@ pub(super) fn own_names(body: &Body) -> Result<Body> {
 }
 
 /// `body` with its type on each value that says none and is computed from a quotient. A quotient of whole numbers is held
-/// as a float and a floor quotient as a whole number, and to simplify writes both alike, or as a digit.
+/// as a float and a floor quotient as a whole number, which a digit in its place does not say.
 fn quotients_typed(body: &Body) -> Body {
     // A test and what a cast takes give the value no type, and a quotient of literals alone has none.
     fn divides(e: &Expression, by: Operation) -> bool {
@@ -292,7 +292,7 @@ fn stores_where_loaded(body: &Body) -> bool {
 fn from_nought(l: &Loop) -> Option<Loop> {
     let (first, last) = l.range.as_ref()?;
     let (first, last) = (first.int_literal()?, last.int_literal()?);
-    let clear = l.step.is_none() && !l.body.axis_names().contains(&l.axis.name);
+    let clear = first >= 0 && l.step.is_none() && !l.body.axis_names().contains(&l.axis.name);
     if !clear || last <= first {
         return None;
     }

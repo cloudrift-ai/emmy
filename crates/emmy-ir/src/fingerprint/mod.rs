@@ -1884,8 +1884,8 @@ mod tests {
         );
     }
 
-    /// A quotient of two numbers is a float where a value is computed, as a kernel runs it. One that reads a coordinate is
-    /// whole there too, and so is every one in an index and in a test.
+    /// A quotient of two numbers is a float where a value is computed, as a kernel runs it, whatever it reads. One in an index
+    /// and in a test is whole, and so is a floor quotient everywhere.
     #[test]
     fn a_quotient_of_two_numbers_in_a_value_is_a_float() {
         let every = |text: &str| {
@@ -1903,35 +1903,75 @@ mod tests {
             assert_ne!(of("e / 2"), of("-1.0"));
             assert_eq!(of("e // 2"), of("-1.0"));
             assert_eq!(of("e / 2 < 0 ? x : 1.0"), of("1.0 * x"));
-            // A float that is a whole number is a float still.
+            // What divides may be a float or a whole number: the quotient is a float either way.
             let by = |two: &str| {
                 told(&format!(
                     "let t = 6\nfor i in 0..5:\n  x = load X[i]\n  h = {two}\n  w = i / h\n  v = x * w\n  O[i] = v\n"
                 ))
             };
             assert_eq!(by("t / 3"), by("2.0"));
-            assert_ne!(by("t / 3"), by("t // 3"));
+            assert_eq!(by("t / 3"), by("t // 3"));
             for trips in [5, 20] {
                 let trip = |v: &str| {
                     told(&format!(
                         "for i in 0..{trips}:\n  x = load X[i / 2]\n  h = i // 4\n  w = {v}\n  v = x * w\n  O[i] = v\n"
                     ))
                 };
-                // A value a coordinate gave is a number, and the coordinate itself is none.
+                // A value that a coordinate gave, and the coordinate itself.
                 assert_eq!(trip("h / 2"), trip("0.5 * h"));
                 assert_ne!(trip("h / 2"), trip("h // 2"));
                 assert_ne!(trip("h / 2"), trip("i // 8"));
-                assert_eq!(trip("i / 2"), trip("i // 2"));
-                // It is held as a float, so what is divided by it is one.
+                assert_ne!(trip("i / 2"), trip("i // 2"));
+                assert_eq!(trip("i / 2"), trip("0.5 * i"));
+                assert_ne!(trip("i / 3"), trip("i // 3"));
+                assert_ne!(trip("(i + 3 - i) / 2"), trip("1"));
+                assert_eq!(trip("(i + 3 - i) / 2"), trip("1.5"));
+                assert_eq!(trip("(i + 3 - i) // 2"), trip("1"));
+                assert_eq!(trip("(8 * i + 1) // 8"), trip("copy(i)"));
+                assert_eq!(trip("i // 3 // 2"), trip("i // 6"));
+                // In a test and in an index it is whole.
+                assert_eq!(
+                    trip("i / 3 < 1 ? 2.0 : 4.0"),
+                    trip("i // 3 < 1 ? 2.0 : 4.0")
+                );
+                assert_eq!(trip("i / 3 < 1"), trip("i // 3 < 1"));
+                let read = |at: &str| {
+                    told(&format!(
+                        "for i in 0..{trips}:\n  x = load X[{at}]\n  O[i] = x\n"
+                    ))
+                };
+                assert_eq!(read("i / 3"), read("i // 3"));
+                // A fold of quotients.
+                let sum = |term: &str| {
+                    told(&format!(
+                        "for i in 0..{trips}:\n  s <- add(s, {term}) over i\nO[0] = s\n"
+                    ))
+                };
+                assert_ne!(sum("i / 3"), sum("i // 3"));
+                // What is divided by it.
                 let by = |by: &str| {
                     told(&format!(
                         "let t = 4\nfor i in 0..{trips}:\n  h = i % 4\n  g = {by}\n  c = g + 1\n  w = i / c\n  O[i] = w\n"
                     ))
                 };
                 assert_ne!(by("i / 3"), by("i // 3"));
-                assert_ne!(by("t / 1"), by("t // 1"));
+                assert_eq!(by("t / 1"), by("t // 1"));
             }
         }
+        // The numbers a run over every cell gives.
+        for (trip, third) in [(1, "1.0 / 3.0"), (2, "2.0 / 3.0"), (4, "4.0 / 3.0")] {
+            let at = |v: &str| {
+                every(&format!(
+                    "for i in {trip}..{}:\n  v = {v}\n  O[i] = v\n",
+                    trip + 1
+                ))
+            };
+            assert_eq!(at("i / 3"), at(third), "{trip}");
+            assert_eq!(at("i // 3"), at(&(trip / 3).to_string()), "{trip}");
+        }
+        // A quotient by a trip that may be nought has no key.
+        let by = "for i in 0..20:\n  v = 1 / i\n  O[i] = v\n";
+        assert!(untold(by).ends_with("may be nought"));
         let loaded = |v: &str| told(&format!("i32 n = load N[0]\nv = {v}\nO[0] = v\n"));
         assert_ne!(loaded("n / 2"), loaded("n // 2"));
         let of = |w: &str| format!("x = load X[0]\nlet d = 0\nw = x * ({w})\nO[0] = w\n");

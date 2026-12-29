@@ -225,11 +225,16 @@ value says which infinities it may be, and an operation that may have no limit i
 law takes no infinity, but for a test and the exponential of one below every number. Such a body is read as it stands and
 not in its digits, since to simplify it takes `z - z` for nought.
 
-**A quotient of two whole numbers is a float where a statement computes a value**, as the promotion rule types it
-(`types.rs`): `e / 2` of a value `e` that is -1 is -0.5. One that reads a coordinate is whole there too, and every one
-is whole in an index, a bound, a test, a cast and a `let`. The simplifier keeps a value's `//` and `/` as they were
-given, and the type of a value whose `/` it folds away; it writes both `/` in an index alone. The key writes the type
-of such a value on it all the same before it reads the body in its digits, where a quotient may be a digit.
+**A loop that may start below nought is refused.** A range lies within the trips of its axis, and every reader takes a
+trip for no less than nought. The least the start can be, by what is known of the trips and the sizes it reads, has to
+be nought or more. A start nothing is known of, as a loaded one, may be less.
+
+**A quotient of two whole numbers is a float where a statement or a fold computes a value**, whatever it reads, as the
+promotion rule types it (`types.rs`): `i / 3` is a third at `i` 1, and `i // 3` is nought. `//` is whole everywhere.
+`/` is whole in an index, a bound, a test, a cast and a `let`, and in a comparison where it reads a coordinate. The
+simplifier holds to the same line (`normalize/simplify.rs`): it folds no `/` of a value as a whole quotient, it writes
+a whole one `//` there, and a value whose `/` folds away says its type. A kernel that divides a value by a trip that
+may be nought is refused.
 
 **A named size is a free number too.** All that is known of it is that it is one or more, so a test, a clamp or a
 quotient is settled only where every size settles it, and is a value of its operands everywhere else. The number comes

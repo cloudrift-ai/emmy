@@ -1499,6 +1499,11 @@ impl Run<'_> {
                 self.eval(&l.axis.extent.expression, env, None)?,
             ],
         };
+        // Every reader takes a trip for no less than nought. A start that is a loaded value may be anything.
+        let start = self.known(&ends[0]);
+        if self.reach(&start).0 < 0 {
+            return outside("a loop that may start below nought");
+        }
         // An end that is a loaded value is a number nothing is known of.
         let ends = ends.map(|end| match self.span(&end) {
             Some(_) => end,
@@ -2647,6 +2652,61 @@ mod tests {
         // A number no index reaches, and one that an index may be.
         assert_ne!(free(&at("a + 4000000000000000")), free(&at("a")));
         apart(&at("k * 1073741824 * 2147483648"), &at("k"));
+    }
+
+    /// A loop that may start below nought is refused: a range lies within the trips of its axis, and to simplify takes a
+    /// trip for no less than nought.
+    #[test]
+    fn a_loop_that_may_start_below_nought_has_no_key() {
+        let of = |outer: &str, inner: &str| {
+            format!(
+                "for a in {outer}:\n  for b in {inner}:\n    x = load X[a, b + 3]\n    v = b < 0 ? x : 0.0\n    O[a, b + 3] = v\n"
+            )
+        };
+        let folded = |outer: &str, inner: &str| {
+            of(outer, inner).replace(
+                "    O[a, b + 3] = v\n",
+                "    s <- add(s, v) over b\n  O[a] = s\n",
+            )
+        };
+        let why = "a loop that may start below nought";
+        for (outer, inner) in [
+            ("1..37", "a - 3..37"),
+            ("1..N", "a - 3..N"),
+            ("0..N", "0 - 3..37"),
+            ("0..5", "0 - 3..2"),
+            ("0..N", "N - M..N"),
+            ("0..N", "N - 2..N"),
+            ("0..N", "2 * a - N..N"),
+        ] {
+            untold(&of(outer, inner), why);
+            untold(&folded(outer, inner), why);
+        }
+        // A start that is loaded says nothing of itself.
+        untold(
+            "i32 k = load K[0]\nfor i in k..80:\n  x = load X[i]\n  O[i] = x\n",
+            why,
+        );
+        for (outer, inner) in [
+            ("0..37", "a + 3..40"),
+            ("3..37", "a - 3..37"),
+            ("0..N", "5..N"),
+            ("0..N", "a..N"),
+            ("0..N", "N - 1 - a..N"),
+            ("0..N", "max(a - 3, 0)..N"),
+            ("0..N", "a % 3..N"),
+            ("N..2 * N", "a - N..N"),
+        ] {
+            // Such a trip is never below nought.
+            let nought = "v = 0.0 * x";
+            for text in [of(outer, inner), folded(outer, inner)] {
+                assert_eq!(
+                    free(&text),
+                    free(&text.replace("v = b < 0 ? x : 0.0", nought)),
+                    "{outer}, {inner}"
+                );
+            }
+        }
     }
 
     /// Two floats that are a power of two apart are two numbers, however large it is.

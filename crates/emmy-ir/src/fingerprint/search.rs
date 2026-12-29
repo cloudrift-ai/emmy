@@ -246,6 +246,8 @@ fn bounded(d: &mut Drawn) -> String {
         "0..a % 3 + 1",
         "a..2 * a",
         "a..a + 4",
+        "a - 2..N",
+        "N - M..N",
     ]);
     let test = d.of(&["<", "<=", "==", "<", "!="]);
     let test = format!("{} {test} {}", whole(d, 2), whole(d, 1));
@@ -328,7 +330,7 @@ impl Nest {
     fn value(&mut self, d: &mut Drawn, trips: &[String], values: &mut Vec<String>) {
         let (depth, name) = (trips.len(), self.fresh("v"));
         let buffer = d.of(&["X", "Y"]);
-        let text = match d.below(if values.is_empty() { 4 } else { 11 }) {
+        let text = match d.below(if values.is_empty() { 5 } else { 13 }) {
             0 => {
                 let (place, at) = (self.fresh("k"), self.index(d, trips));
                 self.line(depth, &format!("i32 {place} = load K[{at}]"));
@@ -336,7 +338,13 @@ impl Nest {
             }
             1 => format!("call f[X, Y]({})", self.index(d, trips)),
             2 | 3 => format!("load {buffer}[{}]", self.index(d, trips)),
-            4 | 5 => format!("load {buffer}[{}]", self.index(d, trips)),
+            4 => format!(
+                "({}) {} {}",
+                self.index(d, trips),
+                d.of(&["/", "//"]),
+                d.of(&["2", "3", "4"])
+            ),
+            5 | 11 => format!("load {buffer}[{}]", self.index(d, trips)),
             6 => format!(
                 "{} ? {} : {}",
                 self.test(d, trips, values),
@@ -512,6 +520,8 @@ impl Plain<'_> {
                     (Some(O::Exp), [0]) => Ok(1),
                     (Some(O::Exp), [x]) => Ok((mix(1, &[*x as u64]) % 97) as i64),
                     (_, [x]) if op.copies() => Ok(*x),
+                    // A float, which this run does not hold.
+                    (Some(O::Divide), _) => Err(Error::Value("a float quotient".into())),
                     (Some(op), _) => match op.on_whole(&given)? {
                         Some(value) => Ok(value),
                         None => Err(Error::Value(format!("no number: {}", op.text()))),
@@ -636,8 +646,9 @@ impl Plain<'_> {
 }
 
 /// What a kernel stores, by each judge at a few small sizes and draws, its buffers and sizes told as its key matches
-/// them. A judge that does not cover the kernel says nothing.
-fn judged(body: &Body, found: &Labelled) -> Vec<Option<u128>> {
+/// them. A judge that does not cover the kernel says nothing. Beside an answer stands whether its run met a test or a loaded
+/// whole number: the run over every cell then takes a second run in, so it is held to none that did not.
+fn judged(body: &Body, found: &Labelled) -> Vec<Option<(bool, u128)>> {
     const SIZES: [[i64; 2]; 7] = [[3, 4], [1, 1], [2, 1], [1, 2], [5, 2], [2, 5], [6, 5]];
     let label = |buffer: Name| {
         let held = found.buffers.iter().find(|(name, _)| *name == buffer);
@@ -650,7 +661,7 @@ fn judged(body: &Body, found: &Labelled) -> Vec<Option<u128>> {
         let kernel = Kernel::of(body, &none, LIMIT, Cells::Every);
         at_row(kernel, &label, row, &found.sizes)
             .ok()
-            .map(|told| told.key)
+            .map(|told| (told.tested, told.key))
     });
     let rows = if few == 1 { &SIZES[..1] } else { &SIZES };
     let plain = rows.iter().flat_map(|row| {
@@ -670,7 +681,7 @@ fn judged(body: &Body, found: &Labelled) -> Vec<Option<u128>> {
                 words.extend(place.iter().map(|at| *at as u64));
                 u128::from(mix(2, &words))
             };
-            Some(run.stored.iter().map(cell).sum())
+            Some((false, run.stored.iter().map(cell).sum()))
         })
     });
     every.chain(plain).collect()
@@ -685,7 +696,7 @@ fn searched(what: &str, write: fn(&mut Drawn) -> String, seed: u64, count: usize
         at: 0,
     };
     let none = Buffers::new();
-    type Known = (String, Body, Labelled, Option<Vec<Option<u128>>>);
+    type Known = (String, Body, Labelled, Option<Vec<Option<(bool, u128)>>>);
     let mut first: HashMap<u128, Known> = HashMap::new();
     let (mut told, mut shared, mut compared) = (0, 0, 0);
     let mut wrong: Vec<(String, String)> = Vec::new();
@@ -721,6 +732,7 @@ fn searched(what: &str, write: fn(&mut Drawn) -> String, seed: u64, count: usize
             .iter()
             .zip(its.iter())
             .filter_map(|(a, b)| a.zip(*b))
+            .filter(|(mine, its)| mine.0 == its.0)
             .peekable();
         compared += usize::from(both.peek().is_some());
         if both.any(|(mine, its)| mine != its) {

@@ -433,8 +433,10 @@ pub(crate) struct Run<'a> {
     /// last. A side stores nothing for good; its test leaves each cell the choice between its two sides.
     sides: Vec<HashMap<Cell, Value>>,
     /// Whether what is evaluated is a value a statement computes, and no index, bound, test or `let`: a quotient of whole
-    /// numbers that reads no coordinate is a float there ([`Run::true_quotient`]).
+    /// numbers is a float there ([`Run::true_quotient`]).
     computes: bool,
+    /// Whether what is evaluated is a side of a comparison.
+    compared: bool,
     /// What each named size of the kernel is in this run, and whether that is its number in a row of the table.
     sizes: Env,
     in_row: bool,
@@ -499,6 +501,7 @@ impl<'a> Run<'a> {
             flags: HashSet::new(),
             sides: Vec::new(),
             computes: false,
+            compared: false,
             sizes: Env::default(),
             in_row: kernel.row.is_some(),
             whole: kernel.whole,
@@ -809,7 +812,7 @@ impl<'a> Run<'a> {
         out
     }
 
-    /// The quotient of two whole numbers in a value, of which none reads a coordinate: no whole number has the operation,
+    /// The quotient of two whole numbers in a value: no whole number has the operation,
     /// so it computes on the two as floats ([`crate::types::promoted`]). Two literals alone are whole to that rule and a float to the canonical form,
     /// so only one that leaves nothing is told.
     fn true_quotient(&mut self, given: &[Typed]) -> Result<Typed> {
@@ -824,6 +827,9 @@ impl<'a> Run<'a> {
         let Some(value) = self.model.over(&sides[0].value, &sides[1].value) else {
             return outside("a quotient by zero");
         };
+        if self.free.is_some() {
+            self.divides(Operation::Divide, given)?;
+        }
         match literals {
             true if value.as_whole().is_none() => outside("a quotient of two whole literals"),
             true => Ok(Typed::of(value, Ty::Whole)),
@@ -853,16 +859,22 @@ impl<'a> Run<'a> {
             out.reads = self.reads.join(out.reads, test.reads);
             return Ok(out);
         }
-        let mut given = Vec::with_capacity(operands.len());
-        for operand in operands {
-            given.push(self.eval(operand, env, None)?);
-        }
+        // A quotient in a comparison is whole where it reads a coordinate, as in a test.
+        let around = self.compared;
+        self.compared |= known.is_some_and(Operation::is_comparison);
+        let given: Result<Vec<Typed>> = (operands.iter())
+            .map(|operand| self.eval(operand, env, None))
+            .collect();
+        self.compared = around;
+        let given = given?;
         let coordinate =
             |name: &Name| matches!(env.get(name), Some(Slot::Value(held)) if held.coordinate);
+        let whole = self.compared
+            && (operands.iter()).any(|operand| operand.free_vars().iter().any(coordinate));
         let quotient = self.computes
             && known == Some(O::Divide)
             && given.iter().all(|operand| operand.ty.is_whole())
-            && !(operands.iter()).any(|operand| operand.free_vars().iter().any(coordinate));
+            && !whole;
         let mut out = match quotient {
             true => self.true_quotient(&given)?,
             false => self.operated(op, known, &given, top)?,
