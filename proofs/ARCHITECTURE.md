@@ -54,7 +54,7 @@ that a program answers whether a set of trips is empty: see "The decision proced
 | Which sizes? | As large as the lines of the indices say: `one_size`. Primes keep products apart: `prime_sizes`. What the list tells: `two_periods_told` | No quotient of the size; a prime of its own for each; a period up to 4 |
 | How often do two whole numbers look the same? | The share where they agree, to the power of the draws: `miss` | Each draw is a new one |
 | When are two indices the same? | At every input that is allowed: `SameIndex`, `same_index` | Decided |
-| **Types, infinities, other operations:** `Core/HashTyped`, `Core/HashInfinite`, `Core/Ops`, `Core/OpsExamples`, `Core/OpsLaws`, `Core/OpsPass`, `Core/OpsPassExamples` | | |
+| **Types, infinities, other operations:** `Core/HashTyped`, `Core/HashInfinite`, `Core/Ops`, `Core/OpsExamples`, `Core/OpsLaws`, `Core/OpsPass`, `Core/OpsPassExamples`, `Core/OpsCompact` | | |
 | Have kernels with several types one fingerprint, and what do types keep apart? | Yes: `Typed.same_fingerprint`, `facts`. A rounding, and one sum at two types: `kept_apart` | The loops have run. The other way is not proved |
 | May a sum of literals be rounded? | No, or all values are one: `rounded_sums` | A sum has no order |
 | And with a spelled infinity, or a function of a literal? | One computation has one hash, for every table of values: `Value.has_laws` | A loaded value is finite, and each hash has an exact number in the run |
@@ -1981,13 +1981,35 @@ The core has a `silu` with no law, and no row uses it.
   the compiler has no code for them.
 
 **`pow` with a literal exponent** is what the frontend makes of it: `x * x` for 2, `sqrt(x)` for 0.5 and `rsqrt(x)`
-for -0.5. With any other exponent, 1 and -1 too, it stays the power function and is opaque. So is `power`, which the
-frontend does not take apart. `fma` rounds once and `a * b + c` twice, so it is opaque.
+for -0.5. With any other exponent, 1 and -1 too, it stays the power function and is opaque. `power` is a second name of
+it. `fma` rounds once and `a * b + c` twice, so it is opaque.
 
 **What a maximum means at a NaN.** It gives the other operand, and a NaN only where all operands are one. That is what
 the card computes, for `maximum` and for `fmax`, and the compiler has to fold a literal the same way. The laws of the
 head hold with a NaN among the operands too (`has_laws` in `Core/HashInfinite`). So no row has a condition for it, and
 none for a minimum.
+
+### The compact opset of Loop IR
+
+**A loop kernel needs 35 of these operations:** 34 with a row, and `bitcast` (`Core/OpsCompact`). The compiler of today
+still holds more. `place` in `ops.json` says where each one lives, and `loop` what a loop kernel holds in its place:
+
+- `itself`: it is in the compact opset. These are the four heads, `less`, `less_equal`, `equal` and `where`, the
+  roundings to a whole number, the operations on whole numbers and bits, the functions that a card has code for,
+  `copy`, the two conversions of a 4-bit float and `divide_rn_f32`.
+- `text`: a loop kernel holds its text over these. A second name is the first one.
+- `conversion`: a conversion of an 8-bit float is `copy` at a stated type. The core has no types, so here it stands for
+  itself.
+- `below`: the fast forms and `fma`. They are picked when a loop kernel is compiled for a card.
+- `nowhere`: no card has code for it, and no text is right for it.
+
+**Nothing is lost.** An expression is equal by the table to its compact form (`same_compact`), and that form has only
+operations that a loop kernel can hold, where the expression has none that is `below` or `nowhere` (`compact_stays`).
+So a key cannot tell the two apart. The `needs` of a row still have to hold: a text is written only where they do.
+
+**Four stay that have a text:** `minimum`, `floor_divide`, `remainder` and `trunc_divide`. For whole numbers the text
+of a minimum wraps where the type has no sign and at the lowest number. The other three go through a fraction, and no
+whole type holds one. So a key reads their text, and a kernel keeps the operation.
 
 ### At which type an operation is computed
 
@@ -2377,7 +2399,7 @@ the grammar of the compiler.
 
 | File | It holds | Replay it so |
 | --- | --- | --- |
-| [`ops.json`](ops.json) | `ops`: what each operation is read as, and its columns; `literal` marks a row for a literal last operand. `outside`: `bitcast`. `rules`: the rules of the pass. Then the groups below | See "Replaying the table of operations" |
+| [`ops.json`](ops.json) | `ops`: what each operation is read as, and its columns; `literal` marks a row for a literal last operand, `place` and `loop` say what a loop kernel holds. `outside`: `bitcast`. `rules`: the rules of the pass. Then the groups below | See "Replaying the table of operations" |
 | [`choices.json`](choices.json) | Pairs with a choice on a loaded value. A kernel is the list of what its cells store, with the type of each load | `two_kernels`: two keys, whatever the names are. Write the maximum of a drawn number as a loop too. `one_key`: one key, with no step ahead. `one_when_written`: one key, after the step that writes choices. `one_and_told_apart`: one kernel that the second hash splits; one key there is no fault |
 | [`stretches.json`](stretches.json) | 57 pairs that try the sample of a loop with tests | **As for a kernel too large to run whole:** with every trip free, or over the kept trips and cells. A run of every trip does not test that. The program has to fold each summand by itself first. `two_keys` (28). `two_keys_or_refused` (18): the method refuses a loop in eight, and tells ten by the trips it chooses. `one_key` (3): the last two ask for one fold for each summand. `one_kernel_two_keys` (8): one kernel, and a key may give two. That is a lost match and never a wrong one |
 | [`sizes.json`](sizes.json) | The 16 runs, with numbers for six sizes each | Read or copy the list. Its numbers are part of every fingerprint with a named size |

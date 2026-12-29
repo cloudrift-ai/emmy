@@ -39,7 +39,7 @@ def names : List String := ["first", "second", "third",
   "log2", "log10", "log1p", "rint", "sign", "bitwise_count",
   "exp_fast", "log_fast", "sin_fast", "cos_fast", "tanh_fast", "sqrt_fast", "reciprocal_fast",
   "from_f8e4m3", "from_f8e5m2", "from_f4e2m1", "to_f8e4m3", "to_f8e5m2", "to_f4e2m1",
-  "less", "less_equal", "divide_fast", "divide_rn_f32", "pow", "power", "pow_fast", "left_shift", "right_shift",
+  "less", "less_equal", "divide_fast", "divide_rn_f32", "pow", "pow_fast", "left_shift", "right_shift",
   "equal", "bitwise_and", "bitwise_or", "bitwise_xor", "where", "fma"]
 def number (name : String) : ℕ := names.idxOf name
 
@@ -145,6 +145,7 @@ def table : List Row :=
    { name := "pow", operands := 2, op := .halfPower, needs := typed, literal := "y is 0.5" },
    { name := "pow", operands := 2, op := .minusHalfPower, needs := typed, literal := "y is -0.5" },
    { name := "pow", operands := 2, op := .ordered (number "pow"), literal := other },
+   { name := "power", operands := 2, op := .ordered (number "pow") },
    { name := "fmax", operands := 2, op := .max },
    { name := "minimum", operands := 2, op := .min }, { name := "fmin", operands := 2, op := .min },
    { name := "abs", operands := 1, op := .abs }, { name := "absolute", operands := 1, op := .abs }, { name := "fabs", operands := 1, op := .abs },
@@ -175,7 +176,7 @@ def table : List Row :=
     "log2", "log10", "log1p", "rint", "sign", "bitwise_count", "exp_fast", "log_fast", "sin_fast", "cos_fast", "tanh_fast",
     "sqrt_fast", "reciprocal_fast", "from_f8e4m3", "from_f8e5m2", "from_f4e2m1", "to_f8e4m3", "to_f8e5m2", "to_f4e2m1"] 1
     (.call <| .other ·) ++
-  each ["less", "less_equal", "divide_fast", "divide_rn_f32", "power", "pow_fast"] 2 .ordered ++
+  each ["less", "less_equal", "divide_fast", "divide_rn_f32", "pow_fast"] 2 .ordered ++
   each ["equal", "bitwise_or", "bitwise_xor"] 2 .unordered ++ each ["where", "fma"] 3 .three
 
 /-! ### Extended expressions -/
