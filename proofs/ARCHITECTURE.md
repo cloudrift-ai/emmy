@@ -67,6 +67,9 @@ that a program answers whether a set of trips is empty: see "The decision proced
 | A matrix product with less precision? | `operands_cost`, `chunks_cost`. On average over the signs of the weights: `average_cost` | For the average, each sign is as likely as the other, and the sum is exact |
 | An error in the scores of a softmax? | An error of `t` moves each weight by at most `exp(2 * t) - 1` of itself: `weight_moved` | The softmax itself is exact |
 | When is a choice by a computed number the exact one? | Where the margin is more than the error: `decides`, `floors` | As for a computed value |
+| **A one-pass reduction, derived:** `Core/Shift`, `Core/ShiftRecipes`, `Core/ShiftLimits`. For a person: [`SECRETLY_ASSOCIATIVE.md`](SECRETLY_ASSOCIATIVE.md) | | |
+| The second of two loops reads the result of the first. Can they be one pass, with no recipe written by hand? | Yes, where the summand has a shift law: `one_pass`, `agrees`. It gives the softmax, attention and the variance: `softmax_combine`, `attention`, `variance_combine` | Exact numbers. The law of `exp` is a hypothesis, and joins no two kernels |
+| Which summands have such a law? | Exactly the finite sums of products of an item's factor and one of the first result: `law_iff_products`. A distance has none: `no_law`. Every state of a mean absolute deviation tells all the items: `no_state` | For the last, the state is brought from item to item |
 | **Loops, with no trip listed:** `Core/Steps`, `Core/Listed`, `Core/Solve`, `Core/Writing`, `Core/Siblings` | | |
 | May this loop be rewritten so? | `step_keeps`, with `moved`, `swapped`, `in_digits`, `solved_keeps`; an operand that does not read the loop: `out_of_loop` | Old trips and new ones match one to one, and each does the same |
 | Is this the nest of the kernel? | `settled_read`; computed from an index: `solved_back` | One nest for each computation, each settled |
@@ -2314,6 +2317,11 @@ operation in a statement and no function. A whole number that wraps is outside, 
 an operation: it computes at `f32` and rounds twice. In a softmax, a weight below the smallest normal number is
 outside, so the weight of a masked score is. The error of a variance in one pass has no proof: the one rule gives a
 useless factor of the number of terms.
+
+**In a derived reduction.** The law is given: how a program finds it in a written summand is argued. Which law is
+taken, and which number a part is held against on the way, are choices. Every one is right (`any_choice`), and a bad
+one loses every digit as floats. What a summand with no law does to the state is proved for the mean absolute
+deviation alone.
 
 **In an index.**
 
