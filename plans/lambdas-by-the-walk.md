@@ -57,6 +57,24 @@ entry point that takes two terms and what they share. The question to the owner 
   is a statement (`let f32 n = 100.0`) that the pattern no longer reads as a number. Slower, not wrong.
 - A recipe is always applied, with no bound and no knob for the variance. A decision hidden in the crate.
 
+## The walk as built is not safe yet (reported by the proofs session, 2026-12-28)
+
+A proof session checked the walk that landed on the branch and found that it calls 8 pairs of different kernels
+the same, from four causes in how it reads a kernel: a trip told by its depth where a sum is taken out of a loop
+(the shape of a softmax); where a load stands is not in the graph; a name used twice; sizes in a window dropped.
+The building session has the pairs and is to mend them. The note will be `walk/built.md` in the proofs session's
+notes. I have not seen the pairs.
+
+So this plan leans on a walk that gives a wrong yes today, and a wrong yes here is a wrong fusion. Two changes:
+
+- **Nothing of step 5, the switch, happens before that mend,** and the 8 pairs are tests of step 2 as well as of
+  the walk itself.
+- **It bears on the question of a fingerprint in front.** With the walk alone, one wrong yes of the walk is a wrong
+  answer. With a fingerprint first, a pair reaches the walk only where the fingerprints agree, so both have to
+  fail. That is a second guard, at the price of the fingerprint's own refusals. Before the report I recommended
+  the walk alone; I would now leave that open until the walk is mended and it is known whether those 8 pairs
+  share a key.
+
 ## In short
 
 - About 2,800 lines can go for 150 to 210 added.
