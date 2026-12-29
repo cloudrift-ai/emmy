@@ -577,41 +577,39 @@ impl Arguments<'_> {
         if !read.iter().any(outer) {
             return expression.clone();
         }
-        let whole = read.iter().all(outer);
-        let alone = read.iter().any(|name| self.alone.contains(name));
         if expression.as_var().is_some() {
             return self.parameter(expression.clone());
         }
         let tests = (expression.operation()).is_some_and(|(op, _)| op.is_comparison());
         if class == ExprClass::Index && !tests {
             let mut form = affine_terms(expression, class);
-            if whole && !alone && self.ranged(expression) {
-                return self.parameter(affine_sum(form, &|_| unranked()));
-            }
-            if !whole && form.terms.len() > 1 {
-                let outer = |term: &Expression| {
-                    (term.free_vars().iter()).all(|name| self.around.contains_key(name))
-                };
-                let (own, rest): (Vec<_>, Vec<_>) =
-                    (form.terms.into_iter()).partition(|(_, term)| outer(term));
-                form.terms = rest;
-                form.terms = (form.terms.into_iter())
+            // The part of the sum that is one parameter, with the number the sum ends in.
+            let of_one = |term: &Expression| {
+                let mut read = term.free_vars().into_iter();
+                read.all(|name| self.around.contains_key(&name) && !self.alone.contains(&name))
+            };
+            let terms = std::mem::take(&mut form.terms);
+            let (own, rest): (Vec<_>, Vec<_>) =
+                terms.into_iter().partition(|(_, held)| of_one(held));
+            let own = AffineTerms {
+                terms: own,
+                ..form.clone()
+            };
+            let one = affine_sum(own.clone(), &|_| unranked());
+            let ranged = !own.terms.is_empty() && self.ranged(&one);
+            if ranged || own.terms.len() + rest.len() > 1 {
+                form.terms = (rest.into_iter())
                     .map(|(times, term)| (times, self.of(&term, class)))
                     .collect();
-                if alone {
-                    let own = own.into_iter();
+                if ranged {
+                    form.offset = 0.0;
+                    form.terms.push((1.0, self.parameter(one)));
+                } else {
+                    let own = own.terms.into_iter();
                     let own: Vec<_> = own
                         .map(|(times, term)| (times, self.of(&term, class)))
                         .collect();
                     form.terms.extend(own);
-                } else if !own.is_empty() {
-                    let own = AffineTerms {
-                        terms: own,
-                        offset: 0.0,
-                        float: false,
-                    };
-                    let own = affine_sum(own, &|_| unranked());
-                    form.terms.push((1.0, self.of(&own, class)));
                 }
                 return affine_sum(form, &|_| unranked());
             }
@@ -677,7 +675,8 @@ impl Arguments<'_> {
     }
 
     /// Whether some parameters that read loops in common have a box of more cells than those loops have trips, a loop
-    /// of a named size left out. Then those loops are `alone`.
+    /// of a named size left out. Then those of the loops that a parameter reads by itself become `alone`, and all of them
+    /// where none is or it was not enough.
     fn wider_than_its_loops(&mut self) -> bool {
         let mut parts: Vec<(HashSet<Name>, i128)> = Vec::new();
         for arg in self.args.iter().filter(|arg| self.ranged(arg)) {
@@ -696,12 +695,23 @@ impl Arguments<'_> {
         let before = self.alone.len();
         for (loops, cells) in parts {
             let trips = (loops.iter()).filter_map(|name| self.around[name].as_static());
-            if cells
-                > trips.fold(1, |trips, extent| {
-                    i128::saturating_mul(trips, extent.into())
-                })
-            {
-                self.alone.extend(loops);
+            let trips = trips.fold(1, |trips, extent| {
+                i128::saturating_mul(trips, extent.into())
+            });
+            if cells > trips {
+                let own = self
+                    .args
+                    .iter()
+                    .filter_map(|arg| match arg.free_vars()[..] {
+                        [name] => Some(name),
+                        _ => None,
+                    });
+                let own = own.filter(|name| loops.contains(name) && !self.alone.contains(name));
+                let own: Vec<Name> = own.collect();
+                match own.is_empty() {
+                    true => self.alone.extend(loops),
+                    false => self.alone.extend(own),
+                }
             }
         }
         self.alone.len() > before
