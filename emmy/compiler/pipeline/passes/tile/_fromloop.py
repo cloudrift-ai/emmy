@@ -249,6 +249,23 @@ def _decode_split(arg: str, plain: Body, defs: dict, exposed: dict, k_name: str)
     return exposed[code.name], _Hoist(tuple(dict.fromkeys(terms)), tuple(stmts), factors)
 
 
+def _copies_read_through(body: Body, values: Collection[str]) -> Body:
+    """``body`` with each reader of a copy reading what it copies: a definition that is one of ``values`` at no type of
+    its own is no operation, and a term reads a load it names a second time as the load. A copy stays where a
+    statement after it binds either name again: a running state copied ahead of its update."""
+    last = {name: at for at, stmt in enumerate(body) for name in Body((stmt,)).defined}
+    out: list[Statement] = []
+    copied: dict[str, str] = {}
+    for at, stmt in enumerate(body):
+        stmt = stmt.rename(copied) if copied else stmt
+        if isinstance(stmt, Assign) and stmt.dtype is None and isinstance(stmt.value, Var) and stmt.value.name in values:
+            if last[stmt.name] == at and last.get(stmt.value.name, at) <= at:
+                copied[stmt.name] = stmt.value.name
+                continue
+        out.append(stmt.with_bodies(tuple(_copies_read_through(child, values) for child in stmt.nested())) if stmt.nested() else stmt)
+    return Body(tuple(out))
+
+
 def _accums_sum_names(body: Body) -> Body:
     """``body`` with every accumulation summing a name. An ``Accum`` may sum an expression, and the lift's step reads the
     summed value by name: a literal takes a definition of its own ahead of the accumulation, and so does each operation
@@ -1115,6 +1132,7 @@ def _lift_loop_op(op: LoopOp, body, launched: bool) -> TileOp | None:
     if peeled is None:
         return None
     states, free, serial, cell = peeled
+    cell = _copies_read_through(Body(cell), Body(cell).defined)
     edges, stmts = lift_body(cell, tuple(free))
     # A statement that reads an edge reads what the edge loads: behind the stores of those buffers, a state's included.
     outside = {name: [load.input for load in loaded_buffers(edge)] for edge in edges for name in edge.exposes}
