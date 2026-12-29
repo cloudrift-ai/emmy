@@ -7,10 +7,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::model::{Code, Model, Operands, Value, mix, started};
+use super::model::{Code, Model, Operands, Value, mix, mixed, started};
 use crate::body::{Body, Seed, Subroutine, free_names, ordered_sibling_defs};
 use crate::dtype::{DType, promote};
 use crate::elementwise::{ElementwiseOp, Operation};
+use crate::hash::{WordMap, WordSet};
 use crate::expr::{CastTarget, Expr, Expression, LitType, Num, apply_binop};
 use crate::statement::*;
 use crate::types::value_types;
@@ -115,7 +116,7 @@ enum Slot {
     Minimum(Operands, Ty, u32),
 }
 
-type Env = HashMap<Name, Slot>;
+type Env = WordMap<Name, Slot>;
 type Types = Arc<HashMap<Name, DType>>;
 type Cell = (Name, Vec<i64>);
 type Waits = Arc<Vec<(usize, usize, Name)>>;
@@ -125,8 +126,8 @@ type Waits = Arc<Vec<(usize, usize, Name)>>;
 #[derive(Default)]
 struct Reads {
     sets: Vec<Vec<u32>>,
-    numbered: HashMap<Vec<u32>, u32>,
-    joined: HashMap<(u32, u32), u32>,
+    numbered: WordMap<Vec<u32>, u32>,
+    joined: WordMap<(u32, u32), u32>,
 }
 
 impl Reads {
@@ -228,14 +229,15 @@ fn on_a_cycle_or_leading_to_one(reads: &HashMap<u32, Vec<u32>>) -> HashSet<u32> 
 struct Scope(Vec<(Name, Option<Slot>)>);
 
 impl Scope {
-    fn of(body: &Body, env: &Env) -> Scope {
+    fn own(body: &Body) -> Vec<Name> {
         let crossing = body.escaping_states();
-        Scope(
-            (body.defined().iter())
-                .filter(|name| !crossing.contains(*name))
-                .map(|name| (*name, env.get(name).cloned()))
-                .collect(),
-        )
+        let own = body.defined().iter().filter(|name| !crossing.contains(*name));
+        own.copied().collect()
+    }
+
+    /// [`Scope::of`] with the names known: those `body` binds for itself, but for what crosses.
+    fn over(own: &[Name], env: &Env) -> Scope {
+        Scope(own.iter().map(|name| (*name, env.get(name).cloned())).collect())
     }
 
     /// `env` with the body's own names as they were around it.
@@ -290,29 +292,68 @@ fn object<T>(shared: &Arc<T>) -> usize {
     Arc::as_ptr(shared) as usize
 }
 
+/// PROTOTYPE. What a run reads off the kernel and not off its values: the same in every run of a key, so it is made
+/// once and handed on. By places in memory, which stand while the key is taken.
+#[derive(Clone, Default)]
+struct Made {
+    types: WordMap<usize, Types>,
+    waits: WordMap<usize, Waits>,
+    own: WordMap<usize, Arc<Vec<Name>>>,
+    folds: WordMap<usize, Arc<Vec<Accum>>>,
+}
+
+/// What is known of a kernel before a run: the buffers it stores, what a run of the kept cells was told, the types
+/// of its values, and [`Made`].
+#[derive(Clone)]
+struct Known {
+    stores: Arc<WordSet<Name>>,
+    told: Arc<Kept>,
+    types: Types,
+    made: Made,
+}
+
+thread_local! {
+    /// The body whose key is being taken, and what is known of it over every cell and over the kept ones.
+    static HELD: std::cell::RefCell<(usize, [Option<Known>; 2])> = const { std::cell::RefCell::new((0, [None, None])) };
+}
+
+/// `work` with what is known of `body` kept from run to run.
+pub(super) fn holding<T>(body: &Body, work: impl FnOnce() -> T) -> T {
+    let at = body.stmts().as_ptr() as usize;
+    if HELD.with_borrow(|held| held.0 == at) {
+        return work();
+    }
+    HELD.set((at, [None, None]));
+    let out = work();
+    HELD.set((0, [None, None]));
+    out
+}
+
 pub(crate) struct Run<'a> {
     model: Model,
     seed: &'a dyn Fn(Name) -> u64,
     /// The buffers the kernel stores to.
-    stores: HashSet<Name>,
-    pub stored: HashMap<Cell, Value>,
+    stores: Arc<WordSet<Name>>,
+    pub stored: WordMap<Cell, Value>,
     /// What the pass before stored: what a load ahead of the store of its cell reads.
-    before: HashMap<Cell, Value>,
+    before: WordMap<Cell, Value>,
     /// The cells of those buffers that this pass loaded before it stored them.
-    ahead: HashSet<Cell>,
+    ahead: WordSet<Cell>,
     /// The sets of stored cells that values were computed from, the number of each such cell, and for each stored
     /// cell the set its value was computed from.
     reads: Reads,
-    cells: HashMap<Cell, u32>,
-    read_by: HashMap<u32, u32>,
+    cells: WordMap<Cell, u32>,
+    read_by: WordMap<u32, u32>,
     /// The cells on a cycle of that dependence or leading to one: a load of such a cell is read in the order
     /// written.
-    marked: HashSet<Cell>,
-    called: HashMap<(usize, usize, Vec<i64>), Typed>,
-    types: HashMap<usize, Types>,
-    /// For each body, by its place in memory, the statements that have to run in another order than written for a
-    /// name read ahead of its binding: the one that runs first, the one that runs behind it, and the name.
-    waits: HashMap<usize, Waits>,
+    marked: WordSet<Cell>,
+    called: WordMap<(usize, usize, Vec<i64>), Typed>,
+    /// The types in each subroutine; and for each body, by its place in memory, the statements that have to run in
+    /// another order than written for a name read ahead of its binding: the one that runs first, the one that runs
+    /// behind it, and the name.
+    made: Made,
+    /// The stretches of a loop whose tests read its trip alone, by the loop and its range.
+    cut: WordMap<(usize, i64, i64), Vec<(i64, i64)>>,
     /// How many statements the run may still take.
     left: u64,
     /// Whether the run met a test that compares no whole numbers, or a loaded whole number: what a run answers one
@@ -332,13 +373,13 @@ pub(crate) struct Run<'a> {
     no_side: bool,
     /// The flags the run made, each by its words: a test that is one less a flag is that flag with the arms of
     /// its choice swapped.
-    flags: HashSet<super::model::Word>,
+    flags: WordSet<super::model::Word>,
     /// What the sides of the tests on loaded values now running have stored: the cells of the innermost side
     /// last. A side stores nothing for good; its test leaves each cell the choice between its two sides.
-    sides: Vec<HashMap<Cell, Value>>,
+    sides: Vec<WordMap<Cell, Value>>,
     /// What a run of the kept cells was told of the kernel: the coordinates in digits of its stores and the tests
     /// of the trip of its loops.
-    told: Kept,
+    told: Arc<Kept>,
     /// The number each named size of the kernel is in this run.
     sizes: Vec<(Name, i64)>,
     /// How often the run went over the body again for a load ahead of its store.
@@ -881,18 +922,9 @@ fn folds_over(l: &Loop) -> Vec<Accum> {
 /// two at each end of the coordinate, so the store keeps those alone.
 type Digits = (Vec<(Name, i64)>, i64);
 
-impl<'a> Run<'a> {
-    pub fn of(
-        kernel: super::Kernel<'a>,
-        seed: &'a dyn Fn(Name) -> u64,
-        run: u64,
-        no_side: bool,
-    ) -> Result<Run<'a>> {
-        let (body, limit) = (kernel.body, kernel.limit);
-        let kept = kernel.cells == super::Cells::Kept;
-        let stores = body
-            .writes()
-            .iter()
+impl Known {
+    fn of(body: &Body, kept: bool) -> Result<Known> {
+        let stores: HashSet<Name> = (body.writes().iter())
             .filter_map(|held| match &**held.stmt() {
                 Statement::Write(write) => Some(write.output),
                 _ => None,
@@ -902,27 +934,66 @@ impl<'a> Run<'a> {
             true => kept_cells_told(body, &stores)?,
             false => Kept::default(),
         };
+        Ok(Known {
+            stores: Arc::new(stores.into_iter().collect()),
+            told: Arc::new(told),
+            types: Arc::new(value_types(body)),
+            made: Made::default(),
+        })
+    }
+}
+
+impl<'a> Run<'a> {
+    /// The names `body` binds for itself, but for what crosses.
+    fn own(&mut self, body: &Body) -> Arc<Vec<Name>> {
+        let own = self.made.own.entry(body.stmts().as_ptr() as usize);
+        own.or_insert_with(|| Arc::new(Scope::own(body))).clone()
+    }
+
+    pub fn of(
+        kernel: super::Kernel<'a>,
+        seed: &'a dyn Fn(Name) -> u64,
+        run: u64,
+        no_side: bool,
+    ) -> Result<Run<'a>> {
+        let (body, limit) = (kernel.body, kernel.limit);
+        let kept = kernel.cells == super::Cells::Kept;
+        let at = body.stmts().as_ptr() as usize;
+        let held = HELD.with_borrow(|held| match held.0 == at {
+            true => held.1[usize::from(kept)].clone(),
+            false => None,
+        });
+        let known = match held {
+            Some(known) => known,
+            None => Known::of(body, kept)?,
+        };
+        let Known {
+            stores,
+            told,
+            types,
+            made,
+        } = known;
         let mut run = Run {
             model: Model::default(),
             seed,
             stores,
-            stored: HashMap::new(),
-            before: HashMap::new(),
-            ahead: HashSet::new(),
+            stored: WordMap::default(),
+            before: WordMap::default(),
+            ahead: WordSet::default(),
             reads: Reads::default(),
-            cells: HashMap::new(),
-            read_by: HashMap::new(),
-            marked: HashSet::new(),
-            called: HashMap::new(),
-            types: HashMap::new(),
-            waits: HashMap::new(),
+            cells: WordMap::default(),
+            read_by: WordMap::default(),
+            marked: WordSet::default(),
+            called: WordMap::default(),
+            made,
+            cut: WordMap::default(),
             left: limit,
             tested: std::cell::Cell::new(false),
             run,
             kept,
             buffers: kernel.buffers,
             no_side,
-            flags: HashSet::new(),
+            flags: WordSet::default(),
             sides: Vec::new(),
             told,
             sizes: (kernel.places.iter())
@@ -933,7 +1004,6 @@ impl<'a> Run<'a> {
                 .collect(),
             passes: 0,
         };
-        let types = Arc::new(value_types(body));
         // A load of a cell the kernel stores reads what the kernel stores there, wherever the store stands. A
         // pass gives a load that stands ahead of its store what the pass before stored, and the passes go on
         // until one stores what the one before did: then every load has read what the kernel stores. Where every
@@ -952,6 +1022,17 @@ impl<'a> Run<'a> {
                     .is_some_and(|before| before.word == value.word)
             });
             if run.ahead.is_empty() || settled {
+                let known = Known {
+                    stores: run.stores.clone(),
+                    told: run.told.clone(),
+                    types,
+                    made: std::mem::take(&mut run.made),
+                };
+                HELD.with_borrow_mut(|held| {
+                    if held.0 == at {
+                        held.1[usize::from(kept)] = Some(known);
+                    }
+                });
                 return Ok(run);
             }
             if passes == 0 {
@@ -1461,7 +1542,7 @@ impl<'a> Run<'a> {
         if exact.is_literal() {
             return Typed::of(exact, Ty::Of(dtype));
         }
-        let code = Code::of(&format!("round to {dtype}"));
+        let code = rounding(dtype);
         Typed {
             value: self.model.applied(code, &[exact]),
             ty: Ty::Of(dtype),
@@ -1496,9 +1577,9 @@ impl<'a> Run<'a> {
     /// it. A name bound more than once, or one that holds a value where the body starts, is read where it stands.
     fn order(&mut self, body: &Body, env: &Env) -> Result<Option<Vec<usize>>> {
         let stmts = body.stmts();
-        let waits = (self.waits.entry(stmts.as_ptr() as usize))
+        let waits = (self.made.waits.entry(stmts.as_ptr() as usize))
             .or_insert_with(|| {
-                let mut binders: HashMap<Name, Vec<usize>> = HashMap::new();
+                let mut binders: WordMap<Name, Vec<usize>> = WordMap::default();
                 for (at, stmt) in stmts.iter().enumerate() {
                     for name in ordered_sibling_defs(stmt) {
                         binders.entry(name).or_default().push(at);
@@ -1564,7 +1645,7 @@ impl<'a> Run<'a> {
                     let mut left = Vec::with_capacity(2);
                     for body in [&cond.body, &cond.else_body] {
                         let mut beside = env.clone();
-                        self.sides.push(HashMap::new());
+                        self.sides.push(WordMap::default());
                         let ran = self.body(body, &mut beside, types, walk);
                         let stored = self.sides.pop().expect("the side that ran");
                         ran?;
@@ -1600,7 +1681,7 @@ impl<'a> Run<'a> {
                     true => &cond.body,
                     false => &cond.else_body,
                 };
-                let scope = Scope::of(taken, env);
+                let scope = Scope::over(&self.own(taken), env);
                 self.body(taken, env, types, walk)?;
                 scope.closed(env);
             }
@@ -1732,7 +1813,7 @@ impl<'a> Run<'a> {
                 )?,
             ),
         };
-        let scope = Scope::of(&l.body, env);
+        let scope = Scope::over(&self.own(&l.body), env);
         let around = env.get(&l.axis.name).cloned();
         let trip = |run: &mut Self, env: &mut Env, trip: i64| {
             scope.closed(env);
@@ -1751,7 +1832,9 @@ impl<'a> Run<'a> {
             // nothing and marked with the count of its trips, and the marks are folded into the total: a stretch
             // that went on from the total before it would make a loop and the same loop turned two kernels.
             true => {
-                let folds = folds_over(l);
+                let folds = (self.made.folds.entry(l as *const Loop as usize))
+                    .or_insert_with(|| Arc::new(folds_over(l)))
+                    .clone();
                 for (from, upto) in self.stretches(l, first, last, env)? {
                     if upto - from <= WHOLE {
                         for at in from..upto {
@@ -1770,7 +1853,7 @@ impl<'a> Run<'a> {
                     let mut told: Vec<(Value, Value, Option<Typed>)> =
                         vec![(Value::whole(0), Value::whole(0), None); folds.len()];
                     for at in [from, from + 1, upto - 2, upto - 1] {
-                        for accum in &folds {
+                        for accum in folds.iter() {
                             env.insert(accum.name, self.nothing_folded(accum, types)?);
                         }
                         trip(self, env, at)?;
@@ -1852,6 +1935,11 @@ impl<'a> Run<'a> {
         if tests.is_empty() {
             return Ok(vec![(first, last)]);
         }
+        let own = |test: &Expression| test.free_vars().iter().all(|name| *name == l.axis.name);
+        let range = (l as *const Loop as usize, first, last);
+        if let Some(held) = self.cut.get(&range) {
+            return Ok(held.clone());
+        }
         let around = env.get(&l.axis.name).cloned();
         let answers = |run: &mut Self, env: &mut Env, at: i64| -> Result<Vec<i64>> {
             let trip = Typed::of(Value::whole(at), Ty::Of(DType::I32));
@@ -1900,7 +1988,11 @@ impl<'a> Run<'a> {
         cuts.sort();
         let starts = std::iter::once(first).chain(cuts.iter().copied());
         let ends = cuts.iter().copied().chain(std::iter::once(last));
-        Ok(starts.zip(ends).collect())
+        let out: Vec<(i64, i64)> = starts.zip(ends).collect();
+        if tests.iter().all(own) {
+            self.cut.insert(range, out.clone());
+        }
+        Ok(out)
     }
 
     /// What the cell `place` of the buffer under `seed` holds when the kernel starts. A whole number is computed
@@ -1911,15 +2003,13 @@ impl<'a> Run<'a> {
             return self.model.load(seed, place);
         }
         self.tested.set(true);
-        let words: Vec<u64> = std::iter::once(seed)
-            .chain(place.iter().map(|at| *at as u64))
-            .collect();
         let below = match dtype {
             DType::Bool => 2,
             DType::U8 => 256,
             _ => 32768,
         };
-        let drawn = mix(102, &words);
+        let words = std::iter::once(seed).chain(place.iter().map(|at| *at as u64));
+        let drawn = mixed(102, words);
         let size = (drawn % below) as i64;
         let negative = dtype.signed() && drawn >> 32 & 1 == 1;
         Value::whole(if negative { -size - 1 } else { size })
@@ -2178,7 +2268,7 @@ impl<'a> Run<'a> {
                 Seed::Value(seed) => self.call(seed, &place[1..], None),
                 Seed::Number(literal) => self.eval(
                     &Expression::literal(literal.value, literal.dtype),
-                    &Env::new(),
+                    &Env::default(),
                     None,
                 ),
             };
@@ -2188,7 +2278,7 @@ impl<'a> Run<'a> {
         if let Some(value) = self.called.get(&key) {
             return Ok(*value);
         }
-        let types = (self.types.entry(object(sub)))
+        let types = (self.made.types.entry(object(sub)))
             .or_insert_with(|| Arc::new(value_types(&sub.body)))
             .clone();
         let mut env = self.sized();
@@ -2201,6 +2291,21 @@ impl<'a> Run<'a> {
         self.called.insert(key, value);
         Ok(value)
     }
+}
+
+/// The code of a rounding to `dtype`, spelled once.
+fn rounding(dtype: DType) -> Code {
+    thread_local! {
+        static CODES: std::cell::RefCell<Vec<(DType, Code)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    CODES.with_borrow_mut(|codes| match codes.iter().find(|(held, _)| *held == dtype) {
+        Some((_, code)) => *code,
+        None => {
+            let code = Code::of(&format!("round to {dtype}"));
+            codes.push((dtype, code));
+            code
+        }
+    })
 }
 
 /// Whether `test` reads a loaded value: a number of this run and no number of the kernel, or a value that is no

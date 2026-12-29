@@ -421,6 +421,10 @@ pub fn key(body: &Body, limit: u64) -> Result<Fingerprint> {
 
 /// The key of `kernel` over the cells it asks for.
 pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
+    run::holding(kernel.body, || key_held(kernel))
+}
+
+fn key_held(kernel: Kernel) -> Result<Fingerprint> {
     let named = named_sizes(kernel.body)?;
     if kernel.places.is_empty() && !named.is_empty() {
         return key_of_sized(kernel, &named);

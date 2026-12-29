@@ -6,7 +6,9 @@
 //! table, since a value of fixed size cannot hold them. These are the operations the proofs call lawful: two terms
 //! the laws call equal get one value, whatever the loads are.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
+
+use crate::hash::WordMap;
 
 /// The prime every number is taken modulo: `2^61 - 1`.
 const P: u64 = (1 << 61) - 1;
@@ -86,6 +88,15 @@ pub(crate) fn mix(seed: u64, words: &[u64]) -> u64 {
         words.iter().fold(start, |state, word| stir(state, *word)),
         words.len() as u64,
     )
+}
+
+/// [`mix`] of words that stand in no list.
+pub(crate) fn mixed(seed: u64, words: impl Iterator<Item = u64>) -> u64 {
+    let start = stir(0x243f_6a88_85a3_08d3, seed);
+    let (state, count) = words.fold((start, 0), |(state, count), word| {
+        (stir(state, word), count + 1)
+    });
+    stir(state, count)
 }
 
 /// The `at`-th number of the prime's field that `hash` gives.
@@ -221,29 +232,38 @@ pub(crate) struct Code(pub u64);
 impl Code {
     /// The code of the operation spelled `name`.
     pub fn of(name: &str) -> Code {
-        let words: Vec<u64> = name.bytes().map(u64::from).collect();
-        Code(mix(300, &words))
+        // The names are few and spelled at every operation: each is hashed once.
+        thread_local! {
+            static CODES: std::cell::RefCell<crate::hash::WordMap<String, u64>> = Default::default();
+        }
+        if let Some(code) = CODES.with_borrow(|codes| codes.get(name).copied()) {
+            return Code(code);
+        }
+        let code = mixed(300, name.bytes().map(u64::from));
+        CODES.with_borrow_mut(|codes| codes.insert(name.to_string(), code));
+        Code(code)
     }
 }
 
 /// The operations, with the table of the maxima taken so far.
 #[derive(Default)]
 pub(crate) struct Model {
-    maxima: HashMap<Word, Operands>,
+    maxima: WordMap<Word, Operands>,
 }
 
 impl Model {
     /// What the cell of the buffer under `seed` at `place` holds when the kernel starts.
     pub fn load(&self, seed: u64, place: &[i64]) -> Value {
-        let words: Vec<u64> = std::iter::once(seed)
-            .chain(place.iter().map(|at| *at as u64))
-            .collect();
-        self.made(100, &words)
+        let words = std::iter::once(seed).chain(place.iter().map(|at| *at as u64));
+        self.of_hash(mixed(100, words))
     }
 
     /// A value no law reads, from `words`.
     fn made(&self, seed: u64, words: &[u64]) -> Value {
-        let hash = mix(seed, words);
+        self.of_hash(mix(seed, words))
+    }
+
+    fn of_hash(&self, hash: u64) -> Value {
         Value {
             word: std::array::from_fn(|at| number(hash, at as u64)),
             number: 0.0,
@@ -362,10 +382,8 @@ impl Model {
 
     /// An operation with no law, on its operands in their order.
     pub fn applied(&self, code: Code, operands: &[Value]) -> Value {
-        let words: Vec<u64> = std::iter::once(code.0)
-            .chain(operands.iter().flat_map(|operand| operand.word))
-            .collect();
-        self.made(500, &words)
+        let words = std::iter::once(code.0).chain(operands.iter().flat_map(|operand| operand.word));
+        self.of_hash(mixed(500, words))
     }
 }
 
