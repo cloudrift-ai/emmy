@@ -41,6 +41,37 @@ kernels only by an operation at f64, and Loop IR computes a float operation at f
 Two groups share a key and both are right joins: one f16 matmul over differently named sizes (24, 962, 1615), and
 one f16 linear written two ways (748, 1614). The three rotary kernels that were joined wrongly are refused.
 
+## The time of a key, cut (2026-12-28, night)
+
+**Decided, by the proofs session on the owner's leave** ("Decide all three", his words to it): take the three
+measured cuts of the timing session (`fingerprint-time/report.md` in the proofs session's notes, prototype on
+`claude/fp-time-8535b2`), in order. Not taken: a buffer named by its place, a run over many cells at once, any cut
+to the table of sixteen sizes. After the cuts the lookup asks the kernel's own row, then the shape, then the key
+where the kernel has one, then the walk; a pair the walk calls the same with two keys is refused and logged.
+
+**The first cut is built: the same key with less work.** A product of the model takes one inverse where it took
+three, by a chain of 69 products and not 119. Where every buffer moved when it was marked, the first round of
+labels uses those runs again. A round of labels where no two labels are one is not taken, and one named size takes
+no run to label it. A run over every cell that is sure to pass its limit, by a count of the loops that walk their
+whole extent, is not started. Left out of the prototype's first row, as not worth its code: what a run reads off
+the kernel held from run to run by its place in memory, and tables that hash by words (a fifth of the time there).
+
+| The 1,640 stored kernels both ways answer in 300 s, as a key is taken | Before | After |
+| --- | ---: | ---: |
+| Keys | 955 | 955, each equal |
+| Refused | 685 | 685 |
+| Total | 5,315 s | 1,610 s |
+| Median | 1,539 ms | 1.9 ms |
+| 95th percentile | 10.3 s | 4.1 s |
+| Worst | 110 s | 52 s |
+
+Asked over every cell alone and over the kept cells alone, the keys are equal too (174 and 936), and every refusal
+has the reason it had. As a key is taken, 91 of the 685 refusals now name another reason: the run over every cell
+that named the first one is not started, and the kept cells name theirs. No kernel gained a key by that here; the
+rule does change by this much, that a kernel sure to pass the limit is asked over its kept cells whatever the long
+run would have refused it by. Two kernels that did not answer in 300 s are refused at once. The times are of 24
+at once on the VM, the Python start left out; what is left is the runs over every cell that end under the limit.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
