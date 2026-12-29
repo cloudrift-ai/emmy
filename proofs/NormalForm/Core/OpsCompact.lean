@@ -33,11 +33,11 @@ def placeOf (name : String) : Place :=
   else if name ∈ ["from_f8e4m3", "from_f8e5m2", "to_f8e4m3", "to_f8e5m2"] then .conversion
   else .itself
 
-/-- **The compact opset.** A minimum, `//`, `%` and the quotient rounded to zero have a text and stay: at a whole type the text
-wraps, or goes through a fraction. -/
+/-- **The compact opset.** Five have a text and stay. At a whole type the text of a minimum wraps, and those of `//`, `%` and the
+quotient rounded to zero go through a fraction. A card has one instruction for `abs`, and its text reads the operand twice. -/
 def Op.place : Op → Place
   | .call (.other k) | .ordered k | .unordered k | .three k => placeOf (names.getD k "first")
-  | .add | .mul | .max | .div | .call _ | .same | .min | .floorDivide | .truncDivide | .remainder => .itself
+  | .add | .mul | .max | .div | .call _ | .same | .min | .abs | .floorDivide | .truncDivide | .remainder => .itself
   | .sigmoidFast => .below
   | _ => .text
 

@@ -1958,7 +1958,7 @@ in (`expand`). So nothing in the core changes for a new operation.
 **The columns are proved.** A row that claims to be commutative, associative or idempotent, or to have a neutral
 element, and is not, does not build. `false` claims nothing: `!=` is commutative because its text is.
 
-**What is opaque.** Of the 94 operations with a row, 9 are heads, 32 have a text, 49 are opaque, and 4 are opaque
+**What is opaque.** Of the 94 operations with a row, 10 are heads, 32 have a text, 48 are opaque, and 4 are opaque
 unless an operand is a literal: a power, the two shifts, and the bitwise "and". Among the opaque ones are `exp`, the
 logarithms, the roots and the trigonometric functions; the roundings to a whole number but `ceil`; the comparisons
 `<`, `<=` and `==`; the operations on bits; `where`; `fma`; the packed types; and every fast form but `sigmoid_fast`.
@@ -1991,13 +1991,14 @@ none for a minimum.
 
 ### The compact opset of Loop IR
 
-**A loop kernel needs 35 of these operations:** 34 with a row, and `bitcast` (`Core/OpsCompact`). The compiler of today
+**The values of a loop kernel need 35 of these operations:** 34 with a row, and `bitcast` (`Core/OpsCompact`). The compiler of today
 still holds more. `place` in `ops.json` says where each one lives, and `loop` what a loop kernel holds in its place:
 
 - `itself`: it is in the compact opset. These are the four heads, `less`, `less_equal`, `equal` and `where`, the
   roundings to a whole number, the operations on whole numbers and bits, the functions that a card has code for,
-  `copy`, the two conversions of a 4-bit float and `divide_rn_f32`.
-- `text`: a loop kernel holds its text over these. A second name is the first one.
+  `copy`, `abs` and the two conversions of a 4-bit float.
+- `text`: a loop kernel holds its text over these. A second name is the first one. `x + -1 * y` may still be written
+  `x - y`: that is a spelling of the sum.
 - `conversion`: a conversion of an 8-bit float is `copy` at a stated type. The core has no types, so here it stands for
   itself.
 - `below`: the fast forms and `fma`. They are picked when a loop kernel is compiled for a card.
@@ -2007,9 +2008,13 @@ still holds more. `place` in `ops.json` says where each one lives, and `loop` wh
 operations that a loop kernel can hold, where the expression has none that is `below` or `nowhere` (`compact_stays`).
 So a key cannot tell the two apart. The `needs` of a row still have to hold: a text is written only where they do.
 
-**Four stay that have a text:** `minimum`, `floor_divide`, `remainder` and `trunc_divide`. For whole numbers the text
-of a minimum wraps where the type has no sign and at the lowest number. The other three go through a fraction, and no
-whole type holds one. So a key reads their text, and a kernel keeps the operation.
+**The set is for values.** An index, a range and a test keep their own words: `+`, `-`, `*`, `//`, `%`, `min`, `max`, the
+six comparisons, "and" and "or". They are computed on whole numbers and never read as floats.
+
+**Five stay that have a text:** `minimum`, `floor_divide`, `remainder`, `trunc_divide` and `abs`. For whole numbers the
+text of a minimum wraps where the type has no sign and at the lowest number. The next three go through a fraction, and
+no whole type holds one. The text of `abs` reads its operand twice, where a card has one instruction. So a key reads
+their text, and a kernel keeps the operation.
 
 ### At which type an operation is computed
 
