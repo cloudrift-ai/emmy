@@ -848,6 +848,28 @@ It also gave wrong values: two sums over 40 and 12 both came out over 12.
   stored ones); stored kernels 1597 and 1600 change identity from run to run, on the tree before too, so their
   rows can miss at random.
 
+**Five faults of the key, found by the search of the session that broke the walk** (`walk/key-search.md` in the
+proofs session's notes, pairs in `walk/key-search/p*.txt`, a mend for A to D in `mends2.diff`; shown on this
+branch's tip, judged by the run over every cell and by real numbers). To be mended next, each pair a crate test
+red first, by a sub-agent once the one in the key's files has reported:
+
+| | What goes wrong |
+| --- | --- |
+| A | The memo of calls leaves out which recurrence is run |
+| B | A loop inside a subroutine that a short recurrence calls shares its number with the loop around it |
+| C | Two stores at loaded places in one loop |
+| D | A test of a trip that starts at a remainder is settled wrongly (`for a in 5..N: for b in a % 3..M: v = b < 2 ? x : y` has the key of the kernel that stores `y`); `N..2 * N` does it too |
+| E | A number that is a multiple of `2^61 - 1`, the prime of the hash, counts as nought |
+
+B and D came in with the one run and the settling by bounds. Also ruled by the proofs session: a value bound to
+the name of a fold in its loop is refused, as a name bound twice. Its search's generator goes into the crate at a
+small size beside the one built here, since each found what the other could not.
+
+The symbolic key is finished as a prototype (`claude/symbolic-key-2aee17`): 3.0 s for the 1,632 stored kernels
+against 13.5 s for numbers on the same machine, the same two groups, a size as a symbol and no table of sizes, the
+key a text with a hash to find candidates. Whether it replaces the numeric key is the owner's; nothing is built
+on it here.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
