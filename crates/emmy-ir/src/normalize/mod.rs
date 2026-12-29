@@ -155,10 +155,12 @@ pub(crate) use behind::reads_a_fold_of;
 pub mod canonical;
 #[cfg(test)]
 mod cases;
+mod cover;
 mod definitions;
 mod levels;
 mod once;
 mod outline;
+mod parts;
 mod plain;
 mod roll;
 mod simplify;
