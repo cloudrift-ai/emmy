@@ -2,9 +2,10 @@
 
 A golden file is the DB's shape, so the import goes row for row: every kernel a ``kernel`` row, every decision a
 ``routing`` row — and a ``taken`` row under the card, regime and sizes of each row of the file below it — every
-measured row a ``perf`` row under the card and regime it was measured in. The one thing the import computes is
-the key: a file names a kernel by a local ``ref``, the DB by the exact identity of its Loop IR
-(``GoldenFile.identities``). The greedy then
+measured row a ``perf`` row under the card and regime it was measured in. The import computes two things. A file
+names a kernel by a local ``ref``, the DB by the exact identity of its Loop IR (``GoldenFile.identities``). And a
+file's decision may name its cuts as an earlier compiler spelled them, while a fork names a cut by the key of the
+value it cuts at, so the import names each decision from the pieces it minted (:func:`arms_by_key`). The greedy then
 has one read (``policy.greedy``): a kernel's measured schedule rows, and the kernel-set decisions stored on it
 priced from the pieces' own rows.
 
@@ -30,7 +31,7 @@ from pathlib import Path
 from emmy import config
 from emmy.compiler.context import Context
 from emmy.compiler.pipeline.knob import KnobType, family_of, registry
-from emmy.compiler.pipeline.search.db import RoutingRow, SearchDB, knobs_json
+from emmy.compiler.pipeline.search.db import RoutingRow, SearchDB, knobs_json, row_text
 from emmy.compiler.wire import symbolic_vars
 
 from .format import GoldenFile, Row
@@ -70,29 +71,52 @@ def regime_context(document: GoldenFile, pins: dict) -> Context:
     return Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name or None, precision=pins)
 
 
+def arms_by_key(document: GoldenFile, identity: dict[int, str]) -> dict[tuple[int, str], dict]:
+    """The arm of each decision of ``document`` whose kernels are in ``identity``, by its parent and its stored arm, as
+    a fork on the parent spells it: each cut named by the key of the value the decision's pieces store
+    (``_piece_arm.arm_of_pieces``). A decision whose pieces do not say which cut it is keeps the arm it is stored
+    with, which no fork offers, and is counted in the log with the reason."""
+    from emmy.compiler.pipeline.passes.tile._piece_arm import Unnamed, arm_of_pieces  # noqa: PLC0415
+
+    out, unread = {}, Counter()
+    for route in document.routing:
+        if not all(ref in identity for ref in (route.parent, *route.children)):
+            continue
+        arm = dict(route.arm)
+        if any(family_of(key) == "PLACE" for key in arm):
+            try:
+                arm = arm_of_pieces(document.kernel(route.parent).lifted, arm, [document.kernel(ref).lifted for ref in route.children])
+            except Unnamed as why:
+                unread[str(why)] += 1
+        out[route.parent, row_text(route.arm)] = arm
+    if unread:
+        logger.info("%d decision(s) have no name by key, and no fork reads them: %s", unread.total(), dict(unread.most_common()))
+    return out
+
+
 def import_rows(db: SearchDB, ctx: Context, document: GoldenFile, rows: Iterable[Row], *, source: str) -> int:
     """File ``document``'s kernels and decisions, and ``rows`` of it as ``perf`` rows under ``ctx``, ``source`` on
     every row. Returns the perf rows written: an unmeasured row is a proposal, not evidence. Measured or not, a
     row says its kernel is in the file under ``ctx`` at its sizes, so every decision on the way down to it
     (:meth:`GoldenFile.path_to`) is one the file took there."""
     identity = document.identities(keys=True)
+    arms = arms_by_key(document, identity)
     for kernel in document.kernels:
         if kernel.ref in identity:
             db.record_kernel(kernel)
     for route in document.routing:
         if all(ref in identity for ref in (route.parent, *route.children)):
-            db.record_routing(
-                RoutingRow(identity[route.parent], route.arm, tuple(identity[child] for child in route.children)), source=source
-            )
+            arm = arms[route.parent, row_text(route.arm)]
+            db.record_routing(RoutingRow(identity[route.parent], arm, tuple(identity[child] for child in route.children)), source=source)
     written = 0
     for row in rows:
         if row.kernel not in identity:
             continue
         for route in document.path_to(row.kernel):
             sizes = symbolic_vars(document.kernel(route.parent).loop_ir)
-            if route.parent in identity and sizes <= row.bindings.keys():
+            if (route.parent, row_text(route.arm)) in arms and sizes <= row.bindings.keys():
                 bindings = {var: row.bindings[var] for var in sizes}
-                db.record_taken(ctx, identity[route.parent], bindings=bindings, arm=route.arm, source=source)
+                db.record_taken(ctx, identity[route.parent], bindings=bindings, arm=arms[route.parent, row_text(route.arm)], source=source)
         if row.measurements is None or row.knobs is None:
             continue
         db.record_perf(

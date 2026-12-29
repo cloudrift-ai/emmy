@@ -65,6 +65,7 @@ from emmy.compiler.ir.tile.ops import assign_dtype, owns_outputs_it_cannot_bind
 from emmy.compiler.ir.types import folded_dtype
 from emmy.compiler.pipeline.fork import DeferredFork
 from emmy.compiler.pipeline.knob import consume_kernel_row
+from emmy.compiler.pipeline.passes.tile._cut_name import Buffers, Named, buffer_labels, value_name
 from emmy.compiler.pipeline.passes.tile._fromloop import node_ports, read_whole
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
 from emmy.compiler.pipeline.passes.tile._split import input_fragment, state_ports
@@ -89,14 +90,16 @@ JOIN = "+"
 class Seam:
     """One place a kernel can be cut or can keep a value: a subroutine whose value a piece stores or the kernel keeps
     (``target``), the outputs a piece takes with what only they read (``outputs``), or both, joined in one piece.
-    ``spelling`` is its ``PLACE`` key: the subroutine's name, which is its content's, ``store.<n>`` for the region of
-    the kernel's ``n``-th output, in the order of :func:`_listed`, or the two joined (:func:`joined_spelling`).
-    ``values`` are the values the key takes, ``fuse`` first."""
+    ``spelling`` is its ``PLACE`` key: the name of the value by its key, ``named`` (``v_<12 hex>``,
+    :func:`~emmy.compiler.pipeline.passes.tile._cut_name.value_name`), ``store.b<n>`` for a region
+    (:func:`region_name`), or the two joined (:func:`joined_spelling`). ``values`` are the values the key takes,
+    ``fuse`` first."""
 
     spelling: str
     target: Subroutine | None = None
     outputs: tuple[str, ...] = ()
     values: tuple[str, ...] = ("fuse", "cut")
+    named: Named | None = None
 
 
 def workspace_orders(body: Body, targets, units: tuple[int, ...] = ()) -> dict[Subroutine, tuple[int | None, ...]]:
@@ -379,7 +382,7 @@ def _value_seams(tile: TileOp) -> list[Seam]:
         stepped = [stmt.target for stmt in raw.iter() if isinstance(stmt, Call) and stmt.recur is not None]
         reading = [target for target in definitions(raw) if target not in steps and target.seed is None and recurrences(target.body)]
         keeping = dict.fromkeys((*stepped, *reading))
-    seams = _spelled(tile, [*ahead, *(target for target in keeping if target not in ahead)])
+    seams = _spelled(tile, body, [*ahead, *(target for target in keeping if target not in ahead)])
     known: dict = {}
     kept = {target for target in keeping if _can_keep(tile, target, known)}
     both = [replace(seam, values=("fuse", "cut", "keep")) if seam.target in kept else seam for seam in seams[: len(ahead)]]
@@ -395,17 +398,35 @@ def steps_apart(tile: TileOp) -> tuple[Seam, ...]:
     return tuple(seam for seam in seams if seam.target.seed is not None or seam.target in seeds)
 
 
-def _spelled(tile: TileOp, offered: list[Subroutine]) -> list[Seam]:
-    """A seam for each subroutine of ``offered``, spelled by its content, and by its buffers' roles where two of one
-    content read different buffers (:func:`_listed`)."""
-    listed = _listed(tile)
+def _spelled(tile: TileOp, body: Body, offered: list[Subroutine]) -> list[Seam]:
+    """A seam for each subroutine of ``offered``, spelled by the key of its value (``value_name``), so by what it
+    computes and not by its text. A value with no key, as one of a step, is spelled by its subroutine's name,
+    ``s_<12 hex>``, which is its text's. Where two of one name read different buffers a number tells them apart, by
+    the labels of the buffers in the kernel's key."""
+    read = Buffers.of(tile)
+    last = _kept_last(body, offered)
+    named = {target: value_name(target, read, target in last) for target in offered}
+    names = {target: found.name if (found := named[target]) is not None else target.name for target in offered}
     alike: dict[str, list[Subroutine]] = {}
     for target in offered:
-        alike.setdefault(target.name, []).append(target)
-    for targets in alike.values():
-        targets.sort(key=lambda target: tuple(listed.get(name, len(listed)) for name in target.buffers))
+        alike.setdefault(names[target], []).append(target)
+    if any(len(targets) > 1 for targets in alike.values()):
+        labels = buffer_labels(tile) or _roles(tile)
+
+        def place(target: Subroutine) -> tuple:
+            read = named[target].buffers if named[target] is not None else target.buffers
+            at = tuple(labels.get(name, len(labels) + 1) for name in read)
+            # Buffers of one value that nothing tells apart stand in either order, so which they are goes first.
+            return sorted(at), at, target.name
+
+        for targets in alike.values():
+            targets.sort(key=place)
     return [
-        Seam(f"PLACE@{target.name}" + (f".{alike[target.name].index(target) + 1}" if len(alike[target.name]) > 1 else ""), target)
+        Seam(
+            f"PLACE@{names[target]}" + (f".{alike[names[target]].index(target) + 1}" if len(alike[names[target]]) > 1 else ""),
+            target,
+            named=named[target],
+        )
         for target in offered
     ]
 
@@ -560,18 +581,25 @@ def _folds(target: Subroutine) -> bool:
     return any(isinstance(stmt, Accum) for stmts in bodies for stmt in stmts.iter())
 
 
-def _listed(tile: TileOp) -> dict[str, int]:
-    """The role each buffer fills in the kernel's exact identity (:meth:`Op.canonical_buffers`). Two subroutines of
-    one content differ by the buffers they read, and two output regions by the buffers they store: each is numbered
-    by this, so one seam name means one cut on every kernel of that identity, whatever its buffers are called and
-    whatever order the body stores them in."""
+def _roles(tile: TileOp) -> dict[str, int]:
+    """The role each buffer fills in the kernel's exact identity (:meth:`Op.canonical_buffers`): what tells buffers
+    apart in a kernel that has no key."""
     return {name: at for at, name in enumerate(tile.canonical_buffers())}
+
+
+def region_name(outputs, labels: dict[str, int]) -> str | None:
+    """The name of the output region that stores ``outputs``: ``store.b<n>``, ``b<n>`` being its first output in the
+    kernel's key (``buffer_labels``). It follows no buffer's name and no order of the body. ``None`` where the key
+    does not say."""
+    at = [labels.get(name) for name in outputs]
+    return None if not at or None in at else f"store.b{min(at)}"
 
 
 def region_seams(tile: TileOp, cut: tuple = ()) -> tuple[Seam, ...]:
     """The output regions of ``tile``'s kernel once the subroutines ``cut`` are stored, or none where it has one: the
-    outputs whose stores compute nothing in common with the other stores, each group a seam. ``store.<n>`` is the
-    region of the kernel's ``n``-th output. A value two stores call keeps them in one region until a cut of the same
+    outputs whose stores compute nothing in common with the other stores, each group a seam, named by
+    :func:`region_name`. In a kernel with no key ``store.<n>`` is the region of its ``n``-th output by role
+    (:func:`_roles`), a name no kernel with a key offers. A value two stores call keeps them in one region until a cut of the same
     decision stores it; then each reads the workspace and they part."""
     body = outlined(tile)
     if cut:
@@ -579,7 +607,15 @@ def region_seams(tile: TileOp, cut: tuple = ()) -> tuple[Seam, ...]:
     regions = _regions(body)
     if len(regions) < 2:
         return ()
-    listed = _listed(tile)
+    labels = buffer_labels(tile)
+    if (names := [region_name(region, labels) for region in regions]) and None not in names:
+        return tuple(
+            Seam(f"PLACE@{name}", outputs=region)
+            for _, name, region in sorted(
+                (min(labels[output] for output in region), name, region) for name, region in zip(names, regions, strict=True)
+            )
+        )
+    listed = _roles(tile)
     order = sorted({write.output for write in body.iter_of_type(Write)}, key=lambda name: listed.get(name, len(listed)))
     return tuple(
         Seam(f"PLACE@store.{at + 1}", outputs=region)
