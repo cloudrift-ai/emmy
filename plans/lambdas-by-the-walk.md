@@ -166,6 +166,58 @@ From the proofs' side, coming: the exact class of terms in which the key decides
 theorem on test sets with names fixed, with its refusal in one sentence; and pairs in `walk_terms.json` where the
 key says one value and `same` says "not told", so a crate test holds the key to them.
 
+## The count is in, and it says stop before the switch (2026-12-29)
+
+Steps 1 and 2 are done on the prototype (`f24494fda`), by the building session. Its tables are in its
+`plans/rebuild.md`, "Step 2, the count". What follows is its report; nothing was run here. The count was taken
+with a patch at the four places that compare terms, on a fresh lowering of the RTX 5090 golden's programs (419
+of 439) and one run of the suite. Both of the owner's conditions are unmet, so it stops for his word.
+
+**Whether a value is the score of a pivot, distinct questions:**
+
+| Today | `same` | The key | Golden | Suite |
+| --- | --- | --- | ---: | ---: |
+| no | no | no | 38,294 | 34,659 |
+| no | no | refused | 29,211 | 18,788 |
+| yes | yes | yes | 40 | 460 |
+| yes | yes | refused | 34 | 225 |
+| no | yes | yes | 14 | 18 |
+| no | yes | refused | 54 | 20 |
+| no | no | yes | 0 | 287 |
+| yes | no | refused | 0 | 3 |
+| no | yes | no | 0 | 1 |
+
+- **The key is refused on 43% of the golden's questions and 35% of the suite's, and on 34 of the golden's 74
+  yeses.** Nearly all refusals are one rule of the sample: a loop that loads one buffer at its trip more than
+  three times by different steps, which is what a softmax does.
+- **One fusion would be lost:** 3 questions in one kernel, attention over a cache under a mask. The value is one
+  by a law: `1.0 * m - s`, then `0.0625 * t` plus that, in two statements against one sum. Today's canonical
+  form finds it, `same` does not, and the key is refused there.
+- **`same` finds 68 and 38 questions that today's comparison misses,** and the key agrees wherever it tells. The
+  287 where the key alone says yes are one test kernel whose two values are nought everywhere.
+- **Time on the golden:** today 336 s, `same` 109 s, the key 3,393 s.
+
+**The two maps.** Every pair today's key calls one is one by `same`. The key of a term finds part of them and is
+refused on the rest; 71% and 66% of a tree's terms get one. The keys of a tree cost 339 s where its canonical
+forms cost half a second. `same` calls 4,808 more pairs one on the golden's trees, 4,244 of them apart today by
+the names of their results alone. A term and a pass-through around it are one value to `same` (586 pairs), so a
+map by value must not join those.
+
+**What it shows.** `same` carries nearly everything and is cheaper than today's comparison. The key adds the
+laws, refuses the recipes' own shapes until trips can be free, and costs about ten times today's comparison.
+
+**My reading, for the owner's decision.** The ruling was that the key decides for lambdas where it is proved to
+tell. Measured, it tells about half of what matters and at a high price, so the choice is between:
+
+- *Switch to `same` now, leave the key until trips can be free.* The canonical forms and the numbering go
+  (steps 4, 6 and 7). The workarounds of spelling stay, since only a key that follows the laws lets them go
+  (step 5 waits). One kernel loses a fusion until the laws on a sum with multiples are applied ahead of `same`
+  or a key tells it; what that costs that kernel is to be measured and put to him.
+- *Wait for the key with free trips* (#1869), then count again. Nothing is cut until then.
+
+I would take the first. `same` is the proved comparison, it is cheaper and finds more than today, and the cuts
+it allows are the large ones.
+
 ## Where the key decides, it is the key over every trip (2026-12-29)
 
 A constraint from the proofs session, from a finding of that night (shown, its note `fingerprint-time/free-trips.md`;
