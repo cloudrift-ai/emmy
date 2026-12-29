@@ -5,7 +5,7 @@ import NormalForm.Core.Text
 # Pairs of kernels for a loop with tests
 
 The pairs are written to `proofs/stretches.json` as bodies of the compiler. Every row is computed here from every trip, by `key`. Most of the
-pairs were made to be joined by a key that runs only some trips of a long loop. `freeKey` reads each loop once, with its trip free.
+pairs were made to be joined by a key that runs only some trips of a long loop.
 -/
 namespace NormalForm.Core.Stretches
 open Hash Text
@@ -39,10 +39,6 @@ def Num.at (t : Trip) : Num → ℤ
   | .min x y => Min.min (x.at t) (y.at t) | .max x y => Max.max (x.at t) (y.at t) | .over x k => x.at t / k | .rest x k => x.at t % k
 /-- The trips of the loop inside. -/
 def Loop.inside (l : Loop) (a : ℤ) : List ℤ := (List.range l.inner).map (l.low.at (a, 0) + ·)
-def Num.reads (inside : Bool) : Num → Bool
-  | .a => !inside | .b => inside | .lit _ => false
-  | .add x y | .sub x y | .mul x y | .min x y | .max x y => x.reads inside || y.reads inside
-  | .over x _ | .rest x _ => x.reads inside
 
 def Body.holds (t : Trip) (equal : Bool) (x y : Num) : Bool := if equal then x.at t = y.at t else x.at t < y.at t
 def Body.value (t : Trip) : Body → Word
@@ -53,25 +49,6 @@ def Body.value (t : Trip) : Body → Word
   | .add x y => x.value t + y.value t
   | .mul x y => (model).times (x.value t) (y.value t)
   | .choose e x y p q => if holds t e x y then p.value t else q.value t
-
-/-- The summands of a value, each with its literal factor. -/
-def Body.summands : Body → List (ℚ × Body)
-  | .add x y => x.summands ++ y.summands
-  | .mul (.lit q) x => x.summands.map fun (p, y) => (q * p, y)
-  | .lit q => [(q, .lit 1)]
-  | x => [(1, x)]
-/-- They add up to the value at every trip. So a sum over the trips is one sum for each of them, times its factor. -/
-theorem Body.summands_add (t : Trip) : ∀ x : Body, (x.summands.map fun p => p.1 • p.2.value t).sum = x.value t := by
-  intro x
-  fun_induction Body.summands x with
-  | case1 x y hx hy => simp [Body.value, hx, hy]
-  | case2 q x hx =>
-    have one : (model).one = (1 : Word) := rfl
-    have out (l : List (ℚ × Body)) : ((l.map fun p => (q * p.1, p.2)).map fun p => p.1 • p.2.value t).sum = q • (l.map fun p => p.1 • p.2.value t).sum := by
-      induction l with | nil => simp | cons p l ih => simp only [List.map_cons, List.sum_cons, ih, smul_add, mul_smul]
-    rw [out, hx, Body.value, Body.value, ← one, (model).times_scale, (model).times_one]
-  | case3 q => simp [Body.value]
-  | case4 x => simp
 
 /-- What a kernel computes, from every trip. A cell that is stored is mixed with its place. -/
 def key (K : Written) : Word := (K.loops.map fun l =>
@@ -207,47 +184,6 @@ def joins (p : Pair) : Bool := key p.2.1 = key p.2.2
 -- What each pair is, from every trip.
 #guard (apart ++ nested ++ saidNo ++ counted).all fun p => !joins p
 #guard (together ++ lost).all joins
-
-/-! ### The key with every trip free
-
-`Core/FreeTrips` for the kernels of the file, with loops of up to 8 trips run whole. A free trip is a random number. -/
-
-/-- An index at a trip, where `free` says which of the two trips are free. What is no sum of free trips is a number made of its operands. -/
-def Num.free (free : Bool × Bool) (t : Trip) (x : Num) : ℤ :=
-  if !(free.1 && x.reads false || free.2 && x.reads true) then x.at t else match x with
-  | .add x y => x.free free t + y.free free t | .sub x y => x.free free t - y.free free t | .mul x y => x.free free t * y.free free t
-  | .min x y => mix 901 [x.free free t, y.free free t] | .max x y => mix 902 [x.free free t, y.free free t]
-  | .over x k => mix 903 [x.free free t, k] | .rest x k => let y := x.free free t; y - k * mix 903 [y, k]
-  | x => x.at t
-def Body.free (free : Bool × Bool) (t : Trip) : Body → Word
-  | .load k p => (model).load ⟨k, p.map (·.free free t)⟩
-  | .call x => (model).load ⟨0, [x.free free t]⟩
-  | .number x => if (x.reads false && free.1) || (x.reads true && free.2) then word 904 [x.free free t] else (x.at t : ℚ) • 1
-  | .lit q => q • 1
-  | .add x y => x.free free t + y.free free t
-  | .mul x y => (model).times (x.free free t) (y.free free t)
-  | .choose e x y p q =>
-    let test := Num.sub y x
-    if !(free.1 && test.reads false || free.2 && test.reads true) then if holds t e x y then p.free free t else q.free free t else
-      let (v, w) := (p.free free t, q.free free t)
-      if v = w then v else word 905 ((if e then 1 else 0) :: (test.free free t : ℚ) :: list v ++ list w)
-/-- A loop of `n` trips from `low` on, whose number is `number`. A loop that moves the coordinate `out` takes the number of the coordinate, and leaves
-its first and its last cell. Where `low` reads a free trip, as `moves` says, a trip is no plain number in a loop that runs whole either. -/
-def freeLoop (n : ℕ) (low : ℤ) (moves : Bool) (number : ℕ) (out : Option (ℤ → ℤ)) (value : Bool → ℤ → Word) : Word :=
-  if n ≤ 8 then ((List.range n).map fun k : ℕ => value moves (low + k)).sum else match out with
-  | none => word 906 (n :: number :: list (value true (low + mix 907 [number])))
-  | some f =>
-    let (one, two) := (f low, f (low + n - 1))
-    word 908 (min one two :: max one two :: number :: list (value true ((f 1 - f 0) * (mix 909 [number] - f 0))))
-def freeKey (K : Written) : Word := (K.loops.map fun l =>
-  let along inside := (K.out.find? (·.reads inside)).map fun x k => x.at (if inside then (0, k) else (k, 0))
-  let run (value : Bool × Bool → Trip → Word) := freeLoop (l.stop - l.start).toNat l.start false 1 (along false) fun f a =>
-    freeLoop l.inner (l.low.free (f, false) (a, 0)) (f && l.low.reads false) 0 (along true) fun g b => value (f, g) (a, b)
-  if K.out.isEmpty then (l.body.summands.map fun (q, x) => q • run x.free).sum
-  else run fun f t => word 600 (K.out.map (fun x => (x.free f t : ℚ)) ++ list (l.body.free f t))).sum
--- It tells every pair of two kernels, and refuses none. Of the matches it loses the seven that ask for a loop to be turned or cut.
-#guard (apart ++ nested ++ saidNo ++ counted).all fun p => freeKey p.2.1 ≠ freeKey p.2.2
-#guard (together ++ lost).map (fun p => decide (freeKey p.2.1 = freeKey p.2.2)) = List.replicate 3 true ++ List.replicate 7 false ++ [true]
 
 /-! ### The file -/
 

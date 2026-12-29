@@ -1,5 +1,4 @@
 import NormalForm.Core.HashLimits
-import NormalForm.Core.HashNests
 import NormalForm.Core.HashTests
 
 /-!
@@ -13,15 +12,12 @@ namespace NormalForm.Core.Hash
 
 variable {V : Type} [AddCommGroup V] [Module ℚ V] (A : Model V)
 
-/-- **Kernels that are one at every input have one fingerprint in every run,** on all cells and on a few. `K i` is the kernel at the
-input `i`: with its sizes, and with its loaded whole numbers, put in as numbers. Nothing is asked of the picked input. -/
+/-- **Kernels that are one at every input have one fingerprint in every run.** `K i` is the kernel at the input `i`: with its sizes, and
+with its loaded whole numbers, put in as numbers. Nothing is asked of the picked input. -/
 theorem one_input {I W : Type} [AddCommMonoid W] {K L : I → Kernel} (same : ∀ i, NormalForm.table (K i) = NormalForm.table (L i))
-    (few : ℕ) (mark : List (List ℤ) → V → V) (place : Cell → V → W) (ways : List Way)
-    (chosen : List (Cell × Tree) → Cell → Bool) (runs : List I) :
-    runs.map (fun i => A.fingerprint place (K i)) = runs.map (fun i => A.fingerprint place (L i)) ∧
-      runs.map (fun i => shrunk A few mark place ways chosen (NormalForm.table (K i))) =
-        runs.map fun i => shrunk A few mark place ways chosen (NormalForm.table (L i)) :=
-  ⟨List.map_congr_left fun i _ => A.same_fingerprint place (same i), List.map_congr_left fun i _ => by rw [same i]⟩
+    (place : Cell → V → W) (runs : List I) :
+    runs.map (fun i => A.fingerprint place (K i)) = runs.map (fun i => A.fingerprint place (L i)) :=
+  List.map_congr_left fun i _ => A.same_fingerprint place (same i)
 
 /-! ### Whole numbers -/
 

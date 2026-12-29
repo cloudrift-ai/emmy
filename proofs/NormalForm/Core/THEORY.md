@@ -20,6 +20,8 @@ kernels".
 
 - **Every trip is free** (`Core/FreeTrips`). A loop is read once, with a name for its trip. A loop never takes the name
   of a loop around it that its body depends on. Then one key is one value at every trip (`free_key`).
+- **A sum from `a` to `b` may be `S(b) - S(a)`,** with `S` the running sum, where `a` is known to be no more than `b`
+  (`Core/RunningSum`). Then a loop that is cut, moved or turned has the key of the loop it came from.
 - **Every named size is free** in the same way, so one key is one kernel at every size (`free_kernel`). A test, a clamp
   or a quotient on a size stays as it is written, unless it comes out one way at every size.
 - **Buffers go in by label,** and never by name. If all labels of a kernel differ, they say which buffer is which. Where
@@ -41,8 +43,8 @@ no type, no window, no test on a loaded value, and no load of what the kernel st
 - Every load stands behind the store of its cell. Then the body, run in the order written, computes its table
   (`any_order`, `run_solves`).
 
-*A run of a few trips and cells* can serve such a check, and is no key. The cells of a store need no form there
-(`no_order`), and the trips of a sum are taken after the steps on loops (`shrunk_same`, `few_steps`).
+*The check runs both bodies on one list of cells,* so it needs no form of the loops, and no rule says which cells. It
+finds a fault of a program where it meets it, and proves nothing.
 
 **A kernel is named by an exact hash of its stored body.** The key finds the stored body. A kernel with the key of a
 stored one takes the name of that one, and the stored body is compiled.
