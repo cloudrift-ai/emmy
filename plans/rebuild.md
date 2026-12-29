@@ -1645,6 +1645,15 @@ for the lift; it says where a value stands and not whether two loops merge, so i
 and the key does not move with it. Then the fold rounds are taken again for the two norms, kernel 1261 and the
 others with added work, since it may be the cause of more than one.
 
+**The first suite run to its end** (s72, on `7340529e7`: the softmax mended, the fixes of the cut's worker in):
+**815 red and 28 not finished**, of about 17,940 tests, in 12 minutes for all but the 29 heavy ones. Each heavy test
+ran in a process of its own under 300 s: 28 ran into the limit and one is red (a corpus case of a recurrence).
+
+- Against s68 (before the reading of shared loops), on tests both runs told: 840 red to 804, 38 newly green and 2
+  newly red, both stored corpus cases that spell a cut by its old name (`PLACE@store.<n>`): stale until the restamp.
+- Against s71: 822 to 809, 37 newly green, 24 newly red, all in the two corpora of stored kernels. 22 of the 24 were
+  red in s68 too; they were green only while the softmax was broken.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
