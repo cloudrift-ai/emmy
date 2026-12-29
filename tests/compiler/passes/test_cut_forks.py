@@ -1276,6 +1276,30 @@ def test_import_files_each_row_under_the_kernel_it_decides(monkeypatch) -> None:
     assert all((row.us, row.source) == (1.0, "golden:test") for row in rows)
 
 
+def test_an_import_names_a_decision_by_the_values_its_pieces_store(caplog) -> None:
+    """A file stores the names an earlier compiler gave the cuts. The import reads each decision off its pieces, so the
+    DB holds the name the parent's fork offers, in the decision and in the mark that the file took it, and a compile
+    prices the cut from its pieces' rows. The file keeps what it says. A decision whose pieces are not the parent's keeps
+    its name, which no fork offers, and the log says so."""
+    document, route = _routed(_sdpa_document(), {_sdpa_score(): "cut"})
+    ctx = Context.from_target((12, 0))
+    stale = replace(document, routing=[replace(route, arm={_STALE: "cut"})])
+    db = SearchDB()
+    import_rows(db, ctx, stale, stale.rows, source="golden:test")
+    parent = document.identities()[route.parent]
+    assert [stored.arm for stored in db.iter_routing()] == [route.arm]
+    assert [taken[4] for taken in db.iter_taken()] == [route.arm] * len(list(db.iter_taken())) != []
+    assert [arm for arm, _us in db.priced_arms(ctx, parent, bindings={})] == [route.arm]
+    assert stale.routing[0].arm == {_STALE: "cut"}
+
+    other = replace(stale, routing=[replace(stale.routing[0], children=route.children[1:])])
+    db = SearchDB()
+    with caplog.at_level("INFO", logger="emmy.compiler.pipeline"):
+        import_rows(db, ctx, other, other.rows, source="golden:test")
+    assert [stored.arm for stored in db.iter_routing()] == [{_STALE: "cut"}]
+    assert "1 decision(s) have no name by key" in caplog.text
+
+
 def test_a_multi_output_kernels_entry_carries_the_identity_its_live_fork_carries() -> None:
     """A kernel that writes SEVERAL output buffers is stored under the identity its live fork carries. Every evidence
     row a golden contributes is keyed by that identity, so an entry derived from one output slot alone would key the

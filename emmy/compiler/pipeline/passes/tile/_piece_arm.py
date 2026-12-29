@@ -52,6 +52,8 @@ def arm_of_pieces(tile, decision: Mapping[str, str], pieces: Sequence) -> dict[s
         keys = _keys(tile, placed, pieces)
     except (NotSupported, RuntimeError, ValueError) as refused:
         raise Unnamed(f"a piece no value is read off: {refused}") from refused
+    if not keys:
+        raise Unnamed("no piece stores a value of the parent, or a part of its outputs")
     return {**{key: value for key, value in decision.items() if key not in placed}, **dict.fromkeys(keys, "cut")}
 
 
