@@ -22,6 +22,8 @@
 mod model;
 mod nest;
 mod run;
+#[cfg(test)]
+mod search;
 mod sizes;
 
 use std::collections::HashMap;
@@ -48,6 +50,9 @@ pub struct Kernel<'a> {
     row: Option<(usize, &'a [Name])>,
     /// What the runs of one key read off the body, held from run to run.
     known: Option<&'a Rc<run::Known>>,
+    /// The most trips a loop takes whole. A key has one number for it; a test asks for less, to keep the trips of a small
+    /// loop free.
+    whole: i64,
 }
 
 impl<'a> Kernel<'a> {
@@ -60,6 +65,7 @@ impl<'a> Kernel<'a> {
             cells,
             row: None,
             known: None,
+            whole: run::WHOLE,
         }
     }
 
@@ -72,12 +78,15 @@ impl<'a> Kernel<'a> {
         if let Some(known) = self.known {
             return Ok(known.clone());
         }
-        let digits = match self.cells {
-            Cells::Free => nest::in_digits(self.body).ok(),
-            Cells::Every => None,
-        };
         let sizes = named_sizes(self.body)?;
-        let body = digits.unwrap_or_else(|| self.body.clone());
+        let body = match self.cells {
+            Cells::Free => {
+                run::bound_once(self.body, &mut Default::default())?;
+                let named = nest::own_names(self.body)?;
+                nest::in_digits(&named).unwrap_or(named)
+            }
+            Cells::Every => self.body.clone(),
+        };
         Ok(Rc::new(run::Known::of(body, sizes)))
     }
 
@@ -882,7 +891,6 @@ mod tests {
             "a / 2 < 10000000000000",
             "0 < a + 20000000000000 - 2 * N",
             "a * N < 20000000000000",
-            "a < 9000000000000000000",
             "min(a, 30000000000000) < 20000000000000",
         ] {
             let chosen = stored(&format!("{far} ? x : y"));
@@ -911,9 +919,13 @@ mod tests {
         // A test of whole numbers has one spelling, whatever goes into its two sides.
         assert_eq!(stored("4 * a < 5 ? x : y"), stored("a < 2 ? x : y"));
         assert_ne!(stored("4 * a < 4 ? x : y"), stored("a < 2 ? x : y"));
-        // A number of more than 64 bits settles nothing, and has no key.
-        let past = "for a in 0..N:\n  x = load X[a]\n  y = load Y[a]\n  v = a * 4000000000 * 4000000000 < 5 ? x : y\n  O[a] = v\n";
-        assert!(untold(past).ends_with("a whole number past every index"));
+        // A number past every index has no key.
+        for test in ["a * 4000000000 * 4000000000 < 5", "a < 9000000000000000000"] {
+            let past = format!(
+                "for a in 0..N:\n  x = load X[a]\n  y = load Y[a]\n  v = {test} ? x : y\n  O[a] = v\n"
+            );
+            assert!(untold(&past).ends_with("a whole number past every index"));
+        }
         // An inner range that follows the loop, in a sum and in a store.
         let inner = |test: &str| {
             told(&format!(

@@ -11,7 +11,7 @@ use crate::expr::{
     ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx, presburger,
 };
 use crate::statement::*;
-use crate::types::value_types;
+use crate::types::{folded, promoted, value_types};
 use crate::{Name, Result};
 
 // --- expression simplification ----------------------------------------------------------------------------
@@ -127,14 +127,85 @@ pub(crate) fn literal_as(name: Name, value: &Expression, dtype: Option<DType>) -
     }))
 }
 
+/// `made`, the simplified `given`, with the quotients of the value it computes as they were given: a whole one `//` and a
+/// float one `/`. An index is whole either way, and the simplifier writes both `/` there. A value that lost its float
+/// quotient says the type that gave it.
+fn quotients_kept(given: &Arc<Statement>, made: Arc<Statement>) -> Arc<Statement> {
+    fn quotients(e: &Expression, by: Operation, out: &mut Vec<[Expression; 2]>) {
+        if let Some((op, of, over)) = e.as_binary()
+            && op == by
+        {
+            out.push([of.clone(), over.clone()]);
+        }
+        e.children().iter().for_each(|e| quotients(e, by, out));
+    }
+    fn written(e: &Expression, whole: &dyn Fn(&[Expression; 2]) -> bool) -> Expression {
+        let to = match e.as_binary() {
+            Some((Operation::Divide, of, over)) if whole(&[of.clone(), over.clone()]) => {
+                Operation::FloorDivide
+            }
+            Some((op, ..)) => op,
+            None => return e.map_children(&mut |e| written(e, whole)),
+        };
+        let e = e.map_children(&mut |e| written(e, whole));
+        let (_, of, over) = e.as_binary().expect("two operands");
+        Expression::binary(to, of.clone(), over.clone())
+    }
+    // The type a value has where every name in it is a whole number.
+    let float = |value: &Expression| {
+        let whole = &mut |_: &Name| Ok::<_, crate::Error>(Some(DType::I32));
+        promoted(value, whole).is_ok_and(|dtype| dtype == DType::F32)
+    };
+    let kept = |was: &Expression, is: &Expression| {
+        let (mut floats, mut wholes) = (Vec::new(), Vec::new());
+        quotients(was, Operation::Divide, &mut floats);
+        quotients(was, Operation::FloorDivide, &mut wholes);
+        let whole = |of: &[Expression; 2]| {
+            floats.is_empty() || (wholes.contains(of) && !floats.contains(of))
+        };
+        let value = written(is, &whole);
+        let lost = !floats.is_empty() && float(was) && !float(&value);
+        (value, lost)
+    };
+    match (&**given, &*made) {
+        (Statement::Assign(was), Statement::Assign(is)) => {
+            let (value, lost) = kept(&was.value, &is.value);
+            let dtype = is.dtype.or(lost.then_some(DType::F32));
+            match value == is.value && dtype == is.dtype {
+                true => made,
+                false => Arc::new(Statement::Assign(Assign {
+                    value,
+                    dtype,
+                    ..is.clone()
+                })),
+            }
+        }
+        (Statement::Accum(was), Statement::Accum(is)) => {
+            let (value, lost) = kept(&was.value, &is.value);
+            let selecting = is.op.info().is_some_and(|op| op.selecting);
+            let dtype = is.dtype.or(lost.then_some(folded(selecting, DType::F32)));
+            match value == is.value && dtype == is.dtype {
+                true => made,
+                false => Arc::new(Statement::Accum(Accum {
+                    value,
+                    dtype,
+                    ..is.clone()
+                })),
+            }
+        }
+        _ => made,
+    }
+}
+
 /// `stmt` with every expression simplified as its field's class (an index under the integer rules, a value under them
 /// where the ranges prove its operands integer) under `ctx` and the launch the statement states, and every child body
 /// under the ranges of the axes the statement binds for it.
 pub(crate) fn simplify_stmt(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
     let launch = launch_ctx(ctx, stmt);
     let ctx = launch.as_ref().unwrap_or(ctx);
-    let stmt =
+    let made =
         Statement::try_map_classed_expressions(stmt, &mut |class, e| e.simplify_as(ctx, class))?;
+    let stmt = quotients_kept(stmt, made);
     match &*stmt {
         // A value that is a literal is a constant: a `Let`, typed as declared, else `f32` for a float literal and
         // untyped for an integer one (`x - x` over integers is the integer zero, not a float), its literal a float
@@ -300,5 +371,52 @@ mod tests {
             kept.contains("  c = select:\n    a when j < 2\n    b when true"),
             "{kept}"
         );
+    }
+
+    /// A computed value keeps its quotients, a whole one `//` and a float one `/`, and the type they give it.
+    #[test]
+    fn a_computed_value_keeps_the_operation_and_the_type_of_its_quotient() {
+        let of = |head: &str, value: &str| {
+            let text = format!("for i in 0..40:\n{head}  v = {value}\n  O[i] = v\n");
+            let made = simplify_body(&parse_body(&text).unwrap()).unwrap();
+            let made = parse_body(&body_text(&made).unwrap()).unwrap();
+            let dtype = value_types(&made)[&Name::from("v")];
+            (body_text(&made).unwrap(), dtype)
+        };
+        let kept = [
+            ("i // 3", "i // 3", DType::I32),
+            ("i / 3", "i / 3", DType::F32),
+            ("(2 * i) // 6", "i // 3", DType::I32),
+            ("(2 * i) / 6", "i / 3", DType::F32),
+            ("(i // 3) // 2", "i // 6", DType::I32),
+            ("(i + 1) // 3 + 1", "(i + 1) // 3 + 1", DType::I32),
+            ("i // 8 % 2", "i // 8 % 2", DType::I32),
+            ("trunc_divide(i, 3)", "i // 3", DType::I32),
+            ("i // 3 + i / 4", "i // 3 + i / 4", DType::F32),
+            ("i // 1", "i", DType::I32),
+            ("(4 * i) // 2", "2 * i", DType::I32),
+            ("(4 * i) / 2", "2 * i", DType::F32),
+            ("i / 50", "0", DType::F32),
+            ("i // 50", "0", DType::I32),
+        ];
+        for (given, wanted, dtype) in kept {
+            let (text, found) = of("", given);
+            assert_eq!(found, dtype, "{given}: {text}");
+            let value = text
+                .lines()
+                .find_map(|line| line.split_once("v = "))
+                .unwrap();
+            assert_eq!(value.1.trim_end_matches(".0"), wanted, "{given}: {text}");
+        }
+        // Beside a loaded number, and in a fold.
+        let (text, dtype) = of("  i32 n = load N[i]\n", "n * (i // 3)");
+        assert!(text.contains("i // 3") && dtype == DType::I32, "{text}");
+        let fold = "for i in 0..40:\n  s <- add(s, i // 3) over i\nO[0] = s\n";
+        let made = simplify_body(&parse_body(fold).unwrap()).unwrap();
+        assert_eq!(body_text(&made).unwrap().trim(), fold.trim());
+        // A quotient in an index is whole whichever way it is written, and has one spelling.
+        let index = "for i in 0..40:\n  x = load X[i // 3]\n  O[i] = x\n";
+        let made = simplify_body(&parse_body(index).unwrap()).unwrap();
+        assert!(body_text(&made).unwrap().contains("X[i / 3]"));
     }
 }

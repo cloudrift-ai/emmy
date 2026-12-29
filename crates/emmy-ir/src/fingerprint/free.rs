@@ -24,7 +24,7 @@ use crate::body::{Body, Seed, Subroutine, exposed_defines, free_names};
 use crate::dtype::{DType, promote};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, Expression, Num};
-use crate::fingerprint::model::{Code, Operands, Value, mix};
+use crate::fingerprint::model::{Code, FAR, Operands, Value, mix, started};
 use crate::hash::WordMap;
 use crate::statement::*;
 use crate::{Error, Name, Result};
@@ -35,10 +35,10 @@ const UNKNOWN: (i64, i64) = (i64::MIN, i64::MAX);
 
 /// A number past every index: a type that holds it holds a number whose ends are not known, and no two divisors are
 /// made one past it.
-const FAR: i64 = 1 << 44;
+const DISTANT: i64 = 1 << 44;
 
 /// The most trips a loop takes whole.
-const WHOLE: i64 = 8;
+pub(in crate::fingerprint) const WHOLE: i64 = 8;
 
 /// One free number in a sum: how often, the number, and the least and the most it is.
 #[derive(Clone, Copy, Debug)]
@@ -195,10 +195,10 @@ impl Span {
         }
     }
 
-    /// Whether a number of it is past what is counted with. It then stays one end or the other ([`moved`], [`times`]),
-    /// so no bound follows from it.
+    /// Whether a number of it is past those a key tells apart ([`FAR`]).
     fn past(&self) -> bool {
-        is_unknown(self.literal) || self.terms.iter().any(|term| is_unknown(term.by))
+        let mut held = (self.terms.iter().map(|term| term.by)).chain([self.literal]);
+        held.any(|number| number.unsigned_abs() >= FAR as u64)
     }
 
     /// The largest whole number that goes into every part of it.
@@ -316,8 +316,14 @@ impl Item {
     /// Whether no cell of it is one of `other`: along some coordinate the two never meet, in whole or in the part of
     /// it below one of the steps.
     fn apart(&self, other: &Item) -> bool {
+        let moves = |item: &Item| item.sides.iter().any(|side| side.step == 0);
+        let moved = moves(self) || moves(other);
         let along = |at: usize| -> Option<bool> {
             let ((start, one), (from, two)) = (self.runs(at), other.runs(at));
+            // Where a loop moves the cells through no sum, a start that is no plain number may be another at another trip.
+            if moved && !(start.is_literal() && from.is_literal()) {
+                return None;
+            }
             // One range that starts where the other ends, whatever the sizes in them are.
             let follows = |ahead: Value, runs: &[(i64, Value)]| match runs {
                 [(step, count)] => ahead.word == count.by_place(&Value::whole(*step)).word,
@@ -393,6 +399,8 @@ pub(in crate::fingerprint) struct Loops {
     levels: RefCell<WordMap<usize, u64>>,
     /// The shapes met, each with its number.
     shapes: RefCell<HashMap<String, usize>>,
+    /// For each subroutine whether it reaches a loop.
+    looped: RefCell<WordMap<usize, bool>>,
 }
 
 /// What a run reads off one loop.
@@ -408,6 +416,8 @@ struct Facts {
     writes: Vec<usize>,
     /// The names its body binds for itself.
     own: Vec<Name>,
+    /// Those a trip binds anew and folds in a loop within ([`rebound`]): they end with the trip.
+    ended: Vec<Name>,
     /// The number of its shape ([`shape_of`]), its names, and which of them it leaves behind.
     shape: usize,
     names: Vec<Name>,
@@ -415,6 +425,23 @@ struct Facts {
 }
 
 impl Loops {
+    /// Whether `sub` holds a loop: in its body, in what that calls or in its seed.
+    fn reached(&self, sub: &Arc<Subroutine>) -> bool {
+        if let Some(held) = self.looped.borrow().get(&object(sub)) {
+            return *held;
+        }
+        let within = |stmt: &Arc<Statement>| match &**stmt {
+            Statement::Loop(_) => true,
+            Statement::Call(call) => self.reached(&call.target.0),
+            _ => false,
+        };
+        let seed = sub.seed.as_ref().and_then(Seed::value);
+        let held =
+            sub.body.iter_stmts().iter().any(within) || seed.is_some_and(|seed| self.reached(seed));
+        self.looped.borrow_mut().insert(object(sub), held);
+        held
+    }
+
     fn facts(&self, l: &Loop, types: &Types) -> Result<Rc<Facts>> {
         if let Some(held) = self.loops.borrow().get(&address(l)) {
             return Ok(held.clone());
@@ -452,6 +479,7 @@ impl Loops {
             started,
             writes,
             own: Scope::own(&l.body),
+            ended: rebound(l),
             shape: *shapes.entry(shape).or_insert(known),
             left: (0..names.len())
                 .filter(|at| crossing.contains(&names[*at]))
@@ -500,13 +528,6 @@ fn address<T>(of: &T) -> usize {
     of as *const T as usize
 }
 
-/// The loops of `body`, at any depth.
-fn loops_in(body: &Body) -> Vec<Arc<Statement>> {
-    let mut all = body.iter_stmts();
-    all.retain(|stmt| matches!(&**stmt, Statement::Loop(_)));
-    all
-}
-
 /// The trips of `l`, from the first up to the one behind the last, where they are written as numbers.
 fn trips(l: &Loop) -> Option<(i64, i64)> {
     let number = |e: &Expression| match &**e {
@@ -522,9 +543,9 @@ fn trips(l: &Loop) -> Option<(i64, i64)> {
     }
 }
 
-/// Whether `l` is known to take every trip by itself.
-fn short(l: &Loop) -> bool {
-    trips(l).is_some_and(|(first, last)| last - first <= WHOLE)
+/// Whether `l` is known to take every trip by itself, as a loop of at most `whole` does.
+fn short(l: &Loop, whole: i64) -> bool {
+    trips(l).is_some_and(|(first, last)| last - first <= whole)
 }
 
 /// The trip of `l` where it has one alone. Such a loop is its body at that trip, whatever it stores and folds.
@@ -578,6 +599,82 @@ fn spread(body: &Body, names: &mut HashSet<Name>) {
             return;
         }
     }
+}
+
+/// Whether `body` gives `name` a value by a statement of its own, or of a loop in it, ahead of all else that names it.
+fn binds_first(body: &Body, name: Name) -> bool {
+    for stmt in body.stmts() {
+        let binds = match &**stmt {
+            Statement::Loop(l) => {
+                !l.seed && l.body.escaping_states().contains(&name) && binds_first(&l.body, name)
+            }
+            Statement::Accum(_) | Statement::Cond(_) => false,
+            stmt => stmt.defines().contains(&name),
+        };
+        let reads = free_names(stmt).contains(&name);
+        if binds || reads || exposed_defines(stmt).contains(&name) {
+            return binds && !reads;
+        }
+    }
+    false
+}
+
+/// The names that cross the trips of `l` as folds do and that its body also binds by a statement that is no fold.
+fn bound_twice(l: &Loop) -> Vec<Name> {
+    let mut names = l.body.escaping_states();
+    if !names.is_empty() {
+        let stmts = l.body.iter_stmts();
+        let values = stmts
+            .iter()
+            .filter(|stmt| !matches!(&***stmt, Statement::Accum(_)));
+        let values: HashSet<Name> = values.flat_map(|stmt| stmt.defines()).collect();
+        names.retain(|name| values.contains(name));
+    }
+    names.into_iter().collect()
+}
+
+/// Those of them that are no fold of `l`: a trip gives such a name a value ahead of all else and folds into it over a
+/// loop within, so nothing of it crosses to the next trip.
+pub(super) fn rebound(l: &Loop) -> Vec<Name> {
+    let mut names = bound_twice(l);
+    names.retain(|name| {
+        let over = |stmt: &Arc<Statement>| match &**stmt {
+            Statement::Accum(accum) => accum.name == *name && accum.axes.contains(&l.axis.name),
+            _ => false,
+        };
+        !l.body.iter_stmts().iter().any(over) && binds_first(&l.body, *name)
+    });
+    names
+}
+
+/// Refuses a body with a loop that folds into a name one of its trips binds by another statement: it is read as no fold,
+/// and what a trip finds in it is not told.
+pub(in crate::fingerprint) fn bound_once(body: &Body, asked: &mut HashSet<usize>) -> Result<()> {
+    for stmt in body.iter_stmts() {
+        match &*stmt {
+            Statement::Loop(l) => {
+                let anew = rebound(l);
+                if let Some(name) = bound_twice(l).iter().find(|name| !anew.contains(name)) {
+                    return outside(format!("a name bound twice: {name}"));
+                }
+            }
+            Statement::Call(call) => {
+                let recurrence = call.recur.as_ref().map(|recur| recur.0.clone());
+                let mut subs: Vec<_> = recurrence
+                    .into_iter()
+                    .chain([call.target.0.clone()])
+                    .collect();
+                while let Some(sub) = subs.pop() {
+                    if asked.insert(object(&sub)) {
+                        bound_once(&sub.body, asked)?;
+                        subs.extend(sub.seed.as_ref().and_then(Seed::value).cloned());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 impl Run<'_> {
@@ -650,6 +747,8 @@ impl Run<'_> {
             while let Some(term) = inner(&held) {
                 let (first, last) = term.ends.expect("its ends");
                 let end = if (term.by > 0) == upper { last } else { first };
+                // What is known of the number is known of it with this trip in it.
+                held.known = None;
                 held.terms.retain(|other| other.of.word != term.of.word);
                 held = held.plus(&spans[end].scaled(term.by));
                 let ends = held.bounds();
@@ -881,7 +980,10 @@ impl Run<'_> {
             }
             _ => return Ok(None),
         };
-        Ok(Some(self.on_span(value, span, ty)))
+        match span.past() {
+            true => outside("a whole number past every index"),
+            false => Ok(Some(self.on_span(value, span, ty))),
+        }
     }
 
     /// The whole quotient of `x` by `by`, rounded down or to nought as `op` says. The low digit of `x` is a number of
@@ -985,7 +1087,7 @@ impl Run<'_> {
                 return (x, by);
             };
             let (of, inside) = self.free().quotients[held].clone();
-            let Some(product) = by.checked_mul(inside).filter(|product| *product < FAR) else {
+            let Some(product) = by.checked_mul(inside).filter(|product| *product < DISTANT) else {
                 return (x, by);
             };
             if x.scaled(inside).past() {
@@ -1012,7 +1114,7 @@ impl Run<'_> {
         let (low, high) = self.span(typed)?.bounds();
         let held = |end: i64| {
             if is_unknown(end) {
-                FAR * end.signum()
+                DISTANT * end.signum()
             } else {
                 end
             }
@@ -1208,7 +1310,9 @@ impl Run<'_> {
         let types = self.known.types(&sub.body);
         if let Some(seed) = &sub.seed {
             let step = place.first().and_then(|step| step.value.as_whole());
-            if step.is_some_and(|step| step < 0) {
+            // A loop it reaches would share its number with a loop around the call ([`Run::level_within`]).
+            let looped = self.known.loops.reached(sub);
+            if step.is_some_and(|step| step < 0) && !looped {
                 return self.free_seed(seed, &place[1..]);
             }
             let ty = types
@@ -1224,9 +1328,9 @@ impl Run<'_> {
                     ty,
                 ));
             }
-            // A short recurrence with no loop of its own is run step by step.
-            let few = step.is_some_and(|step| step < WHOLE);
-            if !few || !loops_in(&sub.body).is_empty() {
+            // A short recurrence that reaches no loop is run step by step.
+            let few = step.is_some_and(|step| step < self.whole);
+            if !few || looped {
                 let recurrence = self.recurrence(sub, seed, &types)?;
                 let of: Vec<Value> = std::iter::once(recurrence).chain(values).collect();
                 return Ok(Typed::of(
@@ -1243,6 +1347,8 @@ impl Run<'_> {
                 span.words(&self.free().spans, &mut words);
             }
         }
+        // What is read of a recurrence while its step is run is the step before.
+        words.extend(self.free().open.iter().map(|open| *open as i64));
         let key = (object(sub), walk.map_or(0, object), words);
         if let Some(value) = self.called.get(&key) {
             return Ok(*value);
@@ -1329,7 +1435,8 @@ impl Run<'_> {
             match &*stmt {
                 // A loop that is run whole takes no number. One that stores is not always run so, but for one trip.
                 Statement::Loop(l)
-                    if !short(l) || (one_trip(l).is_none() && !l.body.writes().is_empty()) =>
+                    if !short(l, self.whole)
+                        || (one_trip(l).is_none() && !l.body.writes().is_empty()) =>
                 {
                     let ends = l.range.iter().flat_map(|(first, last)| [first, last]);
                     let ends = ends.chain([&l.axis.extent.expression]);
@@ -1370,6 +1477,21 @@ impl Run<'_> {
         for accum in &facts.started {
             env.insert(accum.name, self.nothing_folded(accum, types)?);
         }
+        let ran = self.loop_within(l, &facts, env, types, walk);
+        for name in &facts.ended {
+            env.remove(name);
+        }
+        ran
+    }
+
+    fn loop_within(
+        &mut self,
+        l: &Loop,
+        facts: &Facts,
+        env: &mut Env,
+        types: &Types,
+        walk: Option<&Arc<Subroutine>>,
+    ) -> Result<()> {
         let ends = match &l.range {
             Some((first, last)) => [self.eval(first, env, None)?, self.eval(last, env, None)?],
             None => [
@@ -1426,7 +1548,7 @@ impl Run<'_> {
         for (at, accum) in folds.iter().enumerate() {
             let slot = match states {
                 Some(states) => Slot::Value(states[at]),
-                None => self.nothing_folded(accum, types)?,
+                None => self.unfolded(accum, env, types)?,
             };
             beside.insert(accum.name, slot);
         }
@@ -1442,6 +1564,25 @@ impl Run<'_> {
             })
             .collect::<Result<Vec<Slot>>>()?;
         Ok((left, stored))
+    }
+
+    /// What the terms of a fold are folded into where what `env` holds of it is folded in behind them: nothing. The number a
+    /// maximum starts at is an operand of it, so it stands here only where `env` holds it too.
+    fn unfolded(&self, accum: &Accum, env: &Env, types: &Types) -> Result<Slot> {
+        let start = self.nothing_folded(accum, types)?;
+        let (Slot::Maximum(of, ..) | Slot::Minimum(of, ..)) = &start else {
+            return Ok(start);
+        };
+        let held = match env.get(&accum.name) {
+            Some(Slot::Maximum(held, ..) | Slot::Minimum(held, ..)) => held.holds(of),
+            _ => false,
+        };
+        let nothing = started(f64::NEG_INFINITY);
+        Ok(match start {
+            Slot::Maximum(_, ty, reads) if !held => Slot::Maximum(nothing, ty, reads),
+            Slot::Minimum(_, ty, reads) if !held => Slot::Minimum(nothing, ty, reads),
+            start => start,
+        })
     }
 
     /// What is known of a trip of `l` that is `number` trips behind the first: `ends` are those of its range.
@@ -1551,7 +1692,7 @@ impl Run<'_> {
     ) -> Result<()> {
         let facts = self.known.loops.facts(l, types)?;
         let fixed = ends[0].value.as_whole().zip(ends[1].value.as_whole());
-        if let Some((first, last)) = fixed.filter(|(first, last)| last - first <= WHOLE) {
+        if let Some((first, last)) = fixed.filter(|(first, last)| last - first <= self.whole) {
             return self.each_trip(l, (first, last), env, types, walk);
         }
         let spans = ends.map(|end| self.known(&end));
@@ -1791,7 +1932,7 @@ impl Run<'_> {
                     .zip(count)
                     .map(|(cells, count)| cells.saturating_mul(count));
             }
-            if cells.is_some_and(|cells| cells <= WHOLE) {
+            if cells.is_some_and(|cells| cells <= self.whole) {
                 return Ok(Vec::new());
             }
             let finest = own[0].1;
@@ -1855,7 +1996,6 @@ impl Run<'_> {
             .find(|held| held.loop_ == address(l))
             .copied();
         let mut digits = own.is_some();
-        let mut moves = own.is_some();
         if own.is_none() {
             let path = Self::path(l, write);
             let mut index = None;
@@ -1866,10 +2006,8 @@ impl Run<'_> {
                     index = Some(held.index.clone());
                 }
             }
-            // A loop of one trip moves no coordinate. Where another loop has its name, the index may read that one.
-            let named = |name: Name| path.iter().filter(|l| l.axis.name == name).count();
+            // A loop of one trip moves no coordinate.
             let units: HashMap<Name, Expression> = (path.iter())
-                .filter(|l| named(l.axis.name) == 1)
                 .filter_map(|l| Some((l.axis.name, Expression::int(one_trip(l)?))))
                 .collect();
             let index: Vec<Expression> = (index.expect("the store").iter())
@@ -1879,16 +2017,8 @@ impl Run<'_> {
             digits = found.len() > 1;
             own = found.iter().find(|held| held.loop_ == address(l)).copied();
             self.free().given.extend(found);
-            let mut names = HashSet::from([l.axis.name]);
-            spread(&l.body, &mut names);
-            moves |= index
-                .iter()
-                .any(|at| at.free_vars().iter().any(|name| names.contains(name)));
         }
-        if !moves {
-            return outside("a cell stored twice");
-        }
-        let short = fixed.is_some_and(|(first, last)| last - first <= WHOLE);
+        let short = fixed.is_some_and(|(first, last)| last - first <= self.whole);
         if short && !digits {
             let (first, last) = fixed.expect("numbers");
             let mut beside = env.clone();
@@ -1916,29 +2046,32 @@ impl Run<'_> {
         let number = own.map_or(ends[0].value.plus(&free), |own| own.number);
         // What a trip starts from, where the loop reads what it folds: a value of the trip, of what the fold starts
         // from and of what one trip makes of it.
-        let mut states: Option<Vec<Typed>> = None;
+        let mut carried: Option<Vec<Value>> = None;
+        let unsaid = self.states(folds, level, types);
         if facts.carried {
-            let unsaid = self.states(folds, level, types);
             let only = self.free().only.replace(0);
             let value = ends[0].value.plus(&free);
             let span = self.counted(free, &spans);
             let trip = self.on_span(value, span, Ty::Of(DType::I32));
             let step = self.once(l, folds, Some(&unsaid), trip, env, types, walk);
             self.free().only = only;
-            let mut of = vec![number.minus(&ends[0].value), Value::whole(level as i64)];
+            let mut of = vec![Value::whole(level as i64)];
             for (accum, step) in folds.iter().zip(&step?.0) {
                 of.push(self.read(env, &accum.name)?.value);
                 of.push(self.value_of(step).value);
             }
             ended((!of.iter().any(Value::may_be_infinite)).then_some(()))?;
-            let before = (unsaid.iter().enumerate()).map(|(at, state)| {
-                of.push(Value::whole(at as i64));
-                let value = self.model.applied(Code::of("carried so far"), &of);
-                of.pop();
+            carried = Some(of);
+        }
+        let states = |run: &Self, number: Value| -> Option<Vec<Typed>> {
+            let of = [&[number.minus(&ends[0].value)], carried.as_deref()?].concat();
+            let states = unsaid.iter().enumerate().map(|(at, state)| {
+                let of = [of.as_slice(), &[Value::whole(at as i64)]].concat();
+                let value = run.model.applied(Code::of("carried so far"), &of);
                 Typed::of(value, state.ty)
             });
-            states = Some(before.collect());
-        }
+            Some(states.collect())
+        };
         let mut span = match own {
             None => self.counted(free, &spans),
             Some(own) => {
@@ -1967,7 +2100,25 @@ impl Run<'_> {
         };
         span = span.within(far.0, far.1);
         let trip = self.on_span(number, span, Ty::Of(DType::I32));
-        let items = self.once(l, folds, states.as_deref(), trip, env, types, walk)?;
+        let held = states(self, number);
+        let items = self.once(l, folds, held.as_deref(), trip, env, types, walk)?;
+        // A loop that moves the cell through no sum is run at another number too: where the cell is the same there, each
+        // trip stores it, whatever names its index is written with.
+        if own.is_none() {
+            let other = Value::free(1108, &[level]);
+            let span = self.counted(other, &spans).within(far.0, far.1);
+            let number = ends[0].value.plus(&other);
+            let trip = self.on_span(number, span, Ty::Of(DType::I32));
+            let held = states(self, number);
+            let again = self.once(l, folds, held.as_deref(), trip, env, types, walk)?;
+            let same = |(item, again): (&Item, &Item)| {
+                let mut places = item.place.iter().zip(&again.place);
+                places.all(|(at, again)| at.word == again.word)
+            };
+            if items.1.iter().zip(&again.1).any(same) {
+                return outside("a cell stored twice");
+            }
+        }
         let count = ends[1].value.minus(&ends[0].value);
         for mut item in items.1 {
             item.sides.push(Side {
@@ -2114,6 +2265,65 @@ mod tests {
         assert_ne!(of("a, b"), of("b, a"));
     }
 
+    /// A loop whose trips all store one cell is refused, however the index names the trip, and whatever the loops around it
+    /// are called.
+    #[test]
+    fn a_loop_that_moves_no_cell_stores_it_twice() {
+        for (outer, inner) in [("20", "30"), ("20", "3"), ("3", "20"), ("N", "M")] {
+            let nest = |place: &str, name: &str| {
+                format!(
+                    "for i in 0..{outer}:\n  for {name} in 0..{inner}:\n    i32 k = load K[{name}]\n    x = load X[{name}]\n    O[{place}] = x\n"
+                )
+            };
+            for place in [
+                "i - i",
+                "k - k",
+                "0 * i",
+                "i - i + 7",
+                "min(i, 0)",
+                "(i - i) * k",
+            ] {
+                untold(&nest(place, "i"), "a cell stored twice");
+                untold(&nest(place, "j"), "a cell stored twice");
+                let alone = format!(
+                    "for i in 0..{outer}:\n  i32 k = load K[i]\n  x = load X[i]\n  O[{place}] = x\n"
+                );
+                untold(&alone, "a cell stored twice");
+                untold(
+                    &format!("{}{alone}", alone.replace("O[", "P[").replace(place, "i")),
+                    "a cell stored twice",
+                );
+            }
+            // The loop around moves nothing, since the name is that of the loop within.
+            for place in ["i", "k", "i, k", "i, i - i"] {
+                asked(&nest(place, "i")).unwrap_err();
+            }
+        }
+        // One name twice, of loops side by side and of one within the other, where each store has cells of its own.
+        let beside = |last: &str| {
+            free(&format!(
+                "for i in 0..20:\n  x = load X[i]\n  O[i] = x\nfor {last} in 0..30:\n  y = load Y[{last}]\n  O[{last} + 20] = y\n"
+            ))
+        };
+        assert_eq!(beside("i"), beside("j"));
+        let within = |name: &str| {
+            free(&format!(
+                "for i in 0..20:\n  z = load Z[i]\n  for {name} in 0..30:\n    x = load X[{name}]\n    v = x * z\n    s <- add(s, v) over {name}\n  O[i] = s\n"
+            ))
+        };
+        assert_eq!(within("i"), within("j"));
+        // A range reads the loop around, and what stands in it the loop itself.
+        let triangle = |name: &str| {
+            free(&format!(
+                "for i in 0..20:\n  for {name} in 0..i + 1:\n    x = load X[{name} // 4, {name} % 4]\n    for k in 0..{name} + 1:\n      y = load Y[k, {name}]\n      t <- add(t, y) over k\n    v = x * t\n    s <- add(s, v) over {name}\n  O[i] = s\n"
+            ))
+        };
+        assert_eq!(triangle("i"), triangle("j"));
+        // A loop that moves the cell by a value: of the trip, and of what the trips ahead left.
+        let packed = "for i in 0..80:\n  i32 k = load K[i]\n  x = load X[i]\n  O[s] = x\n  i32 s <- add(s, k) over i\n";
+        assert_ne!(free(packed), free(&packed.replace("K[i]", "K[79 - i]")));
+    }
+
     /// A sum that is updated within a loop it does not name takes its term at every trip of that loop, and is told with
     /// what the loops around it read.
     #[test]
@@ -2128,6 +2338,32 @@ mod tests {
             for (at, key) in keys.iter().enumerate() {
                 assert!(!keys[..at].contains(key), "{n}, {m}, {p}");
             }
+        }
+    }
+
+    /// A maximum that goes on from a value holds that value and its terms. The number a maximum starts at is an operand,
+    /// and stands only where the fold starts.
+    #[test]
+    fn a_maximum_that_goes_on_from_a_value_holds_no_start() {
+        for op in ["maximum", "minimum"] {
+            let of =
+                |head: &str, last: &str| free(&format!("x = load X[1]\n{head}O[0] = {last}\n"));
+            let on = format!("s = copy(x)\nfor i in 0..12 seed=false:\n  s <- {op}(s, x) over i\n");
+            assert_eq!(of(&on, "s"), of("", "x"));
+            let from = of(
+                &on.replace("s = copy(x)\n", "").replace(" seed=false", ""),
+                "s",
+            );
+            let start = if op == "maximum" { "-1e30" } else { "1e30" };
+            assert_eq!(from, of(&format!("s = {op}(x, {start})\n"), "s"));
+            assert_ne!(from, of("", "x"));
+            // A fold of a loop within that goes on from the one around it is the fold over both.
+            let within = |axes: &str| {
+                free(&format!(
+                    "for i in 0..12:\n  for j in 0..12 seed=false:\n    x = load X[i, j]\n    s <- {op}(s, x) over {axes}\nO[0] = s\n"
+                ))
+            };
+            assert_eq!(within("i"), within("i, j"));
         }
     }
 
@@ -2168,5 +2404,302 @@ mod tests {
         let going_on = same.replace("for t_k in 0..100:", "for t_k in 0..100 seed=false:");
         let started = going_on.replace("    for t_k", "    t = load T[i]\n    for t_k");
         assert_ne!(key(&going_on), key(&started));
+    }
+
+    /// Why `text` has no key, or its key.
+    fn asked(text: &str) -> Result<u128, String> {
+        let body = parse_body(text).unwrap_or_else(|why| panic!("{why}:\n{text}"));
+        (key(&body, 1_000_000).map(|found| found.key)).map_err(|why| why.to_string())
+    }
+
+    /// Holds two kernels to two keys, or to a refusal of one of them.
+    fn apart(one: &str, other: &str) {
+        if let (Ok(mine), Ok(its)) = (asked(one), asked(other)) {
+            assert_ne!(mine, its, "{one}\nand\n{other}");
+        }
+    }
+
+    /// Holds a kernel to a refusal that ends so.
+    fn untold(text: &str, why: &str) {
+        let found = asked(text).expect_err(text);
+        assert!(found.ends_with(why), "{found}:\n{text}");
+    }
+
+    /// A call of a value of a step is remembered under the recurrences that are being run: within the step of one it is a
+    /// value of the step before, and behind it a value of the whole recurrence.
+    #[test]
+    fn a_call_within_a_step_is_not_the_call_behind_it() {
+        let step = |name: &str, buffer: &str, value: &str| {
+            format!(
+                "sub {name}(t in 0..20) -> z seed 0.5:\n  p = recur(t - 1)\n  x = load {buffer}[t]\n  for k in 0..min(t, 1):\n    u = call back[](0)\n    s <- add(s, u) over k\n  q = p * s\n  z = {value}\n"
+            )
+        };
+        let back = "sub back(n in 0..20) -> u:\n  h = recur(n)\n  u = h * 2.0\n";
+        let one = |value: &str| {
+            let one = step("one", "X", value);
+            format!(
+                "{back}{one}a = call one[X](15)\nb = a - a\nc = load A[0]\ne = b + c\nO[0] = e\nd = call back[](0) recur one[X]\nP[0] = d\n"
+            )
+        };
+        apart(&one("q + x"), &one("q * x"));
+        let two = |last: &str| {
+            let (one, two) = (step("one", "X", "q + x"), step("two", "Y", "q * x"));
+            format!(
+                "{back}{one}{two}a = call one[X](15)\nb = call two[Y](15)\nc = a + b\nO[0] = c\nd = call back[](0) recur {last}\nP[0] = d\n"
+            )
+        };
+        apart(&two("one[X]"), &two("two[Y]"));
+        // One kernel, with the call ahead of the recurrence or behind it.
+        let ahead = one("q + x")
+            .replace("d = call back[](0) recur one[X]\n", "")
+            .replace(
+                "a = call one",
+                "d = call back[](0) recur one[X]\na = call one",
+            );
+        assert_eq!(free(&ahead), free(&one("q + x")));
+    }
+
+    /// A short recurrence is run step by step only where nothing it reaches holds a loop: not its step, nor what the step
+    /// calls, nor its seed. The loop around the call and the loop within would take one number.
+    #[test]
+    fn a_loop_that_a_short_recurrence_reaches_shares_no_number() {
+        let of = |head: &str, seed: &str, step: &str, last: &str| {
+            format!(
+                "{head}sub walk(t in 0..3, i in 0..12) -> z seed {seed}:\n  p = recur(t - 1, i)\n{step}for i in 0..12:\n  w = call walk[X, Y]({last}, i)\n  r <- maximum(r, w) over i\nO[0] = r\n"
+            )
+        };
+        let row = |read: &str, value: &str| {
+            format!(
+                "sub row(i in 0..12) -> s:\n  for k in 0..12:\n    x = load X[i, k]\n    y = load Y[{read}]\n    v = {value}\n    s <- maximum(s, v) over k\n"
+            )
+        };
+        let within = "sub out(i in 0..12) -> u:\n  o = call row[X, Y](i)\n  u = o * 2.0\n";
+        let kernels = |read: &str, value: &str| {
+            let row = row(read, value);
+            [
+                of(&row, "0.5", "  u = call row[X, Y](i)\n  z = p * u\n", "2"),
+                of(
+                    &format!("{row}{within}"),
+                    "0.5",
+                    "  u = call out[X, Y](i)\n  z = p * u\n",
+                    "2",
+                ),
+                of(&row, "row[X, Y]", "  z = p * 2.0\n", "2"),
+                of(&row, "row[X, Y]", "  z = p * 2.0\n", "0 - 1"),
+            ]
+        };
+        for (one, other) in [
+            (("k", "x * y"), ("i", "x * y")),
+            (("k", "i < k ? x : y"), ("k", "i > k ? x : y")),
+            (("max(i, k)", "x * y"), ("k", "x * y")),
+        ] {
+            for (one, other) in kernels(one.0, one.1).iter().zip(kernels(other.0, other.1)) {
+                assert_ne!(
+                    asked(one).unwrap(),
+                    asked(&other).unwrap(),
+                    "{one}\n{other}"
+                );
+            }
+        }
+    }
+
+    /// Two stores at loaded places may meet in one cell at two trips, however far apart they are at one trip. Which of
+    /// them stores it last is part of the kernel, and is not told.
+    #[test]
+    fn two_stores_at_loaded_places_may_meet() {
+        let why = "two stores that may meet in one cell";
+        let head = "for i in 0..80:\n  i32 k = load I[i]\n  x = load X[i]\n  y = load Y[i]\n";
+        let together = format!("{head}  O[k] = x\n  O[k + 1] = y\n");
+        let behind = format!("{head}  O[k] = x\n{head}  O[k + 1] = y\n");
+        let turned = format!("{head}  O[k + 1] = y\n{head}  O[k] = x\n");
+        for text in [&together, &behind, &turned] {
+            untold(text, why);
+        }
+        // By a short loop, by a square and by a remainder of the trip, and beside a store at one cell.
+        untold(
+            "for i in 0..80:\n  i32 k = load I[i]\n  for j in 0..4:\n    x = load X[i, j]\n    O[k + j] = x\n",
+            why,
+        );
+        for place in ["i * i", "i % 7", "k"] {
+            untold(
+                &format!("{head}  O[{place}] = x\nz = load Z[0]\nO[5] = z\n"),
+                why,
+            );
+            untold(
+                &format!("{head}  O[{place}] = x\n  O[{place} + 1] = y\n"),
+                why,
+            );
+        }
+        // Another coordinate tells them apart at every trip.
+        let rows = |one: &str, other: &str| {
+            free(&format!("{head}  O[{one}, k] = x\n  O[{other}, k] = y\n"))
+        };
+        assert_ne!(rows("0", "1"), rows("0", "2"));
+        assert_ne!(rows("i", "i + 80"), rows("i", "i + 160"));
+    }
+
+    /// A comparison is settled where an end of the difference of its two sides, known at every trip and every size, settles
+    /// it: the end that the ranges of its numbers give, or the one it has with a trip put at the end of its range.
+    /// Where a trip is put at an end, what was known of the number with the trip in it is known no more.
+    #[test]
+    fn a_test_of_a_trip_is_settled_only_by_what_holds_at_every_trip() {
+        let of = |(outer, inner): (&str, &str), value: &str| {
+            free(&format!(
+                "for a in {outer}:\n  for b in {inner}:\n    x = load X[a, b]\n    y = load Y[a, b]\n    v = {value}\n    O[a, b] = v\n"
+            ))
+        };
+        let open = [
+            ("5..N", "a % 3..M", "b < 2"),
+            ("5..N", "a % 3..M", "b < 1"),
+            ("5..N", "a % 3..M", "b >= 2"),
+            ("5..N", "a % 3..M", "b == 0"),
+            ("1..N", "a % 3..M", "b < 1"),
+            ("N..2 * N", "a % 3..M", "b < 1"),
+            ("N..2 * N", "a % 3..M", "b < 2"),
+            ("5..100", "a % 3..90", "b < 2"),
+            ("5..N", "a // 3..M", "b < 2"),
+            ("5..N", "a // 3..M", "b < a"),
+            ("5..N", "0..a % 3 + 1", "b < 2"),
+            ("5..N", "0..a % 3 + 1", "b < a % 3"),
+            ("N..2 * N", "2 * N - a..M", "b < 2"),
+            ("N..2 * N", "2 * N - a..M", "b < N"),
+            ("N..2 * N", "2 * N - a..M", "a + b < 2 * N + 1"),
+            ("0..N", "min(a, 3)..M", "b < 3"),
+            ("5..N", "a % 4 // 2..M", "b < 1"),
+            ("5..N", "3 - a % 3..M", "b < 2"),
+            // A range that starts above its end at some trips or sizes.
+            ("0..N", "a..9", "b < 8"),
+            ("0..N", "a..M", "b < N"),
+            ("N..M", "a % 3..M", "b < 1"),
+            ("N..M", "0..20", "a < 5"),
+        ];
+        for (outer, inner, test) in open {
+            let chosen = of((outer, inner), &format!("{test} ? x : y"));
+            for side in ["copy(x)", "copy(y)"] {
+                assert_ne!(chosen, of((outer, inner), side), "{outer}, {inner}: {test}");
+            }
+        }
+        let settled = [
+            ("0..N", "0..M", "a < N", true),
+            ("0..N", "0..M", "a - N < 0", true),
+            ("0..100", "0..M", "a < 100", true),
+            ("0..100", "0..M", "99 < a", false),
+            ("5..N", "0..M", "a < 5", false),
+            ("5..N", "a % 3..M", "b < 0", false),
+            ("5..N", "a % 3..M", "b < M", true),
+            ("5..N", "a % 3..M", "b < a % 3", false),
+            ("5..N", "a // 3..M", "b < 1", false),
+            ("5..N", "a // 3..M", "b < a // 3", false),
+            ("5..N", "0..a % 3 + 1", "b < 3", true),
+            ("5..N", "0..a % 3 + 1", "b <= a % 3", true),
+            ("N..2 * N", "2 * N - a..M", "b < 1", false),
+            ("N..2 * N", "2 * N - a..M", "a + b < 2 * N", false),
+            ("N..2 * N", "0..M", "a < N", false),
+            ("N..2 * N", "0..M", "a < 2 * N", true),
+            ("0..N", "a..9", "b < 9", true),
+            ("0..N", "a..M", "b < a", false),
+        ];
+        for (outer, inner, test, holds) in settled {
+            let chosen = of((outer, inner), &format!("{test} ? x : y"));
+            let side = if holds { "copy(x)" } else { "copy(y)" };
+            assert_eq!(chosen, of((outer, inner), side), "{outer}, {inner}: {test}");
+        }
+        // The same in a fold.
+        let folded = |value: &str| {
+            free(&format!(
+                "for a in N..2 * N:\n  for b in a % 3..M:\n    x = load X[a, b]\n    v = {value}\n    s <- add(s, v) over b\n  O[a] = s\n"
+            ))
+        };
+        assert_ne!(folded("b < 1 ? x : 0.0"), folded("0.0 * x"));
+    }
+
+    /// The key computes modulo a prime, so a whole number is told from another only where both are far below it. One past
+    /// every index is refused, spelled or computed, beside a trip and beside a loaded number.
+    #[test]
+    fn a_whole_number_past_every_index_has_no_key() {
+        let why = "a whole number past every index";
+        let prime = crate::fingerprint::model::P;
+        let at = |place: &str| {
+            format!("for a in 0..40:\n  i32 k = load K[a]\n  v = load X[{place}]\n  O[a] = v\n")
+        };
+        for prime in [prime, (1 << 61) - 1] {
+            for place in [
+                format!("a * {prime}"),
+                format!("a + {prime}"),
+                format!("k + {prime}"),
+                format!("k * {prime}"),
+                format!("a + {} + 1", prime - 1),
+                format!("a + {}", prime + 5),
+                format!("0 - {prime}"),
+                format!("a - {prime}"),
+            ] {
+                untold(&at(&place), why);
+            }
+        }
+        for place in [
+            "a * 1073741824 * 2147483648",
+            "a * 4503599627370496 * 512 - a",
+            "1073741824 * 2147483648 + a",
+        ] {
+            untold(&at(place), why);
+        }
+        untold(&at("a").replace("O[a]", &format!("O[a * {prime}]")), why);
+        // A number no index reaches, and one that an index may be.
+        assert_ne!(free(&at("a + 4000000000000000")), free(&at("a")));
+        apart(&at("k * 1073741824 * 2147483648"), &at("k"));
+    }
+
+    /// Two floats that are a power of two apart are two numbers, however large it is.
+    #[test]
+    fn a_float_is_told_from_a_power_of_two_of_it() {
+        let of = |value: &str| {
+            free(&format!(
+                "for a in 0..9:\n  x = load X[a]\n  v = {value}\n  O[a] = v\n"
+            ))
+        };
+        for (one, other) in [
+            ("x * 2305843009213693952.0", "x * 1.0"),
+            ("x * 1073741824.0 * 2147483648.0", "x * 1.0"),
+            ("x * 2305843009213693952.0 - x", "0.0 * x"),
+            ("x + 2305843009213693952.0", "x + 1.0"),
+            ("maximum(x, 1.1754943508222875e-38)", "maximum(x, 0.0625)"),
+        ] {
+            assert_ne!(of(one), of(other), "{one}");
+        }
+    }
+
+    /// A name that a trip binds by a value and folds over the loop is refused: it is no fold and no value of a trip. One
+    /// that a trip binds ahead of a fold of a loop within is a value of the trip, and ends with it.
+    #[test]
+    fn a_value_bound_to_the_name_of_a_fold_is_refused() {
+        let why = "a name bound twice: s";
+        for trips in ["0..9", "0..4", "0..N"] {
+            for op in ["add", "maximum"] {
+                let of = |head: &str, last: &str| {
+                    format!(
+                        "for i in {trips}:\n{head}  x = load X[i]\n  s <- {op}(s, x) over i\n{last}"
+                    )
+                };
+                untold(&of("  s = load Y[i]\n", "O[0] = s\n"), why);
+                untold(&of("  s = load Y[i]\n", "  O[i] = s\n"), why);
+                untold(&of("  if i < 3:\n    s = load Y[i]\n", "O[0] = s\n"), why);
+                asked(&of("", "O[0] = s\n")).unwrap();
+            }
+        }
+        // Where the loop is cut in digits too, and in a subroutine.
+        let digits = "for i in 0..60:\n  s = load Y[i / 10, i % 10]\n  x = load X[i]\n  s <- add(s, x) over i\nO[0] = s\n";
+        untold(digits, why);
+        let called = "sub f(p in 0..9) -> s:\n  for i in 0..9:\n    s = load Y[i]\n    x = load X[p, i]\n    s <- add(s, x) over i\nv = call f[Y, X](3)\nO[0] = v\n";
+        untold(called, why);
+        let within = |head: &str, last: &str| {
+            format!(
+                "for i in 0..9:\n{head}  s = load Y[i]\n  for k in 0..9 seed=false:\n    x = load X[i, k]\n    s <- add(s, x) over k\n{last}"
+            )
+        };
+        let spelled = "for i in 0..9:\n  y = load Y[i]\n  for k in 0..9:\n    x = load X[i, k]\n    t <- add(t, x) over k\n  s = y + t\n  O[i] = s\n";
+        assert_eq!(free(&within("", "  O[i] = s\n")), free(spelled));
+        // Read behind the loop it is what the last trip left, and read ahead of its value what the trip before left.
+        untold(&within("", "O[0] = s\n"), "a name with no value: s");
+        untold(&within("  p = copy(s)\n  P[i] = p\n", "  O[i] = s\n"), why);
     }
 }

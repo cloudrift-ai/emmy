@@ -88,6 +88,59 @@ pub(super) fn in_digits(body: &Body) -> Result<Body> {
     }
 }
 
+/// `body` with a name of its own for each loop that has the name of a loop or a parameter around it, inside its
+/// subroutines too. A range or an index then says which loop it reads.
+pub(super) fn own_names(body: &Body) -> Result<Body> {
+    fn within(body: &Body, around: &mut Vec<Name>, count: &mut usize) -> Body {
+        body.map_each(&mut |stmt| {
+            let nested = stmt.nested();
+            if nested.is_empty() {
+                return stmt.clone();
+            }
+            let depth = around.len();
+            around.extend(stmt.binds_axes());
+            let bodies = nested.iter().map(|body| within(body, around, count));
+            let made = Statement::rebuild_bodies(stmt, bodies.collect());
+            around.truncate(depth);
+            let Statement::Loop(l) = &*made else {
+                return made;
+            };
+            let name = l.axis.name;
+            if !around.contains(&name) {
+                return made;
+            }
+            // No loop within has the name any more.
+            *count += 1;
+            let own = Name::new(&format!("{name}__own{count}"));
+            let at = HashMap::from([(name, Expression::var(&own))]);
+            let body = placed(&l.body, &at).map_stmts(&mut |stmt| match &**stmt {
+                Statement::Accum(accum) if accum.axes.contains(&name) => {
+                    let mut accum = accum.clone();
+                    let axes = accum.axes.iter();
+                    accum.axes = axes
+                        .map(|axis| if *axis == name { own } else { *axis })
+                        .collect();
+                    Some(Arc::new(Statement::Accum(accum)))
+                }
+                _ => Some(stmt.clone()),
+            });
+            Arc::new(Statement::Loop(Loop {
+                axis: Axis::new(&own, l.axis.extent.clone(), l.axis.window.clone()),
+                body,
+                ..l.clone()
+            }))
+        })
+    }
+    let made = body.map_reached(&mut |sub: Arc<Subroutine>| {
+        let body = within(&sub.body, &mut sub.params(), &mut 0);
+        match body.ptr_eq(&sub.body) {
+            true => Ok::<_, Error>(sub),
+            false => sub.with_parts(sub.axes.clone(), body, sub.seed.clone()),
+        }
+    })?;
+    Ok(within(&made, &mut Vec::new(), &mut 0))
+}
+
 /// `body` with its type on each value that says none and is computed from a quotient. A quotient of whole numbers is held
 /// as a float and a floor quotient as a whole number, and to simplify writes both alike, or as a digit.
 fn quotients_typed(body: &Body) -> Body {

@@ -13,12 +13,23 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-/// The prime every number is taken modulo: `2^61 - 1`.
-const P: u64 = (1 << 61) - 1;
+/// How far the prime is below `2^61`: what `2^61` is modulo it. Modulo `2^61 - 1` it would be one, and a float would be
+/// every number that is 61 powers of two away from it. This one is no number that a kernel holds, and no power of two up
+/// to the largest float is one.
+const SHORT: u64 = 1_857_006_519;
+
+/// The prime every number is taken modulo.
+pub(crate) const P: u64 = (1 << 61) - SHORT;
+
+/// The end of the whole numbers a key tells apart. Two of them, and two sums or differences of a few, are less than the
+/// prime apart.
+pub(crate) const FAR: f64 = 9.0e15;
 
 fn reduce(x: u128) -> u64 {
-    let folded = (x & P as u128) + (x >> 61);
-    let folded = (folded & P as u128) as u64 + (folded >> 61) as u64;
+    const LOW: u64 = (1 << 61) - 1;
+    let folded = u128::from(x as u64 & LOW) + (x >> 61) * u128::from(SHORT);
+    let folded = (folded as u64 & LOW) + (folded >> 61) as u64 * SHORT;
+    let folded = (folded & LOW) + (folded >> 61) * SHORT;
     if folded >= P { folded - P } else { folded }
 }
 
@@ -51,8 +62,8 @@ fn power(mut base: u64, mut exponent: u64) -> u64 {
     out
 }
 
-/// `a` to the power `P - 2`, its inverse. That power is 59 ones, a nought and a one in binary, and the powers to a
-/// row of ones are put together from shorter rows, which takes 69 products where squaring bit by bit takes 119.
+/// `a` to the power `P - 2`, its inverse. That power starts with 30 ones in binary, and the power to a row of ones is put
+/// together from shorter rows.
 fn inverse(a: u64) -> u64 {
     // `of` squared `times` times, then times `by`: a row of ones made longer by the ones of `by`.
     let longer =
@@ -61,12 +72,14 @@ fn inverse(a: u64) -> u64 {
     let three = longer(two, a, 1);
     let six = longer(three, three, 3);
     let twelve = longer(six, six, 6);
-    let all = longer(twelve, twelve, 12);
-    let all = longer(all, all, 24);
-    let all = longer(all, six, 6);
-    let all = longer(all, three, 3);
-    let all = longer(all, two, 2);
-    longer(all, a, 2)
+    let all = longer(longer(twelve, twelve, 12), six, 6);
+    (0..31).rev().fold(all, |held, bit| {
+        let held = mul(held, held);
+        match (P - 2) >> bit & 1 {
+            1 => mul(held, a),
+            _ => held,
+        }
+    })
 }
 
 /// The inverses of three numbers by one inverse, of their product. A nought has none and is given a one.
@@ -128,8 +141,8 @@ fn embedded(value: f64) -> u64 {
         0 => (fraction << 1, -1075),
         _ => (fraction | 0x0010_0000_0000_0000, exponent - 1075),
     };
-    // Two to the 61 is one modulo the prime.
-    let field = mul(whole % P, power(2, by.rem_euclid(61) as u64));
+    let base = if by < 0 { P.div_ceil(2) } else { 2 };
+    let field = mul(whole, power(base, by.unsigned_abs()));
     if value < 0.0 { neg(field) } else { field }
 }
 
@@ -158,7 +171,7 @@ impl Value {
 
     /// The whole number it is, where it is a literal that is one.
     pub fn as_whole(&self) -> Option<i64> {
-        (self.is_literal() && self.number.fract() == 0.0 && self.number.abs() < 9.0e15)
+        (self.is_literal() && self.number.fract() == 0.0 && self.number.abs() < FAR)
             .then_some(self.number as i64)
     }
 
@@ -324,6 +337,12 @@ pub(crate) struct Operands {
 }
 
 impl Operands {
+    /// Whether the operands `start` says are no news to it: it holds a literal that is no less.
+    pub fn holds(&self, start: &Operands) -> bool {
+        let number = |of: &Operands| of.literal.map(|literal| literal.number);
+        start.values.is_empty() && number(self) >= number(start)
+    }
+
     /// The words of all it holds.
     pub fn words(&self, out: &mut Vec<i64>) {
         out.push(self.values.len() as i64);
@@ -564,7 +583,7 @@ pub(crate) fn started(start: f64) -> Operands {
     Operands {
         values: BTreeMap::new(),
         literal: Some(Value::literal(start)),
-        bounded: true,
+        bounded: start.is_finite(),
         endless: false,
     }
 }

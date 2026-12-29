@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use super::model::{Code, Model, Operands, Value, mix, started};
+use super::model::{Code, FAR, Model, Operands, Value, mix, started};
 use crate::body::{Body, Seed, Subroutine, free_names, ordered_sibling_defs};
 use crate::dtype::{DType, promote};
 use crate::elementwise::{ElementwiseOp, Operation};
@@ -21,7 +21,7 @@ use crate::{Error, Name, Result};
 
 #[path = "free.rs"]
 mod free;
-pub(super) use free::Item;
+pub(super) use free::{Item, WHOLE, bound_once};
 
 /// What a run past its limit of statements is refused by.
 pub(super) const TOO_LONG: &str = "a run longer than its limit of statements";
@@ -438,14 +438,18 @@ pub(crate) struct Run<'a> {
     /// What each named size of the kernel is in this run, and whether that is its number in a row of the table.
     sizes: Env,
     in_row: bool,
+    /// The most trips a loop takes whole where every trip is free.
+    whole: i64,
     /// What a run that keeps every trip free holds, where this is one.
     pub free: Option<Box<free::Free>>,
 }
 
 /// The folds over the loop `l`: one update of each accumulator its trips carry. A trip updates every one its body
-/// leaves behind, whatever loops the update names.
+/// leaves behind, whatever loops the update names, but for those it binds anew ([`free::rebound`]).
 pub(super) fn folds_over(l: &Loop) -> Vec<Accum> {
-    let crossing = l.body.escaping_states();
+    let mut crossing = l.body.escaping_states();
+    let anew = free::rebound(l);
+    crossing.retain(|name| !anew.contains(name));
     let mut out: Vec<Accum> = Vec::new();
     for stmt in l.body.iter_stmts() {
         if let Statement::Accum(accum) = &*stmt
@@ -497,6 +501,7 @@ impl<'a> Run<'a> {
             computes: false,
             sizes: Env::default(),
             in_row: kernel.row.is_some(),
+            whole: kernel.whole,
             free: None,
         };
         if kernel.cells == super::Cells::Free {
@@ -748,7 +753,7 @@ impl<'a> Run<'a> {
         match &**e {
             Expr::Var(name) => self.read(env, name),
             Expr::Literal(literal) => match literal.value {
-                Num::Int(value) => Ok(Typed::whole(value)),
+                Num::Int(value) => self.near(Typed::whole(value)),
                 Num::Bool(value) => Ok(Typed::of(Value::whole(value.into()), Ty::Of(DType::Bool))),
                 Num::Float(value) if !value.is_nan() => {
                     Ok(Typed::of(Value::literal(value), Ty::Float))
@@ -866,7 +871,17 @@ impl<'a> Run<'a> {
         for operand in &given {
             out.reads = self.reads.join(out.reads, operand.reads);
         }
-        Ok(out)
+        self.near(out)
+    }
+
+    /// `typed`, or a refusal where it is a whole number past those a key tells apart: the model has one value for two that
+    /// are the prime apart, and nought for the prime itself.
+    fn near(&self, typed: Typed) -> Result<Typed> {
+        let far = typed.value.is_literal() && typed.value.number.abs() >= FAR;
+        match self.free.is_some() && typed.ty.is_whole() && far {
+            true => outside("a whole number past every index"),
+            false => Ok(typed),
+        }
     }
 
     /// The operation `op` on the values `given`.

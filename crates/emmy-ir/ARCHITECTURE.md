@@ -191,6 +191,28 @@ of a number that is not known stays unknown whatever is added to it, so it settl
 run whole. A loop that only folds is run once for each set of values its names hold, whatever its names are: a kernel
 written out holds one sum at every place that reads it. A load of a buffer the kernel stores is refused.
 
+**When a comparison is settled.** What is known of the difference of its two sides is a sum of free numbers, each with
+a least and a most, and bounds of the whole. It is settled where an end of that settles it, or where one does with the
+trips put at the ends of their ranges, the innermost first. Bounds of the whole that were known with a trip in it are
+dropped when the trip is replaced. Everything else, a range that may be empty included, leaves the test open.
+
+**What a run remembers and shares.** A value of a step is remembered under the recurrences being run. A recurrence is
+run step by step only if it reaches no loop, in its step, in what that calls or in its seed. A loop with the name of
+one around it takes a name of its own first (`nest::own_names`). A name that a trip binds by a value and that the loop
+folds is refused.
+
+**Two stores may meet unless a coordinate tells them apart at every trip.** Beside a loop that moves the cell through
+no sum, as a loaded place does, only two starts that are plain numbers do. Such a loop is run at a second number too,
+and is refused where the cell is the same: every trip stores it.
+
+**The numbers of the model are taken modulo a prime** (`fingerprint/model.rs`). A whole number from `9 * 10^15` on,
+spelled or computed, is refused: it could be nought, or another number, modulo the prime. The prime is no `2^61 - 1`,
+where `2^61` is one and a float equals itself times `2^61`.
+
+**The search** (`fingerprint/search.rs`) draws small kernels, each beside kernels one choice apart, and holds two with
+one key to one answer by the run over every cell and by a run on small numbers in the order written. `KEY_SEARCH` and
+`KEY_SEARCH_SEEDS` make it longer.
+
 **A loop of one trip is its body at that trip**, whatever it stores and folds: it stores a cell once though no index
 reads its trip, it is no digit of a cell, and it takes no number. So a kernel with such a loop has the key of the kernel
 without it. A loop of more trips that no index reads stores a cell more than once and is refused, and so are two loops at
@@ -204,9 +226,10 @@ law takes no infinity, but for a test and the exponential of one below every num
 not in its digits, since to simplify it takes `z - z` for nought.
 
 **A quotient of two whole numbers is a float where a statement computes a value**, as the promotion rule types it
-(`types.rs`): `e / 2` of a value `e` that is -1 is -0.5. One that reads a coordinate is whole there too, and every one is
-whole in an index, a bound, a test, a cast and a `let`. To simplify writes a floor quotient and a float one alike, so
-the type of such a value is written on it before the body is read in its digits.
+(`types.rs`): `e / 2` of a value `e` that is -1 is -0.5. One that reads a coordinate is whole there too, and every one
+is whole in an index, a bound, a test, a cast and a `let`. The simplifier keeps a value's `//` and `/` as they were
+given, and the type of a value whose `/` it folds away; it writes both `/` in an index alone. The key writes the type
+of such a value on it all the same before it reads the body in its digits, where a quotient may be a digit.
 
 **A named size is a free number too.** All that is known of it is that it is one or more, so a test, a clamp or a
 quotient is settled only where every size settles it, and is a value of its operands everywhere else. The number comes

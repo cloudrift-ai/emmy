@@ -1,0 +1,782 @@
+//! A search for two kernels with one key.
+//!
+//! Small kernels are drawn at random, each beside kernels one choice apart from it, and the kernels that share a key are
+//! held to one answer. Two judges give it: the run over every cell, which refuses a store at a loaded place, and
+//! [`Plain`], which runs the statements in the order written on small whole numbers. Every loop of more than a trip or
+//! two keeps its trips free here, so a small kernel goes the way a large one does.
+//!
+//! `KEY_SEARCH` is how many kernels each seed draws and `KEY_SEARCH_SEEDS` how many seeds, for a longer run by hand.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use super::{Buffers, Cells, Kernel, Labelled, at_row, by_name, labelled, model::mix};
+use crate::body::{Body, Seed, Subroutine};
+use crate::dtype::DType;
+use crate::elementwise::Operation;
+use crate::expr::{Expr, Expression};
+use crate::statement::Statement;
+use crate::text::parse_body;
+use crate::{Error, Name, Result};
+
+/// The statements a run may take.
+const LIMIT: u64 = 100_000;
+
+/// Choices drawn at random. Those of `held` are taken first, so a kernel is written again but for one of its choices.
+struct Drawn {
+    state: u64,
+    held: Vec<usize>,
+    at: usize,
+}
+
+impl Drawn {
+    fn below(&mut self, count: usize) -> usize {
+        if self.at == self.held.len() {
+            self.state = self.state.wrapping_add(1);
+            self.held.push(mix(self.state, &[]) as usize);
+        }
+        self.at += 1;
+        self.held[self.at - 1] % count
+    }
+
+    /// Whether one draw in `count` holds.
+    fn one_in(&mut self, count: usize) -> bool {
+        self.below(count) == 0
+    }
+
+    fn of<'a>(&mut self, all: &[&'a str]) -> &'a str {
+        all[self.below(all.len())]
+    }
+
+    fn name(&mut self, all: &[String]) -> String {
+        all[self.below(all.len())].clone()
+    }
+
+    /// The kernel `write` draws, and `beside` more that differ from it in one choice.
+    fn family(&mut self, write: fn(&mut Drawn) -> String, beside: usize) -> Vec<String> {
+        (self.held, self.at) = (Vec::new(), 0);
+        let mut out = vec![write(self)];
+        let choices = self.held.clone();
+        for _ in 0..beside {
+            self.state = self.state.wrapping_add(1);
+            let hash = mix(self.state, &[1]) as usize;
+            (self.held, self.at) = (choices.clone(), 0);
+            self.held[hash % choices.len()] = hash >> 20;
+            out.push(write(self));
+        }
+        out
+    }
+}
+
+/// A recurrence whose step calls subroutines, with loops in them and without, and values of its steps read behind it.
+/// After the generators of recurrences of the search that found the first faults.
+fn recurrence(d: &mut Drawn) -> String {
+    let mut out = String::new();
+    let trips = d.of(&["4", "5", "3"]);
+    let (x, y) = (d.of(&["i", "k", "max(i, k)"]), d.of(&["i", "k"]));
+    let value = d.of(&["x * y", "x + y", "i < k ? x : y", "k < i ? x : y"]);
+    let op = d.of(&["maximum", "add"]);
+    out += &match d.one_in(4) {
+        true => "sub row(i in 0..5) -> s:\n  x = load X[i, 1]\n  y = load Y[i]\n  s = x * y\n"
+            .to_string(),
+        false => format!(
+            "sub row(i in 0..5) -> s:\n  for k in 0..{trips}:\n    x = load X[{x}, k]\n    y = load Y[{y}]\n    v = {value}\n    s <- {op}(s, v) over k\n"
+        ),
+    };
+    let outer = d.one_in(3);
+    if outer {
+        let (arg, z) = (d.of(&["i", "j"]), d.of(&["i", "j"]));
+        out += &format!(
+            "sub out(i in 0..5) -> q:\n  for j in 0..3:\n    u = call row[X, Y]({arg})\n    z = load X[{z}, 0]\n    w = u * z\n    q <- add(q, w) over j\n"
+        );
+    }
+    out += "sub back(n in 0..6, i in 0..5) -> u:\n  h = recur(n, i)\n  u = h * 2.0\n";
+    // Whether the steps read a value of the step before by a call, and in which cell.
+    let (looks_back, at) = (d.one_in(2), d.of(&["0", "i"]));
+    for name in ["walk", "wolk"] {
+        let seed = d.of(&["1.0", "2.0", "row[X, Y]"]);
+        let (cell, arg) = (d.of(&["i", "i", "0"]), d.of(&["i", "i", "t"]));
+        let value = match d.below(4) {
+            0 if outer => format!("call out[X, Y]({arg})"),
+            1 => format!("load X[{arg}, t]"),
+            _ => format!("call row[X, Y]({arg})"),
+        };
+        out += &format!(
+            "sub {name}(t in 0..6, i in 0..5) -> z seed {seed}:\n  p = recur(t - 1, {cell})\n  u = {value}\n  y = load Y[t]\n"
+        );
+        let mut held = "u";
+        if looks_back {
+            let (last, sum) = (d.of(&["min(t, 1)", "t"]), d.of(&["u + g", "u * g"]));
+            out += &format!(
+                "  for k in 0..{last}:\n    a = call back[](0, {at})\n    g <- add(g, a) over k\n  m = {sum}\n"
+            );
+            held = "m";
+        }
+        let by = d.of(&["*", "+", "-"]);
+        out += &format!("  z = p {by} {held}\n");
+    }
+    out += "for i in 0..5:\n";
+    for place in 0..3 {
+        let (name, cell) = (d.of(&["walk", "wolk"]), d.of(&["i", "0"]));
+        out += &match d.below(3) < place {
+            true => {
+                let step = d.of(&["0", "0", "1", "5", "i"]);
+                format!("  v{place} = call back[]({step}, {cell}) recur {name}[X, Y]\n")
+            }
+            false => {
+                let step = d.of(&["1", "2", "5", "i", "0 - 1"]);
+                format!("  v{place} = call {name}[X, Y]({step}, {cell})\n")
+            }
+        };
+    }
+    let op = d.of(&["add", "maximum"]);
+    out + &format!("  w = v0 + v1\n  P[i] = w\n  r <- {op}(r, v2) over i\nO[0] = r\n")
+}
+
+/// Two stores of one buffer at sums of trips and at loaded places: in one nest or in two, and in either order. After the
+/// generator of kernels with several stores of the same search.
+fn stores(d: &mut Drawn) -> String {
+    let (one, other) = (d.of(&["4", "5", "3", "N"]), d.of(&["4", "2", "3", "M"]));
+    let mut head = format!("for i in 0..{one}:\n");
+    let (tab, trips, places): (_, _, [&str; 16]) = match d.one_in(2) {
+        true => {
+            head += &format!("  for j in 0..{other}:\n");
+            let places = [
+                "k",
+                "k + 1",
+                "k + 2",
+                "k, j",
+                "k + 1, j",
+                "i, k",
+                "i, k + 1",
+                "0, k",
+                "1, k",
+                "i, j",
+                "i, j + M",
+                "i, j + 5",
+                "5 * i + j",
+                "5 * i + j + 25",
+                "0, 5 * i + j",
+                "i + j, k",
+            ];
+            ("    ", d.of(&["i, j", "j, i"]), places)
+        }
+        false => {
+            let places = [
+                "k",
+                "k + 1",
+                "k + 2",
+                "i",
+                "i + 1",
+                "i + 5",
+                "i + N",
+                "2 * i",
+                "2 * i + 1",
+                "i * i",
+                "i * i + 1",
+                "0, k",
+                "1, k",
+                "1, i",
+                "i, k",
+                "i, k + 1",
+            ];
+            ("  ", "i", places)
+        }
+    };
+    let mut stored = || {
+        let value = d.of(&["x", "y"]);
+        format!("{tab}O[{}] = {value}\n", d.of(&places))
+    };
+    let (first, second) = (stored(), stored());
+    let loads =
+        format!("{tab}i32 k = load K[{trips}]\n{tab}x = load X[{trips}]\n{tab}y = load Y[i]\n");
+    let kernel = match d.below(4) {
+        0 => format!("{head}{loads}{first}{second}"),
+        1 => format!("{head}{loads}{second}{first}"),
+        2 => format!("{head}{loads}{first}{head}{loads}{second}"),
+        _ => format!("{head}{loads}{second}{head}{loads}{first}"),
+    };
+    kernel + "w = load W[N, M]\nQ[0] = w\n"
+}
+
+/// Formulas and tests of two trips and two sizes, over ranges that read the trip and the sizes around them. After the
+/// generator of tests that are settled by bounds of the same search.
+fn bounded(d: &mut Drawn) -> String {
+    fn whole(d: &mut Drawn, depth: usize) -> String {
+        if depth == 0 || d.one_in(4) {
+            let names = ["a", "b", "a", "b", "N", "M", "0", "1", "2", "3", "5"];
+            return d.of(&names).to_string();
+        }
+        let (one, other) = (whole(d, depth - 1), whole(d, depth - 1));
+        let by = d.of(&["1", "2", "3", "4"]);
+        match d.below(10) {
+            0 | 1 => format!("({one} + {other})"),
+            2 | 3 => format!("({one} - {other})"),
+            4 => format!("({one} * {by})"),
+            5 => format!("({one} * {other})"),
+            6 => format!("({one} // {by})"),
+            7 => format!("({one} % {by})"),
+            8 => format!("min({one}, {other})"),
+            _ => format!("max({one}, {other})"),
+        }
+    }
+    let outer = d.of(&[
+        "0..N",
+        "0..N - 1",
+        "1..N",
+        "0..5",
+        "N..2 * N",
+        "2..N + 1",
+        "N..N + M",
+        "0..min(N, M)",
+        "0..N // 2 + 1",
+        "M..N + 1",
+    ]);
+    let inner = d.of(&[
+        "0..M",
+        "a..N",
+        "0..a + 1",
+        "a + 1..N",
+        "0..4",
+        "a % 3..M",
+        "a // 2..N",
+        "max(a - 3, 0)..N",
+        "a % 2..4",
+        "max(M - a, 0)..M",
+        "min(a, M)..max(a, M)",
+        "0..a % 3 + 1",
+        "a..2 * a",
+        "a..a + 4",
+    ]);
+    let test = d.of(&["<", "<=", "==", "<", "!="]);
+    let test = format!("{} {test} {}", whole(d, 2), whole(d, 1));
+    let value = match d.one_in(4) {
+        true => format!("    x = load X[a, {}]\n    v = x * 1.0\n", whole(d, 2)),
+        false => format!("    x = load X[a, b]\n    y = load Y[a, b]\n    v = {test} ? x : y\n"),
+    };
+    let last = match d.below(4) {
+        0 => "    s <- add(s, v) over b\n  O[a] = s\n",
+        1 => "    s <- maximum(s, v) over b\n  t <- add(t, s) over a\nO[0] = t\n",
+        2 => "    O[a, 3 * N - b] = v\n",
+        _ => "    O[a, b] = v\n",
+    };
+    // Every kernel names both sizes, so that what each is stays part of it, and a value may read them.
+    format!("for a in {outer}:\n  for b in {inner}:\n{value}{last}w = load W[N, M]\nQ[0] = w\n")
+}
+
+/// Kernels of one nest or two, each of one to three loops: loads at sums and quotients of trips and at loaded places,
+/// folds that run through a loop within or are read as they run, choices by a trip or by a loaded value, calls, and
+/// stores at trips and at loaded places. Half of them have named sizes.
+#[derive(Default)]
+struct Nest {
+    out: String,
+    names: usize,
+    sized: bool,
+    stores: usize,
+}
+
+impl Nest {
+    fn fresh(&mut self, letter: &str) -> String {
+        self.names += 1;
+        format!("{letter}{}", self.names)
+    }
+
+    /// The name of a loop: mostly one of its own, and sometimes that of a loop around it.
+    fn trip(&mut self, d: &mut Drawn, trips: &[String]) -> String {
+        let own = self.fresh("i");
+        match !trips.is_empty() && d.one_in(8) {
+            true => d.name(trips),
+            false => own,
+        }
+    }
+
+    fn line(&mut self, depth: usize, text: &str) {
+        self.out += &format!("{}{text}\n", "  ".repeat(depth));
+    }
+
+    fn index(&self, d: &mut Drawn, trips: &[String]) -> String {
+        if trips.is_empty() {
+            return d.of(&["0", "1"]).to_string();
+        }
+        let (a, b) = (d.name(trips), d.name(trips));
+        let size = if self.sized { d.of(&["N", "M"]) } else { "4" };
+        match d.below(19) {
+            0 => format!("{a} + 1"),
+            1 => format!("{a} + {b}"),
+            2 => format!("4 * {a} + {b}"),
+            3 => format!("{a} // 2"),
+            4 => format!("{a} % 2"),
+            5 => format!("{size} - 1 - {a}"),
+            6 => format!("{a} + {size}"),
+            7 => format!("min({a}, {b})"),
+            8 => format!("{size} * {a} + {b}"),
+            9 => format!("({a} + {b}) % 3"),
+            10 => format!("{a} - {b}"),
+            _ => a,
+        }
+    }
+
+    fn test(&self, d: &mut Drawn, trips: &[String], values: &[String]) -> String {
+        let (one, by) = (self.index(d, trips), d.of(&["<", "<=", "==", "<"]));
+        match d.below(4) {
+            0 if !values.is_empty() => format!("{} < 1.0", d.name(values)),
+            1 | 2 => format!("{one} {by} {}", self.index(d, trips)),
+            _ => format!("{one} {by} {}", d.of(&["1", "2", "3"])),
+        }
+    }
+
+    /// One more value.
+    fn value(&mut self, d: &mut Drawn, trips: &[String], values: &mut Vec<String>) {
+        let (depth, name) = (trips.len(), self.fresh("v"));
+        let buffer = d.of(&["X", "Y"]);
+        let text = match d.below(if values.is_empty() { 4 } else { 11 }) {
+            0 => {
+                let (place, at) = (self.fresh("k"), self.index(d, trips));
+                self.line(depth, &format!("i32 {place} = load K[{at}]"));
+                format!("load {buffer}[{place}]")
+            }
+            1 => format!("call f[X, Y]({})", self.index(d, trips)),
+            2 | 3 => format!("load {buffer}[{}]", self.index(d, trips)),
+            4 | 5 => format!("load {buffer}[{}]", self.index(d, trips)),
+            6 => format!(
+                "{} ? {} : {}",
+                self.test(d, trips, values),
+                d.name(values),
+                d.name(values)
+            ),
+            7 => format!("maximum({}, {})", d.name(values), d.name(values)),
+            8 => format!("exp({})", d.name(values)),
+            _ => {
+                let by = d.of(&["*", "+", "-", "*"]);
+                format!("{} {by} {}", d.name(values), d.name(values))
+            }
+        };
+        self.line(depth, &format!("{name} = {text}"));
+        values.push(name);
+    }
+
+    fn range(&self, d: &mut Drawn, trips: &[String]) -> String {
+        let last = match self.sized {
+            true => d.of(&["N", "N", "M", "4", "N + 1", "N - 1"]),
+            false => d.of(&["4", "4", "5", "3", "2", "1"]),
+        };
+        match (trips.is_empty(), d.below(8)) {
+            (false, 0) => format!("{}..{last}", d.name(trips)),
+            (false, 1) => format!("0..{} + 1", d.name(trips)),
+            (false, 2) => format!("{} % 2..{last}", d.name(trips)),
+            (_, 3) => format!("1..{last}"),
+            _ => format!("0..{last}"),
+        }
+    }
+
+    /// A loop that folds, and the name it folds into.
+    fn fold(&mut self, d: &mut Drawn, trips: &[String], values: &[String]) -> String {
+        let (depth, trip, name) = (trips.len(), self.trip(d, trips), self.fresh("s"));
+        let started = !values.is_empty() && d.one_in(5);
+        if started {
+            let from = d.name(values);
+            self.line(depth, &format!("{name} = copy({from})"));
+        }
+        let going_on = if started { " seed=false" } else { "" };
+        let range = self.range(d, trips);
+        self.line(depth, &format!("for {trip} in {range}{going_on}:"));
+        let trips = [trips, std::slice::from_ref(&trip)].concat();
+        let mut values = values.to_vec();
+        // A trip may read what the trips ahead of it left.
+        if d.one_in(6) {
+            values.push(name.clone());
+        }
+        (0..1 + d.below(2)).for_each(|_| self.value(d, &trips, &mut values));
+        if trips.len() < 3 && d.one_in(2) {
+            let within = self.fold(d, &trips, &values);
+            values.push(within);
+        }
+        if d.one_in(2) {
+            self.value(d, &trips, &mut values);
+        }
+        let (op, term) = (d.of(&["add", "maximum", "add", "multiply"]), &values);
+        let term = &term[term.len() - 1 - d.below(term.len().min(2))];
+        self.line(
+            depth + 1,
+            &format!("{name} <- {op}({name}, {term}) over {trip}"),
+        );
+        name
+    }
+
+    fn store(&mut self, d: &mut Drawn, trips: &[String], values: &[String]) {
+        let mut depth = trips.len();
+        let value = values.last().expect("a value").clone();
+        let mut place = trips.join(", ");
+        if d.one_in(3) {
+            place = self.fresh("k");
+            let at = self.index(d, trips);
+            self.line(depth, &format!("i32 {place} = load K[{at}]"));
+            place += d.of(&["", "", " + 1", " + 2"]);
+        } else if d.one_in(3) {
+            let at = self.index(d, trips);
+            place = match d.one_in(3) {
+                true => at,
+                false => format!("{place}, {at}"),
+            };
+        }
+        let place = if place.is_empty() {
+            "0"
+        } else {
+            place.trim_start_matches(", ")
+        };
+        if d.one_in(5) {
+            let test = self.test(d, trips, values);
+            self.line(depth, &format!("if {test}:"));
+            depth += 1;
+        }
+        // Mostly a buffer of its own, and sometimes that of the store ahead.
+        self.stores += usize::from(self.stores == 0 || d.below(3) > 0);
+        self.line(depth, &format!("O{}[{place}] = {value}", self.stores));
+    }
+
+    fn drawn(d: &mut Drawn) -> String {
+        let mut nest = Nest {
+            sized: d.one_in(2),
+            ..Nest::default()
+        };
+        nest.out += &match d.one_in(2) {
+            true => {
+                let (x, y) = (d.of(&["p", "k", "p + k"]), d.of(&["p", "k", "min(p, k)"]));
+                let op = d.of(&["add", "maximum"]);
+                format!(
+                    "sub f(p in 0..20) -> s:\n  for k in 0..4:\n    x = load X[{x}]\n    y = load Y[{y}]\n    v = x * y\n    s <- {op}(s, v) over k\n"
+                )
+            }
+            false => "sub f(p in 0..20) -> z:\n  x = load X[p]\n  y = load Y[p + 1]\n  z = x - y\n"
+                .to_string(),
+        };
+        for _ in 0..1 + d.below(2) {
+            let (mut trips, mut values) = (Vec::new(), Vec::new());
+            for _ in 0..d.below(3) {
+                let (range, trip) = (nest.range(d, &trips), nest.trip(d, &trips));
+                nest.line(trips.len(), &format!("for {trip} in {range}:"));
+                trips.push(trip);
+                if d.one_in(4) {
+                    nest.value(d, &trips, &mut values);
+                }
+            }
+            nest.value(d, &trips, &mut values);
+            if d.one_in(2) || trips.is_empty() {
+                let folded = nest.fold(d, &trips, &values);
+                values.push(folded);
+            }
+            if d.one_in(3) {
+                nest.value(d, &trips, &mut values);
+            }
+            (0..1 + d.below(3) / 2).for_each(|_| nest.store(d, &trips, &values));
+        }
+        if nest.sized {
+            nest.out += "w = load W[N, M]\nQ[0] = w\n";
+        }
+        nest.out
+    }
+}
+
+type Held = HashMap<Name, i64>;
+
+/// A run of the statements in the order written, on small whole numbers. A sum, a difference and a product wrap, which
+/// keeps their laws.
+struct Plain<'a> {
+    draw: u64,
+    label: &'a dyn Fn(Name) -> u64,
+    sizes: Held,
+    stored: BTreeMap<(u64, Vec<i64>), i64>,
+    left: u64,
+}
+
+impl Plain<'_> {
+    fn eval(&self, e: &Expression, held: &Held) -> Result<i64> {
+        use Operation as O;
+        match &**e {
+            Expr::Var(name) => held
+                .get(name)
+                .copied()
+                .ok_or_else(|| Error::Value(format!("no value: {name}"))),
+            Expr::Literal(literal) => Ok(literal.value.as_f64() as i64),
+            Expr::Ternary(test, yes, no) => match self.eval(test, held)? {
+                0 => self.eval(no, held),
+                _ => self.eval(yes, held),
+            },
+            Expr::Apply(op, operands) => {
+                let given = operands.iter().map(|of| self.eval(of, held));
+                let given: Vec<i64> = given.collect::<Result<_>>()?;
+                match (op.known(), given.as_slice()) {
+                    (Some(O::Add), [x, y]) => Ok(x.wrapping_add(*y)),
+                    (Some(O::Subtract), [x, y]) => Ok(x.wrapping_sub(*y)),
+                    (Some(O::Multiply), [x, y]) => Ok(x.wrapping_mul(*y)),
+                    // The key knows one value of it.
+                    (Some(O::Exp), [0]) => Ok(1),
+                    (Some(O::Exp), [x]) => Ok((mix(1, &[*x as u64]) % 97) as i64),
+                    (_, [x]) if op.copies() => Ok(*x),
+                    (Some(op), _) => match op.on_whole(&given)? {
+                        Some(value) => Ok(value),
+                        None => Err(Error::Value(format!("no number: {}", op.text()))),
+                    },
+                    _ => Err(Error::Value("an operation of no name".into())),
+                }
+            }
+            _ => Err(Error::Value("no number".into())),
+        }
+    }
+
+    fn places(&self, index: &[Expression], held: &Held) -> Result<Vec<i64>> {
+        index.iter().map(|at| self.eval(at, held)).collect()
+    }
+
+    fn folded(op: &crate::elementwise::ElementwiseOp, held: i64, term: i64) -> i64 {
+        match op.known() {
+            Some(Operation::Add) => held.wrapping_add(term),
+            Some(Operation::Multiply) => held.wrapping_mul(term),
+            _ => held.max(term),
+        }
+    }
+
+    fn body(&mut self, body: &Body, held: &mut Held, walk: Option<&Subroutine>) -> Result<()> {
+        for stmt in body.stmts() {
+            self.left =
+                (self.left.checked_sub(1)).ok_or_else(|| Error::Value("too long".into()))?;
+            let within = |held: &mut Held, inner: Held, body: &Body| {
+                let crossing = body.escaping_states();
+                held.extend(
+                    inner
+                        .into_iter()
+                        .filter(|(name, _)| crossing.contains(name)),
+                );
+            };
+            match &**stmt {
+                Statement::Loop(l) => {
+                    if l.seed {
+                        for stmt in l.body.iter_stmts() {
+                            if let Statement::Accum(accum) = &*stmt
+                                && l.body.escaping_states().contains(&accum.name)
+                            {
+                                let start = accum.op.seed().unwrap_or(0.0).max(-1e15) as i64;
+                                held.insert(accum.name, start);
+                            }
+                        }
+                    }
+                    let (first, last) = match &l.range {
+                        Some((first, last)) => (self.eval(first, held)?, self.eval(last, held)?),
+                        None => (0, self.eval(&l.axis.extent.expression, held)?),
+                    };
+                    for trip in first..last {
+                        let mut inner = held.clone();
+                        inner.insert(l.axis.name, trip);
+                        self.body(&l.body, &mut inner, walk)?;
+                        within(held, inner, &l.body);
+                    }
+                }
+                Statement::Cond(cond) => {
+                    let body = match self.eval(&cond.cond, held)? {
+                        0 => &cond.else_body,
+                        _ => &cond.body,
+                    };
+                    let mut inner = held.clone();
+                    self.body(body, &mut inner, walk)?;
+                    within(held, inner, body);
+                }
+                Statement::Load(load) => {
+                    let mut words = vec![(self.label)(load.input)];
+                    words.extend(self.places(&load.index, held)?.iter().map(|at| *at as u64));
+                    let drawn = (mix(self.draw, &words) % 6) as i64;
+                    let whole = load.dtype == Some(DType::I32);
+                    held.insert(load.names[0], if whole { drawn } else { drawn - 2 });
+                }
+                Statement::Assign(assign) => {
+                    let value = self.eval(&assign.value, held)?;
+                    held.insert(assign.name, value);
+                }
+                Statement::Accum(accum) => {
+                    let term = self.eval(&accum.value, held)?;
+                    let from = held.get(&accum.base.unwrap_or(accum.name)).copied();
+                    let from = from.ok_or_else(|| Error::Value("no start".into()))?;
+                    held.insert(accum.name, Self::folded(&accum.op, from, term));
+                }
+                Statement::Write(write) => {
+                    let place = self.places(&write.index, held)?;
+                    let value = held.get(&write.values[0]).copied();
+                    let value = value.ok_or_else(|| Error::Value("no value".into()))?;
+                    self.stored
+                        .insert(((self.label)(write.output), place), value);
+                }
+                Statement::Call(call) => {
+                    let place = self.places(&call.args, held)?;
+                    let walk = call.recur.as_ref().map(|recur| &*recur.0).or(walk);
+                    let value = self.call(&call.target.0, &place, walk)?;
+                    held.insert(call.name, value);
+                }
+                Statement::Recur(recur) => {
+                    let place = self.places(&recur.args, held)?;
+                    let walk = walk.ok_or_else(|| Error::Value("no recurrence".into()))?;
+                    let value = self.call(walk, &place, None)?;
+                    held.insert(recur.name, value);
+                }
+                _ => return Err(Error::Value("a statement of another kind".into())),
+            }
+        }
+        Ok(())
+    }
+
+    fn call(&mut self, sub: &Subroutine, place: &[i64], walk: Option<&Subroutine>) -> Result<i64> {
+        match &sub.seed {
+            Some(Seed::Value(seed)) if place[0] < 0 => return self.call(seed, &place[1..], None),
+            Some(Seed::Number(number)) if place[0] < 0 => return Ok(number.value.as_f64() as i64),
+            _ => {}
+        }
+        let walk = if sub.seed.is_some() { Some(sub) } else { walk };
+        let mut held = self.sizes.clone();
+        held.extend(sub.params().into_iter().zip(place.iter().copied()));
+        self.body(&sub.body, &mut held, walk)?;
+        (held.get(&sub.result).copied()).ok_or_else(|| Error::Value("no result".into()))
+    }
+}
+
+/// What a kernel stores, by each judge at a few small sizes and draws, its buffers and sizes told as its key matches
+/// them. A judge that does not cover the kernel says nothing.
+fn judged(body: &Body, found: &Labelled) -> Vec<Option<u128>> {
+    const SIZES: [[i64; 2]; 7] = [[3, 4], [1, 1], [2, 1], [1, 2], [5, 2], [2, 5], [6, 5]];
+    let label = |buffer: Name| {
+        let held = found.buffers.iter().find(|(name, _)| *name == buffer);
+        held.and_then(|(_, label)| *label)
+            .unwrap_or_else(|| by_name(buffer))
+    };
+    let none = Buffers::new();
+    let few = if found.sizes.is_empty() { 1 } else { 3 };
+    let every = (0..few).map(|row| {
+        let kernel = Kernel::of(body, &none, LIMIT, Cells::Every);
+        at_row(kernel, &label, row, &found.sizes)
+            .ok()
+            .map(|told| told.key)
+    });
+    let rows = if few == 1 { &SIZES[..1] } else { &SIZES };
+    let plain = rows.iter().flat_map(|row| {
+        let sizes = (found.sizes.iter().enumerate()).map(|(at, size)| (*size, row[at % 2]));
+        let sizes: Held = sizes.collect();
+        (0..4).map(move |draw| {
+            let mut run = Plain {
+                draw,
+                label: &label,
+                sizes: sizes.clone(),
+                stored: BTreeMap::new(),
+                left: LIMIT,
+            };
+            run.body(body, &mut sizes.clone(), None).ok()?;
+            let cell = |((buffer, place), value): (&(u64, Vec<i64>), &i64)| {
+                let mut words = vec![*buffer, *value as u64];
+                words.extend(place.iter().map(|at| *at as u64));
+                u128::from(mix(2, &words))
+            };
+            Some(run.stored.iter().map(cell).sum())
+        })
+    });
+    every.chain(plain).collect()
+}
+
+/// Searches `count` kernels of `write`, with a loop of at most `whole` trips run whole. Two kernels with one key and two
+/// answers fail it.
+fn searched(what: &str, write: fn(&mut Drawn) -> String, seed: u64, count: usize, whole: i64) {
+    let mut drawn = Drawn {
+        state: mix(seed, &[2]),
+        held: Vec::new(),
+        at: 0,
+    };
+    let none = Buffers::new();
+    type Known = (String, Body, Labelled, Option<Vec<Option<u128>>>);
+    let mut first: HashMap<u128, Known> = HashMap::new();
+    let (mut told, mut shared, mut compared) = (0, 0, 0);
+    let mut wrong: Vec<(String, String)> = Vec::new();
+    let mut refused: BTreeMap<String, usize> = BTreeMap::new();
+    let mut met: HashSet<String> = HashSet::new();
+    for text in (0..count.div_ceil(6)).flat_map(|_| drawn.family(write, 5)) {
+        if !met.insert(text.clone()) {
+            continue;
+        }
+        let body = parse_body(&text).unwrap_or_else(|why| panic!("{why}:\n{text}"));
+        let kernel = Kernel {
+            whole,
+            ..Kernel::of(&body, &none, LIMIT, Cells::Free)
+        };
+        let found = match labelled(kernel) {
+            Ok(found) => found,
+            Err(Error::NotTold(why)) => {
+                *refused.entry(why).or_default() += 1;
+                continue;
+            }
+            Err(why) => panic!("{why}:\n{text}"),
+        };
+        told += 1;
+        let key = found.found.key;
+        let Some((other, held, labels, answers)) = first.get_mut(&key) else {
+            first.insert(key, (text, body, found, None));
+            continue;
+        };
+        shared += 1;
+        let mine = judged(&body, &found);
+        let its = answers.get_or_insert_with(|| judged(held, labels));
+        let mut both = mine
+            .iter()
+            .zip(its.iter())
+            .filter_map(|(a, b)| a.zip(*b))
+            .peekable();
+        compared += usize::from(both.peek().is_some());
+        if both.any(|(mine, its)| mine != its) {
+            wrong.push((other.clone(), text));
+        }
+    }
+    println!(
+        "{what}, seed {seed}, whole {whole}: {} kernels, {told} with a key, {} keys, {shared} with the key of another text, {compared} compared",
+        met.len(),
+        first.len()
+    );
+    for (why, count) in &refused {
+        println!("  {count} refused: {why}");
+    }
+    wrong.sort_by_key(|(one, other)| one.len() + other.len());
+    let few = wrong.iter().take(4);
+    let few: Vec<String> = few
+        .map(|(one, other)| format!("{one}and\n{other}"))
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "{what}: {} pairs of two kernels with one key:\n{}",
+        wrong.len(),
+        few.join("\n")
+    );
+    assert!(compared > 0, "{what}: nothing compared");
+}
+
+/// The seeds and the number of kernels for each: a few here, and what the environment says for a run by hand.
+fn all_searched(what: &str, write: fn(&mut Drawn) -> String, count: usize) {
+    let asked = |name: &str, few: usize| {
+        let said = std::env::var(name).ok();
+        said.map_or(few, |said| said.parse().expect("a number"))
+    };
+    for seed in 0..asked("KEY_SEARCH_SEEDS", 2) as u64 {
+        let whole = if seed % 2 == 0 { 1 } else { 3 };
+        searched(what, write, seed, asked("KEY_SEARCH", count), whole);
+    }
+}
+
+#[test]
+fn no_two_recurrences_have_one_key() {
+    all_searched("recurrences", recurrence, 1_500);
+}
+
+#[test]
+fn no_two_kernels_with_a_test_of_trips_and_sizes_have_one_key() {
+    all_searched("tests", bounded, 2_400);
+}
+
+#[test]
+fn no_two_nests_have_one_key() {
+    all_searched("nests", Nest::drawn, 2_000);
+}
+
+#[test]
+fn no_two_kernels_with_two_stores_have_one_key() {
+    all_searched("stores", stores, 4_000);
+}
