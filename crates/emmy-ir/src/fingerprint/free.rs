@@ -529,7 +529,7 @@ fn read_by(stmt: &Statement) -> Vec<Name> {
 
 /// Whether a trip of `l` reads what the trips ahead of it left in one of `folds`, folds it by a second operation, or
 /// starts it again: its folds are then no fold of a term each.
-fn carries(l: &Loop, folds: &[Accum]) -> bool {
+pub(in crate::fingerprint) fn carries(l: &Loop, folds: &[Accum]) -> bool {
     let fold = |name: &Name| folds.iter().find(|accum| accum.name == *name);
     l.body.iter_stmts().iter().any(|stmt| match &**stmt {
         Statement::Accum(accum) => {
@@ -2194,6 +2194,17 @@ mod tests {
         let sum = "for a in 0..600:\n  x = load X[a / 30]\n  y = load Y[a]\n  v = x * y\n  s <- add(s, v) over a\nO[0] = s\n";
         let sums = "for i in 0..20:\n  for j in 0..30:\n    x = load X[i]\n    y = load Y[30 * i + j]\n    v = x * y\n    t <- add(t, v) over j\n  s <- add(s, t) over i\nO[0] = s\n";
         assert_eq!(free(sum), free(sums));
+    }
+
+    /// A loop whose fold starts again in every trip is no sum of its trips, so it is not read in digits.
+    #[test]
+    fn a_fold_started_again_in_every_trip_keeps_its_loop() {
+        let kernel = |seed: &str| {
+            format!(
+                "w = load W[0]\nfor a in 0..12:\n  v = a % 2 < 1 ? w : 1.0\n  y = load Y[a % 4, 3]\n  for b in 0..10{seed}:\n    s <- add(s, w) over b\n  s <- add(s, v) over a\nO[0] = s\n"
+            )
+        };
+        assert_ne!(free(&kernel("")), free(&kernel(" seed=false")));
     }
 
     /// An inner loop that ends at a trip cut in digits ends at their sum.

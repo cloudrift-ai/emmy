@@ -8,7 +8,7 @@ use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Digit, Digits, Expression, Interval, SimplifyCtx};
-use crate::normalize::{reads_a_fold_of, simplify_in};
+use crate::normalize::simplify_in;
 use crate::solver::digits::{cut, divisors_in};
 use crate::statement::{Accum, Loop, Statement};
 use crate::{Error, Name, Result};
@@ -184,7 +184,7 @@ fn nested(body: &Body, ctx: &SimplifyCtx) -> Body {
             && folds
                 .iter()
                 .all(|accum| *accum.axes == [l.axis.name] && accum.base.is_none())
-            && !reads_a_fold_of(&inner, l.axis.name)
+            && !super::run::carries(l, &folds)
             && !inner.axis_names().contains(&l.axis.name);
         let digits = (l.axis.extent.as_static().filter(|_| whole)).and_then(|extent| {
             let by = divisors(&inner, l.axis.name, &ctx);

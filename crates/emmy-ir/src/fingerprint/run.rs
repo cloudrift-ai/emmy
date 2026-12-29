@@ -23,7 +23,7 @@ mod wide;
 
 #[path = "free.rs"]
 mod free;
-pub(super) use free::Item;
+pub(super) use free::{Item, carries};
 
 /// What a run past its limit of statements is refused by.
 pub(super) const TOO_LONG: &str = "a run longer than its limit of statements";
