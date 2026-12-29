@@ -1526,7 +1526,6 @@ impl Run<'_> {
         types: &Types,
     ) -> Result<()> {
         use Operation as O;
-        let number = Value::whole(level as i64);
         for (at, accum) in folds.iter().enumerate() {
             let slots = [&ends[0][at], &ends[1][at]];
             let known = accum.op.known();
@@ -1590,6 +1589,8 @@ impl Run<'_> {
                             let third = self.value_of(&third[at]);
                             part(&third).word == one.word
                         });
+                    // Which number the loop took says nothing of a term that no trip moves.
+                    let number = Value::whole(if still { -1 } else { level as i64 });
                     let over = Code::of("over trips");
                     let value = match kind {
                         Some(Collection::Sum) if still && least >= 0 => {
@@ -1983,6 +1984,19 @@ mod tests {
         let sum = "for a in 0..600:\n  x = load X[a / 30]\n  y = load Y[a]\n  v = x * y\n  s <- add(s, v) over a\nO[0] = s\n";
         let sums = "for i in 0..20:\n  for j in 0..30:\n    x = load X[i]\n    y = load Y[30 * i + j]\n    v = x * y\n    t <- add(t, v) over j\n  s <- add(s, t) over i\nO[0] = s\n";
         assert_eq!(free(sum), free(sums));
+    }
+
+    /// An inner loop that ends at a trip cut in digits ends at their sum.
+    #[test]
+    fn a_loop_that_ends_at_a_trip_in_digits_ends_at_their_sum() {
+        let triangle = |test: &str| {
+            format!(
+                "for a in 0..10:\n  for b in 0..a + 1:\n    x = load X[b]\n    s <- add(s, x) over b\n  v = a % 2 {test} 1 ? s : 0.0\n  t <- add(t, v) over a\nO[0] = t\n"
+            )
+        };
+        assert_ne!(free(&triangle("<")), free(&triangle(">=")));
+        let nest = "for i in 0..5:\n  for j in 0..2:\n    for b in 0..2 * i + j + 1:\n      x = load X[b]\n      s <- add(s, x) over b\n    v = j < 1 ? s : 0.0\n    u <- add(u, v) over j\n  t <- add(t, u) over i\nO[0] = t\n";
+        assert_eq!(free(&triangle("<")), free(nest));
     }
 
     /// A value from outside a loop that its body reads keeps the number of the loop it moves with: the outer sum of

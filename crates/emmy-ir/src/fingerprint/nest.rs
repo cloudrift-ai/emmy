@@ -3,6 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+use super::named_sizes;
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
@@ -30,15 +31,18 @@ pub fn in_digits(body: &Body) -> Result<Body> {
         let mut at = HashMap::new();
         // The parameters of a recurrence are read a step back too, and stay as they are.
         let plain = sub.seed.is_none() && sub.open.is_none();
+        let bound = body.axis_names().clone();
         for axis in sub.axes.iter() {
-            let digits = (axis.extent.as_static().filter(|_| plain)).and_then(|extent| {
-                cut(
-                    axis.name,
-                    extent,
-                    &divisors(&body, axis.name, &ranges),
-                    false,
-                )
-            });
+            let digits = (axis.extent.as_static())
+                .filter(|_| plain && !bound.contains(&axis.name))
+                .and_then(|extent| {
+                    cut(
+                        axis.name,
+                        extent,
+                        &divisors(&body, axis.name, &ranges),
+                        false,
+                    )
+                });
             match &digits {
                 Some(digits) => {
                     axes.extend(digits.iter().rev().map(counted));
@@ -50,7 +54,7 @@ pub fn in_digits(body: &Body) -> Result<Body> {
         }
         if !at.is_empty() {
             let ranges = ranged(axes.iter(), &SimplifyCtx::empty());
-            body = simplify_in(&body.substitute(&at), &ranges)?;
+            body = simplify_in(&placed(&body, &at), &ranges)?;
         }
         let sub = sub.with_parts(axes.into(), body, sub.seed.clone())?;
         if !at.is_empty() {
@@ -59,7 +63,30 @@ pub fn in_digits(body: &Body) -> Result<Body> {
         }
         Ok::<_, Error>(sub)
     })?;
-    simplified(&made, &SimplifyCtx::empty(), &cuts)
+    let nest = simplified(&made, &SimplifyCtx::empty(), &cuts)?;
+    // A name that was cut and is still read somewhere would be taken for a size.
+    let sizes = named_sizes(body)?;
+    match named_sizes(&nest)?.iter().all(|name| sizes.contains(name)) {
+        true => Ok(nest),
+        false => Err(Error::NotTold(
+            "the fingerprint is not told: a loop in digits whose trip is still read".into(),
+        )),
+    }
+}
+
+/// `body` with each name of `at` the expression it maps to, in the extents of its loops too, which a substitution
+/// leaves as they are.
+fn placed(body: &Body, at: &HashMap<Name, Expression>) -> Body {
+    body.substitute(at).map_stmts(&mut |stmt| match &**stmt {
+        Statement::Loop(l) if !l.axis.extent.is_static() => {
+            let extent = Dim::new(l.axis.extent.expression.substitute(at), l.axis.extent.hint);
+            Some(Arc::new(Statement::Loop(Loop {
+                axis: Axis::new(&l.axis.name, extent, l.axis.window.clone()),
+                ..l.clone()
+            })))
+        }
+        _ => Some(stmt.clone()),
+    })
 }
 
 /// The axis of a digit.
@@ -157,7 +184,8 @@ fn nested(body: &Body, ctx: &SimplifyCtx) -> Body {
             && folds
                 .iter()
                 .all(|accum| *accum.axes == [l.axis.name] && accum.base.is_none())
-            && !reads_a_fold_of(&inner, l.axis.name);
+            && !reads_a_fold_of(&inner, l.axis.name)
+            && !inner.axis_names().contains(&l.axis.name);
         let digits = (l.axis.extent.as_static().filter(|_| whole)).and_then(|extent| {
             let by = divisors(&inner, l.axis.name, &ctx);
             cut(l.axis.name, extent, &by, false)
@@ -188,7 +216,7 @@ fn nested(body: &Body, ctx: &SimplifyCtx) -> Body {
                 Arc::new(Statement::Accum(out))
             }));
         };
-        let mut inner: Vec<Arc<Statement>> = (inner.substitute(&at).stmts().iter())
+        let mut inner: Vec<Arc<Statement>> = (placed(&inner, &at).stmts().iter())
             .filter(|stmt| !matches!(&***stmt, Statement::Accum(_)))
             .cloned()
             .collect();
