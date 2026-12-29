@@ -1869,6 +1869,22 @@ mod tests {
                 }
             }
         }
+        // A quotient in the arm that is not taken is the whole one where the choice is no value.
+        let at = |place: &str| of(&format!("    v = load b[{place}]\n"));
+        let half = |by: &str| at(&format!("(a1 < 4 ? 2 * (a1 {by} 2) : a0) {by} 2"));
+        if half("/") != half("//") {
+            wrong.push("two keys, a quotient in an arm".into());
+        }
+        // A whole number of trips beside a float is a float.
+        for one in [3, 5] {
+            let float = |value: &str| of(&format!("    v = {value} / 2 <= a0 ? x : y\n"));
+            let choice = float(&format!("(1 < 2 ? (a1 < 2 ? {one} : 0) : 0.5)"));
+            for (cells, other) in float(&format!("(a1 < 2 ? {one} : 0)")).iter().enumerate() {
+                if choice[cells] == *other {
+                    wrong.push(format!("one key, {one} beside a float, cells {cells}"));
+                }
+            }
+        }
         for test in ["a1 < 4", "k < 4"] {
             let (one, other) = (
                 format!("({test} ? 1 : 2.5)"),

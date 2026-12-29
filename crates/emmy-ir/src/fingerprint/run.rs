@@ -17,7 +17,7 @@ use crate::elementwise::{ElementwiseOp, Operation};
 use crate::expr::{CastTarget, Expr, Expression, LitType, Num, apply_binop};
 use crate::hash::WordMap;
 use crate::statement::*;
-use crate::types::{promoted, value_types};
+use crate::types::value_types;
 use crate::{Error, Name, Result};
 
 #[path = "free.rs"]
@@ -314,24 +314,23 @@ fn exact(dtype: DType) -> bool {
 
 /// The type that `op` gives on `given`, as the promotion of types has it ([`crate::types::promoted`]). Numbers spelled out
 /// alone give none: a whole number where each is one and the operation has a meaning on them.
-fn given_type(op: Option<Operation>, given: &[Typed]) -> Ty {
-    let types = given.iter().filter_map(|operand| match operand.ty {
-        Ty::Of(dtype) => Some(dtype),
+fn given_type(op: Option<Operation>, given: &[Ty]) -> Ty {
+    let types = given.iter().filter_map(|ty| match ty {
+        Ty::Of(dtype) => Some(*dtype),
         _ => None,
     });
     let mut held: Vec<DType> = types.collect();
     if held.is_empty() {
-        let whole = given.iter().all(|operand| operand.ty.is_whole());
+        let whole = given.iter().all(|ty| ty.is_whole());
         return match whole && op.is_some_and(|op| op.info().integer) {
             true => Ty::Whole,
             false => Ty::Float,
         };
     }
-    let beside = |ty: Ty| given.iter().any(|operand| operand.ty == ty);
-    if held.iter().all(|dtype| dtype.is_whole()) && beside(Ty::Float) {
+    if held.iter().all(|dtype| dtype.is_whole()) && given.contains(&Ty::Float) {
         held.push(DType::F32);
     }
-    if held.iter().all(|dtype| *dtype == DType::Bool) && beside(Ty::Whole) {
+    if held.iter().all(|dtype| *dtype == DType::Bool) && given.contains(&Ty::Whole) {
         held.push(DType::I32);
     }
     Ty::Of(promote(op, &held))
@@ -651,7 +650,7 @@ impl<'a> Run<'a> {
     /// equal arms are that arm, and what both arms share stands outside.
     fn chosen(&mut self, test: &Typed, yes: Typed, no: Typed) -> Result<Typed> {
         self.tested.set(true);
-        let ty = given_type(Some(Operation::Where), &[yes, no]);
+        let ty = given_type(Some(Operation::Where), &[yes.ty, no.ty]);
         let (yes, no) = (self.as_arm(yes, ty)?, self.as_arm(no, ty)?);
         let test_value = self.flag(test);
         let value = self.pick(&test_value, &yes.value, &no.value);
@@ -672,41 +671,56 @@ impl<'a> Run<'a> {
     fn as_arm(&self, arm: Typed, ty: Ty) -> Result<Typed> {
         match ty {
             Ty::Of(dtype) => self.converted(arm, dtype),
-            ty => Ok(Typed { ty, ..arm }),
+            // A float is no whole number of trips, though its value is one.
+            Ty::Float => Ok(Typed { ty, trip: 0, ..arm }),
+            Ty::Whole => Ok(Typed { ty, ..arm }),
         }
     }
 
     /// `taken`, the arm of a settled choice, as the choice gives it: at the type that both arms have together, so a whole
     /// number beside a float is a float.
     fn taken(&self, taken: Typed, other: &Expression, env: &Env) -> Result<Typed> {
-        let ty = match &**other {
-            Expr::Literal(literal) => match literal.value {
-                Num::Int(_) => Ty::Whole,
-                Num::Bool(_) => Ty::Of(DType::Bool),
-                Num::Float(_) => Ty::Float,
-            },
-            _ => {
-                let of = &mut |name: &Name| {
-                    let ty = env.get(name).map(|slot| match slot {
-                        Slot::Value(typed) => typed.ty,
-                        Slot::Maximum(_, ty, _) | Slot::Minimum(_, ty, _) => *ty,
-                    });
-                    Ok::<_, Error>(ty.map(|ty| match ty {
-                        Ty::Of(dtype) => dtype,
-                        Ty::Whole => DType::I32,
-                        Ty::Float => DType::F32,
-                    }))
-                };
-                Ty::Of(promoted(other, of)?)
-            }
-        };
-        let other = Typed::of(Value::whole(0), ty);
-        let ty = given_type(Some(Operation::Where), &[taken, other]);
+        let ty = given_type(Some(Operation::Where), &[taken.ty, self.said(other, env)]);
         // A number spelled out has no type of its own, and needs none beside a type of its kind.
         let plain = !matches!(taken.ty, Ty::Of(_)) && taken.ty.is_whole() == ty.is_whole();
         match plain || ty == taken.ty {
             true => Ok(taken),
             false => self.as_arm(taken, ty),
+        }
+    }
+
+    /// The type that `e` has where it is read, as [`Run::eval`] gives it.
+    fn said(&self, e: &Expression, env: &Env) -> Ty {
+        use Operation as O;
+        if let Some((_, arms)) = e.choice() {
+            return given_type(Some(O::Where), &arms.map(|arm| self.said(arm, env)));
+        }
+        match &**e {
+            Expr::Var(name) => match env.get(name) {
+                Some(Slot::Value(typed)) => typed.ty,
+                Some(Slot::Maximum(_, ty, _) | Slot::Minimum(_, ty, _)) => *ty,
+                None => Ty::Float,
+            },
+            Expr::Literal(literal) => match literal.value {
+                Num::Int(_) => Ty::Whole,
+                Num::Bool(_) => Ty::Of(DType::Bool),
+                Num::Float(_) => Ty::Float,
+            },
+            Expr::Cast(target, _) => cast_dtype(target).map_or(Ty::Float, Ty::Of),
+            Expr::Apply(op, operands) => {
+                let given: Vec<Ty> = operands.iter().map(|of| self.said(of, env)).collect();
+                match op.known() {
+                    Some(op) if op.is_comparison() => Ty::Of(DType::Bool),
+                    Some(O::Divide) if given.iter().all(|ty| ty.is_whole()) => {
+                        match self.computes && !self.compared {
+                            true => Ty::Of(DType::F32),
+                            false => given_type(Some(O::FloorDivide), &given),
+                        }
+                    }
+                    op => given_type(op, &given),
+                }
+            }
+            _ => Ty::Of(DType::I32),
         }
     }
 
@@ -1148,7 +1162,8 @@ impl<'a> Run<'a> {
                 }
             },
         };
-        let mut dtype = match given_type(known, given) {
+        let types: Vec<Ty> = given.iter().map(|operand| operand.ty).collect();
+        let mut dtype = match given_type(known, &types) {
             Ty::Of(dtype) => dtype,
             ty => return Ok(Typed::of(out, ty)),
         };
