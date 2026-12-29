@@ -1635,6 +1635,16 @@ The suite runs to its end from here on, with the 29 tests that never finished (1
 large programs) after it, each in a process of its own under a limit of 300 s. Two of the 29, programs 432 and 433
 of that gate, had been left out of every run by the script and were in no total.
 
+**The fusion that does not finish is a regression of this branch.** `main`'s checked-in timings hold the same test
+(the CI machine; the file has since left `main`): program 196 in 8.9 s, 430 in 10.1 s, 431 in 9.9 s, against more
+than 900 s here. Target: `main`'s time, the same fused kernels, no gate.
+
+**The rule for the RMS norm, as the proofs session states it, if a check by hand on the one kernel holds:** a value,
+a fold included, stands outside every loop it does not read, where its readers can still reach it. In the reading
+for the lift; it says where a value stands and not whether two loops merge, so it gates no fusion; it adds no loop
+and the key does not move with it. Then the fold rounds are taken again for the two norms, kernel 1261 and the
+others with added work, since it may be the cause of more than one.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
