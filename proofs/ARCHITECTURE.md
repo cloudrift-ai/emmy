@@ -1238,8 +1238,7 @@ through both kernels decides (`Core/Walk`), and a collision costs one comparison
   `a * exp(b)` over `(X, X)` against `a * exp(a)` over `(X)`. Only a parameter with no operand, as in the pattern of a
   recipe, is a name to match.
 - **A coordinate that a function does not bind** is a loop around both bodies, in one order that both share. To number
-  the coordinates of each side on its own is wrong: `A[i, k]` and `A[j, k]` are then one text. The matcher of the
-  recipes had this fault, and took the scores of one row and the maximum of another for one softmax. To compare such
+  the coordinates of each side on its own is wrong: `A[i, k]` and `A[j, k]` are then one text. To compare such
   coordinates by name is right too, where a bound one meets only the one that is bound with it *(argued)*.
 - **A fingerprint guides it.** Only operands with one fingerprint are paired. That loses no matching, as long as
   operands that are alike have one. So the fingerprint of an operand may read no name, and has to be taken up to a
