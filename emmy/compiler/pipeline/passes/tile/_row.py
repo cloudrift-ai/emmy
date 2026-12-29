@@ -22,6 +22,7 @@ from functools import lru_cache
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import Expression, Literal, Var, affine_form
 from emmy.compiler.ir.loop import LoopOp
+from emmy.compiler.ir.loop.assembly import side_by_side_as_one
 from emmy.compiler.ir.pure import Fold
 from emmy.compiler.ir.schedule.choices import Stage, Tile, Work
 from emmy.compiler.ir.schedule.classic import ClassicProblem
@@ -143,9 +144,10 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, launched: bool =
     instead (``_fromloop.peeled_steps``), ``None`` where it is none: a realization of the kernel, never a kernel.
     The kernel keeps ``loop`` as the program it was formed from (``wire.formed_from``)."""
     given, shapes = loop, io_shapes(loop) if shapes is None else shapes
-    # The lift forms a fold from a reduce loop, and which reductions share a loop is settled by the normal form of
-    # the kernel with its subroutines written out: each is computed where it is read.
+    # The kernel is read with its subroutines written out, each computed where it is read. Fusion stands the nests of a
+    # region side by side, and the kernel's grid is the loops around all of them: nests run as one over what they share.
     loop = loop.written_out()
+    loop = replace(loop, body=side_by_side_as_one(loop.body))
     if (body := canonical_free_axes(loop.body, shapes)) is not None:
         loop = replace(loop, body=body)
     tile = lift_loop_op(loop, launched=launched)

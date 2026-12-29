@@ -587,7 +587,7 @@ def _over_shared_loops(nests: Body, states: Collection[str]) -> Body:
     with what reads the state: a read of the cell its scope has just stored is the value stored there."""
     # Each nest is written out alone: two that wait on each other stand behind their stores only over one loop.
     apart = Body(tuple(stmt for nest in nests for stmt in written_out(Body((nest,)))))
-    shared = written_out(_side_by_side_as_one(_behind_their_stores(apart), states))
+    shared = written_out(side_by_side_as_one(_behind_their_stores(apart), states))
 
     def scope(stmts: Body, stored: dict[tuple, str]) -> Body:
         stored, out = dict(stored), []
@@ -660,7 +660,7 @@ def copies_read_through(body: Body, values: Collection[str] | None = None) -> Bo
     return Body(tuple(out))
 
 
-def _side_by_side_as_one(body: Body, states: Collection[str]) -> Body:
+def side_by_side_as_one(body: Body, states: Collection[str] = ()) -> Body:
     """``body`` with each loop run as one with the loop right ahead of it, at any depth, where the two take the same
     trips and may: neither carries a fold, the two store no buffer in common, and every load of the one loop still
     stands behind the store of its cell. A
@@ -677,7 +677,7 @@ def _side_by_side_as_one(body: Body, states: Collection[str]) -> Body:
 
     def inside(stmt: Statement) -> Statement:
         nested = stmt.nested()
-        return stmt.with_bodies(tuple(_side_by_side_as_one(child, states) for child in nested)) if nested else stmt
+        return stmt.with_bodies(tuple(side_by_side_as_one(child, states) for child in nested)) if nested else stmt
 
     return Body(tuple(map(inside, out)))
 

@@ -8,6 +8,7 @@ kernel, from outputs of NaN, and asks for every cell.
 
 from __future__ import annotations
 
+from math import prod
 from textwrap import dedent
 
 import numpy as np
@@ -18,6 +19,7 @@ from emmy.commands.trace import graph_from_code
 from emmy.compiler.context import Context
 from emmy.compiler.dim import Dim
 from emmy.compiler.ir.axis import Axis
+from emmy.compiler.ir.kernel.ir import Grid
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import loops_apart
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
@@ -70,14 +72,15 @@ def _extents_by_name(body) -> dict[str, set]:
 
 
 def _cells(body) -> list:
-    """How many cells each store of ``body`` stores, by its buffer."""
+    """How many cells each store of ``body`` stores, by its buffer, over its loops and the grid of a card's kernel."""
 
     def walk(stmts, around: int):
         for stmt in stmts:
             if isinstance(stmt, Write):
                 yield stmt.output, around * len(stmt.values)
+            axes = (stmt.axis,) if isinstance(stmt, Loop) else stmt.axes if isinstance(stmt, Grid) else ()
             for nested in stmt.nested():
-                yield from walk(nested, around * (stmt.axis.extent.as_static() if isinstance(stmt, Loop) else 1))
+                yield from walk(nested, around * prod(axis.extent.as_static() for axis in axes))
 
     return sorted(walk(body, 1))
 
@@ -109,6 +112,17 @@ def test_a_lifted_kernel_stores_every_cell_of_every_output(name: str) -> None:
     for output, array in zip(kernel.outputs, got if isinstance(got, tuple) else (got,), strict=True):
         assert not np.isnan(array).any(), f"{np.isnan(array).sum()} of {array.size} cells of {output} are not stored"
         np.testing.assert_allclose(array, want[output].numpy(), rtol=1e-4, atol=1e-4)
+
+
+@pytest.mark.parametrize("name", ["two-maps", "two-maps-the-narrow-one-first", "two-products", "three-maps"])
+def test_the_grid_of_a_kernel_is_the_loops_its_nests_share(name: str) -> None:
+    """Fusion stands the nests of two outputs side by side. The lifted kernel runs them as one over their shared rows, so
+    the rows are its grid; two nests with nothing around both leave a kernel no grid, and no schedule to offer."""
+    program, shapes = _PROGRAMS[name]
+    graph, _ = _fused(program, shapes)
+    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(graph)
+    (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+    assert [axis.extent for axis in node.op.place.free] == [Dim(8)]
 
 
 def test_the_kernel_of_a_card_stores_every_cell() -> None:
