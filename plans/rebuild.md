@@ -1490,6 +1490,35 @@ loop; replacing it turned five kept-value tests red).
 - The lift on program 155: 7.3 s before, 20.2 s now; three walks visit a shared term once.
 - Of 746 tests run on both sides, 76 red before and 67 now; none newly red.
 
+**The 9 tests newly red under the symbolic key came from the bound on short loops.** Run again on the tip
+without it: the two files have 10 red (11 under the numeric key, 19 with the bound), none that was not red under
+the numeric key.
+
+**Merged since, tip `ebf1920bb`, store version 71:** the lift's reading of shared loops (`02b1dd3ca`), the mend of
+the choice's type (`03243c79d`), cuts named by the key. The crate: 269 pass, the six old red; the replay 6 of 6.
+The whole suite (s71) and the full count of cut names run on the VM on that tip.
+
+- **The choice's type.** A choice has the type of both its arms, whichever is taken. It was a wrong join in the
+  key, in an index and in a test; a settled choice beside a float was a second one; the run over every cell had a
+  fault of its own there. The search drew no choice between whole numbers and does now. It also found that making
+  a key could panic on one drawn kernel; mended. 251 of 3,270 stored texts change, the same 2,584 groups.
+- **Cuts named by the key.** `value_name` (`passes/tile/_cut_name.py`): `v_` and 12 digits of the key of the
+  value as a kernel that stores it once a cell; an output region is `store.b<n>` by the parent's key; a value with
+  no key keeps `s_<hash>`. A stored arm gets its name from its pieces in the one importer; the golden format is
+  unchanged. Of the 499 stored `PLACE` arms, each on its own parent lowered today, 472 are offered and 462 of
+  those mint pieces with the stored keys. The 27 others: 11 outputs that are one region today, 6 values that are
+  no seam today, 5 a value the parent computes twice in two spellings, 3 a bare `PLACE=cut`, 1 two alike outputs,
+  1 not found out. 721 lines more under `emmy/`.
+
+**Six lost matches of the key, found by the session that designs the writer from the key** (`join-on-key/misses.py`
+in the proofs' notes): a loop run from its other end where an index has a test of the trip; a choice of counted
+numbers not multiplied out; a start that is no number; `where` with its test turned; a sum not cut where a test of
+its own trip turns; a sum of `x + 8` over an i64. With the key's worker, each a red test first with near misses.
+
+**Decided here (the owner left the lookup's course to this session):** a kernel found by its key whose buffers
+stand in another order reads the stored kernel's ROUTING rows, whose arm names no longer follow the order, and
+not its perf rows, whose places may be other folds there. With the cut's worker.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
