@@ -14,7 +14,7 @@ use emmy_ir::axis::Axis;
 use emmy_ir::body::Body;
 use emmy_ir::elementwise::ElementwiseOp;
 use emmy_ir::expr::{Expr, Expression};
-use emmy_ir::identity::canonicalize_identity;
+use emmy_ir::identity::canonicalize_value;
 use emmy_ir::protocol::Rewrite;
 use emmy_ir::statement::{Roles, Statement};
 use emmy_ir::{Error, Name, Result};
@@ -137,11 +137,12 @@ impl Cone {
 
 impl Scope<'_> {
     /// Two terms compared as values under their actual coordinate scopes, whatever order a lift takes its coordinates
-    /// in and whatever the axes its operands bind are called.
+    /// in and whatever the axes its operands bind are called. A coordinate a term reads from around it is that
+    /// coordinate and no other, so the key keeps its name (`canonicalize_value`).
     fn alike(&self, x: &Fold, y: &Fold) -> Result<bool> {
         let identity = |term: &Fold| {
             let body = term.lower(None, &[], self.axes, self.extents)?;
-            canonicalize_identity(&body, None)
+            canonicalize_value(&body)
         };
         Ok(identity(x)? == identity(y)?)
     }
