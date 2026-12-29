@@ -56,6 +56,40 @@ enum Told {
     Refused(String),
 }
 
+/// What the walk says of a pair: `Some(true)` the same kernel, `Some(false)` not told, nothing where a text is not
+/// read at all.
+fn walked(one: &str, other: &str) -> Option<bool> {
+    let (one, other) = (parse_body(one).ok()?, parse_body(other).ok()?);
+    let none = fingerprint::Buffers::new();
+    let told = fingerprint::walk((&one, &none), (&other, &none));
+    Some(matches!(told, fingerprint::Walked::Same { .. }))
+}
+
+/// Holds the walk to never call two kernels of `pairs` the same, and says what it tells of them.
+fn never_the_same(name: &str, pairs: &[Pair]) {
+    for (why, one, other) in pairs {
+        let same = walked(one, other) == Some(true);
+        assert!(
+            !same,
+            "the walk calls two kernels one ({why}):\n{one}\nand\n{other}"
+        );
+    }
+    println!(
+        "{name}, the walk: none of {} pairs of two kernels called the same",
+        pairs.len()
+    );
+}
+
+/// Says how many pairs of one kernel the walk finds the same. A pair it does not is a lost match.
+fn found_the_same(name: &str, pairs: &[Pair]) {
+    let same = |pair: &&Pair| walked(&pair.1, &pair.2) == Some(true);
+    let found = pairs.iter().filter(same).count();
+    println!(
+        "{name}, the walk: {found} of {} pairs of one kernel found the same",
+        pairs.len()
+    );
+}
+
 fn told(one: &str, other: &str, over: Over) -> Told {
     match (key(one, over), key(other, over)) {
         (Ok(one), Ok(other)) if one == other => Told::One,
@@ -149,6 +183,14 @@ fn pairs_of(file: &Value, name: &str, kernel: &dyn Fn(&Value) -> String) -> Vec<
 fn the_stretches_of_the_proofs_are_told_as_they_say() {
     let file: Value = serde_json::from_str(&proofs("stretches.json")).unwrap();
     let pairs = |name: &str| pairs_of(&file, name, &text);
+    never_the_same(
+        "stretches",
+        &[pairs("two_keys"), pairs("two_keys_or_refused")].concat(),
+    );
+    found_the_same(
+        "stretches",
+        &[pairs("one_key"), pairs("one_kernel_two_keys")].concat(),
+    );
     // The file is about the sample, so each group is held over the kept cells alone, and as a key is taken, which
     // is over every cell for a kernel this short.
     for (over, name) in [
@@ -190,6 +232,11 @@ fn the_choices_of_the_proofs_are_told_as_they_say() {
         out
     };
     let pairs = |name: &str| pairs_of(&file, name, &kernel);
+    never_the_same("choices", &pairs("two_kernels"));
+    let one = ["one_key", "one_when_written", "one_and_told_apart"]
+        .map(pairs)
+        .concat();
+    found_the_same("choices", &one);
     println!(
         "choices, two kernels: {}",
         two_kernels(&pairs("two_kernels"), Over::AsTaken)
@@ -254,6 +301,9 @@ fn the_pairs_of_the_proofs_are_one_kernel_or_two_as_they_say() {
         !same.is_empty() && !apart.is_empty() && !either.is_empty(),
         "no pair was read"
     );
+    // The pairs no list of sizes tells are where a walk is needed most: six of them have one key.
+    never_the_same("one or two", &[apart.clone(), either.clone()].concat());
+    found_the_same("one or two", &same);
     println!(
         "one or two, two kernels: {}",
         two_kernels(&apart, Over::AsTaken)
