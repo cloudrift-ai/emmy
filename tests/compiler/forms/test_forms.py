@@ -12,13 +12,14 @@ case format and the rule for the marks."""
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import pytest
-from emmy.emmy_ir import clear_memos, fingerprints_alike
+from emmy.emmy_ir import NotTold, clear_memos, fingerprint, fingerprints_alike
 
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
@@ -32,6 +33,8 @@ NOT_THE_FORM = Path(__file__).parent / "texts_not_the_form.txt"
 
 #: The statements one run of a fingerprint may take.
 _LIMIT = 2_000_000
+
+_log = logging.getLogger(__name__)
 
 _HEADER = re.compile(r"# (?P<levels>body, kernels|body|kernels|form)(?: xfail: (?P<why>.+))?")
 _SUBROUTINE = re.compile(r"\bs_[0-9a-f]{12}\b")
@@ -118,8 +121,16 @@ def _nodes():
 
 def _one_table(one, other, *, named: bool) -> bool:
     """Whether two kernels have one fingerprint, both taken over the same cells: by the names of their buffers
-    (``named``), or by their keys, which follow no name."""
-    first, second = fingerprints_alike([one, other], _LIMIT, named)
+    (``named``), or by their keys, which follow no name.
+
+    A case's kernels are small enough to run whole, and that run is the exact answer. So where the fingerprint as a
+    lookup takes it refuses one, by its kept cells, both are asked over every cell: the caller's choice of cells, which
+    a lookup does not make."""
+    try:
+        first, second = fingerprints_alike([one, other], _LIMIT, named)
+    except NotTold as refused:
+        _log.info("asked over every cell: %s", refused)
+        first, second = (fingerprint(kernel, _LIMIT, named, "every") for kernel in (one, other))
     return first == second
 
 

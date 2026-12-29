@@ -106,8 +106,33 @@ fn told(given: &Body) -> Result<String, String> {
     if of_a_kernel(given) {
         return Ok(identity(given));
     }
-    let key = fingerprint::key(given, LIMIT).map_err(|refused| refused.to_string())?;
+    let key = over_the_same_cells(&[given], &fingerprint::key_of).remove(0)?;
     Ok(key.text())
+}
+
+/// What `told` gives for each of `bodies`, all over the same cells: as a key is taken, and over every cell where
+/// that refuses one. A case's kernels are small enough to run whole and that run is the exact answer, so a case
+/// asks for it where the kept cells refuse; a lookup does not.
+fn over_the_same_cells(
+    bodies: &[&Body],
+    told: &dyn Fn(fingerprint::Kernel) -> emmy_ir::Result<fingerprint::Fingerprint>,
+) -> Vec<Result<fingerprint::Fingerprint, String>> {
+    let none = Default::default();
+    let mut found = fingerprint::alike(bodies, &none, LIMIT, told);
+    if found.iter().any(Result::is_err) {
+        let whole = |body: &&Body| {
+            told(fingerprint::Kernel::of(
+                body,
+                &none,
+                LIMIT,
+                fingerprint::Cells::Every,
+            ))
+        };
+        found = bodies.iter().map(whole).collect();
+    }
+    (found.into_iter())
+        .map(|found| found.map_err(|refused| refused.to_string()))
+        .collect()
 }
 
 /// The kernels of a file of the identity set, each group a list of kernels that are apart, each kernel a list of its
@@ -333,14 +358,10 @@ fn a_kernel_is_one_whatever_its_names_and_its_order() {
                 }
             };
             // What the writer makes of a kernel stores what the kernel stores: the two over the same cells.
-            let own =
-                fingerprint::alike(&[&first, &written], &Default::default(), LIMIT, &|kernel| {
-                    fingerprint::fingerprint_of(kernel, &fingerprint::by_name)
-                });
-            let own = |at: usize| match &own[at] {
-                Ok(found) => Ok(found.key),
-                Err(refused) => Err(refused.to_string()),
-            };
+            let own = over_the_same_cells(&[&first, &written], &|kernel| {
+                fingerprint::fingerprint_of(kernel, &fingerprint::by_name)
+            });
+            let own = |at: usize| own[at].clone().map(|found| found.key);
             match (own(0), own(1)) {
                 (Ok(given), Ok(kept)) if given == kept => {}
                 (Ok(_), Ok(_)) => said("written, it stores another value", &text(&written)),
