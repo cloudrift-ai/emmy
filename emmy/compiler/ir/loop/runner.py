@@ -109,9 +109,10 @@ def render_loopop_cpp(
 
     # A recurrence is named by its content once the body is written out, and its state by the recurrence.
     body, states = seeded(*storing_nests(written_out(loop.body)))
-    # A value under the name of a buffer would hide the buffer where it is declared, and one under a word of C++ is
+    # A value or a loop under the name of a buffer would hide the buffer where it is declared, and one under a word of C++ is
     # no name there.
-    hidden = {name: f"{name}__value" for name in body.defined if name in shapes or name in states or name in _CPP_WORDS}
+    names = body.defined | body.axis_names
+    hidden = {name: f"{name}__value" for name in names if name in shapes or name in states or name in _CPP_WORDS}
     body = Body(stmt.rename(hidden) for stmt in body) if hidden else body
     lines = []
     for name, extents in states.items():

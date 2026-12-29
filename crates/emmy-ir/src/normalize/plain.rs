@@ -16,7 +16,7 @@ use super::with_bodies;
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine};
 use crate::expr::Expression;
-use crate::field::Exprs;
+use crate::field::{Exprs, SubroutineRef};
 use crate::statement::*;
 use crate::{Name, Result};
 
@@ -40,13 +40,37 @@ fn index_sum(index: &Expression, ranges: &crate::expr::SimplifyCtx) -> Expressio
     sum.simplify_as(ranges, ExprClass::Index).unwrap_or(sum)
 }
 
+/// The calls a walk expands: those of plain values, or those of the values of a step.
+#[derive(Clone, Copy, PartialEq)]
+enum Expanded {
+    Plain,
+    OfAStep,
+}
+
 struct Expansion {
+    calls: Expanded,
     taken: HashSet<Name>,
     count: usize,
 }
 
-/// The values already written out where the walk stands: a subroutine at its arguments, and the name that holds it.
-type Written = HashMap<(Name, u64, Vec<Expression>), Name>;
+/// The values already written out where the walk stands: a subroutine at its arguments, with the recurrence its call
+/// names, and the name that holds it.
+type Written = HashMap<(Name, u64, Vec<Expression>, Option<usize>), Name>;
+
+/// `body`, of a value of a step whose call names `recurrence`, with each read of the recurrence a call of it.
+fn reading_of(body: &Body, recurrence: &SubroutineRef) -> Body {
+    body.map_stmts(&mut |stmt| {
+        Some(match &**stmt {
+            Statement::Recur(read) => Arc::new(Statement::Call(Call {
+                name: read.name,
+                target: recurrence.clone(),
+                args: read.args.clone(),
+                recur: None,
+            })),
+            _ => stmt.clone(),
+        })
+    })
+}
 
 impl Expansion {
     fn fresh(&mut self, name: Name) -> Name {
@@ -89,7 +113,11 @@ impl Expansion {
                 continue;
             };
             let sub = &call.target.0;
-            if call.recur.is_some() || !plain_value(sub) {
+            let expands = match self.calls {
+                Expanded::Plain => call.recur.is_none() && plain_value(sub),
+                Expanded::OfAStep => sub.is_open(),
+            };
+            if !expands {
                 out.push(stmt.clone());
                 continue;
             }
@@ -109,7 +137,11 @@ impl Expansion {
                 .collect();
             // A subroutine is told by its name and what it holds: a rewrite of the call may hand back another
             // object of the same subroutine.
-            let key = (sub.name, sub.body.content_hash(), sums);
+            let recurrence = call
+                .recur
+                .as_ref()
+                .map(|held| Arc::as_ptr(&held.0) as usize);
+            let key = (sub.name, sub.body.content_hash(), sums, recurrence);
             if let Some(held) = written.get(&key) {
                 instead.insert(call.name, *held);
                 continue;
@@ -129,7 +161,11 @@ impl Expansion {
             }
             own.insert(sub.result, call.name);
             let at: HashMap<Name, Expression> = sub.params().into_iter().zip(args).collect();
-            for inner in sub.body.stmts().iter().rev() {
+            let read = match &call.recur {
+                Some(recurrence) => reading_of(&sub.body, recurrence),
+                None => sub.body.clone(),
+            };
+            for inner in read.stmts().iter().rev() {
                 waiting.push(Statement::substitute(&Statement::rename(inner, &own), &at));
             }
         }
@@ -137,14 +173,48 @@ impl Expansion {
     }
 }
 
-/// `body` with each call of a plain value expanded: the body of the subroutine in place of the call, at the call's
-/// arguments. A recurrence's call stays, since its steps are a loop.
-pub(super) fn expand_calls(body: &Body) -> Result<Body> {
+fn expanded(body: &Body, calls: Expanded) -> Result<Body> {
     // The names of an expanded body are all new but its result's, which is the call's: only the names the kernel
     // has itself can meet them.
     let mut taken = HashSet::new();
     names_in(body, &mut taken);
-    Expansion { taken, count: 0 }.scope(body, &HashMap::new(), &HashMap::new())
+    let count = 0;
+    Expansion {
+        calls,
+        taken,
+        count,
+    }
+    .scope(body, &HashMap::new(), &HashMap::new())
+}
+
+/// `body` with each call of a plain value expanded: the body of the subroutine in place of the call, at the call's
+/// arguments, and each value of a step where it is read ([`steps_written_out`]). A recurrence's call stays, since its
+/// steps are a loop.
+pub(super) fn expand_calls(body: &Body) -> Result<Body> {
+    expanded(&steps_written_out(body)?, Expanded::Plain)
+}
+
+/// `body` with the values of its steps computed where they are read, in its statements and in every subroutine it
+/// reaches; its other subroutines stay. A value of a step reads its recurrence as its caller does: the step it stands
+/// in a step back, by `Recur`, and outside the step by a call of the recurrence the caller names. The body itself
+/// where it holds no such value.
+pub(super) fn steps_written_out(body: &Body) -> Result<Body> {
+    for stmt in body.iter_stmts() {
+        if let Statement::Call(call) = &*stmt
+            && call.recur.is_none()
+            && call.target.is_open()
+        {
+            return Err(crate::Error::Value(format!(
+                "the value of a step {} reads a recurrence and names none",
+                call.target.name
+            )));
+        }
+    }
+    let within = body.map_reached(&mut |target| {
+        let held = expanded(&target.body, Expanded::OfAStep)?;
+        target.with_parts(target.axes.clone(), held, target.seed.clone())
+    })?;
+    expanded(&within, Expanded::OfAStep)
 }
 
 /// `body` with each loop of one trip written as that trip: its statements where the loop stood, at the first value
@@ -214,13 +284,13 @@ fn single_trips(body: &Body) -> Body {
 }
 
 /// `body` with every plain value computed where it is read, and its expressions simplified. A subroutine that
-/// stays, a recurrence and what its steps and its start read, is named by its content: one object for one content,
-/// so a kernel read back from its text is the kernel it was.
+/// stays, a recurrence, a value of its steps and what its steps and its start read, is named by its content: one
+/// object for one content, so a kernel read back from its text is the kernel it was.
 pub(super) fn written_out(body: &Body) -> Result<Body> {
     // A chain of subroutines that are one step is one recurrence before anything is written out: written out, a
     // chain that reads the link before at two cells doubles at every link.
     let rolled = super::roll::chains_rolled(body)?;
-    let out = simplify_body(&single_trips(&expand_calls(&rolled)?))?;
+    let out = simplify_body(&single_trips(&expanded(&rolled, Expanded::Plain)?))?;
     super::behind::loads_behind_stores(&out)?;
     out.map_reached(&mut |kept| super::subroutines::canonical_subroutine(&kept))
 }
@@ -630,5 +700,32 @@ mod tests {
         mirrored += "for i in 0..8:\n  y = call t59[X](i)\n  O[i] = y";
         let out = body_text(&expand_calls(&body(&mirrored)).unwrap()).unwrap();
         assert!(out.lines().count() < 400, "{} lines", out.lines().count());
+    }
+
+    /// A value of a step reads the recurrence as its caller does: by `Recur` in the step, and by a call of the
+    /// recurrence its caller names outside it. The other subroutines stay.
+    #[test]
+    fn a_value_of_a_step_is_computed_where_it_is_read() {
+        let given = body(
+            "sub twice(i in 0..4) -> w:\n  x = load c[i]\n  w = 2.0 * x\n\
+             sub gain(t in 0..3, i in 0..4) -> u:\n  x = load a[t, i]\n  back = recur(t - 1, i)\n  u = x * back\n\
+             sub walk(t in 0..3, i in 0..4) -> s seed 0.0:\n  u = call gain[a](t, i)\n  w = call twice[c](i)\n  s = u + w\n\
+             for t in 0..3:\n  for i in 0..4:\n    u = call gain[a](t, i) recur walk[a, c]\n    out[t, i] = u",
+        );
+        let written = body_text(&steps_written_out(&given).unwrap()).unwrap();
+        assert!(!written.contains("gain"), "{written}");
+        assert_eq!(written.matches("recur(t - 1, i)").count(), 1, "{written}");
+        assert_eq!(
+            written.matches("call walk[a, c](t - 1, i)").count(),
+            1,
+            "{written}"
+        );
+        assert_eq!(written.matches("call twice[c](i)").count(), 1, "{written}");
+        let unnamed = body(
+            "sub gain(t in 0..3) -> u:\n  back = recur(t - 1)\n  u = 2.0 * back\n\
+             for t in 0..3:\n  u = call gain[](t)\n  out[t] = u",
+        );
+        let refused = steps_written_out(&unnamed).unwrap_err();
+        assert!(format!("{refused}").contains("names none"), "{refused}");
     }
 }

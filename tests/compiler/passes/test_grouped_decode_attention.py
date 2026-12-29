@@ -83,6 +83,16 @@ def _cache_reads(node):
     return loads + [load for edge in node.operands if isinstance(edge, Fold) for load in _cache_reads(edge)]
 
 
+def _cells_read(root, twist):
+    """The cells :func:`_cache_reads` reads, each coordinate as what it is in the kernel ``root``: which of its free
+    axes, or the extent of the axis a fold walks. How a kernel's axes are named is no part of what it reads."""
+    free = {axis.name: at for at, axis in enumerate(root.place.free)}
+    return [
+        (load.input, [("free", free[at.name]) if at.name in free else ("walked", root.axis_of(at.name).extent) for at in load.index])
+        for load in _cache_reads(twist)
+    ]
+
+
 @pytest.mark.parametrize("cache", CACHES)
 @pytest.mark.parametrize("rows", [1, 3])
 def test_the_rows_groups_of_a_key_value_head_are_the_fold_s_rows(rows, cache) -> None:
@@ -104,7 +114,7 @@ def test_the_rows_groups_of_a_key_value_head_are_the_fold_s_rows(rows, cache) ->
     per_head, folded = _lifted(_attention(rows, CACHES[cache], grouped=False)[1])
     if rows == 1:
         assert [axis.extent for axis in per_head.place.free] == [axis.extent for axis in root.place.free]
-        assert [load.index for load in _cache_reads(folded)] == [load.index for load in reads]
+        assert _cells_read(per_head, folded) == _cells_read(root, twist)
         return
     (heads,) = [axis for axis in per_head.place.free if axis.extent == Dim(HEADS)]
     assert all(heads.name in load.index[1].free_vars() for load in _cache_reads(folded))

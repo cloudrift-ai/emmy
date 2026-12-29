@@ -31,7 +31,17 @@ from emmy.compiler.ir.expression import (
     apply,
 )
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import fed, in_step, next_step, recurrence, recurrences, seeded, stored_in_place, storing_nests
+from emmy.compiler.ir.loop.assembly import (
+    copies_read_through,
+    fed,
+    in_step,
+    next_step,
+    recurrence,
+    recurrences,
+    seeded,
+    stored_in_place,
+    storing_nests,
+)
 from emmy.compiler.ir.pure import Lambda
 from emmy.compiler.ir.pure.fold import EXTENTS, Fold, binding_extents
 from emmy.compiler.ir.sigma import Sigma
@@ -250,16 +260,23 @@ def _decode_split(arg: str, plain: Body, defs: dict, exposed: dict, k_name: str)
 
 
 def _accums_sum_names(body: Body) -> Body:
-    """``body`` with every accumulation summing a name: the normal form lets an ``Accum`` sum a literal, and the lift's
-    step reads the summed value by name, so a literal takes a definition of its own ahead of the accumulation."""
+    """``body`` with every accumulation summing a name. An ``Accum`` may sum an expression, and the lift's step reads the
+    summed value by name: a literal takes a definition of its own ahead of the accumulation, and so does each operation
+    of a summed expression, so a product the step sums is over names (:func:`_operand_names`)."""
     taken = set(body.ssa_uses) | body.defined
     out: list[Statement] = []
+
+    def named(value: Expression, state: str) -> Var:
+        if value.operation is not None:
+            value = apply(value.operation.name, *(each if each.operation is None else named(each, state) for each in value.operands))
+        name = next(f"{state}__e{index}" for index in count() if f"{state}__e{index}" not in taken)
+        taken.add(name)
+        out.append(Assign(name, value))
+        return Var(name)
+
     for stmt in body:
-        if isinstance(stmt, Accum) and isinstance(stmt.value, Literal):
-            name = next(f"{stmt.name}__e{index}" for index in count() if f"{stmt.name}__e{index}" not in taken)
-            taken.add(name)
-            out.append(Assign(name, stmt.value))
-            stmt = stmt.replace(value=Var(name))
+        if isinstance(stmt, Accum) and not isinstance(stmt.value, Var):
+            stmt = stmt.replace(value=named(stmt.value, stmt.name))
         out.append(stmt)
     return Body(tuple(out))
 
@@ -1108,6 +1125,7 @@ def _lift_loop_op(op: LoopOp, body, launched: bool) -> TileOp | None:
     if peeled is None:
         return None
     states, free, serial, cell = peeled
+    cell = copies_read_through(Body(cell))
     edges, stmts = lift_body(cell, tuple(free))
     # A statement that reads an edge reads what the edge loads: behind the stores of those buffers, a state's included.
     outside = {name: [load.input for load in loaded_buffers(edge)] for edge in edges for name in edge.exposes}
