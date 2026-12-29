@@ -66,6 +66,7 @@ import NormalForm.Core.TestSets
 import NormalForm.Core.Text
 import NormalForm.Core.Ties
 import NormalForm.Core.Twist
+import NormalForm.Core.TwistRecipes
 import NormalForm.Core.Walk
 import NormalForm.Core.WalkChoices
 import NormalForm.Core.WalkChoicesExamples
