@@ -312,6 +312,30 @@ fn exact(dtype: DType) -> bool {
     matches!(dtype, DType::F32 | DType::F64 | DType::I32 | DType::I64)
 }
 
+/// The type that `op` gives on `given`, as the promotion of types has it ([`crate::types::promoted`]). Numbers spelled out
+/// alone give none: a whole number where each is one and the operation has a meaning on them.
+fn given_type(op: Option<Operation>, given: &[Ty]) -> Ty {
+    let types = given.iter().filter_map(|ty| match ty {
+        Ty::Of(dtype) => Some(*dtype),
+        _ => None,
+    });
+    let mut held: Vec<DType> = types.collect();
+    if held.is_empty() {
+        let whole = given.iter().all(|ty| ty.is_whole());
+        return match whole && op.is_some_and(|op| op.info().integer) {
+            true => Ty::Whole,
+            false => Ty::Float,
+        };
+    }
+    if held.iter().all(|dtype| dtype.is_whole()) && given.contains(&Ty::Float) {
+        held.push(DType::F32);
+    }
+    if held.iter().all(|dtype| *dtype == DType::Bool) && given.contains(&Ty::Whole) {
+        held.push(DType::I32);
+    }
+    Ty::Of(promote(op, &held))
+}
+
 /// Whether every value of `from` is a value of `to` as it is.
 fn widens(from: DType, to: DType) -> bool {
     use DType::*;
@@ -626,23 +650,8 @@ impl<'a> Run<'a> {
     /// equal arms are that arm, and what both arms share stands outside.
     fn chosen(&mut self, test: &Typed, yes: Typed, no: Typed) -> Result<Typed> {
         self.tested.set(true);
-        let (mut yes, mut no) = (yes, no);
-        let held: Vec<DType> = [yes.ty, no.ty]
-            .iter()
-            .filter_map(|ty| match ty {
-                Ty::Of(d) => Some(*d),
-                _ => None,
-            })
-            .collect();
-        if !held.is_empty() {
-            let mut held = held;
-            if held.iter().all(|d| d.is_whole()) && (yes.ty == Ty::Float || no.ty == Ty::Float) {
-                held.push(DType::F32);
-            }
-            let ty = promote(None, &held);
-            yes = self.converted(yes, ty)?;
-            no = self.converted(no, ty)?;
-        }
+        let ty = given_type(Some(Operation::Where), &[yes.ty, no.ty]);
+        let (yes, no) = (self.as_arm(yes, ty)?, self.as_arm(no, ty)?);
         let test_value = self.flag(test);
         let value = self.pick(&test_value, &yes.value, &no.value);
         if self.free.is_some()
@@ -656,6 +665,63 @@ impl<'a> Run<'a> {
             reads: self.reads.join(reads, test.reads),
             ..Typed::of(value, yes.ty)
         })
+    }
+
+    /// `arm` as a choice of the type `ty` gives it.
+    fn as_arm(&self, arm: Typed, ty: Ty) -> Result<Typed> {
+        match ty {
+            Ty::Of(dtype) => self.converted(arm, dtype),
+            // A float is no whole number of trips, though its value is one.
+            Ty::Float => Ok(Typed { ty, trip: 0, ..arm }),
+            Ty::Whole => Ok(Typed { ty, ..arm }),
+        }
+    }
+
+    /// `taken`, the arm of a settled choice, as the choice gives it: at the type that both arms have together, so a whole
+    /// number beside a float is a float.
+    fn taken(&self, taken: Typed, other: &Expression, env: &Env) -> Result<Typed> {
+        let ty = given_type(Some(Operation::Where), &[taken.ty, self.said(other, env)]);
+        // A number spelled out has no type of its own, and needs none beside a type of its kind.
+        let plain = !matches!(taken.ty, Ty::Of(_)) && taken.ty.is_whole() == ty.is_whole();
+        match plain || ty == taken.ty {
+            true => Ok(taken),
+            false => self.as_arm(taken, ty),
+        }
+    }
+
+    /// The type that `e` has where it is read, as [`Run::eval`] gives it.
+    fn said(&self, e: &Expression, env: &Env) -> Ty {
+        use Operation as O;
+        if let Some((_, arms)) = e.choice() {
+            return given_type(Some(O::Where), &arms.map(|arm| self.said(arm, env)));
+        }
+        match &**e {
+            Expr::Var(name) => match env.get(name) {
+                Some(Slot::Value(typed)) => typed.ty,
+                Some(Slot::Maximum(_, ty, _) | Slot::Minimum(_, ty, _)) => *ty,
+                None => Ty::Float,
+            },
+            Expr::Literal(literal) => match literal.value {
+                Num::Int(_) => Ty::Whole,
+                Num::Bool(_) => Ty::Of(DType::Bool),
+                Num::Float(_) => Ty::Float,
+            },
+            Expr::Cast(target, _) => cast_dtype(target).map_or(Ty::Float, Ty::Of),
+            Expr::Apply(op, operands) => {
+                let given: Vec<Ty> = operands.iter().map(|of| self.said(of, env)).collect();
+                match op.known() {
+                    Some(op) if op.is_comparison() => Ty::Of(DType::Bool),
+                    Some(O::Divide) if given.iter().all(|ty| ty.is_whole()) => {
+                        match self.computes && !self.compared {
+                            true => Ty::Of(DType::F32),
+                            false => given_type(Some(O::FloorDivide), &given),
+                        }
+                    }
+                    op => given_type(op, &given),
+                }
+            }
+            _ => Ty::Of(DType::I32),
+        }
     }
 
     /// The test as a value that is one or nought.
@@ -759,8 +825,13 @@ impl<'a> Run<'a> {
                     let no = self.eval(no, env, top)?;
                     return self.chosen(&test, yes, no);
                 }
-                let taken = if self.truth(&test)? { yes } else { no };
-                let mut out = self.eval(taken, env, top)?;
+                let (taken, other) = if self.truth(&test)? {
+                    (yes, no)
+                } else {
+                    (no, yes)
+                };
+                let out = self.eval(taken, env, top)?;
+                let mut out = self.taken(out, other, env)?;
                 out.drawn |= test.drawn || !test.value.is_literal();
                 out.reads = self.reads.join(out.reads, test.reads);
                 Ok(out)
@@ -842,8 +913,9 @@ impl<'a> Run<'a> {
                 let no = self.eval(&operands[2], env, top)?;
                 return self.chosen(&test, yes, no);
             }
-            let taken = if self.truth(&test)? { 1 } else { 2 };
-            let mut out = self.eval(&operands[taken], env, top)?;
+            let (taken, other) = if self.truth(&test)? { (1, 2) } else { (2, 1) };
+            let out = self.eval(&operands[taken], env, top)?;
+            let mut out = self.taken(out, &operands[other], env)?;
             out.drawn |= test.drawn || !test.value.is_literal();
             out.reads = self.reads.join(out.reads, test.reads);
             return Ok(out);
@@ -1090,31 +1162,11 @@ impl<'a> Run<'a> {
                 }
             },
         };
-        // The type the operands give it, as the promotion of types has it.
-        let mut held: Vec<DType> = (given.iter())
-            .filter_map(|operand| match operand.ty {
-                Ty::Of(dtype) => Some(dtype),
-                _ => None,
-            })
-            .collect();
-        if held.is_empty() {
-            let ty = match whole && known.is_some_and(|op| op.info().integer) {
-                true => Ty::Whole,
-                false => Ty::Float,
-            };
-            return Ok(Typed::of(out, ty));
-        }
-        if held.iter().all(|dtype| dtype.is_whole())
-            && given.iter().any(|operand| operand.ty == Ty::Float)
-        {
-            held.push(DType::F32);
-        }
-        if held.iter().all(|dtype| *dtype == DType::Bool)
-            && given.iter().any(|operand| operand.ty == Ty::Whole)
-        {
-            held.push(DType::I32);
-        }
-        let mut dtype = promote(known, &held);
+        let types: Vec<Ty> = given.iter().map(|operand| operand.ty).collect();
+        let mut dtype = match given_type(known, &types) {
+            Ty::Of(dtype) => dtype,
+            ty => return Ok(Typed::of(out, ty)),
+        };
         if dtype == DType::F16 && top.is_some_and(|top| top != DType::F16) {
             dtype = top.expect("a stated type");
         }

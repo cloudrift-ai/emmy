@@ -336,6 +336,7 @@ impl Table {
                 for (term, times) in factors {
                     let known = self.term_of(*term).1;
                     reads |= known.reads;
+                    unsure ^= known.unsure && times % 2 == 1;
                     held.push([known.hash[0], known.hash[1], *times]);
                 }
                 // Two factors that no hash tells apart stand in the order of their labels.

@@ -198,6 +198,17 @@ fn stores(d: &mut Drawn) -> String {
     kernel + "w = load W[N, M]\nQ[0] = w\n"
 }
 
+/// The whole number `choice`, or what is left of it behind a whole quotient, which is the number again for a float. A choice
+/// between two whole numbers is a whole number, and `/` of it the whole quotient.
+fn parted(d: &mut Drawn, choice: &str) -> String {
+    match d.below(4) {
+        0 => format!("(2 * ({choice} / 2))"),
+        1 => format!("(2 * ({choice} // 2))"),
+        2 => format!("({choice} / 2)"),
+        _ => choice.to_string(),
+    }
+}
+
 /// Formulas and tests of two trips and two sizes, over ranges that read the trip and the sizes around them. After the
 /// generator of tests that are settled by bounds of the same search.
 fn bounded(d: &mut Drawn) -> String {
@@ -208,7 +219,7 @@ fn bounded(d: &mut Drawn) -> String {
         }
         let (one, other) = (whole(d, depth - 1), whole(d, depth - 1));
         let by = d.of(&["1", "2", "3", "4"]);
-        match d.below(10) {
+        match d.below(13) {
             0 | 1 => format!("({one} + {other})"),
             2 | 3 => format!("({one} - {other})"),
             4 => format!("({one} * {by})"),
@@ -216,6 +227,11 @@ fn bounded(d: &mut Drawn) -> String {
             6 => format!("({one} // {by})"),
             7 => format!("({one} % {by})"),
             8 => format!("min({one}, {other})"),
+            9 | 10 => {
+                let choice = format!("({one} < {by} ? {other} : {})", d.of(&["0", "a", "N"]));
+                parted(d, &choice)
+            }
+            11 => format!("({one} / {by})"),
             _ => format!("max({one}, {other})"),
         }
     }
@@ -250,10 +266,22 @@ fn bounded(d: &mut Drawn) -> String {
         "N - M..N",
     ]);
     let test = d.of(&["<", "<=", "==", "<", "!="]);
-    let test = format!("{} {test} {}", whole(d, 2), whole(d, 1));
-    let value = match d.one_in(4) {
-        true => format!("    x = load X[a, {}]\n    v = x * 1.0\n", whole(d, 2)),
-        false => format!("    x = load X[a, b]\n    y = load Y[a, b]\n    v = {test} ? x : y\n"),
+    // One arm of a choice may be a float: the choice is one then, whichever arm is taken.
+    let first = match d.one_in(4) {
+        true => format!("({} < 2 ? {} : 0.5) / 2", whole(d, 1), whole(d, 1)),
+        false => whole(d, 2),
+    };
+    let test = format!("{first} {test} {}", whole(d, 1));
+    let value = match d.below(6) {
+        0 => format!("    x = load X[a, {}]\n    v = x * 1.0\n", whole(d, 2)),
+        1 => format!("    x = load X[a, b]\n    v = x * ({})\n", whole(d, 2)),
+        2 => {
+            let test = format!("{} < {}", whole(d, 1), d.of(&["1", "2", "3"]));
+            let choice = format!("({test} ? {} : {})", d.of(&["a", "b"]), d.of(&["0", "1"]));
+            let at = parted(d, &choice);
+            format!("    x = load X[a, {at}]\n    v = x * 1.0\n")
+        }
+        _ => format!("    x = load X[a, b]\n    y = load Y[a, b]\n    v = {test} ? x : y\n"),
     };
     let last = match d.below(4) {
         0 => "    s <- add(s, v) over b\n  O[a] = s\n",
@@ -336,7 +364,7 @@ impl Nest {
         }
         let (a, b) = (d.name(trips), d.name(trips));
         let size = if self.sized { d.of(&["N", "M"]) } else { "4" };
-        match d.below(19) {
+        match d.below(21) {
             0 => format!("{a} + 1"),
             1 => format!("{a} + {b}"),
             2 => format!("4 * {a} + {b}"),
@@ -348,6 +376,10 @@ impl Nest {
             8 => format!("{size} * {a} + {b}"),
             9 => format!("({a} + {b}) % 3"),
             10 => format!("{a} - {b}"),
+            11 | 12 => {
+                let choice = format!("({a} < 2 ? {b} : {})", d.of(&["0", "1", &a]));
+                parted(d, &choice)
+            }
             _ => a,
         }
     }
@@ -531,21 +563,39 @@ struct Plain<'a> {
     left: u64,
 }
 
+/// Whether `e` spells no float: the names of an index and of a test of these kernels are whole numbers.
+fn is_whole(e: &Expression) -> bool {
+    match &**e {
+        Expr::Literal(literal) => !matches!(literal.value, crate::expr::Num::Float(_)),
+        _ => e.children().iter().all(is_whole),
+    }
+}
+
 impl Plain<'_> {
+    /// A number of an index, a bound or a test.
     fn eval(&self, e: &Expression, held: &Held) -> Result<i64> {
+        self.eval_in(e, held, false)
+    }
+
+    /// The number `e` is, where a statement `computes` it: a quotient of whole numbers is a float there.
+    fn eval_in(&self, e: &Expression, held: &Held, computes: bool) -> Result<i64> {
         use Operation as O;
         match &**e {
             Expr::Var(name) => held
                 .get(name)
                 .copied()
                 .ok_or_else(|| Error::Value(format!("no value: {name}"))),
-            Expr::Literal(literal) => Ok(literal.value.as_f64() as i64),
-            Expr::Ternary(test, yes, no) => match self.eval(test, held)? {
-                0 => self.eval(no, held),
-                _ => self.eval(yes, held),
+            Expr::Literal(literal) => match literal.value.as_f64() {
+                number if number.fract() != 0.0 => Err(Error::Value("a float".into())),
+                number => Ok(number as i64),
+            },
+            Expr::Ternary(test, yes, no) => match self.eval_in(test, held, false)? {
+                0 => self.eval_in(no, held, computes),
+                _ => self.eval_in(yes, held, computes),
             },
             Expr::Apply(op, operands) => {
-                let given = operands.iter().map(|of| self.eval(of, held));
+                let computes = computes && !op.known().is_some_and(O::is_comparison);
+                let given = operands.iter().map(|of| self.eval_in(of, held, computes));
                 let given: Vec<i64> = given.collect::<Result<_>>()?;
                 match (op.known(), given.as_slice()) {
                     (Some(O::Add), [x, y]) => Ok(x.wrapping_add(*y)),
@@ -555,6 +605,10 @@ impl Plain<'_> {
                     (Some(O::Exp), [0]) => Ok(1),
                     (Some(O::Exp), [x]) => Ok((mix(1, &[*x as u64]) % 97) as i64),
                     (_, [x]) if op.copies() => Ok(*x),
+                    (Some(O::Divide), given) if !computes && operands.iter().all(is_whole) => {
+                        let whole = O::FloorDivide.on_whole(given)?;
+                        whole.ok_or_else(|| Error::Value("no whole quotient".into()))
+                    }
                     // A float, which this run does not hold.
                     (Some(O::Divide), _) => Err(Error::Value("a float quotient".into())),
                     (Some(op), _) => match op.on_whole(&given)? {
@@ -632,11 +686,11 @@ impl Plain<'_> {
                     held.insert(load.names[0], if whole { drawn } else { drawn - 2 });
                 }
                 Statement::Assign(assign) => {
-                    let value = self.eval(&assign.value, held)?;
+                    let value = self.eval_in(&assign.value, held, true)?;
                     held.insert(assign.name, value);
                 }
                 Statement::Accum(accum) => {
-                    let term = self.eval(&accum.value, held)?;
+                    let term = self.eval_in(&accum.value, held, true)?;
                     let from = held.get(&accum.base.unwrap_or(accum.name)).copied();
                     let from = from.ok_or_else(|| Error::Value("no start".into()))?;
                     held.insert(accum.name, Self::folded(&accum.op, from, term));
