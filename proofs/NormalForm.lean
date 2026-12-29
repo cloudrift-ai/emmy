@@ -76,6 +76,7 @@ import NormalForm.Core.WalkChoicesExamples
 import NormalForm.Core.WalkExamples
 import NormalForm.Core.WalkJoin
 import NormalForm.Core.WalkJoinExamples
+import NormalForm.Core.WalkJson
 import NormalForm.Core.Writing
 import NormalForm.Difference
 import NormalForm.Examples.Attention

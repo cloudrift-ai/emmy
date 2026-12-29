@@ -1524,7 +1524,31 @@ that is. Everything in its last column is argued, and the examples run rows 2, 4
 | The start of a maximum | Yes. The start is an operand of the maximum | Keep it an operand, with its type, also where it comes from the type. The walk never leaves it out. At a float type `-inf` is below it, so it drops only beside a value known to be finite, and that is for the fingerprint to know. A minimum is the same |
 | The written order, for a cell on a cycle or one that leads to a cycle | Yes, for the graph of the written-out table: the order is in the terms there (`one_table`) | If links are kept as loads: which of the two values is read, compared as text beside the buffer. The stored and the old value are one buffer to match |
 | A named size | No. The proof has no size | Sizes matched as buffers are: one for one, and for the whole walk. A range, an index and a declared size are then compared with the sizes in their matched names, in an order of terms that reads no name. What is stated of a size, as a bound, is compared where the two are matched |
+| Which loop an index reads, where loops are told by their depth | Yes. In the proof the range of a loop says how many loops are around it, so a sum ahead of the loop `j` is no sum in it | The depth at which the loops of a sum start, in the sum. Without it `X[i, k]` summed ahead of `j` and `X[i, j]` summed in it have one text, as in a softmax |
+| Which stores ran ahead of a load | As for the written order, above | For each load of a buffer that is stored: which of its stores ran ahead of it. The order of the stores alone does not say it. Else refuse the kernel |
 | A test on a loaded value | Yes, with `walk_choices`: a match is right in every run. See "A choice, compared and written" | A choice as an operation of its own, named by the comparison and the type of its sides, with the two sides and the two arms in order, each with the multiple 1. The two sides of `==` are tried in both orders |
+
+**The pairs are a file,** [`walk.json`](walk.json), for a program to be held to. Lean answers them and writes them in the
+text of the compiler (`Core/WalkJson`), and the build fails where the file differs. The answers do not come from the
+walk of the proofs. Each way to match the buffers is tried. It is right where the two tables are then one, or for a
+pair with a choice where all of 12 runs give one value. All right matchings of a pair are in the file. One text is
+written by hand, beside the model that Lean answers: a test that is read again behind the store it guards.
+
+- `the_same` differs in names, in the order of operands, or in where a statement stands. A no is a lost match.
+- `one_by_a_law` is one kernel by a law, or with its loops written in another way. A no is no fault.
+- `two_kernels` is two. A yes is a fault.
+
+A yes on a pair of the first two groups has to give one of the matchings. What a test of a program can hold of each
+theorem, and what it cannot:
+
+| Theorem | A test can hold | A test cannot hold |
+| --- | --- | --- |
+| `walk_sound` | No yes on `two_kernels`. A matching is one for one, and is one of those in the file. For any two kernels with a yes: with the names changed, both give one result when they are run | That the graph has all that the kernel says. The theorem starts at the graph, and each wrong yes found so far came from a part that was left out of the graph, or read wrongly |
+| `walk_complete` | A yes on `the_same`, both ways round, and on any kernel against itself with other names | The same for a kernel with too many matchings, or past the budget. The theorem has all matchings and no budget |
+| `walk_choices` | The same two, on the pairs with a choice | That a match is right in every run. A test has some runs. No reader from a body with tests to a graph is in the proof |
+
+*Not in the file,* as the kernels here cannot say them: types, declared sizes, named sizes, the mark of a window, and a
+name that is used twice.
 
 Four more:
 
@@ -2799,7 +2823,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/OneOrTwo`, `Core/OneOrTwoFile` | Pairs of kernels that are one or two, and the check of the file | The same files |
 | `Core/SizesTold` | Which functions of a size the list tells apart, and pairs that it joins | The same files |
 | `Core/SizeRuns`, `Core/SizesFile` | The sizes that the runs take, what holds of them, and the check of the file | The same files |
-| `Core/OpsFile`, `Core/OpsJson`, `Core/ChoicesJson` | The table and the pairs with a choice as files, and the check that these and `stretches.json` are what Lean writes | The same files |
+| `Core/OpsFile`, `Core/OpsJson`, `Core/ChoicesJson` | The table and the pairs with a choice as files, and the check that these, `stretches.json` and `walk.json` are what Lean writes | The same files |
 | `Core/Ops`, `Core/OpsExamples` | The table of operations: what each is read as, and its columns | The same file |
 | `Core/OpsLaws` | When two expressions are equal by that table | The same file |
 | `Core/OpsWalls` | Pairs that compute one number and get two results | Examples only |
@@ -2829,6 +2853,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/Walk`, `Core/WalkExamples` | Two kernels compared by a walk that matches names, and a table of kernels | `Core/Walk` |
 | `Core/WalkChoices`, `Core/WalkChoicesExamples` | A choice on a loaded value: compared by the walk, and an operation written outside of it | `Core/WalkChoices` |
 | `Core/WalkJoin`, `Core/WalkJoinExamples` | The body of all rows written by parts, the methods that fail, and how large a body gets | `Core/WalkChoices` |
+| `Core/WalkJson` | Pairs of kernels for a walk, each with all its matchings, as a file | Examples only |
 | `Core/Repeats`, `Core/RepeatsExamples` | Repeated work found by a hash, and the body written from the table | `Core/Repeats` |
 | `Core/Roll`, `Core/RollExamples` | Copies as one loop: statements, operands and chains; prefix sums, and a few steps of a state | `Core/Roll` |
 

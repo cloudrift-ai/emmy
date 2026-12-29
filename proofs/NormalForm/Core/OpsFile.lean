@@ -1,8 +1,9 @@
 import NormalForm.Core.ChoicesJson
 import NormalForm.Core.StretchesJson
+import NormalForm.Core.WalkJson
 
 /-!
-# `proofs/ops.json`, `proofs/choices.json` and `proofs/stretches.json` are what Lean writes
+# `proofs/ops.json`, `proofs/choices.json`, `proofs/stretches.json` and `proofs/walk.json` are what Lean writes
 
 The build fails here where a file is not. In `proofs/`, this writes them again:
 
@@ -13,6 +14,8 @@ echo 'import NormalForm.Core.ChoicesJson
 #eval IO.print NormalForm.Core.Ops.File.choices' | lake env lean --stdin > choices.json
 echo 'import NormalForm.Core.StretchesJson
 #eval IO.print NormalForm.Core.Stretches.file' | lake env lean --stdin > stretches.json
+echo 'import NormalForm.Core.WalkJson
+#eval IO.print NormalForm.Core.WalkPairs.file' | lake env lean --stdin > walk.json
 ```
 -/
 namespace NormalForm.Core.Ops.File
@@ -28,5 +31,8 @@ run_cmd unless choices = include_str "../../choices.json" do
 
 run_cmd unless Stretches.file = include_str "../../stretches.json" do
   throwError "proofs/stretches.json is not what Lean writes: write it again, as the top of this file says"
+
+run_cmd unless WalkPairs.file = include_str "../../walk.json" do
+  throwError "proofs/walk.json is not what Lean writes: write it again, as the top of this file says"
 
 end NormalForm.Core.Ops.File
