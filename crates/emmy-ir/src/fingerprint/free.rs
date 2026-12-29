@@ -263,23 +263,43 @@ impl Item {
         (start, out)
     }
 
-    pub fn words(&self, seed: u64) -> Vec<u64> {
-        let mut out = vec![seed, self.place.len() as u64];
-        out.extend(self.value.word);
+    /// What it stores for a text of symbols: its values, and what else says which cells they are for.
+    pub fn told(&self, seed: u64) -> (Vec<Value>, String) {
+        let mut values = vec![self.value];
+        let mut text = format!("b{seed} of {}", self.place.len());
         for (at, place) in self.place.iter().enumerate() {
             let (start, runs) = self.runs(at);
-            out.extend(place.word);
-            out.extend(start.word);
-            out.push(runs.len() as u64);
+            values.extend([*place, start]);
+            text += &format!(", along {at}:");
             for (step, count) in runs {
-                out.push(step as u64);
-                out.extend(count.word);
+                values.push(count);
+                text += &format!(" by {step}");
             }
         }
         for side in self.sides.iter().filter(|side| side.step == 0) {
-            out.extend(side.number.word);
-            out.extend(side.first.word);
-            out.extend(side.count.word);
+            values.extend([side.number, side.first, side.count]);
+            text += ", through a loop";
+        }
+        (values, text)
+    }
+
+    pub fn words(&self, seed: u64) -> Vec<u64> {
+        let mut out = vec![seed, self.place.len() as u64];
+        out.extend(symbol::told(&self.value.word));
+        for (at, place) in self.place.iter().enumerate() {
+            let (start, runs) = self.runs(at);
+            out.extend(symbol::told(&place.word));
+            out.extend(symbol::told(&start.word));
+            out.push(runs.len() as u64);
+            for (step, count) in runs {
+                out.push(step as u64);
+                out.extend(symbol::told(&count.word));
+            }
+        }
+        for side in self.sides.iter().filter(|side| side.step == 0) {
+            out.extend(symbol::told(&side.number.word));
+            out.extend(symbol::told(&side.first.word));
+            out.extend(symbol::told(&side.count.word));
         }
         out
     }
@@ -365,6 +385,11 @@ fn spelled(place: &[Value]) -> Vec<i64> {
         }
     }
     out
+}
+
+/// Whether each loop is read once, as it stands: no stretch between tests and no other end.
+fn plain() -> bool {
+    crate::fingerprint::probe::free_plain()
 }
 
 fn address<T>(of: &T) -> usize {
@@ -480,7 +505,9 @@ impl Run<'_> {
         if high < 0 || low >= 0 {
             return Ok(Value::whole((high < 0).into()));
         }
-        if let Some(line) = span.line {
+        if let Some(line) = span.line
+            && !plain()
+        {
             return self.cut(line, &|x| x < 0);
         }
         let common = span.common().max(1);
@@ -622,11 +649,23 @@ impl Run<'_> {
                 let (mut held, mut known) = (value(0), spans[0].clone());
                 for (other, span) in given[1..].iter().zip(&spans[1..]) {
                     let (mut x, mut y) = ((held, known), (other.value, span.clone()));
-                    if y.0.word < x.0.word {
+                    let turned = match symbol::on() {
+                        // By the sign of the difference, which a common term or factor does not turn.
+                        true => symbol::leads_below(&x.0.minus(&y.0)),
+                        false => y.0.word < x.0.word,
+                    };
+                    if turned {
                         std::mem::swap(&mut x, &mut y);
                     }
                     let test = x.0.minus(&y.0);
-                    let less = self.negative(&test, &x.1.plus(&y.1.scaled(-1)))?;
+                    let mut less = self.negative(&test, &x.1.plus(&y.1.scaled(-1)))?;
+                    if less.as_whole().is_none() {
+                        // Where the two may be equal and no more, the test the other way round is known.
+                        let turned = self.negative(&test.negated(), &y.1.plus(&x.1.scaled(-1)))?;
+                        if turned.as_whole().is_some() {
+                            less = one.minus(&turned);
+                        }
+                    }
                     let (low, high) = match op {
                         O::Minimum => (x, y),
                         _ => (y, x),
@@ -717,7 +756,9 @@ impl Run<'_> {
                 )?;
                 return Ok((value.negated(), span.scaled(-1)));
             }
-            if let Some(line) = span.line {
+            if let Some(line) = span.line
+                && !plain()
+            {
                 return self.cut(line, &|x| x < 0);
             }
             return opaque(self, (-FAR, FAR));
@@ -767,6 +808,7 @@ impl Run<'_> {
         }
         if let Some(line) = rest.line
             && blocks.1 - blocks.0 < CUTS
+            && !plain()
         {
             return self.cut(line, &|x| floor(x, by));
         }
@@ -954,8 +996,16 @@ impl Run<'_> {
     }
 
     fn came_in_at(&self, item: &Item) -> Value {
-        let seed = mix(105, &[(self.seed)(item.output), self.run]);
-        self.model.load(seed, &spelled(&item.place))
+        self.model
+            .load_at(self.buffer_seed(item.output), &item.place)
+    }
+
+    /// The seed of a buffer: with symbols its label itself, which nothing hashes.
+    fn buffer_seed(&self, buffer: Name) -> u64 {
+        match symbol::on() {
+            true => (self.seed)(buffer),
+            false => mix(105, &[(self.seed)(buffer), self.run]),
+        }
     }
 
     fn free_places(&mut self, index: &[Expression], env: &Env) -> Result<Vec<Typed>> {
@@ -966,7 +1016,7 @@ impl Run<'_> {
         if self.stores.contains(&load.input) {
             return outside("free trips of a kernel that loads a cell it stores");
         }
-        let seed = mix(105, &[(self.seed)(load.input), self.run]);
+        let seed = self.buffer_seed(load.input);
         let index = self.free_places(&load.index, env)?;
         let declared = self.buffers.get(&load.input).copied();
         for (nth, name) in load.names.iter().enumerate() {
@@ -976,7 +1026,7 @@ impl Run<'_> {
             if let Some(last) = place.last_mut() {
                 *last = last.plus(&Value::whole(nth as i64));
             }
-            let mut typed = Typed::of(self.model.load(seed, &spelled(&place)), Ty::Of(dtype));
+            let mut typed = Typed::of(self.model.load_at(seed, &place), Ty::Of(dtype));
             typed.drawn = dtype.is_whole();
             if let Some(stated) = stated.filter(|stated| *stated != dtype) {
                 typed = self.converted(typed, stated)?;
@@ -1392,8 +1442,11 @@ impl Run<'_> {
             if carried {
                 return self.carry(&folds, (&count, level), &ahead, env, types);
             }
-            let behind = at(self, ends[1].value.minus(&one).minus(&number), from_last)?;
-            let third = match some_same(&ahead, &behind) {
+            let behind = match plain() {
+                true => ahead.clone(),
+                false => at(self, ends[1].value.minus(&one).minus(&number), from_last)?,
+            };
+            let third = match some_same(&ahead, &behind) && !symbol::on() {
                 true => {
                     let far = (spans[0].bounds().0, spans[1].bounds().1 - 1);
                     let other = Value::free(1105, &[level]);
@@ -1416,14 +1469,21 @@ impl Run<'_> {
         }
         // Each stretch at one number for its trip, so that two that give the same are one.
         let around = env.clone();
-        let parts = self.cut_up(
-            (first, last),
-            &mut |run, on| {
-                let span = Span::atom(number, on.0, on.1 - 1);
-                let trip = run.trip(number, span, depth, Some(on));
-                Ok(run.once(l, &folds, states, trip, &around, types, walk)?.0)
+        // Where nothing cuts a loop, the first run says nothing that the next one does not.
+        let one = plain().then(|| vec![(first, last, (first, last), Vec::new())]);
+        let parts = one.map_or_else(
+            || {
+                self.cut_up(
+                    (first, last),
+                    &mut |run, on| {
+                        let span = Span::atom(number, on.0, on.1 - 1);
+                        let trip = run.trip(number, span, depth, Some(on));
+                        Ok(run.once(l, &folds, states, trip, &around, types, walk)?.0)
+                    },
+                    &|one, two| one.iter().zip(two).all(|(one, two)| same_slots(one, two)),
+                )
             },
-            &|one, two| one.iter().zip(two).all(|(one, two)| same_slots(one, two)),
+            Ok,
         )?;
         for (from, upto, on, _) in parts {
             if upto - from <= whole {
@@ -1447,8 +1507,11 @@ impl Run<'_> {
             }
             let behind = Span::atom(number, upto - on.1, upto - 1 - on.0).scaled(-1);
             let behind = behind.plus(&Span::number(upto - 1));
-            let behind = at(self, Value::whole(upto - 1).minus(&number), behind)?;
-            let third = match some_same(&ahead, &behind) {
+            let behind = match plain() {
+                true => ahead.clone(),
+                false => at(self, Value::whole(upto - 1).minus(&number), behind)?,
+            };
+            let third = match some_same(&ahead, &behind) && !symbol::on() {
                 true => {
                     let other = Value::free(1105, &[level]);
                     Some(at(self, other, Span::atom(other, on.0, on.1 - 1))?)
@@ -1504,7 +1567,7 @@ impl Run<'_> {
         }
         for (at, accum) in folds.iter().enumerate() {
             of.push(Value::whole(at as i64));
-            let value = self.model.applied(Code::of("carried"), &of);
+            let value = self.model.folded(Code::of("carried"), &of, level);
             of.pop();
             let ty = types
                 .get(&accum.name)
@@ -1584,11 +1647,16 @@ impl Run<'_> {
                     };
                     let (one, two) = (part(&ahead), part(&behind));
                     // A term that no trip moves.
-                    let still = one.word == two.word
-                        && third.as_ref().is_some_and(|third| {
-                            let third = self.value_of(&third[at]);
-                            part(&third).word == one.word
-                        });
+                    let still = match symbol::on() {
+                        true => !symbol::reads(&one.word, level),
+                        false => {
+                            one.word == two.word
+                                && third.as_ref().is_some_and(|third| {
+                                    let third = self.value_of(&third[at]);
+                                    part(&third).word == one.word
+                                })
+                        }
+                    };
                     // Which number the loop took says nothing of a term that no trip moves.
                     let number = Value::whole(if still { -1 } else { level as i64 });
                     let over = Code::of("over trips");
@@ -1596,15 +1664,17 @@ impl Run<'_> {
                         Some(Collection::Sum) if still && least >= 0 => {
                             self.model.times(count, &one)
                         }
-                        Some(Collection::Sum) => one.plus(&two).summed(count, least >= 0),
+                        Some(Collection::Sum) => {
+                            (one.plus(&two)).summed(count, least >= 0, plain().then_some(level))
+                        }
                         Some(Collection::Product) => {
-                            let one = self.model.applied(over, &[one, *count, number]);
-                            let two = self.model.applied(over, &[two, *count, number]);
+                            let one = self.model.folded(over, &[one, *count, number], level);
+                            let two = self.model.folded(over, &[two, *count, number], level);
                             self.model.times(&one, &two)
                         }
                         None => {
-                            let one = self.model.applied(over, &[one, *count, number]);
-                            one.plus(&self.model.applied(over, &[two, *count, number]))
+                            let one = self.model.folded(over, &[one, *count, number], level);
+                            one.plus(&self.model.folded(over, &[two, *count, number], level))
                         }
                     };
                     match (kind, ahead.ty) {
@@ -1841,7 +1911,7 @@ impl Run<'_> {
             }
             let before = (unsaid.iter().enumerate()).map(|(at, state)| {
                 of.push(Value::whole(at as i64));
-                let value = self.model.applied(Code::of("carried so far"), &of);
+                let value = self.model.folded(Code::of("carried so far"), &of, level);
                 of.pop();
                 Typed::of(value, state.ty)
             });
@@ -1935,6 +2005,9 @@ impl Run<'_> {
 
 /// The low digit of `value` to the base `by`: a number of its own.
 fn low_digit(value: &Value, by: i64) -> Value {
+    if symbol::on() {
+        return Model::default().applied(Code::of("low digit"), &[*value, Value::whole(by)]);
+    }
     let [a, b, c, d] = value.word;
     Value::free(1103, &[a, b, c, d, by as u64])
 }

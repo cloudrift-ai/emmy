@@ -1,0 +1,894 @@
+//! PROTOTYPE for an experiment, not for a merge: values that are symbols in place of numbers.
+//!
+//! A value is a sum: a literal, and terms with exact rational coefficients. A term is a product of factors, each with
+//! how often it stands. A factor is an atom, or a sum of several terms scaled so that its first coefficient is one.
+//! That is the one spelling of a term (`spell` of the proofs), with each part held once in a table. Equal values are
+//! one number of that table, so two values are compared and never hashed. The hash beside it settles an order alone.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use num_rational::BigRational as Q;
+use num_traits::{FromPrimitive, One, Signed, ToPrimitive, Zero};
+
+use super::model::{Value, Word, mix};
+
+/// What no law reads.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Node {
+    /// A free number: a trip, a carried state, a coordinate, a size.
+    Made(u64, Vec<u64>),
+    /// What the buffer of a label holds at a place.
+    Load(u64, Vec<u32>),
+    /// An operation on values in their order.
+    Op(u64, Vec<u32>),
+    /// The maximum of a set of values and a literal.
+    Most(Vec<u32>, Option<u32>),
+    /// A value of several terms, as a factor.
+    Sum(u32),
+    /// A product of whole numbers, which is multiplied out: terms and how often each stands.
+    Whole(Vec<(u32, u64)>),
+}
+
+/// A sum: the literal, and the terms with their coefficients.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Sum {
+    literal: Q,
+    terms: Vec<(u32, Q)>,
+}
+
+/// What is known of a part of the table: a hash that follows no order of making, and the loops it reads the trip of.
+#[derive(Clone, Copy, Debug)]
+struct Known {
+    hash: [u64; 2],
+    reads: u64,
+}
+
+#[derive(Default)]
+struct Table {
+    nodes: Vec<(Node, Known)>,
+    of_node: HashMap<Node, u32>,
+    terms: Vec<(Vec<(u32, u64)>, Known)>,
+    of_term: HashMap<Vec<(u32, u64)>, u32>,
+    sums: Vec<(Sum, Known)>,
+    of_sum: HashMap<Sum, u32>,
+}
+
+/// The seeds of the free numbers that a loop of a fold takes: its trip and what it carries.
+const TRIP: u64 = 1100;
+const STATE: u64 = 1104;
+
+/// The most bits a number of a coefficient may have, and the most terms a product of whole numbers may be.
+const BITS: u64 = 1 << 14;
+const TERMS: usize = 1 << 12;
+
+thread_local! {
+    /// Set where a value passed one of these limits. The run is refused then, whatever it goes on to.
+    static PAST: Cell<bool> = const { Cell::new(false) };
+    static ON: Cell<bool> = const { Cell::new(false) };
+    static TABLE: RefCell<Table> = RefCell::new(Table::default());
+    static NAMES: RefCell<HashMap<u64, String>> = RefCell::default();
+}
+
+/// Whether values are symbols now.
+pub(super) fn on() -> bool {
+    ON.get()
+}
+
+/// `work` with symbols for values, over a table of its own.
+pub(super) fn with<T>(work: impl FnOnce() -> T) -> T {
+    TABLE.set(Table::default());
+    PAST.set(false);
+    ON.set(true);
+    let out = work();
+    ON.set(false);
+    out
+}
+
+/// Whether some value was too large to be held exactly.
+pub(super) fn past() -> bool {
+    PAST.get()
+}
+
+fn bounded(q: Q) -> Q {
+    if q.numer().bits() > BITS || q.denom().bits() > BITS {
+        PAST.set(true);
+        return Q::one();
+    }
+    q
+}
+
+/// Holds that `code` is `name` and no other name, so a code says its operation exactly.
+pub(super) fn coded(code: u64, name: &str) {
+    NAMES.with_borrow_mut(|names| {
+        let held = names.entry(code).or_insert_with(|| name.to_string());
+        assert_eq!(held, name, "two operations of one code");
+    });
+}
+
+fn hashed(tag: u64, words: &[u64]) -> [u64; 2] {
+    [mix(3000 + tag, words), mix(3100 + tag, words)]
+}
+
+fn q_words(q: &Q, out: &mut Vec<u64>) {
+    for part in [q.numer(), q.denom()] {
+        out.push(u64::from(part.is_negative()));
+        let digits = part.iter_u64_digits();
+        out.push(digits.len() as u64);
+        out.extend(digits);
+    }
+}
+
+impl Table {
+    fn sum(&mut self, literal: Q, terms: Vec<(u32, Q)>) -> u32 {
+        let literal = bounded(literal);
+        let terms: Vec<(u32, Q)> = (terms.into_iter())
+            .map(|(term, by)| (term, bounded(by)))
+            .collect();
+        if self.sums.is_empty() {
+            let nought = Sum {
+                literal: Q::zero(),
+                terms: Vec::new(),
+            };
+            let known = Known {
+                hash: [0; 2],
+                reads: 0,
+            };
+            self.of_sum.insert(nought.clone(), 0);
+            self.sums.push((nought, known));
+        }
+        let made = Sum { literal, terms };
+        if let Some(at) = self.of_sum.get(&made) {
+            return *at;
+        }
+        let mut words = Vec::new();
+        let mut reads = 0;
+        q_words(&made.literal, &mut words);
+        for (term, by) in &made.terms {
+            let known = self.terms[*term as usize].1;
+            reads |= known.reads;
+            words.extend(known.hash);
+            q_words(by, &mut words);
+        }
+        let known = Known {
+            hash: hashed(1, &words),
+            reads,
+        };
+        let at = self.sums.len() as u32;
+        self.sums.push((made.clone(), known));
+        self.of_sum.insert(made, at);
+        at
+    }
+
+    fn term(&mut self, mut factors: Vec<(u32, u64)>) -> u32 {
+        factors.sort_by_key(|(node, _)| (self.nodes[*node as usize].1.hash, *node));
+        if let Some(at) = self.of_term.get(&factors) {
+            return *at;
+        }
+        let mut words = Vec::new();
+        let mut reads = 0;
+        for (node, times) in &factors {
+            let known = self.nodes[*node as usize].1;
+            reads |= known.reads;
+            words.extend(known.hash);
+            words.push(*times);
+        }
+        let known = Known {
+            hash: hashed(2, &words),
+            reads,
+        };
+        let at = self.terms.len() as u32;
+        self.terms.push((factors.clone(), known));
+        self.of_term.insert(factors, at);
+        at
+    }
+
+    fn node(&mut self, node: Node) -> u32 {
+        if let Some(at) = self.of_node.get(&node) {
+            return *at;
+        }
+        let mut words = Vec::new();
+        let mut reads = 0;
+        let mut of = |table: &Table, sums: &[u32]| {
+            for sum in sums {
+                let known = table.sums[*sum as usize].1;
+                reads |= known.reads;
+                words.extend(known.hash);
+            }
+        };
+        let tag = match &node {
+            Node::Made(seed, held) => {
+                words.push(*seed);
+                words.extend(held);
+                if matches!(*seed, TRIP | STATE) {
+                    reads |= bit(held[0]);
+                }
+                3
+            }
+            Node::Load(label, place) => {
+                of(self, place);
+                words.push(*label);
+                4
+            }
+            Node::Op(code, operands) => {
+                of(self, operands);
+                words.push(*code);
+                5
+            }
+            Node::Most(operands, literal) => {
+                of(self, operands);
+                words.push(operands.len() as u64);
+                if let Some(literal) = literal {
+                    words.extend(self.sums[*literal as usize].1.hash);
+                }
+                6
+            }
+            Node::Sum(sum) => {
+                of(self, &[*sum]);
+                7
+            }
+            Node::Whole(factors) => {
+                for (term, times) in factors {
+                    let known = self.terms[*term as usize].1;
+                    reads |= known.reads;
+                    words.extend(known.hash);
+                    words.push(*times);
+                }
+                8
+            }
+        };
+        let known = Known {
+            hash: hashed(tag, &words),
+            reads,
+        };
+        let at = self.nodes.len() as u32;
+        self.nodes.push((node.clone(), known));
+        self.of_node.insert(node, at);
+        at
+    }
+
+    fn atom(&mut self, node: Node) -> Value {
+        let node = self.node(node);
+        let term = self.term(vec![(node, 1)]);
+        let sum = self.sum(Q::zero(), vec![(term, Q::one())]);
+        self.value(sum)
+    }
+
+    fn value(&self, sum: u32) -> Value {
+        let (held, known) = &self.sums[sum as usize];
+        let literal = held.terms.is_empty();
+        let word = match sum {
+            0 => [0; 4],
+            _ => [
+                known.hash[0],
+                known.hash[1],
+                u64::from(sum),
+                if literal { 1 } else { 2 },
+            ],
+        };
+        Value {
+            word,
+            number: match literal {
+                true => held.literal.to_f64().expect("a number"),
+                false => 0.0,
+            },
+        }
+    }
+
+    fn literal(&mut self, q: Q) -> Value {
+        let sum = self.sum(q, Vec::new());
+        self.value(sum)
+    }
+
+    fn of(&self, value: &Value) -> &Sum {
+        &self.sums[at(value) as usize].0
+    }
+
+    /// The terms of `parts` put together, in their order.
+    fn collected(&mut self, literal: Q, parts: Vec<(u32, Q)>) -> Value {
+        let mut held: HashMap<u32, Q> = HashMap::with_capacity(parts.len());
+        for (term, by) in parts {
+            match held.entry(term) {
+                std::collections::hash_map::Entry::Occupied(mut held) => *held.get_mut() += by,
+                std::collections::hash_map::Entry::Vacant(held) => {
+                    held.insert(by);
+                }
+            }
+        }
+        let mut terms: Vec<(u32, Q)> = held.into_iter().filter(|(_, by)| !by.is_zero()).collect();
+        terms.sort_by_key(|(term, _)| (self.terms[*term as usize].1.hash, *term));
+        let sum = self.sum(literal, terms);
+        self.value(sum)
+    }
+
+    /// `value` as a coefficient and the factors of one product.
+    fn factors(&mut self, value: &Value) -> (Q, Vec<(u32, u64)>) {
+        let held = self.of(value).clone();
+        if let ([(term, by)], true) = (&held.terms[..], held.literal.is_zero()) {
+            return (by.clone(), self.terms[*term as usize].0.clone());
+        }
+        let first = held.terms[0].1.clone();
+        let terms = held.terms.iter().map(|(term, by)| (*term, by / &first));
+        let scaled = self.sum(&held.literal / &first, terms.collect());
+        let node = self.node(Node::Sum(scaled));
+        (first, vec![(node, 1)])
+    }
+}
+
+fn bit(level: u64) -> u64 {
+    if level > 63 {
+        PAST.set(true);
+    }
+    1 << level.min(63)
+}
+
+fn at(value: &Value) -> u32 {
+    value.word[2] as u32
+}
+
+fn table<T>(work: impl FnOnce(&mut Table) -> T) -> T {
+    TABLE.with_borrow_mut(work)
+}
+
+fn joined(one: &[(u32, u64)], two: &[(u32, u64)]) -> Vec<(u32, u64)> {
+    let mut out: Vec<(u32, u64)> = one.to_vec();
+    for (of, times) in two {
+        match out.iter_mut().find(|(held, _)| held == of) {
+            Some((_, held)) => {
+                *held = held.checked_add(*times).unwrap_or_else(|| {
+                    PAST.set(true);
+                    1
+                });
+            }
+            None => out.push((*of, *times)),
+        }
+    }
+    out
+}
+
+pub(super) fn literal(value: f64) -> Value {
+    table(|t| t.literal(Q::from_f64(value).expect("a finite number")))
+}
+
+pub(super) fn whole(value: i64) -> Value {
+    table(|t| t.literal(Q::from_i64(value).expect("a whole number")))
+}
+
+pub(super) fn is_literal(value: &Value) -> bool {
+    value.word[3] != 2
+}
+
+pub(super) fn as_whole(value: &Value) -> Option<i64> {
+    if !is_literal(value) {
+        return None;
+    }
+    table(|t| {
+        let q = &t.of(value).literal;
+        let whole = q.is_integer().then(|| q.numer().to_i64()).flatten();
+        whole.filter(|whole| whole.abs() < 9_000_000_000_000_000)
+    })
+}
+
+/// Whether the literal `one` is more than the literal `other`.
+pub(super) fn more(one: &Value, other: &Value) -> bool {
+    table(|t| t.of(one).literal > t.of(other).literal)
+}
+
+pub(super) fn made(seed: u64, words: &[u64]) -> Value {
+    table(|t| t.atom(Node::Made(seed, words.to_vec())))
+}
+
+pub(super) fn load(label: u64, place: &[Value]) -> Value {
+    table(|t| t.atom(Node::Load(label, place.iter().map(at).collect())))
+}
+
+pub(super) fn applied(code: u64, operands: &[Value]) -> Value {
+    table(|t| t.atom(Node::Op(code, operands.iter().map(at).collect())))
+}
+
+/// [`applied`] for a fold: the trip of the loop that took the number `level` is bound by it.
+pub(super) fn folded(code: u64, operands: &[Value], level: u64) -> Value {
+    table(|t| {
+        let node = Node::Op(code, operands.iter().map(at).collect());
+        let at = t.node(node.clone());
+        t.nodes[at as usize].1.reads &= !bit(level);
+        t.atom(node)
+    })
+}
+
+pub(super) fn plus(one: &Value, two: &Value) -> Value {
+    table(|t| {
+        let (one, two) = (t.of(one).clone(), t.of(two).clone());
+        let terms = one.terms.into_iter().chain(two.terms).collect();
+        t.collected(one.literal + two.literal, terms)
+    })
+}
+
+fn by_number(t: &mut Table, value: &Value, by: &Q) -> Value {
+    if by.is_zero() {
+        return t.literal(Q::zero());
+    }
+    let held = t.of(value).clone();
+    let terms = held.terms.into_iter().map(|(term, of)| (term, of * by));
+    let sum = t.sum(held.literal * by, terms.collect());
+    t.value(sum)
+}
+
+/// `value` times the literal `by`, or over it.
+pub(super) fn scaled(value: &Value, by: &Value, over: bool) -> Value {
+    table(|t| {
+        let by = t.of(by).literal.clone();
+        by_number(t, value, &if over { by.recip() } else { by })
+    })
+}
+
+/// The product of two values of which none is a literal.
+pub(super) fn times(one: &Value, two: &Value) -> Value {
+    table(|t| {
+        let ((a, one), (b, two)) = (t.factors(one), t.factors(two));
+        let term = t.term(joined(&one, &two));
+        let sum = t.sum(Q::zero(), vec![(term, a * b)]);
+        t.value(sum)
+    })
+}
+
+/// The product of two whole numbers, multiplied out.
+pub(super) fn whole_times(one: &Value, two: &Value) -> Value {
+    table(|t| {
+        let (one, two) = (t.of(one).clone(), t.of(two).clone());
+        if one.terms.len().saturating_mul(two.terms.len()) > TERMS {
+            PAST.set(true);
+            return t.literal(Q::one());
+        }
+        let mut parts: Vec<(u32, Q)> = Vec::new();
+        let split = |t: &Table, term: u32| match &t.terms[term as usize].0[..] {
+            [(node, 1)] => match &t.nodes[*node as usize].0 {
+                Node::Whole(of) => of.clone(),
+                _ => vec![(term, 1)],
+            },
+            _ => vec![(term, 1)],
+        };
+        for (x, a) in &one.terms {
+            parts.push((*x, a * &two.literal));
+            for (y, b) in &two.terms {
+                let mut factors = joined(&split(t, *x), &split(t, *y));
+                factors.sort_by_key(|(term, _)| (t.terms[*term as usize].1.hash, *term));
+                let node = t.node(Node::Whole(factors));
+                let term = t.term(vec![(node, 1)]);
+                parts.push((term, a * b));
+            }
+        }
+        parts.extend(two.terms.iter().map(|(y, b)| (*y, b * &one.literal)));
+        t.collected(one.literal * two.literal, parts)
+    })
+}
+
+/// The maximum of a set of values.
+pub(super) fn most(operands: &std::collections::BTreeSet<Word>, literal: Option<Value>) -> Value {
+    let of = operands.iter().map(|word| word[2] as u32).collect();
+    table(|t| t.atom(Node::Most(of, literal.as_ref().map(at))))
+}
+
+/// The word of a value with no place of a table in it: with symbols, its hash.
+pub(super) fn told(word: &Word) -> Word {
+    match on() {
+        true => [word[0], word[1], 0, word[3]],
+        false => *word,
+    }
+}
+
+/// Whether the first term of `value`, in the order of its terms, is taken fewer times than none.
+pub(super) fn leads_below(value: &Value) -> bool {
+    table(|t| (t.of(value).terms.first()).is_some_and(|(_, by)| by.is_negative()))
+}
+
+/// Whether `value` reads the trip or the state of the loop that took the number `level`.
+pub(super) fn reads(value: &Word, level: u64) -> bool {
+    table(|t| t.sums[value[2] as usize].1.reads & bit(level) != 0)
+}
+
+/// Twice the sum of `count` trips of the term that `twice` is twice, whose loop took the number `level`. It goes to
+/// each term by itself, and one the trip does not move is taken as often as there are trips, where they are `sure`
+/// to be no fewer than none.
+pub(super) fn summed(twice: &Value, count: &Value, sure: bool, level: u64, code: u64) -> Value {
+    let half = Q::new(1.into(), 2.into());
+    let (literal, terms) = table(|t| {
+        let held = t.of(twice).clone();
+        (held.literal * &half, held.terms)
+    });
+    let mut out = whole(0);
+    let mut parts = vec![(literal.clone(), table(|t| t.literal(Q::one())))];
+    for (term, by) in terms {
+        let one = table(|t| {
+            let sum = t.sum(Q::zero(), vec![(term, Q::one())]);
+            t.value(sum)
+        });
+        parts.push((by * &half, one));
+    }
+    for (by, one) in parts {
+        if by.is_zero() {
+            continue;
+        }
+        let still = !reads(&one.word, level);
+        let part = if still && sure {
+            super::model::Model::default().times(count, &one)
+        } else {
+            let of = [one, *count, whole(if still { -1 } else { level as i64 })];
+            folded(code, &of, level)
+        };
+        let part = table(|t| by_number(t, &part, &by));
+        out = plus(&out, &part);
+    }
+    out
+}
+
+/// What the stored values of a run hold: how large they are, and what no law reads.
+#[derive(Clone, Debug, Default)]
+pub struct Size {
+    /// The parts of the table that a stored value reaches: atoms, products and sums.
+    pub atoms: usize,
+    pub products: usize,
+    pub sums: usize,
+    /// The terms of all those sums, and of the longest.
+    pub terms: usize,
+    pub longest: usize,
+    /// The bytes of the text.
+    pub bytes: usize,
+    /// The most sums that are multiplied together in one product, through the folds of sums.
+    pub multiplied: u64,
+    /// The most atoms in one product, through the sums and folds in it.
+    pub degree: u64,
+    /// The terms if every product of sums were multiplied out, with a choice as a node, and with a choice as the
+    /// product it is written as: those of all values that stand by themselves, and of the largest.
+    pub out: [f64; 4],
+    /// How often each kind of atom stands.
+    pub kinds: BTreeMap<String, usize>,
+}
+
+/// The multiplied-out counts of one value.
+#[derive(Clone, Copy, Default)]
+struct Out {
+    kept: f64,
+    all: f64,
+    multiplied: u64,
+    degree: u64,
+}
+
+struct Reader<'a> {
+    table: &'a Table,
+    flags: &'a HashSet<u32>,
+    sum_over: u64,
+    names: &'a HashMap<u64, String>,
+    lines: String,
+    nodes: HashMap<u32, usize>,
+    sums: HashMap<u32, usize>,
+    products: HashSet<u32>,
+    outs: HashMap<u32, Out>,
+    /// The values that stand by themselves: what is stored, and the operands of what no law reads.
+    alone: HashSet<u32>,
+    size: Size,
+}
+
+fn q_text(q: &Q) -> String {
+    q.to_string()
+}
+
+impl Reader<'_> {
+    fn sum(&mut self, sum: u32) -> usize {
+        if let Some(at) = self.sums.get(&sum) {
+            return *at;
+        }
+        let held = &self.table.sums[sum as usize].0;
+        let mut text = Vec::new();
+        for (term, by) in &held.terms {
+            self.products.insert(*term);
+            let factors: Vec<String> = (self.table.terms[*term as usize].0.iter())
+                .map(|(node, times)| {
+                    let at = self.node(*node);
+                    match times {
+                        1 => format!("n{at}"),
+                        _ => format!("n{at}^{times}"),
+                    }
+                })
+                .collect();
+            text.push(match by.is_one() {
+                true => factors.join("*"),
+                false => format!("{}*{}", q_text(by), factors.join("*")),
+            });
+        }
+        if text.is_empty() || !held.literal.is_zero() {
+            text.push(q_text(&held.literal));
+        }
+        self.size.terms += held.terms.len();
+        self.size.longest = self.size.longest.max(held.terms.len());
+        let at = self.sums.len();
+        self.sums.insert(sum, at);
+        self.lines += &format!("v{at} = {}\n", text.join(" + "));
+        at
+    }
+
+    fn values(&mut self, of: &[u32]) -> String {
+        self.alone.extend(of);
+        let of: Vec<String> = of
+            .iter()
+            .map(|sum| format!("v{}", self.sum(*sum)))
+            .collect();
+        of.join(", ")
+    }
+
+    fn node(&mut self, node: u32) -> usize {
+        if let Some(at) = self.nodes.get(&node) {
+            return *at;
+        }
+        let (kind, text) = match &self.table.nodes[node as usize].0 {
+            Node::Made(seed, words) => {
+                let kind = match *seed {
+                    TRIP => "trip",
+                    1101 => "coordinate",
+                    STATE => "state",
+                    1105 => "other trip",
+                    1106 => "step or cell of a recurrence",
+                    1107 => "size",
+                    _ => "free number",
+                };
+                (kind.to_string(), format!("{words:?}"))
+            }
+            Node::Load(label, place) => {
+                ("load".into(), format!("b{label}[{}]", self.values(place)))
+            }
+            Node::Op(code, of) if *code == self.sum_over => {
+                self.alone.extend(&of[1..]);
+                let of: Vec<String> = of
+                    .iter()
+                    .map(|sum| format!("v{}", self.sum(*sum)))
+                    .collect();
+                ("sum over trips".into(), of.join(", "))
+            }
+            Node::Op(code, of) => {
+                let kind = self.names.get(code).cloned();
+                (
+                    kind.unwrap_or_else(|| format!("operation {code}")),
+                    self.values(of),
+                )
+            }
+            Node::Most(of, literal) => {
+                let mut text = self.values(of);
+                if let Some(literal) = literal {
+                    text += &format!(
+                        " | {}",
+                        q_text(&self.table.sums[*literal as usize].0.literal)
+                    );
+                }
+                ("maximum".into(), text)
+            }
+            Node::Sum(sum) => ("a sum in a product".into(), format!("v{}", self.sum(*sum))),
+            Node::Whole(factors) => {
+                let of: Vec<String> = (factors.iter())
+                    .map(|(term, times)| {
+                        let factors = &self.table.terms[*term as usize].0;
+                        let of: Vec<String> = (factors.iter())
+                            .map(|(node, times)| format!("n{}^{times}", self.node(*node)))
+                            .collect();
+                        format!("({})^{times}", of.join("*"))
+                    })
+                    .collect();
+                ("product of whole numbers".into(), of.join("*"))
+            }
+        };
+        let at = self.nodes.len();
+        self.nodes.insert(node, at);
+        self.lines += &format!("n{at} = {kind} {text}\n");
+        *self.size.kinds.entry(kind).or_default() += 1;
+        at
+    }
+
+    fn out(&mut self, sum: u32) -> Out {
+        if let Some(out) = self.outs.get(&sum) {
+            return *out;
+        }
+        let held = &self.table.sums[sum as usize].0;
+        let lone = f64::from(u8::from(!held.literal.is_zero() || held.terms.is_empty()));
+        let mut all = Out {
+            kept: lone,
+            all: lone,
+            ..Out::default()
+        };
+        for (term, _) in &held.terms {
+            let factors = &self.table.terms[*term as usize].0;
+            let choice = factors.iter().any(|(node, _)| self.flags.contains(node));
+            let mut own = Out {
+                kept: 1.0,
+                all: 1.0,
+                ..Out::default()
+            };
+            for (node, times) in factors {
+                let of = match &self.table.nodes[*node as usize].0 {
+                    Node::Sum(of) => {
+                        let mut of = self.out(*of);
+                        of.multiplied += 1;
+                        of
+                    }
+                    Node::Op(code, of) if *code == self.sum_over => self.out(of[0]),
+                    _ => Out {
+                        kept: 1.0,
+                        all: 1.0,
+                        multiplied: 0,
+                        degree: 1,
+                    },
+                };
+                // The products of `times` of `n` terms, in any order.
+                let choose = |n: f64| {
+                    let times = (*times).min(1000);
+                    (0..times).fold(1.0, |held, at| held * (n + at as f64) / (at as f64 + 1.0))
+                };
+                own.kept *= choose(of.kept);
+                own.all *= choose(of.all);
+                own.multiplied += of.multiplied * times;
+                own.degree += of.degree * times;
+            }
+            if choice {
+                (own.kept, own.multiplied, own.degree) = (1.0, 0, 1);
+            }
+            all.kept += own.kept;
+            all.all += own.all;
+            all.multiplied = all.multiplied.max(own.multiplied);
+            all.degree = all.degree.max(own.degree);
+        }
+        self.outs.insert(sum, all);
+        all
+    }
+}
+
+/// The text of `items`, each a list of values and words, and how large it is. Two lists of items of one text are one.
+/// The order is that of the hashes, so where two hashes agree and the items do not, two kernels that are one may have
+/// two texts, and never the other way round.
+pub(super) fn text(
+    items: Vec<(Vec<Value>, String)>,
+    flags: impl Iterator<Item = Word>,
+    sum_over: u64,
+) -> (String, Size) {
+    TABLE.with_borrow(|table| {
+        NAMES.with_borrow(|names| {
+            let mut items = items;
+            items.sort_by_key(|(values, text)| {
+                (
+                    text.clone(),
+                    values.iter().map(|v| v.word).collect::<Vec<_>>(),
+                )
+            });
+            let single = |word: Word| -> Option<u32> {
+                match &table.sums[word[2] as usize].0.terms[..] {
+                    [(term, _)] => match &table.terms[*term as usize].0[..] {
+                        [(node, 1)] => Some(*node),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            };
+            let flags: HashSet<u32> = flags.filter_map(single).collect();
+            let mut reader = Reader {
+                table,
+                flags: &flags,
+                sum_over,
+                names,
+                lines: String::new(),
+                nodes: HashMap::new(),
+                sums: HashMap::new(),
+                products: HashSet::new(),
+                outs: HashMap::new(),
+                alone: HashSet::new(),
+                size: Size::default(),
+            };
+            for (values, text) in &items {
+                let of: Vec<u32> = values.iter().map(at).collect();
+                let of = reader.values(&of);
+                reader.lines += &format!("store {text} {of}\n");
+            }
+            let alone: Vec<u32> = reader.alone.iter().copied().collect();
+            let mut size = std::mem::take(&mut reader.size);
+            for sum in alone {
+                let out = reader.out(sum);
+                size.out[0] += out.kept;
+                size.out[1] = size.out[1].max(out.kept);
+                size.out[2] += out.all;
+                size.out[3] = size.out[3].max(out.all);
+                size.multiplied = size.multiplied.max(out.multiplied);
+                size.degree = size.degree.max(out.degree);
+            }
+            // A side of a choice is no value that stands by itself, and is measured as one.
+            for sum in reader.sums.keys().copied().collect::<Vec<_>>() {
+                let out = reader.out(sum);
+                size.out[1] = size.out[1].max(out.kept);
+                size.multiplied = size.multiplied.max(out.multiplied);
+                size.degree = size.degree.max(out.degree);
+            }
+            size.atoms = reader.nodes.len();
+            size.products = reader.products.len();
+            size.sums = reader.sums.len();
+            size.bytes = reader.lines.len();
+            (reader.lines, size)
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Buffers, Cells, Kernel, probe, symbolic};
+    use crate::text::parse_body;
+
+    fn text(of: &str) -> String {
+        probe::set(probe::Settings {
+            plain: 1,
+            reuse: true,
+            labels: probe::Labels::Tied,
+            free_plain: true,
+            free_sizes: true,
+            symbols: true,
+            symbols_order: true,
+            ..probe::Settings::default()
+        });
+        let body = parse_body(of).expect("a body");
+        let told = symbolic(Kernel::of(&body, &Buffers::new(), 1_000_000, Cells::Free));
+        probe::set(probe::Settings::default());
+        told.expect("a key").text
+    }
+
+    fn scalar(lines: &str) -> String {
+        let loads = "a = load X[0]\nb = load X[1]\nc = load X[2]\n";
+        text(&format!("{loads}{lines}O[0] = z\n"))
+    }
+
+    /// A literal goes through a sum and a sum of a loop goes to each term; a product of sums stays one.
+    #[test]
+    fn the_laws_and_no_more() {
+        let one = |x: &str, y: &str| assert_eq!(scalar(x), scalar(y));
+        let two = |x: &str, y: &str| assert_ne!(scalar(x), scalar(y));
+        one(
+            "p = 2.0 * a\nq = 2.0 * b\nr = p + q\nz = r * c\n",
+            "p = b + a\nq = c * p\nz = 2.0 * q\n",
+        );
+        two(
+            "p = a + b\nz = p * c\n",
+            "p = a * c\nq = b * c\nz = p + q\n",
+        );
+        two(
+            "p = a + b\nz = p / c\n",
+            "p = a / c\nq = b / c\nz = p + q\n",
+        );
+        let fold = |lines: &str, last: &str| {
+            text(&format!(
+                "c = load C[0]\nfor i in 0..12:\n  x = load X[i]\n{lines}  t <- add(t, v) over i\n{last}O[0] = z\n"
+            ))
+        };
+        // A term the trip does not move comes out, though another beside it moves.
+        assert_eq!(
+            fold("  v = x + c\n", "z = t * 1.0\n"),
+            fold("  v = x * 1.0\n", "u = 12.0 * c\nz = t + u\n")
+        );
+    }
+
+    /// A sum says which loop it is over: two loops of one count are not one.
+    #[test]
+    fn a_sum_says_its_loop() {
+        let of = |inner: &str, outer: &str| {
+            text(&format!(
+                "for b in 0..12:\n  for c in 0..12:\n    h = load H[b, c]\n    s <- add(s, h) over c\n  k = load K[b]\n  for a in 0..12:\n    f = load F[a]\n    g = load K[a]\n    v = f + {inner}\n    t <- add(t, v) over a\n  w = t + {outer}\n  z <- add(z, w) over b\nO[0] = z\n"
+            ))
+        };
+        assert_ne!(of("s", "k"), of("g", "s"));
+    }
+
+    /// A named size is an atom, so a clamp or a rounding that no size of a table tells is told.
+    #[test]
+    fn a_size_is_an_atom() {
+        let of = |end: &str| {
+            text(&format!(
+                "for i in 0..4:\n  for k in 0..{end}:\n    x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n"
+            ))
+        };
+        assert_ne!(of("(N + 7) / 16"), of("(N + 8) / 16"));
+        assert_ne!(of("min(N, 20000000)"), of("N"));
+        assert_eq!(of("(N + 32) / 32"), of("N / 32 + 1"));
+        assert_eq!(of("min(N + 3, 10)"), of("min(N, 7) + 3"));
+    }
+}

@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::model::{Code, Model, Operands, Value, mix, mixed, started};
+use super::symbol;
 use crate::body::{Body, Seed, Subroutine, free_names, ordered_sibling_defs};
 use crate::dtype::{DType, promote};
 use crate::elementwise::{ElementwiseOp, Operation};
@@ -1112,6 +1113,11 @@ impl<'a> Run<'a> {
     /// How many of its `limit` statements the run took.
     pub fn statements(&self, limit: u64) -> u64 {
         limit - self.left
+    }
+
+    /// The flags the run made.
+    pub fn flags(&self) -> Vec<super::model::Word> {
+        self.flags.iter().copied().collect()
     }
 
     /// The names a body starts with: each named size at its number in this run. A size is a whole number of the

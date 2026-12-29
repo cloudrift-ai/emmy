@@ -8,6 +8,7 @@
 
 use std::collections::BTreeSet;
 
+use super::symbol;
 use crate::hash::WordMap;
 
 /// The prime every number is taken modulo: `2^61 - 1`.
@@ -136,6 +137,9 @@ fn embedded(value: f64) -> u64 {
 impl Value {
     /// The literal `value`, which is finite.
     pub fn literal(value: f64) -> Value {
+        if symbol::on() {
+            return symbol::literal(value);
+        }
         Value {
             word: [embedded(value); 4],
             number: value,
@@ -144,6 +148,9 @@ impl Value {
 
     /// The whole number `value`.
     pub fn whole(value: i64) -> Value {
+        if symbol::on() {
+            return symbol::whole(value);
+        }
         let field = (value.rem_euclid(P as i64)) as u64;
         Value {
             word: [field; 4],
@@ -153,11 +160,17 @@ impl Value {
 
     /// Whether it is a literal: the same number in every place.
     pub fn is_literal(&self) -> bool {
+        if symbol::on() {
+            return symbol::is_literal(self);
+        }
         self.word.iter().all(|place| *place == self.word[0])
     }
 
     /// The whole number it is, where it is a literal that is one.
     pub fn as_whole(&self) -> Option<i64> {
+        if symbol::on() {
+            return symbol::as_whole(self);
+        }
         (self.is_literal() && self.number.fract() == 0.0 && self.number.abs() < 9.0e15)
             .then_some(self.number as i64)
     }
@@ -167,6 +180,9 @@ impl Value {
     }
 
     pub fn plus(&self, other: &Value) -> Value {
+        if symbol::on() {
+            return symbol::plus(self, other);
+        }
         Value {
             word: std::array::from_fn(|at| add(self.word[at], other.word[at])),
             number: self.number + other.number,
@@ -174,6 +190,9 @@ impl Value {
     }
 
     pub fn negated(&self) -> Value {
+        if symbol::on() {
+            return symbol::scaled(self, &symbol::whole(-1), false);
+        }
         Value {
             word: self.word.map(neg),
             number: -self.number,
@@ -187,11 +206,17 @@ impl Value {
     /// PROTOTYPE. A number no law reads, from `words`: what stands for a trip that is kept free. Its places are four
     /// numbers of their own, so it is no literal.
     pub fn free(seed: u64, words: &[u64]) -> Value {
+        if symbol::on() {
+            return symbol::made(seed, words);
+        }
         Model::default().made(seed, words)
     }
 
     /// PROTOTYPE. The product of two whole numbers that are read place by place, as an index is.
     pub fn by_place(&self, other: &Value) -> Value {
+        if symbol::on() {
+            return symbol::whole_times(self, other);
+        }
         Value {
             word: std::array::from_fn(|at| mul(self.word[at], other.word[at])),
             number: self.number * other.number,
@@ -200,6 +225,9 @@ impl Value {
 
     /// PROTOTYPE. This whole number over the literal `by`, which is not nought.
     pub fn part(&self, by: i64) -> Value {
+        if symbol::on() {
+            return symbol::scaled(self, &symbol::whole(by), true);
+        }
         let over = inverse(Value::whole(by).word[0]);
         Value {
             word: self.word.map(|place| mul(place, over)),
@@ -210,8 +238,17 @@ impl Value {
     /// PROTOTYPE. What a sum of `count` trips is of the term `self`, which holds the trip once from each end: a
     /// linear function of the term that `count` decides. Where the count is `sure`, a term that is a literal gives
     /// it as often as there are trips.
-    pub fn summed(&self, count: &Value, sure: bool) -> Value {
-        let hash = mix(1200, &count.word);
+    ///
+    /// Where the term is read from one end alone, twice, `level` is the number the loop took, and the sum says it.
+    pub fn summed(&self, count: &Value, sure: bool, level: Option<u64>) -> Value {
+        if symbol::on() {
+            let level = level.expect("symbols read a loop from one end");
+            return symbol::summed(self, count, sure, level, Code::of("sum over trips").0);
+        }
+        let hash = match level {
+            None => mix(1200, &count.word),
+            Some(level) => mixed(1201, count.word.into_iter().chain([level])),
+        };
         let half = inverse(2);
         let word = std::array::from_fn(|row| {
             let (mut out, mut used) = (0, 0);
@@ -238,6 +275,9 @@ impl Value {
 
     /// This value times the literal `by`.
     fn scaled(&self, by: &Value) -> Value {
+        if symbol::on() {
+            return symbol::scaled(self, by, false);
+        }
         Value {
             word: self.word.map(|place| mul(place, by.word[0])),
             number: self.number * by.number,
@@ -300,6 +340,7 @@ impl Code {
             return Code(code);
         }
         let code = mixed(300, name.bytes().map(u64::from));
+        symbol::coded(code, name);
         CODES.with_borrow_mut(|codes| codes.insert(name.to_string(), code));
         Code(code)
     }
@@ -316,6 +357,32 @@ impl Model {
     pub fn load(&self, seed: u64, place: &[i64]) -> Value {
         let words = std::iter::once(seed).chain(place.iter().map(|at| *at as u64));
         self.of_hash(mixed(100, words))
+    }
+
+    /// PROTOTYPE. What the buffer under `seed` holds at a place that free numbers give.
+    pub fn load_at(&self, seed: u64, place: &[Value]) -> Value {
+        if symbol::on() {
+            return symbol::load(seed, place);
+        }
+        let mut words = Vec::with_capacity(5 * place.len());
+        for value in place {
+            match value.as_whole() {
+                Some(number) => words.extend([0, number]),
+                None => {
+                    words.push(1);
+                    words.extend(value.word.map(|word| word as i64));
+                }
+            }
+        }
+        self.load(seed, &words)
+    }
+
+    /// PROTOTYPE. [`Model::applied`] for what a loop folds, whose trip it binds: that of the number `level`.
+    pub fn folded(&self, code: Code, operands: &[Value], level: u64) -> Value {
+        match symbol::on() {
+            true => symbol::folded(code.0, operands, level),
+            false => self.applied(code, operands),
+        }
     }
 
     /// A value no law reads, from `words`.
@@ -337,6 +404,9 @@ impl Model {
         }
         if y.is_literal() {
             return x.scaled(y);
+        }
+        if symbol::on() {
+            return symbol::times(x, y);
         }
         // The scramble leaves the last two numbers, so the lead of the product is known ahead of it, and one inverse
         // gives all three.
@@ -376,11 +446,16 @@ impl Model {
         let more = self.known(value);
         operands.values.extend(more.values);
         operands.literal = match (operands.literal, more.literal) {
-            (Some(one), Some(other)) => Some(if other.number > one.number {
-                other
-            } else {
-                one
-            }),
+            (Some(one), Some(other)) => Some(
+                if match symbol::on() {
+                    true => symbol::more(&other, &one),
+                    false => other.number > one.number,
+                } {
+                    other
+                } else {
+                    one
+                },
+            ),
             (one, other) => one.or(other),
         };
     }
@@ -407,6 +482,14 @@ impl Model {
                 let still = sure
                     && third.is_some_and(|third| third.values.contains(word))
                     && ends.iter().all(|end| end.values.contains(word));
+                if symbol::on() {
+                    out.values
+                        .insert(match sure && !symbol::reads(word, level) {
+                            true => *word,
+                            false => symbol::folded(code.0, &[of, *count, number], level).word,
+                        });
+                    continue;
+                }
                 out.values.insert(match still {
                     true => *word,
                     false => self.applied(code, &[of, *count, number]).word,
@@ -431,6 +514,11 @@ impl Model {
                 word: *operands.values.iter().next().expect("one operand"),
                 number: 0.0,
             },
+            _ if symbol::on() => {
+                let value = symbol::most(&operands.values, operands.literal);
+                self.maxima.insert(value.word, operands.clone());
+                value
+            }
             _ => {
                 // The operands have no order, so their hashes are added.
                 let sum = operands.values.iter().fold([0u64; 2], |sum, word| {
@@ -468,6 +556,9 @@ impl Model {
                 // A number over nothing is no number.
                 return None;
             }
+            if symbol::on() && (x.is_literal() || exact_reciprocal(y.number)) {
+                return Some(symbol::scaled(x, y, true));
+            }
             if x.is_literal() || exact_reciprocal(y.number) {
                 return Some(Value {
                     word: x.word.map(|place| mul(place, inverse(y.word[0]))),
@@ -475,11 +566,15 @@ impl Model {
                 });
             }
         }
+        symbol::coded(400, "quotient");
         Some(self.applied(Code(400), &[*x, *y]))
     }
 
     /// An operation with no law, on its operands in their order.
     pub fn applied(&self, code: Code, operands: &[Value]) -> Value {
+        if symbol::on() {
+            return symbol::applied(code.0, operands);
+        }
         let words = std::iter::once(code.0).chain(operands.iter().flat_map(|operand| operand.word));
         self.of_hash(mixed(500, words))
     }

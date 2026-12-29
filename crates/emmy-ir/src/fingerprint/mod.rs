@@ -16,7 +16,10 @@ mod nest;
 pub mod probe;
 mod run;
 mod sizes;
+mod symbol;
 mod walk;
+
+pub use symbol::Size;
 
 pub use nest::in_digits;
 pub use walk::{Walked, shape_of, walk};
@@ -305,6 +308,9 @@ pub fn by_name(buffer: Name) -> u64 {
 /// loaded value and no loaded whole number is told by one run.
 pub fn of_run(kernel: Kernel, seed: &dyn Fn(Name) -> u64, number: u64) -> Result<Fingerprint> {
     if kernel.cells == Cells::Free {
+        if probe::settings().symbols_order && !symbol::on() {
+            return symbol::with(|| of_run(kernel, seed, number));
+        }
         let run = timed(kernel, seed, number, true)?;
         let items = run.free.map(|free| free.out).unwrap_or_default();
         let start = u128::from(model::mix(604, &[3])) << 64 | u128::from(model::mix(604, &[2]));
@@ -456,7 +462,147 @@ pub fn key(body: &Body, limit: u64) -> Result<Fingerprint> {
 
 /// The key of `kernel` over the cells it asks for.
 pub fn key_of(kernel: Kernel) -> Result<Fingerprint> {
+    if kernel.cells == Cells::Free && probe::settings().symbols {
+        return symbolic(kernel).map(|told| told.key);
+    }
     run::holding(kernel.body, || key_held(kernel))
+}
+
+/// PROTOTYPE. A key of symbols: the text of what a kernel stores, which is the key, and a hash of it to look it up by.
+#[derive(Clone, Debug)]
+pub struct Symbolic {
+    pub text: String,
+    pub key: Fingerprint,
+    /// The size of each run.
+    pub sizes: Vec<Size>,
+    /// What the numbering of the buffers took, and what the symbols took.
+    pub seconds: [f64; 2],
+}
+
+/// The buffers under their last labels, and the named sizes under their places.
+type Order = (Vec<(Name, u64)>, Vec<(Name, usize)>);
+
+thread_local! {
+    /// The labels the last numeric key was least under.
+    static ORDER: std::cell::RefCell<Order> = std::cell::RefCell::default();
+}
+
+/// The key of `kernel` with symbols for values. The buffers and the sizes are numbered as the numeric key numbers
+/// them: a hash settles their order and nothing else, so an accident of it loses a match and joins nothing.
+pub fn symbolic(kernel: Kernel) -> Result<Symbolic> {
+    let settings = probe::settings();
+    let start = std::time::Instant::now();
+    probe::set(probe::Settings {
+        symbols: false,
+        ..settings.clone()
+    });
+    let key = key_of(kernel);
+    probe::set(settings.clone());
+    key?;
+    let (labels, places) = ORDER.take();
+    let mut order: Vec<(u64, Name)> = labels.iter().map(|(name, label)| (*label, *name)).collect();
+    order.sort_by_key(|(label, _)| *label);
+    let mut names: Vec<Name> = order.into_iter().map(|(_, name)| name).collect();
+    names.extend(
+        buffers_of(kernel.body)
+            .into_iter()
+            .filter(|name| !labels.iter().any(|(held, _)| held == name)),
+    );
+    let numbering = start.elapsed().as_secs_f64();
+    let start = std::time::Instant::now();
+    let seed = |buffer: Name| {
+        names
+            .iter()
+            .position(|held| *held == buffer)
+            .map_or(0, |at| at as u64 + 1)
+    };
+    let placed = Kernel {
+        places: &places,
+        ..kernel
+    };
+    // What is declared of a buffer is part of the key. One that no stored cell reaches has no label, and is left out.
+    let mut text = String::new();
+    for (name, _) in &labels {
+        let dtype = kernel
+            .buffers
+            .get(name)
+            .map_or("?".to_string(), |dtype| dtype.to_string());
+        let shape = settings.shapes.get(name).cloned().unwrap_or_default();
+        text += &format!("b{} {dtype} {shape}\n", seed(*name));
+    }
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.sort_unstable();
+    let head = lines.join("\n");
+    let mut told = symbols_under(placed, &seed, head)?;
+    told.seconds = [numbering, start.elapsed().as_secs_f64()];
+    Ok(told)
+}
+
+/// The text of `kernel` behind `head`, its buffers under the numbers `seed` gives them and its sizes placed.
+pub fn symbols_under(kernel: Kernel, seed: &dyn Fn(Name) -> u64, head: String) -> Result<Symbolic> {
+    let mut text = head;
+    let mut sizes = Vec::new();
+    let mut cells = 0;
+    for number in runs_of(&kernel) {
+        let (own, size, count) = run::holding(kernel.body, || {
+            symbol::with(|| {
+                let run = timed(kernel, seed, number, true)?;
+                if symbol::past() {
+                    return Err(Error::NotTold(
+                        "the fingerprint is not told: a value too large to be held exactly".into(),
+                    ));
+                }
+                let flags = run.flags();
+                let items = run.free.map(|free| free.out).unwrap_or_default();
+                let told: Vec<_> = items
+                    .iter()
+                    .map(|item: &run::Item| item.told(seed(item.output)))
+                    .collect();
+                let count = told.len();
+                let (text, size) =
+                    symbol::text(told, flags.into_iter(), model::Code::of("sum over trips").0);
+                Ok::<_, Error>((text, size, count))
+            })
+        })?;
+        text += &format!("\nrun {number}\n{own}");
+        sizes.push(size);
+        cells = cells.max(count);
+    }
+    if cells == 0 {
+        return Err(Error::NotTold(
+            "the fingerprint is not told: a kernel that stores no cell".into(),
+        ));
+    }
+    let words: Vec<u64> = text
+        .as_bytes()
+        .chunks(8)
+        .map(|held| {
+            held.iter()
+                .fold(0, |word, byte| word << 8 | u64::from(*byte))
+        })
+        .collect();
+    let key = u128::from(model::mix(610, &words)) << 64 | u128::from(model::mix(611, &words));
+    Ok(Symbolic {
+        text,
+        key: Fingerprint {
+            key,
+            cells,
+            tested: true,
+        },
+        sizes,
+        seconds: [0.0; 2],
+    })
+}
+
+/// The number of the least of [`least`], with its labels held for the symbols.
+fn numbered(
+    kernel: Kernel,
+    labels: Vec<(Name, u64)>,
+    known: Option<Vec<Fingerprint>>,
+) -> Result<Fingerprint> {
+    let (found, labels) = least(kernel, labels.len(), labels, known)?;
+    ORDER.set((labels, kernel.places.to_vec()));
+    Ok(found)
 }
 
 fn key_held(kernel: Kernel) -> Result<Fingerprint> {
@@ -573,7 +719,7 @@ fn key_held(kernel: Kernel) -> Result<Fingerprint> {
         }
         let old: &[Name] = if settings.reuse { &[] } else { &still };
         if old.is_empty() {
-            return Ok(least(kernel, labels.len(), labels, None)?.0);
+            return numbered(kernel, labels, None);
         }
         let plain = probe::counted(probe::Purpose::Still, || {
             fingerprint_of(kernel, &|other| model::mix(700, &[apart(other), 0]))
@@ -589,7 +735,7 @@ fn key_held(kernel: Kernel) -> Result<Fingerprint> {
     // The least fingerprint over the numberings of the tied buffers is the key.
     let marks =
         (settings.reuse && still.is_empty() && marks.len() == labels.len()).then_some(marks);
-    Ok(least(kernel, labels.len(), labels, marks)?.0)
+    numbered(kernel, labels, marks)
 }
 
 /// The key of a kernel with the named sizes `named`. A size is labelled as a buffer is: by the fingerprint with its
@@ -644,6 +790,7 @@ fn key_of_sized(kernel: Kernel, named: &[Name]) -> Result<Fingerprint> {
         orders = next;
     }
     let mut best: Option<Fingerprint> = None;
+    let mut held = Order::default();
     for order in orders {
         let places: Vec<(Name, usize)> = order.into_iter().zip(0..).collect();
         let found = key_of(Kernel {
@@ -652,8 +799,10 @@ fn key_of_sized(kernel: Kernel, named: &[Name]) -> Result<Fingerprint> {
         })?;
         if best.is_none_or(|best| found.key < best.key) {
             best = Some(found);
+            held = ORDER.take();
         }
     }
+    ORDER.set(held);
     Ok(best.expect("a kernel with a named size has an order of its sizes"))
 }
 

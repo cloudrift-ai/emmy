@@ -58,6 +58,12 @@ pub struct Settings {
     pub free_whole: i64,
     /// In such a run: whether a named size is a free number too, in place of the rows of the table.
     pub free_sizes: bool,
+    /// In such a run: each loop read once as it stands, with no stretches and from its first trip alone.
+    pub free_plain: bool,
+    /// In such a run: symbols for values.
+    pub symbols: bool,
+    /// With symbols for values: the buffers are put in order by a hash of the symbols, and not by numbers.
+    pub symbols_order: bool,
 }
 
 /// How the buffers of a kernel are told apart.
@@ -83,6 +89,9 @@ impl Default for Settings {
             shapes: Default::default(),
             free_whole: 8,
             free_sizes: false,
+            free_plain: false,
+            symbols: false,
+            symbols_order: false,
         }
     }
 }
@@ -91,6 +100,7 @@ thread_local! {
     static PURPOSE: Cell<Purpose> = const { Cell::new(Purpose::Number) };
     static BY_STEPS: Cell<bool> = const { Cell::new(false) };
     static RAN: RefCell<Vec<Ran>> = const { RefCell::new(Vec::new()) };
+    static PLAIN: Cell<bool> = const { Cell::new(false) };
     static SETTINGS: RefCell<Settings> = RefCell::new(Settings::default());
 }
 
@@ -128,7 +138,12 @@ pub fn taken() -> Vec<Ran> {
     RAN.take()
 }
 
+pub(super) fn free_plain() -> bool {
+    PLAIN.get()
+}
+
 pub fn set(settings: Settings) {
+    PLAIN.set(settings.free_plain);
     SETTINGS.set(settings);
 }
 
