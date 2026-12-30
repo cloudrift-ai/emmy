@@ -1314,11 +1314,23 @@ def write(text,least=None):
     return p
 
 ONE_OP=re.compile(r'(-?\w+(\.\d+)?(e-?\d+)?|\S+) [-+*/] \S+$|\w+\([^()]*\)$')
-def typed(text):
-    "A value of one operation that is read once, by a rounding: one line that has the rounded type."
+def kind_of(e):
+    "What one operation is: a product, a sum, or neither."
+    m=re.search(r' ([-+*/]) ',e); return None if not m else 'sum' if m[1] in '+-' else 'product'
+def typed(text,bufs={}):
+    """A value of one operation that is read once, by a rounding: one line that has the rounded type. Not where that makes a chain of f16
+    products, or of f16 sums, whose operands are all f16: the key reads such a chain as one operation, with one rounding (not of bf16)."""
     out=[]
     for part in re.split(r'(?m)^(?=sub )',text):
         l=part.split('\n'); reads=__import__('collections').Counter(re.findall(r'\bv\d+\b',part))
+        ty={}; own={}   # the type of each name; of a value of one operation on f16 values alone, which operation
+        def told(line):
+            n=re.match(r'\s*(?:(f16|bf16|f8e4m3|f32|bool|i32|i64|u8|i8|i16|f64) )?(\w+) = (.*)$',line)
+            if not n: return
+            d=re.match(r'load (\w+)\[',n[3]); ty[n[2]]=n[1] or (bufs[d[1]][0] if d and d[1] in bufs else 'f32')
+            if ty[n[2]]=='f16' and kind_of(n[3]) and all_f16(n[3]): own[n[2]]=kind_of(n[3])
+        def all_f16(e): return not d_(e) and all(ty.get(x)=='f16' for x in re.findall(r'[A-Za-z_]\w*',e))
+        d_=lambda e: '(' in e or '[' in e
         i=0
         while i<len(l):
             m=re.match(r'(\s*)(f16|bf16|f8e4m3) (v\d+) = (v\d+)$',l[i])
@@ -1326,12 +1338,14 @@ def typed(text):
                 for j in range(i-1,-1,-1):
                     d=re.match(r'(\s*)(?:f32 )?%s = (.*)$'%m[4],l[j])
                     if d:
-                        if d[1]==m[1] and ONE_OP.match(d[2]) and not d[2].startswith(('load','call','recur','where')): l[i]='%s%s %s = %s'%(m[1],m[2],m[3],d[2]); del l[j]; i-=1
+                        chain=m[2]=='f16' and all_f16(d[2]) and any(own.get(x)==kind_of(d[2]) for x in re.findall(r'v\d+',d[2]))
+                        if d[1]==m[1] and ONE_OP.match(d[2]) and not d[2].startswith(('load','call','recur','where')) and not chain:
+                            l[i]='%s%s %s = %s'%(m[1],m[2],m[3],d[2]); del l[j]; i-=1
                         break
-            i+=1
+            told(l[i]); i+=1
         out.append('\n'.join(l))
     return ''.join(out)
 if TYPED:
     plain=Put.text
-    def text_(p): return typed(plain(p))
+    def text_(p): return typed(plain(p),p.bufs)
     Put.text=text_

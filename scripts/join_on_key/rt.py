@@ -6,7 +6,7 @@ def go(a):
     import write as W, least as M
     from cost import cost
     def late(*_): raise TimeoutError
-    signal.signal(signal.SIGALRM,late); signal.alarm(40); t0=time.time()
+    signal.signal(signal.SIGALRM,late); signal.alarm(int(os.environ.get("SECS","40"))); t0=time.time()
     try:
         x=W.write(t,M.Least(ordr)).text(); r=dict(at=i,body=x,cost=[float(c) for c in cost(x)[:3]])
     except W.No as e: r=dict(at=i,no=str(e))
@@ -33,7 +33,7 @@ def same_under(t,off,ns):
         V,st=tree(x); H=hashes(V); return sorted(str([H.get(w,w) for w in re.findall(r'v\d+|[^v]+|v',l)]) for l in x.split('\n') if l.startswith('store'))
     return f(u)==f(t)
 def trip(A,ids,out,ordr=(2,)):
-    with mp.get_context('spawn').Pool(7) as p: R=p.map(go,[(i,A[i]['text'],ordr) for i in ids],chunksize=4)
+    with mp.get_context('spawn').Pool(int(os.environ.get("JOBS","7"))) as p: R=p.map(go,[(i,A[i]['text'],ordr) for i in ids],chunksize=4)
     W=[r for r in R if 'body' in r]; B=keyall([dict(body=r['body'],buffers=bufs(A[r['at']]['text'])) for r in W])
     for r,b in zip(W,B): r['back']='SAME' if b.get('text')==A[r['at']]['text'] else b.get('refused') or 'OTHER'; r['text']=renamed(b) if r['back']=='OTHER' else None
     for r,b in zip(W,B):

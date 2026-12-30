@@ -42,3 +42,11 @@ The scheduler's side, against the compiler's branch at `02b1dd3ca` built with th
 - `side.py`: a stored and a written body through the lift and the cut: grid, schedules, cuts, and the least work a series of cuts reaches.
 - `many.py`, `tabm.py`: the same for many kernels, with the golden's own pieces by key, and the summary. `lost.py`: the pieces that do not come out.
 - `eq.py`: whether such a piece gives the same numbers as the golden's.
+
+After the first report on the scheduler, against the compiler's tip `307a81d95`:
+
+- `pick.py`, `pick.sh`: what a greedy compile picks for a stored or a written body, with an empty tune DB, and the rounds of its sums. After the compiler session's.
+- `names.py`, `tabn.py`: which of the stored body's cuts the written body offers, by name; the rounds of both; whether `loops_shared` changes the written nest.
+- `piece.py`: the pieces of a cut, and each written again from its own key.
+- `sunk.py`: the writer with a sum put in a loop that it does not read, where that has fewer loops. `swapall.py`, `greedyall.py`, `cap.py`: counts of what each choice saves.
+- `low.py`: the lowest values in which two texts differ. `more_misses.py`: the misses M, N and O.

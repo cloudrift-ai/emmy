@@ -84,7 +84,7 @@ class Fewest(M.Least):
                             c=counts[g[0]]; m=num(c,l.mid); v=mk('var',('D',depth+1,c))
                             if not c.terms: COUNT[v]=c.lit
                             l.mid[v]=max((m-1)/2,Q(0))
-                            x,_,u=l.scope([its[i].inside(chosen[i],c,one(v)) for i in g],depth+1,skip); cost=(cost[0]+m*x[0],Q(0),cost[2]+1+x[2]); w*=u; plan.append((tuple(its[i].id()[:2] for i in g),tuple(chosen[i] for i in g)))
+                            x,_,u=l.scope([its[i].inside(chosen[i],c,one(v)) for i in g],depth+1,skip); cost=(cost[0]+m*x[0],Q(0),cost[2]+1+x[2]); w*=u; plan.append((tuple(its[i].id() for i in g),tuple(chosen[i] for i in g)))
                             if best is not None and l.key(cost)>l.key(best[0]): break
                         else:
                             if best is None or l.key(cost)<l.key(best[0]): best=(cost,(sk,plan)); ways=w
