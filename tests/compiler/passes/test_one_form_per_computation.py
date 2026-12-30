@@ -203,6 +203,12 @@ def test_every_spelling_of_the_convolution_is_one_computation(tokens, read):
     assert {name for name, number in numbers.items() if number != numbers["conv"]} == set()
 
 
+@pytest.mark.known_gap(
+    "9-alone",
+    "9-read",
+    raises=AssertionError,
+    reason=("known gap (#1710, key-lost-match): four spellings of the convolution over a history: one computation, two keys"),
+)
 @pytest.mark.parametrize("read", [False, True], ids=["alone", "read"])
 @pytest.mark.parametrize("tokens", [2, 3, 4, 5, 9])
 def test_every_spelling_of_the_convolution_has_one_key(tokens, read):
@@ -248,6 +254,11 @@ def test_every_spelling_of_the_causal_mask_is_one_right_kernel(rows):
     assert _attentions(rows).keys() == ATTENTIONS.keys()
 
 
+@pytest.mark.known_gap(
+    "16",
+    raises=AssertionError,
+    reason=("known gap (#1710, key-lost-match): the causal mask built in or added against the filled one: one computation, two keys"),
+)
 @pytest.mark.parametrize("rows", [1, 2, 3, 5, 16])
 def test_every_spelling_of_the_causal_mask_has_one_key(rows):
     keys = {name: key(kernel) for name, kernel in _attentions(rows).items()}

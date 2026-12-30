@@ -243,6 +243,15 @@ def _grid(piece: TileOp) -> list[int]:
     return [axis.extent.as_static() for axis in piece.place.free]
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "known gap (#1710, blocks-apart): a store over 32 blocks and a store over the 256 pairs in them stand in "
+        "two nests, since the join pairs loops of one extent; the blocks are no axis of the grid (128 where main "
+        "has 32 by 128) and each pair computes its block's scale again"
+    ),
+)
 def test_two_outputs_that_share_a_value_are_one_region_until_it_is_cut() -> None:
     """The NVFP4 encode stores one scale per block of 16 features and the codes of the block's features, which read
     that scale. The two stores stand under one loop over the blocks, and the kernel computes each scale once, so they

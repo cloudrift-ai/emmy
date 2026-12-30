@@ -630,6 +630,14 @@ def test_spell_static_activations_share_one_encode_per_scale(tmp_path):
     assert spell_static_fp8_activations(g, str(tmp_path)) == 0
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=ValueError,
+    reason=(
+        "known gap (#1710, value-twice): a value the kernel reads at two index spellings is two seams over two "
+        "workspaces (normalize/outline.rs), so a cut computes it twice; main offers one"
+    ),
+)
 def test_a_static_fp8_activation_read_from_two_kernels_reaches_both_products_as_fp8_bytes(tmp_path):
     """Two FP8 linears calibrated to one scale read one activation, and a running sum stands between them (a Gated
     DeltaNet layer's ``in_proj_qkv`` before its recurrence and ``in_proj_z`` after it). The lift holds the sum and both

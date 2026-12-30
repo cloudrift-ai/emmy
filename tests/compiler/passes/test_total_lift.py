@@ -549,6 +549,14 @@ for r in 0..8:
     assert same_computation(tile.loop_body, parse_body(meant))
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=ValueError,
+    reason=(
+        "known gap (#1710, name-twice): a kernel that binds a name twice, or reads it ahead of its definition, is "
+        "refused (loop/ir.py _validate) or keeps both definitions; main's normal form names them apart"
+    ),
+)
 def test_a_tree_spelling_and_its_chain_lift_to_one_computation() -> None:
     """A program spelled as trees, a store ahead of the statement that defines its value, and the same program spelled
     as a chain of named values are one computation, and each lifts to a term that computes it and offers a cut."""

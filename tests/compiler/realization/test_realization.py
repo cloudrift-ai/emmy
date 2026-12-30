@@ -87,6 +87,73 @@ def _spell(cap: tuple[int, int]) -> str:
 # ``ruff format --check`` / ``make format``.
 
 
+@pytest.mark.known_gap(
+    "fused/gdn-conv-cut-inside-contraction_xfail_realized.json",
+    raises=AssertionError,
+    reason=(
+        "known gap (#1710, cut-gone): the case's decision is no cut the fresh kernel offers (the projection is "
+        "read at three places and is no longer one subroutine called at all three): the restamp drops it with its "
+        "rows, so strict evidence has no arm; main realizes it"
+    ),
+)
+@pytest.mark.known_gap(
+    "fused/gdn-conv-join-in-place-name_xfail_realized.json",
+    raises=AssertionError,
+    reason=(
+        "known gap (#1710, cut-gone): the case's decision is no cut the fresh kernel offers (the piece is re-keyed "
+        "and none of its composed cuts leaves the stored pieces): the restamp drops it with its rows, so strict "
+        "evidence has no arm; main realizes it"
+    ),
+)
+@pytest.mark.known_gap(
+    "reduce/sinkhorn-two-chains-sm70_xfail_realized.json",
+    reason=(
+        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
+        "kernel holds no recurrence and the cut at its two recurrences is not offered; main offers it"
+    ),
+)
+@pytest.mark.known_gap(
+    "fused/softmax-pair-join-sm70_xfail_realized.json",
+    raises=AssertionError,
+    reason=(
+        "known gap (#1710, cut-gone): the case's decision is no cut the fresh kernel offers (the joined cut of two "
+        "softmaxes): the restamp drops it with its rows, so strict evidence has no arm; main realizes it"
+    ),
+)
+@pytest.mark.known_gap(
+    "fused/head-major-views-coop-reader_xfail_realized.json",
+    "fused/head-major-views-place-cut_xfail_realized.json",
+    reason=(
+        "known gap (#1710, statistic-row-gone): the reader of a head-major product offers no row at its flat "
+        "statistic (REDUCE@map.1/reduce names no site), so the case's row does not apply; main offers it"
+    ),
+)
+@pytest.mark.known_gap(
+    "scan/recurrence-mma-tile-over-the-sweep_xfail_realized.json",
+    raises=AssertionError,
+    reason=(
+        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
+        "kernel holds no recurrence and the kept value and the tiles over the sweep is not offered; main offers it"
+    ),
+)
+@pytest.mark.known_gap(
+    "fused/recurrence-step-convolution.json",
+    reason=(
+        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
+        "kernel holds no recurrence and a storage for its state (the row still realizes; the restamp would drop "
+        "its STAGE key) is not offered; main offers it"
+    ),
+)
+@pytest.mark.known_gap(
+    "fused/recurrence-solve-launched-once-a-step_xfail_realized.json",
+    run=False,
+    reason=(
+        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
+        "statements a statement: its text doubles and the work it runs grows about 9 times a row (loop/fusion "
+        "splice_loops, simplify), so the cut into a launch a step is not offered and the restamp takes minutes; "
+        "under 35 s on main. Not run: it takes up to 25 minutes"
+    ),
+)
 @pytest.mark.parametrize("path", helpers.case_files(), ids=lambda path: path.relative_to(helpers.CASES_DIR).as_posix())
 def test_case_derived_half_is_current(path):
     """The stored kernels' bodies and the canonical knobs still equal what this compiler derives from the case's

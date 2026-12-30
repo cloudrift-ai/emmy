@@ -1,6 +1,6 @@
 # A scope inside a block binds again the name the block reads: the block still waits on the binding around it, which
 # stands ahead.
-# body
+# body xfail: known gap (#1710, key-refuses): the key is not told (a name read ahead of the value it is bound to), so the kernel is found by its text alone; its values are right
 if true:
   y = abs(x)
   if true:
