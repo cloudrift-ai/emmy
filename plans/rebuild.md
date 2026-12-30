@@ -1815,6 +1815,17 @@ index expressions become long nested choices, 8 times dearer to simplify a row.
 **CI on #1710** runs again since the merge of `main`: its native job fails at clippy, with five red crate tests behind it.
 With the key's worker.
 
+**The owner, in this window, 2026-12-29, on marking accepted failures as known gaps in PR #1710: "Yes, for this PR".**
+An exception to `AGENTS.md` for this pull request alone. It covers a case that does not lower, realize or get its
+schedule, a kernel that is slower, a lost match of the key, and a test that runs past its limit for one of these. It
+does not cover a wrong value, a wrong kernel, two kernels with one key, or a failure nobody can tell.
+
+How they are marked: strictly, so that a mended one says so (`_xfail_<stage>` on a corpus case, `xfail: <reason>` on a
+form case, a strict xfail with its cause on a Python test, `should_panic` with the expected words on a crate test); no
+test deleted or skipped, no assertion loosened. After the restamp, when the stale ones are gone; crate tests may be
+marked before, since no stored file bears on them. One table in the pull request: cause, count, what is lost against
+`main`, whether a card is needed, and the exception named.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
