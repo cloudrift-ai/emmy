@@ -246,6 +246,11 @@ chain at `f32` converted behind it: the text has a word for each. Nothing is com
 conversion at every step. A sum over a loop that states no type holds `f32` whatever its terms are, and one that is
 converted at every trip is refused.
 
+**A slice of an axis marks the kernel.** A loop's window says nothing of a value. But a kernel that is one block of a split
+over workgroups is offered no second split, so each store of the text says which slices the loops of the kernel walk: the
+extent of the axis, and whether a split made it. It is the kernel that is marked and no loop of it, since two loops may be
+one.
+
 **Short loops are run whole.** A loop of up to 8 trips (`WHOLE`) is run trip by trip, however many copies of a statement
 that makes. So loops of 2 and 4 trips go the way of one of 8, and a sum written out is the sum of its loop.
 

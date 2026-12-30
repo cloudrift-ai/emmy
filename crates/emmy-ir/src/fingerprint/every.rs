@@ -29,10 +29,12 @@ pub(super) fn of_run(
         false => None,
     };
     let second = second.as_ref().map_or(&run.stored, |second| &second.stored);
+    let slices = slices_told(&run);
     let key = second.iter().fold(0u128, |sum, ((buffer, place), value)| {
         let first = run.stored.get(&(*buffer, place.clone()));
         let words: Vec<u64> = std::iter::once(seed(*buffer))
             .chain(place.iter().map(|at| *at as u64))
+            .chain(slices)
             .chain(first.map_or([0; 4], |first| first.word))
             .chain(value.word)
             .collect();
@@ -52,6 +54,7 @@ fn answered(
     said: &Said,
 ) -> Result<(Fingerprint, Said)> {
     let run = run::Run::answering(kernel, seed, [number, 0], false, said.clone())?;
+    let slices = slices_told(&run);
     let key = run
         .stored
         .iter()
@@ -59,6 +62,7 @@ fn answered(
             let words: Vec<u64> = [number, seed(*buffer)]
                 .into_iter()
                 .chain(place.iter().map(|at| *at as u64))
+                .chain(slices)
                 .chain(value.word)
                 .collect();
             let (low, high) = (model::mix(604, &words), model::mix(605, &words));
@@ -66,6 +70,13 @@ fn answered(
         });
     let (cells, tested) = (run.stored.len(), run.tested.get());
     Ok((Fingerprint { key, cells, tested }, run.met()))
+}
+
+/// A hash of the slices that the loops of the kernel walk, where any is one.
+fn slices_told(run: &run::Run) -> Option<u64> {
+    let slices = run.slices().join(" ");
+    let words: Vec<u64> = slices.bytes().map(u64::from).collect();
+    (!words.is_empty()).then(|| model::mix(606, &words))
 }
 
 /// Answers to tests on loaded values.
