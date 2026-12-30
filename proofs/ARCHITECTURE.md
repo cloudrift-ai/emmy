@@ -839,6 +839,7 @@ or it refuses the kernel. The names are those of pairs in [`kernels.json`](kerne
 | *A test:* its comparison, both sides and both arms, each in its place | "< and <=", "The arms turned round", "The sides of == with the arms" |
 | *A recipe on a fold, or an observer* | None: the text of the pairs has neither. Refuse the kernel, or give it an operation of its own, named by all of it |
 | *Which recurrence a call belongs to,* where the value of a call is kept and used again. "The step before" is another value in each recurrence | "The first step of one recurrence, or of another", "A call inside a step of a recurrence, and the same call behind it" |
+| *The range in which a test was settled.* A test that a range settles holds only where the value is read inside that range. So a recurrence says the range of each of its places, or one that is read outside them is refused | "A recurrence read past the range of its cell, with a test that turns there or none" |
 | *Types:* of every operation, load, literal and store, and each conversion, also those that nobody wrote. A number with no stated type has one too | None here: `one_or_two.loop` has pairs with types, as "A quotient in a value that is cut to a whole number" |
 | *What a buffer is declared as:* its type and its sizes, in its label. `X[i, 0]` with `X` 8 or 16 wide is one value, and the cells lie apart in memory | None: the kernels of the file have no declared sizes |
 | *The mark of a window,* with the extent of the axis it is cut from | None |
@@ -2302,7 +2303,7 @@ the grammar of the compiler.
 | [`sizes.json`](sizes.json) | The 16 runs, with numbers for six sizes each | A test, and no part of a key: two kernels with one key have to agree in all 16 runs |
 | [`one_or_two.loop`](one_or_two.loop) | 60 pairs: those of "The method, for a program", "With types" and "Ruled out", and four for "Every trip is free", the last two of them for the labels of buffers | `# same`: one key. `# apart`: two keys or a refusal, also where no run of the list of sizes tells the two apart. `# same or two keys` (8): one kernel, and a key may give two or refuse it. Three spell a quotient or a clamp of sizes in two ways, one a quotient of a loaded number, three have a conversion that is exact, and one loads a cell ahead of its store |
 | [`rewritings.json`](rewritings.json) | What each rewriting costs as floats | See "The columns of the table of rewritings" |
-| [`kernels.json`](kernels.json) | 76 pairs of kernels, and for one kernel all right matchings of the buffers | Take the key of each kernel, with no name of a buffer in it, and with every trip free too. `two_keys` (53): one key is a fault, and a refusal is none. `one_key` (17): one key is asked. `one_kernel_two_keys` (6): one kernel, and a key may give two or refuse it, which is a lost match. One key has to give one of the matchings in the file |
+| [`kernels.json`](kernels.json) | 77 pairs of kernels, and for one kernel all right matchings of the buffers | Take the key of each kernel, with no name of a buffer in it, and with every trip free too. `two_keys` (54): one key is a fault, and a refusal is none. `one_key` (17): one key is asked. `one_kernel_two_keys` (6): one kernel, and a key may give two or refuse it, which is a lost match. One key has to give one of the matchings in the file |
 | [`values.json`](values.json) | 42 pairs of functions with their operands, some under a sum or a maximum over a loop | Take the key of each value, with every buffer and the free coordinates `i` and `j` under their own names. `two_keys` (22): one key is a fault. `one_key` (18): one key is asked. `one_value_two_keys` (2): either |
 
 **What the files do not say.**
@@ -2312,18 +2313,19 @@ the grammar of the compiler.
   Beside that Lean computes a key that may turn a loop, for the pairs that it can read ("The loop of a sum, inside the
   key").
 - *`kernels.json`.* What a pair is comes from the tables (`Core/KernelsJson`). Each way to match the buffers is tried.
-  It is right where the two tables are then one, or for a pair with a choice where all of 12 runs give one value. Beside
-  that Lean takes the key with every trip free (`keyOf` in `Core/FreeKey`), or the second hash for a choice. It joins no
-  two kernels, gives no wrong matching, and refuses four pairs of `two_keys`: a stored buffer that is loaded at another
-  place, or that has two stores. The four it loses, all in `one_kernel_two_keys`, have a loop turned, cut into digits or
-  written out, and two tests in the other order. The other two of that group load a buffer that they store, so a reader
-  may refuse them. The key here finds both. One pair of `two_keys` is one kernel by the rule that a load reads the
-  stored value. It loads a cell ahead of its store, so it is to be refused, and one key is a fault there. 20 pairs
-  have a text that is written by hand, beside the model that Lean answers. The model of a fold that is read while it
-  runs folds again at each trip. That of a recurrence has each step and each call written out. For a store at a loaded
-  place it has one list of numbers for the loaded index: kernels that differ there are two. That such a text says what
-  its model computes is read, and not checked in Lean. The kernels here cannot say types, declared sizes, named sizes,
-  the mark of a window, or a name that is used twice.
+  It is right where the two tables are then one, or for a pair with a choice where all of 12 runs give one value.
+  Beside that Lean takes the key with every trip free (`keyOf` in `Core/FreeKey`), or the second hash for a choice. It
+  joins no two kernels, gives no wrong matching, and refuses four pairs of `two_keys`: a stored buffer that is loaded
+  at another place, or that has two stores. The four it loses, all in `one_kernel_two_keys`, have a loop turned, cut
+  into digits or written out, and two tests in the other order. The other two of that group load a buffer that they
+  store, so a reader may refuse them. The key here finds both. One pair of `two_keys` is one kernel by the rule that a
+  load reads the stored value. It loads a cell ahead of its store, so it is to be refused, and one key is a fault
+  there. 21 pairs have a text that is written by hand, beside the model that Lean answers. The model of a fold that is
+  read while it runs folds again at each trip. That of a recurrence has each step and each call written out, each at
+  the cell that the text asks for, also past the range of the subroutine. For a store at a loaded place it has one
+  list of numbers for the loaded index: kernels that differ there are two. That such a text says what its model
+  computes is read, and not checked in Lean. The kernels here cannot say types, declared sizes, named sizes, the mark
+  of a window, or a name that is used twice.
 - *`values.json`.* Lean puts the operands in, writes every trip out and compares the spellings at all 16 trips of `i`
   and `j` (`Core/ValuesJson`). The key with every trip free is taken beside that, and joins no two values. The terms
   have one type, and no range, no recipe and no observer.
