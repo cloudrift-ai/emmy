@@ -252,6 +252,28 @@ def test_a_nest_that_reads_the_outer_sweep_only_through_a_value_shares_it() -> N
     assert apply_output_specs(pure, specs) == Body(stmts)
 
 
+def test_a_store_with_no_sweep_stays_outside_the_shared_outer_sweep() -> None:
+    """A store with no sweep stands between the nests the shared outer sweep opens around: it follows the first
+    nest's loop, which starts at that nest's load. The outer loop takes the two nests, not that store."""
+    stmts = parse_body(
+        """
+        scalar[0] += z
+        for a20 in 0..4:
+            for a27 in 0..8:
+                x = load a[a20, a27]
+                o1[a20, a27] = x
+            for a27b in 0..4:
+                o2[a20, a27b] = y
+        """
+    )
+
+    split = extract_output_specs(stmts)
+
+    assert split is not None
+    pure, specs = split
+    assert apply_output_specs(pure, specs) == Body(stmts)
+
+
 def test_nested_sweep_pure_prefix_rejoins_the_stream() -> None:
     """A pure prefix inside a nested write-only sweep rejoins the stream, exactly as a single
     sweep's does, and the trailing-run rule re-wraps it on reconstitution."""
