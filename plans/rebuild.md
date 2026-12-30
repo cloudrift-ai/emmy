@@ -1842,6 +1842,35 @@ does not see an f32 sum taken in another order.
 **The suite on `d3ea038a5`** (s75: `main` and the key's mends in): 810 red of 17,932 finished, and of the ten long tests 8
 red and 2 not finished. None newly red and none newly green against s74.
 
+**A correction: the power of an f16 value was no wrong join.** `v2 = v1 * v1` states no type, and the compiler computes an
+untyped square or power of f16 values at f32, since it can pass what f16 holds (`types::assigned`). So the pairs of the
+finding are one kernel each and the key was right; with f16 stated on each line it tells them apart. The finder's
+runner and this session both read the lines wrongly, and the 61 GELU kernels were never wrong.
+
+**Beside it was a real one, mended** (merged as `bfaa62cb0`, store version 74): a value loaded from an f16 buffer by a
+load that states no type was squared at f16 in the key, and the compiler computes it at f32. An untyped load takes the
+declared type of its buffer now. 20 of 3,270 keys move, no stored group splits; the search leaves types out now and
+finds it with the mend taken out; 30,000 draws, 6 seeds, clean. **No wrong join of the key is known.**
+
+**The RMS norm sums each row once again** (merged as `9d7cb69ea`): a value stands outside every loop it does not read, in
+the reading for the lift. More fold rounds than `main`: 89 of 1,591 stored RTX 5090 kernels (154 before) and 42 of 385
+fresh ones (80). The corpus as before, 253 of 265; no test newly red of 1,304 run on both sides. Only `rtx5090:1325`
+loses a grid axis. A softmax over a named column size still sums again for each column, since a size of nought can
+reach a run. Of 63 fresh kernels taken by the key in order 7 build other fold rounds than the stored body, and none of
+the 7 has a row, so no trusted number is at risk by that measure.
+
+**Nothing is left ahead of the restamp but the "wrong" class of the red list, being sorted.**
+
+**The step for the norm costs decode attention its tensor-core cells, and that blocks the restamp** (s76, the whole suite
+on `dce4ba5a8`): 817 red of 17,936 finished, and of the ten long tests 8 red and 2 not finished; against s75, 23 newly red
+and 16 newly green. Of the 23, 2 are time limits. The other 21: 18 of attention over a cache (`test_chunk_position_mask.py`,
+`test_grouped_decode_attention.py`), whose score prefix or causal range a reader no longer finds, so the bf16 tile and
+the staged keys are gone; the block statistic of an fp8 quantize; an integer running sum that no longer compiles; and
+one of the command line. The step's worker had compared 1,304 tests, and these files were not among them. It is with
+that worker, which now runs every file of the compiler's tests before it hands back.
+
+**#1897 on `main`: every CI job passes and it is ready for review.** The merge is the owner's.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
