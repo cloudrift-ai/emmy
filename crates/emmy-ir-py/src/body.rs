@@ -458,6 +458,15 @@ impl PyBody {
         frozenset(py, self.body.free().iter().copied())
     }
 
+    /// Each read of a name with no definition ahead of it in the scopes around the read, as ``(statement, name)``.
+    fn unbound_reads<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let out = PyList::empty(py);
+        for (stmt, name) in self.body.unbound_reads() {
+            out.append((wrap_statement(py, &stmt)?, name.as_ref()))?;
+        }
+        Ok(out)
+    }
+
     /// ``(reads, writes)``: the external buffers this body reads and writes, first use order, less its kernel-local
     /// declarations.
     #[getter]
