@@ -618,6 +618,17 @@ mod tests {
         assert_eq!(of("N", "M"), of("M", "N"));
     }
 
+    /// Which side the smaller of two of one colour is asked from says nothing, though a test of it is settled from one side.
+    #[test]
+    fn a_test_of_the_smaller_of_two_sizes_follows_no_name() {
+        let of = |n: &str, m: &str| {
+            text(&format!(
+                "for b in 0..{n}:\n  x = load X[b]\n  y = load Y[b]\n  v = {n} < min({m}, {n}) ? x : y\n  s <- maximum(s, v) over b\nO[0] = s\nw = load W[{n}, {m}]\nQ[0] = w\n"
+            ))
+        };
+        assert_eq!(of("N", "M"), of("M", "N"));
+    }
+
     /// Sixteen buffers that nothing tells apart have a key, and thirty are refused by name.
     #[test]
     fn many_buffers_that_are_all_alike_are_refused() {

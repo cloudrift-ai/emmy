@@ -41,6 +41,31 @@ pub(super) fn of_run(
     Ok(Fingerprint { key, cells, tested })
 }
 
+/// What `kernel` stores in runs that each answer every test on loaded values one way, as one number. A choice is its arm
+/// there, so two kernels that are one agree however their choices are written: `f * (x - y)` and `f * x - f * y` are two
+/// in a run that takes no side, whose products are of no sum.
+pub(super) fn of_answers(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fingerprint> {
+    let mut key = 0u128;
+    let (mut cells, mut tested) = (0, false);
+    for number in 0..ANSWERS {
+        let run = run::Run::of(kernel, seed, number, false)?;
+        (cells, tested) = (run.stored.len(), tested | run.tested.get());
+        for ((buffer, place), value) in &run.stored {
+            let words: Vec<u64> = [number, seed(*buffer)]
+                .into_iter()
+                .chain(place.iter().map(|at| *at as u64))
+                .chain(value.word)
+                .collect();
+            let (low, high) = (model::mix(604, &words), model::mix(605, &words));
+            key = key.wrapping_add(u128::from(high) << 64 | u128::from(low));
+        }
+    }
+    Ok(Fingerprint { key, cells, tested })
+}
+
+/// How many runs [`of_answers`] takes.
+const ANSWERS: u64 = 6;
+
 /// The fingerprint of `kernel` over every cell: the list of all its runs in one number.
 pub(super) fn fingerprint_of(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fingerprint> {
     let (mut key, mut cells, mut tested) = (0u128, 0, false);

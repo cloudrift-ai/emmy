@@ -94,7 +94,9 @@ fn recurrence(d: &mut Drawn) -> String {
     let (looks_back, at) = (d.one_in(2), d.of(&["0", "i"]));
     for name in ["walk", "wolk"] {
         let seed = d.of(&["1.0", "2.0", "row[X, Y]"]);
-        let (cell, arg) = (d.of(&["i", "i", "0"]), d.of(&["i", "i", "t"]));
+        // A read may leave the range of the cells, and a test of the cell may turn where it does.
+        let cell = d.of(&["i", "i", "0", "(i + 1) % 5", "i + 1"]);
+        let arg = d.of(&["i", "i", "t"]);
         let value = match d.below(4) {
             0 if outer => format!("call out[X, Y]({arg})"),
             1 => format!("load X[{arg}, t]"),
@@ -112,7 +114,10 @@ fn recurrence(d: &mut Drawn) -> String {
             held = "m";
         }
         let by = d.of(&["*", "+", "-"]);
-        out += &format!("  z = p {by} {held}\n");
+        out += &match d.one_in(4) {
+            true => format!("  c = p {by} {held}\n  z = i < 5 ? c : 0.0\n"),
+            false => format!("  z = p {by} {held}\n"),
+        };
     }
     out += "for i in 0..5:\n";
     for place in 0..3 {
@@ -737,7 +742,7 @@ impl Plain<'_> {
 /// What a kernel stores, by each judge at a few small sizes and draws, its buffers and sizes told as its key matches
 /// them. A judge that does not cover the kernel says nothing. Beside an answer stands whether its run met a test or a loaded
 /// whole number: the run over every cell then takes a second run in, so it is held to none that did not.
-fn judged(body: &Body, found: &Labelled) -> Vec<Option<(bool, u128)>> {
+fn judged(body: &Body, found: &Labelled) -> Vec<Option<u128>> {
     const SIZES: [[i64; 2]; 7] = [[3, 4], [1, 1], [2, 1], [1, 2], [5, 2], [2, 5], [6, 5]];
     let label = |buffer: Name| {
         let held = found.buffers.iter().find(|(name, _)| *name == buffer);
@@ -752,7 +757,7 @@ fn judged(body: &Body, found: &Labelled) -> Vec<Option<(bool, u128)>> {
         (row < few)
             .then(|| at_row(kernel, &label, row, &found.sizes).ok())
             .flatten()
-            .map(|told| (told.tested, told.key))
+            .map(|told| told.key)
     });
     let rows = if few == 1 { &SIZES[..1] } else { &SIZES };
     let plain = rows.iter().flat_map(|row| {
@@ -772,7 +777,7 @@ fn judged(body: &Body, found: &Labelled) -> Vec<Option<(bool, u128)>> {
                 words.extend(place.iter().map(|at| *at as u64));
                 u128::from(mix(2, &words))
             };
-            Some((false, run.stored.iter().map(cell).sum()))
+            Some(run.stored.iter().map(cell).sum::<u128>())
         })
     });
     every.chain(plain).collect()
@@ -787,7 +792,7 @@ fn searched(what: &str, write: fn(&mut Drawn) -> String, seed: u64, count: usize
         at: 0,
     };
     let none = Buffers::new();
-    type Known = (String, Body, Labelled, Option<Vec<Option<(bool, u128)>>>);
+    type Known = (String, Body, Labelled, Option<Vec<Option<u128>>>);
     let mut first: HashMap<u128, Known> = HashMap::new();
     let (mut told, mut shared, mut compared) = (0, 0, 0);
     let mut wrong: Vec<(String, String)> = Vec::new();
@@ -842,7 +847,6 @@ fn searched(what: &str, write: fn(&mut Drawn) -> String, seed: u64, count: usize
             .iter()
             .zip(its.iter())
             .filter_map(|(a, b)| a.zip(*b))
-            .filter(|(mine, its)| mine.0 == its.0)
             .peekable();
         compared += usize::from(both.peek().is_some());
         if both.any(|(mine, its)| mine != its) {
@@ -888,6 +892,97 @@ fn all_searched(what: &str, write: fn(&mut Drawn) -> String, count: usize) {
         let whole = if seed % 2 == 0 { 1 } else { 3 };
         searched(what, write, seed, asked("KEY_SEARCH", count), whole);
     }
+}
+
+/// A fold over numbers with choices by its trip, in its value and in an index: as one loop or as two, from nought or from a
+/// trip around, and with a store or a second fold in the loop or in one of its own.
+fn choices(d: &mut Drawn) -> String {
+    fn test(d: &mut Drawn) -> String {
+        let by = d.of(&["0", "1", "2", "3", "5", "6"]);
+        match d.below(8) {
+            0..=2 => format!("k < {by}"),
+            3 => format!("k >= {by}"),
+            4 => format!("k == {by}"),
+            5 => format!("a < {}", d.of(&["1", "2"])),
+            6 => format!("(k < 3 ? k : {}) < {by}", d.of(&["0", "a"])),
+            _ => d.of(&["x < y", "x == y", "5 - k < 2"]).to_string(),
+        }
+    }
+    fn place(d: &mut Drawn, depth: usize) -> String {
+        if depth == 0 || d.one_in(3) {
+            return d
+                .of(&["k", "k", "5 - k", "0", "a", "k // 2", "k % 2"])
+                .to_string();
+        }
+        let test = test(d);
+        format!(
+            "({test} ? {} : {})",
+            place(d, depth - 1),
+            place(d, depth - 1)
+        )
+    }
+    fn value(d: &mut Drawn, depth: usize) -> String {
+        if depth == 0 || d.one_in(4) {
+            return d.of(&["x", "x", "y", "z", "0.0"]).to_string();
+        }
+        let one = value(d, depth - 1);
+        match d.below(5) {
+            0..=2 => format!("({} ? {one} : {})", test(d), value(d, depth - 1)),
+            3 => format!("({one} * {})", d.of(&["y", "z"])),
+            _ => format!("({one} + {})", d.of(&["x", "z"])),
+        }
+    }
+    let op = d.of(&["add", "add", "add", "maximum"]);
+    let (first, second) = (value(d, 2), value(d, 2));
+    // An index that reads a loaded value is refused, so a test of one is left to the values.
+    let at = place(d, 2)
+        .replace("x < y", "k < 4")
+        .replace("x == y", "k == 4");
+    let fold = |term: &str| {
+        format!(
+            "    x = load X[a, {at}]\n    y = load Y[k]\n    z = load Z[a]\n    v = {term}\n    s <- {op}(s, v) over k\n"
+        )
+    };
+    let beside = d.of(&[
+        "",
+        "    p = load P[k // 2]\n    t <- add(t, p) over k\n",
+        "    p = load P[k // 2]\n    Q[a, k] = p\n",
+        "    t <- add(t, s) over k\n",
+    ]);
+    let last = if beside.contains("t <-") {
+        "w = s * t"
+    } else {
+        "w = copy(s)"
+    };
+    let loops = match d.below(5) {
+        0 | 1 => format!("  for k in 0..6:\n{}{beside}", fold(&first)),
+        2 if !beside.contains("(t, s)") => {
+            let own = if beside.is_empty() {
+                ""
+            } else {
+                "  for k in 0..6:\n"
+            };
+            format!("  for k in 0..6:\n{}{own}{beside}", fold(&first))
+        }
+        3 => {
+            let start = d.of(&["6 * a", "2 * a", "a"]);
+            format!("  for k in {start}..{start} + 6:\n{}{beside}", fold(&first))
+        }
+        _ => {
+            let cut = d.of(&["1", "2", "3", "5"]);
+            format!(
+                "  for k in 0..{cut}:\n{}  for k in {cut}..6 seed=false:\n{}  t = load P[a]\n",
+                fold(&first),
+                fold(&second)
+            )
+        }
+    };
+    format!("for a in 0..4:\n{loops}  {last}\n  O[a] = w\n")
+}
+
+#[test]
+fn no_two_folds_with_a_choice_by_the_trip_have_one_key() {
+    all_searched("choices", choices, 2_400);
 }
 
 #[test]

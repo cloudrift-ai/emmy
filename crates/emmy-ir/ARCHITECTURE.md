@@ -223,9 +223,18 @@ values that writes no body:
   are one, and a fold that its own loop reads goes on where the state before it stopped. All three need as many trips as
   the count says: where a loop may have an end ahead of its start, it is told by its first trip and its count.
 
+- *Cut at a test.* A sum over a range of numbers whose term asks a test of the trip and numbers alone is cut where the
+  test turns, so a choice by the trip is the loops of its answers. Only the products that a test changes are cut. A part
+  of up to 8 trips is written out, as a loop of that length is.
+
 The loop then takes its last number, one more than the largest of the loops in the term that read its trip. Two loops
-changed over with each other keep two keys, and so may a loop turned whose term asks a test of the trip: a match lost,
-and never two kernels joined.
+changed over with each other keep two keys: a match lost, and never two kernels joined.
+
+**A choice is told by its answers** (`fingerprint/symbol.rs`). A test is one or nought, so a product with one is what each
+answer makes of it, exact at every type, and `f * (x - y)` is `f * x - f * y`. A choice and the opposite choice are one
+then, and so is a choice in a choice whichever is asked first. Which side a test is held from follows a hash of what
+moves in it, so a test in a term offers a way to count the loop from both sides, and of two tests of one line that a
+product holds only the stronger one stays.
 
 **Short loops are run whole.** A loop of up to 8 trips (`WHOLE`) is run trip by trip, however many copies of a statement
 that makes. So loops of 2 and 4 trips go the way of one of 8, and a sum written out is the sum of its loop.
@@ -240,6 +249,10 @@ one around it takes a name of its own first (`nest::own_names`). A name that a t
 folds is refused. A fold starts from what its first update says. A loop whose fold is started again or gone on with by a
 loop within is not split in digits, and one whose fold is started again is a state that each trip carries.
 
+**A recurrence is told by what holds in the ranges of its places.** The text does not say the ranges: inside them the value
+at a place is the same whatever they are. A read that may lie outside them is refused, since a test in the step is settled
+by them.
+
 **Two stores may meet unless a coordinate tells them apart at every trip.** Beside a loop that moves the cell through
 no sum, as a loaded place does, only two starts that are plain numbers do. Such a loop is refused where no coordinate of
 the cell reads its trip: every trip stores it.
@@ -253,6 +266,10 @@ itself times `2^61`.
 **The search** (`fingerprint/search.rs`) draws small kernels, each beside kernels one choice apart, and holds two with
 one key to one answer by the run over every cell and by a run on small numbers in the order written. `KEY_SEARCH` and
 `KEY_SEARCH_SEEDS` make it longer.
+
+**What a loop is read as follows from each fold and each store by itself.** Ahead of the digits a loop is taken as one loop
+for each thing it does: a store, or the folds that read each other, with the values they need. So a sum that reads the
+trip by its digits does not cut the loop for a store beside it, and a kernel keeps its key when its loops are shared.
 
 **A loop of one trip is its body at that trip**, whatever it stores and folds: it stores a cell once though no index
 reads its trip, it is no digit of a cell, and it takes no number. So a kernel with such a loop has the key of the kernel

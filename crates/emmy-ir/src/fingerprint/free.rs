@@ -688,7 +688,7 @@ impl Run<'_> {
     }
 
     /// What is known of `typed`, where it is a number or a sum of trips.
-    fn span(&self, typed: &Typed) -> Option<Span> {
+    pub(super) fn span(&self, typed: &Typed) -> Option<Span> {
         if typed.trip != 0 {
             let free = self.free.as_ref().expect("a run with every trip free");
             return Some(free.spans[typed.trip as usize - 1].clone());
@@ -932,7 +932,7 @@ impl Run<'_> {
                         Some(1) => low,
                         Some(_) => high,
                         None => {
-                            let value = self.pick(&less, &low.0, &high.0);
+                            let value = self.pick(&less, &low.0, &high.0, true);
                             let ((a, b), (c, d)) = (low.1.bounds(), high.1.bounds());
                             let ends = match op {
                                 O::Minimum => (a.min(c), b.min(d)),
@@ -1198,7 +1198,7 @@ impl Run<'_> {
                 Some(held) => held.value,
                 None => self.came_in_at(item),
             };
-            let value = self.pick(&flag, &item.value, &no);
+            let value = self.pick(&flag, &item.value, &no, false);
             self.free().out.push(Item {
                 value,
                 ..item.clone()
@@ -1207,7 +1207,7 @@ impl Run<'_> {
         for item in (other.1.iter()).filter(|item| !one.1.iter().any(|held| held.same_cells(item)))
         {
             let yes = self.came_in_at(item);
-            let value = self.pick(&flag, &yes, &item.value);
+            let value = self.pick(&flag, &yes, &item.value, false);
             self.free().out.push(Item {
                 value,
                 ..item.clone()
@@ -1296,6 +1296,7 @@ impl Run<'_> {
     ) -> Result<Typed> {
         let types = self.known.types(&sub.body);
         if let Some(seed) = &sub.seed {
+            self.in_range(sub, place)?;
             let step = place.first().and_then(|step| step.value.as_whole());
             if step.is_some_and(|step| step < 0) {
                 return self.free_seed(seed, &place[1..]);
@@ -1352,6 +1353,25 @@ impl Run<'_> {
         Ok(value)
     }
 
+    /// Refuses a read of the recurrence `sub` at a place that may lie outside the ranges it says its places have. Its step is
+    /// told by what holds in those ranges, and no more is known of it anywhere else. A step ahead of the first is its seed.
+    fn in_range(&mut self, sub: &Arc<Subroutine>, place: &[Typed]) -> Result<()> {
+        let sizes = self.sizes.clone();
+        for (at, (axis, given)) in sub.axes.iter().zip(place).enumerate() {
+            let (given, extent) = (
+                self.known(given),
+                self.eval(&axis.extent.expression, &sizes, None),
+            );
+            // An extent that follows the places ahead of it says nothing here.
+            let Ok(extent) = extent else { continue };
+            let past = given.plus(&self.known(&extent).scaled(-1));
+            if self.reach(&past).1 >= 0 || (at > 0 && self.reach(&given).0 < 0) {
+                return outside("a recurrence read outside its range");
+            }
+        }
+        Ok(())
+    }
+
     fn free_seed(&mut self, seed: &Seed, cell: &[Typed]) -> Result<Typed> {
         match seed {
             Seed::Value(seed) => self.free_call(seed, cell, None),
@@ -1374,8 +1394,10 @@ impl Run<'_> {
         for (at, axis) in sub.axes.iter().enumerate() {
             let of = symbol::free(Symbol::Step(at as u64));
             let extent = self.eval(&axis.extent.expression, &env.clone(), None)?;
-            let most = self.span(&extent).map_or(UNKNOWN.1, |span| span.bounds().1);
-            let param = self.on_span(of, Span::atom(of, 0, moved(most, -1)), Ty::Of(DType::I32));
+            let most = self.known(&extent).plus(&Span::number(-1));
+            let span = Span::atom(of, 0, most.bounds().1);
+            let span = self.between(span, Span::number(0), most);
+            let param = self.on_span(of, span, Ty::Of(DType::I32));
             env.insert(axis.name, Slot::Value(param));
             cell.push(param);
         }
@@ -2734,5 +2756,135 @@ mod tests {
         for outer in [2, 3, 8] {
             assert_eq!(called(outer), plain(outer), "{outer}");
         }
+    }
+
+    /// A recurrence is told by what holds in the ranges of its places, so one that is read outside them is refused: here the
+    /// test of the first turns at the cell that only a read outside reaches. The range itself says nothing.
+    #[test]
+    fn a_recurrence_read_outside_its_range_has_no_key() {
+        let of = |cells: &str, before: &str, value: &str, at: &str| {
+            format!(
+                "sub walk(t in 0..20, i in 0..{cells}) -> z seed 0.5:\n  p = recur(t - 1, {before})\n  x = load X[t, i]\n  q = p * x\n  z = {value}\nfor i in 0..12:\n  w = call walk[X]({at})\n  O[i] = w\n"
+            )
+        };
+        let why = "a recurrence read outside its range";
+        let test = "i < 12 ? q : 0.0";
+        for text in [
+            of("12", "i + 1", test, "15, i"),
+            of("12", "i + 1", test, "3, i"),
+            of("40", "i + 1", "copy(q)", "15, i"),
+            of("12", "i - 1", "0 <= i ? q : 0.0", "15, i"),
+            of("12", "i", test, "15, i + 1"),
+            of("12", "i", test, "20, i"),
+        ] {
+            untold(&text, why);
+        }
+        let sized = |cells: &str| of("N", "i", "copy(q)", "15, i").replace("i in 0..12:", cells);
+        asked(&sized("i in 0..N:")).unwrap();
+        asked(&sized("i in 0..M:")).unwrap_err();
+        let plain = free(&of("12", "i", "copy(q)", "15, i"));
+        for text in [
+            of("12", "i", test, "15, i"),
+            of("40", "i", "copy(q)", "15, i"),
+        ] {
+            assert_eq!(plain, free(&text), "{text}");
+        }
+        asked(&of("12", "min(i + 1, 11)", test, "15, i")).unwrap();
+        asked(&of("12", "(i + 1) % 12", test, "15, i")).unwrap();
+    }
+
+    /// A range of a known length that starts at a trip around it is read from nought: so it is where the loop is read in
+    /// digits too, in a sum, in a maximum and in a store. A start of another length, and one that is loaded, is no such.
+    #[test]
+    fn a_range_that_starts_at_a_trip_around_is_read_from_nought() {
+        let folded = |op: &str, range: &str, at: &str, by: &str| {
+            free(&format!(
+                "for a in 0..16:\n  for k in {range}:\n    x = load X[{at}]\n    y = load Y[({at}) {by}]\n    v = x * y\n    s <- {op}(s, v) over k\n  O[a] = s\n"
+            ))
+        };
+        let from = "640 * a..640 * a + 640";
+        for op in ["add", "maximum"] {
+            for by in ["// 128", "% 128"] {
+                let whole = folded(op, "0..640", "640 * a + k", by);
+                assert_eq!(folded(op, from, "k", by), whole, "{op} {by}");
+                assert_ne!(
+                    folded(op, "640 * a..640 * a + 639", "k", by),
+                    whole,
+                    "{op} {by}"
+                );
+                assert_ne!(
+                    folded(op, "641 * a..641 * a + 640", "k", by),
+                    whole,
+                    "{op} {by}"
+                );
+            }
+        }
+        let stored = |range: &str, at: &str| {
+            free(&format!(
+                "for a in 0..16:\n  for k in {range}:\n    x = load X[({at}) // 128, ({at}) % 128]\n    O[({at}) // 128, ({at}) % 128] = x\n"
+            ))
+        };
+        assert_eq!(stored(from, "k"), stored("0..640", "640 * a + k"));
+        // Two loops of one fold, the one within from the trip around.
+        let both = |range: &str, at: &str| {
+            free(&format!(
+                "for a in 0..16:\n  for k in {range} seed=false:\n    x = load X[({at}) // 128, ({at}) % 128]\n    s <- add(s, x) over a, k\nO[0] = s\n"
+            ))
+        };
+        assert_ne!(both(from, "k"), both("0..640", "k"));
+        // A loaded start says nothing of itself, as before.
+        let loaded = "for a in 0..16:\n  i32 f = load F[a]\n  for k in f..f + 640:\n    x = load X[k // 128]\n    s <- add(s, x) over k\n  O[a] = s\n";
+        untold(loaded, "a loop that may start below nought");
+    }
+
+    /// What a loop is read as follows from what each fold and each store reads by itself: the key is one whether they share
+    /// the loop or not, though one of them alone reads the trip by its digits.
+    #[test]
+    fn a_loop_shared_by_folds_and_stores_is_one_with_a_loop_for_each() {
+        let sum = |name: &str, value: &str| {
+            format!("    {name}x = load {value}\n    {name} <- add({name}, {name}x) over k\n")
+        };
+        let store = "    w = load W[k]\n    P[256 * a + k] = w\n".to_string();
+        let of = |loops: &[&[&String]], last: &str| {
+            let mut text = String::from("for a in 0..4:\n");
+            for stmts in loops {
+                text += "  for k in 0..256:\n";
+                stmts.iter().for_each(|stmt| text += stmt);
+            }
+            free(&format!("{text}  v = {last}\n  O[a] = v\n"))
+        };
+        let (s, t, u) = (
+            sum("s", "X[a, k]"),
+            sum("t", "Y[k / 128]"),
+            sum("u", "Z[k % 128]"),
+        );
+        let apart = of(&[&[&s], &[&t]], "s * t");
+        assert_eq!(apart, of(&[&[&s, &t]], "s * t"));
+        assert_eq!(apart, of(&[&[&t, &s]], "s * t"));
+        assert_ne!(apart, of(&[&[&s, &sum("t", "Y[k / 64]")]], "s * t"));
+        let three = of(&[&[&s], &[&t], &[&u]], "s * t * u");
+        for loops in [
+            &[&[&s, &t, &u][..]][..],
+            &[&[&u, &s], &[&t]],
+            &[&[&t], &[&u, &s]],
+        ] {
+            assert_eq!(three, of(loops, "s * t * u"));
+        }
+        let beside = of(&[&[&store], &[&t]], "copy(t)");
+        assert_eq!(beside, of(&[&[&store, &t]], "copy(t)"));
+        assert_eq!(beside, of(&[&[&t, &store]], "copy(t)"));
+        // A sum that reads the sum so far of another is no sum by itself.
+        let running = "    r = s * 2.0\n    t <- add(t, r) over k\n".to_string();
+        let whole = "    r = load Y[k / 128]\n    t <- add(t, r) over k\n".to_string();
+        let text = |last: &String| {
+            format!("for a in 0..4:\n  for k in 0..256:\n{s}{last}  v = s * t\n  O[a] = v\n")
+        };
+        asked(&text(&whole)).unwrap();
+        assert_ne!(asked(&text(&running)).ok(), asked(&text(&whole)).ok());
+        // Two stores, each in a loop of its own and one loop around both.
+        let two = "for a in 0..4:\n  for b in 0..256:\n    x = load X[b]\n    O[256 * a + b] = x\nfor c in 0..256:\n  y = load Y[c / 128]\n  P[c] = y\n";
+        let one = "for b in 0..256:\n  x = load X[b]\n  for a in 0..4:\n    O[256 * a + b] = x\n  y = load Y[b / 128]\n  P[b] = y\n";
+        assert_eq!(free(two), free(one));
+        assert_ne!(free(two), free(&one.replace("/ 128", "/ 64")));
     }
 }
