@@ -51,7 +51,7 @@ def ptx_path(directory: Path, golden: Path | str, index: int) -> Path:
 def realized(document: GoldenFile, row: Row, *, ptx: Path | None = None) -> str | None:
     """Why the compile does not realize ``row`` — ``None`` when it does. The row's kernel is the whole program (its
     formed body, or its tile re-derived through the file's recorded decisions), its regime and schedule are pinned
-    and the file is the golden evidence: the lowering ``compile --golden PATH --kernel K --realization ROW`` runs,
+    and the file's rows on that kernel are the golden evidence: the lowering ``compile --golden PATH --kernel K --realization ROW`` runs,
     at the file's card. A row that realizes writes its kernel's code to ``ptx`` when given, under a name that does
     not follow the kernel's identity."""
     from emmy.compiler.context import Context  # noqa: PLC0415
@@ -64,10 +64,14 @@ def realized(document: GoldenFile, row: Row, *, ptx: Path | None = None) -> str 
     from emmy.compiler.wire import kernel_identity  # noqa: PLC0415
 
     kernel = document.kernel(row.kernel)
+    # The compile is of this one kernel, and evidence joins on the kernel, so the rows of the file on it are all it reads:
+    # the import of a card's whole file takes minutes, in every process.
+    rows = [replace(other, latency=None) for other in document.rows if other.kernel == kernel.ref]
+    evidence = replace(document, kernels=[kernel], routing=[], rows=rows)
     try:
         graph = isolated_program(document, kernel, row.bindings)
         ctx = Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name or None)
-        with pinned_knobs({**golden_regime(document, [row]), "PLACE": "fuse", **(row.knobs or {})}), evidence_scope([document]):
+        with pinned_knobs({**golden_regime(document, [row]), "PLACE": "fuse", **(row.knobs or {})}), evidence_scope([evidence]):
             result = Pipeline.build(CUDA_PASSES).run(graph, ctx=ctx, db=None)
     except Exception as exc:  # noqa: BLE001 — the reason is the product
         return " ".join(f"{type(exc).__name__}: {exc}".split())[:300]
