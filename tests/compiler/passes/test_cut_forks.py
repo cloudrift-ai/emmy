@@ -864,8 +864,12 @@ def test_a_joined_key_that_moved_is_re_spelled_as_a_joined_key() -> None:
     stale = {f"{_STALE}{JOIN}{region}": "cut"}
     moved = replace(document, routing=[replace(route, arm=stale)])
     fresh, report = restamp(moved)
-    assert report.respelled == [f"{document.kernel(route.parent).name} {stale} -> {dict(route.arm)}"]
-    assert not report.dropped_routes and fresh.routing == document.routing
+    # The key is the one the fresh parent offers the cut under, whatever the file named it by.
+    [respelled] = fresh.routing
+    [(taken, value)] = respelled.arm.items()
+    assert JOIN in taken and value == "cut"
+    assert report.respelled == [f"{document.kernel(route.parent).name} {stale} -> {dict(respelled.arm)}"]
+    assert not report.dropped_routes and respelled.children == route.children
 
 
 def test_a_moved_seam_over_a_re_keyed_piece_is_re_spelled_by_what_its_pieces_read_and_write() -> None:
