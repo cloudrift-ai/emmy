@@ -1654,6 +1654,26 @@ ran in a process of its own under 300 s: 28 ran into the limit and one is red (a
 - Against s71: 822 to 809, 37 newly green, 24 newly red, all in the two corpora of stored kernels. 22 of the 24 were
   red in s68 too; they were green only while the softmax was broken.
 
+**The lost matches of the key are mended** (13 commits, one for each, merged as `4e56e75b8`; store version 72; the
+crate: 282 pass, the six old red; the replay 6 of 6). The whole count of usable rows and then the suite run on the
+VM on that tip, one after the other.
+
+- **A wrong join found first:** the text did not state the range of each place of a recurrence, and a step with
+  `i < 12 ? q : 0` over 12 cells, read at `i + 1`, had the key of a plain step over 40 cells. A recurrence read
+  outside its own range is refused by name now. No stored kernel is.
+- One key now: a loop run from its other end with a test of its trip in an index; nested choices in the other
+  order; a loop from `640 * a1`; `where` with its test turned; a sum cut where a test of its own trip turns (its
+  cost alone: CPU 10.36 to 10.53 s, the text a little shorter); a sum of `x + 8` over a typed i64; `(a < 32 ? a :
+  0) < 16` as `a < 16`; `1 - (x == y)` as `x != y`.
+- Each loop is read as one loop for each store and each group of folds that read each other. Of the 65 stored
+  bodies whose key moved when their loops were shared, **64 keep it now**; left is `rtx5090:1637`, cause not found.
+- The pairs of the proofs: no pair of two kernels has one key; pairs of one kernel with one key go from 0 to 3 of 3,
+  3 to 4 of 6, 6 to 8 of 8 and 2 to 3 of 4. Stored kernels: the same 2,584 groups. Form cases 409 of 450. One finished
+  sum still changes when rewritten (6 before).
+- Cost: the RTX 5090 kernels 8.7 to 10.3 s, the dearest 1.29 to 1.50 s.
+- The search's judge was changed: it called two equal kernels different where a test stood twice; it answers each
+  test one way a run now, over 6 runs. Eight planted faults were each caught by a test, three by the search too.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
