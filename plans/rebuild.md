@@ -1982,6 +1982,16 @@ where it could be run the values are right. No test holds it.
 **The code `main` builds, for what a stored time is judged against,** stands at 17,900 of about 21,000 rows. One stored A100
 kernel takes over 45 GB to compile with `main`; its worker is paused until the others are done.
 
+**The corpus is restamped and the red list falls from 795 to 214** (s79, the whole suite on the candidate with every
+pending branch, ahead of its merge; 17,946 finished). 564 newly green and 2 newly red: both read a restamped case and ask
+for its loops as they stood (an attention case's grid of four axes is three now, an NVFP4 encode's of two is one).
+Where the 214 are: 40 in the two corpora, 24 form cases, 24 of the roll of a recurrence, 17 of kept values, 12 of a split
+of a state, and under 10 a file in the rest.
+
+**The code `main` builds** stands for 14,805 of 15,511 measured rows. The run was ended with nine giant kernels unfinished
+(one took 45 GB). Without code are up to 81 measured rows a hardware card (RTX 5090 61, H100 81, RTX 4090 65, A100 52, V100
+SXM2 40, RTX Pro 6000 23) and 96 of five served models; some of them `main` itself no longer builds.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
