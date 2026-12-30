@@ -1674,6 +1674,13 @@ VM on that tip, one after the other.
 - The search's judge was changed: it called two equal kernels different where a test stood twice; it answers each
   test one way a run now, over 6 runs. Eight planted faults were each caught by a test, three by the search too.
 
+**The search's judge is weak on nested choices** (the proofs session's review, by reading): it answers each test one
+way a run, so an arm is seen only where one of 6 runs answers its way there; a given combination of two nested
+tests is missed in about 18% of kernels, of three in about 45%. A lower rate, no blind spot, but weakest where the
+newest rules of the key work. **So "no wrong join" on the key with the lost matches in is not yet as strong as the
+counts before it.** With the key's worker, ahead of the count for terms: every combination for up to 4 tests, the
+old run kept as a witness, one more planted fault, and the large count taken again.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
