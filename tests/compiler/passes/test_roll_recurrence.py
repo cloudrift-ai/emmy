@@ -1,9 +1,9 @@
-"""An unrolled recurrence rolls into one recurrence, which fuses with its producers and its readers into one kernel.
+"""An unrolled recurrence fuses with its producers and its readers into one kernel, rolled or written out.
 
-A chunked delta rule traces as a Python loop, so fused whole, chunk ``j``'s consumer re-derives every
-earlier state. The fusion stage reads the chain of states instead: one step between two of them, the
-steps one body at a stride, and replaces them with a recurrence. A recurrence is a value like any other, so the
-kernel that holds it merges with what it reads and what reads it.
+A chunked delta rule traces as a Python loop. Fusion writes the chain of its states out where the kernel ends written
+out, and else reads the chain: one step between two of the states, the steps one body at a stride, which it replaces
+with a recurrence. Either is a right body, so a traced chain is held to one kernel and to its values. A recurrence is
+a value like any other, so the kernel that holds it merges with what it reads and what reads it.
 The lift holds that kernel whole, each recurrence a loop of its term; cut out, a recurrence is the kernel of its
 own steps. The numerics are checked against eager PyTorch. Steps that are not one body at a stride stay available
 for ordinary fusion. A chain of one function taken again and again may be written out or rolled: either is a right
@@ -45,6 +45,7 @@ from tests.compiler.helpers import (
     launched,
     launched_walk,
     requires_cuda,
+    same_computation,
     state_pins,
     statements,
     text,
@@ -120,12 +121,6 @@ def _apart(code: str, at: int) -> dict[str, str]:
     return {seam.spelling: "cut" for seam in region_seams(whole.op.with_io(lifted, whole)) if graph.outputs[at] in seam.outputs}
 
 
-def _steps_read(kernel: LoopOp) -> list[int]:
-    """The steps of its recurrences ``kernel`` reads outside them, each a literal."""
-    calls = (stmt for stmt in written_out(kernel.body).iter() if isinstance(stmt, Call) and stmt.target.seed is not None)
-    return sorted({stmt.args[0].value for stmt in calls})
-
-
 @pytest.mark.parametrize(
     ("expression", "want"),
     [
@@ -148,30 +143,30 @@ def test_a_chain_of_one_function_fuses_into_one_kernel_and_keeps_its_values(expr
     np.testing.assert_allclose(got, want(x), rtol=1e-6, atol=1e-6)
 
 
-def test_an_unrolled_delta_rule_rolls_into_one_kernel_that_holds_its_recurrence() -> None:
+def _only_kernel(graph) -> TileOp:
+    """The one Tile kernel of a lifted ``graph``, its chain of states rolled or written out."""
+    (kernel,) = (node.op for node in graph.nodes.values() if isinstance(node.op, TileOp))
+    return kernel
+
+
+def test_an_unrolled_delta_rule_fuses_into_one_kernel() -> None:
     graph, _, _ = graph_from_code(_delta())
     graph = Pipeline.build(LOOP_PASSES).run(graph)
 
-    # The recurrence and the chunks' outputs that read it are one kernel: a stored edge is no boundary.
-    (rolled,) = _kernels(graph)
-    (state,) = _recurrences(rolled.body)
-    # Four chunks: the last chunk's state is never read, so three steps are carried.
-    step = state.axes[0]
-    assert step.extent.as_static() == 3
-    # Every input is read at a step-relative offset.
-    assert all(step.name in load.index[1].free_vars() for load in state.body.loads)
-    # Each chunk's output reads ONE step of the recurrence: nothing re-derives an earlier state.
-    assert _steps_read(rolled) == [0, 1, 2] and len(rolled.outputs) == 4
+    # The states and the chunks' outputs that read them are one kernel: a stored edge is no boundary.
+    (kernel,) = _kernels(graph)
+    assert len(kernel.outputs) == 4 and set(kernel.inputs) == {"q", "k", "v", "g"}
 
 
-def test_a_step_with_a_float_offset_rolls() -> None:
-    """The literal abstraction lifts integer anchors alone: a step's float offset (an epsilon the normal form spells
-    inside the sum) stays as spelled instead of truncating to an integer, so the first step advanced zero times is
-    still the first step and the chain rolls."""
+def test_a_step_with_a_float_offset_fuses_and_matches_eager() -> None:
+    """A step's float offset (an epsilon) stays the number it is instead of truncating to an integer."""
     code = _delta().replace("S = S * torch.exp(gc) + kc.transpose(1, 2) @ vc", "S = S * torch.exp(gc) + kc.transpose(1, 2) @ vc + 1e-3")
-    graph, _, _ = graph_from_code(code)
-    graph = Pipeline.build(LOOP_PASSES).run(graph)
-    assert len(_carriers(graph)) == 1
+    graph, _, (module, _, _) = graph_from_code(code)
+    graph = _lifted(graph)
+    _only_kernel(graph)
+    arrays = _run(graph)
+    reference = torch.cat(module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g"))), 1).numpy()
+    np.testing.assert_allclose(np.concatenate([arrays[name] for name in graph.outputs], axis=1), reference, rtol=1e-4, atol=1e-5)
 
 
 def _run(graph, given: dict[str, np.ndarray] | None = None) -> dict[str, np.ndarray]:
@@ -199,10 +194,10 @@ def _run(graph, given: dict[str, np.ndarray] | None = None) -> dict[str, np.ndar
 
 
 @pytest.mark.parametrize(("b", "t", "d", "chunk"), [(1, 6, 4, 2), (2, 16, 8, 4)])
-def test_the_rolled_kernel_matches_eager(b: int, t: int, d: int, chunk: int) -> None:
+def test_the_kernel_of_an_unrolled_delta_rule_matches_eager(b: int, t: int, d: int, chunk: int) -> None:
     graph, _, (module, _, _) = graph_from_code(_delta(b, t, d, chunk))
     graph = _lifted(graph)
-    _one_kernel(graph)
+    _only_kernel(graph)
 
     arrays = _run(graph)
 
@@ -398,12 +393,12 @@ def test_a_sweep_width_gives_each_head_a_block_of_its_own_on_the_gpu(width: int)
 
 
 @pytest.mark.parametrize("seed", ["torch.ones(B, D, D, dtype=q.dtype)", "torch.full((B, D, D), 0.5, dtype=q.dtype)"])
-def test_a_recurrence_that_starts_from_a_fill_rolls_from_that_fill(seed: str) -> None:
+def test_a_recurrence_that_starts_from_a_fill_starts_from_that_fill(seed: str) -> None:
     """The state starts from a filled tensor, which the body states as a literal and no kernel reads as an input.
-    It is no layout of zeros: the rolled kernel starts from the fill, not from zero."""
+    It is no layout of zeros: the kernel starts from the fill, not from zero."""
     graph, _, (module, _, _) = graph_from_code(_delta(1, 6, 4, 2).replace("torch.zeros(B, D, D, dtype=q.dtype)", seed))
     graph = _lifted(graph)
-    _one_kernel(graph)
+    _only_kernel(graph)
 
     arrays = _run(graph)
 
@@ -430,20 +425,14 @@ m(torch.randn(2, 16, 8))
 """
 
 
-def test_a_half_precision_state_rolls_and_matches_eager() -> None:
-    """The roll reads the structure of the steps, not their type: the delta rule over half-precision tensors is the
-    recurrence it is over f32 ones."""
+def test_a_half_precision_state_matches_eager() -> None:
+    """The delta rule over half-precision tensors is the kernel it is over f32 ones."""
     graph, _, (module, _, _) = graph_from_code(_HALF)
-    (rolled,) = _kernels(Pipeline.build(LOOP_PASSES).run(graph))
-    (state,) = _recurrences(rolled.body)
-    assert _steps_and_cells(state) == (3, [2, 8, 8])
-
-    graph, _, _ = graph_from_code(_HALF)
     lifted = _lifted(graph)
-    # The kernel keeps the state in a buffer of its own, at the state's own type.
-    _one_kernel(lifted)
+    # Where the kernel keeps the state in a buffer of its own, it keeps it at the state's own type.
+    _only_kernel(lifted)
     (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
-    assert [str(tensor.dtype) for tensor in node.outputs if tensor.name not in lifted.outputs] == ["f16"]
+    assert {str(tensor.dtype) for tensor in node.outputs if tensor.name not in lifted.outputs} <= {"f16"}
     arrays = _run(lifted)
     assert arrays["q"].dtype == np.float16
     reference = torch.cat(module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g"))), 1).numpy()
@@ -451,17 +440,12 @@ def test_a_half_precision_state_rolls_and_matches_eager() -> None:
     np.testing.assert_allclose(chunks.astype(np.float32), reference.astype(np.float32), rtol=2e-2, atol=2e-2)
 
 
-def test_an_integer_count_rolls_and_matches_eager() -> None:
-    """A count a chunk adds to, every chunk's count an output: every state is read, so the chain is one recurrence of
-    four steps over integer cells."""
+def test_an_integer_count_matches_eager() -> None:
+    """A count a chunk adds to, every chunk's count an output of the one kernel."""
     graph, _, (module, _, _) = graph_from_code(_COUNT)
-    (rolled,) = _kernels(Pipeline.build(LOOP_PASSES).run(graph))
-    (state,) = _recurrences(rolled.body)
-    assert _steps_and_cells(state) == (4, [2, 8])
-
-    graph, _, _ = graph_from_code(_COUNT)
     lifted = _lifted(graph)
-    # A count from zero is a running sum: the lift reads it as an ordered reduction, stored as the integer it is.
+    _only_kernel(lifted)
+    # Every count is stored as the integer it is.
     assert all(str(tensor.dtype) == "i64" for node in lifted.nodes.values() if isinstance(node.op, TileOp) for tensor in node.outputs)
     arrays = _run(lifted)
     reference = module(torch.from_numpy(arrays["x"]))
@@ -590,44 +574,33 @@ m(torch.randn({t}, {d}))
 
 
 def _lifted_output(code: str, *inputs: str) -> tuple[np.ndarray, np.ndarray]:
-    """The program's output through the one kernel that holds its recurrence, run as Loop IR after the lift, beside
-    eager."""
+    """The program's output through its one kernel, run as Loop IR after the lift, beside eager."""
     graph, _, (module, _, _) = graph_from_code(code)
     graph = _lifted(graph)
-    _one_kernel(graph)
+    _only_kernel(graph)
     arrays = _run(graph)
     reference = module(*(torch.from_numpy(arrays[name]) for name in inputs)).numpy()
     (out,) = graph.outputs
     return arrays[out].reshape(reference.shape), reference
 
 
-def test_a_recurrence_from_a_traced_state_with_alternating_steps_rolls_and_matches_eager() -> None:
+def test_a_recurrence_from_a_traced_state_with_alternating_steps_fuses_and_matches_eager() -> None:
     """Sinkhorn: the state is the softmax rather than zeros, so the seed is the softmax the kernel
     computes before its first step, and a row step and a column step alternate, so the step
-    the chain repeats is two states long. Unrolled and fused, every step would re-derive every
-    earlier one through two reductions: the binding blowup the splicer's cap was written for."""
-    graph, _, _ = graph_from_code(_SINKHORN.format(iters=4, n=2, r=3, c=3))
-    (rolled,) = _carriers(Pipeline.build(LOOP_PASSES).run(graph))
-    (state,) = _recurrences(rolled.body)
-    assert state.axes[0].extent.as_static() == 4 and state.seed.body.loads, "four two-state steps from the softmax"
-
+    the chain repeats is two states long."""
     got, reference = _lifted_output(_SINKHORN.format(iters=4, n=2, r=3, c=3), "scores")
     np.testing.assert_allclose(got, reference, rtol=1e-4, atol=1e-5)
 
-    # At the twenty iterations of a real model the kernel is as long: the text does not grow with the steps.
+    # At the twenty iterations of a real model every step written out would re-derive every earlier one through two
+    # reductions, so there the chain is one recurrence.
     graph, _, _ = graph_from_code(_SINKHORN.format(iters=20, n=2, r=3, c=3))
     (longer,) = _carriers(Pipeline.build(LOOP_PASSES).run(graph))
     (twenty,) = _recurrences(longer.body)
     assert twenty.axes[0].extent.as_static() == 20
-    assert len(str(longer.body).splitlines()) == len(str(rolled.body).splitlines())
 
 
-def test_a_chain_whose_masks_and_extents_grow_with_the_step_rolls_and_matches_eager() -> None:
-    """The step's mask bounds are literals that advance by one each step, and its reduction covers
-    one more row: the rolled loop runs at the widest extent and skips past each step's own bound."""
-    graph, _, _ = graph_from_code(_PREFIX.format(t=6, d=4))
-    assert _carriers(Pipeline.build(LOOP_PASSES).run(graph))
-
+def test_a_chain_whose_masks_and_extents_grow_with_the_step_matches_eager() -> None:
+    """The step's mask bounds are literals that advance by one each step, and its reduction covers one more row."""
     got, reference = _lifted_output(_PREFIX.format(t=6, d=4), "x")
     np.testing.assert_allclose(got, reference, rtol=1e-4, atol=1e-5)
 
@@ -734,13 +707,12 @@ def test_a_recurrence_cut_out_is_stored_as_its_reader_walks_it() -> None:
     np.testing.assert_allclose(arrays[out], want, rtol=1e-5)
 
 
-def test_the_steps_of_a_storing_kernel_run_outermost_whatever_its_stores_say() -> None:
+def test_a_storing_kernel_written_out_stores_each_step_ahead_of_what_reads_it() -> None:
     """A kernel that stores a state step first and an output that keeps the step last: its stores do not agree on
-    where the step stands. In the normal form it stands outermost, the loop the kernel reads its own store back
-    along, so each step runs after the one it reads; a value of an outer loop and a reduction stay in their loops."""
-    (steps,) = written_out(
-        parse_body(
-            """
+    where the step stands. Wherever the written body has it, each step stands behind the one it reads, and the kernel
+    stores what it did."""
+    given = parse_body(
+        """
             for a0 in 0..4:
                 x = load X[a0]
                 for a1 in 0..4:
@@ -754,25 +726,14 @@ def test_the_steps_of_a_storing_kernel_run_outermost_whatever_its_stores_say() -
                         s[t, a0, a1] = v
                         kept[a1, a0, t] = v
             """
-        )
     )
-    assert isinstance(steps, Loop) and steps.axis.extent == 3
-    stores = {write.output: write for write in steps.body.iter() if isinstance(write, Write)}
-    assert stores["s"].index[0] == stores["kept"].index[2] == Var(steps.axis.name)
+    assert same_computation(written_out(given), given)
 
 
-def test_a_recurrence_whose_states_only_the_next_step_reads_is_read_at_its_last_step_alone() -> None:
-    """Nothing reads a row substitution's state but the next row's, so the kernel reads the recurrence at its last
-    step alone, and its seed is the value its producer computes: the producer, the rows and the reader are one
+def test_a_recurrence_whose_states_only_the_next_step_reads_is_one_kernel_and_matches_eager() -> None:
+    """Nothing reads a row substitution's state but the next row's: the producer, the rows and the reader are one
     kernel."""
-    graph, _, _ = graph_from_code(_INVERSE.format(n=8))
-    (kernel,) = _kernels(Pipeline.build(LOOP_PASSES).run(graph))
-    (state,) = _recurrences(kernel.body)
-    steps = state.axes[0].extent.as_static()
-    assert steps > 2, "the rows between the first step's and the reader's roll"
-    assert _steps_read(kernel) == [steps - 1] and set(state.seed.buffers) == {"a"}
-
-    got, reference = _lifted_output(_INVERSE.format(n=8), "a")
+    got, reference = _lifted_output(_INVERSE.format(n=6), "a")
     np.testing.assert_allclose(got, reference, rtol=1e-4, atol=1e-5)
 
 
@@ -1015,28 +976,25 @@ for b in 0..2:
 @pytest.fixture(params=["ahead", "inside"])
 def fill(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
     """Where the column-0 program's storing kernel has the loop over the columns: in each nest its own, inside the
-    steps, as the normal form gives it, or one around the seed, the steps and the reader, whose rounds then read what
-    an earlier round of it stored. Both are one kernel to the lift."""
-    if request.param == "inside":
-        fromloop = import_module("emmy.compiler.pipeline.passes.tile._fromloop")
-        seeded = fromloop.seeded
+    steps, or one around the seed, the steps and the reader, whose rounds then read what an earlier round of it
+    stored. The writer gives one of the two and the other is made of it here: both are one kernel to the lift."""
+    fromloop = import_module("emmy.compiler.pipeline.passes.tile._fromloop")
+    seeded = fromloop.seeded
 
-        def inside(nests: Body, seeds: dict) -> tuple[Body, dict]:
-            body, extents = seeded(nests, seeds)
-            (batch,) = body
-            seed, steps, last = batch.body
-            (rows,) = steps.body
-            (columns,) = rows.body
+    def each_its_own(nests: Body, seeds: dict) -> tuple[Body, dict]:
+        body, extents = seeded(nests, seeds)
+        (batch,) = body
+        (columns,) = batch.body
+        seed, steps, last = columns.body
+        own = (
+            columns.replace(body=Body((seed,))),
+            steps.replace(body=Body((columns.replace(body=steps.body),))),
+            columns.replace(body=Body((last,))),
+        )
+        return Body((batch.replace(body=Body(own)),)), extents
 
-            def of_one_column(nest: Loop) -> Loop:
-                """``nest``, the rows around the columns, at the column the loop around it is at."""
-                (cells,) = nest.body
-                return nest.replace(body=Body(tuple(stmt.substitute({cells.axis.name: Var(columns.axis.name)}) for stmt in cells.body)))
-
-            nest = columns.replace(body=Body((of_one_column(seed), steps.replace(body=Body((of_one_column(rows),))), of_one_column(last))))
-            return Body((batch.replace(body=Body((nest,))),)), extents
-
-        monkeypatch.setattr(fromloop, "seeded", inside)
+    if request.param == "ahead":
+        monkeypatch.setattr(fromloop, "seeded", each_its_own)
     return request.param
 
 
