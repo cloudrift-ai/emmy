@@ -1772,6 +1772,12 @@ kernels of 78 golden files lift with the order of stores watched (8,087 of the h
 recipes, 157 of the experiments), and the 265 corpus cases go down to card code: none hit. Not covered: 411 stored
 kernels that have no body of their own, 16 past 150 s, 3 files of an old format. Nothing on a card.
 
+**The owner's word on `main`, 2026-12-29: "Open the PR".** Draft #1897 on `main` (`fix/value-behind-its-fold`): the order
+of stores, its sibling fault in the cut of a loop to some of its stores, and the lift's check that every name is
+bound ahead of its read. Each fix has a test that fails without it; the check takes 0.14 s of 42 s of lifting. To do
+before it is marked ready: its CI, and the scan of every golden with the check in, since the first scan watched the
+order of stores alone.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
