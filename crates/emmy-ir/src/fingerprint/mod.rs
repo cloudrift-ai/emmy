@@ -84,13 +84,14 @@ impl<'a> Kernel<'a> {
             return Ok(known.clone());
         }
         let sizes = named_sizes(self.body)?;
+        let given = nest::loads_typed(self.body, self.buffers)?;
         let body = match self.cells {
             Cells::Free => {
-                run::bound_once(self.body, &mut Default::default())?;
-                let named = nest::one_by_one(&nest::own_names(self.body)?)?;
+                run::bound_once(&given, &mut Default::default())?;
+                let named = nest::one_by_one(&nest::own_names(&given)?)?;
                 nest::in_digits(&named).unwrap_or(named)
             }
-            Cells::Every => self.body.clone(),
+            Cells::Every => given,
         };
         Ok(Rc::new(run::Known::of(body, sizes)))
     }
@@ -1683,6 +1684,68 @@ mod tests {
                 assert_eq!(mixed, spelled, "{cells:?} {op}");
             }
         }
+    }
+
+    /// A product of a value with itself that states no type is at `f32` where the value is an `f16`, for it may pass what `f16`
+    /// holds ([`crate::types::assigned`]), and so is what reads it. That is so of a value loaded from an `f16` buffer by a load
+    /// that states no type. One that is said to be an `f16` is computed there and rounds.
+    #[test]
+    fn a_product_of_a_value_with_itself_is_at_its_own_type() {
+        // How the value comes in, what the buffer is declared at, and the type of the value.
+        let ways = [
+            ("a = load X[i]\n  {t} x = a", "f32"),
+            ("x = load X[i]", "{t}"),
+            ("{t} x = load X[i]", "{t}"),
+        ];
+        // `T` stands for the type a line states.
+        let powers = [
+            "  T w = x * x\n",
+            "  T v = x * x\n  T w = v * x\n",
+            "  T v = x * x\n  T w = v * y\n",
+            "  T v = x * x\n  T w = v + 0.25\n",
+            "  T w = pow(x, 3.0)\n",
+        ];
+        for cells in [Cells::Free, Cells::Every] {
+            for dtype in ["f16", "bf16"] {
+                for (way, held) in ways {
+                    for power in powers {
+                        let told = |stated: &str| {
+                            let text = format!(
+                                "for i in 0..16:\n  {way}\n  y = load Y[i]\n{}  O[i] = w\n",
+                                power.replace("T ", stated)
+                            );
+                            let body = parse_body(&text.replace("{t}", dtype)).unwrap();
+                            let narrow = |of: &str| of.replace("{t}", dtype).parse().unwrap();
+                            let buffers: Buffers =
+                                [("X", narrow(held)), ("Y", narrow("{t}")), ("O", DType::F32)]
+                                    .map(|(name, dtype)| (Name::from(name), dtype))
+                                    .into();
+                            let kernel = Kernel::of(&body, &buffers, 1_000_000, cells);
+                            fingerprint_of(kernel, &by_name).unwrap().key
+                        };
+                        let why = format!("{cells:?} {dtype} {way} {power}");
+                        let untyped = told("");
+                        assert_eq!(untyped, told("f32 "), "{why}");
+                        assert_ne!(untyped, told(&format!("{dtype} ")), "{why}");
+                    }
+                }
+            }
+        }
+        // A sum of whole numbers is one of whole numbers though no load says so.
+        let sum = |stated: &str| {
+            let text = format!(
+                "for i in 0..16:\n  for k in 0..12:\n    {stated}x = load X[i, k]\n    s <- add(s, x) over k\n  O[i] = s\n"
+            );
+            let buffers: Buffers = ["X", "O"].map(|name| (Name::from(name), DType::I64)).into();
+            let body = parse_body(&text).unwrap();
+            fingerprint_of(
+                Kernel::of(&body, &buffers, 1_000_000, Cells::Free),
+                &by_name,
+            )
+            .unwrap()
+            .key
+        };
+        assert_eq!(sum(""), sum("i64 "));
     }
 
     /// A sum over a loop holds f32 where its terms are narrow floats and it states no type, however few trips it has. So the
