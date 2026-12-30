@@ -61,3 +61,6 @@ Which stored rows are still true for the written bodies, tip `c2f0ade26`:
 
 - `bodies9.py`, `bodies1.py`: a written body for each stored kernel, under its own names; short loops written out, or kept.
 - `true.py`, `true.sh`, `tsum.py`: each measured row replayed on both bodies, the rounds whole and in the Kernel IR, and the counts. `see.py`: one of them in full.
+
+`rerun/` has the round trip, the loops, the runs on numbers and the true rows in one program, for any checkout and any golden. It replaces the scripts above for counting;
+its `write.py` is the newest writer, with operations at f16 told from conversions.
