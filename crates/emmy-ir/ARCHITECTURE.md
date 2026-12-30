@@ -402,11 +402,12 @@ loop to them.
 
 A kernel body takes the optimizing steps at construction (`optimize_body`, `normalize/once.rs`), round by round until
 one changes nothing. Every expression is simplified. Two statements that are the same on the same values, with nothing
-between them that could change what they read, are one value. A value is moved out of a loop that repeats it, a
-condition its test decides is the side it takes, two conditions under one test that stand next to each other are one,
-and a value nothing reads is dropped. Statements are compared exactly and in the written order, since in a launched
-kernel that order is the meaning. No law is used, no loops are joined and no operands are reordered. A name that repeats
-takes a number where it would keep a value from being shared or moved. No identity reads a kernel body.
+between them that could change what they read, are one value. So are two loops that only compute, such as a row's sum
+in each cell of a tile, and two folds a loop starts and takes the same steps of. A value is moved out of a loop that
+repeats it, a condition its test decides is the side it takes, two conditions under one test that stand next to each
+other are one, and a value nothing reads is dropped. Statements are compared exactly and in the written order, since in
+a launched kernel that order is the meaning. No law is used, no loops are joined and no operands are reordered. A name
+that repeats takes a number where it would keep a value from being shared or moved. No identity reads a kernel body.
 
 A built-in has a range: what the hardware allows (`Builtin::hardware_range`), narrowed by the launch a statement
 states. A `Grid` states its own (`launch_ranges` in the protocol: `thread_idx.x` below the CTA's threads, `block_idx.x`
