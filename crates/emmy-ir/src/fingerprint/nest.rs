@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::named_sizes;
+use super::{Buffers, named_sizes};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine, exposed_defines, free_names};
 use crate::dtype::DType;
@@ -13,7 +13,7 @@ use crate::elementwise::Operation;
 use crate::expr::{Digit, Digits, Expr, Expression, Interval, QuasiAffine, SimplifyCtx};
 use crate::normalize::{reads_a_fold_of, simplify_in};
 use crate::solver::digits::{cut, divisors_in};
-use crate::statement::{Accum, Assign, Loop, Statement};
+use crate::statement::{Accum, Assign, Load, Loop, Statement};
 use crate::types::value_types;
 use crate::{Error, Name, Result};
 
@@ -302,6 +302,31 @@ fn loops_of(l: &Loop, subs: &mut Divided) -> Option<Vec<Arc<Statement>>> {
         }))
     });
     Some(loops.collect())
+}
+
+/// `body` with the declared type of its buffer on each load that states none, inside its subroutines too. The type of a value
+/// follows from the types of what it is computed from, and a square of an `f16` is an `f32`: so what is read of the types
+/// of a body has to know what a load gives, as the compiler does.
+pub(super) fn loads_typed(body: &Body, buffers: &Buffers) -> Result<Body> {
+    let typed = |body: &Body| {
+        body.map_stmts(&mut |stmt| match &**stmt {
+            Statement::Load(load) if load.dtype.is_none() && buffers.contains_key(&load.input) => {
+                Some(Arc::new(Statement::Load(Load {
+                    dtype: buffers.get(&load.input).copied(),
+                    ..load.clone()
+                })))
+            }
+            _ => Some(stmt.clone()),
+        })
+    };
+    let made = body.map_reached(&mut |sub: Arc<Subroutine>| {
+        let body = typed(&sub.body);
+        match body.ptr_eq(&sub.body) {
+            true => Ok::<_, Error>(sub),
+            false => sub.with_parts(sub.axes.clone(), body, sub.seed.clone()),
+        }
+    })?;
+    Ok(typed(&made))
 }
 
 /// `body` with a name of its own for each loop that has the name of a loop or a parameter around it, inside its

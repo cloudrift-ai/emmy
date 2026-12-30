@@ -758,6 +758,7 @@ struct Number {
 struct Rounded<'a> {
     draw: u64,
     label: &'a dyn Fn(Name) -> u64,
+    buffers: &'a Buffers,
     stored: Numbers,
 }
 
@@ -864,7 +865,8 @@ impl Rounded<'_> {
                 Statement::Load(load) => {
                     let mut words = vec![self.draw, (self.label)(load.input)];
                     words.extend(places(&load.index)?.iter().map(|at| *at as u64));
-                    let ty = load.dtype.unwrap_or(DType::F32);
+                    let declared = self.buffers.get(&load.input).copied();
+                    let ty = load.dtype.or(declared).unwrap_or(DType::F32);
                     let digits = match ty {
                         DType::F32 => 23,
                         DType::F16 => 10,
@@ -883,7 +885,10 @@ impl Rounded<'_> {
                     );
                 }
                 Statement::Assign(assign) => {
-                    let value = Self::eval(&assign.value, held, assign.dtype)?;
+                    // A square that states no type is at f32, for it may pass what a half holds.
+                    let square = matches!(assign.value.operation(), Some((Operation::Multiply, [one, other])) if one == other);
+                    let stated = assign.dtype.or(square.then_some(DType::F32));
+                    let value = Self::eval(&assign.value, held, stated)?;
                     let ty = assign.dtype.unwrap_or(value.ty);
                     held.insert(assign.name, Self::converted(value, ty));
                 }
@@ -919,11 +924,12 @@ type Numbers = BTreeMap<(u64, Vec<i64>), Q>;
 
 /// What a kernel stores by [`Rounded`] at a few draws. Nothing where it does not cover the kernel.
 fn rounded(body: &Body, found: &Labelled) -> Option<Vec<Numbers>> {
-    let label = label(found);
+    let (label, buffers) = (label(found), declared(body));
     let draws = (0..6).map(|draw| {
         let mut run = Rounded {
             draw,
             label: &label,
+            buffers: &buffers,
             stored: BTreeMap::new(),
         };
         run.body(body, &Held::new(), &mut HashMap::new())?;
@@ -932,11 +938,19 @@ fn rounded(body: &Body, found: &Labelled) -> Option<Vec<Numbers>> {
     draws.collect()
 }
 
-/// The type of each buffer that a load of `body` states one for.
+/// The type of each buffer: the one that a load of `body` states, or where none does what its name ends in, `h` for a half
+/// and `b` for a brain float.
 fn declared(body: &Body) -> Buffers {
     let stmts = body.iter_stmts();
     let loads = stmts.iter().filter_map(|stmt| match &**stmt {
-        Statement::Load(load) => Some((load.input, load.dtype?)),
+        Statement::Load(load) => {
+            let named = match load.input.chars().last() {
+                Some('h') => Some(DType::F16),
+                Some('b') => Some(DType::BF16),
+                _ => None,
+            };
+            Some((load.input, load.dtype.or(named)?))
+        }
         _ => None,
     });
     loads.collect()
@@ -1261,7 +1275,12 @@ fn types(d: &mut Drawn) -> String {
     let ty = |d: &mut Drawn| if d.one_in(3) { d.of(&kinds) } else { main };
     let mut out = "for i in 0..4:\n".to_string();
     for (name, buffer) in [("x", "X"), ("y", "Y"), ("z", "Z")] {
-        out += &format!("  {} {name} = load {buffer}[i]\n", ty(d));
+        // A load may leave its type to the buffer.
+        out += &match (ty(d), d.one_in(3)) {
+            ("f16", true) => format!("  {name} = load {buffer}h[i]\n"),
+            ("bf16", true) => format!("  {name} = load {buffer}b[i]\n"),
+            (kind, _) => format!("  {kind} {name} = load {buffer}[i]\n"),
+        };
     }
     let mut names = vec!["x", "y", "z"];
     if d.one_in(2) {
@@ -1281,13 +1300,19 @@ fn types(d: &mut Drawn) -> String {
         d.of(&names)
     };
     for made in ["u", "v", "w", "r"].into_iter().take(1 + d.below(4)) {
-        let kind = ty(d);
+        // So may a line, to what it computes.
+        let kind = match d.one_in(3) {
+            true => String::new(),
+            false => format!("{} ", ty(d)),
+        };
         // Most lines go on with the line ahead, so that chains are long.
         let (one, other) = (if d.one_in(4) { d.of(&names) } else { last }, d.of(&names));
+        // A value often goes with itself.
+        let other = if d.one_in(3) { one } else { other };
         out += &match d.below(4) {
-            0 => format!("  {kind} {made} = copy({one})\n"),
-            1 => format!("  {kind} {made} = {one} {} {other}\n", d.of(&["*", "+"])),
-            _ => format!("  {kind} {made} = {one} {op} {other}\n"),
+            0 => format!("  {kind}{made} = copy({one})\n"),
+            1 => format!("  {kind}{made} = {one} {} {other}\n", d.of(&["*", "+"])),
+            _ => format!("  {kind}{made} = {one} {op} {other}\n"),
         };
         names.push(made);
         last = made;
