@@ -573,6 +573,56 @@ f16 v0 = y * z
 f16 v1 = x * v0
 O[0] = v1
 
+# A product at f16, or one at f32 that is rounded at its end. Proved in Lean for a pair of this shape, with a wide and a narrow type.
+# kernel
+f16 x = load X[0]
+f16 y = load Y[0]
+f16 z = load Z[0]
+f16 v0 = x * y
+f16 v1 = v0 * z
+O[0] = v1
+# apart
+f16 x = load X[0]
+f16 y = load Y[0]
+f16 z = load Z[0]
+f32 v0 = x * y
+f32 v1 = v0 * z
+f16 v2 = copy(v1)
+O[0] = v2
+
+# A sum at f16, or one at f32 that is rounded at its end. Proved in Lean for a pair of this shape, with a wide and a narrow type.
+# kernel
+f16 x = load X[0]
+f16 y = load Y[0]
+f16 z = load Z[0]
+f16 v0 = x + y
+f16 v1 = v0 + z
+O[0] = v1
+# apart
+f16 x = load X[0]
+f16 y = load Y[0]
+f16 z = load Z[0]
+f32 v0 = x + y
+f32 v1 = v0 + z
+f16 v2 = copy(v1)
+O[0] = v2
+
+# A rounding behind each factor at bf16, where nothing is computed. Proved in Lean for a pair of this shape, with a wide and a narrow type.
+# kernel
+bf16 x = load X[0]
+bf16 y = load Y[0]
+bf16 z = load Z[0]
+bf16 v0 = x * y
+bf16 v1 = v0 * z
+O[0] = v1
+# apart
+bf16 x = load X[0]
+bf16 y = load Y[0]
+bf16 z = load Z[0]
+bf16 v0 = y * z
+bf16 v1 = x * v0
+O[0] = v1
+
 # A minus or a maximum that is rounded. Proved in Lean.
 # kernel
 f16 x = load X[0]

@@ -897,6 +897,11 @@ evidence, not a schedule view or shape matcher, and it widens the catalog rather
 choices stay beside the fragment ones the bound row makes reachable. Decode attention is the standing case — one query
 row per head, whose score would otherwise be re-contracted once per output channel.
 
+**The lift checks the body it writes.** A card runs a kernel in the order its lowered body is written, so every name a
+statement reads has to be bound ahead of it, in a scope around it. `lift_kernel` asks that of each kernel it forms and
+raises where it does not hold: it is a fault of the compiler and no refusal, so neither a cut nor a restamp passes over
+it. A size of the program counts as bound, since the launch binds it.
+
 Which loops the regions of a kernel share is the normal form's answer, so the grid, the
 hoisting and the sweeps of the lift all follow from what the regions read and store. In the GDN decode recurrence on an
 `[H, K, V]` state, the output `o[h, v]` and the new state both read `S[h, ·, v]`, so they share `h` and `v` and the
