@@ -54,6 +54,9 @@ enum Expanded {
 /// statement: hence 256.
 const WRITTEN_OUT_RATIO: usize = 256;
 
+/// How many characters of the places a subroutine is called at count as one statement more.
+const LONG_PLACE: usize = 64;
+
 /// The statements of `body` and of the subroutines it reaches, each counted once.
 fn source_statements(body: &Body, seen: &mut HashSet<usize>) -> usize {
     let mut count = 0;
@@ -172,7 +175,9 @@ impl Expansion {
                 instead.insert(call.name, *held);
                 continue;
             }
-            self.written += sub.body.iter_stmts().len();
+            // Where each link reads the one before under a test on its place, the places double in length as well.
+            let places: usize = args.iter().map(|arg| arg.text().len()).sum();
+            self.written += sub.body.iter_stmts().len() + places / LONG_PLACE;
             if self.written > self.bound {
                 return Err(crate::Error::Value(format!(
                     "the body written out takes over {WRITTEN_OUT_RATIO} statements for each statement of the kernel \
