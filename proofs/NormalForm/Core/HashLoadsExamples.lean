@@ -1,5 +1,5 @@
 import NormalForm.Core.HashLoads
-import NormalForm.Core.HashNestsExamples
+import NormalForm.Core.HashExamples
 
 /-!
 # Kernels that load a buffer they store
@@ -106,29 +106,12 @@ def rows (steps cells : Bool) (read : Option Bool := none) : Kernel :=
   tab (rows false false (some false)) cyclic = tab (rows false false (some true)) cyclic
 #guard tab (rows false false) ≠ tab (rows false true)
 
-/-! ### A few trips -/
-
-/-- `few` of a table. -/
-def fewOf (T : List (Cell × Tree)) : ℚ := shrunk model 2 marked
-  (fun c v => (mix 600 ((c.buffer : ℚ) :: c.place.map Int.cast ++ list v) : ℚ)) [plain, boxed, clamps] boxOf T
-/-- The table in which a load of a stored cell stays a load, with a value that belongs to the buffer and the cell. -/
-def asLoads (K : Kernel) : List (Cell × Tree) := inOrder (link (fun _ => false) (cleaned K))
-
-/-- `S[t + 1] = exp(S[t] + X[t])` over 8 steps, and `O[0] = S[8]`, loaded back or passed on. -/
-def lastOf (pass : Bool) : Kernel := kernel [(0, [8]), (1, [1]), (2, [9])] [(2, [9]), (3, [1])] do
-  let seed ← load 1 [0]; emit (.write 2 [0] seed)
-  let s ← (List.range 8).foldlM (init := seed) fun s t => do
-    let v ← give (.assign · (.call .exp (s + (← load 0 [.lit t])))); emit (.write 2 [.lit (t + 1)] v); return v
-  emit (.write 3 [0] (← if pass then pure s else load 2 [8]))
--- **A stored value on demand keeps one fingerprint for both, and a value for the load does not.** But all 10
--- cells are computations of their own, with no loop over them, so every step runs.
-#guard fewOf (tab (lastOf false)) = fewOf (tab (lastOf true)) ∧ fewOf (asLoads (lastOf false)) ≠ fewOf (asLoads (lastOf true)) ∧
-  (parts (tab (lastOf false))).length = 10
-/-- `P[i] = exp(X[i])` over 12 cells and `O[0] = sum of P[i]`, loaded back or computed again. Here a loop is there, and few trips run. -/
+/-- `P[i] = exp(X[i])` over 12 cells and `O[0] = sum of P[i]`, loaded back or computed again. -/
 def total (pass : Bool) : Kernel := kernel [(0, [12]), (1, [12])] [(1, [12]), (2, [1])] do
   loop 12 fun i => do emit (.write 1 [i] (.call .exp (← load 0 [i])))
   loop 1 fun o => do emit (.write 2 [o] (← reduce .add 12 fun i => if pass then return .call .exp (← load 0 [i]) else load 1 [i]))
-#guard tab (total false) = tab (total true) ∧ (parts (tab (total false))).length = 2 ∧
-  fewOf (asLoads (total false)) ≠ fewOf (asLoads (total true))
+-- **A load of a stored cell is its value,** so the two are one. Where it stays a load they are not.
+#guard let asLoads (K : Kernel) := inOrder (link (fun _ => false) (cleaned K))
+  tab (total false) = tab (total true) ∧ asLoads (total false) ≠ asLoads (total true)
 
 end NormalForm.Core.Hash

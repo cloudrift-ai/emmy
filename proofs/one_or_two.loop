@@ -134,7 +134,7 @@ O[0] = v0
 i32 i = load I[0]
 f32 v0 = load X[i // 4 // 8]
 O[0] = v0
-# same
+# same or two keys
 i32 i = load I[0]
 f32 v0 = load X[i // 32]
 O[0] = v0
@@ -355,6 +355,48 @@ O[0] = v
 f32 v = load X[minimum(minimum(2 * N, N + 95), 100)]
 O[0] = v
 
+# A test of a trip against a number that no size of the list reaches. Computed in Lean, for a model that stands beside this text.
+# kernel
+for i in 0..N:
+  f32 x = load X[i]
+  f32 y = load Y[i]
+  f32 v = i < 13000000 ? x : y
+  O[i] = v
+# apart
+for i in 0..N:
+  f32 x = load X[i]
+  f32 y = load Y[i]
+  f32 v = copy(x)
+  O[i] = v
+
+# A test of a trip against a number past 2^44. Computed in Lean, for a model that stands beside this text.
+# kernel
+for i in 0..N:
+  f32 x = load X[i]
+  f32 y = load Y[i]
+  f32 v = i < 20000000000000 ? x : y
+  O[i] = v
+# apart
+for i in 0..N:
+  f32 x = load X[i]
+  f32 y = load Y[i]
+  f32 v = copy(x)
+  O[i] = v
+
+# A test of a quotient, where the end of the loop is not known. Computed in Lean, for a model that stands beside this text.
+# kernel
+for i in 0..N:
+  f32 x = load X[i]
+  f32 y = load Y[i]
+  f32 v = i // 4294967296 < 2147483648 ? x : y
+  O[i] = v
+# apart
+for i in 0..N:
+  f32 x = load X[i]
+  f32 y = load Y[i]
+  f32 v = copy(x)
+  O[i] = v
+
 # Float tests answered with numbers. Computed in Lean, for a model that stands beside this text.
 # kernel
 f32 x = load X[0]
@@ -450,7 +492,7 @@ f32 v4 = -v3
 f32 v5 = v2 + v4
 f16 v6 = copy(v5)
 O[0] = v6
-# same
+# same or two keys
 f16 x = load X[0]
 f16 y = load Y[0]
 O[0] = x
@@ -511,7 +553,7 @@ i16 x = load X[0]
 f32 v0 = copy(x)
 i16 v1 = copy(v0)
 O[0] = v1
-# same
+# same or two keys
 i16 x = load X[0]
 O[0] = x
 
@@ -541,7 +583,7 @@ f32 v2 = -v1
 f32 v3 = maximum(v0, v2)
 f16 v4 = copy(v3)
 O[0] = v4
-# same
+# same or two keys
 f16 x = load X[0]
 f16 y = load Y[0]
 f16 v0 = -y
@@ -569,6 +611,16 @@ O[0] = v1
 f32 x = load X[0]
 f32 v0 = x + 1.00000011920928955078125
 O[0] = v0
+
+# A quotient in a value that is cut to a whole number. Computed in Lean, for a model that stands beside this text.
+# kernel
+for i in 0..8:
+  f32 v = i / 3
+  O[i] = v
+# apart
+for i in 0..8:
+  f32 v = i // 3
+  O[i] = v
 
 # Only the cells on a cycle read in the written order. A cell is loaded ahead of its store, so it may be refused. Computed in Lean.
 # kernel

@@ -28,6 +28,10 @@ structure Pair where
   matchings : List (List (String × String))
   /-- Both kernels are read. -/
   legal : Bool
+  /-- No buffer is loaded and stored. -/
+  plain : Bool
+  /-- No cell is loaded ahead of another statement that stores it. -/
+  behind : Bool
   /-- The matchings under which the two have one key. There is no list where the key refuses one of them. -/
   joined : Option (List (List (String × String)))
 def named (stored loaded : List String) (m : Matching × Matching) : List (String × String) :=
@@ -35,6 +39,13 @@ def named (stored loaded : List String) (m : Matching × Matching) : List (Strin
   name stored m.1 ++ name loaded m.2
 
 /-! ### Kernels -/
+
+/-- `O[0]` from `X`, `Y` and `Z` with 48 cells each. -/
+def long (m : M (Expr Name)) : Kernel :=
+  kernel [(0, [48]), (1, [48]), (2, [48])] [(3, [1])] do loop 1 fun i => do emit (.write 3 [i] (← m))
+/-- `sum over i in 0..12 of X[i] * Y[max(0, min(i - k, 3))]`. For `k` of 4 and 5 two of these differ at the trips 5 to 7 alone. -/
+def middle (k : ℕ) : Kernel := long (reduce .add 12 fun i => do
+  return (← load 0 [i]) * (← load 1 [.max 0 (.min (.sub i (.lit k)) 3)]))
 
 /-- What the kernel leaves in each cell. Where a cell is stored twice the last store counts, and such a kernel may load no cell that it
 stores. -/
@@ -64,8 +75,13 @@ def matchings (K L : Kernel) : List (Matching × Matching) := let U := cells L
 def joined (K L : Kernel) : Option (List (Matching × Matching)) := do
   let k ← FreeTrips.keyOf K; let l := (← FreeTrips.keyOf L) (↑)
   return (tried K L).filter fun (m, n) => k (fun b => (Matching.apply (m ++ n) b : ℕ)) = l
+/-- No statement loads a cell that a later one stores. A cell that is updated in place is loaded by the statement that stores it. -/
+def behind (K : Kernel) : Bool := let T := (marks K).getD []
+  T.all fun e => T.all fun f => f.1 = e.1 || !(leaves e.2).contains (came f.1)
+def plain (K : Kernel) : Bool := let T := (marks K).getD []
+  T.all fun e => T.all fun f => (leaves e.2).all fun c => (c.buffer : ℕ) / 2 ≠ (f.1.buffer : ℕ)
 def pair (why : String) (K L : Kernel) : Pair := ⟨why, (ofKernel K names, ofKernel L names), (matchings K L).map (named names names),
-  (cells K).isSome ∧ (cells L).isSome, (joined K L).map (·.map (named names names))⟩
+  (cells K).isSome ∧ (cells L).isSome, plain K ∧ plain L, behind K ∧ behind L, (joined K L).map (·.map (named names names))⟩
 
 def A : Buffer := 0  def B : Buffer := 1  def C : Buffer := 2  def O : Buffer := 6  def P : Buffer := 7
 /-- Buffers of one shape. `both` are stored and loaded. -/
@@ -151,7 +167,7 @@ def matchingsOf (same : Gated → Gated → Bool) (K L : List Gated) : List (Mat
 /-- They are one where they are one value in every run of `agree`, and have one key where they have one second hash. The text of a model can
 be given: a model has every trip written out. -/
 def choice (why : String) (K L : List Gated) (text : List String × List String := (ofValues K, ofValues L)) : Pair :=
-  let by_ same := (matchingsOf same K L).map (named outputs loaded); ⟨why, text, by_ agree, true, by_ fun s t => second s = second t⟩
+  let by_ same := (matchingsOf same K L).map (named outputs loaded); ⟨why, text, by_ agree, true, true, true, by_ fun s t => second s = second t⟩
 def less (x y yes no : Gated) : Gated := .choose false .less x y yes no
 def most (x y yes no : Gated) : Gated := .choose false .most x y yes no
 def equal (x y yes no : Gated) : Gated := .choose false .equal x y yes no
@@ -191,10 +207,6 @@ def oneKey : List Pair := [
   pair "A maximum ahead of a loop, or in it" (rows false (fun i _ k => [i, k]) (· - ·)) (rows true (fun i _ k => [i, k]) (· - ·)),
   pair "Two loops in the other order" (over [4, 4] (loop 4 fun i => loop 4 fun j => do emit (.write O [i, j] (← load A [j, i]))))
     (over [4, 4] (loop 4 fun j => loop 4 fun i => do emit (.write O [i, j] (← load A [j, i])))),
-  pair "A stored cell loaded, or its value read" (passedOn false) (passedOn true),
-  pair "A cell updated in place, with other names"
-    (over [4] (loop 4 fun i => do emit (.write P [i] ((← load P [i]) + (← load A [i])))) [] [P])
-    (over [4] (loop 4 fun i => do emit (.write O [i] ((← load B [i]) + (← load O [i])))) [] [O]),
   choice "Two arms that are one value" [less x y (a + b) (b + a) + x * y] [a + b + x * y],
   choice "An operand that both arms have" [less x y (a + 1) (b + 1)] [less x y a b + 1]]
 
@@ -206,9 +218,21 @@ def lost : List Pair := [
     (over [4] (loop 2 fun i => loop 2 fun j => let k := .add (.mul 2 i) j; copy A O k k)),
   pair "A sum written out" (summed 2 fun i k => load A [i, k])
     (over [4, 4] (stored := [4]) (loop 4 fun i => do emit (.write O [i] ((← load A [i, 0]) + (← load A [i, 1]))))),
-  pair "A stored cell that no other store needs, loaded ahead of its store or behind it"
-    (over [4] (do copy P O 0 0; copy A P 0 0) (both := [P])) (over [4] (do copy A P 0 0; copy P O 0 0) (both := [P])),
   choice "Two tests, one in the other" [less x 1 (less y 1 a b) c] [less y 1 (less x 1 a c) (less x 1 b c)]]
+
+/-- One kernel each, that loads a buffer it stores. The key here finds both. A reader may refuse such a kernel: a match is lost, and
+nothing is joined. -/
+def mayRefuse : List Pair := [
+  pair "A stored cell loaded, or its value read" (passedOn false) (passedOn true),
+  pair "A cell updated in place, with other names"
+    (over [4] (loop 4 fun i => do emit (.write P [i] ((← load P [i]) + (← load A [i])))) [] [P])
+    (over [4] (loop 4 fun i => do emit (.write O [i] ((← load B [i]) + (← load O [i])))) [] [O])]
+
+/-- **A cell loaded ahead of its store.** A load reads the stored value wherever the store stands, and by that the two are one. Run in the
+order written, the first gives `O` the old `P`. So a reader refuses the first, and one key for the two is a fault. -/
+def refused : List Pair := [
+  pair "A stored cell that no other store needs, loaded ahead of its store or behind it"
+    (over [4] (do copy P O 0 0; copy A P 0 0) (both := [P])) (over [4] (do copy A P 0 0; copy P O 0 0) (both := [P]))]
 
 /-- Two kernels. With one key for them one runs in place of the other. -/
 def two : List Pair := [
@@ -283,29 +307,121 @@ def folds : List Pair :=
       (handedOn [.load 3 A [.axis 0, .lit 0], .accum 5 .add (.leaf 3) [0]])
       (handedOn [])]
 
+/-! ### The wrong matches that a search found -/
+
+def step (name buffer seed q z : String) : List String := [s!"sub {name}(t in 0..20) -> z seed {seed}:", "  p = recur(t - 1)",
+  s!"  f32 x = load {buffer}[t]", "  for k in 0..min(t, 1):", "    u = call back[](0)", "    s <- add(s, u) over k", s!"  q = {q}", s!"  z = {z}"]
+/-- The first step of a recurrence, and the one with the number 15. Each step but the first reads twice the value of the first. -/
+def steps (b : Buffer) (seed : ℚ) (f : Expr Name → Expr Name → Expr Name → Expr Name) : M (Expr Name × Expr Name) := do
+  let first := f (.lit seed) 0 (← load b [0])
+  return (first, ← (List.range 15).foldlM (fun p (t : ℕ) => do return f p (2 * first) (← load b [.lit (t + 1)])) first)
+def back : List String := ["sub back(n in 0..20) -> u:", "  h = recur(n)", "  u = h * 2.0"]
+/-- Two recurrences, and a call that belongs to one of them, behind both or ahead of them. -/
+def twoSteps (one : Bool) (ahead := false) : Kernel × List String :=
+  (kernel [(A, [20]), (B, [20])] [(O, [1]), (P, [1])] do
+      let (x, a) ← steps A (1 / 2) fun p s x => p * s + x; let (y, b) ← steps B (1 / 4) fun p s x => (p + s) * x
+      emit (.write O [0] (a + b)); emit (.write P [0] (2 * if one then x else y)),
+    back ++ step "one" "A" "0.5" "p * s" "q + x" ++ step "two" "B" "0.25" "p + s" "q * x" ++
+      let call := [s!"d = call back[](0) recur {if one then "one[A]" else "two[B]"}"]
+      (if ahead then call else []) ++ ["a = call one[A](15)", "b = call two[B](15)", "c = a + b", "O[0] = c"] ++
+        (if ahead then [] else call) ++ ["P[0] = d"])
+
+/-- Two kernels each, that a compiler's key once joined. The loops are longer than the few trips that a program may run one by one. **A text
+can have more than the kernels of the proofs:** a subroutine, a recurrence, a store at a loaded place. Then the kernel that Lean answers for
+has it written out. Two kernels that differ where the loaded index is one given list are two. -/
+def found : List Pair :=
+  let short (outer : Bool) : Kernel × List String := (kernel [(A, [12])] [(O, [48])] (loop 12 fun i => loop 4 fun j => do
+      emit (.write O [.add (.mul 4 i) j] (← load A [if outer then i else j]))),
+    ["for i in 0..12:", "  for j in 0..4:", "    i32 k = load E[i, j]", s!"    f32 x = load A[{if outer then "i" else "j"}]", "    O[k] = x"])
+  let meet (one : Bool) : Kernel × List String :=
+    let f i := copy A O i i; let g i := copy B O i (.add i 1); let trip l := "for i in 0..12:" :: "  i32 k = load E[i]" :: l
+    let (x, y) := (["  f32 x = load A[i]"], ["  f32 y = load B[i]"]); let (p, q) := (["  O[k] = x"], ["  O[k + 1] = y"])
+    (kernel [(A, [12]), (B, [12])] [(O, [13])] (if one then loop 12 fun i => do f i; g i else do loop 12 f; loop 12 g),
+      if one then trip (x ++ y ++ p ++ q) else trip (x ++ p) ++ trip (y ++ q))
+  let walk (inner : Bool) : Kernel × List String :=
+    (kernel [(A, [12, 12]), (B, [12])] [(O, [1])] do emit (.write O [0] (← reduce .maximum 12 fun i => do
+        let u ← reduce .maximum 12 fun k => do return (← load A [i, k]) * (← load B [if inner then k else i])
+        return .lit (1 / 2) * u * u * u)),
+      ["sub row(i in 0..12) -> s:", "  for k in 0..12:", "    f32 x = load A[i, k]", s!"    f32 y = load B[{if inner then "k" else "i"}]",
+        "    f32 v = x * y", "    s <- maximum(s, v) over k", "sub walk(t in 0..3, i in 0..12) -> z seed 0.5:", "  p = recur(t - 1, i)",
+        "  u = call row[A, B](i)", "  z = p * u", "for i in 0..12:", "  w = call walk[A, B](2, i)", "  r <- maximum(r, w) over i", "O[0] = r"])
+  let within (sum : Bool) : Kernel × List String :=
+    (kernel [(A, [20]), (B, [1])] [(O, [1]), (P, [1])] do
+        let (first, last) ← steps A (1 / 2) fun p s x => if sum then p * s + x else p * s * x
+        emit (.write O [0] (last - last + (← load B [0]))); emit (.write P [0] (2 * first)),
+      back ++ step "one" "A" "0.5" "p * s" (if sum then "q + x" else "q * x") ++ ["a = call one[A](15)", "b = a - a", "f32 c = load B[0]",
+        "e = b + c", "O[0] = e", "d = call back[](0) recur one[A]", "P[0] = d"])
+  let named (f : Expr Name → Expr Name) (text : String) : Kernel × List String :=
+    (kernel [(B, [12, 10])] [(O, [1])] do emit (.write O [0] (← reduce .add 12 fun k => reduce .add 10 fun d => do return f (← load B [k, d]))),
+      ["for k in 0..12:", "  for d in 0..10 seed=false:", "    f32 y = load B[k, d]", s!"    f32 w = {text}", "    s <- add(s, w) over k", "O[0] = s"])
+  let number (outer : Bool) : Kernel × List String :=
+    (kernel [(A, [11])] [(O, [1])] do emit (.write O [0] (← reduce .add 11 fun a => reduce .add 10 fun b => do
+        let s ← reduce .add 9 fun _ => load A [if outer then a else b]; give (.choose · b a s s))),
+      ["for a in 0..11:", "  for b in 0..10:", "    for c in 0..9:", s!"      f32 x = load A[{if outer then "a" else "b"}]", "      s <- add(s, x) over c",
+        "    f32 z = b <= a ? s : s", "    t <- add(t, z) over b", "  r <- add(r, t) over a", "O[0] = r"])
+  let itself (n : ℕ) (text : List String) : Kernel × List String :=
+    (kernel [(A, [1])] [(O, [1])] do emit (.write O [0] (.lit (2 ^ n) * (← load A [0]))), "f32 s = load A[0]" :: text ++ ["O[0] = s"])
+  let started (test : Bool) : Kernel × List String :=
+    (kernel [(A, [14, 9]), (B, [14, 9])] [(O, [14, 9])] <| loop 9 fun i => do
+        let a : Index := .add i 5; let least : Index := .mod a 3
+        loop 9 (range := some (.sub 9 least)) fun k => do
+          let b : Index := .add k least; let x ← load A [a, b]; let y ← load B [a, b]
+          emit (.write O [a, b] (← if test then give (.choose · b 1 x y) else pure y)),
+      ["for a in 5..14:", "  for b in a % 3..9:", "    f32 x = load A[a, b]", "    f32 y = load B[a, b]",
+        s!"    f32 v = {if test then "b < 2 ? x : y" else "copy(y)"}", "    O[a, b] = v"])
+  let wide (more : ℤ) (f : Expr Name → Expr Name) : Kernel := kernel [(A, [2 ^ 61 + 12])] [(O, [12])] <|
+    loop 12 fun i => do emit (.write O [i] (f (← load A [if more = 0 then i else .add i (.lit more)])))
+  let sum (test : Bool) : Gated × List String :=
+    let x (i : ℕ) : Gated := .plain (.leaf ⟨0, [i]⟩)
+    ((List.range 9).foldl (fun s i => if test then less s 1 (s + x i) s else s + x i) 0,
+      "for i in 0..9:" :: "  f32 x = load A[i]" :: (if test then ["  if s < 1.0:", "    s <- add(s, x) over i"] else ["  s <- add(s, x) over i"]) ++ ["O[0] = s"])
+  [beside "A short loop around a store at a loaded place, and the loop around it" (short true) (short false),
+    beside "Two stores at loaded places that meet at two trips, in one loop or in two" (meet true) (meet false),
+    beside "A loop in a subroutine that a short recurrence calls, and the loop around the recurrence" (walk true) (walk false),
+    beside "A call inside a step of a recurrence, and the same call behind it" (within true) (within false),
+    beside "The first step of one recurrence, or of another" (twoSteps true) (twoSteps false),
+    beside "An update that names another loop than the one it stands in" (named exp "exp(y)") (named id "copy(y)"),
+    beside "A sum whose term names a trip and does not follow it" (number true) (number false),
+    beside "A sum that takes in itself" (itself 12 ["for i in 0..12 seed=false:", "  s <- add(s, s) over i"]) (itself 0 []),
+    choice "A sum under a test of itself, or under none" [(sum true).1] [(sum false).1] ((sum true).2, (sum false).2),
+    beside "A test of a trip that starts at a remainder, or none" (started true) (started false),
+    -- two numbers that are one modulo the prime 2^61 - 1
+    pair "A cell, or the cell 2^61 - 1 behind it" (wide 0 id) (wide (2 ^ 61 - 1) id),
+    pair "A factor of 2^61, or none" (wide 0 fun x => .lit (2 ^ 61) * x) (wide 0 id),
+    pair "2^61 more, or 1 more" (wide 0 fun x => x + .lit (2 ^ 61)) (wide 0 fun x => x + 1),
+    pair "A maximum with the least normal number, or with 2^122 times that" (wide 0 fun x => .max x (.lit (1 / 2 ^ 126)))
+      (wide 0 fun x => .max x (.lit (1 / 2 ^ 4)))]
+/-- One kernel: a call behind a recurrence, or ahead of it. -/
+def calledAhead : Pair := beside "A call that belongs to a recurrence, behind it or ahead of it" (twoSteps true) (twoSteps true true)
+
 /-! ### The file -/
 
 -- **What the tables say of each pair is what its group says,** every kernel is read, and every one has a text.
--- **The key joins no two kernels,** and gives no wrong matching. It loses the matches of `lost`. It refuses three pairs, where a buffer
--- that is stored is loaded at another place, or has two stores.
-#guard let (one, lost, two) := (oneKey, lost, two ++ folds); let all := one ++ lost ++ two
+-- **The key joins no two kernels,** and gives no wrong matching. It loses the matches of `lost`. It refuses four pairs, where a buffer
+-- that is stored is loaded at another place, or has two stores. No kernel of `oneKey` loads a buffer that it stores, so none may
+-- be refused.
+#guard let (one, lost, two) := (oneKey ++ [calledAhead], lost, two ++ folds ++ found); let all := one ++ lost ++ two
+  (one ++ lost).all (·.plain) ∧
+  mayRefuse.all (fun p => p.legal ∧ !p.plain ∧ p.behind ∧ p.matchings ≠ [] ∧ p.joined = some p.matchings) ∧
+  refused.all (fun p => p.legal ∧ !p.behind ∧ p.matchings ≠ [] ∧ p.joined = some []) ∧
   (one ++ lost).all (·.matchings ≠ []) ∧ two.all (·.matchings = []) ∧ all.all (fun p =>
     p.legal ∧ (p.kernels.1 ++ p.kernels.2).all fun l => !(l.replace " ? " "").contains '?') ∧
   all.all (fun p => (p.joined.getD []).all (p.matchings.contains ·)) ∧
-  one.all (·.joined.any (· ≠ [])) ∧ lost.all (·.joined = some []) ∧ (two.filter (·.joined.isNone)).length = 3
+  one.all (·.joined.any (· ≠ [])) ∧ lost.all (·.joined = some []) ∧ (two.filter (·.joined.isNone)).length = 4
 
 /-- How the file has to be used. -/
 def replay : String := "Take the key of each kernel, with no name of a buffer in it. One key on `two_keys` is a fault. `one_key` has to \
-  get one key. On `one_kernel_two_keys` two keys are no fault: the match is lost. A kernel can be refused, but not in `one_key`. Where a \
-  key says one, the buffers with one label have to give one of the matchings: each is a list of a buffer of the first kernel and the \
-  buffer of the second. Every buffer has the type f32. These kernels are small, so take each key as for a kernel too large to run whole \
-  too: with every trip free."
+  get one key. On `one_kernel_two_keys` two keys are no fault, and neither is a refusal: the match is lost. A kernel can be refused, but \
+  not in `one_key`. Where a key says one, the buffers with one label have to give one of the matchings: each is a list of a buffer of \
+  the first kernel and the buffer of the second. Every buffer has the type f32, but E is i32 where a line loads it so. These kernels are small, so take each key as for a \
+  kernel too large to run whole too: with every trip free. A kernel that loads a cell ahead of another statement that stores it is to be \
+  refused."
 def file : String :=
   let text (l : List String) := str ("\n".intercalate l ++ "\n")
   let matched (m : List (String × String)) := array (m.map fun (a, b) => array [str a, str b])
   let kernels (p : Pair) := [("why", str p.why), ("kernels", array [text p.kernels.1, text p.kernels.2])]
   let one (p : Pair) := object (kernels p ++ [("matchings", array (p.matchings.map matched))])
-  "{\n" ++ ",\n".intercalate [s!"  \"replay\": {str replay}", lines "one_key" (oneKey.map one), lines "one_kernel_two_keys" (lost.map one),
-    lines "two_keys" ((two ++ folds).map fun p => object (kernels p))] ++ "\n}\n"
+  "{\n" ++ ",\n".intercalate [s!"  \"replay\": {str replay}", lines "one_key" ((oneKey ++ [calledAhead]).map one), lines "one_kernel_two_keys" ((lost ++ mayRefuse).map one),
+    lines "two_keys" ((refused ++ two ++ folds ++ found).map fun p => object (kernels p))] ++ "\n}\n"
 
 end NormalForm.Core.KernelPairs

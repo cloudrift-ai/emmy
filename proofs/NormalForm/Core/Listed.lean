@@ -1,4 +1,4 @@
-import NormalForm.Core.HashNests
+import NormalForm.Core.NestedFinds
 import NormalForm.Core.Steps
 
 /-!

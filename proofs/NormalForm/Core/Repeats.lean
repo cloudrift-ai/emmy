@@ -1,4 +1,4 @@
-import NormalForm.Core.HashNests
+import NormalForm.Core.Hash
 import NormalForm.Core.Nested
 import NormalForm.Core.Steps
 
@@ -213,15 +213,5 @@ theorem checked (A : Model V) :
     · simp only [List.map_cons, List.cons.injEq, Prod.mk.injEq] at e ⊢
       exact ⟨⟨e.1.1, Terms.spell_congr (no s (by simp) t (by simp) e.1.2)⟩,
         ih (fun s h t h' => no s (by simp [h]) t (by simp [h'])) e.2⟩
-
-/-! ### The trips that are kept -/
-
-/-- **The first two trips stand for the loop,** where each index is a whole-number sum: two loads that read one cell there read one at every
-trip. An index moved by a trip is such a sum too, so this also says whether a value repeats from one trip to the next. -/
-theorem ends_stand {n : ℕ} (N : Nest n) (full : Full N) {f g : List (Sum n)} (len : f.length = g.length)
-    (same : ∀ x ∈ firstTrips 2 N, f.map (·.at x) = g.map (·.at x)) : ∀ x ∈ N.trips, f.map (·.at x) = g.map (·.at x) := fun x hx =>
-  List.ext_getElem (by simpa) fun i hi hi' => by
-    simp only [List.length_map] at hi hi'
-    simpa using two_trips N full f[i] g[i] (fun y hy => by simpa [hi, hi'] using congrArg (·[i]?) (same y hy)) x hx
 
 end NormalForm.Core.Repeats

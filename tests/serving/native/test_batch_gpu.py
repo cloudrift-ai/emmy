@@ -555,7 +555,8 @@ def _report(name, results, started):
 def test_server_batches_concurrent_requests(pack):
     """The server at 8 and 32 requests, prompt lengths mixed, every fifth request sampled at temperature 0.8: at 8
     with room for three regions, so most requests wait for one; at 32 with the memory the utilization gives, twice. Every
-    request's tokens are its solo run's, served one request at a time with drafting off; requests cancelled mid-stream free their
+    request's tokens are its solo run's, served one request at a time with drafting off, but where a greedy one parts
+    from it at a token whose solo top two are near tied; requests cancelled mid-stream free their
     regions (a server with room for one region at a time still serves the next request), and the server's device
     memory after a long mixed run is what it held after the first batch."""
     kind, root, tmp_path = pack
@@ -564,11 +565,17 @@ def test_server_batches_concurrent_requests(pack):
     prompts = _prompts(kind, 32, 2)
     temperatures = [0.8 if index % 5 == 4 else 0.0 for index in range(len(prompts))]
     window, _ = _region_bytes(root, tmp_path, [])
+    parts = set()
 
     def agree(results, indices):
-        """Every request's tokens are its solo run's: a sampled one draws from its own seed, step by step."""
+        """Every request's tokens are its solo run's: a sampled one draws from its own seed, step by step. A greedy one
+        may part from it at a near tie, which its solo run's logits decide (below); its tokens after that are another
+        sequence's."""
         for got, index in zip(_tokens(results), indices, strict=True):
-            assert got == solo[index], (index, temperatures[index], got, solo[index])
+            differ = next((j for j, (a, b) in enumerate(zip(got, solo[index], strict=True)) if a != b), None)
+            assert differ is None or temperatures[index] == 0.0, (index, temperatures[index], got, solo[index])
+            if differ is not None:
+                parts.add((index, differ))
 
     with gpu_lock():
         # A drafted pack's solo run decodes with drafting off: the target's own tokens, which drafting keeps.
@@ -605,6 +612,17 @@ def test_server_batches_concurrent_requests(pack):
             # Room for one region at a time: each cancelled request must have freed its region for the next.
             assert all(status == 200 for status, *_ in asyncio.run(_together(base, prompts[:6], read=1)))
             agree(asyncio.run(_together(base, prompts[:1])), range(1))
+
+        async def solo_rows(worker):
+            # The solo run's logits where a batched request's tokens parted from it, drafting off as the solo run.
+            await worker.load(draft=False)
+            sequences = [prompts[index] + solo[index][:at] for index, at in sorted(parts)]
+            return [rows[-1] for rows in await _teacher_forced(worker, sequences, capture=True, solo=True)]
+
+        for (index, at), row in zip(sorted(parts), _run(root, tmp_path, solo_rows) if parts else [], strict=True):
+            top = np.sort(_log_softmax(row))[-2:]
+            print(f"{kind}: request {index} token {at} differs, solo top two {top[1] - top[0]:.2e} apart")
+            assert top[1] - top[0] < LOOSE, (index, at)
 
 
 def test_server_admits_in_arrival_order(pack):

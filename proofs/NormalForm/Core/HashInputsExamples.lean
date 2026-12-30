@@ -12,7 +12,7 @@ namespace NormalForm.Core.Hash.Inputs
 /-- `O[i] = X[e]` for `i` in `0..N`. -/
 def along (e : Index → Index → Index) (N : ℕ) : Kernel := kernel [(0, [N])] [(1, [N])] do
   loop N fun i => do emit (.write 1 [i] (← load 0 [e i (.lit N)]))
-/-- The same with the loop walked backwards. -/
+/-- The same with the loop run backwards. -/
 def back (e : Index → Index → Index) (N : ℕ) : Kernel := kernel [(0, [N])] [(1, [N])] do
   loop N fun j => do let i := .sub (.sub (.lit N) 1) j; emit (.write 1 [i] (← load 0 [e i (.lit N)]))
 -- **Two spellings of one kernel with a size,** at the sizes 1, 2, 7 and 8. Another index is another kernel.

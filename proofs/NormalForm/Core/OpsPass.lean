@@ -3,7 +3,7 @@ import NormalForm.Core.OpsLaws
 /-!
 # One result for equal expressions
 
-A pass over extended expressions, in two walks. The first expands every operation and spells the result: this forgets how
+A pass over extended expressions, in two steps. The first expands every operation and spells the result: this forgets how
 the expression was written. The second writes the spelling back, with the operations that rules prefer.
 
 A rule only proposes. Its text is taken where it has the spelling of the text it replaces, and that is checked each time.
