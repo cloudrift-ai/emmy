@@ -281,12 +281,16 @@ impl Same<'_> {
     }
 
     fn same(&mut self, u: &Rc<Node>, v: &Rc<Node>, bound: &Bound) -> Result<bool> {
-        // Only the pairs that bind a name one of the two reads tell anything of them.
-        let (read, other) = (self.names(u, 0)?, self.names(v, 1)?);
-        let bound: Bound = (bound.iter())
-            .filter(|(a, b)| read.contains(a) || other.contains(b))
-            .copied()
-            .collect();
+        if heads_differ(u, v) {
+            return Ok(false);
+        }
+        // Only the pairs that bind a name one of the two reads tell anything of them. The names a value reads are
+        // those of everything below it, so they are asked for where a pair is bound and the two may be one.
+        let mut bound = bound.clone();
+        if !bound.is_empty() {
+            let (read, other) = (self.names(u, 0)?, self.names(v, 1)?);
+            bound.retain(|(a, b)| read.contains(a) || other.contains(b));
+        }
         let key = (Rc::as_ptr(u) as usize, Rc::as_ptr(v) as usize, bound);
         if let Some(found) = self.memo.get(&key) {
             return Ok(*found);
@@ -321,27 +325,8 @@ impl Same<'_> {
             }
             (Node::Leaf(a), Node::Leaf(b)) => Ok(a == b),
             (Node::State(a), Node::State(b)) => Ok(a == b),
-            (
-                Node::Load {
-                    buffer,
-                    dtype,
-                    carried,
-                    width,
-                    component,
-                    index,
-                },
-                Node::Load {
-                    buffer: buffer2,
-                    dtype: dtype2,
-                    carried: carried2,
-                    width: width2,
-                    component: component2,
-                    index: index2,
-                },
-            ) => {
-                let alike = (buffer, dtype, carried, width, component)
-                    == (buffer2, dtype2, carried2, width2, component2);
-                Ok(alike && self.all(index, index2, bound)?)
+            (Node::Load { index, .. }, Node::Load { index: index2, .. }) => {
+                self.all(index, index2, bound)
             }
             (
                 Node::Op {
@@ -351,14 +336,12 @@ impl Same<'_> {
                     operands,
                 },
                 Node::Op {
-                    op: op2,
-                    dtype: dtype2,
                     operands: operands2,
                     ..
                 },
             ) => {
                 // A sum is its summands with their signs, however it is cut into operations.
-                if is_sum(op) && is_sum(op2) && dtype == dtype2 {
+                if is_sum(op) {
                     let (mut left, mut right) = (Vec::new(), Vec::new());
                     summands(u, *dtype, false, true, &mut left);
                     summands(v, *dtype, false, true, &mut right);
@@ -379,9 +362,6 @@ impl Same<'_> {
                         };
                     }
                     return Ok(true);
-                }
-                if (op, dtype) != (op2, dtype2) {
-                    return Ok(false);
                 }
                 let joined = op == "multiply";
                 let parts = |operands: &[Rc<Node>]| match joined {
@@ -503,6 +483,42 @@ impl Same<'_> {
             }
         };
         Ok(one_fold && c == d && f.init() == g.init() && self.all(&lift, &lift2, &inner)?)
+    }
+}
+
+/// Whether two values are told apart by what they are, with nothing below them read.
+fn heads_differ(u: &Node, v: &Node) -> bool {
+    match (u, v) {
+        (
+            Node::Load {
+                buffer,
+                dtype,
+                carried,
+                width,
+                component,
+                ..
+            },
+            Node::Load {
+                buffer: buffer2,
+                dtype: dtype2,
+                carried: carried2,
+                width: width2,
+                component: component2,
+                ..
+            },
+        ) => {
+            (buffer, dtype, carried, width, component)
+                != (buffer2, dtype2, carried2, width2, component2)
+        }
+        (
+            Node::Op { op, dtype, .. },
+            Node::Op {
+                op: op2,
+                dtype: dtype2,
+                ..
+            },
+        ) => dtype != dtype2 || op != op2 && !(is_sum(op) && is_sum(op2)),
+        _ => std::mem::discriminant(u) != std::mem::discriminant(v),
     }
 }
 
