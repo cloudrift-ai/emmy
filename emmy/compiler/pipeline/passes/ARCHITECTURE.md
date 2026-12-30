@@ -65,13 +65,12 @@ deleted gate is a template for its return, so it is deleted with the code rather
 ## A knob lives in its pass
 
 The transform a knob, a pin or an evidence row decides lives in the pass that reads that decision, and nowhere else.
-Body normalization (the `emmy-ir` crate's `normalize` module, `normalize_body`) is the opposite kind of code: the
-canonical form every Loop IR body takes at construction and every identity digest takes, which can answer to nothing
-the pipeline chooses, and `ir/` imports no pipeline module. A pass may call a normalization step as a mechanical
-helper; moving a pass's transform into the normalization module so another pass can reuse it inverts that direction
-and leaves a transform no normalization step runs (`040_split_invariant_divides` owns the loop-invariant hoist it
-applies to a kernel body). The IR `ARCHITECTURE.md` owns the normalization contract;
-`tests/architecture/test_layering.py` guards both sides.
+Body normalization (the `emmy-ir` crate's `normalize` module, `normalize_body`) is the opposite kind of code: what every
+Loop IR body goes through at construction, which can answer to nothing the pipeline chooses, and `ir/` imports no
+pipeline module. A pass may call a normalization step as a mechanical helper; moving a pass's transform into the
+normalization module so another pass can reuse it inverts that direction and leaves a transform no normalization step
+runs (`040_split_invariant_divides` owns the loop-invariant hoist it applies to a kernel body). The IR `ARCHITECTURE.md`
+owns the normalization contract; `tests/architecture/test_layering.py` guards both sides.
 
 ## Quantization is not a concept past the decomposition band
 
@@ -89,38 +88,37 @@ post-decomposition Python source file for known format names.
 
 ## The tile scheduler: one stored tree
 
-`010_lift` lifts a Loop IR body node by node: the normal form gives every definition one operation (an affine region,
-the normal form's one sum, is one node) and an accumulation a name or a literal to sum (the lift names the literal),
-which is the granularity of the tile IR's nodes, so a body and its chain spelling lift to the same Fold tree and the
-cones, the edges between them and the seams `030_cut` offers do not depend on how a program was spelled
-(`test_total_lift.py` pins it). `010_lift` reads a kernel's recurrences from its storing kernel, and holds every
-kernel fusion makes: a recurrence inside the step of another, one a reader calls at a step of its choice, one that
-feeds another, a seed a producer computes. It runs every recurrence itself (`peeled_steps`): each state's steps are a
-loop of the term, ordered because the kernel loads there what it stored at the round before (`Loop.reads_back`), and
-the state a buffer of the kernel's own whose first slot holds the seed (`seeded`), so a step loads the slot at its own
-coordinate and stores the next one. The buffer has a slot for the seed and for every step in the term, its identity,
-the host runner and the CPU's kernel: a kernel stores each cell once. Launching such a kernel once a step is a
-schedule term of it, offered where one outermost loop is the steps of every state and nothing reads a state at another
-step than the one before (`_row.launched`, which the IR `ARCHITECTURE.md` describes). Kernel IR keeps the fewest slots
-the steps allow (`in_fewest_slots`, which reads that off the term where it is lowered and where shared memory is sized
-for it). A state whose step loads no slot but its own and the one it stores, and which is read after the steps at the
-last step alone, needs two: each step stores over the slot two steps back. It needs one where, besides, no load of a
-step reads a cell that step changes, its own cell included: threads that run the same round twice then store the same
-values over what no one reads again. The step stores the cells it changes and copies none. A forward substitution is
-one: step `k` stores row `k + 1` and reads the rows up to `k`. A step that reads a neighbour's cell of the same step
-keeps two. Nothing chooses the slots: it is no knob. Such a buffer, and a value the kernel keeps, is one of the kernel's
-own buffers (`TileOp.own_buffers`): the node owns it as a port and its launch keeps it live. The nests such a kernel
-holds share the loops the normal form gives them. A
-nest that walks a state shares its outermost loops in its own order, the steps among them. Every grid axis of the kernel
-is bound around the whole term: a round of it holds every nest, in order. A loop may stand around the steps while a step
-reads its state at another position of it, such as column 0 from every column, which is an earlier round of each. The
-lift moves it inside them (`steps_outside`), where every load inside it of a buffer it stores is at the store's position along it, or of the state one step back, or of the seed stored ahead of the
-steps in the state's first slot, which no step stores. Each step then runs its columns side by side, and they wait
+`010_lift` lifts a Loop IR body node by node. A term's body gives every definition one operation (an affine region, one
+sum, is one node) and an accumulation a name or a literal to sum (the lift names the literal), which is the granularity
+of the tile IR's nodes, so a body and its chain spelling lift to the same Fold tree and the cones, the edges between
+them and the seams `030_cut` offers do not depend on how a program was spelled (`test_total_lift.py` pins it).
+`010_lift` reads a kernel's recurrences from its storing kernel, and holds every kernel fusion makes: a recurrence
+inside the step of another, one a reader calls at a step of its choice, one that feeds another, a seed a producer
+computes. It runs every recurrence itself (`peeled_steps`): each state's steps are a loop of the term, ordered because
+the kernel loads there what it stored at the round before (`Loop.reads_back`), and the state a buffer of the kernel's
+own whose first slot holds the seed (`seeded`), so a step loads the slot at its own coordinate and stores the next one.
+The buffer has a slot for the seed and for every step in the term, its identity, the host runner and the CPU's kernel: a
+kernel stores each cell once. Launching such a kernel once a step is a schedule term of it, offered where one outermost
+loop is the steps of every state and nothing reads a state at another step than the one before (`_row.launched`, which
+the IR `ARCHITECTURE.md` describes). Kernel IR keeps the fewest slots the steps allow (`in_fewest_slots`, which reads
+that off the term where it is lowered and where shared memory is sized for it). A state whose step loads no slot but its
+own and the one it stores, and which is read after the steps at the last step alone, needs two: each step stores over
+the slot two steps back. It needs one where, besides, no load of a step reads a cell that step changes, its own cell
+included: threads that run the same round twice then store the same values over what no one reads again. The step stores
+the cells it changes and copies none. A forward substitution is one: step `k` stores row `k + 1` and reads the rows up
+to `k`. A step that reads a neighbour's cell of the same step keeps two. Nothing chooses the slots: it is no knob. Such
+a buffer, and a value the kernel keeps, is one of the kernel's own buffers (`TileOp.own_buffers`): the node owns it as a
+port and its launch keeps it live. The nests such a kernel holds share every loop they may (`loops_shared`, once each
+stands behind the stores it reads). A nest that walks a state shares its outermost loops in its own order, the steps
+among them. Every grid axis of the kernel is bound around the whole term: a round of it holds every nest, in order. A
+loop may stand around the steps while a step reads its state at another position of it, such as column 0 from every
+column, which is an earlier round of each. The lift moves it inside them (`steps_outside`), where every load inside it
+of a buffer it stores is at the store's position along it, or of the state one step back, or of the seed stored ahead of
+the steps in the state's first slot, which no step stores. Each step then runs its columns side by side, and they wait
 on each other once a step. The statements beside the steps take a loop of their own each, the seed's ahead of them;
-where a value one of them defines is read in another, the loop stays, and runs its rounds in order. It is the one
-place the lift moves a loop inside another the normal form left outside it: the normal form's order reads no cost, both
-orders are readings of the same body, and which one a kernel runs is a matter of barriers, which Loop IR does not
-have.
+where a value one of them defines is read in another, the loop stays, and runs its rounds in order. It is the one place
+the lift moves a loop inside another that the kernel as it was given has outside it: both orders are readings of the
+same body, and which one a kernel runs is a matter of barriers, which Loop IR does not have.
 
 A kernel runs the steps of a recurrence in a nest of their own, and the nest merge puts that nest into the loop its
 readers share where there is one (the output of a chunk loop reads the state the chunk before left). The loop may run
@@ -158,23 +156,21 @@ one place, with no search:
 - **Each value that is repeated work**: one a loop repeats, and one that goes into two computations. A key head's value
   read by two query heads is a subroutine over the key heads, called at half the query head's index, and its workspace
   is stored once per key head. One projection read at several columns is one subroutine over its own columns, called at
-  each. The normal form names no such value: the cut makes it a subroutine where it reads the kernel (`outlined`), and
-  one entry of the crate gives them all as calls (`reductions_outlined`).
+  each. A Loop kernel names no such value: the cut makes it a subroutine where it reads the kernel (`outlined`), and one
+  entry of the crate gives them all as calls (`reductions_outlined`).
 - **Each reduction**, one inside another included. A reduction read once is no repeated work, and it is a seam all the
-  same: the boundary between two kernels.
-  It is the value its reader takes: where a rounding is the reduction's one reader, the seam is the rounded
-  reduction, as the normal form names it where that value is repeated work, so a reduction and its rounding are
-  never two seams over the same cells.
+  same: the boundary between two kernels. It is the value its reader takes: where a rounding is the reduction's one
+  reader, the seam is the rounded reduction, so a reduction and its rounding are never two seams over the same cells.
 
-`outlined` gives the body with every seam a call, and `cuttable_seams` lists them: the cut offers exactly those. A
-value the kernel decodes from codes it computed itself (a quantized FP8 activation) is a call of the subroutine of
-the codes, so the codes are the seam and every reader decodes them. The outlined body is the cut's own working body
-and takes no normal form, which would write the reductions back.
+`outlined` gives the body with every seam a call, and `cuttable_seams` lists them: the cut offers exactly those. A value
+the kernel decodes from codes it computed itself (a quantized FP8 activation) is a call of the subroutine of the codes,
+so the codes are the seam and every reader decodes them. The outlined body is the cut's own working body and is not
+normalized, which would write the reductions back.
 
-**A stored decision finds its seam.** A decision read from the DB joins on the Tile kernel's exact identity, and a
-Tile kernel is lifted from the written-out body, of which the kept body is the one form. So the kernel a decision was
-recorded on and the kernel it is read for offer the same seams under the same names, whatever their buffers are
-called and whatever program they were fused in.
+**A stored decision finds its seam.** A decision read from the DB joins on the Tile kernel's exact identity, or, where
+the DB has no row of that identity, on the kernel's key (`SearchDB.same_as`). Seams are named by the keys of their
+values, so the kernel a decision was recorded on and the kernel it is read for offer the same cuts under the same names,
+whatever their buffers are called and however their bodies are written.
 
 Every subroutine is a seam (`cuttable_seams`) but five kinds: one with no parameter that folds nothing is a scalar the
 kernel computes in passing (a one-row kernel's statistic has no parameter either, and is a seam stored in one cell); one
@@ -214,40 +210,37 @@ piece stores. Of several alike values of the parent the right one leaves pieces 
 
 **The cut** (`realize`) leaves one piece per subroutine: the subroutine under a loop over its parameters, storing its
 value in a workspace. Every call of it becomes a load of the workspace at the call's arguments, in the rest of the
-kernel, in the other subroutines and in the other pieces. The piece stores the value over its whole box, which may
-hold cells none of its calls is at: three rows of nine blocks hold the row before the first block, four rows of eight
-over a flat index of 31 cells hold a cell past it, a value called at `(m, m)` and `(j, i)` is at six of its sixteen
-cells, and a sum called under a loop over `0..i + 1` spans its argument over the loop's whole extent, three rows
-before the buffer. At such a cell an index may leave its buffer, so the piece clamps each entry of a load's index into
-its buffer where the loops around can take it out (`clamped` of `ir/loop/assembly`), and a read of a recurrence into
-the recurrence's cells. An entry stays as it is where the ranges of the coordinates keep it inside, or the bounds the
-loops put on them do (a symbolic extent, a range that starts at another coordinate), or where it reads no coordinate:
-a number, a size, or a value a buffer holds, which the kernel reads as it finds it. A cell no call reads then holds
-what loads inside the buffers give, and nothing reads it. A piece with nothing to clamp keeps its body and its
-identity. A clamped index is a select, which no TMA copy stages: a clamped operand of a product is offered its other
-schedules, but no TMA move.
-A piece that reads another's workspace follows the node that
-writes it. The workspace spans the subroutine's parameters, each standing by how slowly its argument moves along
-the walk of the kernel that reads it, the slower ahead, so the workspace is laid out as that kernel walks it,
-whatever order the parameters stand in. That is one key (`walk_orders` of `ir/loop/assembly`, which a carried state's
-store takes too). Between loops it is the innermost loop around
-the first call that the argument reads. Inside one loop it is the block of positions the argument is constant on:
-`i / 64` moves once in 64 steps of `i` and `i % 64` at every one, so a row's quotient stands ahead of its remainder,
-which is also the order the reader's walk of the row is contiguous in. An argument under a mask stands where the
-values it selects stand, and inside a subroutine a parameter is read as the argument its caller binds to it. An
-argument that reads no loop, a constant, moves slower than any and stands first. Arguments that move alike keep the
-order of their parameters. A call may stand in the body, in a subroutine or in a recurrence's seed.
-It also keeps the size-one axes the kernel's placement holds (the
-row the lift binds back, a matvec's unit row) at their place among the placement's axes, so a piece that computes what a
-program's kernel computes stores it in that kernel's shape and is that kernel. A sum of products whose parameters only
-index its loads is laid out in the contraction's own coordinates and keeps none. A reduction's workspace holds the f32
-carrier, an i64 one for integers. Any other value is stored at the dtype it is computed at, the way the lift types a
-term's results, so a later output encode cannot choose an earlier value's type. A reduction its reader rounds is such a
-value: the piece rounds it once and stores the narrower dtype, and a 16-bit workspace is one a warp atom's copy
-transports can stage. Each piece is a Loop kernel like any other: its normal form says what stays a subroutine in it, so
-a further cut is the same rewrite of its own body; it is lifted once, from its own body, through the same entry as
-`010_lift`, and its sites are the ones that body earns. A recurrence the kernel carries stays a recurrence in the rest:
-a subroutine its step calls is cut like any other, and the step reads the workspace.
+kernel, in the other subroutines and in the other pieces. The piece stores the value over its whole box, which may hold
+cells none of its calls is at: three rows of nine blocks hold the row before the first block, four rows of eight over a
+flat index of 31 cells hold a cell past it, a value called at `(m, m)` and `(j, i)` is at six of its sixteen cells, and
+a sum called under a loop over `0..i + 1` spans its argument over the loop's whole extent, three rows before the buffer.
+At such a cell an index may leave its buffer, so the piece clamps each entry of a load's index into its buffer where the
+loops around can take it out (`clamped` of `ir/loop/assembly`), and a read of a recurrence into the recurrence's cells.
+An entry stays as it is where the ranges of the coordinates keep it inside, or the bounds the loops put on them do (a
+symbolic extent, a range that starts at another coordinate), or where it reads no coordinate: a number, a size, or a
+value a buffer holds, which the kernel reads as it finds it. A cell no call reads then holds what loads inside the
+buffers give, and nothing reads it. A piece with nothing to clamp keeps its body and its identity. A clamped index is a
+select, which no TMA copy stages: a clamped operand of a product is offered its other schedules, but no TMA move. A
+piece that reads another's workspace follows the node that writes it. The workspace spans the subroutine's parameters,
+each standing by how slowly its argument moves along the walk of the kernel that reads it, the slower ahead, so the
+workspace is laid out as that kernel walks it, whatever order the parameters stand in. That is one key (`walk_orders` of
+`ir/loop/assembly`, which a carried state's store takes too). Between loops it is the innermost loop around the first
+call that the argument reads. Inside one loop it is the block of positions the argument is constant on: `i / 64` moves
+once in 64 steps of `i` and `i % 64` at every one, so a row's quotient stands ahead of its remainder, which is also the
+order the reader's walk of the row is contiguous in. An argument under a mask stands where the values it selects stand,
+and inside a subroutine a parameter is read as the argument its caller binds to it. An argument that reads no loop, a
+constant, moves slower than any and stands first. Arguments that move alike keep the order of their parameters. A call
+may stand in the body, in a subroutine or in a recurrence's seed. It also keeps the size-one axes the kernel's placement
+holds (the row the lift binds back, a matvec's unit row) at their place among the placement's axes, so a piece that
+computes what a program's kernel computes stores it in that kernel's shape and is that kernel. A sum of products whose
+parameters only index its loads is laid out in the contraction's own coordinates and keeps none. A reduction's workspace
+holds the f32 carrier, an i64 one for integers. Any other value is stored at the dtype it is computed at, the way the
+lift types a term's results, so a later output encode cannot choose an earlier value's type. A reduction its reader
+rounds is such a value: the piece rounds it once and stores the narrower dtype, and a 16-bit workspace is one a warp
+atom's copy transports can stage. Each piece is a Loop kernel like any other, written out at construction, so a further
+cut is the same rewrite of its own body; it is lifted once, from its own body, through the same entry as `010_lift`, and
+its sites are the ones that body earns. A recurrence the kernel carries stays a recurrence in the rest: a subroutine its
+step calls is cut like any other, and the step reads the workspace.
 
 A structural arm carries the redirect of the kernel's buffers onto its fragment's outputs as data
 (`DeferredFork.output`), set where the arm is enumerated and applied to the match by the engine when the arm is
@@ -672,14 +665,13 @@ load at an index. `095_bind_constants` replaces a load the body can state exactl
 belongs to the Loop body and its exact identity, and the unused input leaves the kernel ABI. This is an exact
 representation of an immutable compile-time value, not a schedule choice, and it answers to no knob.
 
-- A load from a static scalar (`ConstantOp.value`) becomes its literal. An FP32, FP16 or BF16 one is the
-  storage-rounded value: an infinity where the traced value is past the type's range (a `-1e9` mask fill at FP16),
-  the type's quiet NaN for a NaN, and signed zero remains distinct through normalization, fusion and identity. The
-  `Let` carries the storage type. The normal form spells an FP32 literal into the expressions that read it and keeps
-  a half-precision one a typed binding, because a literal alone computes at its reader's type; the PTX compiler
-  loads that binding as the 16 bits of its format, and the CPU backend and the host runner hold it at FP32, which
-  holds every value of both formats. An integer or a boolean one is the value its storage holds, where the traced
-  value is that integer and fits the type. FP64 and the 8-bit float types retain their loads.
+- A load from a static scalar (`ConstantOp.value`) becomes its literal. An FP32, FP16 or BF16 one is the storage-rounded
+  value: an infinity where the traced value is past the type's range (a `-1e9` mask fill at FP16), the type's quiet NaN
+  for a NaN, and signed zero remains distinct through normalization, fusion and identity. The `Let` carries the storage
+  type. The binding stays where it is, because a literal alone computes at its reader's type; the PTX compiler loads
+  that binding as the 16 bits of its format, and the CPU backend and the host runner hold it at FP32, which holds every
+  value of both formats. An integer or a boolean one is the value its storage holds, where the traced value is that
+  integer and fits the type. FP64 and the 8-bit float types retain their loads.
 - A load from a generated constant (a source-free bind record) becomes an expression of the index it is read at,
   where the constant's values are one: one value, an integer sequence along one axis (`start + step * i`), equal
   blocks of one (`i / block`), or a mask that compares two coordinates. A loaded `[0, 4, 8, ...]` hides what
@@ -780,14 +772,13 @@ the lowering wrote and no join takes a kernel a join made: a region joined in tw
 same region joined at once. A region the join cannot build is an error (`ir/ARCHITECTURE.md`, the bound on writing a
 region out), never a smaller region. That maximal result is final: no later placement rule cuts it apart.
 
-**A fused kernel's loads say their types** (`020_type_loads`). What a kernel still loads after fusion is storage
-another kernel or the program wrote, at its tensor's type, and the rule writes that type on the load, in the kernel's
-body and in the subroutines it keeps. The body then says how wide each value is, and the normal form reads a sum's
-width off its operands (`fold_neutral_operands`, `ir/ARCHITECTURE.md`). A load that already says another type than its
-buffer's is an error. A kernel's identity and the names of its recurrences read the text of its body, so the lift
-(`010_lift`) does the same for a program that enters the pipeline there, a stored kernel or Loop IR text: a stored
-kernel whose loads say nothing is the kernel a fresh lowering types. A pass that builds a load later (a split's map)
-writes no type on it; `030_stamp_types` gives it one in Kernel IR.
+**A fused kernel's loads say their types** (`020_type_loads`). What a kernel still loads after fusion is storage another
+kernel or the program wrote, at its tensor's type, and the rule writes that type on the load, in the kernel's body and
+in the subroutines it keeps. The body then says how wide each value is, and the key reads the type of an operation off
+its operands. A load that already says another type than its buffer's is an error. A kernel's identity and the names of
+its recurrences read the text of its body, so the lift (`010_lift`) does the same for a program that enters the pipeline
+there, a stored kernel or Loop IR text: a stored kernel whose loads say nothing is the kernel a fresh lowering types. A
+pass that builds a load later (a split's map) writes no type on it; `030_stamp_types` gives it one in Kernel IR.
 
 **Measured evidence this rule is spending.** Dropping the work-growth cap and the merge-ordering pass is a deliberate
 trade: both existed because of a measurement, and neither measurement has been retaken. A merge that splices a compute
@@ -870,7 +861,8 @@ Loop fusion reaches its maximal fixed point before Tile IR. It consults neither 
 has no placement-workspace fence.
 
 The Tile IR boundary is one structural operation, on the kernel read with its subroutines written out (`written_out`:
-each call expanded and the normal form taken again, which is what makes sibling reductions over one range one loop):
+each call expanded) and every loop shared that may be (`loops_shared`, which is what makes sibling reductions over one
+range one loop):
 
 1. peel the outer parallel loop chain into the unmapped placement;
 2. recursively replace every remaining reduction `Loop` with a `Fold`, in the same statement position;
@@ -897,29 +889,24 @@ evidence, not a schedule view or shape matcher, and it widens the catalog rather
 choices stay beside the fragment ones the bound row makes reachable. Decode attention is the standing case — one query
 row per head, whose score would otherwise be re-contracted once per output channel.
 
-**The lift checks the body it writes.** A card runs a kernel in the order its lowered body is written, so every name a
-statement reads has to be bound ahead of it, in a scope around it. `lift_kernel` asks that of each kernel it forms and
-raises where it does not hold: it is a fault of the compiler and no refusal, so neither a cut nor a restamp passes over
-it. A size of the program counts as bound, since the launch binds it.
+Which loops the regions of a kernel share is answered by `loops_shared`, by legality alone
+(`crates/emmy-ir/ARCHITECTURE.md`), and a value stands outside every loop it does not read. So the grid and the sweeps
+of the lift follow from what the regions read and store. Every lifted kernel is then checked for scope: a statement that
+reads a name nothing ahead of it binds is an error that names it, and never a refusal a cut or a restamp may pass over.
+In the GDN decode recurrence on an `[H, K, V]` state, the output `o[h, v]` and the new state both read `S[h, ·, v]`, so
+they share `h` and `v` and the state store sweeps `k`. An output over `(h // 3, h % 3, v)` is a nest over the two digits
+of `h`, which reads `S[3 * a + b, ·, v]`, so the state's loop over `h` is cut into the same two and shared.
 
-Which loops the regions of a kernel share is the normal form's answer, so the grid, the
-hoisting and the sweeps of the lift all follow from what the regions read and store. In the GDN decode recurrence on an
-`[H, K, V]` state, the output `o[h, v]` and the new state both read `S[h, ·, v]`, so they share `h` and `v` and the
-state store sweeps `k`. An output over `(h // 3, h % 3, v)` is a nest over the two digits of `h`, which
-reads `S[3 * a + b, ·, v]`, so the state's loop over `h` is cut into the same two and shared.
-
-A piece is first formed from its closed nest, where `Fold.lower` picks the loop order and the grid follows it. The
-lift orients a single-product contraction with a computed operand by that order: two slabs orient by layout, while a
-computed operand keeps whichever order the nest spelled. A cut W4A16 projection over `x + 1` would then put the weight
-decode in A, where the byte-slab staging, which reads the packed weight as B, does not apply. So a piece holding such
-a contraction is lowered a second time, inside one loop per grid axis, and lifted again. Nothing precedes that loop
-chain, so Loop-IR normalization orders it by the output layout, token first. The second pass lowers the terms the
-first pass formed, so a gate/up twin merged there stays one term. A lowering with no axes bound would not do: it
-hoists grid-invariant loads above the grid loops, and normalization orders only a chain that no statement precedes.
-Other pieces keep the first pass's form, and so does a piece whose second nest the lift cannot take whole (a native
-fp4 split-K partial, where normalization hoists a table read's index out of the reduce loop). A reordered piece takes
-the new grid order even where its A stays, so a recorded schedule of such a piece can name another block order than
-the one it was measured with and needs a new measurement.
+A piece is first formed from its closed nest, where `Fold.lower` picks the loop order and the grid follows it. The lift
+orients a single-product contraction with a computed operand by that order: two slabs orient by layout, while a computed
+operand keeps whichever order the nest spelled. A cut W4A16 projection over `x + 1` would then put the weight decode in
+A, where the byte-slab staging, which reads the packed weight as B, does not apply. So a piece holding such a
+contraction is lowered a second time, inside one loop per grid axis, and lifted again. The loops of that chain stand in
+the order of the piece's grid. The second pass lowers the terms the first pass formed, so a gate/up twin merged there
+stays one term. A lowering with no axes bound would not do: it hoists grid-invariant loads above the grid loops. Other
+pieces keep the first pass's form, and so does a piece whose second nest the lift cannot take whole (a native fp4
+split-K partial). A reordered piece takes the new grid order even where its A stays, so a recorded schedule of such a
+piece can name another block order than the one it was measured with and needs a new measurement.
 
 `_fromloop.fold_from_loop` reads each componentwise monoid directly from the loop's `Accum` statements. It does not
 classify a shape, extract a contraction, pair softmax statistics, hoist a nested reduction, or validate a reconstructed
@@ -953,12 +940,12 @@ chain `f_j(f_{j−1}(… f_1(0)))` as its own operand cone, so the state is re-d
 `j`'s stored.
 
 Fusion does nothing about it: the merge rule joins the region whole, each loop's stored value a subroutine over the
-cells it stores and each read of another loop a call (`assembly.joined`). The chain is then a chain of subroutines,
-each calling the one before, and the normal form writes it as one recurrence: the roll, the first step of the
-written-out form (`ir/ARCHITECTURE.md` owns it). The kernel that holds the recurrence is the region's one kernel,
-with its producers and its readers. A state nothing reads but the next step (a triangular inverse's row
-substitutions, a Sinkhorn iteration) is read at its last step alone. A value a step computes beside its state that
-the rest of the kernel reads is one subroutine, a value of the step.
+cells it stores and each read of another loop a call (`assembly.joined`). The chain is then a chain of subroutines, each
+calling the one before, and normalization writes it as one recurrence: the roll (`crates/emmy-ir/ARCHITECTURE.md` owns
+it). The kernel that holds the recurrence is the region's one kernel, with its producers and its readers. A state
+nothing reads but the next step (a triangular inverse's row substitutions, a Sinkhorn iteration) is read at its last
+step alone. A value a step computes beside its state that the rest of the kernel reads is one subroutine, a value of the
+step.
 
 What the roll leaves, the join writes out whole, up to the bound on writing a region out. A chain that is no
 recurrence and cannot be written out is an error, never a smaller region.
@@ -982,33 +969,33 @@ that canonical input:
 
 - **`030_cut`** offers the maximal fused kernel and every seam of its Loop body, each as its own arm (see the placement
   discussion above). A cut writes one workspace per subroutine and replaces every call of it with a load: each kernel is
-  written from the parent's body as one body of the stores it makes, which the normal form gives its loops. A value that
-  is another one read at other coordinates (RoPE's rotate-half channels beside the plain projection) is a call of that
-  one and stores nothing: it reads the other's workspace at the address it computes, so each weight is read once. A
-  channel that reads a coordinate only as `i // d` where another reads it plainly (GQA's k beside q) is a subroutine of
-  its own, computed once per group of `d`. What makes a subroutine a seam is what it computes and reads; operation
-  family, expected speed, row order, and search-space size are not asked. A kernel that holds a recurrence offers the
-  subroutines that read no state: such a value is the same at whichever step reads it, so its kernel computes every
-  step's cells ahead, the step among the workspace's coordinates where the value reads it, and the kernel that keeps the
-  state reads them back. A value that reads the state runs inside the step and is no seam. A workspace spans its
-  subroutine's parameters, laid out by the cut's one layout rule (above), and nothing else. A pointwise
-  subroutine's workspace keeps the dtype the value is computed at, including any explicit rounding in the producer. A
-  downstream output encode cannot choose that earlier operand's precision: a BF16 operand feeding an FP8 output remains
-  BF16 at the cut. An operand decoded from codes the kernel itself quantized is stored as its codes, at the storage
-  dtype, and each reader decodes them; a packed dtype's codes are not (the packed buffer discussion above). A
-  reduction's workspace holds the f32 carrier (i64 for integers). Where a rounding is its one reader (the spelled store
-  rounding above) the seam is the rounded reduction: the piece stores the converted dtype and each reader loads it as it
-  is, so the edge stays a slab the copy transports and the chunk tier's streamed value accept. The new producer and
-  consumer are fresh unmapped TileOps, so further legal cuts and schedules use the same ordinary passes. Cross-CTA
-  partial workspaces order their free axes by output storage layout. An unpinned cut may expose more cut choices. A
-  pinned cut decides the one fork its pins name: each piece it mints is a new kernel, marked with the `cut.piece` node
-  hint, that no pin names unless a kernel pin on its name does, so a piece no pin addresses takes the fork an unpinned
-  compile's piece takes — evidence, the prior, or a strict refusal (the recorded GDN routes once compiled every piece
-  whole under their own pins, and no piece's own seam was ever measured; a pinned cut once decided a piece fused with no
-  fork asked, which left the tiny Gated DeltaNet programs' pieces one thread block recomputing their whole cone per
-  cell). If the parent already carries a cross-CTA split receipt, every placement piece inherits it, so a later cut
-  cannot make the same split pending again. A piece minted by a structural apply stays in the ordinary pass sequence; no
-  schedule-specific visitor discovers or realizes another placement decision.
+  written from the parent's body as one body of the stores it makes. A value that is another one read at other
+  coordinates (RoPE's rotate-half channels beside the plain projection) is a call of that one and stores nothing: it
+  reads the other's workspace at the address it computes, so each weight is read once. A channel that reads a coordinate
+  only as `i // d` where another reads it plainly (GQA's k beside q) is a subroutine of its own, computed once per group
+  of `d`. What makes a subroutine a seam is what it computes and reads; operation family, expected speed, row order, and
+  search-space size are not asked. A kernel that holds a recurrence offers the subroutines that read no state: such a
+  value is the same at whichever step reads it, so its kernel computes every step's cells ahead, the step among the
+  workspace's coordinates where the value reads it, and the kernel that keeps the state reads them back. A value that
+  reads the state runs inside the step and is no seam. A workspace spans its subroutine's parameters, laid out by the
+  cut's one layout rule (above), and nothing else. A pointwise subroutine's workspace keeps the dtype the value is
+  computed at, including any explicit rounding in the producer. A downstream output encode cannot choose that earlier
+  operand's precision: a BF16 operand feeding an FP8 output remains BF16 at the cut. An operand decoded from codes the
+  kernel itself quantized is stored as its codes, at the storage dtype, and each reader decodes them; a packed dtype's
+  codes are not (the packed buffer discussion above). A reduction's workspace holds the f32 carrier (i64 for integers).
+  Where a rounding is its one reader (the spelled store rounding above) the seam is the rounded reduction: the piece
+  stores the converted dtype and each reader loads it as it is, so the edge stays a slab the copy transports and the
+  chunk tier's streamed value accept. The new producer and consumer are fresh unmapped TileOps, so further legal cuts
+  and schedules use the same ordinary passes. Cross-CTA partial workspaces order their free axes by output storage
+  layout. An unpinned cut may expose more cut choices. A pinned cut decides the one fork its pins name: each piece it
+  mints is a new kernel, marked with the `cut.piece` node hint, that no pin names unless a kernel pin on its name does,
+  so a piece no pin addresses takes the fork an unpinned compile's piece takes — evidence, the prior, or a strict
+  refusal (the recorded GDN routes once compiled every piece whole under their own pins, and no piece's own seam was
+  ever measured; a pinned cut once decided a piece fused with no fork asked, which left the tiny Gated DeltaNet
+  programs' pieces one thread block recomputing their whole cone per cell). If the parent already carries a cross-CTA
+  split receipt, every placement piece inherits it, so a later cut cannot make the same split pending again. A piece
+  minted by a structural apply stays in the ordinary pass sequence; no schedule-specific visitor discovers or realizes
+  another placement decision.
 
 - **A transposed constant may keep source storage.** The folded transpose and source layout are separate arms after
   placement. The source arm replaces the constant input and reverses each two-dimensional read, then forms a fresh

@@ -109,8 +109,9 @@ their keys. The bound decisions are the one carrier of the fast-math decision: e
 
 - **Layer 1** — no GPU, no CUDA, no backend imports. Dialect ops
   implement `infer_output_shape(input_shapes)` and a numpy `forward()`.
-- **Layer 2** — operates on `Graph` + Loop IR only. Every `LoopOp` body is normalized at construction
-  (`normalize_body`, the `emmy-ir` crate's `normalize` module).
+- **Layer 2** — operates on `Graph` + Loop IR only. Every `LoopOp` body is normalized at construction (`normalize_body`,
+  the `emmy-ir` crate's `normalize` module). Two kernels are told to be one by their key (the crate's `fingerprint`
+  module).
 - **Layer 3** — backends are the only place GPU specifics live.
 
 ## Shared invariants

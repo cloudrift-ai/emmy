@@ -90,28 +90,30 @@ The passes `ARCHITECTURE.md` owns the design; `tests/compiler/passes/test_maxima
 ## Compiler Invariant: Normalization Carries No Knob
 
 Body normalization (the `normalize` module of the `emmy-ir` crate, behind the entry points the `ir/stmt` package
-exports) is the canonical form every Loop IR body takes at construction. It is two layers. The first is the written-out
-form: every call but a recurrence's expanded, then the normal form of the operations. The second is the rule for what is
-a subroutine: it reads the first layer, and makes each value that is repeated work a subroutine. `normalize_body` is
-both. One step at the head of the first layer reads the body as the join gives it, the roll of a chain of steps. A
-reader that needs every operation (the Tile lift, the host runner) takes `written_out`, the first layer alone. That is
-no switch on the normal form: no caller passes a flag, no step is turned off and no step is written twice. The reader
-takes the form one layer earlier. Beside the two the package exports `expand_calls`, the one way a subroutine call is
-expanded, and `reductions_outlined`, the kernel the cut reads: every reduction a subroutine, made the way the normal
-form makes one. Making a subroutine is two layers as well: the making, and its canonical parameters and name. Fusion's
-join takes the first alone (`stored_subroutine`), since what it joins is written out at once. The roll is the first step
-of the written-out form: a chain of values that are one step is one recurrence. The normal form also rolls a chain among
-the values the rule names and among the statements, and folds the copies among those values that one sum or one select
-reads, so both are found whether or not the body named them. Ahead of the rule it writes each nest of the kernel's loops
-as one loop. The subroutine of what a store writes is the rule's last layer, made around calls of the kernel's own
-repeated work; a reader that works on the statements of a kernel, as fusion's join does, takes the kernel without it
-(`stored_values_in_place`). The cut reads a kernel so too, and with the values of its steps computed where they are read
-(`steps_written_out`). A reader that places a kernel by its loops, the Tile lift, reads that one loop as the nest its
-reads name (`loops_in_their_digits`), a reading and no part of the normal form. Normalization runs the same on every
+exports) is what every Loop IR body goes through at construction. It has one layer now, the written-out form, and
+`normalize_body` and `written_out` both give it. A chain of values that are one step is one recurrence (the roll). Every
+call but a recurrence's is expanded. A loop of one trip is that trip. Every expression is simplified under the ranges
+around it. A kernel in which a load stands ahead of the store of its cell is refused by name. Nothing else changes:
+loops, statements and sums stay in the order and the spelling they came in, so two spellings of one computation may be
+two bodies.
+
+What says that two bodies are one kernel is the kernel's key (the crate's `fingerprint` module): the text of what the
+kernel stores, the kernel run once on symbols. It follows no name and no order of statements, and no body is written
+from it. The exact identity is a hash of the body's text with its names left out, so two spellings of one kernel have
+two identities. Two bodies with one key are one kernel; where the key has no law for a spelling, a match is lost and
+never a wrong one made.
+
+A Loop kernel keeps no subroutine for repeated work: only its recurrences, the values of their steps, and what those
+call. The other entry points are readings a caller takes, and no part of what a body is written as. `expand_calls` is
+the one way a subroutine call is expanded. `reductions_outlined` is the kernel the cut reads: each reduction and each
+value that is repeated work a subroutine. `steps_written_out` computes the values of a recurrence's steps where they are
+read, which the cut reads too. `stored_subroutine` gives the value a loop stores as a subroutine of its cell, for
+fusion's join. `loops_shared` is what the Tile lift reads: every loop shared that may be, by legality alone.
+`stored_values_in_place` and `loops_in_their_digits` give the kernel back as it is. Normalization runs the same on every
 body, so it answers to no knob, pin or evidence, and nothing under `ir/` imports the pipeline that holds them. A Kernel
-IR body takes its optimizing steps alone (`optimize_body`: the exact simplifications and every value computed once): no
-identity reads a kernel body, so it keeps the order and the names its passes wrote. The same rule holds for those steps:
-no knob, pin or evidence.
+IR body takes its optimizing steps alone (`optimize_body`: the exact simplifications, every value computed once, a value
+moved out of the loop that repeats it, what nothing reads dropped): no identity reads a kernel body, so it keeps the
+order its passes wrote. The same rule holds for those steps: no knob, pin or evidence.
 
 - **A transform that something decides is a pipeline pass.** A knob the search sets, a pin, a pass stage: the
   transform lives in the pass file that owns the decision under `pipeline/passes/`, even when it is a pure body → body
@@ -146,6 +148,11 @@ kernel key, a dataset, the weights, a memo — may hold computed values under a 
 - **Evidence joins on the kernel's exact identity and the context, nothing else.** No feature takes part in the join.
 - **A new computed value in a cache needs a version.** A change to the computation bumps it and the cache is
   re-created; nothing migrates.
+
+A kernel the DB holds no row of is also asked for by its key (`SearchDB.same_as`), which finds the same kernel written
+in another way. Where both bodies read their buffers in the same order, all the stored evidence applies. In another
+order a schedule row, a split or a layout may name another place, so none is read; a cut is named by the key of its
+value and is read.
 
 The pipeline `ARCHITECTURE.md` owns the design; `tests/architecture/test_layering.py` pins the golden field lists,
 `tests/compiler/pipeline/test_strategies.py` checks that every op's knobs are decisions, and
@@ -260,21 +267,25 @@ rules, and what deliberately stays in Python.
 
 ### The normal form, held as data
 
-`tests/compiler/forms/` holds the tests of the normal form and of kernel fusion, as data. Under `cases/` each file is
-one computation, its spellings in Loop IR (a body for the normal form, kernels for kernel fusion) and the one final form
-they must all give. A decision about the form, at any layer of it, the user's or one every rule of the form agrees with,
-earns a case; a form nobody decided does not. Under `settles/` are valid bodies with no decided form, which must settle
-and keep their values, and under `answers/` kernels written to break a rule of the form, held to their values. Three
-more sets are replayed by a crate test and not by pytest (`cargo test -p emmy-ir --test cases`): `identity/` (which
-kernels are one kernel), `optimized/` (what the optimizing steps leave of a Kernel IR body) and `expressions/` (what an
-expression simplifies to). A header marked `xfail: <reason>` is a strict expected failure. **Never add a mark to make a
-red node green**, and a marked node that passes loses its mark in the PR that made it pass. A test that takes the normal
-form of a whole Loop IR body, optimizes a Kernel IR body or simplifies an expression, and compares texts, is a case, not
-a crate test: the crate keeps what no case can hold. Before adding a case, read `tests/compiler/forms/ARCHITECTURE.md`.
+`tests/compiler/forms/` holds the tests of body normalization, of the key and of kernel fusion, as data. Under `cases/`
+each file is one computation, its spellings in Loop IR (a body, or kernels for kernel fusion) and the form decided for
+it. Every spelling must have the key of the form and store what it stores. That its text is the form is asked only of
+the nodes that are not in `texts_not_the_form.txt`, the list of texts the compiler does not write. A decision about
+which computations are one, the user's or one every rule agrees with, earns a case; one nobody decided does not. Under
+`settles/` are valid bodies with no decided form, which must settle and keep their values, and under `answers/` kernels
+written to break a rule, held to their values. Three more sets are replayed by a crate test and not by pytest
+(`cargo test -p emmy-ir --test cases`): `identity/` (which kernels are one kernel, by the key), `optimized/` (what the
+optimizing steps leave of a Kernel IR body) and `expressions/` (what an expression simplifies to). The same crate test
+takes every kernel of the sets in other orders and under other names and asks for one key and for the same stored
+values. The kernels it knows to be refused are a strict list in `cases.rs`. A header marked `xfail: <reason>` is a
+strict expected failure. **Never add a mark to make a red node green**, and a marked node that passes loses its mark in
+the PR that made it pass. A test that takes the normal form of a whole Loop IR body, optimizes a Kernel IR body or
+simplifies an expression, and compares texts, is a case, not a crate test: the crate keeps what no case can hold. Before
+adding a case, read `tests/compiler/forms/ARCHITECTURE.md`.
 
-`tests/compiler/numbering/` holds, the same way and under the same marks, what the subroutine rule's comparison says
-of the values of one body: calls of one subroutine with what each passes, or values apart. A crate test replays it
-(`cargo test -p emmy-ir`), not pytest; read its `ARCHITECTURE.md` before adding a case.
+`tests/compiler/numbering/` holds, the same way and under the same marks, which values of one body are one value, and at
+what coordinates of each. A crate test replays it on the key (`cargo test -p emmy-ir`), not pytest; read its
+`ARCHITECTURE.md` before adding a case.
 
 ### macOS: the suite exits 139 (SIGSEGV)
 
