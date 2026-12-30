@@ -124,6 +124,7 @@ emmy = "emmy.dynamo:emmy_backend"
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 markers = [
+    "known_gap: the parameters of a test that hold a known gap of pull request #1710; each is a strict xfail; it goes with the last of them",
     "perf: GPU performance comparison vs PyTorch (deselected by default; run with `pytest -m perf`)",
     "goldens: a node that reads a repository golden other than the RTX 5090's; deselected by default, run nightly with `pytest -m goldens`",
     "sweep: an exhaustive run on the card (a math function over every f32 input, every corpus case through both code generators); deselected by default, run with `pytest -m sweep`",

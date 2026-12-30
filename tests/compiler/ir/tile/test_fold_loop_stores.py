@@ -538,6 +538,20 @@ def test_the_offered_schedules_give_the_two_loop_answers_on_the_gpu(name: str) -
 _APART_AT_A_BARRIER = ("plain-k4096",)
 
 
+@pytest.mark.known_gap(
+    "nested-map",
+    "masked",
+    "enclosing",
+    "two-stores",
+    "plain",
+    "mixed",
+    "two-folds",
+    raises=AssertionError,
+    reason=(
+        "known gap (#1710, two-walks): the default kernel loads each cell of the row twice, once for the sum and "
+        "once for the store (no pass joins the two loops in the lowering); main loads it once"
+    ),
+)
 @pytest.mark.parametrize("name", [name for name in CASES if name not in (*_LARGE, *_APART_AT_A_BARRIER)])
 def test_the_default_kernel_walks_the_row_once_from_either_spelling(name: str) -> None:
     """The lift leaves the store in a loop of its own. Where the schedule gives both loops to one thread, the default

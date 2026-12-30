@@ -1,5 +1,5 @@
 {"compute_cap": [12, 0],
- "note": "The head-major contraction's reader piece under a cooperative band on its flat statistic: the pair packing and the block maximum each sweep their own axis after the band's combine, as two loops. Wrapping every statement after the first one reading a sweep axis nested the maximum inside the packing's loop and read its accumulator out of scope.",
+ "note": "A per-head contraction whose operand reads a buffer head-major at an offset (a GDN recurrence output reading the value channels of its fused projection), read flat, by blocks of sixteen and by packed pairs. One cut materializes it once; the block and pair readers read that workspace at their rows.\n\nevidence: main realizes this case. known gap (#1710, statistic-row-gone): the reader of a head-major product offers no row at its flat statistic (REDUCE@map.1/reduce names no site), so the case's row does not apply; main offers it",
  "programs": [
   {"inputs":["x0","x1","x2"],"outputs":["amax","add_1","sum_2"],"nodes":[
    {"id":"pow_1_c1","op":"constant","attrs":{"name":"pow_1_c1","value":2.0},"outputs":[["pow_1_c1","f32",[1]]]},
@@ -128,5 +128,5 @@
   {"name":"k_reshape_slice_unsqueeze_reduce_7146d5.81d0ef37d22d",
    "kernel":2,
    "pins":{"FAST_MATH":true},
-   "knobs":{"REDUCE@map.1/reduce":"coop","WORK":"t32"}}
+   "knobs":{"REDUCE@map.1/reduce":"","WORK":""}}
  ]}

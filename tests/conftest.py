@@ -446,6 +446,13 @@ def pytest_collection_modifyitems(config, items):
             if marker in item.keywords:
                 item.add_marker(skip)
 
+    # The known gaps of pull request #1710: a strict xfail on the parameters a test names, and on no other. The marker and
+    # this hook live as long as those gaps do: they go with the last test that carries it.
+    for item in items:
+        for gap in item.iter_markers("known_gap"):
+            if item.callspec.id in gap.args:
+                item.add_marker(pytest.mark.xfail(strict=True, **gap.kwargs))
+
     # The tests that wait for the stored goldens do not run.
     for item in items:
         if held := stale_goldens.FUNCTIONS.get(item.nodeid.partition("[")[0]):

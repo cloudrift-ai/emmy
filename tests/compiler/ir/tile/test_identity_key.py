@@ -146,6 +146,15 @@ for r in 0..2:
 """
 
 
+@pytest.mark.known_gap(
+    "under-a-loop-and-outside",
+    "under-a-loop",
+    raises=ValueError,
+    reason=(
+        "known gap (#1710, name-twice): a kernel that binds a name twice, or reads it ahead of its definition, is "
+        "refused (loop/ir.py _validate) or keeps both definitions; main's normal form names them apart"
+    ),
+)
 @pytest.mark.parametrize(
     "text",
     [

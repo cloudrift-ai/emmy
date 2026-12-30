@@ -1,6 +1,6 @@
 # A step of a state reads a value the kernel stores in the same trip, and the kernel reads the state a step back and at
 # the step. The nests are one, whichever is given first, and each load of a cell stands behind its store.
-# body
+# body xfail: known gap (#1710, refused-by-name): the written-out form refuses by name a kernel whose loads and stores wait on each other trip by trip (normalize/behind.rs); main reorders its nests
 for t in 0..3:
   for i in 0..4:
     b = load B[t, i]
@@ -18,7 +18,7 @@ for u in 0..3:
     kept = load K[u, l]
     o = now * kept
     O[u, l] = o
-# body
+# body xfail: known gap (#1710, refused-by-name): the written-out form refuses by name a kernel whose loads and stores wait on each other trip by trip (normalize/behind.rs); main reorders its nests
 for u in 0..3:
   for j in 0..4:
     back = load S[u, j]

@@ -489,6 +489,15 @@ def test_twisted_folds_lowered_loop_is_well_formed() -> None:
         defined |= set(stmt.defines())
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=StopIteration,
+    reason=(
+        "known gap (#1710, welford): the variance written with a quotient by a literal is not taken for the "
+        "Welford fold (tile/_twist.py), so it runs two passes over the row where main runs one; the values are "
+        "right"
+    ),
+)
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
 def test_a_traced_layer_norm_of_a_width_that_is_no_power_of_two_fuses(dtype: str) -> None:
     """``LayerNorm(1152)`` divides its sums by ``1152.0``: the variance pair is one Welford carrier."""

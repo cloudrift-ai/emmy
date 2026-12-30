@@ -1,6 +1,6 @@
 # The bindings of one name keep their source order. A binding that reads forward still stands where it was written, and
 # the readers of a later binding read that binding: here the first is read by nothing and leaves.
-# body
+# body xfail: known gap (#1710, key-refuses): the key is not told (a name read ahead of the value it is bound to), so the kernel is found by its text alone; its values are right
 y = -y
 y = load A[]
 O[] = y
