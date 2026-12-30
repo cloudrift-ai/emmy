@@ -1992,6 +1992,20 @@ of a state, and under 10 a file in the rest.
 (one took 45 GB). Without code are up to 81 measured rows a hardware card (RTX 5090 61, H100 81, RTX 4090 65, A100 52, V100
 SXM2 40, RTX Pro 6000 23) and 96 of five served models; some of them `main` itself no longer builds.
 
+**All 214 red tests have a cause and none is a wrong result** (165 do not lower or offer, 43 slower or long of which 14 need
+no mark, 5 stale or rewritten, 1 not told). The 40 of the corpora are all of the 9 cases the restamp refused. A loss
+against `main` for the list: the NVFP4 encode's kernel spreads over 128 rows where `main` has 32 blocks by 128.
+
+**The dry run of the goldens found a cut this branch had stopped offering:** the `rsqrt(sum / n + eps)` of an RMS norm,
+one value a row. The cut's reading named a value only where it could not be moved ahead of its loop. The rule is one now:
+a value is repeated work if some reader of it reads a coordinate it does not; a load, a conversion of one or a constant
+is none. So a row operand that only computes is a cut as well, as the owner had said. With it Llama 3.1 8B on the V100
+SXM3 keeps 18 of 18 times (3 before), Voxtral 14 of 14 (2), the 28 programs of the RTX 5090 37 of 40 (32) and all 54
+decisions (47). It moves no kernel identity; 11 of 28 kernels gain arms, at most 10, and no pick with nothing measured
+moved. The suite and the dry run of every card run on it.
+
+The LoRA experiment's file (39 decisions, 139 measured rows) is dead on `main` as well: `main`'s own restamp drops all of it.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
