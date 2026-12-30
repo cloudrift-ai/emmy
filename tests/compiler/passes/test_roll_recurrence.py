@@ -733,7 +733,7 @@ def test_a_storing_kernel_written_out_stores_each_step_ahead_of_what_reads_it() 
 def test_a_recurrence_whose_states_only_the_next_step_reads_is_one_kernel_and_matches_eager() -> None:
     """Nothing reads a row substitution's state but the next row's: the producer, the rows and the reader are one
     kernel."""
-    got, reference = _lifted_output(_INVERSE.format(n=6), "a")
+    got, reference = _lifted_output(_INVERSE.format(n=8), "a")
     np.testing.assert_allclose(got, reference, rtol=1e-4, atol=1e-5)
 
 
