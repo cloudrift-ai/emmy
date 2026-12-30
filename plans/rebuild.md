@@ -1861,6 +1861,16 @@ the 7 has a row, so no trusted number is at risk by that measure.
 
 **Nothing is left ahead of the restamp but the "wrong" class of the red list, being sorted.**
 
+**The step for the norm costs decode attention its tensor-core cells, and that blocks the restamp** (s76, the whole suite
+on `dce4ba5a8`): 817 red of 17,936 finished, and of the ten long tests 8 red and 2 not finished; against s75, 23 newly red
+and 16 newly green. Of the 23, 2 are time limits. The other 21: 18 of attention over a cache (`test_chunk_position_mask.py`,
+`test_grouped_decode_attention.py`), whose score prefix or causal range a reader no longer finds, so the bf16 tile and
+the staged keys are gone; the block statistic of an fp8 quantize; an integer running sum that no longer compiles; and
+one of the command line. The step's worker had compared 1,304 tests, and these files were not among them. It is with
+that worker, which now runs every file of the compiler's tests before it hands back.
+
+**#1897 on `main`: every CI job passes and it is ready for review.** The merge is the owner's.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
