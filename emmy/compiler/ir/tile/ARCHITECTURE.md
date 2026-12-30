@@ -147,10 +147,12 @@ in [`ir/schedule/ARCHITECTURE.md`](../schedule/ARCHITECTURE.md).
 is repeated work, and the lift reads it with its subroutines written out (`written_out`, `ir/ARCHITECTURE.md`) and then
 with every loop shared that may be (`loops_shared`, `crates/emmy-ir/ARCHITECTURE.md`). Fusion stands the nests of a
 region side by side, and which loops they share is settled there, by legality alone: the grid is the loops around every
-output, and two projections against one operand are one loop with two accumulators and so one fold with two states.
-A shared loop may repeat a sum its neighbour needs once: an RMS norm's sum is computed again for each column when the
-loop over the columns moves outside. The cut reads the kernel as it was, so it offers that sum, and each piece computes
-it once. A kernel with a recurrence joins its nests once its states are buffers (`assembly._over_shared_loops`).
+output, and two projections against one operand are one loop with two accumulators and so one fold with two states. A
+value stands outside the loops it does not read there, so the grid of a norm is its rows. The body is read so again once
+its free axes are canonical: a loop over every cell of a matrix is its rows and its columns by then, and a sum of a row
+leaves the columns. A shared loop may still repeat a sum its neighbour needs once: the sums of two norms with other rows
+and one count of columns are computed again for each column, when the loop over the columns moves outside both. The cut
+reads the kernel as it was, so it offers each sum, and each piece computes it once. A kernel with a recurrence joins its nests once its states are buffers (`assembly._over_shared_loops`).
 Reductions that share a loop and have nothing in common come apart again as terms. The term holds no call. A fold over several loops is first the fold over the flat coordinate of their product
 (`one_loop_a_fold`), so a `Fold` that reduces has one axis. And a store of a fold's loop that reads no running state is
 a map over that loop, which the lift reads as a loop beside the fold (`stores_beside_folds`): the exact identity does
