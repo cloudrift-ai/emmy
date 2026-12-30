@@ -452,7 +452,7 @@ def restamp(
             if candidate is not None and candidate.exact_identity == identity:
                 return ref
         for stored in (*added, *document.kernels):
-            if stored.ref not in scope and _identity(stored) == identity:
+            if stored.ref not in scope and _written_shapes(stored) == kernel.written_shapes and _identity(stored) == identity:
                 return stored.ref
         ref = max(stored.ref for stored in (*document.kernels, *added)) + 1
         added.append(kernel.with_ref(ref))
@@ -621,6 +621,8 @@ def restamp(
     kernels: list[Kernel] = []
     stored_as: dict[int, int] = {}  # every surviving kernel's ref -> the ref it is stored under
     by_identity: dict[str, Kernel] = {}
+    # A restamp of one program lifts, of the other programs' kernels, only those a kernel of its own can be the same as.
+    near = {kernel.written_shapes for kernel in (*fresh.values(), *added, *unheld) if kernel is not None}
     for kernel in (*document.kernels, *added):
         if kernel.ref not in scope or (kernel.ref not in fresh and kernel.ref in carried):
             # No fresh lowering stands for it. A restamp of the file stores it as it reads; one of a program leaves
@@ -630,7 +632,7 @@ def restamp(
             rekeyed = fresh.get(kernel.ref)
         if rekeyed is None:  # dropped, or a piece no decision of the file reaches
             continue
-        identity = _identity(rekeyed)
+        identity = _identity(rekeyed) if traced is None or _written_shapes(rekeyed) in near else None
         if identity is not None and identity in by_identity:
             stored_as[kernel.ref] = by_identity[identity].ref
             report.dropped_kernels.append(f"{_label(kernel)}: the fresh lowering makes it the kernel {by_identity[identity].name}")
@@ -711,6 +713,9 @@ def restamp(
             return knobs
         return {key: spelled.get(key, value) for key, value in knobs.items()}
 
+    # The carried kernels that are ones this restamp built a tile of.
+    shapes = {definition(tile).written_shapes for tile in tiles.values()} if traced is not None else ()
+    built = {kernel.ref for kernel in kernels if _written_shapes(kernel) in shapes and _identity(kernel) in tiles}
     rows: list[Row] = []
     report.stored_as = stored_as
     for source, row in enumerate(document.rows):
@@ -723,7 +728,7 @@ def restamp(
         knobs = None if row.knobs is None else {key: value for key, value in row.knobs.items() if key not in retired}
         fresh_row = replace(row, kernel=stored_as[row.kernel], knobs=knobs)
         # The keys of a kernel this restamp built, and of one it carries where the rows it carries are spelled too.
-        spelled_here = row.kernel in scope or traced is None or _identity(next(k for k in kernels if k.ref == fresh_row.kernel)) in tiles
+        spelled_here = row.kernel in scope or traced is None or fresh_row.kernel in built
         tile = tile_of(fresh_row.kernel, fresh_row.bindings) if fresh_row.knobs and spelled_here else None
         offered = None if tile is None else offers(tile, fresh_row.bindings)
         changed = False
@@ -1335,6 +1340,14 @@ def _identity(kernel: Kernel) -> str | None:
     try:
         return kernel.exact_identity
     except Exception:  # noqa: BLE001 — a body the compiler stopped taking back is a stale kernel, not an error here
+        return None
+
+
+def _written_shapes(kernel: Kernel) -> tuple | None:
+    """``kernel.written_shapes``, or ``None`` when its stored body no longer reads: such a kernel has no identity either."""
+    try:
+        return kernel.written_shapes
+    except Exception:  # noqa: BLE001 — as in :func:`_identity`
         return None
 
 

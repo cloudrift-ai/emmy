@@ -23,7 +23,7 @@ use crate::fold::{Fold, Parts, Seed};
 use crate::lambda::Lambda;
 use crate::readings::reduce_canon;
 use crate::rewrite::TermRewrite;
-use crate::same::{same_lambdas, same_values, told};
+use crate::same::{Same, same_lambdas, told};
 use crate::twist::{Recipe, Twist};
 
 /// The kernel's axes by name, and the symbolic extents the launch binds.
@@ -156,16 +156,11 @@ impl Fold {
 
     /// Whether the value `name` of this fold's lift is the score of `pivot`: the two compared with every name
     /// fixed, this fold's axis being the pivot's once the two are fused.
-    fn is_score(&self, name: Name, pivot: &Fold, scope: &Scope) -> Result<bool> {
+    fn is_score(&self, name: Name, pivot: &Fold, same: &mut Same) -> Result<bool> {
         let two = || Error::Value("a fused pair is two reduces".into());
         let axes = (self.axis().ok_or_else(two)?, pivot.axis().ok_or_else(two)?);
         let score = pivot.lift().results()[0];
-        told(same_values(
-            (self, name),
-            (pivot, score),
-            [scope.axes, scope.axes],
-            &[axes],
-        ))
+        told(same.values((self, name), (pivot, score), &[axes]))
     }
 
     /// Each value of this fold's lift that a fusion onto `pivot` asks about, with the two answers ([`Asked`]).
@@ -181,6 +176,7 @@ impl Fold {
         let axis = pivot.axis().ok_or_else(two)?;
         let key = |term: Result<Fold>| term?.key(scope.axes, scope.extents, buffers, stored);
         let theirs = key(pivot.value_along(pivot.lift().results()[0], axis));
+        let mut same = Same::of([scope.axes; 2]);
         let mut asked = Vec::new();
         for name in self.candidates(pivot) {
             let keys = match (key(self.value_along(name, axis)), &theirs) {
@@ -190,7 +186,7 @@ impl Fold {
             };
             asked.push(Asked {
                 name,
-                fused: self.is_score(name, pivot, scope)?,
+                fused: self.is_score(name, pivot, &mut same)?,
                 key: keys,
             });
         }
@@ -290,10 +286,11 @@ impl Fold {
             .map(|(p, _)| *p)
             .collect();
         let g = pivot_params[0];
+        let mut same = Same::of([scope.axes; 2]);
         for x in self.candidates(pivot) {
             // The value may read coordinates free: this fold's own axis is the pivot's once fused, so the two are
             // compared with the two axes as one, while the residual below is cut by the value's own statements.
-            if !self.is_score(x, pivot, scope)? {
+            if !self.is_score(x, pivot, &mut same)? {
                 continue;
             }
             let found = lift.cone(x)?;
@@ -496,10 +493,9 @@ impl Fold {
                             .twist()
                             .is_some_and(|twist| twist.channels[slot - 1] == index)
                         && pivot.init()[slot] == init
-                        && told(same_values(
+                        && told(Same::of([scope.axes; 2]).values(
                             (pivot, pivot.lift().results()[slot]),
                             (&contributing, injected.results()[0]),
-                            [scope.axes, scope.axes],
                             &[(new, old)],
                         ))?;
                     if !agrees {

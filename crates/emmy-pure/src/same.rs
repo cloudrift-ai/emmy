@@ -220,8 +220,9 @@ fn named(env: &Env, name: Name) -> Rc<Node> {
 /// Pairs of axes two folds bind, the innermost last.
 type Bound = Vec<(Name, Name)>;
 
-/// The comparison of two sides' graphs.
-struct Same<'a> {
+/// The comparison of two sides' graphs. It keeps what it read and what it told, so a caller that asks of many values
+/// of two terms asks one comparison.
+pub struct Same<'a> {
     /// The axes each side's folds bind.
     axes: [&'a [Arc<Axis>]; 2],
     sides: [Reader; 2],
@@ -231,7 +232,35 @@ struct Same<'a> {
     held: Vec<Rc<Node>>,
 }
 
-impl Same<'_> {
+impl<'a> Same<'a> {
+    /// A comparison that read nothing yet. `axes` declares the axes the folds of each side bind, one table for two
+    /// terms of one kernel.
+    pub fn of(axes: [&'a [Arc<Axis>]; 2]) -> Self {
+        Same {
+            axes,
+            sides: [Reader::default(), Reader::default()],
+            memo: HashMap::new(),
+            free: [HashMap::new(), HashMap::new()],
+            held: Vec::new(),
+        }
+    }
+
+    /// Whether the value `x.1` names in the lift of `x.0` is the value `y.1` names in the lift of `y.0`, as [`same`]
+    /// compares two terms. The axis of a fold is a coordinate to a value inside its lift, so a caller that asks of
+    /// two folds' lifts pairs their axes in `start`.
+    pub fn values(
+        &mut self,
+        x: (&Fold, Name),
+        y: (&Fold, Name),
+        start: &[(Name, Name)],
+    ) -> Result<bool> {
+        let (u, v) = (
+            self.sides[0].named(x.0, x.1)?,
+            self.sides[1].named(y.0, y.1)?,
+        );
+        self.same(&u, &v, &start.to_vec())
+    }
+
     /// What is declared of the axis `name` of one side: its extent and its window.
     fn declared(&self, side: usize, name: Name) -> Result<(String, String)> {
         match self.axes[side].iter().find(|axis| axis.name == name) {
@@ -296,6 +325,7 @@ impl Same<'_> {
             return Ok(*found);
         }
         let found = self.compared(u, v, &key.2)?;
+        self.held.extend([u.clone(), v.clone()]);
         self.memo.insert(key, found);
         Ok(found)
     }
@@ -591,13 +621,7 @@ pub fn same(x: &Fold, y: &Fold, axes: [&[Arc<Axis>]; 2], start: &[(Name, Name)])
     if x.exposes().len() != y.exposes().len() {
         return Ok(false);
     }
-    let mut same = Same {
-        axes,
-        sides: [Reader::default(), Reader::default()],
-        memo: HashMap::new(),
-        free: [HashMap::new(), HashMap::new()],
-        held: Vec::new(),
-    };
+    let mut same = Same::of(axes);
     let bound: Bound = start.to_vec();
     for component in 0..x.exposes().len() {
         let (u, v) = (
@@ -611,42 +635,13 @@ pub fn same(x: &Fold, y: &Fold, axes: [&[Arc<Axis>]; 2], start: &[(Name, Name)])
     Ok(true)
 }
 
-/// Whether the value `x.1` names in the lift of `x.0` is the value `y.1` names in the lift of `y.0`, as [`same`]
-/// compares two terms. The axis of a fold is a coordinate to a value inside its lift, so a caller that asks of two
-/// folds' lifts pairs their axes in `start`.
-pub fn same_values(
-    x: (&Fold, Name),
-    y: (&Fold, Name),
-    axes: [&[Arc<Axis>]; 2],
-    start: &[(Name, Name)],
-) -> Result<bool> {
-    let mut same = Same {
-        axes,
-        sides: [Reader::default(), Reader::default()],
-        memo: HashMap::new(),
-        free: [HashMap::new(), HashMap::new()],
-        held: Vec::new(),
-    };
-    let (u, v) = (
-        same.sides[0].named(x.0, x.1)?,
-        same.sides[1].named(y.0, y.1)?,
-    );
-    same.same(&u, &v, &start.to_vec())
-}
-
 /// Whether two lambdas are one function of their parameters, each parameter of one the parameter of the other at
 /// its place: what a recipe's pattern is compared by.
 pub fn same_lambdas(x: &Lambda, y: &Lambda) -> Result<bool> {
     if x.params().len() != y.params().len() {
         return Ok(false);
     }
-    let mut same = Same {
-        axes: [&[], &[]],
-        sides: [Reader::default(), Reader::default()],
-        memo: HashMap::new(),
-        free: [HashMap::new(), HashMap::new()],
-        held: Vec::new(),
-    };
+    let mut same = Same::of([&[], &[]]);
     let mut results = Vec::new();
     for (side, lambda) in [x, y].into_iter().enumerate() {
         let env = (lambda.params().iter().enumerate())

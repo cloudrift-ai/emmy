@@ -90,7 +90,8 @@ pub(crate) fn named(body: &Body, names: &mut HashSet<Name>, external: &mut HashS
 pub(crate) fn renamed(text: &str, names: &HashSet<Name>) -> (String, Vec<String>, Vec<String>) {
     let chars: Vec<char> = text.chars().collect();
     let (mut out, mut at) = (String::with_capacity(text.len()), 0);
-    let (mut values, mut buffers): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    // The number of each value and of each buffer met so far.
+    let (mut values, mut buffers) = (HashMap::new(), HashMap::new());
     // The word before this one, and whether the text stands in the buffers of a call.
     let (mut before, mut callee, mut binding) = (String::new(), false, false);
     let word = |c: char| c.is_alphanumeric() || c == '_';
@@ -185,19 +186,19 @@ pub(crate) fn renamed(text: &str, names: &HashSet<Name>) -> (String, Vec<String>
             true => format!("sub {raw}"),
             false => raw,
         };
-        let number = match table.iter().position(|held| *held == raw) {
-            Some(number) => number,
-            None => {
-                table.push(raw.clone());
-                table.len() - 1
-            }
-        };
+        let met = table.len();
+        let number = *table.entry(raw).or_insert(met);
         out.push(letter);
         out.push_str(&number.to_string());
         callee = a_callee;
         before = String::new();
     }
-    (out, values, buffers)
+    let in_order = |table: HashMap<String, usize>| {
+        let mut met: Vec<(String, usize)> = table.into_iter().collect();
+        met.sort_unstable_by_key(|(_, number)| *number);
+        met.into_iter().map(|(name, _)| name).collect()
+    };
+    (out, in_order(values), in_order(buffers))
 }
 
 #[cfg(test)]

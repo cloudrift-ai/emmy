@@ -41,13 +41,21 @@ def _terms(root: Fold):
 Seats = dict[int, tuple[Fold, int]]
 
 
-def _replace(term: Fold, mapping: dict[int, Seats]) -> Fold:
+def _replace(term: Fold, mapping: dict[int, Seats], done: dict[int, Fold] | None = None) -> Fold:
     """The tree with every operand in ``mapping`` (by identity) replaced, each of its components by the result its
     :data:`Seats` name. Binding is positional, so a reader keeps its own param names and only their order follows the
     new operands; an operand reached twice binds once, and a component no old edge covered binds a fresh name.
 
     Seats, not an offset: the fused carrier seats each channel where its recipe declares it, so an
-    absorbed edge's components can land interleaved rather than as a run."""
+    absorbed edge's components can land interleaved rather than as a run. A term several readers share is replaced once
+    (``done``, by identity)."""
+    done = {} if done is None else done
+    if id(term) not in done:
+        done[id(term)] = _replaced(term, mapping, done)
+    return done[id(term)]
+
+
+def _replaced(term: Fold, mapping: dict[int, Seats], done: dict[int, Fold]) -> Fold:
     order: list[Fold] = []
     slots: dict[int, list[str | None]] = {}
     aliases: dict[str, str] = {}
@@ -58,7 +66,7 @@ def _replace(term: Fold, mapping: dict[int, Seats]) -> Fold:
             slots[id(new)] = [None] * len(new.exposes)
         aliases[param] = slots[id(new)][slot] or param
         slots[id(new)][slot] = aliases[param]
-    operands = tuple(_replace(edge, mapping) for edge in order)
+    operands = tuple(_replace(edge, mapping, done) for edge in order)
     if len(operands) == len(term.operands) and all(a is b for a, b in zip(operands, term.operands, strict=True)):
         return term
     lead = term.lift.params[:1] if term.axis is not None else ()

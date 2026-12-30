@@ -114,6 +114,17 @@ class KernelDef(Wire):
         return self.lifted.identity_key(with_io=True)
 
     @cached_property
+    def written_shapes(self) -> tuple:
+        """The shapes of the buffers the kernel writes, a symbolic dim as ``sym``: read off the wire with no lift, and one
+        for every two kernels of one exact identity, so it says which kernels are worth an identity to compare."""
+        from emmy.compiler.wire import wire_writes  # noqa: PLC0415 — the wire module imports this module's neighbours
+
+        written = wire_writes(self.loop_ir)
+        outputs = (output for node in self.loop_ir["nodes"] for output in node["outputs"])
+        shapes = (tuple(str(dim) if isinstance(dim, int) else "sym" for dim in shape) for name, _, shape in outputs if name in written)
+        return tuple(sorted(shapes))
+
+    @cached_property
     def key(self) -> KernelKey:
         """The kernel's key (:class:`KernelKey`), computed from the wire; none for a wire that decodes to no kernel."""
         try:
