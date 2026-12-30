@@ -1371,7 +1371,8 @@ Numbers are exact, and a type is a set of numbers with a way to bring any number
 - **Kept apart** (`kept_apart`): `x.half().float()` and `x`, and `(x + y).float()` and `x.float() + y.float()`. An
   `i32` through an `f32` is the first of these again, as `f32` does not have every `i32`. Three more are in
   `narrow_apart`: `x * y * z` at `f16`, and at `f32` with the result brought to `f16`; the same for a sum; and
-  `(x * y) * z` and `x * (y * z)` where each line is a `bf16`.
+  `(x * y) * z + x` and `x * (y * z) + x` where each product is a `bf16`. The last `x` is there for the names: without
+  it the second is the first with `x` and `z` changed over, and the two are one kernel.
 - **What never rounds:** a minus, an absolute value, a maximum, a minimum, a clamp, and a choice. Each gives a number
   that the type of the operands has, so it goes through a widening: `max(x.float(), y.float())` is
   `max(x, y).float()`. The minus and the maximum are two laws (`Facts`), and the others follow. The operands have to
@@ -1453,7 +1454,7 @@ large.
 | `i.float().int()` and `i`, `i` at `i32` | Two | An `f32` that rounds nothing in a conversion, a table of types that is too kind, or a run on small numbers. At `i16` it is one |
 | `(a * b) * c` and `a * (b * c)`, at `f16` | One | A rounding behind each factor |
 | `(a * b) * c` at `f16`, and at `f32` with the result brought to `f16`; the same for a sum | Two | A type that is left out where the operands and the result have it |
-| `(a * b) * c` and `a * (b * c)`, each line a `bf16` | Two | A collection at a type that nothing is computed at |
+| `(a * b) * c + a` and `a * (b * c) + a`, each product a `bf16` | Two | A collection at a type that nothing is computed at |
 | `max(x.float(), -y.float()).half()` and `max(x, -y)`, at `f16` | One | A minus or a maximum that is rounded |
 | `z.half().bfloat16()` and `z.bfloat16()`, `z` at `f32` | Two | Two roundings made one |
 | `x + (1 + 2 ^ -24) + 2 ^ -24` and `x + (1 + 2 ^ -23)`, at `f32` | One | Literals that are rounded |
@@ -2338,12 +2339,14 @@ the grammar of the compiler.
   and `j` (`Core/ValuesJson`). The key with every trip free is taken beside that, and joins no two values. The terms
   have one type, and no range, no recipe and no observer.
 - *`one_or_two.loop`.* Each pair says who answers it. Lean computes 40 from the kernels that are printed, and 13 for a
-  model that stands beside the text. It proves 6. For 6 it has `kept_apart` or `narrow_apart`, on a pair of the same
-  shape. The loops of these pairs are short, and a program that runs them whole tests nothing of the rule for free
-  trips. 22 pairs try named sizes. Of the 18 that are two kernels the runs of the list tell 6, and a key with the
-  sizes free tells all 18. Three more test a trip against a number that no run of the list reaches. No pair has an
-  `f64`, since the compiler computes nothing at that type. `N % 2` as a range has no trip at an even size, so the file
-  has `N % 2 + 1` and `2`.
+  model that stands beside the text. A pair that is `apart` stays two under every renaming of its buffers and of its
+  sizes: the build tries each, but for the pairs with types, where a renaming only turns a sum or a product round or
+  the theorem has every order. It proves 6. For 6 it has `kept_apart` or `narrow_apart`, on a pair of the same shape.
+  The loops of these pairs are short, and a program that runs them whole tests nothing of the rule for free trips. 22
+  pairs try named sizes. Of the 18 that are two kernels the runs of the list tell 6, and a key with the sizes free
+  tells all 18. Three more test a trip against a number that no run of the list reaches. No pair has an `f64`, since
+  the compiler computes nothing at that type. `N % 2` as a range has no trip at an even size, so the file has
+  `N % 2 + 1` and `2`.
 
 ### Replaying the table of operations
 

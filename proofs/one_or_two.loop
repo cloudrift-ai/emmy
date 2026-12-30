@@ -1,4 +1,5 @@
 # Pairs of kernels: `same` is one kernel in another spelling and has one key, `apart` is another kernel and has another.
+# A kernel is meant up to the names of its buffers and of its sizes: no renaming takes one of two that are `apart` to the other.
 # A kernel that is `apart` may be refused too: that joins nothing.
 # `same or two keys` is one kernel, and a key may give two or refuse it: a match is lost, and nothing is joined.
 # `apart` holds for a kernel with named sizes even where no run of sizes.json tells the two apart. One key there was no fault while a
@@ -167,12 +168,12 @@ O[0] = v
 # kernel
 f32 a = load A[0]
 f32 b = load B[0]
-f32 v = M < N ? a : b
+f32 v = M < N ? a : a + b
 O[0] = v
 # apart
 f32 a = load A[0]
 f32 b = load B[0]
-f32 v = M <= N ? a : b
+f32 v = M <= N ? a : a + b
 O[0] = v
 
 # No size in the middle. Computed in Lean.
@@ -646,14 +647,16 @@ bf16 y = load Y[0]
 bf16 z = load Z[0]
 bf16 v0 = x * y
 bf16 v1 = v0 * z
-O[0] = v1
+f32 v2 = v1 + x
+O[0] = v2
 # apart
 bf16 x = load X[0]
 bf16 y = load Y[0]
 bf16 z = load Z[0]
 bf16 v0 = y * z
 bf16 v1 = x * v0
-O[0] = v1
+f32 v2 = v1 + x
+O[0] = v2
 
 # A minus or a maximum that is rounded. Proved in Lean.
 # kernel

@@ -85,7 +85,8 @@ def someSizes : List (ℕ × ℕ) := [(1, 2), (2, 1), (3, 5), (5, 3), (7, 8), (8
 /-- One at each of the sizes, or two at some. -/
 def sized (why : String) (one : Bool) (K L : Sized) : Pair where
   why; one; how := .computed; left := K.text; right := L.text
-  holds := if one then someSizes.all fun (n, m) => same (K.at n m) (L.at n m) else someSizes.any fun (n, m) => apart (K.at n m) (L.at n m)
+  holds := if one then someSizes.all fun (n, m) => same (K.at n m) (L.at n m) else (someSizes.any fun (n, m) => apart (K.at n m) (L.at n m)) &&
+    someSizes.any fun (n, m) => apart (K.at n m) (L.at m n)
 
 /-- `O[i] = X[e]` for `i` in `0..N`. -/
 def along (e : Index → Index → Index) : Sized := fun (N, n) _ => kernel [(0, [n])] [(1, [n])] do
@@ -142,27 +143,35 @@ def told (x y : AtSizes) : Bool :=
 /-- The key where each size is a free name, as a trip is. A test, a clamp and a quotient are then symbols of their operands. -/
 def sizeFree (x : FreeTrips.Body Index) : List ℚ :=
   Hash.list (x.hash (↑) ([100, 101, 103].map fun a => (a, FreeTrips.trip (a + 1000))))
-def onSizes (why : String) (one : Bool) (x y : AtSizes) (free free2 : FreeTrips.Body Index) (left right : List String) : Pair where
+/-- Two kernels stay two whatever the sizes of the second are called, for each of its readings `ys`. -/
+def renamedApart (x : AtSizes) (ys : List AtSizes) : Bool :=
+  ys.all fun y => [100, 101, 103].permutations.all fun names => manySizes.any fun (n, m) =>
+    let run (names : List ℕ) : List (ℕ × ℤ) := names.zip [(n : ℤ), m, 7]; x (run [100, 101, 103]) ≠ y (run names)
+/-- The readings `ys` of the second kernel have its buffers renamed. -/
+def onSizes (why : String) (one : Bool) (x y : AtSizes) (free free2 : FreeTrips.Body Index) (left right : List String)
+    (ys : List AtSizes := [y]) : Pair where
   why; one; how := .computed; left; right; told := one || told x y; lost := one && sizeFree free ≠ sizeFree free2
   holds :=
     let l := manySizes.map fun (n, m) => let s : List (ℕ × ℤ) := [(100, n), (101, m), (103, 7)]; (x s, y s)
-    l.all (fun v => v.1.isSome && v.2.isSome) && (one = l.all fun v => v.1 = v.2) && (one || sizeFree free ≠ sizeFree free2)
+    l.all (fun v => v.1.isSome && v.2.isSome) && (one = l.all fun v => v.1 = v.2) && (one || sizeFree free ≠ sizeFree free2 && renamedApart x ys)
 /-- `O[0] = X[e]`, where `e` reads the sizes alone. -/
 def placed (why : String) (one : Bool) (e f : Index) : Pair :=
   let text (e : Index) := [s!"f32 v = load X[{(ofIndex e).1}]", "O[0] = v"]
   onSizes why one (Index.eval · e) (Index.eval · f) (.load 0 [e]) (.load 0 [f]) (text e) (text f)
-/-- `O[0]` is `a` where the test holds, and else `b`. -/
-def asked (why : String) (t u : Compare × Index × Index) : Pair :=
+/-- `O[0]` is `a` where the test holds, and else `b`, or `a + b`. With the arm `b` the opposite test and the arms changed over are one
+kernel with the first, and `M <= N` is the opposite of `M < N` once the two sizes are renamed. -/
+def asked (why : String) (t u : Compare × Index × Index) (sum := false) : Pair :=
   let sign : Compare → String | .less => "<" | .most => "<=" | .equal => "=="
   let text (t : Compare × Index × Index) := ["f32 a = load A[0]", "f32 b = load B[0]",
-    s!"f32 v = {(ofIndex t.2.1).1} {sign t.1} {(ofIndex t.2.2).1} ? a : b", "O[0] = v"]
-  let value (t : Compare × Index × Index) : AtSizes := fun s => do
-    let (i, j) := (← t.2.1.eval s, ← t.2.2.eval s); some (if t.1.on i j then 1 else 0)
+    s!"f32 v = {(ofIndex t.2.1).1} {sign t.1} {(ofIndex t.2.2).1} ? a : {if sum then "a + b" else "b"}", "O[0] = v"]
+  let value (a b : ℤ) (t : Compare × Index × Index) : AtSizes := fun s => do
+    let (i, j) := (← t.2.1.eval s, ← t.2.2.eval s); some (if t.1.on i j then a else if sum then a + b else b)
+  let (a, b) : FreeTrips.Body Index × FreeTrips.Body Index := (.load 0 [0], if sum then .add (.load 0 [0]) (.load 1 [0]) else .load 1 [0])
   let body : Compare × Index × Index → FreeTrips.Body Index
-    | (.less, i, j) => .choose (.sub j i) (.load 0 [0]) (.load 1 [0])
-    | (.most, i, j) => .choose (.sub (.add j 1) i) (.load 0 [0]) (.load 1 [0])
-    | (.equal, i, j) => .choose (.sub (.add j 1) i) (.choose (.sub (.add i 1) j) (.load 0 [0]) (.load 1 [0])) (.load 1 [0])
-  onSizes why false (value t) (value u) (body t) (body u) (text t) (text u)
+    | (.less, i, j) => .choose (.sub j i) a b
+    | (.most, i, j) => .choose (.sub (.add j 1) i) a b
+    | (.equal, i, j) => .choose (.sub (.add j 1) i) (.choose (.sub (.add i 1) j) a b) b
+  onSizes why false (value 1 10 t) (value 1 10 u) (body t) (body u) (text t) (text u) [value 1 10 u, value 10 1 u]
 
 def listed : List Pair :=
   let (N, M) := (sizeN, sizeM); let never : Compare × Index × Index := (.less, N, .lit 0)
@@ -170,7 +179,7 @@ def listed : List Pair :=
   let two (k l : ℤ) : Index := .sub (.min N (.lit k)) (.min N (.lit l))
   [ asked "Two sizes that are never equal" (.equal, M, N) never,
     asked "Two sizes that are never equal" (.equal, M, N) (.equal, M, .add N (.lit 100)),
-    asked "Two sizes that are never equal" (.less, M, N) (.most, M, N),
+    asked "Two sizes that are never equal" (.less, M, N) (.most, M, N) (sum := true),
     asked "No size in the middle" (.less, N, .lit 100) (.less, N, .lit 50),
     placed "No size in the middle" false (two 100 50) (two 90 40),
     -- `N % 3 = 1` and `N % 4 = 1`, each as 1 or 0. The other two sizes are there so that `N` can be the third.
@@ -212,7 +221,7 @@ def farTests : List Pair :=
   let key (v : FreeTrips.Body Index) := Hash.list (v.hash (↑) [(0, FreeTrips.trip 100)])
   { why, one := false, how := .modelled, told := false, left := text s!"{test} ? x : y", right := text "copy(x)"
     -- the test holds up to the trip `n - 1`, and not at the trip `n`
-    holds := key (.choose before x (.load 1 [i])) ≠ key x ∧ before.eval [(0, n - 1)] = some 1 ∧ before.eval [(0, n)] = some 0 }
+    holds := ([0, 1].all fun b => key (.choose before x (.load 1 [i])) ≠ key (.load b [i])) ∧ before.eval [(0, n - 1)] = some 1 ∧ before.eval [(0, n)] = some 0 }
 
 /-! ### Tests on loaded values
 
@@ -223,6 +232,18 @@ opposite tests and for a test as a value, until choices are written in one form.
 def chosen (test yes no : String) (loads : List String) : List String := loads ++ [s!"f32 v = {test} ? {yes} : {no}", "O[0] = v"]
 def whole (l : List String) : List String := l.map fun v => s!"i32 {v} = load {v.capitalize}[0]"
 def float (l : List String) : List String := l.map fun v => s!"f32 {v} = load {v.capitalize}[0]"
+def _root_.NormalForm.Core.Hash.Gated.renamed (g : Buffer → Buffer) : Gated → Gated
+  | .plain t => .plain (map (fun c => ⟨g c.buffer, c.place⟩) t)
+  | .apply e parts => .apply e fun i => (parts i).renamed g
+  | .choose w is x y a b => .choose w is (x.renamed g) (y.renamed g) (a.renamed g) (b.renamed g)
+def _root_.NormalForm.Core.Hash.Gated.reads : Gated → List Buffer
+  | .plain t => (leaves t).map (·.buffer)
+  | .apply _ parts => (List.ofFn fun i => (parts i).reads).flatten
+  | .choose _ _ x y a b => x.reads ++ y.reads ++ a.reads ++ b.reads
+/-- Two kernels, whatever the buffers of the second are called. -/
+def two (s t : Gated) : Bool := let l := (s.reads ++ t.reads).dedup
+  l.permutations.all fun g => !agree s (t.renamed fun b => ((l.zip g).lookup b).getD b)
+
 /-- "And" and "or" of a truth value `c` and a loaded `x`: each asks whether `x` is other than 0. That is the truth value `t`, and with it a
 product is right (`flag_says`). With `x` itself in the product it is another kernel. -/
 def flags : List Pair :=
@@ -232,25 +253,25 @@ def flags : List Pair :=
   let times (v : String) := loads ++ ["f32 p = x * y", s!"f32 v = {v}", "O[0] = v"]
   [{ why := "An and with a loaded value, or a product with it", one := false, how := .modelled
      left := read "c && x", right := times "where(c, p, 0.0)"
-     holds := let both := c.when (t.when y 0) 0; agree both (c.when (t * y) 0) ∧ !agree both (c.when (x * y) 0) },
+     holds := let both := c.when (t.when y 0) 0; agree both (c.when (t * y) 0) ∧ two both (c.when (x * y) 0) },
    { why := "An or with a loaded value, or a product with it", one := false, how := .modelled
      left := read "c || x", right := times "where(c, y, p)"
-     holds := let either := c.when y (t.when y 0); agree either (c.when y (t * y)) ∧ !agree either (c.when y (x * y)) }]
+     holds := let either := c.when y (t.when y 0); agree either (c.when y (t * y)) ∧ two either (c.when y (x * y)) }]
 def tests : List Pair := flags ++ [
   { why := "Float tests answered with numbers", one := false, how := .modelled
     left := chosen "x * (y + z) < c" "a" "b" (float ["x", "y", "z", "c", "a", "b"])
     right := chosen "x * y + x * z < c" "a" "b" (float ["x", "y", "z", "c", "a", "b"])
-    holds := !agree (.choose false .less (x * (y + z)) c a b) (.choose false .less (x * y + x * z) c a b) },
+    holds := two (.choose false .less (x * (y + z)) c a b) (.choose false .less (x * y + x * z) c a b) },
   { why := "A float test turned around: a NaN fails both", one := false, how := .modelled
     left := chosen "x < y" "a" "b" (float ["x", "y", "a", "b"]), right := chosen "y <= x" "b" "a" (float ["x", "y", "a", "b"])
-    holds := !agree (.choose false .less x y a b) (.choose false .most y x b a) },
+    holds := two (.choose false .less x y a b) (.choose false .most y x b a) },
   { why := "Too few runs, or numbers from too far", one := false, how := .modelled
     left := chosen "x == 3" "a" "b" (whole ["x"] ++ float ["a", "b"]), right := float ["b"] ++ ["O[0] = b"]
-    holds := !agree (.choose true .equal x 3 a b) b },
+    holds := two (.choose true .equal x 3 a b) b },
   { why := "A cell that is not stored counted as 0", one := false, how := .modelled
     left := whole ["x"] ++ ["if 0 < x:", "  f32 a = load A[0]", "  O[0] = a"]
     right := chosen "0 < x" "a" "0.0" (whole ["x"] ++ float ["a"])
-    holds := !agree (held c [(m, a)]) (.choose true .less 0 x a 0) },
+    holds := two (held c [(m, a)]) (.choose true .less 0 x a 0) },
   { why := "A sum of bytes that does not wrap", one := false, how := .modelled
     left := ["u8 i = load I[0]", "u8 j = load J[0]", "u8 s = i + j", "f32 v = load X[s // 2]", "O[0] = v"]
     right := ["u8 i = load I[0]", "u8 j = load J[0]", "i32 s = i + j", "f32 v = load X[s // 2]", "O[0] = v"]
@@ -335,7 +356,8 @@ def nearest (digits n : ℕ) : ℕ :=
 #guard [(24, 2 ^ 24 + 1), (24, 2 ^ 24 + 3), (11, 4113), (8, 4113), (8, 4112)].map (fun (d, n) => nearest d n) =
   [2 ^ 24, 2 ^ 24 + 4, 4112, 4128, 4096]
 
--- A key need not know when a conversion is exact, so three of these may get two keys.
+-- A key need not know when a conversion is exact, so three of these may get two keys. Those that are two stay two under any names: a pair
+-- has one buffer, or a renaming only turns a sum or a product round, or the theorem has every order of the names.
 def types : List Pair := [
   proved "No table of what a value came from" .f16 1
     (into .f16 (into .f32 (input .f16 0))) (input .f16 0) (wider _ (by simp [widths])),
@@ -359,8 +381,8 @@ def types : List Pair := [
     ["f32 v0 = x * y", "f32 v1 = v0 * z", "f16 v2 = copy(v1)"],
   stored "A sum at f16, or one at f32 that is rounded at its end" .f16 ["f16 v0 = x + y", "f16 v1 = v0 + z"]
     ["f32 v0 = x + y", "f32 v1 = v0 + z", "f16 v2 = copy(v1)"],
-  stored "A rounding behind each factor at bf16, where nothing is computed" .bf16 ["bf16 v0 = x * y", "bf16 v1 = v0 * z"]
-    ["bf16 v0 = y * z", "bf16 v1 = x * v0"],
+  stored "A rounding behind each factor at bf16, where nothing is computed" .bf16 ["bf16 v0 = x * y", "bf16 v1 = v0 * z", "f32 v2 = v1 + x"]
+    ["bf16 v0 = y * z", "bf16 v1 = x * v0", "f32 v2 = v1 + x"],
   { proved "A minus or a maximum that is rounded" .f16 2 (into .f16 (larger (into .f32 (input .f16 0)) (minus (into .f32 (input .f16 1)))))
       (larger (input .f16 0) (minus (input .f16 1)))
       (.trans (.conv _ _ (.trans (.pick _ (.refl _)
@@ -400,7 +422,8 @@ def ruledOut : List Pair :=
 def freeTrips : List Pair :=
   let of (why : String) (shapes : List (List ℕ)) (m l : M (Expr Name)) : Pair :=
     let K (m : M (Expr Name)) := kernel (shapes.zipIdx.map fun (s, b) => (b, s)) [(2, [1])] do emit (.write 2 [0] (← m))
-    { why, one := false, how := .computed, holds := apart (K m) (K l)
+    { why, one := false, how := .computed
+      holds := (List.range shapes.length).permutations.all fun g => apart (renameKernel (fun b => g.getD b b) (K m)) (K l)
       left := ofKernel (K m) ["X", "Y", "O"], right := ofKernel (K l) ["X", "Y", "O"] }
   let half (x : Expr Name) : Expr Name := .lit (1 / 2) * x
   let three (i : Index → Index → Index) := reduce .add 12 fun a => reduce .add 9 fun b => reduce .add 10 fun c => load 0 [i a b, c]
@@ -442,6 +465,7 @@ def How.text : How → String
   | .proved => "Proved in Lean." | .shape => "Proved in Lean for a pair of this shape, with a wide and a narrow type."
 def file : String := "\n".intercalate (
   ["# Pairs of kernels: `same` is one kernel in another spelling and has one key, `apart` is another kernel and has another.",
+   "# A kernel is meant up to the names of its buffers and of its sizes: no renaming takes one of two that are `apart` to the other.",
    "# A kernel that is `apart` may be refused too: that joins nothing.",
    "# `same or two keys` is one kernel, and a key may give two or refuse it: a match is lost, and nothing is joined.",
    "# `apart` holds for a kernel with named sizes even where no run of sizes.json tells the two apart. One key there was no fault while a",
