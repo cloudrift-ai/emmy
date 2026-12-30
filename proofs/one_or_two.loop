@@ -397,6 +397,38 @@ for i in 0..N:
   f32 v = copy(x)
   O[i] = v
 
+# An and with a loaded value, or a product with it. Computed in Lean, for a model that stands beside this text.
+# kernel
+bool c = load C[0]
+f32 x = load X[0]
+f32 y = load Y[0]
+bool t = c && x
+f32 v = where(t, y, 0.0)
+O[0] = v
+# apart
+bool c = load C[0]
+f32 x = load X[0]
+f32 y = load Y[0]
+f32 p = x * y
+f32 v = where(c, p, 0.0)
+O[0] = v
+
+# An or with a loaded value, or a product with it. Computed in Lean, for a model that stands beside this text.
+# kernel
+bool c = load C[0]
+f32 x = load X[0]
+f32 y = load Y[0]
+bool t = c || x
+f32 v = where(t, y, 0.0)
+O[0] = v
+# apart
+bool c = load C[0]
+f32 x = load X[0]
+f32 y = load Y[0]
+f32 p = x * y
+f32 v = where(c, y, p)
+O[0] = v
+
 # Float tests answered with numbers. Computed in Lean, for a model that stands beside this text.
 # kernel
 f32 x = load X[0]

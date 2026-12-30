@@ -223,7 +223,20 @@ opposite tests and for a test as a value, until choices are written in one form.
 def chosen (test yes no : String) (loads : List String) : List String := loads ++ [s!"f32 v = {test} ? {yes} : {no}", "O[0] = v"]
 def whole (l : List String) : List String := l.map fun v => s!"i32 {v} = load {v.capitalize}[0]"
 def float (l : List String) : List String := l.map fun v => s!"f32 {v} = load {v.capitalize}[0]"
-def tests : List Pair := [
+/-- "And" and "or" of a truth value `c` and a loaded `x`: each asks whether `x` is other than 0. That is the truth value `t`, and with it a
+product is right (`flag_says`). With `x` itself in the product it is another kernel. -/
+def flags : List Pair :=
+  let t : Gated := .choose false .equal x 0 0 1
+  let loads := "bool c = load C[0]" :: float ["x", "y"]
+  let read (test : String) := loads ++ [s!"bool t = {test}", "f32 v = where(t, y, 0.0)", "O[0] = v"]
+  let times (v : String) := loads ++ ["f32 p = x * y", s!"f32 v = {v}", "O[0] = v"]
+  [{ why := "An and with a loaded value, or a product with it", one := false, how := .modelled
+     left := read "c && x", right := times "where(c, p, 0.0)"
+     holds := let both := c.when (t.when y 0) 0; agree both (c.when (t * y) 0) ∧ !agree both (c.when (x * y) 0) },
+   { why := "An or with a loaded value, or a product with it", one := false, how := .modelled
+     left := read "c || x", right := times "where(c, y, p)"
+     holds := let either := c.when y (t.when y 0); agree either (c.when y (t * y)) ∧ !agree either (c.when y (x * y)) }]
+def tests : List Pair := flags ++ [
   { why := "Float tests answered with numbers", one := false, how := .modelled
     left := chosen "x * (y + z) < c" "a" "b" (float ["x", "y", "z", "c", "a", "b"])
     right := chosen "x * y + x * z < c" "a" "b" (float ["x", "y", "z", "c", "a", "b"])
@@ -422,7 +435,7 @@ def pairs : List Pair := sizes ++ listed ++ farTests ++ tests ++ types ++ ruledO
 -- Every answer that Lean can give is the one that is stated, and every kernel has a text.
 #guard pairs.all fun p => p.holds ∧ (p.left ++ p.right).all fun l => !(l.replace " ? " "").contains '?'
 -- How many answers have which ground.
-#guard [How.computed, .modelled, .proved, .shape].map (fun h => (pairs.filter (·.how = h)).length) = [40, 11, 6, 6]
+#guard [How.computed, .modelled, .proved, .shape].map (fun h => (pairs.filter (·.how = h)).length) = [40, 13, 6, 6]
 
 def How.text : How → String
   | .computed => "Computed in Lean." | .modelled => "Computed in Lean, for a model that stands beside this text."
