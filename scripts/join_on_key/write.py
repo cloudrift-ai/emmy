@@ -6,6 +6,7 @@ one loop); the loops around each store; the loop tree; the lines. Every choice i
 """
 import re, sys, hashlib, os
 WHOLE=os.environ.get('DIGITS')!='1'   # one loop for a number that is read by its digits
+APART=os.environ.get('APART')=='1'   # no two folds share a loop, for a look at what sharing changes in the key
 INPLACE=os.environ.get('INPLACE','1')!='0'
 WORDS,UPRIGHT=(c!='0' for c in os.environ.get('SAID','11'))
 CHOSEN,PERSUM,TYPED=(c!='0' for c in os.environ.get('LIFTED','111'))
@@ -699,7 +700,7 @@ class Put:
                 a,b=group[order[y]],group[order[x]]
                 if a==b: continue
                 both={c:options[a][c]+options[b][c] for c in options[a] if c in options[b]}
-                if not both: continue
+                if not both or APART: continue
                 if a in reach(b) or b in reach(a): continue
                 for i in member[b]: group[i]=a
                 member[a]+=member.pop(b); options[a]=both; p.joined+=1

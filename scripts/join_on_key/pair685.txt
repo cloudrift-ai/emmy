@@ -1,0 +1,193 @@
+in9 = load b2[0]
+for a0 in 0..64:
+  let i64 v10 = a0
+  let i64 v12 = (((N1 + 63) % 64)) * (a0)
+  let i64 v13 = (N1) * (a0)
+  for a1 in 0..16:
+    for a2 in 0..256:
+      for a3 in 0..(((N1 + 63) / 64) + (a0) * (((N1 + 63) / 64)) - N1 < 0 ? ((N1 + 63) / 64) : N1 - (a0) * (((N1 + 63) / 64))):
+        for a4 in 0..256:
+          in0 = load b1[0, 256 * a1 + a4]
+          in1 = load b5[a3 + (a0) * (((N1 + 63) / 64)), ((a1) / 8), a4]
+          f32 v2 = in0 * in1
+          acc12 <- add(acc12, v2) over a4
+          in3 = load b1[1, 256 * a1 + a4]
+          f32 v4 = in3 * in1
+          acc13 <- add(acc13, v4) over a4
+          in5 = load b1[3, 256 * a1 + a4]
+          f32 v6 = in5 * in1
+          acc14 <- add(acc14, v6) over a4
+          in7 = load b1[2, 256 * a1 + a4]
+          f32 v8 = in7 * in1
+          acc15 <- add(acc15, v8) over a4
+        let i64 v11 = a3
+        f32 v14 = 0.984375 * v10 + v11 + 0.015625 * v13 - 0.015625 * v12
+        bool v15 = in9 < v14
+        f32 v16 = where(v15, -1000000000.0, 0.0)
+        v17 = 0.0625 * acc12 + v16
+        f32 v18 = maximum(v17, acc0)
+        v19 = v18 * acc1
+        in20 = load b4[a3 + (a0) * (((N1 + 63) / 64)), ((a1) / 8), a2]
+        f32 v21 = -0.0625 * acc12 * in20
+        f32 v22 = where(v15, v21, 0.0)
+        v23 = acc12 - 16000000000.0
+        f32 v24 = v23 * in20
+        f32 v25 = acc12 * in20
+        v26 = 0.0625 * v24 + 0.0625 * v25 + v18
+        v27 = 0.0625 * v25 + v18
+        f32 v28 = where(v15, v26, v27)
+        acc0 <- maximum(acc0, v17) over a3
+        acc1 <- add(v19, v17) over a3
+        acc2 <- add(v22, v28) over a3
+        f32 v29 = 0.984375 * v10 + v11 + 0.015625 * v13 - 0.015625 * v12 - 1.0
+        bool v30 = in9 < v29
+        f32 v31 = where(v30, -1000000000.0, 0.0)
+        v32 = 0.0625 * acc13 + v31
+        f32 v33 = maximum(v32, acc3)
+        v34 = v33 * acc4
+        f32 v35 = -0.0625 * acc13 * in20
+        f32 v36 = where(v30, v35, 0.0)
+        v37 = acc13 - 16000000000.0
+        f32 v38 = v37 * in20
+        f32 v39 = acc13 * in20
+        v40 = v33 + 0.0625 * v38 + 0.0625 * v39
+        v41 = v33 + 0.0625 * v39
+        f32 v42 = where(v30, v40, v41)
+        acc3 <- maximum(acc3, v32) over a3
+        acc4 <- add(v34, v32) over a3
+        acc5 <- add(v36, v42) over a3
+        f32 v43 = 0.984375 * v10 + v11 + 0.015625 * v13 - 0.015625 * v12 - 3.0
+        bool v44 = in9 < v43
+        f32 v45 = where(v44, -1000000000.0, 0.0)
+        v46 = 0.0625 * acc14 + v45
+        f32 v47 = maximum(v46, acc6)
+        v48 = v47 * acc7
+        f32 v49 = -0.0625 * acc14 * in20
+        f32 v50 = where(v44, v49, 0.0)
+        v51 = acc14 - 16000000000.0
+        f32 v52 = v51 * in20
+        f32 v53 = acc14 * in20
+        v54 = 0.0625 * v52 + 0.0625 * v53 + v47
+        v55 = 0.0625 * v53 + v47
+        f32 v56 = where(v44, v54, v55)
+        acc6 <- maximum(acc6, v46) over a3
+        acc7 <- add(v48, v46) over a3
+        acc8 <- add(v50, v56) over a3
+        f32 v57 = 0.984375 * v10 + v11 + 0.015625 * v13 - 0.015625 * v12 - 2.0
+        bool v58 = in9 < v57
+        f32 v59 = where(v58, -1000000000.0, 0.0)
+        v60 = 0.0625 * acc15 + v59
+        f32 v61 = maximum(v60, acc9)
+        v62 = acc10 * v61
+        f32 v63 = -0.0625 * acc15 * in20
+        f32 v64 = where(v58, v63, 0.0)
+        v65 = acc15 - 16000000000.0
+        f32 v66 = v65 * in20
+        f32 v67 = acc15 * in20
+        v68 = 0.0625 * v66 + 0.0625 * v67 + v61
+        v69 = 0.0625 * v67 + v61
+        f32 v70 = where(v58, v68, v69)
+        acc9 <- maximum(acc9, v60) over a3
+        acc10 <- add(v62, v60) over a3
+        acc11 <- add(v64, v70) over a3
+      b3[1, a0, 0, a1, a2] = acc1
+      b3[1, a0, 1, a1, a2] = acc4
+      b3[1, a0, 3, a1, a2] = acc7
+      b3[1, a0, 2, a1, a2] = acc10
+=====
+in9 = load b2[0]
+for a0 in 0..64:
+  let i64 v10 = a0
+  let i64 v12 = (((N1 + 63) % 64)) * (a0)
+  let i64 v13 = (N1) * (a0)
+  for a1 in 0..16:
+    for a2 in 0..256:
+      for a3 in 0..minimum((N1 + 63) / 64, N1 - a0 * ((N1 + 63) / 64)):
+        for a4 in 0..256:
+          in0 = load b1[0, 256 * a1 + a4]
+          in1 = load b5[a3 + (a0) * (((N1 + 63) / 64)), ((a1) / 8), a4]
+          f32 v2 = in0 * in1
+          acc12 <- add(acc12, v2) over a4
+          in3 = load b1[1, 256 * a1 + a4]
+          f32 v4 = in3 * in1
+          acc13 <- add(acc13, v4) over a4
+          in5 = load b1[3, 256 * a1 + a4]
+          f32 v6 = in5 * in1
+          acc14 <- add(acc14, v6) over a4
+          in7 = load b1[2, 256 * a1 + a4]
+          f32 v8 = in7 * in1
+          acc15 <- add(acc15, v8) over a4
+        let i64 v11 = a3
+        f32 v14 = 0.984375 * v10 + v11 + 0.015625 * v13 - 0.015625 * v12
+        bool v15 = in9 < v14
+        f32 v16 = where(v15, -1000000000.0, 0.0)
+        v17 = 0.0625 * acc12 + v16
+        f32 v18 = maximum(v17, acc0)
+        v19 = v18 * acc1
+        in20 = load b4[a3 + (a0) * (((N1 + 63) / 64)), ((a1) / 8), a2]
+        f32 v21 = -0.0625 * acc12 * in20
+        f32 v22 = where(v15, v21, 0.0)
+        v23 = acc12 - 16000000000.0
+        f32 v24 = v23 * in20
+        f32 v25 = acc12 * in20
+        v26 = 0.0625 * v24 + 0.0625 * v25 + v18
+        v27 = 0.0625 * v25 + v18
+        f32 v28 = where(v15, v26, v27)
+        acc0 <- maximum(acc0, v17) over a3
+        acc1 <- add(v19, v17) over a3
+        acc2 <- add(v22, v28) over a3
+        f32 v29 = 0.984375 * v10 + v11 + 0.015625 * v13 - 0.015625 * v12 - 1.0
+        bool v30 = in9 < v29
+        f32 v31 = where(v30, -1000000000.0, 0.0)
+        v32 = 0.0625 * acc13 + v31
+        f32 v33 = maximum(v32, acc3)
+        v34 = v33 * acc4
+        f32 v35 = -0.0625 * acc13 * in20
+        f32 v36 = where(v30, v35, 0.0)
+        v37 = acc13 - 16000000000.0
+        f32 v38 = v37 * in20
+        f32 v39 = acc13 * in20
+        v40 = v33 + 0.0625 * v38 + 0.0625 * v39
+        v41 = v33 + 0.0625 * v39
+        f32 v42 = where(v30, v40, v41)
+        acc3 <- maximum(acc3, v32) over a3
+        acc4 <- add(v34, v32) over a3
+        acc5 <- add(v36, v42) over a3
+        f32 v43 = 0.984375 * v10 + v11 + 0.015625 * v13 - 0.015625 * v12 - 3.0
+        bool v44 = in9 < v43
+        f32 v45 = where(v44, -1000000000.0, 0.0)
+        v46 = 0.0625 * acc14 + v45
+        f32 v47 = maximum(v46, acc6)
+        v48 = v47 * acc7
+        f32 v49 = -0.0625 * acc14 * in20
+        f32 v50 = where(v44, v49, 0.0)
+        v51 = acc14 - 16000000000.0
+        f32 v52 = v51 * in20
+        f32 v53 = acc14 * in20
+        v54 = 0.0625 * v52 + 0.0625 * v53 + v47
+        v55 = 0.0625 * v53 + v47
+        f32 v56 = where(v44, v54, v55)
+        acc6 <- maximum(acc6, v46) over a3
+        acc7 <- add(v48, v46) over a3
+        acc8 <- add(v50, v56) over a3
+        f32 v57 = 0.984375 * v10 + v11 + 0.015625 * v13 - 0.015625 * v12 - 2.0
+        bool v58 = in9 < v57
+        f32 v59 = where(v58, -1000000000.0, 0.0)
+        v60 = 0.0625 * acc15 + v59
+        f32 v61 = maximum(v60, acc9)
+        v62 = acc10 * v61
+        f32 v63 = -0.0625 * acc15 * in20
+        f32 v64 = where(v58, v63, 0.0)
+        v65 = acc15 - 16000000000.0
+        f32 v66 = v65 * in20
+        f32 v67 = acc15 * in20
+        v68 = 0.0625 * v66 + 0.0625 * v67 + v61
+        v69 = 0.0625 * v67 + v61
+        f32 v70 = where(v58, v68, v69)
+        acc9 <- maximum(acc9, v60) over a3
+        acc10 <- add(v62, v60) over a3
+        acc11 <- add(v64, v70) over a3
+      b3[1, a0, 0, a1, a2] = acc1
+      b3[1, a0, 1, a1, a2] = acc4
+      b3[1, a0, 3, a1, a2] = acc7
+      b3[1, a0, 2, a1, a2] = acc10

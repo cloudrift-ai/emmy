@@ -50,3 +50,9 @@ After the first report on the scheduler, against the compiler's tip `307a81d95`:
 - `piece.py`: the pieces of a cut, and each written again from its own key.
 - `sunk.py`: the writer with a sum put in a loop that it does not read, where that has fewer loops. `swapall.py`, `greedyall.py`, `cap.py`: counts of what each choice saves.
 - `low.py`: the lowest values in which two texts differ. `more_misses.py`: the misses M, N and O.
+
+The round trip on the compiler's own key, tip `4e56e75b8`, with no trial patch:
+
+- `keys9.py`, `back9.py`, `tr9.py`, `see9.py`: the stored keys, which bodies have to be written again, those written, and the table.
+- `gr9.py`, `ap.py`: kernels on which the search does not end, written by joining, or with no loop shared (`APART=1`).
+- `anon.py`: the lowest values in which two texts differ, whatever the labels of their buffers. `tip_misses.py`, `pair685.txt`: the misses P, Q, R and the time T.
