@@ -89,10 +89,19 @@ fn counted(pairs: &[Pair], wanted: Option<Told>) -> Counts {
     counts
 }
 
-/// Holds every pair of `pairs` that is two kernels to two keys or a refusal.
+/// Holds every pair of `pairs` that is two kernels to two keys or a refusal. A pair is of kernels over the same buffers,
+/// and the key names none, so two that are each other's renaming have one key rightly: `(x * y) * z` and `x * (y * z)`
+/// with a rounding behind each product change places with `x` and `z`. The fault is one key where each buffer is told by
+/// its name as well.
 fn two_kernels(pairs: &[Pair]) -> Counts {
+    let named = |text: &str| {
+        let body = parse_body(text).unwrap_or_else(|refused| panic!("{refused}:\n{text}"));
+        let none = fingerprint::Buffers::new();
+        let kernel = fingerprint::Kernel::of(&body, &none, LIMIT, fingerprint::Cells::Free);
+        fingerprint::fingerprint_of(kernel, &fingerprint::by_name).map(|found| found.key)
+    };
     for (why, one, other) in pairs {
-        let joined = told(one, other) == Told::One;
+        let joined = told(one, other) == Told::One && named(one).ok() == named(other).ok();
         assert!(
             !joined,
             "two kernels with one key ({why}):\n{one}\nand\n{other}"

@@ -1,15 +1,18 @@
-# The normal form, held as data
+# Normalization, the key and fusion, held as data
 
-The tests of the normal form of a Loop IR body and of kernel fusion, kept as data wherever they can be. This directory
-is kind-organized in the sense `tests/ARCHITECTURE.md` sanctions: its tests span the normal form (the `emmy-ir` crate)
-and kernel fusion (the `loop/fusion` pass). It holds six sets of case files and the gates over stored programs:
+The tests of what a Loop IR body is written as, of the key that says two kernels are one, and of kernel fusion, kept as
+data wherever they can be. **One computation has one key. It need not have one body:** the owner decided on 2026-12-28
+that no particular body is required. What a body owes is its values, that forming it again gives itself, and that every
+load stands behind its store. This directory is kind-organized in the sense `tests/ARCHITECTURE.md` sanctions: its tests
+span normalization and the key (the `emmy-ir` crate) and kernel fusion (the `loop/fusion` pass). It holds six sets of
+case files and the gates over stored programs:
 
 | Set | Runner | What a case holds |
 |---|---|---|
-| `cases/` | `test_forms.py` | a computation whose form was decided: its spellings and the one form they give |
+| `cases/` | `test_forms.py` | a computation that was decided: its spellings, which have one key, and the form decided for it |
 | `settles/` | `test_settles.py` | a valid body with no decided form: it is formed, the form is final, and it stores what the body stores |
 | `answers/` | `test_answers.py` | kernels written to break a rule of the form: each stores what it says, in a final form |
-| `identity/` | the crate test `cases.rs` | kernels and which of them are one: one identity in every spelling, another for another kernel |
+| `identity/` | the crate test `cases.rs` | kernels and which of them are one: one key in every spelling, another for another kernel |
 | `optimized/` | the crate test `cases.rs` | a Kernel IR body and what the optimizing steps leave of it |
 | `expressions/` | the crate test `cases.rs` | tables of expressions: what each simplifies to, its range, and what may not be read into it |
 
@@ -20,15 +23,22 @@ be one where they compute the same thing, and only there ("One table, one comput
 
 ## The forms
 
-A case is one computation: one or more spellings of it in Loop IR, and the one form every spelling must give.
-`test_forms.py` replays every case file under `cases/`.
+A case is one computation: one or more spellings of it in Loop IR, and the form decided for it. `test_forms.py` replays
+every case file under `cases/`, and asks of each spelling:
+
+- **It is the computation.** What is written has the key of the case's form, and stores what the form stores. A body
+  written from one kernel stores what that kernel stores.
+- **Its text is the form, and final,** unless the node is on the list `texts_not_the_form.txt`. The list holds the
+  spellings that are written as another body than the form, which is no fault. A node whose text becomes the form comes
+  off the list in the change that made it so, and the run fails until it does. No node is added to make a red one green.
 
 ## What earns a case
 
-A decision about the form a body takes: the user's, or a form main gives that every rule of the form agrees with. That
-is any layer of the form. Which nests share loops, which values are subroutines, over which parameters and called
-where; and under those, what is one operation (a sum's region, a sign, an operation on its neutral value), what a name
-binds, where a value stands, and what the reader of an accumulator reads. The rules every expected form follows:
+A decision about which computations are one, and the form the case writes them in: the user's, or a form that every rule
+below agrees with. That is any layer of the form. Which nests share loops, which values are subroutines, over which
+parameters and called where; and under those, what is one operation (a sum's region, a sign, an operation on its neutral
+value), what a name binds, where a value stands, and what the reader of an accumulator reads. Every form of a case
+follows these rules. They say how the form is written; no compiled body is held to them:
 
 - Fusion is maximal and the form the smallest: nests share every loop they may share. Work that sharing repeats is for
   a later cut to remove, never a reason not to share.
@@ -39,9 +49,9 @@ binds, where a value stands, and what the reader of an accumulator reads. The ru
 - No size, cost or count decides a form, and no rule is for one shape.
 
 A form nobody decided is not a case: it goes on the list of open questions of the work that meets it. A valid body
-the normal form refuses, crashes on or leaves not final, with no decided form, is a case of
-the settles set instead (below). One case per decision; a second size of the same kernel catches nothing the first
-does not. A test that holds several forms is a case for each.
+normalization refuses, crashes on or leaves not final, with no decided form, is a case of the settles set instead
+(below). One case per decision; a second size of the same kernel catches nothing the first does not. A test that holds
+several forms is a case for each.
 
 ## The case file
 
@@ -50,25 +60,23 @@ does not. A test that holds several forms is a case for each.
 ```
 # What the case holds, and the decision behind it.
 # body
-<a body: read as one kernel, it takes its normal form>
+<a body: read as one kernel, it is normalized>
 # kernels
 <kernels: one per top-level statement, joined by kernel fusion>
 # body, kernels xfail: <why the compiler does not give the form yet>
 <one text read both ways>
 # form
-<the one form>
+<the form decided for the computation>
 ```
 
-- `body` reads the text as one kernel and takes its normal form.
+- `body` reads the text as one kernel and normalizes it.
 - `kernels` reads each top-level statement as a kernel of its own, in a graph where a buffer no kernel stores is an
   input and one no kernel loads is an output, and runs kernel fusion. It must give one kernel. A state that loads what
   it stores is no kernel of a graph, so its cases are `body` only.
-- `form` is the last section, and there is one. Its own node holds it final: read again from its text, and written out
-  and formed again, it is itself.
+- `form` is the last section, and there is one. Its own node asks the same of the form itself.
 
-Every other section is one test node per level, which holds its form equal to the case's form and final. The
-comparison is the text of the normal form, which names every loop and value by its place; a subroutine, named by its
-content, is named by its place too.
+Every other section is one test node per level. Where texts are compared, a subroutine, named by its content, is named
+by its place.
 
 ## The marks
 
@@ -86,30 +94,32 @@ the mark may correct those to what the compiler writes, and says so.
 
 ## The bodies that must settle
 
-`settles/` holds bodies the normal form was seen to refuse, crash on or leave not final, and whose form nobody has
-decided. A case is a few lines of prose, then `# body` and one body. `test_settles.py` holds what the normal form owes
-any valid body: it is formed without an error, formed again it is itself, and run on the host it stores what the body
-as written stores. A case walks each loop inside its extent and reads no buffer below 0, since the host runner reads
-memory as it is given. The marks follow the rule above.
+`settles/` holds bodies normalization was seen to refuse, crash on or leave not final, and whose form nobody has
+decided. A case is a few lines of prose, then `# body` and one body. `test_settles.py` holds what normalization owes any
+valid body: it is formed without an error, formed again it is itself, and run on the host it stores what the body as
+written stores. A case walks each loop inside its extent and reads no buffer below 0, since the host runner reads memory
+as it is given. The marks follow the rule above.
 
 ## The kernels held to their values
 
-`answers/` holds kernels written to break a rule of the normal form, and kernels a random search found the form wrong
-on. A file is one family: prose that says what the family attacks, then one kernel under each `# kernel` header.
-`test_answers.py` runs each kernel as given and in its normal form over made-up buffers, with the interpreter in
-`kernels.py`: the form stores what the kernel stores, reads no buffer outside what the kernel reads, and is final. The
-same module makes random small kernels from a seed and holds them to the same.
+`answers/` holds kernels written to break a rule of the normalization that came before this one, and kernels a random
+search found it wrong on. A file is one family: prose that says what the family attacks, then one kernel under each
+`# kernel` header. `test_answers.py` runs each kernel as given and normalized over made-up buffers, with the interpreter
+in `kernels.py`: the form stores what the kernel stores, reads no buffer outside what the kernel reads, and is final.
+The same module makes random small kernels from a seed and holds them to the same.
 
 ## The kernels that are one, and the kernels that are not
 
 A file of `identity/` is one family. `# kernel` starts a group and names a kernel; under it, each `# same` is a spelling
-with the kernel's exact identity, and each `# apart` is another kernel, with an identity of its own. A Kernel IR body is
-keyed as it is written, any other by its normal form. A name nothing binds is part of a kernel, so a case binds every
+with the kernel's key, and each `# apart` is another kernel, with a key of its own. A Kernel IR body has no key and is
+told by its exact identity, the text as it is written. A name nothing binds is part of a kernel, so a case binds every
 name it does not mean to be one.
 
 No case is needed for names or for the order of statements: `cases.rs` takes every body and form of `cases/`,
 `settles/` and `answers/`, and every kernel of `identity/`, moves its statements where nothing waits, renames all it
-binds, and asks for the same form and the same identity, exact and clustered.
+binds, and asks for the same key, and that what the writer makes of each order stores what the kernel stores. The writer
+may write two orders as two bodies. A kernel that the key or the writer refuses is a known gap, listed in `cases.rs` with
+its cause and held strictly: one that is no longer refused fails until it leaves the list.
 
 ## The Kernel IR bodies
 
@@ -137,15 +147,15 @@ to its values.
 
 ## One table, one computation
 
-The sets above hold forms somebody decided. `test_one_table_one_form.py` asks for no decision: kernels that compute the
-same thing are one computation, however each is written. What a kernel computes is its **table**: for each output
-cell, one expression of the input cells. For kernels of a small opset, the statements of one layer of a dense
-transformer, it holds three checks:
+The sets above hold what somebody decided. `test_one_table_one_form.py` asks for no decision: kernels that compute the
+same thing are one computation, however each is written. What a kernel computes is its **table**: for each output cell,
+one expression of the input cells. For kernels of a small opset, the statements of one layer of a dense transformer, it
+holds three checks:
 
 | Check | Statement |
 |---|---|
-| right answer | the normal form has the table of the kernel |
-| final | the normal form of the normal form is itself |
+| right answer | the kernel normalized has the table of the kernel |
+| final | a body normalized again is itself |
 | one computation | two kernels have one number exactly where they have one table |
 
 The number is the kernel's fingerprint, run over every cell with each buffer told by its name (`told` in
@@ -155,7 +165,7 @@ also held to one key, by which a stored kernel is looked up.
 Its pieces:
 
 - `unroll.py` runs a kernel on symbols. It gives the table and says which statements the opset has. Two tables are equal
-  by a fixed list of laws, such as "a sum has no order". `form` is the normal form, written out.
+  by a fixed list of laws, such as "a sum has no order". `form` is the kernel normalized.
 - `layer/` holds the parts of a transformer layer at tiny sizes, one `.loop` file each: the seeds.
 - `respell/` holds the **respellers**. Each writes a kernel in another way that keeps its table: it runs a loop
   backwards, or names a part of a value. A seed number picks the place.
@@ -182,24 +192,25 @@ reads `size` instead. A worker of the chains takes up to 0.5 GB.
 
 ## What stays in code
 
-Four tests here are code, since each needs more than a body and a form: `test_normal_form_is_final.py` (the gates:
-every kernel the repository goldens' programs lower to has one final form), `test_typed_forms.py` (a kernel written
-out computes at the types the compiler stamps), `test_order.py` (the order does not follow the process's hash seed)
-and `test_scoped_cse.py` (no corpus kernel, optimized, computes a value twice in one scope).
+Four tests here are code, since each needs more than a body and a form: `test_normal_form_is_final.py` (the gates: every
+kernel the repository goldens' programs lower to is final), `test_typed_forms.py` (a kernel written out computes at the
+types the compiler stamps), `test_order.py` (the order does not follow the process's hash seed) and `test_scoped_cse.py`
+(no corpus kernel, optimized, computes a value twice in one scope).
 
-`crates/emmy-ir/tests/cases.rs` also reads the form of every case and holds its indices to one shape: a store writes at a
-sum, a load reads at a sum or at one choice between two, and the test lists the exceptions.
+`crates/emmy-ir/tests/cases.rs` also reads the form of every case and holds its indices to one shape: a store writes at
+a sum, a load reads at a sum, at one choice between two or at a sum kept between numbers, and the test lists the
+exceptions.
 
-The crate keeps the tests no case can hold (`cargo test -p emmy-ir`): one step's own result where the form does not show
-it; an error; the memo; what the solver, the numbering and the parser answer; which buffer takes which place of an
-identity. A test there that takes the normal form of a whole Loop IR body, optimizes a Kernel IR body or simplifies an
-expression, and compares texts, is a case here instead.
-`tests/compiler/passes/test_maximal_fusion.py` guards the fusion invariant, and `test_one_form_per_computation.py`
-holds spellings of one computation in PyTorch to one kernel and to the right answer; neither starts from Loop IR.
+The crate keeps the tests no case can hold (`cargo test -p emmy-ir`): one step's own result where the body does not show
+it; an error; the memo; the laws and the search of the key; what the numbering and the parser answer; which buffer takes
+which place of an identity. A test there that normalizes a whole Loop IR body, optimizes a Kernel IR body or simplifies
+an expression, and compares texts, is a case here instead. `tests/compiler/passes/test_maximal_fusion.py` guards the
+fusion invariant, and `test_one_form_per_computation.py` holds spellings of one computation in PyTorch to one kernel and
+to the right answer; neither starts from Loop IR.
 
 **What these sets do not see.** Neither these sets, the comparison set (`tests/compiler/numbering/`) nor the crate's
-tests run the cut pass, and the cut pass pins its decisions to subroutines by name: a cut is recorded at a seam that is a
-call. A change to which values are subroutines can turn a pinned cut into one no longer taken, or re-spell its key,
-while every case here holds. Such a change runs the pass tests (`tests/compiler/passes/`) and the realization corpus
-(`tests/compiler/realization/`, with `make test-corpus-regen` where only the stored derived halves are stale) before it
-lands.
+tests run the cut pass, and the cut pass names its decisions by the keys of the values they cut at. A change to the key
+moves those names, and a change to which values the cut reads as subroutines can turn a pinned cut into one no longer
+taken, while every case here holds. Such a change runs the pass tests (`tests/compiler/passes/`) and the realization
+corpus (`tests/compiler/realization/`, with `make test-corpus-regen` where only the stored derived halves are stale)
+before it lands.

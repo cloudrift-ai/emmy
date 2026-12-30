@@ -93,7 +93,7 @@ impl<'a> Kernel<'a> {
             }
             Cells::Every => given,
         };
-        Ok(Rc::new(run::Known::of(body, sizes)))
+        Ok(Rc::new(run::Known::of(body, sizes, slices_of(self.body)?)))
     }
 
     /// The kernel as `known` read it.
@@ -104,6 +104,37 @@ impl<'a> Kernel<'a> {
             ..self
         }
     }
+}
+
+/// The slices that the loops of `body` walk, its subroutines' too, each once: the extent of the axis a slice is of, and whether
+/// a split over workgroups made it. A window says nothing of a value. But a kernel that is one block of a split is offered no
+/// second one, whichever of its loops has the window, so it is another kernel than one with the same ranges of its own.
+fn slices_of(body: &Body) -> Result<Vec<String>> {
+    let mut found = std::collections::BTreeSet::new();
+    let mut read = |body: &Body| {
+        for stmt in body.iter_stmts() {
+            let crate::statement::Statement::Loop(l) = &*stmt else {
+                continue;
+            };
+            let Some(window) = &l.axis.window else {
+                continue;
+            };
+            let extent = window
+                .parent
+                .as_ref()
+                .and_then(|axis| axis.extent.as_static());
+            // The name of a size is no part of a kernel.
+            let extent = extent.map_or("a size".to_string(), |extent| extent.to_string());
+            let split = if window.partition { ", split" } else { "" };
+            found.insert(format!("a slice of {extent}{split}"));
+        }
+    };
+    body.map_reached(&mut |sub| {
+        read(&sub.body);
+        Ok::<_, Error>(sub)
+    })?;
+    read(body);
+    Ok(found.into_iter().collect())
 }
 
 /// The named sizes of `body`: the names it reads, by itself or by a subroutine it reaches, that nothing binds.
@@ -293,11 +324,19 @@ fn read_symbols(
 ) -> Result<()> {
     symbol::with(colours, || {
         let run = run::Run::of(kernel, seed, 0, true)?;
+        let slices: String = (run.slices().iter())
+            .map(|slice| format!(" [{slice}]"))
+            .collect();
         let items = run.free.map(|free| free.out).unwrap_or_default();
         if items.is_empty() {
             return no_cell();
         }
-        work(items.iter().map(run::Item::told).collect());
+        let told = items.iter().map(|item| {
+            let mut told = item.told();
+            told.cells += &slices;
+            told
+        });
+        work(told.collect());
         match symbol::past() {
             true => Err(Error::NotTold(
                 "the fingerprint is not told: a value too large to be held exactly".into(),
@@ -1746,6 +1785,71 @@ mod tests {
             .key
         };
         assert_eq!(sum(""), sum("i64 "));
+    }
+
+    /// A loop over a slice of another axis is a plain range, and the kernel has a mark for it ("Windows inside", the owner): of
+    /// which extent the slice is, and whether a split over workgroups made it. The name of the axis is no part, and neither
+    /// is which of two loops that may be one has it.
+    #[test]
+    fn a_slice_of_an_axis_is_no_whole_axis() {
+        let sum = |window: &str, trips: usize, op: &str| {
+            format!(
+                "for i in 0..16:\n  for k in 0..{trips}{window}:\n    x = load X[i, k]\n    y = load Y[i, k]\n    p = x * y\n    s <- {op}(s, p) over k\n  O[i] = s\n"
+            )
+        };
+        let store = |window: &str, trips: usize, _: &str| {
+            format!(
+                "for i in 0..16:\n  for k in 0..{trips}{window}:\n    x = load X[i, k]\n    O[i, k] = x\n"
+            )
+        };
+        let ways = [
+            "",
+            " window(parent=a in 0..64)",
+            " window(parent=a in 0..128)",
+            " window(parent=a in 0..64, partition=true)",
+        ];
+        for cells in [Cells::Free, Cells::Every] {
+            for trips in [4, 32] {
+                for (kernel, op) in [
+                    (&sum as &dyn Fn(&str, usize, &str) -> String, "add"),
+                    (&sum, "maximum"),
+                    (&store, ""),
+                ] {
+                    let told = |text: &str| {
+                        fingerprint_of(
+                            asked(&parse_body(text).unwrap(), 1_000_000, cells),
+                            &by_name,
+                        )
+                        .unwrap()
+                        .key
+                    };
+                    let keys: Vec<u128> = ways.map(|way| told(&kernel(way, trips, op))).to_vec();
+                    for (at, key) in keys.iter().enumerate() {
+                        assert!(
+                            !keys[..at].contains(key),
+                            "{cells:?} {trips} {op} {}",
+                            ways[at]
+                        );
+                        let named = kernel(ways[at], trips, op).replace("parent=a", "parent=b");
+                        assert_eq!(*key, told(&named), "{cells:?} {trips} {op} {}", ways[at]);
+                    }
+                }
+            }
+            let two = |one: &str, other: &str| {
+                let text = format!(
+                    "for i in 0..32{one}:\n  x = load X[i]\n  O[i] = x\nfor k in 0..32{other}:\n  y = load Y[k]\n  P[k] = y\n"
+                );
+                fingerprint_of(
+                    asked(&parse_body(&text).unwrap(), 1_000_000, cells),
+                    &by_name,
+                )
+                .unwrap()
+                .key
+            };
+            assert_eq!(two(ways[1], ""), two("", ways[1]), "{cells:?}");
+            assert_eq!(two(ways[1], ways[1]), two("", ways[1]), "{cells:?}");
+            assert_ne!(two(ways[1], ways[2]), two("", ways[1]), "{cells:?}");
+        }
     }
 
     /// A sum over a loop holds f32 where its terms are narrow floats and it states no type, however few trips it has. So the

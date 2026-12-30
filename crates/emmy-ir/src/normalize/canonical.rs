@@ -530,6 +530,7 @@ pub fn distinct_names(body: &Body) -> Result<Body> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::identity::canonicalize_identity;
     use crate::normalize::normalize_body;
     use crate::normalize::testing::*;
 
@@ -621,28 +622,42 @@ for r in 0..4:
         assert!(normal.is_ok(), "{normal:?}");
     }
 
-    /// A tree combine reads the coordinates that index its slab: they follow the axes they name.
+    /// A tree combine reads the coordinates that index its slab: they follow the axes they name, so another spelling of the
+    /// axes is the same kernel, and a combine that names another axis is another. The writer leaves each as it is named.
     #[test]
     fn a_tree_combine_follows_the_axes_that_index_its_slab() {
-        let normal = text(
-            &normalize_body(&body(
+        let given = |[b, k_co, n_ln]: [&str; 3], [tid_var, inner]: [&str; 2]| {
+            body(&format!(
                 "
-        Tile(axes=(b in 0..2, k_co in 0..4, n_ln in 0..32), block_threads=128):
-          for k in k_co..256 step 4:
-            f32 x = load X[32 * b + n_ln, k]
+        Tile(axes=({b} in 0..2, {k_co} in 0..4, {n_ln} in 0..32), block_threads=128):
+          for k in {k_co}..256 step 4:
+            f32 x = load X[32 * {b} + {n_ln}, k]
             f32 s <- add(s, x) over k
           Smem(name=s_smem, extents=(128))
-          f32 s_smem[k_co * 32 + n_ln] = s
+          f32 s_smem[{k_co} * 32 + {n_ln}] = s
           Sync
-          TreeHalve(bufs=(s_smem), state=(s), state_b=(s__o), length=4, tid_var=k_co, inner=(n_ln, 32)):
+          TreeHalve(bufs=(s_smem), state=(s), state_b=(s__o), length=4, tid_var={tid_var}, inner=({inner}, 32)):
             combine_states:
               s = s + s__o
-          if k_co == 0:
-            f32 O[32 * b + n_ln] = s
-                ",
+          if {k_co} == 0:
+            f32 O[32 * {b} + {n_ln}] = s
+                "
             ))
-            .unwrap(),
-        );
-        assert!(normal.contains("tid_var=a1, inner=(a2, 32)"), "{normal}");
+        };
+        let identity = |body: &Body| canonicalize_identity(body, None).unwrap().key;
+        let kernel = given(["b", "k_co", "n_ln"], ["k_co", "n_ln"]);
+        let renamed = given(["a", "c", "e"], ["c", "e"]);
+        assert_eq!(identity(&kernel), identity(&renamed));
+        for (tid_var, inner) in [("n_ln", "n_ln"), ("k_co", "b"), ("b", "n_ln")] {
+            let other = given(["b", "k_co", "n_ln"], [tid_var, inner]);
+            assert_ne!(identity(&kernel), identity(&other), "{tid_var} {inner}");
+        }
+        for (kernel, read) in [
+            (&kernel, "tid_var=k_co, inner=(n_ln, 32)"),
+            (&renamed, "tid_var=c, inner=(e, 32)"),
+        ] {
+            let normal = text(&normalize_body(kernel).unwrap());
+            assert!(normal.contains(read), "{normal}");
+        }
     }
 }

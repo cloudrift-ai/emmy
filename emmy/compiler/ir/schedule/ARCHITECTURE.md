@@ -78,8 +78,8 @@ another Fold node. A concrete codec alone translates integer and tuple sites to 
 The node list is the one walk, `ir/tile/path.sites`, deduplicated by object identity. That walk yields a `Site` per node
 — the term, the axes in scope, the departures that reach it — so the schedule's integer ids and the cut pass's scopes
 are all readings of one traversal and cannot drift. Operands are visited in stored order, which formation orients (a
-contraction's A first). The route that spelled an ambiguous site is gone: a place in the tree is replaced by the
-fingerprint of what the node computes, and a name of a site raises `NotBuilt` until then.
+contraction's A first). The departures are the site's route, which spells a site of an ambiguous family
+(`TILE@map.1/inner`).
 
 **Every derivation memoizes on the ROOT, not on the wrapper**: several `TileOp`s exist over one term across a
 lowering, and a cache on the wrapper silently re-derives per wrapper. `schedule_nodes`, `schedule_views` and

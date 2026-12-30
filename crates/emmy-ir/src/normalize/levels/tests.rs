@@ -531,6 +531,31 @@ fn every_loop_that_may_be_shared_is() {
     );
 }
 
+/// A constant and a name for a coordinate stay where they are read: they cost nothing there, and a reader of the body
+/// finds a test of coordinates and the prefix of a sum with what they are made of.
+#[test]
+fn a_value_that_costs_nothing_leaves_a_loop_only_with_one_that_reads_it() {
+    let read = |given: &str| text(&guarded(&body(given)));
+    let mask = "for r in 0..5:\n  for k in 0..7:\n    x = load X[r, k]\n    low = 0.0\n    row = r\n    apart = k - row\n    test = apart <= 2\n    m = where(test, x, low)\n    s <- add(s, m) over k\n  O[r] = s";
+    assert_eq!(read(mask), text(&body(mask)));
+    let prefix = "for k in 0..7:\n  x = load X[k]\n  s <- add(s, x) over k\n  one = 1.0\n  v = s - one\n  O[k] = v";
+    assert_eq!(read(prefix), text(&body(prefix)));
+    // The mean takes the count along, and the column keeps the one it reads.
+    let mean = "for r in 0..5:\n  for c in 0..7:\n    n = 7.0\n    for k in 0..7:\n      y = load X[r, k]\n      s <- add(s, y) over k\n    m = s / n\n    x = load X[r, c]\n    v = x * m\n    w = v + n\n    O[r, c] = w";
+    let seen = guarded(&body(mean));
+    assert_eq!(
+        tree(&seen),
+        "for 0..5:\n  for 0..7:\n    O\n  for 0..7:\n    s <-"
+    );
+    let shown = text(&seen);
+    assert_eq!(shown.matches("= 7.0").count(), 2, "{shown}");
+    let (mean_at, column_at) = (
+        shown.find("m = s / ").unwrap(),
+        shown.find("for c in").unwrap(),
+    );
+    assert!(mean_at < column_at, "{shown}");
+}
+
 #[test]
 fn a_loop_stands_with_one_of_its_own_kind_where_it_may_stand_with_either() {
     let found = failures(OF_A_KIND);

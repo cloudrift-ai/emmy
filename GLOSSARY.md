@@ -62,21 +62,20 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   spells is a float: `2.0 * x`, `x - 8.0`, `2.0 * x + 2.0 * y` for `x + x + 2.0 * y`, and a sum that would spell none
   keeps `1.0 * x`, since the literal is what makes an operation over integer operands a float one), the offset last
   (`2 * x - y + 0.5`). Its coefficient domain is the expression class of the field: an `Index` folds integer literals
-  alone and keeps every quotient a term, since integer division floors; a `Value` folds any literal and a quotient by
-  a float literal into its reciprocal scale. Normalization spells every sum, difference, negation and literal scale
-  this way, so two spellings of the same sum are one kernel. An **affine region** is the part of an expression the
-  form covers: the sum with its differences, negations and literal scales, down to the names, literals and other
-  operations it reads, which the normal form spells as one node of a definition.
+  alone and keeps every quotient a term, since integer division floors; a `Value` folds any literal and a quotient by a
+  float literal into its reciprocal scale. The body of a pure term is spelled this way. A Loop IR body keeps a sum as it
+  was written, and the kernel's key reads two spellings of one sum alike. An **affine region** is the part of an
+  expression the form covers: the sum with its differences, negations and literal scales, down to the names, literals
+  and other operations it reads, which is one node of the Tile IR.
 - **Integer polyhedron** — The integer points a conjunction of affine comparisons over loop coordinates holds at
-  (`i < s + 3 && s + 2 <= i && j < i`), and the type that holds such a condition (`IntegerPolyhedron`, beside the
-  affine form in the `emmy-ir` crate and in `ir.expression`). It is built a constraint at a time, each scaled to its
-  smallest integer coefficients where that is exact and held once: a tighter bound takes the place of the looser, a
-  bound that meets the opposite one makes the equality they are, and a contradiction leaves no point. A coordinate
-  is an axis a loop binds; a comparison that reads a loaded value is no constraint, since the value may be a float.
-  The normal form spells a condition from its polyhedron, and a pass asks it what a condition says (the range of a
-  coordinate, what a coordinate is pinned to, whether another comparison follows or cannot hold) and never reads how
-  the condition is spelled. It answers exactly or not at all, and a test that is not affine in the coordinates is no
-  part of it.
+  (`i < s + 3 && s + 2 <= i && j < i`), and the type that holds such a condition (`IntegerPolyhedron`, beside the affine
+  form in the `emmy-ir` crate and in `ir.expression`). It is built a constraint at a time, each scaled to its smallest
+  integer coefficients where that is exact and held once: a tighter bound takes the place of the looser, a bound that
+  meets the opposite one makes the equality they are, and a contradiction leaves no point. A coordinate is an axis a
+  loop binds; a comparison that reads a loaded value is no constraint, since the value may be a float. A pass asks it
+  what a condition says (the range of a coordinate, what a coordinate is pinned to, whether another comparison follows
+  or cannot hold) and never reads how the condition is spelled. It answers exactly or not at all, and a test that is not
+  affine in the coordinates is no part of it.
 - **Quasi-affine sum** — An integer expression read as whole multiples of names and of quotients by a number, and the
   type that holds one (`QuasiAffine`, beside the affine form in the `emmy-ir` crate and in `ir.expression`). Integer
   division floors, so a remainder is the sum less its quotient taken the divisor's times and is no term of its own:
@@ -98,17 +97,17 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   loader stores (`<w>`, folded) or from the checkpoint's own layout with its reads reversed (`<w>__source`, source).
 - **Multi-output node (MIMO)** — One graph node or kernel that writes several output buffers. Independent terminal
   branches may fuse into one MIMO kernel while retaining one output port per observable value.
-- **Seam** — A place a kernel can be cut: a subroutine of the kernel, or a reduction it folds. A Loop kernel keeps a
-  subroutine where a value is repeated work (a recurrence, a value read more than once, a value a loop repeats and
-  placement cannot move out). A reduction the kernel reads once is the boundary between two kernels, and the cut makes
-  it a subroutine where it reads the kernel, with its rounding where a rounding is all that reads it. The seams are
-  read off the kernel's one form, with no search. A piece stores the subroutine's value in a workspace that every call
-  then loads. A seam is spelled by the key of its value, `PLACE@v_<12 hex>`, taken as the kernel that stores it, so it
-  moves with no spelling of the kernel; a value with no key by its subroutine's name, `PLACE@s_<12 hex>`. An output
-  region is the other kind (see Output-owning cut). A value no piece can compute ahead of the steps it reads — a value
-  of a step, or a value that reads a recurrence the kernel runs itself — is a seam with one arm, `keep`: the kernel
-  itself computes it once (a value of a step once a step) into a buffer of its own, which every reader loads. It is
-  offered where one block owns each cell of that buffer with every reader of it.
+- **Seam** — A place a kernel can be cut: a subroutine of the kernel, or a reduction it folds. The cut makes the
+  subroutines where it reads the kernel: each reduction, with its rounding where a rounding is all that reads it, and
+  each value that is repeated work (a value that goes into two computations, or one a loop repeats and placement cannot
+  move out). A recurrence is one already. The seams are read off that reading of the kernel, with no search. A piece
+  stores the subroutine's value in a workspace that every call then loads. A seam is spelled by the key of its value,
+  `PLACE@v_<12 hex>`, taken as the kernel that stores it, so it moves with no spelling of the kernel; a value with no
+  key by its subroutine's name, `PLACE@s_<12 hex>`. An output region is the other kind (see Output-owning cut). A value
+  no piece can compute ahead of the steps it reads — a value of a step, or a value that reads a recurrence the kernel
+  runs itself — is a seam with one arm, `keep`: the kernel itself computes it once (a value of a step once a step) into
+  a buffer of its own, which every reader loads. It is offered where one block owns each cell of that buffer with every
+  reader of it.
 - **Piece** — A kernel a kernel-set decision leaves in place of the kernel it was taken on: a cut's piece computes a
   seam's value or an output region, a split's a partial or its finalize. Each is a brand-new kernel (see Structural
   fork), with its own name and its own forks.
@@ -144,27 +143,27 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   backend turns a lower-level representation into executable code for a target such as CUDA.
 - **Pass** — One ordered compiler phase. A pass searches for known patterns and rewrites them into a form suitable
   for the next phase.
-- **Body normalization** — The canonical form every Loop IR body takes at construction. Its first layer is the
-  **kernel written out**: a chain of values that are one step taken again and again rolled into one recurrence (the
-  **roll**), every subroutine call but a recurrence's expanded, then the normal form of the operations, so two
-  spellings of one program are one body. A reader that needs every operation takes that layer. Its second is the rule
-  for what is a subroutine: only a value that is repeated work. The kernel's own nest and each subroutine are read on
-  their own, then what two of them share. So one kernel has one form. Normalization answers to no knob, pin or
-  evidence; a transform that something decides is a pass, not a normalization step.
-- **Body optimization** — The steps of body normalization that remove work: the exact simplifications, every value
-  computed once at the shallowest scope that holds its operands, unread values dropped. A Kernel IR body takes these
-  alone at construction (`optimize_body`) and keeps the loops, the order and the names its passes wrote, since no
-  identity reads it. Like normalization, it answers to no knob, pin or evidence.
-- **Subroutine** — A value of a Loop IR body over coordinate parameters, defined once and read by a call at the cells
-  it needs. A Loop kernel keeps one only where the value is repeated work (see Body normalization), and a recurrence
-  is one with a seed (see Carried state). Its name is its content's (`s_<12 hex>`).
+- **Body normalization** — What every Loop IR body goes through at construction. It gives the **kernel written out**: a
+  chain of values that are one step taken again and again rolled into one recurrence (the **roll**), every subroutine
+  call but a recurrence's expanded, a loop of one trip written as that trip, and every expression simplified. Loops,
+  statements and sums stay as they were written, so two spellings of one computation may be two bodies; the kernel's key
+  is what says they are one kernel. A kernel that loads a cell ahead of its store is refused. Normalization answers to
+  no knob, pin or evidence; a transform that something decides is a pass, not a normalization step.
+- **Body optimization** — The steps a Kernel IR body takes at construction (`optimize_body`), each of which removes
+  work: the exact simplifications, every value computed once, a value moved out of the loops that repeat it, unread
+  values dropped. The body keeps the loops and the order its passes wrote, since no identity reads it. Like
+  normalization, it answers to no knob, pin or evidence.
+- **Subroutine** — A value of a Loop IR body over coordinate parameters, defined once and read by a call at the cells it
+  needs. A recurrence is one with a seed (see Carried state). A Loop kernel keeps its recurrences and what their steps
+  call; fusion's join and the cut write any other value as one while they work (see Seam). Its name is a hash of its
+  text (`s_<12 hex>`), so two spellings of one value have two names.
 - **Storing kernel** — The kernel that stores a subroutine's value: its body under loops over its parameters, with one
-  store of its result at those parameters. A subroutine's normal form and name are read off it.
-- **Box** — The cells a subroutine's parameters range over: one extent for each parameter. Body normalization gives a
-  subroutine the smallest box that holds every cell a call of it reads, so a box may hold cells no call is at.
-- **Skeleton** — What a block of Loop IR computes once its integers are left out: the integer each coordinate
-  expression adds, and the static extent of each loop. Two blocks of one skeleton are one computation at two places,
-  and their integers say how far apart: what the rule for subroutines and the roll of a recurrence both compare.
+  store of its result at those parameters. Its key is the name of a cut at the value (see Seam).
+- **Box** — The cells a subroutine's parameters range over: one extent for each parameter. The cut gives a subroutine a
+  box that holds every cell a call of it reads, so a box may hold cells no call is at.
+- **Skeleton** — What a block of Loop IR computes once its integers are left out: the integer each coordinate expression
+  adds, and the static extent of each loop. Two blocks of one skeleton may be one step at two places, and their integers
+  say how far apart: what the roll of a recurrence compares.
 - **Statement type** — The type a Loop IR statement belongs to: `Loop`, `Load`, `Accum`, … They are declared in one
   list in the `emmy-ir` crate, each shared or of the Kernel IR; each is a Rust struct and a Python class of the same
   name. A statement is one instance of its type in a body.
@@ -197,12 +196,12 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   loop (`_row.launched`), spelled `STAGE@s_<hex>=serial` at the state's content; the kernel itself is always the loop
   of its term.
 - **Range** — Where a loop's axis walks when that is not all of it: a start and an exclusive end over the coordinates
-  around the loop and the symbolic dims (`for a4 in 0..a0 + 2 of 62:`). The values lie inside `0..extent`, so the
-  extent stays the bound every index is analysed under. Loop IR's normal form moves a mask to a fold's neutral
-  element into the range of the reduce loop, and the simplifier then decides the comparisons the range implies. A
-  `Fold` keeps the range of the axis it binds. A kernel tier covers an axis from zero to a number of trips, so the
-  schedule and the kernel lowering read a range as the **masked form** of the kernel: the walk from zero with each
-  folded value selected against its seed past the end (`TileOp.masked`).
+  around the loop and the symbolic dims (`for a4 in 0..a0 + 2 of 62:`). The values lie inside `0..extent`, so the extent
+  stays the bound every index is analysed under. The simplifier decides the comparisons the range implies. The key reads
+  a sum over a range and the same sum under a test of the trip alike where the bounds are numbers. A `Fold` keeps the
+  range of the axis it binds. A kernel tier covers an axis from zero to a number of trips, so the schedule and the
+  kernel lowering read a range as the **masked form** of the kernel: the walk from zero with each folded value selected
+  against its seed past the end (`TileOp.masked`).
 - **Carried state** — A recurrence's state. In Loop IR a recurrence is a subroutine with a seed: its first parameter is
   the step and the rest the cell, its body reads itself one step back (`recur(step - 1, cell)`, at any cell), and its
   seed, a subroutine over the cells or one number (`seed 0.0`), is the value before the first step. The body around
@@ -288,8 +287,16 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   by their shared ⊕) or one lambda over every state pair. The
   definition certifies the data. `Fold.twist(recipe)` finds the pivot among the term's operands and matches by
   position and canonical form, never by a term's names.
-- **Structural identity / structural key** — A fingerprint based on computation and data flow rather than cosmetic
-  names. It lets Emmy recognize equivalent compiler candidates.
+- **Structural identity / structural key** — A hash of a program's structure that follows no cosmetic name. It lets Emmy
+  recognize a compiler candidate it has met.
+- **Exact identity** — What names a kernel: a hash of its body's text, each name replaced by the order it is first met
+  in, with the types and shapes of its buffers. A named size is in it and its hint is not. Two spellings of one kernel
+  have two identities.
+- **Key (of a kernel)** — What says that two kernels are one: the text of what a kernel stores, each value written on
+  symbols with every loop trip and every named size left free, and a hash of that text to find it by. It follows no
+  name, no order of statements and no way a loop is written that it has a law for. It also says which buffer and which
+  size of one kernel is which of the other. The code calls it a fingerprint. A kernel it cannot tell is refused by name
+  and matched to none.
 - **Idempotent rule** — A rule that does not keep changing its own output when applied again. Compiler rewrite rules
   need this property because a pipeline may revisit earlier rules.
 - **JIT compilation (just-in-time compilation)** — Compiling code during program execution, shortly before it is
@@ -487,7 +494,8 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   to the same bytes.
 - **Evidence** — A compatible recorded measurement used to select between candidates: a tune database row — a
   `run --bench` writes its rows there, and a golden file's rows are imported there before a compile picks. A row is
-  evidence for the kernel whose exact identity it is keyed by. All are read by one rule.
+  evidence for the kernel whose exact identity it is keyed by, and for the same kernel in another spelling, which its
+  key finds. All are read by one rule.
 - **Routing row** (*route row*, in older text) — The tune database's record of one kernel-set decision: the kernel it
   was offered on, the arm — its `PLACE` or `LAYOUT` keys, or a `REDUCE` value carrying a cross-CTA `g<n>` half — and
   the pieces it minted, one row per piece. A golden stores the same rows, pointing at kernels by their position in the

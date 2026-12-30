@@ -713,6 +713,9 @@ fn axes_from_py(value: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<Arc<emmy_ir::a
     }
 }
 
+/// What a fusion asks of one value: its name, what the fusion answers, what the keys answer, and why they do not.
+type ScoreAsked = (String, bool, Option<bool>, String);
+
 /// The symbolic extents the launch binds, which a term reads free.
 fn extents(py: Python<'_>) -> PyResult<HashSet<Name>> {
     Ok(names_of(&EXTENTS.get(py)?.call_method0("get")?)?
@@ -1365,7 +1368,7 @@ impl PyFold {
         axes: &Bound<'_, PyAny>,
         buffers: HashMap<String, String>,
         stored: Vec<String>,
-    ) -> PyResult<Vec<(String, bool, Option<bool>, String)>> {
+    ) -> PyResult<Vec<ScoreAsked>> {
         let axes = axes_from_py(Some(&axes.call_method0("values")?))?;
         let scope = Scope {
             axes: &axes,

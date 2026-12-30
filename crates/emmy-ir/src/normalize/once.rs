@@ -237,14 +237,60 @@ fn plain(stmt: &Statement) -> bool {
 /// they stand now. A load leaves only a loop that takes a trip for sure: where the loop takes none, the load may
 /// read where no value is.
 pub(crate) fn moved_out(body: &Body) -> (Body, HashSet<Name>) {
+    out_of_loops(body, &HashSet::new())
+}
+
+/// [`moved_out`] for a body a reader goes on with: a value that costs nothing to repeat, made of coordinates, sizes and
+/// constants alone, stays where it is read. One that leaves a loop takes a copy of those it reads along.
+pub(super) fn work_moved_out(body: &Body) -> Body {
+    fn walk(body: &Body, bound: &HashMap<Name, usize>, free: &mut HashSet<Name>) {
+        for stmt in body.stmts() {
+            let costs = matches!(&**stmt, Statement::Load(_)) || !plain(stmt);
+            let of_none = |name: &Name| !bound.contains_key(name) || free.contains(name);
+            if !costs && reads(stmt).iter().all(of_none) {
+                free.extend(stmt.defines());
+            }
+            for inner in stmt.nested() {
+                walk(&inner, bound, free);
+            }
+        }
+    }
+    let (mut bound, mut stored) = (HashMap::new(), HashSet::new());
+    counted(body, &mut bound, &mut stored);
+    let mut free = HashSet::new();
+    walk(body, &bound, &mut free);
+    free.retain(|name| bound.get(name) == Some(&1));
+    out_of_loops(body, &free).0
+}
+
+/// [`moved_out`], with each value of `free` left where it is read.
+fn out_of_loops(body: &Body, free: &HashSet<Name>) -> (Body, HashSet<Name>) {
     let mut bound: HashMap<Name, usize> = HashMap::new();
     let mut stored: HashSet<Name> = HashSet::new();
     counted(body, &mut bound, &mut stored);
+    /// The statements of `held`, by their places, that `stmt` reads, each behind those it reads itself.
+    fn taken_along(
+        stmt: &Arc<Statement>,
+        held: &HashMap<Name, Arc<Statement>>,
+        out: &mut Vec<Name>,
+    ) {
+        let mut read = HashSet::new();
+        reads_deep(stmt, &mut read);
+        let mut read: Vec<Name> = read.into_iter().filter(|n| held.contains_key(n)).collect();
+        read.sort();
+        for name in read {
+            if !out.contains(&name) {
+                taken_along(&held[&name], held, out);
+                out.push(name);
+            }
+        }
+    }
     fn scope(
         body: &Body,
-        bound: &HashMap<Name, usize>,
+        bound: &mut HashMap<Name, usize>,
         kernel_stores: &HashSet<Name>,
         moved: &mut HashSet<Name>,
+        free: &mut HashSet<Name>,
     ) -> Body {
         let mut out = Vec::with_capacity(body.len());
         for stmt in body.stmts() {
@@ -254,7 +300,7 @@ pub(crate) fn moved_out(body: &Body) -> (Body, HashSet<Name>) {
                 continue;
             }
             let inner: Vec<Body> = (nested.iter())
-                .map(|inner| scope(inner, bound, kernel_stores, moved))
+                .map(|inner| scope(inner, bound, kernel_stores, moved, free))
                 .collect();
             let Statement::Loop(l) = &**stmt else {
                 out.push(with_bodies(stmt, inner));
@@ -283,6 +329,9 @@ pub(crate) fn moved_out(body: &Body) -> (Body, HashSet<Name>) {
             let mut stays = Vec::with_capacity(held.len());
             // What the statements ahead of a candidate in the loop read.
             let mut read_ahead: HashSet<Name> = HashSet::new();
+            // The values that cost nothing and could leave, and the copy that stands ahead of the loop for each taken.
+            let mut may_go: HashMap<Name, Arc<Statement>> = HashMap::new();
+            let mut copies: HashMap<Name, Name> = HashMap::new();
             for candidate in held.stmts() {
                 let names = candidate.defines();
                 let leaves = plain(candidate)
@@ -298,6 +347,35 @@ pub(crate) fn moved_out(body: &Body) -> (Body, HashSet<Name>) {
                     .then(|| value_block(candidate, bound, &binds, &stores, trips, &read_ahead))
                     .flatten();
                 reads_deep(candidate, &mut read_ahead);
+                if leaves
+                    && let [name] = names[..]
+                    && free.contains(&name)
+                {
+                    binds.remove(&name);
+                    may_go.insert(name, candidate.clone());
+                    stays.push(candidate.clone());
+                    continue;
+                }
+                let mut along = Vec::new();
+                if leaves || block.is_some() {
+                    taken_along(candidate, &may_go, &mut along);
+                }
+                for name in along {
+                    if copies.contains_key(&name) {
+                        continue;
+                    }
+                    let copy = (1..)
+                        .map(|number| Name::new(&format!("{name}_{number}")))
+                        .find(|copy| !bound.contains_key(copy) && !read_ahead.contains(copy))
+                        .expect("a fresh name");
+                    bound.insert(copy, 1);
+                    free.insert(copy);
+                    copies.insert(name, copy);
+                    out.push(Statement::rename(&may_go[&name], &copies));
+                }
+                // What leaves reads the copies, and what stays the values it had.
+                let given = candidate;
+                let candidate = &Statement::rename(candidate, &copies);
                 match (leaves, block) {
                     (true, _) => {
                         for name in &names {
@@ -312,15 +390,29 @@ pub(crate) fn moved_out(body: &Body) -> (Body, HashSet<Name>) {
                         }
                         out.push(candidate.clone());
                     }
-                    (false, None) => stays.push(candidate.clone()),
+                    (false, None) => stays.push(given.clone()),
                 }
             }
+            // One that only what left has read is not left behind.
+            let mut read = HashSet::new();
+            for stmt in stays.iter().rev() {
+                if !stmt
+                    .defines()
+                    .iter()
+                    .any(|n| copies.contains_key(n) && !read.contains(n))
+                {
+                    reads_deep(stmt, &mut read);
+                }
+            }
+            stays.retain(|stmt| {
+                !(stmt.defines().iter()).any(|n| copies.contains_key(n) && !read.contains(n))
+            });
             out.push(with_bodies(stmt, vec![held.rebuilt(stays)]));
         }
         body.rebuilt(out)
     }
     let mut moved = HashSet::new();
-    let out = scope(body, &bound, &stored, &mut moved);
+    let out = scope(body, &mut bound, &stored, &mut moved, &mut free.clone());
     (out, moved)
 }
 

@@ -1,7 +1,6 @@
-# Two taps of a window over a history and new rows, each scaled by its weight: one value, the second passing the next
-# row and the next weight. The test's bound is the same constant in both, so the slot of the history and the new row
-# are computed from the row passed. From the forms case `two_taps_of_a_window_as_one_sum`, which holds the decision
-# that a value at one place is a call of the value at any place.
+# Two taps of a window over a history and new rows, each scaled by its weight. The two read two weights, so neither ever
+# takes a value of the other. What each reads of the window is one value, the second at the next row: the test's bound is
+# the same constant in both.
 # body
 for i in 0..4:
   a0 = load h[i < 3 ? i : 0]
@@ -21,6 +20,8 @@ for i in 0..4:
   v = p0 + p1
   u = exp(v)
   o[i] = u
+# apart
+p0 p1
 # same
-p0(i, 0)
-p1(i + 1, 1)
+c0(i)
+c1(i + 1)

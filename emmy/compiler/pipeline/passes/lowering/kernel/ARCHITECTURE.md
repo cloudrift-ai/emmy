@@ -34,13 +34,13 @@ shift, a mask or a multiply-high: the Kernel IR keeps `/` and `%`, which the sim
 
 ## `010_materialize` — bind the schedule to threads (and expand the contraction)
 
-`010_materialize` is a thin wrapper: after the split-survivor assert it makes **one** call to `_factor.factorize(tile,
-root)`, the entry to the recursive emitter, and builds the `KernelOp` from the finished body. Operand cones splice
-INDEPENDENTLY (`Fold.spliced_step`), so two sibling cones reading one shared broadcast constant each carry their own
-copy of its `buf[0]` `Load`, under the same SSA name and at the same address, and a cone that derives a value from
-one carries its own copy of the `Assign`. The body's normal form (below) is what makes that one declaration: a name
-bound twice reads lexically, the two bindings are one value, and the value is held once. A name bound to two
-DIFFERENT values keeps both, under two names.
+`010_materialize` is a thin wrapper: after the split-survivor assert it makes **one** call to
+`_factor.factorize(tile, root)`, the entry to the recursive emitter, and builds the `KernelOp` from the finished body.
+Operand cones splice INDEPENDENTLY (`Fold.spliced_step`), so two sibling cones reading one shared broadcast constant
+each carry their own copy of its `buf[0]` `Load`, under the same SSA name and at the same address, and a cone that
+derives a value from one carries its own copy of the `Assign`. The body's optimization (below) is what makes that one
+declaration: a name bound twice reads lexically, the two bindings are one value, and the value is held once. A name
+bound to two DIFFERENT values keeps both, under two names.
 
 When a projection recomputes only some outputs of an already bound reduction, its smaller loop is a distinct
 statement. Its exported accumulators receive distinct names through the same positional renaming used for other
@@ -875,15 +875,16 @@ only the last step's are read. Launched once a step, the kernel makes that store
 ## Kernel-IR peepholes
 
 **A kernel body is optimized at construction.** `KernelOp` runs `optimize_body` on its body, in the base it shares with
-`LoopOp`. The steps behind it are gone with the rewriting normal form they were a part of, what replaces them is not
-written, and `optimize_body` raises `NotBuilt` until then. A body keeps the order and the names its passes wrote, since
-no identity reads one. What makes an optimizing step sound for hardware statements is their declarations: a statement
-that updates storage in place says so (a cross-thread combine's states, a fragment an `mma` accumulates into), a
-statement that writes a buffer says so (an async copy and a TMA load write their slab), a barrier is ordered against
-every sibling, and a read of storage the body writes carries the version it reads and the barrier it stands behind,
-while a read of storage the body never writes is one value throughout and is shared across a barrier. An effect a
-statement does not declare is a wrong kernel: the slab of an async copy that did not declare its write read as never
-written, and its drain left the chunk loop.
+`LoopOp`. Expressions are simplified, two statements that are the same on the same values are one value, a value leaves
+the loop that repeats it, and what nothing reads is dropped, until a round changes nothing
+(`crates/emmy-ir/ARCHITECTURE.md`). Statements are compared exactly and in the written order, and no operands are
+reordered. A body keeps the order its passes wrote, since no identity reads one. What makes an optimizing step sound for
+hardware statements is their declarations: a statement that updates storage in place says so (a cross-thread combine's
+states, a fragment an `mma` accumulates into), a statement that writes a buffer says so (an async copy and a TMA load
+write their slab), a barrier is ordered against every sibling, and a read of storage the body writes carries the version
+it reads and the barrier it stands behind, while a read of storage the body never writes is one value throughout and is
+shared across a barrier. An effect a statement does not declare is a wrong kernel: the slab of an async copy that did
+not declare its write read as never written, and its drain left the chunk loop.
 
 Three consequences shape every pass here:
 
@@ -1004,15 +1005,14 @@ no sweep width the cell runs on one thread; the width is a schedule value the ev
 lowers to a coordinate `Select` whose branches read the same buffers at different offsets, each clamped in range; when
 the two branches' private chains are one computation up to their load indices (and at most one unary op on top of one
 branch — RoPE's rotate-half negation), `045` emits the chain once with each load at `cond ? index_a : index_b`, the
-branches' own clamps folded against `cond`. An effect between the two chains, a carried load, or a predicate or
-index defined after the chains start refuses the merge. `047` then unrolls every lane-strided loop of at most eight trips (a
-cooperative reduce's fold and its full-row projection: a 128-wide row at 32 lanes is four). The normal form folds
-each trip's index against the lane ranges and keeps one load of each cell of a buffer the kernel never writes, on
-either side of the combine's barrier, so the projection reads the values the fold loaded and a partner read resolves
-to another trip of the same lane.
-Both are structural and carry no knob: they change no schedule and no identity, only the emitted body. Every kernel
-buffer an input of the launch is read through the non-coherent path (`ld.global.nc`): a launch's output never
-shares memory with its inputs.
+branches' own clamps folded against `cond`. An effect between the two chains, a carried load, or a predicate or index
+defined after the chains start refuses the merge. `047` then unrolls every lane-strided loop of at most eight trips (a
+cooperative reduce's fold and its full-row projection: a 128-wide row at 32 lanes is four). The body's optimization
+folds each trip's index against the lane ranges and keeps one load of each cell of a buffer the kernel never writes, on
+either side of the combine's barrier, so the projection reads the values the fold loaded and a partner read resolves to
+another trip of the same lane. Both are structural and carry no knob: they change no schedule and no identity, only the
+emitted body. Every kernel buffer an input of the launch is read through the non-coherent path (`ld.global.nc`): a
+launch's output never shares memory with its inputs.
 
 `090_guard_reductions` propagates coordinate demand backward through pure scalar expressions and selects. A scalar
 reduction whose result is read only under an enclosing-coordinate predicate becomes a zero-trip loop elsewhere. So
@@ -1027,12 +1027,11 @@ outside the collective guard.
 Memory and reduction peepholes (the vector widenings, the reduction guards, the load interleave, the fragment-load
 pairing) always run and decide nothing a row records. Each skips a kernel it would not change.
 
-`040_split_invariant_divides` replaces floating division by an axis-invariant divisor with a reciprocal and a
-multiply when the division knob `FAST_DIV` is on (it follows `FAST_MATH`); the normal form moves the reciprocal out
-of the loops it does not vary with. It runs after dtype stamping, preserves
-floating dtypes, and leaves integer or
-varying division and explicit round-to-nearest f32 division alone. The latter protects FP4 encoding boundaries even
-under the default fast-math regime. Structural body normalization stays independent of arithmetic policy.
+`040_split_invariant_divides` replaces floating division by an axis-invariant divisor with a reciprocal and a multiply
+when the division knob `FAST_DIV` is on (it follows `FAST_MATH`); the body's optimization moves the reciprocal out of
+the loops it does not vary with. It runs after dtype stamping, preserves floating dtypes, and leaves integer or varying
+division and explicit round-to-nearest f32 division alone. The latter protects FP4 encoding boundaries even under the
+default fast-math regime. Structural body normalization stays independent of arithmetic policy.
 
 `083_share_rescale_exponential` computes an online softmax's two rescale factors with one exponential. The recipe's
 advance (`SOFTMAX.advance`) gives each side of a pivot pair `exp` of its distance below `gn = maximum(g, g_o)`; one

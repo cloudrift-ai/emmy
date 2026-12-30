@@ -31,6 +31,6 @@ for h in 0..2:
       l <- add(l, o) over k
     e = v - l
     two[h, c] = e
-# same xfail: the second value holds its sums in two loops where the first holds them in one, so the two are not one block
+# same
 d(m / 4, m)
 e(h, 4 * h + c)

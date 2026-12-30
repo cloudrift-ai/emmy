@@ -20,9 +20,10 @@
 //! no store or load of the nest changes places with another at one cell ([`Unit::may_lead`]). It is brought out only
 //! to be shared, the loop that most nests of the scope have first.
 //!
-//! **Where a value stands.** A value, a fold included, stands outside every loop it does not read ([`moved_out`]): a
+//! **Where a value stands.** A value, a fold included, stands outside every loop it does not read ([`work_moved_out`]): a
 //! grid is the loops around an output, and every cell of it runs what they hold. A load stays in a loop that may take
-//! no trip, since outside it may load where no cell is, and in a loop that stores what it loads.
+//! no trip, since outside it may load where no cell is, and in a loop that stores what it loads. A value of coordinates
+//! and constants alone costs nothing where it is read, and stays there.
 //!
 //! **The parts of a loop** are made that loop first ([`super::parts`]).
 
@@ -31,7 +32,7 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::behind::{Pair, Site, all, later, names_as_value, reads_a_fold_of, sites};
-use super::once::{moved_out, reading_by};
+use super::once::{reading_by, work_moved_out};
 use super::parts::one_loop;
 use super::with_bodies;
 use crate::body::{Body, free_names};
@@ -1009,7 +1010,8 @@ pub(super) fn loops_shared(body: &Body) -> Result<Body> {
     // outside a nest stands around values that do not read it, so they are moved out behind the sharing too.
     let mut out = apart;
     loop {
-        let (moved, _) = moved_out(&out);
+        let moved = work_moved_out(&out);
+        (reading.taken).extend(moved.iter_stmts().iter().flat_map(|stmt| stmt.defines()));
         let next = shared(&moved, &mut reading);
         if next == out {
             break;
