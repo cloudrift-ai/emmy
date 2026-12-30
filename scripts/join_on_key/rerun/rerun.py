@@ -38,7 +38,7 @@ def written(a):
     def late(*_): raise TimeoutError
     signal.signal(signal.SIGALRM,late)
     for how in (['known'] if known else [])+['search','joined','apart']:
-        signal.alarm(dict(known=5,search=40,joined=15,apart=15)[how]); W.APART=how=='apart'
+        signal.alarm(dict(known=20,search=40,joined=120,apart=30)[how]); W.APART=how=='apart'
         try: body=known if how=='known' else W.sliced(W.write(t,M.Least((2,)) if how=='search' else None).text(),t)
         except TimeoutError: best.setdefault('body',None) or best.update(no='late'); continue
         except Exception as e: best.get('body') or best.update(no=(type(e).__name__+' '+str(e))[:100]); continue

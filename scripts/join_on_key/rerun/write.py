@@ -452,6 +452,15 @@ class Digits:
             out=one(m)
         if n in HELD: HELD.update({out,single(out) or out})
         d.memo[n]=out; return out
+class Undivided(Digits):
+    "The key divides a sum by the number before its first term. Where that is no power of two, the sum is written with its own numbers, and what reads it divides."
+    def node(d,n):
+        if n in d.memo: return d.memo[n]
+        out=super().node(n) if n.k!='a sum in a product' else one(mk(n.k,(d.value(n.a[0]),))); m=single(out)
+        if m and m.k in('a sum in a product','sum over trips'):
+            x=m.a[0]; by=math.lcm(*(q.denominator for q in [x.lit]+[q for _,q in x.terms])); by//=by&-by
+            if by>2048: out=scale(one(mk(m.k,(scale(x,by),)+m.a[1:])),Q(1,by))
+        d.memo[n]=out; return out
 def before(l):
     "What stands before the one fold that several become: of whole numbers what all have, so that whole numbers stay whole."
     q=min(l,key=lambda x:x[0].a[0].id)[1]; qs=[q for _,q in l]
@@ -805,6 +814,21 @@ class Put:
         f=float(q)
         if Q(f)!=q: raise No('a number that is no f64')
         return repr(f)
+    def scaled(p,q,body):
+        "A value times a number. One that is no f64 is a power of one, or of its reciprocal, as the kernel's own literals made it."
+        if Q(float(q))==q: return p.number(q)+' * '+body
+        def parts(n):
+            two=(n&-n).bit_length()-1; n>>=two
+            for k in range(1,40):
+                r=round(n**(1/k)) if k>1 else n
+                r=next((x for x in range(max(r-2,1),r+3) if x**k==n),None)
+                if r and (r==1 or Q(float(r))==r and r<1<<53): return two,[r]*(k if r>1 else 0)
+            raise No('a number that is no f64')
+        a,up=parts(q.numerator); b,down=parts(q.denominator); at=lambda r:Q(r,2**r.bit_length()); up=[at(r) for r in up]; down=[at(r) for r in down]
+        rest=q/math.prod(up,start=Q(1))*math.prod(down,start=Q(1))
+        if up: up[0]*=rest
+        elif rest!=1: up=[rest]
+        return ''.join(p.number(x)+' * ' for x in up)+body+''.join(' / '+p.number(x) for x in down)
     def literal(p,q,ty):
         "A literal beside whole numbers has their type, so that nothing is widened to a float."
         if ty not in INTS or ty=='bool' or q.denominator!=1: return p.number(q)
@@ -853,6 +877,8 @@ class Put:
         return 'f32'
     def value(p,s,bools='f32'):
         "The name of the value of a sum, or a literal. `bools` is the type of a sum of tests."
+        m=single(s) or single(scale(s,-1))
+        if m and m.k=='endless': return p.line(mk('literal',(s,)),'f32','inf' if single(s) else '-inf')
         if not s.terms: return p.number(s.lit)
         s=opened(p,s); n=single(s)
         if n: return p.node(n)
@@ -869,7 +895,7 @@ class Put:
             if INPLACE and f.k in('below nought','is nought') and ty=='f32' and yes.terms and no.terms:
                 f,yes,no=forward(f,yes,no); y,n=p.value(yes),p.value(no); d=p.depth(s); name='v%d'%p.nv; p.nv+=1; both={p.ty.get(y),p.ty.get(n)}
                 p.blocks[d]+=['%s = select:'%name,'  %s when %s'%(y,p.test(f)),'  %s when true'%n]; p.name[s]=(name,d); p.ty[name]=both.pop() if len(both)==1 else 'f32'; p.where[name]=d; return name
-            c=p.node(f); y,n=p.value(yes),p.value(no)
+            c=p.node(f); y,n=p.value(yes,bools),p.value(no,bools)
             return p.line(s,ty,'where(%s, %s, %s)'%(c,y if yes.terms else p.literal(yes.lit,ty),n if no.terms else p.literal(no.lit,ty)))
         whole=[(t,q) for t,q in s.terms if p.is_whole(t)]
         if whole and all(q.denominator==1 for _,q in whole) and ty not in INTS:
@@ -904,14 +930,14 @@ class Put:
             if u not in p.name:
                 names=[p.wide(p.node(n),sum(k for _,k in t)+(q!=1 and len(s.terms)==1 and not L)>2) for n,k in t for _ in range(k)]
                 if q!=1 and len(s.terms)==1 and not L:
-                    return p.line(s,ty,(num(q)+' * ' if q!=-1 else '-')+' * '.join(names),said=said)
+                    return p.line(s,ty,p.scaled(q,' * '.join(names)) if not ints and q!=-1 else (num(q)+' * ' if q!=-1 else '-')+' * '.join(names),said=said)
                 p.line(u,ty,' * '.join(names),said=said)
             parts.append((p.name[u][0],q))
         if len(parts)==1 and parts[0][1]==1 and not L: return parts[0][0]
         parts.sort(key=lambda x:x[1]<0)
         out=''
         for name,q in parts:
-            sign=' - ' if q<0 else ' + '; q=abs(q); body=name if q==1 else num(q)+' * '+name
+            sign=' - ' if q<0 else ' + '; q=abs(q); body=name if q==1 else num(q)+' * '+name if ints else p.scaled(q,name)
             out=(out+sign+body) if out else ('-'+body if sign==' - ' else body)
         if L: out+=(' - ' if L<0 else ' + ')+num(abs(L))
         return p.line(s,ty,out,said=said)
@@ -1004,6 +1030,7 @@ class Put:
         f=flag_in(s,True)
         if f: 
             yes,no=sides(s,f)
+            if f.k=='below nought' and plus(yes,scale(no,-1)) is f.a[0]: return 'minimum(%s, %s)'%(p.index(no),p.index(yes))   # as the key reads one
             if INPLACE: f,yes,no=forward(f,yes,no)
             return '(%s ? %s : %s)'%(p.test(f),p.index(yes),p.index(no))
         # a digit taken in part is a quotient
@@ -1039,7 +1066,7 @@ class Put:
     def test(p,f):
         if f.k=='below nought':
             a=f.a[0]
-            if INPLACE and a.lit and a.terms and all(q>0 for _,q in a.terms): return p.index(plus(a,lit(-a.lit)))+' < '+str(-a.lit)
+            if INPLACE and a.lit and a.lit.denominator==1 and a.terms and all(q>0 for _,q in a.terms): return p.index(plus(a,lit(-a.lit)))+' < '+str(-a.lit)
             return p.index(a)+' < 0'
         if f.k=='is nought': return p.index(f.a[0])+' == 0'
         return p.index(f.a[0])+{'less':' < ','equal':' == ','most':' <= '}[f.k]+p.index(f.a[1])
@@ -1320,7 +1347,7 @@ class Store:
             if not hold: break
             tests.append(hold[0]); x=sides(x,hold[0])[0]
         cell='%s[%s]'%(s.label,', '.join(p.index(a) for a in at)); t=[p.test(f) for f in tests]
-        name=p.value(x)
+        name=p.value(x,p.bufs[s.label][0] if p.bufs[s.label][0] in INTS else 'f32')
         if not x.terms or name.startswith('-') or name[0].isdigit(): name=p.line(mk('literal',(x,)),'f32',name)
         ty=p.bufs[s.label][0]
         for i,c in enumerate(t): p.blocks[d].append('  '*i+'if %s:'%c)
@@ -1347,6 +1374,8 @@ def write(text,least=None):
     stores=[(l,back.value(v,memo),[(back.value(a,memo),back.value(b,memo),[(q,back.value(c,memo)) for q,c in r]) for a,b,r in d],[tuple(back.value(x,memo) for x in t) for t in lo]) for l,v,d,lo in stores]
     if WHOLE:
         d=Digits(); stores=[(l,d.value(v),[(d.value(a),d.value(b),[(q,d.value(c)) for q,c in r]) for a,b,r in dm],[tuple(d.value(x) for x in t) for t in lo]) for l,v,dm,lo in stores]
+    if re.search(r'\d/\d{5}',text):
+        d=Undivided(); stores=[(l,d.value(v),*r) for l,v,*r in stores]
     p=Put(bufs,stores,least); p.back=back
     return p
 

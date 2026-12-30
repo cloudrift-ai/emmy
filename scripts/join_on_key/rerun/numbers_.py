@@ -19,6 +19,7 @@ static inline D h(uint64_t b,uint64_t i){uint64_t x=(i+1)*0x9E3779B97F4A7C15ull^
 static inline D hi(uint64_t b,uint64_t i,L m){return floor((h(b,i)/INPUT+1)*0.5*m);}
 static inline D where(D c,D a,D b){return c!=0?a:b;} static inline D maximum(D a,D b){return a>b?a:b;} static inline D minimum(D a,D b){return a<b?a:b;}
 static inline D rsqrt(D a){return 1/sqrt(a);} static inline D sigmoid(D a){return 1/(1+exp(-a));} static inline D square(D a){return a*a;} static inline D relu(D a){return a>0?a:0;}
+static const D inf=INFINITY;
 static inline D rn(D a,int m,int lo,D top,bool sat){if(a==0||!std::isfinite(a))return a; int e; frexp(a,&e); e-=1; if(e<lo)e=lo; D u=ldexp(1.0,e-m); D r=nearbyint(a/u)*u; if(fabs(r)>top)return sat?copysign(top,a):copysign(INFINITY,a); return r;}
 static inline D r_f16(D a){return rn(a,10,-14,65504,0);} static inline D r_bf16(D a){return rn(a,7,-126,3.3895313892515355e38,0);} static inline D r_f8e4m3(D a){return rn(a,3,-6,448,1);} static inline D r_f4e2m1(D a){return rn(a,1,0,6,1);}
 static L CELLS=%s; static inline bool want(L i,L size){if(size<=CELLS||i<EDGE||i>=size-EDGE)return true; uint64_t x=(uint64_t)i*0x9E3779B97F4A7C15ull; x^=x>>31; x*=0xBF58476D1CE4E5B9ull; x^=x>>30; return x%(uint64_t)(size/CELLS)==0;}
@@ -189,14 +190,15 @@ def own(body):
             out.extend(b)
         return made[n,real,of]
     m=put(main,{}); return '\n'.join(out+m)+'\n'
+OPT=os.environ.get('OPT','-O1')
 def pch():
     import hashlib
-    h='cc/head_'+hashlib.md5(HEAD.encode()).hexdigest()[:10]
+    h='cc/head_'+hashlib.md5((OPT+HEAD).encode()).hexdigest()[:10]
     if not os.path.exists(h+'.pch'):
-        q=f'{h}.{os.getpid()}'; open(q+'.hpp','w').write(HEAD); subprocess.run(['clang++','-O1','-w','-ffp-contract=off','-x','c++-header',q+'.hpp','-o',q+'.pch'],check=True); os.replace(q+'.pch',h+'.pch')
+        q=f'{h}.{os.getpid()}'; open(q+'.hpp','w').write(HEAD); subprocess.run(['clang++',OPT,'-w','-ffp-contract=off','-x','c++-header',q+'.hpp','-o',q+'.pch'],check=True); os.replace(q+'.pch',h+'.pch')
     return h+'.pch'
 def built(f):
-    try: return subprocess.run(['clang++','-O1','-w','-ffp-contract=off','-include-pch',pch(),'-o',f,f+'.cc'],capture_output=True,text=True,timeout=int(os.environ.get('CC','20')))
+    try: return subprocess.run(['clang++',OPT,'-w','-ffp-contract=off','-include-pch',pch(),'-o',f,f+'.cc'],capture_output=True,text=True,timeout=int(os.environ.get('CC','20')))
     except subprocess.TimeoutExpired: return subprocess.CompletedProcess([],1,'','error: over 20 seconds')
 INT={'i64','i32','u8','f4e2m1x2'}
 def go(a):

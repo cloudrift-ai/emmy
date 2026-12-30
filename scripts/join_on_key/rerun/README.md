@@ -22,3 +22,11 @@ first, and only kernels whose key text is new are searched for a body again. A c
 - Only a run at full size can say that two bodies differ. Of 40 kernels that had no verdict or differed when made smaller, not one differed in the end: a number like `2048.0`, or 64 as a count and as half a
   stride, had been changed in one place alone.
 - `finer.dce4ba5a8.jsonl` holds what was run on that tip, with the sizes that worked.
+
+**A kernel whose key does not come back:** `python why.py CHECKOUT FOLDER 1634 ...` writes it again and prints the innermost lines of the two texts that differ.
+
+**The lost matches of the key that are known:** `python lost.py CHECKOUT`, each as two small bodies; SAME says that it is mended.
+
+**After a change to `write.py`:** `python again.py CHECKOUT FOLDER SECONDS PART OF` writes a part of the kernels again with no known body, and names those whose key comes back no more.
+
+`"ranges":1` in a `MAP` shortens only loops and what is stored, and leaves the loaded buffers whole. `OPT=-O0` compiles the largest bodies.

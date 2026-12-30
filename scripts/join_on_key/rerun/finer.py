@@ -16,7 +16,7 @@ def maps(k):
     return sorted(out,key=lambda m:(len({odd(n) for n in m}),3 in {odd(n) for n in m},-max(a//b for a,b in m.items())))[:14]+[{}] if not os.environ.get('RANGES') else [dict({n:p for n,p in zip([n for n in ns if n in {z for v in k['shapes'].values() for z in v}],P)},ranges=1) for P in ((11,17,23,29,37,41),(24,)*9)]+[dict({n:c},ranges=1) for n in ns for c in (16,64) if n>=512]
 def go(a):
     k,b,m,cap=a; size=lambda n:m[n] if n in m else n//m['unit'] if n and n>=m.get('from',0) and n%m.get('unit',n+1)==0 else n; rng=lambda x:re.sub(r'(?<=in 0\.\.)(\d{2,})\b',lambda q:str(m.get(int(q[0]),int(q[0]))),x); sub=rng if 'ranges' in m else lambda x:re.sub(r'(?<!\w)(?<!\d\.)\d{2,}(?!\.\d)(?!\w)',lambda q:q[0] if int(q[0])==m.get('count') and x_[max(0,q.start()-8):q.start()].endswith('in 0.. ') else str(size(int(q[0]))),x_:=re.sub(r'\.\.(?=\w)','.. ',x)).replace('.. ','..')
-    k2=dict(at=k['at'],body=sub(k['body']),buffers=k['buffers'],shapes={n:[(z if z==m.get('count') else size(z)) if isinstance(z,int) else z for z in v] for n,v in k['shapes'].items()}); b=sub(b); lab={n:j+1 for j,n in enumerate(k['buffers'])}
+    k2=dict(at=k['at'],body=sub(k['body']),buffers=k['buffers'],shapes={n:[(z if z==m.get('count') or 'ranges' in m and not re.search(r'(?m)^\s*`?%s`?\['%re.escape(n),k['body']) else size(z)) if isinstance(z,int) else z for z in v] for n,v in k['shapes'].items()}); b=sub(b); lab={n:j+1 for j,n in enumerate(k['buffers'])}
     nb=re.sub(r'(?<![\w.])`?([A-Za-z_][\w.~]*)`?(?=\[)',lambda q:'b%d'%lab[q[1]] if q[1] in lab else q[0],b)
     try: r=N.go((os.getpid(),k2,nb,lab,cap))
     except Exception as e: r=(0,'error',repr(e)[:80])
