@@ -1,8 +1,9 @@
 //! The kernel a cut reads: every value a piece could compute ahead of its readers, a call of a subroutine.
 //!
-//! The values are the reductions, at any depth, and the repeated work: what a loop repeats ([`Reading::repeated`]) and
-//! what goes into two computations ([`Scope::shared`], [`Reading::name_what_goes_into_two`]). It is a reading of a
-//! kernel and no part of its normal form: no body is written so, and no identity is taken of it.
+//! The values are the reductions, at any depth, and the repeated work: what reads fewer coordinates than its reader, and
+//! so is computed again at each of the others ([`Reading::repeated`]), and what goes into two computations
+//! ([`Scope::shared`], [`Reading::name_what_goes_into_two`]). It is a reading of a kernel and no part of its normal
+//! form: no body is written so, and no identity is taken of it.
 //!
 //! A value is made a subroutine with everything it is computed from, the values it reads first, so a subroutine calls
 //! the ones its value reads. Its parameters are what its body reads of the loops around it, as it reads them: a
@@ -887,7 +888,7 @@ fn passing(
     })
 }
 
-// --- the values a loop repeats --------------------------------------------------------------------------
+// --- the values that are repeated work --------------------------------------------------------------------------
 
 /// The loops a value moves with: another value at each trip. A loop it reads only as a quotient or a remainder that
 /// takes fewer values than the loop has trips stands with those terms in `through`.
@@ -897,10 +898,9 @@ struct Moves {
     through: BTreeMap<Name, Vec<Expression>>,
 }
 
-/// A value that computes, the loops around it, each with its extent, and the value it is a copy of.
+/// A value that computes, and the value it is a copy of.
 struct Value {
     name: Name,
-    around: Vec<(Name, Option<i64>)>,
     copies: Option<Name>,
     /// Whether it stands under no condition: one that does is named nowhere.
     plain: bool,
@@ -912,6 +912,9 @@ struct Reading {
     values: Vec<Value>,
     computed: HashSet<Name>,
     moves: HashMap<Name, Moves>,
+    /// The extent of each loop, and the values computed from what a buffer holds.
+    extents: HashMap<Name, Option<i64>>,
+    given: HashSet<Name>,
     /// Per value, the loops each of its readers moves with, and the values they define; a store defines its buffer.
     readers: HashMap<Name, Vec<HashSet<Name>>>,
     into: HashMap<Name, HashSet<Name>>,
@@ -925,6 +928,8 @@ impl Reading {
     fn of(body: &Body, axes: &[Arc<Axis>], result: Option<Name>) -> Reading {
         let mut reading = Reading::default();
         let mut around: Vec<Arc<Axis>> = axes.to_vec();
+        let own = axes.iter().map(|axis| (axis.name, axis.extent.as_static()));
+        reading.extents.extend(own);
         reading.scope(body, &SimplifyCtx::empty(), &mut around, true);
         if let Some(result) = result {
             let all = axes.iter().map(|axis| axis.name).collect();
@@ -933,25 +938,24 @@ impl Reading {
         reading
     }
 
-    /// The values a loop repeats: it computes one at each of its trips, the same as at another trip, for a reader that
-    /// is another at each. The loop is one the value does not move with, around a loop that it reads, so no place of
-    /// its own is ahead of the loop. A reduction is no such value, since each is a subroutine, and neither is a load, a
-    /// constant or a copy of a value that is one already: they compute nothing.
+    /// The values that are repeated work inside what computes them: one that reads only some of the coordinates a reader
+    /// of it reads is computed again at each of the others, wherever a loop order would place it. A reduction is
+    /// no such value, since each is a subroutine, and neither is a load, a constant or a copy of a value that is one
+    /// already: they compute nothing.
     fn repeated(&self) -> HashSet<Name> {
         let mut named = HashSet::new();
         for value in self.values.iter().filter(|value| value.plain) {
             let moves = &self.moves[&value.name];
-            let read = |name| moves.of.contains(name) || moves.through.contains_key(name);
-            let Some(innermost) = value.around.iter().rposition(|(name, _)| read(name)) else {
-                continue;
+            let further = |read: &HashSet<Name>| {
+                read.iter().any(|name| {
+                    !moves.of.contains(name) && self.extents.get(name) != Some(&Some(1))
+                })
             };
-            let readers = self.readers.get(&value.name);
-            let repeats = |(name, extent): &(Name, Option<i64>)| {
-                *extent != Some(1)
-                    && !moves.of.contains(name)
-                    && readers.is_some_and(|read| read.iter().any(|moves| moves.contains(name)))
-            };
-            if value.around[..=innermost].iter().any(repeats)
+            if self.given.contains(&value.name)
+                && self
+                    .readers
+                    .get(&value.name)
+                    .is_some_and(|read| read.iter().any(further))
                 && !value.copies.is_some_and(|held| named.contains(&held))
             {
                 named.insert(value.name);
@@ -1049,6 +1053,7 @@ impl Reading {
                 self.into.entry(name).or_default().extend(&given);
             }
             if let Statement::Loop(l) = &**stmt {
+                self.extents.insert(l.axis.name, l.axis.extent.as_static());
                 around.push(l.axis.clone());
                 self.scope(&l.body, &inner_ctx(ctx, stmt), around, plain);
                 around.pop();
@@ -1065,7 +1070,12 @@ impl Reading {
                 self.scope(inner, ctx, around, false);
             }
             let does = self.doing(stmt);
+            let given = !stmt.external_reads().is_empty()
+                || stmt.deps().iter().any(|name| self.given.contains(name));
             for name in stmt.defines() {
+                if given {
+                    self.given.insert(name);
+                }
                 self.does.insert(name, does);
                 if let Some(held) = self.moves.remove(&name) {
                     moves.of.extend(held.of);
@@ -1081,12 +1091,8 @@ impl Reading {
                 _ => continue,
             };
             self.computed.insert(name);
-            let around = (around.iter())
-                .map(|axis| (axis.name, axis.extent.as_static()))
-                .collect();
             self.values.push(Value {
                 name,
-                around,
                 copies,
                 plain,
             });
@@ -1319,6 +1325,36 @@ mod tests {
             "{out}"
         );
         assert_eq!(headers(&outlined(&given("      v = a\n"))).len(), 1);
+    }
+
+    /// A value that reads only some of the coordinates its reader reads is computed again at each of the others,
+    /// wherever a loop order could place it: a row's norm at each cell of the row, a row operand at each column. What
+    /// only loads or converts is no value to store, and neither is what every reader reads as widely.
+    #[test]
+    fn a_value_of_fewer_coordinates_than_its_reader_is_a_subroutine() {
+        let norm = "for i in 0..4:\n  for k in 0..8:\n    x = load X[i, k]\n    q = x * x\n    m <- add(m, q) over k\n  a = m / 3.0\n  b = a + 0.5\n  r = rsqrt(b)\n  for j in 0..8:\n    y = load X[i, j]\n    o = y * r\n    O[i, j] = o";
+        assert_eq!(
+            headers(&outlined(norm)),
+            ["(p0 in 0..4) -> m:", "(p0 in 0..4) -> r:"]
+        );
+        let outer = |row: &str| {
+            format!(
+                "for i in 0..4:\n  a = load X[i]\n{row}  for j in 0..6:\n    b = load Z[j]\n    o = v * b\n    O[i, j] = o"
+            )
+        };
+        assert_eq!(
+            headers(&outlined(&outer("  v = sigmoid(a)\n"))),
+            ["(p0 in 0..4) -> v:"]
+        );
+        assert!(headers(&outlined(&outer("  v = a\n"))).is_empty());
+        assert!(headers(&outlined(&outer("  f32 v = a\n"))).is_empty());
+        // The reader took the value into its subroutine, so nothing of it is left in the kernel's own statements.
+        let taken = "for i in 0..4:\n  a = load X[i]\n  v = rsqrt(a)\n  for j in 0..6:\n    for k in 0..8:\n      b = load Y[j, k]\n      p = b * v\n      s <- add(s, p) over k\n    O[i, j] = s";
+        let out = outlined(taken);
+        let kernel = &out[out.rfind("\nfor i").unwrap()..];
+        assert_eq!(kernel.matches("call ").count(), 1, "{out}");
+        let whole = "for i in 0..4:\n  a = load X[i]\n  v = exp(a)\n  w = v + 1.0\n  O[i] = w";
+        assert!(headers(&outlined(whole)).is_empty());
     }
 
     /// The exponential a sum and the output both take is one subroutine, whatever stands between its statements.

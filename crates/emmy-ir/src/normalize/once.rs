@@ -512,7 +512,7 @@ fn value_block(
 
 /// `body` without the values nothing reads.
 ///
-/// Only a plain computation goes, never a statement with an effect, and it goes where no statement of the kernel
+/// Only a plain computation or a call of one goes, never a statement with an effect, and it goes where no statement of the kernel
 /// reads one of its names, at any depth. A loop or a branch left with nothing in it goes too. What goes may leave
 /// another value unread, so it is taken again until nothing more goes.
 pub(crate) fn unread_dropped(body: &Body) -> Body {
@@ -530,7 +530,7 @@ pub(crate) fn unread_dropped(body: &Body) -> Body {
             let nested = stmt.nested();
             if nested.is_empty() {
                 let names = stmt.defines();
-                let unread = plain(stmt)
+                let unread = (plain(stmt) || matches!(&**stmt, Statement::Call(_)))
                     && !names.is_empty()
                     && names.iter().all(|name| !read.contains(name));
                 if !unread {

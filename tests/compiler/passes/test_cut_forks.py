@@ -640,19 +640,19 @@ def _norm_residual_graph(m: int = 16) -> Graph:
 
 
 def test_a_composed_cut_orders_a_chain_of_workspaces_whichever_order_its_seams_are_named_in() -> None:
-    """The norm's statistic reads the product's workspace: its piece follows the piece that writes what it reads,
-    in whichever order the composed decision names the two seams."""
+    """The norm's scale reads the statistic's workspace and the statistic the product's: each piece follows the piece that
+    writes what it reads, in whichever order the composed decision names the seams."""
     _, root = _lifted(_norm_residual_graph())
     seams = cuttable_seams(root.op)
-    assert len(seams) == 2
+    assert len(seams) == 3
     for order in permutations(seams):
         fragment = realize(root, order)
         fragment.validate()
         position = {node_id: at for at, node_id in enumerate(fragment.topological_order())}
         producers = _producers(fragment)
-        assert len(producers) == 2
+        assert len(producers) == 3
         chain = sorted(producers, key=lambda node: position[node.id])
-        assert [len(set(node.inputs) & {other.id for other in producers}) for node in chain] == [0, 1]
+        assert [len(set(node.inputs) & {other.id for other in producers}) for node in chain] == [0, 1, 1]
 
 
 @pytest.mark.parametrize(
@@ -938,8 +938,9 @@ def test_a_moved_seam_over_a_re_keyed_piece_keeps_the_cut_whose_other_pieces_it_
         (12, 0),
     )
     seams = _target_seams(document)
-    (recorded,) = [seam.spelling for seam in seams if "exp" in str(seam.target.body)]
-    assert len(seams) == 2
+    # A third seam is the product of two of the operands, which stands over the exponential.
+    recorded = min((seam for seam in seams if "exp" in str(seam.target.body)), key=lambda seam: len(seam.target.axes)).spelling
+    assert len(seams) == 3
     document, route = _routed(document, {recorded: "cut"})
     producer, consumer = (document.kernel(ref) for ref in route.children)
     stale = replace(consumer, loop_ir=json.loads(json.dumps(consumer.loop_ir).replace("tanh(", "sin(")))
@@ -1771,7 +1772,7 @@ def test_re_keyed_pieces_pair_with_the_stored_pieces_that_read_the_same_inputs()
 
     _, root = _lifted(_norm_residual_graph())
     (product,) = _products(root.op)
-    (statistic,) = [seam for seam in cuttable_seams(root.op) if seam.spelling != product.spelling]
+    (statistic,) = [seam for seam in cuttable_seams(root.op) if seam.spelling != product.spelling and "rsqrt" not in str(seam.target.body)]
     document, route = _routed(inventory_document(_norm_residual_graph()), {product.spelling: "cut", statistic.spelling: "cut"})
     [target] = document.targets()
     inputs = set(target.loop_ir["inputs"])
