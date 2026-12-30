@@ -626,7 +626,9 @@ def region_seams(tile: TileOp, cut: tuple = ()) -> tuple[Seam, ...]:
 def _ahead_of_a_sweep(body: Body) -> set[Subroutine]:
     """The subroutines of ``body`` some statement calls more often than its arguments take values: a value computed
     once ahead of a sweep that does not move it, like a row's statistic. The call itself stands where placement holds
-    it, ahead of the sweep; its reader is what stands inside. A call proved to repeat is one :func:`_repeats` finds."""
+    it, ahead of the sweep; its reader is what stands inside. A call proved to repeat is one :func:`_repeats` finds. What
+    a repeated value computes is repeated with it, a row's maximum behind the scale taken from it; a repeated reduction
+    is asked no further, since a kernel of its own folds what stands in it once."""
     found: set[Subroutine] = set()
     for stmts, bound in ((body, ()), *((target.body, target.axes) for target in definitions(body))):
         called = {call.name: call for call in stmts.iter_of_type(Call)}
@@ -643,6 +645,13 @@ def _ahead_of_a_sweep(body: Body) -> set[Subroutine]:
                         found.add(call.target)
 
         walk(stmts, {axis.name: axis.extent for axis in bound})
+    pending = [target for target in found if reduction(target) is None and target.seed is None]
+    while pending:
+        for call in pending.pop().body.iter_of_type(Call):
+            if call.target not in found:
+                found.add(call.target)
+                if reduction(call.target) is None and call.target.seed is None:
+                    pending.append(call.target)
     return found
 
 

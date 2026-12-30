@@ -20,7 +20,7 @@ from emmy.compiler.ir.cuda.ir import CudaOp
 from emmy.compiler.ir.frontend.ir import SdpaOp, SoftmaxOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions
-from emmy.compiler.ir.stmt import Accum, Call, Select, Statement, Write, parse_body, written_out
+from emmy.compiler.ir.stmt import Accum, Call, Load, Select, Statement, Write, parse_body, written_out
 from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Match, Pipeline, Rule
@@ -1010,6 +1010,36 @@ for a1 in 0..{extent}:
 """
     )
     assert bool(_ahead_of_a_sweep(body)) == repeats
+
+
+def test_what_a_repeated_value_computes_is_ahead_of_the_sweep_with_it() -> None:
+    """A row's maximum is folded once for the scale taken from it, and the scale is read at every cell of the row: the
+    maximum is repeated as often. What a repeated reduction folds is not asked: its own kernel folds it once."""
+    body = parse_body(
+        """
+sub s_inner(p0 in 0..8, p1 in 0..4) -> acc0:
+  for a0 in 0..16:
+    v0 = load x[p0, p1, a0]
+    acc0 <- maximum(acc0, v0) over a0
+sub s_peak(p0 in 0..8) -> acc0:
+  for a0 in 0..4:
+    v0 = call s_inner[x](p0, a0)
+    acc0 <- maximum(acc0, v0) over a0
+sub s_scale(p0 in 0..8) -> v1:
+  v0 = call s_peak[x](p0)
+  v1 = 127.0 / v0
+for a0 in 0..8:
+  for a1 in 0..32:
+    v0 = call s_scale[x](a0)
+    v1 = load y[a0, a1]
+    v2 = v1 * v0
+    out[a0, a1] = v2
+"""
+    )
+    # The names follow the content, so each is told by whether it folds and whether it loads: the scale does neither, the
+    # row's maximum folds what the inner one loads.
+    folds_and_loads = [{type(stmt) for stmt in target.body.iter()} & {Accum, Load} for target in _ahead_of_a_sweep(body)]
+    assert sorted(folds_and_loads, key=len) == [set(), {Accum}]
 
 
 def test_the_full_projection_cut_leaves_one_contraction_per_piece_on_a_grid() -> None:

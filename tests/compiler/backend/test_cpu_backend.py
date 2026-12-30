@@ -84,7 +84,8 @@ CASES = [
     (_matvec, ["contraction, split-K"]),
     # The row maximum and the sum are seams of their own, and so is the exponent, which the sum and the quotient read.
     (_softmax, ["pointwise", "pointwise", "row reduction", "row reduction"]),
-    (_rmsnorm, ["pointwise", "row reduction"]),  # the scale is computed once ahead of the sweep: no seam
+    # The scale is one value a row, which every cell of the row reads: a seam of its own beside the sum it is taken from.
+    (_rmsnorm, ["pointwise", "pointwise", "row reduction"]),
 ]
 
 
