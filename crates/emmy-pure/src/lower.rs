@@ -369,6 +369,16 @@ impl Lowering<'_> {
             }
             let mut path = node.to_vec();
             path.extend(opened.iter().filter(|n| extra.contains(n)).copied());
+            // A store this term owns for its coordinates (a cache slot computed from the row) writes a value another
+            // term defines: that term stands where the store does too, as it does where any reader stands.
+            for name in spec.values().to_vec() {
+                if let Some(&(owner, _)) = self.origin.get(&name)
+                    && owner != term.address()
+                {
+                    let value = self.terms[&owner].clone();
+                    self.place(&value, &Vec::new(), Some(&path), nest)?;
+                }
+            }
             let list = self.sink(nest, &path);
             self.lists[list].push(stmt);
         }

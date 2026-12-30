@@ -689,6 +689,25 @@ for a0 in 0..16:
       if s2 < 64:
         values[s2, a5, a0] = z
 """
-    tile = lift_loop_op(LoopOp(body=parse_body(text)))
+    kernel = LoopOp(body=parse_body(text))
+    tile = lift_loop_op(kernel)
     sweeps = {spec.write.output: [axis.extent for axis in spec.sweep] for spec in tile.output_specs}
     assert sweeps == {"keys": [Dim(4), Dim(2)], "rotated": [Dim(4), Dim(4)], "values": [Dim(4), Dim(2)]}
+    # The kernel's own body defines every value where its stores read it: the last two rows' slots fall past the cache.
+    rng = np.random.default_rng(0)
+    arrays = {
+        "position": np.array([62], np.int64),
+        "b_axes": rng.integers(0, 3, 16).astype(np.int64),
+        "mrope": rng.integers(0, 8, (4, 3)).astype(np.int64),
+        **{
+            name: rng.standard_normal(shape, np.float32)
+            for name, shape in (("cosine", (8, 16)), ("k", (4, 32)), ("q", (4, 64)), ("v", (4, 32)))
+        },
+    }
+    shapes = {"keys": (64, 2, 16), "rotated": (4, 64), "values": (64, 2, 16)}
+    want, got = (
+        dict(zip(op.outputs, execute_loop_op_cpp(op, arrays, {name: shapes[name] for name in op.outputs}), strict=True))
+        for op in (kernel, LoopOp(body=tile.loop_body))
+    )
+    for name in shapes:
+        np.testing.assert_allclose(got[name], want[name], rtol=1e-6, atol=1e-6)
