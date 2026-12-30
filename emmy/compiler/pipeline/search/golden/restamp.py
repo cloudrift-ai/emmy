@@ -983,7 +983,7 @@ def _respelled(
 def _untaken(document: GoldenFile, route: RoutingRow, tile: TileOp | None) -> str:
     """Why no decision of the fresh parent ``tile`` stands for ``route``, whose pieces :func:`_respelled` did not find. A
     cut is found by the values its pieces store, never by its name, so a name that moved is no reason. The parent offers
-    no cut of a value as large as one the pieces store; or its outputs stand in one region; or it offers cuts as large,
+    fewer cuts of a size than the pieces store values of it; or its outputs stand in one region; or it offers cuts as large,
     and none of them gives these pieces, which is the one that can be a fault of the search."""
     if tile is None or tile.loop is None:
         return "the fresh parent is no kernel a cut takes"
@@ -991,13 +991,11 @@ def _untaken(document: GoldenFile, route: RoutingRow, tile: TileOp | None) -> st
         return "the parent keeps no value that leaves this kernel"
     kept = set(document.kernel(route.parent).loop_ir["outputs"])
     written = [(name, size) for ref in route.children for name, (_dtype, size) in _written(document.kernel(ref)).items()]
-    stored = {size for name, size in written if name not in kept}
+    stored = Counter(size for name, size in written if name not in kept)
     if not stored:
         return "its outputs stand in one region now" if not region_seams(tile) else "its outputs stand in other regions now"
-    offered = {
-        _size(shape) for _dtype, shape in stored_as(tile, [seam for seam in cuttable_seams(tile) if seam.target is not None]).values()
-    }
-    if not stored <= offered:
+    seams = [seam for seam in cuttable_seams(tile) if seam.target is not None]
+    if stored - Counter(_size(shape) for _dtype, shape in stored_as(tile, seams).values()):
         return "the parent offers no cut of a value of that size now"
     return "the parent offers a cut of that size and none gives these pieces"
 
