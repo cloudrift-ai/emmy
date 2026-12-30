@@ -1969,6 +1969,19 @@ of each ("Yes, update them", 2026-12-29). The table goes into the pull request.
 **The key at store version 75:** 1,617 of 1,635 stored RTX 5090 kernels keep their key through a written body, and all of
 them give the same numbers (the join-on-key session); no wrong join.
 
+**The corpus is restamped from `main`'s copies:** they keep 102 of 121 timings against 46 from this branch's, and are worse
+in no case. 237 cases restamp, 19 are current, 8 refused, 1 past its limit. Three GDN recurrence cases came back: their
+site stands inside another and its address had moved with it. Two head-major cases lose the cooperative reduce, and one
+recurrence step its site, since a chain of three steps is written out by the rule on short chains.
+
+**The red tests rewritten and sorted by cause are in the candidate** (77 for a requirement that was dropped, no mark). The
+list for the marks holds 146 that do not lower or offer and 48 that are slower. At its top: **the gated delta rule of a real
+model does not end at some sizes** (8 chunks of 8 tokens would run 2.4e20 statements, since the chunks are not rolled);
+where it could be run the values are right. No test holds it.
+
+**The code `main` builds, for what a stored time is judged against,** stands at 17,900 of about 21,000 rows. One stored A100
+kernel takes over 45 GB to compile with `main`; its worker is paused until the others are done.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
