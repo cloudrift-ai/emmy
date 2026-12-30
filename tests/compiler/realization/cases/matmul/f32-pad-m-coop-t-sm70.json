@@ -13,21 +13,18 @@
    {"id":"a","op":"input","outputs":[["a","f32",[9,61]]]},
    {"id":"b","op":"input","outputs":[["b","f32",[61,65]]]},
    {"id":"pad","op":"loop","attrs":{"body":[
-    "sub s_58e8cbb9cb2f(p0 in 0..9, p1 in 0..65) -> acc0:",
-    "  for a0 in 0..61:",
-    "    f32 in0 = load b[a0, p1]",
-    "    f32 in1 = load a[p0, a0]",
-    "    v0 = in0 * in1",
-    "    acc0 <- add(acc0, v0) over a0",
-    "sub s_95f261e06a5d(p0 in 0..16, p1 in 0..65) -> v2:",
-    "  v0 = call s_58e8cbb9cb2f[b, a](p0 < 9 ? p0 : 0, p1)",
-    "  let f32 v1 = 0.0",
-    "  v2 = select:",
-    "    v0 when p0 < 9",
-    "    v1 when true",
-    "for a0 in 0..1040:",
-    "  v0 = call s_95f261e06a5d[b, a](a0 / 65, a0 % 65)",
-    "  pad[a0 / 65, a0 % 65] = v0"
+    "for a0 in 0..16:",
+    "  for a1 in 0..65:",
+    "    for a1__c2 in 0..61:",
+    "      f32 in0__2__c3 = load a[a0 < 9 ? a0 : 0, a1__c2]",
+    "      f32 in1__2__c4 = load b[a1__c2, a0 < 9 ? a1 : 0]",
+    "      in0__3__c1 = in0__2__c3 * in1__2__c4",
+    "      in0__4 <- add(in0__4, in0__3__c1) over a1__c2",
+    "    let f32 in1__4 = 0.0",
+    "    v__4 = select:",
+    "      in0__4 when a0 < 9",
+    "      in1__4 when true",
+    "    pad[a0, a1] = v__4"
    ]},"inputs":["a","b"],"outputs":[["pad","f32",[16,65]]]}
   ]},"formed":true,"traced":0,"origins":["matmul","pad"]}
  ],

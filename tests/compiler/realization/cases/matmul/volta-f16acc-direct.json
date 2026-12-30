@@ -12,15 +12,14 @@
    {"id":"a","op":"input","outputs":[["a","f16",[35,36]]]},
    {"id":"b","op":"input","outputs":[["b","f16",[36,37]]]},
    {"id":"o","op":"loop","attrs":{"body":[
-    "sub s_7a2fe6af07c8(p0 in 0..35, p1 in 0..37) -> acc0:",
-    "  for a0 in 0..36:",
-    "    f16 in0 = load b[a0, p1]",
-    "    f16 in1 = load a[p0, a0]",
-    "    f32 v0 = in0 * in1",
-    "    acc0 <- add(acc0, v0) over a0",
-    "for a0 in 0..1295:",
-    "  v0 = call s_7a2fe6af07c8[b, a](a0 / 37, a0 % 37)",
-    "  o[a0 / 37, a0 % 37] = v0"
+    "for a0 in 0..35:",
+    "  for a2 in 0..37:",
+    "    for a1 in 0..36:",
+    "      f16 in0__2__c1 = load a[a0, a1]",
+    "      f16 in1__2__c2 = load b[a1, a2]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    o[a0, a2] = acc__3"
    ]},"inputs":["a","b"],"outputs":[["o","f16",[35,37]]]}
   ]},"formed":true,"traced":0,"origins":["o"]}
  ],

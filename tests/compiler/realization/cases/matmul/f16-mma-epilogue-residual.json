@@ -14,17 +14,16 @@
    {"id":"b","op":"input","outputs":[["b","f16",[128,128]]]},
    {"id":"r","op":"input","outputs":[["r","f32",[128,128]]]},
    {"id":"c","op":"loop","attrs":{"body":[
-    "sub s_3321246fa9cc(p0 in 0..128, p1 in 0..128) -> v1:",
-    "  for a0 in 0..128:",
-    "    f16 in0 = load b[a0, p1]",
-    "    f16 in1 = load a[p0, a0]",
-    "    f32 v0 = in0 * in1",
-    "    acc0 <- add(acc0, v0) over a0",
-    "  f32 in2 = load r[p0, p1]",
-    "  v1 = acc0 + in2",
-    "for a0 in 0..16384:",
-    "  v0 = call s_3321246fa9cc[b, a, r](a0 / 128, a0 % 128)",
-    "  c[a0 / 128, a0 % 128] = v0"
+    "for a0 in 0..128:",
+    "  for a1 in 0..128:",
+    "    for a1__c2 in 0..128:",
+    "      f16 in0__2__c3 = load a[a0, a1__c2]",
+    "      f16 in1__2__c4 = load b[a1__c2, a1]",
+    "      f32 in0__3__c1 = in0__2__c3 * in1__2__c4",
+    "      in0__5 <- add(in0__5, in0__3__c1) over a1__c2",
+    "    f32 in1__5 = load r[a0, a1]",
+    "    v__5 = in0__5 + in1__5",
+    "    c[a0, a1] = v__5"
    ]},"inputs":["a","b","r"],"outputs":[["c","f32",[128,128]]]}
   ]},"formed":true,"traced":0,"origins":["ab","c"]}
  ],

@@ -14,17 +14,16 @@
    {"id":"b","op":"input","outputs":[["b","f32",[2048,1024]]]},
    {"id":"r","op":"input","outputs":[["r","f32",[1,32,1024]]]},
    {"id":"o","op":"loop","attrs":{"body":[
-    "sub s_1c6832e83226(p0 in 0..32, p1 in 0..1024) -> v1:",
-    "  for a0 in 0..2048:",
-    "    f32 in0 = load a[0, p0, a0]",
-    "    f32 in1 = load b[a0, p1]",
-    "    v0 = in0 * in1",
-    "    acc0 <- add(acc0, v0) over a0",
-    "  f32 in2 = load r[0, p0, p1]",
-    "  v1 = acc0 + in2",
-    "for a0 in 0..32768:",
-    "  v0 = call s_1c6832e83226[a, b, r](a0 / 1024, a0 % 1024)",
-    "  o[0, a0 / 1024, a0 % 1024] = v0"
+    "for a1 in 0..32:",
+    "  for a2 in 0..1024:",
+    "    for a2__c2 in 0..2048:",
+    "      f32 in0__2__c3 = load a[0, a1, a2__c2]",
+    "      f32 in1__2__c4 = load b[a2__c2, a2]",
+    "      in0__3__c1 = in0__2__c3 * in1__2__c4",
+    "      in0__5 <- add(in0__5, in0__3__c1) over a2__c2",
+    "    f32 in1__5 = load r[0, a1, a2]",
+    "    v__5 = in0__5 + in1__5",
+    "    o[0, a1, a2] = v__5"
    ]},"inputs":["a","b","r"],"outputs":[["o","f32",[1,32,1024]]]}
   ]},"formed":true,"traced":0,"origins":["ab","o"]}
  ],

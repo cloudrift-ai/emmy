@@ -12,16 +12,16 @@
    {"id":"a","op":"input","outputs":[["a","f32",[1,64,64]]]},
    {"id":"b","op":"input","outputs":[["b","f32",[64,64]]]},
    {"id":"o","op":"loop","attrs":{"body":[
-    "sub s_06007bcf7697(p0 in 0..64, p1 in 0..64) -> v1:",
-    "  for a0 in 0..64:",
-    "    f32 in0 = load a[0, p0, a0]",
-    "    f32 in1 = load b[a0, p1]",
-    "    v0 = in0 * in1",
-    "    acc0 <- add(acc0, v0) over a0",
-    "  v1 = relu(acc0)",
-    "for a0 in 0..4096:",
-    "  v0 = call s_06007bcf7697[a, b](a0 / 64, a0 % 64)",
-    "  o[0, a0 / 64, a0 % 64] = v0"
+    "for a1 in 0..64:",
+    "  for a2 in 0..64:",
+    "    let f32 in0__6 = 0.0",
+    "    for a2__c2 in 0..64:",
+    "      f32 in0__2__c3 = load a[0, a1, a2__c2]",
+    "      f32 in1__2__c4 = load b[a2__c2, a2]",
+    "      in0__3__c1 = in0__2__c3 * in1__2__c4",
+    "      in1__6 <- add(in1__6, in0__3__c1) over a2__c2",
+    "    v__6 = maximum(in0__6, in1__6)",
+    "    o[0, a1, a2] = v__6"
    ]},"inputs":["a","b"],"outputs":[["o","f32",[1,64,64]]]}
   ]},"formed":true,"traced":0,"origins":["ab","o"]}
  ],
@@ -29,6 +29,5 @@
   {"name":"k_matmul_8612e4",
    "kernel":0,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"t16x16","TILE":"f2x2","REDUCE":""},
-   "latency":{"NVIDIA GeForce RTX 5090":{"emmy_us":1.9038779134968764,"tcompile_us":4.0824151826354695,"kernels":[0]}}}
+   "knobs":{"WORK":"t16x16","TILE":"f2x2","REDUCE":""}}
  ]}

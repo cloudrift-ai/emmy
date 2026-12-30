@@ -6,20 +6,18 @@
   ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["mean_count","x"],"outputs":["mean"],"nodes":[
+  {"loop_ir":{"inputs":["x","mean_count"],"outputs":["mean"],"nodes":[
    {"id":"mean_count","op":"input","outputs":[["mean_count","f32",[1]]]},
    {"id":"x","op":"input","outputs":[["x","f32",[4,{"sym":"seq_len","hint":512}]]]},
    {"id":"mean","op":"loop","attrs":{"body":[
-    "sub s_bf46c575ca28(p0 in 0..4) -> v0:",
-    "  for a0 in 0..seq_len:",
-    "    f32 in0 = load x[p0, a0]",
-    "    acc0 <- add(acc0, in0) over a0",
-    "  f32 in1 = load mean_count[0]",
-    "  v0 = acc0 / in1",
     "for a0 in 0..4:",
-    "  v0 = call s_bf46c575ca28[x, mean_count](a0)",
-    "  mean[a0, 0] = v0"
-   ]},"inputs":["mean_count","x"],"outputs":[["mean","f32",[4,1]]]}
+    "  for a1__c2 in 0..seq_len:",
+    "    f32 in0__1__c1 = load x[a0, a1__c2]",
+    "    in0__2 <- add(in0__2, in0__1__c1) over a1__c2",
+    "  f32 in1__2 = load mean_count[0]",
+    "  v__2 = in0__2 / in1__2",
+    "  mean[a0, 0] = v__2"
+   ]},"inputs":["x","mean_count"],"outputs":[["mean","f32",[4,1]]]}
   ]},"formed":true,"traced":0,"origins":["mean"]}
  ],
  "rows": [

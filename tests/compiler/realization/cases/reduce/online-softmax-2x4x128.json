@@ -10,24 +10,22 @@
   {"loop_ir":{"inputs":["x"],"outputs":["softmax"],"nodes":[
    {"id":"x","op":"input","outputs":[["x","f32",[2,4,128]]]},
    {"id":"softmax","op":"loop","attrs":{"body":[
-    "sub s_64de331dd102(p0 in 0..128, p1 in 0..4, p2 in 0..2) -> v1:",
-    "  for a0 in 0..128:",
-    "    f32 in0 = load x[p2, p1, a0]",
-    "    acc0 <- maximum(acc0, in0) over a0",
-    "  f32 in1 = load x[p2, p1, p0]",
-    "  v0 = in1 - acc0",
-    "  v1 = exp(v0)",
-    "sub s_c8cab18cf627(p0 in 0..4, p1 in 0..2) -> acc0:",
-    "  for a0 in 0..128:",
-    "    v0 = call s_64de331dd102[x](a0, p0, p1)",
-    "    acc0 <- add(acc0, v0) over a0",
-    "sub s_bd6612e69042(p0 in 0..2, p1 in 0..4, p2 in 0..128) -> v2:",
-    "  v0 = call s_c8cab18cf627[x](p1, p0)",
-    "  v1 = call s_64de331dd102[x](p2, p1, p0)",
-    "  v2 = v1 / v0",
-    "for a0 in 0..1024:",
-    "  v0 = call s_bd6612e69042[x](a0 / 512, a0 / 128 % 4, a0 % 128)",
-    "  softmax[a0 / 512, a0 / 128 % 4, a0 % 128] = v0"
+    "for a0 in 0..2:",
+    "  for a1 in 0..4:",
+    "    for a2 in 0..128:",
+    "      f32 in0__2__c2 = load x[a0, a1, a2]",
+    "      for a2__c5 in 0..128:",
+    "        f32 in0__0__c4 = load x[a0, a1, a2__c5]",
+    "        in1__2__c3 <- maximum(in1__2__c3, in0__0__c4) over a2__c5",
+    "      in0__3__c1 = in0__2__c2 - in1__2__c3",
+    "      in0__6 = exp(in0__3__c1)",
+    "      for a2__c7 in 0..128:",
+    "        f32 in0__2__c9 = load x[a0, a1, a2__c7]",
+    "        in0__3__c8 = in0__2__c9 - in1__2__c3",
+    "        in0__4__c6 = exp(in0__3__c8)",
+    "        in1__6 <- add(in1__6, in0__4__c6) over a2__c7",
+    "      v__6 = in0__6 / in1__6",
+    "      softmax[a0, a1, a2] = v__6"
    ]},"inputs":["x"],"outputs":[["softmax","f32",[2,4,128]]]}
   ]},"formed":true,"traced":0,"origins":["softmax"]}
  ],
@@ -35,6 +33,5 @@
   {"name":"k_softmax_2a444e",
    "kernel":0,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"t128","REDUCE":"coop"},
-   "latency":{"NVIDIA GeForce RTX 5090":{"emmy_us":1.082112585311328,"tcompile_us":2.049005431963589,"kernels":[0]}}}
+   "knobs":{"WORK":"t128","REDUCE":"coop"}}
  ]}
