@@ -1683,4 +1683,30 @@ mod tests {
             assert_ne!(of(first, second), never, "{first} {second}");
         }
     }
+
+    /// "And" and "or" ask of each side whether it is nought, so of a loaded value they read that and not the value.
+    #[test]
+    fn a_value_read_as_a_truth_value_is_one_or_nought() {
+        let of = |lines: &str| {
+            key(&format!(
+                "for a in 0..64:\n  f32 x = load X[a]\n  f32 y = load Y[a]\n  bool c = x < y\n{lines}  O[a] = w\n"
+            ))
+        };
+        let read = |test: &str| of(&format!("  bool t = {test}\n  f32 w = where(t, y, 0.0)\n"));
+        assert_ne!(
+            read("c && x"),
+            of("  f32 p = x * y\n  f32 w = where(c, p, 0.0)\n")
+        );
+        assert_ne!(read("x && y"), of("  f32 p = x * y\n  f32 w = p * y\n"));
+        assert_ne!(
+            read("c || x"),
+            of("  f32 p = x * y\n  f32 w = where(c, y, p)\n")
+        );
+        let truth = |of: &str| of.replace('d', "(x != 0.0)");
+        for test in ["c && d", "c || d", "d && d"] {
+            assert_eq!(read(&test.replace('d', "x")), read(&truth(test)), "{test}");
+        }
+        assert_eq!(read("x && x"), read("x != 0.0"));
+        assert_ne!(read("c && x"), read("c || x"));
+    }
 }

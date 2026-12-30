@@ -1160,10 +1160,14 @@ impl<'a> Run<'a> {
                                 _ => one.minus(&equal),
                             }
                         }
-                        O::LogicalAnd => model.times(&value(0), &value(1)),
+                        // Each side is read as a truth value, which a loaded number is not yet.
                         _ => {
-                            let both = model.times(&value(0), &value(1));
-                            value(0).plus(&value(1)).minus(&both)
+                            let [one, other] = [self.flag(&given[0]), self.flag(&given[1])];
+                            let both = self.model.times(&one, &other);
+                            match op {
+                                O::LogicalAnd => both,
+                                _ => one.plus(&other).minus(&both),
+                            }
                         }
                     };
                     let mut out = Typed::of(flag, Ty::Of(DType::Bool));

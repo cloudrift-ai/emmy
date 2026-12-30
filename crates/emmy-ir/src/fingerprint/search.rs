@@ -1209,7 +1209,11 @@ fn choices(d: &mut Drawn) -> String {
             0..=2 => {
                 // Every other test asks something of a loaded value, so that two in each other often do.
                 let test = match d.one_in(2) {
-                    true => d.of(&["x < y", "x == y", "y < z", "x < z"]).to_string(),
+                    true => {
+                        // Or whether a value is nought, beside another test.
+                        let tests = ["x < y", "x == y", "y < z", "x < z", "x && y", "y < z || x"];
+                        d.of(&tests).to_string()
+                    }
                     false => test(d),
                 };
                 format!("({test} ? {one} : {})", value(d, depth - 1))
