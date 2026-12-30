@@ -1871,6 +1871,24 @@ that worker, which now runs every file of the compiler's tests before it hands b
 
 **#1897 on `main`: every CI job passes and it is ready for review.** The merge is the owner's.
 
+**The restamp's dry run works; three things change its plan** (the cut's worker; V100 PCIe whole, other cards by sample;
+no stored file written).
+
+- **It starts from `main`'s copies of the files.** A restamp of 2026-12-24 on this branch (`a4b7d5da6`, 20 files) lost
+  measured rows and decisions that `main` still has: Qwen3-30B-A3B-FP8 on the RTX 5090 went from 18 measured rows to none.
+- **A row's time is judged by the code `main` builds,** the closest there is to what was timed: this compiler builds the
+  stored body into other work in 12 of 71 sampled rows. A row keeps its microseconds where the fresh kernel, compiled
+  under its schedule, does the same work: the same loops and bounds, accesses, float operations and waits. Registers,
+  names, address arithmetic and order within straight code do not count. The launch grid is not compared.
+- A missed constant fold (a division by 5120 as a reciprocal made on the card) had cost times; mended.
+
+V100 PCIe: 71 rows and 12 decisions, none dropped; 46 of 58 measured rows keep their time, 12 become proposals (8 for a
+scaling by a power of two that `main` fuses into one `fma`, being mended; 4 softmaxes of other work). RTX 5090, 28
+programs: 29 of 40 times kept, 5 rows dropped, 7 of 54 decisions dropped. The corpus: 253 cases restamp, 11 refused, one
+does not end and is left as it is.
+
+On the VM: the whole suite on that branch ahead of its merge, then the code `main` builds for about 21,000 stored rows.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
