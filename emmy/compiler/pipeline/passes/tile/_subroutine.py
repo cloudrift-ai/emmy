@@ -982,6 +982,8 @@ def realize(root: Node, seams, *, joins: tuple = (), keeps: tuple[Seam, ...] = (
     # A state is stored at its own type, never at f32 for being a state: an integer count in a float workspace is
     # wrong past what the float holds exactly.
     stored = {target: (workspace_dtype if target.seed is None else value_dtype)(target, tile.inputs, known) for target in workspaces}
+    # A value that reads a number bound at no type has the type the crate gives it, by the number's own.
+    stored.update({target: get_dtype(target.dtype) for target, dtype in stored.items() if dtype is None and target.dtype is not None})
     last = _kept_last(body, workspaces)
     if untyped := [target.name for target, dtype in stored.items() if dtype is None]:
         raise ValueError(
