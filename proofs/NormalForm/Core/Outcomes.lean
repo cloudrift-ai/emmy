@@ -12,7 +12,6 @@ namespace NormalForm.Core.FreeTrips
 open Hash
 open _root_.Function (update)
 open NormalForm.Terms (Meaning)
-open SampledLoops (total)
 open scoped Classical
 
 variable {I : Type} [Countable I] (F : Formulas I) {x y : Body I} {ν μ : ℕ → ℕ} {S : Set Trips}
@@ -51,7 +50,7 @@ theorem settle_value (x : Body I) : ∀ {s : Answers I} {e : Trips}, s.At F e �
     rcases hs : s t with _ | _ | _ <;> simp_all [Body.settle, Body.value]
   | fold op n a x hx =>
     simp only [Body.settle, Body.value]
-    refine congrArg (total op) (Multiset.map_congr rfl fun k _ => hx fun t b ht => ?_)
+    refine congrArg (op.value _) (funext fun k => hx fun t b ht => ?_)
     by_cases ha : a ∈ F.reads t
     · simp [ha] at ht
     · rw [at_update F ha]; exact h t b (by simpa [ha] using ht)

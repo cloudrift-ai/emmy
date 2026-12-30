@@ -6,12 +6,13 @@ import NormalForm.Core.FreeTrips
 `free_key` is about one value inside a kernel. Here the key is that of a whole kernel, up to the names of its buffers, as a fingerprint is. A
 buffer goes into it as a label. **If the labels of each kernel are all different, one key is one kernel** (`free_kernel`): the cells of the one are
 the cells of the other with the buffers renamed. `Core/FreeTripsExamples` has a pair with one label for two buffers, and one key.
+
+A named size is free in the key too. It is a name that no loop binds, as a coordinate is. So each statement here holds at every size.
 -/
 namespace NormalForm.Core.FreeTrips
 open Hash
 open _root_.Function (update comp_apply update_of_ne)
 open NormalForm.Terms (Meaning)
-open SampledLoops (total)
 
 /-- A cell of the same place in the buffer `g` says. -/
 def renamed (g : ℕ → ℕ) (c : Cell) : Cell := ⟨g c.buffer, c.place⟩
@@ -51,8 +52,8 @@ theorem named_value (g : ℕ → ℕ) (x : Body I) : ∀ e, (x.named g).value F 
   have two (o : Meaning → Meaning → Meaning) (h : ∀ x y, under g (o x y) = o (under g x) (under g y)) {x y v w : Meaning}
       (a : v = under g x) (b : w = under g y) : o v w = under g (o x y) := by rw [h, a, b]
   have lit (q : ℚ) : under g (q • 1) = q • 1 := rfl
+  have add : ∀ x y, under g (x + y) = under g x + under g y := by rintro ⟨x⟩ ⟨y⟩; rfl
   have all (op : Reduction) (l : Multiset Meaning) : under g (total op l) = total op (l.map (under g)) := by
-    have add : ∀ x y, under g (x + y) = under g x + under g y := by rintro ⟨x⟩ ⟨y⟩; rfl
     have max : ∀ x y, under g (Meaning.max x y) = Meaning.max (under g x) (under g y) := by rintro ⟨x⟩ ⟨y⟩; rfl
     cases op <;> exact Multiset.induction_on l rfl fun a l ih => by simp_all [total]
   induction x with intro e
@@ -67,35 +68,41 @@ theorem named_value (g : ℕ → ℕ) (x : Body I) : ∀ e, (x.named g).value F 
     have hom : ∀ m, under g (symbols.call f m) = symbols.call f (under g m) := by rintro ⟨x⟩; rfl
     exact (congrArg (symbols.call f) (hx e)).trans (hom _).symm
   | choose t x y hx hy => simp only [Body.named, Body.value]; split <;> simp_all
-  | fold op n a x hx => simp only [Body.named, Body.value, all, Multiset.map_map, Function.comp_def, hx]
+  | fold op n a x hx =>
+    simp only [Body.named, Body.value, hx]
+    cases op with
+    | all op => simp only [Fold.value, all, Multiset.map_map, Function.comp_def]
+    | running => exact (runningSum_map (AddMonoidHom.mk' (under g) add) _ _).symm
 
 /-- What one nest stores: the buffer, how many cells it has along each coordinate, and the value at a cell. The coordinates are the names `0`,
-`1` and so on. -/
-structure Stored (I : Type) where
+`1` and so on. A size is in `S`: a number, or a formula of names that no loop binds, as a named size is. -/
+structure Stored (I S : Type) where
   buffer : ℕ
-  sizes : List ℕ
+  sizes : List S
   value : Body I
-/-- **What a kernel computes:** each cell that is stored, with its value. -/
-def cells (K : List (Stored I)) : Set (Cell × Meaning) :=
-  {c | ∃ s ∈ K, ∃ p : List ℤ, List.Forall₂ (fun (i : ℤ) (n : ℕ) => 0 ≤ i ∧ i < n) p s.sizes ∧
-    c = (⟨s.buffer, p⟩, s.value.value F (p.getD · 0))}
+variable {S : Type}
+/-- **What a kernel computes:** each cell that is stored, with its value. `e` has the numbers of the named sizes, and `size` those of the formulas. -/
+def cells (size : S → ℕ) (e : Trips) (K : List (Stored I S)) : Set (Cell × Meaning) :=
+  {c | ∃ s ∈ K, ∃ p : List ℤ, List.Forall₂ (fun (i : ℤ) (n : S) => 0 ≤ i ∧ i < size n) p s.sizes ∧
+    c = (⟨s.buffer, p⟩, s.value.value F fun a => p.getD a (e a))}
 /-- **The key of a kernel.** Each buffer goes into it as its label, and each stored value as its key with every trip free. No order of the stores
 is in it. -/
-noncomputable def kernelKey (label ν : ℕ → ℕ) (K : List (Stored I)) : Set (ℕ × List ℕ × Meaning) :=
+noncomputable def kernelKey (label ν : ℕ → ℕ) (K : List (Stored I S)) : Set (ℕ × List S × Meaning) :=
   {k | ∃ s ∈ K, k = (label s.buffer, s.sizes, (s.value.named label).key F ν)}
-/-- The rule for free trips holds in each stored value, and a coordinate keeps its name for a number. -/
-def Ruled (ν : ℕ → ℕ) (K : List (Stored I)) : Prop := ∀ s ∈ K, s.value.Right F ν ∧ ∀ a ∈ s.value.reads F, ν a = a
+/-- The rule for free trips holds in each stored value, and a coordinate or a named size keeps its name for a number. -/
+def Ruled (ν : ℕ → ℕ) (K : List (Stored I S)) : Prop := ∀ s ∈ K, s.value.Right F ν ∧ ∀ a ∈ s.value.reads F, ν a = a
 /-- Cells and what they hold, with the buffers renamed. -/
 def onto (g : ℕ → ℕ) (c : Cell × Meaning) : Cell × Meaning := (renamed g c.1, under g c.2)
 
-variable {ν μ : ℕ → ℕ} {K L : List (Stored I)}
+variable {ν μ : ℕ → ℕ} {K L : List (Stored I S)}
 /-- With any labels, one key says that the two kernels are one *once each buffer is called by its label*. That is all it says where two buffers
-share a label. -/
-theorem free_labelled {g h : ℕ → ℕ} (hK : Ruled F ν K) (hL : Ruled F μ L) (one : kernelKey F g ν K = kernelKey F h μ L) :
-    onto g '' cells F K = onto h '' cells F L := by
-  have part {g h ν μ : ℕ → ℕ} {K L : List (Stored I)} (hK : Ruled F ν K) (hL : Ruled F μ L)
+share a label. It says so *at every size.* A test on a size, a clamp and a quotient are in the key as they are written. So no list of sizes is
+asked, and two spellings of one of them can have two keys. -/
+theorem free_labelled {g h : ℕ → ℕ} (hK : Ruled F ν K) (hL : Ruled F μ L) (one : kernelKey F g ν K = kernelKey F h μ L)
+    (size : S → ℕ) (e : Trips) : onto g '' cells F size e K = onto h '' cells F size e L := by
+  have part {g h ν μ : ℕ → ℕ} {K L : List (Stored I S)} (hK : Ruled F ν K) (hL : Ruled F μ L)
       (one : kernelKey F g ν K ⊆ kernelKey F h μ L) :
-      onto g '' cells F K ⊆ onto h '' cells F L := by
+      onto g '' cells F size e K ⊆ onto h '' cells F size e L := by
     rintro _ ⟨_, ⟨s, hs, p, hp, rfl⟩, rfl⟩
     obtain ⟨t, ht, e⟩ := one ⟨s, hs, rfl⟩
     simp only [Prod.mk.injEq] at e
@@ -111,12 +118,12 @@ private theorem onto_onto (g h : ℕ → ℕ) (C : Set (Cell × Meaning)) : onto
 private theorem onto_id (C : Set (Cell × Meaning)) : onto id '' C = C := by
   rw [show onto id = id from funext fun c => Prod.ext rfl (under_id c.2), Set.image_id]
 
-/-- **A dead buffer:** any other may stand in its place, and the kernel computes what it did. `X` in `X[i] - X[i]` is one. -/
-def Dead (K : List (Stored I)) (b : ℕ) : Prop := ∀ c, onto (update id b c) '' cells F K = cells F K
+/-- **A dead buffer:** any other may stand in its place, and the kernel computes what it did, at every size. `X` in `X[i] - X[i]` is one. -/
+def Dead (K : List (Stored I S)) (b : ℕ) : Prop := ∀ size e c, onto (update id b c) '' cells F size e K = cells F size e K
 /-- **How to find one.** Give the buffer another label. If the key stays the same it is dead, *as long as the labels of all buffers differ,* both
 before and after. With one label for two buffers a live one can look dead. -/
 theorem dead_told {g : ℕ → ℕ} {b n : ℕ} (hK : Ruled F ν K) (one : g.Injective) (two : (update g b n).Injective) (new : g b ≠ n)
-    (same : kernelKey F g ν K = kernelKey F (update g b n) ν K) : Dead F K b := fun c => by
+    (same : kernelKey F g ν K = kernelKey F (update g b n) ν K) : Dead F K b := fun size e c => by
   have old : ∀ a, update g b n a ≠ g b := fun a h => by
     rcases eq_or_ne a b with rfl | ne
     · exact new (by simpa using h.symm)
@@ -128,10 +135,11 @@ theorem dead_told {g : ℕ → ℕ} {b n : ℕ} (hK : Ruled F ν K) (one : g.Inj
     rcases eq_or_ne a b with rfl | ne
     · simp [r]
     · simpa [r, one.ne ne, ne] using congrFun back a
-  have := congrArg (onto r '' ·) (free_labelled F hK hK same)
+  have := congrArg (onto r '' ·) (free_labelled F hK hK same size e)
   simpa only [onto_onto, back, there, onto_id] using this
 omit [Countable I] in
-private theorem dead_all (X : Finset ℕ) : (∀ b ∈ X, Dead F K b) → ∀ f : ℕ → ℕ, (∀ b ∉ X, f b = b) → onto f '' cells F K = cells F K := by
+private theorem dead_all (size : S → ℕ) (e : Trips) (X : Finset ℕ) :
+    (∀ b ∈ X, Dead F K b) → ∀ f : ℕ → ℕ, (∀ b ∉ X, f b = b) → onto f '' cells F size e K = cells F size e K := by
   induction X using Finset.induction_on with
   | empty => intro _ f h; rw [show f = id from funext fun b => h b (by simp)]; exact onto_id _
   | insert b X hb ih =>
@@ -143,7 +151,7 @@ private theorem dead_all (X : Finset ℕ) : (∀ b ∈ X, Dead F K b) → ∀ f 
       rcases eq_or_ne a b with rfl | e
       · simp
       · simpa [e] using h a (by simp [e, ha])
-    have at_ := dead b (by simp) c
+    have at_ := dead b (by simp) size e c
     rw [← at_, onto_onto] at less ⊢
     rw [← less]
     congr 2; funext a
@@ -156,19 +164,20 @@ the first.
 
 It asks nothing of how the labels were found. Where a search over the orders of tied buffers has several that give one key, each of them will do. -/
 theorem free_match {g h r : ℕ → ℕ} {X : Finset ℕ} (hK : Ruled F ν K) (hL : Ruled F μ L) (one : kernelKey F g ν K = kernelKey F h μ L)
-    (dead : ∀ b ∈ X, Dead F L b) (back : ∀ b ∉ X, r (h b) = b) : onto (r ∘ g) '' cells F K = cells F L := by
-  have := congrArg (onto r '' ·) (free_labelled F hK hL one)
+    (dead : ∀ b ∈ X, Dead F L b) (back : ∀ b ∉ X, r (h b) = b) (size : S → ℕ) (e : Trips) :
+    onto (r ∘ g) '' cells F size e K = cells F size e L := by
+  have := congrArg (onto r '' ·) (free_labelled F hK hL one size e)
   simp only [onto_onto] at this
-  exact this.trans (dead_all F X dead _ back)
+  exact this.trans (dead_all F size e X dead _ back)
 
 /-- **One key, one kernel, if all labels differ.** `g` and `h` are the labels of the two kernels, and each is one to one: no two buffers of a kernel
 have one label, be they loaded or stored. Then the second kernel is the first with each buffer renamed to the one that has its label. There is no
 condition on where the labels come from. Where two buffers tie, a search over their orders gives each a number of its own, and those are such
 labels again. Stopped ahead of that, with one label for two buffers, a key only proposes (`free_labelled`).
 
-A key here is exact, where a program has a hash of it. The sizes are numbers. -/
-theorem free_kernel {g h : Equiv.Perm ℕ} (hK : Ruled F ν K) (hL : Ruled F μ L) (one : kernelKey F g ν K = kernelKey F h μ L) :
-    onto (g.trans h.symm) '' cells F K = cells F L :=
-  free_match F (X := ∅) (g := g) (h := h) (r := h.symm) hK hL one (by simp) fun b _ => h.symm_apply_apply b
+A key here is exact, where a program has a hash of it. -/
+theorem free_kernel {g h : Equiv.Perm ℕ} (hK : Ruled F ν K) (hL : Ruled F μ L) (one : kernelKey F g ν K = kernelKey F h μ L)
+    (size : S → ℕ) (e : Trips) : onto (g.trans h.symm) '' cells F size e K = cells F size e L :=
+  free_match F (X := ∅) (g := g) (h := h) (r := h.symm) hK hL one (by simp) (fun b _ => h.symm_apply_apply b) size e
 
 end NormalForm.Core.FreeTrips

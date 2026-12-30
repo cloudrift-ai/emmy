@@ -2,6 +2,7 @@ import Mathlib.Data.Nat.ModEq
 import Mathlib.Tactic.FieldSimp
 import Mathlib.Tactic.IntervalCases
 import Mathlib.Tactic.Linarith
+import Mathlib.Tactic.Ring
 import NormalForm.Core.SizeRuns
 import NormalForm.Core.TestSets
 

@@ -2,6 +2,7 @@ import Mathlib.Algebra.MvPolynomial.CommRing
 import Mathlib.Algebra.MvPolynomial.Variables
 import Mathlib.Data.Finsupp.Encodable
 import NormalForm.Core.FreeKernel
+import NormalForm.Core.OtherTrip
 
 /-!
 # Pairs of kernels that a rule for free trips can join
@@ -51,10 +52,18 @@ def on (load : Cell → ℚ) : Meaning → ℚ := Quotient.lift (numbers load).h
 
 abbrev B := Body (MvPolynomial ℕ ℤ)
 /-- The sum over `n` trips of the loop `a`. -/
-noncomputable def sum (n : ℤ) (a : ℕ) (x : B) : B := .fold .add (C n) a x
+noncomputable def sum (n : ℤ) (a : ℕ) (x : B) : B := .fold (.all .add) (C n) a x
 theorem sum_value (n a x) (e : Trips) :
     (sum n a x).value polynomials e = ((Multiset.range n.toNat).map fun k : ℕ => x.value polynomials (update e a k)).sum := by
-  simp [sum, Body.value, SampledLoops.total]
+  simp [sum, Body.value, Fold.value, total]
+/-- **A loop that is cut has the key of the whole one,** at named sizes `N` and `M` and for any body: `S M + (S N - S M)` and `S N`. -/
+example (ν : ℕ → ℕ) (n m a : ℕ) (x : B) : let S (n : ℕ) : B := .fold .running (X n) a x
+    (Body.add (S m) (.add (S n) (.mul (.lit (-1)) (S m)))).key polynomials ν = (S n).key polynomials ν := by
+  have neg (x : Meaning) : symbols.times ((-1 : ℚ) • 1) x = -x := by
+    have := symbols.times_scale (-1) symbols.one x
+    rw [symbols.times_one] at this
+    exact this.trans (by module)
+  simp only [Body.key, neg]; abel
 noncomputable def half (x : B) : B := .mul (.lit (1 / 2)) x
 /-- `X[a] * Y[b]`, and with `Y` turned. -/
 noncomputable def XY (a b : ℕ) : B := .mul (.load 0 [X a]) (.load 1 [X b])
@@ -82,12 +91,12 @@ example : (moves 3).key polynomials ofA ≠ (stands 3).key polynomials ofA := fu
 noncomputable def three (n m k : ℤ) (i : ℕ) : B := sum n 0 (sum m 1 (sum k 2 (.load 0 [X i, X 2])))
 /-- Two folds of one key, with the numbers `i` and `j`. -/
 noncomputable def leaves (n m : ℤ) (i j : ℕ) (x : Meaning) : Meaning :=
-  let of (n : ℤ) (i : ℕ) (x : Meaning) : Meaning := symbols.load (cell (.fold .add (C n : MvPolynomial ℕ ℤ) i x))
+  let of (n : ℤ) (i : ℕ) (x : Meaning) : Meaning := symbols.load (cell (.fold (.all .add) (C n : MvPolynomial ℕ ℤ) i x))
   of n i (of m j x)
 /-- **The pair that the first part alone joins.** Each loop has a right number, and what the folds are of is one. The keys
 differ in the numbers of the two outer loops alone, -/
 example (n m k : ℤ) : ∃ x, (three n m k 0).key polynomials ofA = leaves n m 1 0 x ∧ (three n m k 1).key polynomials ofB = leaves n m 0 1 x := by
-  refine ⟨symbols.load (cell (.fold .add (C k : MvPolynomial ℕ ℤ) 0
+  refine ⟨symbols.load (cell (.fold (.all .add) (C k : MvPolynomial ℕ ℤ) 0
     (symbols.load (cell (.load 0 [(X 1 : MvPolynomial ℕ ℤ), X 0]))))), ?_, ?_⟩ <;>
     simp [three, leaves, sum, Body.key, ofA, ofB]
 example (n m k : ℤ) : (three n m k 0).Right polynomials ofA ∧ (three n m k 1).Right polynomials ofB := by
@@ -98,13 +107,13 @@ example : (three 3 2 2 0).value polynomials 0 ≠ (three 3 2 2 1).value polynomi
   norm_num [three, sum_value, Body.value, Multiset.range_succ, update] at this
 
 /-- **One label for two buffers.** `A[0] * A[1] + B[0] * B[1]` and `A[0] * B[1] + B[0] * A[1]`, each stored in one cell of a third buffer. -/
-noncomputable def pairs (u v : ℕ) : List (Stored (MvPolynomial ℕ ℤ)) :=
+noncomputable def pairs (u v : ℕ) : List (Stored (MvPolynomial ℕ ℤ) ℕ) :=
   let at_ (b : ℕ) (i : ℤ) : B := .load b [C i]
   [⟨2, [], .add (.mul (at_ 0 0) (at_ u 1)) (.mul (at_ 1 0) (at_ v 1))⟩]
 example (ν : ℕ → ℕ) (one : ℕ → ℕ) (h : one 0 = one 1) :
     kernelKey polynomials one ν (pairs 0 1) = kernelKey polynomials one ν (pairs 1 0) := by simp [pairs, kernelKey, Body.named, h]
 /-- No renaming makes the one the other. -/
-example (g : Equiv.Perm ℕ) : onto g '' cells polynomials (pairs 0 1) ≠ cells polynomials (pairs 1 0) := fun h => by
+example (g : Equiv.Perm ℕ) : onto g '' cells polynomials id 0 (pairs 0 1) ≠ cells polynomials id 0 (pairs 1 0) := fun h => by
   have ⟨_, hs, p, _, e⟩ := h.subset ⟨_, ⟨_, List.mem_singleton_self _, [], .nil, rfl⟩, rfl⟩
   obtain rfl := List.mem_singleton.1 hs
   have := congrArg (on fun c => if g 0 = c.buffer then 1 else 0) (congrArg Prod.snd e)
@@ -114,7 +123,7 @@ example (g : Equiv.Perm ℕ) : onto g '' cells polynomials (pairs 0 1) ≠ cells
   simp [ne] at this
 
 /-- **A live buffer that looks dead.** `(P[0] - Q[0])` twice, times `B[0]` and `u[1]`, where `u` is `B` or `C`. -/
-noncomputable def hidden (u : ℕ) : List (Stored (MvPolynomial ℕ ℤ)) :=
+noncomputable def hidden (u : ℕ) : List (Stored (MvPolynomial ℕ ℤ) ℕ) :=
   let at_ (b : ℕ) (i : ℤ) : B := .load b [C i]
   let d : B := .add (at_ 0 0) (.mul (.lit (-1)) (at_ 1 0))
   [⟨4, [], .mul (.mul d d) (.mul (at_ 2 0) (at_ u 1))⟩]
@@ -134,4 +143,25 @@ example (ν g h : ℕ → ℕ) (u : ℕ) (one : g 0 = g 1) (two : h 0 = h 1) (ou
 example (ν g : ℕ → ℕ) (h : g 2 = g 3) : kernelKey polynomials g ν (hidden 2) = kernelKey polynomials g ν (hidden 3) := by
   simp [hidden, kernelKey, Body.named, h]
 
+
+/-! ### A body read at another trip -/
+
+/-- A polynomial in the place of a name. -/
+noncomputable def put : Puts polynomials where
+  put a q := aeval (update X a q)
+  at_put a q p e := by
+    rw [at_eq, at_eq, map_aeval, at_eq]
+    refine eval₂Hom_congr' (by ext; simp) (fun b _ _ => ?_) rfl
+    by_cases h : b = a
+    · subst h; simp
+    · simp [h]
+/-- **The condition can not be left out.** `X[b]` at the trip `a + 1` of the loop `b`, under a loop inside that is called `a`: the load follows the
+loop inside, and it should stand still. Two trips, with the number of the cell for each load. -/
+example : let x : B := sum 2 0 (.load 0 [X 1]); let e : Trips := fun _ => 0
+    let load (c : Cell) : ℚ := (c.place.getD 0 0 : ℚ)
+    on load ((x.put put 1 (X 0 + 1)).value polynomials e) = 3 ∧ on load (x.value polynomials (update e 1 (eval e (X 0 + 1)))) = 2 := by
+  constructor
+  · have two : constantCoeff (2 : MvPolynomial ℕ ℤ) = 2 := map_ofNat _ 2
+    simp [sum, Body.put, Body.value, Fold.value, total, put, two, Multiset.range_succ]; norm_num
+  · simp [sum, Body.value, Fold.value, total, Multiset.range_succ]; norm_num
 end NormalForm.Core.FreeTrips
