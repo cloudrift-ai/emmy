@@ -26,6 +26,20 @@ fn table() -> &'static Table {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// The definition of `sub` with every name in it, its own and its buffers' among them, by the order it is first met in:
+/// what two spellings of one definition share, and what a canonical subroutine is named by.
+pub(crate) fn content_of(sub: &Subroutine) -> Result<String> {
+    let mut names = std::collections::HashSet::new();
+    let mut buffers = std::collections::HashSet::new();
+    crate::identity::named(&sub.body, &mut names, &mut buffers);
+    names.insert(sub.name);
+    names.extend(sub.params());
+    names.extend(sub.buffers.iter().copied());
+    names.extend(buffers);
+    let text = crate::text::print::definition_text(sub)?.join("\n");
+    Ok(crate::identity::renamed(&text, &names).0)
+}
+
 /// The canonical form of `sub`: itself when it is one, else the subroutine as it stands under the name of its
 /// content, with each subroutine it reaches the same. The content is its text with every name replaced by the order
 /// it is first met in, so the name follows no name, a buffer's least of all. How many digits of the hash the name
@@ -38,15 +52,7 @@ pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
         if sub.canonical.is_some() {
             return Ok::<_, Error>(sub);
         }
-        let mut names = std::collections::HashSet::new();
-        let mut buffers = std::collections::HashSet::new();
-        crate::identity::named(&sub.body, &mut names, &mut buffers);
-        names.insert(sub.name);
-        names.extend(sub.params());
-        names.extend(sub.buffers.iter().copied());
-        names.extend(buffers);
-        let text = crate::text::print::definition_text(&sub)?.join("\n");
-        let (content, ..) = crate::identity::renamed(&text, &names);
+        let content = content_of(&sub)?;
         let hash = blake3::hash(content.as_bytes()).to_hex();
         let named = Subroutine {
             name: Name::new(&format!("s_{}", &hash.as_str()[..12])),
