@@ -236,6 +236,12 @@ then, and so is a choice in a choice whichever is asked first. Which side a test
 moves in it, so a test in a term offers a way to count the loop from both sides, and of two tests of one line that a
 product holds only the stronger one stays.
 
+**The type goes into an operation.** An operation is computed at `f16` where its operands and its value are, and at `f32`
+everywhere else. A chain of products or of sums at `f16` is one collection in any order, and it is another value than the
+chain at `f32` converted behind it: the text has a word for each. Nothing is computed at `bf16`, so a chain there has a
+conversion at every step. A sum over a loop that states no type holds `f32` whatever its terms are, and one that is
+converted at every trip is refused.
+
 **Short loops are run whole.** A loop of up to 8 trips (`WHOLE`) is run trip by trip, however many copies of a statement
 that makes. So loops of 2 and 4 trips go the way of one of 8, and a sum written out is the sum of its loop.
 

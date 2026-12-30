@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::{
-    Collection, Env, Run, Scope, Slot, Ty, Typed, Types, ended, folds_over, object,
+    Collection, Env, Rounding, Run, Scope, Slot, Ty, Typed, Types, ended, folds_over, object,
     on_a_loaded_value, outside,
 };
 use crate::body::{Body, Seed, Subroutine, exposed_defines, free_names};
@@ -1777,6 +1777,7 @@ impl Run<'_> {
                         _ => Collection::Product,
                     };
                     let term = self.value_of(term);
+                    let term = self.at_fold(term, types.get(&accum.name).copied())?;
                     let part = term.part(term.ty, kind);
                     let ends = part.infinities();
                     // Two trips may give the two infinities.
@@ -1800,7 +1801,7 @@ impl Run<'_> {
                     };
                     match term.ty {
                         Ty::Of(dtype) if self.rounds(dtype) => {
-                            self.rounded(value, dtype, Some((kind, value)))
+                            self.rounded(value, dtype, Rounding::Operation(Some((kind, value))))
                         }
                         ty => Typed::of(value, ty),
                     }

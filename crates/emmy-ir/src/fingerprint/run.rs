@@ -143,6 +143,14 @@ enum Collection {
     Product,
 }
 
+/// Where a value is rounded to a type: behind an operation at that type, with the sum or the product it is, if it is one, or
+/// where a value of another type is converted.
+#[derive(Clone, Copy, Debug)]
+enum Rounding {
+    Operation(Option<(Collection, Value)>),
+    Conversion,
+}
+
 /// Whether a value at `dtype` is a rounding of the number: a float narrower than 32 bits.
 fn rounds(dtype: DType) -> bool {
     matches!(
@@ -834,7 +842,7 @@ impl<'a> Run<'a> {
         // A whole number that is no number, as every loaded one is where the run takes no side, is converted as a
         // float is rounded: to a value of what it was and of the type.
         match (!from.is_whole() && rounds(to)) || (from.is_whole() && self.no_side) {
-            true => Ok(self.rounded(typed.value, to, None)),
+            true => Ok(self.rounded(typed.value, to, Rounding::Conversion)),
             false => outside(format!("a conversion from {from} to {to}")),
         }
     }
@@ -1201,8 +1209,9 @@ impl<'a> Run<'a> {
             Ty::Of(dtype) => dtype,
             ty => return Ok(Typed::of(out, ty)),
         };
+        // Where not all operands and the value are at f16, the operation is one at f32, and the value is converted.
         if dtype == DType::F16 && top.is_some_and(|top| top != DType::F16) {
-            dtype = top.expect("a stated type");
+            dtype = DType::F32;
         }
         let ty = Ty::Of(dtype);
         // An operation that picks one of its operands or turns its sign rounds nothing, and neither does one at a
@@ -1250,16 +1259,28 @@ impl<'a> Run<'a> {
             )),
             _ => None,
         };
-        Ok(self.rounded(collected.map_or(out, |(_, exact)| exact), dtype, collected))
+        let exact = collected.map_or(out, |(_, exact)| exact);
+        Ok(self.rounded(exact, dtype, Rounding::Operation(collected)))
     }
 
-    /// `exact` rounded to `dtype`, where `collected` says the sum or the product it is, if it is one.
-    fn rounded(&self, exact: Value, dtype: DType, collected: Option<(Collection, Value)>) -> Typed {
+    /// `exact` rounded to `dtype`. An operation at a type is no operation at a wider one with a conversion behind it: a chain at
+    /// f16 is one collection, whose steps all round, and it is not the chain at f32 that is rounded once. So the two are two
+    /// functions, and where they are one, as for a single product, a match is lost.
+    fn rounded(&self, exact: Value, dtype: DType, rounding: Rounding) -> Typed {
+        let collected = match rounding {
+            Rounding::Operation(collected) => collected,
+            Rounding::Conversion => None,
+        };
         // Every type holds one and nought.
         if exact.is_literal() || (collected.is_none() && self.is_flag(&exact)) {
             return Typed::of(exact, Ty::Of(dtype));
         }
-        let code = Code::of(&format!("round to {dtype}"));
+        // A narrow whole type wraps, and a wrap at each step is the wrap of the whole.
+        let code = match rounding {
+            Rounding::Operation(_) if !dtype.is_whole() => format!("computed at {dtype}"),
+            _ => format!("round to {dtype}"),
+        };
+        let code = Code::of(&code);
         Typed {
             value: (self.model.applied(code, &[exact])).ending(exact.infinities()),
             ty: Ty::Of(dtype),
@@ -1722,6 +1743,28 @@ impl<'a> Run<'a> {
         self.folded(accum, term, env, types)
     }
 
+    /// The term of a sum or a product over a loop at the type the fold is computed at, which is `stated`. A fold of narrow
+    /// floats that states none holds f32, so what it holds is no value of the type of its terms. None is computed at a narrow
+    /// float type but f16, where all its terms are: any other is converted at every trip, in the order of the trips.
+    fn at_fold(&self, term: Typed, stated: Option<DType>) -> Result<Typed> {
+        let (Some(stated), Ty::Of(own)) = (stated, term.ty) else {
+            return Ok(term);
+        };
+        match rounds(stated) {
+            true if stated == DType::F16 && own == stated => Ok(term),
+            true => outside(format!(
+                "a fold of {own} converted to {stated} at every trip"
+            )),
+            false if rounds(own) && !stated.is_whole() => Ok(Typed {
+                ty: Ty::Of(stated),
+                held: Some(stated),
+                collected: None,
+                ..term
+            }),
+            false => Ok(term),
+        }
+    }
+
     /// The fold of `accum` with `term` taken in.
     fn folded(&mut self, accum: &Accum, term: Typed, env: &mut Env, types: &Types) -> Result<()> {
         use Operation as O;
@@ -1775,7 +1818,8 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         let held = self.read(env, &from)?;
-        // A sum at a type that rounds is one collection, rounded once, and so is a product.
+        let term = self.at_fold(term, stated)?;
+        // A sum at a type that rounds is one collection, and so is a product.
         let kind = match accum.op.known() {
             Some(O::Add) => Some(Collection::Sum),
             Some(O::Multiply) => Some(Collection::Product),
@@ -1788,7 +1832,7 @@ impl<'a> Run<'a> {
                 Collection::Sum => ended(left.sum(&right))?,
                 Collection::Product => ended(self.model.product(&left, &right))?,
             };
-            let mut folded = self.rounded(exact, stated, Some((kind, exact)));
+            let mut folded = self.rounded(exact, stated, Rounding::Operation(Some((kind, exact))));
             folded.reads = self.reads.join(held.reads, term.reads);
             env.insert(accum.name, Slot::Value(folded));
             return Ok(());
