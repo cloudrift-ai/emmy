@@ -8,7 +8,7 @@ kernel with other extents.
 The gates hold every kernel a fresh lowering of the repository goldens' traced programs writes. They read no stored
 kernel, so they say the same of a golden that waits for a restamp. The default lane holds the RTX 5090's programs to one
 final form; the ``goldens`` lane holds every program, and lowers each under five hash seeds and at two sizes. The
-realization corpus, which every change keeps current, is held by its stored kernels on the default lane."""
+realization corpus is held by its stored kernels on the default lane, each written again to its own computation."""
 
 from __future__ import annotations
 
@@ -17,10 +17,11 @@ import os
 import re
 import subprocess
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import pytest
+from emmy.emmy_ir import NotTold, fingerprint
 
 from emmy.compiler.graph import Graph
 from emmy.compiler.ir.loop import LoopOp
@@ -29,7 +30,7 @@ from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.search.golden import GoldenFile
 from emmy.compiler.pipeline.search.golden.repository import _RECORDS_DIR, document_of, repository_golden_paths
 from emmy.compiler.specialize import specialize_program
-from tests.compiler.helpers import golden_lane, one_form
+from tests.compiler.helpers import afresh, golden_lane, one_form
 from tests.compiler.realization import helpers as corpus
 
 
@@ -148,13 +149,39 @@ def test_a_kernel_has_the_same_form_at_two_sizes() -> None:
     assert not moved, f"{len(moved)} kernels of {len(pairs)} programs take another form at another size:\n  " + "\n  ".join(sorted(moved))
 
 
-def test_every_corpus_kernel_is_stored_in_its_one_final_form() -> None:
-    """The text is read first: an older file may indent it another way."""
-    wrong = []
+#: The statements one run of a fingerprint may take.
+_LIMIT = 2_000_000
+#: How many stored kernels neither the key nor the run over every cell reads. It only goes down.
+_NOT_READ = 33
+
+
+def _reads(one, other) -> bool | str:
+    """Whether two bodies store the same into the same buffers: by the key, else by the run over every cell. Why
+    neither tells, where both refuse them."""
+    refused = ""
+    for cells in ((), ("every",)):
+        try:
+            return fingerprint(one, _LIMIT, True, *cells) == fingerprint(other, _LIMIT, True, *cells)
+        except NotTold as untold:
+            refused = str(untold)
+    return refused
+
+
+def test_every_corpus_kernel_is_written_again_to_its_own_computation() -> None:
+    """The writer owes no particular body, so a stored kernel written again may be another text; it is the same
+    computation. The text is read first: an older file may indent it another way. A kernel neither reading tells is
+    counted by the reason, and there are no more of them than there were."""
+    wrong, unread = [], Counter()
     for path in corpus.case_files():
         for kernel in GoldenFile.load(path).kernels:
             stored = [(node.get("attrs") or {}).get("body") for node in kernel.loop_ir["nodes"]]
             texts = ["\n".join(body) if isinstance(body, list) else body for body in stored if body is not None]
             assert texts, path.name
-            wrong += [(path.name, kernel.ref) for text in texts if not one_form(str(parse_body(text)))]
+            for body in map(parse_body, texts):
+                told = _reads(body, afresh(str(body)))
+                if isinstance(told, str):
+                    unread[told] += 1
+                elif not told:
+                    wrong.append((path.name, kernel.ref))
     assert wrong == []
+    assert unread.total() <= _NOT_READ, dict(unread)
