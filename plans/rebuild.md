@@ -1681,6 +1681,15 @@ newest rules of the key work. **So "no wrong join" on the key with the lost matc
 counts before it.** With the key's worker, ahead of the count for terms: every combination for up to 4 tests, the
 old run kept as a witness, one more planted fault, and the large count taken again.
 
+**Possibly a wrong join, being checked first:** `f16 v = a * b; f16 w = v * c` has the text of one rounding, so the
+key of an f32 product rounded once, which is another number; sums the same; bf16 keeps both roundings (from the
+join-on-key session). With the key's worker: the values shown on real numbers, why f16 is treated apart, then the
+mend unless a rule in force asks for the freedom. The proofs session is asked which law holds.
+
+Two more lost matches after it: two carried folds that do not read each other are numbered together in one loop
+(six stored kernels); a loop of 4 that sums bf16 has no rounding in its text where every written-out body has one
+(if the loop does round each trip, that is a wrong join and goes to the front).
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
