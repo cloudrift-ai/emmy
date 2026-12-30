@@ -6,6 +6,7 @@ compiles every row that has a schedule under it and names the rows the compiler 
 
 from __future__ import annotations
 
+import importlib
 import json
 import re
 from argparse import Namespace
@@ -14,6 +15,7 @@ from dataclasses import replace
 import pytest
 
 from emmy.commands.golden import handle_golden_check, handle_golden_realize, handle_golden_restamp
+from emmy.compiler.ir.loop import UnfusableStmt
 from emmy.compiler.pipeline.search.db import RoutingRow
 from emmy.compiler.pipeline.search.golden import GoldenFile, restamp
 from emmy.compiler.pipeline.search.golden.realize import work
@@ -286,6 +288,34 @@ def test_a_restamp_is_the_same_on_any_number_of_processes() -> None:
             restamp(broken, jobs=jobs)
         raised.append((type(error.value), str(error.value)))
     assert raised[0] == raised[1] == raised[2]
+
+
+def test_a_program_the_compiler_refuses_keeps_its_kernels_and_the_rest_is_restamped(monkeypatch) -> None:
+    """One program that does not lower is no reason to leave the others of its file stale: its kernels stand as stored
+    with their rows and decisions, and the report names it, so the file is not current. The restamp of that program
+    alone raises."""
+    module = importlib.import_module("emmy.compiler.pipeline.search.golden.restamp")
+    document = GoldenFile.load(_RECORDS_DIR.parents[5] / "recipes/Voxtral-Mini-3B-2507/golden/v100_sxm3_sm70.json")
+    first = next(kernel.traced for kernel in document.targets() if any(row.kernel == kernel.ref for row in document.rows))
+    names, lift = set(document.program(first).nodes), module.lift_targets
+    refused = {index for index in range(len(document.programs)) if set(document.program(index).nodes) == names}
+    assert len(refused) < len(document.programs)
+    whole, _ = restamp(document)
+
+    def lifted(graph, *args, **kwargs):
+        if set(graph.nodes) == names:
+            raise UnfusableStmt("too large")
+        return lift(graph, *args, **kwargs)
+
+    monkeypatch.setattr(module, "lift_targets", lifted)
+    fresh, report = restamp(document)
+    assert {int(re.match(r"program (\d+)\b.*: too large$", line)[1]) for line in report.refused} == refused and report.changed
+    own = set().union(*(document.kernel_set(kernel.ref) for kernel in document.targets() if kernel.traced in refused))
+    assert [row for row in fresh.rows if row.kernel in own] == [row for row in document.rows if row.kernel in own]
+    assert [route for route in fresh.routing if route.parent in own] == [route for route in document.routing if route.parent in own]
+    assert [kernel for kernel in fresh.kernels if kernel.ref not in own] == [kernel for kernel in whole.kernels if kernel.ref not in own]
+    with pytest.raises(UnfusableStmt, match="too large"):
+        restamp(document, traced=first)
 
 
 def test_restamp_takes_a_decision_again_on_the_re_keyed_parent(tmp_path, caplog):

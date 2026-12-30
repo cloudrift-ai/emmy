@@ -173,6 +173,9 @@ def handle_golden_restamp(args) -> None:
     for path in _goldens(args.paths):
         document = GoldenFile.load(path)
         fresh, report, lost = _restamped(path, document, args)
+        for refused in report.refused:
+            logger.error("%s: kept as stored, the compiler refuses %s", path, refused)
+        failed |= bool(report.refused)
         if fresh == document:
             logger.info("%s: already the fresh lowering (%d kernels)", path, len(document.kernels))
             continue

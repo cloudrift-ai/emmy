@@ -59,6 +59,7 @@ from emmy.compiler import pipeline, provenance
 from emmy.compiler.context import Context
 from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Graph, Node
+from emmy.compiler.ir.loop.assembly import UnfusableStmt
 from emmy.compiler.ir.loop.ir import LoopOp
 from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
 from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, unspelled
@@ -256,6 +257,8 @@ class Report:
     #: The kernels that kept their identity and took the body a fresh lowering writes in place of the stored one.
     rewritten: list[str] = field(default_factory=list)
     dropped_kernels: list[str] = field(default_factory=list)
+    #: The programs the compiler refuses to lower, whose kernels stand as the file holds them, and why.
+    refused: list[str] = field(default_factory=list)
     #: The kernels the fresh lowering of a program writes that the file did not hold, now its targets.
     added: list[str] = field(default_factory=list)
     dropped_routes: list[str] = field(default_factory=list)
@@ -281,6 +284,7 @@ class Report:
                 self.rekeyed,
                 self.rewritten,
                 self.dropped_kernels,
+                self.refused,
                 self.added,
                 self.dropped_routes,
                 self.respelled,
@@ -300,6 +304,7 @@ class Report:
             f"{len(self.rekeyed)} of {self.kernels} kernels re-keyed, {len(self.dropped_kernels)} dropped, "
             f"{len(self.added)} added, {len(self.dropped_routes)} decisions dropped, {len(self.demoted)} measured rows demoted"
         ]
+        out.extend(f"kept as stored, the compiler refuses {reason}" for reason in self.refused)
         out.extend(f"re-keyed {name}" for name in self.rekeyed)
         out.extend(f"re-wrote the body of {name}" for name in self.rewritten)
         out.extend(f"re-pointed {name}" for name in self.repointed)
@@ -381,7 +386,8 @@ def restamp(
     """The golden rewritten onto the fresh lowering of its programs — of traced program ``traced`` alone when
     given — and what that decided. Kernels outside the selected programs carry through unchanged, and so does a
     whole-target latency none of whose kernels is in scope. A kernel no program of the file reaches has no fresh
-    lowering: a restamp of the whole file stores it as a loop op reads it. A file no row survives in comes back with
+    lowering: a restamp of the whole file stores it as a loop op reads it, and the kernels of a program the compiler
+    refuses the same way, which the report names. A file no row survives in comes back with
     no rows: deleting it or re-recording it on the card is a decision, not a restamp.
 
     A latency written before it named its kernel set (:attr:`Latency.kernels` empty) is filled here, once, with the
@@ -396,6 +402,31 @@ def restamp(
     ctx = Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name or None)
     report = Report()
     targets = [kernel for kernel in document.targets() if traced is None or kernel.traced == traced]
+    groups: dict[tuple, list[Kernel]] = {}
+    for kernel in targets:
+        groups.setdefault((kernel.traced, tuple(sorted(kernel.bindings.items()))), []).append(kernel)
+    # A program the file holds no target of is lowered all the same, at the sizes it was traced at.
+    for index in range(len(document.programs)) if traced is None else [traced]:
+        if not any(key[0] == index for key in groups):
+            groups[(index, ())] = []
+    lowerings: dict[tuple, tuple] = {}
+    for index, bindings in groups:
+
+        def lower(index=index, bindings=bindings) -> tuple[dict | None, dict | str]:
+            origins: dict[frozenset[str], tuple[str, ...]] = {}
+            try:
+                return lift_targets(specialize_program(document.program(index), dict(bindings)), ctx, origins=origins), origins
+            except UnfusableStmt as refused:
+                return None, str(refused)
+
+        lifted, origins = known.of(("lift", index, bindings), lower)
+        if lifted is not None:
+            lowerings[index, bindings] = lifted, origins
+        elif traced is not None:
+            raise UnfusableStmt(origins)
+        else:  # no fresh lowering stands for its kernels: the file keeps them as it does every kernel out of scope
+            report.refused.append(f"program {index}{f' at {dict(bindings)}' if bindings else ''}: {origins}")
+    targets = [kernel for key in lowerings for kernel in groups[key]]
     # A target is its program's kernel, whatever cut of another program stores a piece as the same kernel: it is
     # lowered from its own program, in scope or not, and a decision on it replays from it.
     others = {kernel.ref for kernel in document.targets()} - {kernel.ref for kernel in targets}
@@ -429,22 +460,9 @@ def restamp(
 
     report.kernels = len(scope)
 
-    groups: dict[tuple, list[Kernel]] = {}
-    for kernel in targets:
-        groups.setdefault((kernel.traced, tuple(sorted(kernel.bindings.items()))), []).append(kernel)
-    # A program the file holds no target of is lowered all the same, at the sizes it was traced at.
-    for index in range(len(document.programs)) if traced is None else [traced]:
-        if not any(key[0] == index for key in groups):
-            groups[(index, ())] = []
     unheld: list[Kernel] = []  # fresh targets that stand in for what the file lost
-    for (index, bindings), kernels in groups.items():
-        program = document.program(index)
-
-        def lower(program=program, bindings=bindings) -> tuple[dict[frozenset[str], TileOp], dict[frozenset[str], tuple[str, ...]]]:
-            origins: dict[frozenset[str], tuple[str, ...]] = {}
-            return lift_targets(specialize_program(program, dict(bindings)), ctx, origins=origins), origins
-
-        lifted, origins = known.of(("lift", index, bindings), lower)
+    for (index, bindings), (lifted, origins) in lowerings.items():
+        kernels = groups[index, bindings]
         stood_for, split = set(), set()
         writes = {kernel.ref: wire_writes(kernel.loop_ir) for kernel in kernels}
         stands = {kernel.ref: next((outputs for outputs in lifted if writes[kernel.ref] <= outputs), None) for kernel in kernels}
@@ -856,6 +874,7 @@ def tally(document: GoldenFile, fresh: GoldenFile, report: Report, lost: Mapping
             "kernels": len(document.kernels),
             "kernels after": len(fresh.kernels),
             "kernels re-keyed": len(report.rekeyed),
+            "programs refused": len(report.refused),
             "rows": len(document.rows),
             "rows after": len(fresh.rows),
             "measured": before,
