@@ -686,19 +686,20 @@ def _standing(rows: list[Row], report: Report, timed: list[bool]) -> tuple[list[
 
 def carried(
     path: Path, document: GoldenFile, fresh: GoldenFile, report: Report, baseline: Path, *, jobs: int | None = None
-) -> tuple[GoldenFile, dict[str, str]]:
+) -> tuple[GoldenFile, dict[int, str]]:
     """``fresh``, the restamp of ``document`` (the file at ``path``), with every time decided by the code: a row keeps
     the measurement ``document`` has exactly where its kernel, compiled today under the row's schedule, does the work
-    (:func:`~emmy.compiler.pipeline.search.golden.realize.work`) of the PTX ``baseline`` holds for it, whether or not
-    the restamp re-keyed the kernel. The identity cannot decide it: two bodies of one identity, or of one key, can
-    build kernels of other work, and the time is of the kernel that ran. A row whose kernel does other work, that no
+    (:func:`~emmy.compiler.pipeline.search.golden.realize.work`) of the PTX ``baseline`` holds for it over the same
+    blocks and threads, whether or not the restamp re-keyed the kernel. The identity cannot decide it: two bodies of
+    one identity, or of one key, can build kernels of other work, and the time is of the kernel that ran. A row whose
+    kernel does other work, or the same over another grid, that no
     longer realizes, or that the baseline holds no code for loses its time. A whole-target latency is kept when every
     kernel it timed still stands and every measured row of those kernels kept its time; a kernel of it with no such row
-    decides by the restamp's own rule (re-keyed or not). The second value says why, for each row that lost its time.
+    decides by the restamp's own rule (re-keyed or not). The second value says why, for each row that lost its time, by its position.
     Writes nothing: the restamped file is compiled from a copy."""
     import tempfile  # noqa: PLC0415
 
-    from emmy.compiler.pipeline.search.golden.realize import _DOCUMENTS, ptx_path, realize, work  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.golden.realize import _DOCUMENTS, launches, ptx_path, realize, work  # noqa: PLC0415
 
     timed = {index for index, source in enumerate(report.sources) if document.rows[source].measurements is not None}
     lost: dict[int, str] = {index: "the baseline holds no code for it" for index in timed}
@@ -711,8 +712,12 @@ def carried(
             after = ptx_path(Path(scratch), copy, index)
             if not after.exists():
                 lost[index] = "the compile does not realize it"
-            elif work(after.read_text()) != work(before.read_text()):
+                continue
+            was, now = before.read_text(), after.read_text()
+            if work(now) != work(was):
                 lost[index] = "its kernel does other work"
+            elif launches(now) != launches(was):
+                lost[index] = "other grid alone"
             else:
                 del lost[index]
     same_code: dict[int, bool] = {}  # a fresh kernel's ref -> whether every measured row of it kept its time
@@ -733,10 +738,10 @@ def carried(
             elif kept is not None and all(same_code.get(ref, True) for ref in kept.kernels):
                 latencies[card] = kept
         rows.append(replace(row, latency=latencies or None))
-    return replace(fresh, rows=rows), {fresh.rows[index].name: reason for index, reason in sorted(lost.items())}
+    return replace(fresh, rows=rows), dict(sorted(lost.items()))
 
 
-def tally(document: GoldenFile, fresh: GoldenFile, report: Report, lost: Mapping[str, str]) -> dict[str, int]:
+def tally(document: GoldenFile, fresh: GoldenFile, report: Report, lost: Mapping[int, str]) -> dict[str, int]:
     """What a restamp of ``document`` to ``fresh`` leaves, counted: its kernels, the measured rows that keep their
     time, become proposals and are dropped, by reason, its decisions the same way, its latencies, and the groups (a
     kernel at one set of sizes in one regime) that hold a measurement. ``lost`` is :func:`carried`'s reasons."""
