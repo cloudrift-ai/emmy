@@ -1716,6 +1716,68 @@ spends nothing in the key. The heavy tests run after it.
 So 329 of 450 find a stored kernel (297 before). Of the 136 stored cuts on kernels found by their key, 126 are
 offered; 25 have a price. 31 groups did not finish in 300 s, most of them the large programs of the slow fusion.
 
+**Every stored kernel lifts again** (`8d57e4593`, merged as `f5c5ddf14`): 1,642 of the RTX 5090 golden and 1,546 of the
+V100 SXM2's. The scope check was right and the kernels were right; the lowering was wrong. `in_store_order` took a
+name a loop reads from around it, and binds itself later, for the loop's own, and put the outer value ahead of the
+fold it reads. On a card such a kernel would have read the sum before it was computed. Whether `main`'s lowering has
+the same fault is being read: the rows of 1621, 1623, 1639 and 1641 were measured with it.
+
+**The RMS norm: the guess holds, and the step is built** (branch `loops-shared-moved-out`, not merged yet). A value
+stands outside every loop it does not read, in the reading for the lift, by the crate's own step that a Kernel IR
+body takes already. Fold rounds, picked with nothing measured: the lone norm 8.05e8 to 3.15e6, the pair 9.40e8 to
+3.67e6, both `main`'s numbers. Of 385 fresh kernels 80 did more rounds than `main` before and 47 do now; 34 of the
+35 that change grid take `main`'s. No key of the 893 bodies moves; 300,000 random kernels keep their values.
+
+- **A key can match while the lift builds a much slower kernel.** A stored norm (512 by 2048) is kept whole on a row
+  of 2.704 us, measured on a kernel that sums once a row; before the step we built one with 2,000 times the rounds
+  and trusted that number.
+- Decided here: the lost grid axis of `rtx5090:1325` is accepted (387 us with it, against 2.58 us for a quarter of the
+  cells without), its row to be measured again; a loop pairs with one of its own kind first, so that the one corpus
+  case it lost comes back; a test's example is changed and not what it asserts; a named size counts as at least one
+  if nothing can launch with nought, since a softmax over a named size still sums again for each column.
+
+**`main` has the fault of the misplaced value in its code, and no stored kernel is seen to hit it.** Its order of
+stores is the text mended here, the card's code generator goes through it too, and nothing on `main` would stop it.
+Kernels 1621, 1623, 1639 and 1641 come out right on `main` and have no stored row, so no measurement is void. Every
+stored RTX 5090 kernel and the realization corpus are being taken through `main`'s code with that step watched; none
+hit so far. For the owner when the scans are in: a small pull request to `main` with the mend and its test.
+
+A row measured on another body: evidence joins on the identity and the context and nothing else, so no check of the
+work goes beside the key. The number of kernels taken by the key whose fold rounds differ from the stored body's is
+being counted, as a fact.
+
+**The key got slow where many folds stand in nested loops** (the join-on-key session, on `4e56e75b8`; it came with
+the rule that reads each fold by itself): 128 sums in two loops take 0.39 s where they took 0.01 s, and each doubling
+takes six times more; bodies of 410 to 713 folds do not end. No stored kernel is slow, but a joined body can look
+like that. With the key's worker, after the f16 chain, the judge and the large count.
+
+Its round trip on that tip: 1,614 of 1,635 stored kernels come back with their key. Three more lost matches for the
+end of the list: a choice whose bounds leave it one number; a minimum against the choice that says the same, in a
+loop's end; two kernels (685, 1279) whose equal values are ordered otherwise, so their buffers get other labels.
+
+**Loop fusion finishes on every program of the RTX 5090 golden** (merged as `85afeef4c`), with no gate: the 486
+kernels of the 426 programs that finished before have the same text and the same key. Program 196 takes 18.9 s and
+0.58 GB (15.8 s and 0.67 GB on `main`), where it did not end; 100 takes 30 s (73 s on `main`).
+
+- The cause: these programs are recurrences unrolled, a step is many subroutines, two of them read the state before,
+  and the roll knew only a step of one subroutine. So writing out doubled at every step.
+- The roll takes a step of several subroutines and states now, only where the body does not end written out. That is
+  the owner's rule of 2026-12-28: "the roll for the kernels that do not end written out". The bound of 256 statements
+  a statement is back: past it, and with no chain found, it is an error by name and never a smaller region.
+- The crate: 289 pass and 5 of the six old red are left. Open: programs 428 to 431 fuse and the key stops on them with
+  an error ("two subroutines are named ..."); `test_roll_recurrence.py` still does not finish. Both with its worker.
+
+**The scan of `main` for the misplaced value is done: no stored kernel hits it.** With `main`'s code, 9,996 stored
+kernels of 78 golden files lift with the order of stores watched (8,087 of the hardware goldens, 1,752 of the
+recipes, 157 of the experiments), and the 265 corpus cases go down to card code: none hit. Not covered: 411 stored
+kernels that have no body of their own, 16 past 150 s, 3 files of an old format. Nothing on a card.
+
+**The owner's word on `main`, 2026-12-29: "Open the PR".** Draft #1897 on `main` (`fix/value-behind-its-fold`): the order
+of stores, its sibling fault in the cut of a loop to some of its stores, and the lift's check that every name is
+bound ahead of its read. Each fix has a test that fails without it; the check takes 0.14 s of 42 s of lifting. To do
+before it is marked ready: its CI, and the scan of every golden with the check in, since the first scan watched the
+order of stores alone.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
