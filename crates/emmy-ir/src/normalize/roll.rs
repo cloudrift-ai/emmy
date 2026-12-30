@@ -4,9 +4,10 @@
 //! next step reads; what stands between two states is inside the step. A link is a state written with what
 //! stands between it and the state before expanded, so that it calls that state and, beside it, only what is no state
 //! and computed of none: the inputs of the chain, which every step may read. A step may hold several states in turn;
-//! then every second or third of them is a link. Where a run of links is one body with one whole number in it, the run is a recurrence: its step that body, its seed the state
-//! ahead of the run, and a call of the k-th link a call of the recurrence at step k. Written out instead, a chain
-//! that reads the state before at two cells doubles at every link.
+//! then every second or third of them is a link. Where a run of links is one body with one whole number in it, the
+//! run is a recurrence: its step that body, its seed the state ahead of the run, and a call of the k-th link a call of
+//! the recurrence at step k. Written out instead, a chain that reads the state before at two cells doubles at every
+//! link.
 //!
 //! A chain whose links are one subroutine each is always rolled. One whose step was put together from several is rolled
 //! where the body does not end written out ([`written_out`](super::plain::written_out)): a kernel that does keeps the
