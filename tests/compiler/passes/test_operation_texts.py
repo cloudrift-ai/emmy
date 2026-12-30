@@ -72,10 +72,11 @@ def _computed(graph: Graph, *given: torch.Tensor) -> torch.Tensor:
     return fn(*inputs)
 
 
-def _units(got: torch.Tensor, want: torch.Tensor) -> float:
-    """The largest distance of two tensors of one half type, in units in the last place."""
+def _units(got: torch.Tensor, want: torch.Tensor, near: float = 0.0) -> float:
+    """The largest distance of two tensors of one half type, in units in the last place, among the values further apart
+    than ``near``."""
     ordered = [torch.where(bits < 0, -(bits.int() & 0x7FFF), bits.int()) for bits in (got.view(torch.int16), want.view(torch.int16))]
-    return int((ordered[0] - ordered[1]).abs().max())
+    return int(torch.where((got.float() - want.float()).abs() <= near, 0, (ordered[0] - ordered[1]).abs()).max())
 
 
 @pytest.mark.parametrize(("name", "dtype"), _CASES)
@@ -88,7 +89,9 @@ def test_a_text_holds_what_loop_ir_does_and_computes_what_torch_does(name, dtype
     got, want = _computed(written, *given), _TORCH[name](*given)
     assert got.dtype == want.dtype
     if dtype in ("f16", "bf16") and name not in _TRUTH:
-        assert _units(got, want) <= 1
+        # A half is an f32 rounded, and holds what that f32 is held to below: ``1 + erf(-3.5)`` of a ``gelu`` cancels to a
+        # value torch itself gives as -1.19e-6 on one CPU and -1.49e-6 on another, 32 units above and 8 below the exact one.
+        assert _units(got, want, near=1e-6) <= 1
     elif dtype == "f32" and name not in _TRUTH:
         torch.testing.assert_close(got, want, rtol=1e-6, atol=1e-6)
     else:

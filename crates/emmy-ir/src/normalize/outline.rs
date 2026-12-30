@@ -1207,15 +1207,15 @@ mod tests {
         let out = body_text(&reductions_outlined(&body(given)).unwrap()).unwrap();
         let lines: Vec<&str> = out.lines().collect();
         assert!(
-            lines[0].starts_with("sub s_") && lines[0].ends_with("(p0 in 0..4) -> acc:"),
+            lines[0].starts_with("sub s_") && lines[0].ends_with("(p0 in 0..4) -> v2:"),
             "{out}"
         );
         assert_eq!(
             lines[1..4],
             [
-                "  for k in 0..8:",
-                "    x = load X[p0, k]",
-                "    acc <- add(acc, x) over k"
+                "  for v0 in 0..8:",
+                "    v1 = load X[p0, v0]",
+                "    v2 <- add(v2, v1) over v0"
             ]
         );
         assert_eq!(lines[4], "for i in 0..4:");
@@ -1256,10 +1256,25 @@ mod tests {
         body_text(&reductions_outlined(&body(given)).unwrap()).unwrap()
     }
 
-    /// The header of each subroutine of `text`, without its name: its parameters and its value.
-    fn headers(text: &str) -> Vec<&str> {
-        let lines = text.lines().filter(|line| line.starts_with("sub "));
-        lines.map(|line| &line[line.find('(').unwrap()..]).collect()
+    /// The parameters of each subroutine of `text`, and the statement that computes its value.
+    fn headers(text: &str) -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
+        let mut inside = false;
+        for line in text.lines() {
+            if line.starts_with("sub ") {
+                let axes = &line[line.find('(').unwrap()..line.find(" ->").unwrap()];
+                found.push(axes.to_string());
+                inside = true;
+            } else if inside && line.starts_with(' ') {
+                // The last statement so far, in place of the one before it.
+                let held = found.last_mut().unwrap();
+                let axes = held.split(": ").next().unwrap().to_string();
+                *held = format!("{axes}: {}", line.trim());
+            } else {
+                inside = false;
+            }
+        }
+        found
     }
 
     /// A product a statistic folds is a subroutine as the one the output reads is, and the two are one.
@@ -1270,7 +1285,10 @@ mod tests {
         // A parameter takes no name the body has already.
         assert_eq!(
             headers(&out),
-            ["(p_0 in 0..4, p_1 in 0..6) -> h:", "(p0 in 0..4) -> m:"],
+            [
+                "(p_0 in 0..4, p_1 in 0..6): v4 <- add(v4, v3) over v0",
+                "(p0 in 0..4): v3 <- add(v3, v2) over v0"
+            ],
             "{out}"
         );
         assert_eq!(out.matches("[x, w](").count(), 3, "{out}");
@@ -1296,15 +1314,24 @@ mod tests {
         let out = outlined(&pair);
         assert_eq!(
             headers(&out),
-            ["(p0 in 0..32) -> u:", "(p0 in 0..2) -> top:"],
+            [
+                "(p0 in 0..32): v2 <- add(v2, v1) over v0",
+                "(p0 in 0..2): v2 <- maximum(v2, v1) over v0"
+            ],
             "{out}"
         );
         assert!(out.contains("(2 * a + 1)"), "{out}");
         let alone = format!("for a in 0..16:\n{}  O[a] = u", sum("u", "2 * a"));
-        assert_eq!(headers(&outlined(&alone)), ["(p0 in 0..16) -> u:"]);
+        assert_eq!(
+            headers(&outlined(&alone)),
+            ["(p0 in 0..16): v2 <- add(v2, v1) over v0"]
+        );
         // A row beside its quotient is over the row, not over the two.
         let block = "for a in 0..16:\n  for k in 0..8:\n    x = load X[a, k]\n    y = load Y[a / 4, k]\n    z = x * y\n    u <- add(u, z) over k\n  O[a] = u";
-        assert_eq!(headers(&outlined(block)), ["(p0 in 0..16) -> u:"]);
+        assert_eq!(
+            headers(&outlined(block)),
+            ["(p0 in 0..16): v4 <- add(v4, v3) over v0"]
+        );
     }
 
     /// An operand each column computes again is a subroutine, and what loads alone is none.
@@ -1319,8 +1346,8 @@ mod tests {
         assert_eq!(
             headers(&out),
             [
-                "(p0 in 0..4, p1 in 0..5) -> v:",
-                "(p0 in 0..4, p1 in 0..6) -> s:"
+                "(p0 in 0..4, p1 in 0..5): v1 = exp(v0)",
+                "(p0 in 0..4, p1 in 0..6): v4 <- add(v4, v3) over v0"
             ],
             "{out}"
         );
@@ -1335,7 +1362,10 @@ mod tests {
         let norm = "for i in 0..4:\n  for k in 0..8:\n    x = load X[i, k]\n    q = x * x\n    m <- add(m, q) over k\n  a = m / 3.0\n  b = a + 0.5\n  r = rsqrt(b)\n  for j in 0..8:\n    y = load X[i, j]\n    o = y * r\n    O[i, j] = o";
         assert_eq!(
             headers(&outlined(norm)),
-            ["(p0 in 0..4) -> m:", "(p0 in 0..4) -> r:"]
+            [
+                "(p0 in 0..4): v3 <- add(v3, v2) over v0",
+                "(p0 in 0..4): v3 = rsqrt(v2)"
+            ]
         );
         let outer = |row: &str| {
             format!(
@@ -1344,7 +1374,7 @@ mod tests {
         };
         assert_eq!(
             headers(&outlined(&outer("  v = sigmoid(a)\n"))),
-            ["(p0 in 0..4) -> v:"]
+            ["(p0 in 0..4): v1 = sigmoid(v0)"]
         );
         assert!(headers(&outlined(&outer("  v = a\n"))).is_empty());
         assert!(headers(&outlined(&outer("  f32 v = a\n"))).is_empty());
@@ -1365,9 +1395,9 @@ mod tests {
         assert_eq!(
             headers(&out),
             [
-                "(p0 in 0..4) -> m:",
-                "(p0 in 0..4, p1 in 0..8) -> e:",
-                "(p0 in 0..4) -> s:"
+                "(p0 in 0..4): v2 <- maximum(v2, v1) over v0",
+                "(p0 in 0..4, p1 in 0..8): v3 = exp(v2)",
+                "(p0 in 0..4): v2 <- add(v2, v1) over v0"
             ],
             "{out}"
         );

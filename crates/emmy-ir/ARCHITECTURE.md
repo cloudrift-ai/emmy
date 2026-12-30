@@ -203,14 +203,16 @@ body is an error, since a chain read at two cells doubles at every link and woul
 **The readings beside it.** `steps_written_out` computes the values of a recurrence's steps where they are read.
 `stored_subroutine` gives the value a loop stores as a subroutine of its cell, where each entry of the cell is a loop or
 a number. `reductions_outlined` (`normalize/outline.rs`) is the kernel a cut reads: each reduction, and each value that
-reads fewer coordinates than its reader or goes into two computations, a call of a subroutine over what its body reads. A subroutine is
-named by a hash of its text (`normalize/subroutines.rs`), so two spellings of one value are two subroutines.
+reads fewer coordinates than its reader or goes into two computations, a call of a subroutine over what its body
+reads. A subroutine is named by a hash of its text (`normalize/subroutines.rs`), so two spellings of one value are two
+subroutines. What it defines is named by the order it is first met in: a process holds one object for one content, and
+the names of the first body it met would make every later kernel follow what the process lowered before.
 `stored_values_in_place` and `loops_in_their_digits` return the body as it is. None of them is a step of the body a
 kernel is written as, and no identity reads one.
 
 **The exact identity** (`identity.rs`) is a hash of the body's text with every name replaced by the order it is first
-met in, without the size hints and with the type of each buffer. Two bodies of one computation in two spellings have
-two.
+met in, without the size hints and with the type of each buffer. A name a subroutine defines is numbered within that
+subroutine. Two bodies of one computation in two spellings have two.
 
 **The loops of a store and of a sum, read off the cells** (`normalize/stores.rs`). `solve` reads a row of indices
 as loops over the coordinates, each range over the coordinates ahead of it: one loop taken once, the digits of one

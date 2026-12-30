@@ -1359,13 +1359,13 @@ def _label(kernel: Kernel) -> str:
 
 def _rekeyed(stored: Kernel, fresh: Kernel, report: Report) -> Kernel:
     """``stored`` as the fresh lowering defines it: its entry takes the fresh body, known by the stored ``ref``. One
-    the fresh lowering makes another kernel is reported re-keyed. An identity is of what a kernel computes, its body
-    written out, so two bodies can hold one: a kernel that kept its identity and is stored as another body takes the
-    fresh one too, and is reported re-written."""
-    kept = fresh.exact_identity == _identity(stored)
-    # The lift orders operands by the names of their buffers, so one body under other names can have another identity:
-    # a piece two programs share is stored under the names of one of them. It is the same kernel where the key says so.
-    if _form(fresh) == _form(stored) and (kept or fresh.key == stored.key):
+    the fresh lowering makes another kernel is reported re-keyed. A kernel of the fresh identity stands as it is stored,
+    since the lift takes both bodies to one: a piece two programs share is spelled as one of them spells it. So does one
+    whose body is the fresh one but for its names: the lift orders operands by the names of their buffers, and the key
+    says that the two are one kernel. A body stored in a form its normal form replaces takes the fresh one, and is
+    reported re-written."""
+    kept, form = fresh.exact_identity == _identity(stored), _form(stored)
+    if all(as_read for _, as_read in form) and (kept or (form == _form(fresh) and fresh.key == stored.key)):
         return stored
     out = replace(stored, loop_ir=fresh.loop_ir, formed=fresh.formed).keyed(fresh.exact_identity)
     if kept:
