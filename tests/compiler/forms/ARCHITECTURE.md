@@ -113,11 +113,11 @@ with the kernel's key, and each `# apart` is another kernel, with a key of its o
 told by its exact identity, the text as it is written. A name nothing binds is part of a kernel, so a case binds every
 name it does not mean to be one.
 
-No case is needed for names or for the order of statements: `cases.rs` takes every body and form of `cases/`,
-`settles/` and `answers/`, and every kernel of `identity/`, moves its statements where nothing waits, renames all it
-binds, and asks for the same key, and that what the writer makes of each order stores what the kernel stores. The writer
-may write two orders as two bodies. A kernel that the key or the writer refuses is a known gap, listed in `cases.rs` with
-its cause and held strictly: one that is no longer refused fails until it leaves the list.
+No case is needed for names or for the order of statements: `cases.rs` takes every body and form of `cases/`, `settles/`
+and `answers/`, and every kernel of `identity/`, moves its statements where nothing waits, renames all it binds, and
+asks for the same key, and that what the writer makes of each order stores what the kernel stores. The writer may write
+two orders as two bodies. A kernel that the key or the writer refuses is a known gap, listed in `cases.rs` with its
+cause and held strictly: one that is no longer refused fails until it leaves the list.
 
 ## The Kernel IR bodies
 
@@ -185,8 +185,8 @@ is skipped unless `FORMS_WIDE` is set, and it belongs on a machine with many cor
 FORMS_WIDE="chains=50 steps=10 workers=11" pytest tests/compiler/forms/test_one_table_one_form.py -k "wide and chains" -s
 ```
 
-`chains` is how many chains each seed gets and `steps` how long each is. For the enumeration, `-k "wide and enumeration"`
-reads `size` instead. A worker of the chains takes up to 0.5 GB.
+`chains` is how many chains each seed gets and `steps` how long each is. For the enumeration, `-k "wide and
+enumeration"` reads `size` instead. A worker of the chains takes up to 0.5 GB.
 
 ## What stays in code
 

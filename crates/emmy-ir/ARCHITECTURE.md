@@ -81,33 +81,31 @@ module takes its parent's imports.
   spells.
 - **Fields** (`field.rs`): one trait, `Field`, every field type implements: how it is visited and rewritten by role,
   spelled on a declared statement type's header and read back by its `FieldType`. A record (`SelectBranch`,
-  `FragmentArg`) is declared in the same list with a layer of its own, a struct whose own fields play roles and a `Field` of the statement type that holds
-  it. Every closed set of spellings the crate branches on is an enum declared with `closed_set!` (one text per
-  variant, `Display` and `FromStr` over them, a test pinning every text, since each is a stored spelling or identity
-  material): the dtypes (`DType`, `dtype.rs`, with the promotion rule; the extension exports the set as `DTYPES` and a
-  Python test holds it equal to the `DataType` registry), the literal types (`LitType`), the GPU built-ins
-  (`expr::Builtin`), the expression types (`ExprType`, generated from the one expression list; the digest spells a
-  node by it), the digest's other tags (`numbering::Tag`) and a fragment's layout and role (`fragment::Layout`,
-  `fragment::Role`, which the lane-to-element table is keyed on). A cast's target is `CastTarget`: a literal type the
-  simplifier folds through, or any other C type the renderer spells. A value the crate only carries stays a name: a
-  slab's swizzle, a tile's raster orientation. An elementwise operation is `ElementwiseOp::Known(Operation)` or
-  `ElementwiseOp::Other(name)`, a spelling only a renderer knows; the dtype promotion reads an `Other` as an operation
-  with no property, so an fp8 or fp4 conversion promotes its operands as one with no integer form. A spelling that
-  means a known operation (`ALIASES`: `sum` for `add`, `amax` and `max` for `maximum`, a right shift's two names) is that
-  operation from construction on, on both sides of the extension, so a fold spelled `max` selects as `maximum` does.
-  The known
-  operations are one declaration (`operations!` in `elementwise.rs`): each variant with its spelling and its
-  properties, which generates the enum, its `Display`/`FromStr` pair and the table `OPS` the enum indexes, one
-  `OperationInfo` row per operation
-  (where it lives — in the values of a loop kernel, in an index alone, or below Loop IR — commutative, associative, the
-  neutral element, integer arithmetic, whether it copies or selects its operand, its affine role, its host evaluator,
-  its infix spelling and precedence). An approximate instruction is an operation of its own, named after the exact one
-  (`exp_fast`, `divide_fast`, `sqrt_fast`, …): the same function and the same host value, a faster instruction with a
-  documented error on a device. Every reader of an operation's nature (the affine fold, the alias reads of placement
-  and the ties, the dtype promotion, the Python tables) reads a property; none matches a name.
-  The neutral element is the real one (`-inf` for a maximum) and `seed` is what a kernel initializes with, the bounded
-  stand-in `±1e30`. A string of any of these sets exists where the text is read or written, at the Python boundary,
-  and nowhere else.
+  `FragmentArg`) is declared in the same list with a layer of its own, a struct whose own fields play roles and a
+  `Field` of the statement type that holds it. Every closed set of spellings the crate branches on is an enum declared
+  with `closed_set!` (one text per variant, `Display` and `FromStr` over them, a test pinning every text, since each is
+  a stored spelling or identity material): the dtypes (`DType`, `dtype.rs`, with the promotion rule; the extension
+  exports the set as `DTYPES` and a Python test holds it equal to the `DataType` registry), the literal types
+  (`LitType`), the GPU built-ins (`expr::Builtin`), the expression types (`ExprType`, generated from the one expression
+  list; the digest spells a node by it), the digest's other tags (`numbering::Tag`) and a fragment's layout and role
+  (`fragment::Layout`, `fragment::Role`, which the lane-to-element table is keyed on). A cast's target is `CastTarget`:
+  a literal type the simplifier folds through, or any other C type the renderer spells. A value the crate only carries
+  stays a name: a slab's swizzle, a tile's raster orientation. An elementwise operation is
+  `ElementwiseOp::Known(Operation)` or `ElementwiseOp::Other(name)`, a spelling only a renderer knows; the dtype
+  promotion reads an `Other` as an operation with no property, so an fp8 or fp4 conversion promotes its operands as one
+  with no integer form. A spelling that means a known operation (`ALIASES`: `sum` for `add`, `amax` and `max` for
+  `maximum`, a right shift's two names) is that operation from construction on, on both sides of the extension, so a
+  fold spelled `max` selects as `maximum` does. The known operations are one declaration (`operations!` in
+  `elementwise.rs`): each variant with its spelling and its properties, which generates the enum, its
+  `Display`/`FromStr` pair and the table `OPS` the enum indexes, one `OperationInfo` row per operation (where it lives —
+  in the values of a loop kernel, in an index alone, or below Loop IR — commutative, associative, the neutral element,
+  integer arithmetic, whether it copies or selects its operand, its affine role, its host evaluator, its infix spelling
+  and precedence). An approximate instruction is an operation of its own, named after the exact one (`exp_fast`,
+  `divide_fast`, `sqrt_fast`, …): the same function and the same host value, a faster instruction with a documented
+  error on a device. Every reader of an operation's nature (the affine fold, the alias reads of placement and the ties,
+  the dtype promotion, the Python tables) reads a property; none matches a name. The neutral element is the real one
+  (`-inf` for a maximum) and `seed` is what a kernel initializes with, the bounded stand-in `±1e30`. A string of any of
+  these sets exists where the text is read or written, at the Python boundary, and nowhere else.
 - **Axes** (`axis.rs`): `Axis` (name, `Dim`, window), equal by name and extent as the Python class is; the window is
   provenance. `Range` is where an axis walks, a start and an exclusive end, with the few questions every reader asks
   of one: its trips where it fixes them, the interval the axis stays in, and the simplification context inside the
@@ -233,39 +231,39 @@ it computed again inside it; a later cut removes work that adds. Of several loop
 takes one of its own kind, a store with stores and a fold with folds. A value, a fold included, stands outside every
 loop it does not read (`once::work_moved_out`), so a norm sums each row once. One of coordinates and constants alone
 costs nothing where it is read and stays there: the lift finds a mask's test, and what a prefix is stored through, with
-what they are made of. It leaves a loop only as a copy, with a value that reads it. A load stays in
-a loop that may take no trip, and a named size is not known to be one or more: nothing refuses an empty input. The two
-steps are taken in turn until neither changes the body. The parts of a loop are made one loop first
-(`normalize/parts.rs`): where the polyhedron that covers them (`normalize/cover.rs`) has as many points as they have
-together and no two overlap, all of them or none. It is no step of normalization, and the key of the body it returns is
-meant to be the key of the one it took. The Tile lift calls it. The body it returns stores the same cells with the same values and reads each name where it is
-bound, or it answers an error; its tests hold drawn kernels to a run in the order written.
+what they are made of. It leaves a loop only as a copy, with a value that reads it. A load stays in a loop that may take
+no trip, and a named size is not known to be one or more: nothing refuses an empty input. The two steps are taken in
+turn until neither changes the body. The parts of a loop are made one loop first (`normalize/parts.rs`): where the
+polyhedron that covers them (`normalize/cover.rs`) has as many points as they have together and no two overlap, all of
+them or none. It is no step of normalization, and the key of the body it returns is meant to be the key of the one it
+took. The Tile lift calls it. The body it returns stores the same cells with the same values and reads each name where
+it is bound, or it answers an error; its tests hold drawn kernels to a run in the order written.
 
 **A key is the text of what a kernel stores** (`fingerprint/symbol.rs`). The kernel is run once with a symbol in place
 of every value, and each symbol has one form, held exactly. A value is a literal and terms with rational coefficients. A
 term is a product of sorted factors, and a product of sums stays one factor, since a value that rounds gives another
 number when it is multiplied out. A whole number of an index does not round, so there a product is multiplied out. What
-no law reads is an atom: a trip, a size, a load at a place, a quotient, a maximum of a set, an operation on its operands,
-a fold. Every part is held once in a table, so two values are one where their numbers in the table are one, and a hash
-only settles an order. A coefficient is a pair of machine words, or a long number where it does not fit
+no law reads is an atom: a trip, a size, a load at a place, a quotient, a maximum of a set, an operation on its
+operands, a fold. Every part is held once in a table, so two values are one where their numbers in the table are one,
+and a hash only settles an order. A coefficient is a pair of machine words, or a long number where it does not fit
 (`fingerprint/ratio.rs`): a literal is a float, and is held as the number it is.
 
-**A key keeps every trip free** (`fingerprint/free.rs`). A symbol stands in place of the trip of a loop, and the body runs
-once at it. While a loop is read its trip takes the next number behind those of the loops open around it, so no two trips
-that one value may read are one symbol. A test that the ranges do not settle is a value of its operands, and so is every
-choice, so a run takes no side and no test cuts a loop. A loop that only folds is run once for each set of values its
-names hold, whatever its names are: a kernel written out holds one sum at every place that reads it. A load of a buffer
-the kernel stores is refused.
+**A key keeps every trip free** (`fingerprint/free.rs`). A symbol stands in place of the trip of a loop, and the body
+runs once at it. While a loop is read its trip takes the next number behind those of the loops open around it, so no two
+trips that one value may read are one symbol. A test that the ranges do not settle is a value of its operands, and so is
+every choice, so a run takes no side and no test cuts a loop. A loop that only folds is run once for each set of values
+its names hold, whatever its names are: a kernel written out holds one sum at every place that reads it. A load of a
+buffer the kernel stores is refused.
 
-**A fold is one however its loop is written** (`fingerprint/fold.rs`). A sum goes to each term by itself, and a term that
-the trip does not move is taken as often as there are trips. For the others there are three rules, each a law about
+**A fold is one however its loop is written** (`fingerprint/fold.rs`). A sum goes to each term by itself, and a term
+that the trip does not move is taken as often as there are trips. For the others there are three rules, each a law about
 values that writes no body:
 
 - *Shifted and turned.* The trip is counted so that a place of the term reads it bare and forward. Where several places
   offer a way to count, the least value decides. A place inside a digit offers one only where no other does.
-- *Cut.* A sum from `a` to `b` is `S(b) - S(a)`, with `S(n)` the sum of the first `n` trips. Two maxima whose ranges meet
-  are one, and a fold that its own loop reads goes on where the state before it stopped. All three need as many trips as
-  the count says: where a loop may have an end ahead of its start, it is told by its first trip and its count.
+- *Cut.* A sum from `a` to `b` is `S(b) - S(a)`, with `S(n)` the sum of the first `n` trips. Two maxima whose ranges
+  meet are one, and a fold that its own loop reads goes on where the state before it stopped. All three need as many
+  trips as the count says: where a loop may have an end ahead of its start, it is told by its first trip and its count.
 
 - *Cut at a test.* A sum over a range of numbers whose term asks a test of the trip and numbers alone is cut where the
   test turns, so a choice by the trip is the loops of its answers. Only the products that a test changes are cut. A part
@@ -274,22 +272,22 @@ values that writes no body:
 The loop then takes its last number, one more than the largest of the loops in the term that read its trip. Two loops
 changed over with each other keep two keys: a match lost, and never two kernels joined.
 
-**A choice is told by its answers** (`fingerprint/symbol.rs`). A test is one or nought, so a product with one is what each
-answer makes of it, exact at every type, and `f * (x - y)` is `f * x - f * y`. A choice and the opposite choice are one
-then, and so is a choice in a choice whichever is asked first. Which side a test is held from follows a hash of what
+**A choice is told by its answers** (`fingerprint/symbol.rs`). A test is one or nought, so a product with one is what
+each answer makes of it, exact at every type, and `f * (x - y)` is `f * x - f * y`. A choice and the opposite choice are
+one then, and so is a choice in a choice whichever is asked first. Which side a test is held from follows a hash of what
 moves in it, so a test in a term offers a way to count the loop from both sides, and of two tests of one line that a
 product holds only the stronger one stays.
 
-**The type goes into an operation.** An operation is computed at `f16` where its operands and its value are, and at `f32`
-everywhere else. A chain of products or of sums at `f16` is one collection in any order, and it is another value than the
-chain at `f32` converted behind it: the text has a word for each. Nothing is computed at `bf16`, so a chain there has a
-conversion at every step. A sum over a loop that states no type holds `f32` whatever its terms are, and one that is
-converted at every trip is refused.
+**The type goes into an operation.** An operation is computed at `f16` where its operands and its value are, and at
+`f32` everywhere else. A chain of products or of sums at `f16` is one collection in any order, and it is another value
+than the chain at `f32` converted behind it: the text has a word for each. Nothing is computed at `bf16`, so a chain
+there has a conversion at every step. A sum over a loop that states no type holds `f32` whatever its terms are, and one
+that is converted at every trip is refused.
 
-**A slice of an axis marks the kernel.** A loop's window says nothing of a value. But a kernel that is one block of a split
-over workgroups is offered no second split, so each store of the text says which slices the loops of the kernel walk: the
-extent of the axis, and whether a split made it. It is the kernel that is marked and no loop of it, since two loops may be
-one.
+**A slice of an axis marks the kernel.** A loop's window says nothing of a value. But a kernel that is one block of a
+split over workgroups is offered no second split, so each store of the text says which slices the loops of the kernel
+walk: the extent of the axis, and whether a split made it. It is the kernel that is marked and no loop of it, since two
+loops may be one.
 
 **Short loops are run whole.** A loop of up to 8 trips (`WHOLE`) is run trip by trip, however many copies of a statement
 that makes. So loops of 2 and 4 trips go the way of one of 8, and a sum written out is the sum of its loop.
@@ -299,24 +297,24 @@ a least and a most, and bounds of the whole. It is settled where an end of that 
 trips put at the ends of their ranges, the innermost first. Bounds of the whole that were known with a trip in it are
 dropped when the trip is replaced. Everything else, a range that may be empty included, leaves the test open.
 
-**What a run remembers and shares.** A value of a step is remembered under the recurrences being run. A loop with the name of
-one around it takes a name of its own first (`nest::own_names`). A name that a trip binds by a value and that the loop
-folds is refused. A fold starts from what its first update says. A loop whose fold is started again or gone on with by a
-loop within is not split in digits, and one whose fold is started again is a state that each trip carries.
+**What a run remembers and shares.** A value of a step is remembered under the recurrences being run. A loop with the
+name of one around it takes a name of its own first (`nest::own_names`). A name that a trip binds by a value and that
+the loop folds is refused. A fold starts from what its first update says. A loop whose fold is started again or gone on
+with by a loop within is not split in digits, and one whose fold is started again is a state that each trip carries.
 
-**A recurrence is told by what holds in the ranges of its places.** The text does not say the ranges: inside them the value
-at a place is the same whatever they are. A read that may lie outside them is refused, since a test in the step is settled
-by them.
+**A recurrence is told by what holds in the ranges of its places.** The text does not say the ranges: inside them the
+value at a place is the same whatever they are. A read that may lie outside them is refused, since a test in the step is
+settled by them.
 
 **Two stores may meet unless a coordinate tells them apart at every trip.** Beside a loop that moves the cell through
 no sum, as a loaded place does, only two starts that are plain numbers do. Such a loop is refused where no coordinate of
 the cell reads its trip: every trip stores it.
 
-**A run over every cell is on numbers, and is what the key is held to** (`fingerprint/every.rs`, `fingerprint/model.rs`).
-It shares the reading of the statements with the key and none of its values: four numbers modulo a prime stand for each
-value, with the same laws. A whole number from `9 * 10^15` on, spelled or computed, is refused: what is known of the ends
-of a trip or a size is held in numbers that stop there. The prime is no `2^61 - 1`, where `2^61` is one and a float equals
-itself times `2^61`.
+**A run over every cell is on numbers, and is what the key is held to** (`fingerprint/every.rs`,
+`fingerprint/model.rs`). It shares the reading of the statements with the key and none of its values: four numbers
+modulo a prime stand for each value, with the same laws. A whole number from `9 * 10^15` on, spelled or computed, is
+refused: what is known of the ends of a trip or a size is held in numbers that stop there. The prime is no `2^61 - 1`,
+where `2^61` is one and a float equals itself times `2^61`.
 
 **The search** (`fingerprint/search.rs`) draws small kernels in several families, each kernel beside others one choice
 apart, and holds two with one key to one answer. Three judges give it: the run over every cell, a run on small whole
@@ -331,8 +329,8 @@ that several loops need is copied only where they read the trip in different way
 
 **A loop of one trip is its body at that trip**, whatever it stores and folds: it stores a cell once though no index
 reads its trip, it is no digit of a cell, and it takes no number. So a kernel with such a loop has the key of the kernel
-without it. A loop of more trips that no index reads stores a cell more than once and is refused, and so are two loops at
-one coordinate whose ranges overlap, such as `O[256 * a + b]` with `b` in `0..1024`.
+without it. A loop of more trips that no index reads stores a cell more than once and is refused, and so are two loops
+at one coordinate whose ranges overlap, such as `O[256 * a + b]` with `b` in `0..1024`.
 
 **A spelled infinity is a literal** (`fingerprint/symbol.rs`, `fingerprint/model.rs`). A maximum, a minimum and a sum
 take it as the card does: `maximum(x, -inf)` is `x` and `x + -inf` is `-inf`. It stands for a number past every other
@@ -354,11 +352,11 @@ it is a float. The simplifier holds to the same line (`normalize/simplify.rs`): 
 quotient, it writes a whole one `//` there, and a value whose `/` folds away says its type. A kernel that divides a
 value by a trip that may be nought is refused.
 
-**A named size is a symbol too.** All that is known of it is that it is one or more, so a test, a clamp or a
-quotient is settled only where every size settles it, and is a value of its operands everywhere else. One search labels
-the buffers and the sizes, and a kernel may have any number of sizes. A quotient or a remainder by a whole number that its bounds do not show to be other than
-nought is refused: as a value of its operands it could fall out of a sum or a product, and a kernel that divides by
-nought at some size would have the key of one that does not.
+**A named size is a symbol too.** All that is known of it is that it is one or more, so a test, a clamp or a quotient is
+settled only where every size settles it, and is a value of its operands everywhere else. One search labels the buffers
+and the sizes, and a kernel may have any number of sizes. A quotient or a remainder by a whole number that its bounds do
+not show to be other than nought is refused: as a value of its operands it could fall out of a sum or a product, and a
+kernel that divides by nought at some size would have the key of one that does not.
 
 **The table of sizes is a test and no part of a key** (`fingerprint/sizes.rs`). `fingerprint::at_row` runs a kernel with
 its sizes at the numbers of one row, which settle every test on them. Two kernels with one key have to agree in all

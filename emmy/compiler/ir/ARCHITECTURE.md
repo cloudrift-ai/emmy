@@ -430,27 +430,22 @@ it replaces the frontend layout ops via `coord_map` expressions.
 consumer is static reconstruction algebra, so `032_fold_constant_subgraphs` removes them before Loop lifting. A
 future runtime consumer may add ordinary lifting for the same semantics without changing checkpoint ingestion.
 
-Op metadata (arity / `commutative` / `associative` / `identity` /
-`has_identity` / `selecting` / `semiring_product`) lives on `ElementwiseImpl` in
-`ir/elementwise.py` — the single source of truth shared across elementwise,
-reduce, scan, and accumulator use sites. The algebraic traits are what
-reassociation gates (split-K, cooperative tree-combine) query instead of matching
-op names. The per-op trait *properties* (`op.semiring_product` — is this op a `⊗`
-in some semiring) and the binary method `⊗.distributes_over(⊕)` (does this product
-distribute over that reduce — the `_SEMIRING` table, only `(+, ×)` today) live on
-`ElementwiseImpl`; the module's op-name-free **role queries** the planner /
-atom-cell matchers ask round them out with the `_REDUCE_SPELLING` registry
-(`reduce_spelling`) — the single op-keyed table
-behind the sites that used to switch on the reduce op name (`Accum`'s render and
-`ReduceOp.forward` / `ScanOp.forward`'s numpy reductions). A second name of an operation (`sum` for `add`, `amax`
-for `maximum`) is read at construction, in Rust (`ALIASES`) and through it here, so no other table holds one. Whether
-a traced name is an elementwise function is asked before that: a traced `prod` is a reduction, not a `multiply` of
-two operands. The host's `maximum` and `minimum` follow the card at a NaN: they give the other operand. `op.selecting` (the
-max/min family) drives the init-placement dtype choice. `op.decodes` names the storage
-dtype an op is the decode cast for (the f8 family today) — the trait the tile binding
-arm's factor hoist queries instead of matching op names.
-Non-ufunc scalar functions whose arity cannot be read from NumPy declare it in the same module; ternary `where` is
-the current example. Its condition and both value operands are explicitly broadcast before the elementwise node.
+Op metadata (arity / `commutative` / `associative` / `identity` / `has_identity` / `selecting` / `semiring_product`)
+lives on `ElementwiseImpl` in `ir/elementwise.py` — the single source of truth shared across elementwise, reduce, scan,
+and accumulator use sites. The algebraic traits are what reassociation gates (split-K, cooperative tree-combine) query
+instead of matching op names. The per-op trait *properties* (`op.semiring_product` — is this op a `⊗` in some semiring)
+and the binary method `⊗.distributes_over(⊕)` (does this product distribute over that reduce — the `_SEMIRING` table,
+only `(+, ×)` today) live on `ElementwiseImpl`; the module's op-name-free **role queries** the planner / atom-cell
+matchers ask round them out with the `_REDUCE_SPELLING` registry (`reduce_spelling`) — the single op-keyed table behind
+the sites that used to switch on the reduce op name (`Accum`'s render and `ReduceOp.forward` / `ScanOp.forward`'s numpy
+reductions). A second name of an operation (`sum` for `add`, `amax` for `maximum`) is read at construction, in Rust
+(`ALIASES`) and through it here, so no other table holds one. Whether a traced name is an elementwise function is asked
+before that: a traced `prod` is a reduction, not a `multiply` of two operands. The host's `maximum` and `minimum` follow
+the card at a NaN: they give the other operand. `op.selecting` (the max/min family) drives the init-placement dtype
+choice. `op.decodes` names the storage dtype an op is the decode cast for (the f8 family today) — the trait the tile
+binding arm's factor hoist queries instead of matching op names. Non-ufunc scalar functions whose arity cannot be read
+from NumPy declare it in the same module; ternary `where` is the current example. Its condition and both value operands
+are explicitly broadcast before the elementwise node.
 
 ## `loop/`
 
@@ -806,8 +801,8 @@ statements and sums stay as they came, and two spellings of one computation may 
 A kernel holds no subroutine but its recurrences and what their steps call. A reader that wants another reading takes
 it: the cut the kernel with its reductions and its repeated work as subroutines (`reductions_outlined`), the Tile lift
 the kernel with every loop shared that may be (`loops_shared`), which also puts a value outside the loops it does not
-read. Neither is stored. The lift builds the tile from the shared loops, so the kernel's exact identity follows them; its
-key is meant not to.
+read. Neither is stored. The lift builds the tile from the shared loops, so the kernel's exact identity follows them;
+its key is meant not to.
 
 ### Value numbering — `emmy-ir`'s `numbering/`
 
@@ -928,12 +923,12 @@ lift writes the observed form, for a running sum the kernel calls at its own ste
 
 Before splicing, `loop/lowering/090_spell_store_rounding` turns a public store that narrows an `Accum` into an ordinary
 typed `copy` statement. It reads the kernel written out: the kernel's own store reads a call of the subroutine of what
-it stores, and written out a reduction that is stored stands as its accumulator. A decomposition may route that accumulator through one transient, shape-only buffer before a
-pass-through LoopOp writes the public buffer; that direct load retains the accumulator's implicit f32 dtype, so the
-same rule spells its public conversion. An actual `Assign` computation over private reduction state remains untyped:
-normalization and softmax therefore retain f32 internal state rather than narrowing it at an inferred projection edge.
-`splice_graph` then preserves the explicit conversion through its ordinary statement path and reconstructs no dtype
-boundary from source provenance or graph topology.
+it stores, and written out a reduction that is stored stands as its accumulator. A decomposition may route that
+accumulator through one transient, shape-only buffer before a pass-through LoopOp writes the public buffer; that direct
+load retains the accumulator's implicit f32 dtype, so the same rule spells its public conversion. An actual `Assign`
+computation over private reduction state remains untyped: normalization and softmax therefore retain f32 internal state
+rather than narrowing it at an inferred projection edge. `splice_graph` then preserves the explicit conversion through
+its ordinary statement path and reconstructs no dtype boundary from source provenance or graph topology.
 
 Writing a region out is bounded as a ratio (`written_out`, in the crate): a body written out may hold 256 statements for
 each statement of the kernel and of the subroutines it reaches, a long place a subroutine is called at counting as

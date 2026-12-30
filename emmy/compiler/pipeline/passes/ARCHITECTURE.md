@@ -153,12 +153,12 @@ pieces, and every piece re-enters the three domains.
 can store and the rest read. The lifted tile keeps the Loop kernel it was lifted from (`TileOp.loop`), and the cut is
 a rewrite of that kernel's body, before the lift (`tile/_subroutine.py`). The seams are read off the kernel's form in
 one place, with no search:
-- **Each value that is repeated work**: one that reads fewer coordinates than its reader, so that it is computed again at
-  each of the others (a row's norm at every cell of the row), and one that goes into two computations. A key head's value
-  read by two query heads is a subroutine over the key heads, called at half the query head's index, and its workspace
-  is stored once per key head. One projection read at several columns is one subroutine over its own columns, called at
-  each. A Loop kernel names no such value: the cut makes it a subroutine where it reads the kernel (`outlined`), and one
-  entry of the crate gives them all as calls (`reductions_outlined`).
+- **Each value that is repeated work**: one that reads fewer coordinates than its reader, so that it is computed again
+  at each of the others (a row's norm at every cell of the row), and one that goes into two computations. A key head's
+  value read by two query heads is a subroutine over the key heads, called at half the query head's index, and its
+  workspace is stored once per key head. One projection read at several columns is one subroutine over its own columns,
+  called at each. A Loop kernel names no such value: the cut makes it a subroutine where it reads the kernel
+  (`outlined`), and one entry of the crate gives them all as calls (`reductions_outlined`).
 - **Each reduction**, one inside another included. A reduction read once is no repeated work, and it is a seam all the
   same: the boundary between two kernels. It is the value its reader takes: where a rounding is the reduction's one
   reader, the seam is the rounded reduction, so a reduction and its rounding are never two seams over the same cells.
@@ -798,25 +798,24 @@ composes each inverse layout into the computed source's `Write`, preserving the 
 terminal flatten or transpose instead of reconstructing the reduction at div/mod-indexed copy loads. The proof cost
 scales with tensor rank and expression size rather than output size.
 
-**Split axes re-fuse where a kernel forms (`lift_kernel`).** A reshape fused into a contraction
-splits one of the kernel's output axes into a nest of two (an attention projection's
-`view(batch, seq, heads, head_dim)` carves N into heads × head_dim), leaving the operand loads addressing the
-original axis through a composite index (`wt[k, h*D + d]`). Downstream that split is an eligibility lockout,
-not a slowdown: contraction binding reads the trailing free-axis pair as `(m, n)`, so the split kernel binds
-the wrong row, the weight load carries a third grid axis, and the warp/mma tiers are never enumerated — no
-search budget can reach a schedule family that does not exist. The canonicalization re-fuses a free pair via
-the bijective reindexing `p → f/Q, q → f%Q` (semantics-preserving unconditionally) and keeps the result only
-when every access folds clean: operand composites collapse to the bare fused axis (the `(f/Q)·Q + f%Q → f`
+**Split axes re-fuse where a kernel forms (`lift_kernel`).** A reshape fused into a contraction splits one of the
+kernel's output axes into a nest of two (an attention projection's `view(batch, seq, heads, head_dim)` carves N into
+heads × head_dim), leaving the operand loads addressing the original axis through a composite index (`wt[k, h*D + d]`).
+Downstream that split is an eligibility lockout, not a slowdown: contraction binding reads the trailing free-axis pair
+as `(m, n)`, so the split kernel binds the wrong row, the weight load carries a third grid axis, and the warp/mma tiers
+are never enumerated — no search budget can reach a schedule family that does not exist. The canonicalization re-fuses a
+free pair via the bijective reindexing `p → f/Q, q → f%Q` (semantics-preserving unconditionally) and keeps the result
+only when every access folds clean: operand composites collapse to the bare fused axis (the `(f/Q)·Q + f%Q → f`
 recomposition fold in `Expression.simplify`), and a store spelling the pair as separate buffer dims keeps the honest
-split-store spelling — `[…, f/Q, f%Q]` when the buffer's row-major flatten folds it back to an affine address,
-or the permuted `[…, f/Q, …, f%Q]` of a transposed output. The pair need not be adjacent: free loops are
-parallel, so the perfectly-nested free loops between them (the `transpose(1, 2)` every attention projection
-fuses after its view puts `seq` between `heads` and `head_dim`) interchange outward and the fused axis takes
-the inner loop's place. A body keeps the order it was written in, so the higher digit may stand inside the lower
-one; that pair is tried once no pair in the order of its digits is left. Any surviving residue elsewhere (an axis addressed alone, a predicate over the pair)
+split-store spelling — `[…, f/Q, f%Q]` when the buffer's row-major flatten folds it back to an affine address, or the
+permuted `[…, f/Q, …, f%Q]` of a transposed output. The pair need not be adjacent: free loops are parallel, so the
+perfectly-nested free loops between them (the `transpose(1, 2)` every attention projection fuses after its view puts
+`seq` between `heads` and `head_dim`) interchange outward and the fused axis takes the inner loop's place. A body keeps
+the order it was written in, so the higher digit may stand inside the lower one; that pair is tried once no pair in the
+order of its digits is left. Any surviving residue elsewhere (an axis addressed alone, a predicate over the pair)
 declines the pair and the nest stands. A store that reverses the quotient/remainder order also stays split because
-output-storage order is canonical. Split and unsplit spellings of one contraction thereby converge to ONE canonical
-nest — one kernel identity, one shape key, one golden family.
+output-storage order is canonical. Split and unsplit spellings of one contraction thereby converge to ONE canonical nest
+— one kernel identity, one shape key, one golden family.
 
 **A fold over several loops is a fold over one (`one_loop_a_fold`).** A fold may run over the loops of the digits of one
 coordinate, one fold over all of them. The lift reads the digits back as the one coordinate, by the same reindexing, and
@@ -915,23 +914,22 @@ classify a shape, extract a contraction, pair softmax statistics, hoist a nested
 loop. Nested reductions are ordinary `Fold` statements in the parent lambda, so source order and SSA scope survive
 without a placement or value-cut analysis.
 
-`020_twisted` is a separate algebraic rewrite over the canonical tree. It fuses every reduce that reads a reduce
-into the twisted monoid a recipe recognizes (`Fold.fuse` — the pivot's state is the operand binding, the score the
-sub-cone alpha-equal to the pivot's own map, the rest a channel's pattern by canonical form), hoisting factors
-constant along the axis out of the fold first. The pair is two states, not two loops: the lift shares a loop wherever
-that is legal, so either of the two may sit beside a state the recipe has no part for, which then keeps a fold of its
-own. Every other fold that is the pivot's value (`Fold.same_of`) reads the carrier. The fused fold stores the recipe's authored INJECTION as its lift —
-the singleton in the carrier's own coordinates — and names the recipe in its `twist`, so the stable ⊕ derives from it
-and the base contribution is a derived reading (`Fold.based`) that only a matcher asks for. Nothing is hoisted to make
-attention's expectation channel read bilinear: A is what `operands[0]` supplies, so the weight may stay a value the
-reading derives. Softmax, SDPA, and causal SDPA
-differ only in carrier arity and score/value lambdas; there is no operation-family matcher. Nor is there an
-attention emitter: a carrier the recipe folds chunk by chunk (`Fold.chunked`) is a TILE site like any other, and
-the tier that folds it reads the recipe's patterns and its stable ⊕, never a named shape. `040_schedule` enumerates the complete
-rewritten tree. Direct contraction children and independent roots use the same physical-axis compatibility join, even
-when roots reverse their algebraic M/N readings. A derived contraction uses the enclosing Fold domain through the same
-parent/child interface. Materialization binds accepted choices to placed geometry and resolved transport facts;
-unsupported forms remain unmapped.
+`020_twisted` is a separate algebraic rewrite over the canonical tree. It fuses every reduce that reads a reduce into
+the twisted monoid a recipe recognizes (`Fold.fuse` — the pivot's state is the operand binding, the score the sub-cone
+alpha-equal to the pivot's own map, the rest a channel's pattern by canonical form), hoisting factors constant along the
+axis out of the fold first. The pair is two states, not two loops: the lift shares a loop wherever that is legal, so
+either of the two may sit beside a state the recipe has no part for, which then keeps a fold of its own. Every other
+fold that is the pivot's value (`Fold.same_of`) reads the carrier. The fused fold stores the recipe's authored INJECTION
+as its lift — the singleton in the carrier's own coordinates — and names the recipe in its `twist`, so the stable ⊕
+derives from it and the base contribution is a derived reading (`Fold.based`) that only a matcher asks for. Nothing is
+hoisted to make attention's expectation channel read bilinear: A is what `operands[0]` supplies, so the weight may stay
+a value the reading derives. Softmax, SDPA, and causal SDPA differ only in carrier arity and score/value lambdas; there
+is no operation-family matcher. Nor is there an attention emitter: a carrier the recipe folds chunk by chunk
+(`Fold.chunked`) is a TILE site like any other, and the tier that folds it reads the recipe's patterns and its stable ⊕,
+never a named shape. `040_schedule` enumerates the complete rewritten tree. Direct contraction children and independent
+roots use the same physical-axis compatibility join, even when roots reverse their algebraic M/N readings. A derived
+contraction uses the enclosing Fold domain through the same parent/child interface. Materialization binds accepted
+choices to placed geometry and resolved transport facts; unsupported forms remain unmapped.
 
 ### An unrolled recurrence
 

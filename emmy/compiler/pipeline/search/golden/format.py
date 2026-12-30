@@ -313,7 +313,7 @@ class GoldenFile(Wire):
                 raise ValueError(f"{where}: a repository row must spell a schedule (knobs)")
             for card, latency in (row.latency or {}).items():
                 if unknown := [ref for ref in latency.kernels if ref not in kernels]:
-                    raise ValueError(f"{where}.latency[{card!r}] names kernel(s) the file does not store: {', '.join(unknown)}")
+                    raise ValueError(f"{where}.latency[{card!r}] names kernel(s) the file does not store: {', '.join(map(str, unknown))}")
             measured = row.measurements
             if repository and measured is not None and (measured.reference_us is None or measured.reference_backend is None):
                 raise ValueError(f"{where}.measurements must carry reference_us and reference_backend")

@@ -100,11 +100,11 @@ emmy golden check --ptx-baseline <baseline-dir> recipes/<model>/golden/<card>.js
 emmy golden restamp --ptx-baseline <baseline-dir> recipes/<model>/golden/<card>.json   # after it: writes the file
 ```
 
-A row then keeps its measurement exactly when its kernel, compiled under the row's schedule, does the work of the PTX the
-baseline holds: the same loops over the same memory accesses and float operations, whatever computes the places. Re-keyed
-or not decides nothing. The report names each row that lost its time and why (`NAME lost its time: REASON`). `check`
-writes no golden; it counts what the restamp would keep, demote and drop, and `--json PATH` writes the counts. Run all of
-them from the root of the tree, with the file's path under it: the baseline's folders are named by that path.
+A row then keeps its measurement exactly when its kernel, compiled under the row's schedule, does the work of the PTX
+the baseline holds: the same loops over the same memory accesses and float operations, whatever computes the places.
+Re-keyed or not decides nothing. The report names each row that lost its time and why (`NAME lost its time: REASON`).
+`check` writes no golden; it counts what the restamp would keep, demote and drop, and `--json PATH` writes the counts.
+Run all of them from the root of the tree, with the file's path under it: the baseline's folders are named by that path.
 
 Read the restamp's report:
 

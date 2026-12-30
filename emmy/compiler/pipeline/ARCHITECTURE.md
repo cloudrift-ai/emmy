@@ -805,13 +805,14 @@ type and shape, compared by label.
 
 How much of the stored kernel's evidence applies depends on the order of its body (`Same.in_order`). Where the buffers
 fill the same roles, all of it does, at the live kernel's sizes under the stored kernel's names: a schedule row names
-buffers by role and places by the order of the body, so it applies as spelled. Where they fill other roles, a place
-such as `TILE@map.1/inner` may be another fold, so no schedule row is read, and neither is a split or a layout. A row
-whose keys name no place is left out too, since the one place it means is found by the order as well. A cut is named
-by the key (`passes/ARCHITECTURE.md`) and means one cut on both, so the cuts are read, each at the sum of its stored
-pieces' prices. Where one is priced, the time the stored kernel ran whole in is read beside it (`SearchDB.whole_time`),
-as the price of keeping the kernel whole and never as a schedule. A compile then takes such a cut on evidence, and the forks of the pieces it mints ask for their own
-rows under the same rule: a piece in another order than the stored one takes a schedule by the prior.
+buffers by role and places by the order of the body, so it applies as spelled. Where they fill other roles, a place such
+as `TILE@map.1/inner` may be another fold, so no schedule row is read, and neither is a split or a layout. A row whose
+keys name no place is left out too, since the one place it means is found by the order as well. A cut is named by the
+key (`passes/ARCHITECTURE.md`) and means one cut on both, so the cuts are read, each at the sum of its stored pieces'
+prices. Where one is priced, the time the stored kernel ran whole in is read beside it (`SearchDB.whole_time`), as the
+price of keeping the kernel whole and never as a schedule. A compile then takes such a cut on evidence, and the forks of
+the pieces it mints ask for their own rows under the same rule: a piece in another order than the stored one takes a
+schedule by the prior.
 
 Of several stored kernels of one key, one in the live kernel's order goes first, then one that holds a decision.
 Nothing is taken for a kernel with no key, or for one with a buffer that no stored cell depends on, which has no
@@ -1057,10 +1058,10 @@ else.
 **Nothing migrates.** A file whose tables have other columns than the DDL was written by another emmy: a writer open
 re-creates EVERY table empty (dropping one would orphan the rows that reference it) — the rows are regenerable
 (re-bench, or `emmy db import --fresh`) — and a read-only open refuses the file. Foreign keys are enforced on every
-connection. The same holds for what a `kernel` row holds computed, its exact identity and its key with the
-text, the labels and the order of sizes behind it: `PRAGMA user_version` (`db.VERSION`) names the wire and the two computations the rows
-were written under, and a file under another version is re-created the same way. Bump it when any of them changes —
-`tests/compiler/pipeline/search/db/test_db.py` pins a few identities and goes red when the computation moves.
+connection. The same holds for what a `kernel` row holds computed, its exact identity and its key with the text, the
+labels and the order of sizes behind it: `PRAGMA user_version` (`db.VERSION`) names the wire and the two computations
+the rows were written under, and a file under another version is re-created the same way. Bump it when any of them
+changes — `tests/compiler/pipeline/search/db/test_db.py` pins a few identities and goes red when the computation moves.
 
 **Drift checks** (`emmy db check`, `SearchDB.drift`). A tune DB is a cache: a row the current code disagrees with
 is re-benched or re-imported, never patched, so the checks are the cheap ones over the tables themselves: every row

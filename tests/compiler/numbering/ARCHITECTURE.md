@@ -4,8 +4,8 @@ Which values of one body are one value, and at what coordinates of each, kept as
 `normalize::cases::the_comparison_cases_hold` replays every case file under `cases/` on the key
 (`emmy_ir::fingerprint`). It reads no golden, needs no GPU, and runs in a few seconds.
 
-A value at a coordinate is a kernel that stores it there, so what tells two values is what tells two kernels: the key, and
-what they hold in runs over every cell. The set was written for the comparison of the rule that chose a kernel's
+A value at a coordinate is a kernel that stores it there, so what tells two values is what tells two kernels: the key,
+and what they hold in runs over every cell. The set was written for the comparison of the rule that chose a kernel's
 subroutines. That rule is gone (the owner, 2026-12-28: "Stop requiring one body, remove all rules"), so a case says
 nothing of which subroutine is written: it says which values are one.
 
@@ -34,8 +34,8 @@ s u
 ```
 
 - `body` is read as written and not normalized.
-- `same`: each line names a value and what it passes: expressions of the loops around it. Two of the values are one value
-  wherever they pass the same, and some two of them do.
+- `same`: each line names a value and what it passes: expressions of the loops around it. Two of the values are one
+  value wherever they pass the same, and some two of them do.
 - `apart`: of the values named on the line, none takes only values that another takes.
 - `same over other buffers`, `apart over other buffers`: the values over all the loops around them have one key, or two,
   each buffer going with any other.
@@ -52,4 +52,5 @@ holds fails the run. The reason is one line that says what the key does instead.
 
 ## Beside this set
 
-The forms set (`tests/compiler/forms/`) holds which kernels are one. A case here holds which values inside one kernel are.
+The forms set (`tests/compiler/forms/`) holds which kernels are one. A case here holds which values inside one kernel
+are.

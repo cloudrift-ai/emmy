@@ -1053,12 +1053,12 @@ instruction, the approximate one, in every regime, so it has no second form.
 
 An approximate instruction is an f32 instruction. An operation is picked where it computes in f32 and stays as it is
 where it computes natively in f16 or over integers, which is why the pass runs after `120` has typed the body. Two
-operations are picked at a half too, and the type rules then compute them in f32 and round back: the exponential, by its knob's own rule, and the hyperbolic tangent, whose native form (CUDA's
-`htanh`) is the f32 function on the converted value. The pass walks the four places an operation sits: an `Assign`
-of the body, a cooperative combine's merge (`WarpShuffle` / `TreeHalve` `combine_states`), a `FragmentApply`'s
-operation with its unary tail, and an `Assign` of a `RegStore` epilogue, the stores grouped with it included, typed
-like one of the body. The one of a division of one may be a constant the body names, as in the text of a `sigmoid`.
-It records `FAST_EXP` on the kernel for idempotence. Host
+operations are picked at a half too, and the type rules then compute them in f32 and round back: the exponential, by its
+knob's own rule, and the hyperbolic tangent, whose native form (CUDA's `htanh`) is the f32 function on the converted
+value. The pass walks the four places an operation sits: an `Assign` of the body, a cooperative combine's merge
+(`WarpShuffle` / `TreeHalve` `combine_states`), a `FragmentApply`'s operation with its unary tail, and an `Assign` of a
+`RegStore` epilogue, the stores grouped with it included, typed like one of the body. The one of a division of one may
+be a constant the body names, as in the text of a `sigmoid`. It records `FAST_EXP` on the kernel for idempotence. Host
 evaluation computes every approximate form as the exact operation.
 
 A `FragmentApply` compiles to one operation per fragment register, at each element's own row and column (the ROW
