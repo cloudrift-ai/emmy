@@ -520,7 +520,7 @@ fn shape_of(l: &Loop, types: &Types) -> Result<(String, Vec<Name>)> {
     crate::identity::named(&body, &mut names, &mut buffers);
     names.extend(buffers);
     let (mut shape, values, buffers) =
-        crate::identity::renamed(&crate::text::body_text(&body)?, &names);
+        crate::identity::renamed(&crate::text::body_text(&body)?, &names, &[]);
     let values: Vec<Name> = values.iter().map(|name| Name::new(name)).collect();
     let calls = |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Call(_) | Statement::Recur(_));
     let own = body.iter_stmts().iter().any(calls).then(|| address(l));

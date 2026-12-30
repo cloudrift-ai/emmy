@@ -1363,7 +1363,9 @@ def _rekeyed(stored: Kernel, fresh: Kernel, report: Report) -> Kernel:
     written out, so two bodies can hold one: a kernel that kept its identity and is stored as another body takes the
     fresh one too, and is reported re-written."""
     kept = fresh.exact_identity == _identity(stored)
-    if kept and _form(fresh) == _form(stored):
+    # The lift orders operands by the names of their buffers, so one body under other names can have another identity:
+    # a piece two programs share is stored under the names of one of them. It is the same kernel where the key says so.
+    if _form(fresh) == _form(stored) and (kept or fresh.key == stored.key):
         return stored
     out = replace(stored, loop_ir=fresh.loop_ir, formed=fresh.formed).keyed(fresh.exact_identity)
     if kept:
@@ -1394,6 +1396,6 @@ def _form(kernel: Kernel) -> tuple[tuple[str, bool], ...]:
     in a form its normal form replaces, do not."""
     stored = [node["attrs"] for node in kernel.loop_ir["nodes"] if wire_class(node["op"]) is LoopOp]
     formed = [LoopOp.from_wire(attrs, "loop").body for attrs in stored]
-    # Both texts are printed now: a body stored in an older spelling of the text form is the same body.
-    as_stored = [str(Body.from_wire(attrs["body"])) for attrs in stored]
-    return tuple((body.identity().key, str(body) == text) for body, text in zip(formed, as_stored, strict=True))
+    # By identity, not text: a subroutine keeps the local names of the first body this process met it in.
+    as_stored = [Body.from_wire(attrs["body"]).identity() for attrs in stored]
+    return tuple((body.identity().key, body.identity() == read) for body, read in zip(formed, as_stored, strict=True))

@@ -255,7 +255,7 @@ fn shape(
     let text = crate::text::body_text(&read).ok()?;
     let text = format!("({}) -> {}\n{text}", params.join(", "), link.result);
     Some((
-        crate::identity::renamed(&text, &names).0,
+        crate::identity::renamed(&text, &names, &[]).0,
         numbers.into_inner(),
     ))
 }

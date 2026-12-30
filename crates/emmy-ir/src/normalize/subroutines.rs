@@ -37,7 +37,7 @@ pub(crate) fn content_of(sub: &Subroutine) -> Result<String> {
     names.extend(sub.buffers.iter().copied());
     names.extend(buffers);
     let text = crate::text::print::definition_text(sub)?.join("\n");
-    Ok(crate::identity::renamed(&text, &names).0)
+    Ok(crate::identity::renamed(&text, &names, &[]).0)
 }
 
 /// The canonical form of `sub`: itself when it is one, else the subroutine as it stands under the name of its

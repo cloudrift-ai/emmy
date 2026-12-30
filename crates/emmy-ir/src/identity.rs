@@ -40,14 +40,21 @@ pub fn canonicalize_identity(
     let mut names: HashSet<Name> = HashSet::new();
     let mut external: HashSet<Name> = HashSet::new();
     named(body, &mut names, &mut external);
+    let mut locals: Vec<HashSet<Name>> = Vec::new();
     for sub in subroutines(body)? {
         names.insert(sub.name);
         names.extend(sub.params());
         external.extend(sub.buffers.iter().copied());
         named(&sub.body, &mut names, &mut external);
+        let mut own: HashSet<Name> = sub.body.defined().iter().copied().collect();
+        own.extend(sub.body.axis_names().iter().copied());
+        sub.params().iter().for_each(|param| {
+            own.remove(param);
+        });
+        locals.push(own);
     }
     names.extend(external.iter().copied());
-    let (text, _, buffers) = renamed(&body_text(body)?, &names);
+    let (text, _, buffers) = renamed(&body_text(body)?, &names, &locals);
     let arguments: Vec<Name> = (buffers.iter())
         .map(|buffer| Name::new(buffer))
         .filter(|buffer| external.contains(buffer))
@@ -86,14 +93,22 @@ pub(crate) fn named(body: &Body, names: &mut HashSet<Name>, external: &mut HashS
 
 /// `text` with each name replaced by the order it is first met in, and without the size hints; and the values and
 /// the buffers in the order they are first met in. A buffer is told from a value by where it stands, ahead of an index or among
-/// the buffers a call binds, so a value under the name of a buffer is another name.
-pub(crate) fn renamed(text: &str, names: &HashSet<Name>) -> (String, Vec<String>, Vec<String>) {
+/// the buffers a call binds, so a value under the name of a buffer is another name. `locals` holds what each subroutine
+/// of the text defines, in the text's order: under one name in two subroutines stand two values, as they would under two.
+pub(crate) fn renamed(
+    text: &str,
+    names: &HashSet<Name>,
+    locals: &[HashSet<Name>],
+) -> (String, Vec<String>, Vec<String>) {
     let chars: Vec<char> = text.chars().collect();
     let (mut out, mut at) = (String::with_capacity(text.len()), 0);
     // The number of each value and of each buffer met so far.
     let (mut values, mut buffers) = (HashMap::new(), HashMap::new());
     // The word before this one, and whether the text stands in the buffers of a call.
     let (mut before, mut callee, mut binding) = (String::new(), false, false);
+    // How many definitions the text has opened, and whether it stands in the last of them: up to the next line with no
+    // indent.
+    let (mut opened, mut inside) = (0, false);
     let word = |c: char| c.is_alphanumeric() || c == '_';
     while at < chars.len() {
         let c = chars[at];
@@ -160,6 +175,10 @@ pub(crate) fn renamed(text: &str, names: &HashSet<Name>) -> (String, Vec<String>
                 chars[start..at].iter().collect()
             }
         };
+        if start == 0 || chars[start - 1] == '\n' {
+            inside = !quoted && raw == "sub";
+            opened += usize::from(inside);
+        }
         let next = chars.get(at).copied();
         let indexed = next == Some('[');
         // An operation stands ahead of its operands, and only the name of a subroutine does so too. A word of the text
@@ -182,9 +201,15 @@ pub(crate) fn renamed(text: &str, names: &HashSet<Name>) -> (String, Vec<String>
             false => (&mut values, 'n'),
         };
         // A value under the name of a subroutine is another name.
-        let raw = match a_callee || before == "sub" {
-            true => format!("sub {raw}"),
-            false => raw,
+        let raw = if a_callee || before == "sub" {
+            format!("sub {raw}")
+        } else if letter == 'n'
+            && inside
+            && (locals.get(opened - 1)).is_some_and(|own| own.contains(&Name::new(&raw)))
+        {
+            format!("{opened} {raw}")
+        } else {
+            raw
         };
         let met = table.len();
         let number = *table.entry(raw).or_insert(met);
@@ -214,7 +239,7 @@ mod tests {
             let text = format!(
                 "sub s(i in 0..8) -> v seed s_0a[{seed}]:\n  w = load W[i]\n  v = call s_0b[U, W](i)"
             );
-            renamed(&text, &names).0
+            renamed(&text, &names, &[]).0
         };
         assert_ne!(of("W"), of("U"));
         assert!(
@@ -301,6 +326,17 @@ mod tests {
         assert_eq!(called("s_one", "X"), called("other", "Input"));
         // Under the name of a value too.
         assert_eq!(called("s_one", "X"), called("x", "X"));
+    }
+
+    /// Two subroutines may define a value under one name or under two: a process names them by what it met before.
+    #[test]
+    fn a_name_two_subroutines_define_is_two_names() {
+        let of = |second: &str| {
+            key(&format!(
+                "sub s_a(p in 0..4) -> v:\n  x = load X[p]\n  v = exp(x)\nsub s_b(p in 0..4) -> {second}:\n  y = call s_a[X](p)\n  {second} = sin(y)\nfor i in 0..4:\n  z = call s_b[X](i)\n  O[i] = z\n"
+            ))
+        };
+        assert_eq!(of("v"), of("w"));
     }
 
     /// A name spelled like a word of the text is a name like any other: the word where it stands is no name.
