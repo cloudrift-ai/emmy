@@ -819,6 +819,50 @@ fn a_product_read_twice_or_in_another_body_does_not_fuse() {
     );
 }
 
+/// A product of an accumulator fuses with the sum that reads it where nothing between the two can step the
+/// accumulator, and is computed where it stands where the accumulator steps before the sum.
+#[test]
+fn a_product_of_a_state_fuses_until_the_state_steps() {
+    let float = |between: &str| {
+        let got = under_grid(
+            &format!(
+                "
+        init f32 acc = 0.0
+        f32 x = load a[i]
+        f32 acc <- add(acc, x)
+        f32 mean = acc * 0.5
+        {between}
+        f32 v = mean + 0.25
+        f32 w = v * acc
+        f32 o[i] = w
+        "
+            ),
+            A_O,
+            FUSED,
+        );
+        let float = |line: &String| line.contains(".rn.f32");
+        got.into_iter().filter(float).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        float("let f32 other = 2.0"),
+        [
+            "add.rn.f32 %f0, %f0, %f1",
+            "fma.rn.f32 %f2, %f0, 0f3F000000, 0f3E800000",
+            "mul.rn.f32 %f3, %f2, %f0",
+        ]
+    );
+    assert_eq!(
+        float("f32 acc <- add(acc, x)"),
+        [
+            "add.rn.f32 %f0, %f0, %f1",
+            "mul.rn.f32 %f2, %f0, 0f3F000000",
+            "add.rn.f32 %f0, %f0, %f1",
+            "add.rn.f32 %f3, %f2, 0f3E800000",
+            "mul.rn.f32 %f4, %f3, %f0",
+        ]
+    );
+}
+
 /// The body's own `fma` is the instruction whatever the fusion decision.
 #[test]
 fn an_fma_the_body_writes_is_an_fma() {
