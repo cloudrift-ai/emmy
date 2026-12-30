@@ -1746,6 +1746,15 @@ A row measured on another body: evidence joins on the identity and the context a
 work goes beside the key. The number of kernels taken by the key whose fold rounds differ from the stored body's is
 being counted, as a fact.
 
+**The key got slow where many folds stand in nested loops** (the join-on-key session, on `4e56e75b8`; it came with
+the rule that reads each fold by itself): 128 sums in two loops take 0.39 s where they took 0.01 s, and each doubling
+takes six times more; bodies of 410 to 713 folds do not end. No stored kernel is slow, but a joined body can look
+like that. With the key's worker, after the f16 chain, the judge and the large count.
+
+Its round trip on that tip: 1,614 of 1,635 stored kernels come back with their key. Three more lost matches for the
+end of the list: a choice whose bounds leave it one number; a minimum against the choice that says the same, in a
+loop's end; two kernels (685, 1279) whose equal values are ordered otherwise, so their buffers get other labels.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
