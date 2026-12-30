@@ -257,6 +257,7 @@ async def test_terminate_instances_by_tags_terminates_every_active_match(mock_ap
         [
             {"id": "inst-1", "status": "Active"},
             {"id": "inst-2", "status": "Initializing"},
+            {"id": "inst-3", "status": "Unknown"},
             {"id": "inst-old", "status": "Terminated"},
         ],
         [{"id": "inst-1", "status": "Deactivating"}],
@@ -264,11 +265,11 @@ async def test_terminate_instances_by_tags_terminates_every_active_match(mock_ap
 
     result = await terminate_instances_by_tags(API_KEY, ["emmy", "gh-job:7"], API_URL, audit_delay=0)
 
-    assert result == ["inst-1", "inst-2"]
+    assert result == ["inst-1", "inst-2", "inst-3"]
     mock_api.assert_awaited_once_with(
         "POST",
         "/api/v1/instances/terminate",
-        {"selector": {"ById": ["inst-1", "inst-2"]}},
+        {"selector": {"ById": ["inst-1", "inst-2", "inst-3"]}},
         API_KEY,
         API_URL,
     )
@@ -293,6 +294,7 @@ async def test_terminate_instances_by_tags_fails_when_audit_stays_active(mock_ap
     [
         ("Active", True),
         ("Initializing", True),
+        ("Unknown", True),
         ("Deactivating", False),
         ("Inactive", False),
         ("Terminated", False),
@@ -910,16 +912,29 @@ async def test_wait_for_status_returns_none_on_fail_status(mock_get, mock_sleep)
 @patch("emmy.provisioning.cloudrift.asyncio.sleep", new_callable=AsyncMock)
 @patch("emmy.provisioning.cloudrift._get_instance_info", new_callable=AsyncMock)
 async def test_wait_for_status_returns_none_on_failed_status(mock_get, mock_sleep, caplog):
-    """The v059 'Failed' status short-circuits without the caller listing it, and logs the reason."""
+    """The 'Failed' status short-circuits without the caller listing it, and logs the reason."""
     mock_get.return_value = {
         "id": "inst-123",
         "status": "Failed",
-        "failure": {"cause": "DockerImagePullFailed", "user_message": "image pull failed: unauthorized"},
+        "error_alert": {"Failed": {"cause": "VmBootFailed", "user_message": "VM failed to boot: bad image"}},
     }
     with caplog.at_level("ERROR"):
         info = await wait_for_status(API_KEY, "inst-123", "Active", timeout=120)
     assert info is None
-    assert "image pull failed: unauthorized" in caplog.text
+    assert "VM failed to boot: bad image" in caplog.text
+
+
+@patch("emmy.provisioning.cloudrift.asyncio.sleep", new_callable=AsyncMock)
+@patch("emmy.provisioning.cloudrift._get_instance_info", new_callable=AsyncMock)
+async def test_wait_for_status_keeps_polling_while_node_is_not_reporting(mock_get, mock_sleep):
+    """'Unknown' means the node isn't reporting; the rental may still become Active."""
+    mock_get.side_effect = [
+        {"id": "inst-123", "status": "Unknown", "error_alert": {"Warning": {"NodeNotResponding": {}}}},
+        _active_response(ready=True),
+    ]
+    info = await wait_for_status(API_KEY, "inst-123", "Active", timeout=120, fail_statuses={"Inactive"})
+    assert info is not None
+    assert mock_get.await_count == 2
 
 
 @patch("emmy.provisioning.cloudrift.asyncio.sleep", new_callable=AsyncMock)

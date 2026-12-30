@@ -24,11 +24,12 @@ DEFAULT_IMAGE_URL_NVIDIA_PROPRIETARY = (
 )
 DEFAULT_IMAGE_URL_AMD = "https://storage.googleapis.com/cloudrift-vm-disks/disks/github/ubuntu-noble-server-rocm-64-20260220-025112.img"
 DEFAULT_CLOUDINIT_URL = "https://storage.googleapis.com/cloudrift-vm-disks/cloudinit/ubuntu-base.cloudinit"
-# Pins the CloudRift protocol generation: instances/rent rejects anything older than
-# 2026-09-08, while instances/list and instances/terminate still resolve it to 2026-08-05.
+# Pins the CloudRift protocol generation: instances/list and instances/terminate reject anything
+# older than 2026-12-17, while instances/rent resolves it to 2026-09-08. From 2026-12-28 on,
+# instances/rent takes a different `network` field in place of `with_public_ip`.
 # Pin to the date rather than "~upcoming" so a future server version can't silently
 # change request/response shapes (e.g. add another default-off field mask) under us.
-API_VERSION = "2026-09-08"
+API_VERSION = "2026-12-17"
 TERMINAL_INSTANCE_STATUSES = {"Deleted", "Failed", "Inactive", "Terminated"}
 CLEANUP_ACCEPTED_INSTANCE_STATUSES = TERMINAL_INSTANCE_STATUSES | {"Deactivating"}
 
@@ -382,11 +383,12 @@ async def wait_for_status(
         status = info.get("status")
         if status == target_status and _instance_fully_ready(info):
             return info
-        # "Failed" is a first-class terminal state in the v059 response (carrying a `failure`
-        # detail); treat it as terminal regardless of the caller's fail_statuses so a failed
-        # rental fails fast with an actionable reason instead of polling until timeout.
+        # "Failed" is a first-class terminal state (its reason is in `error_alert`); treat it as
+        # terminal regardless of the caller's fail_statuses so a failed rental fails fast with an
+        # actionable reason instead of polling until timeout. "Unknown" is not terminal: the node
+        # isn't reporting, and the status returns once it does.
         if status == "Failed" or status in fail_statuses:
-            failure = info.get("failure") or {}
+            failure = (info.get("error_alert") or {}).get("Failed") or {}
             detail = failure.get("user_message") or failure.get("cause") or "no detail"
             logger.error(f"Instance {instance_id} reached fail status '{status}': {detail}")
             return None
