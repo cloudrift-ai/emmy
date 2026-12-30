@@ -838,6 +838,24 @@ def test_a_respell_that_stops_at_its_bound_says_so(monkeypatch) -> None:
     assert not report.respelled
 
 
+def test_a_decision_the_restamp_drops_says_which_kind_it_is() -> None:
+    """A cut is found by the values its pieces store. One of a size the parent offers no cut of is told apart from one
+    of a size it does offer, which can be a fault of the search, and what stood on the dropped pieces says the same."""
+    module = import_module("emmy.compiler.pipeline.search.golden.restamp")
+    score = _sdpa_score()
+    document, route = _routed(_sdpa_document(), {score: "cut"})
+    tile = document.kernel(route.parent).lifted
+    assert module._untaken(document, route, tile) == "the parent offers a cut of that size and none gives these pieces"
+    outputs = set(document.kernel(route.parent).loop_ir["outputs"])
+    piece = next(document.kernel(ref) for ref in route.children if not outputs & set(document.kernel(ref).loop_ir["outputs"]))
+    nodes = [
+        {**node, "outputs": [[name, dtype, [7], *rest] for name, dtype, _dims, *rest in node["outputs"]]} for node in piece.loop_ir["nodes"]
+    ]
+    small = replace(piece, loop_ir={**piece.loop_ir, "nodes": nodes})
+    other = replace(document, kernels=[small if kernel.ref == piece.ref else kernel for kernel in document.kernels])
+    assert module._untaken(other, route, tile) == "the parent offers no cut of a value of that size now"
+
+
 def test_two_stored_decisions_the_fresh_parent_spells_as_one_are_stored_once() -> None:
     """Two routes that once named two seams can be re-spelled to the one seam that holds both now. The restamp keeps
     the decision once: an import files one route per parent and arm, so a second copy would be a row that never lands."""

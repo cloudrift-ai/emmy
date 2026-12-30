@@ -342,6 +342,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                     reached.setdefault(child, route)
 
     fresh: dict[int, Kernel | None] = {}  # a kernel's ref -> the kernel as the fresh lowering has it, None if dropped
+    gone: dict[int, str] = {}  # a dropped kernel's ref -> what the first decision or program that lost it says
     added: list[Kernel] = []  # pieces the fresh lowering mints that the file holds under no ref
     tiles: dict[str, TileOp] = {}  # a fresh kernel's exact identity -> the tile the lowering built it as
 
@@ -394,7 +395,8 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             if outputs is None:
                 fresh[kernel.ref] = None
                 split |= writes[kernel.ref]
-                report.dropped_kernels.append(f"{_label(kernel)}: no fresh kernel writes its outputs")
+                gone[kernel.ref] = "no fresh kernel writes its outputs"
+                report.dropped_kernels.append(f"{_label(kernel)}: {gone[kernel.ref]}")
                 continue
             if writes[kernel.ref] < outputs:  # the fresh kernel writes more: it computes other ops of the program too
                 kernel = replace(kernel, origins=origins.get(outputs, ()))
@@ -470,9 +472,11 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             path = [*_path_in(reached, route.parent), route]
             if any(fresh.get(step.parent) is None for step in path):
                 routing[index] = None
-                report.dropped_routes.append(f"{_label(document.kernel(route.parent))} {route.arm}: its parent is gone")
+                why = next(gone.get(step.parent, "no decision mints it") for step in path if fresh.get(step.parent) is None)
+                report.dropped_routes.append(f"{_label(document.kernel(route.parent))} {route.arm}: its parent is gone, since {why}")
                 for child in route.children:
                     fresh.setdefault(child, None)
+                    gone.setdefault(child, why)
                 continue
             elsewhere = ([*_path_in(reached, via.parent), via, route] for via in also.get(route.parent, ()))
             path = next((other for other in elsewhere if not replay(path)[0] and replay(other)[0]), path)
@@ -501,10 +505,13 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                 same = True
             if not same:
                 routing[index] = None
-                why = f"the respell stopped at {RESPELL_TRIES} cuts" if found is False else "the fresh parent does not take it the same way"
+                why = _untaken(document, route, tiles.get(fresh[route.parent].exact_identity))
+                if found is False:
+                    why = f"the respell stopped at {RESPELL_TRIES} cuts"
                 report.dropped_routes.append(f"{_label(document.kernel(route.parent))} {route.arm}: {why}")
                 for child in route.children:
                     fresh.setdefault(child, None)
+                    gone.setdefault(child, why)
                 continue
             for position, (child, kernel) in enumerate(zip(route.children, kernels, strict=True)):
                 minted.setdefault(child, []).append((index, position, kernel))
@@ -607,7 +614,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
     report.stored_as = stored_as
     for source, row in enumerate(document.rows):
         if row.kernel not in stored_as:
-            report.dropped_rows.append(f"{row.name}: its kernel is gone")
+            report.dropped_rows.append(f"{row.name}: its kernel is gone, since {gone.get(row.kernel, 'no decision mints it')}")
             continue
         # A key no knob declares decides nothing: dropped from every row, the measurement kept.
         retired = [key for key in row.knobs or {} if knob_of(family_of(key)) is None]
@@ -971,6 +978,28 @@ def _respelled(
         if taken is candidate and same:
             return candidate, kernels
     return None
+
+
+def _untaken(document: GoldenFile, route: RoutingRow, tile: TileOp | None) -> str:
+    """Why no decision of the fresh parent ``tile`` stands for ``route``, whose pieces :func:`_respelled` did not find. A
+    cut is found by the values its pieces store, never by its name, so a name that moved is no reason. The parent offers
+    no cut of a value as large as one the pieces store; or its outputs stand in one region; or it offers cuts as large,
+    and none of them gives these pieces, which is the one that can be a fault of the search."""
+    if tile is None or tile.loop is None:
+        return "the fresh parent is no kernel a cut takes"
+    if "keep" in route.arm.values():
+        return "the parent keeps no value that leaves this kernel"
+    kept = set(document.kernel(route.parent).loop_ir["outputs"])
+    written = [(name, size) for ref in route.children for name, (_dtype, size) in _written(document.kernel(ref)).items()]
+    stored = {size for name, size in written if name not in kept}
+    if not stored:
+        return "its outputs stand in one region now" if not region_seams(tile) else "its outputs stand in other regions now"
+    offered = {
+        _size(shape) for _dtype, shape in stored_as(tile, [seam for seam in cuttable_seams(tile) if seam.target is not None]).values()
+    }
+    if not stored <= offered:
+        return "the parent offers no cut of a value of that size now"
+    return "the parent offers a cut of that size and none gives these pieces"
 
 
 def _scoped(key: str) -> bool:
