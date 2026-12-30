@@ -151,6 +151,13 @@ def _read(code: str) -> list[str]:
         lines = kept
 
 
+def _looped(lines: list[str]) -> set[int]:
+    """The positions of ``lines`` a loop runs again: those between a label and a later jump to it."""
+    labels = {line[:-1]: at for at, line in enumerate(lines) if line.endswith(":")}
+    jumps = ((labels.get(line.rstrip(";").split()[-1]), at) for at, line in enumerate(lines) if " bra" in f" {line}")
+    return {at for start, end in jumps if start is not None and start < end for at in range(start, end)}
+
+
 def work(code: str) -> tuple[str, ...]:
     """What the PTX ``code`` does: its memory accesses, float operations and waits, the bound each loop is tested at and
     the shared memory it takes, with no register, no buffer, no whole-number arithmetic and nothing whose result is
@@ -158,14 +165,17 @@ def work(code: str) -> tuple[str, ...]:
     in order, and what runs between two of them, which no other order changes, is sorted. Two kernels of one work take
     one time: they run the same loops over the same work and differ in how a place is computed, in the order of their
     buffers or in the sides of a sum. A value computed once a row in one of them and once a cell in the other is
-    float operations inside another loop, so another work."""
+    float operations inside another loop, so another work. Outside every loop a product and its sum are the same work fused
+    or apart: one instruction a thread."""
     out, straight = [], []
 
     def turn(jump: str) -> None:
         out.extend((*sorted(straight), jump))
         straight.clear()
 
-    for line in _read(code):
+    lines = _read(code)
+    looped = _looped(lines)
+    for at, line in enumerate(lines):
         if not line or line.startswith("//") or "ld.param" in line:
             continue
         if line.endswith(":"):
@@ -178,7 +188,12 @@ def work(code: str) -> tuple[str, ...]:
             not _PLACES.match(found[2]) or (_FLOAT.search(found[2]) and not found[2].startswith("mov"))
         ):
             name = ("if " if found[1] else "") + found[2]
-            turn(name) if _TURNS.match(found[2]) else straight.append(name)
+            if _TURNS.match(found[2]):
+                turn(name)
+            elif found[2].startswith("fma.") and at not in looped:
+                straight.extend(name.replace("fma.", f"{half}.") for half in ("mul", "add"))
+            else:
+                straight.append(name)
     return (*out, *sorted(straight))
 
 
