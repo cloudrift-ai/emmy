@@ -830,7 +830,10 @@ fn a_product_by_one_and_its_sum_are_a_sum() {
         f32 v = t + 0.25
         f32 w = 1.0 * v
         f32 u = 0.5 - w
-        f32 o[i] = u
+        init f32 acc = 0.0
+        f32 s = u * one
+        f32 acc <- add(acc, s)
+        f32 o[i] = acc
         ",
         A_O,
         FUSED,
@@ -840,7 +843,8 @@ fn a_product_by_one_and_its_sum_are_a_sum() {
         got.iter().filter(float).collect::<Vec<_>>(),
         [
             "add.rn.f32 %f1, %f0, 0f3E800000",
-            "sub.rn.f32 %f2, 0f3F000000, %f1"
+            "sub.rn.f32 %f2, 0f3F000000, %f1",
+            "add.rn.f32 %f3, %f3, %f2"
         ]
     );
 }
