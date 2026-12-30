@@ -2,10 +2,15 @@
 //!
 //! Fusion joins a region as subroutines that call each other. A state of a chain is a subroutine whose value the
 //! next step reads; what stands between two states is inside the step. A link is a state written with what
-//! stands between it and the state before expanded, so that it calls that state and nothing else. Where a run of
-//! links is one body with one whole number in it, the run is a recurrence: its step that body, its seed the state
+//! stands between it and the state before expanded, so that it calls that state and, beside it, only what is no state
+//! and computed of none: the inputs of the chain, which every step may read. A step may hold several states in turn;
+//! then every second or third of them is a link. Where a run of links is one body with one whole number in it, the run is a recurrence: its step that body, its seed the state
 //! ahead of the run, and a call of the k-th link a call of the recurrence at step k. Written out instead, a chain
 //! that reads the state before at two cells doubles at every link.
+//!
+//! A chain whose links are one subroutine each is always rolled. One whose step was put together from several is rolled
+//! where the body does not end written out ([`written_out`](super::plain::written_out)): a kernel that does keeps the
+//! form it has.
 //!
 //! Links are one body with one whole number in it where their texts are the same once every name is replaced by
 //! the order it is first met in, the call of the state before by a read of the recurrence, and every whole number
@@ -254,13 +259,23 @@ fn shape(
     ))
 }
 
-/// Whether every read of the state before by the link `written` is at a cell that state has.
+/// Whether every read of the state before by the link `written` is at a cell that state has. A coordinate as long as the
+/// state's is inside it at any size, so an extent that is no number is read by that alone.
 fn reads_its_cells(link: &Arc<Subroutine>, written: &Body, before: &Arc<Subroutine>) -> bool {
-    fn within(body: &Body, ctx: &SimplifyCtx, before: &Arc<Subroutine>) -> bool {
+    fn within(
+        body: &Body,
+        ctx: &SimplifyCtx,
+        axes: &HashMap<Name, &Dim>,
+        before: &Arc<Subroutine>,
+    ) -> bool {
         body.stmts().iter().all(|stmt| match &**stmt {
             Statement::Call(call) if Arc::ptr_eq(&call.target.0, before) => {
                 call.args.len() == before.axes.len()
                     && call.args.iter().zip(before.axes.iter()).all(|(arg, axis)| {
+                        let whole = arg.as_var().and_then(|name| axes.get(name));
+                        if whole.is_some_and(|extent| **extent == axis.extent) {
+                            return true;
+                        }
                         match (arg.range(ctx), axis.extent.as_static()) {
                             (Some(range), Some(extent)) => {
                                 range.lo >= 0 && range.hi < i128::from(extent)
@@ -269,14 +284,26 @@ fn reads_its_cells(link: &Arc<Subroutine>, written: &Body, before: &Arc<Subrouti
                         }
                     })
             }
-            Statement::Loop(l) => within(&l.body, &extend_simplify_ctx(ctx, &l.axis), before),
-            _ => stmt.nested().iter().all(|inner| within(inner, ctx, before)),
+            Statement::Loop(l) => {
+                let mut axes = axes.clone();
+                match l.range {
+                    None => axes.insert(l.axis.name, &l.axis.extent),
+                    Some(_) => axes.remove(&l.axis.name),
+                };
+                within(&l.body, &extend_simplify_ctx(ctx, &l.axis), &axes, before)
+            }
+            _ => (stmt.nested().iter()).all(|inner| within(inner, ctx, axes, before)),
         })
     }
     let ctx = (link.axes.iter()).fold(SimplifyCtx::empty(), |ctx, axis| {
         extend_simplify_ctx(&ctx, axis)
     });
-    within(written, &ctx, before)
+    let axes = link
+        .axes
+        .iter()
+        .map(|axis| (axis.name, &axis.extent))
+        .collect();
+    within(written, &ctx, &axes, before)
 }
 
 /// Whether `link` is a step of one subroutine: it calls `before` and nothing else.
@@ -911,5 +938,42 @@ mod tests {
             "{rolled}"
         );
         assert!(rolled.contains("call rows[X](2 + t, i)"), "{rolled}");
+    }
+
+    /// Two steps that read two inputs of their chain are two steps, however alike the reads are: the state they start
+    /// from reads both, so the reads stay calls, told apart by the subroutine alone. So are two that load two buffers.
+    #[test]
+    fn steps_that_read_other_inputs_are_no_recurrence() {
+        let link = |at: usize, read: &str, held: &str| {
+            format!(
+                "sub s{at}(i in 0..8) -> v:\n  a = call s{before}[{held}](i)\n  b = call s{before}[{held}](7 - i)\n  u = a + b\n  \
+                 {read}\n  v = u * r\n",
+                before = at - 1
+            )
+        };
+        let mut text: String = (1..=4)
+            .map(|at| format!("sub rows{at}(i in 0..8) -> v:\n  x = load X{at}[i]\n  v = exp(x)\n"))
+            .collect();
+        let held = "X1, X2, X3, X4";
+        text += "sub s0(i in 0..8) -> v:\n";
+        for at in 1..=4 {
+            text += &format!("  r{at} = call rows{at}[X{at}](i)\n");
+        }
+        text += "  p = r1 + r2\n  q = r3 + r4\n  v = p + q\n";
+        for at in 1..=4 {
+            text += &link(at, &format!("r = call rows{at}[X{at}](i)"), held);
+        }
+        let called = body(&format!(
+            "{text}for i in 0..8:\n  y = call s4[{held}](i)\n  O[i] = y"
+        ));
+        assert!(chains_rolled(&called, true).unwrap().ptr_eq(&called));
+        let buffers = |upto: usize| {
+            let held: Vec<String> = (1..=upto).map(|at| format!("W{at}")).collect();
+            [vec!["B".to_string()], held].concat().join(", ")
+        };
+        let loaded = stepped_chain("", 4, &buffers(4), &|at| {
+            link(at, &format!("r = load W{at}[i]"), &buffers(at - 1))
+        });
+        assert!(chains_rolled(&loaded, true).unwrap().ptr_eq(&loaded));
     }
 }
