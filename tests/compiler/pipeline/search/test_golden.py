@@ -67,7 +67,7 @@ def test_a_cut_piece_is_the_kernel_its_stored_definition_lifts_to() -> None:
 
     document = GoldenFile.load(Path(__file__).resolve().parents[4] / "recipes/Qwen3.6-35B-A3B-FP8/golden/rtx5090_sm120.json")
     root = document.kernels[6]  # the gdn1 twin's conv and linear norm reduction
-    assert root.name == "k_1d0febbbc8e1"
+    assert root.name == "k_d0cb20c3aed7"
     route = next(route for route in document.routing if route.parent == root.ref)
     [(_, _, pieces)] = mint(root, [route], Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name))
     assert len(pieces) == len(route.children)
@@ -461,7 +461,8 @@ def test_a_piece_a_new_program_lowers_to_whole_becomes_its_target() -> None:
     document = GoldenFile.load(_RECORDS_DIR / "h100_sm90.json")
     ctx = Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name)
     [linear] = inventory(Graph.from_wire(program), ctx).targets()
-    index = next(i for i, kernel in enumerate(document.kernels) if kernel.exact_identity == linear.exact_identity)
+    alike = [i for i, kernel in enumerate(document.kernels) if kernel.written_shapes == linear.written_shapes]
+    index = next(i for i in alike if document.kernels[i].exact_identity == linear.exact_identity)
     document.kernels[index] = piece = replace(document.kernels[index], traced=None)
     assert _append(Graph.from_wire(program), ctx=ctx, document=document) == 0, "the program's kernel is the stored piece"
     target = document.kernel(piece.ref)
