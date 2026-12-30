@@ -1833,6 +1833,15 @@ of the f32 square, and the cube too; `v1 + v1 + v1` is right. Four stored RTX 50
 everything: red tests, the mend, the search made to draw one value twice in a chain, the large search again. **The
 restamp waits for it.**
 
+**The power of an f16 value is in 61 stored RTX 5090 kernels, not 4** (the join-on-key session's sweep: every stored
+kernel with a written body, run against the body written from its key). All are the tanh GELU at f16, and 58 store
+other numbers than that body. 1,380 others agree, and every disagreement it trusts is this fault or the f16 chain,
+which is mended. Open: three scatters (367, 388, 397) that disagree only when made smaller; 28 too slow to tell. It
+does not see an f32 sum taken in another order.
+
+**The suite on `d3ea038a5`** (s75: `main` and the key's mends in): 810 red of 17,932 finished, and of the ten long tests 8
+red and 2 not finished. None newly red and none newly green against s74.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
