@@ -447,6 +447,33 @@ const APART: &[Held] = &[
     },
 ];
 
+const MOVED: &[Held] = &[
+    Held {
+        what: "a sum in a loop it does not read stands ahead of it, with what is computed from it alone",
+        given: "for r in 0..5:\n  for c in 0..7:\n    x = load X[r, c]\n    for k in 0..7:\n      y = load X[r, k]\n      z = y * y\n      s <- add(s, z) over k\n    m = s / 7.0\n    v = x * m\n    O[r, c] = v",
+        read: "for 0..5:\n  for 0..7:\n    O\n  for 0..7:\n    s <-",
+        another_key: false,
+    },
+    Held {
+        what: "one that reads neither loop leaves both",
+        given: "for r in 0..5:\n  for c in 0..7:\n    for k in 0..3:\n      y = load Y[k]\n      s <- add(s, y) over k\n    O[r, c] = s",
+        read: "for 0..3:\n  s <-\nfor 0..5:\n  for 0..7:\n    O",
+        another_key: false,
+    },
+    Held {
+        what: "a sum that loads stays in a loop that may take no trip",
+        given: "for r in 0..5:\n  for c in 0..r:\n    for k in 0..7:\n      y = load X[r, k]\n      s <- add(s, y) over k\n    O[r, c] = s",
+        read: "for 0..5:\n  for 0..d0:\n    O\n    for 0..7:\n      s <-",
+        another_key: false,
+    },
+    Held {
+        what: "a sum of what the loop around it stores stays",
+        given: "for c in 0..7:\n  x = load X[c]\n  S[c] = x\n  for k in 0..c + 1:\n    y = load S[k]\n    s <- add(s, y) over k\n  O[c] = s",
+        read: "for 0..7:\n  O\n  S\n  for 0..d0 + 1:\n    s <-",
+        another_key: false,
+    },
+];
+
 /// Each body of `held` that is not read as it says, or whose key does what it does not say.
 fn failures(held: &[Held]) -> Vec<String> {
     let mut out = Vec::new();
@@ -481,6 +508,12 @@ fn every_loop_that_may_be_shared_is() {
         SHARED.len(),
         found.join("\n\n")
     );
+}
+
+#[test]
+fn a_value_stands_outside_every_loop_it_does_not_read() {
+    let found = failures(MOVED);
+    assert!(found.is_empty(), "{}", found.join("\n\n"));
 }
 
 #[test]

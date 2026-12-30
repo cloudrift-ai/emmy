@@ -199,6 +199,40 @@ def _fold_rounds(tile: TileOp) -> int:
     return walk(tile.loop_body, prod(axis.extent.as_static() for axis in tile.place.free))
 
 
+@pytest.mark.parametrize("rows", [(5,), (3, 5)], ids=["rows", "two-row-axes"])
+def test_a_norm_is_a_kernel_over_its_rows(rows) -> None:
+    """The mean of squares of a row reads no column, so it stands outside the loop over the columns: the grid is the
+    rows, and each row is summed once."""
+    shape = (*rows, 32)
+    tile = _lifted("lambda x: x * torch.rsqrt((x * x).mean(-1, keepdim=True))", (shape,))
+    assert prod(axis.extent.as_static() for axis in tile.place.free) == prod(rows)
+    assert _fold_rounds(tile) == prod(shape)
+
+
+def test_a_sum_of_a_row_leaves_the_columns_of_a_loop_over_every_cell() -> None:
+    """One loop stores every cell of a matrix, and the sum reads its row, the loop's high digit. The lift reads the loop
+    as the rows and the columns, and the sum stands outside the columns."""
+    tile = lift_kernel(
+        LoopOp(
+            body=parse_body(
+                dedent(
+                    """
+                    for a in 0..160:
+                      for k in 0..32:
+                        x = load X[a / 32, k]
+                        s <- add(s, x) over k
+                      y = load X[a / 32, a % 32]
+                      z = y / s
+                      O[a / 32, a % 32] = z
+                    """
+                )
+            )
+        )
+    )
+    assert [axis.extent for axis in tile.place.free] == [Dim(5)]
+    assert _fold_rounds(tile) == 5 * 32
+
+
 def test_a_cut_takes_out_the_sum_that_sharing_a_loop_repeats() -> None:
     """Two rows scaled by their own mean of squares share the loop over their columns, so each column computes the mean
     again. The cut offers each mean, and with both in pieces of their own every sum is computed once."""

@@ -20,6 +20,10 @@
 //! no store or load of the nest changes places with another at one cell ([`Unit::may_lead`]). It is brought out only
 //! to be shared, the loop that most nests of the scope have first.
 //!
+//! **Where a value stands.** A value, a fold included, stands outside every loop it does not read ([`moved_out`]): a
+//! grid is the loops around an output, and every cell of it runs what they hold. A load stays in a loop that may take
+//! no trip, since outside it may load where no cell is, and in a loop that stores what it loads.
+//!
 //! **The parts of a loop** are made that loop first ([`super::parts`]).
 
 use std::cmp::Reverse;
@@ -27,7 +31,7 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::behind::{Pair, Site, all, later, names_as_value, reads_a_fold_of, sites};
-use super::once::reading_by;
+use super::once::{moved_out, reading_by};
 use super::parts::one_loop;
 use super::with_bodies;
 use crate::body::{Body, free_names};
@@ -909,7 +913,8 @@ fn shared(body: &Body, reading: &mut Reading) -> Body {
     }
 }
 
-/// `body`, a kernel of Loop IR, with every loop shared that may be, and no name two loops have; `body` itself where
+/// `body`, a kernel of Loop IR, with every loop shared that may be, no value in a loop it does not read, and no name
+/// two loops have; `body` itself where
 /// that is what it is. An error where the body it made reads a name out of the scope that binds it, which is a fault
 /// here and never the kernel's.
 pub(super) fn loops_shared(body: &Body) -> Result<Body> {
@@ -929,7 +934,17 @@ pub(super) fn loops_shared(body: &Body) -> Result<Body> {
     };
     let apart = Apart::of(body, &mut reading);
     reading.tie(&apart);
-    let out = shared(&apart, &mut reading);
+    // Moved out first, a sum stands beside the loop that repeated it, and may share a loop there. A loop brought
+    // outside a nest stands around values that do not read it, so they are moved out behind the sharing too.
+    let mut out = apart;
+    loop {
+        let (moved, _) = moved_out(&out);
+        let next = shared(&moved, &mut reading);
+        if next == out {
+            break;
+        }
+        out = next;
+    }
     let known = unbound(body);
     if let Some(name) = unbound(&out).iter().find(|name| !known.contains(name)) {
         return Err(Error::Value(format!(
