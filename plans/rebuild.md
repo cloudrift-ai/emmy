@@ -1716,6 +1716,26 @@ spends nothing in the key. The heavy tests run after it.
 So 329 of 450 find a stored kernel (297 before). Of the 136 stored cuts on kernels found by their key, 126 are
 offered; 25 have a price. 31 groups did not finish in 300 s, most of them the large programs of the slow fusion.
 
+**Every stored kernel lifts again** (`8d57e4593`, merged as `f5c5ddf14`): 1,642 of the RTX 5090 golden and 1,546 of the
+V100 SXM2's. The scope check was right and the kernels were right; the lowering was wrong. `in_store_order` took a
+name a loop reads from around it, and binds itself later, for the loop's own, and put the outer value ahead of the
+fold it reads. On a card such a kernel would have read the sum before it was computed. Whether `main`'s lowering has
+the same fault is being read: the rows of 1621, 1623, 1639 and 1641 were measured with it.
+
+**The RMS norm: the guess holds, and the step is built** (branch `loops-shared-moved-out`, not merged yet). A value
+stands outside every loop it does not read, in the reading for the lift, by the crate's own step that a Kernel IR
+body takes already. Fold rounds, picked with nothing measured: the lone norm 8.05e8 to 3.15e6, the pair 9.40e8 to
+3.67e6, both `main`'s numbers. Of 385 fresh kernels 80 did more rounds than `main` before and 47 do now; 34 of the
+35 that change grid take `main`'s. No key of the 893 bodies moves; 300,000 random kernels keep their values.
+
+- **A key can match while the lift builds a much slower kernel.** A stored norm (512 by 2048) is kept whole on a row
+  of 2.704 us, measured on a kernel that sums once a row; before the step we built one with 2,000 times the rounds
+  and trusted that number.
+- Decided here: the lost grid axis of `rtx5090:1325` is accepted (387 us with it, against 2.58 us for a quarter of the
+  cells without), its row to be measured again; a loop pairs with one of its own kind first, so that the one corpus
+  case it lost comes back; a test's example is changed and not what it asserts; a named size counts as at least one
+  if nothing can launch with nought, since a softmax over a named size still sums again for each column.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
