@@ -116,7 +116,7 @@ instance : Mul (Expr Name) := ⟨.mul⟩
 /-- `O[a, b]` from `K[a, b]` over 2 by 4. -/
 def grid (m : M Unit) : Kernel := kernel [(0, [2, 4])] [(1, [2, 4])] m
 def twice (a b : Index) : M Unit := do emit (.write 1 [a, b] ((← load 0 [a, b]) * 2))
--- `2 * K[a, b]`, the loops the other way round, one split in two, and one walked backwards.
+-- `2 * K[a, b]`, the loops the other way round, one split in two, and one run backwards.
 #guard [loop 2 fun a => loop 4 fun b => do emit (.write 1 [a, b] (2 * (← load 0 [a, b]))), loop 4 fun b => loop 2 fun a => twice a b,
   loop 2 fun a => do loop 1 (fun b => twice a b); loop 3 fun b => twice a (.add b 1),
   loop 2 fun a => loop 4 fun b => twice a (.sub 3 b)].all fun m => same (grid (loop 2 fun a => loop 4 fun b => twice a b)) (grid m)

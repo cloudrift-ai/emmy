@@ -1467,7 +1467,8 @@ pub fn in_store_order(
         .filter(|(_, buffers)| buffers.iter().any(stored))
         .map(|(name, _)| *name)
         .collect();
-    let mut items: Vec<(Option<usize>, bool, Vec<Name>, &Arc<Statement>)> = Vec::new();
+    type Item<'a> = (Option<usize>, bool, Vec<Name>, &'a Arc<Statement>);
+    let mut items: Vec<Item> = Vec::new();
     let parted = by_runs(body, &store_at);
     for stmt in parted.as_deref().unwrap_or(body.stmts()) {
         let held = Body::new(vec![stmt.clone()]);

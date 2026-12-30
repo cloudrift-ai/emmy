@@ -39,7 +39,7 @@ def Body.hash (label : ℕ → ℚ) (e : List (ℕ × ℤ)) : Body Index → Wor
   | .choose t x y =>
     let (v, w) := (x.hash label e, y.hash label e)
     if t.closed then if 0 < t.free e then v else w else if v = w then v else word 905 ((t.free e : ℚ) :: list v ++ list w)
-  | .fold op n a x => word 906 ((match op with | .add => 0 | .maximum => 1) :: (n.free e : ℚ) :: (x.depth : ℚ) ::
+  | .fold op n a x => word 906 ((match op with | .all .add => 0 | .all .maximum => 1 | .running => 2) :: (n.free e : ℚ) :: (x.depth : ℚ) ::
       list (x.hash label ((a, trip x.depth) :: e)))
 
 /-! ### The reader -/
@@ -84,7 +84,7 @@ def readOne (all : List (List Name × Buffer × List Index)) (loops : List (Name
   | .assign v x => return ((v, ← ofExpr (r.1.lookup ·) x) :: r.1, r.2)
   | .choose v i j x y => return ((v, .choose (.sub (.add j 1) i) (← ofExpr (r.1.lookup ·) x) (← ofExpr (r.1.lookup ·) y)) :: r.1, r.2)
   | .accum v op x over => do
-    let one := (loops.filter fun l => over.contains l.1).foldl (fun x l => .fold op l.2 l.1 x) (← ofExpr (r.1.lookup ·) x)
+    let one := (loops.filter fun l => over.contains l.1).foldl (fun x l => .fold (.all op) l.2 l.1 x) (← ofExpr (r.1.lookup ·) x)
     let two : Body Index → Body Index → Body Index := match op with | .add => .add | .maximum => .max
     -- a second update of one name goes on from the first
     return ((v, match r.1.lookup v, op with

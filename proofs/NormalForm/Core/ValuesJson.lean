@@ -58,7 +58,7 @@ def Term.bodies : Term → List (FreeTrips.Body Index)
       | .load b place => some (.load (buffers.idxOf b) (place.map fun (c, n) => .add (.axis (axes.idxOf c)) (.lit n)))) e).getD (.lit 0)
     match loop with
     | none => one
-    | some l => one.map fun x => .fold (if l.most then .maximum else .add) (.lit l.trips) (axes.idxOf l.axis) x
+    | some l => one.map fun x => .fold (if l.most then (.all .maximum) else (.all .add)) (.lit l.trips) (axes.idxOf l.axis) x
 /-- **One key,** result by result. The two free coordinates have numbers of their own. -/
 def oneKeyed (s t : Term) : Bool :=
   let key (s : Term) := s.bodies.map fun x => list (x.hash (↑) [(0, FreeTrips.trip 100), (1, FreeTrips.trip 101)])
