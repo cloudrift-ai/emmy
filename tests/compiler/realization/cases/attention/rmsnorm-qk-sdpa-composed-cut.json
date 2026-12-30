@@ -138,30 +138,30 @@
     "      out[0, a1, a2, a4] = acc__39"
    ]},"inputs":["q","qw","k","kw","v"],"outputs":[["out","f16",[1,2,8,16]]]}
   ]},"formed":true,"traced":0,"origins":["kn","out","qn"]},
-  {"loop_ir":{"inputs":["out__place_18a0513622_0","k","kw"],"outputs":["out__place_840906b9c1_0"],"nodes":[
+  {"loop_ir":{"inputs":["out__place_18a0513622_0","k","kw"],"outputs":["out__place_2685be7c8a_0"],"nodes":[
    {"id":"k","op":"input","outputs":[["k","f16",[1,2,8,16]]]},
    {"id":"kw","op":"input","outputs":[["kw","f16",[16]]]},
    {"id":"out__place_18a0513622_0","op":"input","outputs":[["out__place_18a0513622_0","f32",[2,8]]]},
-   {"id":"out__place_840906b9c1_0","op":"loop","attrs":{"body":[
+   {"id":"out__place_2685be7c8a_0","op":"loop","attrs":{"body":[
     "for p0 in 0..2:",
     "  for p1 in 0..8:",
     "    for p2 in 0..16:",
     "      f16 in0__8__c29__c1 = load k[0, p0, p1, p2]",
-    "      f32 in0__4__c34__c2 = load out__place_18a0513622_0[p0, p1]",
-    "      let f16 in1__4__c35__c3 = 16.0",
-    "      in0__5__c32__c4 = in0__4__c34__c2 / in1__4__c35__c3",
-    "      let f16 in1__5__c33__c5 = 1.0132789611816406e-06",
-    "      in0__6__c31__c6 = in0__5__c32__c4 + in1__5__c33__c5",
-    "      in1__8__c30__c7 = rsqrt(in0__6__c31__c6)",
-    "      in0__10__c27__c8 = in0__8__c29__c1 * in1__8__c30__c7",
-    "      f16 in1__10__c28__c9 = load kw[p2]",
-    "      out__place_840906b9c1_0__value = in0__10__c27__c8 * in1__10__c28__c9",
-    "      out__place_840906b9c1_0[p0, p1, p2] = out__place_840906b9c1_0__value"
-   ]},"inputs":["out__place_18a0513622_0","k","kw"],"outputs":[["out__place_840906b9c1_0","f16",[2,8,16]]]}
+    "      f32 in0__4__c34__c5 = load out__place_18a0513622_0[p0, p1]",
+    "      let f16 in1__4__c35__c6 = 16.0",
+    "      in0__5__c32__c7 = in0__4__c34__c5 / in1__4__c35__c6",
+    "      let f16 in1__5__c33__c8 = 1.0132789611816406e-06",
+    "      in0__6__c31__c9 = in0__5__c32__c7 + in1__5__c33__c8",
+    "      in1__8__c30__c2 = rsqrt(in0__6__c31__c9)",
+    "      in0__10__c27__c3 = in0__8__c29__c1 * in1__8__c30__c2",
+    "      f16 in1__10__c28__c4 = load kw[p2]",
+    "      out__place_2685be7c8a_0__value = in0__10__c27__c3 * in1__10__c28__c4",
+    "      out__place_2685be7c8a_0[p0, p1, p2] = out__place_2685be7c8a_0__value"
+   ]},"inputs":["out__place_18a0513622_0","k","kw"],"outputs":[["out__place_2685be7c8a_0","f16",[2,8,16]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["out__place_5fa7ffc59a_0","out__place_840906b9c1_0","v"],"outputs":["out"],"nodes":[
-   {"id":"out__place_5fa7ffc59a_0","op":"input","outputs":[["out__place_5fa7ffc59a_0","f16",[2,8,16]]]},
-   {"id":"out__place_840906b9c1_0","op":"input","outputs":[["out__place_840906b9c1_0","f16",[2,8,16]]]},
+  {"loop_ir":{"inputs":["out__place_2c6b247e50_0","out__place_2685be7c8a_0","v"],"outputs":["out"],"nodes":[
+   {"id":"out__place_2685be7c8a_0","op":"input","outputs":[["out__place_2685be7c8a_0","f16",[2,8,16]]]},
+   {"id":"out__place_2c6b247e50_0","op":"input","outputs":[["out__place_2c6b247e50_0","f16",[2,8,16]]]},
    {"id":"v","op":"input","outputs":[["v","f16",[1,2,8,16]]]},
    {"id":"out","op":"loop","attrs":{"body":[
     "for a1 in 0..2:",
@@ -169,16 +169,16 @@
     "    for a4 in 0..16:",
     "      for a3__c4 in 0..a2 + 1 of 8:",
     "        for a3__c11__c15 in 0..16:",
-    "          f16 in0__25__c12__c12 = load out__place_5fa7ffc59a_0[a1, a2, a3__c11__c15]",
-    "          f16 in1__25__c13__c13 = load out__place_840906b9c1_0[a1, a3__c4, a3__c11__c15]",
+    "          f16 in0__25__c12__c12 = load out__place_2c6b247e50_0[a1, a2, a3__c11__c15]",
+    "          f16 in1__25__c13__c13 = load out__place_2685be7c8a_0[a1, a3__c4, a3__c11__c15]",
     "          f32 in0__26__c10__c14 = in0__25__c12__c12 * in1__25__c13__c13",
     "          in0__28__c8__c10 <- add(in0__28__c8__c10, in0__26__c10__c14) over a3__c11__c15",
     "        let f32 in1__28__c9__c11 = 0.25",
     "        in0__31__c6__c7 = in0__28__c8__c10 * in1__28__c9__c11",
     "        for a3__c41__c17 in 0..a2 + 1 of 8:",
     "          for a3__c11__c23 in 0..16:",
-    "            f16 in0__25__c12__c20 = load out__place_5fa7ffc59a_0[a1, a2, a3__c11__c23]",
-    "            f16 in1__25__c13__c21 = load out__place_840906b9c1_0[a1, a3__c41__c17, a3__c11__c23]",
+    "            f16 in0__25__c12__c20 = load out__place_2c6b247e50_0[a1, a2, a3__c11__c23]",
+    "            f16 in1__25__c13__c21 = load out__place_2685be7c8a_0[a1, a3__c41__c17, a3__c11__c23]",
     "            f32 in0__26__c10__c22 = in0__25__c12__c20 * in1__25__c13__c21",
     "            in0__28__c8__c18 <- add(in0__28__c8__c18, in0__26__c10__c22) over a3__c11__c23",
     "          let f32 in1__28__c9__c19 = 0.25",
@@ -188,8 +188,8 @@
     "        in0__35__c3__c5 = exp(in0__32__c5__c9)",
     "        for a3__c75__c25 in 0..a2 + 1 of 8:",
     "          for a3__c11__c34 in 0..16:",
-    "            f16 in0__25__c12__c31 = load out__place_5fa7ffc59a_0[a1, a2, a3__c11__c34]",
-    "            f16 in1__25__c13__c32 = load out__place_840906b9c1_0[a1, a3__c75__c25, a3__c11__c34]",
+    "            f16 in0__25__c12__c31 = load out__place_2c6b247e50_0[a1, a2, a3__c11__c34]",
+    "            f16 in1__25__c13__c32 = load out__place_2685be7c8a_0[a1, a3__c75__c25, a3__c11__c34]",
     "            f32 in0__26__c10__c33 = in0__25__c12__c31 * in1__25__c13__c32",
     "            in0__28__c8__c29 <- add(in0__28__c8__c29, in0__26__c10__c33) over a3__c11__c34",
     "          let f32 in1__28__c9__c30 = 0.25",
@@ -202,13 +202,13 @@
     "        in0__39__c3 = in0__38__c1__c1 * in1__38__c2__c2",
     "        acc__39 <- add(acc__39, in0__39__c3) over a3__c4",
     "      out[0, a1, a2, a4] = acc__39"
-   ]},"inputs":["out__place_5fa7ffc59a_0","out__place_840906b9c1_0","v"],"outputs":[["out","f16",[1,2,8,16]]]}
+   ]},"inputs":["out__place_2c6b247e50_0","out__place_2685be7c8a_0","v"],"outputs":[["out","f16",[1,2,8,16]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["q","qw","k"],"outputs":["out__place_5fa7ffc59a_0","out__place_18a0513622_0"],"nodes":[
+  {"loop_ir":{"inputs":["q","qw","k"],"outputs":["out__place_2c6b247e50_0","out__place_18a0513622_0"],"nodes":[
    {"id":"k","op":"input","outputs":[["k","f16",[1,2,8,16]]]},
    {"id":"q","op":"input","outputs":[["q","f16",[1,2,8,16]]]},
    {"id":"qw","op":"input","outputs":[["qw","f16",[16]]]},
-   {"id":"out__place_5fa7ffc59a_0","op":"loop","attrs":{"body":[
+   {"id":"out__place_2c6b247e50_0","op":"loop","attrs":{"body":[
     "for p0 in 0..2:",
     "  for p1 in 0..8:",
     "    for p2 in 0..16:",
@@ -217,16 +217,16 @@
     "        f16 in0__15__c25__c10 = load q[0, p0, p1, a3__c24__c13]",
     "        f16 in1__15__c26__c11 = load q[0, p0, p1, a3__c24__c13]",
     "        in0__16__c23__c12 = in0__15__c25__c10 * in1__15__c26__c11",
-    "        in0__17__c21__c2 <- add(in0__17__c21__c2, in0__16__c23__c12) over a3__c24__c13",
-    "      let f16 in1__17__c22__c3 = 16.0",
-    "      in0__18__c19__c4 = in0__17__c21__c2 / in1__17__c22__c3",
-    "      let f16 in1__18__c20__c5 = 1.0132789611816406e-06",
-    "      in0__19__c18__c6 = in0__18__c19__c4 + in1__18__c20__c5",
-    "      in1__21__c17__c7 = rsqrt(in0__19__c18__c6)",
-    "      in0__23__c14__c8 = in0__21__c16__c1 * in1__21__c17__c7",
-    "      f16 in1__23__c15__c9 = load qw[p2]",
-    "      out__place_5fa7ffc59a_0__value = in0__23__c14__c8 * in1__23__c15__c9",
-    "      out__place_5fa7ffc59a_0[p0, p1, p2] = out__place_5fa7ffc59a_0__value",
+    "        in0__17__c21__c5 <- add(in0__17__c21__c5, in0__16__c23__c12) over a3__c24__c13",
+    "      let f16 in1__17__c22__c6 = 16.0",
+    "      in0__18__c19__c7 = in0__17__c21__c5 / in1__17__c22__c6",
+    "      let f16 in1__18__c20__c8 = 1.0132789611816406e-06",
+    "      in0__19__c18__c9 = in0__18__c19__c7 + in1__18__c20__c8",
+    "      in1__21__c17__c2 = rsqrt(in0__19__c18__c9)",
+    "      in0__23__c14__c3 = in0__21__c16__c1 * in1__21__c17__c2",
+    "      f16 in1__23__c15__c4 = load qw[p2]",
+    "      out__place_2c6b247e50_0__value = in0__23__c14__c3 * in1__23__c15__c4",
+    "      out__place_2c6b247e50_0[p0, p1, p2] = out__place_2c6b247e50_0__value",
     "for p0 in 0..2:",
     "  for p1 in 0..8:",
     "    for a3__c37__c17 in 0..16:",
@@ -235,11 +235,11 @@
     "      in0__3__c36__c16 = in0__2__c38__c14 * in1__2__c39__c15",
     "      out__place_18a0513622_0__value <- add(out__place_18a0513622_0__value, in0__3__c36__c16) over a3__c37__c17",
     "    out__place_18a0513622_0[p0, p1] = out__place_18a0513622_0__value"
-   ]},"inputs":["q","qw","k"],"outputs":[["out__place_5fa7ffc59a_0","f16",[2,8,16]],["out__place_18a0513622_0","f32",[2,8]]]}
+   ]},"inputs":["q","qw","k"],"outputs":[["out__place_2c6b247e50_0","f16",[2,8,16]],["out__place_18a0513622_0","f32",[2,8]]]}
   ]},"formed":true}
  ],
  "routing": [
-  {"parent":0,"arm":{"PLACE@v_ba5d098fc36a.2":"cut","PLACE@s_94f88adbf1d2.1":"cut","PLACE@s_94f88adbf1d2.2":"cut"},"children":[3,1,2]}
+  {"parent":0,"arm":{"PLACE@v_ba5d098fc36a.2":"cut","PLACE@s_1563405dc960.1":"cut","PLACE@s_1563405dc960.2":"cut"},"children":[3,1,2]}
  ],
  "rows": [
   {"name":"k_sdpa_rms_norm_reduce_64db54.4c3336ca44eb.k_8b010813255a",
