@@ -42,6 +42,7 @@ from emmy.compiler.tensor import Tensor
 from tests.compiler.helpers import (
     compile_with_kernels,
     host_kernel,
+    key,
     launched,
     launched_walk,
     requires_cuda,
@@ -1758,16 +1759,15 @@ def test_a_kernel_that_keeps_every_value_that_reads_a_recurrence_matches_eager_o
 
 @pytest.mark.parametrize(("chunk", "tokens"), [(4, 32), (8, 32), (64, 256)])
 def test_the_traced_chunk_rule_is_the_body_written_by_hand(chunk: int, tokens: int) -> None:
-    """The kernel the model's own chunk rule fuses into is the normal form of the rule written by hand, statement
-    for statement, at a small chunk and at the size the model runs. The trace unrolls every chunk and every row of
-    a chunk; the hand text holds neither loop twice. What is left to differ is the name of the buffer the trace
-    stores."""
+    """The kernel the model's own chunk rule fuses into has the key of the rule written by hand, at a small chunk and
+    at the size the model runs. The trace unrolls every chunk and every row of a chunk; the hand text holds neither
+    loop twice."""
     code = _GATED_DELTA_RULE.replace("chunk_size=4", f"chunk_size={chunk}").replace("16, 2", f"{tokens}, 2")
     graph, _, _ = graph_from_code(code)
     (rolled,) = _kernels(Pipeline.build(LOOP_PASSES).run(graph))
     (output,) = rolled.outputs
-    hand = normalize_body(parse_body(by_hand(chunk, tokens // chunk))).rename_buffers({"out": output})
-    assert str(rolled.body) == str(hand)
+    hand = parse_body(by_hand(chunk, tokens // chunk)).rename_buffers({"out": output})
+    assert key(rolled.body) == key(hand)
 
 
 def test_the_rolled_kernel_lowers_to_one_launch_per_step() -> None:
