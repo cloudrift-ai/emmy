@@ -466,7 +466,8 @@ impl Lowerer {
                 let operand = self.register(&a).into();
                 Ok(self.int_value(Opcode::Popc, bits(a.ty), VTy::I32, vec![operand], 1))
             }
-            (O::Copy, [x]) => self.int(x, ctx),
+            // A whole number rounded is itself.
+            (O::Copy | O::Floor | O::Trunc | O::Rint, [x]) => self.int(x, ctx),
             _ => Err(self.no_rule(format_args!("the integer operation {op}"))),
         }
     }

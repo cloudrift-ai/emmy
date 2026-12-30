@@ -636,6 +636,24 @@ fn the_integer_operations_are_one_instruction_each() {
     );
 }
 
+/// A whole number rounded is itself: no instruction stands between its load and its store.
+#[test]
+fn a_whole_number_rounded_is_itself() {
+    let body = "
+        i64 x = load b[i]
+        i64 o[i] = x
+        ";
+    let params: Params = &[
+        ("b", Input, Some(DType::I64)),
+        ("o", Output, Some(DType::I64)),
+    ];
+    let want = under_grid(body, params, EXACT);
+    for op in ["floor", "trunc", "rint"] {
+        let rounded = body.replace("o[i] = x", &format!("r = {op}(x)\n        i64 o[i] = r"));
+        assert_eq!(under_grid(&rounded, params, EXACT), want, "{op}");
+    }
+}
+
 /// The same operations over 64-bit and unsigned values: the instruction's type follows the operands, a quotient of
 /// a 64-bit value is the divide instruction with its floor correction, an unsigned index is widened without its
 /// sign, and a 64-bit state steps in place.
