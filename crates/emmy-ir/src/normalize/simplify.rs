@@ -28,6 +28,46 @@ pub fn simplify_body(body: &Body) -> Result<Body> {
     Ok(types_kept(body, body.rebuilt(stmts?)))
 }
 
+/// `body` with the whole numbers added to a place one after another added up: `(i + 2048) + 512` is `i + 2560`. An
+/// optimizing step of a Kernel IR body, whose copies of a loop each add an offset of their own; the normal form keeps a
+/// sum as it was given, and reads two spellings alike by what they compute.
+pub(super) fn offsets_added(body: &Body) -> Body {
+    /// `e` without the whole number it ends in, and that number.
+    fn parted(e: &Expression) -> (Expression, i64) {
+        let sign = match e.operation() {
+            Some((Operation::Add, [_, by])) if by.int_literal().is_some() => 1,
+            Some((Operation::Subtract, [_, by])) if by.int_literal().is_some() => -1,
+            _ => return (e.map_children(&mut added), 0),
+        };
+        let sides = e.children();
+        let (rest, offset) = parted(&sides[0]);
+        match (sides[1].int_literal()).and_then(|by| offset.checked_add(sign * by)) {
+            Some(offset) => (rest, offset),
+            None => (e.clone(), 0),
+        }
+    }
+    fn added(e: &Expression) -> Expression {
+        match parted(e) {
+            (rest, 0) => rest,
+            (rest, by) if by < 0 => {
+                Expression::binary(Operation::Subtract, rest, Expression::int(-by))
+            }
+            (rest, by) => Expression::binary(Operation::Add, rest, Expression::int(by)),
+        }
+    }
+    body.map_stmts(&mut |stmt| {
+        Some(crate::infallible(Statement::try_map_classed_expressions(
+            stmt,
+            &mut |class, e| {
+                Ok::<_, std::convert::Infallible>(match class {
+                    ExprClass::Index => added(e),
+                    ExprClass::Value => e.clone(),
+                })
+            },
+        )))
+    })
+}
+
 /// `after`, the simplified `before`, with each choice at the type it had.
 ///
 /// A choice holds the type its branches give it together. One that lost a branch of a wider type would hold a
