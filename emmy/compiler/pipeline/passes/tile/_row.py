@@ -153,10 +153,11 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, launched: bool =
     # loads say what waits (``seeded``).
     loop = loop.written_out()
     summed, _ = running_sums(loop.body)
-    if not recurrences(summed):
+    if shares := not recurrences(summed):
         loop = replace(loop, body=loops_shared(summed))
     if (body := canonical_free_axes(loop.body, shapes)) is not None:
-        loop = replace(loop, body=body)
+        # A loop over every cell of a matrix is its rows and its columns by now, and a sum of a row leaves the columns.
+        loop = replace(loop, body=loops_shared(body) if shares else body)
     tile = lift_loop_op(loop, launched=launched)
     if tile is None:
         return None

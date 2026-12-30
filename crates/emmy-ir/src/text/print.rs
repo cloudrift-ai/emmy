@@ -312,7 +312,7 @@ pub(crate) fn definition_text(sub: &Subroutine) -> Result<Vec<String>> {
 }
 
 /// The subroutines `body` reaches, a callee ahead of its caller, each name once; two subroutines of one name are
-/// refused unless they are one definition bound to other buffers.
+/// refused unless they are one definition, bound to other buffers or with other names inside it.
 pub(crate) fn subroutines(body: &Body) -> Result<Vec<Arc<Subroutine>>> {
     let mut found: Vec<Arc<Subroutine>> = Vec::new();
     let mut at: HashMap<Name, usize> = HashMap::new();
@@ -323,7 +323,10 @@ pub(crate) fn subroutines(body: &Body) -> Result<Vec<Arc<Subroutine>>> {
             return Ok(sub);
         };
         let first = found[*first].with_buffers(sub.buffers.clone());
-        match definition_text(&first)? == definition_text(&sub)? {
+        let content = crate::normalize::subroutines::content_of;
+        match definition_text(&first)? == definition_text(&sub)?
+            || content(&first)? == content(&sub)?
+        {
             true => Ok(sub),
             false => Err(Error::Value(format!(
                 "two subroutines are named {}: a body's text defines a name once",
@@ -332,4 +335,46 @@ pub(crate) fn subroutines(body: &Body) -> Result<Vec<Arc<Subroutine>>> {
         }
     })?;
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fingerprint::{Buffers, Cells, Kernel, labelled};
+    use crate::text::parse_body;
+
+    /// One subroutine over two buffers, spelled with other names inside: the two have one name, since a name is of the
+    /// content, and each binding keeps the names it was given. A pass that builds the two again prints them, and the key
+    /// of the kernel is told.
+    #[test]
+    fn two_spellings_of_one_subroutine_are_one_definition() {
+        let walk = |at: usize, buffer: &str, inside: &str| {
+            format!(
+                "sub start{at}(i in 0..64) -> {inside}:\n  x{inside} = load {buffer}[i / 8, i % 8]\n  {inside} = exp(x{inside})\n\
+                 sub walk{at}(t in 0..40, i in 0..64) -> v seed start{at}[{buffer}]:\n  a = recur(t - 1, i)\n  \
+                 b = recur(t - 1, 63 - i)\n  v = a * b\n"
+            )
+        };
+        let text = format!(
+            "{}{}for i in 0..64:\n  p = call walk1[A](39, i)\n  q = call walk2[B](39, i)\n  r = p - q\n  O[i] = r",
+            walk(1, "A", "u"),
+            walk(2, "B", "w"),
+        );
+        let kernel = crate::normalize::written_out(&parse_body(&text).unwrap()).unwrap();
+        assert_eq!(subroutines(&kernel).unwrap().len(), 2);
+        let again = kernel
+            .map_reached(&mut |sub: Arc<Subroutine>| {
+                let body = Body::new(sub.body.stmts().to_vec());
+                sub.with_parts(sub.axes.clone(), body, sub.seed.clone())
+            })
+            .unwrap();
+        assert_eq!(subroutines(&again).unwrap().len(), 2);
+        let key = labelled(Kernel::of(
+            &kernel,
+            &Buffers::default(),
+            100_000_000,
+            Cells::Free,
+        ));
+        assert!(key.is_ok(), "{:?}", key.err());
+    }
 }

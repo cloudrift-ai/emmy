@@ -2,10 +2,10 @@
 //!
 //! The key of a kernel is taken of its body in digits, so the loop and its nest have one key.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::named_sizes;
+use super::{Buffers, named_sizes};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine, exposed_defines, free_names};
 use crate::dtype::DType;
@@ -13,7 +13,7 @@ use crate::elementwise::Operation;
 use crate::expr::{Digit, Digits, Expr, Expression, Interval, QuasiAffine, SimplifyCtx};
 use crate::normalize::{reads_a_fold_of, simplify_in};
 use crate::solver::digits::{cut, divisors_in};
-use crate::statement::{Accum, Assign, Loop, Statement};
+use crate::statement::{Accum, Assign, Load, Loop, Statement};
 use crate::types::value_types;
 use crate::{Error, Name, Result};
 
@@ -88,10 +88,14 @@ pub(super) fn in_digits(body: &Body) -> Result<Body> {
     }
 }
 
-/// `body` with each loop as one loop for each thing it does, inside its subroutines too: a store, or the folds that read each
-/// other, each with the values that it is computed from. What is then read of a loop is read of the one fold or store in it,
-/// and does not follow what else stood there.
+/// `body` with each loop as one loop for each of the ways that the things it does read its trip, inside its subroutines too. A
+/// thing it does is a store, or the folds that read each other, each with the values that it is computed from. Two of them
+/// read the trip one way where they divide it by the same numbers, and a fold whose own steps read it is one alone. So the
+/// digits of a loop follow from the folds and stores in it that are read by them, and from nothing else that stood there.
+/// The things that divide no trip stay in one loop, and what they share is not copied.
 pub(super) fn one_by_one(body: &Body) -> Result<Body> {
+    let divided = std::cell::RefCell::new(HashMap::new());
+    let parted = |body: &Body| parted(body, &mut divided.borrow_mut());
     let made = body.map_reached(&mut |sub: Arc<Subroutine>| {
         let body = parted(&sub.body);
         match body.ptr_eq(&sub.body) {
@@ -102,7 +106,80 @@ pub(super) fn one_by_one(body: &Body) -> Result<Body> {
     Ok(parted(&made))
 }
 
-fn parted(body: &Body) -> Body {
+/// The numbers that a subroutine divides by, by the object it is.
+type Divided = HashMap<usize, BTreeSet<String>>;
+
+/// The numbers that the statements `stmts`, and all in them, divide a value by that reads the loop `name`: as they are
+/// spelled. A subroutine that is called at the trip may divide it, so all that it divides by is among them.
+fn divided_by<'a>(
+    stmts: impl IntoIterator<Item = &'a Arc<Statement>>,
+    name: Option<Name>,
+    subs: &mut Divided,
+) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut follows: HashSet<Name> = name.into_iter().collect();
+    for stmt in stmts {
+        let mut within = vec![stmt.clone()];
+        within.extend(stmt.nested().iter().flat_map(|body| body.iter_stmts()));
+        for stmt in within {
+            let reads = |e: &Expression| {
+                name.is_none() || e.free_vars().iter().any(|read| follows.contains(read))
+            };
+            let mut of_trip = false;
+            for read in stmt.own_expressions() {
+                of_trip |= reads(&read);
+                divided_in(&read, &reads, &mut out);
+            }
+            match &*stmt {
+                // A loop that starts or ends at the trip reads it in its own.
+                Statement::Loop(l) if of_trip => {
+                    follows.insert(l.axis.name);
+                }
+                Statement::Call(call) if of_trip => {
+                    out.extend(divided_within(&call.target.0, subs));
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+fn divided_in(e: &Expression, reads: &dyn Fn(&Expression) -> bool, out: &mut BTreeSet<String>) {
+    if let Expr::Apply(op, of) = &**e
+        && let [value, by] = &of[..]
+        && matches!(
+            op.known(),
+            Some(
+                Operation::Divide
+                    | Operation::FloorDivide
+                    | Operation::TruncDivide
+                    | Operation::Remainder
+            )
+        )
+        && reads(value)
+    {
+        out.insert(by.to_string());
+    }
+    e.children()
+        .iter()
+        .for_each(|child| divided_in(child, reads, out));
+}
+
+/// All that `sub` and the subroutines it calls divide by.
+fn divided_within(sub: &Arc<Subroutine>, subs: &mut Divided) -> BTreeSet<String> {
+    let at = Arc::as_ptr(sub) as usize;
+    if let Some(held) = subs.get(&at) {
+        return held.clone();
+    }
+    // A step that calls the recurrence it is of says nothing more.
+    subs.insert(at, BTreeSet::new());
+    let found = divided_by(sub.body.stmts(), None, subs);
+    subs.insert(at, found.clone());
+    found
+}
+
+fn parted(body: &Body, subs: &mut Divided) -> Body {
     let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
     for stmt in body.stmts() {
         let nested = stmt.nested();
@@ -110,17 +187,20 @@ fn parted(body: &Body) -> Body {
             out.push(stmt.clone());
             continue;
         }
-        let stmt = Statement::rebuild_bodies(stmt, nested.iter().map(parted).collect());
+        let stmt =
+            Statement::rebuild_bodies(stmt, nested.iter().map(|body| parted(body, subs)).collect());
         match &*stmt {
-            Statement::Loop(l) => out.extend(loops_of(l).unwrap_or_else(|| vec![stmt.clone()])),
+            Statement::Loop(l) => {
+                out.extend(loops_of(l, subs).unwrap_or_else(|| vec![stmt.clone()]));
+            }
             _ => out.push(stmt),
         }
     }
     body.rebuilt(out)
 }
 
-/// The loops that `l` is, where it does more than one thing.
-fn loops_of(l: &Loop) -> Option<Vec<Arc<Statement>>> {
+/// The loops that `l` is, where the things it does read its trip in more than one way.
+fn loops_of(l: &Loop, subs: &mut Divided) -> Option<Vec<Arc<Statement>>> {
     let stmts = l.body.stmts();
     let crossing = l.body.escaping_states();
     // What stands behind a trip: a store, and a fold that crosses to the next one.
@@ -132,36 +212,89 @@ fn loops_of(l: &Loop) -> Option<Vec<Arc<Statement>>> {
                 .iter()
                 .any(|name| crossing.contains(name))
     };
-    let defines: Vec<Vec<Name>> = stmts.iter().map(|stmt| exposed_defines(stmt)).collect();
-    let reads: Vec<Vec<Name>> = stmts.iter().map(|stmt| free_names(stmt)).collect();
-    // For each of those the statements it needs, itself one of them.
-    let mut parts: Vec<BTreeSet<usize>> = Vec::new();
-    for at in (0..stmts.len()).filter(|at| kept(&stmts[*at])) {
-        let mut part = BTreeSet::from([at]);
-        let mut open = vec![at];
-        while let Some(at) = open.pop() {
-            let named = |name: &Name| reads[at].contains(name) || defines[at].contains(name);
-            for (other, defined) in defines.iter().enumerate() {
-                if defined.iter().any(named) && part.insert(other) {
-                    open.push(other);
+    let kept: Vec<bool> = stmts.iter().map(kept).collect();
+    let mut defined: HashMap<Name, Vec<usize>> = HashMap::new();
+    for (at, stmt) in stmts.iter().enumerate() {
+        for name in exposed_defines(stmt) {
+            defined.entry(name).or_default().push(at);
+        }
+    }
+    let needs = |at: usize| {
+        let names = free_names(&stmts[at])
+            .into_iter()
+            .chain(exposed_defines(&stmts[at]));
+        let needs = names.filter_map(|name| defined.get(&name)).flatten();
+        needs.copied().collect::<Vec<usize>>()
+    };
+    let needs: Vec<Vec<usize>> = (0..stmts.len()).map(needs).collect();
+    // For each of those the statements it needs, itself one of them. Two that need one of the kept statements both are one: a
+    // fold that another reads, or that goes on in two places.
+    let mut made: Vec<BTreeSet<usize>> = Vec::new();
+    let mut taken: HashSet<usize> = HashSet::new();
+    let mut linked: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut cones: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    for at in (0..stmts.len()).filter(|at| kept[*at]) {
+        let (mut cone, mut open) = (BTreeSet::from([at]), vec![at]);
+        while let Some(next) = open.pop() {
+            for other in &needs[next] {
+                if !cone.contains(other) && kept[*other] {
+                    linked.entry(at).or_default().push(*other);
+                    linked.entry(*other).or_default().push(at);
+                } else if cone.insert(*other) {
+                    open.push(*other);
                 }
             }
         }
-        parts.push(part);
+        cones.insert(at, cone);
     }
-    // Two that need one of the kept statements both are one: a fold that another reads, or that goes on in two places.
-    let mut made: Vec<BTreeSet<usize>> = Vec::new();
-    for mut part in parts {
-        let shares = |held: &BTreeSet<usize>| held.intersection(&part).any(|at| kept(&stmts[*at]));
-        let (joined, rest): (Vec<_>, Vec<_>) = made.into_iter().partition(shares);
-        part.extend(joined.into_iter().flatten());
-        made = rest;
-        made.push(part);
+    for at in cones.keys() {
+        let (mut part, mut open) = (BTreeSet::new(), vec![*at]);
+        while let Some(at) = open.pop() {
+            if taken.insert(at) {
+                part.extend(&cones[&at]);
+                open.extend(linked.get(&at).into_iter().flatten());
+            }
+        }
+        if !part.is_empty() {
+            made.push(part);
+        }
     }
     if made.len() < 2 {
         return None;
     }
-    let loops = made.into_iter().map(|part| {
+    // Of each statement, once: many parts may need one.
+    let by: Vec<BTreeSet<String>> = (stmts.iter())
+        .map(|stmt| divided_by([stmt], Some(l.axis.name), subs))
+        .collect();
+    let read = |stmt: &Arc<Statement>| match &**stmt {
+        Statement::Accum(accum) => accum.value.free_vars().to_vec(),
+        _ => free_names(stmt),
+    };
+    let read: Vec<Vec<Name>> = stmts.iter().map(read).collect();
+    // A loop within that goes on with a fold of this one keeps this one in its order, whatever divides it.
+    let gone_on = |stmt: &Arc<Statement>| {
+        let states = || exposed_defines(stmt);
+        !stmt.nested().is_empty() && states().iter().any(|name| crossing.contains(name))
+    };
+    let gone_on: Vec<bool> = stmts.iter().map(gone_on).collect();
+    let mut ways: BTreeMap<(BTreeSet<String>, usize), BTreeSet<usize>> = BTreeMap::new();
+    for (at, part) in made.into_iter().enumerate() {
+        // A fold that the loop reads as it goes: the state it carries is numbered in the loop it is in.
+        let folds = part.iter().filter_map(|at| match &*stmts[*at] {
+            Statement::Accum(accum) => Some(accum.name),
+            _ => None,
+        });
+        let folds: HashSet<Name> = folds.collect();
+        let carried = (part.iter()).any(|at| read[*at].iter().any(|name| folds.contains(name)));
+        let by: BTreeSet<String> = part.iter().flat_map(|at| by[*at].iter().cloned()).collect();
+        let alone = carried || (!by.is_empty() && part.iter().any(|at| gone_on[*at]));
+        let way = (by, if alone { 1 + at } else { 0 });
+        ways.entry(way).or_default().extend(part);
+    }
+    if ways.len() < 2 {
+        return None;
+    }
+    let loops = ways.into_values().map(|part| {
         let body = part.into_iter().map(|at| stmts[at].clone()).collect();
         Arc::new(Statement::Loop(Loop {
             body: Body::new(body),
@@ -169,6 +302,31 @@ fn loops_of(l: &Loop) -> Option<Vec<Arc<Statement>>> {
         }))
     });
     Some(loops.collect())
+}
+
+/// `body` with the declared type of its buffer on each load that states none, inside its subroutines too. The type of a value
+/// follows from the types of what it is computed from, and a square of an `f16` is an `f32`: so what is read of the types
+/// of a body has to know what a load gives, as the compiler does.
+pub(super) fn loads_typed(body: &Body, buffers: &Buffers) -> Result<Body> {
+    let typed = |body: &Body| {
+        body.map_stmts(&mut |stmt| match &**stmt {
+            Statement::Load(load) if load.dtype.is_none() && buffers.contains_key(&load.input) => {
+                Some(Arc::new(Statement::Load(Load {
+                    dtype: buffers.get(&load.input).copied(),
+                    ..load.clone()
+                })))
+            }
+            _ => Some(stmt.clone()),
+        })
+    };
+    let made = body.map_reached(&mut |sub: Arc<Subroutine>| {
+        let body = typed(&sub.body);
+        match body.ptr_eq(&sub.body) {
+            true => Ok::<_, Error>(sub),
+            false => sub.with_parts(sub.axes.clone(), body, sub.seed.clone()),
+        }
+    })?;
+    Ok(typed(&made))
 }
 
 /// `body` with a name of its own for each loop that has the name of a loop or a parameter around it, inside its
@@ -517,4 +675,54 @@ fn nested(body: &Body, ctx: &SimplifyCtx) -> Body {
         }
         inner.remove(0)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::one_by_one;
+    use crate::text::parse_body;
+
+    /// `count` sums over one loop, and as many over the loop around it that each read two of those, `deep` loops in each other.
+    fn sums(count: usize, deep: usize) -> String {
+        let pad = |level: usize| "  ".repeat(level + 1);
+        let mut out = "for i in 0..64:\n".to_string();
+        for level in 0..deep {
+            out += &format!("{}for k{level} in 0..{}:\n", pad(level), 32 + level);
+        }
+        for level in (0..deep).rev() {
+            for at in 0..count {
+                let pad = pad(level + 1);
+                let next = (at + 1) % count;
+                let term = match level + 1 == deep {
+                    true => format!("load x[i, k{level}, {at}]"),
+                    false => format!("s{}_{at} * s{}_{next}", level + 1, level + 1),
+                };
+                out += &format!(
+                    "{pad}v{level}_{at} = {term}\n{pad}s{level}_{at} <- add(s{level}_{at}, v{level}_{at}) over k{level}\n"
+                );
+            }
+        }
+        for at in 0..count {
+            out += &format!("  o[i, {at}] = s0_{at}\n");
+        }
+        out
+    }
+
+    /// To read each fold by itself copies no loop that is read by no digit, so many folds in nested loops stay as many
+    /// statements as they are.
+    #[test]
+    fn many_folds_in_nested_loops_are_not_copied() {
+        let made = |count: usize, deep: usize| {
+            let body = parse_body(&sums(count, deep)).unwrap();
+            let made = one_by_one(&body).unwrap();
+            (body.iter_stmts().len(), made.iter_stmts().len())
+        };
+        for (count, deep) in [(32, 2), (64, 2), (128, 2), (8, 4), (8, 8)] {
+            let (given, held) = made(count, deep);
+            assert!(
+                held <= 2 * given,
+                "{count} sums, {deep} deep: {held} of {given}"
+            );
+        }
+    }
 }
