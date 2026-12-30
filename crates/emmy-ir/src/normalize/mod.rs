@@ -185,6 +185,7 @@ mod tests {
     use super::*;
     use crate::axis::Dim;
     use crate::expr::parse as parse_expression;
+    use crate::fingerprint::{self, Cells, Kernel};
     use crate::statement::StatementType;
     use crate::text::{body_text, parse_body};
 
@@ -422,30 +423,39 @@ for t in 0..4:
         text(&loops_in_their_digits(&body(given)).unwrap())
     }
 
-    /// A chain of links each of which is a literal, or the link before it, once the link before is one: the whole chain
-    /// is read at once, however long it is. A chain of products from a load is none.
+    /// The key of `given` as every kernel has one, and what it stores in a run over every cell.
+    fn told(given: &Body) -> [String; 2] {
+        let none = Default::default();
+        [Cells::Free, Cells::Every].map(|cells| {
+            let kernel = Kernel::of(given, &none, 2_000_000, cells);
+            fingerprint::key_of(kernel).unwrap().text()
+        })
+    }
+
+    /// A chain of links each of which is a literal, or the link before it, once the link before is one: the kernel is the one
+    /// that stores the literal, or the load, however long the chain is, and what the writer makes of it is that kernel too. The
+    /// writer may leave the chain as it is written (the owner, 2026-12-28: "Stop requiring one body").
     #[test]
     fn a_chain_of_literals_settles_at_any_length() {
         let zero = "let f32 s0 = 0.0";
         let loaded = "s0 = load Y[j]";
         let product = "f32 {o} = {s} * {x}";
         let row = "for c{k} in 0..3:\n    f32 w{k} = load W[{k}, c{k}]\n    f32 m{k} = w{k} * {s}\n    f32 a{k} <- add(a{k}, m{k}) over c{k}\n  f32 {o} = a{k} + 0.0";
-        let formed = |start: &str, link: &str| {
-            let links: Vec<String> = (0..400)
+        let kernel = |start: &str, link: &str, length: usize| {
+            let links: Vec<String> = (0..length)
                 .map(|k| {
                     let link = link.replace("{o}", &format!("s{}", k + 1));
                     let link = link.replace("{s}", &format!("s{k}"));
                     let link = link
                         .replace("{x}", &format!("x{k}"))
                         .replace("{k}", &k.to_string());
-                    format!("  f32 x{k} = load X[{k}, j]\n  {link}")
+                    format!("  f32 x{k} = load X[{k}, j]\n  {link}\n")
                 })
                 .collect();
-            let given = format!(
-                "for j in 0..5:\n  {start}\n{}\n  O[j] = s400",
-                links.join("\n")
-            );
-            body_text(&normalize_body(&parse_body(&given).unwrap()).unwrap()).unwrap()
+            body(&format!(
+                "for j in 0..5:\n  {start}\n{}  O[j] = s{length}",
+                links.concat()
+            ))
         };
         for (start, link) in [
             (zero, product),
@@ -459,34 +469,58 @@ for t in 0..4:
             (zero, "f32 {o} = {s} / {x}"),
             (loaded, "f32 {o} = maximum({s}, {s})"),
         ] {
-            let seen = formed(start, link);
-            // What is left is a number stored, or one link over the load: in a loop, or, where the value a store
-            // writes reads a buffer, in the subroutine of that value and its call.
-            assert!(seen.lines().count() <= 6, "{link}: {seen}");
-            assert!(seen.matches("maximum(").count() <= 1, "{link}: {seen}");
-            assert!(!seen.contains('X'), "{link}: {seen}");
+            let settled = told(&kernel(start, link, 0));
+            let chain = kernel(start, link, 400);
+            assert_eq!(told(&chain), settled, "{start} {link}");
+            assert_eq!(
+                told(&normalize_body(&chain).unwrap()),
+                settled,
+                "{start} {link}"
+            );
         }
-        assert!(formed(loaded, product).contains('X'));
+        assert_ne!(
+            told(&kernel(loaded, product, 400)),
+            told(&kernel(loaded, product, 0))
+        );
+        assert_ne!(
+            told(&kernel(loaded, product, 400)),
+            told(&kernel(loaded, product, 399))
+        );
     }
 
-    #[test]
-    fn a_loop_read_by_quotients_is_the_nest_of_its_digits() {
-        let given = "for a in 0..256:
+    /// A loop that is read by its quotients, and the nest that it is.
+    const BY_QUOTIENTS: [&str; 2] = [
+        "for a in 0..256:
   x = load q[a / 128, a / 8 % 16, a % 8]
   y = load k[a / 128, a / 32 % 4, a % 8]
   v = x * y
-  stack[a / 128, a / 32 % 4, a / 8 % 4, a % 8] = v";
-        let read = "for a_d0 in 0..2:
+  stack[a / 128, a / 32 % 4, a / 8 % 4, a % 8] = v",
+        "for a_d0 in 0..2:
   for a_d1 in 0..4:
     for a_d2 in 0..4:
       for a_d3 in 0..8:
         x = load q[a_d0, 4 * a_d1 + a_d2, a_d3]
         y = load k[a_d0, a_d1, a_d3]
         v = x * y
-        stack[a_d0, a_d1, a_d2, a_d3] = v";
-        assert_eq!(read_in_digits(given), read);
+        stack[a_d0, a_d1, a_d2, a_d3] = v",
+    ];
+
+    /// The two are one kernel, and the reader leaves each what it is.
+    #[test]
+    fn a_loop_read_by_quotients_is_the_nest_of_its_digits() {
+        let [given, nest] = BY_QUOTIENTS;
+        let kernel = told(&body(nest));
+        assert_eq!(told(&body(given)), kernel);
+        assert_eq!(told(&body(&read_in_digits(given))), kernel);
         // The nest stands in its digits, and is read as it is.
-        assert_eq!(read_in_digits(read), read);
+        assert_eq!(read_in_digits(nest), nest);
+        assert_ne!(
+            told(&body(&given.replace(
+                "a / 32 % 4, a % 8]\n  v",
+                "a / 16 % 4, a % 8]\n  v"
+            ))),
+            kernel
+        );
     }
 
     #[test]
@@ -514,20 +548,20 @@ for t in 0..4:
         Some(extents.collect())
     }
 
-    /// A kernel that is one loop stores at the digits of that loop: each digit is a cell coordinate, whatever digits
-    /// the value reads the loop in, and a digit the index does not name is a parameter after the cells.
+    /// A nest that stores at its loops is a subroutine over its cells, a loop that the index does not name a parameter behind
+    /// them, whatever digits the value reads the loops in.
     #[test]
-    fn a_store_at_the_digits_of_one_loop_is_one_value_a_cell() {
+    fn a_store_at_the_loops_of_a_nest_is_one_value_a_cell() {
         let stored = |index: &str, read: &str| {
-            let given =
-                format!("for a in 0..32:\n  x = load X[{read}]\n  y = exp(x)\n  t[{index}] = y");
-            stored_over(&given)
+            stored_over(&format!(
+                "for i in 0..4:\n  for j in 0..8:\n    x = load X[{read}]\n    y = exp(x)\n    t[{index}] = y"
+            ))
         };
-        assert_eq!(stored("a / 8, a % 8", "a / 8, a % 8"), Some(vec![4, 8]));
-        assert_eq!(stored("a / 8, a % 8", "a"), Some(vec![4, 8]));
-        assert_eq!(stored("a / 8, a % 8", "a / 4, a % 4"), Some(vec![4, 8]));
-        assert_eq!(stored("a / 16, a / 4 % 4, a % 4", "a"), Some(vec![2, 4, 4]));
-        assert_eq!(stored("a / 8", "a"), Some(vec![4, 8]));
+        assert_eq!(stored("i, j", "i, j"), Some(vec![4, 8]));
+        assert_eq!(stored("i, j", "8 * i + j"), Some(vec![4, 8]));
+        assert_eq!(stored("i, j", "2 * i + j / 4, j % 4"), Some(vec![4, 8]));
+        assert_eq!(stored("j, i", "i, j"), Some(vec![8, 4]));
+        assert_eq!(stored("i", "8 * i + j"), Some(vec![4, 8]));
     }
 
     /// A loop that stands in two entries as it is stores on a diagonal, and the cells beside it hold no value.
