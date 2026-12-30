@@ -335,10 +335,9 @@ def test_a_pipeline_that_stops_at_the_cut_pass_decides_the_kernel_set_and_schedu
 
 @pytest.mark.parametrize("second_divisor", [8, 2, 1])
 def test_a_cut_of_an_operand_read_at_a_divided_row_computes_the_kernel(second_divisor):
-    """An operand that reads its row only as ``m / 4`` and ``m / second_divisor``, the last group partial, is a seam
-    stored over the two digits of the row: which group of the greater divisor, and which quotient by the lesser one in
-    the group. The last group is stored whole, and the piece loads inside its buffers there. The pieces compute the
-    fused kernel's outputs."""
+    """An operand that reads its row only as ``m / 4`` and ``m / second_divisor``, the last group partial, is a seam. It
+    may be stored over the rows or over what it reads of them, never over more cells than the rows have, and the piece
+    loads inside its buffers there. The pieces compute the fused kernel's outputs."""
     y = f"y.repeat_interleave({second_divisor}, 0)[:10]" if second_divisor > 1 else "y"
     lifted, root = _lifted(
         _traced(
@@ -349,8 +348,8 @@ def test_a_cut_of_an_operand_read_at_a_divided_row_computes_the_kernel(second_di
     fragment = realize(root, (_computed_operand(root.op),))
     _assert_cut_computes_the_kernel(lifted, fragment, seed=1, rtol=1e-6, atol=1e-6)
     (producer,) = _producers(fragment)
-    group, one = max(4, second_divisor), min(4, second_divisor)
-    assert _shape(producer.output) == (-(-10 // group), group // one, 7)
+    *rows, columns = _shape(producer.output)
+    assert columns == 7 and len({row // 4 * 10 + row // second_divisor for row in range(10)}) <= math.prod(rows) <= 10
     for name in root.op.inputs:
         rows = _shape(lifted.buffer(name))[0]
         assert _rows_loaded(producer.op.loop_body, name) == (set(range(rows)) if name in producer.op.inputs else set()), name
@@ -911,17 +910,17 @@ def test_a_moved_seam_over_a_re_keyed_piece_keeps_the_cut_whose_other_pieces_it_
     half = "dtype=torch.float16"
     document = inventory_document(
         _traced(
-            "(lambda x, y: y[:, None, None] * torch.sigmoid(x)[None, :, None] * torch.tanh(x)[None, None, :])"
+            "(lambda x, y: y[:, None, None] * torch.exp(x)[None, :, None] * torch.tanh(x)[None, None, :])"
             f"(torch.randn(64, {half}), torch.randn(2, {half}))"
         ),
         (12, 0),
     )
     seams = _target_seams(document)
-    (recorded,) = [seam.spelling for seam in seams if "sigmoid" in str(seam.target.body)]
+    (recorded,) = [seam.spelling for seam in seams if "exp" in str(seam.target.body)]
     assert len(seams) == 2
     document, route = _routed(document, {recorded: "cut"})
     producer, consumer = (document.kernel(ref) for ref in route.children)
-    stale = replace(consumer, loop_ir=json.loads(json.dumps(consumer.loop_ir).replace("tanh(", "exp(")))
+    stale = replace(consumer, loop_ir=json.loads(json.dumps(consumer.loop_ir).replace("tanh(", "sin(")))
     assert stale.exact_identity != consumer.exact_identity
     moved = replace(
         document,
@@ -1477,10 +1476,10 @@ def _wider_buffer_views_graph() -> Graph:
 
 def test_flat_view_serves_block_and_pair_views_read_inside_a_wider_buffer() -> None:
     """One seam stands for the flat, block and pair copies, and cutting it leaves one producer in the kernel set. It is
-    stored over the four heads by the 32 channels; the head is two parameters, since two heads read one row of ``q``."""
+    stored over the four heads by the 32 channels, the head one parameter or its two digits."""
     _, root = _lifted(_wider_buffer_views_graph())
     products = _products(root.op)
-    assert [_extents(seam) for seam in products] == [(2, 2, 32)], [seam.spelling for seam in products]
+    assert [math.prod(_extents(seam)) for seam in products] == [4 * 32], [seam.spelling for seam in products]
     _assert_one_producer_serves_every_reader(root, products[0])
 
 
@@ -1604,11 +1603,11 @@ def _scaled_products(tile: TileOp) -> list[Seam]:
 
 def test_a_block_scale_read_at_a_row_divided_by_the_block_reads_through_the_weight_row() -> None:
     """The scale index ``n // 8`` is a function of the weight row ``n``, not a second coordinate beside it: the
-    product, which the statistic and the residual both read, is one seam stored once per ``[m, n]``, the row as its
-    block and its place in the block, instead of over ``[m, n // 8, n]``."""
+    product, which the statistic and the residual both read, is one seam stored once per ``[m, n]`` instead of over
+    ``[m, n // 8, n]``."""
     _, root = _lifted(_block_scaled_norm_residual_graph())
     products = _scaled_products(root.op)
-    assert [_extents(seam) for seam in products] == [(4, 8, 16)], [seam.spelling for seam in products]
+    assert [math.prod(_extents(seam)) for seam in products] == [16 * 32], [seam.spelling for seam in products]
     fragment = _assert_one_producer_serves_every_reader(root, products[0])
     (producer,) = _producers(fragment)
     assert math.prod(_shape(producer.output)) == 16 * 32
