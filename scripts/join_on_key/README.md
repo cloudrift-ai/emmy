@@ -56,3 +56,8 @@ The round trip on the compiler's own key, tip `4e56e75b8`, with no trial patch:
 - `keys9.py`, `back9.py`, `tr9.py`, `see9.py`: the stored keys, which bodies have to be written again, those written, and the table.
 - `gr9.py`, `ap.py`: kernels on which the search does not end, written by joining, or with no loop shared (`APART=1`).
 - `anon.py`: the lowest values in which two texts differ, whatever the labels of their buffers. `tip_misses.py`, `pair685.txt`: the misses P, Q, R and the time T.
+
+Which stored rows are still true for the written bodies, tip `c2f0ade26`:
+
+- `bodies9.py`, `bodies1.py`: a written body for each stored kernel, under its own names; short loops written out, or kept.
+- `true.py`, `true.sh`, `tsum.py`: each measured row replayed on both bodies, the rounds whole and in the Kernel IR, and the counts. `see.py`: one of them in full.
