@@ -25,8 +25,7 @@ from emmy.compiler.ir.tile.ops import UnbindableProjection
 from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, Pipeline
 from emmy.compiler.pipeline.fork import iter_leaves
 from emmy.compiler.pipeline.passes.lowering.kernel._factor import factorize
-from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
-from emmy.compiler.pipeline.passes.tile._row import kernel_offers
+from emmy.compiler.pipeline.passes.tile._row import kernel_offers, lift_kernel
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from emmy.compiler.pipeline.search.pool import PoolSample
 from emmy.compiler.pipeline.search.ranking import enumerate_graph
@@ -120,7 +119,7 @@ def _lifted(graph: Graph) -> TileOp:
     """The graph's one fused kernel, lifted and not yet scheduled."""
     with pinned_knobs({"PLACE": "fuse"}):
         loop = next(node.op for node in Pipeline.build(LOOP_PASSES).run(graph).nodes.values() if isinstance(node.op, LoopOp))
-    return replace(lift_loop_op(loop), knobs=dict(loop.knobs), inputs=dict(loop.inputs), outputs=dict(loop.outputs))
+    return replace(lift_kernel(loop), knobs=dict(loop.knobs), inputs=dict(loop.inputs), outputs=dict(loop.outputs))
 
 
 def _tiled(knobs) -> int:
@@ -215,14 +214,14 @@ def test_a_chunk_score_is_spelled_as_the_tier_builds_it(value) -> None:
     assert pin_refusal(score, value) == f"the chunk tier builds this score as {_PAIRED[score]}"
 
 
-_STATISTIC = "map.1/map.1/reduce.1/inner"  # the product the norm's statistic recomputes in ``_norm_over_matmul``
+_STATISTIC = "map.2/reduce.1/inner"  # the product the norm's statistic recomputes in ``_norm_over_matmul``
 
 
 @pytest.mark.parametrize(
     ("graph", "pins", "spelled"),
     [
         (_rms_norm, {"REDUCE": "r2"}, {"WORK": "t32"}),
-        (_norm_over_matmul, {"TILE@map.2/inner": ""}, {f"TILE@{_STATISTIC}": "f4x8", f"STAGE@{_STATISTIC}": "d2/smem-async"}),
+        (_norm_over_matmul, {"TILE@map.1/inner": ""}, {f"TILE@{_STATISTIC}": "f4x8", f"STAGE@{_STATISTIC}": "d2/smem-async"}),
         (_attention, _PAIRED, {"TILE@map.1/twist.1/inner": "mma_m16n8k16_f16_f16/f1x2/k4"}),
     ],
     ids=["sweep-width", "nested-tile", "chunk-score"],
