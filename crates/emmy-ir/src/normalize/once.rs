@@ -4,7 +4,8 @@
 //! could change what they read: no store to a buffer they load, no new binding and no update of a name they read.
 //! They are compared exactly and in the written order. No law is used, nothing is moved and nothing is reordered:
 //! in a launched kernel the written order is the meaning. The later of the two goes, and what read its names reads
-//! the earlier one's.
+//! the earlier one's. A loop or a branch that computes a value, as a sum over a row, is a value as a statement is, and
+//! two sums a loop starts and takes the same steps of are one.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -26,6 +27,7 @@ pub(crate) fn each_value_once(body: &Body) -> Body {
         versions: HashMap::new(),
         seen: HashMap::new(),
         instead: HashMap::new(),
+        read: HashSet::new(),
     };
     once.scope(body)
 }
@@ -60,6 +62,8 @@ struct Once {
     seen: HashMap<Key, Vec<Name>>,
     /// The names of the statements that went, each with the name that holds its value.
     instead: HashMap<Name, Name>,
+    /// The names read so far, in the written order.
+    read: HashSet<Name>,
 }
 
 impl Once {
@@ -97,6 +101,10 @@ impl Once {
                 // what it changes has changed where it starts and where it ends. What it computes is not seen
                 // behind it.
                 let shell = self.reading(stmt);
+                // A name of it read ahead of it holds another value there.
+                let ahead: HashSet<Name> = (crate::body::ordered_sibling_defs(stmt).into_iter())
+                    .filter(|name| self.read.contains(name))
+                    .collect();
                 let (seen, instead) = (self.seen.clone(), self.instead.clone());
                 let mut bodies = Vec::with_capacity(nested.len());
                 // An axis the block binds is another value inside it than a name of the same spelling around it.
@@ -114,13 +122,28 @@ impl Once {
                     axes.iter().for_each(|axis| self.changed(*axis));
                     (self.seen, self.instead) = (seen.clone(), instead.clone());
                 }
+                if matches!(&**stmt, Statement::Loop(l) if l.seed) {
+                    let (body, same) = self.each_fold_once(&bodies[0], &ahead);
+                    bodies[0] = body;
+                    self.instead.extend(same);
+                }
+                let made = with_bodies(&shell, bodies);
+                if let Some((key, given)) = self.block_key(&made).filter(|_| ahead.is_empty()) {
+                    if let Some(held) = self.seen.get(&key) {
+                        self.instead.extend(given.into_iter().zip(held.clone()));
+                        continue;
+                    }
+                    self.seen.insert(key, given);
+                }
                 for name in stmt.defines().into_iter().chain(stmt.updates()) {
                     self.changed(name);
                 }
-                out.push(with_bodies(&shell, bodies));
+                self.read.extend(reads(&made));
+                out.push(made);
                 continue;
             }
             let stmt = self.reading(stmt);
+            self.read.extend(reads(&stmt));
             let names = stmt.defines();
             if let Some(key) = self.key(&stmt, &names) {
                 if let Some(held) = self.seen.get(&key) {
@@ -170,6 +193,93 @@ impl Once {
             .map(|name| self.versions.get(name).copied().unwrap_or(0))
             .collect();
         Some((Statement::rename(stmt, &aside), versions))
+    }
+
+    /// `scope`, the body of a loop that starts its folds, without each fold that takes the steps of one before it,
+    /// and the name of each with the one that holds its value. The two hold one value at every trip, so the later
+    /// goes where nothing in the loop reads it, nothing `ahead` of the loop does, and nothing else updates either.
+    fn each_fold_once(&self, scope: &Body, ahead: &HashSet<Name>) -> (Body, HashMap<Name, Name>) {
+        let once = |name: &Name| self.bound.get(name) == Some(&1);
+        let mut read = HashSet::new();
+        for stmt in scope.stmts() {
+            match &**stmt {
+                Statement::Accum(fold) => {
+                    read.extend(reads(stmt).into_iter().filter(|name| *name != fold.name))
+                }
+                _ => reads_deep(stmt, &mut read),
+            }
+        }
+        let (mut held, mut same) = (HashMap::new(), HashMap::new());
+        let mut out = Vec::with_capacity(scope.len());
+        for stmt in scope.stmts() {
+            if let Statement::Accum(fold) = &**stmt
+                && once(&fold.name)
+                && stmt
+                    .deps()
+                    .iter()
+                    .all(|name| self.bound.get(name).is_none_or(|count| *count == 1))
+            {
+                let aside = HashMap::from([(fold.name, Name::new("_0"))]);
+                let first = *held
+                    .entry(Statement::rename(stmt, &aside))
+                    .or_insert(fold.name);
+                if first != fold.name && !read.contains(&fold.name) && !ahead.contains(&fold.name) {
+                    same.insert(fold.name, first);
+                    continue;
+                }
+            }
+            out.push(stmt.clone());
+        }
+        (
+            if same.is_empty() {
+                scope.clone()
+            } else {
+                scope.rebuilt(out)
+            },
+            same,
+        )
+    }
+
+    /// What `block` computes, where it is a value ([`value_block`]) that can be computed once, and the names it gives
+    /// the statements beside it.
+    fn block_key(&self, block: &Arc<Statement>) -> Option<(Key, Vec<Name>)> {
+        let none = HashSet::new();
+        value_block(block, &self.bound, &none, &none, true, &none)?;
+        let given = crate::body::ordered_sibling_defs(block);
+        if given.is_empty() {
+            return None;
+        }
+        // Its own names put aside, in the order it holds them.
+        let inside = Body::new(vec![block.clone()]);
+        let own: HashSet<Name> = (inside.defined().iter())
+            .chain(inside.axis_names().iter())
+            .copied()
+            .collect();
+        let (mut aside, mut versions) = (HashMap::new(), Vec::new());
+        let mut met = HashSet::new();
+        let mut loaded = Vec::new();
+        block_loads(&inside, &mut loaded);
+        // A load holds what its buffer held then, so a buffer it reads counts as a name does.
+        let read = block.names().into_iter().chain(loaded);
+        for name in read.filter(|name| met.insert(*name)) {
+            match own.contains(&name) {
+                true => _ = aside.insert(name, Name::new(&format!("_{}", aside.len()))),
+                false => versions.push(self.versions.get(&name).copied().unwrap_or(0)),
+            }
+        }
+        Some(((Statement::rename(block, &aside), versions), given))
+    }
+}
+
+/// The buffers `scope` loads, at any depth.
+fn block_loads(scope: &Body, out: &mut Vec<Name>) {
+    for stmt in scope.stmts() {
+        if let Statement::Load(load) = &**stmt {
+            out.push(load.input);
+        }
+        stmt.nested()
+            .iter()
+            .for_each(|inner| block_loads(inner, out));
     }
 }
 
@@ -455,17 +565,22 @@ fn value_block(
                 seeded.insert(init.name);
                 true
             }
-            Statement::Loop(_) | Statement::Cond(_) => stmt
-                .nested()
-                .iter()
-                .all(|inner| computes(inner, loads, seeded)),
+            Statement::Loop(_) | Statement::Cond(_) => {
+                // A loop that seeds starts every fold that leaves it.
+                if let Statement::Loop(l) = &**stmt
+                    && l.seed
+                {
+                    seeded.extend(l.body.escaping_states());
+                }
+                let inner = stmt.nested();
+                inner.iter().all(|inner| computes(inner, loads, seeded))
+            }
             _ => false,
         })
     }
     let (mut loads, mut seeded) = (Vec::new(), HashSet::new());
     match &**block {
         Statement::Loop(l) => {
-            // A loop that seeds starts every fold that leaves it.
             if !l.seed
                 || l.step
                     .as_ref()
@@ -570,8 +685,11 @@ pub(super) fn reading_by(stmt: &Arc<Statement>, by: &HashMap<Name, Name>) -> Arc
         true => by.get(&name).copied(),
         false => None,
     };
-    let sigma: HashMap<Name, Expression> = (by.iter())
-        .map(|(from, to)| (*from, Expression::var(to)))
+    // Only the names it reads: a kernel written out holds thousands of renamed values, and each statement a few.
+    let mut read = HashSet::new();
+    reads_deep(stmt, &mut read);
+    let sigma: HashMap<Name, Expression> = (read.into_iter())
+        .filter_map(|name| Some((name, Expression::var(by.get(&name)?))))
         .collect();
     Statement::rewrite(
         stmt,
@@ -635,6 +753,7 @@ pub(crate) fn fresh_names(body: &Body) -> (Body, HashMap<Name, Name>) {
     struct Fresh {
         repeated: HashSet<Name>,
         taken: HashSet<Name>,
+        numbers: HashMap<Name, usize>,
         met: HashSet<Name>,
         /// The name that reads of a repeated name mean where the walk stands.
         now: HashMap<Name, Name>,
@@ -666,11 +785,15 @@ pub(crate) fn fresh_names(body: &Body) -> (Body, HashMap<Name, Name>) {
                         self.now.remove(&name);
                         continue;
                     }
-                    let fresh = (1..)
-                        .map(|number| Name::new(&format!("{name}_{number}")))
-                        .find(|fresh| !self.taken.contains(fresh))
-                        .expect("a fresh name");
-                    self.taken.insert(fresh);
+                    // On from the number the name last took: every one before it is taken.
+                    let number = self.numbers.entry(name).or_default();
+                    let fresh = loop {
+                        *number += 1;
+                        let fresh = Name::new(&format!("{name}_{number}"));
+                        if self.taken.insert(fresh) {
+                            break fresh;
+                        }
+                    };
                     let binds = |roles: Roles, held: Name| {
                         (roles.contains_any(DEFINING) && held == name).then_some(fresh)
                     };
@@ -695,6 +818,7 @@ pub(crate) fn fresh_names(body: &Body) -> (Body, HashMap<Name, Name>) {
     let mut fresh = Fresh {
         repeated,
         taken,
+        numbers: HashMap::new(),
         met: HashSet::new(),
         now: HashMap::new(),
         stands_for: HashMap::new(),

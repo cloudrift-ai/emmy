@@ -171,3 +171,88 @@ out[0] = wide
 # given, optimized
 value = load x[0]
 value = load x[0] carried=load
+
+# A sum over a row is a value: each of two cells of a tile takes the one sum.
+# given
+Tile(axes=(m in 0..4, n in 0..8)):
+  for i in 0..16:
+    x = load X[m, i]
+    s <- add(s, x) over i
+  a = rsqrt(s)
+  O[m, 2 * n] = a
+  for j in 0..16:
+    y = load X[m, j]
+    t <- add(t, y) over j
+  b = rsqrt(t)
+  O[m, 2 * n + 1] = b
+# optimized
+Tile(axes=(m in 0..4, n in 0..8)):
+  for i in 0..16:
+    x = load X[m, i]
+    s <- add(s, x) over i
+  a = rsqrt(s)
+  O[m, 2 * n] = a
+  O[m, 2 * n + 1] = a
+
+# So is a sum of sums, whose inner sum the outer one reads.
+# given
+for i in 0..4:
+  for j in 0..16:
+    x = load X[i, j]
+    r <- add(r, x) over j
+  q = multiply(r, r)
+  s <- add(s, q) over i
+O[0] = s
+for k in 0..4:
+  for l in 0..16:
+    y = load X[k, l]
+    t <- add(t, y) over l
+  p = multiply(t, t)
+  u <- add(u, p) over k
+O[1] = u
+# optimized
+for i in 0..4:
+  for j in 0..16:
+    x = load X[i, j]
+    r <- add(r, x) over j
+  q = r * r
+  s <- add(s, q) over i
+O[0] = s
+O[1] = s
+
+# The row stored to in between is another row, and a sum over another range, of another row or by another fold is another
+# value.
+# given, optimized
+for i in 0..16:
+  x = load X[i]
+  s <- add(s, x) over i
+X[0] = s
+for j in 0..16:
+  y = load X[j]
+  t <- add(t, y) over j
+for k in 0..8:
+  z = load X[k]
+  u <- add(u, z) over k
+for l in 0..16:
+  w = load Y[l]
+  v <- add(v, w) over l
+for m in 0..16:
+  g = load X[m]
+  h <- maximum(h, g) over m
+O[0] = t
+O[1] = u
+O[2] = v
+O[3] = h
+
+# A sum that goes on from a state set outside the loop is not one value.
+# given, optimized
+init f32 s = 0
+for i in 0..16 seed=false:
+  x = load X[i]
+  s <- add(s, x) over i
+init f32 t = 0
+for j in 0..16 seed=false:
+  y = load X[j]
+  t <- add(t, y) over j
+O[0] = s
+O[1] = t

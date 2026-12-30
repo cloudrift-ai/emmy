@@ -23,6 +23,51 @@ for k in 0..4 seed=false:
 after = exp(sum)
 out[0] = after
 
+# Two sums a loop starts and takes the same steps of are one, and what reads the second reads the first.
+# given
+for k in 0..8:
+  x = load X[k]
+  left <- add(left, x) over k
+  y = load X[k]
+  right <- add(right, y) over k
+O[0] = left
+O[1] = right
+# optimized
+for k in 0..8:
+  x = load X[k]
+  left <- add(left, x) over k
+O[0] = left
+O[1] = left
+
+# They are two where they add other values or fold another way, where the loop reads the second on its way, and where a
+# statement ahead of the loop reads the second.
+# given, optimized
+for k in 0..8:
+  x = load X[k]
+  y = load Y[k]
+  left <- add(left, x) over k
+  right <- add(right, y) over k
+  most <- maximum(most, x) over k
+O[0] = left
+O[1] = right
+O[2] = most
+# given, optimized
+for k in 0..8:
+  x = load X[k]
+  left <- add(left, x) over k
+  P[k] = right
+  right <- add(right, x) over k
+O[0] = left
+O[1] = right
+# given, optimized
+P[0] = right
+for k in 0..8:
+  x = load X[k]
+  left <- add(left, x) over k
+  right <- add(right, x) over k
+O[0] = left
+O[1] = right
+
 # Two sums that may start apart: from what the kernel left in them, or from two seeds.
 # given, optimized
 for k in 0..8 seed=false:

@@ -2022,6 +2022,27 @@ for t in 0..n:
         assert cells.expression.eval({"n": n}) == reached[0] * n + reached[1]
 
 
+def test_a_buffer_stored_at_the_digits_of_a_coordinate_has_a_slot_for_each() -> None:
+    """One loop that walks two stores at its digits: the node owns the quotients by the remainders."""
+    kernel = LoopOp(
+        body=parse_body(
+            """
+for p in 0..90:
+  x = load X[p]
+  e = exp(x)
+  own[p / 48, p % 48] = e
+for i in 0..2:
+  for k in 0..42:
+    y = load own[i, k]
+    a <- add(a, y) over k
+  out[i] = a
+"""
+        )
+    )
+    (port,) = state_ports(lift_loop_op(kernel), "kernel")
+    assert tuple(cells.as_static() for cells in port.shape) == (2, 48)
+
+
 @pytest.mark.xfail(
     strict=True,
     raises=AssertionError,

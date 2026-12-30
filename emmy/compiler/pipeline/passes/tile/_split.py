@@ -47,7 +47,7 @@ from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.address import clamp_to, gmem_axis_step
 from emmy.compiler.ir.axis import Axis, Window
 from emmy.compiler.ir.base import InputOp
-from emmy.compiler.ir.expression import BinaryExpression, Literal, SimplifyCtx, Var, affine_form, apply
+from emmy.compiler.ir.expression import BinaryExpression, Interval, Literal, SimplifyCtx, Var, affine_form, apply
 from emmy.compiler.ir.loop.assembly import typed
 from emmy.compiler.ir.pure import Lambda
 from emmy.compiler.ir.pure.fold import Fold
@@ -603,15 +603,20 @@ def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tu
     none."""
 
     def reach(index) -> tuple[Dim, int]:
-        """One past the last position ``index`` reaches (a coordinate, a number, a coordinate some slots on, or the
-        digits of a coordinate), and the least that is: every extent is at least one."""
+        """One past the last position ``index`` reaches, and the least that is: every extent is at least one. Over
+        extents that are numbers it is the end of the index's range, whatever the index is (a digit of a coordinate
+        that walks two loops as one). Over a symbolic one it is a sum of coordinates and a number."""
+        extents = {name: tile.axis_of(name).extent for name in index.free_vars()}
+        if all(extent.is_static for extent in extents.values()):
+            span = index.range(SimplifyCtx({name: Interval(0, extent.as_static() - 1) for name, extent in extents.items()}))
+            if span is not None:
+                return Dim(span.hi + 1), span.hi + 1
         anchor, terms = affine_form(index, index.free_vars()) or (None, {})
         anchor = None if anchor is None else anchor.simplify(SimplifyCtx.empty())
-        # An own buffer is stored at a sum of coordinates and a number.
         assert isinstance(anchor, Literal) and all(by > 0 for by in terms.values()), (
             f"TileOp {tile.name!r}: no extent bounds the store of one of its own buffers at {index}"
         )
-        ends = (by * tile.axis_of(name).extent for name, by in terms.items())
+        ends = (by * extents[name] for name, by in terms.items())
         return sum(ends, Dim(1 + int(anchor.value) - sum(terms.values()))), 1 + int(anchor.value)
 
     def widest(reaches: list[tuple[Dim, int]]) -> Dim:
