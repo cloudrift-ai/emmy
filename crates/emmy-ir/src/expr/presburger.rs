@@ -595,9 +595,30 @@ pub(crate) fn decisions() -> &'static Memo<Asked, Told> {
     DECISIONS.get_or_init(|| Memo::weighted(2_000_000, |key, _| 1 + key.1.len() as u64))
 }
 
+/// Whether every comparison of `test` reads names and none of them has a range: none is a test of sums
+/// ([`Read::test`]), so nothing is told, and a long chain of them is not read as constraints at each of its links.
+fn unread(test: &Expression, ctx: &SimplifyCtx) -> bool {
+    match test.operation() {
+        Some((Operation::LogicalAnd | Operation::LogicalOr, [one, other])) => {
+            unread(one, ctx) && unread(other, ctx)
+        }
+        Some((op, _)) if op.is_comparison() => {
+            let names = test.free_vars();
+            !names.is_empty() && !names.iter().any(|name| ctx.ranges.contains_key(name))
+        }
+        _ => false,
+    }
+}
+
 /// What is told of `test` at the points `ctx` allows where every test of `failed` fails. Nothing where a number
 /// outgrows the arithmetic.
 fn told(test: &Expression, failed: &[Expression], ctx: &SimplifyCtx) -> Told {
+    if std::iter::once(test)
+        .chain(failed)
+        .all(|test| unread(test, ctx))
+    {
+        return Told::default();
+    }
     let tests: Vec<Expression> = std::iter::once(test).chain(failed).cloned().collect();
     let names: Vec<Name> = tests.iter().flat_map(Expression::free_vars).collect();
     let key = (tests, ctx.of(&names));
@@ -739,6 +760,8 @@ mod tests {
             ("c < 2 && c >= 2 && x < y", Some(false)),
             ("c < 2 || c >= 2 || x < y", Some(true)),
             ("c < 2 && x < y", None),
+            ("x < y && y < z", None),
+            ("x < y && 3 < 2", Some(false)),
             ("(x < y ? c < 2 : c < 3) || c == 3", None),
             ("(x < y ? c < 4 : c < 5) || c == 9", Some(true)),
         ];
