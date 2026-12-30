@@ -267,35 +267,35 @@ def _apart(term: Fold) -> tuple[Fold, dict[int, tuple[Fold, int]]]:
     return (_replace(term, mapping), homes) if mapping else (term, homes)
 
 
-def _moved(term: Fold, index: int | None, seats: Seats) -> Seats:
-    """The seats of every component of ``term`` once component ``index`` of it has ``seats`` in the fused fold: the
-    states beside it keep a fold of their own. ``None`` for a term the fusion took whole."""
-    if index is None or len(term.exposes) == 1:
+def _moved(term: Fold, moved: set[int], seats: Seats) -> Seats:
+    """The seats of every component of ``term`` once each of its components ``moved`` has the first of ``seats``: the
+    states beside them keep a fold of their own. ``seats`` as they are for a term taken whole."""
+    if not moved:
         return seats
-    rest = [name for name in term.exposes if name != term.exposes[index]]
-    kept = _alone(term, tuple(rest))
-    return {at: seats[0] if at == index else (kept, rest.index(name)) for at, name in enumerate(term.exposes)}
+    rest = [name for at, name in enumerate(term.exposes) if at not in moved]
+    kept = _alone(term, tuple(rest)) if rest else None
+    return {at: seats[0] if at in moved else (kept, rest.index(name)) for at, name in enumerate(term.exposes)}
 
 
-def _twins(root: Fold, pivot: Fold, home: Fold, at: int, axes: dict) -> dict[int, Seats]:
-    """Every other plain state of the tree that is the value of ``pivot``, component ``at`` of ``home``, seated there: a
-    kernel written out folds its maximum once for each reader, and one the carrier did not take would be a pass over
-    the axis for a value the carrier holds."""
-    twins: dict[int, Seats] = {}
-    if len(pivot.exposes) > 1:
-        return twins
+def _equal_states(term: Fold, pivot: Fold, axes: dict, stored: frozenset[str]) -> set[int]:
+    """The components of ``term`` that are plain states of the value of ``pivot``. One the kernel stores is told by its
+    name, so it stays a state of its own."""
+    parts = _states(term) or (term,)
+    plain = {at for at, part in enumerate(parts) if len(part.exposes) == 1 and not stored & {*part.exposes} - {*pivot.exposes}}
+    return {at for at in plain if parts[at].same_of([pivot], axes) is not None}
+
+
+def _twins(root: Fold, pivot: Fold, home: Fold, at: int, axes: dict, stored: frozenset[str]) -> dict[int, Seats]:
+    """Every plain state of the tree outside ``home`` that is the value of ``pivot``, component ``at`` of ``home``,
+    seated there: a kernel written out folds its maximum once for each reader, and one the carrier did not take would
+    be a pass over the axis for a value the carrier holds."""
     inside = {id(term) for term in _terms(home)}
-    for other in _terms(root):
-        if other.axis is None or id(other) in inside:
-            continue
-        for index, state in enumerate(_states(other) or (other,)):
-            if len(state.exposes) == 1 and state.same_of([pivot], axes) is not None:
-                twins[id(other)] = _moved(other, index, {0: (home, at)})
-                break
-    return twins
+    others = (term for term in _terms(root) if term.axis is not None and id(term) not in inside)
+    found = {id(term): (term, _equal_states(term, pivot, axes, stored)) for term in others}
+    return {key: _moved(term, states, {0: (home, at)}) for key, (term, states) in found.items() if states}
 
 
-def _click(root: Fold, axes: dict) -> dict[int, Seats] | None:
+def _click(root: Fold, axes: dict, stored: frozenset[str]) -> dict[int, Seats] | None:
     """The first fusion some recipe accepts anywhere in the tree, as the operand replacement it
     implies — the dependent and its pivot both become the fused fold, each of their states seated
     where the fused carrier now carries it (:func:`_seats`). Each of the two may be one state of a fold that carries
@@ -312,11 +312,11 @@ def _click(root: Fold, axes: dict) -> dict[int, Seats] | None:
                     if fused is not None:
                         pivot = _pivot_of(candidate, fused)
                         home, at = homes.get(id(pivot), (pivot, None))
-                        if twins := _twins(root, pivot, home, at or 0, axes):
+                        if len(pivot.exposes) == 1 and (twins := _twins(root, pivot, home, at or 0, axes, stored)):
                             return twins  # every reader of the pivot's value reads the pivot first, and then the carrier
                         return {
-                            id(term): _moved(term, index, {0: stands_in(fused)}),
-                            id(home): _moved(home, at, _seats(pivot, fused)),
+                            id(term): _moved(term, {index}, {0: stands_in(fused)}),
+                            id(home): _moved(home, set() if at is None else _equal_states(home, pivot, axes, stored), _seats(pivot, fused)),
                         }
     return None
 
@@ -357,14 +357,16 @@ def _report(root: Fold, axes: dict) -> None:
             _decline("sibling cluster", f"{view.states[0]!r} keeps {len(siblings)} same-axis sibling(s) no recipe fuses onto it")
 
 
-def rewrite_twisted(root, axes: tuple):
+def rewrite_twisted(root, axes: tuple, stores=()):
     """Fuse every two-pass reduce pair a recipe recognizes into its twisted carrier, to a fixpoint.
     ``axes`` is the kernel's axis table: two reduces fuse only over one extent, which the terms
-    name and the table holds."""
+    name and the table holds. ``stores`` are the kernel's stores (``TileOp.output_specs``), each of which tells its
+    values by name."""
     if not isinstance(root, Fold):
         return root
+    stored = frozenset(name for spec in stores for name in (*spec.write.values, *spec.write.deps()))
     table = {axis.name: axis for axis in axes}
-    while (mapping := _click(root, table)) is not None:
+    while (mapping := _click(root, table, stored)) is not None:
         if id(root) in mapping:  # a reduce with no reader: what stands for its states, read by nothing but the stores
             taken = [seat for _, seat in sorted(mapping[id(root)].items())]
             whole = Fold(operands=(root,), lift=Lambda(root.exposes, Body(()), root.exposes))

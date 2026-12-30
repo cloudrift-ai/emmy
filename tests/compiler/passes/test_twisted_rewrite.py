@@ -610,6 +610,10 @@ _SHARED_LOOPS = {
     "both-channels-in-one-loop": ((_MAX,), (_EXP, _WEIGHTED), "lq", {"m", "l", "q"}, set()),
     "both-channels-beside-a-sum": ((_MAX, _SUM_Y), (_EXP, _WEIGHTED), "lpq", {"m", "l", "q"}, {"p"}),
     "the-maximum-again-beside-the-second-pass": ((_MAX,), (_EXP, _AGAIN), "ln", {"m", "l"}, set()),
+    "the-maximum-again-beside-the-first-pass": ((_MAX, _AGAIN.replace("c", "k")), (_EXP,), "ln", {"m", "l"}, set()),
+    # A store tells its value by name, so a maximum the kernel stores beside the first pass's stays a state of its own.
+    "two-maxima-that-are-stored": ((_MAX, _AGAIN.replace("c", "k")), (_EXP,), "lMN", {"m", "l"}, {"n"}),
+    "two-maxima-that-are-stored-in-two-loops": ((_MAX,), (_EXP, _AGAIN), "lMN", {"m", "l"}, {"n"}),
 }
 
 
@@ -620,18 +624,29 @@ def test_a_recipe_finds_its_pair_among_the_states_of_shared_loops(name: str) -> 
     carrier, and the kernel computes what it did."""
     first, second, stored, carried, plain = _SHARED_LOOPS[name]
     loops = [f"  for {axis} in 0..5:\n" + indent("\n".join(folds), " " * 4) for axis, folds in (("k", first), ("c", second))]
-    kernel = LoopOp(body=parse_body("\n".join(("for i in 0..5:", *loops, *(f"  out_{value}[i] = {value}" for value in stored)))))
+    kernel = LoopOp(
+        body=parse_body(
+            "\n".join(
+                (
+                    "for i in 0..5:",
+                    *loops,
+                    *(f"  r{value} = 2.0 * {value}\n  out_{value}[i] = r{value}" for value in stored.lower()),
+                    *(f"  own_{value.lower()}[i] = {value.lower()}" for value in stored if value.isupper()),
+                )
+            )
+        )
+    )
     tile = lift_loop_op(kernel)
-    rewritten = replace(tile, op=rewrite_twisted(tile.op, tile.axes))
+    rewritten = replace(tile, op=rewrite_twisted(tile.op, tile.axes, tile.output_specs))
     (carrier,) = _twisted_folds(rewritten.op)
     left = {state for fold in _folds(rewritten.op) if fold.axis is not None and fold is not carrier for state in fold.exposes}
     assert (set(carrier.exposes), left) == (carried, plain)
     rng = np.random.default_rng(0)
     arrays = {buffer: rng.standard_normal((5, 5), np.float32) for buffer in kernel.inputs}
-    shapes = {f"out_{value}": (5,) for value in stored}
+    shapes = {output: (5,) for output in kernel.outputs}
     want, got = (execute_loop_op_cpp(op, arrays, shapes) for op in (kernel, LoopOp(body=rewritten.loop_body)))
-    for value, (one, other) in enumerate(zip(want, got, strict=True)):
-        np.testing.assert_allclose(other, one, rtol=1e-5, atol=1e-5, err_msg=stored[value])
+    for output, one, other in zip(kernel.outputs, want, got, strict=True):
+        np.testing.assert_allclose(other, one, rtol=1e-5, atol=1e-5, err_msg=output)
 
 
 def _flat_passes(first: str, second: str, *, variance: bool = False, weight: str = "") -> str:

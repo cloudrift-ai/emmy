@@ -1043,7 +1043,7 @@ def _lift_pieces(fragment: Graph, tile: TileOp, kept: frozenset[str] = frozenset
             taken = {**decided, "placement_decided": True} if kept & {tensor.name for tensor in node.outputs} else dict(decided)
             node.op = replace(
                 lifted,
-                op=rewrite_twisted(lifted.op, lifted.axes),
+                op=rewrite_twisted(lifted.op, lifted.axes, lifted.output_specs),
                 split_consumed=tile.split_taken,
                 knobs=consume_kernel_row(lifted.knobs),
                 **taken,
