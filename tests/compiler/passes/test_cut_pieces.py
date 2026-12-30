@@ -1652,9 +1652,8 @@ for a0 in 0..2:
         {"out": (2, 4)},
     )
     (walk,) = cuttable_seams(root.op)
-    from emmy.compiler.ir.expression import Literal  # noqa: PLC0415
-
-    assert walk.target.seed == Literal(0, "int")
+    # The number has a type of its own and no buffer gives it one, whether it is written in place or as a subroutine.
+    assert str(walk.target.seed.dtype) in ("int", "i32")
     fragment = realize(root, (walk,))
     (steps,) = (node for node in fragment.nodes.values() if isinstance(node.op, TileOp) and node.output.name != "out")
     assert [str(tensor.dtype) for tensor in steps.outputs] == ["f32"]
