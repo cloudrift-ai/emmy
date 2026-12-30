@@ -405,8 +405,10 @@ impl Same<'_> {
 
     fn folds(&mut self, f: (&Fold, usize), g: (&Fold, usize), bound: &Bound) -> Result<bool> {
         let ((f, c), (g, d)) = (f, g);
-        if f.ptr_eq(g) && bound.iter().all(|(a, b)| a == b) {
-            return Ok(c == d);
+        // Two states of one fold are compared as any two are: a kernel written out folds one value once for each reader,
+        // and those sums share their loop.
+        if f.ptr_eq(g) && c == d && bound.iter().all(|(a, b)| a == b) {
+            return Ok(true);
         }
         let axes = (
             f.axis().expect("a fold binds an axis"),

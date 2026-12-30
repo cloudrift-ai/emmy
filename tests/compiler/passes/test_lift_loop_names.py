@@ -148,6 +148,17 @@ def test_two_products_of_one_operand_are_one_fold_of_two_states() -> None:
     assert len(contraction.bilinear_channels()) == 2 and len(contraction.operands) == 3
 
 
+def test_two_products_of_one_normed_operand_are_one_fold_of_two_states() -> None:
+    """A gate and an up product read one normed row. Written out, each has its own mean of squares, and the two means
+    share their loop: two states of one fold, and one value. So the products share their operand, the kernel is one
+    contraction with a channel each beside one mean."""
+    normed = "x * torch.rsqrt((x * x).mean(-1, keepdim=True))"
+    tile = _lifted(f"lambda x, wg, wu: (({normed}) @ wg) * (({normed}) @ wu)", ((5, 16), (16, 8), (16, 8)))
+    (contraction,) = (site.node for site in tile.sites if site.node.as_contraction() is not None)
+    assert len(contraction.bilinear_channels()) == 2
+    assert len(list(tile.loop_body.iter_of_type(Accum))) == 3
+
+
 def test_a_softmax_keeps_its_sums_and_its_division_apart() -> None:
     """The division reads the sum, which stands behind its last round: the two loops of 32 stay two."""
     body = _lifted(*_PROGRAMS["softmax"]).loop_body
