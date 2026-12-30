@@ -9,7 +9,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::{Buffers, Cells, Kernel, Labelled, at_row, by_name, labelled, model::mix};
+use super::every::Taken;
+use super::{Buffers, Cells, Kernel, Labelled, agree_at_row, by_name, labelled, model::mix};
 use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
@@ -739,34 +740,33 @@ impl Plain<'_> {
     }
 }
 
-/// What a kernel stores, by each judge at a few small sizes and draws, its buffers and sizes told as its key matches
-/// them. A judge that does not cover the kernel says nothing. Beside an answer stands whether its run met a test or a loaded
-/// whole number: the run over every cell then takes a second run in, so it is held to none that did not.
-fn judged(body: &Body, found: &Labelled) -> Vec<Option<u128>> {
-    const SIZES: [[i64; 2]; 7] = [[3, 4], [1, 1], [2, 1], [1, 2], [5, 2], [2, 5], [6, 5]];
-    let label = |buffer: Name| {
+/// The label of a buffer or a size, as the key of its kernel matches it.
+fn label(found: &Labelled) -> impl Fn(Name) -> u64 + '_ {
+    |buffer| {
         let held = found.buffers.iter().find(|(name, _)| *name == buffer);
         held.and_then(|(_, label)| *label)
             .unwrap_or_else(|| by_name(buffer))
+    }
+}
+
+/// What a kernel stores by [`Plain`] at a few small sizes and draws, its buffers and sizes told as its key matches them.
+/// Nothing where it does not cover the kernel.
+fn plain(body: &Body, found: &Labelled) -> Vec<Option<u128>> {
+    const SIZES: [[i64; 2]; 7] = [[3, 4], [1, 1], [2, 1], [1, 2], [5, 2], [2, 5], [6, 5]];
+    let label = label(found);
+    let rows = if found.sizes.is_empty() {
+        &SIZES[..1]
+    } else {
+        &SIZES
     };
-    let none = Buffers::new();
-    let few = if found.sizes.is_empty() { 1 } else { 3 };
-    // A kernel with no size says one thing at every row, and one with sizes may still be the same kernel.
-    let every = (0..3).map(|row| {
-        let kernel = Kernel::of(body, &none, LIMIT, Cells::Every);
-        (row < few)
-            .then(|| at_row(kernel, &label, row, &found.sizes).ok())
-            .flatten()
-            .map(|told| told.key)
-    });
-    let rows = if few == 1 { &SIZES[..1] } else { &SIZES };
-    let plain = rows.iter().flat_map(|row| {
+    let told = rows.iter().flat_map(|row| {
         let sizes = (found.sizes.iter().enumerate()).map(|(at, size)| (*size, row[at % 2]));
         let sizes: Held = sizes.collect();
+        let label = &label;
         (0..4).map(move |draw| {
             let mut run = Plain {
                 draw,
-                label: &label,
+                label,
                 sizes: sizes.clone(),
                 stored: BTreeMap::new(),
                 left: LIMIT,
@@ -780,7 +780,55 @@ fn judged(body: &Body, found: &Labelled) -> Vec<Option<u128>> {
             Some(run.stored.iter().map(cell).sum::<u128>())
         })
     });
-    every.chain(plain).collect()
+    told.collect()
+}
+
+/// What the judges say of two kernels with one key.
+#[derive(Default)]
+struct Verdict {
+    /// Whether a judge covers both.
+    compared: bool,
+    /// Whether a judge tells them apart.
+    wrong: bool,
+    /// Whether a run that takes no side of a test tells them apart where the judges do not. That is no fault: such a run holds
+    /// fewer laws than a choice has.
+    doubted: bool,
+    /// How the runs over every cell were taken.
+    taken: Vec<Taken>,
+}
+
+/// The two judges on two kernels with one key: the runs over every cell at three rows of the sizes, and [`Plain`].
+fn judged(kernels: [(&Body, &Labelled); 2]) -> Verdict {
+    let none = Buffers::new();
+    let mut verdict = Verdict::default();
+    let few = |found: &Labelled| if found.sizes.is_empty() { 1 } else { 3 };
+    let labels = kernels.map(|(_, found)| label(found));
+    // A kernel with no size says one thing at every row, and one with sizes may still be the same kernel.
+    for row in 0..few(kernels[0].1).min(few(kernels[1].1)) {
+        let of = |at: usize| {
+            let (body, found) = kernels[at];
+            let label: &dyn Fn(Name) -> u64 = &labels[at];
+            let kernel = Kernel::of(body, &none, LIMIT, Cells::Every);
+            (kernel, label, &found.sizes[..])
+        };
+        if let Ok((same, taken, no_side)) = agree_at_row([of(0), of(1)], row) {
+            verdict.compared = true;
+            verdict.wrong |= !same;
+            verdict.doubted |= !no_side;
+            verdict.taken.push(taken);
+        }
+    }
+    let [one, other] = kernels.map(|(body, found)| plain(body, found));
+    for (one, other) in one
+        .iter()
+        .zip(&other)
+        .filter_map(|(one, other)| one.zip(*other))
+    {
+        verdict.compared = true;
+        verdict.wrong |= one != other;
+    }
+    verdict.doubted &= !verdict.wrong;
+    verdict
 }
 
 /// Searches `count` kernels of `write`, with a loop of at most `whole` trips run whole. Two kernels with one key and two
@@ -792,10 +840,12 @@ fn searched(what: &str, write: fn(&mut Drawn) -> String, seed: u64, count: usize
         at: 0,
     };
     let none = Buffers::new();
-    type Known = (String, Body, Labelled, Option<Vec<Option<u128>>>);
+    type Known = (String, Body, Labelled);
     let mut first: HashMap<u128, Known> = HashMap::new();
     let (mut told, mut shared, mut compared) = (0, 0, 0);
     let mut wrong: Vec<(String, String)> = Vec::new();
+    let mut doubted: Vec<(String, String)> = Vec::new();
+    let mut taken: BTreeMap<Taken, usize> = BTreeMap::new();
     let mut lost: Vec<String> = Vec::new();
     let mut refused: BTreeMap<String, usize> = BTreeMap::new();
     let mut met: HashSet<String> = HashSet::new();
@@ -836,21 +886,20 @@ fn searched(what: &str, write: fn(&mut Drawn) -> String, seed: u64, count: usize
                 lost.push(text.clone());
             }
         }
-        let Some((other, held, labels, answers)) = first.get_mut(&key) else {
-            first.insert(key, (text, body, found, None));
+        let Some((other, held, labels)) = first.get(&key) else {
+            first.insert(key, (text, body, found));
             continue;
         };
         shared += 1;
-        let mine = judged(&body, &found);
-        let its = answers.get_or_insert_with(|| judged(held, labels));
-        let mut both = mine
-            .iter()
-            .zip(its.iter())
-            .filter_map(|(a, b)| a.zip(*b))
-            .peekable();
-        compared += usize::from(both.peek().is_some());
-        if both.any(|(mine, its)| mine != its) {
+        let verdict = judged([(held, labels), (&body, &found)]);
+        compared += usize::from(verdict.compared);
+        for how in verdict.taken {
+            *taken.entry(how).or_default() += 1;
+        }
+        if verdict.wrong {
             wrong.push((other.clone(), text));
+        } else if verdict.doubted {
+            doubted.push((other.clone(), text));
         }
     }
     println!(
@@ -858,6 +907,14 @@ fn searched(what: &str, write: fn(&mut Drawn) -> String, seed: u64, count: usize
         met.len(),
         first.len()
     );
+    println!(
+        "  runs over every cell: {taken:?}; {} pairs that a run with no side tells apart",
+        doubted.len()
+    );
+    doubted.sort_by_key(|(one, other)| one.len() + other.len());
+    for (one, other) in doubted.iter().take(2) {
+        println!("  told apart with no side:\n{one}and\n{other}");
+    }
     for (why, count) in &refused {
         println!("  {count} refused: {why}");
     }

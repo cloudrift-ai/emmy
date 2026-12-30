@@ -363,6 +363,33 @@ pub fn at_row(
     }
 }
 
+/// A kernel, the seed of its buffers and its sizes.
+#[cfg(test)]
+type Told<'a> = (Kernel<'a>, &'a dyn Fn(Name) -> u64, &'a [Name]);
+
+/// Whether two kernels store the same over every cell at the row `row`, each with the seed of its buffers and its sizes, and
+/// how that was asked ([`every::agree`]). Beside it stands whether they agree in a run that takes no side of a test too.
+#[cfg(test)]
+fn agree_at_row(kernels: [Told; 2], row: usize) -> Result<(bool, every::Taken, bool)> {
+    let [(one, ones, one_sizes), (other, others, other_sizes)] = kernels;
+    let known = [one.read()?, other.read()?];
+    let one = Kernel {
+        row: Some((row, one_sizes)),
+        ..one.with(&known[0])
+    };
+    let other = Kernel {
+        row: Some((row, other_sizes)),
+        ..other.with(&known[1])
+    };
+    let (same, taken) = every::agree([(one, ones), (other, others)])?;
+    let no_side = [
+        every::of_run(one, ones, 0)?,
+        every::of_run(other, others, 0)?,
+    ];
+    let apart = no_side[0].tested == no_side[1].tested && no_side[0].key != no_side[1].key;
+    Ok((same, taken, !apart))
+}
+
 /// The key of `body`: a fingerprint that does not follow the names of its buffers and its sizes.
 pub fn key(body: &Body, limit: u64) -> Result<Fingerprint> {
     key_of(Kernel::of(body, &Buffers::new(), limit, Cells::Free))
