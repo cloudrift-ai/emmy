@@ -64,7 +64,7 @@ see "The decision procedure".
 | Is one run for each outcome of the tests on trips enough? | Yes, for any tests: `outcomes_decide`, `outcomes_key`. Tests on one trip add up: `outcomes_add_up` | Every trip is free in each run, and the key says which trips have which outcome |
 | Has the body of a loop one form, however its loads are spelled? | `one_form`, `form_exists` | One loop, and indices that are formulas in its trip |
 | **Types, infinities, other operations:** `Core/HashTyped`, `Core/HashInfinite`, `Core/Ops`, `Core/OpsExamples`, `Core/OpsLaws`, `Core/OpsPass`, `Core/OpsPassExamples`, `Core/OpsCompact` | | |
-| Have kernels with several types one fingerprint, and what do types keep apart? | Yes: `Typed.same_fingerprint`, `facts`. A rounding, and one sum at two types: `kept_apart` | The loops have run. The other way is not proved |
+| Have kernels with several types one fingerprint, and what do types keep apart? | Yes: `Typed.same_fingerprint`, `facts`. A rounding, and one sum at two types: `kept_apart`. A sum or a product at a narrow type, and at a wide one: `narrow_apart` | The loops have run. The other way is not proved |
 | May a sum of literals be rounded? | No, or all values are one: `rounded_sums` | A sum has no order |
 | And with a spelled infinity, or a function of a literal? | One computation has one hash, for every table of values: `Value.has_laws` | A loaded value is finite, and each hash has an exact number in the run |
 | Is a minimum a maximum? What is a product over a loop? | `-max(-x, -y)`, with all the laws: `least_laws`. A factor for each trip: `trips` | A float type |
@@ -1367,7 +1367,9 @@ Numbers are exact, and a type is a set of numbers with a way to bring any number
   that goes through a type which has all of its numbers is converted once, so wider and back is nothing. Rounding
   twice to one type is rounding once.
 - **Kept apart** (`kept_apart`): `x.half().float()` and `x`, and `(x + y).float()` and `x.float() + y.float()`. An
-  `i32` through an `f32` is the first of these again, as `f32` does not have every `i32`.
+  `i32` through an `f32` is the first of these again, as `f32` does not have every `i32`. Three more are in
+  `narrow_apart`: `x * y * z` at `f16`, and at `f32` with the result brought to `f16`; the same for a sum; and
+  `(x * y) * z` and `x * (y * z)` where each line is a `bf16`.
 - **What never rounds:** a minus, an absolute value, a maximum, a minimum, a clamp, and a choice. Each gives a number
   that the type of the operands has, so it goes through a widening: `max(x.float(), y.float())` is
   `max(x, y).float()`. The minus and the maximum are two laws (`Facts`), and the others follow. The operands have to
@@ -1392,7 +1394,9 @@ values are one (`rounded_sums`).
 
 - **A sum at a type is one collection, and so is a product** (`one_hash`). `(a * b) * c` and `a * (b * c)` at `f16`
   are one kernel. A sum or a product at `f16` inside one at `f32` is one operand of it. The card rounds behind each
-  factor, and keeps the two apart for about a third of all random factors.
+  factor, and keeps the two apart for about a third of all random factors. *The type is the one it is computed at.*
+  Nothing is computed at `bf16`, so there is no collection at it: each such line is one operation at `f32`, with a
+  conversion behind it.
 - **A literal factor goes through a sum:** `p * (x + y)` is `p * x + p * y`, and `p * x + q * x` is `(p + q) * x`.
   `Core/Hash` has both for `f32`. At `f16` each changes about a third of all random cases (tried). A runner whose
   rounding at `f16` stands between the factor and the sum does not have them, which is safe and misses these matches.
@@ -2301,7 +2305,7 @@ the grammar of the compiler.
 | [`choices.json`](choices.json) | Pairs with a choice on a loaded value. A kernel is the list of what its cells store, with the type of each load | `two_kernels`: two keys, whatever the names are. Write the maximum of a drawn number as a loop too. `one_key`: one key, with no step ahead. `one_when_written`: one key, after the step that writes choices. `one_and_told_apart`: one kernel that the second hash splits; one key there is no fault |
 | [`stretches.json`](stretches.json) | 57 pairs that try how a key reads a loop | With every trip free, as for a kernel too large to run whole. A run of every trip does not test that. The program has to fold each summand by itself first. `two_keys` (28). `two_keys_or_refused` (18): a key may refuse one of the two. `one_key` (8): the second and the third ask for one fold for each summand, and the last five for a rule that turns a loop. `one_kernel_two_keys` (3): one kernel, and a key may give two. That is a lost match and never a wrong one |
 | [`sizes.json`](sizes.json) | The 16 runs, with numbers for six sizes each | A test, and no part of a key: two kernels with one key have to agree in all 16 runs |
-| [`one_or_two.loop`](one_or_two.loop) | 60 pairs: those of "The method, for a program", "With types" and "Ruled out", and four for "Every trip is free", the last two of them for the labels of buffers | `# same`: one key. `# apart`: two keys or a refusal, also where no run of the list of sizes tells the two apart. `# same or two keys` (8): one kernel, and a key may give two or refuse it. Three spell a quotient or a clamp of sizes in two ways, one a quotient of a loaded number, three have a conversion that is exact, and one loads a cell ahead of its store |
+| [`one_or_two.loop`](one_or_two.loop) | 63 pairs: those of "The method, for a program", "With types" and "Ruled out", and four for "Every trip is free", the last two of them for the labels of buffers | `# same`: one key. `# apart`: two keys or a refusal, also where no run of the list of sizes tells the two apart. `# same or two keys` (8): one kernel, and a key may give two or refuse it. Three spell a quotient or a clamp of sizes in two ways, one a quotient of a loaded number, three have a conversion that is exact, and one loads a cell ahead of its store |
 | [`rewritings.json`](rewritings.json) | What each rewriting costs as floats | See "The columns of the table of rewritings" |
 | [`kernels.json`](kernels.json) | 77 pairs of kernels, and for one kernel all right matchings of the buffers | Take the key of each kernel, with no name of a buffer in it, and with every trip free too. `two_keys` (54): one key is a fault, and a refusal is none. `one_key` (17): one key is asked. `one_kernel_two_keys` (6): one kernel, and a key may give two or refuse it, which is a lost match. One key has to give one of the matchings in the file |
 | [`values.json`](values.json) | 42 pairs of functions with their operands, some under a sum or a maximum over a loop | Take the key of each value, with every buffer and the free coordinates `i` and `j` under their own names. `two_keys` (22): one key is a fault. `one_key` (18): one key is asked. `one_value_two_keys` (2): either |
@@ -2330,11 +2334,12 @@ the grammar of the compiler.
   and `j` (`Core/ValuesJson`). The key with every trip free is taken beside that, and joins no two values. The terms
   have one type, and no range, no recipe and no observer.
 - *`one_or_two.loop`.* Each pair says who answers it. Lean computes 40 from the kernels that are printed, and 11 for a
-  model that stands beside the text. It proves 6. For 3 it has `kept_apart`, on a pair of the same shape. The loops of
-  these pairs are short, and a program that runs them whole tests nothing of the rule for free trips. 22 pairs try
-  named sizes. Of the 18 that are two kernels the runs of the list tell 6, and a key with the sizes free tells all 18.
-  Three more test a trip against a number that no run of the list reaches. No pair has an `f64`, since the compiler
-  computes nothing at that type. `N % 2` as a range has no trip at an even size, so the file has `N % 2 + 1` and `2`.
+  model that stands beside the text. It proves 6. For 6 it has `kept_apart` or `narrow_apart`, on a pair of the same
+  shape. The loops of these pairs are short, and a program that runs them whole tests nothing of the rule for free
+  trips. 22 pairs try named sizes. Of the 18 that are two kernels the runs of the list tell 6, and a key with the
+  sizes free tells all 18. Three more test a trip against a number that no run of the list reaches. No pair has an
+  `f64`, since the compiler computes nothing at that type. `N % 2` as a range has no trip at an even size, so the file
+  has `N % 2 + 1` and `2`.
 
 ### Replaying the table of operations
 
@@ -2400,10 +2405,10 @@ That a clamp with both a least and a greatest has one writing.
   meant for the values that one comparison meets. Nothing here proves that a table filled on the way does it.
 
 **In a fingerprint with types.** That two kernels with one fingerprint are the same: `fingerprint_exact` is for one
-type. `kept_apart` has two types of whole numbers and not `f16` and `f32`. That each real way into a type does nothing
-to the numbers the type has: this is what a type means, and it was tried on numbers. Types and infinities stand in two
-theorems, and the one on infinities has one float type and no quotient. That a hash can have the tables, among them
-that of a maximum which drops its start. A call of a subroutine.
+type. `kept_apart` and `narrow_apart` have two types of whole numbers and not `f16` and `f32`. That each real way into
+a type does nothing to the numbers the type has: this is what a type means, and it was tried on numbers. Types and
+infinities stand in two theorems, and the one on infinities has one float type and no quotient. That a hash can have
+the tables, among them that of a maximum which drops its start. A call of a subroutine.
 
 **In a fingerprint with tests.** Terms have tests there, and the statements of a kernel do not. That the statements of
 a row run as `run_hash` says holds for each row, and that a program with a `Cond` gives those terms is not proved. A
