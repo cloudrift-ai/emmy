@@ -1206,6 +1206,9 @@ pub fn fingerprint(
     Ok(found.py()?.text())
 }
 
+/// A key as Python has it: its hash, its text, the label of each buffer, and the sizes.
+type LabelledKey = (String, String, HashMap<String, Option<u64>>, Vec<String>);
+
 /// A kernel's key (`emmy_ir::fingerprint::labelled`): its hash as `fingerprint` gives it, the text that decides where two
 /// hashes are one, and what matches the kernel to another of that text: the label of each buffer by its name, `None` for one that no stored cell depends
 /// on, and the named sizes in the order the key placed them. A kernel with no key raises `NotTold`.
@@ -1215,7 +1218,7 @@ pub fn labelled_key(
     body: &Bound<'_, PyAny>,
     limit: u64,
     buffers: HashMap<String, String>,
-) -> PyResult<(String, String, HashMap<String, Option<u64>>, Vec<String>)> {
+) -> PyResult<LabelledKey> {
     use emmy_ir::fingerprint::{Cells, Kernel, labelled};
     let body = PyBody::from_iterable(body)?;
     let buffers = declared(&buffers)?;
