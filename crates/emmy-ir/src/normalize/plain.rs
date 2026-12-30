@@ -127,7 +127,11 @@ impl Expansion {
         let mut out = Vec::with_capacity(body.len());
         let mut waiting: Vec<Arc<Statement>> = body.stmts().iter().rev().cloned().collect();
         while let Some(stmt) = waiting.pop() {
-            let stmt = super::once::reading_by(&stmt, &instead);
+            // Only the names it reads: a long body has many values in place of others.
+            let read: HashMap<Name, Name> = (crate::body::free_names(&stmt).into_iter())
+                .filter_map(|name| instead.get(&name).map(|held| (name, *held)))
+                .collect();
+            let stmt = super::once::reading_by(&stmt, &read);
             let nested = stmt.nested();
             if !nested.is_empty() {
                 let mut bodies = Vec::with_capacity(nested.len());
