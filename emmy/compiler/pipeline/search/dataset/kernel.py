@@ -120,9 +120,8 @@ class KernelDef(Wire):
         from emmy.compiler.wire import wire_writes  # noqa: PLC0415 — the wire module imports this module's neighbours
 
         written = wire_writes(self.loop_ir)
-        outputs = (output for node in self.loop_ir["nodes"] for output in node["outputs"])
-        shapes = (tuple(str(dim) if isinstance(dim, int) else "sym" for dim in shape) for name, _, shape in outputs if name in written)
-        return tuple(sorted(shapes))
+        outputs = {output[0]: output[2] for node in self.loop_ir["nodes"] for output in node["outputs"]}
+        return tuple(sorted(tuple(str(dim) if isinstance(dim, int) else "sym" for dim in outputs[name]) for name in written))
 
     @cached_property
     def key(self) -> KernelKey:
