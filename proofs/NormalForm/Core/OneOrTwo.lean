@@ -21,7 +21,8 @@ inductive How
   /-- The definitions of the proofs give it, for the kernels that are printed. -/ | computed
   /-- The same, for a model of the pair. The text stands beside it and is written by hand. -/ | modelled
   /-- It is a theorem on the expressions that are printed. -/ | proved
-  /-- It is a theorem on a pair of the same shape, with a wide and a narrow type (`Typed.kept_apart`). -/ | shape
+  /-- It is a theorem on a pair of the same shape, with a wide and a narrow type (`Typed.kept_apart`,
+  `Typed.narrow_apart`). -/ | shape
   deriving DecidableEq
 
 structure Pair where
@@ -290,6 +291,11 @@ def proved (why : String) (s : Width) (inputs : ℕ) {t : Width} (x y : Of t) (_
 def apartBy (how : How) (why : String) (s : Width) (inputs : ℕ) {t : Width} (x y : Of t) : Pair :=
   { why, one := false, how, left := ofValue s inputs x, right := ofValue s inputs y, holds := true }
 
+/-- A pair of `Typed.narrow_apart`, with the lines behind its three inputs. An operand is not converted in a line of its own here. -/
+def stored (why : String) (s : Width) (left right : List String) : Pair :=
+  let kernel (l : List String) := ofValue s 3 (input s 0) |>.take 3 |> (· ++ l ++ [s!"O[0] = v{l.length - 1}"])
+  { why, one := false, how := .shape, left := kernel left, right := kernel right, holds := true }
+
 theorem law {t : Width} {x y : Of t} (h : Base (S := widths) t x y) : Alike x y := .law (.inl h)
 theorem fact {t : Width} {x y : Of t} (h : Facts (S := widths) t x y) : Alike x y := .law (.inr h)
 /-- Wider and back is nothing. -/
@@ -336,6 +342,12 @@ def types : List Pair := [
   proved "A rounding behind each factor" .f16 3 (.mul (.mul (input .f16 0) (input .f16 1)) (input .f16 2))
     (.mul (input .f16 0) (.mul (input .f16 1) (input .f16 2)))
     (law (.mul_assoc ..)),
+  stored "A product at f16, or one at f32 that is rounded at its end" .f16 ["f16 v0 = x * y", "f16 v1 = v0 * z"]
+    ["f32 v0 = x * y", "f32 v1 = v0 * z", "f16 v2 = copy(v1)"],
+  stored "A sum at f16, or one at f32 that is rounded at its end" .f16 ["f16 v0 = x + y", "f16 v1 = v0 + z"]
+    ["f32 v0 = x + y", "f32 v1 = v0 + z", "f16 v2 = copy(v1)"],
+  stored "A rounding behind each factor at bf16, where nothing is computed" .bf16 ["bf16 v0 = x * y", "bf16 v1 = v0 * z"]
+    ["bf16 v0 = y * z", "bf16 v1 = x * v0"],
   { proved "A minus or a maximum that is rounded" .f16 2 (into .f16 (larger (into .f32 (input .f16 0)) (minus (into .f32 (input .f16 1)))))
       (larger (input .f16 0) (minus (input .f16 1)))
       (.trans (.conv _ _ (.trans (.pick _ (.refl _)
@@ -410,7 +422,7 @@ def pairs : List Pair := sizes ++ listed ++ farTests ++ tests ++ types ++ ruledO
 -- Every answer that Lean can give is the one that is stated, and every kernel has a text.
 #guard pairs.all fun p => p.holds ∧ (p.left ++ p.right).all fun l => !(l.replace " ? " "").contains '?'
 -- How many answers have which ground.
-#guard [How.computed, .modelled, .proved, .shape].map (fun h => (pairs.filter (·.how = h)).length) = [40, 11, 6, 3]
+#guard [How.computed, .modelled, .proved, .shape].map (fun h => (pairs.filter (·.how = h)).length) = [40, 11, 6, 6]
 
 def How.text : How → String
   | .computed => "Computed in Lean." | .modelled => "Computed in Lean, for a model that stands beside this text."
