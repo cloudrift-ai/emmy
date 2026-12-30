@@ -94,31 +94,40 @@ def _code(source: str) -> str:
 #: coordinate. Every other instruction is work.
 _PLACES = re.compile(r"(mov|add|addc|sub|subc|mul|mad|div|rem|abs|neg|min|max|shl|shr|shf|and|or|xor|not|bf[a-z]|selp|setp|set|cvt)\.")
 _FLOAT = re.compile(r"\.b?f(16|32|64)|\.e4m3|\.e5m2")
+#: What code does not move across: a jump, and a wait for other threads.
+_TURNS = re.compile(r"(bra|brx|call|ret|bar|barrier|fence|griddepcontrol|mbarrier|wgmma\.\w+group)\b")
 _COUNTED = re.compile(r"(?:@\S+\s+)?(setp\.\w+)\.[su]\d+ .*, (-?\d+);")
 _INSTRUCTION = re.compile(r"(@\S+\s+)?([a-z_][\w.:]*)")
 
 
 def work(code: str) -> tuple[str, ...]:
-    """What the PTX ``code`` does, in the order it does it: its memory accesses, float operations, waits, labels and
-    jumps, the bound each loop is tested at and the shared memory it takes, with no register, no buffer and no
-    whole-number arithmetic. Two kernels of one work take one time: they run the same loops over the same work and
-    differ in how a place is computed, in the order of their buffers or in the sides of a sum. A value computed once a
-    row in one of them and once a cell in the other is more float operations inside a loop, so another work."""
-    out = []
+    """What the PTX ``code`` does: its memory accesses, float operations and waits, the bound each loop is tested at and
+    the shared memory it takes, with no register, no buffer and no whole-number arithmetic. The labels and jumps stand
+    in order, and what runs between two of them, which no other order changes, is sorted. Two kernels of one work take
+    one time: they run the same loops over the same work and differ in how a place is computed, in the order of their
+    buffers or in the sides of a sum. A value computed once a row in one of them and once a cell in the other is
+    float operations inside another loop, so another work."""
+    out, straight = [], []
+
+    def turn(jump: str) -> None:
+        out.extend((*sorted(straight), jump))
+        straight.clear()
+
     for line in map(str.strip, code.splitlines()):
         if not line or line.startswith("//") or "ld.param" in line:
             continue
         if line.endswith(":"):
-            out.append("label")
+            turn("label")
         elif line.startswith((".shared", ".local")):
-            out.append(re.sub(r"\S+\[", "[", line))
+            straight.append(re.sub(r"\S+\[", "[", line))
         elif counted := _COUNTED.fullmatch(line):
-            out.append(" ".join(counted.groups()))
+            straight.append(" ".join(counted.groups()))
         elif (found := _INSTRUCTION.match(line)) and (
             not _PLACES.match(found[2]) or (_FLOAT.search(found[2]) and not found[2].startswith("mov"))
         ):
-            out.append(("if " if found[1] else "") + found[2])
-    return tuple(out)
+            name = ("if " if found[1] else "") + found[2]
+            turn(name) if _TURNS.match(found[2]) else straight.append(name)
+    return (*out, *sorted(straight))
 
 
 _DOCUMENTS: dict[str, GoldenFile] = {}  # the files this process has loaded, by path
