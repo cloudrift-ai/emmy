@@ -257,11 +257,12 @@ def stores_beside_folds(body: Body) -> Body:
     return Body(tuple(each for stmt in body for each in apart(stmt)))
 
 
-def _fuse_pair(outer: Loop, inner: Loop, shapes: dict, between: tuple[Loop, ...] = ()) -> tuple[Loop, bool] | None:
+def _fuse_pair(outer: Loop, inner: Loop, shapes: dict, between: tuple[Loop, ...] = (), turned: bool = False) -> tuple[Loop, bool] | None:
     """The fused nest for a perfectly-nested free pair, and whether every access reads the joined axis whole, or
     ``None`` when the pair declines. The free loops ``between`` them (outermost first) interchange outward: the fused
-    axis sits where ``inner`` was, under them."""
-    p, q = outer.axis, inner.axis
+    axis sits where ``inner`` was, under them. ``outer`` is the higher digit, or ``inner`` where the pair is ``turned``."""
+    high, low = (inner, outer) if turned else (outer, inner)
+    p, q = high.axis, low.axis
     if p.name == q.name or p.window is not None or q.window is not None:
         return None
     if not (p.extent.is_static and q.extent.is_static):
@@ -273,7 +274,7 @@ def _fuse_pair(outer: Loop, inner: Loop, shapes: dict, between: tuple[Loop, ...]
         ax = getattr(s, "axis", None)
         if ax is not None and ax.name in (p.name, q.name):
             return None  # an inner loop shadows a pair name — substitution would capture
-    fused = _one_axis(outer, inner, tuple(inner.body))
+    fused = _one_axis(high, low, tuple(inner.body))
     joined = Body((fused,))
     clean = _folds_clean(fused, q.name, shapes)
     if not clean and not (_stored_whole(joined, q.name) and _held_whole(joined, q.name, shapes)):
@@ -294,7 +295,7 @@ def _free_chain(loop: Loop) -> list[Loop]:
     return out
 
 
-def _fuse_once(body: Body, shapes: dict, whole=lambda body: body) -> Body | None:
+def _fuse_once(body: Body, shapes: dict, turned: bool, whole=lambda body: body) -> Body | None:
     """The body with ONE pair fused (outermost-first, depth-first, the nearest partner first), or
     ``None`` when no pair fuses. The caller iterates to fixpoint, so an outer pair exposed by an
     inner fusion is picked up on the next round. ``whole`` gives the kernel's body around ``body``: a pair an operand
@@ -304,11 +305,11 @@ def _fuse_once(body: Body, shapes: dict, whole=lambda body: body) -> Body | None
             continue
         chain = _free_chain(s)
         for j in range(1, len(chain)):
-            if (pair := _fuse_pair(s, chain[j], shapes, tuple(chain[1:j]))) is not None:
+            if (pair := _fuse_pair(s, chain[j], shapes, tuple(chain[1:j]), turned)) is not None:
                 fused = Body((*body[:i], pair[0], *body[i + 1 :]))
                 if pair[1] or _sides_alone(whole(fused)) <= _sides_alone(whole(body)):
                     return fused
-        inner = _fuse_once(s.body, shapes, lambda b, i=i, s=s: whole(Body((*body[:i], s.replace(body=b), *body[i + 1 :]))))
+        inner = _fuse_once(s.body, shapes, turned, lambda b, i=i, s=s: whole(Body((*body[:i], s.replace(body=b), *body[i + 1 :]))))
         if inner is not None:
             return Body((*body[:i], s.replace(body=inner), *body[i + 1 :]))
     return None
@@ -386,6 +387,8 @@ def canonical_free_axes(body: Body, shapes: dict) -> Body | None:
     changed = False
     while (step := _split_once(body, body.axis_names, shapes)) is not None:
         body, changed = step, True
-    while (step := _fuse_once(body, shapes)) is not None:
+    # Free loops are parallel, so the higher digit may stand inside the lower one. A nest in the order of its digits goes
+    # first: it keeps the pair a store writes whole.
+    while (step := _fuse_once(body, shapes, False) or _fuse_once(body, shapes, True)) is not None:
         body, changed = step, True
     return body if changed else None

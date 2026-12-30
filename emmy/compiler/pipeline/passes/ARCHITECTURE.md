@@ -812,7 +812,8 @@ split-store spelling — `[…, f/Q, f%Q]` when the buffer's row-major flatten f
 or the permuted `[…, f/Q, …, f%Q]` of a transposed output. The pair need not be adjacent: free loops are
 parallel, so the perfectly-nested free loops between them (the `transpose(1, 2)` every attention projection
 fuses after its view puts `seq` between `heads` and `head_dim`) interchange outward and the fused axis takes
-the inner loop's place. Any surviving residue elsewhere (an axis addressed alone, a predicate over the pair)
+the inner loop's place. A body keeps the order it was written in, so the higher digit may stand inside the lower
+one; that pair is tried once no pair in the order of its digits is left. Any surviving residue elsewhere (an axis addressed alone, a predicate over the pair)
 declines the pair and the nest stands. A store that reverses the quotient/remainder order also stays split because
 output-storage order is canonical. Split and unsplit spellings of one contraction thereby converge to ONE canonical
 nest — one kernel identity, one shape key, one golden family.
