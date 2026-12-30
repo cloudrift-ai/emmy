@@ -6,6 +6,7 @@ import NormalForm.Core.Box
 import NormalForm.Core.ChoicesJson
 import NormalForm.Core.Clamp
 import NormalForm.Core.DataFiles
+import NormalForm.Core.FewestLoops
 import NormalForm.Core.FreeKernel
 import NormalForm.Core.FreeKey
 import NormalForm.Core.FreeTrips
