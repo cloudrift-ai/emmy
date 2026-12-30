@@ -1942,6 +1942,33 @@ finds the fault of "and" and "or" at its default size; the documents.
   subroutines, and may have several bodies with one key; a sum is no longer folded into its affine form, the key reads
   such spellings alike; evidence is also found by key; the proofs' laws are the key's and no longer normalization's.
 
+**The key holds against every stored kernel** (the join-on-key session, on `dce4ba5a8`, store version 74): each stored RTX
+5090 kernel run against the body written from its key, one for each form up to sizes, 1,407 of 1,408 forms give the
+same numbers. The one with no verdict (61) is too large to compile there; its smaller twin agrees. The three scatters
+left open were the shrinking of a size and not of the number that depends on it. Limits: most at smaller sizes and on a
+sample of their cells, every narrow type rounded, f32 as a double, so another order of an f32 sum is not seen. Bodies of
+305 to 6,144 folds take 0.2 to 2.1 s, so the slowdown is gone. Four kernels come back with another key (66, 1619, 1632,
+1637): lost matches. It runs the kernels whose text version 75 changed next, and writes only if one disagrees.
+
+**The restamp's preparation is done; the run of every card is chained on the VM** (the code `main` builds, then the whole
+suite on the candidate with the last code generation mends, then the dry run from `main`'s copies in a tree of its own).
+
+- Four small mends of generated code gave times back: `x * 1.0 + y` is a sum; a cell two loops load is loaded once
+  (`x + 2048 + 512` is `x + 2560`); a product and its sum outside every loop count as one work; what nothing reads
+  counts for none. V100 PCIe keeps 58 of 58 times, the 28 programs of the RTX 5090 32 of 40.
+- In the samples no row or decision is dropped for a name that was not found. Two decisions fail by themselves: the
+  parent offers no cut of a value of that size any more; the other 5 decisions and 5 rows stand on them.
+- `rtx5090:1325` loses both its times: one schedule is not offered, the other launches 4,096 blocks where `main`
+  launched 4,718,592.
+- The corpus was restamped on this branch on 2026-12-27 and lost rows then, so it starts from `main`'s copies as well,
+  if that loses less.
+
+**The rules of `AGENTS.md` are brought to the design in force**, approved by the owner from the old and the new sentence
+of each ("Yes, update them", 2026-12-29). The table goes into the pull request.
+
+**The key at store version 75:** 1,617 of 1,635 stored RTX 5090 kernels keep their key through a written body, and all of
+them give the same numbers (the join-on-key session); no wrong join.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.

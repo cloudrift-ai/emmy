@@ -235,8 +235,8 @@ what they are made of. It leaves a loop only as a copy, with a value that reads 
 a loop that may take no trip, and a named size is not known to be one or more: nothing refuses an empty input. The two
 steps are taken in turn until neither changes the body. The parts of a loop are made one loop first
 (`normalize/parts.rs`): where the polyhedron that covers them (`normalize/cover.rs`) has as many points as they have
-together and no two overlap, all of them or none. It is no step of normalization and the key reads the kernel as it was.
-The Tile lift calls it. The body it returns stores the same cells with the same values and reads each name where it is
+together and no two overlap, all of them or none. It is no step of normalization, and the key of the body it returns is
+meant to be the key of the one it took. The Tile lift calls it. The body it returns stores the same cells with the same values and reads each name where it is
 bound, or it answers an error; its tests hold drawn kernels to a run in the order written.
 
 **A key is the text of what a kernel stores** (`fingerprint/symbol.rs`). The kernel is run once with a symbol in place
