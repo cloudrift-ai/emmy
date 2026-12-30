@@ -10,16 +10,20 @@ HEAD='''#include <cmath>
 #include <unordered_map>
 #include <string>
 #include <unistd.h>
+#define EDGE (CELLS<20?1:4)
+#ifndef INPUT
+#define INPUT 1.0
+#endif
 typedef long long L; typedef double D; static L out_of=0;
-static inline D h(uint64_t b,uint64_t i){uint64_t x=(i+1)*0x9E3779B97F4A7C15ull^(b+7)*0xC2B2AE3D27D4EB4Full; x^=x>>29; x*=0xBF58476D1CE4E5B9ull; x^=x>>32; return (D)(x&0xFFFFF)/524288.0-1.0;}
-static inline D hi(uint64_t b,uint64_t i,L m){return floor((h(b,i)+1)*0.5*m);}
+static inline D h(uint64_t b,uint64_t i){uint64_t x=(i+1)*0x9E3779B97F4A7C15ull^(b+7)*0xC2B2AE3D27D4EB4Full; x^=x>>29; x*=0xBF58476D1CE4E5B9ull; x^=x>>32; return ((D)(x&0xFFFFF)/524288.0-1.0)*INPUT;}
+static inline D hi(uint64_t b,uint64_t i,L m){return floor((h(b,i)/INPUT+1)*0.5*m);}
 static inline D where(D c,D a,D b){return c!=0?a:b;} static inline D maximum(D a,D b){return a>b?a:b;} static inline D minimum(D a,D b){return a<b?a:b;}
 static inline D rsqrt(D a){return 1/sqrt(a);} static inline D sigmoid(D a){return 1/(1+exp(-a));} static inline D square(D a){return a*a;} static inline D relu(D a){return a>0?a:0;}
 static inline D rn(D a,int m,int lo,D top,bool sat){if(a==0||!std::isfinite(a))return a; int e; frexp(a,&e); e-=1; if(e<lo)e=lo; D u=ldexp(1.0,e-m); D r=nearbyint(a/u)*u; if(fabs(r)>top)return sat?copysign(top,a):copysign(INFINITY,a); return r;}
 static inline D r_f16(D a){return rn(a,10,-14,65504,0);} static inline D r_bf16(D a){return rn(a,7,-126,3.3895313892515355e38,0);} static inline D r_f8e4m3(D a){return rn(a,3,-6,448,1);} static inline D r_f4e2m1(D a){return rn(a,1,0,6,1);}
-static L CELLS=300; static inline bool want(L i,L size){if(size<=CELLS||i<4||i>=size-4)return true; uint64_t x=(uint64_t)i*0x9E3779B97F4A7C15ull; x^=x>>31; x*=0xBF58476D1CE4E5B9ull; x^=x>>30; return x%(uint64_t)(size/CELLS)==0;}
+static L CELLS=%s; static inline bool want(L i,L size){if(size<=CELLS||i<EDGE||i>=size-EDGE)return true; uint64_t x=(uint64_t)i*0x9E3779B97F4A7C15ull; x^=x>>31; x*=0xBF58476D1CE4E5B9ull; x^=x>>30; return x%(uint64_t)(size/CELLS)==0;}
 static inline D same(D a){return a;} static inline D div_(D a,D b){return a/b;} static inline D shr(D a,D b){return (D)((L)a>>(L)b);} static inline D shl(D a,D b){return (D)((L)a<<(L)b);} static inline D bor(D a,D b){return (D)((L)a|(L)b);} static inline D bxor(D a,D b){return (D)((L)a^(L)b);} static inline D band(D a,D b){return (D)((L)a&(L)b);}
-'''
+'''.replace('CELLS=%s','CELLS='+os.environ.get('CELLS','300'))
 def rd(t,e): return f'r_{t}({e})' if t in('f16','bf16','f8e4m3','f4e2m1') else e
 def code(body,buf,name,sizes):
     "The C++ of a body. `buf` gives each buffer its number, its shape and its type."
@@ -192,7 +196,7 @@ def pch():
         q=f'{h}.{os.getpid()}'; open(q+'.hpp','w').write(HEAD); subprocess.run(['clang++','-O1','-w','-ffp-contract=off','-x','c++-header',q+'.hpp','-o',q+'.pch'],check=True); os.replace(q+'.pch',h+'.pch')
     return h+'.pch'
 def built(f):
-    try: return subprocess.run(['clang++','-O1','-w','-ffp-contract=off','-include-pch',pch(),'-o',f,f+'.cc'],capture_output=True,text=True,timeout=20)
+    try: return subprocess.run(['clang++','-O1','-w','-ffp-contract=off','-include-pch',pch(),'-o',f,f+'.cc'],capture_output=True,text=True,timeout=int(os.environ.get('CC','20')))
     except subprocess.TimeoutExpired: return subprocess.CompletedProcess([],1,'','error: over 20 seconds')
 INT={'i64','i32','u8','f4e2m1x2'}
 def go(a):
@@ -209,7 +213,7 @@ def go(a):
     for n,(j,sh,ty,o) in b1.items():
         size=1
         for z in sh: size*=z
-        first=f'hi({j},i,{256 if ty in("u8","f4e2m1x2") else 3})' if ty in INT else rd(ty,f'h({j},i)')
+        first=f'(116+hi({j},i,10))' if ty=='u8' and 'scale' in n else f'hi({j},i,{256 if ty in("u8","f4e2m1x2") else 3})' if ty in INT else rd(ty,f'h({j},i)')
         if o:
             g.append(f'static std::unordered_map<L,D> A{j}a,A{j}b; static inline D at{j}(L i){{return (i<0||i>={size})?(out_of++,0):{first};}}'); 
             for s in 'ab': g.append(f'static inline void put{j}{s}(L i,D v){{if(i<0||i>={size})out_of++;else if(want(i,{size}))A{j}{s}[i]=v;}}')

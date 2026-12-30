@@ -121,6 +121,7 @@ def parse(text):
                     n=mk(m[1].strip(),tuple(V[x] for x in (m[2] or '').split(', ') if x)+((lit(Q(m[3])),'|') if m[3] else ()))
             N[a]=n; continue
         if l.startswith('store'):
+            l=re.sub(r' ?\[a slice of [^\]]*\]','',l)   # `sliced` writes it
             m=re.match(r'store (b\d+) of (\d+)(.*?) (v\d+(?:, v\d+)*)$',l)
             head=m[3]; vs=[V[x] for x in m[4].split(', ')]; value=vs.pop(0); dims=[]
             parts=re.findall(r', along \d+:((?: by \d+)*)',head); through=head.count('through a loop')
@@ -174,6 +175,7 @@ def parse2(text):
             else: raise No('a line I do not read: '+e[:60])
             V[a]=one(n); continue
         if l.startswith('store'):
+            l=re.sub(r' ?\[a slice of [^\]]*\]','',l)   # `sliced` writes it
             m=re.match(r'store (b\d+) (.*): (v\d+(?:, v\d+)*)$',l); vs=[V[x] for x in m[3].split(', ')]; value=vs.pop(0); dims=[]; loops=[]
             for g in re.findall(r'\[(.*?)\]',m[2]):
                 if g=='loop': loops.append((vs.pop(0),vs.pop(0),vs.pop(0))); continue
@@ -1385,3 +1387,22 @@ if TYPED:
     plain=Put.text
     def text_(p): return typed(plain(p),p.bufs)
     Put.text=text_
+
+def sliced(body,text):
+    """The loops of a written body that walk a slice of an axis, as the key's marks say. The key does not say which loop: one that an index adds to a multiple of its own length, else one of the whole axis, else any."""
+    lines=body.split('\n')
+    for n,split in sorted(set(re.findall(r'\[a slice of (a size|\d+)(, split)?\]',text))):
+        best=None
+        for j,l in enumerate(lines):
+            m=re.match(r'(\s*)for (a\d+) in 0\.\.(.+):$',l)
+            if not m: continue
+            v,e=m[2],m[3]; whole=e==n or n=='a size' and re.fullmatch(r'N\d+',e); step=re.search(re.escape(e)+r' \* a\d+ \+ '+v+r'\b|\b'+v+r' \+ '+re.escape(e)+r' \* a\d+',body)
+            fits=e.isdigit() and n.isdigit() and int(n)%int(e)==0
+            rank=0 if step and (fits or n=='a size') and not whole else 1 if whole else 2 if fits or n=='a size' else 3
+            if best is None or rank<best[0]: best=(rank,j,m[1],v,e)
+        if best is None or best[0]==3:   # the loop was written out: one of a single trip around the body has the mark
+            z=n if n.isdigit() else next(iter(re.findall(r'\bN\d+\b',body)),'N1'); j=next(j for j,l in enumerate(lines) if l and l[0]!=' ' and not l.startswith('sub '))
+            lines[j:]=['for a9999 in 0..1 of %s window(parent=a9999 in 0..%s%s):'%(z,z,', partition=true' if split else '')]+['  '+l if l else l for l in lines[j:]]; continue
+        _,j,pad,v,e=best; z=n if n.isdigit() else next(iter(re.findall(r'\bN\d+\b',e+' '+body)),'N1')
+        lines[j]='%sfor %s in 0..%s%s window(parent=%s in 0..%s%s):'%(pad,v,e,'' if e==z else ' of '+z,v,z,', partition=true' if split else '')
+    return '\n'.join(lines)

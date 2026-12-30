@@ -14,3 +14,11 @@ first, and only kernels whose key text is new are searched for a body again. A c
 4. **Rows:** for how many measured rows the written body does the fold rounds of the stored one, whole and under the row's schedule.
 
 `ONLY=numbers` or `ONLY=rows` runs one of the two slow steps alone.
+
+**The kernels that `numbers` leaves with no verdict:** `python finer.py CHECKOUT GOLDEN FOLDER 292 1625 ...` runs them with sizes chosen by hand and appends to `FOLDER/finer.jsonl`.
+
+- `MAP='[{"5120":160,"640":20}]'` makes these numbers smaller, `{"unit":64}` divides every multiple of 64, and `{"count":64}` keeps 64 where it is a range or a shape. `{}` is full size.
+- `CELLS=6` compares fewer cells, which lets most kernels run at full size. `CAP` is the limit of one run and `CC` that of one compile, in seconds.
+- Only a run at full size can say that two bodies differ. Of 40 kernels that had no verdict or differed when made smaller, not one differed in the end: a number like `2048.0`, or 64 as a count and as half a
+  stride, had been changed in one place alone.
+- `finer.dce4ba5a8.jsonl` holds what was run on that tip, with the sizes that worked.
