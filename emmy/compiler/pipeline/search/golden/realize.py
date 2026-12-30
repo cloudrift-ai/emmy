@@ -5,9 +5,9 @@ bench holds a pinned row to) — is evidence no compile can take; ``emmy golden 
 ``--drop`` writes the file back without them. A piece is rebuilt through the decisions the file records.
 
 With a PTX directory the compile of each row also writes the code it built (:func:`ptx_path`): its instructions
-without the comments, the kernel named alike in every file. A row's time was measured on that code, which is what a
-restamp given such a baseline decides it by (``restamp.carried``): two kernels are one where they do the same work
-(:func:`work`)."""
+without the comments, the kernel named alike in every file, under a line that says how it is launched. A row's time was
+measured on that code, which is what a restamp given such a baseline decides it by (``restamp.carried``): two kernels
+are one where they do the same work (:func:`work`) over the same blocks and threads (:func:`launches`)."""
 
 from __future__ import annotations
 
@@ -83,8 +83,35 @@ def realized(document: GoldenFile, row: Row, *, ptx: Path | None = None) -> str 
     reason = unreproducible_pin_flag(dict(tuning_knob_items(row.knobs or {})), [dict(op.knobs or {}) for op in mine])
     if reason is None and ptx is not None:
         ptx.parent.mkdir(parents=True, exist_ok=True)
-        ptx.write_text("\n".join(sorted({_code(renamed(op.kernel_source, op.kernel_name, "kernel")) for op in mine})))
+        sizes = {**graph.symbolic_hints(), **row.bindings}
+        ptx.write_text("\n".join(sorted({_launch(op, sizes) + _code(renamed(op.kernel_source, op.kernel_name, "kernel")) for op in mine})))
     return reason
+
+
+#: What opens the line that says how a kernel is launched, ahead of its code.
+_LAUNCH = "// launch"
+
+
+def _launch(op, sizes: dict[str, int]) -> str:
+    """How ``op`` is launched at ``sizes``: its blocks, the threads of a block, the shared memory it asks for beyond what
+    its code declares, and how often it runs in order. The code does not say it, and the same code over more blocks is
+    another run."""
+    from emmy.compiler.ir.cuda.ir import resolve_dim  # noqa: PLC0415
+
+    def count(spec) -> str:
+        try:
+            return str(resolve_dim(spec, sizes))
+        except KeyError:  # a size neither the row nor a hint gives
+            return "*".join(str(factor) for factor in spec)
+
+    grid, block = ("x".join(count(spec) for spec in each) for each in (op.grid, op.block))
+    runs = "x".join(str(extent) for _axis, extent in op.serial) or "1"
+    return f"{_LAUNCH} blocks {grid} threads {block} shared {op.smem_bytes} runs {runs}\n"
+
+
+def launches(code: str) -> tuple[str, ...]:
+    """The launches the text ``realized`` wrote names, one a kernel."""
+    return tuple(line for line in code.splitlines() if line.startswith(_LAUNCH))
 
 
 def _code(source: str) -> str:

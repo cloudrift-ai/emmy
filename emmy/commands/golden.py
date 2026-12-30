@@ -140,7 +140,8 @@ def handle_golden_check(args) -> None:
         fresh, report, lost = _restamped(path, document, args)
         lines = report.lines()
         counts = tally(document, fresh, report, lost)
-        wire.append({"file": str(path), "gpu_name": document.gpu_name, "counts": counts, "lost": lost, "report": lines})
+        named = [{"row": fresh.rows[index].name, "reason": reason} for index, reason in lost.items()]
+        wire.append({"file": str(path), "gpu_name": document.gpu_name, "counts": counts, "lost": named, "report": lines})
         # A re-keyed kernel can keep its body: the fresh lowering's kernel is then not the one its stored definition
         # lifts to, which no file edit expresses, so the report decides as well as the file.
         if fresh == document and not report.changed:
@@ -180,8 +181,8 @@ def handle_golden_restamp(args) -> None:
         if getattr(args, "ptx_baseline", None) is not None:
             kept = sum(row.measured for row in fresh.rows)
             logger.info("%s: %d rows keep a measurement, %d lost theirs", path, kept, len(lost))
-            for name, reason in lost.items():
-                logger.info("%s: %s lost its time: %s", path, name, reason)
+            for index, reason in lost.items():
+                logger.info("%s: %s lost its time: %s", path, fresh.rows[index].name, reason)
         fresh.dump(path, overwrite=True)
     if failed:
         sys.exit(1)

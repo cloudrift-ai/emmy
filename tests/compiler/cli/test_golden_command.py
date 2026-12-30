@@ -7,6 +7,7 @@ compiles every row that has a schedule under it and names the rows the compiler 
 from __future__ import annotations
 
 import json
+import re
 from argparse import Namespace
 from dataclasses import replace
 
@@ -211,7 +212,9 @@ def test_a_row_keeps_its_time_exactly_when_its_kernel_does_the_baselines_work(go
     written = sorted(path.relative_to(baseline) for path in baseline.rglob("*.ptx"))
     assert [path.as_posix() for path in written] == [f"golden/{index}.ptx" for index in range(9)]
     assert all((baseline / path).read_bytes() == (again / path).read_bytes() for path in written)
-    assert ".entry kernel(" in (baseline / written[0]).read_text()
+    first = (baseline / written[0]).read_text()
+    assert ".entry kernel(" in first
+    assert re.fullmatch(r"// launch blocks \d+x\d+x\d+ threads \d+x\d+x\d+ shared \d+ runs 1", first.splitlines()[0])
 
     document = GoldenFile.load(golden)
     # Row 4's kernel kept its identity; the others were re-keyed.
@@ -229,6 +232,8 @@ def test_a_row_keeps_its_time_exactly_when_its_kernel_does_the_baselines_work(go
         with (baseline / "golden" / f"{index}.ptx").open("a") as changed:
             changed.write("\n\tadd.rn.f32 %f1, %f1, %f2;\n")
     (baseline / "golden" / "5.ptx").unlink()
+    grid = baseline / "golden" / "6.ptx"
+    grid.write_text(re.sub(r"blocks \d+x", "blocks 7x", grid.read_text(), count=1))
 
     before, counts = golden.read_bytes(), tmp_path / "counts.json"
     with pytest.raises(SystemExit):
@@ -236,10 +241,11 @@ def test_a_row_keeps_its_time_exactly_when_its_kernel_does_the_baselines_work(go
     assert golden.read_bytes() == before, "a check writes nothing"
     ((entry),) = json.loads(counts.read_text())
     names = [row.name for row in document.rows]
-    why = {3: "its kernel does other work", 4: "its kernel does other work", 5: "the baseline holds no code for it"}
-    assert entry["lost"] == {names[index]: reason for index, reason in why.items()}
+    why = {3: "its kernel does other work", 4: "its kernel does other work", 5: "the baseline holds no code for it", 6: "other grid alone"}
+    assert entry["lost"] == [{"row": names[index], "reason": reason} for index, reason in why.items()]
     held = entry["counts"]
-    assert (held["measured"], held["measured kept"], held["measured, now a proposal: its kernel does other work"]) == (9, 6, 2)
+    assert (held["measured"], held["measured kept"], held["measured, now a proposal: its kernel does other work"]) == (9, 5, 2)
+    assert held["measured, now a proposal: other grid alone"] == 1
     assert (held["groups measured"], held["decisions"], held["measured, dropped"]) == (len({row.kernel for row in document.rows}), 0, 0)
 
     with caplog.at_level("INFO"):
@@ -248,7 +254,7 @@ def test_a_row_keeps_its_time_exactly_when_its_kernel_does_the_baselines_work(go
     assert [row.measurements for row in fresh.rows] == [
         None if index in why else row.measurements for index, row in enumerate(document.rows)
     ]
-    assert f"{names[3]} lost its time: its kernel does other work" in caplog.text and "6 rows keep a measurement, 3 lost" in caplog.text
+    assert f"{names[3]} lost its time: its kernel does other work" in caplog.text and "5 rows keep a measurement, 4 lost" in caplog.text
 
 
 def test_restamp_takes_a_decision_again_on_the_re_keyed_parent(tmp_path, caplog):
