@@ -1736,6 +1736,16 @@ body takes already. Fold rounds, picked with nothing measured: the lone norm 8.0
   case it lost comes back; a test's example is changed and not what it asserts; a named size counts as at least one
   if nothing can launch with nought, since a softmax over a named size still sums again for each column.
 
+**`main` has the fault of the misplaced value in its code, and no stored kernel is seen to hit it.** Its order of
+stores is the text mended here, the card's code generator goes through it too, and nothing on `main` would stop it.
+Kernels 1621, 1623, 1639 and 1641 come out right on `main` and have no stored row, so no measurement is void. Every
+stored RTX 5090 kernel and the realization corpus are being taken through `main`'s code with that step watched; none
+hit so far. For the owner when the scans are in: a small pull request to `main` with the mend and its test.
+
+A row measured on another body: evidence joins on the identity and the context and nothing else, so no check of the
+work goes beside the key. The number of kernels taken by the key whose fold rounds differ from the stored body's is
+being counted, as a fact.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
