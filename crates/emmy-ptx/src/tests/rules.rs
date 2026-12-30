@@ -819,6 +819,32 @@ fn a_product_read_twice_or_in_another_body_does_not_fuse() {
     );
 }
 
+/// A product by one is its other side, so the sum that would fuse with it is a sum.
+#[test]
+fn a_product_by_one_and_its_sum_are_a_sum() {
+    let got = under_grid(
+        "
+        f32 x = load a[i]
+        let f32 one = 1.0
+        f32 t = x * one
+        f32 v = t + 0.25
+        f32 w = 1.0 * v
+        f32 u = 0.5 - w
+        f32 o[i] = u
+        ",
+        A_O,
+        FUSED,
+    );
+    let float = |line: &&String| line.contains(".rn.f32") || line.starts_with("neg");
+    assert_eq!(
+        got.iter().filter(float).collect::<Vec<_>>(),
+        [
+            "add.rn.f32 %f1, %f0, 0f3E800000",
+            "sub.rn.f32 %f2, 0f3F000000, %f1"
+        ]
+    );
+}
+
 /// A product of an accumulator fuses with the sum that reads it where nothing between the two can step the
 /// accumulator, and is computed where it stands where the accumulator steps before the sum.
 #[test]

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import Counter
 from collections.abc import Container, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from multiprocessing import get_context
@@ -128,12 +129,32 @@ _FLOAT = re.compile(r"\.b?f(16|32|64)|\.e4m3|\.e5m2")
 #: What code does not move across: a jump, and a wait for other threads.
 _TURNS = re.compile(r"(bra|brx|call|ret|bar|barrier|fence|griddepcontrol|mbarrier|wgmma\.\w+group)\b")
 _COUNTED = re.compile(r"(?:@\S+\s+)?(setp\.\w+)\.[su]\d+ .*, (-?\d+);")
+_REGISTER = re.compile(r"%[a-z]+\d+")
 _INSTRUCTION = re.compile(r"(@\S+\s+)?([a-z_][\w.:]*)")
+
+
+def _read(code: str) -> list[str]:
+    """The lines of ``code`` without the arithmetic whose result nothing reads, which the assembler drops too."""
+    lines = [line for line in map(str.strip, code.splitlines()) if line]
+    while True:
+        held: list[tuple[str, set[str], set[str]]] = []  # each line, the registers it only sets, and those it reads
+        for line in lines:
+            found = _INSTRUCTION.match(line)
+            sets, _, reads = line[found.end() :].partition(",") if found else ("", "", line)
+            if not found or not (_PLACES.match(found[2]) or _FLOAT.search(found[2])) or found[2].startswith(("ld", "st", "atom", "cp")):
+                sets, reads = "", line
+            held.append((line, {*_REGISTER.findall(sets)}, {*_REGISTER.findall(reads), *_REGISTER.findall((found and found[1]) or "")}))
+        read = Counter(name for _line, _sets, reads in held for name in reads)
+        kept = [line for line, sets, _reads in held if not sets or any(read[name] for name in sets)]
+        if len(kept) == len(lines):
+            return kept
+        lines = kept
 
 
 def work(code: str) -> tuple[str, ...]:
     """What the PTX ``code`` does: its memory accesses, float operations and waits, the bound each loop is tested at and
-    the shared memory it takes, with no register, no buffer and no whole-number arithmetic. The labels and jumps stand
+    the shared memory it takes, with no register, no buffer, no whole-number arithmetic and nothing whose result is
+    never read. The labels and jumps stand
     in order, and what runs between two of them, which no other order changes, is sorted. Two kernels of one work take
     one time: they run the same loops over the same work and differ in how a place is computed, in the order of their
     buffers or in the sides of a sum. A value computed once a row in one of them and once a cell in the other is
@@ -144,7 +165,7 @@ def work(code: str) -> tuple[str, ...]:
         out.extend((*sorted(straight), jump))
         straight.clear()
 
-    for line in map(str.strip, code.splitlines()):
+    for line in _read(code):
         if not line or line.startswith("//") or "ld.param" in line:
             continue
         if line.endswith(":"):

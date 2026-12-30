@@ -185,6 +185,8 @@ def test_two_kernels_are_one_where_they_do_the_same_work():
     respelled = _SUM_ONCE.replace("%rd0", "%rd7").replace("kernel_param_0", "kernel_param_2").replace("%f1, %f2", "%f2, %f1")
     respelled = respelled.replace("\tmul.wide.s32 %rd1, %r1, 4;", "\tshl.b32 %r5, %r1, 2;\n\tcvt.s64.s32 %rd1, %r5;")
     assert respelled != _SUM_ONCE and work(respelled) == work(_SUM_ONCE)
+    unread = "$L1:\n\tselp.f32 %f8, 0f3F800000, %f1, %p0;\n\tmul.rn.f32 %f9, %f8, %f8;"
+    assert work(_SUM_ONCE.replace("$L1:", unread)) == work(_SUM_ONCE), "nothing reads the value, so the assembler drops it"
     head, outer = _SUM_ONCE.split("$L1:")
     nested = "$L1:" + head + outer
     assert sorted(work(nested)) == sorted(work(_SUM_ONCE)) and work(nested) != work(_SUM_ONCE), "the sum stands inside the cells' loop"
