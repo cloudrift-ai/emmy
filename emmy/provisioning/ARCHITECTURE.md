@@ -210,10 +210,11 @@ private ranges the VLAN and Docker's networks live in.
 Every CloudRift request carries an envelope `{"version": API_VERSION, "data": {...}}`. The server versions its public
 types by calendar date and decodes each request against the newest declared schema whose date is `<= API_VERSION` (an
 unknown in-between date silently resolves *down* to the nearest older schema). `API_VERSION` (`cloudrift.py`) is pinned
-to `2026-09-08`: `instances/rent` rejects any older date with `unsupported version`, while `instances/list` and
-`instances/terminate` still resolve it down to `2026-08-05`. Pin to a date rather than `~upcoming` (CloudRift's own
-client default) so a future server release can't change request/response shapes under us. When the server stops
-accepting the pinned date, move the pin to the oldest date every endpoint used here accepts.
+to `2026-12-17`: `instances/list` and `instances/terminate` reject any older date with `unsupported version`, while
+`instances/rent` resolves it down to `2026-09-08`. From `2026-12-28` on, `instances/rent` takes a different `network`
+field in place of `with_public_ip`, so a later pin needs a change to the rent request. Pin to a date rather than
+`~upcoming` (CloudRift's own client default) so a future server release can't change request/response shapes under us.
+When the server stops accepting the pinned date, move the pin to the oldest date every endpoint used here accepts.
 
 CloudRift API behaviours the client relies on:
 
@@ -228,10 +229,12 @@ CloudRift API behaviours the client relies on:
   `status` and `virtual_machines` (the `ready` flag + credentials) are ungated. We read no hardware/usage fields, so
   leaving those flags off lets the server skip those lookups. **Dropping the mask would null out host/port and break
   SSH.**
-* **`Failed` status.** v059 reports a first-class `Failed` status plus a `failure` object (`cause`, `user_message`).
-  `wait_for_status` treats `Failed` as terminal regardless of the caller's `fail_statuses` and logs `user_message`, so a
-  failed rental fails fast with a reason instead of polling until timeout (the `None` return then flows through the
-  orphan-cleanup path to `CapacityExhausted`).
+* **`Failed` status.** A rental that failed to start has the status `Failed` and the reason in `error_alert.Failed`
+  (`cause`, `user_message`). `wait_for_status` treats `Failed` as terminal regardless of the caller's `fail_statuses`
+  and logs `user_message`, so a failed rental fails fast with a reason instead of polling until timeout (the `None`
+  return then flows through the orphan-cleanup path to `CapacityExhausted`).
+* **`Unknown` status.** The rental's node isn't reporting, and the VM may still run. It never counts as ended:
+  `wait_for_status` keeps polling, and the cleanup paths still terminate the rental.
 
 ## Adding a new provider
 
