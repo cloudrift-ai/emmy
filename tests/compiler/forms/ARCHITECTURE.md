@@ -109,7 +109,9 @@ name it does not mean to be one.
 
 No case is needed for names or for the order of statements: `cases.rs` takes every body and form of `cases/`,
 `settles/` and `answers/`, and every kernel of `identity/`, moves its statements where nothing waits, renames all it
-binds, and asks for the same form and the same identity, exact and clustered.
+binds, and asks for the same key, and that what the writer makes of each order stores what the kernel stores. The writer
+may write two orders as two bodies. A kernel that the key or the writer refuses is a known gap, listed in `cases.rs` with
+its cause and held strictly: one that is no longer refused fails until it leaves the list.
 
 ## The Kernel IR bodies
 

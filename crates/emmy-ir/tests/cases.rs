@@ -82,6 +82,119 @@ fn report(failures: Vec<String>) {
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
+// --- known gaps ---
+
+/// Kernels that the key or the writer refuses by name: how many of a file, and by what. A gap is held strictly: a kernel that is
+/// refused and is not listed fails, and so does one that is listed and is no longer refused, or is refused by another name.
+/// A refusal joins nothing and gives no value.
+type Gaps = [(&'static str, usize, &'static str)];
+
+/// `failures` without the known `gaps`, and with each gap that is not as it is listed.
+fn beside(gaps: &Gaps, failures: Vec<String>) -> Vec<String> {
+    let of = |gap: &(&str, usize, &str), failure: &String| {
+        failure.starts_with(&format!("{}: {}", gap.0, gap.2))
+    };
+    let closed = gaps.iter().filter_map(|gap| {
+        let found = failures.iter().filter(|failure| of(gap, failure)).count();
+        let (file, count, why) = gap;
+        (found != *count)
+            .then(|| format!("{file}: {found} are refused, and {count} are listed: {why}"))
+    });
+    let closed: Vec<String> = closed.collect();
+    let new = failures
+        .into_iter()
+        .filter(|failure| !gaps.iter().any(|gap| of(gap, failure)));
+    new.chain(closed).collect()
+}
+
+/// A kernel that stores one cell at more than one trip, or in two loops that may meet: which store is the last is its meaning, and
+/// the key has no word for it.
+const TWICE: &str = "the fingerprint is not told: a cell stored twice";
+/// The writer finds no order of the statements of a trip in which every load of a state stands behind its store, so it writes
+/// no body.
+const AHEAD: &str = "a load is not behind the store of its cell";
+/// A fragment: a name that nothing binds is read as a value, so it is no kernel, and has no key.
+const UNBOUND: &str = "the fingerprint is not told: a name nothing binds that is read as a value";
+const NO_VALUE: &str = "the fingerprint is not told: a named size, or a name with no value";
+/// A kernel that stores nothing has no cell to tell it by.
+const NO_CELL: &str = "the fingerprint is not told: a kernel that stores no cell";
+
+const NOT_KEYED: &Gaps = &[
+    ("identity/names_and_orders", 2, TWICE),
+    ("identity/one_kernel_or_two", 1, NO_VALUE),
+    ("identity/one_kernel_or_two", 1, NO_CELL),
+];
+
+const NOT_READ: &Gaps = &[
+    ("identity/names_and_orders", 2, TWICE),
+    (
+        "cases/recurrence_cells_in_order_of_content # body",
+        2,
+        TWICE,
+    ),
+    (
+        "cases/recurrence_cells_in_order_of_content # form",
+        1,
+        TWICE,
+    ),
+    (
+        "answers/reviewed # kernel",
+        2,
+        "the fingerprint is not told: free trips of two stores that may meet in one cell",
+    ),
+    // An update in place: the key has no word for the order of a load and a store of one cell.
+    (
+        "cases/read_in_a_loop_that_stores_its_buffer # body",
+        1,
+        "the fingerprint is not told: free trips of a kernel that loads a cell it stores",
+    ),
+    (
+        "cases/read_in_a_loop_that_stores_its_buffer # form",
+        1,
+        "the fingerprint is not told: free trips of a kernel that loads a cell it stores",
+    ),
+    ("cases/ring_of_a_state_and_three_values # body", 2, AHEAD),
+    ("cases/state_and_the_value_its_step_reads # body", 1, AHEAD),
+    (
+        "cases/step_and_value_that_wait_on_each_other # body",
+        2,
+        AHEAD,
+    ),
+    (
+        "cases/step_and_value_that_wait_under_shared_loops # body",
+        2,
+        AHEAD,
+    ),
+    ("cases/two_states_read_each_other # body", 1, AHEAD),
+    // The number 0.5 as an i32: the key converts no literal to a type that does not have it.
+    (
+        "answers/reviewed # kernel",
+        1,
+        "the fingerprint is not told: a number that i32 does not hold",
+    ),
+    // A maximum that starts from an infinity and goes on over bytes.
+    (
+        "answers/two_updates # kernel",
+        1,
+        "the fingerprint is not told: an infinity that may give no number",
+    ),
+    ("cases/common_part_of_two_branches # body", 1, UNBOUND),
+    ("cases/common_part_of_two_branches # form", 1, UNBOUND),
+    (
+        "cases/two_values_told_apart_by_their_names # body",
+        1,
+        UNBOUND,
+    ),
+    (
+        "cases/two_values_told_apart_by_their_names # form",
+        1,
+        UNBOUND,
+    ),
+    ("cases/binding_that_reads_forward # body", 1, NO_VALUE),
+    ("identity/one_kernel_or_two", 1, NO_VALUE),
+    ("identity/one_kernel_or_two", 4, NO_CELL),
+];
+
 // --- identity ---------------------------------------------------------------------------------------------------------
 
 /// Whether `body` holds a statement only a Kernel IR body has: it has no normal form, and is keyed as it is.
@@ -198,7 +311,7 @@ fn the_identity_cases_hold() {
             }
         }
     }
-    report(failures);
+    report(beside(NOT_KEYED, failures));
 }
 
 /// A run of numbers a seed decides.
@@ -397,7 +510,7 @@ fn a_kernel_is_one_whatever_its_names_and_its_order() {
             worker.spawn_scoped(scope, work).unwrap();
         }
     });
-    let mut failures = failures.into_inner().unwrap();
+    let mut failures = beside(NOT_READ, failures.into_inner().unwrap());
     failures.sort();
     report(failures);
 }

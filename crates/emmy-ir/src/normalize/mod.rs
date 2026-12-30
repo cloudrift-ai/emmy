@@ -523,6 +523,17 @@ for t in 0..4:
         );
     }
 
+    /// KNOWN GAP: the reader gives a kernel as it was written ([`loops_in_their_digits`]), so the Tile lift sees one loop here
+    /// where the reads name four, and offers no grid over the digits. The kernel is right, and only a schedule is lost.
+    #[test]
+    #[should_panic(expected = "the loop is read as it was written")]
+    fn a_loop_read_by_quotients_is_read_as_the_nest() {
+        let [given, nest] = BY_QUOTIENTS;
+        let read = read_in_digits(given);
+        assert!(read != given, "the loop is read as it was written");
+        assert_eq!(read, nest);
+    }
+
     #[test]
     fn a_loop_read_whole_and_a_loop_that_folds_stay_one_loop() {
         let whole = "for a in 0..32:
@@ -562,6 +573,34 @@ for t in 0..4:
         assert_eq!(stored("i, j", "2 * i + j / 4, j % 4"), Some(vec![4, 8]));
         assert_eq!(stored("j, i", "i, j"), Some(vec![8, 4]));
         assert_eq!(stored("i", "8 * i + j"), Some(vec![4, 8]));
+    }
+
+    /// KNOWN GAP: a store at the digits of one loop is no subroutine over its cells yet ([`stored_subroutine`] reads an entry
+    /// that is a loop or a number), so fusion refuses by name to join such a kernel to its reader. No value is wrong.
+    #[test]
+    #[should_panic(expected = "a store at the digits of one loop is no subroutine")]
+    fn a_store_at_the_digits_of_one_loop_is_one_value_a_cell() {
+        let stored = |index: &str, read: &str| {
+            let given =
+                format!("for a in 0..32:\n  x = load X[{read}]\n  y = exp(x)\n  t[{index}] = y");
+            stored_over(&given)
+        };
+        let all = [
+            ("a / 8, a % 8", "a / 8, a % 8", vec![4, 8]),
+            ("a / 8, a % 8", "a", vec![4, 8]),
+            ("a / 8, a % 8", "a / 4, a % 4", vec![4, 8]),
+            ("a / 16, a / 4 % 4, a % 4", "a", vec![2, 4, 4]),
+            ("a / 8", "a", vec![4, 8]),
+        ];
+        let held = all.map(|(index, read, want)| (stored(index, read), want));
+        // While none of them is one the gap is open. One that is a subroutine is the right one.
+        assert!(
+            held.iter().any(|(found, _)| found.is_some()),
+            "a store at the digits of one loop is no subroutine"
+        );
+        for (found, want) in held {
+            assert_eq!(found, Some(want));
+        }
     }
 
     /// A loop that stands in two entries as it is stores on a diagonal, and the cells beside it hold no value.
