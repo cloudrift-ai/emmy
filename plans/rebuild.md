@@ -1778,6 +1778,22 @@ bound ahead of its read. Each fix has a test that fails without it; the check ta
 before it is marked ready: its CI, and the scan of every golden with the check in, since the first scan watched the
 order of stores alone.
 
+**The goal, the owner in the proofs session's window, 2026-12-29: "Ok, the goal would be to finish bug fixes, restamp and
+refit. Performance degradation and some failures in lowering are ok. We'll resolve them gradually with GPUs." and "And
+green CI".** The order: what can give a wrong answer or a wrong match (the f16 chain, the search's judge and a clean
+large search, the key's error on programs 428 to 431, the key that does not end on many folds, any red test of a
+wrong value), `main` merged (done), the restamp, the suite, the refit, CI. No new design, lost match or cleanup before
+CI is green. Before the restamp is committed: the rows kept, turned into proposals and dropped, for each card; a row
+keeps its microseconds only where the stored body and the fresh one give the same kernel. If that leaves too little to
+fit, he is told before weights are committed.
+
+Relayed as well: "Yes, I allow exception for this PR", on marking accepted failures as known gaps, which `AGENTS.md`
+forbids. Asked of the owner in this window before any mark is made. Never marked: a wrong value, a wrong kernel, two
+kernels with one key.
+
+**The suite on `85afeef4c`** (s74, fusion mended): 809 red of 17,931 finished, none newly red and 8 newly green. The
+final-form gate on large programs is in it for the first time: one of them is red (a recipe's program 78).
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
