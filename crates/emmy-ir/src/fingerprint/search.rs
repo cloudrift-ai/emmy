@@ -1209,7 +1209,11 @@ fn choices(d: &mut Drawn) -> String {
             0..=2 => {
                 // Every other test asks something of a loaded value, so that two in each other often do.
                 let test = match d.one_in(2) {
-                    true => d.of(&["x < y", "x == y", "y < z", "x < z"]).to_string(),
+                    true => {
+                        // Or whether a value is nought, beside another test.
+                        let tests = ["x < y", "x == y", "y < z", "x < z", "x && y", "y < z || x"];
+                        d.of(&tests).to_string()
+                    }
                     false => test(d),
                 };
                 format!("({test} ? {one} : {})", value(d, depth - 1))
@@ -1266,6 +1270,34 @@ fn choices(d: &mut Drawn) -> String {
 #[test]
 fn no_two_folds_with_a_choice_by_the_trip_have_one_key() {
     all_searched("choices", choices, 1_600);
+}
+
+/// A choice by "and" and "or" of tests and of loaded values, and no fold. There are few kernels so small, so two that say
+/// nearly the same are both drawn.
+fn truths(d: &mut Drawn) -> String {
+    fn value(d: &mut Drawn, depth: usize) -> String {
+        if depth == 0 || d.one_in(4) {
+            return d.of(&["x", "y", "z", "0.0"]).to_string();
+        }
+        let (one, by) = (value(d, depth - 1), d.of(&["x", "y"]));
+        match d.below(4) {
+            0 => format!("({one} * {by})"),
+            1 => format!("({one} + {by})"),
+            _ => {
+                let test = d.of(&["x < y", "x && y", "x || y", "x < y && x", "x < y || x"]);
+                format!("({test} ? {one} : {})", value(d, depth - 1))
+            }
+        }
+    }
+    format!(
+        "for a in 0..4:\n  x = load X[a]\n  y = load Y[a]\n  z = load Z[a]\n  v = {}\n  O[a] = v\n",
+        value(d, 2)
+    )
+}
+
+#[test]
+fn no_two_choices_by_a_loaded_value_have_one_key() {
+    all_searched("truths", truths, 600);
 }
 
 /// Sums and products at three float types, with conversions between them, and a sum over a loop among them.

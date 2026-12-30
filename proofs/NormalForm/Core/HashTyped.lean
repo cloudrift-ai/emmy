@@ -200,7 +200,8 @@ theorem same_fingerprint [DecidableEq S.Ty] {V : S.Ty → Type} {W : Type} [AddC
     simp [Function.comp_def]; rfl
   rw [read, h, ← read]
 /-! ### What stays apart -/
-/-- Two types: `true` has the whole numbers, and `false` the whole numbers modulo 256. -/
+/-- Two types: `true` has the whole numbers, and `false` the whole numbers modulo 256. A number that `false` does not have is brought
+to 1 there, and does not wrap: so it matters where a value is brought to that type. -/
 def bytes : Sig := {
   Ty := Bool, Op := Empty, Lit := (fun | true => ℤ | false => ZMod 256),
   ring := (fun | true => inferInstanceAs (CommRing ℤ) | false => inferInstanceAs (CommRing (ZMod 256))), Pick _ := Empty, pick := nofun,
@@ -210,21 +211,36 @@ def leaf (t : bytes.Ty) (n : ℕ) : Expr bytes ℕ t := .leaf n
 def into {s : bytes.Ty} (t : bytes.Ty) (x : Expr bytes ℕ s) : Expr bytes ℕ t := .conv (S := bytes) () t x
 def whole : Numbers bytes bytes.Lit ℤ where
   number {t} := match t with | true => fun v : ℤ => v | false => fun v : ZMod 256 => (v.val : ℤ)
-  into _ t n := match t with | true => n | false => (n : ZMod 256)
-  stays _ t v := match t with | true => rfl | false => (Int.cast_natCast (R := ZMod 256) _).trans (ZMod.natCast_zmod_val (n := 256) v)
+  into _ t n := match t with | true => n | false => if 0 ≤ n ∧ n < 256 then (n : ZMod 256) else (1 : ZMod 256)
+  stays _ t v := match t with
+    | true => rfl
+    | false => (ite_eq_left ⟨Int.natCast_nonneg _, Int.ofNat_lt.2 (ZMod.val_lt (n := 256) v)⟩).trans <|
+      (Int.cast_natCast (R := ZMod 256) _).trans (ZMod.natCast_zmod_val (n := 256) v)
   holds := by rintro _ r (rfl | rfl) v <;> exact ⟨_, rfl⟩
 def run : Ops bytes bytes.Lit := ⟨id, (· + ·), (· * ·), nofun, nofun, fun c _ t v => whole.into c t (whole.number v)⟩
-def loads : ∀ t, ℕ → bytes.Lit t | true, _ => (300 : ℤ) | false, n => (200 + 156 * n : ZMod 256)
+def loads : ∀ t, ℕ → bytes.Lit t | true, _ => (300 : ℤ) | false, n => (200 + n : ZMod 256)
+
+theorem run_has : run.Has loads (Base ⊔ Facts) := by
+  rintro t x y (h | h)
+  · cases h <;> first | (simp only [Ops.eval, run, id]; ring) | rfl | contradiction
+  · exact facts whole loads (fun _ _ _ _ => rfl) nofun nofun nofun nofun _ _ _ h
 
 /-- **Kept apart,** with every law and every fact: a value made narrower and wide again and the value, and one sum at two types. -/
 theorem kept_apart : ¬ Same (Base ⊔ Facts) _ (into true (into false (leaf true 0))) (leaf true 0) ∧
     ¬ Same (Base ⊔ Facts) _ (into true (.add (leaf false 0) (leaf false 1))) (.add (into true (leaf false 0)) (into true (leaf false 1))) := by
-  have has : run.Has loads (Base ⊔ Facts) := by
-    rintro t x y (h | h)
-    · cases h <;> first | (simp only [Ops.eval, run, id]; ring) | rfl | contradiction
-    · exact facts whole loads (fun _ _ _ _ => rfl) nofun nofun nofun nofun _ _ _ h
-  have no : (44 : ℤ) ≠ 300 := by decide
-  exact ⟨no ∘ one_hash has, no ∘ one_hash has⟩
+  have no : (1 : ℤ) ≠ 300 ∧ (145 : ℤ) ≠ 401 := by decide
+  exact ⟨no.1 ∘ one_hash run_has, no.2 ∘ one_hash run_has⟩
+
+/-- **A product or a sum of three at a type, and the wide one that is made narrow at the end,** are kept apart. So are two groupings
+of a product that is computed wide, with each step made narrow. -/
+theorem narrow_apart : let (x, y, z) := (leaf false 0, leaf false 1, leaf false 2)
+    let wide (x : Expr bytes ℕ false) := into true x; let narrow (x : Expr bytes ℕ true) := into false x
+    ¬ Same (Base ⊔ Facts) _ (.mul (.mul x y) z) (narrow (.mul (.mul (wide x) (wide y)) (wide z))) ∧
+    ¬ Same (Base ⊔ Facts) _ (.add (.add x y) z) (narrow (.add (.add (wide x) (wide y)) (wide z))) ∧
+    ¬ Same (Base ⊔ Facts) _ (narrow (.mul (wide (narrow (.mul (wide x) (wide y)))) (wide z)))
+      (narrow (.mul (wide x) (wide (narrow (.mul (wide y) (wide z)))))) := by
+  have no : (200 * 201 * 202 : ZMod 256) ≠ 1 ∧ (200 + 201 + 202 : ZMod 256) ≠ 1 ∧ (202 : ZMod 256) ≠ 200 := by decide +kernel
+  exact ⟨no.1 ∘ one_hash run_has, no.2.1 ∘ one_hash run_has, no.2.2 ∘ one_hash run_has⟩
 
 /-- **No sum of literals may be rounded.** Let the literals of a type be added and multiplied with a rounding `r`, and let a sum
 have no order. Where `r` loses an `e` beside 1 and keeps `e + e`, as `2 ^ -24` at `f32`, all values are one. -/

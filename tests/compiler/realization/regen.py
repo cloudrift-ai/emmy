@@ -23,7 +23,8 @@ def verdict(case: helpers.Case) -> str:
     return f"realized={helpers.realized(case) is None}"
 
 
-def regenerate_all() -> int:
+def regenerate_all(*, write: bool = True) -> int:
+    """Restamp every stale case, or, without ``write``, say which would be and which are refused."""
     stale: list[str] = []
     refused: list[str] = []
     for path in helpers.case_files():
@@ -41,12 +42,13 @@ def regenerate_all() -> int:
             refused.append(f"{path.name}: the restamped case's verdict contradicts its filename ({after}, expected {expected})")
             continue
         stale.append(path.name)
-        fresh.dump(path, overwrite=True)
+        if write:
+            fresh.dump(path, overwrite=True)
 
     for message in refused:
         print(f"refused: {message}", file=sys.stderr)
     if stale:
-        print("restamped: " + ", ".join(sorted(stale)))
+        print(f"{'restamped' if write else 'stale'} ({len(stale)}): " + ", ".join(sorted(stale)))
     elif not refused:
         print("corpus is current")
     return 1 if refused else 0
@@ -72,10 +74,13 @@ def complete_all() -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--complete", action="store_true", help="also add a row for every kernel a case's set leaves undescribed")
+    parser.add_argument("--check", action="store_true", help="say what a restamp would change and refuse; write nothing")
     args = parser.parse_args(argv)
+    if args.complete and args.check:
+        parser.error("--complete writes rows; --check writes nothing")
     if args.complete and (code := complete_all()):
         return code
-    return regenerate_all()
+    return regenerate_all(write=not args.check)
 
 
 if __name__ == "__main__":

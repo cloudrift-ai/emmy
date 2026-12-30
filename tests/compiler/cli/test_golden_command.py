@@ -7,6 +7,7 @@ compiles every row that has a schedule under it and names the rows the compiler 
 from __future__ import annotations
 
 import json
+import re
 from argparse import Namespace
 from dataclasses import replace
 
@@ -15,6 +16,7 @@ import pytest
 from emmy.commands.golden import handle_golden_check, handle_golden_realize, handle_golden_restamp
 from emmy.compiler.pipeline.search.db import RoutingRow
 from emmy.compiler.pipeline.search.golden import GoldenFile, restamp
+from emmy.compiler.pipeline.search.golden.realize import work
 from emmy.compiler.pipeline.search.golden.repository import _RECORDS_DIR
 
 #: Eight square matmuls with one measured row each — the smallest repository golden.
@@ -158,11 +160,49 @@ def test_restamp_rewrites_the_golden_onto_the_fresh_lowering(golden, caplog):
     assert "already the fresh lowering" in caplog.text
 
 
-def test_a_row_keeps_its_time_exactly_when_its_code_is_the_baselines(golden, tmp_path, caplog, monkeypatch):
+#: A kernel that sums each row of ``x`` once and scales every cell of the row by the sum.
+_SUM_ONCE = """
+\tld.param.u64 %rd0, [kernel_param_0];
+\tmul.wide.s32 %rd1, %r1, 4;
+$L0:
+\tadd.s64 %rd2, %rd0, %rd1;
+\tld.global.nc.f32 %f0, [%rd2];
+\tadd.rn.f32 %f1, %f1, %f0;
+\tadd.s32 %r1, %r1, 1;
+\tsetp.lt.s32 %p0, %r1, 512;
+\t@%p0 bra $L0;
+$L1:
+\tmul.rn.f32 %f3, %f1, %f2;
+\tst.global.f32 [%rd3], %f3;
+\tsetp.lt.s32 %p1, %r2, 512;
+\t@%p1 bra $L1;
+"""
+
+
+def test_two_kernels_are_one_where_they_do_the_same_work():
+    """Another register, buffer order, side of a product and way to compute a place are the same work. The sum taken
+    again for every cell, another trip count, another access and another operation are not."""
+    respelled = _SUM_ONCE.replace("%rd0", "%rd7").replace("kernel_param_0", "kernel_param_2").replace("%f1, %f2", "%f2, %f1")
+    respelled = respelled.replace("\tmul.wide.s32 %rd1, %r1, 4;", "\tshl.b32 %r5, %r1, 2;\n\tcvt.s64.s32 %rd1, %r5;")
+    assert respelled != _SUM_ONCE and work(respelled) == work(_SUM_ONCE)
+    head, outer = _SUM_ONCE.split("$L1:")
+    nested = "$L1:" + head + outer
+    assert sorted(work(nested)) == sorted(work(_SUM_ONCE)) and work(nested) != work(_SUM_ONCE), "the sum stands inside the cells' loop"
+    for other in (
+        _SUM_ONCE.replace("%r1, 512;", "%r1, 2048;"),
+        _SUM_ONCE.replace("ld.global.nc.f32", "ld.shared.f32"),
+        _SUM_ONCE.replace("add.rn.f32", "max.f32"),
+        _SUM_ONCE + "\tbar.sync 0;\n",
+    ):
+        assert work(other) != work(_SUM_ONCE)
+
+
+def test_a_row_keeps_its_time_exactly_when_its_kernel_does_the_baselines_work(golden, tmp_path, caplog, monkeypatch):
     """A row's time was measured on its kernel's PTX. ``realize --ptx`` writes that code per row, the same bytes on
     every run and under a name that does not follow the kernel's identity; a restamp given that baseline keeps the
-    time of a row the restamp demoted (its kernel re-keyed) when the code is the baseline's, and takes the time of a
-    row whose code is not."""
+    time of a row the restamp demoted (its kernel re-keyed) when the kernel does the same work, and takes the time of a
+    row whose kernel does more, whether or not the restamp demoted it, and of one the baseline has no code for. The
+    check says the same and writes nothing."""
     import emmy.compiler.pipeline.search.golden as package
     from emmy.compiler.pipeline.search.golden.restamp import Report
 
@@ -172,19 +212,49 @@ def test_a_row_keeps_its_time_exactly_when_its_code_is_the_baselines(golden, tmp
     written = sorted(path.relative_to(baseline) for path in baseline.rglob("*.ptx"))
     assert [path.as_posix() for path in written] == [f"golden/{index}.ptx" for index in range(9)]
     assert all((baseline / path).read_bytes() == (again / path).read_bytes() for path in written)
-    assert ".entry kernel(" in (baseline / written[0]).read_text()
+    first = (baseline / written[0]).read_text()
+    assert ".entry kernel(" in first
+    assert re.fullmatch(r"// launch blocks \d+x\d+x\d+ threads \d+x\d+x\d+ shared \d+ runs 1", first.splitlines()[0])
 
     document = GoldenFile.load(golden)
-    demoted = replace(document, rows=[replace(row, measurements=None) for row in document.rows])
-    report = Report(kernels=8, sources=list(range(9)), stored_as={kernel.ref: kernel.ref for kernel in document.kernels})
+    # Row 4's kernel kept its identity; the others were re-keyed.
+    demoted = replace(document, rows=[row if index == 4 else replace(row, measurements=None) for index, row in enumerate(document.rows)])
+    report = Report(
+        kernels=8,
+        sources=list(range(9)),
+        stored_as={kernel.ref: kernel.ref for kernel in document.kernels},
+        demoted=[row.name for index, row in enumerate(document.rows) if index != 4],
+    )
     monkeypatch.setattr(package, "restamp", lambda _document: (demoted, report))
-    with (baseline / "golden" / "3.ptx").open("a") as changed:
-        changed.write("// another instruction\n")
+    with (baseline / "golden" / "2.ptx").open("a") as same:
+        same.write("\n// a comment\n\tadd.s64 %rd1, %rd1, %rd2;\n")
+    for index in (3, 4):
+        with (baseline / "golden" / f"{index}.ptx").open("a") as changed:
+            changed.write("\n\tadd.rn.f32 %f1, %f1, %f2;\n")
+    (baseline / "golden" / "5.ptx").unlink()
+    grid = baseline / "golden" / "6.ptx"
+    grid.write_text(re.sub(r"blocks \d+x", "blocks 7x", grid.read_text(), count=1))
+
+    before, counts = golden.read_bytes(), tmp_path / "counts.json"
+    with pytest.raises(SystemExit):
+        handle_golden_check(Namespace(paths=[str(golden)], ptx_baseline=str(baseline), jobs=1, json_out=str(counts)))
+    assert golden.read_bytes() == before, "a check writes nothing"
+    ((entry),) = json.loads(counts.read_text())
+    names = [row.name for row in document.rows]
+    why = {3: "its kernel does other work", 4: "its kernel does other work", 5: "the baseline holds no code for it", 6: "other grid alone"}
+    assert entry["lost"] == [{"row": names[index], "reason": reason} for index, reason in why.items()]
+    held = entry["counts"]
+    assert (held["measured"], held["measured kept"], held["measured, now a proposal: its kernel does other work"]) == (9, 5, 2)
+    assert held["measured, now a proposal: other grid alone"] == 1
+    assert (held["groups measured"], held["decisions"], held["measured, dropped"]) == (len({row.kernel for row in document.rows}), 0, 0)
+
     with caplog.at_level("INFO"):
         handle_golden_restamp(Namespace(paths=[str(golden)], ptx_baseline=str(baseline), jobs=1))
     fresh = GoldenFile.load(golden)
-    assert [row.measurements for row in fresh.rows] == [None if index == 3 else row.measurements for index, row in enumerate(document.rows)]
-    assert f"the code changed under {document.rows[3].name}" in caplog.text and "8 rows keep a measurement, 1 lost" in caplog.text
+    assert [row.measurements for row in fresh.rows] == [
+        None if index in why else row.measurements for index, row in enumerate(document.rows)
+    ]
+    assert f"{names[3]} lost its time: its kernel does other work" in caplog.text and "5 rows keep a measurement, 4 lost" in caplog.text
 
 
 def test_restamp_takes_a_decision_again_on_the_re_keyed_parent(tmp_path, caplog):

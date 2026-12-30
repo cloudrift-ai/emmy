@@ -988,7 +988,12 @@ impl Lowerer {
         {
             let (x, y) = (self.float(x, ty, ctx)?, self.float(y, ty, ctx)?);
             let steps = |operand: &Operand| operand.reg().is_some_and(|reg| self.b.is_state(reg));
-            if steps(&x) || steps(&y) {
+            // The product is computed at its reader, so a state in it must not step before that.
+            let held = (rest
+                .iter()
+                .take_while(|stmt| !stmt.deps().contains(&assign.name)))
+            .all(|stmt| matches!(&**stmt, Statement::Assign(_) | Statement::Let(_)));
+            if !held && (steps(&x) || steps(&y)) {
                 let product = self.float_inst(Opcode::Mul, ty, vec![x, y]);
                 let val = Val::reg(self.b.value(product, ty.bank()), ty);
                 self.bind(assign.name, val);

@@ -1871,6 +1871,77 @@ that worker, which now runs every file of the compiler's tests before it hands b
 
 **#1897 on `main`: every CI job passes and it is ready for review.** The merge is the owner's.
 
+**The restamp's dry run works; three things change its plan** (the cut's worker; V100 PCIe whole, other cards by sample;
+no stored file written).
+
+- **It starts from `main`'s copies of the files.** A restamp of 2026-12-24 on this branch (`a4b7d5da6`, 20 files) lost
+  measured rows and decisions that `main` still has: Qwen3-30B-A3B-FP8 on the RTX 5090 went from 18 measured rows to none.
+- **A row's time is judged by the code `main` builds,** the closest there is to what was timed: this compiler builds the
+  stored body into other work in 12 of 71 sampled rows. A row keeps its microseconds where the fresh kernel, compiled
+  under its schedule, does the same work: the same loops and bounds, accesses, float operations and waits. Registers,
+  names, address arithmetic and order within straight code do not count. The launch grid is not compared.
+- A missed constant fold (a division by 5120 as a reciprocal made on the card) had cost times; mended.
+
+V100 PCIe: 71 rows and 12 decisions, none dropped; 46 of 58 measured rows keep their time, 12 become proposals (8 for a
+scaling by a power of two that `main` fuses into one `fma`, being mended; 4 softmaxes of other work). RTX 5090, 28
+programs: 29 of 40 times kept, 5 rows dropped, 7 of 54 decisions dropped. The corpus: 253 cases restamp, 11 refused, one
+does not end and is left as it is.
+
+On the VM: the whole suite on that branch ahead of its merge, then the code `main` builds for about 21,000 stored rows.
+
+**Every test of the crates passes, and two more wrong joins came out of the old red ones** (merged as `fe7a81eec`; store
+version 75).
+
+- "And" and "or" of a loaded value were read as a product and a sum: `where(c && x, y, 0)` had the key of `where(c, x * y,
+  0)`. Each side is a truth value now. No stored key moves; the search draws such tests now and does not find it at its
+  default size, so a crate test guards it.
+- A loop over a slice of an axis (a block of a split) had the key of the same loop with no slice. The kernel carries a
+  mark now, as the owner's rule "Windows inside" asks. 341 stored keys move, no group splits.
+- Tests that asked for one written body ask for the values and one key (his decision of 2026-12-28). The gaps that are
+  neither are held in a commit of their own, strictly: two by `should_panic` with their words, the rest in a list with
+  the exact refusal and count, so a gap that closes fails the test too. They are 13 kinds of refusal by name; none is a
+  wrong value.
+- The large search is clean; for all 3,235 stored kernels with a key, the key with every type stated by the compiler's
+  own typing is the same.
+
+CI's native job passes here with the local tools; its newer clippy is seen after the push.
+
+**None of the 303 red tests outside the corpora gives a wrong result, as far as a CPU can show** (sorted by a sub-agent).
+About 139 had their programs run on numbers: op by op against the fused kernel, the lifted one and 661 cuts, each
+alone. The rest by reading, by the run over every cell, or since they turn green restamped. Not run: a lowered kernel
+(Kernel IR or PTX), what a schedule or a split makes of one, about 60 programs too large for the host, and nothing on a
+card.
+
+| Class | Tests | |
+| --- | --- | --- |
+| Wrong | 0 | |
+| Does not lower, realize or offer | 130 | 48 of them a traced chain written out, which holds no recurrence |
+| Slower or longer | 47 | 13 are long on `main` too and need only the time; 13 a chain that explodes written out |
+| Asked for something dropped | 87 | 77 rewritten to one key and the same values, on a branch, no mark |
+| Stale | 38 | wait for the restamp |
+| Not told | 1 | passes on the Mac |
+
+**The restamp compares the launch grid as well,** and the exact `fma` is mended: on the V100 PCIe card 54 of 58 measured
+rows keep their time (46 before) and no row differs in the grid alone. `main`'s code for every stored row, with its
+grid, is built on the VM next.
+
+**The attention regression is mended:** a value of coordinates and constants alone stays where it is read. The whole
+suite on it, merged with the other pending branches (s78), runs; a quarter in, none newly red against s75.
+
+**Attention is back, `main` is merged again, and every pending branch is in** (s78, the whole suite on them ahead of the
+merge: 795 red of 17,940 finished, 810 before the norm's step; 16 newly green and 1 newly red, a test that called a
+private helper by its old arguments, mended). In it: the norm's step with coordinates and constants left where they are
+read; the restamp judged by the work and the launch grid; the exact `fma`; the search's family of truth values, which
+finds the fault of "and" and "or" at its default size; the documents.
+
+- `main` holds #1897 now (merged by the owner). This branch keeps its own text of the two fixes.
+- One of the proofs' new pairs, `(x * y) * z` against `x * (y * z)` at bf16, has one key, rightly: the two are each
+  other's renaming, and the key names no buffer. The replay asks for two keys where each buffer is told by its name.
+- **For the owner, rules of `AGENTS.md` the code departs from, found while the documents were read against it** (none
+  changed): four readings of the crate run outside `normalize_body` and `written_out`; a kernel keeps only recurrences as
+  subroutines, and may have several bodies with one key; a sum is no longer folded into its affine form, the key reads
+  such spellings alike; evidence is also found by key; the proofs' laws are the key's and no longer normalization's.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.

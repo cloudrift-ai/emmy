@@ -49,6 +49,7 @@ def register_golden_command(subparsers) -> None:
 
     pc = sub.add_parser("check", help="Say what a restamp onto the fresh lowering of the golden's own programs would change")
     pc.add_argument("paths", nargs="*", help="Golden files to check. Default: every repository golden.")
+    check_arguments(pc)
     pc.set_defaults(func=handle_golden_check)
 
     pr = sub.add_parser(
@@ -57,13 +58,7 @@ def register_golden_command(subparsers) -> None:
         "again, a row whose kernel's body changed keeps its schedule and loses its measurement (a proposal)",
     )
     pr.add_argument("paths", nargs="*", help="Golden files to restamp. Default: every repository golden.")
-    pr.add_argument(
-        "--ptx-baseline",
-        metavar="DIR",
-        help="Decide every time by the code: a row keeps its measurement when its kernel compiles to the PTX "
-        "`golden realize --ptx DIR` wrote for it before the change, re-keyed or not, and loses it when the PTX differs.",
-    )
-    pr.add_argument("--jobs", type=int, help="Worker processes compiling rows for --ptx-baseline (default: EMMY_WORKERS).")
+    baseline_arguments(pr)
     pr.set_defaults(func=handle_golden_restamp)
 
     pz = sub.add_parser(
@@ -89,6 +84,42 @@ def register_golden_command(subparsers) -> None:
     pz.set_defaults(func=handle_golden_realize)
 
 
+def baseline_arguments(parser) -> None:
+    parser.add_argument(
+        "--ptx-baseline",
+        metavar="DIR",
+        help="Decide every time by the code: a row keeps its measurement when its kernel does the work of the PTX "
+        "`realize --ptx DIR` wrote for it, re-keyed or not, and loses it otherwise. Write the baseline with the "
+        "compiler the rows were measured under: it holds the kernels that were timed.",
+    )
+    parser.add_argument("--jobs", type=int, help="Worker processes compiling rows for --ptx-baseline (default: EMMY_WORKERS).")
+
+
+def check_arguments(parser) -> None:
+    baseline_arguments(parser)
+    parser.add_argument(
+        "--json",
+        dest="json_out",
+        metavar="PATH",
+        help="Write what a restamp of each file would leave, counted (kernels, measured rows kept, demoted and dropped by "
+        "reason, decisions, groups that hold a measurement), and its report, as JSON to PATH ('-' for stdout).",
+    )
+
+
+def _restamped(path: Path, document, args) -> tuple:
+    """The restamp of ``document``, the file at ``path``, its report, and why each row that lost its time to the code did
+    (``--ptx-baseline``)."""
+    from emmy.compiler.pipeline.search.golden import restamp  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.golden.restamp import carried  # noqa: PLC0415
+
+    fresh, report = restamp(document)
+    baseline = getattr(args, "ptx_baseline", None)
+    if baseline is None:
+        return fresh, report, {}
+    fresh, lost = carried(path, document, fresh, report, Path(baseline), jobs=getattr(args, "jobs", None))
+    return fresh, report, lost
+
+
 def _goldens(paths: list[str]) -> list[Path]:
     from emmy.compiler.pipeline.search.golden import repository_golden_paths  # noqa: PLC0415
 
@@ -100,38 +131,45 @@ def _goldens(paths: list[str]) -> list[Path]:
 
 
 def handle_golden_check(args) -> None:
-    from emmy.compiler.pipeline.search.golden import GoldenFile, restamp  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.golden import GoldenFile  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.golden.restamp import tally  # noqa: PLC0415
 
-    failed = False
+    failed, wire = False, []
     for path in _goldens(args.paths):
         document = GoldenFile.load(path)
-        fresh, report = restamp(document)
+        fresh, report, lost = _restamped(path, document, args)
+        lines = report.lines()
+        counts = tally(document, fresh, report, lost)
+        named = [{"row": fresh.rows[index].name, "reason": reason} for index, reason in lost.items()]
+        wire.append({"file": str(path), "gpu_name": document.gpu_name, "counts": counts, "lost": named, "report": lines})
         # A re-keyed kernel can keep its body: the fresh lowering's kernel is then not the one its stored definition
         # lifts to, which no file edit expresses, so the report decides as well as the file.
         if fresh == document and not report.changed:
             logger.info("%s: current (%d kernels)", path, len(document.kernels))
             continue
         failed = True
-        lines = report.lines()
         logger.error("%s: not the fresh lowering", path)
         for line in lines[:_SHOWN]:
             logger.error("  %s", line)
         if len(lines) > _SHOWN:
             logger.error("  ... and %d more", len(lines) - _SHOWN)
+        for what, count in counts.items():
+            logger.error("  %6d %s", count, what)
+    if getattr(args, "json_out", None):
+        text = json.dumps(wire, indent=2)
+        print(text) if args.json_out == "-" else Path(args.json_out).write_text(text + "\n")
     if failed:
         sys.exit(1)
 
 
 def handle_golden_restamp(args) -> None:
-    from emmy.compiler.pipeline.search.golden import GoldenFile, restamp  # noqa: PLC0415
-    from emmy.compiler.pipeline.search.golden.restamp import carried  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.golden import GoldenFile  # noqa: PLC0415
 
-    baseline = Path(args.ptx_baseline) if getattr(args, "ptx_baseline", None) else None
     failed = False
     for path in _goldens(args.paths):
         document = GoldenFile.load(path)
-        fresh, report = restamp(document)
-        if fresh == document and baseline is None:
+        fresh, report, lost = _restamped(path, document, args)
+        if fresh == document:
             logger.info("%s: already the fresh lowering (%d kernels)", path, len(document.kernels))
             continue
         for line in report.lines():
@@ -140,14 +178,12 @@ def handle_golden_restamp(args) -> None:
             logger.error("%s: no row survives the fresh lowering; delete the file or re-record it on its card", path)
             failed = True
             continue
+        if getattr(args, "ptx_baseline", None) is not None:
+            kept = sum(row.measured for row in fresh.rows)
+            logger.info("%s: %d rows keep a measurement, %d lost theirs", path, kept, len(lost))
+            for index, reason in lost.items():
+                logger.info("%s: %s lost its time: %s", path, fresh.rows[index].name, reason)
         fresh.dump(path, overwrite=True)
-        if baseline is not None:
-            fresh, changed = carried(path, document, fresh, report, baseline, jobs=getattr(args, "jobs", None))
-            kept = sum(row.measurements is not None for row in fresh.rows)
-            logger.info("%s: %d rows keep a measurement, %d lost theirs to changed code", path, kept, len(changed))
-            for name in changed:
-                logger.info("%s: the code changed under %s", path, name)
-            fresh.dump(path, overwrite=True)
     if failed:
         sys.exit(1)
 

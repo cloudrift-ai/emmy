@@ -226,7 +226,7 @@ def test_restamp_keeps_of_one_keys_rows_the_one_an_import_keeps() -> None:
         row("fast", 4.0, pins={"FAST_MATH": True}),
     ]
     report = Report(sources=list(range(len(rows))))
-    kept, sources = _standing(rows, report)
+    kept, sources = _standing(rows, report, [row.measured for row in rows])
     assert [row.name for row in kept] == ["second", "other kernel", "w2", "fast"] and sources == [1, 3, 4, 5]
     assert report.dropped_rows == ["first: the schedule of second", "proposal: the schedule of second"]
 
