@@ -1942,6 +1942,14 @@ finds the fault of "and" and "or" at its default size; the documents.
   subroutines, and may have several bodies with one key; a sum is no longer folded into its affine form, the key reads
   such spellings alike; evidence is also found by key; the proofs' laws are the key's and no longer normalization's.
 
+**The key holds against every stored kernel** (the join-on-key session, on `dce4ba5a8`, store version 74): each stored RTX
+5090 kernel run against the body written from its key, one for each form up to sizes, 1,407 of 1,408 forms give the
+same numbers. The one with no verdict (61) is too large to compile there; its smaller twin agrees. The three scatters
+left open were the shrinking of a size and not of the number that depends on it. Limits: most at smaller sizes and on a
+sample of their cells, every narrow type rounded, f32 as a double, so another order of an f32 sum is not seen. Bodies of
+305 to 6,144 folds take 0.2 to 2.1 s, so the slowdown is gone. Four kernels come back with another key (66, 1619, 1632,
+1637): lost matches. It runs the kernels whose text version 75 changed next, and writes only if one disagrees.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
