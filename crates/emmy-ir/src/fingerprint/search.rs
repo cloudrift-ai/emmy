@@ -1264,7 +1264,7 @@ fn types(d: &mut Drawn) -> String {
         out += &format!("  {} {name} = load {buffer}[i]\n", ty(d));
     }
     let mut names = vec!["x", "y", "z"];
-    if d.one_in(3) {
+    if d.one_in(2) {
         let stated = d.of(&["", "", "f16 ", "f32 "]);
         out += &format!(
             "  for k in 0..{}:\n    {} h = load H[i, k]\n    {stated}s <- {}(s, h) over k\n",
@@ -1275,8 +1275,12 @@ fn types(d: &mut Drawn) -> String {
         names.push("s");
     }
     let op = d.of(&["*", "+"]);
-    let mut last = d.of(&names);
-    for made in ["u", "v", "w", "r"].into_iter().take(2 + d.below(3)) {
+    let mut last = if d.one_in(2) {
+        names[names.len() - 1]
+    } else {
+        d.of(&names)
+    };
+    for made in ["u", "v", "w", "r"].into_iter().take(1 + d.below(4)) {
         let kind = ty(d);
         // Most lines go on with the line ahead, so that chains are long.
         let (one, other) = (if d.one_in(4) { d.of(&names) } else { last }, d.of(&names));
