@@ -1755,6 +1755,23 @@ Its round trip on that tip: 1,614 of 1,635 stored kernels come back with their k
 end of the list: a choice whose bounds leave it one number; a minimum against the choice that says the same, in a
 loop's end; two kernels (685, 1279) whose equal values are ordered otherwise, so their buffers get other labels.
 
+**Loop fusion finishes on every program of the RTX 5090 golden** (merged as `85afeef4c`), with no gate: the 486
+kernels of the 426 programs that finished before have the same text and the same key. Program 196 takes 18.9 s and
+0.58 GB (15.8 s and 0.67 GB on `main`), where it did not end; 100 takes 30 s (73 s on `main`).
+
+- The cause: these programs are recurrences unrolled, a step is many subroutines, two of them read the state before,
+  and the roll knew only a step of one subroutine. So writing out doubled at every step.
+- The roll takes a step of several subroutines and states now, only where the body does not end written out. That is
+  the owner's rule of 2026-12-28: "the roll for the kernels that do not end written out". The bound of 256 statements
+  a statement is back: past it, and with no chain found, it is an error by name and never a smaller region.
+- The crate: 289 pass and 5 of the six old red are left. Open: programs 428 to 431 fuse and the key stops on them with
+  an error ("two subroutines are named ..."); `test_roll_recurrence.py` still does not finish. Both with its worker.
+
+**The scan of `main` for the misplaced value is done: no stored kernel hits it.** With `main`'s code, 9,996 stored
+kernels of 78 golden files lift with the order of stores watched (8,087 of the hardware goldens, 1,752 of the
+recipes, 157 of the experiments), and the 265 corpus cases go down to card code: none hit. Not covered: 411 stored
+kernels that have no body of their own, 16 past 150 s, 3 files of an old format. Nothing on a card.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
