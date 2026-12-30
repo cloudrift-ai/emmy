@@ -89,7 +89,7 @@ impl Once {
 
     /// `stmt` with each name it reads that stood for a statement that went replaced by the name that holds its value.
     fn reading(&self, stmt: &Arc<Statement>) -> Arc<Statement> {
-        reading_by(stmt, &self.instead)
+        reading_values(stmt, &self.instead)
     }
 
     fn scope(&mut self, body: &Body) -> Body {
@@ -671,6 +671,17 @@ pub(crate) fn unread_dropped(body: &Body) -> Body {
     }
 }
 
+/// [`reading_by`] where `by` names computed values alone and no axis. Only the names `stmt` reads are passed on: a
+/// kernel written out holds thousands of renamed values, and each statement reads a few.
+fn reading_values(stmt: &Arc<Statement>, by: &HashMap<Name, Name>) -> Arc<Statement> {
+    let mut read = HashSet::new();
+    if !by.is_empty() {
+        reads_deep(stmt, &mut read);
+    }
+    let read = (read.into_iter()).filter_map(|name| Some((name, *by.get(&name)?)));
+    reading_by(stmt, &read.collect())
+}
+
 /// `stmt` with each name it reads that `by` holds replaced by what `by` gives. A name it binds stays.
 pub(super) fn reading_by(stmt: &Arc<Statement>, by: &HashMap<Name, Name>) -> Arc<Statement> {
     if by.is_empty() {
@@ -682,11 +693,8 @@ pub(super) fn reading_by(stmt: &Arc<Statement>, by: &HashMap<Name, Name>) -> Arc
         true => by.get(&name).copied(),
         false => None,
     };
-    // Only the names it reads: a kernel written out holds thousands of renamed values, and each statement a few.
-    let mut read = HashSet::new();
-    reads_deep(stmt, &mut read);
-    let sigma: HashMap<Name, Expression> = (read.into_iter())
-        .filter_map(|name| Some((name, Expression::var(by.get(&name)?))))
+    let sigma: HashMap<Name, Expression> = (by.iter())
+        .map(|(from, to)| (*from, Expression::var(to)))
         .collect();
     Statement::rewrite(
         stmt,
@@ -761,7 +769,7 @@ pub(crate) fn fresh_names(body: &Body) -> (Body, HashMap<Name, Name>) {
             let mut out = Vec::with_capacity(body.len());
             for stmt in body.stmts() {
                 let nested = stmt.nested();
-                let mut stmt = reading_by(stmt, &self.now);
+                let mut stmt = reading_values(stmt, &self.now);
                 if !nested.is_empty() {
                     let around = self.now.clone();
                     let bodies = (nested.iter())
