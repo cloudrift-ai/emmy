@@ -99,7 +99,9 @@ def test_check_fails_a_kernel_re_keyed_under_its_own_body(golden, caplog, monkey
     from emmy.compiler.pipeline.search.golden.restamp import Report
 
     document = GoldenFile.load(golden)
-    monkeypatch.setattr(package, "restamp", lambda _document: (document, Report(kernels=1, rekeyed=["k_0b5141a6aaaa -> k_7b1db291aaaa"])))
+    monkeypatch.setattr(
+        package, "restamp", lambda _document, **_: (document, Report(kernels=1, rekeyed=["k_0b5141a6aaaa -> k_7b1db291aaaa"]))
+    )
     with caplog.at_level("ERROR"):
         assert _check(golden) == 1
     assert "re-keyed k_" in caplog.text
@@ -231,7 +233,7 @@ def test_a_row_keeps_its_time_exactly_when_its_kernel_does_the_baselines_work(go
         stored_as={kernel.ref: kernel.ref for kernel in document.kernels},
         demoted=[row.name for index, row in enumerate(document.rows) if index != 4],
     )
-    monkeypatch.setattr(package, "restamp", lambda _document: (demoted, report))
+    monkeypatch.setattr(package, "restamp", lambda _document, **_: (demoted, report))
     with (baseline / "golden" / "2.ptx").open("a") as same:
         same.write("\n// a comment\n\tadd.s64 %rd1, %rd1, %rd2;\n")
     for index in (3, 4):
@@ -261,6 +263,29 @@ def test_a_row_keeps_its_time_exactly_when_its_kernel_does_the_baselines_work(go
         None if index in why else row.measurements for index, row in enumerate(document.rows)
     ]
     assert f"{names[3]} lost its time: its kernel does other work" in caplog.text and "5 rows keep a measurement, 4 lost" in caplog.text
+
+
+def test_a_restamp_is_the_same_on_any_number_of_processes() -> None:
+    """The programs of a file are restamped side by side and the file put together in its own order. The recipe holds
+    decisions the restamp respells, and one program raises here: the restamp raises its error on one process and on
+    several."""
+    path = _RECORDS_DIR.parents[5] / "recipes/Voxtral-Mini-3B-2507/golden/v100_sxm3_sm70.json"
+    document = GoldenFile.load(path)
+    # A key the kernels do not know, so the rows are respelled whether or not the stored file is current.
+    document = replace(document, rows=[replace(row, knobs={**(row.knobs or {}), "GONE": "1"}) for row in document.rows])
+    assert len(document.programs) > 1
+    one, report = restamp(document, jobs=1)
+    several, other = restamp(document, jobs=3)
+    assert json.dumps(several.to_wire()) == json.dumps(one.to_wire()) and other.lines() == report.lines()
+    assert report.changed
+
+    broken = replace(document, programs=[*document.programs[:-1], {**document.programs[-1], "outputs": ["nothing"]}])
+    raised = []
+    for jobs in (None, 1, 3):
+        with pytest.raises(Exception) as error:  # noqa: PT011 — the two are compared
+            restamp(broken, jobs=jobs)
+        raised.append((type(error.value), str(error.value)))
+    assert raised[0] == raised[1] == raised[2]
 
 
 def test_restamp_takes_a_decision_again_on_the_re_keyed_parent(tmp_path, caplog):

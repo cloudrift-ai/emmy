@@ -92,7 +92,9 @@ def baseline_arguments(parser) -> None:
         "`realize --ptx DIR` wrote for it, re-keyed or not, and loses it otherwise. Write the baseline with the "
         "compiler the rows were measured under: it holds the kernels that were timed.",
     )
-    parser.add_argument("--jobs", type=int, help="Worker processes compiling rows for --ptx-baseline (default: EMMY_WORKERS).")
+    parser.add_argument(
+        "--jobs", type=int, help="Worker processes: the programs of a file, then the rows of --ptx-baseline (default: EMMY_WORKERS)."
+    )
 
 
 def check_arguments(parser) -> None:
@@ -109,14 +111,16 @@ def check_arguments(parser) -> None:
 def _restamped(path: Path, document, args) -> tuple:
     """The restamp of ``document``, the file at ``path``, its report, and why each row that lost its time to the code did
     (``--ptx-baseline``)."""
+    from emmy import config  # noqa: PLC0415
     from emmy.compiler.pipeline.search.golden import restamp  # noqa: PLC0415
     from emmy.compiler.pipeline.search.golden.restamp import carried  # noqa: PLC0415
 
-    fresh, report = restamp(document)
+    jobs = getattr(args, "jobs", None)
+    fresh, report = restamp(document, jobs=config.workers() if jobs is None else jobs)
     baseline = getattr(args, "ptx_baseline", None)
     if baseline is None:
         return fresh, report, {}
-    fresh, lost = carried(path, document, fresh, report, Path(baseline), jobs=getattr(args, "jobs", None))
+    fresh, lost = carried(path, document, fresh, report, Path(baseline), jobs=jobs)
     return fresh, report, lost
 
 
