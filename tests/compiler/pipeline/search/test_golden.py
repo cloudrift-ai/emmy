@@ -11,6 +11,7 @@ every measured row.
 
 from contextlib import nullcontext
 from dataclasses import replace
+from importlib import import_module
 from pathlib import Path
 
 import pytest
@@ -72,6 +73,22 @@ def test_a_cut_piece_is_the_kernel_its_stored_definition_lifts_to() -> None:
     assert len(pieces) == len(route.children)
     for piece in pieces:
         assert piece.exact_identity == KernelDef(loop_ir=piece.loop_ir, formed=piece.formed).exact_identity, piece.name
+
+
+def test_a_site_key_moves_with_the_site_around_it() -> None:
+    """A site inside another is addressed through it, so where the outer one moved the inner one moved with it: two
+    segments apart, and one from where it would stand. Of two sites as near the key names none."""
+    respelled = import_module("emmy.compiler.pipeline.search.golden.restamp")._respelled_keys
+    outer, inner = "map.1/inner", "map.1/inner.2/map.3/map.1/inner"
+    row = {f"TILE@{outer}": "", f"REDUCE@{outer}": "coop", f"REDUCE@{inner}": "coop/r2"}
+    sites = ("map.1/map.1/map.1/inner", "map.2/inner", "map.2/inner.1/map.3/map.1/inner")
+    offered = {f"{family}@{site}" for family in ("TILE", "REDUCE") for site in sites}
+    assert respelled(row, offered) == (
+        {f"TILE@{outer}": "TILE@map.2/inner", f"REDUCE@{outer}": "REDUCE@map.2/inner", f"REDUCE@{inner}": f"REDUCE@{sites[2]}"},
+        [],
+    )
+    key = "REDUCE@map.1/reduce"
+    assert respelled({key: ""}, {"REDUCE@map.2/reduce", "REDUCE@map.3/reduce"}) == ({key: key}, [key])
 
 
 def test_restamp_respells_a_rows_site_keys() -> None:
