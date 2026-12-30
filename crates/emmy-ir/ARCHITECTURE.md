@@ -203,7 +203,7 @@ body is an error, since a chain read at two cells doubles at every link and woul
 **The readings beside it.** `steps_written_out` computes the values of a recurrence's steps where they are read.
 `stored_subroutine` gives the value a loop stores as a subroutine of its cell, where each entry of the cell is a loop or
 a number. `reductions_outlined` (`normalize/outline.rs`) is the kernel a cut reads: each reduction, and each value that
-a loop repeats or that goes into two computations, a call of a subroutine over what its body reads. A subroutine is
+reads fewer coordinates than its reader or goes into two computations, a call of a subroutine over what its body reads. A subroutine is
 named by a hash of its text (`normalize/subroutines.rs`), so two spellings of one value are two subroutines.
 `stored_values_in_place` and `loops_in_their_digits` return the body as it is. None of them is a step of the body a
 kernel is written as, and no identity reads one.

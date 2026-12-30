@@ -153,7 +153,8 @@ pieces, and every piece re-enters the three domains.
 can store and the rest read. The lifted tile keeps the Loop kernel it was lifted from (`TileOp.loop`), and the cut is
 a rewrite of that kernel's body, before the lift (`tile/_subroutine.py`). The seams are read off the kernel's form in
 one place, with no search:
-- **Each value that is repeated work**: one a loop repeats, and one that goes into two computations. A key head's value
+- **Each value that is repeated work**: one that reads fewer coordinates than its reader, so that it is computed again at
+  each of the others (a row's norm at every cell of the row), and one that goes into two computations. A key head's value
   read by two query heads is a subroutine over the key heads, called at half the query head's index, and its workspace
   is stored once per key head. One projection read at several columns is one subroutine over its own columns, called at
   each. A Loop kernel names no such value: the cut makes it a subroutine where it reads the kernel (`outlined`), and one
