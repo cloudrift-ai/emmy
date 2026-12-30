@@ -54,12 +54,6 @@ fn keep(_roles: Roles, _name: Name) -> Option<Name> {
     None
 }
 
-fn sorted_free_vars(expression: &Expression) -> Vec<Name> {
-    let mut vars = expression.free_vars();
-    vars.sort();
-    vars
-}
-
 struct Deps {
     reads: Vec<Name>,
     locals: Vec<Name>,
@@ -78,7 +72,7 @@ impl Visitor for Deps {
     fn expression(&mut self, roles: Roles, expression: &Expression) {
         if roles.contains_any(READING) {
             // A field read through: the names its expressions mention, each listed once.
-            for name in sorted_free_vars(expression) {
+            for name in expression.free_vars() {
                 if !self.reads.contains(&name) {
                     self.reads.push(name);
                 }
@@ -407,7 +401,7 @@ impl Rewriter for RewriteFields<'_, '_> {
 fn rewrite_axis_name(name: &Name, sigma: &HashMap<Name, Expression>) -> Vec<Name> {
     match sigma.get(name) {
         None => vec![*name],
-        Some(replacement) => sorted_free_vars(replacement),
+        Some(replacement) => replacement.free_vars(),
     }
 }
 

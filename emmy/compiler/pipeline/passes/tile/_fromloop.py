@@ -107,9 +107,9 @@ def _supply(names: set[str], levels: tuple[_Level, ...]) -> tuple[Fold, ...]:
     pending = set(names) - EXTENTS.get()
     for depth in range(len(levels) - 1, -1, -1):
         level = levels[depth]
-        defined = {name for stmt in level.stmts for name in stmt.defines()}
-        chain = sorted(name for name in pending if name in defined)
-        siblings = sorted(name for name in pending if name in level.exposed)
+        # In the order the level gives them, so the term follows no name.
+        chain = dict.fromkeys(name for stmt in level.stmts for name in stmt.defines() if name in pending)
+        siblings = [name for name in level.exposed if name in pending]
         pending -= set(chain) | set(siblings)
         if chain:
             cone = Body(tuple(level.stmts)).backward_cone(tuple(chain))
@@ -503,7 +503,8 @@ def lift_body(body, axes: tuple = (), levels: tuple = ()) -> tuple[tuple, Body]:
             read = {
                 name for expression in (*(index for write in writes for index in write.index), *guards) for name in expression.free_vars()
             }
-            results += tuple(sorted((defined & (retained.ssa_uses | read)) - set(results)))
+            read = (retained.ssa_uses | read) - set(results)
+            results += tuple(dict.fromkeys(name for member in pure for name in member.defines() if name in read))
             if results:
                 operands, lift = _close((), (), pure, results, (*axes, stmt.axis), inner_levels)
                 term = Fold(operands=operands, lift=lift)

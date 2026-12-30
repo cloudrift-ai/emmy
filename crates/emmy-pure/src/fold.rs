@@ -298,9 +298,13 @@ fn a_operand(operands: &[Fold], lift: &Lambda) -> Result<Option<usize>> {
 }
 
 /// Where the loop `name` stands among a kernel's loops, which are numbered from the outside in: `a8` ahead of `a10`.
-/// The compiler's own names sort without their leading underscore.
-fn loop_order(name: &str) -> (String, usize, String) {
+/// The compiler's own names sort without their leading underscore. A loop inside a term is named after the value it
+/// computes, so its name says no place: it stands behind the numbered ones, and two such stand as they are read.
+fn loop_order(name: &str) -> (bool, String, usize, String) {
     let name = name.trim_start_matches('_');
+    if name.contains("__") {
+        return (true, String::new(), 0, String::new());
+    }
     let (letters, rest) = name.split_at(
         name.find(|c: char| c.is_ascii_digit())
             .unwrap_or(name.len()),
@@ -309,7 +313,12 @@ fn loop_order(name: &str) -> (String, usize, String) {
         .find(|c: char| !c.is_ascii_digit())
         .unwrap_or(rest.len());
     let number = rest[..digits].parse().unwrap_or_default();
-    (letters.to_string(), number, rest[digits..].to_string())
+    (
+        false,
+        letters.to_string(),
+        number,
+        rest[digits..].to_string(),
+    )
 }
 
 /// A bilinear term with its A operand FIRST: the canonical orientation. A term whose lift is not all binary

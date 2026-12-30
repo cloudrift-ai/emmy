@@ -1,16 +1,15 @@
 //! The order of a pure fragment's statements, the one spelling of a value under names as they stand, and the affine
 //! form of a sum. What ordered and named a whole kernel, so that its form could be hashed, is gone.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::with_bodies;
 use crate::body::Body;
 use crate::dtype::DType;
 use crate::elementwise::{AffineRole, Operation};
 use crate::expr::{Expr, ExprClass, Expression, LitType, true_quotient};
 use crate::field::Rewriter;
-use crate::numbering::{Key, Numbering, spelled_key, value_numbers};
+use crate::numbering::{Key, spelled_key, value_numbers};
 use crate::order::ordering_constraints_within;
 use crate::statement::*;
 use crate::types::{computes, type_under, value_types};
@@ -18,71 +17,84 @@ use crate::{Name, Result, not_built};
 
 // --- the canonical order --------------------------------------------------------------------------------
 
-/// `body` with every scope's members in the canonical order: dependency-valid, then by the sibling's category and by
-/// what it gives under each of `numberings` in turn. `outer` are the names the scope around the body
-/// binds.
-fn ordered(body: &Body, numberings: &[Numbering], outer: &HashSet<Name>) -> Result<Body> {
-    let rebuilt = body.try_map_each(&mut |stmt| {
-        let nested = stmt.nested();
-        if nested.is_empty() {
-            return Ok(stmt.clone());
-        }
-        let bodies: Result<Vec<Body>> = nested
+/// A fragment's statements in the canonical order, its names as they stand: dependency-valid, then by what each gives.
+/// Nothing is renamed or dropped, so a pure fragment with named results (a lambda's body) keeps them; what its buffers
+/// are called decides only between statements that are alike but for them, and what its values are called decides
+/// nothing. `outer` are the names the fragment's reader binds (a lambda's parameters), in its order: a read of one
+/// ahead of its first binding in the fragment reads the outer one. A body whose statements wait on each other has no
+/// order, and is an error.
+pub fn fragment_order(body: &Body, outer: &[Name]) -> Result<Body> {
+    if body.len() < 2 {
+        return Ok(body.clone());
+    }
+    // What each statement gives where the names it reads from outside are what `named` says of each, and a buffer is
+    // what `buffer` says.
+    let given = |named: &HashMap<Name, Name>, buffer: &dyn Fn(&Name) -> Key| {
+        let body = body.map_each(&mut |stmt| Statement::rename(stmt, named));
+        let numbers = value_numbers(&body, buffer);
+        let given = (0..body.len()).map(|index| Key::Num(numbers.statement(&body.at(index))));
+        given.collect::<Vec<Key>>()
+    };
+    // A name the reader binds is told by its place. One it does not bind is told by none at first, and then by where
+    // the fragment reads it.
+    let bound = places(outer.iter());
+    let all = places(outer.iter().chain(body.free()));
+    let mut unbound = bound.clone();
+    for name in body.free() {
+        unbound.entry(*name).or_insert_with(|| Name::new("_"));
+    }
+    // Each decides in full, its integers too, before the next one is read. One key ranks every shape ahead of every
+    // integer, so there the names of the buffers would order `x[i]` and `y[i + 1]` ahead of their indices.
+    let mut priorities = vec![
+        given(&unbound, &|_| Key::None),
+        given(&unbound, &spelled_key),
+    ];
+    if all.len() > bound.len() + 1 {
+        priorities.push(given(&all, &|_| Key::None));
+    }
+    let incoming = ordering_constraints_within(body, true, &outer.iter().copied().collect());
+    let rank = |index: usize| -> Vec<Key> {
+        priorities
             .iter()
-            .map(|child| ordered(child, numberings, &HashSet::new()))
-            .collect();
-        Ok(with_bodies(stmt, bodies?))
-    })?;
-    // Each numbering decides in full, its integers too, before the next one is read. One key ranks every shape ahead
-    // of every integer, so there the numbering by the buffers' names would order `x[i]` and `y[i + 1]` ahead of
-    // their indices.
-    let priorities: Vec<Vec<Key>> = (0..body.len())
-        .map(|index| {
-            let here = body.at(index);
-            let category = Key::Bool(here.stmt().has_side_effects());
-            let trees = numberings
-                .iter()
-                .map(|numbering| Key::Num(numbering.statement(&here)));
-            [category].into_iter().chain(trees).collect()
-        })
-        .collect();
-    let incoming = ordering_constraints_within(&rebuilt, true, outer);
-    let order =
-        rebuilt.topological_permutation(&incoming, Some(&|index| priorities[index].clone()))?;
-    Ok(rebuilt.rebuilt(
+            .map(|given| given[index].clone())
+            .collect()
+    };
+    let order = body.topological_permutation(&incoming, Some(&rank))?;
+    Ok(body.rebuilt(
         order
             .into_iter()
-            .map(|index| rebuilt.stmts()[index].clone())
+            .map(|index| body.stmts()[index].clone())
             .collect(),
     ))
 }
 
-/// A fragment's statements in the canonical order, its names as they stand: dependency-valid, then as the canonical
-/// order ranks siblings. Nothing is renamed or dropped, so a pure fragment with named results (a lambda's body) keeps
-/// them; what its buffers are called decides only between statements that are alike but for them. `outer` are the names
-/// the fragment's reader binds (a lambda's parameters): a read of one ahead of its first binding in the fragment reads
-/// the outer one. A body whose statements wait on each other has no order, and is an error.
-pub fn fragment_order(body: &Body, outer: &HashSet<Name>) -> Result<Body> {
-    if body.len() < 2 {
-        return Ok(body.clone());
+/// Each of `names` with the place it is first met at, spelled so that two places sort as their numbers do.
+fn places<'a>(names: impl Iterator<Item = &'a Name>) -> HashMap<Name, Name> {
+    let mut places = HashMap::new();
+    for name in names {
+        let next = places.len();
+        (places.entry(*name)).or_insert_with(|| Name::new(&format!("{next:06}")));
     }
-    let unnamed = value_numbers(body, &|_| Key::None);
-    let named = value_numbers(body, &spelled_key);
-    ordered(body, &[unnamed, named], outer)
+    places
 }
 
 /// Every expression of `stmt` in canonical form, each in the coefficient domain its field's class declares
-/// (`Index`: integer coefficients, exact over coordinates; `Value`: float), its operands ranked by their names.
-fn canonical_fields(stmt: &Arc<Statement>, types: &HashMap<Name, DType>) -> Arc<Statement> {
+/// (`Index`: integer coefficients, exact over coordinates; `Value`: float), its operands ranked by their `places`.
+fn canonical_fields(
+    stmt: &Arc<Statement>,
+    types: &HashMap<Name, DType>,
+    places: &HashMap<Name, Name>,
+) -> Arc<Statement> {
     struct Canonical<'a> {
         types: &'a HashMap<Name, DType>,
+        places: &'a HashMap<Name, Name>,
         said: Option<DType>,
     }
     impl Rewriter for Canonical<'_> {
         fn expression(&mut self, roles: Roles, expression: &Expression) -> Expression {
             let class = class_of(roles).unwrap_or(ExprClass::Value);
             let said = self.said.filter(|_| class == ExprClass::Value);
-            value_canonical(expression, class, self.types, said)
+            value_canonical(expression, class, self.types, self.places, said)
         }
     }
     // An assignment that says its type may compute its outermost operation at it ([`computes`]).
@@ -90,7 +102,11 @@ fn canonical_fields(stmt: &Arc<Statement>, types: &HashMap<Name, DType>) -> Arc<
         Statement::Assign(assign) => computes(assign, types),
         _ => None,
     };
-    let new = stmt.rewrite_fields(&mut Canonical { types, said });
+    let new = stmt.rewrite_fields(&mut Canonical {
+        types,
+        places,
+        said,
+    });
     if new.same(stmt) {
         stmt.clone()
     } else {
@@ -119,10 +135,11 @@ fn value_canonical(
     e: &Expression,
     class: ExprClass,
     types: &HashMap<Name, DType>,
+    places: &HashMap<Name, Name>,
     said: Option<DType>,
 ) -> Expression {
-    let rank = &|name: &Name| Key::Str(*name);
-    let e = e.map_children(&mut |child| value_canonical(child, class, types, None));
+    let rank = &|name: &Name| Key::Str(*places.get(name).unwrap_or(name));
+    let e = e.map_children(&mut |child| value_canonical(child, class, types, places, None));
     if let Expr::Ternary(test, if_true, if_false) = &*e
         && let Some(end) = turned(test, class)
     {
@@ -498,19 +515,22 @@ fn spelled_sum(
     }
 }
 
-/// Every value expression of `body`'s statements in its canonical spelling under the names as they stand (see
-/// [`value_canonical`]): what a hand-written program and a derived one compare by once their names agree.
-pub fn canonical_values(body: &Body) -> Body {
+/// Every value expression of `body`'s statements in its canonical spelling, its names as they stand (see
+/// [`value_canonical`]). The operands of an operation that commutes stand in the order of what they are: the names of
+/// `outer`, which the fragment's reader binds, then what else the body reads, then what it defines, each in its order.
+/// So two fragments that differ in their names alone are spelled alike.
+pub fn canonical_values(body: &Body, outer: &[Name]) -> Body {
     // A value the body reads from outside has a type the body does not know.
     let mut types = value_types(body);
     for name in body.free() {
         types.remove(name);
     }
+    let places = places(outer.iter().chain(body.free()).chain(body.defined()));
     Body::new(
         body.stmts()
             .iter()
             // A fragment binds no axis: its names are values, and it holds no condition over coordinates.
-            .map(|stmt| canonical_fields(stmt, &types))
+            .map(|stmt| canonical_fields(stmt, &types, &places))
             .collect(),
     )
 }
@@ -536,7 +556,7 @@ mod tests {
 
     /// The names of `given`'s statements in the fragment order, `outer` bound by its reader.
     fn fragment_names(given: &str, outer: &[&str]) -> Result<Vec<String>> {
-        let outer: HashSet<Name> = outer.iter().map(|name| Name::from(*name)).collect();
+        let outer: Vec<Name> = outer.iter().map(|name| Name::from(*name)).collect();
         Ok(fragment_order(&body(given), &outer)?
             .stmts()
             .iter()

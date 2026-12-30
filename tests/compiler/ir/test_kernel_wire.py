@@ -14,6 +14,9 @@ reached through its parent's program instead (``formed`` is false on its row).""
 
 from __future__ import annotations
 
+import re
+from dataclasses import replace
+
 import pytest
 
 from emmy.compiler.graph import Graph
@@ -139,3 +142,22 @@ def test_a_kernel_that_runs_a_recurrence_re_lowers_from_its_wire_to_itself(progr
 
     program = _graph() if program == "root" else _batched_graph()
     assert wire_writes(wire) in lift_targets(program, ctx)
+
+
+@pytest.mark.parametrize("case", ["attention/rmsnorm-qk-sdpa-composed-cut.json", "fused/norm-linear-f16-scalar-reduce.json"])
+def test_a_kernels_identity_follows_no_name_of_a_value(case) -> None:
+    """What a process lowered before decides how it spells the values of a kernel, so a name that decided the order of
+    two operands or two statements of the lifted kernel would give one kernel two identities."""
+    for kernel in corpus.load_case(corpus.CASES_DIR / case).document.kernels:
+        for prefix in ("a", "z"):
+
+            def renamed(text: str, prefix: str = prefix) -> str:
+                values = sorted(set(re.findall(r"\b\w+__c\d+\b", text)), key=lambda name: name[::-1])
+                spelled = {name: f"{prefix}{at:03}__c0" for at, name in enumerate(values)}
+                return re.sub(r"\b\w+__c\d+\b", lambda name: spelled[name[0]], text)
+
+            nodes = [
+                {**node, "attrs": {**node["attrs"], "body": renamed(node["attrs"]["body"])}} if node["op"] == "loop" else node
+                for node in kernel.loop_ir["nodes"]
+            ]
+            assert replace(kernel, loop_ir={**kernel.loop_ir, "nodes": nodes}).exact_identity == kernel.exact_identity

@@ -75,6 +75,10 @@ parameters; direct construction rejects them. Canonical ordering uses the same d
 move before its definition. The narrower `Body.ssa_uses` query follows statement `deps()` and does not include every
 expression read.
 
+No order inside a lambda follows a name: operands that commute, statements that do not wait on each other and the
+parameters `Lambda.closing` appends stand in the order of what they are and of where they are read. A process spells the
+values of a kernel by what it lowered before, so an order by name would give one kernel two identities.
+
 Coordinate substitution through a `Fold` preserves its iteration and operand-binding parameter prefix. An environment
 parameter replaced by an expression leaves that tail only if the replacements no longer read it. Existing coordinates
 keep their order; `Lambda.closing` adds newly introduced free coordinates only for expression substitutions. Pure

@@ -1336,12 +1336,12 @@ pub fn normalize_lambda_body<'py>(
     body: &Bound<'py, PyAny>,
     params: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyBody>> {
-    let params: HashSet<Name> = match params {
+    let params: Vec<Name> = match params {
         Some(names) => names
             .try_iter()?
             .map(|item| name_from_py(&item?))
             .collect::<PyResult<_>>()?,
-        None => HashSet::new(),
+        None => Vec::new(),
     };
     let py = body.py();
     let body = PyBody::from_iterable(body)?;
@@ -1350,7 +1350,7 @@ pub fn normalize_lambda_body<'py>(
     } else {
         body
     };
-    PyBody::wrap(py, &emmy_ir::normalize::canonical_values(&ordered))
+    PyBody::wrap(py, &emmy_ir::normalize::canonical_values(&ordered, &params))
 }
 
 /// Every name the whole subtree of `stmt` reads from its enclosing scope.

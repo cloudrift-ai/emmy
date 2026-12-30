@@ -166,7 +166,8 @@ def test_a_kernel_that_keeps_a_value_offers_no_split_of_its_state() -> None:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=ValueError,
+    # One kernel that holds no recurrence, or two where the pick cuts it.
+    raises=(AssertionError, ValueError),
     reason=(
         "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
         "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"

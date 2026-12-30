@@ -135,7 +135,7 @@ def test_a_block_of_a_split_walks_the_part_of_the_folds_range_inside_it(monkeypa
     (ranged,) = (loop for loop in piece.loop_body.iter() if isinstance(loop, Loop) and loop.range is not None)
     key = ranged.axis.name
     assert f"for {key} in 0..minimum(32, 4 * {row} - 32 * {block} + 4) of 32" in str(piece.loop_body)
-    assert f"load X[{row}, 32 * {block} + {key}]" in str(piece.loop_body)
+    assert f"load X[{row}, {key} + 32 * {block}]" in str(piece.loop_body)
     env = _data(shapes)
     for nid in out.topological_order():
         node = out.nodes[nid]
