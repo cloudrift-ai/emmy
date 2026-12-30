@@ -1928,6 +1928,20 @@ grid, is built on the VM next.
 **The attention regression is mended:** a value of coordinates and constants alone stays where it is read. The whole
 suite on it, merged with the other pending branches (s78), runs; a quarter in, none newly red against s75.
 
+**Attention is back, `main` is merged again, and every pending branch is in** (s78, the whole suite on them ahead of the
+merge: 795 red of 17,940 finished, 810 before the norm's step; 16 newly green and 1 newly red, a test that called a
+private helper by its old arguments, mended). In it: the norm's step with coordinates and constants left where they are
+read; the restamp judged by the work and the launch grid; the exact `fma`; the search's family of truth values, which
+finds the fault of "and" and "or" at its default size; the documents.
+
+- `main` holds #1897 now (merged by the owner). This branch keeps its own text of the two fixes.
+- One of the proofs' new pairs, `(x * y) * z` against `x * (y * z)` at bf16, has one key, rightly: the two are each
+  other's renaming, and the key names no buffer. The replay asks for two keys where each buffer is told by its name.
+- **For the owner, rules of `AGENTS.md` the code departs from, found while the documents were read against it** (none
+  changed): four readings of the crate run outside `normalize_body` and `written_out`; a kernel keeps only recurrences as
+  subroutines, and may have several bodies with one key; a sum is no longer folded into its affine form, the key reads
+  such spellings alike; evidence is also found by key; the proofs' laws are the key's and no longer normalization's.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
