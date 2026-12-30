@@ -657,23 +657,25 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             latencies[card] = replace(latency, kernels=tuple(dict.fromkeys(stored_as[ref] for ref in latency.kernels)))
         rows.append(replace(fresh_row, latency=latencies or None))
         report.sources.append(source)
-    rows, report.sources = _standing(rows, report)
+    rows, report.sources = _standing(rows, report, [document.rows[source].measured for source in report.sources])
     out = replace(document, kernels=kernels, routing=kept, rows=rows)
     return out, report
 
 
-def _standing(rows: list[Row], report: Report) -> tuple[list[Row], list[int]]:
+def _standing(rows: list[Row], report: Report, timed: list[bool]) -> tuple[list[Row], list[int]]:
     """``rows`` with one row per measurement key — the kernel, the regime its pins spell and the DB's key
     (:func:`~emmy.compiler.pipeline.search.db.perf_key`) — and the sources of the rows kept. Rows on one key are
     measurements of one kernel; the one kept is the one an import of the file leaves standing
     (``SearchDB.record_perf_row``: the row written last wins, and a proposal is no measurement), and each other is
-    named in ``report.dropped_rows``."""
+    named in ``report.dropped_rows``. Of two rows with no measurement now, the one that had one in the file restamped
+    (``timed``) stands: :func:`carried` can give it back."""
     keys = [
         None if row.knobs is None else (row.kernel, knobs_json(regime_pins(row.pins)), *perf_key(row.bindings, row.knobs)) for row in rows
     ]
+    weight = [(row.measured, had) for row, had in zip(rows, timed, strict=True)]
     standing: dict[tuple, int] = {}
-    for index, (row, key) in enumerate(zip(rows, keys, strict=True)):
-        if key is not None and (key not in standing or row.measurements is not None or rows[standing[key]].measurements is None):
+    for index, key in enumerate(keys):
+        if key is not None and (key not in standing or weight[index] >= weight[standing[key]]):
             standing[key] = index
     kept = [index for index, key in enumerate(keys) if key is None or standing[key] == index]
     report.dropped_rows.extend(
@@ -683,40 +685,45 @@ def _standing(rows: list[Row], report: Report) -> tuple[list[Row], list[int]]:
 
 
 def carried(
-    path: Path, document: GoldenFile, fresh: GoldenFile, report, baseline: Path, *, jobs: int | None = None
-) -> tuple[GoldenFile, list[str]]:
-    """``fresh``, the restamp of ``document`` already written to ``path``, with every time decided by the code: a row
-    whose kernel compiles under the row's schedule to the PTX ``baseline`` holds for it keeps the measurement
-    ``document`` has, whether or not the restamp re-keyed its kernel; a row whose PTX differs, or that no longer
-    realizes, loses it. A row the baseline holds no PTX for stays as the restamp left it. A whole-target latency is
-    kept when every kernel it timed still stands and every measured row of those kernels kept its code; a kernel of
-    it with no such row decides by the restamp's own rule (re-keyed or not). The second value names each row whose
-    code changed. The report is the restamp's: it says which row of ``document`` each row came from."""
+    path: Path, document: GoldenFile, fresh: GoldenFile, report: Report, baseline: Path, *, jobs: int | None = None
+) -> tuple[GoldenFile, dict[str, str]]:
+    """``fresh``, the restamp of ``document`` (the file at ``path``), with every time decided by the code: a row keeps
+    the measurement ``document`` has exactly where its kernel, compiled today under the row's schedule, does the work
+    (:func:`~emmy.compiler.pipeline.search.golden.realize.work`) of the PTX ``baseline`` holds for it, whether or not
+    the restamp re-keyed the kernel. The identity cannot decide it: two bodies of one identity, or of one key, can
+    build kernels of other work, and the time is of the kernel that ran. A row whose kernel does other work, that no
+    longer realizes, or that the baseline holds no code for loses its time. A whole-target latency is kept when every
+    kernel it timed still stands and every measured row of those kernels kept its time; a kernel of it with no such row
+    decides by the restamp's own rule (re-keyed or not). The second value says why, for each row that lost its time.
+    Writes nothing: the restamped file is compiled from a copy."""
     import tempfile  # noqa: PLC0415
 
-    from emmy.compiler.pipeline.search.golden.realize import _DOCUMENTS, ptx_path, realize  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.golden.realize import _DOCUMENTS, ptx_path, realize, work  # noqa: PLC0415
 
+    timed = {index for index, source in enumerate(report.sources) if document.rows[source].measurements is not None}
+    lost: dict[int, str] = {index: "the baseline holds no code for it" for index in timed}
     with tempfile.TemporaryDirectory() as scratch:
-        realize([path], jobs=jobs, ptx=Path(scratch))
-        _DOCUMENTS.pop(str(path), None)
-        verdict: dict[int, bool] = {}  # a fresh row's index -> whether its code is the baseline's
-        for index, source in enumerate(report.sources):
-            before = ptx_path(baseline, path, source)
-            if before.exists():
-                after = ptx_path(Path(scratch), path, index)
-                verdict[index] = after.exists() and after.read_bytes() == before.read_bytes()
-    same_code: dict[int, bool] = {}  # a fresh kernel's ref -> whether every measured row of it kept its code
-    for index, same in verdict.items():
-        if document.rows[report.sources[index]].measurements is not None:
-            ref = fresh.rows[index].kernel
-            same_code[ref] = same_code.get(ref, True) and same
-    rows, changed = [], []
+        copy = fresh.dump(Path(scratch) / path.name)
+        held = {index: before for index in timed if (before := ptx_path(baseline, path, report.sources[index])).exists()}
+        realize([copy], jobs=jobs, ptx=Path(scratch), only=held)
+        _DOCUMENTS.pop(str(copy), None)
+        for index, before in held.items():
+            after = ptx_path(Path(scratch), copy, index)
+            if not after.exists():
+                lost[index] = "the compile does not realize it"
+            elif work(after.read_text()) != work(before.read_text()):
+                lost[index] = "its kernel does other work"
+            else:
+                del lost[index]
+    same_code: dict[int, bool] = {}  # a fresh kernel's ref -> whether every measured row of it kept its time
+    for index in timed:
+        ref = fresh.rows[index].kernel
+        same_code[ref] = same_code.get(ref, True) and index not in lost
+    rows = []
     for index, row in enumerate(fresh.rows):
         old = document.rows[report.sources[index]]
-        if index in verdict and old.measurements is not None:
-            row = replace(row, measurements=old.measurements if verdict[index] else None)
-            if not verdict[index]:
-                changed.append(row.name)
+        if index in timed:
+            row = replace(row, measurements=None if index in lost else old.measurements)
         latencies = {}
         for card, latency in (old.latency or {}).items():
             kernels = [report.stored_as.get(ref) for ref in latency.kernels]
@@ -726,7 +733,51 @@ def carried(
             elif kept is not None and all(same_code.get(ref, True) for ref in kept.kernels):
                 latencies[card] = kept
         rows.append(replace(row, latency=latencies or None))
-    return replace(fresh, rows=rows), changed
+    return replace(fresh, rows=rows), {fresh.rows[index].name: reason for index, reason in sorted(lost.items())}
+
+
+def tally(document: GoldenFile, fresh: GoldenFile, report: Report, lost: Mapping[str, str]) -> dict[str, int]:
+    """What a restamp of ``document`` to ``fresh`` leaves, counted: its kernels, the measured rows that keep their
+    time, become proposals and are dropped, by reason, its decisions the same way, its latencies, and the groups (a
+    kernel at one set of sizes in one regime) that hold a measurement. ``lost`` is :func:`carried`'s reasons."""
+
+    def groups(file: GoldenFile) -> int:
+        return len({(row.kernel, knobs_json(row.bindings), knobs_json(regime_pins(row.pins))) for row in file.rows if row.measured})
+
+    def latencies(file: GoldenFile) -> int:
+        return sum(len(row.latency or {}) for row in file.rows)
+
+    before = sum(row.measured for row in document.rows)
+    out = Counter(
+        {
+            "kernels": len(document.kernels),
+            "kernels after": len(fresh.kernels),
+            "kernels re-keyed": len(report.rekeyed),
+            "rows": len(document.rows),
+            "rows after": len(fresh.rows),
+            "measured": before,
+            "measured kept": sum(row.measured for row in fresh.rows),
+            "measured, dropped": before - sum(document.rows[source].measured for source in report.sources),
+            "decisions": len(document.routing),
+            "decisions kept": len(fresh.routing) - len(report.respelled),
+            "decisions respelled": len(report.respelled),
+            "groups measured": groups(document),
+            "groups measured after": groups(fresh),
+            "latencies": latencies(document),
+            "latencies kept": latencies(fresh),
+        }
+    )
+    demoted = Counter(lost.values()) if lost else Counter({"its kernel was re-keyed or its keys moved": len(report.demoted)})
+    out.update({f"measured, now a proposal: {reason}": count for reason, count in demoted.items() if count})
+    for what, reasons in (("rows dropped", report.dropped_rows), ("decisions dropped", report.dropped_routes)):
+        out.update(f"{what}: {_reason(reason)}" for reason in reasons)
+    return dict(out)
+
+
+def _reason(line: str) -> str:
+    """The reason a report line gives, without what it names."""
+    reason = line.rpartition(": ")[2]
+    return "another row has its schedule" if reason.startswith("the schedule of ") else reason
 
 
 #: The most cuts of a parent the restamp realizes to find the one a stored route took.
