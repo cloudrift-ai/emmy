@@ -476,6 +476,10 @@ def seeded_inputs(program, *, sources: dict[str, np.ndarray] | None = None) -> d
         for path, shape in parts:
             if path not in sources:
                 sources[path] = stored(shape, node.output.dtype)
+                if sources[path].size == 1 and sources[path].dtype == np.float32:
+                    # A checkpoint's one-number constant is a quantizer's scale: positive, and of one size whatever the
+                    # draw, so no block scale taken against it changes sign or falls under the smallest fp8 code.
+                    sources[path] = (0.05 + 0.05 * np.abs(np.tanh(20 * sources[path]))).astype(np.float32)
         if not parts:
             feed[node_id] = np.array([op.value], dtype=np.float32) if op.value is not None else seeded(node.output.shape)
     # Both graphs bind the same source weights through their own transpose / reshape chains.
