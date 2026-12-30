@@ -273,9 +273,11 @@ itself times `2^61`.
 one key to one answer by the run over every cell and by a run on small numbers in the order written. `KEY_SEARCH` and
 `KEY_SEARCH_SEEDS` make it longer.
 
-**What a loop is read as follows from each fold and each store by itself.** Ahead of the digits a loop is taken as one loop
-for each thing it does: a store, or the folds that read each other, with the values they need. So a sum that reads the
-trip by its digits does not cut the loop for a store beside it, and a kernel keeps its key when its loops are shared.
+**What a loop is read as follows from each fold and each store by itself.** Ahead of the digits a loop is taken apart by
+how the things it does read its trip: a store, or the folds that read each other, with the values they need. Those that
+divide it by the same numbers stay in one loop, and a fold its own steps read is one alone. So a sum that reads the trip
+by its digits does not cut the loop for a store beside it, and a kernel keeps its key when its loops are shared. A value
+that several loops need is copied only where they read the trip in different ways.
 
 **A loop of one trip is its body at that trip**, whatever it stores and folds: it stores a cell once though no index
 reads its trip, it is no digit of a cell, and it takes no number. So a kernel with such a loop has the key of the kernel
