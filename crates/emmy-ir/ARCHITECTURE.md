@@ -191,7 +191,11 @@ the first and an earlier trip of the second where one of them stores it, and wha
 both or behind both. The decision of whole-number tests answers for the cells, and what it does not tell is not joined.
 Loops that move along one coordinate of one buffer are taken together first, those of a fold by the cells it loads, and
 then loops that are only as long. A loop inside a nest is brought outside it only to be shared, with the values ahead
-of it computed again inside it; a later cut removes work that adds. The parts of a loop are made one loop first
+of it computed again inside it; a later cut removes work that adds. Of several loops it may equally stand with, a loop
+takes one of its own kind, a store with stores and a fold with folds. A value, a fold included, stands outside every
+loop it does not read (`once::moved_out`, the step a Kernel IR body takes), so a norm sums each row once. A load stays in
+a loop that may take no trip, and a named size is not known to be one or more: nothing refuses an empty input. The two
+steps are taken in turn until neither changes the body. The parts of a loop are made one loop first
 (`normalize/parts.rs`): where the polyhedron that covers them (`normalize/cover.rs`) has as many points as they have
 together and no two overlap, all of them or none. It is no step of the normal form and the key reads the kernel as it
 was. The Tile lift calls it. The body it returns stores the same cells with the same values and reads each name where
