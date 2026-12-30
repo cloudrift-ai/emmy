@@ -1794,6 +1794,27 @@ kernels with one key.
 **The suite on `85afeef4c`** (s74, fusion mended): 809 red of 17,931 finished, none newly red and 8 newly green. The
 final-form gate on large programs is in it for the first time: one of them is red (a recipe's program 78).
 
+**The key's list is done** (merged as `596ae2bf7` and `3a2b7ac4c`; store version 73).
+
+- **The f16 chain was a wrong join, in the shared reader,** so the search could not see it: 1.51171875 * 1.5537109375 *
+  1.6064453125 stores 3.775390625 at f16 and 3.7734375 as an f32 product rounded once. An operation at f16 and a
+  conversion to f16 are two words of the text now; the groupings of an f16 chain stay one key. A short loop that sums
+  bf16 or f16 was a wrong join as well (one key with and without the narrowing copy); mended. 614 of 3,270 keys
+  move and **no stored group splits**, so no measurement was of two kernels.
+- The judge tries every combination for up to 4 tests and holds the old run as a witness; the planted fault of two
+  nested tests is found; a family of f16, bf16 and f32 chains is judged on real rounded numbers. **The large search on
+  that tip, 30,000 draws, 6 seeds, 7 families, is clean.**
+- The slowdown is mended: 128 sums in 0.012 s, 1,024 in 0.14 s, no stored key moved.
+- Programs 428 to 431 have a key: one subroutine over two buffers, spelled with other inner names, was refused by the
+  printer as two of one name.
+
+**The ten tests that never finished, with fusion mended:** 8 finish and are red, 2 run out of 300 s. So s74 stands at 817
+red and 2 not finished. Two tests of a triangular solve run long: written out they stay under the bound, but their
+index expressions become long nested choices, 8 times dearer to simplify a row.
+
+**CI on #1710** runs again since the merge of `main`: its native job fails at clippy, with five red crate tests behind it.
+With the key's worker.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
