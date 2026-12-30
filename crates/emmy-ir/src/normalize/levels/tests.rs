@@ -447,6 +447,27 @@ const APART: &[Held] = &[
     },
 ];
 
+const OF_A_KIND: &[Held] = &[
+    Held {
+        what: "a store that may stand with a fold or with a store stands with the store",
+        given: "for b in 0..7:\n  x = load X[b]\n  P[b] = x\nfor k in 0..7:\n  z = load Z[k]\n  s <- add(s, z) over k\nfor d in 0..7:\n  y = load Y[d]\n  v = y * s\n  O[d] = v",
+        read: "for 0..7:\n  O\n  P\nfor 0..7:\n  s <-",
+        another_key: false,
+    },
+    Held {
+        what: "a fold that may stand with a store or with a fold stands with the fold",
+        given: "for b in 0..7:\n  z = load Z[b]\n  s <- add(s, z) over b\nfor c in 0..7:\n  y = load Y[c]\n  v = y * s\n  O[c] = v\nfor k in 0..7:\n  x = load X[k]\n  t <- add(t, x) over k\nQ[0] = t",
+        read: "Q\nfor 0..7:\n  O\nfor 0..7:\n  s <-\n  t <-",
+        another_key: false,
+    },
+    Held {
+        what: "with no choice a store and a fold share",
+        given: "for b in 0..7:\n  x = load X[b]\n  P[b] = x\nfor k in 0..7:\n  z = load Z[k]\n  s <- add(s, z) over k\nO[0] = s",
+        read: "O\nfor 0..7:\n  P\n  s <-",
+        another_key: false,
+    },
+];
+
 const MOVED: &[Held] = &[
     Held {
         what: "a sum in a loop it does not read stands ahead of it, with what is computed from it alone",
@@ -508,6 +529,12 @@ fn every_loop_that_may_be_shared_is() {
         SHARED.len(),
         found.join("\n\n")
     );
+}
+
+#[test]
+fn a_loop_stands_with_one_of_its_own_kind_where_it_may_stand_with_either() {
+    let found = failures(OF_A_KIND);
+    assert!(found.is_empty(), "{}", found.join("\n\n"));
 }
 
 #[test]

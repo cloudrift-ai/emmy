@@ -611,7 +611,8 @@ impl Scope {
     }
 
     /// The units `pick` gives a loop of, by its depth, in groups of several that are one loop each. The first group a unit may be of takes it, so of one kind of loop there are as few as there can be (Kennedy and
-    /// McKinley's typed fusion): a group is behind every group that something between the two waits on.
+    /// McKinley's typed fusion): a group is behind every group that something between the two waits on. Of as few groups
+    /// each unit stands with its own kind where it may ([`Scope::with_their_kind`]).
     fn groups(&self, pick: &dyn Fn(usize) -> Option<usize>) -> Vec<Vec<(usize, usize)>> {
         let mut groups: Vec<Vec<(usize, usize)>> = Vec::new();
         let mut seeds: Vec<Option<bool>> = Vec::new();
@@ -655,8 +656,78 @@ impl Scope {
             picked.push(Some((group, depth)));
             behind.push(group + 1);
         }
+        let own = self.with_their_kind(&picked, groups.len());
+        let mut groups = own.unwrap_or(groups);
         groups.retain(|group| group.len() > 1);
         groups
+    }
+
+    /// The groups of `picked`, `count` of them, with each unit that may stand in several in the first that holds a unit
+    /// of its own kind, a store with stores and a fold with folds; `None` where the pick stands as it is. A fold and
+    /// the store of what it gives wait on each other, so a store beside the fold parts the outputs of a kernel. It is
+    /// a pick between as few groups, and keeps no two loops apart that were one group more.
+    fn with_their_kind(
+        &self,
+        picked: &[Option<(usize, usize)>],
+        count: usize,
+    ) -> Option<Vec<Vec<(usize, usize)>>> {
+        let share = |(one, m): (usize, usize), (other, n): (usize, usize)| {
+            let mut waits = self.waits[other].iter().filter(|(on, _)| *on == one);
+            waits.all(|(_, wait)| self.may_share((one, m), (other, n), wait))
+        };
+        // The last group each unit may be of, and for one of no group the first behind it.
+        let mut last: Vec<usize> = vec![count; self.units.len()];
+        for at in (0..self.units.len()).rev() {
+            if let Some((group, _)) = picked[at] {
+                last[at] = last[at].min(count - 1).max(group);
+            }
+            for on in self.waits[at].iter().map(|(on, _)| *on) {
+                let bound = match (picked[on], picked[at]) {
+                    (Some((_, m)), Some((_, n))) if share((on, m), (at, n)) => last[at],
+                    (Some(_), _) => last[at].checked_sub(1)?,
+                    (None, _) => last[at],
+                };
+                last[on] = last[on].min(bound);
+            }
+        }
+        let of_a_fold = |at: usize| !self.units[at].gives.is_empty();
+        let mut kinds: Vec<HashSet<bool>> = vec![HashSet::new(); count];
+        for (at, held) in picked.iter().enumerate() {
+            if let Some((group, _)) = held
+                && last[at] == *group
+            {
+                kinds[*group].insert(of_a_fold(at));
+            }
+        }
+        let mut groups: Vec<Vec<(usize, usize)>> = vec![Vec::new(); count];
+        let mut seeds: Vec<Option<bool>> = vec![None; count];
+        let mut first: Vec<usize> = vec![0; self.units.len()];
+        for at in 0..self.units.len() {
+            for on in self.waits[at].iter().map(|(on, _)| *on) {
+                let bound = match (picked[on], picked[at]) {
+                    (Some((_, m)), Some((_, n))) if share((on, m), (at, n)) => first[on],
+                    (Some(_), _) => first[on] + 1,
+                    (None, _) => first[on],
+                };
+                first[at] = first[at].max(bound);
+            }
+            let Some((group, depth)) = picked[at] else {
+                continue;
+            };
+            let may = first[at]..=last[at];
+            let own = may.clone().find(|to| kinds[*to].contains(&of_a_fold(at)));
+            let to = own.unwrap_or(group.max(first[at]));
+            let seed = of_a_fold(at).then_some(self.units[at].chain[0].l.seed);
+            let fits = seed.is_none() || seeds[to].is_none() || seed == seeds[to];
+            if !may.contains(&to) || !fits {
+                return None;
+            }
+            seeds[to] = seeds[to].or(seed);
+            kinds[to].insert(of_a_fold(at));
+            groups[to].push((at, depth));
+            first[at] = to;
+        }
+        Some(groups)
     }
 
     /// The statements of the scope with each of `made` in place of the units it is made of, each behind what it
