@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from emmy.compiler.dtype import BF16, F16, F32, F64, I32
-from emmy.compiler.ir.expression import Var
+from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.ir.stmt import Assign, Let, Load, Loop, parse_body, written_out
 from emmy.compiler.pipeline import RuleSkipped
@@ -122,3 +122,22 @@ def test_a_literal_divisor_is_the_division_knobs(monkeypatch, division):
     assert multiply.value.operation.name == "multiply"
     (reciprocal,) = [s for s in result.body.iter() if isinstance(s, Let)]
     assert np.float32(reciprocal.value.value) == np.float32(1 / 3) and reciprocal.name in multiply.value.free_vars()
+
+
+@pytest.mark.parametrize(("divisor", "fast"), [(5120.0, "1"), (8192.0, "1"), (8192.0, "0"), (5120.0, "0")])
+def test_a_division_by_a_constant_is_a_product_by_a_constant(monkeypatch, divisor, fast):
+    """The reciprocal of a number is a number the compiler knows: a mean over 5120 cells takes no reciprocal on the
+    card. Of a power of two it is exact, so no knob decides it. The kernel's constants are bound to names, and the
+    divisor is one of them."""
+    monkeypatch.setenv("EMMY_FAST_MATH", fast)
+    body = parse_body(f"for i in 0..4:\n  f32 a = load x[i]\n  let f32 n = {divisor}\n  f32 out = divide(a, n)\n  f32 y[i] = out")
+    root = SimpleNamespace(op=KernelOp(body=body))
+    if (divisor, fast) == (5120.0, "0"):
+        with pytest.raises(RuleSkipped, match="FAST_DIV is off"):
+            rule.rewrite(root)
+        return
+    result = rule.rewrite(root)
+    (product,) = (s for s in result.body.iter() if isinstance(s, Assign))
+    assert product.value.operation.name == "multiply"
+    held = {s.name: s.value for s in result.body.iter() if isinstance(s, Let)}
+    assert Literal(1 / divisor, "float") in [held.get(getattr(operand, "name", None), operand) for operand in product.value.operands]

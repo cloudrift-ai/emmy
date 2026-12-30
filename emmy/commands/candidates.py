@@ -18,7 +18,13 @@ import logging
 import sys
 from pathlib import Path
 
-from emmy.commands.golden import handle_golden_check, handle_golden_realize, handle_golden_restamp
+from emmy.commands.golden import (
+    baseline_arguments,
+    check_arguments,
+    handle_golden_check,
+    handle_golden_realize,
+    handle_golden_restamp,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -49,12 +55,12 @@ def register_candidates_command(subparsers) -> None:
 
     pc = sub.add_parser("check", help="Say what a restamp onto the fresh lowering of the file's own programs would change")
     pc.add_argument("paths", nargs="*", help=files)
+    check_arguments(pc)
     pc.set_defaults(func=_over_candidates(handle_golden_check))
 
     pr = sub.add_parser("restamp", help="Rewrite a candidate file onto the fresh lowering, as `emmy golden restamp` does a golden")
     pr.add_argument("paths", nargs="*", help=files)
-    pr.add_argument("--ptx-baseline", metavar="DIR", help="Decide every time by the code, against the PTX `realize --ptx DIR` wrote.")
-    pr.add_argument("--jobs", type=int, help="Worker processes compiling rows for --ptx-baseline (default: EMMY_WORKERS).")
+    baseline_arguments(pr)
     pr.set_defaults(func=_over_candidates(handle_golden_restamp))
 
     pz = sub.add_parser("realize", help="Compile every candidate row under its schedule and say which the compiler no longer realizes")
