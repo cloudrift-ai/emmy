@@ -1,4 +1,5 @@
 import Mathlib.Algebra.BigOperators.Group.Multiset.Basic
+import Mathlib.Data.Fintype.Perm
 import Mathlib.Data.ZMod.Basic
 import Mathlib.Tactic.Ring
 import NormalForm.Opset
@@ -218,8 +219,10 @@ def whole : Numbers bytes bytes.Lit ℤ where
       (Int.cast_natCast (R := ZMod 256) _).trans (ZMod.natCast_zmod_val (n := 256) v)
   holds := by rintro _ r (rfl | rfl) v <;> exact ⟨_, rfl⟩
 def run : Ops bytes bytes.Lit := ⟨id, (· + ·), (· * ·), nofun, nofun, fun c _ t v => whole.into c t (whole.number v)⟩
-def loads : ∀ t, ℕ → bytes.Lit t | true, _ => (300 : ℤ) | false, n => (200 + n : ZMod 256)
+def loads : ∀ t, ℕ → bytes.Lit t | true, _ => (300 : ℤ) | false, n => (200 + n * n : ZMod 256)
 
+/-- What a wide value is in this run. -/
+def number (x : Expr bytes ℕ true) : ℤ := run.eval loads x
 theorem run_has : run.Has loads (Base ⊔ Facts) := by
   rintro t x y (h | h)
   · cases h <;> first | (simp only [Ops.eval, run, id]; ring) | rfl | contradiction
@@ -232,15 +235,19 @@ theorem kept_apart : ¬ Same (Base ⊔ Facts) _ (into true (into false (leaf tru
   exact ⟨no.1 ∘ one_hash run_has, no.2 ∘ one_hash run_has⟩
 
 /-- **A product or a sum of three at a type, and the wide one that is made narrow at the end,** are kept apart. So are two groupings
-of a product that is computed wide, with each step made narrow. -/
+of a product that is computed wide, with each step made narrow, and `x` added at the end: under every order `g` of the three names. Without
+that `x` the second is the first with `x` and `z` changed over. -/
 theorem narrow_apart : let (x, y, z) := (leaf false 0, leaf false 1, leaf false 2)
     let wide (x : Expr bytes ℕ false) := into true x; let narrow (x : Expr bytes ℕ true) := into false x
     ¬ Same (Base ⊔ Facts) _ (.mul (.mul x y) z) (narrow (.mul (.mul (wide x) (wide y)) (wide z))) ∧
     ¬ Same (Base ⊔ Facts) _ (.add (.add x y) z) (narrow (.add (.add (wide x) (wide y)) (wide z))) ∧
-    ¬ Same (Base ⊔ Facts) _ (narrow (.mul (wide (narrow (.mul (wide x) (wide y)))) (wide z)))
-      (narrow (.mul (wide x) (wide (narrow (.mul (wide y) (wide z)))))) := by
-  have no : (200 * 201 * 202 : ZMod 256) ≠ 1 ∧ (200 + 201 + 202 : ZMod 256) ≠ 1 ∧ (202 : ZMod 256) ≠ 200 := by decide +kernel
-  exact ⟨no.1 ∘ one_hash run_has, no.2.1 ∘ one_hash run_has, no.2.2 ∘ one_hash run_has⟩
+    ∀ g : Equiv.Perm (Fin 3), let n (i : Fin 3) := leaf false (g i)
+      ¬ Same (Base ⊔ Facts) _ (.add (wide (narrow (.mul (wide (narrow (.mul (wide x) (wide y)))) (wide z)))) (wide x))
+        (.add (wide (narrow (.mul (wide (n 0)) (wide (narrow (.mul (wide (n 1)) (wide (n 2)))))))) (wide (n 0))) := by
+  have no : (200 * 201 * 204 : ZMod 256) ≠ 1 ∧ (200 + 201 + 204 : ZMod 256) ≠ 1 := by decide +kernel
+  refine ⟨no.1 ∘ one_hash run_has, no.2 ∘ one_hash run_has, fun g => ?_⟩
+  refine mt (one_hash run_has) ?_
+  revert g; change ∀ g : Equiv.Perm (Fin 3), number _ ≠ number _; decide +kernel
 
 /-- **No sum of literals may be rounded.** Let the literals of a type be added and multiplied with a rounding `r`, and let a sum
 have no order. Where `r` loses an `e` beside 1 and keeps `e + e`, as `2 ^ -24` at `f32`, all values are one. -/

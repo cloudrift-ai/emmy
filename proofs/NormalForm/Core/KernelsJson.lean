@@ -144,14 +144,6 @@ def beside (why : String) (K L : Kernel × List String) : Pair := { pair why K.1
 
 /-! ### Values with a choice -/
 
-def _root_.NormalForm.Core.Hash.Gated.renamed (g : Buffer → Buffer) : Gated → Gated
-  | .plain t => .plain (map (fun c => ⟨g c.buffer, c.place⟩) t)
-  | .apply e parts => .apply e fun i => (parts i).renamed g
-  | .choose w is x y a b => .choose w is (x.renamed g) (y.renamed g) (a.renamed g) (b.renamed g)
-def _root_.NormalForm.Core.Hash.Gated.reads : Gated → List Buffer
-  | .plain t => (leaves t).map (·.buffer)
-  | .apply _ parts => (List.ofFn fun i => (parts i).reads).flatten
-  | .choose _ _ x y a b => x.reads ++ y.reads ++ a.reads ++ b.reads
 /-- The buffers that are loaded, as `Core/ChoicesJson` has them, and those that are stored, one for each value. -/
 def loaded : List String := (loads.map Prod.fst).map String.capitalize
 def outputs : List String := ["O", "P"]
