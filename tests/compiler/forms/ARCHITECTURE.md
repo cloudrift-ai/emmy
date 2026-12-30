@@ -63,12 +63,12 @@ does not. A test that holds several forms is a case for each.
 - `kernels` reads each top-level statement as a kernel of its own, in a graph where a buffer no kernel stores is an
   input and one no kernel loads is an output, and runs kernel fusion. It must give one kernel. A state that loads what
   it stores is no kernel of a graph, so its cases are `body` only.
-- `form` is the last section, and there is one. Its own node holds it final: read again from its text, and written out
-  and formed again, it is itself.
+- `form` is the last section, and there is one. Its own node is the form read and written again.
 
-Every other section is one test node per level, which holds its form equal to the case's form and final. The
-comparison is the text of the normal form, which names every loop and value by its place; a subroutine, named by its
-content, is named by its place too.
+Every section is one test node per level, and asks for the computation: what was written has the key of the case's form,
+and a body written from one kernel has that kernel's own fingerprint. The writer owes no particular body, so two
+spellings may be written as two bodies. Only a marked node compares texts: a subroutine, named by its content, is named
+by its place there.
 
 ## The marks
 
