@@ -156,8 +156,9 @@ def test_a_softmax_keeps_its_sums_and_its_division_apart() -> None:
 
 
 def test_two_sums_of_one_loop_are_asked_apart_for_their_free_axes() -> None:
-    """One sum reads the columns whole, the other a block of them alone. The loops over blocks and columns stay two free
-    axes, whether the two sums have a loop each or share one."""
+    """One sum reads the columns whole, the other a column's place in its block alone. The loops over blocks and columns
+    stay two free axes, whether the two sums have a loop each or share one. Both read the loop over the places, so
+    neither leaves it and they share theirs."""
     apart = parse_body(
         dedent(
             """
@@ -171,7 +172,7 @@ def test_two_sums_of_one_loop_are_asked_apart_for_their_free_axes() -> None:
                     s <- add(s, p) over k
                   for l in 0..32:
                     y = load Y[i, l]
-                    v = load V[l, b]
+                    v = load V[l, c]
                     q = y * v
                     t <- add(t, q) over l
                   r = s * t
