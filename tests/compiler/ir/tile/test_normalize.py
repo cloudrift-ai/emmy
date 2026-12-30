@@ -178,7 +178,7 @@ def test_sibling_output_sweeps_stay_sweeps() -> None:
 def _independent_output_tile(reverse=False):
     p, q, r, s = (Axis(name, size) for name, size in zip(("p", "q", "r", "s"), (3, 5, 7, 2), strict=True))
     first = slab("xv", "x", "p", "q")
-    second = projection((slab("yv", "y", "p", "r"),), parse_body("zv = relu(yv)"), ("zv",))
+    second = projection((slab("yv", "y", "p", "r"),), parse_body("zv = maximum(0, yv)"), ("zv",))
     third = slab("wv", "w", "s")
     root = projection((first, second, third), parse_body("let unused = 0.0"), ("unused",))
     specs = (_spec("xo[p, q] = xv", p, q), _spec("yo[p, r] = zv", p, r), _spec("wo[s] = wv", s))

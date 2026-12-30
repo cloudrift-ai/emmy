@@ -19,7 +19,7 @@ from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule import Stage, Tile, Work
 from emmy.compiler.ir.schedule.classic import refusals
 from emmy.compiler.ir.schedule.staging import chunk_slab_dtype, chunk_slab_pad
-from emmy.compiler.ir.stmt import Body, Loop
+from emmy.compiler.ir.stmt import Body, Load, Loop
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ir import loaded_buffers
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
@@ -352,8 +352,9 @@ def test_off_the_tensor_cores_the_carrier_walks_the_causal_prefix(work, reduce) 
     with pinned_knobs({"PLACE": "fuse", "TILE": "", "STAGE": "", "WORK": work, "REDUCE": reduce}):
         compiled, kernels = compile_with_kernels(graph)
     (kernel,) = kernels.values()
-    ends = [str(loop.walk()[1]) for loop in statements(kernel, Loop) if loop.range is not None]
-    assert ends and all("in0" in end for end in ends), ends
+    (position,) = {name for load in statements(kernel, Load) if load.input == "position" for name in load.names}
+    ends = [loop.walk()[1] for loop in statements(kernel, Loop) if loop.range is not None]
+    assert ends and all(position in end.free_vars() for end in ends), [str(end) for end in ends]
     assert "where(" not in text(kernel)
     _matches_the_twin(module, compiled, torch.bfloat16, HEADS)
 
