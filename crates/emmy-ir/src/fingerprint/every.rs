@@ -6,6 +6,7 @@
 
 use super::{Fingerprint, Kernel, buffers_of, model, no_cell, run};
 use crate::{Name, Result};
+use std::collections::BTreeMap;
 
 /// What the run `number` of `body` stores, as one number: the sum, over the stored cells, of a hash of the cell and
 /// its value. Each buffer is under the seed `seed` gives it, and the run takes at most `limit` statements.
@@ -41,30 +42,134 @@ pub(super) fn of_run(
     Ok(Fingerprint { key, cells, tested })
 }
 
-/// What `kernel` stores in runs that each answer every test on loaded values one way, as one number. A choice is its arm
+/// What a run stores where it answers every test on loaded values one way, as one number, and the run. A choice is its arm
 /// there, so two kernels that are one agree however their choices are written: `f * (x - y)` and `f * x - f * y` are two
 /// in a run that takes no side, whose products are of no sum.
-pub(super) fn of_answers(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fingerprint> {
-    let mut key = 0u128;
-    let (mut cells, mut tested) = (0, false);
-    for number in 0..ANSWERS {
-        let run = run::Run::of(kernel, seed, number, false)?;
-        (cells, tested) = (run.stored.len(), tested | run.tested.get());
-        for ((buffer, place), value) in &run.stored {
+fn answered(
+    kernel: Kernel,
+    seed: &dyn Fn(Name) -> u64,
+    number: u64,
+    said: &Said,
+) -> Result<(Fingerprint, Said)> {
+    let run = run::Run::answering(kernel, seed, [number, 0], false, said.clone())?;
+    let key = run
+        .stored
+        .iter()
+        .fold(0u128, |sum, ((buffer, place), value)| {
             let words: Vec<u64> = [number, seed(*buffer)]
                 .into_iter()
                 .chain(place.iter().map(|at| *at as u64))
                 .chain(value.word)
                 .collect();
             let (low, high) = (model::mix(604, &words), model::mix(605, &words));
-            key = key.wrapping_add(u128::from(high) << 64 | u128::from(low));
-        }
-    }
-    Ok(Fingerprint { key, cells, tested })
+            sum.wrapping_add(u128::from(high) << 64 | u128::from(low))
+        });
+    let (cells, tested) = (run.stored.len(), run.tested.get());
+    Ok((Fingerprint { key, cells, tested }, run.met()))
 }
 
-/// How many runs [`of_answers`] takes.
-const ANSWERS: u64 = 6;
+/// Answers to tests on loaded values.
+type Said = BTreeMap<run::Test, bool>;
+
+/// What `kernel` stores in [`DRAWS`] runs that each answer every test one way, as one number.
+pub(super) fn of_answers(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fingerprint> {
+    let (mut held, _) = answered(kernel, seed, 0, &Said::new())?;
+    for number in 1..DRAWS {
+        let (found, _) = answered(kernel, seed, number, &Said::new())?;
+        held.key = held.key.wrapping_add(found.key);
+        held.tested |= found.tested;
+    }
+    Ok(held)
+}
+
+/// The least runs that draw their answers.
+const DRAWS: u64 = 12;
+/// The most of them, where some test has got one answer still.
+#[cfg(test)]
+const MOST: u64 = 40;
+/// The most combinations of answers that are gone through one by one: those of four tests.
+#[cfg(test)]
+const COMBINATIONS: usize = 16;
+
+/// How the runs of two kernels were taken: one, for they ask nothing of a loaded value; one for each combination of the answers;
+/// drawn until each test had both answers; drawn, with a test that never had both.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Taken {
+    One,
+    Each,
+    Drawn,
+    Short,
+}
+
+/// Whether two kernels store one thing whatever is answered to the tests on loaded values that they ask, each with the seed
+/// of its buffers, and how the runs were taken. A test is told by its two sides, so a test of the one is that test of the
+/// other. The two take the same runs.
+#[cfg(test)]
+pub(super) fn agree(kernels: [(Kernel, &dyn Fn(Name) -> u64); 2]) -> Result<(bool, Taken)> {
+    let both = |number: u64, said: &Said| -> Result<(bool, bool, Said)> {
+        let [(one, ones), (other, others)] = kernels;
+        let (one, mut met) = answered(one, ones, number, said)?;
+        let (other, more) = answered(other, others, number, said)?;
+        met.extend(more);
+        Ok((one.key == other.key, one.tested || other.tested, met))
+    };
+    let (same, tested, met) = both(0, &Said::new())?;
+    if !same || !tested {
+        return Ok((same, Taken::One));
+    }
+    // One by one: a run says which tests it met, and each of them that was not settled ahead of it is turned in a run of its
+    // own, with those met ahead of it held. So each combination is one run, those of a test that only one answer to
+    // another brings about too.
+    if !met.is_empty() && 1 << met.len().min(10) <= COMBINATIONS {
+        let (mut open, mut runs) = (vec![Said::new()], 0);
+        while let Some(mut said) = open.pop() {
+            if runs == COMBINATIONS {
+                break;
+            }
+            let (same, _, met) = both(0, &said)?;
+            if !same {
+                return Ok((false, Taken::Each));
+            }
+            runs += 1;
+            for (test, answer) in met {
+                if !said.contains_key(&test) {
+                    let mut turned = said.clone();
+                    turned.insert(test, !answer);
+                    open.push(turned);
+                    said.insert(test, answer);
+                }
+            }
+        }
+        if open.is_empty() {
+            // A loaded whole number is a number of the run, so there are no fewer runs for it than where answers are drawn.
+            for number in 1..DRAWS {
+                if !both(number, &Said::new())?.0 {
+                    return Ok((false, Taken::Each));
+                }
+            }
+            return Ok((true, Taken::Each));
+        }
+    }
+    let mut seen: BTreeMap<run::Test, [bool; 2]> = BTreeMap::new();
+    let mut note = |met: Said| {
+        for (test, answer) in met {
+            seen.entry(test).or_default()[usize::from(answer)] = true;
+        }
+        seen.values().all(|answers| *answers == [true; 2])
+    };
+    note(met);
+    for number in 1..MOST {
+        let (same, _, met) = both(number, &Said::new())?;
+        if !same {
+            return Ok((false, Taken::Drawn));
+        }
+        if note(met) && number + 1 >= DRAWS {
+            return Ok((true, Taken::Drawn));
+        }
+    }
+    Ok((true, Taken::Short))
+}
 
 /// The fingerprint of `kernel` over every cell: the list of all its runs in one number.
 pub(super) fn fingerprint_of(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fingerprint> {

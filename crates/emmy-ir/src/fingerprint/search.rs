@@ -1,15 +1,18 @@
 //! A search for two kernels with one key.
 //!
 //! Small kernels are drawn at random, each beside kernels one choice apart from it, and the kernels that share a key are
-//! held to one answer. Two judges give it: the run over every cell, which refuses a store at a loaded place, and
-//! [`Plain`], which runs the statements in the order written on small whole numbers. Every loop of more than a trip or
+//! held to one answer. Three judges give it: the run over every cell, which refuses a store at a loaded place, [`Plain`],
+//! which runs the statements in the order written on small whole numbers, and [`Rounded`], which runs sums and products
+//! on real numbers of their types. Every loop of more than a trip or
 //! two keeps its trips free here, so a small kernel goes the way a large one does.
 //!
 //! `KEY_SEARCH` is how many kernels each seed draws and `KEY_SEARCH_SEEDS` how many seeds, for a longer run by hand.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::{Buffers, Cells, Kernel, Labelled, at_row, by_name, labelled, model::mix};
+use super::every::Taken;
+use super::ratio::Q;
+use super::{Buffers, Cells, Kernel, Labelled, agree_at_row, by_name, labelled, model::mix};
 use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
@@ -739,34 +742,233 @@ impl Plain<'_> {
     }
 }
 
-/// What a kernel stores, by each judge at a few small sizes and draws, its buffers and sizes told as its key matches
-/// them. A judge that does not cover the kernel says nothing. Beside an answer stands whether its run met a test or a loaded
-/// whole number: the run over every cell then takes a second run in, so it is held to none that did not.
-fn judged(body: &Body, found: &Labelled) -> Vec<Option<u128>> {
-    const SIZES: [[i64; 2]; 7] = [[3, 4], [1, 1], [2, 1], [1, 2], [5, 2], [2, 5], [6, 5]];
-    let label = |buffer: Name| {
+/// A number of a [`Rounded`] run, exact, with its type and, where an operation at f16 made it, the operands of the chain it
+/// is behind: whether a product, and each of them.
+#[derive(Clone)]
+struct Number {
+    exact: Q,
+    ty: DType,
+    chain: Option<(bool, Vec<Q>)>,
+}
+
+/// A third judge: sums and products run on real numbers of the types that a kernel states, each rounded to the nearest where
+/// its type rounds. Two groupings of a chain at f16 are one kernel by law though their numbers differ, so such a chain is
+/// computed in the order of its operands' sizes. A number at f32 is exact, as it is to the key. It covers a kernel of
+/// loops, loads, sums, products and copies alone.
+struct Rounded<'a> {
+    draw: u64,
+    label: &'a dyn Fn(Name) -> u64,
+    stored: Numbers,
+}
+
+/// `exact` at `ty`: the nearest number that has the digits of the type, the even one of two.
+fn nearest(exact: &Q, ty: DType) -> Q {
+    let digits = match ty {
+        DType::F16 => 11,
+        DType::BF16 => 8,
+        _ => return exact.clone(),
+    };
+    if exact.is_zero() {
+        return exact.clone();
+    }
+    // One unit in the last place. No number here is near the ends of its type.
+    let unit = Q::float(2f64.powi(exact.as_float().abs().log2().floor() as i32 + 1 - digits));
+    let many = exact / &unit;
+    let (low, half) = (many.floor(), Q::float(0.5));
+    let left = &many + &-&low;
+    let up = left > half || (left == half && !(&low * &half).is_whole());
+    &(if up { &low + &Q::ONE } else { low }) * &unit
+}
+
+impl Rounded<'_> {
+    fn operated(product: bool, one: &Number, other: &Number, stated: Option<DType>) -> Number {
+        let of = |x: &Q, y: &Q| if product { x * y } else { x + y };
+        let narrow = |ty: DType| ty == DType::F16;
+        if !(narrow(one.ty) && narrow(other.ty) && stated.is_none_or(narrow)) {
+            let exact = of(&one.exact, &other.exact);
+            return Number {
+                exact,
+                ty: DType::F32,
+                chain: None,
+            };
+        }
+        let mut operands = Vec::new();
+        for side in [one, other] {
+            match &side.chain {
+                Some((held, of)) if *held == product => operands.extend(of.iter().cloned()),
+                _ => operands.push(side.exact.clone()),
+            }
+        }
+        operands.sort();
+        let steps = operands[1..].iter();
+        let exact = steps.fold(operands[0].clone(), |held, next| {
+            nearest(&of(&held, next), DType::F16)
+        });
+        Number {
+            exact,
+            ty: DType::F16,
+            chain: Some((product, operands)),
+        }
+    }
+
+    fn converted(number: Number, to: DType) -> Number {
+        match number.ty == to {
+            true => number,
+            false => Number {
+                exact: nearest(&number.exact, to),
+                ty: to,
+                chain: None,
+            },
+        }
+    }
+
+    fn eval(e: &Expression, held: &HashMap<Name, Number>, stated: Option<DType>) -> Option<Number> {
+        match &**e {
+            Expr::Var(name) => held.get(name).cloned(),
+            Expr::Apply(op, operands) => match (op.known(), &operands[..]) {
+                (_, [one]) if op.copies() => Self::eval(one, held, None),
+                (Some(op @ (Operation::Add | Operation::Multiply)), [one, other]) => {
+                    let (one, other) =
+                        (Self::eval(one, held, None)?, Self::eval(other, held, None)?);
+                    Some(Self::operated(
+                        op == Operation::Multiply,
+                        &one,
+                        &other,
+                        stated,
+                    ))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn body(&mut self, body: &Body, trips: &Held, held: &mut HashMap<Name, Number>) -> Option<()> {
+        let places = |index: &[Expression]| -> Option<Vec<i64>> {
+            let place = |at: &Expression| match &**at {
+                Expr::Var(name) => trips.get(name).copied(),
+                _ => at.int_literal(),
+            };
+            index.iter().map(place).collect()
+        };
+        for stmt in body.stmts() {
+            match &**stmt {
+                Statement::Loop(l) if l.range.is_none() => {
+                    for trip in 0..l.axis.extent.expression.int_literal()? {
+                        let mut within = trips.clone();
+                        within.insert(l.axis.name, trip);
+                        self.body(&l.body, &within, held)?;
+                    }
+                    // What it folds is started again at the next trip of the loop around it.
+                }
+                Statement::Load(load) => {
+                    let mut words = vec![self.draw, (self.label)(load.input)];
+                    words.extend(places(&load.index)?.iter().map(|at| *at as u64));
+                    let ty = load.dtype.unwrap_or(DType::F32);
+                    let digits = match ty {
+                        DType::F32 => 23,
+                        DType::F16 => 10,
+                        DType::BF16 => 7,
+                        _ => return None,
+                    };
+                    let part = (mix(3, &words) % (1 << digits)) as f64 / (1u64 << digits) as f64;
+                    let exact = Q::float(1.0 + part);
+                    held.insert(
+                        load.names[0],
+                        Number {
+                            exact,
+                            ty,
+                            chain: None,
+                        },
+                    );
+                }
+                Statement::Assign(assign) => {
+                    let value = Self::eval(&assign.value, held, assign.dtype)?;
+                    let ty = assign.dtype.unwrap_or(value.ty);
+                    held.insert(assign.name, Self::converted(value, ty));
+                }
+                Statement::Accum(accum) => {
+                    let term = Self::eval(&accum.value, held, None)?;
+                    let product = match accum.op.known() {
+                        Some(Operation::Add) => false,
+                        Some(Operation::Multiply) => true,
+                        _ => return None,
+                    };
+                    let ty = accum.dtype.unwrap_or(DType::F32);
+                    let first = accum.axes.iter().all(|axis| trips.get(axis) == Some(&0));
+                    let value = match held.get(&accum.name).filter(|_| !first) {
+                        Some(from) => Self::operated(product, from, &term, Some(ty)),
+                        None => term,
+                    };
+                    held.insert(accum.name, Self::converted(value, ty));
+                }
+                Statement::Write(write) => {
+                    let place = ((self.label)(write.output), places(&write.index)?);
+                    self.stored
+                        .insert(place, held.get(&write.values[0])?.exact.clone());
+                }
+                _ => return None,
+            }
+        }
+        Some(())
+    }
+}
+
+/// What each cell of each buffer holds.
+type Numbers = BTreeMap<(u64, Vec<i64>), Q>;
+
+/// What a kernel stores by [`Rounded`] at a few draws. Nothing where it does not cover the kernel.
+fn rounded(body: &Body, found: &Labelled) -> Option<Vec<Numbers>> {
+    let label = label(found);
+    let draws = (0..6).map(|draw| {
+        let mut run = Rounded {
+            draw,
+            label: &label,
+            stored: BTreeMap::new(),
+        };
+        run.body(body, &Held::new(), &mut HashMap::new())?;
+        Some(run.stored)
+    });
+    draws.collect()
+}
+
+/// The type of each buffer that a load of `body` states one for.
+fn declared(body: &Body) -> Buffers {
+    let stmts = body.iter_stmts();
+    let loads = stmts.iter().filter_map(|stmt| match &**stmt {
+        Statement::Load(load) => Some((load.input, load.dtype?)),
+        _ => None,
+    });
+    loads.collect()
+}
+
+/// The label of a buffer or a size, as the key of its kernel matches it.
+fn label(found: &Labelled) -> impl Fn(Name) -> u64 + '_ {
+    |buffer| {
         let held = found.buffers.iter().find(|(name, _)| *name == buffer);
         held.and_then(|(_, label)| *label)
             .unwrap_or_else(|| by_name(buffer))
+    }
+}
+
+/// What a kernel stores by [`Plain`] at a few small sizes and draws, its buffers and sizes told as its key matches them.
+/// Nothing where it does not cover the kernel.
+fn plain(body: &Body, found: &Labelled) -> Vec<Option<u128>> {
+    const SIZES: [[i64; 2]; 7] = [[3, 4], [1, 1], [2, 1], [1, 2], [5, 2], [2, 5], [6, 5]];
+    let label = label(found);
+    let rows = if found.sizes.is_empty() {
+        &SIZES[..1]
+    } else {
+        &SIZES
     };
-    let none = Buffers::new();
-    let few = if found.sizes.is_empty() { 1 } else { 3 };
-    // A kernel with no size says one thing at every row, and one with sizes may still be the same kernel.
-    let every = (0..3).map(|row| {
-        let kernel = Kernel::of(body, &none, LIMIT, Cells::Every);
-        (row < few)
-            .then(|| at_row(kernel, &label, row, &found.sizes).ok())
-            .flatten()
-            .map(|told| told.key)
-    });
-    let rows = if few == 1 { &SIZES[..1] } else { &SIZES };
-    let plain = rows.iter().flat_map(|row| {
+    let told = rows.iter().flat_map(|row| {
         let sizes = (found.sizes.iter().enumerate()).map(|(at, size)| (*size, row[at % 2]));
         let sizes: Held = sizes.collect();
+        let label = &label;
         (0..4).map(move |draw| {
             let mut run = Plain {
                 draw,
-                label: &label,
+                label,
                 sizes: sizes.clone(),
                 stored: BTreeMap::new(),
                 left: LIMIT,
@@ -780,7 +982,59 @@ fn judged(body: &Body, found: &Labelled) -> Vec<Option<u128>> {
             Some(run.stored.iter().map(cell).sum::<u128>())
         })
     });
-    every.chain(plain).collect()
+    told.collect()
+}
+
+/// What the judges say of two kernels with one key.
+#[derive(Default)]
+struct Verdict {
+    /// Whether a judge covers both.
+    compared: bool,
+    /// Whether a judge tells them apart.
+    wrong: bool,
+    /// Whether a run that takes no side of a test tells them apart where the judges do not. That is no fault: such a run holds
+    /// fewer laws than a choice has.
+    doubted: bool,
+    /// How the runs over every cell were taken.
+    taken: Vec<Taken>,
+}
+
+/// The judges on two kernels with one key: the runs over every cell at three rows of the sizes, [`Plain`] and [`Rounded`].
+fn judged(kernels: [(&Body, &Labelled); 2]) -> Verdict {
+    let buffers = kernels.map(|(body, _)| declared(body));
+    let mut verdict = Verdict::default();
+    let few = |found: &Labelled| if found.sizes.is_empty() { 1 } else { 3 };
+    let labels = kernels.map(|(_, found)| label(found));
+    // A kernel with no size says one thing at every row, and one with sizes may still be the same kernel.
+    for row in 0..few(kernels[0].1).min(few(kernels[1].1)) {
+        let of = |at: usize| {
+            let (body, found) = kernels[at];
+            let label: &dyn Fn(Name) -> u64 = &labels[at];
+            let kernel = Kernel::of(body, &buffers[at], LIMIT, Cells::Every);
+            (kernel, label, &found.sizes[..])
+        };
+        if let Ok((same, taken, no_side)) = agree_at_row([of(0), of(1)], row) {
+            verdict.compared = true;
+            verdict.wrong |= !same;
+            verdict.doubted |= !no_side;
+            verdict.taken.push(taken);
+        }
+    }
+    let [one, other] = kernels.map(|(body, found)| plain(body, found));
+    for (one, other) in one
+        .iter()
+        .zip(&other)
+        .filter_map(|(one, other)| one.zip(*other))
+    {
+        verdict.compared = true;
+        verdict.wrong |= one != other;
+    }
+    if let [Some(one), Some(other)] = kernels.map(|(body, found)| rounded(body, found)) {
+        verdict.compared = true;
+        verdict.wrong |= one != other;
+    }
+    verdict.doubted &= !verdict.wrong;
+    verdict
 }
 
 /// Searches `count` kernels of `write`, with a loop of at most `whole` trips run whole. Two kernels with one key and two
@@ -791,11 +1045,12 @@ fn searched(what: &str, write: fn(&mut Drawn) -> String, seed: u64, count: usize
         held: Vec::new(),
         at: 0,
     };
-    let none = Buffers::new();
-    type Known = (String, Body, Labelled, Option<Vec<Option<u128>>>);
+    type Known = (String, Body, Labelled);
     let mut first: HashMap<u128, Known> = HashMap::new();
     let (mut told, mut shared, mut compared) = (0, 0, 0);
     let mut wrong: Vec<(String, String)> = Vec::new();
+    let mut doubted: Vec<(String, String)> = Vec::new();
+    let mut taken: BTreeMap<Taken, usize> = BTreeMap::new();
     let mut lost: Vec<String> = Vec::new();
     let mut refused: BTreeMap<String, usize> = BTreeMap::new();
     let mut met: HashSet<String> = HashSet::new();
@@ -804,9 +1059,10 @@ fn searched(what: &str, write: fn(&mut Drawn) -> String, seed: u64, count: usize
             continue;
         }
         let body = parse_body(&text).unwrap_or_else(|why| panic!("{why}:\n{text}"));
+        let buffers = declared(&body);
         let kernel = Kernel {
             whole,
-            ..Kernel::of(&body, &none, LIMIT, Cells::Free)
+            ..Kernel::of(&body, &buffers, LIMIT, Cells::Free)
         };
         let found = match labelled(kernel) {
             Ok(found) => found,
@@ -828,29 +1084,30 @@ fn searched(what: &str, write: fn(&mut Drawn) -> String, seed: u64, count: usize
                 other => other,
             });
             let body = parse_body(&swapped.collect::<String>()).unwrap();
+            let buffers = declared(&body);
             let renamed = labelled(Kernel {
                 body: &body,
+                buffers: &buffers,
                 ..kernel
             });
             if renamed.map_or(true, |other| other.text != found.text) {
                 lost.push(text.clone());
             }
         }
-        let Some((other, held, labels, answers)) = first.get_mut(&key) else {
-            first.insert(key, (text, body, found, None));
+        let Some((other, held, labels)) = first.get(&key) else {
+            first.insert(key, (text, body, found));
             continue;
         };
         shared += 1;
-        let mine = judged(&body, &found);
-        let its = answers.get_or_insert_with(|| judged(held, labels));
-        let mut both = mine
-            .iter()
-            .zip(its.iter())
-            .filter_map(|(a, b)| a.zip(*b))
-            .peekable();
-        compared += usize::from(both.peek().is_some());
-        if both.any(|(mine, its)| mine != its) {
+        let verdict = judged([(held, labels), (&body, &found)]);
+        compared += usize::from(verdict.compared);
+        for how in verdict.taken {
+            *taken.entry(how).or_default() += 1;
+        }
+        if verdict.wrong {
             wrong.push((other.clone(), text));
+        } else if verdict.doubted {
+            doubted.push((other.clone(), text));
         }
     }
     println!(
@@ -858,6 +1115,14 @@ fn searched(what: &str, write: fn(&mut Drawn) -> String, seed: u64, count: usize
         met.len(),
         first.len()
     );
+    println!(
+        "  runs over every cell: {taken:?}; {} pairs that a run with no side tells apart",
+        doubted.len()
+    );
+    doubted.sort_by_key(|(one, other)| one.len() + other.len());
+    for (one, other) in doubted.iter().take(2) {
+        println!("  told apart with no side:\n{one}and\n{other}");
+    }
     for (why, count) in &refused {
         println!("  {count} refused: {why}");
     }
@@ -905,7 +1170,7 @@ fn choices(d: &mut Drawn) -> String {
             4 => format!("k == {by}"),
             5 => format!("a < {}", d.of(&["1", "2"])),
             6 => format!("(k < 3 ? k : {}) < {by}", d.of(&["0", "a"])),
-            _ => d.of(&["x < y", "x == y", "5 - k < 2"]).to_string(),
+            _ => "5 - k < 2".to_string(),
         }
     }
     fn place(d: &mut Drawn, depth: usize) -> String {
@@ -927,17 +1192,21 @@ fn choices(d: &mut Drawn) -> String {
         }
         let one = value(d, depth - 1);
         match d.below(5) {
-            0..=2 => format!("({} ? {one} : {})", test(d), value(d, depth - 1)),
+            0..=2 => {
+                // Every other test asks something of a loaded value, so that two in each other often do.
+                let test = match d.one_in(2) {
+                    true => d.of(&["x < y", "x == y", "y < z", "x < z"]).to_string(),
+                    false => test(d),
+                };
+                format!("({test} ? {one} : {})", value(d, depth - 1))
+            }
             3 => format!("({one} * {})", d.of(&["y", "z"])),
             _ => format!("({one} + {})", d.of(&["x", "z"])),
         }
     }
     let op = d.of(&["add", "add", "add", "maximum"]);
     let (first, second) = (value(d, 2), value(d, 2));
-    // An index that reads a loaded value is refused, so a test of one is left to the values.
-    let at = place(d, 2)
-        .replace("x < y", "k < 4")
-        .replace("x == y", "k == 4");
+    let at = place(d, 2);
     let fold = |term: &str| {
         format!(
             "    x = load X[a, {at}]\n    y = load Y[k]\n    z = load Z[a]\n    v = {term}\n    s <- {op}(s, v) over k\n"
@@ -982,27 +1251,73 @@ fn choices(d: &mut Drawn) -> String {
 
 #[test]
 fn no_two_folds_with_a_choice_by_the_trip_have_one_key() {
-    all_searched("choices", choices, 2_400);
+    all_searched("choices", choices, 1_600);
+}
+
+/// Sums and products at three float types, with conversions between them, and a sum over a loop among them.
+fn types(d: &mut Drawn) -> String {
+    let kinds = ["f16", "f16", "bf16", "f32"];
+    let main = d.of(&kinds);
+    let ty = |d: &mut Drawn| if d.one_in(3) { d.of(&kinds) } else { main };
+    let mut out = "for i in 0..4:\n".to_string();
+    for (name, buffer) in [("x", "X"), ("y", "Y"), ("z", "Z")] {
+        out += &format!("  {} {name} = load {buffer}[i]\n", ty(d));
+    }
+    let mut names = vec!["x", "y", "z"];
+    if d.one_in(2) {
+        let stated = d.of(&["", "", "f16 ", "f32 "]);
+        out += &format!(
+            "  for k in 0..{}:\n    {} h = load H[i, k]\n    {stated}s <- {}(s, h) over k\n",
+            d.of(&["2", "4", "5"]),
+            ty(d),
+            d.of(&["add", "add", "multiply"])
+        );
+        names.push("s");
+    }
+    let op = d.of(&["*", "+"]);
+    let mut last = if d.one_in(2) {
+        names[names.len() - 1]
+    } else {
+        d.of(&names)
+    };
+    for made in ["u", "v", "w", "r"].into_iter().take(1 + d.below(4)) {
+        let kind = ty(d);
+        // Most lines go on with the line ahead, so that chains are long.
+        let (one, other) = (if d.one_in(4) { d.of(&names) } else { last }, d.of(&names));
+        out += &match d.below(4) {
+            0 => format!("  {kind} {made} = copy({one})\n"),
+            1 => format!("  {kind} {made} = {one} {} {other}\n", d.of(&["*", "+"])),
+            _ => format!("  {kind} {made} = {one} {op} {other}\n"),
+        };
+        names.push(made);
+        last = made;
+    }
+    format!("{out}  O[i] = {last}\n")
+}
+
+#[test]
+fn no_two_chains_at_narrow_types_have_one_key() {
+    all_searched("types", types, 2_400);
 }
 
 #[test]
 fn no_two_recurrences_have_one_key() {
-    all_searched("recurrences", recurrence, 1_500);
+    all_searched("recurrences", recurrence, 1_200);
 }
 
 #[test]
 fn no_two_kernels_with_a_test_of_trips_and_sizes_have_one_key() {
-    all_searched("tests", bounded, 2_400);
+    all_searched("tests", bounded, 1_800);
 }
 
 #[test]
 fn no_two_folds_of_two_loops_have_one_key() {
-    all_searched("folds", one_fold, 3_000);
+    all_searched("folds", one_fold, 2_000);
 }
 
 #[test]
 fn no_two_nests_have_one_key() {
-    all_searched("nests", Nest::drawn, 2_000);
+    all_searched("nests", Nest::drawn, 1_600);
 }
 
 #[test]

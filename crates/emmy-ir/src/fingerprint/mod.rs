@@ -363,6 +363,33 @@ pub fn at_row(
     }
 }
 
+/// A kernel, the seed of its buffers and its sizes.
+#[cfg(test)]
+type Told<'a> = (Kernel<'a>, &'a dyn Fn(Name) -> u64, &'a [Name]);
+
+/// Whether two kernels store the same over every cell at the row `row`, each with the seed of its buffers and its sizes, and
+/// how that was asked ([`every::agree`]). Beside it stands whether they agree in a run that takes no side of a test too.
+#[cfg(test)]
+fn agree_at_row(kernels: [Told; 2], row: usize) -> Result<(bool, every::Taken, bool)> {
+    let [(one, ones, one_sizes), (other, others, other_sizes)] = kernels;
+    let known = [one.read()?, other.read()?];
+    let one = Kernel {
+        row: Some((row, one_sizes)),
+        ..one.with(&known[0])
+    };
+    let other = Kernel {
+        row: Some((row, other_sizes)),
+        ..other.with(&known[1])
+    };
+    let (same, taken) = every::agree([(one, ones), (other, others)])?;
+    let no_side = [
+        every::of_run(one, ones, 0)?,
+        every::of_run(other, others, 0)?,
+    ];
+    let apart = no_side[0].tested == no_side[1].tested && no_side[0].key != no_side[1].key;
+    Ok((same, taken, !apart))
+}
+
 /// The key of `body`: a fingerprint that does not follow the names of its buffers and its sizes.
 pub fn key(body: &Body, limit: u64) -> Result<Fingerprint> {
     key_of(Kernel::of(body, &Buffers::new(), limit, Cells::Free))
@@ -1602,6 +1629,108 @@ mod tests {
         let backwards = "for i in 0..2:\n  for k in 0..4:\n    f16 x = load X[i, 3 - k]\n    f16 s <- add(s, x) over k\n  O[i] = s\n";
         assert_eq!(folded("f16"), of(backwards).unwrap());
         assert_ne!(folded("f16"), folded("f32"));
+    }
+
+    /// The type goes into the operation. A chain of products or of sums at `f16` is one collection in any order, and it is not
+    /// the chain at `f32` brought to `f16` behind it. Nothing is computed at `bf16`: each step of such a chain is an operation
+    /// at `f32` and a conversion, so its groupings are kernels of their own.
+    #[test]
+    fn a_chain_at_a_narrow_type_is_no_chain_rounded_once() {
+        for cells in [Cells::Free, Cells::Every] {
+            for op in ["*", "+"] {
+                let chain = |dtype: &str, first: &str, second: &str, last: &str| {
+                    let text = format!(
+                        "for i in 0..16:\n  {dtype} x = load X[i]\n  {dtype} y = load Y[i]\n  {dtype} z = load Z[i]\n{first}{second}{last}  O[i] = w\n"
+                    )
+                    .replace('@', op);
+                    let body = parse_body(&text).unwrap();
+                    let seed = |name: Name| by_name(name);
+                    fingerprint_of(asked(&body, 1_000_000, cells), &seed)
+                        .unwrap()
+                        .key
+                };
+                let half = chain("f16", "  f16 v = x @ y\n", "  f16 w = v @ z\n", "");
+                let turned = chain("f16", "  f16 v = y @ z\n", "  f16 w = x @ v\n", "");
+                let once = chain(
+                    "f16",
+                    "  f32 v = x @ y\n",
+                    "  f32 u = v @ z\n",
+                    "  f16 w = u\n",
+                );
+                let each = chain(
+                    "f16",
+                    "  f32 v = x @ y\n  f16 r = v\n",
+                    "  f32 u = r @ z\n",
+                    "  f16 w = u\n",
+                );
+                assert_eq!(half, turned, "{cells:?} {op}");
+                assert_ne!(half, once, "{cells:?} {op}");
+                assert_ne!(half, each, "{cells:?} {op}");
+                assert_ne!(once, each, "{cells:?} {op}");
+                let brain = chain("bf16", "  bf16 v = x @ y\n", "  bf16 w = v @ z\n", "");
+                let other = chain("bf16", "  bf16 v = y @ z\n", "  bf16 w = x @ v\n", "");
+                let steps = chain(
+                    "bf16",
+                    "  f32 v = x @ y\n  bf16 r = v\n",
+                    "  f32 u = r @ z\n",
+                    "  bf16 w = u\n",
+                );
+                assert_ne!(brain, other, "{cells:?} {op}");
+                assert_eq!(brain, steps, "{cells:?} {op}");
+                // Two halves whose product is a brain float: it is computed at f32 too.
+                let mixed = chain("f16", "  bf16 w = x @ y\n", "", "");
+                let spelled = chain("f16", "  f32 v = x @ y\n", "", "  bf16 w = v\n");
+                assert_eq!(mixed, spelled, "{cells:?} {op}");
+            }
+        }
+    }
+
+    /// A sum over a loop holds f32 where its terms are narrow floats and it states no type, however few trips it has. So the
+    /// conversion of what it holds rounds, and the loop with the conversion is not the loop without.
+    #[test]
+    fn a_sum_of_narrow_floats_is_rounded_where_it_is_converted() {
+        for cells in [Cells::Free, Cells::Every] {
+            for dtype in ["f16", "bf16"] {
+                for trips in [2, 4, 12] {
+                    let told = |stated: &str, last: &str| {
+                        let text = format!(
+                            "for i in 0..16:\n  for k in 0..{trips}:\n    {dtype} x = load X[i, k]\n    {stated}s <- add(s, x) over k\n{last}"
+                        );
+                        fingerprint_of(
+                            asked(&parse_body(&text).unwrap(), 1_000_000, cells),
+                            &by_name,
+                        )
+                        .unwrap()
+                        .key
+                    };
+                    let converted = format!("  {dtype} v = s\n  O[i] = v\n");
+                    let plain = told("", "  O[i] = s\n");
+                    let why = format!("{cells:?} {dtype} {trips}");
+                    assert_ne!(plain, told("", &converted), "{why}");
+                    assert_eq!(plain, told("f32 ", "  O[i] = s\n"), "{why}");
+                    if dtype == "f16" {
+                        let narrow = told("f16 ", "  O[i] = s\n");
+                        assert_ne!(narrow, told("", &converted), "{why}");
+                        assert_ne!(narrow, plain, "{why}");
+                    }
+                    let loads: String = (0..trips)
+                        .map(|k| format!("  {dtype} h{k} = load X[i, {k}]\n  f32 x{k} = h{k}\n"))
+                        .collect();
+                    let names: Vec<String> = (0..trips).map(|k| format!("x{k}")).collect();
+                    let written = format!(
+                        "for i in 0..16:\n{loads}  f32 s = {}\n{converted}",
+                        names.join(" + ")
+                    );
+                    if trips <= 8 {
+                        let written = fingerprint_of(
+                            asked(&parse_body(&written).unwrap(), 1_000_000, cells),
+                            &by_name,
+                        );
+                        assert_eq!(written.unwrap().key, told("", &converted), "{why}");
+                    }
+                }
+            }
+        }
     }
 
     /// A minimum is the maximum through a minus, and a product at a type that rounds is one collection.

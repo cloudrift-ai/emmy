@@ -5,7 +5,7 @@
 //! by name and never guessed: see [`outside`].
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -141,6 +141,14 @@ impl Typed {
 enum Collection {
     Sum,
     Product,
+}
+
+/// Where a value is rounded to a type: behind an operation at that type, with the sum or the product it is, if it is one, or
+/// where a value of another type is converted.
+#[derive(Clone, Copy, Debug)]
+enum Rounding {
+    Operation(Option<(Collection, Value)>),
+    Conversion,
 }
 
 /// Whether a value at `dtype` is a rounding of the number: a float narrower than 32 bits.
@@ -433,7 +441,7 @@ pub(crate) struct Run<'a> {
     pub tested: std::cell::Cell<bool>,
     /// Which run this is. A run draws its own hash for every load, its own number for every loaded whole number,
     /// and its own answers to the tests that compare no whole numbers.
-    run: u64,
+    answers: Answers,
     /// The type each buffer is declared at: what a cell holds when it is loaded, and what a store rounds to.
     buffers: &'a super::Buffers,
     /// Whether the run takes no side of a choice on a loaded value: the choice is then a value of its test and of
@@ -479,11 +487,27 @@ pub(super) fn folds_over(l: &Loop) -> Vec<Accum> {
 }
 
 impl<'a> Run<'a> {
+    /// The tests that the run met and what it answered.
+    pub fn met(&self) -> BTreeMap<Test, bool> {
+        self.answers.met.borrow().clone()
+    }
+
     pub fn of(
         kernel: super::Kernel<'a>,
         seed: &'a dyn Fn(Name) -> u64,
         run: u64,
         no_side: bool,
+    ) -> Result<Run<'a>> {
+        Run::answering(kernel, seed, [run, run], no_side, BTreeMap::new())
+    }
+
+    /// The run `run`, whose loaded values are those of the run `values`, with the answers of `said` to the tests it holds.
+    pub fn answering(
+        kernel: super::Kernel<'a>,
+        seed: &'a dyn Fn(Name) -> u64,
+        [run, values]: [u64; 2],
+        no_side: bool,
+        said: BTreeMap<Test, bool>,
     ) -> Result<Run<'a>> {
         let (body, limit) = (kernel.body, kernel.limit);
         let stores = body
@@ -509,7 +533,12 @@ impl<'a> Run<'a> {
             known: kernel.read()?,
             left: limit,
             tested: std::cell::Cell::new(false),
-            run,
+            answers: Answers {
+                run,
+                values,
+                said,
+                met: Default::default(),
+            },
             buffers: kernel.buffers,
             no_side,
             flags: HashSet::new(),
@@ -628,13 +657,13 @@ impl<'a> Run<'a> {
     }
 
     /// Whether `test` holds in this run: a number is nought or not, and any other value is asked whether it
-    /// equals nought ([`answered`]).
+    /// equals nought ([`Answers`]).
     fn truth(&self, test: &Typed) -> Result<bool> {
         Ok(match test.value.is_literal() {
             true => test.value.number != 0.0,
             false => {
                 self.tested.set(true);
-                !answered(self.run, Asked::Equal, &test.value, &Value::whole(0))
+                !self.answers.of(Asked::Equal, &test.value, &Value::whole(0))
             }
         })
     }
@@ -813,7 +842,7 @@ impl<'a> Run<'a> {
         // A whole number that is no number, as every loaded one is where the run takes no side, is converted as a
         // float is rounded: to a value of what it was and of the type.
         match (!from.is_whole() && rounds(to)) || (from.is_whole() && self.no_side) {
-            true => Ok(self.rounded(typed.value, to, None)),
+            true => Ok(self.rounded(typed.value, to, Rounding::Conversion)),
             false => outside(format!("a conversion from {from} to {to}")),
         }
     }
@@ -1023,7 +1052,7 @@ impl<'a> Run<'a> {
         let value = |at: usize| given[at].value;
         let infinite = given.iter().any(|operand| operand.value.may_be_infinite());
         ended((!infinite || takes_infinities(known, given)).then_some(()))?;
-        let run = self.run;
+        let answers = &self.answers;
         let model = &mut self.model;
         let out = match known {
             Some(O::Add) => {
@@ -1146,16 +1175,16 @@ impl<'a> Run<'a> {
                         apply_binop(op, Num::Float(value(0).number), Num::Float(value(1).number))?
                             .truthy()
                     }
-                    (false, O::Less) => answered(run, Asked::Less, &value(0), &value(1)),
-                    (false, O::Greater) => answered(run, Asked::Less, &value(1), &value(0)),
-                    (false, O::LessEqual) => answered(run, Asked::Most, &value(0), &value(1)),
-                    (false, O::GreaterEqual) => answered(run, Asked::Most, &value(1), &value(0)),
-                    (false, O::Equal) => answered(run, Asked::Equal, &value(0), &value(1)),
-                    (false, O::NotEqual) => !answered(run, Asked::Equal, &value(0), &value(1)),
+                    (false, O::Less) => answers.of(Asked::Less, &value(0), &value(1)),
+                    (false, O::Greater) => answers.of(Asked::Less, &value(1), &value(0)),
+                    (false, O::LessEqual) => answers.of(Asked::Most, &value(0), &value(1)),
+                    (false, O::GreaterEqual) => answers.of(Asked::Most, &value(1), &value(0)),
+                    (false, O::Equal) => answers.of(Asked::Equal, &value(0), &value(1)),
+                    (false, O::NotEqual) => !answers.of(Asked::Equal, &value(0), &value(1)),
                     (false, _) => {
                         let holds = |at: usize| match value(at).is_literal() {
                             true => value(at).number != 0.0,
-                            false => !answered(run, Asked::Equal, &value(at), &Value::whole(0)),
+                            false => !answers.of(Asked::Equal, &value(at), &Value::whole(0)),
                         };
                         match op {
                             O::LogicalAnd => holds(0) && holds(1),
@@ -1180,8 +1209,9 @@ impl<'a> Run<'a> {
             Ty::Of(dtype) => dtype,
             ty => return Ok(Typed::of(out, ty)),
         };
+        // Where not all operands and the value are at f16, the operation is one at f32, and the value is converted.
         if dtype == DType::F16 && top.is_some_and(|top| top != DType::F16) {
-            dtype = top.expect("a stated type");
+            dtype = DType::F32;
         }
         let ty = Ty::Of(dtype);
         // An operation that picks one of its operands or turns its sign rounds nothing, and neither does one at a
@@ -1229,16 +1259,28 @@ impl<'a> Run<'a> {
             )),
             _ => None,
         };
-        Ok(self.rounded(collected.map_or(out, |(_, exact)| exact), dtype, collected))
+        let exact = collected.map_or(out, |(_, exact)| exact);
+        Ok(self.rounded(exact, dtype, Rounding::Operation(collected)))
     }
 
-    /// `exact` rounded to `dtype`, where `collected` says the sum or the product it is, if it is one.
-    fn rounded(&self, exact: Value, dtype: DType, collected: Option<(Collection, Value)>) -> Typed {
+    /// `exact` rounded to `dtype`. An operation at a type is no operation at a wider one with a conversion behind it: a chain at
+    /// f16 is one collection, whose steps all round, and it is not the chain at f32 that is rounded once. So the two are two
+    /// functions, and where they are one, as for a single product, a match is lost.
+    fn rounded(&self, exact: Value, dtype: DType, rounding: Rounding) -> Typed {
+        let collected = match rounding {
+            Rounding::Operation(collected) => collected,
+            Rounding::Conversion => None,
+        };
         // Every type holds one and nought.
         if exact.is_literal() || (collected.is_none() && self.is_flag(&exact)) {
             return Typed::of(exact, Ty::Of(dtype));
         }
-        let code = Code::of(&format!("round to {dtype}"));
+        // A narrow whole type wraps, and a wrap at each step is the wrap of the whole.
+        let code = match rounding {
+            Rounding::Operation(_) if !dtype.is_whole() => format!("computed at {dtype}"),
+            _ => format!("round to {dtype}"),
+        };
+        let code = Code::of(&code);
         Typed {
             value: (self.model.applied(code, &[exact])).ending(exact.infinities()),
             ty: Ty::Of(dtype),
@@ -1551,11 +1593,14 @@ impl<'a> Run<'a> {
     /// What the cell `place` of the buffer under `seed` holds when the kernel starts. A whole number is computed
     /// in a run, so a loaded one is a number the buffer and the cell decide, in the range of its type: one of a
     /// signed type has its sign drawn like the rest of it.
-    fn came_in(&self, seed: u64, place: &[i64], dtype: DType) -> Value {
+    fn came_in(&self, buffer: u64, place: &[i64], dtype: DType) -> Value {
         if !dtype.is_whole() || self.no_side {
-            return self.model.load(seed, place);
+            return self
+                .model
+                .load(mix(105, &[buffer, self.answers.values]), place);
         }
         self.tested.set(true);
+        let seed = mix(105, &[buffer, self.answers.run]);
         let words: Vec<u64> = std::iter::once(seed)
             .chain(place.iter().map(|at| *at as u64))
             .collect();
@@ -1572,7 +1617,8 @@ impl<'a> Run<'a> {
 
     fn load(&mut self, load: &Load, env: &mut Env, types: &Types) -> Result<()> {
         // The buffer in this run.
-        let seed = mix(105, &[(self.seed)(load.input), self.run]);
+        let buffer = (self.seed)(load.input);
+        let seed = mix(105, &[buffer, self.answers.values]);
         let mut index = Vec::with_capacity(load.index.len());
         let mut index_reads = 0;
         for e in load.index.iter() {
@@ -1603,13 +1649,13 @@ impl<'a> Run<'a> {
                     }
                     match (self.stores.contains(&load.input), self.stored.get(&cell)) {
                         (_, Some(stored)) => *stored,
-                        (false, None) => self.came_in(seed, &cell.1, dtype),
+                        (false, None) => self.came_in(buffer, &cell.1, dtype),
                         (true, None) => {
                             // Ahead of its store: what the kernel stores there, but in the order written, so
                             // what came in, where the cell is on a cycle or leads to one.
                             let value = match self.before.get(&cell) {
                                 Some(stored) if !self.marked.contains(&cell) => *stored,
-                                _ => self.came_in(seed, &cell.1, dtype),
+                                _ => self.came_in(buffer, &cell.1, dtype),
                             };
                             self.ahead.insert(cell);
                             value
@@ -1668,9 +1714,8 @@ impl<'a> Run<'a> {
         match sides.or(self.stored.get(cell)) {
             Some(held) => *held,
             None => {
-                let seed = mix(105, &[(self.seed)(cell.0), self.run]);
                 let dtype = self.buffers.get(&cell.0).copied();
-                self.came_in(seed, &cell.1, dtype.unwrap_or(DType::F32))
+                self.came_in((self.seed)(cell.0), &cell.1, dtype.unwrap_or(DType::F32))
             }
         }
     }
@@ -1696,6 +1741,28 @@ impl<'a> Run<'a> {
     fn update(&mut self, accum: &Accum, env: &mut Env, types: &Types) -> Result<()> {
         let term = self.computed(&accum.value, env, None)?;
         self.folded(accum, term, env, types)
+    }
+
+    /// The term of a sum or a product over a loop at the type the fold is computed at, which is `stated`. A fold of narrow
+    /// floats that states none holds f32, so what it holds is no value of the type of its terms. None is computed at a narrow
+    /// float type but f16, where all its terms are: any other is converted at every trip, in the order of the trips.
+    fn at_fold(&self, term: Typed, stated: Option<DType>) -> Result<Typed> {
+        let (Some(stated), Ty::Of(own)) = (stated, term.ty) else {
+            return Ok(term);
+        };
+        match rounds(stated) {
+            true if stated == DType::F16 && own == stated => Ok(term),
+            true => outside(format!(
+                "a fold of {own} converted to {stated} at every trip"
+            )),
+            false if rounds(own) && !stated.is_whole() => Ok(Typed {
+                ty: Ty::Of(stated),
+                held: Some(stated),
+                collected: None,
+                ..term
+            }),
+            false => Ok(term),
+        }
     }
 
     /// The fold of `accum` with `term` taken in.
@@ -1751,7 +1818,8 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         let held = self.read(env, &from)?;
-        // A sum at a type that rounds is one collection, rounded once, and so is a product.
+        let term = self.at_fold(term, stated)?;
+        // A sum at a type that rounds is one collection, and so is a product.
         let kind = match accum.op.known() {
             Some(O::Add) => Some(Collection::Sum),
             Some(O::Multiply) => Some(Collection::Product),
@@ -1764,7 +1832,7 @@ impl<'a> Run<'a> {
                 Collection::Sum => ended(left.sum(&right))?,
                 Collection::Product => ended(self.model.product(&left, &right))?,
             };
-            let mut folded = self.rounded(exact, stated, Some((kind, exact)));
+            let mut folded = self.rounded(exact, stated, Rounding::Operation(Some((kind, exact))));
             folded.reads = self.reads.join(held.reads, term.reads);
             env.insert(accum.name, Slot::Value(folded));
             return Ok(());
@@ -1844,22 +1912,42 @@ enum Asked {
     Equal,
 }
 
-/// The answer of the run `run` to a test that compares no whole numbers, from the hashes of its two sides. Equal
-/// sides give one answer, and whether two values are equal does not follow which is on the left. No more is known
-/// of such a test: a value that rounds is never compared.
-fn answered(run: u64, asked: Asked, x: &Value, y: &Value) -> bool {
-    if x.word == y.word {
-        return !matches!(asked, Asked::Less);
+/// A test that compares no whole numbers: what it asks, and its two sides.
+pub(super) type Test = (u64, super::model::Word, super::model::Word);
+
+/// The answers of a run to the tests that compare no whole numbers.
+pub(super) struct Answers {
+    run: u64,
+    /// The run whose hashes the loaded values take that are no whole numbers. Runs that share them ask the same tests.
+    values: u64,
+    /// The answers that were settled ahead of the run. Any other test is answered by the run.
+    said: BTreeMap<Test, bool>,
+    /// The tests that the run met, each with its answer.
+    met: std::cell::RefCell<BTreeMap<Test, bool>>,
+}
+
+impl Answers {
+    /// The answer to a test, from the hashes of its two sides. Equal sides give one answer, and whether two values are equal
+    /// does not follow which is on the left. No more is known of such a test: a value that rounds is never compared.
+    fn of(&self, asked: Asked, x: &Value, y: &Value) -> bool {
+        if x.word == y.word {
+            return !matches!(asked, Asked::Less);
+        }
+        let (first, second) = match asked {
+            Asked::Equal if y.word < x.word => (y.word, x.word),
+            _ => (x.word, y.word),
+        };
+        let test = (asked as u64, first, second);
+        let answer = self.said.get(&test).copied().unwrap_or_else(|| {
+            let words: Vec<u64> = std::iter::once(asked as u64)
+                .chain(first)
+                .chain(second)
+                .collect();
+            mix(4000 + self.run, &words).is_multiple_of(2)
+        });
+        self.met.borrow_mut().insert(test, answer);
+        answer
     }
-    let (first, second) = match asked {
-        Asked::Equal if y.word < x.word => (y.word, x.word),
-        _ => (x.word, y.word),
-    };
-    let words: Vec<u64> = std::iter::once(asked as u64)
-        .chain(first)
-        .chain(second)
-        .collect();
-    mix(4000 + run, &words).is_multiple_of(2)
 }
 
 /// `op` on whole numbers, as the one evaluator has it: a truth value where it is a comparison.
