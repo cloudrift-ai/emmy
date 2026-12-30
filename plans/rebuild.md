@@ -1889,6 +1889,23 @@ does not end and is left as it is.
 
 On the VM: the whole suite on that branch ahead of its merge, then the code `main` builds for about 21,000 stored rows.
 
+**Every test of the crates passes, and two more wrong joins came out of the old red ones** (merged as `fe7a81eec`; store
+version 75).
+
+- "And" and "or" of a loaded value were read as a product and a sum: `where(c && x, y, 0)` had the key of `where(c, x * y,
+  0)`. Each side is a truth value now. No stored key moves; the search draws such tests now and does not find it at its
+  default size, so a crate test guards it.
+- A loop over a slice of an axis (a block of a split) had the key of the same loop with no slice. The kernel carries a
+  mark now, as the owner's rule "Windows inside" asks. 341 stored keys move, no group splits.
+- Tests that asked for one written body ask for the values and one key (his decision of 2026-12-28). The gaps that are
+  neither are held in a commit of their own, strictly: two by `should_panic` with their words, the rest in a list with
+  the exact refusal and count, so a gap that closes fails the test too. They are 13 kinds of refusal by name; none is a
+  wrong value.
+- The large search is clean; for all 3,235 stored kernels with a key, the key with every type stated by the compiler's
+  own typing is the same.
+
+CI's native job passes here with the local tools; its newer clippy is seen after the push.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
