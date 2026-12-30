@@ -307,16 +307,19 @@ def realized(case: Case) -> str | None:
 
 
 def unformed(case: Case) -> list[str]:
-    """The case's rows whose kernel its compile never forms: no kernel the lowered graph launches has the identity of
-    the stored one. Such a row decides nothing. The compile's strict evidence never asks for it, so ``realized`` does
-    not miss it, and a case that lost the kernel it was written for still passes."""
+    """The case's rows whose kernel its compile never forms: no kernel the lowered graph launches is the stored one, by
+    its exact identity or by its key, the two a pick finds a stored kernel by. Such a row decides nothing. The
+    compile's strict evidence never asks for it, so ``realized`` does not miss it, and a case that lost the kernel it
+    was written for still passes."""
     from emmy.compiler.ir.cuda.ir import CudaOp  # noqa: PLC0415
     from emmy.compiler.wire import kernel_tile  # noqa: PLC0415
 
     graph, _taken = lowered(case, case.context())
     tiles = (kernel_tile(node.op) for node in graph.nodes.values() if isinstance(node.op, CudaOp))
-    formed = {definition(tile).exact_identity for tile in tiles if tile is not None}
-    return [row.name for row in case.rows if case.document.kernel(row.kernel).exact_identity not in formed]
+    formed = [definition(tile) for tile in tiles if tile is not None]
+    exact, keys = {kernel.exact_identity for kernel in formed}, {kernel.key.text for kernel in formed} - {None}
+    stored = ((row, case.document.kernel(row.kernel)) for row in case.rows)
+    return [row.name for row, kernel in stored if kernel.exact_identity not in exact and kernel.key.text not in keys]
 
 
 def _untaken_decisions(case: Case, taken: list[dict[str, str]]) -> list[str]:

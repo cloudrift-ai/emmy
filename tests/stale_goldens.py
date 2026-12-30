@@ -20,6 +20,7 @@ _GEN = "tests/serving/generation"
 
 #: A test function (``path::name``) to what it holds a stored file to.
 FUNCTIONS = {
+    f"{_SEARCH}/test_golden.py::test_every_program_has_evidence_for_its_default": "the evidence for its default",
     f"{_SEARCH}/prior/test_reproduction.py::test_the_shipped_priors_reproduce_the_goldens": "the priors",
     f"{_SEARCH}/prior/test_reproduction.py::test_the_shipped_placement_prior_reproduces_a_proxy": "the priors",
     **dict.fromkeys(

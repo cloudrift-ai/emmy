@@ -1365,7 +1365,7 @@ def _rekeyed(stored: Kernel, fresh: Kernel, report: Report) -> Kernel:
     says that the two are one kernel. A body stored in a form its normal form replaces takes the fresh one, and is
     reported re-written."""
     kept, form = fresh.exact_identity == _identity(stored), _form(stored)
-    if all(as_read for _, as_read in form) and (kept or (form == _form(fresh) and fresh.key == stored.key)):
+    if all(as_read for _, as_read in form) and (kept or (form == _form(fresh) and stored.key.key and fresh.key == stored.key)):
         return stored
     out = replace(stored, loop_ir=fresh.loop_ir, formed=fresh.formed).keyed(fresh.exact_identity)
     if kept:
