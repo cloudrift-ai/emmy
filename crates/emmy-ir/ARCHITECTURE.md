@@ -1,24 +1,24 @@
 # The statement and expression vocabulary
 
-`emmy-ir` implements what `emmy/compiler/ir/stmt` and `emmy/compiler/ir/expression.py` export: the expression types
-and their text, the statement types, `Body`, the body text, the statement protocol, value numbering,
-identity and body normalization. Pure Rust, no Python in it, so `cargo test -p emmy-ir` runs it alone, and the tests
-of the normalization steps sit beside the steps there. The extension beside it, `emmy-ir-py`, is the `emmy.emmy_ir`
-module those two Python packages re-export from (and `ir/pure`, from the `emmy-pure` crate beside this one, which
-holds the pure terms over this vocabulary: `crates/emmy-pure/ARCHITECTURE.md`); `make setup` builds it into the package
-like the runtime extension.
-It exports the entry points of the normal form and the steps a pass calls on its own, which
+`emmy-ir` implements what `emmy/compiler/ir/stmt` and `emmy/compiler/ir/expression.py` export: the expression types and
+their text, the statement types, `Body`, the body text, the statement protocol, value numbering, identity and body
+normalization. Pure Rust, no Python in it, so `cargo test -p emmy-ir` runs it alone, and the tests of the normalization
+steps sit beside the steps there. The extension beside it, `emmy-ir-py`, is the `emmy.emmy_ir` module those two Python
+packages re-export from (and `ir/pure`, from the `emmy-pure` crate beside this one, which holds the pure terms over this
+vocabulary: `crates/emmy-pure/ARCHITECTURE.md`); `make setup` builds it into the package like the runtime extension. It
+exports the entry points of normalization and the steps a pass calls on its own, which
 `tests/architecture/test_layering.py` lists (`_STEPS`), and no other step; the lambda normalization among them
 (`normalize_lambda_body`) is `fragment_order`, then `canonical_values`. Design: `ir/ARCHITECTURE.md` owns what a
-statement, a body and the normal form ARE; this file says how the crate holds them.
+statement, a body and a body's normalization ARE; this file says how the crate holds them.
 
 ## Layout
 
 The modules stand in a tower: each imports only the ones below it (`field`, `statement` and `body` aside, which define
 each other's types), from the interned names and the expression tree at the bottom, through the operation table, the
 dtypes, the axes, the field types, the statement declarations and `Body`, the protocol, the text, the ordering
-constraints and the value numbering, to `normalize/` (the entry points and the readers, one module per reader)
-and `identity.rs`. Every file imports what it uses by name; no child module takes its parent's imports.
+constraints and the value numbering, to `normalize/` (the entry points and the readers, one module per reader),
+`identity.rs` (the exact identity) and `fingerprint/` (the key). Every file imports what it uses by name; no child
+module takes its parent's imports.
 
 ## Data
 
@@ -171,10 +171,46 @@ bounded search: every order is tried while the groups allow at most 7! of them, 
 operation takes the order built position by position: canonical and independent of the input order like the full
 search's, but not always its minimum.
 
-The normal form and the identity are gone: the rounds of steps in `normalize/`, the rule for what is a subroutine, the
-search for a box in `solver/`, and the digest of a form. A straight line of readers and one writer of the body replace
-the first three, and a fingerprint, the kernel run once on symbols, replaces the last. Each entry point keeps its name
-and returns `Error::NotBuilt`.
+Two things are taken of a body and they are apart. What it is written as is its normalization, and no particular body is
+owed for a kernel. What it is told by is its key, which reads the body and writes none.
+
+**What a body is written as** (`normalize/plain.rs`; `normalize_body` and `written_out` are one step). Three things are
+owed: the body stores what the kernel stores, it is a function of its input, and every load stands behind the store of
+its cell. The steps are few, and each is right by itself:
+
+- *Rolled.* A chain of values that are one step taken again is one recurrence (below).
+- *Expanded.* Each call of a plain value is the body of its subroutine at the call's arguments. A recurrence's call
+  stays, since its steps are a loop, and so does a value of its steps.
+- *One trip.* A loop of extent one is its body at that trip.
+- *Simplified.* Every expression is simplified under the ranges around it, and a choice is told which of its branches
+  are reached. A choice that loses a branch of a wider type is read through a value of the type it had.
+
+No loop is joined, turned or reordered, no statement moves, no sum is put in its affine form, and no repeated value is
+named. So two spellings may be two bodies.
+
+**The roll** (`normalize/roll.rs`). Fusion joins an unrolled recurrence as subroutines that call each other. A link is a
+state written with what stands between it and the state before expanded, so that it calls that state and, beside it,
+only what is computed of none. A run of links is a recurrence where they are one body with one whole number in it: their
+texts are the same once every name is replaced by the order it is first met in and every whole number on a coordinate by
+a hole, and the numbers of each hole move by one stride. The step is that body, the seed the state ahead of the run, and
+a call of the k-th link a call at step k. A chain whose links are one subroutine each is always rolled. One whose step
+was put together from several is rolled where the body does not end written out.
+
+**A bound on writing out.** A body written out may hold 256 statements (`WRITTEN_OUT_RATIO`) for each statement of the
+kernel and of the subroutines it reaches, a long place a subroutine is called at counting as statements too. Past it the
+body is an error, since a chain read at two cells doubles at every link and would not end.
+
+**The readings beside it.** `steps_written_out` computes the values of a recurrence's steps where they are read.
+`stored_subroutine` gives the value a loop stores as a subroutine of its cell, where each entry of the cell is a loop or
+a number. `reductions_outlined` (`normalize/outline.rs`) is the kernel a cut reads: each reduction, and each value that
+a loop repeats or that goes into two computations, a call of a subroutine over what its body reads. A subroutine is
+named by a hash of its text (`normalize/subroutines.rs`), so two spellings of one value are two subroutines.
+`stored_values_in_place` and `loops_in_their_digits` return the body as it is. None of them is a step of the body a
+kernel is written as, and no identity reads one.
+
+**The exact identity** (`identity.rs`) is a hash of the body's text with every name replaced by the order it is first
+met in, without the size hints and with the type of each buffer. Two bodies of one computation in two spellings have
+two.
 
 **The loops of a store and of a sum, read off the cells** (`normalize/stores.rs`). `solve` reads a row of indices
 as loops over the coordinates, each range over the coordinates ahead of it: one loop taken once, the digits of one
@@ -190,16 +226,16 @@ Legality is the only test: the second loop reads no total of the first, no cell 
 the first and an earlier trip of the second where one of them stores it, and what stands between the two goes ahead of
 both or behind both. The decision of whole-number tests answers for the cells, and what it does not tell is not joined.
 Loops that move along one coordinate of one buffer are taken together first, those of a fold by the cells it loads, and
-then loops that are only as long. A loop inside a nest is brought outside it only to be shared, with the values ahead
-of it computed again inside it; a later cut removes work that adds. Of several loops it may equally stand with, a loop
+then loops that are only as long. A loop inside a nest is brought outside it only to be shared, with the values ahead of
+it computed again inside it; a later cut removes work that adds. Of several loops it may equally stand with, a loop
 takes one of its own kind, a store with stores and a fold with folds. A value, a fold included, stands outside every
-loop it does not read (`once::moved_out`, the step a Kernel IR body takes), so a norm sums each row once. A load stays in
-a loop that may take no trip, and a named size is not known to be one or more: nothing refuses an empty input. The two
-steps are taken in turn until neither changes the body. The parts of a loop are made one loop first
+loop it does not read (`once::moved_out`, the step a Kernel IR body takes), so a norm sums each row once. A load stays
+in a loop that may take no trip, and a named size is not known to be one or more: nothing refuses an empty input. The
+two steps are taken in turn until neither changes the body. The parts of a loop are made one loop first
 (`normalize/parts.rs`): where the polyhedron that covers them (`normalize/cover.rs`) has as many points as they have
-together and no two overlap, all of them or none. It is no step of the normal form and the key reads the kernel as it
-was. The Tile lift calls it. The body it returns stores the same cells with the same values and reads each name where
-it is bound, or it answers an error; its tests hold drawn kernels to a run in the order written.
+together and no two overlap, all of them or none. It is no step of normalization and the key reads the kernel as it was.
+The Tile lift calls it. The body it returns stores the same cells with the same values and reads each name where it is
+bound, or it answers an error; its tests hold drawn kernels to a run in the order written.
 
 **A key is the text of what a kernel stores** (`fingerprint/symbol.rs`). The kernel is run once with a symbol in place
 of every value, and each symbol has one form, held exactly. A value is a literal and terms with rational coefficients. A
@@ -278,8 +314,9 @@ value, with the same laws. A whole number from `9 * 10^15` on, spelled or comput
 of a trip or a size is held in numbers that stop there. The prime is no `2^61 - 1`, where `2^61` is one and a float equals
 itself times `2^61`.
 
-**The search** (`fingerprint/search.rs`) draws small kernels, each beside kernels one choice apart, and holds two with
-one key to one answer by the run over every cell and by a run on small numbers in the order written. `KEY_SEARCH` and
+**The search** (`fingerprint/search.rs`) draws small kernels in several families, each kernel beside others one choice
+apart, and holds two with one key to one answer. Three judges give it: the run over every cell, a run on small whole
+numbers in the order written, and a run of sums and products on real numbers at their types. `KEY_SEARCH` and
 `KEY_SEARCH_SEEDS` make it longer.
 
 **What a loop is read as follows from each fold and each store by itself.** Ahead of the digits a loop is taken apart by
@@ -336,16 +373,16 @@ choice. Every other one is a symbol of its operands. A value of Loop IR holds no
 key has no reading of one.
 
 **A key decides whether two kernels are one, and gives the matching** (`fingerprint::labelled`, `fingerprint/order.rs`).
-Two kernels with one text are one kernel with its buffers and named sizes renamed. A hash of 128 bits of the text finds a
-kernel in a store, and the texts decide. A buffer stands in the text under its number in an order that follows no name.
-Each buffer and each size has a colour, at first its declared type and whether it is stored. The colours spread through
-the values and back until no more buffers come apart. Those still tied are tried, each first once, and the least text is
-the key. `labelled` returns the text, the number of each buffer and the sizes in their order: a buffer of one kernel is
-the buffer of the other under the same number, and a size is the size at the same place. A size that no stored cell
-depends on stands behind the others, and such a buffer has no number, since the key says nothing of it. Where a kernel
-stays itself under a renaming, several orders give the least text, and any of them does. A kernel of many buffers that
-nothing tells apart is refused after 1,500 readings, which is room for sixteen of them. A kernel the key refuses is told
-from no other and matched to none.
+Two kernels with one text are one kernel with its buffers and named sizes renamed. A hash of 128 bits of the text finds
+a kernel in a store, and the texts decide. A buffer stands in the text under its number in an order that follows no
+name. Each buffer and each size has a colour, at first its declared type and whether it is stored. The colours spread
+through the values and back until no more buffers come apart. Those still tied are tried, each first once, and the least
+text is the key. `labelled` returns the text, the number of each buffer and the sizes in their order: a buffer of one
+kernel is the buffer of the other under the same number, and a size is the size at the same place. A size that no stored
+cell depends on stands behind the others, and such a buffer has no number, since the key says nothing of it. Where a
+kernel stays itself under a renaming, several orders give the least text, and any of them does. A kernel of many buffers
+that nothing tells apart is refused after 1,500 readings, which is room for sixteen of them. A kernel the key refuses is
+told from no other and matched to none.
 
 **One requirement on a body: every load stands behind the store of its cell** (`normalize/behind.rs`). A load of a
 cell the kernel stores reads what the kernel stores there. Run in the order written, that holds where the store of
@@ -359,9 +396,13 @@ loop to them.
 
 ## Kernel IR bodies
 
-The optimizing steps a kernel body takes at construction (`optimize_body`) are gone with the rounds they were a part of,
-and what replaces them is not written. A kernel body keeps the order and the names its passes wrote, since no identity
-reads one.
+A kernel body takes the optimizing steps at construction (`optimize_body`, `normalize/once.rs`), round by round until
+one changes nothing. Every expression is simplified. Two statements that are the same on the same values, with nothing
+between them that could change what they read, are one value. A value is moved out of a loop that repeats it, a
+condition its test decides is the side it takes, two conditions under one test that stand next to each other are one,
+and a value nothing reads is dropped. Statements are compared exactly and in the written order, since in a launched
+kernel that order is the meaning. No law is used, no loops are joined and no operands are reordered. A name that repeats
+takes a number where it would keep a value from being shared or moved. No identity reads a kernel body.
 
 A built-in has a range: what the hardware allows (`Builtin::hardware_range`), narrowed by the launch a statement
 states. A `Grid` states its own (`launch_ranges` in the protocol: `thread_idx.x` below the CTA's threads, `block_idx.x`
@@ -386,13 +427,12 @@ naming a layout and a role the table has.
 ## Memos
 
 A `memo::Memo` keeps values a process computed, bounded by the weight its entries hold between them. The decision
-procedure and the exact ranges of expressions each keep their answers in one, and `memo::clear_all` empties both. The
-memos of the forms and of the identities are gone with what they kept. A body keeps whether every scope of it is in
-dependency order (`is_sorted`, `mark_sorted`), so the dependency sort leaves such a body alone. The extension's wrapper
-tables (a body's statement wrappers, a subroutine's, a term's and a recipe's one Python object) are not bounded, since a
-live object keeps its one wrapper. A purge of their dead entries walks the whole table, so the next one waits for as many
-inserts as the last left entries alive, never fewer than 1,024. The extension's `clear_memos` empties the memos and
-purges the wrapper tables; the test suite calls it after every test.
+procedure and the exact ranges of expressions each keep their answers in one, and `memo::clear_all` empties both. A body
+keeps whether every scope of it is in dependency order (`is_sorted`, `mark_sorted`), so the dependency sort leaves such
+a body alone. The extension's wrapper tables (a body's statement wrappers, a subroutine's, a term's and a recipe's one
+Python object) are not bounded, since a live object keeps its one wrapper. A purge of their dead entries walks the whole
+table, so the next one waits for as many inserts as the last left entries alive, never fewer than 1,024. The extension's
+`clear_memos` empties the memos and purges the wrapper tables; the test suite calls it after every test.
 
 ## Errors
 

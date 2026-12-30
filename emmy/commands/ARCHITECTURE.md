@@ -311,17 +311,17 @@ was measured on gets no file. `check`, `restamp` and `realize` are the
 `emmy golden` subcommands over the candidate files, every repository candidate file where no path is named, the PTX
 baseline (`realize --ptx DIR`, `restamp --ptx-baseline DIR [--jobs N]`) included.
 
-`emmy golden realize PATH… [--drop] [--jobs N] [--json PATH] [--ptx DIR]` compiles every row that has a schedule under it — the
-row's kernel as the whole program, its regime and schedule pinned, the file the compile's golden evidence, at the file's
-card — and names the rows the compiler no longer realizes: the kernel it built is not the row's, or a knob the row
-spells is not the one the kernel carries (the gate a bench holds a pinned row to before it times it). A piece is
-rebuilt through the decisions the file records. `--drop` writes each file back without the rows named; the kernels
-and decisions stay (`search/golden/realize.py`). A directory argument is
-searched for golden files, rows compile `--jobs` at a time (`EMMY_WORKERS` by default), and the exit status is non-zero
-when a row does not realize and was not dropped. `--ptx DIR` also writes the code of every row that realizes, a folder
-per file (named by its path under the working directory) and a file per row (named by the row's position), the
-kernel named alike in every file so that a kernel whose identity moved and whose code did not compares equal. Taken
-before a change to the normal form or the lowering, it is the baseline `golden restamp --ptx-baseline` reads.
+`emmy golden realize PATH… [--drop] [--jobs N] [--json PATH] [--ptx DIR]` compiles every row that has a schedule under
+it — the row's kernel as the whole program, its regime and schedule pinned, the file the compile's golden evidence, at
+the file's card — and names the rows the compiler no longer realizes: the kernel it built is not the row's, or a knob
+the row spells is not the one the kernel carries (the gate a bench holds a pinned row to before it times it). A piece is
+rebuilt through the decisions the file records. `--drop` writes each file back without the rows named; the kernels and
+decisions stay (`search/golden/realize.py`). A directory argument is searched for golden files, rows compile `--jobs` at
+a time (`EMMY_WORKERS` by default), and the exit status is non-zero when a row does not realize and was not dropped.
+`--ptx DIR` also writes the code of every row that realizes, a folder per file (named by its path under the working
+directory) and a file per row (named by the row's position), the kernel named alike in every file so that a kernel whose
+identity moved and whose code did not compares equal. Taken before a change to normalization or the lowering, it is the
+baseline `golden restamp --ptx-baseline` reads.
 
 **One golden flag pair on every command.** `--golden PATH` names a golden file (working or canonical) on `run`,
 `compile`, `serve`, `generate` and `eval golden`: its MEASURED rows are the golden evidence that command deploys from,
