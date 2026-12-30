@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from emmy.compiler.pipeline.search.golden import GoldenFile
-from tests.compiler.realization import helpers
+from tests.compiler.realization import helpers, regen
 
 
 def test_built_assembles_every_kernel_for_the_target_its_text_names(monkeypatch) -> None:
@@ -74,3 +74,12 @@ def test_a_regenerated_case_keeps_its_note(tmp_path) -> None:
     path = tmp_path / "case.json"
     helpers.regenerate(case.document).dump(path)
     assert GoldenFile.load(path).note == case.document.note
+
+
+def test_a_case_past_its_limit_is_refused_and_holds_no_other() -> None:
+    """A restamp in native code answers no signal, so a case runs in a process of its own and is ended past the limit."""
+    path = helpers.CASES_DIR / "reduce/singleton-softmax-unsqueeze.json"
+    before = path.read_bytes()
+    assert regen._apart(path, True, 0.01) == ("refused", "not restamped in 0 s")
+    assert path.read_bytes() == before
+    assert regen._apart(path, False, 120.0)[0] in ("stale", "current")

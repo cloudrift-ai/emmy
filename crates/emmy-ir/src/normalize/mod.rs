@@ -92,7 +92,7 @@ pub fn optimize_body(body: &Body) -> Result<Body> {
     // leave a condition its test decides. So they are taken until a round changes nothing.
     let mut held = body.clone();
     for _ in 0..8 {
-        let (named, stands_for) = once::fresh_names(&simplify_body(&held)?);
+        let (named, stands_for) = once::fresh_names(&offsets_added(&simplify_body(&held)?));
         let shared = once::each_value_once(&once::conditions(&named));
         let (moved, left) = once::moved_out(&shared);
         let shared = once::each_value_once(&simplify_body(&moved)?);
@@ -173,6 +173,7 @@ pub use canonical::{
     distinct_names, fragment_order, unranked,
 };
 pub use definitions::one_operation_per_definition;
+use simplify::offsets_added;
 pub use simplify::simplify_body;
 pub(crate) use simplify::simplify_in;
 pub use states::{Changed, StateStep, state_step};
