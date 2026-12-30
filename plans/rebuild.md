@@ -1698,6 +1698,24 @@ the rounding that belongs to an f16 operation and the conversion of an f32 value
 text, and a chain reads through the first only. Rounding f16 after every step, as bf16, is ruled out: it breaks a
 pair of the proofs. Groups of stored kernels are expected to split; each split is listed.
 
+**The suite and the count with the key's lost matches in** (s73, on `4e56e75b8`; before the mend of the f16 chain).
+The suite: 817 red in the main part (814 in s72), all of it finished. The 3 newly red are time limits and no
+regression: two pass alone in 19 s, and the third walks every tile of a matmul (150 s on `main`, limit 240 s) and
+spends nothing in the key. The heavy tests run after it.
+
+**More fresh kernels find a stored one.** On the 450 kernels of 408 groups that both counts finished:
+
+| | Before the lost matches | Now |
+| --- | --- | --- |
+| Its own row | 125 | 125 |
+| Taken by the key | 49 | 62 |
+| By the key, in another order | 123 | 142 |
+| No stored kernel of its key | 151 | 119 |
+| No key | 2 | 2 |
+
+So 329 of 450 find a stored kernel (297 before). Of the 136 stored cuts on kernels found by their key, 126 are
+offered; 25 have a price. 31 groups did not finish in 300 s, most of them the large programs of the slow fusion.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
