@@ -1690,6 +1690,14 @@ Two more lost matches after it: two carried folds that do not read each other ar
 (six stored kernels); a loop of 4 that sums bf16 has no rounding in its text where every written-out body has one
 (if the loop does round each trip, that is a wrong join and goes to the front).
 
+**The law for an f16 chain** (`proofs/ARCHITECTURE.md`, stated already; the proofs session): a chain of sums or of
+products at f16 is one collection, so its groupings are one kernel though the card's numbers differ; it is NOT the
+f32 product rounded once, since the type belongs to the operation, so those are two keys: **a wrong join of the key
+today**. bf16 stays as it is: nothing is computed at bf16, each step is an f32 operation and a conversion. The mend:
+the rounding that belongs to an f16 operation and the conversion of an f32 value to f16 are two functions in the
+text, and a chain reads through the first only. Rounding f16 after every step, as bf16, is ruled out: it breaks a
+pair of the proofs. Groups of stored kernels are expected to split; each split is listed.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
