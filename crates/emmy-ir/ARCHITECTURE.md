@@ -193,7 +193,9 @@ Loops that move along one coordinate of one buffer are taken together first, tho
 then loops that are only as long. A loop inside a nest is brought outside it only to be shared, with the values ahead
 of it computed again inside it; a later cut removes work that adds. Of several loops it may equally stand with, a loop
 takes one of its own kind, a store with stores and a fold with folds. A value, a fold included, stands outside every
-loop it does not read (`once::moved_out`, the step a Kernel IR body takes), so a norm sums each row once. A load stays in
+loop it does not read (`once::work_moved_out`), so a norm sums each row once. One of coordinates and constants alone
+costs nothing where it is read and stays there: the lift finds a mask's test, and what a prefix is stored through, with
+what they are made of. It leaves a loop only as a copy, with a value that reads it. A load stays in
 a loop that may take no trip, and a named size is not known to be one or more: nothing refuses an empty input. The two
 steps are taken in turn until neither changes the body. The parts of a loop are made one loop first
 (`normalize/parts.rs`): where the polyhedron that covers them (`normalize/cover.rs`) has as many points as they have
