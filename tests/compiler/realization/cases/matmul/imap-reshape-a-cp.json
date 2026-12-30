@@ -12,15 +12,14 @@
    {"id":"w","op":"input","outputs":[["w","f16",[128,64]]]},
    {"id":"x","op":"input","outputs":[["x","f16",[128,256]]]},
    {"id":"o","op":"loop","attrs":{"body":[
-    "sub s_7e55c30baedc(p0 in 0..2, p1 in 0..128, p2 in 0..64) -> acc0:",
-    "  for a0 in 0..128:",
-    "    f16 in0 = load w[a0, p2]",
-    "    f16 in1 = load x[p1, 128 * p0 + a0]",
-    "    f32 v0 = in0 * in1",
-    "    acc0 <- add(acc0, v0) over a0",
-    "for a0 in 0..16384:",
-    "  v0 = call s_7e55c30baedc[w, x](a0 / 64 % 2, a0 / 128, a0 % 64)",
-    "  o[a0 / 64, a0 % 64] = v0"
+    "for a0 in 0..256:",
+    "  for a2 in 0..64:",
+    "    for a1 in 0..128:",
+    "      f16 in0__2__c1 = load x[a0 / 2, a1 + 128 * (a0 % 2)]",
+    "      f16 in1__2__c2 = load w[a1, a2]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    o[a0, a2] = acc__3"
    ]},"inputs":["x","w"],"outputs":[["o","f16",[256,64]]]}
   ]},"formed":true,"traced":0,"origins":["o","xr"]}
  ],

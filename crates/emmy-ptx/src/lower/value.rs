@@ -71,6 +71,14 @@ fn exact_through_f32(op: Operation) -> bool {
     matches!(op, O::Maximum | O::Minimum | O::Negative | O::Abs)
 }
 
+/// The other side of a product by one, which it is.
+pub(super) fn by_one(a: &Operand, b: &Operand) -> Option<Operand> {
+    match (a, b) {
+        (one, other) | (other, one) if *one == Operand::f32(1.0) => Some(other.clone()),
+        _ => None,
+    }
+}
+
 fn logical(op: Operation) -> Option<Opcode> {
     // Over truth values a product or a minimum is their and, a sum or a maximum their or, as torch computes them.
     Some(match op {
@@ -533,8 +541,13 @@ impl Lowerer {
         ty: VTy,
         ctx: &SimplifyCtx,
     ) -> Result<Option<Operand>> {
+        // A product by one is its other side, and the sum with it a sum.
+        let sum = if subtract { Opcode::Sub } else { Opcode::Add };
         if let Some((a, b)) = self.product(x, ty, ctx)? {
             let addend = self.float(y, ty, ctx)?;
+            if let Some(other) = by_one(&a, &b) {
+                return self.float_value(sum, ty, vec![other, addend]).map(Some);
+            }
             let addend = if subtract {
                 self.negated(addend, ty)?
             } else {
@@ -546,6 +559,9 @@ impl Lowerer {
         }
         if let Some((a, b)) = self.product(y, ty, ctx)? {
             let addend = self.float(x, ty, ctx)?;
+            if let Some(other) = by_one(&a, &b) {
+                return self.float_value(sum, ty, vec![addend, other]).map(Some);
+            }
             let a = if subtract { self.negated(a, ty)? } else { a };
             return self
                 .float_value(Opcode::Fma, ty, vec![a, b, addend])

@@ -1104,7 +1104,10 @@ impl Lowerer {
                 _ => None,
             };
             match product {
-                Some((a, b)) => self.float_inst(Opcode::Fma, ty, vec![a, b, left.op]),
+                Some((a, b)) => match value::by_one(&a, &b) {
+                    Some(other) => self.float_inst(opcode, ty, vec![left.op, other]),
+                    None => self.float_inst(Opcode::Fma, ty, vec![a, b, left.op]),
+                },
                 None => {
                     let value = self.float(&accum.value, ty, ctx)?;
                     self.float_inst(opcode, ty, vec![left.op, value])

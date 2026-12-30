@@ -45,7 +45,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from itertools import combinations, product
@@ -342,6 +342,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                     reached.setdefault(child, route)
 
     fresh: dict[int, Kernel | None] = {}  # a kernel's ref -> the kernel as the fresh lowering has it, None if dropped
+    gone: dict[int, str] = {}  # a dropped kernel's ref -> what the first decision or program that lost it says
     added: list[Kernel] = []  # pieces the fresh lowering mints that the file holds under no ref
     tiles: dict[str, TileOp] = {}  # a fresh kernel's exact identity -> the tile the lowering built it as
 
@@ -394,7 +395,8 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             if outputs is None:
                 fresh[kernel.ref] = None
                 split |= writes[kernel.ref]
-                report.dropped_kernels.append(f"{_label(kernel)}: no fresh kernel writes its outputs")
+                gone[kernel.ref] = "no fresh kernel writes its outputs"
+                report.dropped_kernels.append(f"{_label(kernel)}: {gone[kernel.ref]}")
                 continue
             if writes[kernel.ref] < outputs:  # the fresh kernel writes more: it computes other ops of the program too
                 kernel = replace(kernel, origins=origins.get(outputs, ()))
@@ -470,9 +472,11 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             path = [*_path_in(reached, route.parent), route]
             if any(fresh.get(step.parent) is None for step in path):
                 routing[index] = None
-                report.dropped_routes.append(f"{_label(document.kernel(route.parent))} {route.arm}: its parent is gone")
+                why = next(gone.get(step.parent, "no decision mints it") for step in path if fresh.get(step.parent) is None)
+                report.dropped_routes.append(f"{_label(document.kernel(route.parent))} {route.arm}: its parent is gone, since {why}")
                 for child in route.children:
                     fresh.setdefault(child, None)
+                    gone.setdefault(child, why)
                 continue
             elsewhere = ([*_path_in(reached, via.parent), via, route] for via in also.get(route.parent, ()))
             path = next((other for other in elsewhere if not replay(path)[0] and replay(other)[0]), path)
@@ -501,10 +505,13 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                 same = True
             if not same:
                 routing[index] = None
-                why = f"the respell stopped at {RESPELL_TRIES} cuts" if found is False else "the fresh parent does not take it the same way"
+                why = _untaken(document, route, tiles.get(fresh[route.parent].exact_identity))
+                if found is False:
+                    why = f"the respell stopped at {RESPELL_TRIES} cuts"
                 report.dropped_routes.append(f"{_label(document.kernel(route.parent))} {route.arm}: {why}")
                 for child in route.children:
                     fresh.setdefault(child, None)
+                    gone.setdefault(child, why)
                 continue
             for position, (child, kernel) in enumerate(zip(route.children, kernels, strict=True)):
                 minted.setdefault(child, []).append((index, position, kernel))
@@ -607,7 +614,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
     report.stored_as = stored_as
     for source, row in enumerate(document.rows):
         if row.kernel not in stored_as:
-            report.dropped_rows.append(f"{row.name}: its kernel is gone")
+            report.dropped_rows.append(f"{row.name}: its kernel is gone, since {gone.get(row.kernel, 'no decision mints it')}")
             continue
         # A key no knob declares decides nothing: dropped from every row, the measurement kept.
         retired = [key for key in row.knobs or {} if knob_of(family_of(key)) is None]
@@ -627,7 +634,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                 if _alone(key, value, offered)
             )
             fresh_row = replace(fresh_row, knobs={key: value for key, value in fresh_row.knobs.items() if not _alone(key, value, offered)})
-            moved, dropped = _respelled_keys(fresh_row.knobs, frozenset(offered))
+            moved, dropped = _respelled_keys(fresh_row.knobs, offered)
             changed = bool(dropped) or any(old != new for old, new in moved.items())
             report.respelled_rows.extend(f"{row.name} {old} -> {new}" for old, new in moved.items() if old != new)
             report.dropped_keys.extend(f"{row.name}: {key} names no site of {_label(document.kernel(row.kernel))}" for key in dropped)
@@ -973,6 +980,28 @@ def _respelled(
     return None
 
 
+def _untaken(document: GoldenFile, route: RoutingRow, tile: TileOp | None) -> str:
+    """Why no decision of the fresh parent ``tile`` stands for ``route``, whose pieces :func:`_respelled` did not find. A
+    cut is found by the values its pieces store, never by its name, so a name that moved is no reason. The parent offers
+    no cut of a value as large as one the pieces store; or its outputs stand in one region; or it offers cuts as large,
+    and none of them gives these pieces, which is the one that can be a fault of the search."""
+    if tile is None or tile.loop is None:
+        return "the fresh parent is no kernel a cut takes"
+    if "keep" in route.arm.values():
+        return "the parent keeps no value that leaves this kernel"
+    kept = set(document.kernel(route.parent).loop_ir["outputs"])
+    written = [(name, size) for ref in route.children for name, (_dtype, size) in _written(document.kernel(ref)).items()]
+    stored = {size for name, size in written if name not in kept}
+    if not stored:
+        return "its outputs stand in one region now" if not region_seams(tile) else "its outputs stand in other regions now"
+    offered = {
+        _size(shape) for _dtype, shape in stored_as(tile, [seam for seam in cuttable_seams(tile) if seam.target is not None]).values()
+    }
+    if not stored <= offered:
+        return "the parent offers no cut of a value of that size now"
+    return "the parent offers a cut of that size and none gives these pieces"
+
+
 def _scoped(key: str) -> bool:
     """Whether ``key`` names a site of a classic schedule family (``TILE@…``, ``REDUCE@…``, ``STAGE@…``)."""
     return "@" in key and family_of(key) in CLASSIC_FAMILIES
@@ -992,24 +1021,30 @@ def _offers(tile: TileOp, ctx) -> dict[str, tuple[str, ...]]:
     return {key: values for _, each in kernel_offers(tile, ctx) for key, values in each.items()}
 
 
-def _respelled_keys(knobs: Mapping[str, object], offered: frozenset[str]) -> tuple[dict[str, str], list[str]]:
+def _respelled_keys(knobs: Mapping[str, object], offered: Collection[str]) -> tuple[dict[str, str], list[str]]:
     """Each key of a row by its spelling on the row's kernel as the fresh lowering built it, and the keys that have
     none. A scoped schedule key the fresh tile no longer offers moves to the one offered key of its
     family and kind (last route segment, :func:`_kind`) one segment away, when no other offered key is as near and no
     key of the row lands there already. A site address is an operand position, so a node the lift forms before it moves
     the address while the site stays, and a subroutine's name is its content's, so a change to how the value is written
-    moves the name while the site stays; a key the rule cannot map to exactly one site is dropped, never guessed."""
+    moves the name while the site stays. A site inside another is addressed through it, so it is looked for where the
+    outer one moved to. A key the rule cannot map to exactly one site is dropped, never guessed."""
     moved = {key: key for key in knobs}
     dropped: list[str] = []
     taken = {key for key in knobs if not _scoped(key) or key in offered}
-    for key in knobs:
+    sites: dict[str, str] = {}  # a site that moved -> where to
+    for key in sorted(knobs, key=lambda key: len(_segments(key))):
         if not _scoped(key) or key in offered:
             continue
-        same = [other for other in offered - taken if family_of(other) == family_of(key) and _kind(other) == _kind(key)]
-        ranked = sorted((_distance(key, other), other) for other in same)
-        if ranked and ranked[0][0] == 1 and (len(ranked) == 1 or ranked[1][0] > 1):
-            moved[key] = ranked[0][1]
-            taken.add(ranked[0][1])
+        family, _, site = key.partition("@")
+        around = max((old for old in sites if site.startswith((f"{old}.", f"{old}/"))), key=len, default="")
+        at = f"{family}@{sites.get(around, '')}{site[len(around) :]}"
+        same = [other for other in set(offered) - taken if family_of(other) == family_of(key) and _kind(other) == _kind(key)]
+        near = [other for other in same if _distance(at, other) == min(map(lambda each: _distance(at, each), same))]
+        if len(near) == 1 and _distance(at, near[0]) <= 1:
+            moved[key] = near[0]
+            taken.add(near[0])
+            sites.setdefault(site, near[0].partition("@")[2])
         else:
             dropped.append(key)
     return moved, dropped

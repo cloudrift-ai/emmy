@@ -32,7 +32,7 @@ def _chunk_loop(stage: str) -> str:
     with pinned_knobs(pins):
         _, kernels = compile_with_kernels(graph, ctx=Context.from_target((12, 0)))
     (kernel,) = kernels.values()
-    (loop,) = [loop for loop in statements(kernel, Loop) if loop.axis.name == "a2__ck"]
+    (loop,) = [loop for loop in statements(kernel, Loop) if loop.axis.name.endswith("__ck")]
     return list(loop.body.iter())
 
 

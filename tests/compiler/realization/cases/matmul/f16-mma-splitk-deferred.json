@@ -11,44 +11,40 @@
    {"id":"a","op":"input","outputs":[["a","f16",[128,512]]]},
    {"id":"b","op":"input","outputs":[["b","f16",[512,128]]]},
    {"id":"o","op":"loop","attrs":{"body":[
-    "sub s_d97ba181971d(p0 in 0..128, p1 in 0..128) -> acc0:",
-    "  for a0 in 0..512:",
-    "    f16 in0 = load b[a0, p1]",
-    "    f16 in1 = load a[p0, a0]",
-    "    f32 v0 = in0 * in1",
-    "    acc0 <- add(acc0, v0) over a0",
-    "for a0 in 0..16384:",
-    "  v0 = call s_d97ba181971d[b, a](a0 / 128, a0 % 128)",
-    "  o[a0 / 128, a0 % 128] = v0"
+    "for a0 in 0..128:",
+    "  for a2 in 0..128:",
+    "    for a1 in 0..512:",
+    "      f16 in0__2__c1 = load a[a0, a1]",
+    "      f16 in1__2__c2 = load b[a1, a2]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    o[a0, a2] = acc__3"
    ]},"inputs":["a","b"],"outputs":[["o","f16",[128,128]]]}
   ]},"formed":true,"traced":0,"origins":["o"]},
   {"loop_ir":{"inputs":["a","b"],"outputs":["o__partial"],"nodes":[
    {"id":"a","op":"input","outputs":[["a","f16",[128,512]]]},
    {"id":"b","op":"input","outputs":[["b","f16",[512,128]]]},
    {"id":"o__partial","op":"loop","attrs":{"body":[
-    "sub s_affbd58883b0(p0 in 0..128, p1 in 0..128, p2 in 0..512) -> v0:",
-    "  f16 in0 = load a[p1, p2]",
-    "  f16 in1 = load b[p2, p0]",
-    "  f32 v0 = in0 * in1",
-    "sub s_9cff134eafbf(p0 in 0..2, p1 in 0..128, p2 in 0..128) -> acc0:",
-    "  for a0 in 256 * p0..256 * p0 + 256 of 512 window(parent=a0 in 0..512, partition=true):",
-    "    v0 = call s_affbd58883b0[a, b](p1, p2, a0)",
-    "    acc0 <- add(acc0, v0) over a0",
-    "for a0 in 0..32768:",
-    "  v0 = call s_9cff134eafbf[a, b](a0 / 16384, a0 % 128, a0 / 128 % 128)",
-    "  o__partial[a0 / 16384, a0 / 128 % 128, a0 % 128] = v0"
+    "for _a1_ks in 0..2:",
+    "  for a0 in 0..128:",
+    "    for a2 in 0..128:",
+    "      for a1 in _a1_ks * 256.._a1_ks * 256 + 256 of 512 window(parent=a1 in 0..512, partition=true):",
+    "        f16 in0__2__c1 = load a[a0, a1]",
+    "        f16 in1__2__c2 = load b[a1, a2]",
+    "        f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "        acc__3 <- add(acc__3, in0__3) over a1",
+    "      o__partial[_a1_ks, a0, a2] = acc__3"
    ]},"inputs":["a","b"],"outputs":[["o__partial","f32",[2,128,128]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["o__partial"],"outputs":["o"],"nodes":[
    {"id":"o__partial","op":"input","outputs":[["o__partial","f32",[2,128,128]]]},
    {"id":"o","op":"loop","attrs":{"body":[
-    "sub s_2d48c701b169(p0 in 0..128, p1 in 0..128) -> acc0:",
-    "  for a0 in 0..2 window(parent=a0 in 0..2, partition=true):",
-    "    f32 in0 = load o__partial[a0, p0, p1]",
-    "    acc0 <- add(acc0, in0) over a0",
-    "for a0 in 0..16384:",
-    "  v0 = call s_2d48c701b169[o__partial](a0 / 128, a0 % 128)",
-    "  o[a0 / 128, a0 % 128] = v0"
+    "for a0 in 0..128:",
+    "  for a2 in 0..128:",
+    "    for _a1_ks in 0..2 window(parent=_a1_ks in 0..2, partition=true):",
+    "      f32 acc__3__p = load o__partial[_a1_ks, a0, a2]",
+    "      acc__3 <- add(acc__3, acc__3__p) over _a1_ks",
+    "    o[a0, a2] = acc__3"
    ]},"inputs":["o__partial"],"outputs":[["o","f16",[128,128]]]}
   ]},"formed":true}
  ],

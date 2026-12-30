@@ -14,19 +14,17 @@
    {"id":"b","op":"input","outputs":[["b","f16",[512,1024]]]},
    {"id":"r","op":"input","outputs":[["r","f16",[{"sym":"seq_len","hint":512},1024]]]},
    {"id":"o","op":"loop","attrs":{"body":[
-    "sub s_677091e81541(p0 in 0..seq_len, p1 in 0..1024) -> v2:",
-    "  for a0 in 0..512:",
-    "    f16 in0 = load b[a0, p1]",
-    "    f16 in1 = load a[p0, a0]",
-    "    f32 v0 = in0 * in1",
-    "    acc0 <- add(acc0, v0) over a0",
-    "  f16 v1 = acc0",
-    "  f16 in2 = load r[p0, p1]",
-    "  v2 = in2 + v1",
     "for a0 in 0..seq_len:",
     "  for a1 in 0..1024:",
-    "    v0 = call s_677091e81541[b, a, r](a0, a1)",
-    "    o[a0, a1] = v0"
+    "    for a1__c3 in 0..512:",
+    "      f16 in0__2__c4 = load a[a0, a1__c3]",
+    "      f16 in1__2__c5 = load b[a1__c3, a1]",
+    "      f32 in0__3__c2 = in0__2__c4 * in1__2__c5",
+    "      in0__4__c1 <- add(in0__4__c1, in0__3__c2) over a1__c3",
+    "    f16 in0__5 = in0__4__c1",
+    "    f16 in1__5 = load r[a0, a1]",
+    "    v__5 = in0__5 + in1__5",
+    "    o[a0, a1] = v__5"
    ]},"inputs":["a","b","r"],"outputs":[["o","f16",[{"sym":"seq_len","hint":512},1024]]]}
   ]},"formed":true,"traced":0,"origins":["mm","o"]}
  ],

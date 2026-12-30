@@ -788,7 +788,7 @@ def test_recorded_route_cuts_the_selected_compile_target(run_cli, tmp_path, monk
     assert rc == 0, stderr
     headers = [line for line in stdout.splitlines() if line.startswith("=== ")]
     assert len(headers) == 3, stdout
-    assert len(set(re.findall(r"y__place_\w+", stdout))) == 1, stdout
+    assert len(set(re.findall(r"y__place_\w+(?=\[)", stdout))) == 1, stdout
 
 
 @pytest.mark.parametrize("umbrella", [False, True])

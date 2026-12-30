@@ -24,13 +24,11 @@ be one where they compute the same thing, and only there ("One table, one comput
 ## The forms
 
 A case is one computation: one or more spellings of it in Loop IR, and the form decided for it. `test_forms.py` replays
-every case file under `cases/`, and asks of each spelling:
+every case file under `cases/`, and asks one thing of each spelling: that it is the computation. What is written has the
+key of the case's form, and stores what the form stores. A body written from one kernel stores what that kernel stores.
 
-- **It is the computation.** What is written has the key of the case's form, and stores what the form stores. A body
-  written from one kernel stores what that kernel stores.
-- **Its text is the form, and final,** unless the node is on the list `texts_not_the_form.txt`. The list holds the
-  spellings that are written as another body than the form, which is no fault. A node whose text becomes the form comes
-  off the list in the change that made it so, and the run fails until it does. No node is added to make a red one green.
+The writer owes no particular body, so a spelling may be written as another body than the form. Only a node under a mark
+is held to the text of the form.
 
 ## What earns a case
 

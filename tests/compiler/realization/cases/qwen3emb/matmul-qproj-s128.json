@@ -11,15 +11,14 @@
    {"id":"a","op":"input","outputs":[["a","f32",[1,128,1024]]]},
    {"id":"b","op":"input","outputs":[["b","f32",[1024,2048]]]},
    {"id":"o","op":"loop","attrs":{"body":[
-    "sub s_e0d7b0df2e4f(p0 in 0..128, p1 in 0..2048) -> acc0:",
-    "  for a0 in 0..1024:",
-    "    f32 in0 = load a[0, p0, a0]",
-    "    f32 in1 = load b[a0, p1]",
-    "    v0 = in0 * in1",
-    "    acc0 <- add(acc0, v0) over a0",
-    "for a0 in 0..262144:",
-    "  v0 = call s_e0d7b0df2e4f[a, b](a0 / 2048, a0 % 2048)",
-    "  o[0, a0 / 2048, a0 % 2048] = v0"
+    "for a1 in 0..128:",
+    "  for a3 in 0..2048:",
+    "    for a2 in 0..1024:",
+    "      f32 in0__2__c1 = load a[0, a1, a2]",
+    "      f32 in1__2__c2 = load b[a2, a3]",
+    "      in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a2",
+    "    o[0, a1, a3] = acc__3"
    ]},"inputs":["a","b"],"outputs":[["o","f32",[1,128,2048]]]}
   ]},"formed":true,"traced":0,"origins":["o"]}
  ],

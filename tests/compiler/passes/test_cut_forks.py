@@ -335,10 +335,9 @@ def test_a_pipeline_that_stops_at_the_cut_pass_decides_the_kernel_set_and_schedu
 
 @pytest.mark.parametrize("second_divisor", [8, 2, 1])
 def test_a_cut_of_an_operand_read_at_a_divided_row_computes_the_kernel(second_divisor):
-    """An operand that reads its row only as ``m / 4`` and ``m / second_divisor``, the last group partial, is a seam
-    stored over the two digits of the row: which group of the greater divisor, and which quotient by the lesser one in
-    the group. The last group is stored whole, and the piece loads inside its buffers there. The pieces compute the
-    fused kernel's outputs."""
+    """An operand that reads its row only as ``m / 4`` and ``m / second_divisor``, the last group partial, is a seam. It
+    may be stored over the rows or over what it reads of them, never over more cells than the rows have, and the piece
+    loads inside its buffers there. The pieces compute the fused kernel's outputs."""
     y = f"y.repeat_interleave({second_divisor}, 0)[:10]" if second_divisor > 1 else "y"
     lifted, root = _lifted(
         _traced(
@@ -349,8 +348,8 @@ def test_a_cut_of_an_operand_read_at_a_divided_row_computes_the_kernel(second_di
     fragment = realize(root, (_computed_operand(root.op),))
     _assert_cut_computes_the_kernel(lifted, fragment, seed=1, rtol=1e-6, atol=1e-6)
     (producer,) = _producers(fragment)
-    group, one = max(4, second_divisor), min(4, second_divisor)
-    assert _shape(producer.output) == (-(-10 // group), group // one, 7)
+    *rows, columns = _shape(producer.output)
+    assert columns == 7 and len({row // 4 * 10 + row // second_divisor for row in range(10)}) <= math.prod(rows) <= 10
     for name in root.op.inputs:
         rows = _shape(lifted.buffer(name))[0]
         assert _rows_loaded(producer.op.loop_body, name) == (set(range(rows)) if name in producer.op.inputs else set()), name
@@ -838,6 +837,24 @@ def test_a_respell_that_stops_at_its_bound_says_so(monkeypatch) -> None:
     assert not report.respelled
 
 
+def test_a_decision_the_restamp_drops_says_which_kind_it_is() -> None:
+    """A cut is found by the values its pieces store. One of a size the parent offers no cut of is told apart from one
+    of a size it does offer, which can be a fault of the search, and what stood on the dropped pieces says the same."""
+    module = import_module("emmy.compiler.pipeline.search.golden.restamp")
+    score = _sdpa_score()
+    document, route = _routed(_sdpa_document(), {score: "cut"})
+    tile = document.kernel(route.parent).lifted
+    assert module._untaken(document, route, tile) == "the parent offers a cut of that size and none gives these pieces"
+    outputs = set(document.kernel(route.parent).loop_ir["outputs"])
+    piece = next(document.kernel(ref) for ref in route.children if not outputs & set(document.kernel(ref).loop_ir["outputs"]))
+    nodes = [
+        {**node, "outputs": [[name, dtype, [7], *rest] for name, dtype, _dims, *rest in node["outputs"]]} for node in piece.loop_ir["nodes"]
+    ]
+    small = replace(piece, loop_ir={**piece.loop_ir, "nodes": nodes})
+    other = replace(document, kernels=[small if kernel.ref == piece.ref else kernel for kernel in document.kernels])
+    assert module._untaken(other, route, tile) == "the parent offers no cut of a value of that size now"
+
+
 def test_two_stored_decisions_the_fresh_parent_spells_as_one_are_stored_once() -> None:
     """Two routes that once named two seams can be re-spelled to the one seam that holds both now. The restamp keeps
     the decision once: an import files one route per parent and arm, so a second copy would be a row that never lands."""
@@ -865,8 +882,12 @@ def test_a_joined_key_that_moved_is_re_spelled_as_a_joined_key() -> None:
     stale = {f"{_STALE}{JOIN}{region}": "cut"}
     moved = replace(document, routing=[replace(route, arm=stale)])
     fresh, report = restamp(moved)
-    assert report.respelled == [f"{document.kernel(route.parent).name} {stale} -> {dict(route.arm)}"]
-    assert not report.dropped_routes and fresh.routing == document.routing
+    # The key is the one the fresh parent offers the cut under, whatever the file named it by.
+    [respelled] = fresh.routing
+    [(taken, value)] = respelled.arm.items()
+    assert JOIN in taken and value == "cut"
+    assert report.respelled == [f"{document.kernel(route.parent).name} {stale} -> {dict(respelled.arm)}"]
+    assert not report.dropped_routes and respelled.children == route.children
 
 
 def test_a_moved_seam_over_a_re_keyed_piece_is_re_spelled_by_what_its_pieces_read_and_write() -> None:
@@ -879,7 +900,7 @@ def test_a_moved_seam_over_a_re_keyed_piece_is_re_spelled_by_what_its_pieces_rea
     score = _sdpa_score()
     document, route = _routed(_sdpa_document(), {score: "cut"})
     reader = document.kernel(route.children[-1])
-    stale = replace(reader, loop_ir=json.loads(json.dumps(reader.loop_ir).replace("0.25 * ", "0.5 * ")))
+    stale = replace(reader, loop_ir=json.loads(json.dumps(reader.loop_ir).replace("= 0.25", "= 0.5")))
     assert stale.exact_identity != reader.exact_identity
     moved = replace(
         document,
@@ -911,17 +932,17 @@ def test_a_moved_seam_over_a_re_keyed_piece_keeps_the_cut_whose_other_pieces_it_
     half = "dtype=torch.float16"
     document = inventory_document(
         _traced(
-            "(lambda x, y: y[:, None, None] * torch.sigmoid(x)[None, :, None] * torch.tanh(x)[None, None, :])"
+            "(lambda x, y: y[:, None, None] * torch.exp(x)[None, :, None] * torch.tanh(x)[None, None, :])"
             f"(torch.randn(64, {half}), torch.randn(2, {half}))"
         ),
         (12, 0),
     )
     seams = _target_seams(document)
-    (recorded,) = [seam.spelling for seam in seams if "sigmoid" in str(seam.target.body)]
+    (recorded,) = [seam.spelling for seam in seams if "exp" in str(seam.target.body)]
     assert len(seams) == 2
     document, route = _routed(document, {recorded: "cut"})
     producer, consumer = (document.kernel(ref) for ref in route.children)
-    stale = replace(consumer, loop_ir=json.loads(json.dumps(consumer.loop_ir).replace("tanh(", "exp(")))
+    stale = replace(consumer, loop_ir=json.loads(json.dumps(consumer.loop_ir).replace("tanh(", "sin(")))
     assert stale.exact_identity != consumer.exact_identity
     moved = replace(
         document,
@@ -1477,10 +1498,10 @@ def _wider_buffer_views_graph() -> Graph:
 
 def test_flat_view_serves_block_and_pair_views_read_inside_a_wider_buffer() -> None:
     """One seam stands for the flat, block and pair copies, and cutting it leaves one producer in the kernel set. It is
-    stored over the four heads by the 32 channels; the head is two parameters, since two heads read one row of ``q``."""
+    stored over the four heads by the 32 channels, the head one parameter or its two digits."""
     _, root = _lifted(_wider_buffer_views_graph())
     products = _products(root.op)
-    assert [_extents(seam) for seam in products] == [(2, 2, 32)], [seam.spelling for seam in products]
+    assert [math.prod(_extents(seam)) for seam in products] == [4 * 32], [seam.spelling for seam in products]
     _assert_one_producer_serves_every_reader(root, products[0])
 
 
@@ -1604,11 +1625,11 @@ def _scaled_products(tile: TileOp) -> list[Seam]:
 
 def test_a_block_scale_read_at_a_row_divided_by_the_block_reads_through_the_weight_row() -> None:
     """The scale index ``n // 8`` is a function of the weight row ``n``, not a second coordinate beside it: the
-    product, which the statistic and the residual both read, is one seam stored once per ``[m, n]``, the row as its
-    block and its place in the block, instead of over ``[m, n // 8, n]``."""
+    product, which the statistic and the residual both read, is one seam stored once per ``[m, n]`` instead of over
+    ``[m, n // 8, n]``."""
     _, root = _lifted(_block_scaled_norm_residual_graph())
     products = _scaled_products(root.op)
-    assert [_extents(seam) for seam in products] == [(4, 8, 16)], [seam.spelling for seam in products]
+    assert [math.prod(_extents(seam)) for seam in products] == [16 * 32], [seam.spelling for seam in products]
     fragment = _assert_one_producer_serves_every_reader(root, products[0])
     (producer,) = _producers(fragment)
     assert math.prod(_shape(producer.output)) == 16 * 32

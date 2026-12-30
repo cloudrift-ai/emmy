@@ -9,13 +9,11 @@
   {"loop_ir":{"inputs":["x"],"outputs":["amax"],"nodes":[
    {"id":"x","op":"input","outputs":[["x","f32",[4,{"sym":"seq_len","hint":512}]]]},
    {"id":"amax","op":"loop","attrs":{"body":[
-    "sub s_6cbaeab7871e(p0 in 0..4) -> acc0:",
-    "  for a0 in 0..seq_len:",
-    "    f32 in0 = load x[p0, a0]",
-    "    acc0 <- maximum(acc0, in0) over a0",
     "for a0 in 0..4:",
-    "  v0 = call s_6cbaeab7871e[x](a0)",
-    "  amax[a0, 0] = v0"
+    "  for a1 in 0..seq_len:",
+    "    f32 in0 = load x[a0, a1]",
+    "    acc <- maximum(acc, in0) over a1",
+    "  amax[a0, 0] = acc"
    ]},"inputs":["x"],"outputs":[["amax","f32",[4,1]]]}
   ]},"formed":true,"traced":0,"origins":["amax"]}
  ],

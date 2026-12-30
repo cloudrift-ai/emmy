@@ -18,6 +18,7 @@ from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.stmt import Body, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
+from tests.compiler.helpers import same_computation
 
 
 def _tile(body: Body):
@@ -46,15 +47,11 @@ def _matmul_tile(epilogue_op: str | None = None, k_extent: int = 128, n_outer: b
     )
 
 
-def test_cluster_sibling_epilogues_share_the_structural_key_but_not_the_exact_one() -> None:
-    relu, tanh = _matmul_tile("relu"), _matmul_tile("tanh")
-    assert relu.identity_key() != tanh.identity_key()
-    assert relu.identity_key(with_io=True) == tanh.identity_key(with_io=True), "schedule evidence transfers within a cluster"
-    assert relu.identity_key(with_io=True) != tanh.identity_key(with_io=True), "the exact kernels differ"
-
-
-def test_cross_cluster_epilogues_key_apart() -> None:
-    assert _matmul_tile("relu").identity_key(with_io=True) != _matmul_tile("abs").identity_key(with_io=True)
+def test_two_epilogues_key_apart() -> None:
+    """Two operations are two kernels, whatever unit of the card computes them: no identity collapses them."""
+    epilogues = [_matmul_tile(op) for op in ("relu", "tanh", "abs")]
+    for with_io in (False, True):
+        assert len({tile.identity_key(with_io=with_io) for tile in epilogues}) == len(epilogues)
 
 
 def test_the_key_is_the_terms_not_the_source_nests() -> None:
@@ -160,8 +157,8 @@ for r in 0..2:
 )
 def test_a_lifted_kernel_written_back_is_the_kernel_it_came_from(text: str) -> None:
     """A value read under a loop it does not depend on is defined again there, and stored at its own scope alone. So
-    each cell is stored once, and the term's loops are the program's own."""
+    each cell is stored once, and the kernel computes what the program does."""
     body = parse_body(text)
     tile = _tile(body)
     assert len(tile.stored_body.writes) == len(body.writes)
-    assert LoopOp(body=tile.stored_body).body == LoopOp(body=body).body
+    assert same_computation(LoopOp(body=tile.stored_body).body, LoopOp(body=body).body)

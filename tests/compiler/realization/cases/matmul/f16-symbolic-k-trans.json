@@ -11,15 +11,14 @@
    {"id":"a","op":"input","outputs":[["a","f16",[64,{"sym":"seq_len","hint":512}]]]},
    {"id":"b","op":"input","outputs":[["b","f16",[32,{"sym":"seq_len","hint":512}]]]},
    {"id":"o","op":"loop","attrs":{"body":[
-    "sub s_3c43cec47756(p0 in 0..32, p1 in 0..64) -> acc0:",
-    "  for a0 in 0..seq_len:",
-    "    f16 in0 = load b[p0, a0]",
-    "    f16 in1 = load a[p1, a0]",
-    "    f32 v0 = in0 * in1",
-    "    acc0 <- add(acc0, v0) over a0",
-    "for a0 in 0..2048:",
-    "  v0 = call s_3c43cec47756[b, a](a0 % 32, a0 / 32)",
-    "  o[a0 / 32, a0 % 32] = v0"
+    "for a0 in 0..64:",
+    "  for a1 in 0..32:",
+    "    for a1__c2 in 0..seq_len:",
+    "      f16 in0__2__c3 = load a[a0, a1__c2]",
+    "      f16 in1__2__c4 = load b[a1, a1__c2]",
+    "      f32 in0__3__c1 = in0__2__c3 * in1__2__c4",
+    "      in0__4 <- add(in0__4, in0__3__c1) over a1__c2",
+    "    o[a0, a1] = in0__4"
    ]},"inputs":["a","b"],"outputs":[["o","f16",[64,32]]]}
   ]},"formed":true,"traced":0,"origins":["o"]}
  ],

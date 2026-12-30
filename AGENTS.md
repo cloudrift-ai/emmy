@@ -270,21 +270,20 @@ rules, and what deliberately stays in Python.
 
 ### Normalization, the key and fusion, held as data
 
-`tests/compiler/forms/` holds the tests of body normalization, of the key and of kernel fusion, as data. Under `cases/`
-each file is one computation, its spellings in Loop IR (a body, or kernels for kernel fusion) and the form decided for
-it. Every spelling must have the key of the form and store what it stores, and no spelling owes the text of the form.
-`texts_not_the_form.txt` lists the nodes written as another body; it is held strictly both ways, so a text that changes
-is seen, and no node is added to it to hide a fault. A decision about which computations are one, the user's or one
-every rule agrees with, earns a case; one nobody decided does not. Under `settles/` are valid bodies with no decided
-form, which must settle and keep their values, and under `answers/` kernels written to break a rule, held to their
-values. Three more sets are replayed by a crate test and not by pytest (`cargo test -p emmy-ir --test cases`):
-`identity/` (which kernels are one kernel, by the key), `optimized/` (what the optimizing steps leave of a Kernel IR
-body) and `expressions/` (what an expression simplifies to). The same crate test takes every kernel of the sets in other
-orders and under other names and asks for one key and for the same stored values. The kernels it knows to be refused are
-a strict list in `cases.rs`. A header marked `xfail: <reason>` is a strict expected failure. **Never add a mark to make
-a red node green**, and a marked node that passes loses its mark in the PR that made it pass. A test that normalizes a
-whole Loop IR body, optimizes a Kernel IR body or simplifies an expression, and compares texts, is a case, not a crate
-test: the crate keeps what no case can hold. Before adding a case, read `tests/compiler/forms/ARCHITECTURE.md`.
+`tests/compiler/forms/` holds the tests of body normalization, of the key and of kernel fusion, as data. Under
+`cases/` each file is one computation, its spellings in Loop IR (a body, or kernels for kernel fusion) and the form
+decided for it. Every spelling must have the key of the form and store what it stores, and no spelling owes the text
+of the form. A decision about which computations are one, the user's or one every rule agrees with, earns a case; one
+nobody decided does not. Under `settles/` are valid bodies with no decided form, which must settle and keep their
+values, and under `answers/` kernels written to break a rule, held to their values. Three more sets are replayed by a
+crate test and not by pytest (`cargo test -p emmy-ir --test cases`): `identity/` (which kernels are one kernel, by the
+key), `optimized/` (what the optimizing steps leave of a Kernel IR body) and `expressions/` (what an expression
+simplifies to). The same crate test takes every kernel of the sets in other orders and under other names and asks for
+one key and for the same stored values. The kernels it knows to be refused are a strict list in `cases.rs`. A header
+marked `xfail: <reason>` is a strict expected failure. **Never add a mark to make a red node green**, and a marked
+node that passes loses its mark in the PR that made it pass. A test that normalizes a whole Loop IR body, optimizes a
+Kernel IR body or simplifies an expression, and compares texts, is a case, not a crate test: the crate keeps what no
+case can hold. Before adding a case, read `tests/compiler/forms/ARCHITECTURE.md`.
 
 `tests/compiler/numbering/` holds, the same way and under the same marks, which values of one body are one value, and at
 what coordinates of each. A crate test replays it on the key (`cargo test -p emmy-ir`), not pytest; read its

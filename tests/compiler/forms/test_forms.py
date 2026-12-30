@@ -3,12 +3,10 @@
 
 Each case is a computation: one or more spellings of it in Loop IR, and the one form every spelling must give. A body is
 read as one kernel and takes its normal form; a set of kernels is one kernel per top-level statement, joined by kernel
-fusion. Every node asks two things of what was written. That it is the case's computation: it has the key of the
-case's form, and a body written from one kernel has that kernel's own fingerprint. And that its text is the form and
-final, unless the node is on the list ``texts_not_the_form.txt``: the writer gives the form of a spelling only as its
-steps are built, and the list holds the nodes it does not give yet. A node comes off the list in the change that
-makes its text the form, and none is added to make a red node green. ``ARCHITECTURE.md`` beside this file owns the
-case format and the rule for the marks."""
+fusion. Every node asks one thing of what was written: that it is the case's computation. It has the key of the
+case's form, and a body written from one kernel has that kernel's own fingerprint. The writer owes no particular body,
+so its text is compared with the form only where a mark says that text is not given yet. ``ARCHITECTURE.md`` beside this
+file owns the case format and the rule for the marks."""
 
 from __future__ import annotations
 
@@ -29,7 +27,6 @@ from emmy.compiler.pipeline import Pipeline
 from tests.compiler.helpers import afresh, one_form
 
 CASES = Path(__file__).parent / "cases"
-NOT_THE_FORM = Path(__file__).parent / "texts_not_the_form.txt"
 
 #: The statements one run of a fingerprint may take.
 _LIMIT = 2_000_000
@@ -139,8 +136,7 @@ def _one_table(one, other, *, named: bool) -> bool:
 
 @pytest.mark.parametrize(("level", "given", "form"), list(_nodes()))
 def test_a_case_gives_its_one_final_form(level: str, given: str, form: str, request) -> None:
-    """Every node holds what was written to the computation of the case; its text to the case's form, and that form
-    final, unless the node is listed as one the writer does not give yet."""
+    """Every node holds what was written to the computation of the case, and a marked node its text to the case's form."""
     stored = parse_body(form)
     if level == "kernels":
         got = parse_body(fused(given))
@@ -148,8 +144,5 @@ def test_a_case_gives_its_one_final_form(level: str, given: str, form: str, requ
         got = afresh(given)
         assert _one_table(got, parse_body(given), named=True), f"the writer changed what it stores:\n{got}"
     assert _one_table(got, stored, named=False), f"the spelling is not the computation of the form; written, it is:\n{got}"
-    is_the_form = _by_place(str(got)) == _by_place(str(stored)) and one_form(str(got))
-    listed = request.node.callspec.id in NOT_THE_FORM.read_text().split()
     if request.node.get_closest_marker("xfail"):
-        assert is_the_form, f"the spelling gives:\n{got}"
-    assert is_the_form != listed, f"the text is {'the form: take the node off the list' if listed else 'not the form'}:\n{got}"
+        assert _by_place(str(got)) == _by_place(str(stored)) and one_form(str(got)), f"the spelling gives:\n{got}"

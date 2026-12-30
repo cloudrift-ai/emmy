@@ -17,23 +17,24 @@
   ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["s","x"],"outputs":["sum_1"],"nodes":[
+  {"loop_ir":{"inputs":["x","s"],"outputs":["sum_1"],"nodes":[
    {"id":"s","op":"input","outputs":[["s","f32",[45]]]},
    {"id":"x","op":"input","outputs":[["x","f32",[45,61]]]},
    {"id":"sum_1","op":"loop","attrs":{"body":[
-    "sub s_ba00e055f84a(p0 in 0..45) -> acc0:",
-    "  f32 in0 = load s[p0]",
-    "  v0 = square(in0)",
-    "  v1 = v0 + 1.0",
-    "  v2 = rsqrt(v1)",
-    "  for a0 in 0..61:",
-    "    f32 in1 = load x[p0, a0]",
-    "    v3 = in1 * v2",
-    "    acc0 <- add(acc0, v3) over a0",
     "for a0 in 0..45:",
-    "  v0 = call s_ba00e055f84a[s, x](a0)",
-    "  sum_1[a0] = v0"
-   ]},"inputs":["s","x"],"outputs":[["sum_1","f32",[45]]]}
+    "  for a1 in 0..61:",
+    "    f32 in0__6__c1 = load x[a0, a1]",
+    "    f32 in0__1__c7 = load s[a0]",
+    "    f32 in1__1__c8 = load s[a0]",
+    "    in0__2__c6 = in0__1__c7 * in1__1__c8",
+    "    in0__3__c4 = in0__2__c6",
+    "    let f32 in1__3__c5 = 1.0",
+    "    in0__4__c3 = in0__3__c4 + in1__3__c5",
+    "    in1__6__c2 = rsqrt(in0__4__c3)",
+    "    in0__7 = in0__6__c1 * in1__6__c2",
+    "    acc__7 <- add(acc__7, in0__7) over a1",
+    "  sum_1[a0] = acc__7"
+   ]},"inputs":["x","s"],"outputs":[["sum_1","f32",[45]]]}
   ]},"formed":true,"traced":0,"origins":["add","add_c1_bc","mul","rsqrt","square","sum_1","sum_1_keepdim","unsqueeze","unsqueeze_bc"]}
  ],
  "rows": [

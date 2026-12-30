@@ -11,44 +11,40 @@
    {"id":"x0","op":"input","outputs":[["x0","f32",[512,512]]]},
    {"id":"x1","op":"input","outputs":[["x1","f32",[512,512]]]},
    {"id":"matmul","op":"loop","attrs":{"body":[
-    "sub s_bd3eef64cc02(p0 in 0..512, p1 in 0..512) -> acc0:",
-    "  for a0 in 0..512:",
-    "    f32 in0 = load x1[a0, p1]",
-    "    f32 in1 = load x0[p0, a0]",
-    "    v0 = in0 * in1",
-    "    acc0 <- add(acc0, v0) over a0",
-    "for a0 in 0..262144:",
-    "  v0 = call s_bd3eef64cc02[x1, x0](a0 / 512, a0 % 512)",
-    "  matmul[a0 / 512, a0 % 512] = v0"
+    "for a0 in 0..512:",
+    "  for a2 in 0..512:",
+    "    for a1 in 0..512:",
+    "      f32 in0__2__c1 = load x0[a0, a1]",
+    "      f32 in1__2__c2 = load x1[a1, a2]",
+    "      in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    matmul[a0, a2] = acc__3"
    ]},"inputs":["x0","x1"],"outputs":[["matmul","f32",[512,512]]]}
   ]},"formed":true,"traced":0,"origins":["matmul"]},
   {"loop_ir":{"inputs":["x0","x1"],"outputs":["matmul__partial"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f32",[512,512]]]},
    {"id":"x1","op":"input","outputs":[["x1","f32",[512,512]]]},
    {"id":"matmul__partial","op":"loop","attrs":{"body":[
-    "sub s_551579ae1c0c(p0 in 0..512, p1 in 0..512, p2 in 0..512) -> v0:",
-    "  f32 in0 = load x0[p1, p2]",
-    "  f32 in1 = load x1[p2, p0]",
-    "  v0 = in0 * in1",
-    "sub s_4adfe423f2c6(p0 in 0..2, p1 in 0..512, p2 in 0..512) -> acc0:",
-    "  for a0 in 256 * p0..256 * p0 + 256 of 512 window(parent=a0 in 0..512, partition=true):",
-    "    v0 = call s_551579ae1c0c[x0, x1](p1, p2, a0)",
-    "    acc0 <- add(acc0, v0) over a0",
-    "for a0 in 0..524288:",
-    "  v0 = call s_4adfe423f2c6[x0, x1](a0 / 262144, a0 % 512, a0 / 512 % 512)",
-    "  matmul__partial[a0 / 262144, a0 / 512 % 512, a0 % 512] = v0"
+    "for _a1_ks in 0..2:",
+    "  for a0 in 0..512:",
+    "    for a2 in 0..512:",
+    "      for a1 in _a1_ks * 256.._a1_ks * 256 + 256 of 512 window(parent=a1 in 0..512, partition=true):",
+    "        f32 in0__2__c1 = load x0[a0, a1]",
+    "        f32 in1__2__c2 = load x1[a1, a2]",
+    "        in0__3 = in0__2__c1 * in1__2__c2",
+    "        acc__3 <- add(acc__3, in0__3) over a1",
+    "      matmul__partial[_a1_ks, a0, a2] = acc__3"
    ]},"inputs":["x0","x1"],"outputs":[["matmul__partial","f32",[2,512,512]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["matmul__partial"],"outputs":["matmul"],"nodes":[
    {"id":"matmul__partial","op":"input","outputs":[["matmul__partial","f32",[2,512,512]]]},
    {"id":"matmul","op":"loop","attrs":{"body":[
-    "sub s_ad6d6dbafa3c(p0 in 0..512, p1 in 0..512) -> acc0:",
-    "  for a0 in 0..2 window(parent=a0 in 0..2, partition=true):",
-    "    f32 in0 = load matmul__partial[a0, p0, p1]",
-    "    acc0 <- add(acc0, in0) over a0",
-    "for a0 in 0..262144:",
-    "  v0 = call s_ad6d6dbafa3c[matmul__partial](a0 / 512, a0 % 512)",
-    "  matmul[a0 / 512, a0 % 512] = v0"
+    "for a0 in 0..512:",
+    "  for a2 in 0..512:",
+    "    for _a1_ks in 0..2 window(parent=_a1_ks in 0..2, partition=true):",
+    "      f32 acc__3__p = load matmul__partial[_a1_ks, a0, a2]",
+    "      acc__3 <- add(acc__3, acc__3__p) over _a1_ks",
+    "    matmul[a0, a2] = acc__3"
    ]},"inputs":["matmul__partial"],"outputs":[["matmul","f32",[512,512]]]}
   ]},"formed":true}
  ],

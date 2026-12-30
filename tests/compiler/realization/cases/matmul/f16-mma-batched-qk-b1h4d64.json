@@ -12,15 +12,15 @@
    {"id":"k","op":"input","outputs":[["k","f16",[1,4,128,64]]]},
    {"id":"q","op":"input","outputs":[["q","f16",[1,4,128,64]]]},
    {"id":"c","op":"loop","attrs":{"body":[
-    "sub s_609ce615da5e(p0 in 0..128, p1 in 0..128, p2 in 0..4) -> acc0:",
-    "  for a0 in 0..64:",
-    "    f16 in0 = load q[0, p2, p0, a0]",
-    "    f16 in1 = load k[0, p2, p1, a0]",
-    "    f32 v0 = in0 * in1",
-    "    acc0 <- add(acc0, v0) over a0",
-    "for a0 in 0..65536:",
-    "  v0 = call s_609ce615da5e[q, k](a0 / 128 % 128, a0 % 128, a0 / 16384)",
-    "  c[0, a0 / 16384, a0 / 128 % 128, a0 % 128] = v0"
+    "for a0 in 0..4:",
+    "  for a1 in 0..128:",
+    "    for a2 in 0..128:",
+    "      for a3 in 0..64:",
+    "        f16 in0 = load q[0, a0, a1, a3]",
+    "        f16 in1 = load k[0, a0, a2, a3]",
+    "        f32 v0 = in0 * in1",
+    "        acc0 <- add(acc0, v0) over a3",
+    "      c[0, a0, a1, a2] = acc0"
    ]},"inputs":["q","k"],"outputs":[["c","f32",[1,4,128,128]]]}
   ]},"formed":true,"traced":0,"origins":["c","kt"]}
  ],

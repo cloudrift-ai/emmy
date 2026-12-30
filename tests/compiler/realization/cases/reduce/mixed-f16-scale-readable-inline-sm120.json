@@ -11,23 +11,21 @@
   ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["bias","scale","x"],"outputs":["out"],"nodes":[
+  {"loop_ir":{"inputs":["bias","x","scale"],"outputs":["out"],"nodes":[
    {"id":"bias","op":"input","outputs":[["bias","f32",[4,1]]]},
    {"id":"scale","op":"input","outputs":[["scale","f16",[4,1]]]},
    {"id":"x","op":"input","outputs":[["x","f16",[4,128]]]},
    {"id":"out","op":"loop","attrs":{"body":[
-    "sub s_bf328633a157(p0 in 0..4) -> v1:",
-    "  for a0 in 0..128:",
-    "    f16 in0 = load x[p0, a0]",
-    "    acc0 <- add(acc0, in0) over a0",
-    "  f16 in1 = load scale[p0, 0]",
-    "  v0 = acc0 * in1",
-    "  f32 in2 = load bias[p0, 0]",
-    "  v1 = in2 + v0",
     "for a0 in 0..4:",
-    "  v0 = call s_bf328633a157[x, scale, bias](a0)",
-    "  out[a0, 0] = v0"
-   ]},"inputs":["bias","scale","x"],"outputs":[["out","f32",[4,1]]]}
+    "  f32 in0__2 = load bias[a0, 0]",
+    "  for a1__c4 in 0..128:",
+    "    f16 in0__0__c3 = load x[a0, a1__c4]",
+    "    in0__1__c1 <- add(in0__1__c1, in0__0__c3) over a1__c4",
+    "  f16 in1__1__c2 = load scale[a0, 0]",
+    "  in1__2 = in0__1__c1 * in1__1__c2",
+    "  v__2 = in0__2 + in1__2",
+    "  out[a0, 0] = v__2"
+   ]},"inputs":["bias","x","scale"],"outputs":[["out","f32",[4,1]]]}
   ]},"formed":true,"traced":0,"origins":["mul","out","sum"]}
  ],
  "rows": [

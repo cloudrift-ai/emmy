@@ -240,16 +240,10 @@ m(torch.randn(2, 16, 8) * 0.3, torch.randn(2, 16, 8) * 0.3, torch.randn(2, 8, 8)
 """
 
 
-def test_two_states_read_back_along_one_loop_each_run_their_step_in_it(run_graph) -> None:
-    """Two states the output reads a step back along one loop: each runs its step in that loop, after the output,
-    and neither takes the other's place."""
-    from emmy.compiler.ir.loop import LoopOp  # noqa: PLC0415
-    from emmy.compiler.ir.loop.assembly import recurrences  # noqa: PLC0415
-    from emmy.compiler.ir.stmt import written_out  # noqa: PLC0415
-
+def test_two_states_read_back_along_one_loop_are_one_kernel_and_match_eager(run_graph) -> None:
+    """Two states the output reads a step back along one loop: neither takes the other's place."""
     graph, _, (module, example, _) = graph_from_code(_TWO_READ_BACK)
-    (kernel,) = (node.op for node in Pipeline.build(LOOP_PASSES).run(graph).nodes.values() if isinstance(node.op, LoopOp))
-    assert len(recurrences(written_out(kernel.body))) == 2
+    assert len(_tiles(Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph))) == 1
     with torch.no_grad():
         exact = module.double()(*(tensor.double() for tensor in example))
     feed = {name: tensor.numpy() for name, tensor in zip(("q", "k", "one", "two"), example, strict=True)}
