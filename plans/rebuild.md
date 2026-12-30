@@ -1794,6 +1794,54 @@ kernels with one key.
 **The suite on `85afeef4c`** (s74, fusion mended): 809 red of 17,931 finished, none newly red and 8 newly green. The
 final-form gate on large programs is in it for the first time: one of them is red (a recipe's program 78).
 
+**The key's list is done** (merged as `596ae2bf7` and `3a2b7ac4c`; store version 73).
+
+- **The f16 chain was a wrong join, in the shared reader,** so the search could not see it: 1.51171875 * 1.5537109375 *
+  1.6064453125 stores 3.775390625 at f16 and 3.7734375 as an f32 product rounded once. An operation at f16 and a
+  conversion to f16 are two words of the text now; the groupings of an f16 chain stay one key. A short loop that sums
+  bf16 or f16 was a wrong join as well (one key with and without the narrowing copy); mended. 614 of 3,270 keys
+  move and **no stored group splits**, so no measurement was of two kernels.
+- The judge tries every combination for up to 4 tests and holds the old run as a witness; the planted fault of two
+  nested tests is found; a family of f16, bf16 and f32 chains is judged on real rounded numbers. **The large search on
+  that tip, 30,000 draws, 6 seeds, 7 families, is clean.**
+- The slowdown is mended: 128 sums in 0.012 s, 1,024 in 0.14 s, no stored key moved.
+- Programs 428 to 431 have a key: one subroutine over two buffers, spelled with other inner names, was refused by the
+  printer as two of one name.
+
+**The ten tests that never finished, with fusion mended:** 8 finish and are red, 2 run out of 300 s. So s74 stands at 817
+red and 2 not finished. Two tests of a triangular solve run long: written out they stay under the bound, but their
+index expressions become long nested choices, 8 times dearer to simplify a row.
+
+**CI on #1710** runs again since the merge of `main`: its native job fails at clippy, with five red crate tests behind it.
+With the key's worker.
+
+**The owner, in this window, 2026-12-29, on marking accepted failures as known gaps in PR #1710: "Yes, for this PR".**
+An exception to `AGENTS.md` for this pull request alone. It covers a case that does not lower, realize or get its
+schedule, a kernel that is slower, a lost match of the key, and a test that runs past its limit for one of these. It
+does not cover a wrong value, a wrong kernel, two kernels with one key, or a failure nobody can tell.
+
+How they are marked: strictly, so that a mended one says so (`_xfail_<stage>` on a corpus case, `xfail: <reason>` on a
+form case, a strict xfail with its cause on a Python test, `should_panic` with the expected words on a crate test); no
+test deleted or skipped, no assertion loosened. After the restamp, when the stale ones are gone; crate tests may be
+marked before, since no stored file bears on them. One table in the pull request: cause, count, what is lost against
+`main`, whether a card is needed, and the exception named.
+
+**One more wrong join, which the clean search missed: a power of a converted f16 value loses its rounding** (the
+join-on-key session's "U"; repeated here on `d8c19701d`). With `f16 v1 = in0`, the square `v1 * v1` at f16 has the key
+of the f32 square, and the cube too; `v1 + v1 + v1` is right. Four stored RTX 5090 kernels have such a power (858,
+1075, 1086, 1108, the tanh GELU at f16); no two stored kernels share a key through it. With the key's worker ahead of
+everything: red tests, the mend, the search made to draw one value twice in a chain, the large search again. **The
+restamp waits for it.**
+
+**The power of an f16 value is in 61 stored RTX 5090 kernels, not 4** (the join-on-key session's sweep: every stored
+kernel with a written body, run against the body written from its key). All are the tanh GELU at f16, and 58 store
+other numbers than that body. 1,380 others agree, and every disagreement it trusts is this fault or the f16 chain,
+which is mended. Open: three scatters (367, 388, 397) that disagree only when made smaller; 28 too slow to tell. It
+does not see an f32 sum taken in another order.
+
+**The suite on `d3ea038a5`** (s75: `main` and the key's mends in): 810 red of 17,932 finished, and of the ten long tests 8
+red and 2 not finished. None newly red and none newly green against s74.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.

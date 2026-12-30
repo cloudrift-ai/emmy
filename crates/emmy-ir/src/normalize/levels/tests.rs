@@ -447,6 +447,54 @@ const APART: &[Held] = &[
     },
 ];
 
+const OF_A_KIND: &[Held] = &[
+    Held {
+        what: "a store that may stand with a fold or with a store stands with the store",
+        given: "for b in 0..7:\n  x = load X[b]\n  P[b] = x\nfor k in 0..7:\n  z = load Z[k]\n  s <- add(s, z) over k\nfor d in 0..7:\n  y = load Y[d]\n  v = y * s\n  O[d] = v",
+        read: "for 0..7:\n  O\n  P\nfor 0..7:\n  s <-",
+        another_key: false,
+    },
+    Held {
+        what: "a fold that may stand with a store or with a fold stands with the fold",
+        given: "for b in 0..7:\n  z = load Z[b]\n  s <- add(s, z) over b\nfor c in 0..7:\n  y = load Y[c]\n  v = y * s\n  O[c] = v\nfor k in 0..7:\n  x = load X[k]\n  t <- add(t, x) over k\nQ[0] = t",
+        read: "Q\nfor 0..7:\n  O\nfor 0..7:\n  s <-\n  t <-",
+        another_key: false,
+    },
+    Held {
+        what: "with no choice a store and a fold share",
+        given: "for b in 0..7:\n  x = load X[b]\n  P[b] = x\nfor k in 0..7:\n  z = load Z[k]\n  s <- add(s, z) over k\nO[0] = s",
+        read: "O\nfor 0..7:\n  P\n  s <-",
+        another_key: false,
+    },
+];
+
+const MOVED: &[Held] = &[
+    Held {
+        what: "a sum in a loop it does not read stands ahead of it, with what is computed from it alone",
+        given: "for r in 0..5:\n  for c in 0..7:\n    x = load X[r, c]\n    for k in 0..7:\n      y = load X[r, k]\n      z = y * y\n      s <- add(s, z) over k\n    m = s / 7.0\n    v = x * m\n    O[r, c] = v",
+        read: "for 0..5:\n  for 0..7:\n    O\n  for 0..7:\n    s <-",
+        another_key: false,
+    },
+    Held {
+        what: "one that reads neither loop leaves both",
+        given: "for r in 0..5:\n  for c in 0..7:\n    for k in 0..3:\n      y = load Y[k]\n      s <- add(s, y) over k\n    O[r, c] = s",
+        read: "for 0..3:\n  s <-\nfor 0..5:\n  for 0..7:\n    O",
+        another_key: false,
+    },
+    Held {
+        what: "a sum that loads stays in a loop that may take no trip",
+        given: "for r in 0..5:\n  for c in 0..r:\n    for k in 0..7:\n      y = load X[r, k]\n      s <- add(s, y) over k\n    O[r, c] = s",
+        read: "for 0..5:\n  for 0..d0:\n    O\n    for 0..7:\n      s <-",
+        another_key: false,
+    },
+    Held {
+        what: "a sum of what the loop around it stores stays",
+        given: "for c in 0..7:\n  x = load X[c]\n  S[c] = x\n  for k in 0..c + 1:\n    y = load S[k]\n    s <- add(s, y) over k\n  O[c] = s",
+        read: "for 0..7:\n  O\n  S\n  for 0..d0 + 1:\n    s <-",
+        another_key: false,
+    },
+];
+
 /// Each body of `held` that is not read as it says, or whose key does what it does not say.
 fn failures(held: &[Held]) -> Vec<String> {
     let mut out = Vec::new();
@@ -481,6 +529,18 @@ fn every_loop_that_may_be_shared_is() {
         SHARED.len(),
         found.join("\n\n")
     );
+}
+
+#[test]
+fn a_loop_stands_with_one_of_its_own_kind_where_it_may_stand_with_either() {
+    let found = failures(OF_A_KIND);
+    assert!(found.is_empty(), "{}", found.join("\n\n"));
+}
+
+#[test]
+fn a_value_stands_outside_every_loop_it_does_not_read() {
+    let found = failures(MOVED);
+    assert!(found.is_empty(), "{}", found.join("\n\n"));
 }
 
 #[test]
