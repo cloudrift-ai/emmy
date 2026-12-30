@@ -962,7 +962,7 @@ fn choices(d: &mut Drawn) -> String {
             4 => format!("k == {by}"),
             5 => format!("a < {}", d.of(&["1", "2"])),
             6 => format!("(k < 3 ? k : {}) < {by}", d.of(&["0", "a"])),
-            _ => d.of(&["x < y", "x == y", "5 - k < 2"]).to_string(),
+            _ => "5 - k < 2".to_string(),
         }
     }
     fn place(d: &mut Drawn, depth: usize) -> String {
@@ -984,17 +984,21 @@ fn choices(d: &mut Drawn) -> String {
         }
         let one = value(d, depth - 1);
         match d.below(5) {
-            0..=2 => format!("({} ? {one} : {})", test(d), value(d, depth - 1)),
+            0..=2 => {
+                // Every other test asks something of a loaded value, so that two in each other often do.
+                let test = match d.one_in(2) {
+                    true => d.of(&["x < y", "x == y", "y < z", "x < z"]).to_string(),
+                    false => test(d),
+                };
+                format!("({test} ? {one} : {})", value(d, depth - 1))
+            }
             3 => format!("({one} * {})", d.of(&["y", "z"])),
             _ => format!("({one} + {})", d.of(&["x", "z"])),
         }
     }
     let op = d.of(&["add", "add", "add", "maximum"]);
     let (first, second) = (value(d, 2), value(d, 2));
-    // An index that reads a loaded value is refused, so a test of one is left to the values.
-    let at = place(d, 2)
-        .replace("x < y", "k < 4")
-        .replace("x == y", "k == 4");
+    let at = place(d, 2);
     let fold = |term: &str| {
         format!(
             "    x = load X[a, {at}]\n    y = load Y[k]\n    z = load Z[a]\n    v = {term}\n    s <- {op}(s, v) over k\n"
