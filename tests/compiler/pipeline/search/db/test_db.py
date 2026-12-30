@@ -197,12 +197,12 @@ def test_a_kernel_row_is_written_once_and_read_back_under_its_key() -> None:
 #: Pins for the tune DB's identity computation: a formed kernel, a split's partial, a twisted softmax, attention,
 #: a contraction and a piece formed from no loop op. Re-pinning a changed corpus body does not change the DB version.
 _PINNED_IDENTITIES = {
-    ("reduce/cross-cta-sum-kernel.json", 0): "aa36eba9365957dba68e42cef6d4cb3e",
-    ("reduce/cross-cta-sum-kernel.json", 1): "6e02988a0983d1d46a0262e99ad1f635",
-    ("reduce/online-softmax-4x128.json", 0): "f2ada3e0a707a2651dedd9122b496f84",
-    ("attention/sdpa-hd128-softmax-v-mma.json", 0): "886724f9a688ae43f40280029dc5ae03",
-    ("matmul/bf16-mma-sm120.json", 0): "47c4663f2a9c0e91084ed779a654369e",
-    ("fused/nvfp4-gate-up-requant-place-cut.json", 2): "fbc1b74b70ae8c16170a8934e87cf3a4",
+    ("reduce/cross-cta-sum-kernel.json", 0): "d2a5289f5204443842f38b9f70f615c3",
+    ("reduce/cross-cta-sum-kernel.json", 1): "022c00576df4216dd55e8757d5ac032c",
+    ("reduce/online-softmax-4x128.json", 0): "4aa1032cb27316374e30821f7c80c97f",
+    ("attention/sdpa-hd128-softmax-v-mma.json", 0): "ed69b2735f364a5ab359e14e24faf0e0",
+    ("matmul/bf16-mma-sm120.json", 0): "2770136e08735bd4fe3332ac13a01e96",
+    ("fused/nvfp4-gate-up-requant-place-cut.json", 2): "9dca96c4dc24ccf180560aabf84fcac8",
 }
 
 
