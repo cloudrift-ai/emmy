@@ -88,8 +88,9 @@ see "The decision procedure".
 | Is this the nest of the kernel? | `settled_read`; computed from an index: `solved_back` | One nest for each computation, each settled |
 | Has a range one writing? | `ends_one`; the least of sums: `min_one`; a size alone: `size_one` | No range is empty, and a loop that is read takes two trips |
 | Are these sibling loops one loop? | `judged`, `two_of_three` | A guess, decided |
-| **A written body:** `Core/AnyNest`, `Core/AnyNestExamples`, `Core/RightSteps`, `Core/Repeats`, `Core/RepeatsExamples`, `Core/Roll`, `Core/RollExamples`, `Core/AnyOrder`, `Core/HashLoads`, `Core/HashLoadsExamples` | | |
+| **A written body:** `Core/AnyNest`, `Core/AnyNestExamples`, `Core/FewestLoops`, `Core/RightSteps`, `Core/Repeats`, `Core/RepeatsExamples`, `Core/Roll`, `Core/RollExamples`, `Core/AnyOrder`, `Core/HashLoads`, `Core/HashLoadsExamples` | | |
 | Which loops may share a body that is written from a key, and in what order? | Any that fit: it is read back as the key's text and computes it (`read_back`, `computes`), and two such bodies of one key agree (`one_key`) | A name stands behind what it is computed from, a fold behind its loop. The trip of a loop is new where it starts, and a fold reads the trip of no other fold in its loop |
+| Which of the nests that fit has the fewest loops? | The one that a search finds scope by scope (`fewest`). Two loops that can be one are never better apart (`joined`) | The search is given every way to open a scope, and an opened loop leaves less to open |
 | Is a body right at every size, with no run? | Where each step is right and every load is behind its store: `steps_right` | No cell depends on itself, and no value has a test on a loaded number |
 | Does a written body do what its kernel does? | Where the two have one hash at each cell: `checked` | Every trip runs, no two values collide, and the numbers are not those that guided the writer |
 | Is a value repeated, or a multiple of another? | Where every run says so: `repeats_hash`, `multiples_hash`, `one_core`. How often it is used: `found_by_hash` | For the count, no two values collide |
@@ -726,8 +727,13 @@ A loop can be a reduction, a running sum `S(n)`, or one loop for `S(b) - S(a)` (
 nothing known of `a` and `b` that loop runs from the lower end to the upper, and its sum is taken away if `b` is below `a`. If
 `a ≤ b` it is the plain loop from `a` to `b`, and by `one_loop_iff` that is the only case where the plain loop will do.
 
-*Not proved:* which nest is best. A nest where no two loops can still be joined need not have the fewest loops. Of four sums
-of one length, where `c` reads `b` and `d` reads `a`, joining `a` with `c` leaves three loops, and two are enough. `free_key` has no carried
+**Which nest is best** is the one with the fewest loops. What one loop holds does not read how another was opened. So the fewest
+loops of a scope come from the fewest of the scopes inside of it, and a search that asks each scope once finds them
+(`fewest`, in `Core/FewestLoops`). Two loops that can be one are never better apart (`joined`). A search is still needed: of four
+sums of one length, where `c` reads `b` and `d` reads `a`, joining `a` with `c` leaves three loops, and two are enough.
+
+How many different trips a kernel asks of a sum is read off the key's text, so it is one number for every nest, and there is
+nothing to prove. *Not proved:* that a writer's list of ways to open a scope is all of them. `free_key` has no carried
 state, no window and no store at a loaded place, so nor has `one_key`.
 
 ### The loops of a sum in one form
