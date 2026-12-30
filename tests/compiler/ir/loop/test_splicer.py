@@ -1056,6 +1056,47 @@ def test_a_chain_of_one_step_is_one_recurrence_at_any_depth():
     assert sizes[0] == sizes[1]
 
 
+def test_a_chain_whose_step_is_several_loops_is_one_recurrence():
+    """The delta rule: each step scales the state, adds a product of the state by the step's own matrix, and is six
+    loops. Two of them read the state before, so the chain written out doubles at every step: it is formed as one
+    recurrence, and computes what the loops compute one after another."""
+    from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
+
+    steps, n = 20, 4
+    cells = f"for i in 0..{n}:\n for j in 0..{n}:\n"
+    loops: dict[str, LoopOp] = {}
+    edges: dict = {}
+
+    def stage(name: str, text: str, *reads: str) -> None:
+        loops[name] = _loop(text)
+        edges.update({(name, read): (read, read) for read in reads if read in loops})
+
+    for k in range(steps):
+        state = f"s{k - 1}" if k else "b0"
+        stage(f"g{k}", f"for i in 0..{n}:\n  x = load g[{k}, i]\n  v = minimum(x, 0.5)\n  g{k}[i] = v")
+        stage(f"d{k}", f"{cells}  x = load {state}[i, j]\n  y = load g{k}[i]\n  v = multiply(x, y)\n  d{k}[i, j] = v", state, f"g{k}")
+        product = f"  for l in 0..{n}:\n   w = load w[{k}, i, l]\n   x = load {state}[l, j]\n   p = multiply(w, x)\n   acc <- add(acc, p)\n"
+        stage(f"m{k}", f"{cells}{product}  m{k}[i, j] = acc", state)
+        stage(f"c{k}", f"{cells}  x = load m{k}[i, j]\n  v = multiply(x, 0.25)\n  c{k}[i, j] = v", f"m{k}")
+        stage(f"u{k}", f"{cells}  x = load c{k}[i, j]\n  y = load u[{k}, i, j]\n  v = add(x, y)\n  u{k}[i, j] = v", f"c{k}")
+        stage(f"s{k}", f"{cells}  x = load d{k}[i, j]\n  y = load u{k}[i, j]\n  v = add(x, y)\n  s{k}[i, j] = v", f"d{k}", f"u{k}")
+    last = f"s{steps - 1}"
+    merged = splice_loops(loops=loops, splice_edges=edges, roots=((last, last),))
+    assert len(_recurrences(merged)) == 1
+    assert len(str(merged.body).splitlines()) < 60
+
+    rng = np.random.default_rng(0)
+    arrays = {
+        name: rng.uniform(-1, 1, shape).astype(np.float32)
+        for name, shape in {"b0": (n, n), "g": (steps, n), "w": (steps, n, n), "u": (steps, n, n)}.items()
+    }
+    want = arrays["b0"]
+    for k in range(steps):
+        want = want * np.minimum(arrays["g"][k], 0.5)[:, None] + (arrays["w"][k] @ want) * 0.25 + arrays["u"][k]
+    got = execute_loop_op_cpp(merged, {name: arrays[name] for name in merged.inputs}, {last: (n, n)})
+    np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-5)
+
+
 def test_a_shallow_chain_that_is_no_recurrence_is_written_out():
     """Depth 4 → at most 8 distinct bindings per stage-0 stmt — the suite-wide legitimate maximum."""
     loops, edges, roots = _affine_recurrence_chain(4, apart=True)
