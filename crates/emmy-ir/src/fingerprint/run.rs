@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::model::{Code, FAR, Model, Operands, Value, mix, started};
-use super::symbol::EQUAL;
+use super::symbol::{self, AT_MOST, EQUAL, LESS};
 use crate::body::{Body, Seed, Subroutine, free_names, ordered_sibling_defs};
 use crate::dtype::{DType, promote};
 use crate::elementwise::{ElementwiseOp, Operation};
@@ -523,6 +523,7 @@ impl<'a> Run<'a> {
         };
         if kernel.cells == super::Cells::Free {
             run.free = Some(Box::default());
+            symbol::table(|t| t.whole = kernel.whole);
         }
         run.sizes = run.sized(kernel.row)?;
         let types = run.known.types(body);
@@ -640,9 +641,10 @@ impl<'a> Run<'a> {
 
     /// Whether an operation at `dtype` is the exact one and then a rounding to it. A narrow whole type wraps, which
     /// is computed where its operands are numbers; where the run takes no side they are none, and the wrap is a
-    /// rounding like any other: a sum at such a type is one collection, wrapped once.
+    /// rounding like any other: a sum at such a type is one collection, wrapped once. A whole type of 32 bits or more is
+    /// none that an index passes ([`exact`]), in a fold as in an operation: a sum of such holds what its terms are.
     fn rounds(&self, dtype: DType) -> bool {
-        rounds(dtype) || (self.no_side && dtype.is_whole())
+        rounds(dtype) || (self.no_side && dtype.is_whole() && !exact(dtype))
     }
 
     /// The choice by `test` between `yes` and `no` where the run takes no side: `no` and, as often as the test
@@ -653,7 +655,8 @@ impl<'a> Run<'a> {
         let ty = given_type(Some(Operation::Where), &[yes.ty, no.ty]);
         let (yes, no) = (self.as_arm(yes, ty)?, self.as_arm(no, ty)?);
         let test_value = self.flag(test);
-        let value = self.pick(&test_value, &yes.value, &no.value);
+        let whole = self.free.is_some() && [&yes, &no].iter().all(|arm| self.span(arm).is_some());
+        let value = self.pick(&test_value, &yes.value, &no.value, whole);
         if self.free.is_some()
             && let Some(out) = self.chosen_trips(value, &yes, &no)
         {
@@ -724,13 +727,18 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// Whether `value` is known to be one or nought: a test, or one less a test.
+    fn is_flag(&self, value: &Value) -> bool {
+        let opposite = Value::whole(1).minus(value);
+        self.flags.contains(&value.word) || self.flags.contains(&opposite.word)
+    }
+
     /// The test as a value that is one or nought.
     fn flag(&mut self, test: &Typed) -> Value {
         match test.ty {
             Ty::Of(DType::Bool) => test.value,
             _ => {
-                let known = Value::whole(1).minus(&test.value).word;
-                if self.flags.contains(&test.value.word) || self.flags.contains(&known) {
+                if self.is_flag(&test.value) {
                     return test.value;
                 }
                 let mut sides = [test.value, Value::whole(0)];
@@ -742,15 +750,20 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// The choice by a flag, or by one less a flag with the arms swapped.
-    fn pick(&mut self, test: &Value, yes: &Value, no: &Value) -> Value {
+    /// The choice by a flag, or by one less a flag with the arms swapped. `whole` says that both arms are whole numbers of
+    /// trips and sizes, with symbols for values.
+    fn pick(&mut self, test: &Value, yes: &Value, no: &Value, whole: bool) -> Value {
         let opposite = Value::whole(1).minus(test);
         let (flag, yes, no) = match self.flags.contains(&opposite.word) {
             true => (opposite, no, yes),
             false => (*test, yes, no),
         };
         let ((low, high), (least, most)) = (yes.infinities(), no.infinities());
-        let value = no.plus(&self.model.times(&flag, &yes.minus(no)));
+        let more = yes.minus(no);
+        let value = no.plus(&match whole {
+            true => symbol::whole_choice(&flag, &more),
+            false => self.model.times(&flag, &more),
+        });
         match yes.may_be_infinite() || no.may_be_infinite() {
             true => value.ending((low || least, high || most)),
             false => value,
@@ -1103,12 +1116,12 @@ impl<'a> Run<'a> {
                         flag
                     };
                     let flag = match op {
-                        O::Less => told("less", value(0), value(1)),
-                        O::Greater => told("less", value(1), value(0)),
-                        O::LessEqual if whole => one.minus(&told("less", value(1), value(0))),
-                        O::GreaterEqual if whole => one.minus(&told("less", value(0), value(1))),
-                        O::LessEqual => told("most", value(0), value(1)),
-                        O::GreaterEqual => told("most", value(1), value(0)),
+                        O::Less => told(LESS, value(0), value(1)),
+                        O::Greater => told(LESS, value(1), value(0)),
+                        O::LessEqual if whole => one.minus(&told(LESS, value(1), value(0))),
+                        O::GreaterEqual if whole => one.minus(&told(LESS, value(0), value(1))),
+                        O::LessEqual => told(AT_MOST, value(0), value(1)),
+                        O::GreaterEqual => told(AT_MOST, value(1), value(0)),
                         O::Equal | O::NotEqual => {
                             let mut sides = [value(0), value(1)];
                             sides.sort_by_key(|side| side.word);
@@ -1221,7 +1234,8 @@ impl<'a> Run<'a> {
 
     /// `exact` rounded to `dtype`, where `collected` says the sum or the product it is, if it is one.
     fn rounded(&self, exact: Value, dtype: DType, collected: Option<(Collection, Value)>) -> Typed {
-        if exact.is_literal() {
+        // Every type holds one and nought.
+        if exact.is_literal() || (collected.is_none() && self.is_flag(&exact)) {
             return Typed::of(exact, Ty::Of(dtype));
         }
         let code = Code::of(&format!("round to {dtype}"));
@@ -1347,7 +1361,7 @@ impl<'a> Run<'a> {
                         let held = self.holds(&cell);
                         let yes = left[0].1.get(&cell).copied().unwrap_or(held);
                         let no = left[1].1.get(&cell).copied().unwrap_or(held);
-                        let chosen = self.pick(&flag, &yes, &no);
+                        let chosen = self.pick(&flag, &yes, &no, false);
                         self.keep(cell, chosen, 0, true)?;
                     }
                     let mut folds = cond.body.escaping_states();

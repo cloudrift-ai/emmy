@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use super::named_sizes;
 use crate::axis::{Axis, Dim};
-use crate::body::{Body, Subroutine};
+use crate::body::{Body, Subroutine, exposed_defines, free_names};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
-use crate::expr::{Digit, Digits, Expr, Expression, Interval, SimplifyCtx};
+use crate::expr::{Digit, Digits, Expr, Expression, Interval, QuasiAffine, SimplifyCtx};
 use crate::normalize::{reads_a_fold_of, simplify_in};
 use crate::solver::digits::{cut, divisors_in};
 use crate::statement::{Accum, Assign, Loop, Statement};
@@ -86,6 +86,89 @@ pub(super) fn in_digits(body: &Body) -> Result<Body> {
             "the fingerprint is not told: a loop in digits whose trip is still read".into(),
         )),
     }
+}
+
+/// `body` with each loop as one loop for each thing it does, inside its subroutines too: a store, or the folds that read each
+/// other, each with the values that it is computed from. What is then read of a loop is read of the one fold or store in it,
+/// and does not follow what else stood there.
+pub(super) fn one_by_one(body: &Body) -> Result<Body> {
+    let made = body.map_reached(&mut |sub: Arc<Subroutine>| {
+        let body = parted(&sub.body);
+        match body.ptr_eq(&sub.body) {
+            true => Ok::<_, Error>(sub),
+            false => sub.with_parts(sub.axes.clone(), body, sub.seed.clone()),
+        }
+    })?;
+    Ok(parted(&made))
+}
+
+fn parted(body: &Body) -> Body {
+    let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
+    for stmt in body.stmts() {
+        let nested = stmt.nested();
+        if nested.is_empty() {
+            out.push(stmt.clone());
+            continue;
+        }
+        let stmt = Statement::rebuild_bodies(stmt, nested.iter().map(parted).collect());
+        match &*stmt {
+            Statement::Loop(l) => out.extend(loops_of(l).unwrap_or_else(|| vec![stmt.clone()])),
+            _ => out.push(stmt),
+        }
+    }
+    body.rebuilt(out)
+}
+
+/// The loops that `l` is, where it does more than one thing.
+fn loops_of(l: &Loop) -> Option<Vec<Arc<Statement>>> {
+    let stmts = l.body.stmts();
+    let crossing = l.body.escaping_states();
+    // What stands behind a trip: a store, and a fold that crosses to the next one.
+    let kept = |stmt: &Arc<Statement>| {
+        let stores = matches!(&**stmt, Statement::Write(_))
+            || stmt.nested().iter().any(|body| !body.writes().is_empty());
+        stores
+            || exposed_defines(stmt)
+                .iter()
+                .any(|name| crossing.contains(name))
+    };
+    let defines: Vec<Vec<Name>> = stmts.iter().map(|stmt| exposed_defines(stmt)).collect();
+    let reads: Vec<Vec<Name>> = stmts.iter().map(|stmt| free_names(stmt)).collect();
+    // For each of those the statements it needs, itself one of them.
+    let mut parts: Vec<BTreeSet<usize>> = Vec::new();
+    for at in (0..stmts.len()).filter(|at| kept(&stmts[*at])) {
+        let mut part = BTreeSet::from([at]);
+        let mut open = vec![at];
+        while let Some(at) = open.pop() {
+            let named = |name: &Name| reads[at].contains(name) || defines[at].contains(name);
+            for (other, defined) in defines.iter().enumerate() {
+                if defined.iter().any(named) && part.insert(other) {
+                    open.push(other);
+                }
+            }
+        }
+        parts.push(part);
+    }
+    // Two that need one of the kept statements both are one: a fold that another reads, or that goes on in two places.
+    let mut made: Vec<BTreeSet<usize>> = Vec::new();
+    for mut part in parts {
+        let shares = |held: &BTreeSet<usize>| held.intersection(&part).any(|at| kept(&stmts[*at]));
+        let (joined, rest): (Vec<_>, Vec<_>) = made.into_iter().partition(shares);
+        part.extend(joined.into_iter().flatten());
+        made = rest;
+        made.push(part);
+    }
+    if made.len() < 2 {
+        return None;
+    }
+    let loops = made.into_iter().map(|part| {
+        let body = part.into_iter().map(|at| stmts[at].clone()).collect();
+        Arc::new(Statement::Loop(Loop {
+            body: Body::new(body),
+            ..l.clone()
+        }))
+    });
+    Some(loops.collect())
 }
 
 /// `body` with a name of its own for each loop that has the name of a loop or a parameter around it, inside its
@@ -288,19 +371,46 @@ fn stores_where_loaded(body: &Body) -> bool {
     })
 }
 
-/// `l` over a range of numbers that starts past nought, with its trips counted from nought.
-fn from_nought(l: &Loop) -> Option<Loop> {
+/// `l` over as many trips as a number says, from a start that is not nought, with its trips counted from nought. The start may
+/// follow the loops around where the ranges in `ctx` say that it is no less than nought.
+fn from_nought(l: &Loop, ctx: &SimplifyCtx) -> Option<Loop> {
     let (first, last) = l.range.as_ref()?;
-    let (first, last) = (first.int_literal()?, last.int_literal()?);
-    let clear = first >= 0 && l.step.is_none() && !l.body.axis_names().contains(&l.axis.name);
-    if !clear || last <= first {
+    let count = Expression::binary(Operation::Subtract, last.clone(), first.clone());
+    let count = QuasiAffine::with_others(&count, ctx)?;
+    let count = count.expression().int_literal()?;
+    let clear = l.step.is_none() && !l.body.axis_names().contains(&l.axis.name);
+    if !clear || count <= 0 || first.range(ctx)?.lo < 0 {
         return None;
     }
     let trip = Expression::var(&l.axis.name);
-    let at = Expression::binary(Operation::Add, trip, Expression::int(first));
+    let at = HashMap::from([(
+        l.axis.name,
+        Expression::binary(Operation::Add, trip, first.clone()),
+    )]);
+    // To put a sum in the place of a trip names what the sum reads as the loops of a fold over it: the start is none.
+    let around = first.free_vars();
+    let over = |stmt: &Arc<Statement>| {
+        let Statement::Accum(accum) = &**stmt else {
+            return false;
+        };
+        accum.axes.iter().any(|axis| around.contains(axis))
+    };
+    if l.body.iter_stmts().iter().any(over) {
+        return None;
+    }
+    let body = placed(&l.body, &at).map_stmts(&mut |stmt| match &**stmt {
+        Statement::Accum(accum) => {
+            let mut accum = accum.clone();
+            accum.axes = (accum.axes.iter().copied())
+                .filter(|axis| !around.contains(axis))
+                .collect();
+            Some(Arc::new(Statement::Accum(accum)))
+        }
+        _ => Some(stmt.clone()),
+    });
     Some(Loop {
-        axis: Axis::new(&l.axis.name, Dim::static_(last - first), None),
-        body: placed(&l.body, &HashMap::from([(l.axis.name, at)])),
+        axis: Axis::new(&l.axis.name, Dim::static_(count), None),
+        body,
         range: None,
         ..l.clone()
     })
@@ -327,7 +437,7 @@ fn nested(body: &Body, ctx: &SimplifyCtx) -> Body {
                 ),
             };
         };
-        let started = from_nought(l);
+        let started = from_nought(l, ctx);
         let l = started.as_ref().unwrap_or(l);
         let ctx = ranged([&l.axis], ctx);
         let inner = nested(&l.body, &ctx);

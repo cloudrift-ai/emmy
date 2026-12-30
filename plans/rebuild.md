@@ -1645,6 +1645,77 @@ for the lift; it says where a value stands and not whether two loops merge, so i
 and the key does not move with it. Then the fold rounds are taken again for the two norms, kernel 1261 and the
 others with added work, since it may be the cause of more than one.
 
+**The first suite run to its end** (s72, on `7340529e7`: the softmax mended, the fixes of the cut's worker in):
+**815 red and 28 not finished**, of about 17,940 tests, in 12 minutes for all but the 29 heavy ones. Each heavy test
+ran in a process of its own under 300 s: 28 ran into the limit and one is red (a corpus case of a recurrence).
+
+- Against s68 (before the reading of shared loops), on tests both runs told: 840 red to 804, 38 newly green and 2
+  newly red, both stored corpus cases that spell a cut by its old name (`PLACE@store.<n>`): stale until the restamp.
+- Against s71: 822 to 809, 37 newly green, 24 newly red, all in the two corpora of stored kernels. 22 of the 24 were
+  red in s68 too; they were green only while the softmax was broken.
+
+**The lost matches of the key are mended** (13 commits, one for each, merged as `4e56e75b8`; store version 72; the
+crate: 282 pass, the six old red; the replay 6 of 6). The whole count of usable rows and then the suite run on the
+VM on that tip, one after the other.
+
+- **A wrong join found first:** the text did not state the range of each place of a recurrence, and a step with
+  `i < 12 ? q : 0` over 12 cells, read at `i + 1`, had the key of a plain step over 40 cells. A recurrence read
+  outside its own range is refused by name now. No stored kernel is.
+- One key now: a loop run from its other end with a test of its trip in an index; nested choices in the other
+  order; a loop from `640 * a1`; `where` with its test turned; a sum cut where a test of its own trip turns (its
+  cost alone: CPU 10.36 to 10.53 s, the text a little shorter); a sum of `x + 8` over a typed i64; `(a < 32 ? a :
+  0) < 16` as `a < 16`; `1 - (x == y)` as `x != y`.
+- Each loop is read as one loop for each store and each group of folds that read each other. Of the 65 stored
+  bodies whose key moved when their loops were shared, **64 keep it now**; left is `rtx5090:1637`, cause not found.
+- The pairs of the proofs: no pair of two kernels has one key; pairs of one kernel with one key go from 0 to 3 of 3,
+  3 to 4 of 6, 6 to 8 of 8 and 2 to 3 of 4. Stored kernels: the same 2,584 groups. Form cases 409 of 450. One finished
+  sum still changes when rewritten (6 before).
+- Cost: the RTX 5090 kernels 8.7 to 10.3 s, the dearest 1.29 to 1.50 s.
+- The search's judge was changed: it called two equal kernels different where a test stood twice; it answers each
+  test one way a run now, over 6 runs. Eight planted faults were each caught by a test, three by the search too.
+
+**The search's judge is weak on nested choices** (the proofs session's review, by reading): it answers each test one
+way a run, so an arm is seen only where one of 6 runs answers its way there; a given combination of two nested
+tests is missed in about 18% of kernels, of three in about 45%. A lower rate, no blind spot, but weakest where the
+newest rules of the key work. **So "no wrong join" on the key with the lost matches in is not yet as strong as the
+counts before it.** With the key's worker, ahead of the count for terms: every combination for up to 4 tests, the
+old run kept as a witness, one more planted fault, and the large count taken again.
+
+**Possibly a wrong join, being checked first:** `f16 v = a * b; f16 w = v * c` has the text of one rounding, so the
+key of an f32 product rounded once, which is another number; sums the same; bf16 keeps both roundings (from the
+join-on-key session). With the key's worker: the values shown on real numbers, why f16 is treated apart, then the
+mend unless a rule in force asks for the freedom. The proofs session is asked which law holds.
+
+Two more lost matches after it: two carried folds that do not read each other are numbered together in one loop
+(six stored kernels); a loop of 4 that sums bf16 has no rounding in its text where every written-out body has one
+(if the loop does round each trip, that is a wrong join and goes to the front).
+
+**The law for an f16 chain** (`proofs/ARCHITECTURE.md`, stated already; the proofs session): a chain of sums or of
+products at f16 is one collection, so its groupings are one kernel though the card's numbers differ; it is NOT the
+f32 product rounded once, since the type belongs to the operation, so those are two keys: **a wrong join of the key
+today**. bf16 stays as it is: nothing is computed at bf16, each step is an f32 operation and a conversion. The mend:
+the rounding that belongs to an f16 operation and the conversion of an f32 value to f16 are two functions in the
+text, and a chain reads through the first only. Rounding f16 after every step, as bf16, is ruled out: it breaks a
+pair of the proofs. Groups of stored kernels are expected to split; each split is listed.
+
+**The suite and the count with the key's lost matches in** (s73, on `4e56e75b8`; before the mend of the f16 chain).
+The suite: 817 red in the main part (814 in s72), all of it finished. The 3 newly red are time limits and no
+regression: two pass alone in 19 s, and the third walks every tile of a matmul (150 s on `main`, limit 240 s) and
+spends nothing in the key. The heavy tests run after it.
+
+**More fresh kernels find a stored one.** On the 450 kernels of 408 groups that both counts finished:
+
+| | Before the lost matches | Now |
+| --- | --- | --- |
+| Its own row | 125 | 125 |
+| Taken by the key | 49 | 62 |
+| By the key, in another order | 123 | 142 |
+| No stored kernel of its key | 151 | 119 |
+| No key | 2 | 2 |
+
+So 329 of 450 find a stored kernel (297 before). Of the 136 stored cuts on kernels found by their key, 126 are
+offered; 25 have a price. 31 groups did not finish in 300 s, most of them the large programs of the slow fusion.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
