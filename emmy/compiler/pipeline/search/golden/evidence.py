@@ -191,8 +191,8 @@ def file_source(kind: str, path: Path | str) -> str:
 def import_measured(db: SearchDB, document: GoldenFile, source: str) -> Counter:
     """File ``document``'s kernels, decisions and rows (:func:`import_rows`), each row under its own regime's context."""
     counts: Counter[str] = Counter(kernels=len(document.kernels), routing=len(document.routing))
-    regimes = {tuple(sorted(row.pins.items())) for row in document.rows}
-    arms = arms_by_key(document) if regimes else {}
+    regimes = {tuple(sorted(row.pins.items())) for row in document.rows} or {()}  # a file with no row holds its kernels
+    arms = arms_by_key(document)
     for regime in sorted(regimes, key=repr):
         rows = [row for row in document.rows if tuple(sorted(row.pins.items())) == regime]
         counts["perf rows"] += import_rows(db, regime_context(document, dict(regime)), document, rows, source=source, arms=arms)
