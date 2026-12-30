@@ -787,13 +787,13 @@ its cuts exactly as a full compile does, and schedules nothing. **No arm is with
 unchanged.** A retired cut withdraws ONE splice — the blocklisted decision identity at that node — and the fork is
 decided again over what remains.
 
-**Evidence joins on the kernel's exact identity and the context, and nothing else.** A measured row describes a
-candidate when it was measured on the candidate's kernel: the index (`greedy._Measured`) is keyed by exact identity
-for the evidence pick (tune DB rows and golden rows alike) and for the disqualification tier, and a fork asks for
-the rows of its own kernel (`wire.kernel_identity`). No feature takes part in the join, so a featurizer change
-cannot disable a measured read, distinct bodies with equal histograms never exchange schedules, and a piece a cut
-mints never reads its parent's rows. The index spans the deploy's own context key — one regime, one key, one lane —
-and the pick is the plain argmin over the matching measured rows.
+**Evidence joins on the kernel's exact identity and the context, and no feature takes part.** A measured row describes a
+candidate when it was measured on the candidate's kernel: the index (`greedy._Measured`) is keyed by exact identity for
+the evidence pick (tune DB rows and golden rows alike) and for the disqualification tier, and a fork asks for the rows
+of its own kernel (`wire.kernel_identity`), or of the stored kernel that is its kernel in another spelling (below). So a
+featurizer change cannot disable a measured read, distinct bodies with equal histograms never exchange schedules, and a
+piece a cut mints never reads its parent's rows. The index spans the deploy's own context key — one regime, one key, one
+lane — and the pick is the plain argmin over the matching measured rows.
 
 **Which stored kernel a live one is, the key decides** (`SearchDB.same_as`). The exact identity is a key of a kernel's
 text, so one kernel written in two ways has two. A kernel the DB holds no row of is asked for among the stored kernels
@@ -918,11 +918,9 @@ pick one; don't invent a third:
   (`features.stamps`: a stmt/op histogram, loop extents and operand dtypes) and the knob row (tuning knobs encode by
   type, `MMA` expands to atom props). The knob row holds decisions only; every fact about the kernel is computed
   from the kernel.
-- **Measurement identity = the kernel's exact identity, the sizes it was benched at and its knobs**, under the card
-  and the regime — ground truth about *materialized kernels*: `perf` rows and the
-  kernels a routing row names. The exact identity (`identity_key(with_io=True)`)
-  keys the `kernel` table too: the clustered deploy identity merges kernels that differ only in their pointwise op,
-  so it cannot key a definition.
+- **Measurement identity = the kernel's exact identity, the sizes it was benched at and its knobs**, under the card and
+  the regime — ground truth about *materialized kernels*: `perf` rows and the kernels a routing row names. The exact
+  identity (`identity_key(with_io=True)`) keys the `kernel` table too.
 
 ### Kernel facts are computed, never stored
 
@@ -1764,18 +1762,16 @@ New golden inventories and measurements record the effective umbrella explicitly
 
 ### Classic schedule keys
 
-Structural choices finish before the `TileOp` indexes its Fold root. Each shared Fold object gets
-one preorder integer id; every consumer operand position gets a distinct `(consumer id, operand position)` tuple, even
-when two edges reach the same producer. The strict codec spells kernel choices as bare `WORK` / `RASTER`. `TILE`,
-`REDUCE`, and `STAGE` are also
-bare when their family has one applicable consumer node; only an ambiguous family names its site. The route that named
-it is gone, and the fingerprint of what the node computes replaces it. `STAGE` is one
-transport decision shared by the applicable operand edges at that consumer. Empty direct values remain explicit, so
-every leaf has the same key vocabulary.
+Structural choices finish before the `TileOp` indexes its Fold root. Each shared Fold object gets one preorder integer
+id; every consumer operand position gets a distinct `(consumer id, operand position)` tuple, even when two edges reach
+the same producer. The strict codec spells kernel choices as bare `WORK` / `RASTER`. `TILE`, `REDUCE`, and `STAGE` are
+also bare when their family has one applicable consumer node; only an ambiguous family names its site, by its route from
+the root (`TILE@map.1/twist.1/inner`). `STAGE` is one transport decision shared by the applicable operand edges at that
+consumer. Empty direct values remain explicit, so every leaf has the same key vocabulary.
 
-`PLACE` alone retains the Fold tree-path grammar because it changes kernel boundaries before classic sites exist.
-Repository goldens retain the shortest unambiguous grammar; mutable tune DB rows are discarded after a re-key,
-never migrated. `tuning_knob_items` renders keys as stored and all decode paths use `ClassicScheduleCodec`.
+`PLACE` names no node: a cut is spelled by the key of its value, since it changes kernel boundaries before classic sites
+exist (`passes/ARCHITECTURE.md`). Mutable tune DB rows are discarded after a re-key, never migrated. `tuning_knob_items`
+renders keys as stored and all decode paths use `ClassicScheduleCodec`.
 
 ### Odds and ends
 
@@ -1799,7 +1795,7 @@ of algebraic rewrites they may apply are documented there too.
 | `frontend/decomposition/` | Rewrite frontend ops (`LinearOp`, `MatmulOp`, `SdpaOp`, layout ops, fused `rms_norm` / `layer_norm` / `softmax`) into tensor-IR primitives + layout-only `IndexMapOp`s, broadcast-explicit via `_broadcast.broadcast_to`. |
 | `frontend/optimization/`  | `compose_indexmaps`: collapse chains of single-source / single-consumer `IndexMapOp` into one coord_map, so trivial layout kernels don't block fusion. |
 | `loop/lowering/`           | `lower_*` rules wrap each surviving tensor primitive in a single-op `LoopOp` (one wrapper, `_kernel.lowered`); a scan writes its running fold after every ordered scan-axis update. |
-| `loop/fusion/`            | `merge_loop_ops` decides every region of the Loop subgraph, then joins each into one kernel without consulting Tile IR or schedule support: each loop's stored value is a subroutine and each read of it a call (`assembly.joined`), and the normal form writes an unrolled recurrence as one recurrence (`passes/ARCHITECTURE.md`). Non-reconvergent consumers become ports of one multi-output `LoopOp`. Only semantic splice legality stops a merge. `type_loads` then writes on every load of a fused kernel, and of the subroutines it keeps, the type of the buffer it reads, so the body says how wide each value is. |
+| `loop/fusion/` | `merge_loop_ops` decides every region of the Loop subgraph, then joins each into one kernel without consulting Tile IR or schedule support: each loop's stored value is a subroutine and each read of it a call (`assembly.joined`), and normalization rolls an unrolled recurrence into one (`passes/ARCHITECTURE.md`). Non-reconvergent consumers become ports of one multi-output `LoopOp`. Only semantic splice legality stops a merge. `type_loads` then writes on every load of a fused kernel, and of the subroutines it keeps, the type of the buffer it reads, so the body says how wide each value is. |
 | `tile/{lift,cut,schedule}/` | `010_lift` forms each kernel through `lift_kernel`, its recurrences included (each a loop of the term whose state is a buffer of the kernel's own; cutting one out is a choice of `030_cut`, and launching the kernel once a step one of `040_schedule`), the formation cut and split pieces share: it re-fuses free axes a fused reshape split (`p → f/Q, q → f%Q`, kept only when every access folds clean), so split and unsplit spellings of one contraction converge to one kernel identity, then converts the complete inner loop nest to a canonically factored Fold tree; `020_twisted` rewrites the exp family; `030_cut` reaches a fixpoint over stored-edge cuts, constant layouts, then cross-CTA splits; `040_schedule` schedules each stored tree. |
 | `lowering/kernel/`        | `010_materialize` lowers the selected schedule through `_factor.factorize`, followed by the Kernel IR peepholes. See [`passes/lowering/kernel/ARCHITECTURE.md`](passes/lowering/kernel/ARCHITECTURE.md). |
 | `lowering/cuda/`          | `delegate_zero_init` (first) moves an atomic accumulator's per-launch zero-init off the runtime memset and into a dataflow-predecessor kernel as a `ZeroPrologue` stmt (every thread of the grid writes a stride of zero words ahead of the kernel's own work; stream order guarantees happen-before) — one CUDA-graph MEMSET node saved per site; the capture's first launch and symbolic-shaped accumulators keep their memset, and the slab planner starts the buffer's live interval at the delegating launch (`CudaOp.zero_prologues`). `lower_kernelop` then compiles the kernel to PTX with the Kernel IR to PTX compiler (`ir/kernel/ptx.py`, the `emmy-ptx` crate) and mutates the node's op to `CudaOp` in place; a refusal of the compiler is an error. |

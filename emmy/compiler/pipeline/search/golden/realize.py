@@ -5,14 +5,15 @@ bench holds a pinned row to) — is evidence no compile can take; ``emmy golden 
 ``--drop`` writes the file back without them. A piece is rebuilt through the decisions the file records.
 
 With a PTX directory the compile of each row also writes the code it built (:func:`ptx_path`): its instructions
-without the comments, the kernel named alike in every file, so that a kernel whose identity or spelling moved and
-whose code did not compares equal. A row's time was measured on that code, which is what a restamp given such a
-baseline decides it by (``restamp.carried``)."""
+without the comments, the kernel named alike in every file, under a line that says how it is launched. A row's time was
+measured on that code, which is what a restamp given such a baseline decides it by (``restamp.carried``): two kernels
+are one where they do the same work (:func:`work`) over the same blocks and threads (:func:`launches`)."""
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Iterator
+import re
+from collections.abc import Container, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from multiprocessing import get_context
 from pathlib import Path
@@ -50,7 +51,7 @@ def ptx_path(directory: Path, golden: Path | str, index: int) -> Path:
 def realized(document: GoldenFile, row: Row, *, ptx: Path | None = None) -> str | None:
     """Why the compile does not realize ``row`` — ``None`` when it does. The row's kernel is the whole program (its
     formed body, or its tile re-derived through the file's recorded decisions), its regime and schedule are pinned
-    and the file is the golden evidence: the lowering ``compile --golden PATH --kernel K --realization ROW`` runs,
+    and the file's rows on that kernel are the golden evidence: the lowering ``compile --golden PATH --kernel K --realization ROW`` runs,
     at the file's card. A row that realizes writes its kernel's code to ``ptx`` when given, under a name that does
     not follow the kernel's identity."""
     from emmy.compiler.context import Context  # noqa: PLC0415
@@ -63,10 +64,14 @@ def realized(document: GoldenFile, row: Row, *, ptx: Path | None = None) -> str 
     from emmy.compiler.wire import kernel_identity  # noqa: PLC0415
 
     kernel = document.kernel(row.kernel)
+    # The compile is of this one kernel, and evidence joins on the kernel, so the rows of the file on it are all it reads:
+    # the import of a card's whole file takes minutes, in every process.
+    rows = [replace(other, latency=None) for other in document.rows if other.kernel == kernel.ref]
+    evidence = replace(document, kernels=[kernel], routing=[], rows=rows)
     try:
         graph = isolated_program(document, kernel, row.bindings)
         ctx = Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name or None)
-        with pinned_knobs({**golden_regime(document, [row]), "PLACE": "fuse", **(row.knobs or {})}), evidence_scope([document]):
+        with pinned_knobs({**golden_regime(document, [row]), "PLACE": "fuse", **(row.knobs or {})}), evidence_scope([evidence]):
             result = Pipeline.build(CUDA_PASSES).run(graph, ctx=ctx, db=None)
     except Exception as exc:  # noqa: BLE001 — the reason is the product
         return " ".join(f"{type(exc).__name__}: {exc}".split())[:300]
@@ -78,8 +83,35 @@ def realized(document: GoldenFile, row: Row, *, ptx: Path | None = None) -> str 
     reason = unreproducible_pin_flag(dict(tuning_knob_items(row.knobs or {})), [dict(op.knobs or {}) for op in mine])
     if reason is None and ptx is not None:
         ptx.parent.mkdir(parents=True, exist_ok=True)
-        ptx.write_text("\n".join(sorted({_code(renamed(op.kernel_source, op.kernel_name, "kernel")) for op in mine})))
+        sizes = {**graph.symbolic_hints(), **row.bindings}
+        ptx.write_text("\n".join(sorted({_launch(op, sizes) + _code(renamed(op.kernel_source, op.kernel_name, "kernel")) for op in mine})))
     return reason
+
+
+#: What opens the line that says how a kernel is launched, ahead of its code.
+_LAUNCH = "// launch"
+
+
+def _launch(op, sizes: dict[str, int]) -> str:
+    """How ``op`` is launched at ``sizes``: its blocks, the threads of a block, the shared memory it asks for beyond what
+    its code declares, and how often it runs in order. The code does not say it, and the same code over more blocks is
+    another run."""
+    from emmy.compiler.ir.cuda.ir import resolve_dim  # noqa: PLC0415
+
+    def count(spec) -> str:
+        try:
+            return str(resolve_dim(spec, sizes))
+        except KeyError:  # a size neither the row nor a hint gives
+            return "*".join(str(factor) for factor in spec)
+
+    grid, block = ("x".join(count(spec) for spec in each) for each in (op.grid, op.block))
+    runs = "x".join(str(extent) for _axis, extent in op.serial) or "1"
+    return f"{_LAUNCH} blocks {grid} threads {block} shared {op.smem_bytes} runs {runs}\n"
+
+
+def launches(code: str) -> tuple[str, ...]:
+    """The launches the text ``realized`` wrote names, one a kernel."""
+    return tuple(line for line in code.splitlines() if line.startswith(_LAUNCH))
 
 
 def _code(source: str) -> str:
@@ -87,6 +119,46 @@ def _code(source: str) -> str:
     the Kernel IR statement each instruction came from, names included, and a re-spelled body renames those without
     moving an instruction."""
     return "\n".join(line for line in source.splitlines() if line.strip() and not line.lstrip().startswith("//"))
+
+
+#: Whole-number arithmetic and copies of a register: how a place is computed, spelled anew by any change to a
+#: coordinate. Every other instruction is work.
+_PLACES = re.compile(r"(mov|add|addc|sub|subc|mul|mad|div|rem|abs|neg|min|max|shl|shr|shf|and|or|xor|not|bf[a-z]|selp|setp|set|cvt)\.")
+_FLOAT = re.compile(r"\.b?f(16|32|64)|\.e4m3|\.e5m2")
+#: What code does not move across: a jump, and a wait for other threads.
+_TURNS = re.compile(r"(bra|brx|call|ret|bar|barrier|fence|griddepcontrol|mbarrier|wgmma\.\w+group)\b")
+_COUNTED = re.compile(r"(?:@\S+\s+)?(setp\.\w+)\.[su]\d+ .*, (-?\d+);")
+_INSTRUCTION = re.compile(r"(@\S+\s+)?([a-z_][\w.:]*)")
+
+
+def work(code: str) -> tuple[str, ...]:
+    """What the PTX ``code`` does: its memory accesses, float operations and waits, the bound each loop is tested at and
+    the shared memory it takes, with no register, no buffer and no whole-number arithmetic. The labels and jumps stand
+    in order, and what runs between two of them, which no other order changes, is sorted. Two kernels of one work take
+    one time: they run the same loops over the same work and differ in how a place is computed, in the order of their
+    buffers or in the sides of a sum. A value computed once a row in one of them and once a cell in the other is
+    float operations inside another loop, so another work."""
+    out, straight = [], []
+
+    def turn(jump: str) -> None:
+        out.extend((*sorted(straight), jump))
+        straight.clear()
+
+    for line in map(str.strip, code.splitlines()):
+        if not line or line.startswith("//") or "ld.param" in line:
+            continue
+        if line.endswith(":"):
+            turn("label")
+        elif line.startswith((".shared", ".local")):
+            straight.append(re.sub(r"\S+\[", "[", line))
+        elif counted := _COUNTED.fullmatch(line):
+            straight.append(" ".join(counted.groups()))
+        elif (found := _INSTRUCTION.match(line)) and (
+            not _PLACES.match(found[2]) or (_FLOAT.search(found[2]) and not found[2].startswith("mov"))
+        ):
+            name = ("if " if found[1] else "") + found[2]
+            turn(name) if _TURNS.match(found[2]) else straight.append(name)
+    return (*out, *sorted(straight))
 
 
 _DOCUMENTS: dict[str, GoldenFile] = {}  # the files this process has loaded, by path
@@ -100,17 +172,20 @@ def _realize_task(task: tuple[str, int, Path | None]) -> str | None:
     return realized(document, document.rows[index], ptx=ptx)
 
 
-def realize(paths: Iterable[Path], *, jobs: int | None = None, drop: bool = False, ptx: Path | None = None) -> list[Realization]:
+def realize(
+    paths: Iterable[Path], *, jobs: int | None = None, drop: bool = False, ptx: Path | None = None, only: Container[int] | None = None
+) -> list[Realization]:
     """The report of every file in ``paths``: each row with a schedule compiled under it, ``jobs`` rows side by side
     on spawned worker processes (``EMMY_WORKERS`` by default; ``1`` runs them in this process), each process loading
     a file once. With ``drop``, a file is written back without the rows the compile does not realize; its kernels and
-    decisions stay. With ``ptx``, every row that realizes writes its code under that directory (:func:`ptx_path`)."""
+    decisions stay. With ``ptx``, every row that realizes writes its code under that directory (:func:`ptx_path`). With
+    ``only``, the rows at those positions alone."""
     jobs = config.workers() if jobs is None else jobs
     files: list[tuple[Realization, GoldenFile, list[int]]] = []
     tasks: list[tuple[str, int, Path | None]] = []
     for path in paths:
         document = _DOCUMENTS[str(path)] = GoldenFile.load(path)
-        indices = [index for index, row in enumerate(document.rows) if row.knobs is not None]
+        indices = [index for index, row in enumerate(document.rows) if row.knobs is not None and (only is None or index in only)]
         files.append((Realization(str(path), document.gpu_name or "", len(indices)), document, indices))
         tasks.extend((str(path), index, ptx and ptx_path(ptx, path, index)) for index in indices)
     logger.info("Realizing %d rows of %d file(s), %d at a time ...", len(tasks), len(files), jobs)

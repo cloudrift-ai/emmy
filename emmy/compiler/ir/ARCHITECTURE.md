@@ -160,12 +160,11 @@ kernel it produced went on to read.
   `ElementwiseOp`, `ReduceOp`, `IndexMapOp`, scan/gather/scatter, plus
   boundaries survive. (The broadcast-explicit invariant for
   `ElementwiseOp` inputs lives in `compiler/ARCHITECTURE.md`.)
-- **Tensor → loop** (after `fusion`): only `LoopOp` + boundaries.
-  Tensor-IR ops survive only *inside* `LoopOp.body` as the operation nodes of
-  `Assign` values and as `Accum.op` (`ElementwiseOp` only — `ReduceOp` is not a valid body
-  op; reductions are `Accum` statements inside a reduce `Loop`). `LoopOp` construction orders a free-loop chain by
-  the row-major coordinate depth in its boundary writes; axis spelling is only the fallback when output storage does
-  not totally order the chain. The resulting geometry, rather than source names, reaches Tile IR placement.
+- **Tensor → loop** (after `fusion`): only `LoopOp` + boundaries. Tensor-IR ops survive only *inside* `LoopOp.body` as
+  the operation nodes of `Assign` values and as `Accum.op` (`ElementwiseOp` only — `ReduceOp` is not a valid body op;
+  reductions are `Accum` statements inside a reduce `Loop`). `LoopOp` construction keeps the loops in the order they
+  came in. The lift orders the grid of a kernel with no contraction as its first store writes, so geometry and not
+  source names reaches Tile IR placement.
 - **Loop → tile** (after the `tile/` passes): `LoopOp` nodes are replaced by
   `TileOp` holding the structural-IR root `op` directly (`tile/ir` — one `Fold` kind), structural
   placement, one accepted site-indexed `Schedule`, and separate `ClassicMaterialization`
@@ -212,9 +211,9 @@ kernel it produced went on to read.
   under a Volta slab layout, the lane form of a `CpAsyncCopy`, the fragment statements and `TmaLoad`.
 
 Multi-output ABI order always comes from `Node.buffer_names()`: matcher population reorders a body-carrying op's
-input/output maps to the graph ports after body normalization, Loop execution returns outputs in that order,
-`010_lift` copies every port onto Tile IR, and Kernel/CUDA lowering renders every `OutputSpec` and output pointer.
-Independent body placement may reorder sibling writes without changing the ABI.
+input/output maps to the graph ports after body normalization, Loop execution returns outputs in that order, `010_lift`
+copies every port onto Tile IR, and Kernel/CUDA lowering renders every `OutputSpec` and output pointer. The order of
+sibling writes in a body changes no ABI.
 
 `Op.source` is the rewrite-chain predecessor — the engine's
 `_apply_one` stamps it on every 1:1 in-place rebind, so a fully
@@ -349,11 +348,11 @@ of every statement type, and `tests/compiler/ir/stmt/test_text.py` over every co
 corpus lowerings.
 
 The tests under `tests/compiler/ir/stmt/` state what goes into the module and what comes out, and hold for any
-implementation of it. The normal form is held under `tests/compiler/forms/`, as data: the forms that were decided, the
-bodies that must settle, the kernels held to their values, the kernels that are one, the Kernel IR bodies the optimizing
-steps read and the expressions the crate simplifies (see its `ARCHITECTURE.md`). The crate keeps the tests no such case
-can hold: one step's own result, an error, the memo (`cargo test -p emmy-ir`). The extension exports the driver and the
-steps a pass calls, no other.
+implementation of it. Normalization and the key are held under `tests/compiler/forms/`, as data: the computations that
+were decided, the bodies that must settle, the kernels held to their values, the kernels that are one, the Kernel IR
+bodies the optimizing steps read and the expressions the crate simplifies (see its `ARCHITECTURE.md`). The crate keeps
+the tests no such case can hold: one step's own result, an error, the memo (`cargo test -p emmy-ir`). The extension
+exports the driver and the steps a pass calls, no other.
 
 ## `base.py`
 
@@ -386,11 +385,11 @@ expressions among other things is read by a subclass of `Parser`, which takes ea
 | `Expression`                                                                       | The base class. Its text is its wire form and its structural form; `repr` is the constructor form the graph's dict form reads back. |
 | `PLACEHOLDER_PREFIX`, `placeholder`                                          | Convention for output-coord placeholders in coord maps.                  |
 | `affine_terms`, `affine_sum`, `affine_node`                                  | The crate's one affine form: a value's `(coefficient, operand)` terms, offset and whether a float literal fed it, the sum they spell, and whether a node is one of the form (a sum, a difference, a negation, a literal scale or a quotient by a literal). Every reader that takes a sum apart uses these; none carries a list of operation names. |
-| `IntegerPolyhedron`                                                          | The one reading of a condition: the integer points a conjunction of affine comparisons over loop coordinates holds at, built a constraint at a time (GLOSSARY). The normal form spells a condition from it, and every step or pass that asks what a condition says (a range, a pinned coordinate, whether a test follows or cannot hold) asks it; none matches a spelling. |
-| `QuasiAffine`                                                                | The one reading of an integer expression with a quotient or a remainder by a number: whole multiples of names, of floored quotients of such sums, and of what it does not read into (GLOSSARY). A remainder is the sum less its quotient, so two spellings of one index read alike. The simplifier writes every such quotient, remainder and sum as this reading spells it, and decides a test by its range; the solver of a subroutine's parameters reads what each place passes as such a sum, over the digit names it cuts a coordinate into, and it and the cut of a loop into its digits ask this reading which numbers a coordinate is divided by; the form of an index (`IndexForm`) is such a sum, one choice between two, or a sum kept between numbers, a clamp. Python reads it as `ir.expression.QuasiAffine`: the alignment proof of a copy, the split-store reader, the step of a flat address along an axis and the Tile lift's divisors of a coordinate ask it. |
-| `promoted_dtype`                                                             | The dtype a value computes at: the table's promotion of its named operands, node by node; a literal contributes none. The rule is the crate's (`types.rs`), which the merge of a sum's terms asks too. |
-| `assigned_dtype`                                                             | The dtype an assignment that says none computes at: `promoted_dtype`, but f32 for an f16 square or power. The compiler stamps it and the normal form reads it. |
-| `folded_dtype`                                                               | The dtype a fold by an operation (its name) holds: a max or a min its values' own, any other the widest of their kind (i64 for an integer, f32 for a float). The compiler stamps it, the cut types a reduction's workspace by it, and the normal form reads it. |
+| `IntegerPolyhedron` | The one reading of a condition: the integer points a conjunction of affine comparisons over loop coordinates holds at, built a constraint at a time (GLOSSARY). Every step or pass that asks what a condition says (a range, a pinned coordinate, whether a test follows or cannot hold) asks it; none matches a spelling. |
+| `QuasiAffine` | The one reading of an integer expression with a quotient or a remainder by a number: whole multiples of names, of floored quotients of such sums, and of what it does not read into (GLOSSARY). A remainder is the sum less its quotient, so two spellings of one index read alike. The simplifier writes every such quotient, remainder and sum as this reading spells it, and decides a test by its range; the key asks this reading which numbers a coordinate is divided by, to read a loop in its digits; the form of an index (`IndexForm`) is such a sum, one choice between two, or a sum kept between numbers, a clamp. Python reads it as `ir.expression.QuasiAffine`: the alignment proof of a copy, the split-store reader, the step of a flat address along an axis and the Tile lift's divisors of a coordinate ask it. |
+| `promoted_dtype` | The dtype a value computes at: the table's promotion of its named operands, node by node; a literal contributes none. The rule is the crate's (`types.rs`), which the key asks too. |
+| `assigned_dtype`                                                             | The dtype an assignment that says none computes at: `promoted_dtype`, but f32 for an f16 square or power. The compiler stamps it and the key reads it. |
+| `folded_dtype`                                                               | The dtype a fold by an operation (its name) holds: a max or a min its values' own, any other the widest of their kind (i64 for an integer, f32 for a float). The compiler stamps it, the cut types a reduction's workspace by it, and the key reads it. |
 
 ## `frontend/ir.py`
 
@@ -471,38 +470,36 @@ steps may run in any order, its seed is the op's identity, and the carrier is on
 cells. A carried state is the opposite on each count: its steps run in order, its step is any computation, its seed is
 named, and it has cells — a delta rule's step reads OTHER cells of its own state (`k @ S`), which needs the loop over
 the steps OUTSIDE the cells and the state kept across them. A recurrence spells that as a `Subroutine` whose first
-parameter is the step and the rest the cell, and whose body reads itself one step back with `Recur` (`v = recur(p0 - 1,
-k, p2)`), at any cell; its `seed` is a subroutine over the cells, the value before the first step (`sub S(...) -> v seed
-T[b]:`, the buffers the seed reads), or one number (`seed 0.0`): the normal form writes a seed that is a literal and
-nothing else in place, and a read before the first step binds the number. A `Recur` names no target, so a subroutine never holds itself. The body around it
-reads the recurrence at a step with a `Call` like any subroutine. A recurrence's own body holds every operation
-(`recurrence` in `loop/assembly` writes it from a body that stores the state at its step and reads it one step back).
-Several states are one recurrence each, and a recurrence may be called from inside the step of another: its state starts
-from its seed at every call. A fused kernel holds every recurrence of its region: one a reader calls at any step, one
-called from another's step or seed, a seed a producer computes (`recurrences` lists them in dependency order). The Tile
-lift holds them all (`pipeline/passes/ARCHITECTURE.md`).
+parameter is the step and the rest the cell, and whose body reads itself one step back with `Recur`
+(`v = recur(p0 - 1, k, p2)`), at any cell; its `seed` is a subroutine over the cells, the value before the first step
+(`sub S(...) -> v seed T[b]:`, the buffers the seed reads), or one number (`seed 0.0`): a read before the first step
+binds the number. A `Recur` names no target, so a subroutine never holds itself. The body around it reads the recurrence
+at a step with a `Call` like any subroutine. A recurrence's own body holds every operation (`recurrence` in
+`loop/assembly` writes it from a body that stores the state at its step and reads it one step back). Several states are
+one recurrence each, and a recurrence may be called from inside the step of another: its state starts from its seed at
+every call. A fused kernel holds every recurrence of its region: one a reader calls at any step, one called from
+another's step or seed, a seed a producer computes (`recurrences` lists them in dependency order). The Tile lift holds
+them all (`pipeline/passes/ARCHITECTURE.md`).
 
-Every reader that needs the state as memory reads the recurrence's storing kernel (`stored_in_place`, which reads
-every other subroutine written out): the one writer of a subroutine's storing kernel, `cut_subroutines`, run in place,
-stores the recurrence's value at its step and cell into a buffer the subroutine names, and a `Recur` becomes a load of
-that buffer one step back. The step is the buffer's first coordinate. The cells follow in the order the kernel's walk
-reaches them (`walk_orders`, the layout every stored value has: each argument of the call by the innermost loop it
-reads, the slower ahead), which is no order of the recurrence's parameters: where a cell stands in a state's store is
-a layout, and a layout follows the kernel that reads the value. The seed is handed out over the cells in that same
-order, and every reader finds a cell by what the step does with it, never by its place. The steps of every recurrence
-are one nest of their own, the step outermost and the cells inside it, and every call of it reads the state there, a
-call at the step's own coordinates too. So the steps never stand inside a loop over cells they mix. The nests are
-given in no order (`storing_nests`). The storing kernel puts each behind what it reads before it is written out: the
-normal form refuses a kernel that loads a cell ahead of its store, and moves no statement. It then
-gives the steps of a state the loop its readers share. A read of the cell its scope has just stored is the value
-stored there. The seed comes back beside the body. A kernel that runs the steps itself stores the seed in the state's
-own buffer, in a slot ahead of the first step (`seeded`, over the nests as `storing_nests` hands them out): a step
-loads the slot at its own coordinate and stores the next one, which is how the host runner and the lift read such a
-kernel.
-The Tile lift keeps that form for every kernel. Where the loop of the step is outermost and reads the state one step
-back, the classic schedule may launch the kernel once a step instead, along a serial axis
-(`ir/tile/ARCHITECTURE.md`): the term is then one step, and the state a buffer in global memory or register fragments.
-Kept in one launch, the state is in global or shared memory.
+Every reader that needs the state as memory reads the recurrence's storing kernel (`stored_in_place`, which reads every
+other subroutine written out): the one writer of a subroutine's storing kernel, `cut_subroutines`, run in place, stores
+the recurrence's value at its step and cell into a buffer the subroutine names, and a `Recur` becomes a load of that
+buffer one step back. The step is the buffer's first coordinate. The cells follow in the order the kernel's walk reaches
+them (`walk_orders`, the layout every stored value has: each argument of the call by the innermost loop it reads, the
+slower ahead), which is no order of the recurrence's parameters: where a cell stands in a state's store is a layout, and
+a layout follows the kernel that reads the value. The seed is handed out over the cells in that same order, and every
+reader finds a cell by what the step does with it, never by its place. The steps of every recurrence are one nest of
+their own, the step outermost and the cells inside it, and every call of it reads the state there, a call at the step's
+own coordinates too. So the steps never stand inside a loop over cells they mix. The nests are given in no order
+(`storing_nests`). The storing kernel puts each behind what it reads before it is written out: normalization refuses a
+kernel that loads a cell ahead of its store, and moves no statement. It then gives the steps of a state the loop its
+readers share. A read of the cell its scope has just stored is the value stored there. The seed comes back beside the
+body. A kernel that runs the steps itself stores the seed in the state's own buffer, in a slot ahead of the first step
+(`seeded`, over the nests as `storing_nests` hands them out): a step loads the slot at its own coordinate and stores the
+next one, which is how the host runner and the lift read such a kernel. The Tile lift keeps that form for every kernel.
+Where the loop of the step is outermost and reads the state one step back, the classic schedule may launch the kernel
+once a step instead, along a serial axis (`ir/tile/ARCHITECTURE.md`): the term is then one step, and the state a buffer
+in global memory or register fragments. Kept in one launch, the state is in global or shared memory.
 
 **A loop may walk a range.** A `Loop` states where its axis walks when that is not all of it: a start and an exclusive
 end (`axis::Range`), each an integer of the coordinates around the loop and the symbolic dims. Its text is
@@ -510,14 +507,13 @@ end (`axis::Range`), each an integer of the coordinates around the loop and the 
 under, and the range says how many trips the loop takes. A condition on a coordinate is a select in a body or a range on
 a loop. A select decides what a cell computes and every trip evaluates it. A range says which trips there are. Three
 writers state ranges: the cross-CTA split (each block of the stream), the roll (a loop that grows with the step) and the
-attention decomposition (the keys a row folds). The normal form simplifies a range under the loops around it, and gives
-a reduction that folds nothing outside a bound on its axis the range that bound leaves. A range that
-leaves its axis one value reads that value as a number. The `Fold` term
-keeps the range of the axis it binds as a stored part, the lift and `Fold.lower` carry it, and the Loop IR runner and
-the CPU code generator walk it. The classic schedule and the kernel lowering read the kernel through `TileOp.scheduled`,
-in which every term keeps its range and a kernel tier reads it (`ir/tile/ARCHITECTURE.md`). A loop may also state a
-`step`, how far its axis moves each trip: a kernel loop takes one where the threads of a block stride through an axis,
-and a Loop IR body states none.
+attention decomposition (the keys a row folds). Normalization turns no select into a range: a sum that folds nothing
+outside a test of its trip stays as it was written, and where the test is of numbers the key reads it as the sum over
+the range. The `Fold` term keeps the range of the axis it binds as a stored part, the lift and `Fold.lower` carry it,
+and the Loop IR runner and the CPU code generator walk it. The classic schedule and the kernel lowering read the kernel
+through `TileOp.scheduled`, in which every term keeps its range and a kernel tier reads it (`ir/tile/ARCHITECTURE.md`).
+A loop may also state a `step`, how far its axis moves each trip: a kernel loop takes one where the threads of a block
+stride through an axis, and a Loop IR body states none.
 
 **The algebra is in the term, not a tag.** There is no stored / derived `AlgebraKind` and no op-tree node zoo. The
 stored tile IR has exactly **ONE node kind**, `Fold` — `reduce(⊕) ∘ map(f)` in the λ-foldMap spelling:
@@ -565,18 +561,18 @@ shallowest scope binding its free coordinates, and each boundary store right aft
 read under a loop it does not depend on is defined again there, and its stores stay at its own scope: a cell is stored
 once, and a term lifted from a kernel lowers back to the loops of that kernel. A value of the tree a term or a store
 reads by name, such as the expert a gathered row belongs to, counts as the coordinates of the term that defines it,
-since no loop binds a value. A term's coordinates there are those its own
-step reads, directly or through the operands it reads: an operand it only carries to a store — a multi-output root's
-per-page and per-slot results beside a count — takes its own loop beside the others, never one nested in another's.
-Loops carry NO algebra and no annotation, so the derived nest depends only on what is stored, which is what makes
-every identity of the term a digest of its lowered body — there is no separate term hasher. The `TileOp`'s body
-identity is the canonical digest of the nest `lower()` derives (the body is the term's normal form); the variant key
-(`identity_key(with_io=True, with_knobs=True)`) folds the schedule-free body identity with the knobs; and the deploy
-join key (the deploy identity (`identity_key(with_io=True)`), over `TileOp.loop_body`) types the roles the body reads
-its buffers through, so term re-spellings and cluster-sibling ops that lower alike share schedule evidence. A read
-walk STOPS at a statement whose **`deps_deep` flag** is set (a protocol flag the crate keeps beside `pure`, unset by
-default; `Call` sets it): its `deps()` already answers for the whole subtree, scope-correctly, so the walk does not
-re-walk `nested()`, whose flat namespace cannot see the subroutine's own params.
+since no loop binds a value. A term's coordinates there are those its own step reads, directly or through the operands
+it reads: an operand it only carries to a store — a multi-output root's per-page and per-slot results beside a count —
+takes its own loop beside the others, never one nested in another's. Loops carry NO algebra and no annotation, so the
+derived nest depends only on what is stored, which is what makes every identity of the term a digest of its lowered body
+— there is no separate term hasher. The `TileOp`'s body identity is the canonical digest of the nest `lower()` derives
+(a term has no other key); the variant key (`identity_key(with_io=True, with_knobs=True)`) folds the schedule-free body
+identity with the knobs; and the deploy join key (the deploy identity (`identity_key(with_io=True)`), over
+`TileOp.loop_body`) types the roles the body reads its buffers through, so term re-spellings and cluster-sibling ops
+that lower alike share schedule evidence. A read walk STOPS at a statement whose **`deps_deep` flag** is set (a protocol
+flag the crate keeps beside `pure`, unset by default; `Call` sets it): its `deps()` already answers for the whole
+subtree, scope-correctly, so the walk does not re-walk `nested()`, whose flat namespace cannot see the subroutine's own
+params.
 
 A reduce is a contraction not by "two loads" but by the genuine algebra — the lift ⊗
 **distributes over** the fold ⊕ (`multiply` over `add`; *not* `add` over `add`, a sum of two
@@ -637,40 +633,34 @@ carried state only when its channel, seed and injected value agree under the act
 definitions of one state name are an error. **Example** — the online-softmax carrier: state `(m, d)`, partial
 `(score, 1)`, identity `(−inf, 0)`, merge `m_new=max(m,s); d=d·exp(m−m_new)+exp(s−m_new); m=m_new`.
 
-**The λ-foldMap primitives** (`ir/pure/lam.py`) — the finished algebra vocabulary the tile IR
-stores against (see the tile-lowering ARCHITECTURE for the storage story). `Lambda(params, body, results)` is the ONE
-binder kind over the reused stmt vocabulary — a `Body` of PURE stmts only (ANF ≙ a let-chain), validated at
-construction via the **`Statement.pure` trait** (declared on the `Statement` interface, conservative `False` default;
-`Load`/`Assign`/`Select` and the structural `Fold` node opt in; `Accum`/`Write`/`Init`/`Loop`
-never do — no
-isinstance whitelist), with results-defined checked there too and α-invariance by canonical renumbering
-(`Lambda.canonical` — free names never renumbered). A term is closed over its coordinates by construction — values
-arrive through operand edges, and only the enclosing iteration axes are read from outside. `Fold.canonical` renumbers
-the values of a term and keeps every coordinate's name, the reduce axis too: a load of row `i` and a load of row `j` are
-two values, and so are two sums over loops of other lengths, which the axis table alone tells apart. Two terms of one
-kernel with equal canonical forms are one value, which is what the cone sharing and the lift's product operands ask.
-`Lambda.__post_init__` installs the
-normal form's body order (the crate's `fragment_order`: the canonical order's ranking with the names kept, a read of
-a parameter ahead of the body's rebinding of it reading the parameter, a body whose statements wait on each other an
-error) and commutative argument order, so these context-independent storage invariants do not
-belong to `Fold`, `TileOp`, or the structural-key path. Contraction operand roles live on Fold edges, so sorting a
-commutative product's arguments does not change them. Formation is strict: a kernel's writes ride
-`TileOp.output_specs`, and synthesized split-reduce loops remain Loop IR until the new kernel re-enters total lift. A
-result
-may be a bare
-`float` literal — ι is spelled in the lift (softmax's singleton
-is `(x, 1)`). The monoid is the `(init, base)` pair stored directly on the `Fold` beside the optional `twist`
-recipe (the `Monoid` wrapper class dissolved at 1r) — `base : S × S → S` a pure `Lambda`, always the componentwise ⊕
-that `Lambda.componentwise` builds, whose results carry the fold's REAL accumulator names. The ⊕ the fold folds with
-is DERIVED from that pair (`Fold.combine` — `base` itself when `twist` is `None`, the recipe's stable conjugate
-`psi(psi_inv(x) base psi_inv(y))` otherwise), and the serial streaming step is derived from it in turn (combine
-specialized at the singleton), so there is one stored spelling of the algebra and update-vs-combine consistency holds
-by construction. A `Fold` carries NO
-precision: accumulator dtype is a KERNEL-IR fact, stamped on the lowered `Accum` by the Init-placement pass, and a
-reduce `Loop` arriving with a typed `Accum` is not canonical input to total lift. A twisted monoid's combine is the
-recipe's program, reached by NAMING the recipe the fold instantiates rather than by restating it; the fusion that
-names it recognizes the pair by canonical form (`Fold.fuse`), never by a stored family name;
-`tests/compiler/ir/pure/test_twist.py` pins its associativity on random states.
+**The λ-foldMap primitives** (`ir/pure/lam.py`) — the finished algebra vocabulary the tile IR stores against (see the
+tile-lowering ARCHITECTURE for the storage story). `Lambda(params, body, results)` is the ONE binder kind over the
+reused stmt vocabulary — a `Body` of PURE stmts only (ANF ≙ a let-chain), validated at construction via the
+**`Statement.pure` trait** (declared on the `Statement` interface, conservative `False` default;
+`Load`/`Assign`/`Select` and the structural `Fold` node opt in; `Accum`/`Write`/`Init`/`Loop` never do — no isinstance
+whitelist), with results-defined checked there too and α-invariance by canonical renumbering (`Lambda.canonical` — free
+names never renumbered). A term is closed over its coordinates by construction — values arrive through operand edges,
+and only the enclosing iteration axes are read from outside. `Fold.canonical` renumbers the values of a term and keeps
+every coordinate's name, the reduce axis too: a load of row `i` and a load of row `j` are two values, and so are two
+sums over loops of other lengths, which the axis table alone tells apart. Two terms of one kernel with equal canonical
+forms are one value, which is what the cone sharing and the lift's product operands ask. `Lambda.__post_init__` installs
+the canonical body order (the crate's `fragment_order`: the canonical order's ranking with the names kept, a read of a
+parameter ahead of the body's rebinding of it reading the parameter, a body whose statements wait on each other an
+error) and commutative argument order, so these context-independent storage invariants do not belong to `Fold`,
+`TileOp`, or the structural-key path. Contraction operand roles live on Fold edges, so sorting a commutative product's
+arguments does not change them. Formation is strict: a kernel's writes ride `TileOp.output_specs`, and synthesized
+split-reduce loops remain Loop IR until the new kernel re-enters total lift. A result may be a bare `float` literal — ι
+is spelled in the lift (softmax's singleton is `(x, 1)`). The monoid is the `(init, base)` pair stored directly on the
+`Fold` beside the optional `twist` recipe (the `Monoid` wrapper class dissolved at 1r) — `base : S × S → S` a pure
+`Lambda`, always the componentwise ⊕ that `Lambda.componentwise` builds, whose results carry the fold's REAL accumulator
+names. The ⊕ the fold folds with is DERIVED from that pair (`Fold.combine` — `base` itself when `twist` is `None`, the
+recipe's stable conjugate `psi(psi_inv(x) base psi_inv(y))` otherwise), and the serial streaming step is derived from it
+in turn (combine specialized at the singleton), so there is one stored spelling of the algebra and update-vs-combine
+consistency holds by construction. A `Fold` carries NO precision: accumulator dtype is a KERNEL-IR fact, stamped on the
+lowered `Accum` by the Init-placement pass, and a reduce `Loop` arriving with a typed `Accum` is not canonical input to
+total lift. A twisted monoid's combine is the recipe's program, reached by NAMING the recipe the fold instantiates
+rather than by restating it; the fusion that names it recognizes the pair by canonical form (`Fold.fuse`), never by a
+stored family name; `tests/compiler/ir/pure/test_twist.py` pins its associativity on random states.
 
 ### `loop/ir.py` — LoopOp types
 
@@ -711,37 +701,34 @@ with `.ftz` when the kernel flushes to zero, and the host reference computes it 
 No code generator decides a type. A body reaches it typed in full by `ir/types.py`, the one place the conversion rules
 live, over the crate's promotion rule (`promoted_dtype`). `stamp_types` gives each `Load` and `Write` its dtype by
 promotion, each `Accum` the type its fold holds (`folded_dtype`: a max or a min its values' own, any other fold the
-widest of their kind, i64 for an integer and f32 for a float, as torch sums), and each `Assign` by the crate's rule
-for an assignment (`assigned_dtype`): the promotion, but f32 for an f16 square or power, which the normal form reads as
-well. A call has the type of the value its subroutine returns (`Subroutine.dtype`), a recurrence the promotion of its
-seed and its step. The tile lift alone reads the promotion of a square, to type the values a cut stores.
-`explicit_conversions` then makes every operation take its operands at the dtype it computes at: natively at f16 where
-the target has the operation there (`target.native_f16_ops`) and every operand is f16, as integers where the operation
-has an integer meaning and every operand is a whole number (the crate's `dtype::promote`: a maximum, an abs, a bitwise
-not, a truth value in a sum, a quotient or a remainder rounded either way; a true division and a float literal make it a
-float one; an integer rounded is the integer itself, and the normal form folds the rounding away), else in f32 with the
-result converted once. Integer algebra declared a wider integer computes at that width; declared a narrower one, or a
-bitwise not, it computes at its operands' type and converts, as torch does. A value read at another dtype gets a
-definition of its own, `name = (dtype)source`, a `CastExpression` whose target is the dtype's name; a `Write`, an
-`Accum` and the branches of a `Select` read names already at their dtype, so `Write.value_dtype` is also the buffer's
-element type. A comparison defines a truth value (`bool`): declared another dtype, a mask kept as a number, it is
-converted once. A literal operand is spelled at its operation's dtype. A name the body only reads (an axis, a symbolic
-size, a thread coordinate) is an integer. The nodes of one affine region compute at one dtype and stay one definition;
-a sum of whole numbers inside a sum of another type is a definition of its own from the start of normalization.
-The normal form joins a definition into its reader's region only where both compute at one type and no two
-whole-number terms of another type than the sum would meet in it: two such terms, or one negated ahead of every added
-one, compute at their own type, and a byte wraps. `check_types` (the crate's `types` module, exported by the statement package) is the same property as
-a check that names the first statement leaving a type or a conversion out. A `FragmentLoad` says the element type of its
-source and of its fragment, and a `RegFragment` its own. A `RegStore` epilogue is a body of its own, typed by
-`epilogue_conversions` over the f32 elements of its accumulators (a float load widened to f32 by a conversion, a select
-at f32) and checked like any. Two kinds of statement are exempt until they are typed too, and the check lists them: the
-cross-thread combine programs (`TreeHalve`, `WarpShuffle`, `WarpBroadcast`), and a `FragmentApply` operand's conversion
-to f32, which the PTX compiler types where it compiles it, because its operands are register elements only the compiler
-names; a combine takes the type its states are held at. An index `Let` with no dtype is an integer whose width the
-compiler takes from its expression. `check_input` (the crate's `input` module) is what `lowering/cuda` asks of every
-kernel before it compiles one: `check_types`, one flat index on every `Load`, `Write` and `CpAsyncCopy` that its
-dimensions do not define, no loop left asking for unrolling, and a layout and a role the lane-to-element table has on
-every fragment statement.
+widest of their kind, i64 for an integer and f32 for a float, as torch sums), and each `Assign` by the crate's rule for
+an assignment (`assigned_dtype`): the promotion, but f32 for an f16 square or power, which the key reads as well. A call
+has the type of the value its subroutine returns (`Subroutine.dtype`), a recurrence the promotion of its seed and its
+step. The tile lift alone reads the promotion of a square, to type the values a cut stores. `explicit_conversions` then
+makes every operation take its operands at the dtype it computes at: natively at f16 where the target has the operation
+there (`target.native_f16_ops`) and every operand is f16, as integers where the operation has an integer meaning and
+every operand is a whole number (the crate's `dtype::promote`: a maximum, an abs, a bitwise not, a truth value in a sum,
+a quotient or a remainder rounded either way; a true division and a float literal make it a float one; an integer
+rounded is the integer itself), else in f32 with the result converted once. Integer algebra declared a wider integer
+computes at that width; declared a narrower one, or a bitwise not, it computes at its operands' type and converts, as
+torch does. A value read at another dtype gets a definition of its own, `name = (dtype)source`, a `CastExpression` whose
+target is the dtype's name; a `Write`, an `Accum` and the branches of a `Select` read names already at their dtype, so
+`Write.value_dtype` is also the buffer's element type. A comparison defines a truth value (`bool`): declared another
+dtype, a mask kept as a number, it is converted once. A literal operand is spelled at its operation's dtype. A name the
+body only reads (an axis, a symbolic size, a thread coordinate) is an integer. The nodes of one affine region compute at
+one dtype and stay one definition; a sum of whole numbers inside a sum of another type computes at its own type, where a
+byte wraps, and normalization joins no definition into its reader. `check_types` (the crate's `types` module, exported
+by the statement package) is the same property as a check that names the first statement leaving a type or a conversion
+out. A `FragmentLoad` says the element type of its source and of its fragment, and a `RegFragment` its own. A `RegStore`
+epilogue is a body of its own, typed by `epilogue_conversions` over the f32 elements of its accumulators (a float load
+widened to f32 by a conversion, a select at f32) and checked like any. Two kinds of statement are exempt until they are
+typed too, and the check lists them: the cross-thread combine programs (`TreeHalve`, `WarpShuffle`, `WarpBroadcast`),
+and a `FragmentApply` operand's conversion to f32, which the PTX compiler types where it compiles it, because its
+operands are register elements only the compiler names; a combine takes the type its states are held at. An index `Let`
+with no dtype is an integer whose width the compiler takes from its expression. `check_input` (the crate's `input`
+module) is what `lowering/cuda` asks of every kernel before it compiles one: `check_types`, one flat index on every
+`Load`, `Write` and `CpAsyncCopy` that its dimensions do not define, no loop left asking for unrolling, and a layout and
+a role the lane-to-element table has on every fragment statement.
 
 A choice gives back one of its values unchanged, so it has their type: a `Select`, a `?:` and a `where` take the
 common dtype of their values, and type propagation gives their consumers that same dtype. A test gives a choice no
@@ -809,39 +796,39 @@ re-binds a substituted name, and is what the smem compute fill substitutes cell 
 
 ### Body normalization — `emmy-ir`'s `normalize/`
 
-The normal form reached by rounds of rewriting is gone. A straight line of readers takes a kernel's meaning, each store
-with its cells and its value, to a description, and the body is written once from that; the first readers are in the
-module, the rest and the writer are not written. Until then every entry point of the normal form raises `NotBuilt`, so
-no `LoopOp` and no `KernelOp` can be built.
+A Loop IR body is written out at construction (`normalize_body`): a chain of values that are one step is one recurrence,
+every other call is expanded, a loop of one trip is that trip, and every expression is simplified. What is owed is that
+the body stores what the kernel stores, that it is a function of its input, and that every load stands behind the store
+of its cell. A kernel that fails the last is refused by name, and nothing mends it. No particular body is owed: loops,
+statements and sums stay as they came, and two spellings of one computation may be two bodies.
+`crates/emmy-ir/ARCHITECTURE.md` owns the steps, the roll and the bound on writing out.
 
-### Value numbering — `emmy-ir`'s `numbering/values.rs`
+A kernel holds no subroutine but its recurrences and what their steps call. A reader that wants another reading takes
+it: the cut the kernel with its reductions and its repeated work as subroutines (`reductions_outlined`), the Tile lift
+the kernel with every loop shared that may be (`loops_shared`), which also puts a value outside the loops it does not
+read. Neither is stored and no identity reads one.
 
-A statement's number is its statement type and payload (op, dtype, resource) over its operands' numbers, with every
-maximal coordinate-only index expression a parameter numbered by first appearance across the statement and its operands
-and spelled by the depth of the loop that binds it. A statement is thereby a function of coordinate expressions: a
-weight read at `(h / 384) * 128 + d` in one nest and at a grid axis in another number alike, as do the same cone inlined
-under two consumers. A reduce binds the parameters that mention its axis, retains their bound index expressions in its
-number, and keeps the free coordinates those parameters read. Offsets and strides still distinguish reduced walks.
-Commutative operands order by number, and operands tied on number by the layout and then the parameter order their
-arrangement gives, so neither the source order nor the spelling reaches a number. A sum is numbered as one node over its
-affine form — its offset, and each term's coefficient beside the term's number, ordered like commutative operands — so
-`a - b` and `-b + a` number alike and the order the normal form gives a sum's terms never reaches a number. A carried
-state an operation reads ahead of its update — the previous step's value — is numbered by what its update computes,
-at the step the read stands at, and by its name where its loop does not start it from the operation's identity. An update
-may read another state so, or its own: the body is numbered again under what the states were found to be, twice for
-each state, which is as often as it takes to tell two bodies of that many states apart. Only a name free in the body
-is spelled. The same number applied to the same coordinate expressions in one scope is one instance — what
-placement computes once.
+### Value numbering — `emmy-ir`'s `numbering/`
 
-The comparison of two bodies with their integers taken apart, and the proof that several bodies are one step at several
-places, are gone. The readers of the kernel's meaning replace them. What is left of the numbering orders the statements
-of a pure fragment and tells whether two subroutines are one.
+The numbering orders the statements of a pure fragment (`fragment_order`), the body of a `Lambda`, and says whether two
+subroutines are one. A statement's number is its type and payload over its operands' numbers, with every maximal
+coordinate-only index expression a parameter. It has no part in a kernel's identity or in its key.
 
-### Structural identity — `emmy-ir`'s `identity.rs`
+### A kernel's identity and its key — `emmy-ir`'s `identity.rs` and `fingerprint/`
 
-The digest of a kernel's normal form is gone, in its exact and its clustered form. A fingerprint replaces both: the kernel
-is run on hash values, and what it stores is its identity. Until it is written `Body.identity()` raises `NotBuilt`, and
-so does every name made from it.
+A kernel has an **exact identity** and a **key**, and they answer two questions.
+
+The exact identity (`Body.identity`, `Op.identity_key`) names a kernel. It is a hash of the body's text, every name
+replaced by the order it is first met in, without the size hints and with the types of the buffers. It is cheap and
+every kernel has one. Two spellings of one kernel have two.
+
+The key says that two kernels are one. It is the text of what the kernel stores, each value written on symbols with
+every trip and every named size left free, so it follows no name, no order of statements, and no way of writing a loop,
+a sum or a choice that it has a law for. It also gives the matching: a label for each buffer and an order of the sizes.
+Its text decides, and a hash of the text finds it in a store. A kernel it cannot tell has none (`NotTold`), and is
+matched to no other. A match may be lost, where it has no law for a spelling; two kernels are never joined that store
+different values. The key also names a cut (`pipeline/passes/ARCHITECTURE.md`) and finds a stored kernel
+(`pipeline/ARCHITECTURE.md`). `crates/emmy-ir/ARCHITECTURE.md` says how it reads each thing.
 
 ### `ir/expression.py` — Expression simplification
 
@@ -892,18 +879,17 @@ reason string, logged at DEBUG by `splice_loops` — `compile -vv` shows which p
 **A region is joined, not written out** (`joined` in `loop/assembly.py`). The value each loop of the region stores is a
 subroutine over the coordinates it reads, and a load of a buffer another loop of the region stores is a call of it at
 the cell the load names, in the loop's own statements and in the subroutines it holds (a recurrence's step and seed).
-Each root loop stands in the body as it is, its values spelled apart from the other loops', and the roots share the
-free loops they agree on, so what two of them read at one cell is one value there. Fusion writes nothing out at a
-read: the kernel's normal form says which subroutines stay. The Loop IR listing and a persisted kernel print that form:
+Each root loop stands in the body as it is, side by side with the others, its values spelled apart from theirs. Which
+loops the roots share is the Tile lift's reading (`loops_shared`). Fusion writes nothing out at a read: normalization
+does, and leaves the recurrences. The Loop IR listing and a persisted kernel print what stays:
 `sub name(buffers, coordinates):` ahead of the statements, and one-line calls.
 
-The normal form cuts no loop where an index bends. A choice, a minimum or a maximum of coordinates in an index stays
-in the index, so a padded read is one loop with its clamp, a kernel stores a buffer from one loop, and the join reads
-one store a buffer (`stored_value`). Cutting a loop by region is a schedule's to choose.
+Normalization cuts no loop where an index bends. A choice, a minimum or a maximum of coordinates in an index stays in
+the index, so a padded read is one loop with its clamp, a kernel stores a buffer from one loop, and the join reads one
+store a buffer (`stored_value`). Cutting a loop by region is a schedule's to choose.
 
-A loop's store is read in the digits its reads name. Where a load cuts the loop at places the cells of the store do
-not stand on (rows of fifteen read into rows of 256), the store's entries are no digits of those, and the join reads
-the loop as it stands, where the entries are its digits.
+The join reads a loop as it stands: each entry of its store is a loop or a number, and a store at anything else is no
+subroutine over its cells.
 
 Body analysis and the join are fusion's body assembly (`loop/assembly.py`). It consumes bodies and splice edges, and
 uses the statement module through its exported interface. The splicer chooses graph regions and wraps the joined body
@@ -927,12 +913,11 @@ the source's leading index through unchanged. Without that the symbolic prefill 
 ordinary edges, and the fused half took a different form from its static twins — projections recomputed under
 every per-column statistic.
 
-The normal form does not do this in the rule's stead. `out[8 * h + m]` over `h` and `m`, and `out[r]` over `r` with
-reads at `r / 8` and `r % 8`, are one computation over two iteration spaces, and normalization chooses between them
-only where another nest of the kernel reads the coordinate in parts. Cutting every such coordinate would split the rows
-of each product over a weight packed in blocks; joining every such pair would hide a batch inside the rows. Inside a
-region the loop that reads the copy gives it its loops. A copy at a graph output has no reader, so the rule gives it
-the loops of the kernel that computes it. (A permutation needs no rule: the store's order is the normal form's.)
+Normalization does not do this in the rule's stead. `out[8 * h + m]` over `h` and `m`, and `out[r]` over `r` with reads
+at `r / 8` and `r % 8`, are one computation over two iteration spaces. Both stay as written, and the key reads both
+alike. Cutting every such coordinate would split the rows of each product over a weight packed in blocks; joining every
+such pair would hide a batch inside the rows. A copy at a graph output has no reader, so the rule gives it the loops of
+the kernel that computes it.
 
 A `Write` that observes an `Accum` inside that accumulator's own reduce scope is an ordered prefix output. The join
 refuses that shape whether it is the merged root or a producer edge: no merged body keeps its order, and every prefix
