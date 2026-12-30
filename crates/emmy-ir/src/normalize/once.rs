@@ -240,29 +240,32 @@ impl Once {
         )
     }
 
-    /// What `block` computes, where it is a value ([`value_block`]) that can be computed once, and the names it gives
-    /// the statements beside it.
+    /// What `block` computes, where it can be computed once, and the names it gives the statements beside it. It can
+    /// where it only computes, and where it starts every state it folds and nothing else binds one.
     fn block_key(&self, block: &Arc<Statement>) -> Option<(Key, Vec<Name>)> {
-        let none = HashSet::new();
-        value_block(block, &self.bound, &none, &none, true, &none)?;
-        let given = crate::body::ordered_sibling_defs(block);
-        if given.is_empty() {
+        let inside = Body::new(vec![block.clone()]);
+        let (mut loads, mut starts, mut by_loops) = (Vec::new(), HashSet::new(), HashSet::new());
+        if !computes(&inside, &mut loads, &mut starts, &mut by_loops) {
             return None;
         }
-        // Its own names put aside, in the order it holds them.
-        let inside = Body::new(vec![block.clone()]);
-        let own: HashSet<Name> = (inside.defined().iter())
-            .chain(inside.axis_names().iter())
-            .copied()
-            .collect();
+        starts.extend(by_loops);
+        let given = crate::body::ordered_sibling_defs(block);
+        let (mut own, mut none) = (HashMap::new(), HashSet::new());
+        counted(&inside, &mut own, &mut none);
+        let here = |name: &Name| starts.contains(name) && self.bound.get(name) == own.get(name);
+        if given.is_empty() || !given.iter().all(here) {
+            return None;
+        }
+        // Its own names put aside, in the order it holds them. A load holds what its buffer held then, so a buffer it
+        // reads counts as a name does.
+        let axes: HashSet<Name> = inside.axis_names().iter().copied().collect();
         let (mut aside, mut versions) = (HashMap::new(), Vec::new());
         let mut met = HashSet::new();
-        let mut loaded = Vec::new();
-        block_loads(&inside, &mut loaded);
-        // A load holds what its buffer held then, so a buffer it reads counts as a name does.
-        let read = block.names().into_iter().chain(loaded);
-        for name in read.filter(|name| met.insert(*name)) {
-            match own.contains(&name) {
+        for name in block.names().into_iter().chain(loads) {
+            if !met.insert(name) {
+                continue;
+            }
+            match own.contains_key(&name) || axes.contains(&name) {
                 true => _ = aside.insert(name, Name::new(&format!("_{}", aside.len()))),
                 false => versions.push(self.versions.get(&name).copied().unwrap_or(0)),
             }
@@ -271,16 +274,38 @@ impl Once {
     }
 }
 
-/// The buffers `scope` loads, at any depth.
-fn block_loads(scope: &Body, out: &mut Vec<Name>) {
-    for stmt in scope.stmts() {
-        if let Statement::Load(load) = &**stmt {
-            out.push(load.input);
+/// Whether every statement of `body` computes and none has an effect on memory; the buffers it loads, the names an
+/// `init` in it seeds, and the folds a loop in it starts.
+fn computes(
+    body: &Body,
+    loads: &mut Vec<Name>,
+    seeded: &mut HashSet<Name>,
+    started: &mut HashSet<Name>,
+) -> bool {
+    body.stmts().iter().all(|stmt| match &**stmt {
+        Statement::Load(load) => {
+            loads.push(load.input);
+            plain(stmt)
         }
-        stmt.nested()
-            .iter()
-            .for_each(|inner| block_loads(inner, out));
-    }
+        Statement::Assign(_) | Statement::Let(_) | Statement::Select(_) | Statement::Accum(_) => {
+            true
+        }
+        Statement::Init(init) => {
+            seeded.insert(init.name);
+            true
+        }
+        Statement::Loop(_) | Statement::Cond(_) => {
+            // A loop that seeds starts every fold that leaves it.
+            if let Statement::Loop(l) = &**stmt
+                && l.seed
+            {
+                started.extend(l.body.escaping_states());
+            }
+            let nested = stmt.nested();
+            (nested.iter()).all(|inner| computes(inner, loads, seeded, started))
+        }
+        _ => false,
+    })
 }
 
 /// Whether what `stmt` does to memory is not told here. A plain computation does nothing to it, a fold and a read
@@ -550,34 +575,6 @@ fn value_block(
     trips: bool,
     read_ahead: &HashSet<Name>,
 ) -> Option<Vec<Name>> {
-    /// Whether every statement of `body` computes and none has an effect on memory, and the buffers it loads.
-    fn computes(body: &Body, loads: &mut Vec<Name>, seeded: &mut HashSet<Name>) -> bool {
-        body.stmts().iter().all(|stmt| match &**stmt {
-            Statement::Load(load) => {
-                loads.push(load.input);
-                plain(stmt)
-            }
-            Statement::Assign(_)
-            | Statement::Let(_)
-            | Statement::Select(_)
-            | Statement::Accum(_) => true,
-            Statement::Init(init) => {
-                seeded.insert(init.name);
-                true
-            }
-            Statement::Loop(_) | Statement::Cond(_) => {
-                // A loop that seeds starts every fold that leaves it.
-                if let Statement::Loop(l) = &**stmt
-                    && l.seed
-                {
-                    seeded.extend(l.body.escaping_states());
-                }
-                let inner = stmt.nested();
-                inner.iter().all(|inner| computes(inner, loads, seeded))
-            }
-            _ => false,
-        })
-    }
     let (mut loads, mut seeded) = (Vec::new(), HashSet::new());
     match &**block {
         Statement::Loop(l) => {
@@ -596,7 +593,7 @@ fn value_block(
     if !block
         .nested()
         .iter()
-        .all(|inner| computes(inner, &mut loads, &mut seeded))
+        .all(|inner| computes(inner, &mut loads, &mut seeded, &mut HashSet::new()))
     {
         return None;
     }
