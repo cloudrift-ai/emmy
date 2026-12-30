@@ -1906,6 +1906,28 @@ version 75).
 
 CI's native job passes here with the local tools; its newer clippy is seen after the push.
 
+**None of the 303 red tests outside the corpora gives a wrong result, as far as a CPU can show** (sorted by a sub-agent).
+About 139 had their programs run on numbers: op by op against the fused kernel, the lifted one and 661 cuts, each
+alone. The rest by reading, by the run over every cell, or since they turn green restamped. Not run: a lowered kernel
+(Kernel IR or PTX), what a schedule or a split makes of one, about 60 programs too large for the host, and nothing on a
+card.
+
+| Class | Tests | |
+| --- | --- | --- |
+| Wrong | 0 | |
+| Does not lower, realize or offer | 130 | 48 of them a traced chain written out, which holds no recurrence |
+| Slower or longer | 47 | 13 are long on `main` too and need only the time; 13 a chain that explodes written out |
+| Asked for something dropped | 87 | 77 rewritten to one key and the same values, on a branch, no mark |
+| Stale | 38 | wait for the restamp |
+| Not told | 1 | passes on the Mac |
+
+**The restamp compares the launch grid as well,** and the exact `fma` is mended: on the V100 PCIe card 54 of 58 measured
+rows keep their time (46 before) and no row differs in the grid alone. `main`'s code for every stored row, with its
+grid, is built on the VM next.
+
+**The attention regression is mended:** a value of coordinates and constants alone stays where it is read. The whole
+suite on it, merged with the other pending branches (s78), runs; a quarter in, none newly red against s75.
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
