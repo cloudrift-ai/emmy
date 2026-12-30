@@ -22,7 +22,7 @@ use crate::{Error, Name, Result};
 
 #[path = "free.rs"]
 mod free;
-pub(super) use free::{Item, WHOLE, bound_once};
+pub(super) use free::{WHOLE, bound_once};
 
 /// What a run past its limit of statements is refused by.
 pub(super) const TOO_LONG: &str = "a run longer than its limit of statements";
@@ -382,6 +382,8 @@ fn object<T>(shared: &Arc<T>) -> usize {
 /// What the runs of one key read off the kernel and not off its values: each fact is taken once, by the place in
 /// memory of the body or the loop it is of. The body stands as long as its key is taken: it is held here.
 pub(super) struct Known {
+    /// The slices that its loops walk ([`super::slices_of`]).
+    slices: Vec<String>,
     /// The body as the runs read it, and the named sizes of the body as it was given.
     pub body: Body,
     pub sizes: Vec<Name>,
@@ -393,8 +395,9 @@ pub(super) struct Known {
 }
 
 impl Known {
-    pub fn of(body: Body, sizes: Vec<Name>) -> Known {
+    pub fn of(body: Body, sizes: Vec<Name>, slices: Vec<String>) -> Known {
         Known {
+            slices,
             body,
             sizes,
             types: RefCell::default(),
@@ -487,6 +490,11 @@ pub(super) fn folds_over(l: &Loop) -> Vec<Accum> {
 }
 
 impl<'a> Run<'a> {
+    /// The slices that the loops of the kernel walk ([`super::slices_of`]).
+    pub fn slices(&self) -> &[String] {
+        &self.known.slices
+    }
+
     /// The tests that the run met and what it answered.
     pub fn met(&self) -> BTreeMap<Test, bool> {
         self.answers.met.borrow().clone()
@@ -1529,9 +1537,6 @@ impl<'a> Run<'a> {
     ) -> Result<()> {
         if l.step.is_some() {
             return outside("a loop that steps");
-        }
-        if l.axis.window.is_some() {
-            return outside("a loop over a window");
         }
         // A loop that seeds starts every reduction that escapes its body, each from what folding nothing gives.
         if l.seed {
