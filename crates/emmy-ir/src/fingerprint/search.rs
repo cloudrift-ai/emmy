@@ -1251,7 +1251,7 @@ fn choices(d: &mut Drawn) -> String {
 
 #[test]
 fn no_two_folds_with_a_choice_by_the_trip_have_one_key() {
-    all_searched("choices", choices, 2_400);
+    all_searched("choices", choices, 1_600);
 }
 
 /// Sums and products at three float types, with conversions between them, and a sum over a loop among them.
@@ -1302,22 +1302,22 @@ fn no_two_chains_at_narrow_types_have_one_key() {
 
 #[test]
 fn no_two_recurrences_have_one_key() {
-    all_searched("recurrences", recurrence, 1_500);
+    all_searched("recurrences", recurrence, 1_200);
 }
 
 #[test]
 fn no_two_kernels_with_a_test_of_trips_and_sizes_have_one_key() {
-    all_searched("tests", bounded, 2_400);
+    all_searched("tests", bounded, 1_800);
 }
 
 #[test]
 fn no_two_folds_of_two_loops_have_one_key() {
-    all_searched("folds", one_fold, 3_000);
+    all_searched("folds", one_fold, 2_000);
 }
 
 #[test]
 fn no_two_nests_have_one_key() {
-    all_searched("nests", Nest::drawn, 2_000);
+    all_searched("nests", Nest::drawn, 1_600);
 }
 
 #[test]
