@@ -83,7 +83,7 @@ def test_p1_waits_every_chunk_out() -> None:
 def test_the_producer_band_releases_the_previous_slot_under_p2() -> None:
     _compiled, kernel = _kernel(_code(256, 1024), {"WORK": "w4x1+p1", "TILE": _N128, "STAGE": "d4/smem-tma/p2"})
     assert 1 in _waits(statements(kernel))
-    # The release waits for a previous slot: from the second chunk on (``1 <= chunk / 64`` in the normal form).
+    # The release waits for a previous slot: from the second chunk on.
     (release,) = [
         guard
         for guard in statements(kernel, Cond)
@@ -92,7 +92,9 @@ def test_the_producer_band_releases_the_previous_slot_under_p2() -> None:
     (arrive,) = release.body
     (consumer,) = [loop for loop in _chunk_loops(kernel) if release in loop.body]
     chunk = consumer.axis.name
-    assert f"1 <= {chunk} / 64" in str(release.cond) and str(arrive.slot) == f"({chunk} / 64 + 3) % 4", (release.cond, arrive.slot)
+    first_thread = dict.fromkeys(release.cond.free_vars(), 0)
+    assert [bool(release.cond.eval({**first_thread, chunk: 64 * at})) for at in range(6)] == [at >= 1 for at in range(6)], release.cond
+    assert [arrive.slot.eval({chunk: 64 * at}) for at in range(6)] == [(at + 3) % 4 for at in range(6)], arrive.slot
 
 
 def test_four_cells_store_as_one_run() -> None:

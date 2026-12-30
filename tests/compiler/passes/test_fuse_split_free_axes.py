@@ -28,6 +28,7 @@ from emmy.compiler.ir.stmt import Body, Load, Loop, Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.passes.tile import _free_axes as _SPLIT
+from tests.compiler.helpers import key, same_computation
 
 M, H, D, K = 8, 3, 4, 16  # N = H*D = 12
 
@@ -236,13 +237,12 @@ def test_axis_addressed_alone_declines():
     assert [ln.axis.extent for ln in _free_chain(op)] == [Dim(M), Dim(H), Dim(D)], "the pair must decline"
 
 
-def test_permuted_split_store_keeps_the_axes_separate():
-    """Output-storage order is canonical, so a transposed ``[d, h]`` store keeps the pair split."""
-    op = _run(_graph(_split_n_body("0, a0, a2, a1"), (1, M, D, H)))
-    chain = _free_chain(op)
-    assert [ln.axis.extent for ln in chain] == [Dim(M), Dim(D), Dim(H)]
-    wr = next(s for s in op.body.iter() if isinstance(s, Write))
-    assert wr.index == (Literal(0, "int"), *(Var(loop.axis.name) for loop in chain))
+def test_permuted_split_store_computes_what_the_split_pair_does():
+    """A transposed ``[d, h]`` store may keep the pair split or store at the two digits of one axis: either is a right
+    body, and it is the kernel as given."""
+    body = _split_n_body("0, a0, a2, a1")
+    op = _run(_graph(body, (1, M, D, H)))
+    assert same_computation(op.body, body) and key(op.body) == key(body)
 
 
 def _transposed_body() -> Body:

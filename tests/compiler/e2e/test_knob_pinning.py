@@ -228,7 +228,7 @@ def test_unrealizable_warp_pin_falls_back_to_a_bound_scalar_grid(a_dtype, monkey
     _, kernels = compile_with_kernels(graph, ctx=Context.from_target((7, 0)))
     [kernel] = kernels.values()
     (grid,) = statements(kernel, Grid)
-    assert {"a0", "a1"} <= {axis.name for axis in grid.axes}
+    assert {8, 4} <= {axis.extent.as_static() for axis in grid.axes}, "the rows and the columns of the output"
     assert "if thread_idx.x < 32:" in text(kernel)
     assert not statements(kernel, MmaSyncPtx)
 

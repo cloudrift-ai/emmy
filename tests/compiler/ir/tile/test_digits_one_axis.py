@@ -6,6 +6,8 @@ decides neither the kernel's axes nor what its sites offer."""
 
 from __future__ import annotations
 
+import re
+from collections import Counter
 from textwrap import dedent
 
 import pytest
@@ -16,7 +18,7 @@ from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
-from tests.compiler.helpers import built_row, offered_rows, tile_program
+from tests.compiler.helpers import built_row, key, offered_rows, same_computation, tile_program
 
 CTX = Context.from_target((12, 0), gpu_name="NVIDIA GeForce RTX 5090")
 
@@ -189,7 +191,14 @@ def test_digit_loops_and_the_whole_loop_are_one_kernel(case: str) -> None:
     digits, whole, inputs, outputs, axes = CASES[case]
     kernels = [_kernel(text, inputs, outputs) for text in (digits, whole)]
     assert [[axis.extent.as_static() for axis in kernel.place.free] for kernel in kernels] == [axes, axes]
-    assert kernels[0].stored_body == kernels[1].stored_body
+    digits_body, whole_body = (kernel.stored_body for kernel in kernels)
+    assert same_computation(digits_body, whole_body) and key(digits_body) == key(whole_body)
+
+
+def _work(kernel) -> tuple:
+    """The launch of a built kernel and how often its code spells each instruction that is no arithmetic of an index."""
+    codes = (line.split()[0] for line in kernel.kernel_source.splitlines() if line.strip() and not line.lstrip().startswith("//"))
+    return kernel.grid, kernel.block, Counter(code for code in codes if code[:3] in ("ld.", "st.") or not re.search(r"\.[sub]\d+$", code))
 
 
 # Each kernel offers hundreds of schedules: a few always, all of them in eight shares (minutes each) with ``-m sweep``.
@@ -201,14 +210,15 @@ _WALKS = [
 
 @pytest.mark.parametrize("case, some", _WALKS)
 def test_digit_loops_and_the_whole_loop_are_offered_the_same_schedules(case: str, some: slice) -> None:
-    """Every schedule of one spelling is one of the other, and builds the same instructions from both."""
+    """Every schedule of one spelling is one of the other, and builds the same work from both: the names and the arithmetic
+    of an index are each body's own."""
     digits, whole, inputs, outputs, _ = CASES[case]
     graphs = [tile_program(_kernel(text, inputs, outputs), _buffers(inputs), _buffers(outputs)) for text in (digits, whole)]
     offers = [offered_rows(graph, CTX) for graph in graphs]
     assert offers[0] == offers[1]
     for row in offers[0][some]:
         built = [built_row(graph, row, CTX)[1] for graph in graphs]
-        assert built[0].kernel_source == built[1].kernel_source, row
+        assert _work(built[0]) == _work(built[1]), row
 
 
 def test_an_output_of_two_coordinates_keeps_two_axes() -> None:

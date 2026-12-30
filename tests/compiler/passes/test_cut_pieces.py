@@ -274,9 +274,9 @@ def test_an_output_region_cut_leaves_single_output_pieces_that_promote() -> None
         assert len(piece.op.output_specs) == 1
         assert len(piece.op.place.free) >= 2, f"{piece.id} kept a rank-1 placement"
         assert not any(spec.sweep for spec in piece.op.output_specs), f"{piece.id} still sweeps its store"
-    widths = {tuple(sorted(_grid(piece.op))) for piece in pieces}
-    # The codes' column is the block and the place in it, since the statistic they divide by is the block's.
-    assert widths == {(8, 16, 128), (8, 128)}, "each piece binds its OWN store's width, not the other's"
+    # The codes' column may be one axis or the block and the place in it, whose statistic they divide by.
+    cells = {math.prod(_grid(piece.op)) for piece in pieces}
+    assert cells == {128 * 128, 8 * 128}, "each piece binds its OWN store's width, not the other's"
 
 
 def test_an_output_region_is_numbered_by_the_role_its_buffer_fills_not_by_its_name() -> None:

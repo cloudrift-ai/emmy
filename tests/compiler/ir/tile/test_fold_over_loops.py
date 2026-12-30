@@ -23,7 +23,7 @@ from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
 from emmy.compiler.pipeline.passes.tile._row import launched
-from tests.compiler.helpers import built_row, host_kernel, offered_rows, one_kernel, recurrent, requires_cuda
+from tests.compiler.helpers import built_row, host_kernel, key, offered_rows, one_kernel, recurrent, requires_cuda
 
 CTX = Context.from_target((12, 0), gpu_name="NVIDIA GeForce RTX 5090")
 
@@ -215,11 +215,11 @@ def _lifted(text: str, inputs: dict, outputs: dict) -> TileOp:
 
 @pytest.mark.parametrize("name", list(CASES))
 def test_a_fold_over_digit_loops_lifts_as_the_fold_over_their_coordinate(name: str) -> None:
-    """The digit loops lift to the term of the one loop, and both compute what the digit loops spell."""
+    """The digit loops and the one loop lift to kernels of one key, and both compute what the digit loops spell."""
     digits, flat, inputs, answer = CASES[name]
     want = answer(**inputs)
     tile, one = _lifted(digits, inputs, want), _lifted(flat, inputs, want)
-    assert tile.loop_body.identity() == one.loop_body.identity()
+    assert key(tile.loop_body) == key(one.loop_body)
     assert sorted(axis.extent.as_static() for axis in tile.axes) == sorted(axis.extent.as_static() for axis in one.axes)
     shapes = {buffer: array.shape for buffer, array in want.items()}
     for body in (expand_calls(parse_body(digits)), tile.loop_body):
