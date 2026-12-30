@@ -1826,6 +1826,13 @@ test deleted or skipped, no assertion loosened. After the restamp, when the stal
 marked before, since no stored file bears on them. One table in the pull request: cause, count, what is lost against
 `main`, whether a card is needed, and the exception named.
 
+**One more wrong join, which the clean search missed: a power of a converted f16 value loses its rounding** (the
+join-on-key session's "U"; repeated here on `d8c19701d`). With `f16 v1 = in0`, the square `v1 * v1` at f16 has the key
+of the f32 square, and the cube too; `v1 + v1 + v1` is right. Four stored RTX 5090 kernels have such a power (858,
+1075, 1086, 1108, the tanh GELU at f16); no two stored kernels share a key through it. With the key's worker ahead of
+everything: red tests, the mend, the search made to draw one value twice in a chain, the large search again. **The
+restamp waits for it.**
+
 ## The cleanup of the crate (2026-12-28)
 
 The owner's word, relayed by the session that read the crate against the theory: "Let's start with the cleanup.
