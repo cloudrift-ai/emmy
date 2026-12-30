@@ -45,7 +45,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from itertools import combinations, product
@@ -634,7 +634,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                 if _alone(key, value, offered)
             )
             fresh_row = replace(fresh_row, knobs={key: value for key, value in fresh_row.knobs.items() if not _alone(key, value, offered)})
-            moved, dropped = _respelled_keys(fresh_row.knobs, frozenset(offered))
+            moved, dropped = _respelled_keys(fresh_row.knobs, offered)
             changed = bool(dropped) or any(old != new for old, new in moved.items())
             report.respelled_rows.extend(f"{row.name} {old} -> {new}" for old, new in moved.items() if old != new)
             report.dropped_keys.extend(f"{row.name}: {key} names no site of {_label(document.kernel(row.kernel))}" for key in dropped)
@@ -1021,24 +1021,30 @@ def _offers(tile: TileOp, ctx) -> dict[str, tuple[str, ...]]:
     return {key: values for _, each in kernel_offers(tile, ctx) for key, values in each.items()}
 
 
-def _respelled_keys(knobs: Mapping[str, object], offered: frozenset[str]) -> tuple[dict[str, str], list[str]]:
+def _respelled_keys(knobs: Mapping[str, object], offered: Collection[str]) -> tuple[dict[str, str], list[str]]:
     """Each key of a row by its spelling on the row's kernel as the fresh lowering built it, and the keys that have
     none. A scoped schedule key the fresh tile no longer offers moves to the one offered key of its
     family and kind (last route segment, :func:`_kind`) one segment away, when no other offered key is as near and no
     key of the row lands there already. A site address is an operand position, so a node the lift forms before it moves
     the address while the site stays, and a subroutine's name is its content's, so a change to how the value is written
-    moves the name while the site stays; a key the rule cannot map to exactly one site is dropped, never guessed."""
+    moves the name while the site stays. A site inside another is addressed through it, so it is looked for where the
+    outer one moved to. A key the rule cannot map to exactly one site is dropped, never guessed."""
     moved = {key: key for key in knobs}
     dropped: list[str] = []
     taken = {key for key in knobs if not _scoped(key) or key in offered}
-    for key in knobs:
+    sites: dict[str, str] = {}  # a site that moved -> where to
+    for key in sorted(knobs, key=lambda key: len(_segments(key))):
         if not _scoped(key) or key in offered:
             continue
-        same = [other for other in offered - taken if family_of(other) == family_of(key) and _kind(other) == _kind(key)]
-        ranked = sorted((_distance(key, other), other) for other in same)
-        if ranked and ranked[0][0] == 1 and (len(ranked) == 1 or ranked[1][0] > 1):
-            moved[key] = ranked[0][1]
-            taken.add(ranked[0][1])
+        family, _, site = key.partition("@")
+        around = max((old for old in sites if site.startswith((f"{old}.", f"{old}/"))), key=len, default="")
+        at = f"{family}@{sites.get(around, '')}{site[len(around) :]}"
+        same = [other for other in set(offered) - taken if family_of(other) == family_of(key) and _kind(other) == _kind(key)]
+        near = [other for other in same if _distance(at, other) == min(map(lambda each: _distance(at, each), same))]
+        if len(near) == 1 and _distance(at, near[0]) <= 1:
+            moved[key] = near[0]
+            taken.add(near[0])
+            sites.setdefault(site, near[0].partition("@")[2])
         else:
             dropped.append(key)
     return moved, dropped
