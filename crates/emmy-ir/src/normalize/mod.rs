@@ -151,6 +151,7 @@ pub(crate) fn with_bodies(stmt: &Arc<Statement>, bodies: Vec<Body>) -> Arc<State
 }
 
 mod behind;
+pub(crate) mod blocks;
 pub(crate) use behind::reads_a_fold_of;
 pub mod canonical;
 #[cfg(test)]
