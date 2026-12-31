@@ -722,17 +722,19 @@ O[s, m, n] = acc
     assert [{load.input for load in loaded_buffers(side)} for side in product.operands[:2]] == [{"A"}, {"W", "S"}]
 
 
-def test_a_loop_that_counts_groups_of_a_coordinate_stays_outside_the_rows() -> None:
-    """A head of a coordinate stored flat is no row of the output: the rows and the columns stay the last two loops."""
-    body = """
-        for h in 0..24:
-            for t in 0..64:
+@pytest.mark.parametrize("stored", ("t, 256 * h + d", "t, h, d", "h, t, d"))
+def test_a_grid_ends_with_one_axis_of_each_side_of_its_product(stored: str) -> None:
+    """The heads and the columns of a projection are both the weight's, and a tile takes one axis of each side. So the
+    heads stand outside the tokens and the columns, stored flat beside the columns or as a coordinate of their own."""
+    body = f"""
+        for t in 0..64:
+            for h in 0..24:
                 for d in 0..256:
                     for k in 0..512:
-                        a = load A[t, h, k]
-                        w = load W[k, h, d]
+                        a = load A[t, k]
+                        w = load W[h, d, k]
                         p = a * w
                         acc <- add(acc, p) over k
-                    O[t, 256 * h + d] = acc
+                    O[{stored}] = acc
         """
     assert [axis.name for axis in _tile(parse_body(body)).place.free] == ["h", "t", "d"]
