@@ -1028,6 +1028,11 @@ pub(super) fn loops_shared(body: &Body) -> Result<Body> {
 
 /// [`loops_shared`] of a kernel as it is written.
 fn as_written(body: &Body) -> Result<Body> {
+    as_written_tied(body, false)
+}
+
+/// Prototype: with `values`, a value two places compute ties their loops too, by the calls a cut's reading names it with.
+fn as_written_tied(body: &Body, values: bool) -> Result<Body> {
     let mut taken: HashSet<Name> = HashSet::new();
     for stmt in body.iter_stmts() {
         taken.extend(stmt.names());
@@ -1040,6 +1045,9 @@ fn as_written(body: &Body) -> Result<Body> {
     };
     let apart = Apart::of(body, &mut reading);
     reading.tie(&apart);
+    if values {
+        reading.tie(&super::outline::reductions_outlined(&apart)?);
+    }
     // Moved out first, a sum stands beside the loop that repeated it, and may share a loop there. A loop brought
     // outside a nest stands around values that do not read it, so they are moved out behind the sharing too.
     let mut out = apart;
