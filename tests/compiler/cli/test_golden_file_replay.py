@@ -407,6 +407,88 @@ def test_isolated_split_piece_keeps_its_partition_receipt(tmp_path):
         assert any(axis.window is not None and axis.window.partition for axis in node.op.axes), kernel.ref
 
 
+def test_a_row_replays_its_kernel_whole_everywhere(tmp_path):
+    """A row leaves out the key of its kernel's split where that site offers one value. Every replay of the row spells
+    it, so the kernel stays whole although nothing measured says so, and a value the row names stays the row's."""
+    from emmy.commands.compile import golden_row, resolve_golden_arg, selected_decisions
+    from emmy.compiler.ir.loop.ir import LoopOp
+    from emmy.compiler.pipeline.search.golden.realize import realized
+    from emmy.compiler.pipeline.search.pins import held_whole
+    from tests.compiler.realization import helpers as corpus
+
+    document = corpus.load_case(corpus.CASES_DIR / "attention/sdpa-volta-causal-mask-sm70.json").document
+    row = replace(document.rows[0], measurements=None, latency=None)
+    document = replace(document, rows=[row])
+    split = "REDUCE@map.1/twist"
+    assert split not in row.knobs
+    assert realized(document, row) is None
+
+    path = tmp_path / "working.json"
+    document.dump(path)
+    args = _args(path, realization=row.name, kernel=document.kernel(row.kernel).name)
+    assert selected_decisions(args, resolve_golden_arg(args)) == {"PLACE": "fuse", "LAYOUT": "folded", split: "", **row.knobs}
+    assert golden_row(document, row).route == {"PLACE": "fuse", split: ""}
+    kernel = document.kernel(row.kernel)
+    assert held_whole(document, replace(row, knobs={**row.knobs, split: "coop"}), kernel.op()) == {"PLACE": "fuse"}
+    [derived] = [node.op for node in kernel.program({}).nodes.values() if isinstance(node.op, LoopOp)]
+    assert held_whole(document, row, derived) == {"PLACE": "fuse"}, "a kernel stored as its derived body"
+
+
+def test_a_kernel_replayed_alone_reads_a_weight_as_it_is_stored():
+    """A weight the program transposes can be read folded, as the stored kernel reads it, or from its source layout by
+    another kernel. No row names a layout, so a replay of the kernel alone has to: nothing measured is asked for one."""
+    from emmy import config
+    from emmy.compiler.ir.base import ConstantOp
+    from emmy.compiler.ir.frontend.ir import TransposeOp
+    from emmy.compiler.pipeline.search.golden.realize import realized
+
+    weight = ConstantOp(name="w", load_ops=(TransposeOp((-2, -1)),), source_path="w", source_shape=(16, 16))
+    graph = _norm_matmul_graph()
+    graph.nodes["w"].op = weight
+    graph.inputs.remove("w")
+    document = inventory_document(graph, (8, 9))
+    [target], [row] = document.targets(), document.rows
+    program = document.executable(target, {})
+    with evidence_scope([]), pinned_knobs({"FAST_MATH": False, "PLACE": "fuse", "REDUCE": "", "LAYOUT": "folded"}):
+        picked = Pipeline.build(CUDA_PASSES).run(program, ctx=Context.from_target((8, 9)), db=None)
+    [(identity, knobs)] = _picked(picked)
+    assert identity == target.exact_identity
+    row = replace(row, pins={"FAST_MATH": False}, knobs=knobs)
+    with config.strict_evidence_override(True):
+        assert realized(replace(document, rows=[row]), row) is None
+
+
+def test_a_compile_and_a_serve_still_split_a_kernel_a_row_holds_whole(tmp_path):
+    """A kernel is held whole in the replay of a row of it alone. A compile and a serve from the same file publish its
+    regime and no decision, and split the kernel where the split is what was measured."""
+    from emmy import config
+    from emmy.commands.compile import resolve_golden_arg, selected_decisions
+    from emmy.commands.serve import _golden_regime_env
+    from emmy.compiler.pipeline.search.golden.realize import realized
+    from tests.compiler.realization import helpers as corpus
+
+    path, split, cap = tmp_path / "working.json", {"REDUCE@map.1/twist": "g8k"}, (7, 0)
+    document = corpus.load_case(corpus.CASES_DIR / "attention/sdpa-volta-causal-mask-sm70.json").document
+    whole = replace(document.rows[0], name="whole", measurements=None, latency=None)
+    seed = replace(whole, name="seed", knobs=None)
+    replace(document, rows=[whole, seed]).dump(path)
+    picked, taken = _compile_pinned(document, {"FAST_MATH": False, **split}, cap)
+    kernels = [(node.op, 1.0, 2.0, None) for node in _cuda_nodes(picked)]
+    record_greedy_pick(path, "seed", decisions=taken, kernels=kernels, reference_backend="torch")
+
+    document = GoldenFile.load(path)
+    assert [route.arm for route in document.routing] == [split]
+    [target] = document.targets()
+    args = _args(path, realization="whole")
+    decisions = selected_decisions(args, resolve_golden_arg(args))
+    assert decisions == {} and _golden_regime_env(str(path)).keys() == {f"EMMY_{name}" for name in precision_pins({})}
+    with sole_evidence([document]), pinned_knobs({"FAST_MATH": False, **decisions}), config.strict_evidence_override(True):
+        compiled = Pipeline.build(CUDA_PASSES).run(target.program(whole.bindings), ctx=Context.from_target(cap), db=None)
+    assert _picked(compiled) == _picked(picked) and len(_picked(compiled)) == 2
+    [row] = document.rows_of("whole")
+    assert realized(document, row) is None
+
+
 @pytest.mark.parametrize("selection", ["valid", "wrong_kernel", "substring", "bindings", "regime"])
 def test_kernel_row_selector_requires_one_exact_owned_row(tmp_path, monkeypatch, selection):
     from emmy.commands.compile import resolve_golden_arg, selected_decisions, selected_regime
@@ -434,7 +516,7 @@ def test_kernel_row_selector_requires_one_exact_owned_row(tmp_path, monkeypatch,
     selection = resolve_golden_arg(args)
     assert selection.rows == [row] and selection.pinned == []
     assert selected_regime(selection) == row.pins | precision_pins(row.pins)
-    assert selected_decisions(args, selection) == {"PLACE": "fuse", **row.knobs}
+    assert selected_decisions(args, selection) == {"PLACE": "fuse", "LAYOUT": "folded", **row.knobs}
     with pinned_knobs(selected_regime(selection) | selected_decisions(args, selection)):
         compiled = Pipeline.build(CUDA_PASSES).run(selection.graph, ctx=Context.from_target((8, 9)), db=None)
     assert _picked(compiled) == [(kernel.exact_identity, dict(schedule_row_key(row.knobs)))]
@@ -454,7 +536,7 @@ def test_kernel_row_selector_disambiguates_only_with_explicit_pins(tmp_path, mon
         args = _args(path, kernel=document.kernel(row.kernel).name)
         selection = resolve_golden_arg(args)
         assert selection.rows == [other]
-        assert selected_decisions(args, selection) == {"PLACE": "fuse", **other.knobs}
+        assert selected_decisions(args, selection) == {"PLACE": "fuse", "LAYOUT": "folded", **other.knobs}
     # Boolean and integer storage spellings must compare through the knob codec.
     selection = replace(selection, rows=[replace(other, knobs={"FAST_EXP": False, "UNROLL": 0})])
     with pinned_knobs({"FAST_EXP": "off", "UNROLL": "0"}):

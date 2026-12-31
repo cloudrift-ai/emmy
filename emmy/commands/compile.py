@@ -40,7 +40,7 @@ class CommandError(Exception):
 class PinnedRow:
     """One row a bench compiles under its own pins and times beside the greedy pick: a golden row (``record`` set) or
     a hand row (``--ab``, ``--tune``). ``knobs`` is the schedule row, ``pins`` the input regime, ``route`` the
-    kernel-set decisions that mint the row's kernel and hold it whole, as a hand pin (``PLACE=fuse`` for a root),
+    kernel-set decisions that mint the row's kernel and hold it whole, as a hand pin (``pins.held_whole``),
     ``shape`` a golden row's kernel signature, which the kernel table places it by, and ``dynamic`` the ``--dynamic``
     specs a string source is traced again under."""
 
@@ -405,13 +405,14 @@ def resolve_golden_arg(args, *, pins: dict | None = None, explicit: bool = True,
 
 
 def selected_decisions(args, selection: GoldenSelection | None) -> dict:
-    """For a named isolated row, its schedule; under ``--pin-route``, the decisions that mint the named rows — their routes
-    and cross-CTA splits, as one hand pin — so the compile takes the kernel set the file describes; empty otherwise,
-    and empty where the rows' routes disagree on a seam. For a traced program (``--program N``) the rows are those of
-    every target traced from it that time a kernel set, so the whole program compiles under the cuts its file records.
-    A named row that benches as no pinned row (a whole-target latency with no schedule and no measurement) pins the
-    decisions that mint the kernel set its latency names. The pin is the same hand pin ``EMMY_KNOBS`` publishes, so one
-    already set on a seam with another value is a conflict, refused."""
+    """For a named isolated row, its schedule and its kernel held whole (``realize.isolated_pins``); under
+    ``--pin-route``, the decisions that mint the named rows — their routes and cross-CTA splits, as one hand pin — so
+    the compile takes the kernel set the file describes; empty otherwise, and empty where the rows' routes disagree on a
+    seam. For a traced program (``--program N``) the rows are those of every target traced from it that time a kernel
+    set, so the whole program compiles under the cuts its file records. A named row that benches as no pinned row (a
+    whole-target latency with no schedule and no measurement) pins the decisions that mint the kernel set its latency
+    names. The pin is the same hand pin ``EMMY_KNOBS`` publishes, so one already set on a seam with another value is a
+    conflict, refused."""
     from emmy.compiler.pipeline.knob import values_equal  # noqa: PLC0415
     from emmy.compiler.pipeline.search.golden.realize import isolated_pins  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import hand_pins  # noqa: PLC0415
@@ -470,24 +471,22 @@ def golden_row(document, row) -> PinnedRow:
     """A golden row as the pinned row ``run`` benches and reports: its route is the kernel-set decisions that mint
     its kernel and hold it whole (``pins.held_whole``), its shape the kernel's structural signature. A piece of a split
     is split no further, so its route is the decisions that mint it alone."""
-    from emmy.compiler.context import Context  # noqa: PLC0415
     from emmy.compiler.pipeline.knob import family_of  # noqa: PLC0415
     from emmy.compiler.pipeline.search.dataset import ShapeKey  # noqa: PLC0415
     from emmy.compiler.pipeline.search.features import stamps  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import held_whole  # noqa: PLC0415
 
-    path, tile = document.path_to(row.kernel), document.kernel(row.kernel).op(row.bindings)
+    path, kernel = document.path_to(row.kernel), document.kernel(row.kernel).op(row.bindings)
     route = _route_pins(document, row.kernel)
     if row.knobs is not None and not any(family_of(key) == "REDUCE" for key in (path[-1].arm if path else ())):
-        held = held_whole(tile, row.knobs, Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name or None))
-        # The route's pins name the kernels they cut, and a bare fuse beside them would read as no cut anywhere.
-        route |= {key: value for key, value in held.items() if not path or key != "PLACE"}
+        # A route's pins name the kernels they cut, and a bare fuse beside them would deny those cuts.
+        route |= {key: value for key, value in held_whole(document, row, kernel).items() if not path or key != "PLACE"}
     return PinnedRow(
         name=row.name,
         knobs={str(key): str(value) for key, value in (row.knobs or {}).items()},
         pins=dict(row.pins),
         route=route,
-        shape=ShapeKey.from_s_features(stamps(tile)),
+        shape=ShapeKey.from_s_features(stamps(kernel)),
         record=row,
     )
 
