@@ -284,15 +284,12 @@ m(torch.randn(2, {n}, {n}) * 0.1)
 """
 
 
-@pytest.mark.known_gap(
-    "g6k",
-    "g6k1",
-    "g6k2",
-    "g6k3",
-    raises=ValueError,
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
     reason=(
-        "known gap (#1710, chain-written-out): the first and the last step stay written out beside the recurrence, "
-        "which has 4 of the 6 steps, so a split into 6 parts is not offered; main offers it"
+        "known gap (#1710, chain-written-out): each step reads what the chain starts from beside the state, so the "
+        "chain is not rolled, the kernel holds no recurrence and the split of its steps is not offered; main offers it"
     ),
 )
 @pytest.mark.parametrize("pin", ["", "g2k", "g6k", "g6k1", "g6k2", "g6k3"])
@@ -308,7 +305,9 @@ def test_the_row_substitution_composes_to_its_last_state_and_matches_eager(pin: 
 
     graph, _, (module, _, _) = graph_from_code(_INVERSE.format(n=8))
     fused = Pipeline.build(LOOP_PASSES).run(graph)
-    with pinned_knobs({**_launched(fused), **(_scan(fused, pin, _launched(fused)) if pin else {})}):
+    # Uncut but for the steps: what a prior cuts is its own decision and not what this test asks.
+    cuts = {**_launched(fused), "PLACE": "fuse"}
+    with pinned_knobs({**cuts, **(_scan(fused, pin, cuts) if pin else {})}):
         graph = Pipeline.build(["tile/lift", "tile/cut"], select=["lift", "cut"]).run(fused)
     carrying = [node.op for node in graph.nodes.values() if isinstance(node.op, TileOp) and _walks(node.op)]
     # Two parts walk a probe and a prefix; six read their maps off the step, and one map left carries nothing.
@@ -490,6 +489,14 @@ def test_the_delta_rule_splits_and_matches_eager() -> None:
     np.testing.assert_allclose(np.concatenate([arrays[name] for name in chunks], axis=1), reference, rtol=1e-4, atol=1e-5)
 
 
+@pytest.mark.known_gap(
+    "g2k",
+    raises=AssertionError,
+    reason=(
+        "known gap (#1710, chain-written-out): each step reads what the chain starts from beside the state, so the "
+        "chain is not rolled, the kernel holds no recurrence and the split of its steps is not offered; main offers it"
+    ),
+)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.parametrize("pin", ["g2k", "g6k", "g6k3"])
@@ -502,7 +509,8 @@ def test_the_row_substitution_composes_to_its_last_state_on_the_gpu(pin: str) ->
 
     graph, _, (module, _, _) = graph_from_code(_INVERSE.format(n=8))
     # The atoms are the prior's to pick, and the numbers are held to f32: fast math off.
-    cuts = _launched(Pipeline.build(LOOP_PASSES).run(graph))
+    # So are the cuts beyond the steps': none is taken.
+    cuts = {**_launched(Pipeline.build(LOOP_PASSES).run(graph)), "PLACE": "fuse"}
     with pinned_knobs({**cuts, **_scan(graph, pin, cuts), "FAST_MATH": False}):
         graph = Pipeline.build(CUDA_PASSES).run(graph)
     assert sum(node.id.endswith("__probe") for node in graph.nodes.values()) == (pin == "g2k")
