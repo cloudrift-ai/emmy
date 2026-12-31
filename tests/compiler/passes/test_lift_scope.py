@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from textwrap import dedent
 
 import numpy as np
@@ -12,6 +13,7 @@ from emmy.compiler.ir.pure.fold import binding_extents
 from emmy.compiler.ir.stmt import optimize_body, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
+from emmy.compiler.tensor import Tensor
 
 
 def _three_stores() -> LoopOp:
@@ -91,6 +93,19 @@ def test_the_lift_reads_a_size_of_the_program_and_no_other_free_name(monkeypatch
         lift_kernel(_three_stores())
     with pytest.raises(RuntimeError, match=r"stores C reads 'n' where nothing ahead binds it"):
         lift_kernel(_three_stores())
+
+
+def test_a_kernel_that_reads_a_size_and_no_buffer_is_one_kernel_outside_the_compile() -> None:
+    """A bound worked out from a size of the program alone, as a cut of a paging program stores it: no buffer and no loop
+    of the kernel has that size. A record asks for its identity once the compile is over, and a golden lifts it again,
+    where no program binds its sizes."""
+    body = parse_body("let i64 last = n - 1\nlet i64 one = 1\nbound = last + one\nC[0] = bound")
+    kernel = LoopOp(body=body, outputs={"C": Tensor("C", (1,), "i64")})
+    with binding_extents({"n"}):
+        tile = lift_kernel(kernel)
+        inside = tile.identity_key(with_io=True)
+    assert replace(tile, placement_decided=True).identity_key(with_io=True) == inside
+    assert lift_kernel(kernel).identity_key(with_io=True) == inside
 
 
 def test_a_load_whose_place_is_a_value_takes_that_value_as_an_operand() -> None:

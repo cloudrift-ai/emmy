@@ -24,7 +24,7 @@ from emmy.compiler.ir.expression import Expression, Literal, Var, affine_form
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import recurrences
 from emmy.compiler.ir.pure import Fold
-from emmy.compiler.ir.pure.fold import EXTENTS
+from emmy.compiler.ir.pure.fold import EXTENTS, binding_extents
 from emmy.compiler.ir.schedule.choices import Stage, Tile, Work
 from emmy.compiler.ir.schedule.classic import ClassicProblem
 from emmy.compiler.ir.schedule.classic.schedule import classic_state_keys
@@ -144,34 +144,36 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, launched: bool =
     so a bare nest a cut is forming binds the row its stored definition binds when the lift takes it back: the piece
     and its stored definition are one kernel with one identity. ``launched`` forms it as one step of its states
     instead (``_fromloop.peeled_steps``), ``None`` where it is none: a realization of the kernel, never a kernel.
-    The kernel keeps ``loop`` as the program it was formed from (``wire.formed_from``)."""
-    given, shapes = loop, io_shapes(loop) if shapes is None else shapes
-    # The kernel is read with its subroutines written out, each computed where it is read. Fusion stands the nests of a
-    # region side by side: every loop they may share they share here, so the grid is the loops around all of them, and
-    # two folds over one range are one fold with two states.
-    # A running sum is a fold by then. A kernel with a recurrence joins its nests once its states are buffers, whose
-    # loads say what waits (``seeded``).
-    loop = loop.written_out()
-    summed, _ = running_sums(loop.body)
-    if shares := not recurrences(summed):
-        loop = replace(loop, body=loops_shared(summed))
-    if (body := canonical_free_axes(loop.body, shapes)) is not None:
-        # A loop over every cell of a matrix is its rows and its columns by now, and a sum of a row leaves the columns.
-        loop = replace(loop, body=loops_shared(body) if shares else body)
-    tile = lift_loop_op(loop, launched=launched)
-    if tile is None:
-        return None
-    # A contraction that owns no free axis has no row for any tier to tile. Its row is a size-one
-    # output dimension Loop-IR normalization inlined; bound back, the term keeps every per-cell
-    # choice it had and gains the fragment ones beside them.
-    # The row binds where the kernel it forms still stores every output: a store the row reaches in a region whose
-    # term never reads it (a q norm's contraction beside a k norm's that reads flat workspaces) has no loop of the
-    # term binding it, and the term's lowering refuses that store.
-    for position in row_candidates(loop, tile, shapes):
-        bound = lift_loop_op(loop, body=row_bound_body(loop, position, ROW_AXIS, shapes), launched=launched)
-        if bound is not None and binds_the_row(bound, ROW_AXIS) and (stores := _stores(bound)) is not None and stores == _stores(tile):
-            return _in_scope(replace(bound, loop=given))
-    return _in_scope(replace(_store_ordered(tile), loop=given))
+    The kernel keeps ``loop`` as the program it was formed from (``wire.formed_from``). Its own loops bind every
+    coordinate of ``loop``, so a name it reads free is a size the launch binds, whoever asks and with no compile around."""
+    with binding_extents(loop.body.free):
+        given, shapes = loop, io_shapes(loop) if shapes is None else shapes
+        # The kernel is read with its subroutines written out, each computed where it is read. Fusion stands the nests of a
+        # region side by side: every loop they may share they share here, so the grid is the loops around all of them, and
+        # two folds over one range are one fold with two states.
+        # A running sum is a fold by then. A kernel with a recurrence joins its nests once its states are buffers, whose
+        # loads say what waits (``seeded``).
+        loop = loop.written_out()
+        summed, _ = running_sums(loop.body)
+        if shares := not recurrences(summed):
+            loop = replace(loop, body=loops_shared(summed))
+        if (body := canonical_free_axes(loop.body, shapes)) is not None:
+            # A loop over every cell of a matrix is its rows and its columns by now, and a sum of a row leaves the columns.
+            loop = replace(loop, body=loops_shared(body) if shares else body)
+        tile = lift_loop_op(loop, launched=launched)
+        if tile is None:
+            return None
+        # A contraction that owns no free axis has no row for any tier to tile. Its row is a size-one
+        # output dimension Loop-IR normalization inlined; bound back, the term keeps every per-cell
+        # choice it had and gains the fragment ones beside them.
+        # The row binds where the kernel it forms still stores every output: a store the row reaches in a region whose
+        # term never reads it (a q norm's contraction beside a k norm's that reads flat workspaces) has no loop of the
+        # term binding it, and the term's lowering refuses that store.
+        for position in row_candidates(loop, tile, shapes):
+            bound = lift_loop_op(loop, body=row_bound_body(loop, position, ROW_AXIS, shapes), launched=launched)
+            if bound is not None and binds_the_row(bound, ROW_AXIS) and (stores := _stores(bound)) is not None and stores == _stores(tile):
+                return _in_scope(replace(bound, loop=given))
+        return _in_scope(replace(_store_ordered(tile), loop=given))
 
 
 def _in_scope(tile: TileOp) -> TileOp:
@@ -184,7 +186,7 @@ def _in_scope(tile: TileOp) -> TileOp:
     except ValueError:
         return tile
     # A size of the program is bound by the launch, whether or not a buffer or a loop of this kernel has it.
-    outside = tile.extents | EXTENTS.get() | tile.loop.body.free
+    outside = tile.extents | EXTENTS.get()
     if unbound := [(stmt, name) for stmt, name in body.unbound_reads() if name not in outside]:
         (stmt, name), *more = unbound
         # No refusal, which a cut or a restamp that tries one would pass over.
