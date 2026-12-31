@@ -212,6 +212,11 @@ def _root_is_scheduled(root: Fold, ctx: Ctx) -> bool:
     return sched.schedule is not None and binds_root(sched.schedule.nodes[sched.tile.node_id(root)])
 
 
+def _folded(loop: Loop) -> set[str]:
+    """The names ``loop`` folds its rounds into."""
+    return {stmt.name for stmt in loop.body if isinstance(stmt, Accum)}
+
+
 def _factorize(op, ctx: Ctx, tail: tuple, out_val: str, store=None, output_specs: tuple = ()) -> Tile:
     """The recursive root walk — peel the projecting zero-axis ``Fold``\\ s, then bind each leaf to the grid via
     the ONE binding pipeline. A zero-axis :class:`Fold` with an operand recurses: its ``body`` (the projection /
@@ -255,10 +260,13 @@ def _factorize(op, ctx: Ctx, tail: tuple, out_val: str, store=None, output_specs
             own = frozenset()
         else:
             # The root's results keep their names (the cell's own accumulators, the values its step
-            # defines per cell); everything else its lowering defines — the cone's statistic a
+            # defines per cell), so a sibling that reads one (a second output stored at another type) reads the
+            # cell's and folds nothing again; everything else its lowering defines — the cone's statistic a
             # sibling shares — is read through the sibling's copy, by the step too, and by the tail an outer
             # level left, which reads any value this projection passes through (an expert's selected index).
+            results = set(root.exposes)
             siblings = [stmt for edge in op.operands if edge is not root for stmt in edge.lower(axes=axes)]
+            siblings = [stmt for stmt in siblings if not (isinstance(stmt, Loop) and _folded(stmt) and _folded(stmt) <= results)]
             own = {name for stmt in root.lower(axes=axes) for name in stmt.defines()} - set(root.exposes)
             # A value only the tiled root defines lives inside its cells' K loop, where no copy reaches: a statement
             # around the root reading one has nothing to read, so the row is declined and the greedy retries the next.
