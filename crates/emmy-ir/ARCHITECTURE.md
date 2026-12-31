@@ -205,9 +205,11 @@ body is an error, since a chain read at two cells doubles at every link and woul
 `stored_subroutine` gives the value a loop stores as a subroutine of its cell, where each entry of the cell is a loop or
 a number. `reductions_outlined` (`normalize/outline.rs`) is the kernel a cut reads: each reduction, and each value that
 reads fewer coordinates than its reader or goes into two computations, a call of a subroutine over what its body reads.
-A subroutine is named by a hash of its text (`normalize/subroutines.rs`), so two spellings of one value are two
-subroutines. What it defines is named by the order it is first met in: a process holds one object for one content, and
-the names of the first body it met would make every later kernel follow what the process lowered before.
+What the other parameters tell is no parameter: two query heads that share a key head read it as half their own number,
+so a score is over the query heads and not over the key heads beside them. A subroutine is named by a hash of its text
+(`normalize/subroutines.rs`), so two spellings of one value are two subroutines. What it defines is named by the order
+it is first met in: a process holds one object for one content, and the names of the first body it met would make every
+later kernel follow what the process lowered before.
 `loops_in_their_digits` returns the body as it is. None of them is a step of the body a kernel is written as, and no
 identity reads one.
 

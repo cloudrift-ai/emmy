@@ -521,12 +521,14 @@ fn over_what_it_reads(
         args: Vec::new(),
     };
     let mut out = taken.over(cone);
-    taken.told_by_others(&mut out);
+    taken.told_by_others(&mut out, told_by);
     while taken.wider_than_its_loops() {
         taken.args.clear();
         out = taken.over(cone);
-        taken.told_by_others(&mut out);
+        taken.told_by_others(&mut out, told_by);
     }
+    // Asked last: the half and the eighth of a loop beside its last digit are that loop, and it is taken for them above.
+    taken.told_by_others(&mut out, quotient_told_by);
     let axes = (taken.args.iter().enumerate())
         .map(|(place, arg)| {
             let named = arg.as_var().map(|name| &taken.around[name]);
@@ -621,7 +623,7 @@ impl Arguments<'_> {
     /// Leaves out of `body`, which reads the parameters, each one the others tell: a quotient of a loop that is a
     /// parameter itself, and a sum of others, as `32 * h + c + 64` is beside `h` and `c`. The widest first, and of two
     /// as wide the longer.
-    fn told_by_others(&mut self, body: &mut Body) {
+    fn told_by_others(&mut self, body: &mut Body, told_by: Told) {
         let names: Vec<Name> = (0..self.args.len())
             .map(|place| Name::new(&format!("{}{place}", self.stem)))
             .collect();
@@ -719,6 +721,9 @@ impl Arguments<'_> {
     }
 }
 
+/// What a parameter is over the names of others, where they tell it.
+type Told = fn(&Expression, &[(&Expression, Name)]) -> Option<Expression>;
+
 /// `read` over the names of `others`: each loop it reads is one of them, or it is a sum of them and a number.
 fn told_by(read: &Expression, others: &[(&Expression, Name)]) -> Option<Expression> {
     let bare: HashMap<Name, Expression> = (others.iter())
@@ -753,6 +758,41 @@ fn told_by(read: &Expression, others: &[(&Expression, Name)]) -> Option<Expressi
     }
     form.terms = sum;
     Some(affine_sum(form, &|_| unranked()))
+}
+
+/// `read` over the names of `others` where each loop it reads stands in a quotient one of them tells ([`quotients_of`]).
+fn quotient_told_by(read: &Expression, others: &[(&Expression, Name)]) -> Option<Expression> {
+    let told = quotients_of(read, others);
+    let named = |name: &Name| others.iter().any(|(_, other)| other == name);
+    told.free_vars().iter().all(named).then_some(told)
+}
+
+/// `read` with each quotient by a multiple of what one of `others` divides the same place by as a quotient of that one:
+/// beside the query head's first column `128 * (v / 128)` the key head `v / 256` is that column over 256.
+fn quotients_of(read: &Expression, others: &[(&Expression, Name)]) -> Expression {
+    let divided = |e: &Expression| match e.operation() {
+        Some((op @ (Operation::Divide | Operation::FloorDivide), [of, by])) => {
+            Some((op, of.clone(), by.int_literal().filter(|by| *by > 0)?))
+        }
+        _ => None,
+    };
+    if let Some((op, of, by)) = divided(read) {
+        let tells = others.iter().find_map(|(other, name)| {
+            let form = affine_terms(other, ExprClass::Index);
+            let [(times, held)] = &form.terms[..] else {
+                return None;
+            };
+            let (its, place, least) = divided(held)?;
+            let times = whole(*times) as i64;
+            let told =
+                its == op && place == of && by % least == 0 && times > 0 && form.offset == 0.0;
+            told.then_some((*name, by / least * times))
+        });
+        if let Some((name, by)) = tells {
+            return Expression::apply(op, vec![Expression::var(&name), Expression::int(by)]);
+        }
+    }
+    read.map_children(&mut |child| quotients_of(child, others))
 }
 
 /// How many times `form` holds `term`.
@@ -1331,6 +1371,35 @@ mod tests {
         assert_eq!(
             headers(&outlined(block)),
             ["(p0 in 0..16): v4 <- add(v4, v3) over v0"]
+        );
+    }
+
+    /// Eight query heads over four key heads, both read off one flat column: a score is over the query heads, and the key
+    /// head is half of one. So it is where the operands are read by the head's first column.
+    #[test]
+    fn a_quotient_of_a_quotient_that_is_a_parameter_is_no_other_parameter() {
+        let given = |query: &str, key: &str| {
+            format!(
+                "for i in 0..6:\n  for v in 0..128:\n    for j in 0..6:\n      for d in 0..16:\n        a = load Q[{query}, i]\n        \
+                 b = load K[{key}, j]\n        m = a * b\n        s <- add(s, m) over d\n      e = exp(s)\n      \
+                 w = load V[v, j]\n      y = e * w\n      o <- add(o, y) over j\n    O[i, v] = o"
+            )
+        };
+        let scores = |query: &str, key: &str| headers(&outlined(&given(query, key))).remove(0);
+        let halved = "(p0 in 0..8, p1 in 0..6, p2 in 0..6): v4 <- add(v4, v3) over v0";
+        assert_eq!(scores("v / 16, d", "v / 32, d"), halved);
+        assert_eq!(scores("16 * (v / 16) + d", "16 * (v / 32) + d"), halved);
+        // Three query heads a pair of key heads: neither tells the other.
+        let apart = scores("v / 16, d", "v / 24, d");
+        assert!(apart.starts_with("(p0 in 0..8, p1 in 0..6, p2 in 0..6, p3 in 0..6)"));
+        // A packed weight's column by its byte, its half of the byte and its block of scales is the column.
+        let weight = outlined(
+            "for r in 0..8:\n  for c in 0..4:\n    for k in 0..64:\n      b = load B[r, k / 2]\n      h = load T[b, k % 2]\n      \
+             z = load S[r, k / 16]\n      w = h * z\n      x = load X[c, k]\n      p = w * x\n      s <- add(s, p) over k\n    O[r, c] = s",
+        );
+        assert!(
+            weight.contains("p1 in 0..64") && !weight.contains("0..32"),
+            "{weight}"
         );
     }
 
