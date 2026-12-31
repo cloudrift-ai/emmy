@@ -274,13 +274,15 @@ The loop then takes its last number, one more than the largest of the loops in t
 changed over with each other keep two keys: a match lost, and never two kernels joined.
 
 **What a loop leaves in a fold is told by the folds it is computed from** (`fingerprint/free.rs`, `groups_of`). A loop
-whose folds read each other is run once for each group of them, as a loop is run once for each store: a group is a fold
-with the folds that the statements it is computed from fold, and a fold takes its total from the group that is its own.
-So one loop of two sums that both read a running maximum, and a loop for each sum with the maximum again, are one
-kernel, which is what the cut's reading writes. A group that reads none of its own folds is a plain fold of the loop,
-rounded as one. The folds of a group stand in the order that gives the least hashes, of every order where they are
-four or fewer, so the order the folds are written in is no part of the key; a group of more keeps the written order,
-a match lost. A loop that stores and reads what it folds takes all its folds together still.
+whose folds read each other is run for each fold with the group of that fold, as a loop is run for each store: the
+fold, then the folds that the statements it is computed from fold, as they are written. Only those statements are
+run, and the fold takes what its own group leaves in it. So one loop of two sums that both read a running maximum, and
+a loop for each sum with the maximum again, are one kernel, which is what the cut's reading writes. A fold whose group
+is itself, and reads nothing it folds, is a plain fold of the loop, rounded as one. A loop that goes on from an earlier
+one starts each fold of a group from what that group left in it, where the folds then go on, so a loop cut in two is
+one loop for a fold if the folds it reads go on. The order the other folds of a group are written in is still part of
+the key: a match lost for a group of three or more. A loop that stores and reads what it folds takes all its folds
+together, as does one where a statement of a group reads a fold outside it.
 
 **A choice is told by its answers** (`fingerprint/symbol.rs`). A test is one or nought, so a product with one is what
 each answer makes of it, exact at every type, and `f * (x - y)` is `f * x - f * y`. A choice and the opposite choice are
