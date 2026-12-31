@@ -85,7 +85,9 @@ CTX_PREFIX = "H_"
 # convert a stored FP8 operand. Stored V100 kernels can thereby gain a tensor-core schedule and change S_warp_eligible
 # without changing their exact kernel identity. Earlier datasets and weights must be rebuilt.
 # Version 18 counts a symbolic loop at the size the kernel is compiled for, in every ``S_ext_*`` feature. Before, one
-# kernel at 512 tokens and at 131,072 had one feature row. Earlier datasets and weights must be rebuilt.
+# kernel at 512 tokens and at 131,072 had one feature row. It also offers a kernel the splits of its first operand that
+# reduces where an earlier one only adds what it loads, so a row that names no split is no longer read at the one value
+# its site offered. Earlier datasets and weights must be rebuilt.
 FEATURIZER_VERSION = 18
 
 # The features that name a candidate's regime rather than describe it — the ``S_ext_n_symbolic_axis`` stamp a
