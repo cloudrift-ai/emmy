@@ -122,9 +122,17 @@ many more schedules and takes over ten minutes.
   no recorded path from their parent and 13 compile to other kernels, so those need a tune. 2 name a setting that no
   longer applies.
 - **Order.** Record after items 1 to 3. They move kernels, and a changed golden means another refit and another gate.
-- **The nightly gate is red.** 12 slices of the cost models hold a miss that is on no list: 7 on the A100, 3 on the RTX
-  PRO 6000 SE, 2 on the H100. The owner accepts them into `KNOWN_MISSES`, or a refit after new timings removes them.
-  Never add one to make the gate green. The refused Qwen3.6 program fails one more nightly test.
+- **The nightly gate is red.** 12 slices of the cost models hold a miss that is on no list. The owner left them for the
+  refit after the new timings (2026-12-30). Do not add them to `KNOWN_MISSES` before that; if one is still there after
+  it, ask the owner. The refused Qwen3.6 program fails one more nightly test.
+
+  | Card | Cost model | Slices |
+  | --- | --- | --- |
+  | A100 | placement | 1, 4, 5, 12, 19, 23, 25 |
+  | H100 | placement | 2 |
+  | H100 | schedule | 21 |
+  | RTX PRO 6000 SE | placement | 3, 25, 29 |
+
 - **Two RTX 5090 rows do not finish.** `emmy golden realize` compiled them for almost two hours each before it was
   stopped. Find them with a time limit a row; they are likely chains of item 1.
 
