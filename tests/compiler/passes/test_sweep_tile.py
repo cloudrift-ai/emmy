@@ -23,7 +23,7 @@ from emmy.compiler.pipeline.fork import iter_leaves
 from emmy.compiler.pipeline.passes.lowering.kernel._factor import _ordered
 from emmy.compiler.pipeline.passes.tile._subroutine import kernel_seams
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import binder_refusal, compile_with_kernels, requires_cuda, tile_shapes
+from tests.compiler.helpers import binder_refusal, compile_with_kernels, one_kernel, requires_cuda, tile_shapes
 
 classic_forks = import_module("emmy.compiler.pipeline.passes.tile.schedule.040_schedule").classic_forks
 
@@ -556,6 +556,58 @@ def test_a_loop_of_the_sweep_between_the_sides_stands_around_the_tile(tile: str)
         eager = [out.double() for out in module(*example)]
     for have, want in zip(_run(compiled, example, ("a", "b", "x")), eager, strict=True):
         torch.testing.assert_close(torch.from_numpy(have).double().reshape(want.shape), want, rtol=1e-4, atol=1e-4)
+
+
+# A product that seeds a state, whose three steps run behind it in the same loops: the tile stores the first slot of
+# the buffer the steps read and store.
+_SEEDED = """for i in 0..16:
+    for j in 0..32:
+        for k in 0..32:
+            p = load a[i, k]
+            q = load b[k, j]
+            r = p * q
+            c <- add(c, r) over k
+        s[0, i, j] = c
+        for t in 0..3:
+            u = load s[t, i, j]
+            v = load x[t, i, j]
+            w = u * v
+            s[t + 1, i, j] = w
+        d = load s[3, i, j]
+        o[i, j] = d
+for h in 0..3:
+    e = load y[h]
+    f = e * e
+    z[h] = f
+"""
+
+
+def _seeded(ctx=CTX):
+    """The program of :data:`_SEEDED`, its one kernel with its schedule open, and its node."""
+    inputs = {"a": (16, 32), "b": (32, 32), "x": (3, 16, 32), "y": (3,)}
+    graph = one_kernel(parse_body(_SEEDED), inputs, {"o": (16, 32), "s": (4, 16, 32), "z": (3,)})
+    with pinned_knobs(_FUSED):
+        cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph, ctx=ctx)
+    return graph, cut, *(node for node, n in cut.nodes.items() if isinstance(n.op, TileOp))
+
+
+def test_every_offered_tile_that_seeds_a_state_binds() -> None:
+    """The tile stores the seed ahead of every step, so the steps run behind it: they store other cells of its buffer."""
+    _, cut, node = _seeded()
+    assert _refused_rows(cut, node, _FUSED) == ([], True)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+def test_a_tile_that_seeds_a_state_matches_its_steps_on_the_gpu() -> None:
+    graph, _, _ = _seeded(Context.probe())
+    with pinned_knobs({**_FUSED, "FAST_MATH": "off", "TILE": "f2x2", "WORK": "t16x8"}):
+        compiled, kernels = compile_with_kernels(graph)
+    assert "f2x2" in {str(node.op.knobs.get("TILE")) for node in compiled.nodes.values()}
+    a, b, x, y = example = (torch.randn(16, 32), torch.randn(32, 32), torch.randn(3, 16, 32), torch.randn(3))
+    out, _, squares = _run(compiled, example, ("a", "b", "x", "y"))
+    np.testing.assert_allclose(out, (a @ b * x.prod(0)).numpy(), rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(squares, (y * y).numpy(), rtol=1e-6)
 
 
 # Golden program 7's arm that leaves one kernel running both of its Gated DeltaNet recurrences: the cuts of what
