@@ -17,13 +17,14 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from multiprocessing import get_context
 
 from emmy.compiler.context import Context
 from emmy.compiler.pipeline.search import features
 from emmy.compiler.pipeline.search.dataset.group import GoldenGroup, pack_features
+from emmy.compiler.pipeline.search.dataset.kernel import KernelKey, role_types
 from emmy.compiler.pipeline.search.dataset.pool import GoldenPool
 from emmy.compiler.pipeline.search.dataset.shape import ShapeKey
 from emmy.compiler.pipeline.search.pins import pinned_knobs
@@ -447,11 +448,11 @@ def _resolve_placement(pool: GoldenPool, ctx: Context, decide):
 
 
 def _recorded_kernel_set(
-    pool: GoldenPool, ctx: Context, decisions: dict[str, dict], unmatched: list[str]
+    pool: GoldenPool, ctx: Context, decisions: Mapping[object, dict], unmatched: list[str]
 ) -> tuple[Counter, frozenset[str]]:
     """The kernel set the golden left below the pool's kernel, by exact identity with multiplicity, and the kernels
     it cut on the way there. The walk that follows the golden ends in it: at a placement fork it takes the decision
-    recorded on the kernel by its identity, whatever seams it names (``pins.spelled_arm``); a kernel with no decision
+    recorded on the kernel (:func:`_decision_on`), whatever seams it names (``pins.spelled_arm``); a kernel with no decision
     stays fused, and every kernel stays unsplit and
     folded, since a cut is decided before either. A kernel whose recorded cut is not on offer (a stale spelling)
     is named in ``unmatched`` and kept whole."""
@@ -468,7 +469,7 @@ def _recorded_kernel_set(
             return leaves[0]
         root = fp.root_op.with_io(fp.match.graph, fp.match.root)
         identity = root.identity_key(with_io=True)
-        arm = spelled_arm(fp, decisions.get(identity, {}))
+        arm = spelled_arm(fp, _decision_on(root, pool, decisions))
         if arm is None:
             unmatched.append(identity[:12])
             return leaves[0]
@@ -482,7 +483,7 @@ def _recorded_kernel_set(
 
 
 def walk_placement(
-    pool: GoldenPool, ctx: Context, decisions: dict[str, dict], prior=None, *, own: bool = False
+    pool: GoldenPool, ctx: Context, decisions: Mapping[object, dict], prior=None, *, own: bool = False
 ) -> tuple[list[PlacementFork], list[str]]:
     """One pool's kernel-set forks (``pins.KERNEL_SET_DOMAINS``: placement cuts, cross-CTA and carry splits,
     layouts), in walk order, and the kernels whose recorded decision the walk could not take (a stale spelling, or
@@ -536,7 +537,7 @@ def walk_placement(
                 return leaves[0]
         else:
             # A split or layout fork offers one kernel-set decision per arm; the first arm keeps the kernel as it is.
-            arm = spelled_arm(fp, decisions.get(identity, {}))
+            arm = spelled_arm(fp, _decision_on(root, pool, decisions))
             chosen = next((i for i, leaf in enumerate(leaves) if arm is not None and leaf is arm[0]), None)
             if chosen is None:
                 unmatched.append(identity[:12])
@@ -554,7 +555,7 @@ def walk_placement(
             # A seam is named by its content, so the seam a piece of this kernel was cut at is offered here too, and
             # cutting it first leaves other kernels than the golden's. Where the golden cut this kernel at one of the
             # positive seams, the walk follows that one.
-            arm = spelled_arm(fp, decisions.get(identity, {}))
+            arm = spelled_arm(fp, _decision_on(root, pool, decisions))
             followed = next((i for i in positives if arm is not None and leaves[i] is arm[0]), followed)
         pick = followed if prior is None else min(range(len(leaves)), key=prior.mean_scores_features(feats).__getitem__)
         forks.append(PlacementFork(tier, ShapeKey.from_s_features(features.stamps(root)).is_dyn, feats, labels, positives, pick))
@@ -574,16 +575,45 @@ def walk_placement(
     return forks, unmatched
 
 
-def placement_decisions(pools: Sequence[GoldenPool], like: GoldenPool) -> dict[str, dict]:
+def placement_decisions(pools: Sequence[GoldenPool], like: GoldenPool) -> dict[object, dict]:
     """Recorded kernel-set arms (``PLACE`` seams cut or values kept, a ``REDUCE`` split, a ``LAYOUT``) in ``like``'s
-    card, precision regime and sizes, by kernel identity."""
-    return {
-        pool.kernel.exact_identity: pool.rows[0].knobs
+    card, precision regime and sizes, by what tells the kernel: its exact identity, and :func:`_told_by_key`."""
+    decided = [
+        pool
         for pool in pools
         if pool.rows
         and (pool.gpu, pool.regime) == (like.gpu, like.regime)
         and all(like.bindings.get(name) == size for name, size in pool.bindings.items())
-    }
+    ]
+    by_key = {_told_by_key(pool.kernel.exact_identity, pool.kernel.op): pool.rows[0].knobs for pool in decided}
+    return {told: arm for told, arm in by_key.items() if told} | {pool.kernel.exact_identity: pool.rows[0].knobs for pool in decided}
+
+
+#: What tells a kernel apart from its text, by its exact identity (:func:`_told_by_key`).
+_TOLD: dict[str, tuple | None] = {}
+
+
+def _told_by_key(identity: str, op: Callable) -> tuple | None:
+    """What two kernels that are one kernel written two ways share where their buffers fill the same roles, as
+    ``SearchDB.same_as`` tells them: the key, each buffer's label and its type. ``None`` for a kernel with no key.
+    ``op`` gives the kernel, and is called once for an exact ``identity``."""
+    if identity not in _TOLD:
+        kernel = op()
+        key = KernelKey.of(kernel)
+        told = key.key is not None and None not in key.labels
+        _TOLD[identity] = (key.key, key.labels, tuple(role_types(kernel))) if told else None
+    return _TOLD[identity]
+
+
+def _decision_on(root, pool: GoldenPool, decisions: Mapping[object, dict]) -> dict:
+    """The kernel-set arm recorded on the kernel ``root`` the walk of ``pool`` stands at, or none. A piece is found by
+    its key where no decision has its exact identity: a buffer between two pieces is named by the cuts that led to it,
+    and the body's order follows that name where two loads are alike but for their buffer."""
+    identity = root.identity_key(with_io=True)
+    if identity in decisions or identity == pool.kernel.exact_identity:
+        return decisions.get(identity, {})
+    told = _told_by_key(identity, lambda: root)
+    return decisions.get(told, {}) if told else {}
 
 
 def _walk_packed(task: tuple) -> tuple[list[GoldenGroup], list[tuple[str, str, str]], str | None]:
