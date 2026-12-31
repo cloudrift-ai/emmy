@@ -81,6 +81,8 @@ enum Tied {
 pub(super) struct Reading {
     axes: Classes<Tied>,
     taken: HashSet<Name>,
+    /// How many nests took a loop outside a fold of theirs, which it computes again ([`Unit::repeats_a_fold`]).
+    folds_again: usize,
 }
 
 impl Reading {
@@ -456,10 +458,11 @@ impl Unit {
             })
     }
 
-    /// Whether the loop at `depth` of the nest, brought outside those around it, computes a fold of theirs again.
+    /// Whether the loop at `depth` of the nest, brought outside those around it, computes a fold of theirs again, or
+    /// the subroutine that stands for one.
     fn repeats_a_fold(&self, depth: usize) -> bool {
         let mut ahead = self.chain[..depth].iter().flat_map(|link| &link.ahead);
-        ahead.any(|stmt| !stmt.nested().is_empty())
+        ahead.any(|stmt| !stmt.nested().is_empty() || matches!(&**stmt, Statement::Call(_)))
     }
 
     /// The loop at `depth` of the nest, brought outside those around it, which keep the values that stand in them.
@@ -907,6 +910,8 @@ impl Scope {
         let out = self.placed(made.collect(), &gone);
         debug_assert!(out.is_some(), "groups of loops that wait on each other");
         for group in groups {
+            let again = |(at, depth): &&(usize, usize)| self.units[*at].repeats_a_fold(*depth);
+            reading.folds_again += group.iter().filter(again).count();
             let name = |(at, depth): &(usize, usize)| {
                 Tied::Loop(self.units[*at].chain[*depth].l.axis.name)
             };
@@ -1023,11 +1028,11 @@ pub(super) fn loops_shared(body: &Body) -> Result<Body> {
     }
     let written = as_written(body)?;
     // Along the values it computes more than once a kernel may share more ([`along`]).
-    Ok(along::along_calls(body, &written).unwrap_or(written))
+    Ok(along::along_calls(body, &written).unwrap_or(written.0))
 }
 
-/// [`loops_shared`] of a kernel as it is written.
-fn as_written(body: &Body) -> Result<Body> {
+/// [`loops_shared`] of a kernel as it is written, and how many of its nests compute a fold again for it.
+fn as_written(body: &Body) -> Result<(Body, usize)> {
     let mut taken: HashSet<Name> = HashSet::new();
     for stmt in body.iter_stmts() {
         taken.extend(stmt.names());
@@ -1037,6 +1042,7 @@ fn as_written(body: &Body) -> Result<Body> {
     let mut reading = Reading {
         axes: Classes(BTreeMap::new()),
         taken,
+        folds_again: 0,
     };
     let apart = Apart::of(body, &mut reading);
     reading.tie(&apart);
@@ -1064,7 +1070,7 @@ fn as_written(body: &Body) -> Result<Body> {
             "a kernel with its loops shared reads {name} out of the scope that binds it"
         )));
     }
-    Ok(out)
+    Ok((out, reading.folds_again))
 }
 
 mod along;

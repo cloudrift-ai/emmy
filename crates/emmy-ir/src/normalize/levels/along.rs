@@ -31,7 +31,7 @@ const KEY_LIMIT: u64 = 2_000_000;
 
 /// `body` with its loops shared along its repeated values, where that shares more than `written`, the kernel with its
 /// loops shared as it is written, and is the same kernel by its key.
-pub(super) fn along_calls(body: &Body, written: &Body) -> Option<Body> {
+pub(super) fn along_calls(body: &Body, written: &(Body, usize)) -> Option<Body> {
     // The calls are written out at the end, and one the kernel holds already would be too.
     let is_call = |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Call(_));
     if body.iter_stmts().iter().any(is_call) {
@@ -57,9 +57,11 @@ pub(super) fn along_calls(body: &Body, written: &Body) -> Option<Body> {
     if calls.is_empty() {
         return None;
     }
-    let tied = as_written(&expand_calls_but(&named, calls.into_keys().collect()).ok()?).ok()?;
-    let read = as_written(&expand_calls_but(&tied, HashSet::new()).ok()?).ok()?;
-    if read.loops().len() >= written.loops().len() {
+    let (tied, first) =
+        as_written(&expand_calls_but(&named, calls.into_keys().collect()).ok()?).ok()?;
+    let (read, behind) = as_written(&expand_calls_but(&tied, HashSet::new()).ok()?).ok()?;
+    let (written, again) = written;
+    if (first + behind, read.loops().len()) >= (*again, written.loops().len()) {
         return None;
     }
     let key = |body: &Body| Some(fingerprint::key(body, KEY_LIMIT).ok()?.key);
