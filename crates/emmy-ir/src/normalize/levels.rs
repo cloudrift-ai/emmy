@@ -81,6 +81,7 @@ enum Tied {
 pub(super) struct Reading {
     axes: Classes<Tied>,
     taken: HashSet<Name>,
+    once: bool,
 }
 
 impl Reading {
@@ -981,7 +982,10 @@ fn crossed((one, m): (&Unit, &Link), (other, n): (&Unit, &Link)) -> bool {
 
 /// `body` with its loops shared, in this scope and in every one inside it.
 fn shared(body: &Body, reading: &mut Reading) -> Body {
-    let mut out = body.clone();
+    let mut out = match reading.once {
+        true => super::once::each_value_once(body),
+        false => body.clone(),
+    };
     loop {
         while out
             .stmts()
@@ -1028,6 +1032,11 @@ pub(super) fn loops_shared(body: &Body) -> Result<Body> {
 
 /// [`loops_shared`] of a kernel as it is written.
 fn as_written(body: &Body) -> Result<Body> {
+    as_written_tied(body, false)
+}
+
+/// Prototype: with `once`, each scope computes an equal value once before its loops are shared.
+fn as_written_tied(body: &Body, once: bool) -> Result<Body> {
     let mut taken: HashSet<Name> = HashSet::new();
     for stmt in body.iter_stmts() {
         taken.extend(stmt.names());
@@ -1037,6 +1046,7 @@ fn as_written(body: &Body) -> Result<Body> {
     let mut reading = Reading {
         axes: Classes(BTreeMap::new()),
         taken,
+        once,
     };
     let apart = Apart::of(body, &mut reading);
     reading.tie(&apart);
