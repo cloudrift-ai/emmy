@@ -163,6 +163,12 @@ def joinCut (cut again : Bool) : Kernel × List String :=
     (if cut then joinText "0..10" "m" [("s", "B")] ++ (if again then ["let f32 n = -1e30"] else []) ++
       joinText "10..20 seed=false" (if again then "n" else "m") [("s", "B")] "2" else joinText "0..20" "m" [("s", "B")]) ++ ["O[0] = s"])
 
+/-- Two sums that read one running maximum, over 12 trips: in one loop of three folds, or each in a loop with a maximum of its own. -/
+def joinBeside (apart : Bool) : Kernel × List String :=
+  (over [12] (stored := [1]) do let l ← joinOver 12 [B, C]; emit (.write O [0] (.div (l.getD 1 0) (l.getD 0 0))),
+    (if apart then joinText "0..12" "m" [("s", "B")] ++ joinText "0..12" "n" [("t", "C")] "2" else joinText "0..12" "m" [("s", "B"), ("t", "C")]) ++
+      ["v = t / s", "O[0] = v"])
+
 /-! ### Values with a choice -/
 
 /-- The buffers that are loaded, as `Core/ChoicesJson` has them, and those that are stored, one for each value. -/
@@ -222,7 +228,8 @@ def oneKey : List Pair := [
     (over [4, 4] (loop 4 fun j => loop 4 fun i => do emit (.write O [i, j] (← load A [j, i])))),
   choice "Two arms that are one value" [less x y (a + b) (b + a) + x * y] [a + b + x * y],
   choice "An operand that both arms have" [less x y (a + 1) (b + 1)] [less x y a b + 1],
-  beside "A sum that reads the running maximum, in one loop, or in two where both go on" (joinCut false false) (joinCut true false)]
+  beside "A sum that reads the running maximum, in one loop, or in two where both go on" (joinCut false false) (joinCut true false),
+  beside "Two sums that read one running maximum, in one loop of three folds or in a loop for each" (joinBeside false) (joinBeside true)]
 
 /-- One kernel, and a key may give two: a match that is lost, and never a wrong one. With every trip free a key does not see that a loop is
 turned or written out. The steps that bring the loops to one form ahead of it find that. -/
