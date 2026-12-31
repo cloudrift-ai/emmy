@@ -57,13 +57,9 @@ step.
   need it rolled. Ask whether the roll should take every chain it finds. Bring the count of goldens whose identity would
   move, and the time of a compile.
 
-### 2. NVFP4 products, up to 60 times slower
+### 2. A fold that names no loop
 
-The thread grid lost its split into blocks. A store over 32 blocks and a store over the 256 values in them no longer
-share a loop, so every value computes its block's scale again.
-
-- **Done:** the loop over the blocks is shared (`normalize/blocks.rs`), and the mark `blocks-apart` is gone.
-- **Left:** the mark `fold-names-no-loop`. Its fix turns four masked tests red until item 3 is in.
+The mark `fold-names-no-loop`, two tests. Its fix turns four masked tests red until item 3 is in.
 
 ### 3. State under a mask
 
@@ -77,8 +73,6 @@ Measured on an RTX 5090 with the stored schedule, against `main`.
 
 | Kernel | Slower by | What is known |
 | --- | ---: | --- |
-| Vision tower normalization, after the block and in the merger | 7.3 to 24.6 times | Only one of its two reductions can be scheduled |
-| Softmax over a product, cooperative rows | 1.9 to 10.5 times | One launch group a cell instead of one a row |
 | One sum of sigmoid weights | 3.2 times | Not explained; perhaps each unrolled copy computes the shared weights |
 | One pointwise kernel, unrolled tiles | 2.0 to 2.9 times | The two axes of the tile changed places |
 | One matrix product | 1.9 times | `ptxas` gives it 40 registers instead of 255 |
@@ -97,7 +91,6 @@ smaller fused region.
 | `cut-gone` | 9 | A stored cut the fresh kernel does not offer. Check first whether a new tune finds a better one |
 | `refused-by-name` | 8 | Loads and stores that wait on each other, trip by trip |
 | `key-lost-match` | 7 | One computation, two keys. A new law of the key needs its proof in the same PR |
-| `two-walks` | 7 | The lowering loads each cell of a row twice |
 | `read-ahead` | 2 | See below |
 | `statistic-row-gone` | 6 | The reader of a head-major product offers no flat row statistic |
 

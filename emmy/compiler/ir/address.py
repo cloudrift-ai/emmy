@@ -1,10 +1,10 @@
-"""Flat-address `Expression` builders — fold-aware `sum` / `product` over int / `Expression` terms, plus
-`split_pair` / `split_addressable` — the re-fused
-split-store spelling of an axis across two buffer dims, and whether per-atom-origin addressing is
-exact for one — and `gmem_axis_step` / `gmem_row_stride` — how a gmem `Load`'s flat address moves
-along one axis, the row step (`ldm`) a fragment loader reads off the index and buffer shape and the
-contiguity its columns need, plus `BYTE_SLAB_PAD` — the smem row pad a cp.async-staged byte slab
-carries. This is generic IR addressing algebra with no schedule, search, or pass-layer dependency.
+"""Flat-address `Expression` builders — fold-aware `add` / `mul` over int / `Expression` terms — and what is read off
+an address: `split_pair` / `split_addressable` — the re-fused split-store spelling of an axis across two buffer dims,
+and whether per-atom-origin addressing is exact for one — `gmem_axis_step` — how a gmem `Load`'s flat address moves
+along one axis, the row step (`ldm`) of a fragment loader and the contiguity its columns need — and `divisible` /
+`copies_aligned` — where a copy starts. Beside them the widths both the schedule and the lowering copy at:
+`copy_width`, `pick_swizzle_atom` and `BYTE_SLAB_PAD`, the smem row pad a cp.async-staged byte slab carries. This is
+generic IR addressing algebra with no schedule, search, or pass-layer dependency.
 """
 
 from __future__ import annotations
@@ -45,17 +45,13 @@ _SWIZZLE_BY_BYTES: tuple[tuple[int, str], ...] = ((128, "B128"), (64, "B64"), (3
 
 
 def pick_swizzle_atom(inner_elems: int, elem_bytes: int) -> tuple[int, str]:
-    """The swizzle atom for a slab whose inner (contiguous) row is ``inner_elems``
-    elements of ``elem_bytes`` — the ONE mode derivation the TMA descriptor (hardware
-    in-copy swizzle) and the cp.async fill (software destination XOR) both consume.
-    Returns ``(atom_elems, mode)``: the widest atom in
-    ``{128, 64, 32}`` B that fits and divides the span wins — a 256 B inner (128 fp16
-    elems) picks ``B128`` (64 elems, descriptor box split ``[2, 64]``); a 64 B inner (32
-    fp16 elems) picks ``B64`` (32 elems, no split). ``(inner_elems, "NONE")`` when no
-    atom fits (the descriptor keeps the unswizzled box). Shared by the descriptor build,
-    the box-coordinate split, and the drain's per-slab mode derivation so all three agree
-    (a disagreement makes the descriptor's swizzle claim a width its box doesn't have —
-    a TMA copy deadlock)."""
+    """The swizzle atom of a slab whose inner (contiguous) row is ``inner_elems`` elements of ``elem_bytes``, as
+    ``(atom_elems, mode)``: the widest atom in ``{128, 64, 32}`` B that divides the row's span. A 256 B row (128 fp16
+    elements) picks ``B128`` (64 elements, descriptor box split ``[2, 64]``); a 64 B row picks ``B64`` (32 elements, no
+    split). ``(inner_elems, "NONE")`` when no atom fits: the descriptor keeps the unswizzled box.
+
+    The one derivation for what the descriptor claims, where a box may start, what a software fill XORs and what the
+    drain reads: a claim of a width the box does not have is a TMA copy deadlock."""
     inner_bytes = inner_elems * elem_bytes
     for wb, mode in _SWIZZLE_BY_BYTES:
         we = wb // elem_bytes
@@ -193,15 +189,6 @@ def gmem_axis_step(load: Load, axis_name: str, inputs) -> tuple[int, int] | None
     return _axis_step(address, axis_name)
 
 
-def gmem_row_stride(load: Load, axis_name: str, inputs) -> int | None:
-    """The flattened gmem stride between successive ``axis_name`` rows of ``load``'s buffer — the
-    fragment loaders' row step (``ldm``). The UNBOUNDED reading of :func:`gmem_axis_step`: a row
-    step that only holds inside a block is no ``ldm``, because the loader applies it across the
-    whole tile. ``None`` when underivable — the schedule gate's decline signal."""
-    step = gmem_axis_step(load, axis_name, inputs)
-    return step[0] if step is not None and step[1] == 0 and step[0] > 0 else None
-
-
 def copy_width(slab_cols: int, elem_bytes: int) -> int:
     """Elements per vector copy (``cp.async`` or the blocking vector load) of a slab row ``slab_cols`` elements
     wide: the widest run whose byte size is a legal copy width (16, 8 or 4) and that divides the row, so a copy
@@ -240,11 +227,6 @@ def _run_gcd(a: int, b: int) -> int:
     window of ``g = gcd(a, b)`` sits inside both a ``a``-aligned ``a``-window and a ``b``-aligned
     ``b``-window, so the joint delta holds there."""
     return b if a == 0 else a if b == 0 else math.gcd(a, b)
-
-
-def _int_lit(e: Expression) -> int | None:
-    """``e``'s value when it is an integer :class:`Literal`, else ``None``."""
-    return e.value if isinstance(e, Literal) and isinstance(e.value, int) and not isinstance(e.value, bool) else None
 
 
 def divisible(expression: Expression, n: int) -> bool:

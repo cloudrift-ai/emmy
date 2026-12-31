@@ -217,10 +217,18 @@ fn all_told(given: &[&Body]) -> Vec<Result<String, String>> {
         .collect()
 }
 
+/// What a run over every cell cannot read of a kernel that has a key: more statements than the limit, and a number it
+/// drew for a loaded one that a type does not hold or does not say. Any other refusal is of the kernel.
+const OF_THE_RUN: [&str; 3] = [
+    "the fingerprint is not told: a run longer than its limit of statements",
+    "the fingerprint is not told: a number that ",
+    "the fingerprint is not told: a conversion from ",
+];
+
 /// What `told` gives for each of `bodies`, all over the same cells: every cell, under the case's own limit, and as
-/// a key is taken where a run over every cell does not read one of them. A case's kernels are small enough to run whole,
-/// and that run holds the laws and nothing else, so it stands ahead. It draws a number for a loaded whole number, which a
-/// narrow type may not hold, and reads no loop over a window: the key reads both.
+/// a key is taken where that run does not read one of them. A case's kernels are small enough to run whole, and that
+/// run holds the laws and nothing else, so it stands ahead: a kernel it refuses for more than a limit of its own
+/// ([`OF_THE_RUN`]) has no key either.
 fn over_the_same_cells(
     bodies: &[&Body],
     told: &dyn Fn(fingerprint::Kernel) -> emmy_ir::Result<fingerprint::Fingerprint>,
@@ -235,7 +243,16 @@ fn over_the_same_cells(
     let every = over(fingerprint::Cells::Every);
     let found = match every.iter().all(|found| found.is_ok()) {
         true => every,
-        false => over(fingerprint::Cells::Free),
+        false => {
+            let free = over(fingerprint::Cells::Free);
+            for (refused, key) in every.iter().zip(&free) {
+                let Err(refused) = refused else { continue };
+                let refused = refused.to_string();
+                let of_the_run = OF_THE_RUN.iter().any(|why| refused.starts_with(why));
+                assert!(of_the_run || key.is_err(), "a key all the same: {refused}");
+            }
+            free
+        }
     };
     (found.into_iter())
         .map(|found| found.map_err(|refused| refused.to_string()))
