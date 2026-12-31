@@ -1,0 +1,31 @@
+# A step reads its state through a subroutine, whose call does not say which cells: no loop of its nest leaves the loop
+# of steps.
+# body
+sub row(t in 0..3, i in 0..4) -> c:
+  for m in 0..8:
+    y = load s[t, i, m]
+    c <- add(c, y) over m
+for i in 0..4:
+  for j in 0..8:
+    x = load X[i, j]
+    s[0, i, j] = x
+for t in 0..3:
+  for i in 0..4:
+    for j in 0..8:
+      c = call row[s](t, i)
+      a = load A[t, i, j]
+      z = c * a
+      s[t + 1, i, j] = z
+# form
+for a0 in 0..4:
+  for a1 in 0..8:
+    in0 = load X[a0, a1]
+    s[0, a0, a1] = in0
+  for a2 in 0..3:
+    for a3 in 0..8:
+      for a4 in 0..8:
+        in1 = load s[a2, a0, a4]
+        acc0 <- add(acc0, in1) over a4
+      in2 = load A[a2, a0, a3]
+      v0 = acc0 * in2
+      s[a2 + 1, a0, a3] = v0

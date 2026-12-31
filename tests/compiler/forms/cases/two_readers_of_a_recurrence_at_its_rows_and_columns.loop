@@ -1,0 +1,39 @@
+# Two nests read the states of one recurrence, one at the row of its loop and one at the column. The loop they share is
+# the one over the columns.
+# body
+sub S(t in 0..3, i in 0..8, j in 0..8) -> v seed 0.0:
+  x = load X[t, i, j]
+  y = load Y[t, i]
+  back = recur(t - 1, i, j)
+  p = back * y
+  v = p + x
+for j in 0..8:
+  for t in 0..3:
+    for m in 0..8:
+      s = call S[X, Y](t, m, j)
+      q = load Q[t, m]
+      p = s * q
+      o <- add(o, p) over m
+    out[t, j] = o
+for i in 0..8:
+  for j in 0..8:
+    s = call S[X, Y](2, i, j)
+    last[i, j] = s
+# form
+sub s_8afa4d52d3ee(p0 in 0..3, p1 in 0..8, p2 in 0..8) -> v2 seed 0.0:
+  in0 = load Y[p0, p1]
+  in1 = load X[p0, p1, p2]
+  v0 = recur(p0 - 1, p1, p2)
+  v1 = in0 * v0
+  v2 = in1 + v1
+for a0 in 0..8:
+  for a1 in 0..3:
+    for a2 in 0..8:
+      v0 = call s_8afa4d52d3ee[Y, X](a1, a2, a0)
+      in0 = load Q[a1, a2]
+      v1 = in0 * v0
+      acc0 <- add(acc0, v1) over a2
+    out[a1, a0] = acc0
+  for a3 in 0..8:
+    v2 = call s_8afa4d52d3ee[Y, X](2, a3, a0)
+    last[a3, a0] = v2

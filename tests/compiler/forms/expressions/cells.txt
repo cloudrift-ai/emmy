@@ -1,0 +1,24 @@
+# Two spellings of one cell are one kernel, and two cells are two.
+with element in 0..8
+cell element + 1 + 2 ~ element + 3
+cell element * 2 * 3 ~ element * 6
+cell element - 1 ~ element + -1
+cell element - 1 !~ 1 - element
+
+# The digits of a coordinate, spelled two ways.
+with i in 0..64, j in 0..8
+cell 2 * (i / 4) + (i / 2) % 2 ~ i / 2
+cell (i % 8) / 2 ~ (i / 2) % 4
+cell (i % 16) % 8 ~ i % 8
+cell 2 * ((i / 2) % 4) + i % 2 ~ i % 8
+cell i - i % 8 ~ 8 * (i / 8)
+cell i + j - i % 8 ~ 8 * (i / 8) + j
+cell minimum(i, 63) ~ i
+
+# An operation an index may hold folds over integer literals, and an inexact quotient floors.
+with a0 in 0..8
+cell (a0 - a0 + 3) / 2 ~ 1
+cell (a0 - a0 - 7) / 2 ~ -4
+cell maximum(1, 2) * a0 ~ 2 * a0
+cell a0 + minimum(3, 1) ~ a0 + 1
+cell a0 % 1, a0 // 1 ~ 0, a0

@@ -175,7 +175,7 @@ def test_the_kernel_is_the_tile_its_schedule_fork_was_offered() -> None:
     scheduled = next(op for op in cuda.source_chain() if isinstance(op, TileOp))
     assert tile.schedule is None and scheduled.schedule is not None and kernel_tile(scheduled) is tile
     loop = formed_from(tile)
-    assert kernel_identity(cuda) == tile.identity_key(structural=False, with_io=True) != loop.identity_key(structural=False, with_io=True)
+    assert kernel_identity(cuda) == tile.identity_key(with_io=True) != loop.identity_key(with_io=True)
     assert stamps(cuda) == stamps(scheduled) == stamps(tile) == structure_features(tile.loop_body, {**tile.outputs, **tile.inputs})
     assert stamps(tile) != structure_features(loop.body, {**tile.outputs, **tile.inputs}), "the twist derives another reduction"
 

@@ -1,0 +1,273 @@
+# A value moves out of the loops whose coordinates it does not read. What it waits on holds it.
+
+# A load moves out of a loop that steps.
+# given
+for a in 0..4 step 1:
+  x = load X[]
+  o[a] = x
+# optimized
+x = load X[]
+for a in 0..4 step 1:
+  o[a] = x
+
+# A loop that reads nothing of the one around it moves with what reads its sum.
+# given
+for a in 0..4:
+  for b in 0..8 step 1:
+    xb = load X[b]
+    acc <- add(acc, xb)
+  v = exp(acc)
+  out[a] = v
+# optimized
+for b in 0..8 step 1:
+  xb = load X[b]
+  acc <- add(acc, xb)
+v = exp(acc)
+for a in 0..4:
+  out[a] = v
+
+# One that stores stays: moved, it would store another number of times.
+# given, optimized
+for a in 0..4:
+  for b in 0..8:
+    xb = load X[b]
+    scratch[b] = xb
+  out[a] = xb
+
+# One that holds a barrier stays, and bounds nothing below it.
+# given
+for r in 0..4:
+  init f32 acc = 0
+  for k in 0..16 seed=false:
+    x = load X[k]
+    acc <- add(acc, x) over k
+    Sync
+  y = add(acc, 1.0)
+  O[r] = y
+# optimized
+for r in 0..4:
+  init f32 acc = 0
+  for k in 0..16 seed=false:
+    x = load X[k]
+    acc <- add(acc, x) over k
+    Sync
+  y = acc + 1.0
+  O[r] = y
+
+# A branch that seeds the sum it updates holds all of it, and moves as a value does.
+# given
+for a in 0..5:
+  for b in 0..6:
+    if a + 1 < 5:
+      init f32 acc = 0.0
+      first = load X[a]
+      acc <- add(acc, first)
+      next = load X[a + 1]
+      acc <- add(acc, next)
+    out[a, b] = acc
+# optimized
+for a in 0..5:
+  if a + 1 < 5:
+    init f32 acc = 0
+    first = load X[a]
+    acc <- add(acc, first)
+    next = load X[a + 1]
+    acc <- add(acc, next)
+  for b in 0..6:
+    out[a, b] = acc
+
+# A block that updates a sum seeded ahead of it stays with the seed: a branch, a branch in a branch, a loop that does
+# not seed, one around a branch.
+# given
+for a in 0..5:
+  first = load X[a]
+  for b in 0..6:
+    init f32 acc = 0.0
+    acc <- add(acc, first)
+    if a + 1 < 5:
+      next = load X[a + 1]
+      acc <- add(acc, next)
+    out[a, b] = acc
+# optimized
+for a in 0..5:
+  first = load X[a]
+  for b in 0..6:
+    init f32 acc = 0
+    acc <- add(acc, first)
+    if a + 1 < 5:
+      next = load X[a + 1]
+      acc <- add(acc, next)
+    out[a, b] = acc
+# given
+for a in 0..5:
+  first = load X[a]
+  for b in 0..6:
+    init f32 acc = 0.0
+    acc <- add(acc, first)
+    if a < 4:
+      if 0 < a:
+        next = load X[a + 1]
+        acc <- add(acc, next)
+    out[a, b] = acc
+# optimized
+for a in 0..5:
+  first = load X[a]
+  for b in 0..6:
+    init f32 acc = 0
+    acc <- add(acc, first)
+    if a < 4:
+      if 0 < a:
+        next = load X[a + 1]
+        acc <- add(acc, next)
+    out[a, b] = acc
+# given
+for a in 0..5:
+  first = load X[a]
+  for b in 0..6:
+    init f32 acc = 0.0
+    acc <- add(acc, first)
+    for k in 0..3 seed=false:
+      next = load Y[a, k]
+      acc <- add(acc, next)
+    out[a, b] = acc
+# optimized
+for a in 0..5:
+  first = load X[a]
+  for b in 0..6:
+    init f32 acc = 0
+    acc <- add(acc, first)
+    for k in 0..3 seed=false:
+      next = load Y[a, k]
+      acc <- add(acc, next)
+    out[a, b] = acc
+# given
+for a in 0..5:
+  first = load X[a]
+  for b in 0..6:
+    init f32 acc = 0.0
+    acc <- add(acc, first)
+    for k in 0..3 seed=false:
+      if k < 2:
+        next = load Y[a, k]
+        acc <- add(acc, next)
+    out[a, b] = acc
+# optimized
+for a in 0..5:
+  first = load X[a]
+  for b in 0..6:
+    init f32 acc = 0
+    acc <- add(acc, first)
+    for k in 0..3 seed=false:
+      if k < 2:
+        next = load Y[a, k]
+        acc <- add(acc, next)
+    out[a, b] = acc
+
+# So does one whose sum is seeded outside the loop, whose every trip adds, and what reads the sum ahead of it.
+# given
+for a in 0..5:
+  init f32 acc = 0.0
+  for b in 0..6 seed=false:
+    before = exp(acc)
+    out[a, b] = before
+    if a + 1 < 5:
+      next = load X[a + 1]
+      acc <- add(acc, next)
+  total[a] = acc
+# optimized
+for a in 0..5:
+  init f32 acc = 0
+  for b in 0..6 seed=false:
+    before = exp(acc)
+    out[a, b] = before
+    if a + 1 < 5:
+      next = load X[a + 1]
+      acc <- add(acc, next)
+  total[a] = acc
+# given
+for a in 0..5:
+  init f32 acc = 0.0
+  for b in 0..6 seed=false:
+    before = exp(acc)
+    out[a, b] = before
+    if a < 4:
+      if 0 < a:
+        next = load X[a + 1]
+        acc <- add(acc, next)
+  total[a] = acc
+# optimized
+for a in 0..5:
+  init f32 acc = 0
+  for b in 0..6 seed=false:
+    before = exp(acc)
+    out[a, b] = before
+    if a < 4:
+      if 0 < a:
+        next = load X[a + 1]
+        acc <- add(acc, next)
+  total[a] = acc
+# given
+for a in 0..5:
+  init f32 acc = 0.0
+  for b in 0..6 seed=false:
+    before = exp(acc)
+    out[a, b] = before
+    for k in 0..3 seed=false:
+      next = load Y[a, k]
+      acc <- add(acc, next)
+  total[a] = acc
+# optimized
+for a in 0..5:
+  init f32 acc = 0
+  for b in 0..6 seed=false:
+    before = exp(acc)
+    out[a, b] = before
+    for k in 0..3 seed=false:
+      next = load Y[a, k]
+      acc <- add(acc, next)
+  total[a] = acc
+# given
+for a in 0..5:
+  init f32 acc = 0.0
+  for b in 0..6 seed=false:
+    before = exp(acc)
+    out[a, b] = before
+    for k in 0..3 seed=false:
+      if k < 2:
+        next = load Y[a, k]
+        acc <- add(acc, next)
+  total[a] = acc
+# optimized
+for a in 0..5:
+  init f32 acc = 0
+  for b in 0..6 seed=false:
+    before = exp(acc)
+    out[a, b] = before
+    for k in 0..3 seed=false:
+      if k < 2:
+        next = load Y[a, k]
+        acc <- add(acc, next)
+  total[a] = acc
+
+# A read behind a store of its buffer stays, and so does a second read of that buffer behind a barrier. A read of a
+# buffer the kernel does not store moves.
+# given
+for i in 0..4:
+  O[0] = one
+  back = load O[0]
+  Sync
+  again = load O[0]
+  staged = load S[0]
+  P[i] = back
+  Q[i] = staged
+  R[i] = again
+# optimized
+staged = load S[0]
+for i in 0..4:
+  O[0] = one
+  back = load O[0]
+  Sync
+  again = load O[0]
+  P[i] = back
+  Q[i] = staged
+  R[i] = again

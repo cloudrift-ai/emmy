@@ -17,6 +17,7 @@ from emmy.compiler.ir.expression import (
     CastExpression,
     Expression,
     Literal,
+    QuasiAffine,
     SimplifyCtx,
     TernaryExpression,
     Var,
@@ -123,7 +124,10 @@ def gmem_axis_step(load: Load, axis_name: str, inputs) -> tuple[int, int] | None
       with the offset, so the offset's delta is exact within one block: that is what ``run``
       carries;
     - a DELINEARIZED read, where a reshape re-strides the rows and the components re-read one flat
-      coordinate (:func:`_delinearized`), tried when the per-component walk gives up.
+      coordinate, ``c_j = (flat / stride_j) % dim_j``. Flattening that back, ``Σ_j c_j · stride_j``, is ``flat``
+      itself by the mixed-radix identity, which the quasi-affine sum of the address says whatever way the
+      components are spelled. The walk of the whole address is tried when the per-component walk gives up, and
+      reads the operand's REAL row stride off a reshaped view where the declared one walks the wrong rows.
 
     ``None`` for an unknown buffer, an absent axis, a symbolic trailing extent, or any index the
     two readings do not cover — the schedule gate's decline signal."""
@@ -153,8 +157,15 @@ def gmem_axis_step(load: Load, axis_name: str, inputs) -> tuple[int, int] | None
         return None
     if not gave_up:
         return delta, run
-    flat = _delinearized(load.index, dims)
-    return None if flat is None else _axis_step(flat, axis_name)
+    # The flat address itself, where every dim is known: a reshape's components put the coordinate they re-read back
+    # together in its sum.
+    if len(dims) < 2 or not all(d.is_static and d.as_static() > 0 for d in dims):
+        return None
+    address, stride = Literal(0, "int"), 1
+    for pos in reversed(range(len(dims))):
+        address = BinaryExpression("+", address, BinaryExpression("*", load.index[pos], Literal(stride, "int")))
+        stride *= dims[pos].as_static()
+    return _axis_step(address, axis_name)
 
 
 def gmem_row_stride(load: Load, axis_name: str, inputs) -> int | None:
@@ -183,7 +194,7 @@ def copies_aligned(load: Load, inner: str, chunk: int, inputs, *, per: int = 1) 
     its buffer — the source alignment a vector copy of that width needs. A copy starts where ``inner`` is a multiple
     of ``chunk · per`` (``per`` is how many ``inner`` positions one stored element holds: two for a packed byte), so
     the flat address at ``inner = chunk · per · j`` must be a provable multiple of ``chunk`` for every ``j``. The
-    proof reads the whole address, simplified: a slice's offset, a row stride off the grid, and ``inner`` split across
+    proof reads the whole address as its quasi-affine sum: a slice's offset, a row stride off the grid, and ``inner`` split across
     dims at a pitch off it (a slice reshaped flat) each leave a term it cannot prove, while a dense reshape's quotient
     and remainder recombine. A symbolic dim is an unknown factor of the strides before it, and the buffer's own base
     is aligned, as an allocation is. ``False`` for an unknown buffer."""
@@ -196,7 +207,7 @@ def copies_aligned(load: Load, inner: str, chunk: int, inputs, *, per: int = 1) 
         address = BinaryExpression("+", address, BinaryExpression("*", load.index[pos].substitute(start), stride))
         dim = t.shape[pos]
         stride = BinaryExpression("*", stride, Literal(dim.as_static(), "int") if dim.is_static else Var(f"__dim{pos}"))
-    return _divisible(address.simplify(SimplifyCtx.empty()), chunk)
+    return _divisible(address, chunk)
 
 
 def _run_gcd(a: int, b: int) -> int:
@@ -212,130 +223,91 @@ def _int_lit(e: Expression) -> int | None:
 
 
 def _divisible(expression: Expression, n: int) -> bool:
-    """Whether ``expression`` is PROVABLY a multiple of ``n``: every additive term is; a product's literal factor
-    ``c`` leaves ``n / gcd(c, n)`` to the other factor, and any other product needs one factor that is; a quotient
-    ``a / c`` is when ``a`` is a multiple of ``c · n``, a remainder ``a % c`` when both ``a`` and ``c`` are. Each rule
-    holds for any integer operands under C's truncating division. Conservative: an opaque var answers no."""
-    if n == 1:
-        return True
-    if (v := _int_lit(expression)) is not None:
-        return v % n == 0
-    if not isinstance(expression, BinaryExpression):
-        return False
-    if expression.op in ("+", "-"):
-        return _divisible(expression.left, n) and _divisible(expression.right, n)
-    if expression.op == "*":
-        for side, other in ((expression.left, expression.right), (expression.right, expression.left)):
-            if (c := _int_lit(other)) is not None:
-                return _divisible(side, n // math.gcd(c, n))
-        return _divisible(expression.left, n) or _divisible(expression.right, n)
-    if (c := _int_lit(expression.right)) is not None and c > 0:
-        if expression.op == "/":
-            return _divisible(expression.left, c * n)
-        if expression.op == "%":
-            return c % n == 0 and _divisible(expression.left, n)
-    return False
+    """Whether ``expression`` is PROVABLY a multiple of ``n``. It is read as its quasi-affine sum, so the proof does
+    not turn on how a quotient or a remainder is spelled, and a quotient beside what it leaves is the value: the
+    number of the sum is a multiple; whatever the sum takes ``c`` times owes ``n / gcd(c, n)``, which a name never
+    is, a quotient ``a / c`` is when ``a`` is a multiple of ``c`` times it, a remainder ``a % c`` when both ``a`` and
+    ``c`` are, and a product when one factor is. Conservative: an opaque var answers no."""
+    read = QuasiAffine.of(expression)
+    return read is not None and _multiple(read, n)
+
+
+def _multiple(read: QuasiAffine, n: int) -> bool:
+    """:func:`_divisible` of a quasi-affine sum."""
+    names, quotients, remainders, others, number = read.written()
+
+    def owed(taken: int) -> int:
+        return n // math.gcd(taken, n)
+
+    def product(other: Expression, n: int) -> bool:
+        return isinstance(other, BinaryExpression) and other.op == "*" and (_divisible(other.left, n) or _divisible(other.right, n))
+
+    return (
+        number % n == 0
+        and all(owed(taken) == 1 for taken, _ in names)
+        and all(owed(taken) == 1 or _multiple(of, by * owed(taken)) for taken, of, by in quotients)
+        and all(owed(taken) == 1 or (by % owed(taken) == 0 and _multiple(of, owed(taken))) for taken, of, by in remainders)
+        and all(owed(taken) == 1 or product(other, owed(taken)) for taken, other in others)
+    )
 
 
 def _axis_step(expression: Expression, axis: str) -> tuple[int, int] | None:
-    """``(delta, run)`` for ONE index component — see :func:`gmem_axis_step`. ``None`` when the
-    component's dependence on ``axis`` is not a step at all (a clamp, a gather, ``axis·axis``).
+    """``(delta, run)`` for ONE index component, or for a whole flat address — see :func:`gmem_axis_step`. ``None``
+    when its dependence on ``axis`` is not a step at all (a clamp, a gather, ``axis·axis``).
 
-    ``/`` and ``%`` by a positive literal ``n`` are where a layout op shows up, and they resolve
-    two ways. When ``n`` divides the axis's coefficient the operand's axis-motion is a whole number
-    of blocks, so ``E / n`` steps by ``coef / n`` and ``E % n`` does not move at all — the BLOCK
-    coordinate of a blocked read. When the coefficient is 1 and the rest of the operand is provably
-    ``n``-divisible, the axis IS the within-block offset: ``E / n`` holds still and ``E % n`` steps
-    by one, each over an ``n``-aligned ``n``-window.
-
-    Both readings take the operand NON-NEGATIVE, which a buffer coordinate is (the same assumption
-    ``expression._div_mod_decompose`` states as a range check); C truncation toward zero would break the
-    window argument below zero."""
+    The expression is read as its quasi-affine sum, so the answer does not turn on how a quotient or a remainder is
+    spelled: the deltas of what the sum is written with add, each as often as it is taken. A quotient and a remainder
+    by ``n`` are where a layout op shows up, and they resolve two ways. When ``n`` divides the step of what is
+    divided, that moves a whole number of blocks, so ``E / n`` steps by it over ``n`` and ``E % n`` does not move at
+    all — the BLOCK coordinate of a blocked read. When that step is 1 and the rest of what is divided is provably
+    ``n``-divisible, the axis IS the within-block offset: ``E / n`` holds still and ``E % n`` steps by one, each over
+    an ``n``-aligned ``n``-window."""
     if axis not in expression.free_vars():
         return 0, 0
-    if isinstance(expression, Var):
-        return 1, 0
-    if not isinstance(expression, BinaryExpression):
+    read = QuasiAffine.of(expression)
+    return None if read is None else _step(read, axis)
+
+
+def _step(read: QuasiAffine, axis: str) -> tuple[int, int] | None:
+    """:func:`_axis_step` of a quasi-affine sum."""
+    names, quotients, remainders, others, _ = read.written()
+    if any(axis in other.free_vars() for _, other in others):
         return None
-    if expression.op in ("+", "-"):
-        left, right = _axis_step(expression.left, axis), _axis_step(expression.right, axis)
-        if left is None or right is None:
-            return None
-        return left[0] + (right[0] if expression.op == "+" else -right[0]), _run_gcd(left[1], right[1])
-    if expression.op == "*":
-        for side, other in ((expression.left, expression.right), (expression.right, expression.left)):
-            if axis in other.free_vars():
-                continue
-            mult = _int_lit(other)
-            step = _axis_step(side, axis) if mult is not None else None
-            return None if step is None else (step[0] * mult, step[1])
-        return None  # axis · axis — not a step
-    if expression.op in ("/", "%") and (n := _int_lit(expression.right)) is not None and n > 0:
-        step = _axis_step(expression.left, axis)
-        if step is None:
-            return None
-        delta, run = step
-        if delta % n == 0:  # whole blocks: the block index steps, the offset holds still
-            return (delta // n, run) if expression.op == "/" else (0, run)
-        if delta == 1 and run == 0 and _divisible(expression.left.substitute({axis: Literal(0, "int")}), n):
-            return (0, _run_gcd(run, n)) if expression.op == "/" else (1, _run_gcd(run, n))
-    return None
-
-
-def _delinearized(index: tuple, shape: tuple) -> Expression | None:
-    """The ONE flat source coordinate a DELINEARIZING index map re-reads, or ``None`` when
-    ``index`` is not such a map.
-
-    ``130_reshape`` spells a reshape as ``c_j = (flat / stride_j) % dim_j`` over the SOURCE
-    buffer's strides, with no ``% dim_0`` on the leading coordinate. Flattening that back —
-    ``Σ_j c_j · stride_j`` — collapses to ``flat`` exactly, for every value, by the mixed-radix
-    identity (C division guarantees ``(a/b)·b + a%b == a``). Recovering ``flat`` is what lets a
-    caller read the operand's REAL row stride off a reshaped view instead of the buffer's declared
-    one — the declared reading walks the wrong rows.
-
-    Size-1 source dims are ``Literal(0)`` (``030_lower_indexmap`` forces them) and contribute
-    nothing, so they are skipped. Anything else — a transpose, a cat's select branches, a gather —
-    fails the match and declines."""
-    if len(index) != len(shape) or len(index) < 2:
-        return None
-    dims, strides, s = list(shape), [1] * len(shape), 1
-    for j in range(len(dims) - 1, 0, -1):
-        strides[j - 1] = s = s * (dims[j].as_static() if dims[j].is_static else 0)
-        if not s:
-            return None
-    flat = None
-    for j, e in enumerate(index):
-        if not dims[j].is_static:
-            return None
-        if dims[j].as_static() == 1:
-            continue  # a size-1 source dim reads Literal(0) and strides nothing
-        if j > 0:  # every non-leading coordinate carries its own ``% dim_j``
-            if not (isinstance(e, BinaryExpression) and e.op == "%" and _int_lit(e.right) == dims[j].as_static()):
+    delta, run = sum(taken for taken, name in names if name == axis), 0
+    for quotient, parts in ((True, quotients), (False, remainders)):
+        for taken, of, n in parts:
+            step = _step(of, axis)
+            if step is None:
                 return None
-            e = e.left
-        if strides[j] != 1:
-            if not (isinstance(e, BinaryExpression) and e.op == "/" and _int_lit(e.right) == strides[j]):
+            moved, held = step
+            if moved % n == 0:  # whole blocks: the block index steps, the offset holds still
+                part = moved // n if quotient else 0
+            elif moved == 1 and held == 0 and _divisible(of.expression().substitute({axis: Literal(0, "int")}), n):
+                part, held = (0 if quotient else 1), n
+            else:
                 return None
-            e = e.left
-        if flat is None:
-            flat = e
-        elif e != flat:
-            return None  # the coordinates delinearize DIFFERENT expressions — not one reshape
-    return flat
+            delta, run = delta + taken * part, _run_gcd(run, held)
+    return delta, run
 
 
 def split_pair(index: tuple, name: str) -> int | None:
-    """``Q`` when the expressions of ``index`` mentioning ``name`` are exactly one integer quotient and one
-    ``name % Q`` (the split-store spelling a re-fused axis reaches a buffer with, in either dim
-    order), else ``None``."""
+    """``Q`` when the expressions of ``index`` mentioning ``name`` are exactly one integer quotient ``name / Q`` and
+    one ``name % Q`` (the split-store spelling a re-fused axis reaches a buffer with, in either dim order), else
+    ``None``. Each is read as its quasi-affine sum, so the remainder is one however it is spelled."""
     carrying = [e for e in index if name in e.free_vars()]
     if len(carrying) != 2:
         return None
+    alone = ([(1, name)], [], [], [], 0)
     parts: dict[str, int] = {}
     for e in carrying:
-        if not (isinstance(e, BinaryExpression) and e.op in ("/", "//", "%") and e.left == Var(name) and isinstance(e.right, Literal)):
-            return None
-        parts["/" if e.op == "//" else e.op] = int(e.right.value)
+        read = QuasiAffine.of(e)
+        match read.written() if read is not None else None:
+            case ([], [(1, of, q)], [], [], 0) if of.written() == alone:
+                parts["/"] = q
+            case ([], [], [(1, of, q)], [], 0) if of.written() == alone:
+                parts["%"] = q
+            case _:
+                return None
     return parts["/"] if set(parts) == {"/", "%"} and parts["/"] == parts["%"] else None
 
 

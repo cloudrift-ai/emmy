@@ -1,0 +1,10 @@
+# One cell loaded twice under one name, with nothing stored to it between, is one load that both stores read.
+# body
+value = load x[0]
+first[0] = value
+value = load x[0]
+second[0] = value
+# form
+in0 = load x[0]
+first[0] = in0
+second[0] = in0

@@ -10,10 +10,11 @@ import pytest
 from emmy.compiler.dtype import F8E4M3, F16, F32, I64, U32
 from emmy.compiler.graph import Node, Tensor
 from emmy.compiler.ir.kernel import KernelOp
+from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.render import RenderCtx
-from emmy.compiler.ir.stmt import Statement, normalize_body, parse_body
+from emmy.compiler.ir.stmt import Statement, parse_body, written_out
 from emmy.compiler.ir.types import explicit_conversions, value_dtypes
-from tests.compiler.helpers import render_typed
+from tests.compiler.helpers import compile_with_kernels, render_typed
 
 
 def _stmt(text: str) -> Statement:
@@ -94,20 +95,22 @@ def test_a_float_literal_over_integer_operands_renders_a_float_operation():
     assert render_typed([_stmt("v = multiply(2, a)")], ctx)[0].startswith("    int v = ")
 
 
-def test_a_whole_number_float_literal_keeps_its_float_spelling_in_the_normal_form():
-    """The normal form inlines a float constant and spells its sum in affine form; a whole-number coefficient or offset
-    is an integer only when every literal behind it was one, so ``code - eight`` with ``f32 eight = 8.0`` stays
-    ``in0 - 8.0`` — a float operation over the u8 — and never ``in0 - 8``, which the stamp would type at the code's
-    width and compute as 251 where torch computes -5.0."""
-    shifted = normalize_body(parse_body("u8 code = load C[0]\nf32 eight = 8.0\nv = subtract(code, eight)\nO[0] = v"))
-    assert "v0 = in0 - 8.0" in str(shifted)
-    scaled = normalize_body(parse_body("u8 code = load C[0]\nv = multiply(2.0, code)\nO[0] = v"))
-    assert "v0 = 2.0 * in0" in str(scaled)
-    doubled = normalize_body(parse_body("u8 code = load C[0]\nv = add(code, code)\nO[0] = v"))
-    assert "v0 = 2 * in0" in str(doubled)
-    # A sum that would spell no literal keeps one: ``code * 1.0`` squared is a float, never ``u8 v = in0 * in0``.
-    collapsed = normalize_body(parse_body("u8 code = load C[0]\nv = multiply(code, 1.0)\nw = multiply(v, v)\nO[0] = w"))
-    assert "v0 = 1.0 * in0\n" in str(collapsed) and "v1 = v0 * v0" in str(collapsed)
+def test_a_whole_number_float_literal_stays_a_float_in_the_normal_form():
+    """A whole-number literal is an integer only where it was given as one, so ``code - eight`` with ``f32 eight = 8.0``
+    stays a float operation over the u8, and never ``in0 - 8``, which the stamp would type at the code's width and
+    compute as 251 where torch computes -5.0."""
+
+    def stored(operations: str, code: int) -> tuple[str, float]:
+        """The type of the value the normal form stores and that value, for the u8 ``code``."""
+        kernel = LoopOp(body=parse_body(f"u8 code = load C[0]\n{operations}\nO[0] = v"))
+        (store,) = kernel.writes
+        return value_dtypes(kernel.body)[store.values[0]].name, float(kernel.forward(np.array([code], dtype=np.uint8))[0])
+
+    assert stored("f32 eight = 8.0\nv = subtract(code, eight)", 3) == ("f32", -5.0)
+    assert stored("v = multiply(2.0, code)", 200) == ("f32", 400.0)
+    assert stored("v = add(code, code)", 200) == ("u8", 144.0)
+    # The product with 1.0 is what makes the square a float one.
+    assert stored("u = multiply(code, 1.0)\nv = multiply(u, u)", 200) == ("f32", 40000.0)
     ctx = RenderCtx(ssa_dtypes={"in0": "u8"})
     assert render_typed([_stmt("v0 = in0 - 8.0")], ctx) == [
         "    float in0__f32 = static_cast<float>(in0);",
@@ -223,7 +226,7 @@ def _computed(line: str):
         ("v = maximum(x, y)", _PAST_F32),
         ("v = minimum(x, 2 * x)", _PAST_F32),
         ("v = abs(-x)", _PAST_F32),
-        ("v = bitwise_not(x)", ~_PAST_F32),
+        ("v = -1 - x", ~_PAST_F32),
         ("v = c + x", _PAST_F32 + 1),
         ("v = c * 3 + x", _PAST_F32 + 3),
         ("v = where(c, 16777217, 2)", _PAST_F32),
@@ -231,7 +234,7 @@ def _computed(line: str):
         ("v = x * 9 + i", _PAST_F32 * 9 + 1),
         ("v = (i64)k + x", _PAST_F32 + 3),
         ("v = maximum(where(c, x, y), 0)", _PAST_F32),
-        ("v = square(k) + x", _PAST_F32 + 9),
+        ("v = k * k + x", _PAST_F32 + 9),
         ("v = x / y", float(np.float32(_PAST_F32) / np.float32(5))),
     ],
 )
@@ -260,7 +263,8 @@ def _traced_run(fn, *tensors):
     graph = Pipeline.build(LOOP_PASSES).run(trace_module(Fn(), tensors))
     (node,) = [n for n in graph.nodes.values() if isinstance(n.op, LoopOp)]
     dtypes = {name: graph.buffer(name).dtype for name in [*node.inputs, node.id]}
-    typed = explicit_conversions(node.op.body, dtypes, frozenset())
+    # The run below reads every operation, so it takes the kernel written out: no call is left to follow.
+    typed = explicit_conversions(written_out(node.op.body), dtypes, frozenset())
     inputs, stored = {name: t.reshape(-1).numpy() for name, t in zip(names, tensors, strict=True)}, {}
 
     def run(stmts, env):
@@ -354,17 +358,28 @@ def torch_div(x, y, mode):
 
 @pytest.mark.parametrize("op", ["floor", "ceil", "trunc"])
 def test_a_whole_number_rounded_is_itself(op):
-    """The floor of an integer is the integer, exactly and with no operation left to compute, as torch has it; the floor
-    of a float stays one."""
+    """The floor of an integer is the integer, exactly and at its own type past 2**24, as torch has it, and a kernel of it
+    compiles; the floor of a float stays one."""
     import torch
+
+    from emmy.compiler.context import Context
+    from emmy.compiler.trace.torch import trace_module
 
     x, y, f = torch.tensor(_X), torch.tensor(_Y), torch.tensor([0.5, 1.5, -2.5, 3.0])
     got, dtype = _traced_run(lambda x, y, f: getattr(torch, op)(x) + y, x, y, f)
     assert dtype == "i64" and [int(g) for g in got] == (x + y).tolist()
     got, dtype = _traced_run(lambda x, y, f: getattr(torch, op)(f), x, y, f)
     assert dtype == "f32" and got == getattr(torch, op)(f).tolist()
-    whole = normalize_body(parse_body(f"i64 x = load X[0]\nv = {op}(x)\nO[0] = v"))
-    assert op not in str(whole), whole
+    wide = torch.tensor(_WIDE_X)
+    got, dtype = _traced_run(lambda x, y, f: getattr(torch, op)(x) + y, wide, torch.zeros_like(wide), torch.zeros(len(_WIDE_X)))
+    assert dtype == "i64" and [int(g) for g in got] == _WIDE_X
+
+    class Rounded(torch.nn.Module):
+        def forward(self, x):
+            return getattr(torch, op)(x) + 1
+
+    _, kernels = compile_with_kernels(trace_module(Rounded(), (wide,)), ctx=Context.from_target((12, 0)), db=None)
+    assert kernels
 
 
 def test_a_call_has_the_type_of_the_value_its_subroutine_returns():

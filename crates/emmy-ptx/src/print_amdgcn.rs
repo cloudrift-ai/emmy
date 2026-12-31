@@ -883,7 +883,6 @@ impl Printer<'_> {
         let integral = |printer: &mut Self, value: String| match inst.round {
             Some(Round::Rni) => Ok(printer.math("roundeven", source, &[value])),
             Some(Round::Rmi) => Ok(printer.math("floor", source, &[value])),
-            Some(Round::Rpi) => Ok(printer.math("ceil", source, &[value])),
             Some(Round::Rzi) => Ok(printer.math("trunc", source, &[value])),
             Some(Round::Rn) | None => Ok(value),
             Some(Round::Rm | Round::Rna | Round::Approx) => Err(printer.refuse(inst)),

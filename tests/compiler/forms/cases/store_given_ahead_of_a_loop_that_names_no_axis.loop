@@ -1,0 +1,16 @@
+# The same store ahead of its loop, where the update names no axis. The loop that seeds the accumulator still produces
+# it, and the store follows the loop.
+# body
+for i in 0..8:
+  O[i] = m
+  for k in 0..4:
+    x = load X[i, k]
+    m <- maximum(m, x)
+# form
+sub s_084861bc9f83(p0 in 0..8) -> acc0:
+  for a0 in 0..4:
+    in0 = load X[p0, a0]
+    acc0 <- maximum(acc0, in0) over a0
+for a0 in 0..8:
+  v0 = call s_084861bc9f83[X](a0)
+  O[a0] = v0

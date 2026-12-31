@@ -28,8 +28,8 @@ source lives outside the package:
 |---|---|
 | `compiler/e2e/` | end-to-end coverage matrices — the whole pipeline per regime (matmul / reduce / attention / fused), not per pass |
 | `compiler/realization/` | checked-in reproducers of pinned schedules, replayed as data (see its `ARCHITECTURE.md`) |
-| `compiler/forms/` | the forms loop fusion and the rule for what is a subroutine must give: Loop IR spellings and their one form, replayed as data (see its `ARCHITECTURE.md`) |
-| `compiler/numbering/` | what the value numbering says of values of one body, replayed as data by a crate test (see its `ARCHITECTURE.md`) |
+| `compiler/forms/` | the normalization of a Loop IR body, its key and kernel fusion, held as data: the computations that were decided, the bodies that must settle, the kernels held to their values, the kernels that are one, the Kernel IR bodies and the expressions the crate simplifies, and the gates over stored programs (see its `ARCHITECTURE.md`) |
+| `compiler/numbering/` | which values of one body are one value, replayed on the key as data by a crate test (see its `ARCHITECTURE.md`) |
 | `compiler/cli/` | `emmy <command>` as a subprocess, via the `run_cli` fixture |
 | `compiler/fixtures/` | checked-in traces and model configs, not tests |
 | `perf/` | GPU perf comparison vs PyTorch, gated by the `perf` marker (see `tests/perf/ARCHITECTURE.md`) |
@@ -345,26 +345,24 @@ marks every node of one an expected failure that does not run: a strict one that
 re-keyed the file yet, and these tests are most of the suite's time. `tests/test_stale_goldens.py` fails on a name that
 matches no collected test. Only a test that reads a stored file belongs there, and a part of one that does not depend on
 the compiler is split off and stays live. A live test that reads a stored file names a kernel by its place or its row,
-never by its `k_` name, which moves with the normal form while the file stays as it is.
+never by its `k_` name, which moves with the text of the kernel's body while the file stays as it is.
 
-The form gates (`tests/compiler/ir/stmt/implementation/test_normal_form_is_final.py`) need no stored kernel, so a stale
-file does not silence them. They lower each distinct traced program of the repository goldens and hold every Loop IR
-kernel to one final form: read back from its text, and written out and formed again, it is itself, each with every
-memo emptied first (`helpers.afresh`), since a memo keeps a normal form under itself and would answer. The default lane
-holds the RTX 5090's programs to it, the `goldens` lane every program, and there five hash seeds must give the same
-text too. One more test on that lane holds a program at two sizes to the same form with only its numbers moved: a
-symbolic program bound twice, or one layer the goldens hold traced at two widths a power of two apart (at another ratio
-a divisor may have an exact reciprocal at one size alone). It is a strict expected failure: the normal form still reads
-sizes.
+The form gates (`tests/compiler/forms/test_normal_form_is_final.py`) need no stored kernel, so a stale file does not
+silence them. They lower each distinct traced program of the repository goldens and hold every Loop IR kernel to a final
+form: read back from its text, and written out and formed again, it is itself, each with every memo emptied first
+(`helpers.afresh`), since a memo would answer. The default lane holds the RTX 5090's programs to it, the `goldens` lane
+every program, and there five hash seeds must give the same text too. One more test on that lane holds a program at two
+sizes to the same form with only its numbers moved: a symbolic program bound twice, or one layer the goldens hold traced
+at two widths a power of two apart (at another ratio a divisor may have an exact reciprocal at one size alone).
 
-Beside them, `test_normal_form_settles.py` replays the bodies under `settles/`: valid kernels the normal form was seen
-to refuse, crash on or leave not final, whose form nobody has decided, so they are no case of `compiler/forms/`. Each is
-a few lines of prose (what the kernel is, what goes wrong, the generator seed, who is expected to act) and one body, and
-its node holds what the normal form owes any valid body: it is formed without an error, formed again it is itself, and
-run on the host it stores what the body as written stores, on inputs drawn twice: once finite, once with some cells
-infinite, which are compared exactly. A case walks each loop inside its extent and reads its
-buffers at no place below 0, since the host runner reads memory as it is given. Its marks follow the forms set's rule:
-`xfail: <reason>` is strict, never added to make a red node green, and taken off in the PR that makes the node pass.
+Beside them, `test_settles.py` replays the bodies under `settles/`: valid kernels normalization was seen to refuse,
+crash on or leave not final, whose form nobody has decided, so they are no case of the forms set. Each is a few lines of
+prose (what the kernel is, what goes wrong, the generator seed, who is expected to act) and one body, and its node holds
+what normalization owes any valid body: it is formed without an error, formed again it is itself, and run on the host it
+stores what the body as written stores, on inputs drawn twice: once finite, once with some cells infinite, which are
+compared exactly. A case walks each loop inside its extent and reads its buffers at no place below 0, since the host
+runner reads memory as it is given. Its marks follow the forms set's rule: `xfail: <reason>` is strict, never added to
+make a red node green, and taken off in the PR that makes the node pass.
 
 A golden file and a corpus case store inputs only — no kernel identity, no `S_*` stamp — so a change to how
 identity is computed turns no golden red. What it does turn red is the pinned-identity test in

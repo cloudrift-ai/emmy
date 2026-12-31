@@ -318,17 +318,30 @@ def _replayed_arm(fp: ForkPoint, receipt: dict) -> object | None:
     return spelled[0] if spelled is not None and _option_receipt(spelled[0], fp.root_op.knobs) == receipt else None
 
 
-def _measured(db, ctx, kernel: str | None, bindings: dict) -> list[tuple[dict, float]]:
+def _evidence_key(db, op) -> tuple[str | None, dict, bool]:
+    """The kernel the DB's rows of ``op`` are under, recorded as read, ``op``'s sizes as that kernel names them, and
+    whether its buffers stand in the same order: ``op``'s own exact identity and bindings, or those of the stored
+    kernel it is (:meth:`SearchDB.same_as`). In another order only the cuts named by key apply to ``op``."""
+    kernel, bindings, in_order = op.identity_key(with_io=True), kernel_bindings(op), True
+    found = db.same_as(op) if db is not None and kernel is not None else None
+    if found is not None:
+        kernel, sizes, in_order = found
+        bindings = {sizes.get(name, name): value for name, value in bindings.items()}
+    return _read(kernel), bindings, in_order
+
+
+def _measured(db, ctx, kernel: str | None, bindings: dict, in_order: bool = True) -> list[tuple[dict, float]]:
     """The clean measurements of ``kernel`` at ``bindings`` a compile under ``ctx`` may deploy
     (``SearchDB.measured``): the tune DB's own rows and the golden rows in scope, imported among them before the
-    compile picks (``evidence.evidence_db``). None with no DB, or for an op no kernel stands behind."""
-    return db.measured(ctx, kernel, bindings=bindings) if db is not None and kernel is not None else []
+    compile picks (``evidence.evidence_db``). None with no DB, for an op no kernel stands behind, or for a stored
+    kernel in another order (:func:`_evidence_key`)."""
+    return db.measured(ctx, kernel, bindings=bindings, in_order=in_order) if db is not None and kernel is not None else []
 
 
 def _kernel_rows(db, ctx, op) -> list[tuple[dict, float]]:
     """The measured rows of the kernel ``op`` realizes (:func:`~emmy.compiler.wire.kernel_tile`), at its sizes."""
     tile = kernel_tile(op)
-    return _measured(db, ctx, _read(kernel_identity(op)), kernel_bindings(tile) if tile is not None else {})
+    return _measured(db, ctx, *(_evidence_key(db, tile) if tile is not None else (_read(kernel_identity(op)), {})))
 
 
 def _db_measured_pick(measured: list[tuple[dict, float]], rows: list[dict]) -> tuple[int, float] | None:
@@ -435,11 +448,12 @@ def _route_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
     the kernel that spells an arm on the ballot
     (:func:`~emmy.compiler.pipeline.search.pins.spelled_arm`) — a schedule row the fused /
     unsplit arm, since the kernel it decorates ran that way — and one per kernel-set decision the
-    DB stores on this exact kernel that its pieces' rows price at the fork's bindings
+    DB stores on this kernel that its pieces' rows price at the fork's bindings
     (:meth:`SearchDB.priced_arms`), while the fork it was taken at still lies ahead of the kernel
     (:func:`~emmy.compiler.pipeline.search.pins.fork_ahead`). The option is the cut pass's own
-    offer; the pieces it mints are brand-new kernels whose own forks consult their own rows. A
-    schedule fork has none."""
+    offer; the pieces it mints are brand-new kernels whose own forks consult their own rows. Where
+    the DB's kernel is this one in another order, the time it ran whole in joins any arm priced so, as the price of
+    keeping it whole. A schedule fork has none."""
     from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
     from emmy.compiler.pipeline.pipeline import _structural_domain  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import fork_ahead, spelled_arm  # noqa: PLC0415
@@ -449,10 +463,11 @@ def _route_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
         return []
     if _structural_domain(fp.options) not in (("PLACE",), ("REDUCE",)):
         return []
-    kernel = _read(root.identity_key(structural=False, with_io=True))
-    measured = _measured(db, fp.ctx, kernel, kernel_bindings(root))
+    kernel, bindings, in_order = _evidence_key(db, root)
+    measured = _measured(db, fp.ctx, kernel, bindings, in_order)
     if db is not None and kernel is not None:
-        measured.extend((arm, us) for arm, us in db.priced_arms(fp.ctx, kernel, bindings=kernel_bindings(root)) if fork_ahead(root, arm))
+        arms = db.priced_arms(fp.ctx, kernel, bindings=bindings, in_order=in_order)
+        measured.extend((arm, us) for arm, us in arms if fork_ahead(root, arm))
     out: list[tuple[object, float]] = []
     for row, us in measured:
         arm = spelled_arm(fp, row)
@@ -463,6 +478,10 @@ def _route_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
         # dozens of seams would otherwise realize every one of them to learn that.
         parallel_expand(list(fp.splices), workers=config.workers())
         out.extend((splice, us) for splice in fp.splices if (us := _pieces_price(splice, fp.ctx, db)) is not None)
+    if out and not in_order and (us := db.whole_time(fp.ctx, kernel, bindings=bindings)) is not None:
+        # No row of a kernel in another order is read, but a cut must not win for that: a row that names nothing spells
+        # the arm that keeps the kernel whole.
+        out.append((spelled_arm(fp, {})[0], us))
     return out
 
 
@@ -491,30 +510,31 @@ def _layout_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
         if len(nodes) != 1:
             continue
         tile = nodes[0].op.with_io(graph, nodes[0])
-        kernel = _read(tile.identity_key(structural=False, with_io=True))
+        kernel, bindings, in_order = _evidence_key(db, tile)
         if kernel is None:
             continue
         # The kernel the arm leaves: a structural arm's fresh kernel, or the root carrying this fork's folded receipt.
         left = tile if structural else option.expand()[0]
-        times = [us for _, us in _measured(db, fp.ctx, kernel, kernel_bindings(tile))]
+        times = [us for _, us in _measured(db, fp.ctx, kernel, bindings, in_order)]
         if db is not None:
-            times.extend(us for arm, us in db.priced_arms(fp.ctx, kernel, bindings=kernel_bindings(tile)) if fork_ahead(left, arm))
+            arms = db.priced_arms(fp.ctx, kernel, bindings=bindings, in_order=in_order)
+            times.extend(us for arm, us in arms if fork_ahead(left, arm))
         if not times:
             continue
         total = min(times)
         source = tuple(key.partition("@")[2] for key, value in option.knobs.items() if value == "source")
         for node in readers:
             reader = reader_kernel(fp.match.graph, node, source)
-            own = _read(reader.identity_key(structural=False, with_io=True))
-            prices = [us for _, us in _measured(db, fp.ctx, own, kernel_bindings(reader))]
-            if db is not None and (us := db.best_per_op_time(fp.ctx, own, bindings=kernel_bindings(reader))) is not None:
+            own, sizes, in_order = _evidence_key(db, reader)
+            prices = [us for _, us in _measured(db, fp.ctx, own, sizes, in_order)]
+            if db is not None and (us := db.best_per_op_time(fp.ctx, own, bindings=sizes, in_order=in_order)) is not None:
                 prices.append(us)
             if db is not None and source and not node.op.placement_decided:
                 # A reader whose placement is still open meets its cut fork before its layout fork, as it stands: a
                 # cut recorded on it there prices its cut path, whose pieces take the settled layout at their own forks.
                 current = node.op.with_io(fp.match.graph, node)
-                key = _read(current.identity_key(structural=False, with_io=True))
-                arms = db.priced_arms(fp.ctx, key, bindings=kernel_bindings(current))
+                key, sizes, in_order = _evidence_key(db, current)
+                arms = db.priced_arms(fp.ctx, key, bindings=sizes, in_order=in_order)
                 prices.extend(us for arm, us in arms if any(family_of(str(name)) == "PLACE" for name in arm))
             if not prices:
                 break
@@ -532,11 +552,11 @@ def _pieces_price(splice: object, ctx: Context, db) -> float | None:
     fragment = _leaf_graph(splice)
     total = 0.0
     for node in fragment.nodes.values():
-        if node.op.identity_key(structural=False, with_io=True) is None:  # no body: no kernel (an arm's worker computed this one)
+        if node.op.identity_key(with_io=True) is None:  # no body: no kernel (an arm's worker computed this one)
             continue
         piece = node.op.with_io(fragment, node)
-        kernel = _read(piece.identity_key(structural=False, with_io=True))
-        us = db.best_per_op_time(ctx, kernel, bindings=kernel_bindings(piece)) if kernel is not None else None
+        kernel, bindings, in_order = _evidence_key(db, piece)
+        us = db.best_per_op_time(ctx, kernel, bindings=bindings, in_order=in_order) if kernel is not None else None
         if us is None:
             return None
         total += us

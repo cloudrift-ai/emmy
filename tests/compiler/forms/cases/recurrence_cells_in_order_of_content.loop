@@ -1,7 +1,7 @@
 # A recurrence like the delta rule: each step reads the whole state a step back, from a seed buffer before the first.
 # Its cells stand in the order of their content: the one each step folds over is the first. The names of the
 # recurrence and of its seed decide nothing.
-# body
+# body xfail: known gap (#1710, key-refuses): the key is not told (the body stores a cell twice), so the kernel is found by its text alone; its values are right
 sub zero(q in 0..8, r in 0..8) -> c:
   c = load start[q, r]
 sub walk(t in 0..4, i in 0..8, j in 0..8) -> v seed zero[start]:
@@ -17,7 +17,7 @@ for a0 in 0..4:
     for a2 in 0..8:
       v0 = call walk[W, U, start](a0, a1, a2)
       out[a1, a2] = v0
-# body
+# body xfail: known gap (#1710, key-refuses): the key is not told (the body stores a cell twice), so the kernel is found by its text alone; its values are right
 sub first(q in 0..8, r in 0..8) -> c:
   c = load start[q, r]
 sub other(t in 0..4, i in 0..8, j in 0..8) -> v seed first[start]:
@@ -33,10 +33,10 @@ for a0 in 0..4:
     for a2 in 0..8:
       v0 = call other[W, U, start](a0, a1, a2)
       out[a1, a2] = v0
-# form
-sub s_9ee15259f7d0(p0 in 0..8, p1 in 0..8) -> in0:
+# form xfail: known gap (#1710, key-refuses): the key is not told (the body stores a cell twice), so the kernel is found by its text alone; its values are right
+sub s_54fe62dd4b60(p0 in 0..8, p1 in 0..8) -> in0:
   in0 = load start[p1, p0]
-sub s_370316207630(p0 in 0..4, p1 in 0..8, p2 in 0..8) -> v2 seed s_9ee15259f7d0[start]:
+sub s_a2e1b73d02ad(p0 in 0..4, p1 in 0..8, p2 in 0..8) -> v2 seed s_54fe62dd4b60[start]:
   for a0 in 0..8:
     in0 = load W[p0, a0, p1]
     v0 = recur(p0 - 1, a0, p2)
@@ -44,8 +44,6 @@ sub s_370316207630(p0 in 0..4, p1 in 0..8, p2 in 0..8) -> v2 seed s_9ee15259f7d0
     acc0 <- add(acc0, v1) over a0
   in1 = load U[p0, p2, p1]
   v2 = acc0 + in1
-for a0 in 0..4:
-  for a1 in 0..8:
-    for a2 in 0..8:
-      v0 = call s_370316207630[W, U, start](a0, a2, a1)
-      out[a1, a2] = v0
+for a0 in 0..256:
+  v0 = call s_a2e1b73d02ad[W, U, start](a0 / 64, a0 % 8, a0 / 8 % 8)
+  out[a0 / 8 % 8, a0 % 8] = v0

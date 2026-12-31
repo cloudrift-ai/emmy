@@ -9,30 +9,38 @@
   ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["r","x","w"],"outputs":["h","n"],"nodes":[
+  {"loop_ir":{"inputs":["x","r","w"],"outputs":["h","n"],"nodes":[
    {"id":"r","op":"input","outputs":[["r","f32",[8,256]]]},
    {"id":"w","op":"input","outputs":[["w","f32",[256]]]},
    {"id":"x","op":"input","outputs":[["x","f32",[8,256]]]},
    {"id":"h","op":"loop","attrs":{"body":[
-    "sub s_a45eedd96305(p0 in 0..8, p1 in 0..256) -> v0:",
-    "  f32 in0 = load r[p0, p1]",
-    "  f32 in1 = load x[p0, p1]",
-    "  v0 = in0 + in1",
     "for a0 in 0..8:",
     "  for a1 in 0..256:",
-    "    v0 = call s_a45eedd96305[r, x](a0, a1)",
-    "    v1 = v0 * v0",
-    "    acc0 <- add(acc0, v1) over a1",
-    "  v2 = 0.00390625 * acc0 + 9.999999974752427e-07",
-    "  v3 = rsqrt(v2)",
-    "  for a2 in 0..256:",
-    "    v4 = call s_a45eedd96305[r, x](a0, a2)",
-    "    v5 = v3 * v4",
-    "    f32 in0 = load w[a2]",
-    "    v6 = in0 * v5",
-    "    n[a0, a2] = v6",
-    "    h[a0, a2] = v4"
-   ]},"inputs":["r","x","w"],"outputs":[["h","f32",[8,256]],["n","f32",[8,256]]]}
+    "    f32 in0__3 = load x[a0, a1]",
+    "    f32 in1__3 = load r[a0, a1]",
+    "    v__3 = in0__3 + in1__3",
+    "    h[a0, a1] = v__3",
+    "for a0 in 0..8:",
+    "  for a1 in 0..256:",
+    "    f32 in0__3__c3 = load x[a0, a1]",
+    "    f32 in1__3__c4 = load r[a0, a1]",
+    "    in0__10__c1 = in0__3__c3 + in1__3__c4",
+    "    for a1__c11 in 0..256:",
+    "      f32 in0__3__c14 = load x[a0, a1__c11]",
+    "      f32 in1__3__c15 = load r[a0, a1__c11]",
+    "      in0__4__c12 = in0__3__c14 + in1__3__c15",
+    "      in0__5__c10 = in0__4__c12 * in0__4__c12",
+    "      in0__6__c8 <- add(in0__6__c8, in0__5__c10) over a1__c11",
+    "    let f32 in1__6__c9 = 256.0",
+    "    in0__7__c6 = in0__6__c8 / in1__6__c9",
+    "    let f32 in1__7__c7 = 9.999999974752427e-07",
+    "    in0__8__c5 = in0__7__c6 + in1__7__c7",
+    "    in1__10__c2 = rsqrt(in0__8__c5)",
+    "    in0__11 = in0__10__c1 * in1__10__c2",
+    "    f32 in1__11 = load w[a1]",
+    "    v__11 = in0__11 * in1__11",
+    "    n[a0, a1] = v__11"
+   ]},"inputs":["x","r","w"],"outputs":[["h","f32",[8,256]],["n","f32",[8,256]]]}
   ]},"formed":true,"traced":0,"origins":["h","n"]}
  ],
  "rows": [

@@ -1,0 +1,32 @@
+# The branches of a select over the step, each a row of one buffer: successive values of the step take successive
+# rows. They are one body at a stride, written once at the coordinate. A nest of loops is one loop, so the step may
+# be given as a digit of that loop, `a / 8`: the select is the row at the digit all the same.
+# body
+for t in 0..4:
+  for j in 0..8:
+    r0 = load A[0, j]
+    r1 = load A[1, j]
+    r2 = load A[2, j]
+    r3 = load A[3, j]
+    v = select:
+      r0 when 0 == t
+      r1 when 1 == t
+      r2 when 2 == t
+      r3 when true
+    out[t, j] = v
+# body
+for a in 0..32:
+  r0 = load A[0, a % 8]
+  r1 = load A[1, a % 8]
+  r2 = load A[2, a % 8]
+  r3 = load A[3, a % 8]
+  v = select:
+    r0 when 0 == a / 8
+    r1 when 1 == a / 8
+    r2 when 2 == a / 8
+    r3 when true
+  out[a / 8, a % 8] = v
+# form
+for a0 in 0..32:
+  in0 = load A[a0 / 8, a0 % 8]
+  out[a0 / 8, a0 % 8] = in0

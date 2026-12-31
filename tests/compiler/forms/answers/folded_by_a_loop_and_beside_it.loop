@@ -1,0 +1,167 @@
+# Kernels that fold one value both in a loop of their own and beside it, or that fold several values in one loop
+# where only some statements fold each once: a loop is taken apart into its reductions only where each value is
+# folded by one statement, at any depth, and no update leaves the loop it is folded over. Each, with its parts in
+# either order where it has two, computes what it says.
+# kernel: A scan stored inside the inner loop, the other update beside it.
+for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+{part}
+    for j in 0..2 seed=false:
+      f32 y = load Y[i, k, j]
+      m <- maximum(m, y) over k, j
+      S[i, k, j] = m
+{part}
+    m <- maximum(m, x) over k
+{part}
+  O[i] = m
+# kernel: The running value read beside the two updates.
+for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+{part}
+    m <- maximum(m, x) over k
+{part}
+    r = m * 2
+    R[i, k] = r
+    for j in 0..2 seed=false:
+      f32 y = load Y[i, k, j]
+      m <- maximum(m, y) over k, j
+{part}
+  O[i] = m
+# kernel: Two levels down, and a minimum over infinities.
+for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    let f32 p = inf
+    let f32 n = -inf
+    v = select:
+      n when x < 0.0
+      p when 0.5 < x
+      x when true
+{part}
+    for j in 0..2 seed=false:
+      for l in 0..2 seed=false:
+        f32 y = load Y[i, k, j, l]
+        w = select:
+          p when y < -0.5
+          y when true
+        m <- minimum(m, w) over k, j, l
+{part}
+    m <- minimum(m, v) over k
+{part}
+    S[i, k] = m
+  O[i] = m
+# kernel: One update under a test, the running value read between.
+for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    m <- add(m, x) over k
+    r = m * 2
+    R[i, k] = r
+{part}
+    if k < 2:
+      m <- add(m, y) over k
+{part}
+  O[i] = m
+# kernel: Three updates beside a loop that folds a value of its own: as many updates as values.
+for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    m <- maximum(m, x) over k
+    m <- maximum(m, y) over k
+    p <- add(p, x) over k
+    for j in 0..2 seed=false:
+      f32 z = load Z[i, k, j]
+      n <- add(n, z) over k, j
+  for k in 0..4:
+    f32 w = load W[i, k]
+    q <- maximum(q, w) over k
+  O[i] = m
+  P[i] = p
+  N[i] = n
+  Q[i] = q
+# kernel: A loop that folds a value of its own beside a scan of another: two reductions, each folded once.
+for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+{part}
+    p <- add(p, x) over k
+    R[i, k] = p
+{part}
+    for j in 0..2 seed=false:
+      f32 z = load Z[i, k, j]
+      n <- add(n, z) over k, j
+{part}
+  O[i] = n
+  P[i] = p
+# kernel: The same beside a sibling loop of the walk, so the merge reads the loop's parts.
+for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+{part}
+    p <- add(p, x) over k
+{part}
+    for j in 0..2 seed=false:
+      f32 z = load Z[i, k, j]
+      n <- add(n, z) over k, j
+{part}
+  for k in 0..4:
+    f32 y = load Y[i, k]
+    q <- maximum(q, y) over k
+  O[i] = n
+  P[i] = p
+  Q[i] = q
+# kernel: An update that reads nothing of the axis folded, under a test, under two and in a loop: it runs every pass.
+for i in 0..4:
+  f32 x = load X[i]
+  for k in 0..4:
+    f32 y = load Y[i, k]
+{part}
+    m <- add(m, y) over k
+{part}
+    if i < 2:
+      m <- add(m, x) over k
+{part}
+  O[i] = m
+# kernel
+for i in 0..4:
+  f32 x = load X[i]
+  for k in 0..4:
+    f32 y = load Y[i, k]
+{part}
+    m <- add(m, y) over k
+{part}
+    if x < 0.5:
+      if 0 < i:
+        m <- add(m, x) over k
+{part}
+  O[i] = m
+# kernel
+for i in 0..4:
+  for k in 0..4:
+    f32 y = load Y[i, k]
+{part}
+    m <- add(m, y) over k
+{part}
+    for j in 0..2 seed=false:
+      f32 z = load Z[i, j]
+      m <- add(m, z) over k, j
+{part}
+  O[i] = m
+# kernel: The same in a subroutine, called at two places.
+sub part(i in 0..4) -> m:
+  f32 x = load X[i]
+  for k in 0..4:
+    f32 y = load Y[i, k]
+    m <- add(m, y) over k
+    if i < 2:
+      m <- add(m, x) over k
+for i in 0..4:
+  f32 a = call part[X, Y](i)
+  f32 b = call part[X, Y](3 - i)
+  f32 c = a * b
+  O[i] = c

@@ -1,0 +1,8 @@
+# Grouped keys: 4 query heads over 2 key heads, so a key head is read by the 2 query heads of its group. A sequence of 3,
+# a head of 6.
+# body
+for h in 0..4:
+  for j in 0..3:
+    for p in 0..6:
+      f32 k = load K[h / 2, j, p]
+      O[h, j, p] = k

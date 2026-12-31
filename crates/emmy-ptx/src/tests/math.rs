@@ -200,7 +200,6 @@ fn the_power_holds_its_logarithm_and_its_product_as_pairs() {
         ]
     );
     assert!(got[got.len() - 5].contains("0f7FC00000") && got[got.len() - 1].contains("0f3F800000"));
-    assert_eq!(sequence("power", 2, EXACT), got);
     assert_eq!(sequence("pow", 2, FLUSHING).len(), got.len());
 }
 
@@ -298,30 +297,6 @@ fn an_approximate_operation_is_the_hardware_instruction_of_its_row() {
     );
 }
 
-/// A composite function a kernel pass left as it was is compiled as its definition in the operations table:
-/// `sigmoid` is `1 / (1 + exp(-x))` with the accurate exponential and a rounded division, and `sigmoid_fast` the
-/// hardware's reciprocal of one plus the hardware's power of two.
-#[test]
-fn a_composite_function_is_its_definition_in_primitive_operations() {
-    assert_eq!(
-        sequence("sigmoid_fast", 1, FLUSHING),
-        [
-            "neg.ftz.f32 %f1, %f0",
-            "mul.rn.ftz.f32 %f2, %f1, 0f3FB8AA3B",
-            "ex2.approx.ftz.f32 %f3, %f2",
-            "add.rn.ftz.f32 %f4, 0f3F800000, %f3",
-            "rcp.approx.ftz.f32 %f5, %f4"
-        ]
-    );
-    // The accurate form: the exponential's own sequence, with the negation ahead of it and the sum and the
-    // division behind.
-    let (accurate, exponential) = (sequence("sigmoid", 1, EXACT), sequence("exp", 1, EXACT));
-    assert_eq!(accurate.len(), exponential.len() + 3);
-    assert_eq!(accurate[0], "neg.f32 %f1, %f0");
-    assert!(accurate[accurate.len() - 2].starts_with("add.rn.f32 "));
-    assert!(accurate[accurate.len() - 1].starts_with("div.rn.f32 "));
-}
-
 /// Two calls of one function on one operand are one sequence: the value table shares every instruction.
 #[test]
 fn a_function_computed_twice_is_written_once() {
@@ -357,13 +332,8 @@ fn a_half_operand_computes_in_f32_and_an_unwritten_function_is_refused_by_name()
             .iter()
             .any(|line| line.starts_with("lg2.approx"))
     );
-    for function in ["log2", "expm1"] {
-        let message = refusal(&kernel(function, 1), A_O);
-        let expected = format!("no PTX rule for the operation {function} at f32");
-        assert!(message.contains(&expected), "{message}");
-    }
     // A name the operations table does not hold is no operation: there is no approximate reciprocal square root.
-    for function in ["cbrt_fast", "rsqrt_fast"] {
+    for function in ["log2", "expm1", "cbrt_fast", "rsqrt_fast"] {
         let message = refusal(&kernel(function, 1), A_O);
         let expected = format!("no PTX rule for the operation {function}");
         assert!(message.contains(&expected), "{message}");

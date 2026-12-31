@@ -1,0 +1,21 @@
+# Two products of a call and a load at one clamped sum of coordinates. The second spells the sum in one order in its
+# call and in the other in its load, where the first spells both alike. One clamp is one argument, so each passes one.
+# body
+sub f(p0 in 0..8) -> v0:
+  in0 = load X[p0]
+  v0 = exp(in0)
+for a1 in 0..8:
+  for a2 in 0..4:
+    g = call f[X](a1 + a2 < 3 ? 0 : a1 + a2 - 3)
+    y = load Y[a1 + a2 < 3 ? 0 : a1 + a2 - 3]
+    v = g * y
+    out[a1, a2] = v
+for a3 in 0..8:
+  for a10 in 0..4:
+    h = call f[X](a10 + a3 < 3 ? 0 : a10 + a3 - 3)
+    z = load Y[a3 + a10 < 3 ? 0 : a3 + a10 - 3]
+    w = h * z
+    two[a3, a10] = w
+# same
+v(a1 + a2 < 3 ? 0 : a1 + a2 - 3)
+w(a3 + a10 < 3 ? 0 : a3 + a10 - 3)

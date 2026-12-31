@@ -1,6 +1,8 @@
 # Two loads read one clamped group, `(c < 16 ? a / 64 : 0) / 3`, at two multiples: one parameter, which the quotient
 # `a / 64` and the column `c` give, and the value reads both anyway. The subroutine is over those two, and the group
-# is computed in its body.
+# is computed in its body. The product the three loads make reads the column through the clamped group alone, sixteen
+# groups for sixty-four columns: repeated work inside the sum, a subroutine of its own that each term calls at its
+# group.
 # body
 for a in 0..3072:
   for c in 0..64:
@@ -17,19 +19,22 @@ for a in 0..3072:
     o = e + s
     out[a, c] = o
 # form
-sub s_8bf0e45ad50a(p0 in 0..64, p1 in 0..48) -> v4:
+sub s_05535812ccdb(p0 in 0..16, p1 in 0..48, p2 in 0..8) -> v1:
+  in0 = load Y[128 * p0, p2]
+  in1 = load X[p1, p2]
+  v0 = in0 * in1
+  in2 = load Z[16 * p0, p2]
+  v1 = in2 * v0
+sub s_c82124c7c083(p0 in 0..64, p1 in 0..48) -> v3:
   for a0 in 0..8:
-    in0 = load Y[128 * ((p0 < 16 ? p1 : 0) / 3), a0]
-    in1 = load X[p1, a0]
-    v0 = in0 * in1
-    in2 = load Z[16 * ((p0 < 16 ? p1 : 0) / 3), a0]
-    v1 = in2 * v0
-    in3 = load W[p0, a0]
-    v2 = in3 * v1
-    acc0 <- add(acc0, v2) over a0
-  v3 = exp(acc0)
-  v4 = acc0 + v3
-for a0 in 0..3072:
+    v0 = call s_05535812ccdb[Y, X, Z]((p0 < 16 ? p1 : 0) / 3, p1, a0)
+    in0 = load W[p0, a0]
+    v1 = in0 * v0
+    acc0 <- add(acc0, v1) over a0
+  v2 = exp(acc0)
+  v3 = acc0 + v2
+for a0 in 0..48:
   for a1 in 0..64:
-    v0 = call s_8bf0e45ad50a[Y, X, Z, W](a1, a0 / 64)
-    out[a0, a1] = v0
+    for a2 in 0..64:
+      v0 = call s_c82124c7c083[Y, X, Z, W](a2, a0)
+      out[64 * a0 + a1, a2] = v0

@@ -1,0 +1,25 @@
+# A part of a split walks a window, and the window is what says so. A nest that holds such a loop keeps its loops: as
+# one loop it would have no window, and the part would be split again. Where the loop stands in the nest decides nothing.
+# body
+for s in 0..4 window(parent=p in 0..8, partition=true):
+  for i in 0..2:
+    for j in 0..8:
+      x = load X[s, i, j]
+      y = exp(x)
+      O[i, s, j] = y
+# body
+for i in 0..2:
+  for s in 0..4 window(parent=p in 0..8, partition=true):
+    for j in 0..8:
+      x = load X[s, i, j]
+      y = exp(x)
+      O[i, s, j] = y
+# form
+sub s_f9c4e8fda380(p0 in 0..8, p1 in 0..2, p2 in 0..4) -> v0:
+  in0 = load X[p2, p1, p0]
+  v0 = exp(in0)
+for a0 in 0..2:
+  for a1 in 0..4 window(parent=p0 in 0..8, partition=true):
+    for a2 in 0..8:
+      v0 = call s_f9c4e8fda380[X](a2, a0, a1)
+      O[a0, a1, a2] = v0

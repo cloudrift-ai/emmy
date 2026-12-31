@@ -1,0 +1,28 @@
+# A padded read, repeated by an outer loop: its two indices are expressions of the column, and its test reads the
+# column itself. The loop of the columns is cut where the test turns, and each part reads one buffer at an affine
+# place: a load, which computes nothing and is no subroutine.
+# body
+for c in 0..2:
+  for i in 0..4:
+    for j in 0..8:
+      a = load H[i, j < 3 ? j + 1 : 0]
+      b = load X[i, j < 3 ? 0 : j - 3]
+      s = select:
+        a when j < 3
+        b when true
+      m = load M[c, j]
+      v = m * s
+      out[c, i, j] = v
+# form
+for a0 in 0..2:
+  for a1 in 0..4:
+    for a2 in 0..3 of 8:
+      in0 = load M[a0, a2]
+      in1 = load H[a1, a2 + 1]
+      v0 = in0 * in1
+      out[a0, a1, a2] = v0
+    for a3 in 3..8:
+      in2 = load M[a0, a3]
+      in3 = load X[a1, a3 - 3]
+      v1 = in2 * in3
+      out[a0, a1, a3] = v1

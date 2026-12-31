@@ -1,0 +1,24 @@
+# An index written as a choice that always takes its coordinate: `c` is 1 only where `c % 2` is 1, so the test holds
+# at every trip and the index is `c`. The kernel has the form of the one that writes `c`.
+# body
+for c in 0..4:
+  for d in 0..4:
+    x = load X[c, d]
+    y = load Y[1 == c % 2 || 1 != c ? c : 0]
+    v = x * y
+    O[c, d] = v
+# body
+for c in 0..4:
+  for d in 0..4:
+    x = load X[c, d]
+    y = load Y[c]
+    v = x * y
+    O[c, d] = v
+# form
+sub s_51969f263546(p0 in 0..4, p1 in 0..4) -> v0:
+  in0 = load Y[p0]
+  in1 = load X[p0, p1]
+  v0 = in0 * in1
+for a0 in 0..16:
+  v0 = call s_51969f263546[Y, X](a0 / 4, a0 % 4)
+  O[a0 / 4, a0 % 4] = v0

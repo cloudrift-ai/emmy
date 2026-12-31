@@ -1,0 +1,52 @@
+# Four states, each a product of the state before with a row of weights. The first reads the buffer H where the others
+# read the state before: that buffer is what the walk starts from, and the first state is a step like the others.
+# body
+sub h1(p in 0..4) -> v:
+  for k in 0..4:
+    a = load H[k]
+    w = load W[1, p, k]
+    y = a * w
+    s <- add(s, y) over k
+  x = load X[1, p]
+  v = s + x
+sub h2(p in 0..4) -> v:
+  for k in 0..4:
+    a = call h1[H, W, X](k)
+    w = load W[2, p, k]
+    y = a * w
+    s <- add(s, y) over k
+  x = load X[2, p]
+  v = s + x
+sub h3(p in 0..4) -> v:
+  for k in 0..4:
+    a = call h2[H, W, X](k)
+    w = load W[3, p, k]
+    y = a * w
+    s <- add(s, y) over k
+  x = load X[3, p]
+  v = s + x
+sub h4(p in 0..4) -> v:
+  for k in 0..4:
+    a = call h3[H, W, X](k)
+    w = load W[4, p, k]
+    y = a * w
+    s <- add(s, y) over k
+  x = load X[4, p]
+  v = s + x
+for j in 0..4:
+  o = call h4[H, W, X](j)
+  Out[j] = o
+# form
+sub s_186dce9809dd(p0 in 0..4) -> in0:
+  in0 = load H[p0]
+sub s_a280d5d18511(p0 in 0..4, p1 in 0..4) -> v2 seed s_186dce9809dd[H]:
+  for a0 in 0..4:
+    in0 = load W[p0 + 1, p1, a0]
+    v0 = recur(p0 - 1, a0)
+    v1 = in0 * v0
+    acc0 <- add(acc0, v1) over a0
+  in1 = load X[p0 + 1, p1]
+  v2 = acc0 + in1
+for a0 in 0..4:
+  v0 = call s_a280d5d18511[W, X, H](3, a0)
+  Out[a0] = v0

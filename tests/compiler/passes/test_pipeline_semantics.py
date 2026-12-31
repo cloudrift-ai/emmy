@@ -19,7 +19,7 @@ from emmy.compiler.backend.numpy import NumpyBackend
 from emmy.compiler.context import Context
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
-from emmy.compiler.ir.expression import Literal
+from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop import Accum, Assign, LoopOp, Write
 from emmy.compiler.ir.loop.assembly import recurrences
 from emmy.compiler.ir.tensor.ir import ElementwiseOp, ReduceOp, ScanOp
@@ -246,20 +246,26 @@ def test_scan_after_pointwise_keeps_the_write_inside_its_reduce_loop():
 
     _, kernels = compile_with_kernels(make_graph(), ctx=Context.from_target((8, 9)))
     kernel = next(kernel for kernel in kernels.values() if any(write.output == "out" for write in statements(kernel, Write)))
-    # The kernel body's normal form drops the observer's copy of the accumulator: the store reads the updated value,
-    # in the scope that updates it, ahead of the next update. The scope is the loop's body while it rolls, and the
-    # kernel's own once the unroll passes write the trips out.
+    # Each updated value is stored, or kept under a name of its own that is stored, in the scope that updates it and
+    # ahead of the next update. The scope is the loop's body while it rolls, and the kernel's own once the unroll
+    # passes write the trips out.
     folds = 0
     for body in (kernel.body, *(nested for stmt in kernel.body.iter() for nested in stmt.nested())):
         pending: set[str] = set()
+        kept: set[str] = set()
         for stmt in body:
             if isinstance(stmt, Accum) and stmt.op.name == "add":
                 assert stmt.name not in pending, "the prefix store must execute after each accumulator update"
                 pending.add(stmt.name)
                 folds += 1
+            elif isinstance(stmt, Assign) and stmt.value.free_vars() & pending:
+                assert isinstance(stmt.value, Var), "the store takes the prefix itself"
+                pending -= stmt.value.free_vars()
+                kept.add(stmt.name)
             elif isinstance(stmt, Write) and stmt.output == "out":
-                pending -= {name for name in pending if tuple(stmt.values) == (name,)}
-        assert not pending, "the prefix store must execute after each accumulator update"
+                pending -= set(stmt.values)
+                kept -= set(stmt.values)
+        assert not pending and not kept, "the prefix store must execute after each accumulator update"
     assert folds, "the scan folds its prefix"
 
 

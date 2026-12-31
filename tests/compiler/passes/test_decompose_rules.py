@@ -176,7 +176,7 @@ def _make_silu_graph(dtype=F32):
 
 
 def test_silu_decomposes():
-    result = _apply(_make_silu_graph(), "020_silu.py")
+    result = _apply(_make_silu_graph(), "020_operation_texts.py")
     fns = {n.op.name for n in result.nodes.values() if isinstance(n.op, ElementwiseOp)}
     assert "silu" not in fns
     assert "exp" in fns
@@ -187,7 +187,7 @@ def test_silu_decomposes():
     ((F16, F32), (BF16, F32), (F32, F32), (F64, F64)),
 )
 def test_silu_uses_the_input_opmath_dtype(dtype, opmath_dtype):
-    result = _apply(_make_silu_graph(dtype), "020_silu.py")
+    result = _apply(_make_silu_graph(dtype), "020_operation_texts.py")
     elementwise = [n for n in result.nodes.values() if isinstance(n.op, ElementwiseOp)]
     by_name = {n.op.name: n for n in elementwise}
 
@@ -199,7 +199,8 @@ def test_silu_uses_the_input_opmath_dtype(dtype, opmath_dtype):
 
 def test_silu_f16_lifting_keeps_one_widening_and_one_final_narrowing():
     result = Pipeline.build(LOOP_PASSES).run(_make_silu_graph(F16))
-    loop = next(n.op for n in result.nodes.values() if isinstance(n.op, LoopOp))
+    # Read written out: the kernel itself holds the stored value's operations in a subroutine.
+    loop = next(n.op for n in result.nodes.values() if isinstance(n.op, LoopOp)).written_out()
     assigns = [stmt for stmt in loop.body.iter() if isinstance(stmt, Assign)]
     widening, narrowing = assigns[0], assigns[-1]
     # The widening is a typed alias of the loaded value; the narrowing is the last definition, one operation each
@@ -217,36 +218,8 @@ def test_silu_correctness():
     x = rng.standard_normal((4, 32)).astype(np.float32)
     inputs = {"x": x}
     before = _run(g, inputs)
-    after = _run(_apply(g, "020_silu.py"), inputs)
+    after = _run(_apply(g, "020_operation_texts.py"), inputs)
     _assert_close(before, after)
-
-
-# ===================================================================
-# Softplus decomposition: stable max(x, 0) + log(1 + exp(-abs(x)))
-# ===================================================================
-
-
-def _make_softplus_graph():
-    g = Graph()
-    g.add_node(op=InputOp(), inputs=[], output=Tensor("x", (4, 32)), node_id="x")
-    g.add_node(op=ElementwiseOp(op="softplus"), inputs=["x"], output=Tensor("out", (4, 32)), node_id="out")
-    g.inputs, g.outputs = ["x"], ["out"]
-    return g
-
-
-def test_softplus_decomposes_to_stable_primitives():
-    result = _apply(_make_softplus_graph(), "025_softplus.py")
-    fns = {n.op.name for n in result.nodes.values() if isinstance(n.op, ElementwiseOp)}
-    assert "softplus" not in fns
-    assert {"abs", "negative", "exp", "log", "maximum", "add"} <= fns
-
-
-def test_softplus_correctness_including_large_magnitudes():
-    g = _make_softplus_graph()
-    x = np.linspace(-100.0, 100.0, 128, dtype=np.float32).reshape(4, 32)
-    before = _run(g, {"x": x})
-    after = _run(_apply(g, "025_softplus.py"), {"x": x})
-    _assert_close(before, after, rtol=1e-6, atol=1e-6)
 
 
 # ===================================================================
@@ -266,7 +239,7 @@ def test_mean_decomposes():
     result = _apply(_make_mean_graph(), "090_mean.py")
     has_mean = any(isinstance(n.op, MeanOp) for n in result.nodes.values())
     assert not has_mean
-    has_sum = any(isinstance(n.op, ReduceOp) and n.op.name == "sum" for n in result.nodes.values())
+    has_sum = any(isinstance(n.op, ReduceOp) and n.op.name == "add" for n in result.nodes.values())
     has_div = any(isinstance(n.op, ElementwiseOp) and n.op.name == "divide" for n in result.nodes.values())
     assert has_sum and has_div
 
@@ -443,7 +416,7 @@ def test_softmax_decomposes():
     fns = {n.op.name for n in result.nodes.values() if isinstance(n.op, ElementwiseOp)}
     assert {"subtract", "exp", "divide"} <= fns
     reduce_fns = {n.op.name for n in result.nodes.values() if isinstance(n.op, ReduceOp)}
-    assert {"maximum", "sum"} <= reduce_fns
+    assert {"maximum", "add"} <= reduce_fns
 
 
 def test_softmax_preserves_io_shape():
@@ -506,7 +479,7 @@ def test_sdpa_produces_transpose():
 def test_sdpa_produces_two_matmuls():
     result = _apply(_make_sdpa_graph(), "010_sdpa.py")
     muls = [n for n in result.nodes.values() if isinstance(n.op, ElementwiseOp) and n.op.name == "multiply"]
-    sums = [n for n in result.nodes.values() if isinstance(n.op, ReduceOp) and n.op.name == "sum"]
+    sums = [n for n in result.nodes.values() if isinstance(n.op, ReduceOp) and n.op.name == "add"]
     assert len(muls) >= 3
     assert len(sums) >= 2
 
@@ -528,7 +501,7 @@ def test_a_causal_sdpa_folds_each_rows_keys_over_a_range():
         (n.op.name, tuple(str(bound) for bound in n.op.range)) for n in result.nodes.values() if isinstance(n.op, ReduceOp) and n.op.range
     }
     row, product_row = placeholder(1), placeholder(1)
-    assert ranges == {("maximum", ("0", str(row + Literal(1, "int")))), ("sum", ("0", str(product_row + Literal(1, "int"))))}
+    assert ranges == {("maximum", ("0", str(row + Literal(1, "int")))), ("add", ("0", str(product_row + Literal(1, "int"))))}
     assert sum(isinstance(n.op, ReduceOp) and n.op.range is not None for n in result.nodes.values()) == 3
     assert not any(isinstance(n.op, ConstantOp) and "mask" in n.op.name for n in result.nodes.values())
     assert not any(isinstance(n.op, ReduceOp) and n.op.range for n in _apply(_make_sdpa_graph(), "010_sdpa.py").nodes.values())

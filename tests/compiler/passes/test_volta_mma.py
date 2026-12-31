@@ -512,11 +512,19 @@ def test_sm70_causal_attention_selects_the_mask_per_fragment_element(monkeypatch
     # The tier reads the carrier's range: no zero is added to the score first, the mask is the whole of it.
     assert not [apply for apply in statements(kernel, FragmentApply) if apply.op.name == "add"]
     # The causal mask compares the fragment element's query row with its key column; the key's bound masks it too.
-    masks = {str(apply.args[0].expressions[0]): apply for apply in statements(kernel, FragmentApply) if apply.op.name == "where"}
-    assert set(masks) == {"__frow < __fcol", "seq_len <= __fcol"}
+    masks = {}
+    for apply in statements(kernel, FragmentApply):
+        if apply.op.name == "where":
+            test = apply.args[0].expressions[0]
+            cells = [{"__frow": row, "__fcol": column, "seq_len": 2} for row in range(4) for column in range(4)]
+            masks[frozenset(test.free_vars())] = apply
+            limit = "__frow" if "__frow" in test.free_vars() else "seq_len"
+            past = [cell["__fcol"] > cell[limit] if limit == "__frow" else cell["__fcol"] >= cell[limit] for cell in cells]
+            assert [bool(test.eval(cell)) for cell in cells] == past, str(test)
+    assert set(masks) == {frozenset({"__frow", "__fcol"}), frozenset({"seq_len", "__fcol"})}
     (fragment,) = {mask.out for mask in masks.values()}
     assert all(mask.layout == "m8n8k4" for mask in masks.values())
-    causal, bound = masks["__frow < __fcol"], masks["seq_len <= __fcol"]
+    causal, bound = masks[frozenset({"__frow", "__fcol"})], masks[frozenset({"seq_len", "__fcol"})]
     assert causal.row_base is not None and causal.col_base == bound.col_base, "both read the same key column"
     assert {repack.fragment_layout for repack in statements(kernel, FragmentRepack)} == {"m8n8k4"}
     # The coordinates resolve to the lane's row and column: no instruction reads them by name.

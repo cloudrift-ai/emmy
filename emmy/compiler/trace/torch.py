@@ -777,7 +777,7 @@ def _handle_max_dim_values(
     input_shape = tuple(g.nodes[source_ref].output.shape)
     axis = raw_dim if raw_dim >= 0 else len(input_shape) + raw_dim
     keepdim_shape = _keepdim_shape(input_shape, axis)
-    reduce_op = ReduceOp(op=ElementwiseImpl("amax"), axis=axis)
+    reduce_op = ReduceOp(op="maximum", axis=axis)
     value_name = f"{fx_node.name}_values"
     if raw_keepdim:
         value_id = g.add_node(
@@ -1139,7 +1139,7 @@ def _handle_call_function(g: Graph, fx_node: Any, node_map: dict[str, NodeRef], 
                 f"{tuple(source.shape)}/{source.dtype} -> {tuple(output.shape)}/{output.dtype}"
             )
         node_map[name] = g.add_node(
-            op=ScanOp(op="sum", axis=axis),
+            op=ScanOp(op="add", axis=axis),
             inputs=[source_id],
             output=output,
             node_id=name,
@@ -1447,6 +1447,7 @@ def _handle_call_function(g: Graph, fx_node: Any, node_map: dict[str, NodeRef], 
         "ne": "not_equal",
         "__or__": "bitwise_or",
         "__and__": "bitwise_and",
+        "__rshift__": "right_shift",
     }
     _ELEMENTWISE_SOURCES = frozenset(_ATEN_TO_NUMPY) | {
         "add",
@@ -1648,11 +1649,9 @@ def _handle_call_function(g: Graph, fx_node: Any, node_map: dict[str, NodeRef], 
     # traced op was non-keepdim, a squeeze IndexMapOp is inserted afterwards
     # so the downstream graph sees the correct (dropped-axis) shape while the
     # ReduceOp itself stays rank-preserving.
-    # Torch reduction names pass through to ``ReduceOp`` as-is; ``mean`` is
-    # the exception that lands as ``MeanOp`` (decomposition splits it into
-    # sum + div). Keeping torch's spelling — ``amax`` stays ``amax``, not
-    # mapped to ``max`` — avoids a needless name table. (``maximum`` is NOT a
-    # reduction — the binary elementwise max is handled above.)
+    # ``sum`` and ``amax`` are second names of the combine, which ``ElementwiseImpl``
+    # reads; ``mean`` lands as ``MeanOp`` (decomposition splits it into sum + div).
+    # (``maximum`` is NOT a reduction — the binary elementwise max is handled above.)
     if op_name in ("sum", "amax", "mean"):
         axis = _get_reduce_axis(fx_node)
         x_shape = tuple(g.nodes[input_ids[0]].output.shape) if input_ids else ()

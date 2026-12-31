@@ -137,7 +137,7 @@ def test_fragment_epilogue_substitutes_binding_coordinates_and_rejects_unbound_v
         """
     )
     # The coordinate is the element's own column (``__N__``) past the tile's.
-    assert lines[0] == "let i32 column = __N__ + n"
+    assert lines[0] == "let i32 column = n + __N__"
     with pytest.raises(RuleSkipped, match="projection epilogue reads.*missing"):
         _epilogue(
             """

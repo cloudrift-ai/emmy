@@ -81,7 +81,7 @@ class CudaOp(Op):
     def pretty_body(self) -> str:
         return self.kernel_source
 
-    def identity_key(self, *, structural: bool = True, with_io: bool = False, with_knobs: bool = False) -> str | None:
+    def identity_key(self, *, with_io: bool = False, with_knobs: bool = False) -> str | None:
         """Override :meth:`Op.identity_key` whole: digest of the kernel's code + launch params — past code
         generation, body / io / knobs are all realized into the artifact, so the lattice flags have nothing left to
         fold and are accepted-and-ignored. The kernel's name stands in its code, and it is the kernel's exact

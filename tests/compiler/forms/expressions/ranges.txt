@@ -1,0 +1,55 @@
+# The range of an expression (`range`), and the range known to be exact (`exact`): both its ends are values the
+# expression takes, which the runner holds by taking every one.
+with a in 0..8, b in 0..16
+# A guarded coordinate starts at zero on the branch under `a >= 3`, and a padded one takes its pad.
+range a >= 3 ? a - 3 + b : 0 -> 0..20
+range (a < 4 ? b : 0) * 3 + a % 2 -> 0..47
+# A clamp stays under its bound.
+range a < 4 ? a : 0 -> 0..4
+range 4 > a ? a + 2 : 0 -> 0..6
+# Both sides of a conjunction hold on the branch it guards; a test that fails says nothing of them.
+range 2 <= a && a < 6 ? a - 2 : 9 -> 0..10
+range 2 <= a || b < 3 ? 1 : a -> 0..2
+# A branch no value reaches adds nothing, and a branch of no known range leaves none.
+range a < 9 ? a : 100 -> 0..8
+range a < 4 ? c : 0 -> none
+# A row read from its end.
+range -(a + 2) + 9 -> 0..8
+
+# A clamp, a pad on both sides, a guarded offset, a clamp inside a flat index, a test of a clamp, of a quotient, of a
+# flat index and of two names, a quotient or a remainder of them, and the digits of one name.
+exact a < 4 ? a : 0 -> 0..4
+exact a < 4 ? 0 : a - 4 -> 0..4
+exact a >= 3 ? a - 3 + b : 0 -> 0..20
+exact 2 <= a && a < 6 ? a - 2 : 0 -> 0..4
+exact 2 <= a && a < 6 ? 0 : a -> 0..8
+exact 16 * (a / 2) + (b < 8 ? b : 0) + 8 -> 8..64
+exact (a < 4 ? a : 0) + 4 < 6 ? (a < 4 ? a : 0) + 2 : 0 -> 0..4
+exact (3 == a ? b : 0) < 9 ? 3 == a ? b : 0 : 0 -> 0..9
+exact 2 == b / 4 ? a : 0 -> 0..8
+exact 3 <= 16 * a + b ? 16 * a + b - 3 : 0 -> 0..125
+exact a < b ? a : 0 -> 0..8
+exact 3 == a ? 0 : a -> 0..8
+exact (16 * a + b) / 3 -> 0..43
+exact b % 4 + 4 * a -> 0..32
+exact (a + 16) % 32 -> 16..24
+exact (a + 6) % 8 -> 0..8
+exact (3 == a ? b : 0) % 4 -> 0..4
+exact 32 * (b / 4) + b % 4 + 4 -> 4..104
+exact 4 * (b / 8) + b / 4 % 2 -> 0..6
+exact (3 * b) % 4 -> 0..4
+# Parts that move apart with a name both read: there is a range, and nothing says it is exact.
+exact b / 2 - b / 4 -> none
+range b / 2 - b / 4 -> -3..8
+exact a * (7 - a) -> none
+range a * (7 - a) -> 0..50
+
+# A loop that runs as far as an outer one has come takes its range where the outer one is not read with it.
+with a in 0..8, b in 0..16, c in 0..a + 2
+exact c < 4 ? c : 0 -> 0..4
+exact c + b -> 0..24
+exact c + a -> none
+
+# A symbolic size bounds a name that takes no range.
+with s in 0..n
+exact s < 4 ? s : 0 -> none

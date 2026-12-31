@@ -140,12 +140,13 @@ def _run(kernel: LoopOp, out: Tensor, *, input_shape: tuple = (4, 16), consumed:
 
 
 def _conversions(op: LoopOp) -> list[DataType]:
-    return [s.dtype for s in op.body.iter() if _is_copy(s) and s.dtype is not None]
+    """The roundings ``op`` spells, read off the kernel written out: the kernel itself holds them in a subroutine."""
+    return [s.dtype for s in op.written_out().body.iter() if _is_copy(s) and s.dtype is not None]
 
 
 def test_narrowing_store_to_a_real_buffer_spells_its_rounding() -> None:
     """f32 accumulator, f16 destination: the store rounds, so the rounding becomes a stmt."""
-    op = _run(_reduce_kernel(), Tensor("out", (4,), F16))
+    op = _run(_reduce_kernel(), Tensor("out", (4,), F16)).written_out()
     assert _conversions(op) == [F16]
     write = next(s for s in op.body.iter() if isinstance(s, Write))
     converted = next(s for s in op.body.iter() if _is_copy(s))

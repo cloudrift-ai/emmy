@@ -47,13 +47,14 @@ from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.address import clamp_to, gmem_axis_step
 from emmy.compiler.ir.axis import Axis, Window
 from emmy.compiler.ir.base import InputOp
-from emmy.compiler.ir.expression import BinaryExpression, Literal, SimplifyCtx, Var, affine_form, apply
+from emmy.compiler.ir.expression import BinaryExpression, Interval, Literal, SimplifyCtx, Var, affine_form, apply
+from emmy.compiler.ir.loop.assembly import typed
 from emmy.compiler.ir.pure import Lambda
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule import Reduce, Work
 from emmy.compiler.ir.schedule.catalog import splitk_moves
 from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.stmt import Accum, Assign, Body, Let, Load, Loop, Select, SelectBranch, Write, written_out
+from emmy.compiler.ir.stmt import Accum, Assign, Body, Let, Load, Loop, NotTold, Select, SelectBranch, Write, written_out
 from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
 from emmy.compiler.ir.tile.ir import loaded_buffers
 from emmy.compiler.ir.tile.ops import Sched, head, projection_regions, projection_root, projection_tail
@@ -513,13 +514,10 @@ def _carry_split_forks(match: Match, root: Node, tile: TileOp) -> list[DeferredF
 
 def _row_walk(tile: TileOp):
     """``tile``'s reading as a walk that defines one row of its one state a step and composes at one row a part
-    (``_compose_walk``), or ``None``."""
+    (``_compose_walk``). ``ValueError`` names why it is none, and ``NotTold`` what its step does not say."""
     if len(tile.states) != 1 or (walk := walk_of(*carried(tile))) is None:
-        return None
-    try:
-        composition(walk)
-    except ValueError:
-        return None
+        raise ValueError("the step is no affine map of its state, and defines no one row of it from the rows above")
+    composition(walk)
     return walk
 
 
@@ -527,8 +525,22 @@ def _walk_split_forks(match: Match | None, root: Node, tile: TileOp) -> list[Def
     """The split fork for a kernel whose step defines one row of its state from the rows above (:func:`_row_walk`):
     the unsplit walk beside its steps composed, one step a part to every depth — the last arm of
     :func:`_carry_split_forks`, spelled the same on the same site. ``None`` when the body is no such walk, or is a
-    piece of a realized split."""
-    if tile.split_taken or _keeps_a_value(tile) or (walk := _row_walk(tile)) is None:
+    piece of a realized split. A pin that asks for a split of a body that is no such walk raises why it is none."""
+    if tile.split_taken or _keeps_a_value(tile):
+        return None
+    key = f"REDUCE@{tile.state_routes[0]}" if tile.family_sites["REDUCE"] else "REDUCE"
+    element = axis_of(key)
+    pin = kernel_pin("REDUCE", tile.name)
+    if pin is None:
+        pin = REDUCE.narrow_at(element) if element else REDUCE.raw()
+    work = kernel_pin("WORK", tile.name)
+    plan = None if pin is None else Reduce.parse(pin, Work.parse(work if work is not None else WORK.raw()))
+    try:
+        walk = _row_walk(tile)
+    except (ValueError, NotTold) as why:
+        if plan is not None and plan.needs_split:
+            raise ValueError(f"REDUCE={pin}: {why}") from why
+        logger.debug("no split offered: %s", why)
         return None
     # The composition reads the seed where no step writes, at the index the walk stores at.
     buffers = match.graph.buffer if match is not None else None
@@ -536,20 +548,13 @@ def _walk_split_forks(match: Match | None, root: Node, tile: TileOp) -> list[Def
         return None
     (time,) = tile.place.serial
     steps = time.extent.as_static()
-    key = f"REDUCE@{tile.state_routes[0]}" if tile.family_sites["REDUCE"] else "REDUCE"
     unsplit = DeferredFork(lambda: replace(root.op, split_consumed=True), {key: ""})
     spelling = Reduce.of(cta=steps, pairs=(steps - 1).bit_length()).spell()
     (stored,) = (spec.write.output for spec in tile.output_specs if spec not in tile.states)
     output = redirects(output_root(root, {stored})) if match is not None else None  # an enumeration-only arm carries none
     arm = DeferredFork(lambda: realize_walk_split(match, root), {key: spelling}, structural=True, output=output)
-    element = axis_of(key)
-    pin = kernel_pin("REDUCE", tile.name)
-    if pin is None:
-        pin = REDUCE.narrow_at(element) if element else REDUCE.raw()
-    if pin is None:
+    if plan is None:
         return [unsplit, arm]
-    work = kernel_pin("WORK", tile.name)
-    plan = Reduce.parse(pin, Work.parse(work if work is not None else WORK.raw()))
     if not plan.needs_split:
         return [unsplit]
     if plan.spell() != spelling:
@@ -569,9 +574,10 @@ def realize_walk_split(match: Match, root: Node) -> Graph:
     shapes |= {name: shapes[stored] for _, stores in made for name in stores}
     frag = input_fragment(root, match.graph.buffer)
     fresh: list[str] = []  # the buffers the kernels before this one stored
+    types = {name: F32 for _, stores in made[:-1] for name in stores}  # as in :func:`realize_carry_split`
 
     def piece(body: Body) -> tuple[TileOp, list[str]]:
-        lifted = lift_nest(body, shapes)
+        lifted = lift_nest(typed(body, types), shapes)
         reads = {load.input for load in body.loads}
         inputs = _piece_inputs(root, body, *(name for name in fresh if name in reads))
         return replace(lifted, knobs=consume_kernel_row(lifted.knobs)), inputs
@@ -597,15 +603,20 @@ def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tu
     none."""
 
     def reach(index) -> tuple[Dim, int]:
-        """One past the last position ``index`` reaches (a coordinate, a number, a coordinate some slots on, or the
-        digits of a coordinate), and the least that is: every extent is at least one."""
+        """One past the last position ``index`` reaches, and the least that is: every extent is at least one. Over
+        extents that are numbers it is the end of the index's range, whatever the index is (a digit of a coordinate
+        that walks two loops as one). Over a symbolic one it is a sum of coordinates and a number."""
+        extents = {name: tile.axis_of(name).extent for name in index.free_vars()}
+        if all(extent.is_static for extent in extents.values()):
+            span = index.range(SimplifyCtx({name: Interval(0, extent.as_static() - 1) for name, extent in extents.items()}))
+            if span is not None:
+                return Dim(span.hi + 1), span.hi + 1
         anchor, terms = affine_form(index, index.free_vars()) or (None, {})
         anchor = None if anchor is None else anchor.simplify(SimplifyCtx.empty())
-        # An own buffer is stored at a sum of coordinates and a number.
         assert isinstance(anchor, Literal) and all(by > 0 for by in terms.values()), (
             f"TileOp {tile.name!r}: no extent bounds the store of one of its own buffers at {index}"
         )
-        ends = (by * tile.axis_of(name).extent for name, by in terms.items())
+        ends = (by * extents[name] for name, by in terms.items())
         return sum(ends, Dim(1 + int(anchor.value) - sum(terms.values()))), 1 + int(anchor.value)
 
     def widest(reaches: list[tuple[Dim, int]]) -> Dim:
@@ -813,8 +824,11 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
         **{name: (Dim(count), *extents) for name, count in zip(starts, counts, strict=True)},
     }
 
+    # Every buffer the split adds holds f32, and a piece's loads say so, as the lift of its stored definition will.
+    types = dict.fromkeys((probe_seed, probe_states, *maps, *offsets, *starts), F32)
+
     def piece(body: Body) -> TileOp:
-        lifted = lift_nest(body, shapes)
+        lifted = lift_nest(typed(body, types), shapes)
         return replace(lifted, knobs=consume_kernel_row(lifted.knobs))
 
     def add(name: str, body: Body, inputs: list[str], *, carried: bool = False) -> None:
@@ -1205,7 +1219,7 @@ def realize_split(match: Match, root: Node, cta: int, finalize: str) -> Graph:
     # finalize too and its workspace collides with the partial's (``<out>__partial`` exists).
     fin_axis = replace(split, window=Window(parent=split, partition=True))
     other = tuple(f"{nm}__p" for nm in states)
-    loads = tuple(Load(names=(other[i],), input=ws_name, index=ws_index(i)) for i in range(n_comp))
+    loads = tuple(Load(names=(other[i],), input=ws_name, index=ws_index(i), dtype=F32) for i in range(n_comp))
     fin_fold = merged(fin_axis, partial_fold, loads)
     fin_stores = stores
     if not fin_stores:

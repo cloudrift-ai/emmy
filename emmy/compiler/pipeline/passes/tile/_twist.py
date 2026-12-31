@@ -37,27 +37,36 @@ def _terms(root: Fold):
         pending.extend(reversed(term.operands))
 
 
-def _replace(term: Fold, mapping: dict[int, tuple[Fold, dict[int, int]]]) -> Fold:
-    """The tree with every operand in ``mapping`` (by identity) replaced by ``(edge, seats)`` — the
-    replacement and, per old component, WHICH of its results now carries that value. Binding is
-    positional, so a reader keeps its own param names and only their order follows the new
-    operands; an operand reached twice binds once, and a component no old edge covered binds a
-    fresh name.
+#: Per component of a replaced term, the term that carries its value now and which of that term's results it is.
+Seats = dict[int, tuple[Fold, int]]
+
+
+def _replace(term: Fold, mapping: dict[int, Seats], done: dict[int, Fold] | None = None) -> Fold:
+    """The tree with every operand in ``mapping`` (by identity) replaced, each of its components by the result its
+    :data:`Seats` name. Binding is positional, so a reader keeps its own param names and only their order follows the
+    new operands; an operand reached twice binds once, and a component no old edge covered binds a fresh name.
 
     Seats, not an offset: the fused carrier seats each channel where its recipe declares it, so an
-    absorbed edge's components can land interleaved rather than as a run."""
+    absorbed edge's components can land interleaved rather than as a run. A term several readers share is replaced once
+    (``done``, by identity)."""
+    done = {} if done is None else done
+    if id(term) not in done:
+        done[id(term)] = _replaced(term, mapping, done)
+    return done[id(term)]
+
+
+def _replaced(term: Fold, mapping: dict[int, Seats], done: dict[int, Fold]) -> Fold:
     order: list[Fold] = []
     slots: dict[int, list[str | None]] = {}
     aliases: dict[str, str] = {}
     for param, edge, index in term.bindings:
-        new, seats = mapping.get(id(edge), (edge, None))
+        new, slot = mapping[id(edge)][index] if id(edge) in mapping else (edge, index)
         if id(new) not in slots:
             order.append(new)
             slots[id(new)] = [None] * len(new.exposes)
-        slot = index if seats is None else seats[index]
         aliases[param] = slots[id(new)][slot] or param
         slots[id(new)][slot] = aliases[param]
-    operands = tuple(_replace(edge, mapping) for edge in order)
+    operands = tuple(_replace(edge, mapping, done) for edge in order)
     if len(operands) == len(term.operands) and all(a is b for a, b in zip(operands, term.operands, strict=True)):
         return term
     lead = term.lift.params[:1] if term.axis is not None else ()
@@ -83,7 +92,7 @@ def _hoist_invariant(fold: Fold) -> tuple[Fold, Fold] | None:
     its state under the original name, or ``None`` when nothing is invariant. Divisors hoist as
     divisions; a varying divisor keeps the fold whole, and so does an observer, which reads every partial sum."""
     view = fold.as_reduction()
-    if view is None or view.ops is None or len(view.states) != 1 or view.ops[0].reduce_canon != "add" or fold.observe is not None:
+    if view is None or view.ops is None or len(view.states) != 1 or view.ops[0].name != "add" or fold.observe is not None:
         return None
     result = fold.lift.results[0]
     body = fold.lift.body
@@ -213,7 +222,7 @@ def _candidates(term: Fold):
     def spellings(candidate: Fold):
         # Each spelling also with the pivot's cone pulled out of the sum that reads it (:func:`_factored`).
         for spelled in factorings(candidate):
-            yield spelled, lambda fused, spelled=spelled: (fused, _seats(spelled, fused))
+            yield spelled, lambda fused, spelled=spelled: _seats(spelled, fused)[0]
         hoisted = _hoist_invariant(candidate)
         if hoisted is not None:
             inner, epilogue = hoisted
@@ -222,10 +231,7 @@ def _candidates(term: Fold):
             for spelled in factorings(inner):
                 yield (
                     spelled,
-                    lambda fused, spelled=spelled, epilogue=epilogue: (
-                        _replace(epilogue, {id(inner): (fused, _seats(spelled, fused))}),
-                        {0: 0},
-                    ),
+                    lambda fused, spelled=spelled, epilogue=epilogue: (_replace(epilogue, {id(inner): _seats(spelled, fused)}), 0),
                 )
 
     yield from spellings(term)
@@ -237,28 +243,97 @@ def _candidates(term: Fold):
             yield from spellings(_inline(term, edge))
 
 
-def _click(root: Fold, axes: dict) -> dict[int, tuple[Fold, int]] | None:
+def _alone(term: Fold, names: tuple[str, ...]) -> Fold:
+    """The states ``names`` of ``term`` as a fold of their own, holding the operands those states read."""
+    kept = term.exposing(names)
+    lead = kept.lift.params[:1]
+    read = {name for stmt in kept.lift.body for name in stmt.deps()} | set(kept.lift.results)
+    operands = tuple(edge for edge in kept.operands if any(held is edge and param in read for param, held, _ in kept.bindings))
+    params = (*lead, *(param for edge in operands for param, held, _ in kept.bindings if held is edge))
+    return kept.replace(operands=operands, lift=Lambda.closing(params, kept.lift.body, kept.lift.results))
+
+
+def _states(term: Fold) -> tuple[Fold, ...]:
+    """The one-state folds of a fold that carries several plain states in one loop, in order, or no fold: its other
+    readings (one state, a twist, an observer) stay whole. Two folds share a loop where that is legal, whatever they
+    compute, so a recipe looks for its pair among the states and not among the loops."""
+    if term.axis is None or len(term.exposes) < 2 or term.twist is not None or term.observe is not None:
+        return ()
+    return tuple(_alone(term, (name,)) for name in term.exposes)
+
+
+def _apart(term: Fold) -> tuple[Fold, dict[int, tuple[Fold, int]]]:
+    """``term`` reading each reduce that carries several states, its own operand or one behind a projection, as
+    :func:`_states`, and by the identity of each such one-state fold the reduce and the component it is."""
+    mapping: dict[int, Seats] = {}
+    homes: dict[int, tuple[Fold, int]] = {}
+    for edge in term.operands:
+        for held in (edge, *(edge.operands if _reads_reduce(edge) else ())):
+            if id(held) not in mapping and (parts := _states(held)):
+                mapping[id(held)] = {index: (part, 0) for index, part in enumerate(parts)}
+                homes.update({id(part): (held, index) for index, part in enumerate(parts)})
+    return (_replace(term, mapping), homes) if mapping else (term, homes)
+
+
+def _moved(term: Fold, moved: set[int], seats: Seats) -> Seats:
+    """The seats of every component of ``term`` once each of its components ``moved`` has the first of ``seats``: the
+    states beside them keep a fold of their own. ``seats`` as they are for a term taken whole."""
+    if not moved:
+        return seats
+    rest = [name for at, name in enumerate(term.exposes) if at not in moved]
+    kept = _alone(term, tuple(rest)) if rest else None
+    return {at: seats[0] if at in moved else (kept, rest.index(name)) for at, name in enumerate(term.exposes)}
+
+
+def _equal_states(term: Fold, pivot: Fold, axes: dict, stored: frozenset[str]) -> set[int]:
+    """The components of ``term`` that are plain states of the value of ``pivot``. One the kernel stores is told by its
+    name, so it stays a state of its own."""
+    parts = _states(term) or (term,)
+    plain = {at for at, part in enumerate(parts) if len(part.exposes) == 1 and not stored & {*part.exposes} - {*pivot.exposes}}
+    return {at for at in plain if parts[at].same_of([pivot], axes) is not None}
+
+
+def _twins(root: Fold, pivot: Fold, home: Fold, at: int, axes: dict, stored: frozenset[str]) -> dict[int, Seats]:
+    """Every plain state of the tree outside ``home`` that is the value of ``pivot``, component ``at`` of ``home``,
+    seated there: a kernel written out folds its maximum once for each reader, and one the carrier did not take would
+    be a pass over the axis for a value the carrier holds."""
+    inside = {id(term) for term in _terms(home)}
+    others = (term for term in _terms(root) if term.axis is not None and id(term) not in inside)
+    found = {id(term): (term, _equal_states(term, pivot, axes, stored)) for term in others}
+    return {key: _moved(term, states, {0: (home, at)}) for key, (term, states) in found.items() if states}
+
+
+def _click(root: Fold, axes: dict, stored: frozenset[str]) -> dict[int, Seats] | None:
     """The first fusion some recipe accepts anywhere in the tree, as the operand replacement it
     implies — the dependent and its pivot both become the fused fold, each of their states seated
-    where the fused carrier now carries it (:func:`_seats`)."""
+    where the fused carrier now carries it (:func:`_seats`). Each of the two may be one state of a fold that carries
+    others in the same loop (:func:`_states`)."""
     for term in _terms(root):
         # A reduce reading a reduce — directly, or through a projection of one (Welford's mean).
         if term.axis is None or not any(edge.axis is not None or _reads_reduce(edge) for edge in term.operands):
             continue
+        parts = [_apart(part) for part in _states(term) or (term,)]
         for recipe in RECIPES:
-            for candidate, stands_in in _candidates(term):
-                fused = candidate.fuse(recipe, axes)
-                if fused is not None:
-                    pivot = _pivot_of(candidate, fused)
-                    return {id(term): stands_in(fused), id(pivot): (fused, _seats(pivot, fused))}
+            for index, (part, homes) in enumerate(parts):
+                for candidate, stands_in in _candidates(part):
+                    fused = candidate.fuse(recipe, axes)
+                    if fused is not None:
+                        pivot = _pivot_of(candidate, fused)
+                        home, at = homes.get(id(pivot), (pivot, None))
+                        if len(pivot.exposes) == 1 and (twins := _twins(root, pivot, home, at or 0, axes, stored)):
+                            return twins  # every reader of the pivot's value reads the pivot first, and then the carrier
+                        return {
+                            id(term): _moved(term, {index}, {0: stands_in(fused)}),
+                            id(home): _moved(home, set() if at is None else _equal_states(home, pivot, axes, stored), _seats(pivot, fused)),
+                        }
     return None
 
 
-def _seats(edge: Fold, fused: Fold) -> dict[int, int]:
+def _seats(edge: Fold, fused: Fold) -> Seats:
     """Where each of ``edge``'s components sits among ``fused``'s — by NAME, because the fusion
     carries the absorbed states' own spellings and seats them in the recipe's declared order."""
     where = {name: index for index, name in enumerate(fused.exposes)}
-    return {index: where[name] for index, name in enumerate(edge.exposes) if name in where}
+    return {index: (fused, where[name]) for index, name in enumerate(edge.exposes) if name in where}
 
 
 def _pivot_of(dependent: Fold, fused: Fold) -> Fold:
@@ -283,22 +358,28 @@ def _report(root: Fold, axes: dict) -> None:
     pivots = {recipe.pivot for recipe in RECIPES}
     for fold in reduces:
         view = fold.as_reduction()
-        if view.ops is None or view.ops[0].reduce_canon not in pivots:
+        if view.ops is None or view.ops[0].name not in pivots:
             continue
         siblings = [other for other in reduces if other is not fold and axes[other.axis].extent == axes[fold.axis].extent]
         if siblings:
             _decline("sibling cluster", f"{view.states[0]!r} keeps {len(siblings)} same-axis sibling(s) no recipe fuses onto it")
 
 
-def rewrite_twisted(root, axes: tuple):
+def rewrite_twisted(root, axes: tuple, stores=()):
     """Fuse every two-pass reduce pair a recipe recognizes into its twisted carrier, to a fixpoint.
     ``axes`` is the kernel's axis table: two reduces fuse only over one extent, which the terms
-    name and the table holds."""
+    name and the table holds. ``stores`` are the kernel's stores (``TileOp.output_specs``), each of which tells its
+    values by name."""
     if not isinstance(root, Fold):
         return root
+    stored = frozenset(name for spec in stores for name in (*spec.write.values, *spec.write.deps()))
     table = {axis.name: axis for axis in axes}
-    while (mapping := _click(root, table)) is not None:
-        root = _replace(mapping.get(id(root), (root, 0))[0], mapping)
+    while (mapping := _click(root, table, stored)) is not None:
+        if id(root) in mapping:  # a reduce with no reader: what stands for its states, read by nothing but the stores
+            taken = [seat for _, seat in sorted(mapping[id(root)].items())]
+            whole = Fold(operands=(root,), lift=Lambda(root.exposes, Body(()), root.exposes))
+            root = whole if len({id(fold) for fold, _ in taken}) > 1 else taken[0][0]
+        root = _replace(root, mapping)
     _report(root, table)
     return root
 

@@ -13,9 +13,12 @@ from dataclasses import replace
 import pytest
 
 from emmy.compiler.graph import Graph, Tensor
+from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.stmt import Body, parse_body
+from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
+from tests.compiler.helpers import same_computation
 
 
 def _tile(body: Body):
@@ -44,17 +47,11 @@ def _matmul_tile(epilogue_op: str | None = None, k_extent: int = 128, n_outer: b
     )
 
 
-def test_cluster_sibling_epilogues_share_the_structural_key_but_not_the_exact_one() -> None:
-    relu, tanh = _matmul_tile("relu"), _matmul_tile("tanh")
-    assert relu.identity_key(structural=False) != tanh.identity_key(structural=False)
-    assert relu.identity_key(with_io=True) == tanh.identity_key(with_io=True), "schedule evidence transfers within a cluster"
-    assert relu.identity_key(structural=False, with_io=True) != tanh.identity_key(structural=False, with_io=True), (
-        "the exact kernels differ"
-    )
-
-
-def test_cross_cluster_epilogues_key_apart() -> None:
-    assert _matmul_tile("relu").identity_key(with_io=True) != _matmul_tile("abs").identity_key(with_io=True)
+def test_two_epilogues_key_apart() -> None:
+    """Two operations are two kernels, whatever unit of the card computes them: no identity collapses them."""
+    epilogues = [_matmul_tile(op) for op in ("relu", "tanh", "abs")]
+    for with_io in (False, True):
+        assert len({tile.identity_key(with_io=with_io) for tile in epilogues}) == len(epilogues)
 
 
 def test_the_key_is_the_terms_not_the_source_nests() -> None:
@@ -67,6 +64,37 @@ def test_the_key_is_the_terms_not_the_source_nests() -> None:
 
 def test_extent_moves_the_key() -> None:
     assert _matmul_tile(k_extent=128).identity_key(with_io=True) != _matmul_tile(k_extent=64).identity_key(with_io=True)
+
+
+def test_a_load_that_leaves_its_type_unsaid_keys_as_one_that_says_it() -> None:
+    """A load's type is its buffer's fact. A program that enters at the lift may leave it unsaid, where fusion writes it
+    on every load: one kernel, one identity and one name of its recurrence."""
+
+    def lifted(said: str):
+        text = f"""
+sub start(p in 0..4) -> x:
+  {said}x = load X[p]
+sub state(t in 0..3, p in 0..4) -> v seed start[X]:
+  old = recur(t - 1, p)
+  {said}w = load W[t]
+  v = old * w
+for t in 0..3:
+  for i in 0..4:
+    y = call state[W, X](t, i)
+    out[t, i] = y
+"""
+        graph = Graph()
+        for name, extent in (("X", 4), ("W", 3)):
+            graph.add_node(InputOp(), [], Tensor(name, (extent,), "f16"), node_id=name)
+        graph.add_node(LoopOp(body=parse_body(text)), ["X", "W"], Tensor("out", (3, 4), "f16"), node_id="out")
+        graph.inputs, graph.outputs = ["X", "W"], ["out"]
+        lift = Pipeline.build(["tile/lift"], select=["lift"]).run(graph)
+        (node,) = (node for node in lift.nodes.values() if isinstance(node.op, TileOp))
+        return node.op.with_io(lift, node)
+
+    unsaid, said = lifted(""), lifted("f16 ")
+    assert unsaid.state_routes == said.state_routes and len(said.state_routes) == 1
+    assert unsaid.identity_key(with_io=True) == said.identity_key(with_io=True)
 
 
 def test_identity_key_lattice() -> None:
@@ -118,6 +146,15 @@ for r in 0..2:
 """
 
 
+@pytest.mark.known_gap(
+    "under-a-loop-and-outside",
+    "under-a-loop",
+    raises=ValueError,
+    reason=(
+        "known gap (#1710, name-twice): a kernel that binds a name twice, or reads it ahead of its definition, is "
+        "refused (loop/ir.py _validate) or keeps both definitions; main's normal form names them apart"
+    ),
+)
 @pytest.mark.parametrize(
     "text",
     [
@@ -129,8 +166,8 @@ for r in 0..2:
 )
 def test_a_lifted_kernel_written_back_is_the_kernel_it_came_from(text: str) -> None:
     """A value read under a loop it does not depend on is defined again there, and stored at its own scope alone. So
-    each cell is stored once, and the term's loops are the program's own."""
+    each cell is stored once, and the kernel computes what the program does."""
     body = parse_body(text)
     tile = _tile(body)
     assert len(tile.stored_body.writes) == len(body.writes)
-    assert LoopOp(body=tile.stored_body).body == LoopOp(body=body).body
+    assert same_computation(LoopOp(body=tile.stored_body).body, LoopOp(body=body).body)

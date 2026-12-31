@@ -32,7 +32,7 @@ import numpy as np
 from emmy.compiler.ir.address import flat_accesses
 from emmy.compiler.ir.loop.assembly import seeded, storing_nests
 from emmy.compiler.ir.loop.render import RenderCtx, render_body
-from emmy.compiler.ir.stmt import written_out
+from emmy.compiler.ir.stmt import Body, written_out
 from emmy.compiler.ir.types import explicit_conversions
 
 if TYPE_CHECKING:
@@ -54,9 +54,6 @@ _INTRINSICS_CPP: dict[str, str] = {
     "sin": "sinf",
     "cos": "cosf",
     "tanh": "tanhf",
-    "fabs": "fabsf",
-    "fmax": "fmaxf",
-    "fmin": "fminf",
     "pow": "powf",
     "sqrt": "sqrtf",
     "floor": "floorf",
@@ -82,6 +79,15 @@ static inline To emmy_bitcast(From value) {
 """
 
 
+#: The words of C++ a value of a kernel may be named by.
+_CPP_WORDS = frozenset(
+    "and asm auto bool break case catch char class const continue default delete do double else enum explicit export "
+    "extern false float for friend goto if inline int long mutable namespace new not operator or private protected "
+    "public register return short signed sizeof static struct switch template this throw true try typedef typename "
+    "union unsigned using virtual void volatile while xor".split()
+)
+
+
 def render_loopop_cpp(
     loop: LoopOp,
     fn_name: str,
@@ -103,6 +109,11 @@ def render_loopop_cpp(
 
     # A recurrence is named by its content once the body is written out, and its state by the recurrence.
     body, states = seeded(*storing_nests(written_out(loop.body)))
+    # A value or a loop under the name of a buffer would hide the buffer where it is declared, and one under a word of C++ is
+    # no name there.
+    names = body.defined | body.axis_names
+    hidden = {name: f"{name}__value" for name in names if name in shapes or name in states or name in _CPP_WORDS}
+    body = Body(stmt.rename(hidden) for stmt in body) if hidden else body
     lines = []
     for name, extents in states.items():
         shapes[name] = tuple(int(extent.as_static()) for extent in extents)

@@ -7,36 +7,34 @@
   ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["b","a"],"outputs":["o"],"nodes":[
+  {"loop_ir":{"inputs":["a","b"],"outputs":["o"],"nodes":[
    {"id":"a","op":"input","outputs":[["a","f16",[128,512]]]},
    {"id":"b","op":"input","outputs":[["b","f16",[512,128]]]},
    {"id":"o","op":"loop","attrs":{"body":[
     "for a0 in 0..128:",
-    "    for a1 in 0..128:",
-    "        for a2 in 0..512:",
-    "            in0 = load a[a0, a2]",
-    "            in1 = load b[a2, a1]",
-    "            f32 v0 = multiply(in0, in1)",
-    "            acc0 <- add(acc0, v0) over a2",
-    "        o[a0, a1] = acc0"
-   ]},"inputs":["b","a"],"outputs":[["o","f32",[128,128]]]}
+    "  for a2 in 0..128:",
+    "    for a1 in 0..512:",
+    "      f16 in0__2__c1 = load a[a0, a1]",
+    "      f16 in1__2__c2 = load b[a1, a2]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    o[a0, a2] = acc__3"
+   ]},"inputs":["a","b"],"outputs":[["o","f32",[128,128]]]}
   ]},"formed":true,"traced":0,"origins":["o"]},
-  {"loop_ir":{"inputs":["b","a"],"outputs":["o"],"nodes":[
+  {"loop_ir":{"inputs":["a","b"],"outputs":["o"],"nodes":[
    {"id":"a","op":"input","outputs":[["a","f16",[128,512]]]},
    {"id":"b","op":"input","outputs":[["b","f16",[512,128]]]},
    {"id":"o","op":"loop","attrs":{"body":[
-    "sub s_0d9088a9ff6e(p0 in 0..2, p1 in 0..128, p2 in 0..128) -> acc0:",
-    "  for a0 in 256 * p0..256 * p0 + 256 of 512 window(parent=a0 in 0..512, partition=true):",
-    "    in0 = load b[a0, p2]",
-    "    in1 = load a[p1, a0]",
-    "    f32 v0 = in0 * in1",
-    "    acc0 <- add(acc0, v0) over a0",
-    "for a0 in 0..2:",
-    "  for a1 in 0..128:",
+    "for _a1_ks in 0..2:",
+    "  for a0 in 0..128:",
     "    for a2 in 0..128:",
-    "      v0 = call s_0d9088a9ff6e[b, a](a0, a1, a2)",
-    "      o[a1, a2] += v0"
-   ]},"inputs":["b","a"],"outputs":[["o","f32",[128,128]]]}
+    "      for a1 in _a1_ks * 256.._a1_ks * 256 + 256 of 512 window(parent=a1 in 0..512, partition=true):",
+    "        f16 in0__2__c1 = load a[a0, a1]",
+    "        f16 in1__2__c2 = load b[a1, a2]",
+    "        f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "        acc__3 <- add(acc__3, in0__3) over a1",
+    "      o[a0, a2] += acc__3"
+   ]},"inputs":["a","b"],"outputs":[["o","f32",[128,128]]]}
   ]},"formed":true}
  ],
  "routing": [

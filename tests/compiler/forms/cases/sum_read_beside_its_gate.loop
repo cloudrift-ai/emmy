@@ -9,29 +9,29 @@ for c in 0..2:
         w = load W[k, j]
         p = x * w
         s <- add(s, p) over k
-      a = sigmoid(s)
+      a = tanh(s)
       b = a * s
       m = load M[c, i]
       u = m * b
       v = u - s
       out[c, i, j] = v
 # form
-sub s_150043525ad0(p0 in 0..4, p1 in 0..8) -> acc0:
+sub s_296a53199de2(p0 in 0..4, p1 in 0..8) -> acc0:
   for a0 in 0..16:
     in0 = load W[a0, p1]
     in1 = load X[p0, a0]
     v0 = in0 * in1
     acc0 <- add(acc0, v0) over a0
-sub s_442e0a715804(p0 in 0..4, p1 in 0..8) -> v2:
-  v0 = call s_150043525ad0[W, X](p0, p1)
-  v1 = sigmoid(v0)
-  v2 = v1 * v0
-for a0 in 0..2:
-  for a1 in 0..4:
-    in0 = load M[a0, a1]
-    for a2 in 0..8:
-      v0 = call s_442e0a715804[W, X](a1, a2)
-      v1 = in0 * v0
-      v2 = call s_150043525ad0[W, X](a1, a2)
-      v3 = v1 - v2
-      out[a0, a1, a2] = v3
+sub s_f64cbfe87809(p0 in 0..4, p1 in 0..8) -> v2:
+  v0 = call s_296a53199de2[W, X](p0, p1)
+  v1 = tanh(v0)
+  v2 = v0 * v1
+sub s_5e8e04e95339(p0 in 0..2, p1 in 0..8, p2 in 0..4) -> v3:
+  v0 = call s_f64cbfe87809[W, X](p2, p1)
+  v1 = call s_296a53199de2[W, X](p2, p1)
+  in0 = load M[p0, p2]
+  v2 = in0 * v0
+  v3 = v2 - v1
+for a0 in 0..64:
+  v0 = call s_5e8e04e95339[W, X, M](a0 / 32, a0 % 8, a0 / 8 % 4)
+  out[a0 / 32, a0 / 8 % 4, a0 % 8] = v0

@@ -1,0 +1,23 @@
+# A sum of calls, once with the place of each call a number past the trip and once a coordinate past it. A value
+# that reaches its buffers through the subroutines it calls reads them as one that loads them does, so the sum at
+# the number is the sum at the coordinate put there: calls of one subroutine, as the same two sums of loads are.
+# body
+sub s_29f86fa6376c(p0 in 0..3, p1 in 0..6, p2 in 0..8) -> v0:
+  in0 = load C[p2, p0]
+  in1 = load H[p2, p1]
+  v0 = in0 * in1
+for a0 in 0..8:
+  for a1 in 0..3:
+    v0 = call s_29f86fa6376c[C, H](a1, a1 + 1, a0)
+    acc0 <- add(acc0, v0) over a1
+  v3 = exp(acc0)
+  for a3 in 0..3:
+    for a4 in 0..3:
+      v4 = call s_29f86fa6376c[C, H](a4, a3 + a4, a0)
+      acc2 <- add(acc2, v4) over a4
+    v7 = exp(acc2)
+    v8 = v3 * v7
+    out[a0, a3] = v8
+# same
+acc0(a0, 1)
+acc2(a0, a3)

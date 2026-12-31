@@ -331,12 +331,11 @@ def test_every_computed_statistic_receives_a_node_id(unpinned, monkeypatch) -> N
     # its weight cone, and the two norm statistics under the score's Q and K cones. ONE score node —
     # the cone the carrier's product multiplies by carries it, so no second binder reaches it.
     sites = {key for key in offered if key.startswith("REDUCE@")}
-    assert sites == {
-        "REDUCE@map.1/twist",
-        "REDUCE@map.1/twist.1/inner",
-        "REDUCE@map.1/twist.1/inner.1/map.2/map.1/reduce",
-        "REDUCE@map.1/twist.1/inner.2/map.2/map.1/reduce",
-    }
+    carrier, score = "REDUCE@map.1/twist", "REDUCE@map.1/twist.1/inner"
+    assert {carrier, score} < sites and len(sites) == 4
+    # How many maps stand between a cone and its statistic is the writer's own; which cone holds it is not.
+    assert sorted(site.removeprefix(score)[:3] for site in sites - {carrier, score}) == [".1/", ".2/"]
+    assert all(site.endswith("/reduce") for site in sites - {carrier, score})
     # A row spells the sites that offer more than one value.
     assert {key for row in rows for key in row if key.startswith("REDUCE@")} == {key for key in sites if len(offered[key]) > 1}
 

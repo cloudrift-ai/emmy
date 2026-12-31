@@ -1,0 +1,25 @@
+# A loop that folds a reduction stores nothing, and its loads say the order of its digits: the loop reads the
+# coordinate itself where the load reads its digits together, whatever order the trips were given in.
+# body
+for h in 0..24:
+  f32 x = load X[h]
+  s <- add(s, x) over h
+O[0] = s
+# body
+for h in 0..24:
+  f32 x = load X[2 * (h % 12) + h / 12]
+  s <- add(s, x) over h
+O[0] = s
+# body
+for i in 0..2:
+  for j in 0..12 seed=false:
+    f32 x = load X[2 * j + i]
+    s <- add(s, x) over i, j
+O[0] = s
+# form
+sub s_e79c04686f2c() -> acc0:
+  for a0 in 0..24:
+    f32 in0 = load X[a0]
+    acc0 <- add(acc0, in0) over a0
+v0 = call s_e79c04686f2c[X]()
+O[0] = v0

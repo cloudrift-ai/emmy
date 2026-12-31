@@ -1,0 +1,11 @@
+# A read of a cell inside a loop that stores the cell is not the read given ahead of the loop: it stays in the loop,
+# behind the store of the trip before.
+# body xfail: known gap (#1710, key-refuses): the key is not told (the body stores a cell twice), so the kernel is found by its text alone; its values are right
+before = load B[0]
+for a in 0..4:
+  current = load B[0]
+  B[0] = current
+# form xfail: known gap (#1710, key-refuses): the key is not told (the body stores a cell twice), so the kernel is found by its text alone; its values are right
+for a0 in 0..4:
+  in0 = load B[0]
+  B[0] = in0

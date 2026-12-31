@@ -8,10 +8,12 @@ graph nodes or LoopOps: the splicer chooses graph regions and wraps the resultin
 
 from __future__ import annotations
 
-from collections.abc import Collection
+import itertools
+from collections.abc import Collection, Iterator
 from functools import partial, reduce
 from graphlib import TopologicalSorter
 
+from emmy.compiler.dim import Dim
 from emmy.compiler.ir.axis import Axis, extend_simplify_ctx
 from emmy.compiler.ir.expression import (
     BinaryExpression,
@@ -40,8 +42,11 @@ from emmy.compiler.ir.stmt import (
     Write,
     canonical_subroutine,
     expand_calls,
+    loops_in_their_digits,
+    loops_shared,
     steps_written_out,
     stored_subroutine,
+    stored_values_in_place,
     written_out,
 )
 
@@ -581,7 +586,10 @@ def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
 def _over_shared_loops(nests: Body, states: Collection[str]) -> Body:
     """``nests`` written out, the loops two of them share one loop. The nest of a state's steps then stands in one loop
     with what reads the state: a read of the cell its scope has just stored is the value stored there."""
-    shared = written_out(nests)
+    # Each nest is written out alone: two that wait on each other stand behind their stores only over one loop.
+    apart = Body(tuple(stmt for nest in nests for stmt in written_out(Body((nest,)))))
+    # The join of the states' nests gives an order the kernel may run in; from there every loop is shared that may be.
+    shared = written_out(loops_shared(written_out(_side_by_side_as_one(_behind_their_stores(apart), states))))
 
     def scope(stmts: Body, stored: dict[tuple, str]) -> Body:
         stored, out = dict(stored), []
@@ -596,7 +604,181 @@ def _over_shared_loops(nests: Body, states: Collection[str]) -> Body:
         return Body(tuple(out))
 
     read = scope(shared, {})
-    return shared if read == shared else written_out(read)
+    return shared if read == shared else written_out(copies_read_through(read))
+
+
+def loops_apart(body: Body) -> Body:
+    """``body`` with its loops named for a reader that keeps one table of loops for the kernel: one name, one extent.
+
+    A loop's name is its nest's own in Loop IR, and fusion stands the nests of a region side by side, so a kernel may
+    hold a loop of 40 and a loop of 12 under one name. A term reads a coordinate by its name alone, and the lifted
+    kernel holds one extent for it (``TileOp.axes``). So a loop takes a new name where a loop around it holds its own,
+    or a loop of another extent anywhere ahead of it. A loop that folds nothing takes one also where a loop beside it
+    holds its own: each is a sweep of its own stores. Two loops of one extent in two nests keep one name, the
+    coordinate their stores may share. The exact identity of a body reads which loops share a name, so a kernel keeps
+    the body it was given and a reader names the loops where it reads them."""
+    held: dict[str, Dim] = {}
+    values = body.defined | body.free
+
+    def named(stmts: Body, around: frozenset[str]) -> Body:
+        out: list[Statement] = []
+        beside = around
+        for stmt in stmts:
+            if isinstance(stmt, Loop):
+                name, extent = stmt.axis.name, stmt.axis.extent
+                taken = around if stmt.is_reduce else beside
+                if name in taken or held.get(name, extent) != extent:
+                    # The name of a value, or of a loop inside this one, would read as that where this loop is read.
+                    taken |= values | stmt.body.axis_names
+                    tried = (f"{name}_{count}" for count in itertools.count(1))
+                    new = next(each for each in tried if each not in taken and held.get(each, extent) == extent)
+                    stmt, name = stmt.rename({name: new}), new
+                held[name] = extent
+                beside |= {name}
+                stmt = stmt.replace(body=named(stmt.body, around | {name}))
+            elif nested := stmt.nested():
+                stmt = stmt.with_bodies(tuple(named(child, around) for child in nested))
+            out.append(stmt)
+        return Body(tuple(out))
+
+    return named(body, frozenset())
+
+
+def copies_read_through(body: Body, values: Collection[str] | None = None) -> Body:
+    """``body`` with each reader of a copy reading what it copies: a definition that is one of ``values`` (those ``body``
+    defines) at no type of its own is no operation, and a term reads a load it names a second time as the load. A copy
+    stays where a statement after it binds either name again: a running state copied ahead of its update."""
+    values = body.defined if values is None else values
+    last = {name: at for at, stmt in enumerate(body) for name in Body((stmt,)).defined}
+    out: list[Statement] = []
+    copied: dict[str, str] = {}
+    for at, stmt in enumerate(body):
+        stmt = stmt.rename(copied) if copied else stmt
+        if isinstance(stmt, Assign) and stmt.dtype is None and isinstance(stmt.value, Var) and stmt.value.name in values:
+            if last[stmt.name] == at and last.get(stmt.value.name, at) <= at:
+                copied[stmt.name] = stmt.value.name
+                continue
+        out.append(stmt.with_bodies(tuple(copies_read_through(child, values) for child in stmt.nested())) if stmt.nested() else stmt)
+    return Body(tuple(out))
+
+
+def _side_by_side_as_one(body: Body, states: Collection[str]) -> Body:
+    """``body``, the nests of ``states`` and of what reads them, with each loop run as one with the loop right ahead of
+    it, at any depth, where the two take the same trips and may: neither carries a fold, the two store no buffer in
+    common, and every load of the one loop stands behind the store of its cell. A loop over the steps of a state runs
+    as one with a loop over steps alone: one over its cells may be as long, and is no such loop.
+
+    ``loops_shared`` does not do this. It reads a kernel that may run as it is written, and two nests that wait on
+    each other a step back, a state and a value kept of its step, may run in neither order until they are one loop."""
+    out: list[Statement] = []
+    for stmt in body:
+        spellings = _steps_outermost(stmt, states) if out else ()
+        one = next((one for spelled in spellings if (one := _as_one(out[-1], spelled, states)) is not None), None)
+        if one is None:
+            out.append(stmt)
+        else:
+            out[-1] = one
+
+    def inside(stmt: Statement) -> Statement:
+        nested = stmt.nested()
+        return stmt.with_bodies(tuple(_side_by_side_as_one(child, states) for child in nested)) if nested else stmt
+
+    return Body(tuple(map(inside, out)))
+
+
+def _steps_outermost(stmt: Statement, states: Collection[str]) -> Iterator[Statement]:
+    """``stmt``, then the nest it is with a loop over the steps it reads a state at outermost, as the nest that stores
+    the state has it. Every store keeps the order it fills a cell in: of the loop that moves and each loop it moves
+    over, one is an entry of the store's index."""
+    yield stmt
+    chain, held = nest_of(stmt)
+    steps = _steps(stmt, states)
+    for at, moved in enumerate(chain):
+        over = chain[:at]
+        named = [{entry.name for entry in write.index if isinstance(entry, Var)} for write in moved.body.writes]
+        if not at or moved.is_reduce or moved.axis.name not in steps:
+            continue
+        if any(not {moved.axis.name, loop.axis.name} & names for loop in over for names in named):
+            continue
+        body = moved.body
+        for loop, before in zip(reversed(over), reversed(held[:at]), strict=True):
+            body = Body((loop.replace(body=Body((*before, *body))),))
+        yield moved.replace(body=body)
+
+
+def _steps(stmt: Statement, states: Collection[str]) -> set[str]:
+    """The coordinates ``stmt`` reads or stores ``states`` at a step of."""
+    body = Body((stmt,))
+    at = [load.index[0] for load in body.loads if load.input in states]
+    at += [write.index[0] for write in body.writes if write.output in states]
+    return {name for step in at for name in step.free_vars()}
+
+
+def _as_one(first: Statement, second: Statement, states: Collection[str]) -> Loop | None:
+    """The two loops as one over ``first``'s coordinate, the statements of ``second`` last and under names of their
+    own, or ``None`` where they are no two loops that may run as one."""
+    if not (isinstance(first, Loop) and isinstance(second, Loop)) or first.is_reduce or second.is_reduce:
+        return None
+    if second.replace(axis=first.axis, body=first.body) != first or second.axis.extent != first.axis.extent:
+        return None
+    if (first.axis.name in _steps(first, states)) != (second.axis.name in _steps(second, states)):
+        return None
+    ahead, behind = Body((first,)), Body((second,))
+    # Two loops that store one buffer run in the order given: nothing says they fill other cells, and as one loop the
+    # second would store a cell ahead of a later trip of the first.
+    if set(ahead.buffers[1]) & set(behind.buffers[1]):
+        return None
+    held = {*ahead.defined, *ahead.axis_names}
+    if held & behind.free:
+        return None
+    own = {*behind.defined, *behind.axis_names} - {second.axis.name}
+    taken = held | ahead.free | behind.free | own
+    names = {second.axis.name: first.axis.name}
+    for name in sorted(own & (held | ahead.free)):
+        names[name] = next(fresh for count in itertools.count(1) if (fresh := f"{name}__{count}") not in taken)
+        taken.add(names[name])
+    one = first.replace(body=_behind_their_stores(Body((*first.body, *second.rename(names).body)), first))
+    return one if _loads_behind_stores(one) else None
+
+
+def _loads_behind_stores(loop: Loop) -> bool:
+    """Whether every load of ``loop`` stands behind the store of its cell. What a kernel owes its loads is asked in one
+    place, the writer's: it refuses a kernel that does not."""
+    try:
+        written_out(Body((loop,)))
+    except ValueError:
+        return False
+    return True
+
+
+def _behind_their_stores(nests: Body, around: Loop | None = None) -> Body:
+    """``nests``, given in no order, each behind the nests that store a buffer it loads or bind a name it reads, and in
+    the order given where it waits on none. In the trips of ``around`` one waits on another only where it loads a cell
+    that one stores in the same trip: a state read a step back is there already. A kernel runs in the order it is
+    written, and the normal form refuses one that loads a cell ahead of its store; so the order is made here, where
+    the nests are. Nests that wait on each other stand as given, for that refusal."""
+    read = [Body((stmt,)) for stmt in nests]
+
+    def loads_from(each: Body, behind: Body) -> bool:
+        if not set(behind.buffers[1]) & set(each.buffers[0]):
+            return False
+        return around is None or not _loads_behind_stores(around.replace(body=Body((*each, *behind))))
+
+    waits = [
+        {
+            other
+            for other, behind in enumerate(read)
+            if other != at and (loads_from(each, behind) or (other < at and behind.defined & each.free))
+        }
+        for at, each in enumerate(read)
+    ]
+    order: list[int] = []
+    while len(order) < len(read):
+        ready = next((at for at in range(len(read)) if at not in order and waits[at] <= set(order)), None)
+        if ready is None:
+            return nests
+        order.append(ready)
+    return Body(tuple(nests[at] for at in order))
 
 
 def storing_nests(body: Body) -> tuple[Body, dict[str, Subroutine]]:
@@ -667,8 +849,11 @@ def seeded(nests: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, t
         fill: tuple[Statement, ...] = (read, Write(name, (Literal(-1, "int"), *at), (f"{name}__seed",)))
         for axis in reversed(cells[name]):
             fill = (Loop(axis, fill),)
-        # The normal form names the fill's statements its own way; the state's name keeps them apart from the body's.
-        stmts += [stmt.rename(lambda each, name=name: f"{each}__{name}") for stmt in written_out(Body(fill))]
+        # The normal form names the fill's statements its own way; the state's name keeps what the fill defines and
+        # the loops it binds apart from the body's. What it reads of the outside, a symbolic size, keeps its name.
+        written = written_out(Body(fill))
+        own = {*written.defined, *(stmt.axis.name for stmt in written.iter() if isinstance(stmt, Loop))}
+        stmts += [stmt.rename(lambda each, name=name, own=own: f"{each}__{name}" if each in own else each) for stmt in written]
     stmts += nests
 
     def slot(stmt: Statement) -> Statement:
@@ -767,7 +952,10 @@ def joined(
     its reads of the other loops calls, a recurrence's step and seed among them. Nothing is written out where it is
     read and the roots stand side by side: what stays a subroutine, and which loops the roots share, are the normal
     form's to say."""
+    # A loop is joined by its statements, so each is taken with what it stores computed where it is stored: the
+    # subroutine of a stored value is the normal form's last layer, and the join makes its own of the value.
     # Each loop names its values its own way, and the roots stand in one body: a loop's values are spelled apart.
+    loops = {tag: stored_values_in_place(body) for tag, body in loops.items()}
     loops = {
         tag: Body(stmt.rename({name: f"{name}__{at}" for name in body.defined}) for stmt in body)
         for at, (tag, body) in enumerate(loops.items())
@@ -810,7 +998,34 @@ def joined(
         for output in kept:
             stored_at(loops[tag], output)
         nests.extend(storing(member(tag), kept))
-    return Body(tuple(nests))
+    return _named_once(Body(tuple(nests)))
+
+
+def _named_once(body: Body) -> Body:
+    """``body`` with each subroutine it reaches under a name of its own, where two of them share one.
+
+    One definition bound to other buffers is another object of the same name, and the join turns each one's reads of
+    the region into calls of the loops that store those buffers: the product of a tap and its weight, called once for
+    each tap, becomes a product of other calls each time. They are other subroutines then, and a body defines a name
+    once. The normal form writes them out and names what stays by its content, so the names hold only until then."""
+    met: dict[str, set[Subroutine]] = {}
+
+    def note(target: Subroutine) -> Subroutine:
+        met.setdefault(target.name, set()).add(target)
+        return target
+
+    body.map_reached(note)
+    shared = {name for name, held in met.items() if len(held) > 1}
+    if not shared:
+        return body
+    count = itertools.count()
+
+    def apart(target: Subroutine) -> Subroutine:
+        if target.name not in shared:
+            return target
+        return Subroutine(f"{target.name}__{next(count)}", target.axes, target.body, target.result, target.seed)
+
+    return body.map_reached(apart)
 
 
 def _reached(reads: dict[str, set[str]], roots: Collection[str]) -> set[str]:
@@ -840,17 +1055,35 @@ def stored_value(body: Body, output: str) -> tuple[Subroutine, tuple[Expression,
     """The value ``body`` stores to ``output`` as a subroutine over the cells of ``output``, and what its parameters
     after the cell are where the kernel ends: the loops around a store its index does not name store over the cell
     every trip, so a reader reads the last one (the state a recurrence that keeps its last state alone ends with)."""
+    # The loop is read in its digits: a nest is one loop in the normal form, and a store that names one digit of it
+    # stores over the cell at every value of the others, as it does over a loop its index does not name. The digits
+    # are those the reads of the loop name. Where a load cuts the loop at places the store's cells do not stand on
+    # (a row of fifteen read into rows of 256) the store's entries are no digits of those, and the loop is read as
+    # it stands: the entries are its digits then.
+    digits = loops_in_their_digits(body)
+    found = _value_of_one_store(digits, output)
+    if found is None and digits != body:
+        found = _value_of_one_store(body, output)
+    if found is None:
+        raise NotSupported(f"the value stored to {output!r} is no subroutine over its cells: {stored_at(body, output)[0]}")
+    return found
+
+
+def _value_of_one_store(body: Body, output: str) -> tuple[Subroutine, tuple[Expression, ...]] | None:
+    """``stored_value`` of a ``body`` that stores ``output`` once, ``None`` where the value is no subroutine over
+    its cells."""
     write, scope = stored_at(body, output)
     around = {axis.name for axis in scope.enclosing}
-    named = [entry.name for entry in write.index if isinstance(entry, Var)]
-    cells = len(set(named)) == len(named) and around.issuperset(named)
-    if not cells or not all(isinstance(entry, (Var, Literal)) for entry in write.index):
+    # An entry names one loop, or the loops whose digits spell its coordinate (``64 * a0 + a2``): which sums are
+    # digits, and that no cell is left out or stored twice, is ``stored_subroutine``'s to say.
+    named = {name for entry in write.index for name in entry.free_vars()}
+    if not around.issuperset(named):
         raise NotSupported(f"{output!r} is not stored one value per cell: its index is {write.index}")
-    if around - set(named) and any(stmt is write for cond in body.iter_of_type(Cond) for stmt in Body((cond,)).iter()):
+    if around - named and any(stmt is write for cond in body.iter_of_type(Cond) for stmt in Body((cond,)).iter()):
         raise RuntimeError(f"the store to {output!r} is over itself under a guard the last trip may skip")
     found = stored_subroutine(storing(body, (output,)), output)
     if found is None:
-        raise NotSupported(f"the value stored to {output!r} is no subroutine")
+        return None
     target, _ = found
     last = (BinaryExpression("-", axis.extent.expression, Literal(1, "int")) for axis in target.axes[len(write.index) :])
     return target, tuple(last)

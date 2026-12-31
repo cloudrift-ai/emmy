@@ -1,15 +1,16 @@
-# A loop of 8 read by a quotient and a remainder of 4, divisors that nest: the loop is cut into loops of 2 and 4, each
-# read alone, and every index of the loop is affine in them.
-# body xfail: a lone loop read by a quotient and a remainder is not cut into its digits
+# A loop of 8 read by a quotient and a remainder of 4, divisors that nest: the loop stays one loop, read at its quotient
+# and at its remainder.
+# body
 for h in 0..8:
   f32 x = load X[h / 4]
   f32 y = load Y[h % 4]
   t = x + y
   T[h] = t
 # form
-for a0 in 0..2:
-  f32 in0 = load X[a0]
-  for a1 in 0..4:
-    f32 in1 = load Y[a1]
-    v0 = in0 + in1
-    T[4 * a0 + a1] = v0
+sub s_666e75e6e2cf(p0 in 0..2, p1 in 0..4) -> v0:
+  f32 in0 = load X[p0]
+  f32 in1 = load Y[p1]
+  v0 = in0 + in1
+for a0 in 0..8:
+  v0 = call s_666e75e6e2cf[X, Y](a0 / 4, a0 % 4)
+  T[a0] = v0

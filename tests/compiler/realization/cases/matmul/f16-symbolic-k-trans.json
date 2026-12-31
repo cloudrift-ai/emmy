@@ -1,10 +1,32 @@
 {"compute_cap": [12, 0],
  "programs": [
-  {"inputs":["a","b"],"outputs":["o"],"nodes":[{"id":"a","op":"input","outputs":[["a","f16",[64,{"sym":"seq_len","hint":512}]]]},{"id":"b","op":"input","outputs":[["b","f16",[32,{"sym":"seq_len","hint":512}]]]},{"id":"o","op":"torch.linear","inputs":["a","b"],"outputs":[["o","f16",[64,32]]]}]}
+  {"inputs":["a","b"],"outputs":["o"],"nodes":[
+   {"id":"a","op":"input","outputs":[["a","f16",[64,{"sym":"seq_len","hint":512}]]]},
+   {"id":"b","op":"input","outputs":[["b","f16",[32,{"sym":"seq_len","hint":512}]]]},
+   {"id":"o","op":"torch.linear","inputs":["a","b"],"outputs":[["o","f16",[64,32]]]}
+  ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["b","a"],"outputs":["o"],"nodes":[{"id":"a","op":"input","outputs":[["a","f16",[64,{"sym":"seq_len","hint":512}]]]},{"id":"b","op":"input","outputs":[["b","f16",[32,{"sym":"seq_len","hint":512}]]]},{"id":"o","op":"loop","attrs":{"body":"for a0 in 0..64:\n    for a1 in 0..32:\n        for a2 in 0..seq_len:\n            in0 = load a[a0, a2]\n            in1 = load b[a1, a2]\n            f32 v0 = multiply(in0, in1)\n            acc0 <- add(acc0, v0) over a2\n        o[a0, a1] = acc0"},"inputs":["b","a"],"outputs":[["o","f16",[64,32]]]}]},"formed":true,"traced":0,"origins":["o"]}
+  {"loop_ir":{"inputs":["a","b"],"outputs":["o"],"nodes":[
+   {"id":"a","op":"input","outputs":[["a","f16",[64,{"sym":"seq_len","hint":512}]]]},
+   {"id":"b","op":"input","outputs":[["b","f16",[32,{"sym":"seq_len","hint":512}]]]},
+   {"id":"o","op":"loop","attrs":{"body":[
+    "for a0 in 0..64:",
+    "  for a1 in 0..32:",
+    "    for a1__c2 in 0..seq_len:",
+    "      f16 in0__2__c3 = load a[a0, a1__c2]",
+    "      f16 in1__2__c4 = load b[a1, a1__c2]",
+    "      f32 in0__3__c1 = in0__2__c3 * in1__2__c4",
+    "      in0__4 <- add(in0__4, in0__3__c1) over a1__c2",
+    "    o[a0, a1] = in0__4"
+   ]},"inputs":["a","b"],"outputs":[["o","f16",[64,32]]]}
+  ]},"formed":true,"traced":0,"origins":["o"]}
  ],
  "rows": [
-  {"name":"k_linear_5d66c3","kernel":0,"bindings":{"seq_len":512},"pins":{"FAST_MATH":false},"knobs":{"WORK":"w2x2","TILE":"mma_m16n8k16_f16_f32/f2x2/k2"},"latency":{"NVIDIA GeForce RTX 5090":{"emmy_us":13.858222299151949,"kernels":[0]}}}
+  {"name":"k_linear_5d66c3",
+   "kernel":0,
+   "bindings":{"seq_len":512},
+   "pins":{"FAST_MATH":false},
+   "knobs":{"WORK":"w2x2","TILE":"mma_m16n8k16_f16_f32/f2x2/k2"},
+   "latency":{"NVIDIA GeForce RTX 5090":{"emmy_us":13.858222299151949,"kernels":[0]}}}
  ]}

@@ -178,8 +178,8 @@ impl Cmp {
     }
 }
 
-/// A rounding mode: to a float (`Rn`), or to an integral value (`Rni` nearest even, `Rzi` toward zero, `Rmi` down,
-/// `Rpi` up). `Approx` stands where a rounding mode would and names the hardware's approximation of the
+/// A rounding mode: to a float (`Rn`), or to an integral value (`Rni` nearest even, `Rzi` toward zero, `Rmi`
+/// down). `Approx` stands where a rounding mode would and names the hardware's approximation of the
 /// instruction, which rounds as the hardware does.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Round {
@@ -190,7 +190,6 @@ pub enum Round {
     Rni,
     Rzi,
     Rmi,
-    Rpi,
     Approx,
 }
 
@@ -203,7 +202,6 @@ impl Round {
             Round::Rni => "rni",
             Round::Rzi => "rzi",
             Round::Rmi => "rmi",
-            Round::Rpi => "rpi",
             Round::Approx => "approx",
         }
     }

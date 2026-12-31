@@ -1,0 +1,42 @@
+# A sum under a guard that bounds the loop's own axis runs over the trips the guard leaves, whether it stands in a
+# loop of its own or shares the loop with another sum: which loop held a reduction says nothing of the trips it folds
+# over.
+# body
+for a in 0..4:
+  for b in 0..8:
+    x = load X[a, b]
+    y = load Y[a, b]
+    acc1 <- add(acc1, x) over b
+    let f32 z = 0.0
+    v = select:
+      y when b < 3
+      z when true
+    acc2 <- add(acc2, v) over b
+  w = acc1 * acc2
+  O[a] = w
+# body
+for a in 0..4:
+  for b in 0..8:
+    x = load X[a, b]
+    acc1 <- add(acc1, x) over b
+  for c in 0..8:
+    y = load Y[a, c]
+    let f32 z = 0.0
+    v = select:
+      y when c < 3
+      z when true
+    acc2 <- add(acc2, v) over c
+  w = acc1 * acc2
+  O[a] = w
+# form
+sub s_19a383c447b0(p0 in 0..4) -> v0:
+  for a0 in 0..8:
+    in0 = load X[p0, a0]
+    acc0 <- add(acc0, in0) over a0
+  for a1 in 0..3 of 8:
+    in1 = load Y[p0, a1]
+    acc1 <- add(acc1, in1) over a1
+  v0 = acc0 * acc1
+for a0 in 0..4:
+  v0 = call s_19a383c447b0[X, Y](a0)
+  O[a0] = v0

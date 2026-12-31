@@ -1,0 +1,23 @@
+# A reduction over one step is its update, and a read of its accumulator ahead of the update reads the seed: the online
+# softmax's first step rescales by `exp(-inf)` and starts its sum from zero. No accumulator is left.
+# body
+for i in 0..8:
+  for k in 0..1:
+    x = load X[i, k]
+    m_new = maximum(m, x)
+    scale = exp(m - m_new)
+    p = exp(x - m_new)
+    m <- maximum(m, x) over k
+    s_old = s * scale
+    s <- add(s_old, p) over k
+  O[i] = s
+# form
+sub s_d5e317c62ac3(p0 in 0..8) -> v3:
+  in0 = load X[p0, 0]
+  v0 = maximum(-1e+30, in0)
+  v1 = in0 - v0
+  v2 = exp(v1)
+  v3 = 1.0 * v2
+for a0 in 0..8:
+  v0 = call s_d5e317c62ac3[X](a0)
+  O[a0] = v0

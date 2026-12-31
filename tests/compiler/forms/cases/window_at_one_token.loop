@@ -56,5 +56,5 @@ for a0 in 0..8:
   for a1 in 0..9:
     v2 = call s_377b2cb5c8ca[X, H, C](a0, a1)
     v3 = v0 * v2
-    v4 = v3 * v1
+    v4 = v1 * v3
     out[a0, a1] = v4

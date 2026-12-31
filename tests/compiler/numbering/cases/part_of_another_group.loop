@@ -1,5 +1,5 @@
-# The same head, scaled by the norm of another group than its own: another computation, from the forms case of the
-# same name, which holds where the decision that a value at one place is a call of the value at any place stops.
+# A head scaled by the norm of its own group, and a head scaled by the norm of another group than its own: neither ever
+# takes a value of the other. The heads they read are one value where they are one head.
 # body
 for i in 0..3:
   for h in 0..24:
@@ -17,3 +17,6 @@ for j in 0..4:
     last[j, a] = yk
 # apart
 yg yk
+# same
+xg(h, i)
+xk(6 * (j / 2) + a + 12, 0)

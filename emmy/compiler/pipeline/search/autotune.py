@@ -116,7 +116,7 @@ def kernel_set(graph, ctx, db=None, take: dict | None = None) -> KernelSet:
             return greedy(fp)
         if _structural_domain(fp.options) not in KERNEL_SET_DOMAINS:
             return greedy(fp)
-        kernel, program = fp.root_op.identity_key(structural=False, with_io=True), alone(fp)
+        kernel, program = fp.root_op.identity_key(with_io=True), alone(fp)
         ranked = kernel_set_ranking(fp, placement, failed)
         arms = tuple(leaf_knobs(leaf) for leaf in ranked)
         want, forced[0] = forced[0], None

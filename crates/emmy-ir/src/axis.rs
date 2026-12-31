@@ -117,14 +117,6 @@ impl Axis {
         out
     }
 
-    /// The static extent, or the hint when symbolic.
-    pub fn hint_extent(&self) -> i64 {
-        self.extent
-            .as_static()
-            .or(self.extent.hint)
-            .unwrap_or(DEFAULT_SEQ_HINT)
-    }
-
     /// This axis with its name and every name its window spells mapped through `rename`.
     pub fn renamed(&self, rename: &mut dyn FnMut(Name) -> Option<Name>) -> Arc<Axis> {
         fn tree(axis: &Axis, rename: &mut dyn FnMut(Name) -> Option<Name>, depth: usize) -> Axis {

@@ -54,12 +54,6 @@ fn keep(_roles: Roles, _name: Name) -> Option<Name> {
     None
 }
 
-fn sorted_free_vars(expression: &Expression) -> Vec<Name> {
-    let mut vars = expression.free_vars();
-    vars.sort();
-    vars
-}
-
 struct Deps {
     reads: Vec<Name>,
     locals: Vec<Name>,
@@ -78,7 +72,7 @@ impl Visitor for Deps {
     fn expression(&mut self, roles: Roles, expression: &Expression) {
         if roles.contains_any(READING) {
             // A field read through: the names its expressions mention, each listed once.
-            for name in sorted_free_vars(expression) {
+            for name in expression.free_vars() {
                 if !self.reads.contains(&name) {
                     self.reads.push(name);
                 }
@@ -198,17 +192,15 @@ impl Rewriter for WithBodies {
     }
 }
 
-/// `f` on every expression a statement holds, a term's and a carried statement's included. `copied` keeps the
-/// statement `f` gave equal expressions for: they are other nodes ([`Statement::copy_expressions`]).
+/// `f` on every expression a statement holds, a term's and a carried statement's included.
 struct MapExpressions<'a> {
     f: &'a mut dyn FnMut(&Expression) -> Expression,
-    copied: bool,
 }
 
 impl MapExpressions<'_> {
     fn statement(&mut self, stmt: &Arc<Statement>) -> Arc<Statement> {
         let new = stmt.rewrite_fields(self);
-        if !self.copied && new.same(stmt) {
+        if new.same(stmt) {
             stmt.clone()
         } else {
             Arc::new(new)
@@ -229,9 +221,6 @@ impl Rewriter for MapExpressions<'_> {
     }
     fn carried(&mut self, _roles: Roles, stmt: &Arc<Statement>) -> Arc<Statement> {
         self.statement(stmt)
-    }
-    fn copies(&self) -> bool {
-        self.copied
     }
 }
 
@@ -412,7 +401,7 @@ impl Rewriter for RewriteFields<'_, '_> {
 fn rewrite_axis_name(name: &Name, sigma: &HashMap<Name, Expression>) -> Vec<Name> {
     match sigma.get(name) {
         None => vec![*name],
-        Some(replacement) => sorted_free_vars(replacement),
+        Some(replacement) => replacement.free_vars(),
     }
 }
 
@@ -635,17 +624,7 @@ impl Statement {
         this: &Arc<Statement>,
         f: &mut dyn FnMut(&Expression) -> Expression,
     ) -> Arc<Statement> {
-        MapExpressions { f, copied: false }.statement(this)
-    }
-
-    /// This statement over the expressions `f` gives, a statement of its own even where each is equal to the one
-    /// it replaces: a reader that tells a place by its node (`numbering::prove`) takes a copy of a node for another
-    /// place, which [`Statement::map_expressions`] reads as no change.
-    pub fn copy_expressions(
-        this: &Arc<Statement>,
-        f: &mut dyn FnMut(&Expression) -> Expression,
-    ) -> Arc<Statement> {
-        MapExpressions { f, copied: true }.statement(this)
+        MapExpressions { f }.statement(this)
     }
 
     /// This statement with its expressions replaced positionally, as `expressions` lists them; itself when none
@@ -874,27 +853,7 @@ impl Body {
     /// This body with every external buffer renamed through `mapping`.
     pub fn rename_buffers(&self, mapping: &HashMap<Name, Name>) -> Body {
         let renaming = Renaming::new(mapping);
-        let result =
-            self.map_stmts(&mut |stmt| Some(Statement::rename_buffers_with(stmt, &renaming)));
-        if result.ptr_eq(self) {
-            return self.clone();
-        }
-        // An injective spelling-only rename keeps the normal form a body is its own.
-        if self.is_normal() {
-            let resources: Vec<Name> = unique(
-                self.iter_stmts()
-                    .iter()
-                    .flat_map(|s| s.external_reads().into_iter().chain(s.external_writes())),
-            );
-            let renamed: HashSet<Name> = resources
-                .iter()
-                .map(|name| mapping.get(name).cloned().unwrap_or(*name))
-                .collect();
-            if renamed.len() == resources.len() {
-                result.mark_normal();
-            }
-        }
-        result
+        self.map_stmts(&mut |stmt| Some(Statement::rename_buffers_with(stmt, &renaming)))
     }
 
     /// Shared SSA definitions assembled once and adjacent independent reduction loops merged.
@@ -957,7 +916,6 @@ mod tests {
     use crate::axis::Dim;
     use crate::expr::parse::parse;
     use crate::field::{Exprs, FieldType, Names};
-    use crate::identity::canonicalize_identity;
     use crate::normalize::testing::{body, stmt_text, strs, text};
     use crate::text::parse_statement;
 
@@ -1437,17 +1395,6 @@ mod tests {
     }
 
     #[test]
-    fn the_identity_covers_buffer_fields_other_than_load_and_write() {
-        // A body that differs only in the buffer its zero prologue clears keys as the other one does.
-        let key = |zero: &str| {
-            canonicalize_identity(&zeroed_sum("x", "o", zero), true, None)
-                .unwrap()
-                .key
-        };
-        assert_eq!(key("acc_buf"), key("differently_named"));
-    }
-
-    #[test]
     fn the_cell_reads_its_operands_and_defines_its_accumulator() {
         let ss = statement(SS);
         assert_eq!(strs(&ss.deps()), [&FRAGS[..], &["bD", "aD"]].concat());
@@ -1582,7 +1529,7 @@ mod tests {
             .bound_axes()
             .iter()
             .chain(moved.nested()[0].stmts()[0].bound_axes().iter())
-            .map(|axis| axis.hint_extent())
+            .map(|axis| axis.extent.as_static().or(axis.extent.hint).unwrap())
             .collect();
         assert_eq!(hints, [2, 131072]);
         assert!(*moved == *nest);

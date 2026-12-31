@@ -15,18 +15,20 @@
    {"id":"b","op":"input","outputs":[["b","f32",[65,11]]]},
    {"id":"c","op":"input","outputs":[["c","f32",[65,11]]]},
    {"id":"add","op":"loop","attrs":{"body":[
-    "sub s_da587556e364(p0 in 0..9, p1 in 0..11) -> acc0:",
-    "  for a0 in 0..65:",
-    "    f32 in0 = load b[a0, p1]",
-    "    f32 in1 = load a[p0, a0]",
-    "    v0 = in0 * in1",
-    "    acc0 <- add(acc0, v0) over a0",
     "for a0 in 0..9:",
     "  for a1 in 0..11:",
-    "    v0 = call s_da587556e364[b, a](a0, a1)",
-    "    v1 = call s_da587556e364[c, a](a0, a1)",
-    "    v2 = v0 + v1",
-    "    add[a0, a1] = v2"
+    "    for a1__c2 in 0..65:",
+    "      f32 in0__7__c3 = load a[a0, a1__c2]",
+    "      f32 in1__7__c4 = load b[a1__c2, a1]",
+    "      in0__8__c1 = in0__7__c3 * in1__7__c4",
+    "      in0__10 <- add(in0__10, in0__8__c1) over a1__c2",
+    "    for a1__c6 in 0..65:",
+    "      f32 in0__2__c7 = load a[a0, a1__c6]",
+    "      f32 in1__2__c8 = load c[a1__c6, a1]",
+    "      in0__3__c5 = in0__2__c7 * in1__2__c8",
+    "      in1__10 <- add(in1__10, in0__3__c5) over a1__c6",
+    "    v__10 = in0__10 + in1__10",
+    "    add[a0, a1] = v__10"
    ]},"inputs":["a","b","c"],"outputs":[["add","f32",[9,11]]]}
   ]},"formed":true,"traced":0,"origins":["add","matmul","matmul_1"]}
  ],

@@ -53,38 +53,36 @@
   ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["mul_1","p_attn_q_proj_weight_scales_view","p_attn_q_proj_weight_integers_view","p_attn_q_proj_weight_zeros_grouped_view"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["mul_1","p_attn_q_proj_weight_integers_view","p_attn_q_proj_weight_zeros_grouped_view","p_attn_q_proj_weight_scales_view"],"outputs":["linear"],"nodes":[
    {"id":"mul_1","op":"input","outputs":[["mul_1","f16",[1,512,5120]]]},
    {"id":"p_attn_q_proj_weight_integers_view","op":"input","outputs":[["p_attn_q_proj_weight_integers_view","i32",[640,1,5120]]]},
    {"id":"p_attn_q_proj_weight_scales_view","op":"input","outputs":[["p_attn_q_proj_weight_scales_view","f16",[40,1,5120]]]},
    {"id":"p_attn_q_proj_weight_zeros_grouped_view","op":"input","outputs":[["p_attn_q_proj_weight_zeros_grouped_view","i32",[40,640,1]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
-    "sub s_e6e15fdc115b(p0 in 0..8, p1 in 0..640, p2 in 0..40) -> v3:",
-    "  i32 in0 = load p_attn_q_proj_weight_zeros_grouped_view[p2, p1, 0]",
-    "  let i32 v0 = 4 * p0",
-    "  v1 = in0 >> v0",
-    "  let i32 v2 = 15",
-    "  v3 = v1 & v2",
-    "sub s_3e1e3f3c21cd(p0 in 0..40, p1 in 0..640, p2 in 0..8, p3 in 0..8, p4 in 0..16) -> v7:",
-    "  v0 = call s_e6e15fdc115b[p_attn_q_proj_weight_zeros_grouped_view](p2, p1, p0)",
-    "  i32 in0 = load p_attn_q_proj_weight_integers_view[16 * p0 + p4, 0, 8 * p1 + p2]",
-    "  f16 in1 = load p_attn_q_proj_weight_scales_view[p0, 0, 8 * p1 + p2]",
-    "  let i32 v1 = 4 * p3",
-    "  v2 = in0 >> v1",
-    "  let i32 v3 = 1",
-    "  let i32 v4 = 15",
-    "  v5 = v2 & v4",
-    "  f16 v6 = v5 - v0 - v3",
-    "  v7 = in1 * v6",
-    "for a0 in 0..512:",
-    "  for a1 in 0..5120:",
+    "for a1 in 0..512:",
+    "  for a3 in 0..5120:",
     "    for a2 in 0..5120:",
-    "      v0 = call s_3e1e3f3c21cd[p_attn_q_proj_weight_zeros_grouped_view, p_attn_q_proj_weight_integers_view, p_attn_q_proj_weight_scales_view](a2 / 128, a1 / 8, a1 % 8, a2 % 8, a2 / 8 % 16)",
-    "      f16 in0 = load mul_1[0, a0, a2]",
-    "      f32 v1 = in0 * v0",
-    "      acc0 <- add(acc0, v1) over a2",
-    "    linear[0, a0, a1] = acc0"
-   ]},"inputs":["mul_1","p_attn_q_proj_weight_scales_view","p_attn_q_proj_weight_integers_view","p_attn_q_proj_weight_zeros_grouped_view"],"outputs":[["linear","f16",[1,512,5120]]]}
+    "      f16 in0__21__c1 = load mul_1[0, a1, a2]",
+    "      i32 in0__4__c10 = load p_attn_q_proj_weight_integers_view[a2 / 8, 0, a3]",
+    "      let i32 in1__4__c11 = a2 % 8 * 4",
+    "      in0__5__c8 = in0__4__c10 >> in1__4__c11",
+    "      let i32 in1__5__c9 = 15",
+    "      in0__17__c6 = in0__5__c8 & in1__5__c9",
+    "      i32 in0__12__c16 = load p_attn_q_proj_weight_zeros_grouped_view[a2 / 128, a3 / 8, 0]",
+    "      let i32 in1__12__c17 = a3 % 8 * 4",
+    "      in0__13__c14 = in0__12__c16 >> in1__12__c17",
+    "      let i32 in1__13__c15 = 15",
+    "      in0__15__c12 = in0__13__c14 & in1__13__c15",
+    "      let i32 in1__15__c13 = 1",
+    "      in1__17__c7 = in0__15__c12 + in1__15__c13",
+    "      in0__18__c5 = in0__17__c6 - in1__17__c7",
+    "      f16 in0__19__c3 = in0__18__c5",
+    "      f16 in1__19__c4 = load p_attn_q_proj_weight_scales_view[a2 / 128, 0, a3]",
+    "      in1__21__c2 = in0__19__c3 * in1__19__c4",
+    "      f32 in0__22 = in0__21__c1 * in1__21__c2",
+    "      acc__22 <- add(acc__22, in0__22) over a2",
+    "    linear[0, a1, a3] = acc__22"
+   ]},"inputs":["mul_1","p_attn_q_proj_weight_integers_view","p_attn_q_proj_weight_zeros_grouped_view","p_attn_q_proj_weight_scales_view"],"outputs":[["linear","f16",[1,512,5120]]]}
   ]},"formed":true,"traced":0,"origins":["linear","p_attn_q_proj_weight","p_attn_q_proj_weight_centered","p_attn_q_proj_weight_integers","p_attn_q_proj_weight_integers_mask_bc","p_attn_q_proj_weight_integers_nibble","p_attn_q_proj_weight_integers_shift_view_bc","p_attn_q_proj_weight_integers_shifted","p_attn_q_proj_weight_integers_view_bc","p_attn_q_proj_weight_scale_values","p_attn_q_proj_weight_scaled","p_attn_q_proj_weight_scales_view_bc","p_attn_q_proj_weight_values","p_attn_q_proj_weight_zero_bias_bc","p_attn_q_proj_weight_zeros","p_attn_q_proj_weight_zeros_grouped","p_attn_q_proj_weight_zeros_grouped_mask_bc","p_attn_q_proj_weight_zeros_grouped_nibble","p_attn_q_proj_weight_zeros_grouped_shift_view_bc","p_attn_q_proj_weight_zeros_grouped_shifted","p_attn_q_proj_weight_zeros_grouped_view_bc","p_attn_q_proj_weight_zeros_unbiased","p_attn_q_proj_weight_zeros_view","p_attn_q_proj_weight_zeros_view_bc"]}
  ],
  "rows": [

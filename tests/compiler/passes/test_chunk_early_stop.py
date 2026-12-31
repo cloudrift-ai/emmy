@@ -162,7 +162,8 @@ def test_a_position_read_from_memory_bounds_the_stream_at_runtime() -> None:
     walked = (ZERO, BinaryExpression("+", BinaryExpression("+", ROW, Var("in0")), Literal(1, "int")))
     first, end = _bounds(walked, uniform=frozenset({"in0"}))
     assert first is None
-    shift = BinaryExpression("-", Literal(0, "int"), BinaryExpression("-", Literal(0, "int"), Var("in0")))  # the anchor, ``-in0``, negated
+    # The anchor, ``-in0`` as a sum writes it, negated.
+    shift = BinaryExpression("-", Literal(0, "int"), BinaryExpression("*", Literal(-1, "int"), Var("in0")))
     lead = TernaryExpression(cond=BinaryExpression(">", shift, Literal(0, "int")), if_true=shift, if_false=Literal(0, "int"))
     assert _pretty(end.if_true) == _pretty(BinaryExpression("+", ROW_BLOCK.block_end(), lead))
     assert _bounds(walked) == (None, None), "a value the caller does not name as uniform bounds nothing"

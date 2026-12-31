@@ -190,10 +190,11 @@ def test_a_strided_loop_variable_carries_its_alignment() -> None:
     tensor = Tensor("w", (4, 1024), F16)
     for start, widened in (("lane * 8", True), ("lane", False)):
         loads = "\n".join(f"    f16 w{i} = load w[row, k + {i}]" if i else "    f16 w0 = load w[row, k]" for i in range(8))
-        body = parse_body(f"for k in {start}..1024 step 1024:\n{loads}")
+        total = " + ".join(f"w{i}" for i in range(8))
+        body = parse_body(f"for k in {start}..1024 step 1024:\n{loads}\n    total = {total}\n    out[row, k] = total")
         op = KernelOp(body=body, inputs={"w": tensor}, outputs={})
         (out,) = _vectorize_loads(op, op.body)
-        assert len(out.body) == (1 if widened else 8)
+        assert sum(isinstance(stmt, Load) for stmt in out.body) == (1 if widened else 8)
 
 
 def test_a_load_whose_index_is_computed_in_between_stays_put() -> None:

@@ -31,7 +31,8 @@ from tests.compiler.terms import contraction
 
 def _graph(*, grouped: bool = False) -> Graph:
     n, k = Axis("n", 4), Axis("k", 8)
-    xv, wv, w2v = parse_body("xv = load x[k]\nwv = load w[k, n]\nw2v = load w2[k, n]")
+    # Each load says its buffer's type, as the lift leaves it.
+    xv, wv, w2v = parse_body("f32 xv = load x[k]\nf32 wv = load w[k, n]\nf32 w2v = load w2[k, n]")
     channels = [(wv, "acc"), *([(w2v, "acc2")] if grouped else [])]
     tile = TileOp(
         op=contraction(k, xv, *channels),
@@ -124,7 +125,7 @@ def test_source_layout_golden_body_reads_source_storage() -> None:
     graph = _lower(True, tile=True)
     node = next(node for node in graph.nodes.values() if isinstance(node.op, TileOp))
     wire = Graph.from_wire(kernel_wire(node.op.with_io(graph, node)))
-    reads = [load for node in wire.nodes.values() if isinstance(node.op, LoopOp) for load in node.op.body.loads]
+    reads = [load for node in wire.nodes.values() if isinstance(node.op, LoopOp) for load in node.op.written_out().body.loads]
     assert any(load.input == "w__source" for load in reads)
     assert all(load.input != "w" for load in reads)
 
@@ -148,9 +149,9 @@ def test_a_source_layout_piece_of_a_loop_kernel_stores_the_body_it_reads() -> No
     graph, _ = Run(Pipeline.build(["tile/cut"]), Context.from_target((7, 0))).resolve(graph, decide)
     node = next(node for node in graph.nodes.values() if isinstance(node.op, TileOp))
     piece = node.op.with_io(graph, node)
-    assert [load.input for load in piece.loop.body.loads if load.input.startswith("w")] == ["w__source"]
+    assert [load.input for load in piece.loop.written_out().body.loads if load.input.startswith("w")] == ["w__source"]
     row = KernelDef(loop_ir=kernel_wire(piece), formed=True)
-    assert row.exact_identity == piece.identity_key(structural=False, with_io=True)
+    assert row.exact_identity == piece.identity_key(with_io=True)
 
 
 def _two_readers() -> Graph:
@@ -277,14 +278,15 @@ def test_layout_prices_its_own_measured_kernel_and_not_its_child_route() -> None
     assert options is not None
     bound = root.op.with_io(graph, root)
     point = ForkPoint(match=match, options=options, root_op=bound, ctx=Context.from_target((7, 0)))
-    folded = bound.identity_key(structural=False, with_io=True)
+    folded = bound.identity_key(with_io=True)
     source = next(option for option in options if option.knobs.get("LAYOUT@w") == "source")
     source_graph = source.materialize()
     source_node = next(node for node in source_graph.nodes.values() if isinstance(node.op, TileOp))
-    source_key = source_node.op.with_io(source_graph, source_node).identity_key(structural=False, with_io=True)
+    source_key = source_node.op.with_io(source_graph, source_node).identity_key(with_io=True)
     assert folded != source_key
 
     db = SimpleNamespace(
+        same_as=lambda _op: None,
         priced_arms=lambda _ctx, kernel, **_kw: [({"LAYOUT@w": "source"}, 17.0), ({"REDUCE": "g2k"}, 20.0)] if kernel == folded else [],
         best_per_op_time=lambda *_args, **_kwargs: None,
         has_perf=lambda *_args, **_kwargs: True,
@@ -337,13 +339,13 @@ def test_a_layout_arm_is_priced_over_every_reader_it_settles() -> None:
     options = layout_forks(match, root)
     bound = root.op.with_io(graph, root)
     point = ForkPoint(match=match, options=options, root_op=bound, ctx=Context.from_target((7, 0)))
-    folded = bound.identity_key(structural=False, with_io=True)
+    folded = bound.identity_key(with_io=True)
     source = next(option for option in options if option.knobs.get("LAYOUT@w") == "source")
     source_graph = source.materialize()
     source_node = next(node for node in source_graph.nodes.values() if isinstance(node.op, TileOp))
-    source_key = source_node.op.with_io(source_graph, source_node).identity_key(structural=False, with_io=True)
-    other_folded = other.op.with_io(graph, other).identity_key(structural=False, with_io=True)
-    other_source = reader_kernel(graph, other, ("w",)).identity_key(structural=False, with_io=True)
+    source_key = source_node.op.with_io(source_graph, source_node).identity_key(with_io=True)
+    other_folded = other.op.with_io(graph, other).identity_key(with_io=True)
+    other_source = reader_kernel(graph, other, ("w",)).identity_key(with_io=True)
     assert len({folded, source_key, other_folded, other_source}) == 4
 
     def prices(rows: dict[str, float]) -> dict[str, float]:
@@ -405,7 +407,7 @@ def test_a_reader_still_to_cut_prices_a_layout_arm_by_the_cut_recorded_on_it() -
     point = ForkPoint(match=match, options=options, root_op=root.op.with_io(graph, root), ctx=ctx)
     source = next(option for option in options if option.knobs.get("LAYOUT@w") == "source").materialize()
     node = next(node for node in source.nodes.values() if isinstance(node.op, TileOp))
-    root_in_source = node.op.with_io(source, node).identity_key(structural=False, with_io=True)
+    root_in_source = node.op.with_io(source, node).identity_key(with_io=True)
     db.record_kernel(stored_kernel(root_in_source))
     db.record_perf(ctx, root_in_source, bindings={}, knobs={"WORK": "t32"}, status="ok", us=5.0)
     # The root in the source layout and the reader's cut are measured; the root folded is not.
@@ -447,7 +449,7 @@ def test_strict_placement_replays_a_measured_source_layout_continuation() -> Non
     with evidence_scope([]), config.strict_evidence_override(True):
         replayed = pipeline.run(graph.copy(), ctx=ctx, db=db)
     actual = next(node for node in replayed.nodes.values() if isinstance(node.op, TileOp))
-    assert actual.op.with_io(replayed, actual).identity_key(structural=False, with_io=True) == kernel.exact_identity
+    assert actual.op.with_io(replayed, actual).identity_key(with_io=True) == kernel.exact_identity
     assert {name for name, _op in replayed.loadable_constants()} == {"w__source"}
 
 

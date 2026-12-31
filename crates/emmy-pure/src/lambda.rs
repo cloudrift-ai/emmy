@@ -60,11 +60,11 @@ impl std::fmt::Debug for Lambda {
 /// read of a param ahead of its first binding reads the parameter), then every value in its canonical spelling.
 pub fn normal_body(body: &Body, params: &[Name]) -> Result<Body> {
     let ordered = if body.len() > 1 {
-        fragment_order(body, &params.iter().copied().collect())?
+        fragment_order(body, params)?
     } else {
         body.clone()
     };
-    Ok(canonical_values(&ordered))
+    Ok(canonical_values(&ordered, params))
 }
 
 /// Names as Python spells a list of them: what an error message shows.
@@ -134,22 +134,17 @@ impl Lambda {
     }
 
     /// The closed lambda over these parts, the one former: every name the body still reads, and every result it does
-    /// not define, is appended as a TRAILING param in sorted order, so the positional prefix the caller gave stays
-    /// intact. A write may pass an enclosing value straight through, and that result binds as a param like any read.
+    /// not define, is appended as a TRAILING param in the order it is first read, so the positional prefix the caller
+    /// gave stays intact. A write may pass an enclosing value straight through, and that result binds as a param like any read.
     pub fn closing(params: Vec<Name>, body: &Body, results: Vec<Name>) -> Result<Lambda> {
         let body = normal_body(body, &params)?;
         let bound: HashSet<Name> = params.iter().chain(body.defined()).copied().collect();
-        let mut residual: Vec<Name> = body
-            .free()
-            .iter()
-            .chain(&results)
-            .filter(|name| !bound.contains(name))
-            .copied()
-            .collect();
-        residual.sort();
-        residual.dedup();
         let mut all = params;
-        all.extend(residual);
+        for name in body.free().iter().chain(&results) {
+            if !bound.contains(name) && !all.contains(name) {
+                all.push(*name);
+            }
+        }
         Lambda::new(all, &body, results)
     }
 
@@ -249,7 +244,7 @@ impl Lambda {
                 args.iter().map(|arg| arg.as_var().copied()).collect();
             let straight = operands == [Some(pair.0), Some(pair.1)];
             let swapped = operands == [Some(pair.1), Some(pair.0)];
-            if !straight && !(op.commutative() && swapped) {
+            if !(straight || op.commutative() && swapped) {
                 return None;
             }
             ops.push(op.clone());
@@ -315,11 +310,7 @@ impl Lambda {
         if image.len() != spelled.len() {
             return Lambda::new(params, &renamed, results);
         }
-        Ok(Lambda::formed(
-            params.clone(),
-            normal_body(&renamed, &params)?,
-            results,
-        ))
+        Ok(Lambda::formed(params, renamed, results))
     }
 
     /// The α-canonical form: every definition one operation (a result stays a statement), then the params renumbered
@@ -377,6 +368,29 @@ mod tests {
         assert_eq!(lam.params(), names(&["x", "c"]).as_slice());
         let error = Lambda::new(names(&["x"]), &body, names(&["t"])).unwrap_err();
         assert!(format!("{error:?}").contains("reads ['c']"), "{error:?}");
+    }
+
+    /// Its operands, its statements and its params stand in the order of what they are, and no name decides one: a
+    /// lambda formed under other names is the renamed lambda.
+    #[test]
+    fn a_lambda_follows_no_name() {
+        let formed = |[p, q, u, v, w, r, s, t]: [&str; 8]| {
+            let given = format!(
+                "{u} = {p}\n{v} = {q}\n{w} = multiply({u}, {v})\n{t} = {w} + {r} + 2 * {s}"
+            );
+            Lambda::closing(names(&[p, q]), &parse_body(&given).unwrap(), names(&[t])).unwrap()
+        };
+        let one = ["p", "q", "u", "v", "w", "r", "s", "t"];
+        for other in [
+            ["z", "y", "x", "w", "v", "u", "t", "s"],
+            ["c", "a", "d", "b", "h", "g", "f", "e"],
+        ] {
+            let map = (names(&one).into_iter().zip(names(&other))).collect();
+            assert!(
+                formed(one).rename(&map).unwrap() == formed(other),
+                "{other:?}"
+            );
+        }
     }
 
     #[test]

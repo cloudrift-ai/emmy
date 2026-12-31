@@ -6,8 +6,10 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::expr::{Expression, Lit, Num};
+use crate::dtype::DType;
+use crate::expr::{Expression, IndexForm, Lit, Num};
 use crate::field::{Axes, AxisRef, Exprs, Names, Visitor};
+use crate::hash::WordSet;
 use crate::numbering::{Key, Number, expression_key, subroutine_number};
 use crate::order::updates_ahead;
 use crate::statement::{Roles, Statement, StatementType};
@@ -79,7 +81,7 @@ impl Hash for StmtRef {
 
 pub struct BodyData {
     stmts: Vec<Arc<Statement>>,
-    hash: u64,
+    hash: OnceLock<u64>,
     side_effects: bool,
     defined_states: OnceLock<Vec<Name>>,
     local_defs: OnceLock<HashSet<Name>>,
@@ -92,16 +94,7 @@ pub struct BodyData {
     buffers: OnceLock<(Vec<Name>, Vec<Name>)>,
     by_type: Mutex<HashMap<Vec<StatementType>, Vec<StmtRef>>>,
     exact: OnceLock<u64>,
-    normalized: OnceLock<Normalized>,
     sorted: OnceLock<()>,
-}
-
-/// What a body knows of its normal form once it was taken: that it is its own, or which body it is. Never the body's
-/// own `Arc`, which would keep it alive forever.
-#[derive(Clone)]
-enum Normalized {
-    Itself,
-    Other(Body),
 }
 
 /// A body as a memo key: equal to another when the statements are equal and so is everything body equality leaves
@@ -202,13 +195,11 @@ impl PartialEq for Body {
         if Arc::ptr_eq(&self.0, &other.0) {
             return true;
         }
-        self.0.hash == other.0.hash
-            && self.len() == other.len()
-            && self
-                .stmts()
-                .iter()
-                .zip(other.stmts())
-                .all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
+        let both = || self.stmts().iter().zip(other.stmts());
+        self.len() == other.len()
+            && (both().all(|(a, b)| Arc::ptr_eq(a, b))
+                || self.content_hash() == other.content_hash()
+                    && both().all(|(a, b)| Arc::ptr_eq(a, b) || a == b))
     }
 }
 
@@ -216,7 +207,7 @@ impl Eq for Body {}
 
 impl Hash for Body {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.hash.hash(state);
+        self.content_hash().hash(state);
     }
 }
 
@@ -228,15 +219,10 @@ impl Default for Body {
 
 impl Body {
     pub fn new(stmts: Vec<Arc<Statement>>) -> Body {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        stmts.len().hash(&mut hasher);
-        for stmt in &stmts {
-            stmt.hash(&mut hasher);
-        }
         let side_effects = stmts.iter().any(|stmt| stmt.has_side_effects());
         Body(Arc::new(BodyData {
             stmts,
-            hash: hasher.finish(),
+            hash: OnceLock::new(),
             side_effects,
             defined_states: OnceLock::new(),
             local_defs: OnceLock::new(),
@@ -249,9 +235,52 @@ impl Body {
             buffers: OnceLock::new(),
             by_type: Mutex::new(HashMap::new()),
             exact: OnceLock::new(),
-            normalized: OnceLock::new(),
             sorted: OnceLock::new(),
         }))
+    }
+
+    /// The element type the loads of each buffer say, in this body and in every subroutine it reaches: `None` for a
+    /// buffer a load of which says none. It is where a kernel's typed identity reads the type of a buffer the kernel
+    /// loads. An error where two loads of one buffer say two types: the type is the buffer's one fact.
+    pub fn load_types(&self) -> Result<HashMap<Name, Option<DType>>> {
+        fn read(
+            body: &Body,
+            seen: &mut HashSet<usize>,
+            out: &mut HashMap<Name, Option<DType>>,
+        ) -> Result<()> {
+            for stmt in body.iter_stmts() {
+                match &*stmt {
+                    Statement::Load(load) => match out.get(&load.input) {
+                        Some(Some(held)) if load.dtype.is_some_and(|said| said != *held) => {
+                            return Err(Error::Value(format!(
+                                "the loads of {:?} say {} and {}",
+                                load.input.as_ref(),
+                                held.text(),
+                                load.dtype.map_or("", |said| said.text()),
+                            )));
+                        }
+                        Some(None) => {}
+                        _ => {
+                            out.insert(load.input, load.dtype);
+                        }
+                    },
+                    Statement::Call(call) => {
+                        let target = &call.target.0;
+                        if seen.insert(Arc::as_ptr(target) as usize) {
+                            read(&target.body, seen, out)?;
+                            if let Some(seed) = target.seed.as_ref().and_then(Seed::value) {
+                                read(&seed.body, seen, out)?;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+        let mut out = HashMap::new();
+        read(self, &mut HashSet::new(), &mut out)?;
+        Ok(out)
     }
 
     /// What the memo key compares beyond equality, collected from the whole subtree.
@@ -267,36 +296,10 @@ impl Body {
     pub fn exact_hash(&self) -> u64 {
         *self.0.exact.get_or_init(|| {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            self.0.hash.hash(&mut hasher);
+            self.content_hash().hash(&mut hasher);
             self.exact_material().hash(&mut hasher);
             hasher.finish()
         })
-    }
-
-    /// The normal form this body already knows: itself, or the body normalization gave it.
-    pub(crate) fn normal_form(&self) -> Option<Body> {
-        self.0.normalized.get().map(|normal| match normal {
-            Normalized::Itself => self.clone(),
-            Normalized::Other(normal) => normal.clone(),
-        })
-    }
-
-    /// Remember `normal` as this body's normal form, and `normal` as its own.
-    pub(crate) fn remember_normal_form(&self, normal: &Body) {
-        normal.mark_normal();
-        if !normal.ptr_eq(self) {
-            let _ = self.0.normalized.set(Normalized::Other(normal.clone()));
-        }
-    }
-
-    /// Whether this body is known to be its own normal form.
-    pub(crate) fn is_normal(&self) -> bool {
-        matches!(self.0.normalized.get(), Some(Normalized::Itself))
-    }
-
-    /// Record that this body is its own normal form.
-    pub(crate) fn mark_normal(&self) {
-        let _ = self.0.normalized.set(Normalized::Itself);
     }
 
     /// Whether every scope of this body is known to be in dependency order, so the stable dependency sort
@@ -309,10 +312,6 @@ impl Body {
     /// that keeps every dependency and adds effects on top.
     pub(crate) fn mark_sorted(&self) {
         let _ = self.0.sorted.set(());
-    }
-
-    pub fn from_statements(stmts: impl IntoIterator<Item = Statement>) -> Body {
-        Body::new(stmts.into_iter().map(Arc::new).collect())
     }
 
     pub fn empty() -> Body {
@@ -336,8 +335,16 @@ impl Body {
         self.0.stmts.is_empty()
     }
 
+    /// The hash of the statements, taken the first time it is asked for: most bodies are built to be read once.
     pub fn content_hash(&self) -> u64 {
-        self.0.hash
+        *self.0.hash.get_or_init(|| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            self.len().hash(&mut hasher);
+            for stmt in self.stmts() {
+                stmt.hash(&mut hasher);
+            }
+            hasher.finish()
+        })
     }
 
     pub fn at(&self, index: usize) -> StmtRef {
@@ -388,16 +395,15 @@ impl Body {
         out
     }
 
-    /// How many statements the body holds, nested ones included: the weight a memo gives it.
-    pub fn statement_count(&self) -> usize {
-        let mut count = 0;
-        self.walk(&mut |_| count += 1);
-        count
-    }
-
     /// `f` applied to each statement; this body itself when every statement comes back as it was.
     pub fn map_each(&self, f: &mut dyn FnMut(&Arc<Statement>) -> Arc<Statement>) -> Body {
         infallible(self.try_map_each(&mut |stmt| Ok::<_, std::convert::Infallible>(f(stmt))))
+    }
+
+    /// This body with each free name of `at` the expression it maps to, at any depth, all at once: a name may take the
+    /// name another had.
+    pub fn substitute(&self, at: &HashMap<Name, Expression>) -> Body {
+        self.map_each(&mut |stmt| Statement::substitute(stmt, at))
     }
 
     /// `f` on each statement of this body, none descended into; an error ends the walk.
@@ -630,7 +636,7 @@ impl Body {
     /// or binds, each once, in first-read order. A name the body defines anywhere is not free, wherever it is read.
     pub fn free(&self) -> &[Name] {
         self.0.free.get_or_init(|| {
-            let defined: HashSet<Name> = self.defined().iter().copied().collect();
+            let defined: WordSet<Name> = self.defined().iter().copied().collect();
             unique(
                 self.stmts()
                     .iter()
@@ -644,9 +650,9 @@ impl Body {
     /// kernel that runs in the order it is written would read before it holds a value. The state a loop folds is held
     /// through the whole of its body. A name this body reads from outside itself is among them.
     pub fn unbound_reads(&self) -> Vec<(Arc<Statement>, Name)> {
-        fn walk(body: &Body, held: &mut HashSet<Name>, found: &mut Vec<(Arc<Statement>, Name)>) {
+        fn walk(body: &Body, held: &mut WordSet<Name>, found: &mut Vec<(Arc<Statement>, Name)>) {
             let mut own: Vec<Name> = Vec::new();
-            let mut bind = |names: Vec<Name>, held: &mut HashSet<Name>| {
+            let mut bind = |names: Vec<Name>, held: &mut WordSet<Name>| {
                 own.extend(names.into_iter().filter(|name| held.insert(*name)));
             };
             for stmt in body.stmts() {
@@ -679,7 +685,7 @@ impl Body {
             }
         }
         let mut found = Vec::new();
-        walk(self, &mut HashSet::default(), &mut found);
+        walk(self, &mut WordSet::default(), &mut found);
         found
     }
 
@@ -733,14 +739,14 @@ impl Body {
     /// each reader stands, and the definition around the block is then still read.
     fn cut(
         &self,
-        needed: &mut HashSet<Name>,
+        needed: &mut WordSet<Name>,
         dropped: &mut Vec<Name>,
         stores: bool,
-    ) -> Result<(Body, HashSet<Name>)> {
+    ) -> Result<(Body, WordSet<Name>)> {
         let mark = dropped.len();
         loop {
             let mut kept: Vec<Arc<Statement>> = Vec::new();
-            let mut open: HashSet<Name> = HashSet::default();
+            let mut open: WordSet<Name> = WordSet::default();
             for stmt in self.stmts().iter().rev() {
                 let nested = stmt.nested();
                 let stmt = if nested.is_empty() {
@@ -758,11 +764,22 @@ impl Body {
                     open.extend(reads.filter(|n| !own.iter().flatten().any(|state| state == n)));
                     stmt.clone()
                 } else {
+                    // A block that defines nothing needed, and stores nothing where stores are kept, is cut whole.
+                    let wanted = |child: &Body| {
+                        child.defined().iter().any(|name| needed.contains(name))
+                            || (stores && child.has_side_effects())
+                    };
+                    if !nested.iter().any(wanted) {
+                        for child in &nested {
+                            dropped.extend(child.defined());
+                        }
+                        continue;
+                    }
                     let inner = nested
                         .iter()
                         .map(|child| child.cut(&mut needed.clone(), dropped, stores))
                         .collect::<Result<Vec<_>>>()?;
-                    let (inner, reads): (Vec<Body>, Vec<HashSet<Name>>) = inner.into_iter().unzip();
+                    let (inner, reads): (Vec<Body>, Vec<WordSet<Name>>) = inner.into_iter().unzip();
                     if inner.iter().all(Body::is_empty) {
                         continue;
                     }
@@ -889,12 +906,55 @@ impl Body {
         self.of_types(&[StatementType::Accum])
     }
 
+    /// The indexes of this body, and of every subroutine it reaches, that are outside the form of an index
+    /// ([`IndexForm`]): a load's that is no sum, no one choice between two and no clamp, and a store's that is no sum.
+    /// Each is told by its statement, its buffer and its text.
+    pub fn indexes_outside_the_form(&self) -> Vec<String> {
+        fn read(body: &Body, out: &mut Vec<String>) {
+            for stmt in body.iter_stmts() {
+                let (store, buffer, index) = match &*stmt {
+                    Statement::Load(load) => (false, load.input, &load.index),
+                    Statement::Write(write) => (true, write.output, &write.index),
+                    _ => continue,
+                };
+                for held in index.iter() {
+                    let inside = match (IndexForm::of(held), store) {
+                        (Some(IndexForm::Sum(_)), _) => true,
+                        (form, store) => form.is_some() && !store,
+                    };
+                    if !inside {
+                        let what = if store { "store" } else { "load" };
+                        out.push(format!("{what} {buffer}[{}]", held.text()));
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        read(self, &mut out);
+        let reached = self.map_reached(&mut |target| {
+            read(&target.body, &mut out);
+            Ok::<_, Error>(target)
+        });
+        debug_assert!(reached.is_ok());
+        out
+    }
+
+    /// Whether these statements call a subroutine that reads a buffer they store.
+    pub fn calls_on_own_stores(&self) -> bool {
+        let stored = &self.buffers().1;
+        self.of_types(&[StatementType::Call])
+            .iter()
+            .any(|call| (call.stmt().external_reads().iter()).any(|name| stored.contains(name)))
+    }
+
     /// Whether these statements read their own store back along `axis`: they store a buffer at a position by an
     /// expression of the axis and load that buffer there by another expression of it (a state stored at the step
     /// and loaded a step back). A loop over that axis runs its rounds in order, since a round reads what another
-    /// stored.
+    /// stored. A subroutine called with a buffer these statements store reads cells its call does not say, and any round
+    /// may have stored them.
     pub fn reads_back(&self, axis: &Name) -> bool {
-        self.writes().iter().any(|write| {
+        self.calls_on_own_stores()
+            || self.writes().iter().any(|write| {
             let Statement::Write(w) = &**write.stmt() else {
                 return false;
             };
@@ -1017,7 +1077,7 @@ pub fn loop_parts(stmt: &Statement) -> Option<(bool, &Body)> {
 
 /// Names each listed once, in first appearance.
 pub fn unique(names: impl IntoIterator<Item = Name>) -> Vec<Name> {
-    let mut seen: HashSet<Name> = HashSet::new();
+    let mut seen: WordSet<Name> = WordSet::default();
     names
         .into_iter()
         .filter(|name| seen.insert(*name))
@@ -1084,7 +1144,7 @@ pub fn free_names(stmt: &Statement) -> Vec<Name> {
     if !stmt.deps_deep() {
         let nested = stmt.nested();
         if !nested.is_empty() {
-            let binds: HashSet<Name> = stmt.binds_axes().into_iter().collect();
+            let binds: WordSet<Name> = stmt.binds_axes().into_iter().collect();
             for body in &nested {
                 reads.extend(
                     body.free()
@@ -1095,7 +1155,7 @@ pub fn free_names(stmt: &Statement) -> Vec<Name> {
             }
         }
     }
-    let defined: HashSet<Name> = exposed_defines(stmt).into_iter().collect();
+    let defined: WordSet<Name> = exposed_defines(stmt).into_iter().collect();
     unique(reads.into_iter().filter(|name| !defined.contains(name)))
 }
 
@@ -1168,8 +1228,7 @@ pub struct Subroutine {
     /// step. Its body holds a `Recur`, or calls a value of a step with no recurrence named. The recurrence is the
     /// one its call names (`Call::recur`), or the one whose step holds the call.
     pub open: Option<usize>,
-    /// The digest of its content where this is the canonical form of it, what a normal form calls: its definition
-    /// with the buffers as placeholders.
+    /// What tells its content where this is the canonical form of it, what a normal form calls.
     pub canonical: Option<Arc<str>>,
     /// What the subroutine is, whatever its buffers are called ([`Subroutine::number`]).
     pub(crate) number: OnceLock<Number>,
@@ -1188,29 +1247,6 @@ impl Subroutine {
         body: Body,
         result: Name,
         seed: Option<Seed>,
-    ) -> Result<Arc<Subroutine>> {
-        Subroutine::formed(name, axes, body, result, seed, None)
-    }
-
-    /// A subroutine normalization formed: named by its content, its body in normal form.
-    pub(crate) fn canonical(
-        name: Name,
-        axes: Axes,
-        body: Body,
-        result: Name,
-        seed: Option<Seed>,
-        content: Arc<str>,
-    ) -> Result<Arc<Subroutine>> {
-        Subroutine::formed(name, axes, body, result, seed, Some(content))
-    }
-
-    fn formed(
-        name: Name,
-        axes: Axes,
-        body: Body,
-        result: Name,
-        seed: Option<Seed>,
-        canonical: Option<Arc<str>>,
     ) -> Result<Arc<Subroutine>> {
         if body.stmts().iter().any(|stmt| stmt.has_side_effects()) {
             return Err(Error::Value("a fusion subroutine must be read-only".into()));
@@ -1279,17 +1315,9 @@ impl Subroutine {
             seed,
             buffers,
             open,
-            canonical,
+            canonical: None,
             number: OnceLock::new(),
         }))
-    }
-
-    /// The cell its parameters name, as the arguments of a call of it.
-    pub fn its_cell(&self) -> Exprs {
-        self.axes
-            .iter()
-            .map(|axis| Expression::var(axis.name.as_ref()))
-            .collect()
     }
 
     /// This subroutine over `axes` with `body` and `seed` its own: itself where they are what it holds.
@@ -1548,6 +1576,26 @@ mod tests {
     use crate::statement::Assign;
     use crate::text::parse_body;
 
+    #[test]
+    fn the_type_of_a_loaded_buffer_is_read_off_its_loads() {
+        use crate::dtype::DType;
+        let read = |text: &str| crate::text::parse_body(text).unwrap().load_types();
+        let said = read("for i in 0..8:\n  f16 a = load X[i]\n  b = load Y[i]\n  f16 c = load X[i + 1]\n  d = a * b\n  e = d * c\n  out[i] = e").unwrap();
+        assert_eq!(said[&crate::Name::from("X")], Some(DType::F16));
+        assert_eq!(
+            said[&crate::Name::from("Y")],
+            None,
+            "a load of it says no type"
+        );
+        assert!(
+            !said.contains_key(&crate::Name::from("out")),
+            "a buffer the body only stores"
+        );
+        let two = read(
+            "for i in 0..8:\n  f16 a = load X[i]\n  f32 c = load X[i + 1]\n  d = a * c\n  out[i] = d",
+        );
+        assert!(two.is_err(), "two loads of one buffer say two types");
+    }
     /// A loop may read a name of the scope around it ahead of its own definition of that name, as a lowered term does
     /// where each reader stands. The one around it is read then, and stands behind the fold it is computed from.
     #[test]
@@ -2024,14 +2072,14 @@ for j in 0..8:
             "a NaN literal keys like its copy"
         );
         let coefficient = |c: f64| {
-            Body::from_statements([Statement::Assign(Assign {
+            Body::new(vec![Arc::new(Statement::Assign(Assign {
                 name: "v".into(),
                 value: Expression::apply(
                     Operation::Multiply,
                     vec![Expression::float(c), Expression::var("x")],
                 ),
                 dtype: None,
-            })])
+            }))])
         };
         assert_eq!(
             coefficient(0.0),

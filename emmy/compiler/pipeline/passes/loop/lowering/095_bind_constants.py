@@ -37,7 +37,7 @@ from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.base import ConstantOp
 from emmy.compiler.ir.expression import PLACEHOLDER_PREFIX, BinaryExpression, Expression, Literal, placeholder
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import Let
+from emmy.compiler.ir.stmt import Let, Load, written_out
 from emmy.compiler.loader.binder import record_value
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.loop.fusion._region import wrap_multi_output_fragment
@@ -111,8 +111,10 @@ def _of_the_position(constant: ConstantOp, tensor: Tensor) -> Expression | None:
 
 def rewrite(match: Match, root: Node) -> Graph:
     graph = match.graph
+    # A choice between two constants may stand in a subroutine of the kernel, so the loads are those of its every operation.
+    kernel = written_out(root.op.body)
     replacements = {}
-    for load in root.op.loads:
+    for load in kernel.iter_of_type(Load):
         producer = graph.producer(load.input)
         tensor = graph.buffer(load.input)
         if producer is None or not isinstance(producer.op, ConstantOp):
@@ -128,7 +130,7 @@ def rewrite(match: Match, root: Node) -> Graph:
         replacements[id(load)] = Let(load.name, value.substitute(index), dtype=tensor.dtype)
     if not replacements:
         raise RuleSkipped("no load of a constant the body can state")
-    body = root.op.body.map(lambda stmt: replacements.get(id(stmt), stmt))
+    body = kernel.map(lambda stmt: replacements.get(id(stmt), stmt))
     bound = replace(root.op, body=body, inputs={})
     fragment, match.output = wrap_multi_output_fragment(graph, bound, tuple(root.buffer_names()))
     return fragment

@@ -1,0 +1,22 @@
+# A value reads a maximum alone, ahead of its update, and the scope around the loop updates the maximum too. The value
+# stays in the loop that folds the maximum: at the outer scope it would read once what the loop folds.
+# body
+for r in 0..4:
+  for k in 0..16:
+    v = load X[r, k]
+    wide = exp(peak)
+    g = maximum(v, wide)
+    W[r, k] = g
+    peak <- maximum(peak, v) over k
+  peak <- maximum(peak, 0.0) over r
+  O[r] = peak
+# form
+for a0 in 0..4:
+  for a1 in 0..16:
+    v0 = exp(acc0)
+    in0 = load X[a0, a1]
+    v1 = maximum(in0, v0)
+    acc0 <- maximum(acc0, in0) over a1
+    W[a0, a1] = v1
+  acc0 <- maximum(acc0, 0.0) over a0
+  O[a0] = acc0

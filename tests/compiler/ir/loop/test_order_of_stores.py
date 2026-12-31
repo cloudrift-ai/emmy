@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import parse_body
+from emmy.compiler.ir.stmt import parse_body, written_out
 
 pytest.importorskip("cppyy")
 
@@ -19,20 +19,30 @@ def _run(text: str, shapes: dict[str, tuple[int, ...]], inputs: dict[str, np.nda
 
     loop = LoopOp(body=parse_body(text))
     stored = execute_loop_op_cpp(loop, inputs, shapes, initial)
-    return dict(zip(loop.outputs, stored, strict=True))
+    return dict(zip(loop.outputs, stored if len(loop.outputs) > 1 else (stored,), strict=True))
 
 
-def test_a_buffer_stored_and_read_is_stored_first_wherever_the_text_reads_it() -> None:
+def test_a_buffer_read_ahead_of_its_store_is_refused_by_name() -> None:
+    """A kernel runs in the order it is written, so a load reads its cell only behind the store of it: the body is put
+    in order where it is made, and the normal form moves no statement."""
     read, store = "for j in 0..8:\n    v = load b[j]\n    out[j] = v\n", "for k in 0..8:\n    w = load x[k]\n    b[7 - k] = w\n"
-    for text in (read + store, store + read):
-        got = _run(text, {"b": (8,), "out": (8,)}, {"x": X[:, 0]})
-        np.testing.assert_array_equal(got["out"], X[::-1, 0])
+    got = _run(store + read, {"b": (8,), "out": (8,)}, {"x": X[:, 0]})
+    np.testing.assert_array_equal(got["out"], X[::-1, 0])
+    with pytest.raises(ValueError, match="a load is not behind the store of its cell"):
+        written_out(parse_body(read + store))
+    # A reader of a total given ahead of the nest that stores the total, and a load nothing reads.
+    total = "for i in 0..8:\n    acc <- add(acc, 1.0) over i\nT[0] = acc\n"
+    for ahead in ("t = load T[0]\nR[0] = t\n", "old = load T[0]\n"):
+        with pytest.raises(ValueError, match="a load is not behind the store of its cell"):
+            written_out(parse_body(ahead + total))
 
 
-def test_two_stores_that_may_fill_one_cell_are_an_error_that_names_the_buffer() -> None:
-    text = "for j in 0..8:\n    v = load x[j]\n    b[j] = v\nfor k in 0..8:\n    w = load y[k]\n    b[7 - k] = w\n"
-    with pytest.raises(ValueError, match="two statements store b"):
-        LoopOp(body=parse_body(text))
+def test_two_stores_that_may_fill_one_cell_run_in_the_order_they_were_given() -> None:
+    """Nothing says the two nests store other cells of ``b``, so the one given last stores every cell last."""
+    ahead, behind = "for j in 0..8:\n    v = load x[j]\n    b[j] = v\n", "for k in 0..8:\n    w = load y[k]\n    b[7 - k] = w\n"
+    inputs = {"x": X[:, 0], "y": X[:, 1]}
+    np.testing.assert_array_equal(_run(ahead + behind, {"b": (8,)}, inputs)["b"], X[::-1, 1])
+    np.testing.assert_array_equal(_run(behind + ahead, {"b": (8,)}, inputs)["b"], X[:, 0])
 
 
 def test_a_state_whose_step_mixes_its_cells_runs_its_steps_outside_them() -> None:

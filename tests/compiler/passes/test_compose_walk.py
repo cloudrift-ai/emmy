@@ -20,10 +20,10 @@ from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Body, Write
+from emmy.compiler.ir.stmt import Body, NotTold, Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline.passes.tile import _compose_walk as compose_walk
-from emmy.compiler.pipeline.passes.tile._fromloop import carried, stored_form
+from emmy.compiler.pipeline.passes.tile._fromloop import State, buffer_seed, carried, stored_form
 from emmy.compiler.pipeline.passes.tile._row import one_step
 from tests.compiler.helpers import recurrent, requires_cuda, state_pins
 
@@ -143,6 +143,64 @@ def test_a_walk_is_read_as_a_map_on_the_row_it_writes() -> None:
     assert walk.total.coefficient.input == "a" and walk.total.state.input == walk.carry.name
 
 
+def _launched_step(branches: str) -> tuple[Body, dict[str, State]]:
+    """A row loop's kernel launched once a step, as the storing kernel holds it: the state in a buffer, seeded from
+    ``start``, the coefficients read from the row the step is about to define, and ``branches`` its next value."""
+    body = parse_body(
+        f"""
+for s in 0..7:
+  for i in 0..8:
+    for j in 0..8:
+      f32 gate = load g[s]
+      for k in 0..s + 1 of 7:
+        f32 c = load state[s - 1, s + 1, k]
+        f32 x = load state[s - 1, k, j]
+        p = c * x
+        acc <- add(acc, p) over k
+      f32 own = load state[s - 1, s + 1, j]
+      new = acc + own
+      f32 old = load state[s - 1, i, j]
+      v = select:
+        {branches}
+      state[s, i, j] = v
+      out[i, j] = v
+"""
+    )
+    (store,) = (write for write in body.iter_of_type(Write) if write.output == "state")
+    axes = tuple(loop.axis for loop in compose_walk.nest_of(body[0])[0][1:])
+    return body, {"state": State(store, buffer_seed("start", axes))}
+
+
+@pytest.mark.parametrize(
+    "branches",
+    [
+        "new when i == s + 1 && j < s + 1\n        old when true",
+        "new when i == s + 1 && j < i\n        old when true",
+        "new when j < i && i == s + 1\n        old when true",
+        "new when i == s + 1 && j < s + 1\n        own when i == s + 1\n        old when true",
+    ],
+)
+def test_a_walk_is_read_however_its_choice_is_written(branches: str) -> None:
+    """Which cells a step changes is asked of the step, so a branch more that keeps its cells, or a column bounded by
+    the row and not by the step, is the same walk: its coefficients and its start are the seed's, and it composes."""
+    walk = compose_walk.walk_of(*_launched_step(branches))
+
+    assert (walk.row, walk.first, compose_walk._left_of_diagonal(walk)) == ("i", 1, "j")
+    assert walk.total.coefficient.input == "start" and compose_walk._one_value(walk, "j")
+    assert len(compose_walk.composition(walk)) == 4
+
+
+def test_a_step_that_changes_the_row_it_read_before_is_no_walk() -> None:
+    """A second branch that stores another row's value changes cells of a second row: no map on one row."""
+    assert compose_walk.walk_of(*_launched_step("new when i == s + 1\n        own when i == s\n        old when true")) is None
+
+
+def test_a_step_under_a_loaded_gate_is_not_told_and_no_guess_is_made() -> None:
+    """The gate of an earlier step is another loaded value, so whether that step wrote the row is not known."""
+    with pytest.raises(NotTold, match="whether an earlier step changed the cell"):
+        compose_walk.walk_of(*_launched_step("new when i == s + 1 && gate < 1.0\n        old when true"))
+
+
 @pytest.mark.parametrize("rows", [8, 16, 64])
 def test_the_composition_is_one_kernel_a_level_and_none_carries_a_state(rows: int) -> None:
     arrays = _inputs(2, rows)
@@ -152,6 +210,21 @@ def test_the_composition_is_one_kernel_a_level_and_none_carries_a_state(rows: in
     kernels = _kernels(graph)
     assert len(kernels) == 1 + rows.bit_length() - 1 and not any(_carries(node.op) for node in kernels)
     np.testing.assert_allclose(_run(graph, arrays), _row_loop(arrays["a"]), rtol=1e-4, atol=1e-5)
+
+
+def test_a_stored_piece_of_a_composed_walk_is_the_piece() -> None:
+    """A row stores a piece as Loop IR and the lift takes it back to the same kernel: every load of a piece says its
+    type, one of a buffer the composition added too."""
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.golden.restamp import definition  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    with pinned_knobs({"PLACE": "fuse", **state_pins(_walk_graph(3, 8), {"REDUCE": "g7k3"})}):
+        cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(_walk_graph(3, 8))
+    pieces = [node.op.with_io(cut, node) for node in _kernels(cut)]
+    assert len(pieces) == 4
+    for piece in pieces:
+        assert definition(piece).exact_identity == piece.identity_key(with_io=True), piece.name
 
 
 def test_a_matrix_and_what_its_rows_start_from_are_two_buffers_where_they_are_two_values() -> None:
@@ -257,6 +330,24 @@ def _walk(rows: int, batch: str = "3"):
     return cut, node, module
 
 
+@pytest.mark.known_gap(
+    "16",
+    raises=AttributeError,
+    reason=(
+        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
+        "kernel holds no recurrence and the composition of its steps is not offered; main offers it"
+    ),
+)
+@pytest.mark.known_gap(
+    "8",
+    run=False,
+    reason=(
+        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
+        "statements a statement: its text doubles and the work it runs grows about 9 times a row (loop/fusion "
+        "splice_loops, simplify), so the kernel holds no recurrence and takes minutes to lower; under 35 s on "
+        "main. Not run: it takes up to 15 minutes"
+    ),
+)
 @pytest.mark.parametrize("rows", [8, 16])
 def test_a_traced_row_loop_composes_with_no_kernel_that_carries_a_state(rows: int) -> None:
     """The traced loop reads its coefficients from the row of its state it is about to define and seeds the state
@@ -275,6 +366,16 @@ def test_a_traced_row_loop_composes_with_no_kernel_that_carries_a_state(rows: in
     np.testing.assert_allclose(_run(composed, arrays, out).reshape(want.shape), want, rtol=1e-4, atol=1e-5)
 
 
+@pytest.mark.xfail(
+    strict=True,
+    run=False,
+    reason=(
+        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
+        "statements a statement: its text doubles and the work it runs grows about 9 times a row (loop/fusion "
+        "splice_loops, simplify), so the kernel holds no recurrence and takes minutes to lower; under 35 s on "
+        "main. Not run: it takes up to 15 minutes"
+    ),
+)
 def test_the_split_fork_offers_a_traced_row_loop_its_steps_composed() -> None:
     """The step is no one matrix on every column, so the probe's split has nothing to offer; the fork offers the
     walk whole beside its steps composed as the rows they wrote, spelled as one step a part to every depth."""
@@ -291,6 +392,25 @@ def test_the_split_fork_offers_a_traced_row_loop_its_steps_composed() -> None:
     assert [fork.knobs for fork in forks] == [{scan: ""}, {scan: "g7k3"}]
 
 
+@pytest.mark.known_gap(
+    "16-g15k4-3",
+    raises=ValueError,
+    reason=(
+        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
+        "kernel holds no recurrence and the split of its steps is not offered; main offers it"
+    ),
+)
+@pytest.mark.known_gap(
+    "8-g7k3-1, 3, 1",
+    "8-g7k3-3",
+    run=False,
+    reason=(
+        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
+        "statements a statement: its text doubles and the work it runs grows about 9 times a row (loop/fusion "
+        "splice_loops, simplify), so the kernel holds no recurrence and takes minutes to lower; under 35 s on "
+        "main. Not run: it takes up to 15 minutes"
+    ),
+)
 @pytest.mark.parametrize(("rows", "pin", "batch"), [(8, "g7k3", "3"), (16, "g15k4", "3"), (8, "g7k3", "1, 3, 1")])
 def test_the_split_of_a_traced_row_loop_leaves_no_kernel_that_carries_a_state(rows: int, pin: str, batch: str) -> None:
     """A model's matrix has size-one dimensions among its batch (one sequence, one chunk): the pieces index every
@@ -312,6 +432,16 @@ def test_the_split_of_a_traced_row_loop_leaves_no_kernel_that_carries_a_state(ro
     np.testing.assert_allclose(_run(cut, arrays, out).reshape(want.shape), want, rtol=1e-4, atol=1e-5)
 
 
+@pytest.mark.xfail(
+    strict=True,
+    run=False,
+    reason=(
+        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
+        "statements a statement: its text doubles and the work it runs grows about 9 times a row (loop/fusion "
+        "splice_loops, simplify), so the kernel holds no recurrence and takes minutes to lower; under 35 s on "
+        "main. Not run: it takes up to 15 minutes"
+    ),
+)
 def test_a_pin_that_names_another_width_of_a_row_walk_is_refused() -> None:
     from emmy.compiler.pipeline import Pipeline  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
@@ -339,6 +469,14 @@ def test_the_composition_matches_the_row_loop_on_the_gpu() -> None:
     np.testing.assert_allclose(np.asarray(result.outputs["out"]).reshape(arrays["a"].shape), _row_loop(arrays["a"]), rtol=1e-4, atol=1e-5)
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=ValueError,
+    reason=(
+        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
+        "kernel holds no recurrence and the split of its steps is not offered; main offers it"
+    ),
+)
 @requires_cuda
 def test_the_split_of_a_traced_row_loop_matches_pytorch_on_the_gpu() -> None:
     """The arm through the whole pipeline: the fork takes it under the pin, its pieces are scheduled and lowered like

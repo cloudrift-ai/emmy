@@ -22,7 +22,7 @@ for i in 0..4:
     f32 s = load S[i, k]
     w = s * 2
     W[i, k] = w
-# form xfail: the normal form takes a store out of the loop of a fold
+# form
 for a0 in 0..4:
   for a1 in 0..16:
     f32 in0 = load S[a0, a1]

@@ -1,0 +1,29 @@
+# The trips of a loop that stores, and of a loop that folds a sum, wait on no other trip, so which comes first says
+# nothing. A loop walked backwards is walked forwards: its store, or with no store its loads, read the coordinate
+# itself.
+# body
+for i in 0..3:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 w = load W[k]
+    p = x * w
+    s <- add(s, p) over k
+  O[i] = s
+# body
+for i in 0..3:
+  for k in 0..4:
+    f32 x = load X[2 - i, 3 - k]
+    f32 w = load W[3 - k]
+    p = x * w
+    s <- add(s, p) over k
+  O[2 - i] = s
+# form
+sub s_4b53b6572161(p0 in 0..3) -> acc0:
+  for a0 in 0..4:
+    f32 in0 = load W[a0]
+    f32 in1 = load X[p0, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+for a0 in 0..3:
+  v0 = call s_4b53b6572161[W, X](a0)
+  O[a0] = v0

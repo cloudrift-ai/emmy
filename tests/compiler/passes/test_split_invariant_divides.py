@@ -9,7 +9,7 @@ import pytest
 from emmy.compiler.dtype import BF16, F16, F32, F64, I32
 from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.kernel import KernelOp
-from emmy.compiler.ir.stmt import Assign, Load, Loop, normalize_body, parse_body
+from emmy.compiler.ir.stmt import Assign, Let, Load, Loop, parse_body, written_out
 from emmy.compiler.pipeline import RuleSkipped
 
 rule = import_module("emmy.compiler.pipeline.passes.lowering.kernel.040_split_invariant_divides")
@@ -49,13 +49,14 @@ def test_reciprocal_hoisting_follows_the_division_knob(monkeypatch, dtype, umbre
     else:
         result = rule.rewrite(root)
         reciprocal = next(s for s in result.body if isinstance(s, Assign))
-        assert reciprocal.value.operation.name == "reciprocal" and reciprocal.dtype == dtype
+        assert str(reciprocal.value).startswith("1.0 / ") and reciprocal.dtype == dtype
         (numerator,) = (s.name for s in result.body.iter() if isinstance(s, Load) and s.input == "x")
         multiply = next(s for s in result.body.iter() if isinstance(s, Assign) and s.value.operation.name == "multiply")
         assert _names(multiply) == (numerator, reciprocal.name) and multiply.dtype == dtype
         with pytest.raises(RuleSkipped, match="no invariant"):
             rule.rewrite(SimpleNamespace(op=result))
-    assert [s.value.operation.name for s in normalize_body(body).iter() if isinstance(s, Assign)] == ["divide"]
+    # Every operation of the kernel, so the kernel written out: the normal form names what the store writes.
+    assert [s.value.operation.name for s in written_out(body).iter() if isinstance(s, Assign)] == ["divide"]
 
 
 @pytest.mark.parametrize(("dtype", "varying"), [(I32, False), (F32, True)])
@@ -101,7 +102,7 @@ def test_a_staged_copy_stays_in_the_loop(monkeypatch):
 def test_a_literal_divisor_is_the_division_knobs(monkeypatch, division):
     """A float literal divisor varies with no axis, so ``FAST_DIV`` takes it like any invariant one: a multiply by its
     reciprocal when on, the division itself when off. This is where a literal the normal form leaves a division lands.
-    The kernel body's normal form folds the reciprocal of the literal to its value at the statement's dtype."""
+    The kernel body's optimization folds the reciprocal of the literal to its value."""
     monkeypatch.setenv("EMMY_FAST_MATH", "1")
     monkeypatch.setenv("EMMY_FAST_DIV", division)
     body = parse_body(
@@ -119,4 +120,24 @@ def test_a_literal_divisor_is_the_division_knobs(monkeypatch, division):
     result = rule.rewrite(SimpleNamespace(op=KernelOp(body=body)))
     (multiply,) = [s for s in result.body.iter() if isinstance(s, Assign)]
     assert multiply.value.operation.name == "multiply"
-    assert float(np.float32(1 / 3)) in [operand.value for operand in multiply.value.operands if isinstance(operand, Literal)]
+    (reciprocal,) = [s for s in result.body.iter() if isinstance(s, Let)]
+    assert np.float32(reciprocal.value.value) == np.float32(1 / 3) and reciprocal.name in multiply.value.free_vars()
+
+
+@pytest.mark.parametrize(("divisor", "fast"), [(5120.0, "1"), (8192.0, "1"), (8192.0, "0"), (5120.0, "0")])
+def test_a_division_by_a_constant_is_a_product_by_a_constant(monkeypatch, divisor, fast):
+    """The reciprocal of a number is a number the compiler knows: a mean over 5120 cells takes no reciprocal on the
+    card. Of a power of two it is exact, so no knob decides it. The kernel's constants are bound to names, and the
+    divisor is one of them."""
+    monkeypatch.setenv("EMMY_FAST_MATH", fast)
+    body = parse_body(f"for i in 0..4:\n  f32 a = load x[i]\n  let f32 n = {divisor}\n  f32 out = divide(a, n)\n  f32 y[i] = out")
+    root = SimpleNamespace(op=KernelOp(body=body))
+    if (divisor, fast) == (5120.0, "0"):
+        with pytest.raises(RuleSkipped, match="FAST_DIV is off"):
+            rule.rewrite(root)
+        return
+    result = rule.rewrite(root)
+    (product,) = (s for s in result.body.iter() if isinstance(s, Assign))
+    assert product.value.operation.name == "multiply"
+    held = {s.name: s.value for s in result.body.iter() if isinstance(s, Let)}
+    assert Literal(1 / divisor, "float") in [held.get(getattr(operand, "name", None), operand) for operand in product.value.operands]

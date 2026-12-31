@@ -4,11 +4,13 @@
 
 pub mod fold;
 pub mod fuse;
+pub mod key;
 pub mod lambda;
 pub mod lower;
 pub mod range;
 pub mod readings;
 pub mod rewrite;
+pub mod same;
 pub mod tree;
 pub mod twist;
 

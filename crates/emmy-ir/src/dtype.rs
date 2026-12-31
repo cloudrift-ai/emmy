@@ -85,7 +85,7 @@ impl DType {
         }
     }
 
-    fn signed(self) -> bool {
+    pub(crate) fn signed(self) -> bool {
         matches!(self, DType::I16 | DType::I32 | DType::I64)
     }
 
@@ -115,11 +115,11 @@ pub fn promote(op: Option<Operation>, arg_dtypes: &[DType]) -> DType {
         && op.is_some_and(|op| op.info().integer)
         && arg_dtypes.iter().all(|d| d.is_whole())
     {
-        use Operation::{BitwiseAnd, BitwiseNot, BitwiseOr, BitwiseXor, Maximum, Minimum, Where};
+        use Operation::{BitwiseAnd, BitwiseOr, BitwiseXor, Maximum, Minimum, Where};
         if arg_dtypes.iter().all(|d| *d == DType::Bool)
             && !matches!(
                 op,
-                Some(BitwiseAnd | BitwiseOr | BitwiseXor | BitwiseNot | Maximum | Minimum | Where)
+                Some(BitwiseAnd | BitwiseOr | BitwiseXor | Maximum | Minimum | Where)
             )
         {
             return DType::I32;

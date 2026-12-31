@@ -1,0 +1,13 @@
+# A loop of one trip (`k5` in `i1 + 1..2`) around a loop whose range reads it (`k10` in `k5..3`) and holds a fold over
+# both (seed 46378979). The range step writes the trip's value into the statements inside, not into that range.
+# kernel
+for i1 in 0..2:
+  for i2 in 0..1:
+    for k3 in 0..2:
+      for k5 in i1 + 1..2:
+        for k10 in k5..3:
+          f32 x11 = load Y[1 * k10 + k3, 1 - k10]
+          t6 <- minimum(t6, x11) over k5, k10
+        u14 <- add(u14, t6) over k5
+      t4 <- minimum(t4, u14) over k3
+    O22[i1, i2] = t4

@@ -1,1399 +1,1406 @@
-//! Making a value a subroutine: the value with everything only it reads, down to the loads and to the calls of other
-//! subroutines, over the coordinate expressions it reads of what is bound outside it. The inverse of expanding a call
-//! ([`super::calls`]): the call written out again stands where the value stood, since each of its statements goes
-//! back to the outermost loop that binds what it reads.
+//! The kernel a cut reads: every value a piece could compute ahead of its readers, a call of a subroutine.
 //!
-//! A parameter is an expression, not a coordinate: a key head read at `h / 2` is a value over the key heads, and a
-//! column read at `j + 8` a value over the columns. What an expression is made of is read off each value alone
-//! ([`super::arguments`]), and a value that is another at a place of its own is a call of it ([`Site::call`]): one
-//! subroutine, called at the place of each, its parameters over what the calls read between them.
+//! The values are the reductions, at any depth, and the repeated work: what reads fewer coordinates than its reader, and
+//! so is computed again at each of the others ([`Reading::repeated`]), and what goes into two computations
+//! ([`Scope::shared`], [`Reading::name_what_goes_into_two`]). It is a reading of a kernel and no part of its normal
+//! form: no body is written so, and no identity is taken of it.
 //!
-//! What a value reads beside its other readers is copied, not moved: a load or a constant is read again where the
-//! subroutine needs it, and a value two places read is a subroutine of its own before either of them is outlined.
+//! A value is made a subroutine with everything it is computed from, the values it reads first, so a subroutine calls
+//! the ones its value reads. Its parameters are what its body reads of the loops around it, as it reads them: a
+//! column read at `2 * a + b` is a value over the columns, and a key head read at `h / 2` a value over the key heads
+//! ([`over_what_it_reads`]). Two values whose bodies are one text over their parameters are calls of one
+//! subroutine, over the box of what the calls read between them ([`Outline::boxed`]).
 
-use std::cmp::Reverse;
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::slice::from_ref;
 use std::sync::Arc;
 
-use super::arguments::{Parameter, boxed, levelled, made_of, parameter};
-use super::canonical::{AffineTerms, affine_sum, value_canonical};
-use super::mapping::mappings;
-use super::subroutines::{RETURN, nest};
-use super::ties::unranked;
-use super::{
-    affine_terms, canonical_subroutine, extend_simplify_ctx, folded, inner_ctx, operations,
-    with_bodies, without_accum,
-};
-use crate::axis::{Axis, Dim};
-use crate::body::{Body, MemoKey, Subroutine};
+use super::{AffineTerms, affine_sum, affine_terms, canonical_subroutine, unranked, with_bodies};
+use super::{extend_simplify_ctx, inner_ctx};
+use crate::axis::{Axis, Dim, SYMBOLIC_AXIS_HI};
+use crate::body::{Body, Seed, Subroutine};
 use crate::elementwise::Operation;
-use crate::expr::{Expr, ExprClass, Expression, Interval, SimplifyCtx, affine_form};
-use crate::field::{Axes, Exprs, Rewriter};
-use crate::numbering::{Key, Place, Value, places, reach, role, touches, value_in};
-use crate::order::updates_ahead;
-use crate::statement::{Call, Roles, Statement};
+use crate::expr::{ExprClass, Expression, Interval, SimplifyCtx};
+use crate::field::{Exprs, Names, SubroutineRef};
+use crate::statement::*;
 use crate::{Name, Result};
 
-/// Where a search for a value's definition ended.
-enum Search {
-    Absent,
-    /// It stands where no subroutine can take it from: under a condition, or in a loop that does not seed it.
-    Guarded,
-    /// The place, in the innermost scope, of the statement that defines it: for a reduction, the loop that folds it.
-    At(usize),
+/// `body` with each reduction and each value that is repeated work a call of a subroutine, named by its content: what the cut
+/// reads. A value of a step stays where it stands, since no kernel ahead of the steps can compute it.
+pub(super) fn reductions_outlined(body: &Body) -> Result<Body> {
+    let mut outline = Outline::default();
+    // What a recurrence's step computes, or its start, is outlined in the subroutine that holds it.
+    let held = body.map_reached(&mut |sub| {
+        let own = outline.body(&sub.body, &sub.axes, Some(sub.result))?;
+        let sub =
+            canonical_subroutine(&sub.with_parts(sub.axes.clone(), own, sub.seed.clone())?)?;
+        outline.held.push(sub.clone());
+        Ok::<_, crate::Error>(sub)
+    })?;
+    let outlined = outline.body(&held, &[], None)?;
+    if outline.made.is_empty() {
+        return Ok(body.clone());
+    }
+    outline.boxed(&super::once::unread_dropped(&outlined))
 }
 
-/// The statement of `scope`, or of a loop in it, that defines `name`; `loops` gains the loops around it, outermost
-/// first, each with its place in the scope that holds it.
-fn locate(scope: &Body, name: Name, loops: &mut Vec<(usize, Arc<Statement>)>) -> Search {
-    for (index, stmt) in scope.stmts().iter().enumerate() {
-        match &**stmt {
-            Statement::Loop(l) => {
-                if folded(l, name).is_some() {
-                    // A loop that does not seed its accumulators folds onto what they held before it: no value of
-                    // the coordinates alone.
-                    return if l.seed {
-                        Search::At(index)
-                    } else {
-                        Search::Guarded
-                    };
+/// A subroutine by its content and the buffers it reads.
+type Key = (Name, Names);
+
+fn key(sub: &Subroutine) -> Key {
+    (sub.name, sub.buffers.clone())
+}
+
+/// The names the parameters of `cone` take: `p` and the place, with `_` between where the cone has a name so.
+fn parameters(cone: &Body) -> String {
+    let held: HashSet<&str> = (cone.defined().iter().chain(cone.free()))
+        .chain(cone.axis_names())
+        .map(|name| name.as_str())
+        .collect();
+    let mut stem = String::from("p");
+    let taken = |stem: &str| {
+        let numbered = |name: &&str| {
+            (name.strip_prefix(stem)).is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
+        };
+        held.iter().any(numbered)
+    };
+    while taken(&stem) {
+        stem.push('_');
+    }
+    stem
+}
+
+/// The subroutines of one kernel while it is outlined.
+#[derive(Default)]
+struct Outline {
+    /// Every subroutine the kernel reaches, each after the ones it calls. One that was made here has a parameter for
+    /// each expression its body reads, of no extent yet.
+    held: Vec<Arc<Subroutine>>,
+    made: HashSet<Key>,
+    /// The one made for each content, whatever order the statements of a copy stood in.
+    one: HashMap<Key, Arc<Subroutine>>,
+}
+
+impl Outline {
+    /// `body`, over the coordinates `axes` and with its value `result` read outside it, with its values calls.
+    fn body(&mut self, body: &Body, axes: &[Arc<Axis>], result: Option<Name>) -> Result<Body> {
+        let mut around: Vec<Arc<Axis>> = axes.to_vec();
+        let ctx = axes.iter().fold(SimplifyCtx::empty(), |ctx, axis| {
+            extend_simplify_ctx(&ctx, axis)
+        });
+        let reading = Reading::of(body, axes, result);
+        let mut scope = Scope {
+            named: reading.repeated(),
+            alike: reading.alike(),
+            defined: body.defined().iter().copied().collect(),
+            result,
+            ..Scope::default()
+        };
+        if !scope.alike.is_empty() {
+            // Which values two computations share is told by the subroutines they would be, so once they are made.
+            Outline::default().scope(body, &ctx, &mut around, &mut scope)?;
+            let shared = scope.shared(&reading);
+            scope.named.extend(shared);
+            scope.alike.clear();
+        }
+        reading.name_what_goes_into_two(&mut scope.named);
+        self.scope(body, &ctx, &mut around, &mut scope)
+    }
+
+    fn scope(
+        &mut self,
+        body: &Body,
+        ctx: &SimplifyCtx,
+        around: &mut Vec<Arc<Axis>>,
+        held: &mut Scope,
+    ) -> Result<Body> {
+        let mark = held.ahead.len();
+        let stmts = body.stmts();
+        let mut out = Vec::with_capacity(stmts.len());
+        // The statements that went into a subroutine: the one reader of a total, where it only converts it.
+        let mut taken: HashSet<usize> = HashSet::new();
+        for (at, stmt) in stmts.iter().enumerate() {
+            if taken.contains(&at) {
+                continue;
+            }
+            if let Statement::Loop(l) = &**stmt {
+                around.push(l.axis.clone());
+                let outside = held.inside;
+                if l.is_reduce() {
+                    held.folds += 1;
+                    held.inside = held.folds;
                 }
-                loops.push((index, stmt.clone()));
-                match locate(&l.body, name, loops) {
-                    Search::Absent => loops.pop(),
-                    found => return found,
+                let inner = self.scope(&l.body, &inner_ctx(ctx, stmt), around, held)?;
+                held.inside = outside;
+                around.pop();
+                let stmt = with_bodies(stmt, vec![inner]);
+                let Some(totals) = totals(l) else {
+                    out.push(stmt);
+                    continue;
                 };
+                let count = totals.len();
+                // The loop goes where every total of it is a call, and stands as it is where one is not.
+                let mut calls = Vec::with_capacity(count);
+                for total in totals {
+                    // A total its one reader only converts is the value that reader holds: the subroutine gives it
+                    // converted, as the reader takes it.
+                    let (root, reader) = match converted(total, stmts, at) {
+                        Some((one, name)) => (name, Some(one)),
+                        None => (total, None),
+                    };
+                    let with = std::iter::once(stmt.clone())
+                        .chain(reader.map(|one| stmts[one].clone()))
+                        .collect();
+                    match self.call(root, with, ctx, around, held)? {
+                        Some(call) => calls.push((total, reader, call)),
+                        None => break,
+                    }
+                }
+                if calls.len() < count {
+                    held.ahead.push(stmt.clone());
+                    out.push(stmt);
+                    continue;
+                }
+                for (total, reader, call) in calls {
+                    taken.extend(reader);
+                    held.seen(total, &call, around, true);
+                    held.ahead.push(call.clone());
+                    out.push(call);
+                }
+                continue;
             }
-            _ if stmt.defines().contains(&name) => return Search::At(index),
-            _ if stmt
-                .nested()
-                .iter()
-                .any(|child| child.defined().contains(&name)) =>
-            {
-                return Search::Guarded;
+            let nested = stmt.nested();
+            if !nested.is_empty() {
+                // A value under a condition is named in no other place.
+                let named = std::mem::take(&mut held.named);
+                let bodies: Result<Vec<Body>> = (nested.iter())
+                    .map(|inner| self.scope(inner, ctx, around, held))
+                    .collect();
+                held.named = named;
+                out.push(with_bodies(stmt, bodies?));
+                continue;
             }
-            _ => {}
+            let asked = |name: &&Name| held.named.contains(*name) || held.alike.contains(*name);
+            let mut call = match stmt.name().filter(asked) {
+                Some(name) => self.call(*name, vec![stmt.clone()], ctx, around, held)?,
+                None => None,
+            };
+            if let (Some(name), Some(made)) = (stmt.name(), &call) {
+                let named = held.named.contains(name);
+                held.seen(*name, made, around, named);
+                call = call.filter(|_| named);
+            }
+            let stmt = call.unwrap_or_else(|| stmt.clone());
+            held.ahead.push(stmt.clone());
+            out.push(stmt);
+        }
+        held.ahead.truncate(mark);
+        Ok(body.rebuilt(out))
+    }
+
+    /// The value `root`, which the statements `with` compute behind the ones ahead of them, as a call of its
+    /// subroutine. `None` where no kernel of its own can compute it: it is the value of the body itself, a value of a
+    /// step, or computed from what a loop still folds.
+    fn call(
+        &mut self,
+        root: Name,
+        with: Vec<Arc<Statement>>,
+        ctx: &SimplifyCtx,
+        around: &[Arc<Axis>],
+        held: &Scope,
+    ) -> Result<Option<Arc<Statement>>> {
+        if held.result == Some(root) {
+            return Ok(None);
+        }
+        let whole = held.ahead.iter().cloned().chain(with).collect();
+        let cone = Body::new(whole).cone(&[root])?;
+        let of_a_step = |stmt: &Arc<Statement>| match &**stmt {
+            Statement::Recur(_) => true,
+            Statement::Call(call) => call.recur.is_some() || call.target.open.is_some(),
+            _ => false,
+        };
+        if cone.iter_stmts().iter().any(of_a_step)
+            || cone.free().iter().any(|name| held.defined.contains(name))
+        {
+            return Ok(None);
+        }
+        let (value, args, axes) = over_what_it_reads(&as_read(&cone, &[root]), ctx, around);
+        let of = |body| Subroutine::new(Name::new("_value"), axes.clone().into(), body, root, None);
+        let content = key(&*canonical_subroutine(&of(value.clone())?)?);
+        let made = match self.one.get(&content) {
+            Some(made) => made.clone(),
+            None => {
+                // Its statements stand as they stood, so written out again it is the kernel it was.
+                let made = canonical_subroutine(&of(standing_as(&value, &cone))?)?;
+                self.one.insert(content, made.clone());
+                if self.made.insert(key(&made)) {
+                    self.held.push(made.clone());
+                }
+                made
+            }
+        };
+        Ok(Some(Call::of(root, &made, args.into())))
+    }
+
+    /// `body`, whose calls pass each parameter what its reader reads, with each subroutine that was made over the box
+    /// of what its calls pass it.
+    fn boxed(self, body: &Body) -> Result<Body> {
+        let mut spans: HashMap<Key, Vec<Option<Span>>> = HashMap::new();
+        let held = self.held;
+        self::spans(body, &SimplifyCtx::empty(), &self.made, &mut spans);
+        // The callers first: what a subroutine passes on is told over its own box.
+        let mut own: Vec<(Vec<Arc<Axis>>, Body)> = Vec::with_capacity(held.len());
+        for sub in held.iter().rev() {
+            let mut at = HashMap::new();
+            let mut axes = Vec::with_capacity(sub.axes.len());
+            for (place, axis) in sub.axes.iter().enumerate() {
+                let passed = spans.get(&key(sub)).map(|spans| spans[place]);
+                if passed == Some(None) && axis.extent.is_static() {
+                    let why = format!("no range is told of what {} is called at", sub.name);
+                    return Err(crate::Error::Value(why));
+                }
+                let span = passed.flatten();
+                axes.push(match span {
+                    Some(span) => {
+                        at.insert(axis.name, span.passed(&axis.name));
+                        Axis::new(&axis.name, Dim::static_(span.extent()), None)
+                    }
+                    None => axis.clone(),
+                });
+            }
+            let ctx = axes.iter().fold(SimplifyCtx::empty(), |ctx, axis| {
+                extend_simplify_ctx(&ctx, axis)
+            });
+            let stated = match at.is_empty() {
+                true => sub.body.clone(),
+                false => super::simplify_in(&sub.body.substitute(&at), &ctx)?,
+            };
+            self::spans(&stated, &ctx, &self.made, &mut spans);
+            own.push((axes, stated));
+        }
+        // Then the callees first: a subroutine is named by what it calls.
+        let mut given: HashMap<Key, Arc<Subroutine>> = HashMap::new();
+        for (sub, (axes, stated)) in held.iter().zip(own.into_iter().rev()) {
+            let seed = sub.seed.as_ref().map(|seed| match seed {
+                Seed::Value(seed) => Seed::Value(given[&key(seed)].clone()),
+                number => number.clone(),
+            });
+            let stated = passing(&stated, &spans, &given);
+            let sub_given = Subroutine::new(sub.name, axes.into(), stated, sub.result, seed)?;
+            given.insert(key(sub), canonical_subroutine(&sub_given)?);
+        }
+        Ok(passing(body, &spans, &given))
+    }
+}
+
+/// Where a walk of one body stands.
+#[derive(Default)]
+struct Scope {
+    /// The values that are made calls beside the reductions.
+    named: HashSet<Name>,
+    /// The values that may be one with another: the walk says what subroutine each would be and leaves it.
+    alike: HashSet<Name>,
+    /// Every name the body defines.
+    defined: HashSet<Name>,
+    /// The value of the body, where it is a subroutine's.
+    result: Option<Name>,
+    /// The statements ahead of this one, in its scope and the ones around it.
+    ahead: Vec<Arc<Statement>>,
+    /// How many loops that fold the walk has met, and the one it is inside: `0` is the kernel's own statements.
+    folds: usize,
+    inside: usize,
+    /// Each value the walk met that is a call or may be one.
+    met: HashMap<Name, Met>,
+}
+
+/// A value as the call it is or would be: the subroutine, the computation it stands in and the place it is read at,
+/// each loop by its depth.
+struct Met {
+    sub: Key,
+    at: (usize, Vec<Expression>),
+    called: bool,
+}
+
+impl Scope {
+    fn seen(&mut self, name: Name, call: &Arc<Statement>, around: &[Arc<Axis>], called: bool) {
+        if let Statement::Call(call) = &**call {
+            let depth: HashMap<Name, Name> = (around.iter().enumerate())
+                .map(|(at, axis)| (axis.name, Name::new(&format!("a{at}"))))
+                .collect();
+            let args = call.args.iter().map(|arg| arg.rename_by(&depth));
+            let met = Met {
+                sub: key(&call.target.0),
+                at: (self.inside, args.collect()),
+                called,
+            };
+            self.met.insert(name, met);
         }
     }
-    Search::Absent
-}
 
-/// One value of a body as a subroutine would hold it: what it is computed from, with every expression it reads of the
-/// coordinates outside it an argument, and what those arguments are made of.
-#[derive(Clone)]
-pub(super) struct Site {
-    name: Name,
-    /// The value's cone with each argument a coordinate `_q<n>`, and what it calls the value: a value read as another
-    /// has the other's.
-    cone: Body,
-    result: Name,
-    /// The arguments over the parameters they are made of ([`made_of`]), in the order of their roles.
-    arguments: Vec<Expression>,
-    parameters: Vec<Parameter>,
-    /// The ranges of the coordinates around the value.
-    ctx: SimplifyCtx,
-}
-
-/// How a value is read, which every value of one subroutine has in common: what is computed from its arguments, the
-/// arguments over the parameters, and the axis of each parameter that is read as it is.
-#[derive(PartialEq)]
-struct Way {
-    content: Value,
-    arguments: Vec<Expression>,
-    axes: Vec<Option<Dim>>,
-}
-
-impl Site {
-    pub(super) fn name(&self) -> Name {
-        self.name
+    /// The values that go into more than one computation, the kernel's own statements or a subroutine each: one that is
+    /// a call elsewhere, and one computed in two computations or at two places. Where each copy goes into a copy of
+    /// its own of one other value, the repeated work is that value's.
+    fn shared(&self, reading: &Reading) -> Vec<Name> {
+        let mut groups: HashMap<&Key, Vec<Name>> = HashMap::new();
+        for (name, met) in &self.met {
+            groups.entry(&met.sub).or_default().push(*name);
+        }
+        let mut out = Vec::new();
+        for names in groups.values() {
+            if names.iter().all(|name| self.met[name].called) {
+                continue;
+            }
+            let places: HashSet<_> = names.iter().map(|name| &self.met[name].at).collect();
+            let copies = places.len();
+            let called = names.iter().any(|name| self.met[name].called);
+            let into: HashSet<Name> = (names.iter())
+                .flat_map(|name| reading.into.get(name).into_iter().flatten().copied())
+                .collect();
+            let met: Option<HashSet<&Key>> = (into.iter())
+                .map(|name| self.met.get(name).map(|met| &met.sub))
+                .collect();
+            let of_one = met.is_some_and(|met| met.len() == 1) && into.len() >= copies;
+            if called || copies > 1 && !of_one {
+                out.extend(names);
+            }
+        }
+        out
     }
+}
 
-    /// How the value is read ([`Way`]), a buffer `renames` takes left unnamed: two values read one way are one
-    /// subroutine, called at the place of each.
-    fn way(&self, renames: &dyn Fn(Name) -> bool) -> Option<Way> {
-        let around: Vec<Name> = (0..self.arguments.len()).map(argument).collect();
-        let buffer = |name: &Name| match renames(*name) {
-            true => Key::None,
-            false => Key::Str(*name),
-        };
-        Some(Way {
-            content: value_in(&self.cone, self.result, &around, &buffer)?,
-            arguments: self.arguments.clone(),
-            axes: (self.parameters.iter())
-                .map(|held| held.axis().map(|(extent, _)| extent.clone()))
-                .collect(),
+/// The totals of `l` in the order it folds them, where it is a reduction that can stand as a value: a loop that seeds
+/// what it folds, stores nothing and holds only plain computations, folds, seeds, loops, branches and calls.
+fn totals(l: &Loop) -> Option<Vec<Name>> {
+    fn computes(body: &Body) -> bool {
+        body.stmts().iter().all(|stmt| match &**stmt {
+            Statement::Load(_)
+            | Statement::Assign(_)
+            | Statement::Let(_)
+            | Statement::Select(_)
+            | Statement::Accum(_)
+            | Statement::Init(_)
+            | Statement::Call(_) => true,
+            Statement::Loop(_) | Statement::Cond(_) => stmt.nested().iter().all(computes),
+            _ => false,
         })
     }
+    let leaving = l.body.escaping_states();
+    if !l.seed || l.step.is_some() || leaving.is_empty() || !computes(&l.body) {
+        return None;
+    }
+    let folded = l.body.defined_states().iter().copied();
+    Some(folded.filter(|name| leaving.contains(name)).collect())
 }
 
-/// `index` in the one spelling of a sum ([`terms`]).
-pub(crate) fn summed(index: &Expression, ctx: &SimplifyCtx) -> Expression {
-    let one = |(terms, offset)| sum_of(terms, offset);
-    terms(index, ctx).map_or_else(|_| index.clone(), one)
+/// The one statement of `stmts` behind the loop at `at` that reads its total `total`, where all it does is convert it,
+/// and the value it defines. A loop that goes on with the total reads it too.
+fn converted(total: Name, stmts: &[Arc<Statement>], at: usize) -> Option<(usize, Name)> {
+    let mut readers = (at + 1..stmts.len()).filter(|later| {
+        let mut read = HashSet::new();
+        super::once::reads_deep(&stmts[*later], &mut read);
+        let held = Body::new(vec![stmts[*later].clone()]);
+        read.contains(&total) || held.defined_states().contains(&total)
+    });
+    let (one, None) = (readers.next()?, readers.next()) else {
+        return None;
+    };
+    match &*stmts[one] {
+        Statement::Assign(held) if held.dtype.is_some() && held.value.as_var() == Some(&total) => {
+            Some((one, held.name))
+        }
+        _ => None,
+    }
 }
 
-impl Site {
-    /// The cone with each parameter what `at` says it is.
-    fn at(&self, at: &HashMap<Name, Expression>) -> Body {
-        let stated = self.arguments.iter().enumerate();
-        let stated = stated.map(|(place, held)| (argument(place), held.substitute(at)));
-        substituted(&self.cone, &stated.collect())
+/// The names `stmt` reads, in the order it says them: no order may follow how a name is spelled.
+fn reads_of(stmt: &Statement) -> Vec<Name> {
+    let said = stmt.own_expressions();
+    let said = said.iter().flat_map(|expression| expression.free_vars());
+    crate::body::unique(said.chain(stmt.deps()))
+}
+
+/// `body`, which stores nothing, with each statement ahead of the first one that reads it, from the values `roots` back:
+/// two copies of one computation that stood among other statements are one text. A scope that reads what it folds, or
+/// gives one name twice, stands as it is.
+fn as_read(body: &Body, roots: &[Name]) -> Body {
+    let stmts = body.stmts();
+    let mut gives: HashMap<Name, usize> = HashMap::new();
+    for (at, stmt) in stmts.iter().enumerate() {
+        for name in crate::body::exposed_defines(stmt) {
+            if gives.insert(name, at).is_some() {
+                return body.clone();
+            }
+        }
+    }
+    let reads: Vec<Vec<Name>> = (stmts.iter())
+        .map(|stmt| {
+            let inner = stmt.nested();
+            let inner = inner.iter().flat_map(|inner| inner.iter_stmts());
+            let read = inner.flat_map(|stmt| reads_of(&stmt));
+            reads_of(stmt).into_iter().chain(read).collect()
+        })
+        .collect();
+    let folds = |at: usize| matches!(&*stmts[at], Statement::Accum(_) | Statement::Init(_));
+    let read_as_it_folds = (reads.iter().enumerate()).any(|(at, read)| {
+        (read.iter().filter_map(|name| gives.get(name))).any(|given| folds(*given) && *given != at)
+    });
+    if read_as_it_folds {
+        return body.clone();
+    }
+    let mut out = Vec::with_capacity(stmts.len());
+    let mut taken = vec![false; stmts.len()];
+    // Each statement waits twice: it opens with what it reads ahead of it, and is taken when it is met again.
+    let ends = (0..stmts.len()).filter(|at| folds(*at));
+    let ends = ends.chain(roots.iter().filter_map(|name| gives.get(name).copied()));
+    let mut waiting: Vec<(usize, bool)> = ends.map(|at| (at, false)).collect();
+    waiting.reverse();
+    while let Some((at, open)) = waiting.pop() {
+        if taken[at] {
+            continue;
+        }
+        if !open {
+            waiting.push((at, true));
+            let read = reads[at].iter().rev().filter_map(|name| gives.get(name));
+            waiting.extend(
+                read.filter(|given| **given != at)
+                    .map(|given| (*given, false)),
+            );
+            continue;
+        }
+        taken[at] = true;
+        let nested = stmts[at].nested().into_iter();
+        let nested: Vec<Body> = nested.map(|inner| as_read(&inner, roots)).collect();
+        out.push(match nested.is_empty() {
+            true => stmts[at].clone(),
+            false => with_bodies(&stmts[at], nested),
+        });
+    }
+    body.rebuilt(out)
+}
+
+/// `body` with the statements of each scope in the order `given`, which holds the same ones, has them in.
+fn standing_as(body: &Body, given: &Body) -> Body {
+    // A statement is told by a name it gives, the same one whatever order its own body stands in.
+    let of = |stmt: &Arc<Statement>| {
+        let given = crate::body::exposed_defines(stmt).into_iter();
+        given.min_by(|a, b| a.as_str().cmp(b.as_str()))
+    };
+    let places: HashMap<Option<Name>, usize> = given.stmts().iter().map(of).zip(0..).collect();
+    let mut stmts = body.stmts().to_vec();
+    stmts.sort_by_key(|stmt| places.get(&of(stmt)).copied());
+    let inner = |stmt: &Arc<Statement>| {
+        let given = places.get(&of(stmt)).map(|at| given.stmts()[*at].nested());
+        let pairs = stmt.nested().into_iter().zip(given.unwrap_or_default());
+        with_bodies(
+            stmt,
+            pairs
+                .map(|(body, given)| standing_as(&body, &given))
+                .collect(),
+        )
+    };
+    body.rebuilt(stmts.iter().map(inner).collect())
+}
+
+// --- the parameters of a value ---------------------------------------------------------------------------
+
+/// `cone` with each expression it reads of the loops `around` it a parameter: the expressions, in the order the cone
+/// reads them, and an axis for each parameter. Where the box of those expressions has more cells than the loops
+/// themselves, as a row beside its quotient has, the parameters are the loops. The axis of a loop of a named size is
+/// that loop's; of any other the extent is not told here.
+fn over_what_it_reads(
+    cone: &Body,
+    ctx: &SimplifyCtx,
+    around: &[Arc<Axis>],
+) -> (Body, Vec<Expression>, Vec<Arc<Axis>>) {
+    let mut taken = Arguments {
+        around: (around.iter())
+            .map(|axis| (axis.name, axis.extent.clone()))
+            .collect(),
+        ctx,
+        stem: parameters(cone),
+        alone: HashSet::new(),
+        args: Vec::new(),
+    };
+    let mut out = taken.over(cone);
+    taken.told_by_others(&mut out);
+    while taken.wider_than_its_loops() {
+        taken.args.clear();
+        out = taken.over(cone);
+        taken.told_by_others(&mut out);
+    }
+    let axes = (taken.args.iter().enumerate())
+        .map(|(place, arg)| {
+            let named = arg.as_var().map(|name| &taken.around[name]);
+            let extent = named.filter(|extent| !extent.is_static());
+            let extent = extent.cloned().unwrap_or_else(|| Dim::static_(1));
+            Axis::new(&format!("{}{place}", taken.stem), extent, None)
+        })
+        .collect();
+    (out, taken.args, axes)
+}
+
+struct Arguments<'a> {
+    around: HashMap<Name, Dim>,
+    ctx: &'a SimplifyCtx,
+    /// What the name of a parameter is ahead of its place.
+    stem: String,
+    /// The loops that are a parameter each, and never part of an expression that is one.
+    alone: HashSet<Name>,
+    args: Vec<Expression>,
+}
+
+impl Arguments<'_> {
+    fn over(&mut self, body: &Body) -> Body {
+        body.map_each(&mut |stmt| {
+            let read = |class, expression: &Expression| {
+                Ok::<_, std::convert::Infallible>(self.of(expression, class))
+            };
+            let stmt =
+                crate::infallible(Statement::try_map_classed_expressions(stmt, &mut { read }));
+            let nested = stmt.nested();
+            if nested.is_empty() {
+                return stmt;
+            }
+            // A loop inside hides a loop around it of its name.
+            let bound: Vec<(Name, Dim)> = (stmt.binds_axes().iter())
+                .filter_map(|name| self.around.remove_entry(name))
+                .collect();
+            let bodies = nested.iter().map(|inner| self.over(inner)).collect();
+            self.around.extend(bound);
+            with_bodies(&stmt, bodies)
+        })
     }
 
-    /// What the value passes for each of its parameters.
-    #[cfg(test)]
-    pub(super) fn passed_values(&self) -> Vec<Expression> {
-        self.parameters.iter().map(Parameter::value).collect()
+    /// `expression` with what it reads of the loops around it parameters. An index that reads those loops alone is one
+    /// parameter, and so is the part of a sum that does. A value reads each loop as it is.
+    fn of(&mut self, expression: &Expression, class: ExprClass) -> Expression {
+        let read = expression.free_vars();
+        let outer = |name: &Name| self.around.contains_key(name);
+        if !read.iter().any(outer) {
+            return expression.clone();
+        }
+        if expression.as_var().is_some() {
+            return self.parameter(expression.clone());
+        }
+        let tests = (expression.operation()).is_some_and(|(op, _)| op.is_comparison());
+        if class == ExprClass::Index && !tests {
+            let mut form = affine_terms(expression, class);
+            // The part of the sum that is one parameter, with the number the sum ends in.
+            let of_one = |term: &Expression| {
+                let mut read = term.free_vars().into_iter();
+                read.all(|name| self.around.contains_key(&name) && !self.alone.contains(&name))
+            };
+            let terms = std::mem::take(&mut form.terms);
+            let (own, rest): (Vec<_>, Vec<_>) =
+                terms.into_iter().partition(|(_, held)| of_one(held));
+            let own = AffineTerms {
+                terms: own,
+                ..form.clone()
+            };
+            let one = affine_sum(own.clone(), &|_| unranked());
+            let ranged = !own.terms.is_empty() && self.ranged(&one);
+            if ranged || own.terms.len() + rest.len() > 1 {
+                form.terms = (rest.into_iter())
+                    .map(|(times, term)| (times, self.of(&term, class)))
+                    .collect();
+                if ranged {
+                    form.offset = 0.0;
+                    form.terms.push((1.0, self.parameter(one)));
+                } else {
+                    let own = own.terms.into_iter();
+                    let own: Vec<_> = own
+                        .map(|(times, term)| (times, self.of(&term, class)))
+                        .collect();
+                    form.terms.extend(own);
+                }
+                return affine_sum(form, &|_| unranked());
+            }
+        }
+        expression.map_children(&mut |child| self.of(child, class))
     }
 
-    /// What each parameter is of the coordinates around the value.
-    fn passed(&self) -> HashMap<Name, Expression> {
-        let places = self.parameters.iter().enumerate();
-        places
-            .map(|(place, held)| (parameter(place), held.value()))
+    /// Leaves out of `body`, which reads the parameters, each one the others tell: a quotient of a loop that is a
+    /// parameter itself, and a sum of others, as `32 * h + c + 64` is beside `h` and `c`. The widest first, and of two
+    /// as wide the longer.
+    fn told_by_others(&mut self, body: &mut Body) {
+        let names: Vec<Name> = (0..self.args.len())
+            .map(|place| Name::new(&format!("{}{place}", self.stem)))
+            .collect();
+        let extent = |arg: &Expression| Span::of(arg, self.ctx).map_or(i64::MAX, Span::extent);
+        let mut order: Vec<usize> = (0..names.len()).collect();
+        order.sort_by_cached_key(|place| {
+            (
+                self.args[*place].as_var().is_some(),
+                -extent(&self.args[*place]),
+                std::cmp::Reverse(self.args[*place].text().len()),
+            )
+        });
+        let mut left: Vec<usize> = (0..names.len()).collect();
+        let mut told: Vec<(Name, Expression)> = Vec::new();
+        for place in order {
+            let others: Vec<(&Expression, Name)> = (left.iter())
+                .filter(|other| **other != place)
+                .map(|other| (&self.args[*other], names[*other]))
+                .collect();
+            if let Some(as_others) = told_by(&self.args[place], &others) {
+                left.retain(|other| *other != place);
+                told.push((names[place], as_others));
+            }
+        }
+        if told.is_empty() {
+            return;
+        }
+        // One told by others that were left out later reads those as they are told.
+        for (name, as_others) in told {
+            *body = body.substitute(&HashMap::from([(name, as_others)]));
+        }
+        let placed = (left.iter().enumerate())
+            .map(|(at, place)| (names[*place], Expression::var(&names[at])))
+            .collect();
+        *body = body.substitute(&placed);
+        self.args = left.iter().map(|place| self.args[*place].clone()).collect();
+    }
+
+    fn parameter(&mut self, read: Expression) -> Expression {
+        let held = self.args.iter().position(|arg| *arg == read);
+        let place = held.unwrap_or_else(|| {
+            self.args.push(read);
+            self.args.len() - 1
+        });
+        Expression::var(&format!("{}{place}", self.stem))
+    }
+
+    /// Whether `read` has two ends that no named size moves.
+    fn ranged(&self, read: &Expression) -> bool {
+        (read.free_vars().iter()).all(|name| self.around[name].is_static())
+            && Span::of(read, self.ctx).is_some()
+    }
+
+    /// Whether some parameters that read loops in common have a box of more cells than those loops have trips, a loop
+    /// of a named size left out. Then those of the loops that a parameter reads by itself become `alone`, and all of them
+    /// where none is or it was not enough.
+    fn wider_than_its_loops(&mut self) -> bool {
+        let mut parts: Vec<(HashSet<Name>, i128)> = Vec::new();
+        for arg in self.args.iter().filter(|arg| self.ranged(arg)) {
+            let mut loops: HashSet<Name> = arg.free_vars().into_iter().collect();
+            let mut cells = Span::of(arg, self.ctx).map_or(1, |span| span.extent().into());
+            parts.retain(|(held, of_held)| {
+                let apart = held.is_disjoint(&loops);
+                if !apart {
+                    loops.extend(held);
+                    cells = i128::saturating_mul(cells, *of_held);
+                }
+                apart
+            });
+            parts.push((loops, cells));
+        }
+        let before = self.alone.len();
+        for (loops, cells) in parts {
+            let trips = (loops.iter()).filter_map(|name| self.around[name].as_static());
+            let trips = trips.fold(1, |trips, extent| {
+                i128::saturating_mul(trips, extent.into())
+            });
+            if cells > trips {
+                let own = self
+                    .args
+                    .iter()
+                    .filter_map(|arg| match arg.free_vars()[..] {
+                        [name] => Some(name),
+                        _ => None,
+                    });
+                let own = own.filter(|name| loops.contains(name) && !self.alone.contains(name));
+                let own: Vec<Name> = own.collect();
+                match own.is_empty() {
+                    true => self.alone.extend(loops),
+                    false => self.alone.extend(own),
+                }
+            }
+        }
+        self.alone.len() > before
+    }
+}
+
+/// `read` over the names of `others`: each loop it reads is one of them, or it is a sum of them and a number.
+fn told_by(read: &Expression, others: &[(&Expression, Name)]) -> Option<Expression> {
+    let bare: HashMap<Name, Expression> = (others.iter())
+        .filter_map(|(other, name)| Some((*other.as_var()?, Expression::var(name))))
+        .collect();
+    if read.free_vars().iter().all(|name| bare.contains_key(name)) {
+        return Some(read.substitute(&bare));
+    }
+    let mut form = affine_terms(read, ExprClass::Index);
+    let mut sum = Vec::new();
+    for (other, name) in others {
+        let of = affine_terms(other, ExprClass::Index);
+        let by = of
+            .terms
+            .first()
+            .map_or(0.0, |(times, term)| whole(times_of(term, &form) / times));
+        if by == 0.0
+            || !of
+                .terms
+                .iter()
+                .all(|(times, term)| times_of(term, &form) == by * times)
+        {
+            continue;
+        }
+        form.terms
+            .retain(|(_, held)| of.terms.iter().all(|(_, term)| term != held));
+        form.offset -= by * of.offset;
+        sum.push((by, Expression::var(name)));
+    }
+    if !form.terms.is_empty() || sum.is_empty() {
+        return None;
+    }
+    form.terms = sum;
+    Some(affine_sum(form, &|_| unranked()))
+}
+
+/// How many times `form` holds `term`.
+fn times_of(term: &Expression, form: &AffineTerms) -> f64 {
+    let held = form.terms.iter().find(|(_, held)| held == term);
+    held.map_or(0.0, |(times, _)| *times)
+}
+
+/// `times` where it is a whole number, else `0`.
+fn whole(times: f64) -> f64 {
+    if times.fract() == 0.0 { times } else { 0.0 }
+}
+
+/// The numbers a parameter's calls pass it: from `lo` to `hi`, all of them `lo` and a whole number of `step`s.
+#[derive(Clone, Copy, PartialEq)]
+struct Span {
+    lo: i64,
+    hi: i64,
+    step: i64,
+}
+
+fn divisor(a: i64, b: i64) -> i64 {
+    match b {
+        0 => a.abs(),
+        _ => divisor(b, a % b),
+    }
+}
+
+impl Span {
+    /// What `read` takes under `ctx`; `None` where it has no ends.
+    fn of(read: &Expression, ctx: &SimplifyCtx) -> Option<Span> {
+        let Interval { lo, hi } = read.range(ctx)?;
+        if lo <= -SYMBOLIC_AXIS_HI || hi >= SYMBOLIC_AXIS_HI - 1 {
+            return None;
+        }
+        let terms = affine_terms(read, ExprClass::Index).terms;
+        let step = (terms.iter()).fold(0, |step, (times, _)| divisor(step, *times as i64));
+        Some(Span {
+            lo: lo as i64,
+            hi: hi as i64,
+            step,
+        })
+    }
+
+    fn with(self, other: Span) -> Span {
+        Span {
+            lo: self.lo.min(other.lo),
+            hi: self.hi.max(other.hi),
+            step: divisor(divisor(self.step, other.step), self.lo - other.lo),
+        }
+    }
+
+    fn extent(self) -> i64 {
+        (self.hi - self.lo) / self.step.max(1) + 1
+    }
+
+    /// The number passed at the place `name` of the box.
+    fn passed(self, name: &Name) -> Expression {
+        let terms = vec![(self.step.max(1) as f64, Expression::var(name))];
+        let form = AffineTerms {
+            terms,
+            offset: self.lo as f64,
+            float: false,
+        };
+        affine_sum(form, &|_| unranked())
+    }
+
+    /// The place of the box the number `read` stands at.
+    fn place(self, read: &Expression) -> Expression {
+        let mut form = affine_terms(read, ExprClass::Index);
+        let step = self.step.max(1) as f64;
+        form.terms.iter_mut().for_each(|(times, _)| *times /= step);
+        form.offset = (form.offset - self.lo as f64) / step;
+        affine_sum(form, &|_| unranked())
+    }
+}
+
+/// Adds to `spans` what the calls of `body` pass each parameter of a subroutine of `made`: `None` for a loop of a named
+/// size, which the subroutine is over as it is.
+fn spans(
+    body: &Body,
+    ctx: &SimplifyCtx,
+    made: &HashSet<Key>,
+    spans: &mut HashMap<Key, Vec<Option<Span>>>,
+) {
+    for stmt in body.stmts() {
+        if let Statement::Call(call) = &**stmt
+            && made.contains(&key(&call.target.0))
+        {
+            let axes = call.target.axes.iter();
+            let passed: Vec<Option<Span>> = (axes.zip(call.args.iter()))
+                .map(|(axis, arg)| match axis.extent.is_static() {
+                    true => Span::of(arg, ctx),
+                    false => None,
+                })
+                .collect();
+            let held = spans
+                .entry(key(&call.target.0))
+                .or_insert_with(|| passed.clone());
+            for (held, passed) in held.iter_mut().zip(passed) {
+                *held = held.zip(passed).map(|(held, passed)| held.with(passed));
+            }
+        }
+        for inner in stmt.nested() {
+            self::spans(&inner, &inner_ctx(ctx, stmt), made, spans);
+        }
+    }
+}
+
+/// `body` with each call of the subroutine `given` for its target, at the places of its box.
+fn passing(
+    body: &Body,
+    spans: &HashMap<Key, Vec<Option<Span>>>,
+    given: &HashMap<Key, Arc<Subroutine>>,
+) -> Body {
+    body.map_stmts(&mut |stmt| {
+        let Statement::Call(call) = &**stmt else {
+            return Some(stmt.clone());
+        };
+        let of = |sub: &Arc<Subroutine>| given.get(&key(sub)).unwrap_or(sub).clone();
+        let args: Exprs = match spans.get(&key(&call.target.0)) {
+            Some(spans) => (call.args.iter().zip(spans))
+                .map(|(arg, span)| span.map_or_else(|| arg.clone(), |span| span.place(arg)))
+                .collect(),
+            None => call.args.clone(),
+        };
+        Some(Arc::new(Statement::Call(Call {
+            name: call.name,
+            target: SubroutineRef(of(&call.target.0)),
+            args,
+            recur: call.recur.as_ref().map(|sub| SubroutineRef(of(&sub.0))),
+        })))
+    })
+}
+
+// --- the values that are repeated work --------------------------------------------------------------------------
+
+/// The loops a value moves with: another value at each trip. A loop it reads only as a quotient or a remainder that
+/// takes fewer values than the loop has trips stands with those terms in `through`.
+#[derive(Clone, Default)]
+struct Moves {
+    of: HashSet<Name>,
+    through: BTreeMap<Name, Vec<Expression>>,
+}
+
+/// A value that computes, and the value it is a copy of.
+struct Value {
+    name: Name,
+    copies: Option<Name>,
+    /// Whether it stands under no condition: one that does is named nowhere.
+    plain: bool,
+}
+
+/// How the values of one body are read.
+#[derive(Default)]
+struct Reading {
+    values: Vec<Value>,
+    computed: HashSet<Name>,
+    moves: HashMap<Name, Moves>,
+    /// The extent of each loop, and the values computed from what a buffer holds.
+    extents: HashMap<Name, Option<i64>>,
+    given: HashSet<Name>,
+    /// Per value, the loops each of its readers moves with, and the values they define; a store defines its buffer.
+    readers: HashMap<Name, Vec<HashSet<Name>>>,
+    into: HashMap<Name, HashSet<Name>>,
+    /// The buffers the body stores.
+    stored: HashSet<Name>,
+    /// Per value, a number that two copies of one computation share: what it does and to what, and not where.
+    does: HashMap<Name, u64>,
+}
+
+impl Reading {
+    fn of(body: &Body, axes: &[Arc<Axis>], result: Option<Name>) -> Reading {
+        let mut reading = Reading::default();
+        let mut around: Vec<Arc<Axis>> = axes.to_vec();
+        let own = axes.iter().map(|axis| (axis.name, axis.extent.as_static()));
+        reading.extents.extend(own);
+        reading.scope(body, &SimplifyCtx::empty(), &mut around, true);
+        if let Some(result) = result {
+            let all = axes.iter().map(|axis| axis.name).collect();
+            reading.readers.entry(result).or_default().push(all);
+        }
+        reading
+    }
+
+    /// The values that are repeated work inside what computes them: one that reads only some of the coordinates a reader
+    /// of it reads is computed again at each of the others, wherever a loop order would place it. A reduction is
+    /// no such value, since each is a subroutine, and neither is a load, a constant or a copy of a value that is one
+    /// already: they compute nothing.
+    fn repeated(&self) -> HashSet<Name> {
+        let mut named = HashSet::new();
+        for value in self.values.iter().filter(|value| value.plain) {
+            let moves = &self.moves[&value.name];
+            let further = |read: &HashSet<Name>| {
+                read.iter().any(|name| {
+                    !moves.of.contains(name) && self.extents.get(name) != Some(&Some(1))
+                })
+            };
+            if self.given.contains(&value.name)
+                && self
+                    .readers
+                    .get(&value.name)
+                    .is_some_and(|read| read.iter().any(further))
+                && !value.copies.is_some_and(|held| named.contains(&held))
+            {
+                named.insert(value.name);
+            }
+        }
+        named
+    }
+
+    /// Adds to `named` each value that goes into two of the computations the values of `named` and the reductions leave:
+    /// left out, it would be computed in each. A value's readers stand behind it, so from the last value back each is
+    /// asked once.
+    fn name_what_goes_into_two(&self, named: &mut HashSet<Name>) {
+        let mut goes: HashMap<Name, HashSet<Name>> = HashMap::new();
+        for value in self.values.iter().rev() {
+            let mut into: HashSet<Name> = HashSet::new();
+            for reader in self.into.get(&value.name).into_iter().flatten() {
+                match goes.get(reader).filter(|_| !named.contains(reader)) {
+                    Some(goes) => into.extend(goes),
+                    // The kernel's own statements are one computation, whatever they store.
+                    None if self.stored.contains(reader) => {
+                        into.insert(Name::from(""));
+                    }
+                    None => {
+                        into.insert(*reader);
+                    }
+                }
+            }
+            if into.len() > 1 && value.plain && self.reads_a_loop(value.name) {
+                named.insert(value.name);
+            }
+            goes.insert(value.name, into);
+        }
+    }
+
+    fn reads_a_loop(&self, name: Name) -> bool {
+        let moves = &self.moves[&name];
+        !moves.of.is_empty() || !moves.through.is_empty()
+    }
+
+    /// The values that read a loop and do what another value does.
+    fn alike(&self) -> HashSet<Name> {
+        let mut doing: HashMap<u64, Vec<Name>> = HashMap::new();
+        for value in self.values.iter().filter(|value| value.plain) {
+            if self.reads_a_loop(value.name) {
+                doing
+                    .entry(self.does[&value.name])
+                    .or_default()
+                    .push(value.name);
+            }
+        }
+        (doing.into_values().filter(|names| names.len() > 1))
+            .flatten()
             .collect()
     }
 
-    /// Whether `other` and this value, where they read other buffers, stand over one box: only then are they one
-    /// subroutine bound to each.
-    fn over_one_box(&self, other: &Site) -> bool {
-        let buffers = |site: &Site| {
-            site.cone
-                .buffers()
-                .0
-                .iter()
-                .copied()
-                .collect::<HashSet<_>>()
-        };
-        buffers(self) == buffers(other) || parameters_of(&[self]).0 == parameters_of(&[other]).0
-    }
-
-    /// Whether the parameter at `place` goes by the least step of every argument that reads it: each other parameter
-    /// the argument reads goes by a larger one, so the step of this one tells it from none of them.
-    fn finest(&self, place: usize) -> bool {
-        let name = parameter(place);
-        let step = |read: &Name| {
-            let at = (0..self.parameters.len()).find(|at| parameter(*at) == *read)?;
-            Some(self.parameters[at].step())
-        };
-        self.arguments.iter().all(|held| {
-            if !held.free_vars().contains(&name) {
-                return true;
-            }
-            let mut steps = affine_terms(held, ExprClass::Index).terms.into_iter();
-            let steps = steps.try_fold((None, i64::MAX), |(own, least), (times, part)| {
-                let by = step(part.as_var()?)?.checked_mul(times.abs() as i64)?;
-                Some(match part.as_var() == Some(&name) {
-                    true => (Some(by), least),
-                    false => (own, least.min(by)),
-                })
-            });
-            matches!(steps, Some((Some(own), least)) if own < least)
-        })
-    }
-
-    /// `other` as a call of this value at a place of its own: each parameter, or the one digit of each, is what the
-    /// accesses of the two say it is where they are one, each buffer with the one of the other it goes with
-    /// ([`mappings`]), and that the two compute one thing there is proved: the kernels that store the two over the
-    /// other's parameters, the buffers of this one renamed to the other's, have one normal form, exactly. A buffer goes
-    /// with another only where `renames` takes both, and then only where the two stand over one box. `None` where
-    /// `other` is no such call.
-    pub(super) fn call(
-        &self,
-        other: &Site,
-        renames: &dyn Fn(Name) -> bool,
-    ) -> Result<Option<Site>> {
-        // A parameter that stands for a whole axis of symbolic extent is given no place.
-        let mut unknowns: Vec<(Name, Interval)> = Vec::new();
-        let mut values: HashMap<Name, Expression> = HashMap::new();
-        for (place, held) in self.parameters.iter().enumerate() {
-            let unknown = Name::new(&format!("_d{place}"));
-            let Some((value, ends)) = held.sought(unknown, self.finest(place)) else {
-                return Ok(None);
-            };
-            unknowns.push((unknown, ends));
-            values.insert(parameter(place), value);
-        }
-        // Neither value is computed from the other.
-        let reads = |cone: &Body, name: Name| cone.definitions().contains_key(&name);
-        if reads(&self.cone, other.name) || reads(&other.cone, self.name) {
-            return Ok(None);
-        }
-        // The other over the coordinates of its subroutine, and the normal form with its literals by their bits: a
-        // signed zero is no zero.
-        let (extents, stands, places) = parameters_of(&[other]);
-        let form = |cone: &Body, result: Name| -> Result<MemoKey> {
-            let target = subroutine(cone, result, &extents, kept_name)?;
-            Ok(MemoKey(operations(&nest(&target, RETURN))?))
-        };
-        let theirs = other.at(&stands);
-        let (mut wanted, mut proved) = (None, None);
-        mappings(
-            &self.at(&values),
-            &unknowns,
-            &theirs,
-            &over(&extents),
-            renames,
-            &mut |at, bound| {
-                let at: HashMap<Name, Expression> = (values.iter())
-                    .map(|(name, value)| (*name, value.substitute(at)))
-                    .collect();
-                let wanted = match &wanted {
-                    Some(wanted) => wanted,
-                    None => wanted.insert(form(&theirs, other.result)?),
-                };
-                let bound: HashMap<Name, Name> = bound.iter().map(|(a, b)| (*a, *b)).collect();
-                let mine = self.at(&at).rename_buffers(&bound);
-                let one = form(&mine, self.result)? == *wanted;
-                proved = one.then_some(at);
-                Ok(one)
-            },
-        )?;
-        let Some(at) = proved.filter(|_| self.over_one_box(other)) else {
-            return Ok(None);
-        };
-        let kept = (0..extents.len()).map(kept_name);
-        let passed: HashMap<Name, Expression> = kept.zip(places.into_iter().flatten()).collect();
-        let parameters = (0..self.parameters.len())
-            .map(|place| Parameter::of(&at[&parameter(place)].substitute(&passed), &other.ctx));
-        let Some(parameters) = parameters.collect::<Option<Vec<_>>>() else {
-            return Ok(None);
-        };
-        Ok(Some(Site {
-            name: other.name,
-            parameters,
-            ctx: other.ctx.clone(),
-            ..self.clone()
-        }))
-    }
-}
-
-/// The ranges of the parameters of a subroutine over `extents`, while it is built.
-fn over(extents: &[Dim]) -> SimplifyCtx {
-    let axes = extents.iter().enumerate();
-    axes.fold(SimplifyCtx::empty(), |ctx, (place, extent)| {
-        extend_simplify_ctx(&ctx, &Axis::new(&kept_name(place), extent.clone(), None))
-    })
-}
-
-/// How far the value `site` reads each place of a buffer: `None` where an entry has no ends.
-pub(super) fn reached(site: &Site) -> BTreeMap<Place, Option<Interval>> {
-    let held = places(touches(&site.at(&site.passed()), &site.ctx));
-    held.iter()
-        .map(|(place, entries)| (*place, reach(entries)))
-        .collect()
-}
-
-/// Whether the subroutine of `moved` and of the values `sites`, which are read one way, reads no further than the sites
-/// and the values `given`, which `moved` are, do between them: `reached` is how far each of those reads ([`reached`]).
-/// Its box spans what each passes, and a cell of the box that none of them is at, or one read under a test that does
-/// not hold there, could lie outside the buffer.
-pub(super) fn within(
-    reached: &[&BTreeMap<Place, Option<Interval>>],
-    sites: &[Site],
-    moved: &[Site],
-) -> bool {
-    let all: Vec<&Site> = sites.iter().chain(moved).collect();
-    let (extents, stands, _) = parameters_of(&all);
-    let whole = places(touches(&sites[0].at(&stands), &over(&extents)));
-    whole.iter().all(|(place, whole)| {
-        let mut each = reached.iter().filter_map(|held| held.get(place).copied());
-        let first = each.next().flatten();
-        let each =
-            first.and_then(|first| each.try_fold(first, |held, range| Some(held.hull(range?))));
-        each.zip(reach(whole))
-            .is_some_and(|(each, whole)| each.hull(whole) == each)
-    })
-}
-
-/// `sites` by the value each is a call of: the values read one way are calls of one, and so is a value at a place of
-/// another ([`Site::call`]) where the subroutine reads no further than its calls between them ([`within`]); a buffer
-/// goes with another where `renames` takes both. The value the others are calls of is the one that takes the most of them,
-/// and of two that take as many the one of more parameters.
-pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Result<Vec<Vec<Site>>> {
-    let way = |site: Site| (site.way(renames), site);
-    let mut left: Vec<(Option<Way>, Site)> = sites.into_iter().map(way).collect();
-    // No order of the statements decides which value the others are calls of: of as many parameters, the one of the
-    // greatest content.
-    left.sort_by_cached_key(|(way, site)| {
-        let content = way.as_ref().map(|way| way.content.clone());
-        (Reverse(site.parameters.len()), Reverse(content))
-    });
-    // Values read one way are one value at their places: where one is no call of a value, none is of one read as it.
-    let mut class: HashMap<Name, usize> = HashMap::new();
-    for (at, (way, site)) in left.iter().enumerate() {
-        let alike = (0..at).find(|held| way.is_some() && left[*held].0 == *way);
-        class.insert(
-            site.name,
-            alike.map_or(at, |held| class[&left[held].1.name]),
-        );
-    }
-    let reach_of: HashMap<Name, _> = left
-        .iter()
-        .map(|(_, site)| (site.name, reached(site)))
-        .collect();
-    let mut groups: Vec<Vec<Site>> = Vec::new();
-    // Whether one value is a call of another does not change as the groups are taken: each pair is asked once.
-    let mut calls: HashMap<(Name, Name), Option<Site>> = HashMap::new();
-    let mut refused: HashSet<(usize, usize)> = HashSet::new();
-    while !left.is_empty() {
-        let mut groups_of = Vec::with_capacity(left.len());
-        for (general, (way, first)) in left.iter().enumerate() {
-            let mut group = vec![first.clone()];
-            let mut far = vec![reach_of[&first.name].clone()];
-            for (held, site) in left.iter().filter(|(_, site)| site.name != first.name) {
-                if way.is_some() && held == way && first.over_one_box(site) {
-                    group.push(site.clone());
-                    far.push(reach_of[&site.name].clone());
-                    continue;
-                }
-                let ways = (class[&first.name], class[&site.name]);
-                let call = match calls.entry((first.name, site.name)) {
-                    Entry::Occupied(held) => held.into_mut(),
-                    Entry::Vacant(open) if refused.contains(&ways) => open.insert(None),
-                    Entry::Vacant(open) => {
-                        let call = first.call(site, renames)?;
-                        refused.extend(call.is_none().then_some(ways));
-                        open.insert(call)
-                    }
-                };
-                let given: Vec<_> = far.iter().chain([&reach_of[&site.name]]).collect();
-                if let Some(moved) = call
-                    && within(&given, &group, from_ref(moved))
-                {
-                    group.push(moved.clone());
-                    far.push(reached(moved));
-                }
-            }
-            // A value that takes every other one takes the most, and the first such is the one taken.
-            let all = group.len() == left.len();
-            groups_of.push((general, group));
-            if all {
-                break;
+    /// What `stmt` does and to what: its operation over what the values it reads do, with no loop and no index.
+    fn doing(&self, stmt: &Statement) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut state = DefaultHasher::new();
+        stmt.ty().name().hash(&mut state);
+        stmt.dtype().hash(&mut state);
+        stmt.external_reads().hash(&mut state);
+        if let Statement::Call(call) = stmt {
+            call.target.name.hash(&mut state);
+        } else if !matches!(stmt, Statement::Load(_)) {
+            for expression in stmt.own_expressions() {
+                (expression.rename(&mut |_| Some(Name::from("_")))).hash(&mut state);
             }
         }
-        let groups_of = groups_of.into_iter();
-        let (_, group) = groups_of
-            .max_by_key(|(at, group)| (group.len(), Reverse(*at)))
-            .unwrap();
-        left.retain(|(_, site)| group.iter().all(|held| held.name != site.name));
-        groups.push(group);
-    }
-    Ok(groups)
-}
-
-/// The places of the arguments of the value `name` of `cone`, `count` of them, each a coordinate `_q<n>`, in the order
-/// of their roles. An argument's role is the number of the value where that argument is the outer coordinate and one
-/// other coordinate stands for all the rest, with every buffer left unnamed: two sites of one computation give their
-/// arguments the same roles. The order the cone states them in follows where its statements stand and how its
-/// operands were ranked in the kernel, which differs between two sites of one computation. Arguments of one role, the
-/// two operands' rows of a product of two matrices, stand in the order the cone states them.
-fn by_role(cone: &Body, name: Name, count: usize, known: &mut ArgumentRoles) -> Result<Vec<usize>> {
-    let mut order: Vec<usize> = (0..count).collect();
-    if count < 2 {
-        return Ok(order);
-    }
-    // The copies of one value state their arguments in one order more often than not, and then the roles are the same.
-    let arguments: Vec<Name> = (0..count).map(argument).collect();
-    let stated = value_in(cone, name, &arguments, &|_| Key::None);
-    let roles = match known.entry(stated) {
-        Entry::Occupied(held) => held.into_mut(),
-        Entry::Vacant(open) => {
-            let role = |place| role(cone, Some(name), &arguments, place, &[]);
-            open.insert((0..count).map(role).collect::<Result<_>>()?)
+        for name in reads_of(stmt) {
+            self.does.get(&name).hash(&mut state);
         }
-    };
-    // Roles are compared by what they hold, which is the same in every process: a name hashes by where it is kept,
-    // and no order may follow that.
-    order.sort_by_cached_key(|place| roles[*place].clone());
-    Ok(order)
-}
-
-/// `body` with each name of `at` the expression it maps to, at any depth, all at once: a parameter may take the name
-/// another had.
-fn substituted(body: &Body, at: &HashMap<Name, Expression>) -> Body {
-    body.rebuilt(
-        body.stmts()
-            .iter()
-            .map(|stmt| Statement::substitute(stmt, at))
-            .collect(),
-    )
-}
-
-/// The name of the `position`th parameter of a subroutine over the box of its calls, while it is built.
-fn kept_name(position: usize) -> Name {
-    Name::new(&format!("_k{position}"))
-}
-
-/// The name of the `position`th expression a cone reads of the outside, while a subroutine is built.
-fn argument(position: usize) -> Name {
-    Name::new(&format!("_q{position}"))
-}
-
-/// A value's cone, scope by scope, and the loops around its definition.
-type Cone = (Body, Vec<Arc<Statement>>);
-
-/// The roles of the arguments of each value ([`by_role`]), by the number of the value over them in the order it states
-/// them.
-type ArgumentRoles = HashMap<Option<Value>, Vec<Option<Value>>>;
-
-/// A body with some of its values calls, and each subroutine made with the values that are calls of it.
-type Outlined = (Body, Vec<(Arc<Subroutine>, Vec<Name>)>);
-
-/// The cone of the value `name` of `body` ([`Cone`]); `None` where the value is no subroutine (see
-/// [`outline_values`]).
-fn cone_of(body: &Body, name: Name, around: &[Arc<Axis>]) -> Result<Option<Cone>> {
-    let mut loops = Vec::new();
-    let Search::At(at) = locate(body, name, &mut loops) else {
-        return Ok(None);
-    };
-    let mut scopes = vec![body.clone()];
-    for (_, stmt) in &loops {
-        scopes.extend(stmt.nested());
-    }
-    // The value's cone, scope by scope from the innermost: what it reads of each scope ahead of the loop that leads
-    // on to it.
-    let mut needed = vec![name];
-    let mut parts = Vec::with_capacity(scopes.len());
-    for (depth, scope) in scopes.iter().enumerate().rev() {
-        let end = loops.get(depth).map_or(at + 1, |(index, _)| *index);
-        let part = scope.slice(0, end).cone(&needed)?;
-        needed.extend(part.free().iter().copied());
-        parts.push(part);
-    }
-    let cone = Body::new(
-        parts
-            .iter()
-            .rev()
-            .flat_map(|part| part.stmts().iter().cloned())
-            .collect(),
-    );
-    let defining = &scopes[loops.len()].stmts()[at];
-    let running =
-        matches!(**defining, Statement::Loop(_)) && without_accum(defining, name).is_none();
-    let recurs = cone
-        .iter_stmts()
-        .iter()
-        .any(|stmt| matches!(**stmt, Statement::Recur(_)));
-    let bound: HashSet<Name> = around
-        .iter()
-        .map(|axis| axis.name)
-        .chain(loops.iter().flat_map(|(_, stmt)| stmt.binds_axes()))
-        .collect();
-    // A name the body defines and the cone does not hold is a value in the making: an accumulator of a loop around.
-    let unfinished = cone
-        .free()
-        .iter()
-        .any(|read| !bound.contains(read) && body.defined().contains(read));
-    // So is an accumulation the cone holds and does not start, beside the value, in a branch or in a loop that does not
-    // seed: the value stands in the loop that folds it and reads it as far as that loop has run, which is no value of the
-    // coordinates alone.
-    let carried = cone.stmts().iter().any(|stmt| {
-        let mut ahead = updates_ahead(stmt).into_iter();
-        matches!(**stmt, Statement::Accum(_)) || ahead.any(|name| !starts(&cone, name))
-    });
-    // And so is an accumulation a later loop goes on folding: the value after its first loop is part of one
-    // accumulation, which the kernel holds whole.
-    let continued = scopes[loops.len()].stmts()[at + 1..]
-        .iter()
-        .any(|stmt| matches!(&**stmt, Statement::Loop(later) if folded(later, name).is_some()));
-    if running || recurs || unfinished || carried || continued {
-        return Ok(None);
-    }
-    Ok(Some((
-        cone,
-        loops.into_iter().map(|(_, stmt)| stmt).collect(),
-    )))
-}
-
-/// Whether a statement of the scope `body` starts the accumulation `name` ahead of the updates beside it.
-fn starts(body: &Body, name: Name) -> bool {
-    let mut stmts = body.stmts().iter();
-    stmts.any(|stmt| matches!(&**stmt, Statement::Init(init) if init.name == name))
-}
-
-/// What turns a cone's reads of the coordinates outside it into parameters.
-struct Abstraction<'a> {
-    /// The coordinates bound outside the cone.
-    outside: &'a HashSet<Name>,
-    /// Their ranges.
-    ctx: &'a SimplifyCtx,
-    /// The loops of the cone around the statement at hand: a name one of them binds is the cone's own there, whatever
-    /// loop outside spells its axis alike.
-    own: Vec<Name>,
-    /// Whether a parameter is a whole expression over the outside, or each coordinate alone.
-    whole: bool,
-    params: Vec<Passed>,
-}
-
-/// An expression of the coordinates outside a cone that the cone reads: an argument of it. `level` where tests alone
-/// read it, as part of the difference they hold against zero.
-#[derive(Clone)]
-pub(super) struct Passed {
-    pub(super) value: Expression,
-    pub(super) level: bool,
-}
-
-impl Abstraction<'_> {
-    fn outside(&self, name: &Name) -> bool {
-        self.outside.contains(name) && !self.own.contains(name)
+        state.finish()
     }
 
-    /// The argument `expression` is, in the one spelling of a sum: two places may hold one argument with its terms or
-    /// its tests in another order, as a coordinate of a subroutine's call is spelled anew and an index is not.
-    fn param(&mut self, expression: &Expression, level: bool) -> Expression {
-        let value = summed(expression, self.ctx);
-        let held = |held: &Passed| held.value == value;
-        let position = self.params.iter().position(held).unwrap_or_else(|| {
-            self.params.push(Passed { value, level });
-            self.params.len() - 1
-        });
-        self.params[position].level &= level;
-        Expression::var(&argument(position))
-    }
-
-    /// `expression` with every maximal part that reads the outside coordinates alone an argument. In a sum that reads
-    /// the cone's own names too, the terms that read the outside alone are one argument together. A test is no
-    /// argument: the difference of what it compares is, so the test moves with its coordinates.
-    /// `level` where `expression` is that difference.
-    fn lift(&mut self, expression: &Expression, level: bool) -> Expression {
-        let free = expression.free_vars();
-        if !free.iter().any(|name| self.outside(name)) {
-            return expression.clone();
-        }
-        if matches!(**expression, Expr::Var(_)) {
-            return self.param(expression, level);
-        }
-        let test = expression.operation().filter(|(op, _)| {
-            op.is_comparison() || matches!(op, Operation::LogicalAnd | Operation::LogicalOr)
-        });
-        let index = ExprClass::Index.check(expression).is_ok();
-        if let (true, Some((op, [left, right]))) = (self.whole && index, test)
-            && op.is_comparison()
-            && free
-                .iter()
-                .all(|name| self.outside(name) || self.own.contains(name))
-        {
-            let (op, difference) = levelled(op, left, right, self.ctx);
-            return Expression::binary(op, self.lift(&difference, true), Expression::int(0));
-        }
-        if !self.whole || !index || test.is_some() {
-            return expression.map_children(&mut |child| self.lift(child, false));
-        }
-        if free.iter().all(|name| self.outside(name)) {
-            return self.param(expression, level);
-        }
-        if let Some((anchor, own)) = affine_form(expression, &|name| !self.outside(&name))
-            && !own.is_empty()
-            && anchor.free_vars().iter().any(|name| self.outside(name))
-        {
-            return own
-                .into_iter()
-                .fold(self.param(&anchor, level), |sum, (name, coefficient)| {
-                    let term = match coefficient {
-                        1 => Expression::var(&name),
-                        other => Expression::binary(
-                            Operation::Multiply,
-                            Expression::int(other),
-                            Expression::var(&name),
-                        ),
-                    };
-                    Expression::binary(Operation::Add, sum, term)
-                });
-        }
-        expression.map_children(&mut |child| self.lift(child, false))
-    }
-
-    /// `body`, a scope of the cone, with its reads of the outside parameters. A loop's own range is read outside it.
-    fn scope(&mut self, body: &Body) -> Body {
-        let stmts = body
-            .stmts()
-            .iter()
-            .map(|stmt| {
-                let fields = stmt.rewrite_fields(self);
-                let stmt = if fields.same(stmt) {
-                    stmt.clone()
-                } else {
-                    Arc::new(fields)
-                };
-                let nested = stmt.nested();
-                if nested.is_empty() {
-                    return stmt;
-                }
-                let bound = stmt.binds_axes();
-                self.own.extend(bound.iter().copied());
-                let bodies = nested.iter().map(|child| self.scope(child)).collect();
-                self.own.truncate(self.own.len() - bound.len());
-                with_bodies(&stmt, bodies)
-            })
-            .collect();
-        body.rebuilt(stmts)
-    }
-}
-
-impl Rewriter for Abstraction<'_> {
-    fn expression(&mut self, _roles: Roles, expression: &Expression) -> Expression {
-        self.lift(expression, false)
-    }
-}
-
-/// A value opened over what it reads ([`opened`]).
-type Opened = (Body, Vec<Passed>, HashMap<Name, Arc<Axis>>, SimplifyCtx);
-
-/// The value `name` of `body`, its cone over arguments, what each argument is of the coordinates around the value (a
-/// whole expression or, with `whole` off, one coordinate), and those coordinates with their ranges; `None` where it is
-/// no subroutine.
-fn opened(body: &Body, name: Name, around: &[Arc<Axis>], whole: bool) -> Result<Option<Opened>> {
-    let Some((cone, loops)) = cone_of(body, name, around)? else {
-        return Ok(None);
-    };
-    let mut axes: HashMap<Name, Arc<Axis>> = around
-        .iter()
-        .map(|axis| (axis.name, axis.clone()))
-        .collect();
-    let mut ctx = around.iter().fold(SimplifyCtx::empty(), |ctx, axis| {
-        extend_simplify_ctx(&ctx, axis)
-    });
-    for stmt in &loops {
-        axes.extend(stmt.bound_axes().into_iter().map(|axis| (axis.name, axis)));
-        ctx = inner_ctx(&ctx, stmt);
-    }
-    let outside: HashSet<Name> = axes.keys().copied().collect();
-    let mut abstraction = Abstraction {
-        outside: &outside,
-        ctx: &ctx,
-        own: Vec::new(),
-        whole,
-        params: Vec::new(),
-    };
-    let cone = abstraction.scope(&cone);
-    Ok(Some((cone, abstraction.params, axes, ctx)))
-}
-
-/// The values of one body, each as a site.
-pub(super) struct Sites<'a> {
-    body: &'a Body,
-    /// The coordinates the body stands under.
-    around: &'a [Arc<Axis>],
-    roles: ArgumentRoles,
-}
-
-impl<'a> Sites<'a> {
-    pub(super) fn of(body: &'a Body, around: &'a [Arc<Axis>]) -> Sites<'a> {
-        Sites {
-            body,
-            around,
-            roles: HashMap::new(),
-        }
-    }
-
-    /// The value `name` as a site; `None` where it is no subroutine ([`outline_values`]).
-    pub(super) fn at(&mut self, name: Name) -> Result<Option<Site>> {
-        let Some((cone, passed, axes, ctx)) = opened(self.body, name, self.around, true)? else {
-            return Ok(None);
-        };
-        let order = by_role(&cone, name, passed.len(), &mut self.roles)?;
-        let places: HashMap<Name, Expression> = order
-            .iter()
-            .enumerate()
-            .map(|(place, held)| (argument(*held), Expression::var(&argument(place))))
-            .collect();
-        let passed: Vec<Passed> = order.iter().map(|held| passed[*held].clone()).collect();
-        let (arguments, parameters) = made_of(&passed, &axes, &ctx);
-        let cone = substituted(&cone, &places);
-        Ok(Some(Site {
-            name,
-            cone,
-            result: name,
-            arguments,
-            parameters,
-            ctx,
-        }))
-    }
-}
-
-/// The subroutine of `cone` over parameters of `extents`, each named by `named`, called after its value and not yet
-/// by its content.
-fn subroutine(
-    cone: &Body,
-    result: Name,
-    extents: &[Dim],
-    named: impl Fn(usize) -> Name,
-) -> Result<Arc<Subroutine>> {
-    let axes: Axes = extents
-        .iter()
-        .enumerate()
-        .map(|(position, extent)| Axis::new(&named(position), extent.clone(), None))
-        .collect();
-    Subroutine::new(result, axes, cone.clone(), result, None)
-}
-
-/// The terms of the index `expression`, like terms as one, and its offset: `(multiple, what is multiplied)` each.
-pub(super) fn terms(
-    expression: &Expression,
-    ctx: &SimplifyCtx,
-) -> Result<(Vec<(i64, Expression)>, i64)> {
-    // In one spelling, the names by their text, so two tests of one bound are one term and so are two clamps of one
-    // sum, whatever order of the loops each was spelled under.
-    let coordinate = |name: Name| ctx.ranges.contains_key(&name).then_some(0);
-    let spelled = value_canonical(
-        &expression.simplify(ctx)?,
-        &|name| Key::Str(*name),
-        ExprClass::Index,
-        Some(&coordinate),
-        None,
-        None,
-    );
-    let form = affine_terms(&spelled, ExprClass::Index);
-    let mut sum: BTreeMap<String, (i64, Expression)> = BTreeMap::new();
-    for (scale, operand) in form.terms {
-        sum.entry(operand.text()).or_insert((0, operand)).0 += scale as i64;
-    }
-    sum.retain(|_, (scale, _)| *scale != 0);
-    let offset = form.offset as i64;
-    Ok((sum.into_values().collect(), offset))
-}
-
-/// The sum of `terms` and `offset`, as the normal form spells a sum.
-pub(super) fn sum_of(
-    terms: impl IntoIterator<Item = (i64, Expression)>,
-    offset: i64,
-) -> Expression {
-    let terms = terms.into_iter();
-    let form = AffineTerms {
-        terms: terms
-            .map(|(scale, operand)| (scale as f64, operand))
-            .collect(),
-        offset: offset as f64,
-        float: false,
-    };
-    affine_sum(form, &|_| unranked())
-}
-
-/// The parameters of the one subroutine of the values `sites`, which are read one way: what each stands over, what each
-/// parameter of the way is made of them, and what each site passes. A parameter stands over the values the sites read
-/// of it between them ([`boxed`]) and counts them from the first: the body has the least and the step, and a call takes
-/// them off.
-fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<Vec<Expression>>) {
-    let first = sites[0];
-    let mut extents: Vec<Dim> = Vec::new();
-    let mut stands: HashMap<Name, Expression> = HashMap::new();
-    let mut passed: Vec<Vec<Expression>> = vec![Vec::new(); sites.len()];
-    let kept = |place: usize| Expression::var(&kept_name(place));
-    for place in 0..first.parameters.len() {
-        let read = sites.iter().map(|site| site.parameters[place].clone());
-        if let Some((extent, _)) = first.parameters[place].axis() {
-            stands.insert(parameter(place), kept(extents.len()));
-            extents.push(extent.clone());
-            for (passed, held) in passed.iter_mut().zip(read) {
-                passed.extend(held.axis().map(|(_, value)| value.clone()));
-            }
-            continue;
-        }
-        let (mut least, mut terms) = (0, Vec::new());
-        for side in boxed(read.collect()) {
-            least += side.least;
-            if side.count == 1 {
-                continue;
-            }
-            terms.push((side.step, kept(extents.len())));
-            extents.push(Dim::static_(side.count));
-            for ((passed, at), site) in passed.iter_mut().zip(side.at).zip(sites) {
-                passed.push(summed(&at, &site.ctx));
-            }
-        }
-        stands.insert(parameter(place), sum_of(terms, least));
-    }
-    (extents, stands, passed)
-}
-
-/// The values `sites`, which are read one way, as calls of one subroutine: the subroutine, canonical, and what each
-/// passes.
-pub(super) fn one_subroutine(sites: &[&Site]) -> Result<(Arc<Subroutine>, Vec<Exprs>)> {
-    let first = sites[0];
-    let (extents, stands, passed) = parameters_of(sites);
-    let cone = first.at(&stands);
-    let target = subroutine(&cone, first.result, &extents, kept_name)?;
-    Ok((
-        canonical_subroutine(&target)?,
-        passed.into_iter().map(Exprs::from).collect(),
-    ))
-}
-
-/// `body` with the values `names` calls of subroutines, and each subroutine with the values that are calls of it, the
-/// first value's first: each value with everything it reads, down to the loads and to the calls of other subroutines,
-/// over what it reads of the coordinates bound outside it. What only the values read leaves `body`, which keeps what
-/// `roots` and its stores still read. `around` are the coordinates bound around `body`: the parameters of the
-/// subroutine it is the body of, none for a kernel's own.
-///
-/// Values are one subroutine where one is another at a place of its own ([`Site::call`]): no size decides it. The
-/// parameters are what the arguments of the first are made of ([`super::arguments`]): a key head read at `h / 2` is a
-/// value over the key heads, and a column read at `2 * c + 1` a value over the columns.
-///
-/// Each subroutine is canonical: named by its content, its parameters in the order its arguments read them, which
-/// stand by their roles ([`by_role`]): one order for every site of one computation wherever its statements stand in
-/// `body`. [`value_subroutine`] is the layer under this one, the making alone.
-///
-/// `kept` says whether the values that would be calls of one subroutine are to be: the rule asks whether they are
-/// repeated work between them, and a value that is none stays where it is.
-///
-/// `None` where no value is made a subroutine: the first stands under a condition, it is an accumulator another
-/// statement reads while it runs or a later loop goes on folding, it reads such an accumulator as far as its loop
-/// has run, it reads a recurrence a step back, which only the recurrence's own body does, or `kept` keeps none.
-pub(super) fn outline_values(
-    body: &Body,
-    names: &[Name],
-    around: &[Arc<Axis>],
-    roots: &[Name],
-    kept: &dyn Fn(&[Name]) -> bool,
-) -> Result<Option<Outlined>> {
-    let mut sites = Vec::with_capacity(names.len());
-    let mut reading = Sites::of(body, around);
-    for name in names {
-        match reading.at(*name)? {
-            Some(site) => sites.push(site),
-            None if sites.is_empty() => return Ok(None),
-            None => {}
-        }
-    }
-    let groups = by_value(sites, &|_| false)?;
-    let mut rewritten = body.clone();
-    let mut made = Vec::with_capacity(groups.len());
-    for sites in &groups {
-        let values: Vec<Name> = sites.iter().map(|site| site.name).collect();
-        if !kept(&values) {
-            continue;
-        }
-        let (target, passed) = one_subroutine(&sites.iter().collect::<Vec<_>>())?;
-        for (name, args) in values.iter().zip(passed) {
-            let call = Call::of(*name, &target, args);
-            rewritten = called(&rewritten, *name, call);
-        }
-        made.push((target, values));
-    }
-    if made.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some((rewritten.pruned(roots)?, made)))
-}
-
-/// The value `name` of `body` as a subroutine over the coordinates it reads of the loops around it, and those
-/// coordinates: the value with everything it reads, down to the loads and to the calls of other subroutines. `None`
-/// where it is no subroutine ([`outline_values`]).
-///
-/// It is the first layer of [`outline_values`], the making alone: the parameters are the bare coordinates in the
-/// order the value's statements state them, nothing is compared with another value, and the subroutine is called
-/// after its value and not by its content. What is written out again at once takes this layer, as each loop of a
-/// region fusion joins is: the canonical parameters and the name cost the normal form of the subroutine, which a
-/// kernel that keeps it pays once.
-pub fn value_subroutine(
-    body: &Body,
-    name: Name,
-    around: &[Arc<Axis>],
-) -> Result<Option<(Arc<Subroutine>, Exprs)>> {
-    let Some((cone, at, axes, _)) = opened(body, name, around, false)? else {
-        return Ok(None);
-    };
-    let at: Exprs = at.into_iter().map(|held| held.value).collect();
-    // A bare coordinate stands over its own axis.
-    let own = |held: &Expression| held.as_var().map(|name| axes[name].extent.clone());
-    let extents: Vec<Dim> = at.iter().filter_map(own).collect();
-    let target = subroutine(&cone, name, &extents, argument)?;
-    Ok(Some((target, at)))
-}
-
-/// The value `body` stores to `output` as a subroutine over the cells it is stored at, and what else it reads. Its
-/// first parameters are the store's index, entry by entry: the coordinate an entry names, or a parameter of one
-/// position where the entry names none (the `0` of a size-one dimension). After them come the other coordinates
-/// the value reads, returned as they stand. `None` where the value is no subroutine ([`value_subroutine`]), or
-/// `body` does not store `output` once, one value a cell.
-///
-/// A cell the value does not read is a parameter all the same: a call of the subroutine names the cell it reads
-/// whatever the value there is computed from, and names it as an index of the buffer does. What tells the states of
-/// a chain from one another is the cell each is read at, so the roll ([`super::roll`]) reads a region's loops, and
-/// a body's own stores, this way.
-pub fn stored_subroutine(body: &Body, output: Name) -> Result<Option<(Arc<Subroutine>, Exprs)>> {
-    fn stores(
-        scope: &Body,
-        output: Name,
-        around: &mut Vec<Arc<Axis>>,
-        found: &mut Vec<(crate::statement::Write, Vec<Arc<Axis>>)>,
-    ) {
-        for stmt in scope.stmts() {
+    fn scope(&mut self, body: &Body, ctx: &SimplifyCtx, around: &mut Vec<Arc<Axis>>, plain: bool) {
+        for stmt in body.stmts() {
+            let mut moves = self.moved(stmt, ctx, around);
+            // A store is another at each trip of every loop around it, and a fold at each trip of what it folds.
+            let mut read = moves.of.clone();
             match &**stmt {
-                Statement::Write(write) if write.output == output => {
-                    found.push((write.clone(), around.clone()));
-                }
-                Statement::Loop(l) => {
-                    around.push(l.axis.clone());
-                    stores(&l.body, output, around, found);
-                    around.pop();
-                }
+                Statement::Write(_) => read.extend(around.iter().map(|axis| axis.name)),
+                Statement::Accum(accum) => read.extend(accum.axes.iter().copied()),
                 _ => {}
             }
-        }
-    }
-    let mut found = Vec::new();
-    stores(body, output, &mut Vec::new(), &mut found);
-    let [(write, around)] = &found[..] else {
-        return Ok(None);
-    };
-    let [value] = &write.values[..] else {
-        return Ok(None);
-    };
-    let Some((target, at)) = value_subroutine(body, *value, &[])? else {
-        return Ok(None);
-    };
-    let read: Vec<Option<Name>> = at.iter().map(|held| held.as_var().copied()).collect();
-    let mut taken: Vec<bool> = vec![false; read.len()];
-    let mut fresh = target.axes.len();
-    let mut axes: Vec<Arc<Axis>> = Vec::with_capacity(write.index.len());
-    for entry in write.index.iter() {
-        // The coordinate the entry names, once: the parameter the value reads it by, or one it does not read.
-        let cell = entry
-            .as_var()
-            .filter(|name| around.iter().any(|axis| axis.name == **name));
-        let held = cell.and_then(|name| {
-            read.iter()
-                .position(|held| *held == Some(*name))
-                .filter(|position| !std::mem::replace(&mut taken[*position], true))
-        });
-        axes.push(match held {
-            Some(position) => target.axes[position].clone(),
-            None => {
-                let extent = match cell {
-                    Some(name) => around
-                        .iter()
-                        .rfind(|axis| axis.name == *name)
-                        .unwrap()
-                        .extent
-                        .clone(),
-                    None => Dim::static_(1),
-                };
-                fresh += 1;
-                Axis::new(&argument(fresh - 1), extent, None)
+            let given = match &**stmt {
+                Statement::Write(write) => {
+                    self.stored.insert(write.output);
+                    vec![write.output]
+                }
+                _ => stmt.defines(),
+            };
+            for name in stmt.deps() {
+                self.readers.entry(name).or_default().push(read.clone());
+                self.into.entry(name).or_default().extend(&given);
             }
-        });
-    }
-    let mut others: Vec<Expression> = Vec::new();
-    for (position, held) in taken.iter().enumerate() {
-        if !held {
-            axes.push(target.axes[position].clone());
-            others.push(at[position].clone());
+            if let Statement::Loop(l) = &**stmt {
+                self.extents.insert(l.axis.name, l.axis.extent.as_static());
+                around.push(l.axis.clone());
+                self.scope(&l.body, &inner_ctx(ctx, stmt), around, plain);
+                around.pop();
+                for name in l.body.defined_states() {
+                    if let Some(moves) = self.moves.get_mut(name) {
+                        moves.of.remove(&l.axis.name);
+                        moves.through.remove(&l.axis.name);
+                    }
+                }
+                continue;
+            }
+            let nested = stmt.nested();
+            for inner in &nested {
+                self.scope(inner, ctx, around, false);
+            }
+            let does = self.doing(stmt);
+            let given = !stmt.external_reads().is_empty()
+                || stmt.deps().iter().any(|name| self.given.contains(name));
+            for name in stmt.defines() {
+                if given {
+                    self.given.insert(name);
+                }
+                self.does.insert(name, does);
+                if let Some(held) = self.moves.remove(&name) {
+                    moves.of.extend(held.of);
+                }
+                self.moves.insert(name, moves.clone());
+            }
+            let (name, copies) = match &**stmt {
+                Statement::Select(held) => (held.name, None),
+                Statement::Assign(held) => match held.value.as_var() {
+                    Some(copied) if !self.computed.contains(copied) => continue,
+                    copied => (held.name, copied.copied()),
+                },
+                _ => continue,
+            };
+            self.computed.insert(name);
+            self.values.push(Value {
+                name,
+                copies,
+                plain,
+            });
         }
     }
-    let stored = Subroutine::new(
-        target.name,
-        axes.into(),
-        target.body.clone(),
-        target.result,
-        None,
-    )?;
-    Ok(Some((stored, others.into())))
+
+    /// What `stmt` moves with: what its own expressions do, and what the values it reads do.
+    fn moved(&self, stmt: &Statement, ctx: &SimplifyCtx, around: &[Arc<Axis>]) -> Moves {
+        let extents: HashMap<Name, Option<i64>> = (around.iter())
+            .map(|axis| (axis.name, axis.extent.as_static()))
+            .collect();
+        let mut out = Moves::default();
+        for expression in stmt.own_expressions() {
+            moved_by(&expression, ctx, &extents, &mut out);
+        }
+        for moves in stmt.deps().iter().filter_map(|name| self.moves.get(name)) {
+            out.of.extend(moves.of.iter().copied());
+            for (name, terms) in &moves.through {
+                let held = out.through.entry(*name).or_default();
+                for term in terms {
+                    if !held.contains(term) {
+                        held.push(term.clone());
+                    }
+                }
+            }
+        }
+        // A row read as its quotient and as its remainder by one divisor is read at every row.
+        let whole: Vec<Name> = (out.through.iter())
+            .filter(|(name, terms)| terms.len() > 1 && together(terms, **name, extents[name]))
+            .map(|(name, _)| *name)
+            .collect();
+        out.of.extend(whole);
+        let Moves { of, through } = &mut out;
+        through.retain(|name, _| !of.contains(name));
+        out
+    }
 }
 
-/// [`outline_values`] of one value.
-pub(super) fn outline_value(
-    body: &Body,
-    name: Name,
-    around: &[Arc<Axis>],
-    roots: &[Name],
-) -> Result<Option<(Body, Arc<Subroutine>)>> {
-    Ok(outline_values(body, &[name], around, roots, &|_| true)?
-        .and_then(|(kept, made)| Some((kept, made.into_iter().next()?.0))))
+/// Adds the loops of `extents` that `expression` moves with to `out`.
+fn moved_by(
+    expression: &Expression,
+    ctx: &SimplifyCtx,
+    extents: &HashMap<Name, Option<i64>>,
+    out: &mut Moves,
+) {
+    if let Some(name) = expression.as_var() {
+        out.of.extend(extents.contains_key(name).then_some(*name));
+        return;
+    }
+    let divides = expression.as_binary().is_some_and(|(op, _, by)| {
+        (op.is_division() || op == Operation::Remainder) && by.int_literal().is_some()
+    });
+    if divides
+        && let [name] = expression.free_vars()[..]
+        && let Some(Some(extent)) = extents.get(&name)
+        && let Some(range) = expression.range(ctx)
+        && range.hi - range.lo + 1 < i128::from(*extent)
+    {
+        out.through
+            .entry(name)
+            .or_default()
+            .push(expression.clone());
+        return;
+    }
+    expression.each_child(&mut |child| moved_by(child, ctx, extents, out));
 }
 
-/// `body` with `call` where the value `name` was defined: in place of its definition, or ahead of the loop that
-/// folded it, which loses that accumulation.
-fn called(body: &Body, name: Name, call: Arc<Statement>) -> Body {
-    let mut loops = Vec::new();
-    let Search::At(at) = locate(body, name, &mut loops) else {
-        return body.clone();
+/// Whether `terms`, each of the loop `name` alone, are digits of it that tell the trip between them: from the lowest
+/// up, `name / by % count` tells the next digit of a loop whose place in every `by` trips is told already.
+fn together(terms: &[Expression], name: Name, extent: Option<i64>) -> bool {
+    let parts = |term: &Expression, of: &dyn Fn(Operation) -> bool| {
+        let (op, whole, by) = term.as_binary()?;
+        Some((
+            whole.clone(),
+            by.int_literal().filter(|by| of(op) && *by > 0)?,
+        ))
     };
-    let mut scopes = vec![body.clone()];
-    for (_, stmt) in &loops {
-        scopes.extend(stmt.nested());
+    let digit = |term: &Expression| {
+        let (whole, count) = match parts(term, &|op| op == Operation::Remainder) {
+            Some((whole, count)) => (whole, Some(count)),
+            None => (term.clone(), None),
+        };
+        let (whole, by) = parts(&whole, &|op| op.is_division()).unwrap_or((whole, 1));
+        (whole.as_var() == Some(&name)).then_some((by, count))
+    };
+    let mut digits: Vec<(i64, Option<i64>)> = terms.iter().filter_map(digit).collect();
+    digits.sort();
+    let mut told: i64 = 1;
+    for (by, count) in digits {
+        if told % by != 0 {
+            continue;
+        }
+        let Some(count) = count else {
+            return true;
+        };
+        let block = by.saturating_mul(count);
+        told = if block % told == 0 { block } else { told };
     }
-    let innermost = &scopes[loops.len()];
-    let defining = &innermost.stmts()[at];
-    let mut stmts = innermost.stmts()[..at].to_vec();
-    stmts.push(call);
-    if matches!(**defining, Statement::Loop(_)) {
-        stmts.extend(without_accum(defining, name));
-    }
-    stmts.extend(innermost.stmts()[at + 1..].iter().cloned());
-    let mut rewritten = Body::new(stmts);
-    for (depth, (index, stmt)) in loops.iter().enumerate().rev() {
-        let mut stmts = scopes[depth].stmts().to_vec();
-        stmts[*index] = with_bodies(stmt, vec![rewritten]);
-        rewritten = Body::new(stmts);
-    }
-    rewritten
+    extent.is_some_and(|extent| told >= extent)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{outline_value, outline_values, value_subroutine};
-    use crate::Name;
-    use crate::identity::canonicalize_identity;
-    use crate::normalize::testing::*;
-    use crate::normalize::{normalize_body, written_out};
-    use crate::statement::Statement;
+    use super::reductions_outlined;
+    use crate::normalize::testing::body;
+    use crate::text::print::body_text;
 
-    /// `given` with `name` outlined, as text, beside `given` written out; the outlined body written out again is
-    /// the kernel it was. Two reductions that read buffers of one role stand in the order
-    /// they were given in, so the two are held to one identity and not to one text.
-    fn outlined(given: &str, name: &str) -> (String, String) {
-        let normal = written_out(&body(given)).unwrap();
-        let (kept, made) = outline_value(&normal, Name::from(name), &[], &[])
-            .unwrap()
-            .unwrap_or_else(|| panic!("{name} is not outlined in\n{}", text(&normal)));
-        assert!(made.canonical.is_some(), "{}", text(&kept));
-        // The layer under it makes the same value a subroutine and names nothing.
-        let (raw, at) = value_subroutine(&normal, Name::from(name), &[])
-            .unwrap()
-            .unwrap();
-        assert!(raw.canonical.is_none() && at.len() == raw.axes.len());
-        let key = |body| canonicalize_identity(body, false, None).unwrap().key;
-        let back = written_out(&kept).unwrap();
-        assert_eq!(key(&back), key(&normal), "{}", text(&kept));
-        (text(&kept), text(&normal))
-    }
-
+    /// A reduction is a subroutine of the loops around it that it reads, and its loop a call of it.
     #[test]
-    fn a_value_two_statements_read_is_a_subroutine_over_the_coordinates_it_reads() {
-        let (kept, normal) = outlined(
-            "for i in 0..4:
-  for j in 0..8:
-    x = load X[i, j]
-    y = exp(x)
-    a = y + 1.0
-    b = y * a
-    out[i, j] = b",
-            "v0",
-        );
-        assert!(normal.contains("v0 = exp(in0)"), "{normal}");
-        // Which parameter comes first is their roles' to say.
+    fn a_reduction_is_a_subroutine_and_its_loop_a_call() {
+        let given = "for i in 0..4:\n  for k in 0..8:\n    x = load X[i, k]\n    acc <- add(acc, x) over k\n  y = exp(acc)\n  O[i] = y";
+        let out = body_text(&reductions_outlined(&body(given)).unwrap()).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
         assert!(
-            kept.contains("(p0 in 0..4, p1 in 0..8) -> v0:")
-                || kept.contains("(p0 in 0..8, p1 in 0..4) -> v0:"),
-            "{kept}"
+            lines[0].starts_with("sub s_") && lines[0].ends_with("(p0 in 0..4) -> v2:"),
+            "{out}"
         );
-        assert!(kept.contains("v0 = call s_"), "{kept}");
-        // What only the value read left with it.
-        assert_eq!(kept.matches("load X[").count(), 1, "{kept}");
-    }
-
-    #[test]
-    fn an_argument_spelled_two_ways_is_one_argument() {
-        // The second value's call and its index spell one cell under two orders of the loops, the first's under one.
-        let given = body(
-            "sub f(p0 in 0..8) -> v0:
-  in0 = load X[p0]
-  v0 = exp(in0)
-for a1 in 0..8:
-  for a2 in 0..4:
-    g = call f[X](a1 + a2 < 3 ? 0 : a1 + a2 - 3)
-    y = load Y[a1 + a2 < 3 ? 0 : a1 + a2 - 3]
-    v = g * y
-    out[a1, a2] = v
-for a3 in 0..8:
-  for a10 in 0..4:
-    h = call f[X](a10 + a3 < 3 ? 0 : a10 + a3 - 3)
-    z = load Y[a3 + a10 < 3 ? 0 : a3 + a10 - 3]
-    w = h * z
-    two[a3, a10] = w",
-        );
-        let names = [Name::from("v"), Name::from("w")];
-        let outlined = outline_values(&given, &names, &[], &[], &|_| true).unwrap();
-        let (_, made) = outlined.unwrap();
-        assert_eq!(made.len(), 1);
-    }
-
-    #[test]
-    fn a_reduction_leaves_the_loop_it_shared_with_another() {
-        // Two sums over one range are one loop in the normal form, and they read one load.
-        let (kept, normal) = outlined(
-            "for i in 0..4:
-  for j in 0..8:
-    for k in 0..16:
-      x = load X[i, k]
-      g = load G[j, k]
-      u = load U[j, k]
-      p = x * g
-      s <- add(s, p) over k
-      q = x * u
-      t <- add(t, q) over k
-    r = s * t
-    out[i, j] = r",
-            "acc0",
-        );
-        assert_eq!(normal.matches("for ").count(), 3, "{normal}");
-        // The subroutine holds its own loop and its own read of the shared operand; the kernel keeps the other sum.
-        assert_eq!(kept.matches("load X[").count(), 2, "{kept}");
-        assert_eq!(kept.matches(" <- add(").count(), 2, "{kept}");
-        assert!(kept.contains("acc0 = call s_"), "{kept}");
-    }
-
-    #[test]
-    fn a_value_a_loop_repeats_is_a_subroutine_over_the_inner_coordinate() {
-        // The column's sum reads the column alone, and stands under the loop over rows.
-        let (kept, _) = outlined(
-            "for i in 0..4:
-  for j in 0..8:
-    for k in 0..16:
-      w = load W[j, k]
-      s <- add(s, w) over k
-    x = load X[i, j]
-    y = x * s
-    out[i, j] = y",
-            "acc0",
-        );
-        assert!(kept.contains("(p0 in 0..8) -> acc0:"), "{kept}");
-        assert!(kept.contains("](a1)"), "{kept}");
-    }
-
-    #[test]
-    fn what_a_value_reads_of_an_outer_scope_goes_with_it() {
-        // The row's sum stands above the loop over columns, and only the outlined value reads it.
-        let (kept, normal) = outlined(
-            "for i in 0..4:
-  for k in 0..16:
-    w = load W[i, k]
-    s <- add(s, w) over k
-  for j in 0..8:
-    x = load X[i, j]
-    y = x * s
-    z = exp(y)
-    a = z + y
-    out[i, j] = a",
-            "v0",
-        );
-        assert!(normal.contains("v0 = acc0 * in1"), "{normal}");
-        assert!(kept.starts_with("sub s_"), "{kept}");
-        // The kernel keeps no loop over the reduce axis: the sum left with its one reader.
-        let kernel = kept.split("\nfor ").last().unwrap();
-        assert!(!kernel.contains(" <- add("), "{kept}");
-    }
-
-    #[test]
-    fn a_parameter_is_the_expression_the_value_reads_and_not_the_coordinate() {
-        // The statistic of a key head, read by every query head of its pair at `i / 2`, is over the key heads; and
-        // the loop it sums over spells its axis as the loop around the product does.
-        let (kept, _) = outlined(
-            "for i in 0..4:
-  for j in 0..8:
-    for k in 0..16:
-      x = load K[i / 2, j, k]
-      sq = x * x
-      s <- add(s, sq) over k
-    r = rsqrt(s)
-    for k in 0..16:
-      q = load Q[i, k]
-      y = load K[i / 2, j, k]
-      n = y * r
-      p = q * n
-      d <- add(d, p) over k
-    out[i, j] = d",
-            "v1",
-        );
-        // Which parameter comes first is their roles' to say.
-        assert!(
-            kept.contains("(p0 in 0..2, p1 in 0..8) -> v1:") && kept.contains("](a0 / 2, a1)")
-                || kept.contains("(p0 in 0..8, p1 in 0..2) -> v1:")
-                    && kept.contains("](a1, a0 / 2)"),
-            "{kept}"
-        );
-    }
-
-    #[test]
-    fn a_parameter_the_others_give_is_computed_in_the_body() {
-        // The flat index is the row and the column again: the subroutine is over those two.
-        let (kept, _) = outlined(
-            "for i in 0..4:
-  for j in 0..8:
-    for k in 0..16:
-      x = load X[i, k, j]
-      b = load B[8 * i + j + 3]
-      y = x + b
-      s <- add(s, y) over k
-    e = exp(s)
-    a = e + s
-    out[i, j] = a",
-            "acc0",
-        );
-        // Over the row and the column, whichever of the two its roles put first.
-        assert!(
-            kept.contains("(p0 in 0..4, p1 in 0..8) -> acc0:")
-                && kept.contains("load B[8 * p0 + p1 + 3]")
-                || kept.contains("(p0 in 0..8, p1 in 0..4) -> acc0:")
-                    && kept.contains("load B[p0 + 8 * p1 + 3]"),
-            "{kept}"
-        );
-    }
-
-    /// Arguments made of many digits keep each apart: the column's group of 128 and the guarded group a weight is read
-    /// at were once one parameter, and the weight was read at another cell.
-    #[test]
-    fn two_digits_of_two_coordinates_are_two_parameters() {
-        let given = body(
-            "for i in 0..8:
-  for h in 0..3:
-    for g in 0..8:
-      for c in 0..64:
-        for r in 0..5120:
-          x = load N[r / 8, r % 8]
-          f32 w = load F[r / 128, 128 * ((0 == i ? h + 3 * g : 0) / 3) + c]
-          f16 v = w
-          p = x * v
-          s <- add(s, p) over r
-        e = exp(s)
-        t <- add(t, e) over c
-      O[i, h, g] = t",
-        );
-        let normal = normalize_body(&given).unwrap();
         assert_eq!(
-            text(&written_out(&normal).unwrap()),
-            text(&written_out(&given).unwrap())
+            lines[1..4],
+            [
+                "  for v0 in 0..8:",
+                "    v1 = load X[p0, v0]",
+                "    v2 <- add(v2, v1) over v0"
+            ]
+        );
+        assert_eq!(lines[4], "for i in 0..4:");
+        assert!(
+            lines[5].starts_with("  acc = call s_") && lines[5].ends_with("[X](i)"),
+            "{out}"
+        );
+        assert_eq!(lines[6..], ["  y = exp(acc)", "  O[i] = y"]);
+        // A loop that stores is no reduction to cut out.
+        let stores = "for i in 0..4:\n  for k in 0..8:\n    x = load X[i, k]\n    acc <- add(acc, x) over k\n    P[i, k] = acc\n  O[i] = acc";
+        assert_eq!(
+            body_text(&reductions_outlined(&body(stores)).unwrap()).unwrap(),
+            stores
+        );
+        // A value only the reduction reads goes with it: the kernel that is one reduction only copies it out.
+        let read = "for i in 0..4:\n  m = load M[i]\n  for k in 0..8:\n    x = load X[i, k]\n    d = x - m\n    acc <- add(acc, d) over k\n  O[i] = acc";
+        let out = body_text(&reductions_outlined(&body(read)).unwrap()).unwrap();
+        let kernel: Vec<&str> = out
+            .lines()
+            .skip_while(|line| *line != "for i in 0..4:")
+            .collect();
+        assert_eq!(kernel.len(), 3, "{out}");
+        assert!(
+            kernel[1].starts_with("  acc = call s_") && kernel[2] == "  O[i] = acc",
+            "{out}"
         );
     }
 
+    /// A total a later loop goes on with is not cut out rounded by the reader behind both.
     #[test]
-    fn a_flat_index_beside_its_row_is_the_column() {
-        // The row gives the flat index's multiple of eight, so the index is its column: the subroutine is over the
-        // rows and the columns, the 32 cells its call reads, and not over 32 flat cells at each of 4 rows.
-        let (kept, _) = outlined(
-            "for i in 0..4:
-  for j in 0..8:
-    for k in 0..16:
-      x = load X[8 * i + j, k]
-      w = load W[i, k]
-      y = x * w
-      s <- add(s, y) over k
-    e = exp(s)
-    a = e + s
-    out[i, j] = a",
-            "acc0",
+    fn a_total_a_later_loop_goes_on_with_is_not_cut_out_rounded() {
+        let goes_on = "for k in 0..8:\n  x = load X[k]\n  acc <- add(acc, x) over k\nfor k in 0..8 seed=false:\n  z = load Y[k]\n  acc <- add(acc, z) over k\nf16 y = acc\nO[0] = y";
+        let out = body_text(&reductions_outlined(&body(goes_on)).unwrap()).unwrap();
+        assert!(out.contains("f16 y = acc\nO[0] = y"), "{out}");
+    }
+
+    fn outlined(given: &str) -> String {
+        body_text(&reductions_outlined(&body(given)).unwrap()).unwrap()
+    }
+
+    /// The parameters of each subroutine of `text`, and the statement that computes its value.
+    fn headers(text: &str) -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
+        let mut inside = false;
+        for line in text.lines() {
+            if line.starts_with("sub ") {
+                let axes = &line[line.find('(').unwrap()..line.find(" ->").unwrap()];
+                found.push(axes.to_string());
+                inside = true;
+            } else if inside && line.starts_with(' ') {
+                // The last statement so far, in place of the one before it.
+                let held = found.last_mut().unwrap();
+                let axes = held.split(": ").next().unwrap().to_string();
+                *held = format!("{axes}: {}", line.trim());
+            } else {
+                inside = false;
+            }
+        }
+        found
+    }
+
+    /// A product a statistic folds is a subroutine as the one the output reads is, and the two are one.
+    #[test]
+    fn a_reduction_inside_a_reduction_is_a_subroutine_of_its_own() {
+        let given = "for i in 0..4:\n  for j in 0..6:\n    for k in 0..5:\n      a = load x[i, k]\n      b = load w[j, k]\n      p0 = a * b\n      h <- add(h, p0) over k\n    q = h * h\n    m <- add(m, q) over j\n  for c in 0..6:\n    for l in 0..5:\n      d = load x[i, l]\n      e = load w[c, l]\n      f = d * e\n      g <- add(g, f) over l\n    o = g / m\n    y[i, c] = o";
+        let out = outlined(given);
+        // A parameter takes no name the body has already.
+        assert_eq!(
+            headers(&out),
+            [
+                "(p_0 in 0..4, p_1 in 0..6): v4 <- add(v4, v3) over v0",
+                "(p0 in 0..4): v3 <- add(v3, v2) over v0"
+            ],
+            "{out}"
         );
-        assert!(
-            kept.contains("(p0 in 0..8, p1 in 0..4) -> acc0:")
-                && kept.contains("load X[p0 + 8 * p1, a0]")
-                || kept.contains("(p0 in 0..4, p1 in 0..8) -> acc0:")
-                    && kept.contains("load X[8 * p0 + p1, a0]"),
-            "{kept}"
+        assert_eq!(out.matches("[x, w](").count(), 3, "{out}");
+    }
+
+    /// Reads at `2 * a`, `2 * a + 1` and `16 * b + c` are reads of one value over the columns; one alone is over `a`.
+    #[test]
+    fn a_parameter_is_what_the_body_reads() {
+        let sum = |name: &str, at: &str| {
+            format!(
+                "  for k_{name} in 0..8:\n    x_{name} = load x[k_{name}, {at}]\n    {name} <- add({name}, x_{name}) over k_{name}\n"
+            )
+        };
+        let pair = format!(
+            "for a in 0..16:\n{}{}  s = u + v\n  O[a] = s\nfor b in 0..2:\n  for c in 0..16:\n{}    top <- maximum(top, w) over c\n  P[b] = top",
+            sum("u", "2 * a"),
+            sum("v", "2 * a + 1"),
+            sum("w", "16 * b + c")
+                .replace("  for", "    for")
+                .replace("    x_", "      x_")
+                .replace("    w <-", "      w <-"),
+        );
+        let out = outlined(&pair);
+        assert_eq!(
+            headers(&out),
+            [
+                "(p0 in 0..32): v2 <- add(v2, v1) over v0",
+                "(p0 in 0..2): v2 <- maximum(v2, v1) over v0"
+            ],
+            "{out}"
+        );
+        assert!(out.contains("(2 * a + 1)"), "{out}");
+        let alone = format!("for a in 0..16:\n{}  O[a] = u", sum("u", "2 * a"));
+        assert_eq!(
+            headers(&outlined(&alone)),
+            ["(p0 in 0..16): v2 <- add(v2, v1) over v0"]
+        );
+        // A row beside its quotient is over the row, not over the two.
+        let block = "for a in 0..16:\n  for k in 0..8:\n    x = load X[a, k]\n    y = load Y[a / 4, k]\n    z = x * y\n    u <- add(u, z) over k\n  O[a] = u";
+        assert_eq!(
+            headers(&outlined(block)),
+            ["(p0 in 0..16): v4 <- add(v4, v3) over v0"]
         );
     }
 
+    /// An operand each column computes again is a subroutine, and what loads alone is none.
     #[test]
-    fn a_flat_index_beside_what_gives_its_group_is_the_column() {
-        // The projection's row is read at the head's group of three and a column, beside the head. The head is its
-        // group and its place in the group, so the subroutine is over 16 groups, 3 places and 128 columns: the cells
-        // its call reads, and not 2048 rows at each head.
-        let (kept, _) = outlined(
-            "for h in 0..48:
-  for c in 0..128:
-    for k in 0..8:
-      x = load X[h, k]
-      w = load W[128 * (h / 3) + c, k]
-      y = x * w
-      s <- add(s, y) over k
-    e = exp(s)
-    a = e + s
-    out[h, c] = a",
-            "acc0",
+    fn a_value_a_loop_repeats_is_a_subroutine() {
+        let given = |operand: &str| {
+            format!(
+                "for i in 0..4:\n  for j in 0..6:\n    for k in 0..5:\n      a = load x[i, k]\n{operand}      b = load w[j, k]\n      c = v * b\n      s <- add(s, c) over k\n    O[i, j] = s"
+            )
+        };
+        let out = outlined(&given("      v = exp(a)\n"));
+        assert_eq!(
+            headers(&out),
+            [
+                "(p0 in 0..4, p1 in 0..5): v1 = exp(v0)",
+                "(p0 in 0..4, p1 in 0..6): v4 <- add(v4, v3) over v0"
+            ],
+            "{out}"
         );
-        assert!(
-            kept.contains("(p0 in 0..16, p1 in 0..128, p2 in 0..3) -> acc0:")
-                && kept.contains("load W[128 * p0 + p1, a0]")
-                && kept.contains("load X[3 * p0 + p2, a0]")
-                && kept.contains("](a0 / 3, a1, a0 % 3)"),
-            "{kept}"
-        );
+        assert_eq!(headers(&outlined(&given("      v = a\n"))).len(), 1);
     }
 
+    /// A value that reads only some of the coordinates its reader reads is computed again at each of the others,
+    /// wherever a loop order could place it: a row's norm at each cell of the row, a row operand at each column. What
+    /// only loads or converts is no value to store, and neither is what every reader reads as widely.
     #[test]
-    fn a_parameter_that_gave_another_is_given_in_turn() {
-        // Two loads read one clamped group at two multiples: one parameter, which the head and the row give. The
-        // subroutine is over those two, and the group is computed in its body.
-        let (kept, _) = outlined(
-            "for a in 0..3072:
-  for c in 0..64:
-    for k in 0..8:
-      x = load X[a / 64, k]
-      y = load Y[128 * ((c < 16 ? a / 64 : 0) / 3), k]
-      z = load Z[16 * ((c < 16 ? a / 64 : 0) / 3), k]
-      w = load W[c, k]
-      p = x * y
-      q = p * z
-      r = q * w
-      s <- add(s, r) over k
-    e = exp(s)
-    o = e + s
-    out[a, c] = o",
-            "acc0",
+    fn a_value_of_fewer_coordinates_than_its_reader_is_a_subroutine() {
+        let norm = "for i in 0..4:\n  for k in 0..8:\n    x = load X[i, k]\n    q = x * x\n    m <- add(m, q) over k\n  a = m / 3.0\n  b = a + 0.5\n  r = rsqrt(b)\n  for j in 0..8:\n    y = load X[i, j]\n    o = y * r\n    O[i, j] = o";
+        assert_eq!(
+            headers(&outlined(norm)),
+            [
+                "(p0 in 0..4): v3 <- add(v3, v2) over v0",
+                "(p0 in 0..4): v3 = rsqrt(v2)"
+            ]
         );
-        assert!(
-            kept.contains("(p0 in 0..48, p1 in 0..64) -> acc0:")
-                || kept.contains("(p0 in 0..64, p1 in 0..48) -> acc0:"),
-            "{kept}"
+        let outer = |row: &str| {
+            format!(
+                "for i in 0..4:\n  a = load X[i]\n{row}  for j in 0..6:\n    b = load Z[j]\n    o = v * b\n    O[i, j] = o"
+            )
+        };
+        assert_eq!(
+            headers(&outlined(&outer("  v = sigmoid(a)\n"))),
+            ["(p0 in 0..4): v1 = sigmoid(v0)"]
         );
+        assert!(headers(&outlined(&outer("  v = a\n"))).is_empty());
+        assert!(headers(&outlined(&outer("  f32 v = a\n"))).is_empty());
+        // The reader took the value into its subroutine, so nothing of it is left in the kernel's own statements.
+        let taken = "for i in 0..4:\n  a = load X[i]\n  v = rsqrt(a)\n  for j in 0..6:\n    for k in 0..8:\n      b = load Y[j, k]\n      p = b * v\n      s <- add(s, p) over k\n    O[i, j] = s";
+        let out = outlined(taken);
+        let kernel = &out[out.rfind("\nfor i").unwrap()..];
+        assert_eq!(kernel.matches("call ").count(), 1, "{out}");
+        let whole = "for i in 0..4:\n  a = load X[i]\n  v = exp(a)\n  w = v + 1.0\n  O[i] = w";
+        assert!(headers(&outlined(whole)).is_empty());
     }
 
+    /// The exponential a sum and the output both take is one subroutine, whatever stands between its statements.
     #[test]
-    fn a_value_under_a_condition_or_read_while_it_folds_is_no_subroutine() {
-        let guarded = body(
-            "for i in 0..4:
-  x = load X[i]
-  if x:
-    y = exp(x)
-    out[i] = y",
+    fn a_value_two_computations_share_is_a_subroutine() {
+        let given = "for i in 0..4:\n  for k in 0..8:\n    x = load X[i, k]\n    m <- maximum(m, x) over k\n  for j in 0..8:\n    y = load X[i, j]\n    d = y - m\n    e = exp(d)\n    s <- add(s, e) over j\n  for c in 0..8:\n    z = load X[i, c]\n    f = z - m\n    g = exp(f)\n    o = g / s\n    O[i, c] = o";
+        let out = outlined(given);
+        assert_eq!(
+            headers(&out),
+            [
+                "(p0 in 0..4): v2 <- maximum(v2, v1) over v0",
+                "(p0 in 0..4, p1 in 0..8): v3 = exp(v2)",
+                "(p0 in 0..4): v2 <- add(v2, v1) over v0"
+            ],
+            "{out}"
         );
-        assert!(
-            outline_value(&guarded, Name::from("y"), &[], &[])
-                .unwrap()
-                .is_none()
-        );
-        let absent = outline_value(&guarded, Name::from("nothing"), &[], &[]).unwrap();
-        assert!(absent.is_none());
-    }
-
-    #[test]
-    fn a_call_the_value_reads_stays_a_call_of_the_subroutine() {
-        let given = body(
-            "sub zero(i in 0..8) -> z:
-  z = load start[i]
-sub walk(t in 0..4, i in 0..8) -> v seed zero[start]:
-  old = recur(t - 1, i)
-  w = load W[t, i]
-  v = old * w
-for t in 0..4:
-  for i in 0..8:
-    v = call walk[W, start](t, i)
-    y = exp(v)
-    a = y + 1.0
-    b = y * a
-    out[t, i] = b",
-        );
-        let normal = written_out(&given).unwrap();
-        let value = normal
-            .iter_stmts()
-            .iter()
-            .find_map(|stmt| match &**stmt {
-                Statement::Assign(a) if a.value.text().starts_with("exp(") => Some(a.name),
-                _ => None,
-            })
-            .unwrap();
-        let (kept, target) = outline_value(&normal, value, &[], &[]).unwrap().unwrap();
-        // The recurrence is called from the subroutine alone.
-        assert!(
-            target
-                .body
-                .iter_stmts()
-                .iter()
-                .any(|stmt| matches!(**stmt, Statement::Call(_)))
-        );
-        assert_eq!(text(&kept).matches("call s_").count(), 2, "{}", text(&kept));
+        assert!(reductions_outlined(&body(&out)).is_ok());
     }
 }

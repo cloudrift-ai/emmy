@@ -1,7 +1,7 @@
-# A product reads two rows of a block, then the same two swapped: one value. The product's operands are one number,
-# so it orders them by what they pass, and each sum passes four arguments, one per place of the two reads it keeps.
-# From the forms case of the same name, which holds the decision that a value at one place is a call of the value at
-# any place.
+# A product reads two rows of a block, then the same two swapped: one value. The product's operands are one number, so
+# it orders them by what they pass, and each sum passes four arguments: the column, the block and the two rows. From
+# the forms case of the same name, which holds the decision that a value at one place is a call of the value at any
+# place.
 # body
 for b in 0..4:
  for c in 0..4:
@@ -21,5 +21,5 @@ for b in 0..4:
       v = e - sb
       out[b, c, i, j] = v
 # same
-sa(c + 4, 8 * b, i, j)
-sb(c + 4, 8 * b, j, i)
+sa(c, b, i, j)
+sb(c, b, j, i)

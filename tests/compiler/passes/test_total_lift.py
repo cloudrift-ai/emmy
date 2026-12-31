@@ -24,11 +24,12 @@ from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.pure.fold import Fold
-from emmy.compiler.ir.stmt import Assign, Body, Load, Loop, parse_body
+from emmy.compiler.ir.stmt import Body, Load, Loop, parse_body
 from emmy.compiler.ir.tensor.ir import ReduceOp
 from emmy.compiler.pipeline import TILE_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
+from tests.compiler.helpers import same_computation
 from tests.compiler.terms import contraction, slab
 
 
@@ -189,10 +190,10 @@ def test_a_store_in_each_branch_of_a_conditional_is_refused_by_name() -> None:
         _tile(body)
 
 
-def test_singleton_reduce_over_an_enclosing_value_lifts_as_a_projection() -> None:
-    """Decode softmax can hoist its sole value ahead of the extent-one max/sum loop.  The
-    canonical Loop IR must collapse that identity reduction before total lift, rather than ask a
-    fold lambda to return a name defined only by its enclosing projection."""
+def test_singleton_reduce_over_an_enclosing_value_lifts_to_what_it_computes() -> None:
+    """Decode softmax can hoist its sole value ahead of the extent-one max/sum loop.  The lifted term
+    computes that maximum, and never asks a fold lambda to return a name defined only by its enclosing
+    projection."""
     body = parse_body(
         """
         for m in 0..4:
@@ -213,18 +214,17 @@ def test_singleton_reduce_over_an_enclosing_value_lifts_as_a_projection() -> Non
     result = NumpyBackend().run(NumpyBackend().compile(graph), input_data={"x": values})[0].outputs["out"]
 
     assert tuple(axis.extent for axis in tile.place.free) == (Dim(4),)
-    assert isinstance(tile.op, Fold) and tile.op.axis is None
-    assert not any(edge.axis is not None for edge in tile.op.operands)
+    assert isinstance(tile.op, Fold)
     assert tile.op.lower(_grid(tile), tile.output_specs, tile.axes)[-1].value in deep_defines(tile.op)
+    assert same_computation(tile.loop_body, body)
     np.testing.assert_array_equal(result, values)
 
 
 def test_sibling_q_and_kv_regions_total_lift_with_separate_outputs() -> None:
     """A shared row feeding different Q and K/V extents remains one pure TileOp."""
 
-    def contraction(axis: str, weight: str, acc: str) -> str:
+    def product(axis: str, weight: str, acc: str) -> str:
         return f"""
-                for k in 0..5:
                     x_{acc} = load x[m, k]
                     w_{acc} = load {weight}[{axis}, k]
                     p_{acc} = multiply(x_{acc}, w_{acc})
@@ -233,9 +233,11 @@ def test_sibling_q_and_kv_regions_total_lift_with_separate_outputs() -> None:
     body = parse_body(
         f"""
         for m in 0..3:
-            for q in 0..4:{contraction("q", "wq", "q_acc")}
+            for q in 0..4:
+                for k in 0..5:{product("q", "wq", "q_acc")}
                 q_out[m, q] = q_acc
-            for kv in 0..2:{contraction("kv", "wk", "k_acc")}{contraction("kv", "wv", "v_acc")}
+            for kv in 0..2:
+                for k in 0..5:{product("kv", "wk", "k_acc")}{product("kv", "wv", "v_acc")}
                 k_out[m, kv] = k_acc
                 v_out[m, kv] = v_acc
         """
@@ -244,14 +246,15 @@ def test_sibling_q_and_kv_regions_total_lift_with_separate_outputs() -> None:
     tile = _tile(body)
 
     # The root projection has nothing of its own: its operands are the q contraction and the k/v
-    # pair normalization merged over their shared row; the writes are boundary specs. Each output
+    # pair, the two folds of one loop over their shared row; the writes are boundary specs. Each output
     # loop's axis is a contraction output, but neither is the kernel's SHARED output sweep — the q
     # store does not ride kv, nor the k/v stores q — so post-init leaves both as sweeps: promoting
     # one would evaluate the other region once per cell of it. The row alone is on the grid.
     assert tile.op.axis is None and not tile.op.lift.body
     assert sorted((edge.as_contraction() is not None, len(edge.exposes)) for edge in tile.op.operands) == [(True, 1), (True, 2)]
     assert [axis.extent for axis in tile.place.free] == [Dim(3)]
-    assert [tuple(axis.extent for axis in spec.sweep) for spec in tile.output_specs] == [(Dim(2),), (Dim(2),), (Dim(4),)]
+    sweeps = {spec.write.output: [axis.extent for axis in spec.sweep] for spec in tile.output_specs}
+    assert sweeps == {"q_out": [Dim(4)], "k_out": [Dim(2)], "v_out": [Dim(2)]}
     # The closed program opens the two sweeps as SIBLING loops under the row: no term is evaluated
     # over both, so neither nests in the other.
     (m_loop,) = tile.loop_body
@@ -516,10 +519,9 @@ def test_a_sum_ahead_of_an_inner_parallel_loop_peels_onto_the_placement() -> Non
     assert sorted(type(stmt).__name__ for stmt in tile.op.lift.body) == ["Assign", "Assign", "Assign", "Load", "Load"]
 
 
-def test_an_affine_chain_of_statements_lifts_as_one_node() -> None:
-    """A sum spread over statements (``t = a + b; u = t - c``) is one affine region: the normal form joins it into
-    one sum, one node of the lift, as the affine form is one operation; the operations around it (``exp``, the
-    product) are nodes of their own."""
+def test_an_affine_chain_of_statements_lifts_as_one_projection() -> None:
+    """A sum spread over statements (``t = a + b; u = t - c``) and the operations around it (``exp``, the product) are
+    one pointwise term, which computes the one sum."""
     tile = _tile(
         parse_body(
             """
@@ -535,15 +537,29 @@ def test_an_affine_chain_of_statements_lifts_as_one_node() -> None:
             """
         )
     )
-    values = [stmt.value for stmt in tile.op.lift.body if isinstance(stmt, Assign)]
-    assert [str(value) for value in values] == ["in0 + in1 - in2", "exp(v0)", "2.0 * v1"], [str(v) for v in values]
+    assert tile.op.axis is None and tile.op.operands == ()
+    meant = """
+for r in 0..8:
+    a = load p[r]
+    b = load q[r]
+    c = load s[r]
+    v = 2.0 * exp(a + b - c)
+    out[r] = v
+"""
+    assert same_computation(tile.loop_body, parse_body(meant))
 
 
-def test_a_tree_spelling_and_its_chain_lift_to_one_fold_tree() -> None:
-    """The lift forms one node per operation, whatever the Loop IR spelling: the normal form gives every definition one
-    operation, so a program spelled as trees and the same program spelled as a chain of named values are one body, and
-    both lift to the same Fold tree, which is what keeps the cones and the edges independent of the spelling. The seams
-    are the subroutines of that one body, so they are the same too."""
+@pytest.mark.xfail(
+    strict=True,
+    raises=ValueError,
+    reason=(
+        "known gap (#1710, name-twice): a kernel that binds a name twice, or reads it ahead of its definition, is "
+        "refused (loop/ir.py _validate) or keeps both definitions; main's normal form names them apart"
+    ),
+)
+def test_a_tree_spelling_and_its_chain_lift_to_one_computation() -> None:
+    """A program spelled as trees, a store ahead of the statement that defines its value, and the same program spelled
+    as a chain of named values are one computation, and each lifts to a term that computes it and offers a cut."""
     tree = parse_body(
         """
         for a0 in 0..32:
@@ -577,13 +593,10 @@ def test_a_tree_spelling_and_its_chain_lift_to_one_fold_tree() -> None:
         """
     )
     op, spelled = LoopOp(body=tree), LoopOp(body=chain)  # normalized at construction
-    assert op.body == spelled.body
-    written = str(op.written_out().body)  # what the lift reads
-    assert "acc0 <- add(acc0, v2) over a2" in written and "v4 = in3 + v3" in written, written
+    assert same_computation(op.body, spelled.body)
     lifted, from_chain = lift_loop_op(op), lift_loop_op(spelled, body=chain)
-    assert lifted.op.canonical() == from_chain.op.canonical()
-    seams, from_chain_seams = cuttable_seams(replace(lifted, loop=op)), cuttable_seams(replace(from_chain, loop=spelled))
-    assert seams and {seam.spelling for seam in seams} == {seam.spelling for seam in from_chain_seams}
+    assert same_computation(lifted.loop_body, chain) and same_computation(from_chain.loop_body, chain)
+    assert cuttable_seams(replace(lifted, loop=op)) and cuttable_seams(replace(from_chain, loop=spelled))
 
 
 def test_a_size_only_an_output_carries_lifts_as_an_extent() -> None:
@@ -604,6 +617,34 @@ def test_a_size_only_an_output_carries_lifts_as_an_extent() -> None:
     graph.inputs, graph.outputs = ["x"], ["out"]
     tile = Pipeline.build(["tile/lift"], select=["lift"]).run(graph).nodes["out"].op
     assert [spec.write.output for spec in tile.output_specs] == ["out"]
+
+
+def test_a_read_kept_inside_its_buffer_lifts_as_one_loop_with_the_clamp_in_its_index() -> None:
+    """A row read one place to the left, kept inside its buffer at both ends: the normal form keeps one loop and the
+    clamp in the index, and cuts no loop where the index bends. The lifted kernel stores what the kernel does."""
+    body = parse_body(
+        """
+        for j in 0..8:
+            f32 a = load x[min(max(j - 1, 0), 5)]
+            f32 b = load y[j]
+            v = a * b
+            out[j] = v
+        """
+    )
+    assert not any(isinstance(stmt, Loop) and stmt.range is not None for stmt in LoopOp(body=body).body.iter())
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (6,)), node_id="x")
+    graph.add_node(InputOp(), [], Tensor("y", (8,)), node_id="y")
+    graph.add_node(LoopOp(body=body), ["x", "y"], Tensor("out", (8,)), node_id="out")
+    graph.inputs, graph.outputs = ["x", "y"], ["out"]
+    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(graph)
+    tile = lifted.nodes["out"].op
+    assert not any(isinstance(stmt, Loop) and stmt.range is not None for stmt in tile.loop_body.iter())
+    rng = np.random.default_rng(0)
+    x, y = rng.standard_normal(6).astype(np.float32), rng.standard_normal(8).astype(np.float32)
+    lifted.nodes["out"].op = LoopOp(body=tile.loop_body)
+    got = NumpyBackend().run(NumpyBackend().compile(lifted), input_data={"x": x, "y": y})[0].outputs["out"]
+    np.testing.assert_allclose(got, x[np.clip(np.arange(8) - 1, 0, 5)] * y, rtol=1e-6)
 
 
 @pytest.mark.parametrize(

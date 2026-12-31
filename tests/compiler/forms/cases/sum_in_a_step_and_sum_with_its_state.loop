@@ -17,17 +17,18 @@ for t in 0..3:
     o = u + s
     out[t, i] = o
 # form
-sub s_49e9bc623d10(p0 in 0..3, p1 in 0..4) -> v1:
+sub s_833633adb7a3(p0 in 0..3, p1 in 0..4) -> v2 seed 0.5:
   in0 = load A[p0, p1]
+  in1 = load B[p0, p1]
   v0 = recur(p0 - 1, p1)
   v1 = in0 * v0
-sub s_99034b32e478(p0 in 0..3, p1 in 0..4) -> v1 seed 0.5:
-  v0 = call s_49e9bc623d10[A](p0, p1)
-  in0 = load B[p0, p1]
-  v1 = in0 + v0
-for a0 in 0..3:
-  for a1 in 0..4:
-    v0 = call s_49e9bc623d10[A](a0, a1) recur s_99034b32e478[A, B]
-    v1 = call s_99034b32e478[A, B](a0, a1)
-    v2 = v0 + v1
-    out[a0, a1] = v2
+  v2 = in1 + v1
+sub s_2898dbecff9b(p0 in 0..3, p1 in 0..4) -> v3:
+  v0 = call s_833633adb7a3[A, B](p0 - 1, p1)
+  v1 = call s_833633adb7a3[A, B](p0, p1)
+  in0 = load A[p0, p1]
+  v2 = in0 * v0
+  v3 = v1 + v2
+for a0 in 0..12:
+  v0 = call s_2898dbecff9b[A, B](a0 / 4, a0 % 4)
+  out[a0 / 4, a0 % 4] = v0

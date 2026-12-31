@@ -371,7 +371,7 @@ def kernel_identity(op) -> str | None:
     a ``perf`` row, a routing row, a fork's offer and a golden's stored kernel name one kernel alike. ``None`` for a
     kernel no tile stands behind, which nothing can name."""
     tile = kernel_tile(op)
-    return tile.identity_key(structural=False, with_io=True) if tile is not None else None
+    return tile.identity_key(with_io=True) if tile is not None else None
 
 
 def kernel_name(op) -> str:
@@ -381,7 +381,7 @@ def kernel_name(op) -> str:
     never stored: pins, launches and every tool address a kernel by it."""
     from emmy.compiler.structural import digest  # noqa: PLC0415
 
-    return name_of(kernel_identity(op) or op.identity_key(structural=False, with_io=True) or digest(repr(op)))
+    return name_of(kernel_identity(op) or op.identity_key(with_io=True) or digest(repr(op)))
 
 
 def name_of(identity: str) -> str:

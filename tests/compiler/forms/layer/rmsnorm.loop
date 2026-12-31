@@ -1,0 +1,17 @@
+# RMSNorm: each row over the root of the mean of its squares, times a weight. A sequence of 3, a width of 8. The width is
+# a power of two, as it is in both models, so the mean is the sum times a literal that is exact.
+# body
+for i in 0..3:
+  for k in 0..8:
+    f32 x = load X[i, k]
+    q = x * x
+    s <- add(s, q) over k
+  m = 0.125 * s
+  e = m + 9.999999974752427e-07
+  r = rsqrt(e)
+  for d in 0..8:
+    f32 y = load X[i, d]
+    n = y * r
+    f32 w = load W[d]
+    z = n * w
+    O[i, d] = z

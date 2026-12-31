@@ -17,11 +17,9 @@ def approximate_forms(ctx: Context) -> dict[str, str]:
     if precision_pin(FAST_EXP):
         picks["exp"] = "exp_fast"
     if precision_pin(FAST_DIV):
-        picks |= {"divide": "divide_fast", "reciprocal": "reciprocal_fast"}
+        picks["divide"] = "divide_fast"
     if precision_pin(FAST_SQRT):
         picks["sqrt"] = "sqrt_fast"
     if precision_pin(FAST_MATH) and precision_pin(FAST_EXP):
         picks |= {name: f"{name}_fast" for name in ("log", "sin", "cos", "pow", *(("tanh",) if ctx.has_tanh_approx else ()))}
-    if "exp" in picks and "divide" in picks:
-        picks["sigmoid"] = "sigmoid_fast"
     return picks

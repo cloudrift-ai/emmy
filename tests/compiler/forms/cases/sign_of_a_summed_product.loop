@@ -1,0 +1,46 @@
+# A sign is the product's and the sum's, not a factor's: a negated factor, a negated product and the sum of the products
+# negated where it is read are one form.
+# body
+for i in 0..8:
+  for j in 0..8:
+    for k in 0..4:
+      x = load X[i, k]
+      y = load Y[j, k]
+      p = x * y
+      s <- add(s, p) over k
+    e = exp(-s)
+    out[i, j] = e
+# body
+for i in 0..8:
+  for j in 0..8:
+    for k in 0..4:
+      x = load X[i, k]
+      y = load Y[j, k]
+      n = -x
+      p = n * y
+      s <- add(s, p) over k
+    e = exp(s)
+    out[i, j] = e
+# body
+for i in 0..8:
+  for j in 0..8:
+    for k in 0..4:
+      x = load X[i, k]
+      y = load Y[j, k]
+      q = x * y
+      p = -q
+      s <- add(s, p) over k
+    e = exp(s)
+    out[i, j] = e
+# form
+sub s_84d04e1b0047(p0 in 0..8, p1 in 0..8) -> v2:
+  for a0 in 0..4:
+    in0 = load X[p0, a0]
+    in1 = load Y[p1, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+  v1 = -acc0
+  v2 = exp(v1)
+for a0 in 0..64:
+  v0 = call s_84d04e1b0047[X, Y](a0 / 8, a0 % 8)
+  out[a0 / 8, a0 % 8] = v0

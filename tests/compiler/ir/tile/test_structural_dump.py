@@ -146,7 +146,7 @@ def test_a_computed_edge_nests_as_a_subtree_a_materialized_one_is_a_leaf() -> No
     assert "‹computed›" in a_line and "Fold  free" in a_line
     assert any("‹materialized›" in ln and "load Wg" in ln for ln in lines)
     # The cone's own body is reached BELOW the a edge — the subtree is really rendered.
-    assert any("xhat = xhat_e * xhat_s" in ln for ln in lines)
+    assert any("xhat = xhat_s * xhat_e" in ln for ln in lines)
 
 
 def _two_operand_reader() -> Fold:
@@ -306,7 +306,7 @@ def test_a_lambda_binds_an_enclosing_value_as_a_trailing_param() -> None:
     m = Axis("m", 128)
     tile = TileOp(op=node, place=Placement(free=(m,), grid=(m,), mapped=True), axes=(m, K_PRODUCT))
     text = tile.pretty_body()
-    assert "│  └─ lift: λ(k, m, m_run) -> (p)" in text
+    assert "│  └─ lift: λ(m, k, m_run) -> (p)" in text
     assert "captures" not in text
 
 

@@ -1,0 +1,35 @@
+# A product over a block of rows, and again at the first row of each: the row is the block at one digit nought. The
+# two places are one subroutine over the block, called at the row with that digit 0, in whichever order they stand.
+# body
+for a in 0..3:
+  for b in 0..2:
+    x = load X[2 * a + b]
+    y = load Y[a]
+    v = x * y
+    O[a, b] = v
+  x2 = load X[2 * a]
+  y2 = load Y[a]
+  w = x2 * y2
+  P[a] = w
+# body
+for a in 0..3:
+  x2 = load X[2 * a]
+  y2 = load Y[a]
+  w = x2 * y2
+  P[a] = w
+  for b in 0..2:
+    x = load X[2 * a + b]
+    y = load Y[a]
+    v = x * y
+    O[a, b] = v
+# form
+sub s_f2bcd5ae0d57(p0 in 0..3, p1 in 0..2) -> v0:
+  in0 = load X[2 * p0 + p1]
+  in1 = load Y[p0]
+  v0 = in0 * in1
+for a0 in 0..3:
+  v0 = call s_f2bcd5ae0d57[X, Y](a0, 0)
+  for a1 in 0..2:
+    v1 = call s_f2bcd5ae0d57[X, Y](a0, a1)
+    O[a0, a1] = v1
+  P[a0] = v0

@@ -1,0 +1,11 @@
+# Every term cancels: the value is the integer zero, since no literal fed it and the load says no type. The store reads
+# it, and nothing loads the buffer.
+# body
+for i in 0..8:
+  x = load X[i]
+  o = x - x
+  O[i] = o
+# form
+let v0 = 0
+for a0 in 0..8:
+  O[a0] = v0

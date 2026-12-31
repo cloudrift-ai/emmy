@@ -17,8 +17,8 @@ body and its rows; a target no fresh kernel writes all the outputs of, and none 
 split), is dropped with its decisions and rows, since a row is a schedule of one kernel, and the fresh kernels that
 write its outputs are added with no row; a decision the fresh parent no longer
 takes the same way (another arm, another number of pieces) is dropped with its pieces' rows, unless only its seam
-keys moved and another cut of the fresh parent mints exactly its stored pieces, or another value it can keep leaves the
-stored kernel (:func:`_respelled`); a row whose kernel kept its
+keys moved and another cut of the fresh parent stores the values its stored pieces store or mints exactly those pieces,
+or another value it can keep leaves the stored kernel (:func:`_respelled`); a row whose kernel kept its
 identity and whose keys name the same sites keeps its measurement, and one whose kernel was re-keyed, or whose
 scoped keys were re-spelled onto the nearest offered sites or dropped, keeps its schedule and loses its microseconds
 — a proposal, no evidence until a record run on the card measures it again. Re-keyed means the stored body and the
@@ -43,18 +43,23 @@ measurement kept; of the rows on one measurement key stands the one a DB import 
 
 from __future__ import annotations
 
+import pickle
 import re
-from collections import Counter
-from collections.abc import Mapping
+from collections import ChainMap, Counter
+from collections.abc import Callable, Collection, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from itertools import combinations, product
 from math import prod
+from multiprocessing import get_context
 from pathlib import Path
 
+from emmy import config
 from emmy.compiler import pipeline, provenance
 from emmy.compiler.context import Context
 from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Graph, Node
+from emmy.compiler.ir.loop.assembly import UnfusableStmt
 from emmy.compiler.ir.loop.ir import LoopOp
 from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
 from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, unspelled
@@ -64,6 +69,7 @@ from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.knob import family_of
 from emmy.compiler.pipeline.knob import get as knob_of
 from emmy.compiler.pipeline.passes.tile._layout import settled_layouts
+from emmy.compiler.pipeline.passes.tile._piece_arm import Unnamed, arm_of_pieces
 from emmy.compiler.pipeline.passes.tile._row import kernel_offers, pinned_terms
 from emmy.compiler.pipeline.passes.tile._subroutine import (
     cuttable_seams,
@@ -165,8 +171,7 @@ def isolated_program(document: GoldenFile, kernel: Kernel, bindings: Mapping[str
     matches = [
         node.id
         for node in graph.nodes.values()
-        if isinstance(node.op, TileOp)
-        and node.op.with_io(graph, node).identity_key(structural=False, with_io=True) == kernel.exact_identity
+        if isinstance(node.op, TileOp) and node.op.with_io(graph, node).identity_key(with_io=True) == kernel.exact_identity
     ]
     if len(matches) != 1:
         raise ValueError(f"kernel {_label(kernel)} has {len(matches)} exact matches after its recorded route")
@@ -196,7 +201,7 @@ def _replay(
 
     def decide(fp):
         if fp.structural and isinstance(fp.root_op, TileOp):
-            route = by_parent.get(ref_of.get(fp.root_op.identity_key(structural=False, with_io=True)))
+            route = by_parent.get(ref_of.get(fp.root_op.identity_key(with_io=True)))
             if route is not None:
                 arm = spelled_arm(fp, route.arm)
                 if arm is not None:
@@ -207,11 +212,11 @@ def _replay(
         return next(fp.leaves())
 
     def on_routing(parent, arm, pieces, _ids) -> None:
-        route = by_parent.get(ref_of.get(parent.identity_key(structural=False, with_io=True)))
+        route = by_parent.get(ref_of.get(parent.identity_key(with_io=True)))
         if route is None:
             return
         if minted is not None:
-            minted.update((piece.identity_key(structural=False, with_io=True), piece) for piece in pieces)
+            minted.update((piece.identity_key(with_io=True), piece) for piece in pieces)
         kernels = [definition(piece) for piece in pieces]
         same = len(kernels) == len(route.children) and {str(k): str(v) for k, v in arm.items()} == {
             str(k): str(v) for k, v in route.arm.items()
@@ -252,6 +257,8 @@ class Report:
     #: The kernels that kept their identity and took the body a fresh lowering writes in place of the stored one.
     rewritten: list[str] = field(default_factory=list)
     dropped_kernels: list[str] = field(default_factory=list)
+    #: The programs the compiler refuses to lower, whose kernels stand as the file holds them, and why.
+    refused: list[str] = field(default_factory=list)
     #: The kernels the fresh lowering of a program writes that the file did not hold, now its targets.
     added: list[str] = field(default_factory=list)
     dropped_routes: list[str] = field(default_factory=list)
@@ -277,6 +284,7 @@ class Report:
                 self.rekeyed,
                 self.rewritten,
                 self.dropped_kernels,
+                self.refused,
                 self.added,
                 self.dropped_routes,
                 self.respelled,
@@ -296,6 +304,7 @@ class Report:
             f"{len(self.rekeyed)} of {self.kernels} kernels re-keyed, {len(self.dropped_kernels)} dropped, "
             f"{len(self.added)} added, {len(self.dropped_routes)} decisions dropped, {len(self.demoted)} measured rows demoted"
         ]
+        out.extend(f"kept as stored, the compiler refuses {reason}" for reason in self.refused)
         out.extend(f"re-keyed {name}" for name in self.rekeyed)
         out.extend(f"re-wrote the body of {name}" for name in self.rewritten)
         out.extend(f"re-pointed {name}" for name in self.repointed)
@@ -314,19 +323,110 @@ class Report:
         return out
 
 
-def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenFile, Report]:
+class _Known(dict):
+    """What the pure steps of a restamp gave, by what each was asked: a step asked again gives it again. The programs of
+    a file are restamped apart to fill one (:func:`_ahead`), and the restamp of the file then runs over it as it would
+    alone: a step the programs did not ask is taken, so what is known decides the time and never the outcome."""
+
+    def of(self, key: tuple, step: Callable[[], object]):
+        if key not in self:
+            self[key] = step()
+        return self[key]
+
+    def minted(self, root: Kernel, path: list[RoutingRow], ctx: Context, document: GoldenFile, tiles) -> list:
+        """:func:`mint` with ``minted=tiles``."""
+
+        def step() -> tuple:
+            found: dict[str, TileOp] = {}
+            taken = mint(root, path, ctx, document=document, minted=found)
+            return [(next(at for at, step in enumerate(path) if step is route), same, kernels) for route, same, kernels in taken], found
+
+        taken, found = self.of(("mint", root.ref, root.exact_identity, _spelled(path)), step)
+        tiles.update(found)
+        return [(path[at], same, kernels) for at, same, kernels in taken]
+
+
+#: The file a worker of :func:`_ahead` restamps a program of.
+_DOCUMENT: GoldenFile | None = None
+
+
+def _begin(document: GoldenFile) -> None:
+    global _DOCUMENT  # noqa: PLW0603 — one file a worker, sent once
+    _DOCUMENT = document
+    config.set_workers(1)
+
+
+def _program(index: int) -> tuple[int, bytes]:
+    known = _Known()
+    with suppress(Exception):  # the restamp of the file takes the step again and raises at its place
+        restamp(_DOCUMENT, traced=index, known=known)
+    return index, pickle.dumps(known)
+
+
+def _ahead(document: GoldenFile, jobs: int) -> _Known:
+    """What restamps of the programs of ``document`` one by one ask, on ``jobs`` processes, the largest program first. A
+    process keeps one object for each subroutine content, spelled as it first met it, so the names inside a kernel follow
+    what the process lowered before: each program has a process of its own, and what they give is read in the order of the
+    file, so the outcome follows neither ``jobs`` nor which program ends first."""
+    document.identities()  # each worker reads every kernel's identity, so they are computed once and sent with the file
+    programs = sorted(range(len(document.programs)), key=lambda index: -len(document.programs[index]["nodes"]))
+    server = get_context("forkserver")
+    server.set_forkserver_preload([__name__])
+    with server.Pool(min(jobs, len(programs)), initializer=_begin, initargs=(document,), maxtasksperchild=1) as workers:
+        found = dict(workers.imap_unordered(_program, programs))
+    known = _Known()
+    for index in range(len(programs)):
+        known.update(pickle.loads(found.pop(index)))
+    return known
+
+
+def restamp(
+    document: GoldenFile, *, traced: int | None = None, jobs: int | None = None, known: _Known | None = None
+) -> tuple[GoldenFile, Report]:
     """The golden rewritten onto the fresh lowering of its programs — of traced program ``traced`` alone when
     given — and what that decided. Kernels outside the selected programs carry through unchanged, and so does a
     whole-target latency none of whose kernels is in scope. A kernel no program of the file reaches has no fresh
-    lowering: a restamp of the whole file stores it as a loop op reads it. A file no row survives in comes back with
+    lowering: a restamp of the whole file stores it as a loop op reads it, and the kernels of a program the compiler
+    refuses the same way, which the report names. A file no row survives in comes back with
     no rows: deleting it or re-recording it on the card is a decision, not a restamp.
 
     A latency written before it named its kernel set (:attr:`Latency.kernels` empty) is filled here, once, with the
     kernels the file's decisions reach from the row's target — the set a restamp swept before the field existed —
-    and is exact from then on. That fill is the one migration of files written before the field."""
+    and is exact from then on. That fill is the one migration of files written before the field.
+
+    With ``jobs`` each program is lowered and its decisions taken again in a process of its own, that many side by side,
+    and the outcome is the same to the byte on any number (:func:`_ahead`). Without, all of it runs in this process, and
+    the names inside a kernel can follow what the process lowered before."""
+    if known is None:
+        known = _Known() if jobs is None or traced is not None else _ahead(document, jobs)
     ctx = Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name or None)
     report = Report()
     targets = [kernel for kernel in document.targets() if traced is None or kernel.traced == traced]
+    groups: dict[tuple, list[Kernel]] = {}
+    for kernel in targets:
+        groups.setdefault((kernel.traced, tuple(sorted(kernel.bindings.items()))), []).append(kernel)
+    # A program the file holds no target of is lowered all the same, at the sizes it was traced at.
+    for index in range(len(document.programs)) if traced is None else [traced]:
+        if not any(key[0] == index for key in groups):
+            groups[(index, ())] = []
+    lowerings: dict[tuple, tuple] = {}
+    for index, bindings in groups:
+
+        def lower(index=index, bindings=bindings) -> tuple[dict | None, dict | str]:
+            origins: dict[frozenset[str], tuple[str, ...]] = {}
+            try:
+                return lift_targets(specialize_program(document.program(index), dict(bindings)), ctx, origins=origins), origins
+            except UnfusableStmt as refused:
+                return None, str(refused)
+
+        lifted, origins = known.of(("lift", index, bindings), lower)
+        if lifted is not None:
+            lowerings[index, bindings] = lifted, origins
+        elif traced is not None:
+            raise UnfusableStmt(origins)
+        else:  # no fresh lowering stands for its kernels: the file keeps them as it does every kernel out of scope
+            report.refused.append(f"program {index}{f' at {dict(bindings)}' if bindings else ''}: {origins}")
+    targets = [kernel for key in lowerings for kernel in groups[key]]
     # A target is its program's kernel, whatever cut of another program stores a piece as the same kernel: it is
     # lowered from its own program, in scope or not, and a decision on it replays from it.
     others = {kernel.ref for kernel in document.targets()} - {kernel.ref for kernel in targets}
@@ -341,6 +441,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                     reached.setdefault(child, route)
 
     fresh: dict[int, Kernel | None] = {}  # a kernel's ref -> the kernel as the fresh lowering has it, None if dropped
+    gone: dict[int, str] = {}  # a dropped kernel's ref -> what the first decision or program that lost it says
     added: list[Kernel] = []  # pieces the fresh lowering mints that the file holds under no ref
     tiles: dict[str, TileOp] = {}  # a fresh kernel's exact identity -> the tile the lowering built it as
 
@@ -351,7 +452,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             if candidate is not None and candidate.exact_identity == identity:
                 return ref
         for stored in (*added, *document.kernels):
-            if stored.ref not in scope and _identity(stored) == identity:
+            if stored.ref not in scope and _written_shapes(stored) == kernel.written_shapes and _identity(stored) == identity:
                 return stored.ref
         ref = max(stored.ref for stored in (*document.kernels, *added)) + 1
         added.append(kernel.with_ref(ref))
@@ -359,19 +460,9 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
 
     report.kernels = len(scope)
 
-    groups: dict[tuple, list[Kernel]] = {}
-    for kernel in targets:
-        groups.setdefault((kernel.traced, tuple(sorted(kernel.bindings.items()))), []).append(kernel)
-    # A program the file holds no target of is lowered all the same, at the sizes it was traced at.
-    for index in range(len(document.programs)) if traced is None else [traced]:
-        if not any(key[0] == index for key in groups):
-            groups[(index, ())] = []
     unheld: list[Kernel] = []  # fresh targets that stand in for what the file lost
-    for (index, bindings), kernels in groups.items():
-        program = document.program(index)
-        specialized = specialize_program(program, dict(bindings))
-        origins: dict[frozenset[str], tuple[str, ...]] = {}
-        lifted = lift_targets(specialized, ctx, origins=origins)
+    for (index, bindings), (lifted, origins) in lowerings.items():
+        kernels = groups[index, bindings]
         stood_for, split = set(), set()
         writes = {kernel.ref: wire_writes(kernel.loop_ir) for kernel in kernels}
         stands = {kernel.ref: next((outputs for outputs in lifted if writes[kernel.ref] <= outputs), None) for kernel in kernels}
@@ -384,7 +475,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                     (
                         outputs
                         for outputs, tile in lifted.items()
-                        if outputs not in stands.values() and tile.identity_key(structural=False, with_io=True) == identity
+                        if outputs not in stands.values() and tile.identity_key(with_io=True) == identity
                     ),
                     None,
                 )
@@ -393,20 +484,21 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             if outputs is None:
                 fresh[kernel.ref] = None
                 split |= writes[kernel.ref]
-                report.dropped_kernels.append(f"{_label(kernel)}: no fresh kernel writes its outputs")
+                gone[kernel.ref] = "no fresh kernel writes its outputs"
+                report.dropped_kernels.append(f"{_label(kernel)}: {gone[kernel.ref]}")
                 continue
             if writes[kernel.ref] < outputs:  # the fresh kernel writes more: it computes other ops of the program too
                 kernel = replace(kernel, origins=origins.get(outputs, ()))
             tile = lifted[outputs]
             stood_for.add(outputs)
             fresh[kernel.ref] = _rekeyed(kernel, definition(tile), report)
-            tiles[tile.identity_key(structural=False, with_io=True)] = tile
+            tiles[tile.identity_key(with_io=True)] = tile
         # A program no stored target stands in takes every fresh kernel; a target the lowering split, the ones that
         # write its outputs. A program holding some of its kernels on purpose (a realization case) keeps just those.
         for outputs, tile in lifted.items():
             if outputs not in stood_for and (not stood_for or outputs & split):
                 unheld.append(definition(tile, traced=index, origins=origins.get(outputs, ()), bindings=dict(bindings)))
-                tiles[tile.identity_key(structural=False, with_io=True)] = tile
+                tiles[tile.identity_key(with_io=True)] = tile
 
     carried = others | {child for route in document.routing if route.parent not in scope for child in route.children}
     routing: list[RoutingRow | None] = list(document.routing)
@@ -456,11 +548,20 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         if (key := _spelled(path)) not in replays:
             # One replay down the plain decisions below this one takes each of them as its own replay would.
             extended = [*path, *_plain_descent(document.routing, path[-1], scope)]
-            for old, taken, pieces in mint(fresh[path[0].parent], extended, ctx, document=document, minted=tiles):
+            for old, taken, pieces in known.minted(fresh[path[0].parent], extended, ctx, document, tiles):
                 at = next(at for at, step in enumerate(extended) if step is old)
                 replays[_spelled(extended[: at + 1])] = (taken, pieces)
             replays.setdefault(key, (False, []))
         return replays[key]
+
+    def respell(root: Kernel, path: list[RoutingRow], parent: Kernel) -> tuple | bool | None:
+        def step() -> tuple:
+            found: dict[str, TileOp] = {}
+            return _respelled(document, root, path, parent, ChainMap(found, tiles), ctx), found
+
+        answer, found = known.of(("respell", root.ref, root.exact_identity, parent.exact_identity, _spelled(path)), step)
+        tiles.update(found)
+        return answer
 
     for level in sorted({depth[route.parent] for route in document.routing if route.parent in scope}):
         for index, route in enumerate(document.routing):
@@ -469,9 +570,11 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             path = [*_path_in(reached, route.parent), route]
             if any(fresh.get(step.parent) is None for step in path):
                 routing[index] = None
-                report.dropped_routes.append(f"{_label(document.kernel(route.parent))} {route.arm}: its parent is gone")
+                why = next(gone.get(step.parent, "no decision mints it") for step in path if fresh.get(step.parent) is None)
+                report.dropped_routes.append(f"{_label(document.kernel(route.parent))} {route.arm}: its parent is gone, since {why}")
                 for child in route.children:
                     fresh.setdefault(child, None)
+                    gone.setdefault(child, why)
                 continue
             elsewhere = ([*_path_in(reached, via.parent), via, route] for via in also.get(route.parent, ()))
             path = next((other for other in elsewhere if not replay(path)[0] and replay(other)[0]), path)
@@ -489,7 +592,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                 and _identity(document.kernel(route.parent)) == fresh[route.parent].exact_identity
                 and Counter(kernel.exact_identity for kernel in kernels) != wanted
             )
-            found = _respelled(document, root, path, fresh[route.parent], tiles, ctx) if not same or misnamed or moved else None
+            found = respell(root, path, fresh[route.parent]) if not same or misnamed or moved else None
             if found and moved and not misnamed and Counter(kernel.exact_identity for kernel in found[1]) != wanted:
                 found = None  # no cut of the parent mints the stored pieces: the stored spelling stands
             if found:
@@ -500,10 +603,13 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                 same = True
             if not same:
                 routing[index] = None
-                why = f"the respell stopped at {RESPELL_TRIES} cuts" if found is False else "the fresh parent does not take it the same way"
+                why = _untaken(document, route, tiles.get(fresh[route.parent].exact_identity))
+                if found is False:
+                    why = f"the respell stopped at {RESPELL_TRIES} cuts"
                 report.dropped_routes.append(f"{_label(document.kernel(route.parent))} {route.arm}: {why}")
                 for child in route.children:
                     fresh.setdefault(child, None)
+                    gone.setdefault(child, why)
                 continue
             for position, (child, kernel) in enumerate(zip(route.children, kernels, strict=True)):
                 minted.setdefault(child, []).append((index, position, kernel))
@@ -515,6 +621,8 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
     kernels: list[Kernel] = []
     stored_as: dict[int, int] = {}  # every surviving kernel's ref -> the ref it is stored under
     by_identity: dict[str, Kernel] = {}
+    # A restamp of one program lifts, of the other programs' kernels, only those a kernel of its own can be the same as.
+    near = {kernel.written_shapes for kernel in (*fresh.values(), *added, *unheld) if kernel is not None}
     for kernel in (*document.kernels, *added):
         if kernel.ref not in scope or (kernel.ref not in fresh and kernel.ref in carried):
             # No fresh lowering stands for it. A restamp of the file stores it as it reads; one of a program leaves
@@ -524,7 +632,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             rekeyed = fresh.get(kernel.ref)
         if rekeyed is None:  # dropped, or a piece no decision of the file reaches
             continue
-        identity = _identity(rekeyed)
+        identity = _identity(rekeyed) if traced is None or _written_shapes(rekeyed) in near else None
         if identity is not None and identity in by_identity:
             stored_as[kernel.ref] = by_identity[identity].ref
             report.dropped_kernels.append(f"{_label(kernel)}: the fresh lowering makes it the kernel {by_identity[identity].name}")
@@ -580,6 +688,9 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             lifts[key] = tile if isinstance(tile, TileOp) else None
         return lifts[key]
 
+    def offers(tile: TileOp, bindings: dict) -> dict[str, tuple[str, ...]]:
+        return known.of(("offers", tile.identity_key(with_io=True), tuple(sorted(bindings.items()))), lambda: _offers(tile, ctx))
+
     codecs: dict[tuple, ClassicScheduleCodec | None] = {}
 
     def canonical(ref: int, knobs: dict, bindings: dict) -> dict:
@@ -592,7 +703,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             tile = tile_of(ref, bindings)
             walked = () if tile is None else tuple(term for term, _ in kernel_offers(tile, ctx))
             terms = pinned_terms(walked, {k: str(v) for k, v in knobs.items()})
-            codecs[key] = ClassicScheduleCodec(ClassicScheduleContext(terms[0].tile, ctx), _offers(tile, ctx)) if terms else None
+            codecs[key] = ClassicScheduleCodec(ClassicScheduleContext(terms[0].tile, ctx), offers(tile, bindings)) if terms else None
         codec = codecs[key]
         if codec is None:
             return knobs
@@ -602,11 +713,14 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             return knobs
         return {key: spelled.get(key, value) for key, value in knobs.items()}
 
+    # The carried kernels that are ones this restamp built a tile of.
+    shapes = {definition(tile).written_shapes for tile in tiles.values()} if traced is not None else ()
+    built = {kernel.ref for kernel in kernels if _written_shapes(kernel) in shapes and _identity(kernel) in tiles}
     rows: list[Row] = []
     report.stored_as = stored_as
     for source, row in enumerate(document.rows):
         if row.kernel not in stored_as:
-            report.dropped_rows.append(f"{row.name}: its kernel is gone")
+            report.dropped_rows.append(f"{row.name}: its kernel is gone, since {gone.get(row.kernel, 'no decision mints it')}")
             continue
         # A key no knob declares decides nothing: dropped from every row, the measurement kept.
         retired = [key for key in row.knobs or {} if knob_of(family_of(key)) is None]
@@ -614,9 +728,9 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         knobs = None if row.knobs is None else {key: value for key, value in row.knobs.items() if key not in retired}
         fresh_row = replace(row, kernel=stored_as[row.kernel], knobs=knobs)
         # The keys of a kernel this restamp built, and of one it carries where the rows it carries are spelled too.
-        spelled_here = row.kernel in scope or traced is None or _identity(next(k for k in kernels if k.ref == fresh_row.kernel)) in tiles
+        spelled_here = row.kernel in scope or traced is None or fresh_row.kernel in built
         tile = tile_of(fresh_row.kernel, fresh_row.bindings) if fresh_row.knobs and spelled_here else None
-        offered = None if tile is None else _offers(tile, ctx)
+        offered = None if tile is None else offers(tile, fresh_row.bindings)
         changed = False
         if offered is not None:
             # A key whose site offers one value spells nothing: a row that spells that value says it by leaving it out.
@@ -626,7 +740,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                 if _alone(key, value, offered)
             )
             fresh_row = replace(fresh_row, knobs={key: value for key, value in fresh_row.knobs.items() if not _alone(key, value, offered)})
-            moved, dropped = _respelled_keys(fresh_row.knobs, frozenset(offered))
+            moved, dropped = _respelled_keys(fresh_row.knobs, offered)
             changed = bool(dropped) or any(old != new for old, new in moved.items())
             report.respelled_rows.extend(f"{row.name} {old} -> {new}" for old, new in moved.items() if old != new)
             report.dropped_keys.extend(f"{row.name}: {key} names no site of {_label(document.kernel(row.kernel))}" for key in dropped)
@@ -635,7 +749,15 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             # A value the kernel builder does not read is spelled as the offer spells the kernel it builds, which keeps
             # the measurement: the kernel is the one measured. A whole-file restamp spells the rows of the kernels it
             # carries too; one of a program leaves the others' as they are.
-            spelled = canonical(fresh_row.kernel, fresh_row.knobs, fresh_row.bindings)
+            held = tile_of(fresh_row.kernel, fresh_row.bindings)
+            asked = fresh_row.kernel, fresh_row.knobs, fresh_row.bindings
+            by = held and (
+                "spelled",
+                held.identity_key(with_io=True),
+                tuple(sorted(fresh_row.bindings.items())),
+                knobs_json(fresh_row.knobs),
+            )
+            spelled = known.of(by, lambda asked=asked: canonical(*asked)) if by else canonical(*asked)
             report.respelled_rows.extend(
                 f"{row.name} {key}={fresh_row.knobs[key]!r} -> {value!r}" for key, value in spelled.items() if value != fresh_row.knobs[key]
             )
@@ -656,23 +778,25 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             latencies[card] = replace(latency, kernels=tuple(dict.fromkeys(stored_as[ref] for ref in latency.kernels)))
         rows.append(replace(fresh_row, latency=latencies or None))
         report.sources.append(source)
-    rows, report.sources = _standing(rows, report)
+    rows, report.sources = _standing(rows, report, [document.rows[source].measured for source in report.sources])
     out = replace(document, kernels=kernels, routing=kept, rows=rows)
     return out, report
 
 
-def _standing(rows: list[Row], report: Report) -> tuple[list[Row], list[int]]:
+def _standing(rows: list[Row], report: Report, timed: list[bool]) -> tuple[list[Row], list[int]]:
     """``rows`` with one row per measurement key — the kernel, the regime its pins spell and the DB's key
     (:func:`~emmy.compiler.pipeline.search.db.perf_key`) — and the sources of the rows kept. Rows on one key are
     measurements of one kernel; the one kept is the one an import of the file leaves standing
     (``SearchDB.record_perf_row``: the row written last wins, and a proposal is no measurement), and each other is
-    named in ``report.dropped_rows``."""
+    named in ``report.dropped_rows``. Of two rows with no measurement now, the one that had one in the file restamped
+    (``timed``) stands: :func:`carried` can give it back."""
     keys = [
         None if row.knobs is None else (row.kernel, knobs_json(regime_pins(row.pins)), *perf_key(row.bindings, row.knobs)) for row in rows
     ]
+    weight = [(row.measured, had) for row, had in zip(rows, timed, strict=True)]
     standing: dict[tuple, int] = {}
-    for index, (row, key) in enumerate(zip(rows, keys, strict=True)):
-        if key is not None and (key not in standing or row.measurements is not None or rows[standing[key]].measurements is None):
+    for index, key in enumerate(keys):
+        if key is not None and (key not in standing or weight[index] >= weight[standing[key]]):
             standing[key] = index
     kept = [index for index, key in enumerate(keys) if key is None or standing[key] == index]
     report.dropped_rows.extend(
@@ -682,40 +806,50 @@ def _standing(rows: list[Row], report: Report) -> tuple[list[Row], list[int]]:
 
 
 def carried(
-    path: Path, document: GoldenFile, fresh: GoldenFile, report, baseline: Path, *, jobs: int | None = None
-) -> tuple[GoldenFile, list[str]]:
-    """``fresh``, the restamp of ``document`` already written to ``path``, with every time decided by the code: a row
-    whose kernel compiles under the row's schedule to the PTX ``baseline`` holds for it keeps the measurement
-    ``document`` has, whether or not the restamp re-keyed its kernel; a row whose PTX differs, or that no longer
-    realizes, loses it. A row the baseline holds no PTX for stays as the restamp left it. A whole-target latency is
-    kept when every kernel it timed still stands and every measured row of those kernels kept its code; a kernel of
-    it with no such row decides by the restamp's own rule (re-keyed or not). The second value names each row whose
-    code changed. The report is the restamp's: it says which row of ``document`` each row came from."""
+    path: Path, document: GoldenFile, fresh: GoldenFile, report: Report, baseline: Path, *, jobs: int | None = None
+) -> tuple[GoldenFile, dict[int, str]]:
+    """``fresh``, the restamp of ``document`` (the file at ``path``), with every time decided by the code: a row keeps
+    the measurement ``document`` has exactly where its kernel, compiled today under the row's schedule, does the work
+    (:func:`~emmy.compiler.pipeline.search.golden.realize.work`) of the PTX ``baseline`` holds for it over the same
+    blocks and threads, whether or not the restamp re-keyed the kernel. The identity cannot decide it: two bodies of
+    one identity, or of one key, can build kernels of other work, and the time is of the kernel that ran. A row whose
+    kernel does other work, or the same over another grid, that no
+    longer realizes, or that the baseline holds no code for loses its time. A whole-target latency is kept when every
+    kernel it timed still stands and every measured row of those kernels kept its time; a kernel of it with no such row
+    decides by the restamp's own rule (re-keyed or not). The second value says why, for each row that lost its time, by its position.
+    Writes nothing: the restamped file is compiled from a copy."""
     import tempfile  # noqa: PLC0415
 
-    from emmy.compiler.pipeline.search.golden.realize import _DOCUMENTS, ptx_path, realize  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.golden.realize import _DOCUMENTS, launches, ptx_path, realize, work  # noqa: PLC0415
 
+    timed = {index for index, source in enumerate(report.sources) if document.rows[source].measurements is not None}
+    lost: dict[int, str] = {index: "the baseline holds no code for it" for index in timed}
     with tempfile.TemporaryDirectory() as scratch:
-        realize([path], jobs=jobs, ptx=Path(scratch))
-        _DOCUMENTS.pop(str(path), None)
-        verdict: dict[int, bool] = {}  # a fresh row's index -> whether its code is the baseline's
-        for index, source in enumerate(report.sources):
-            before = ptx_path(baseline, path, source)
-            if before.exists():
-                after = ptx_path(Path(scratch), path, index)
-                verdict[index] = after.exists() and after.read_bytes() == before.read_bytes()
-    same_code: dict[int, bool] = {}  # a fresh kernel's ref -> whether every measured row of it kept its code
-    for index, same in verdict.items():
-        if document.rows[report.sources[index]].measurements is not None:
-            ref = fresh.rows[index].kernel
-            same_code[ref] = same_code.get(ref, True) and same
-    rows, changed = [], []
+        copy = fresh.dump(Path(scratch) / path.name)
+        held = {index: before for index in timed if (before := ptx_path(baseline, path, report.sources[index])).exists()}
+        realize([copy], jobs=jobs, ptx=Path(scratch), only=held)
+        _DOCUMENTS.pop(str(copy), None)
+        for index, before in held.items():
+            after = ptx_path(Path(scratch), copy, index)
+            if not after.exists():
+                lost[index] = "the compile does not realize it"
+                continue
+            was, now = before.read_text(), after.read_text()
+            if work(now) != work(was):
+                lost[index] = "its kernel does other work"
+            elif launches(now) != launches(was):
+                lost[index] = "other grid alone"
+            else:
+                del lost[index]
+    same_code: dict[int, bool] = {}  # a fresh kernel's ref -> whether every measured row of it kept its time
+    for index in timed:
+        ref = fresh.rows[index].kernel
+        same_code[ref] = same_code.get(ref, True) and index not in lost
+    rows = []
     for index, row in enumerate(fresh.rows):
         old = document.rows[report.sources[index]]
-        if index in verdict and old.measurements is not None:
-            row = replace(row, measurements=old.measurements if verdict[index] else None)
-            if not verdict[index]:
-                changed.append(row.name)
+        if index in timed:
+            row = replace(row, measurements=None if index in lost else old.measurements)
         latencies = {}
         for card, latency in (old.latency or {}).items():
             kernels = [report.stored_as.get(ref) for ref in latency.kernels]
@@ -725,7 +859,52 @@ def carried(
             elif kept is not None and all(same_code.get(ref, True) for ref in kept.kernels):
                 latencies[card] = kept
         rows.append(replace(row, latency=latencies or None))
-    return replace(fresh, rows=rows), changed
+    return replace(fresh, rows=rows), dict(sorted(lost.items()))
+
+
+def tally(document: GoldenFile, fresh: GoldenFile, report: Report, lost: Mapping[int, str]) -> dict[str, int]:
+    """What a restamp of ``document`` to ``fresh`` leaves, counted: its kernels, the measured rows that keep their
+    time, become proposals and are dropped, by reason, its decisions the same way, its latencies, and the groups (a
+    kernel at one set of sizes in one regime) that hold a measurement. ``lost`` is :func:`carried`'s reasons."""
+
+    def groups(file: GoldenFile) -> int:
+        return len({(row.kernel, knobs_json(row.bindings), knobs_json(regime_pins(row.pins))) for row in file.rows if row.measured})
+
+    def latencies(file: GoldenFile) -> int:
+        return sum(len(row.latency or {}) for row in file.rows)
+
+    before = sum(row.measured for row in document.rows)
+    out = Counter(
+        {
+            "kernels": len(document.kernels),
+            "kernels after": len(fresh.kernels),
+            "kernels re-keyed": len(report.rekeyed),
+            "programs refused": len(report.refused),
+            "rows": len(document.rows),
+            "rows after": len(fresh.rows),
+            "measured": before,
+            "measured kept": sum(row.measured for row in fresh.rows),
+            "measured, dropped": before - sum(document.rows[source].measured for source in report.sources),
+            "decisions": len(document.routing),
+            "decisions kept": len(fresh.routing) - len(report.respelled),
+            "decisions respelled": len(report.respelled),
+            "groups measured": groups(document),
+            "groups measured after": groups(fresh),
+            "latencies": latencies(document),
+            "latencies kept": latencies(fresh),
+        }
+    )
+    demoted = Counter(lost.values()) if lost else Counter({"its kernel was re-keyed or its keys moved": len(report.demoted)})
+    out.update({f"measured, now a proposal: {reason}": count for reason, count in demoted.items() if count})
+    for what, reasons in (("rows dropped", report.dropped_rows), ("decisions dropped", report.dropped_routes)):
+        out.update(f"{what}: {_reason(reason)}" for reason in reasons)
+    return dict(out)
+
+
+def _reason(line: str) -> str:
+    """The reason a report line gives, without what it names."""
+    reason = line.rpartition(": ")[2]
+    return "another row has its schedule" if reason.startswith("the schedule of ") else reason
 
 
 #: The most cuts of a parent the restamp realizes to find the one a stored route took.
@@ -737,19 +916,20 @@ def _respelled(
 ) -> tuple | bool | None:
     """The last route of ``path`` spelled by the seams whose cut mints its stored pieces on the fresh ``parent``, and
     those pieces, their tiles added to ``tiles``; ``None`` when no cut of the parent does, ``False`` when the search
-    stopped at its bound before it found one. A seam's key is the name of
-    its subroutine, which is its content's, so a change to how a value is written moves the key while the computation
-    stays: the stored pieces, whose identities this compiler computes from their stored bodies, are what the decision
-    cut.
+    stopped at its bound before it found one.
 
-    The stored pieces say which cuts can be theirs. Each workspace they write is one subroutine cut, of that dtype and
-    size; each piece that stores outputs of the parent beside another is an output region, of those outputs; a piece
-    that stores both is the two joined. Such cuts are realized, :data:`RESPELL_TRIES` at most, and the one whose
-    pieces have the stored identities is the route. Where the change also re-keyed a piece, a cut whose pieces
-    :func:`_stands_for` the stored ones stands for the decision; a workspace no subroutine stores at the stored dtype
-    any more counts by its size.
+    A seam's key is the name of the value it cuts at, and the stored pieces store those values, so the pieces give the
+    keys (``arm_of_pieces``), whatever the route calls its seams. That cut is the route where the parent takes it.
 
-    The seams the route still names are tried first, since a name is its content's, and the subroutines of each
+    A piece the compiler re-keyed stores another value, and a value of a step has no key. Then the stored pieces,
+    whose identities this compiler computes from their stored bodies, say which cuts can be theirs. Each workspace
+    they write is one subroutine cut, of that dtype and size; each piece that stores outputs of the parent beside
+    another is an output region, of those outputs; a piece that stores both is the two joined. Such cuts are realized,
+    :data:`RESPELL_TRIES` at most, and the one whose pieces have the stored identities is the route. Where the change
+    also re-keyed a piece, a cut whose pieces :func:`_stands_for` the stored ones stands for the decision; a workspace
+    no subroutine stores at the stored dtype any more counts by its size.
+
+    The seams the route still names are tried first, since a name is its value's, and the subroutines of each
     workspace are found one workspace at a time, the rest as the best cut so far has them: the pieces of a cut mostly
     stand apart, and a cut of ten seams has more combinations than can be realized.
 
@@ -763,6 +943,13 @@ def _respelled(
         return None
     stored = [document.kernel(ref) for ref in route.children]
     want = Counter(_identity(kernel) or "" for kernel in stored)
+    if "" not in want:
+        with suppress(Unnamed):
+            candidate, found = replace(route, arm=arm_of_pieces(tile, route.arm, [kernel.lifted for kernel in stored])), {}
+            for taken, same, kernels in mint(root, [*path[:-1], candidate], ctx, document=document, minted=found):
+                if taken is candidate and same:
+                    tiles.update(found)
+                    return candidate, kernels
     if "keep" in route.arm.values():
         offered = [seam.spelling for seam in kernel_seams(tile) if "keep" in seam.values]
         named = {key: value for key, value in route.arm.items() if value != "keep" or key in offered}
@@ -791,7 +978,7 @@ def _respelled(
     missing = Counter(sizes.values()) - Counter(entry for name, entry in written if name in kept)
     others = [item for item in written if item[0] not in kept]
     covering = [item for item in others if missing[item[1]]]
-    unnamed = max(len(others) - sum(key.partition("@")[2].startswith("s_") for key in named), 0)
+    unnamed = max(len(others) - sum(not key.partition("@")[2].startswith("store.") for key in named), 0)
     readings = [
         kept | {name for name, _ in (*picked, *[item for item in others if item not in covering][: unnamed - len(picked)])}
         for picked in combinations(covering, min(unnamed, len(covering), sum(missing.values())))
@@ -908,6 +1095,26 @@ def _respelled(
     return None
 
 
+def _untaken(document: GoldenFile, route: RoutingRow, tile: TileOp | None) -> str:
+    """Why no decision of the fresh parent ``tile`` stands for ``route``, whose pieces :func:`_respelled` did not find. A
+    cut is found by the values its pieces store, never by its name, so a name that moved is no reason. The parent offers
+    fewer cuts of a size than the pieces store values of it; or its outputs stand in one region; or it offers cuts as large,
+    and none of them gives these pieces, which is the one that can be a fault of the search."""
+    if tile is None or tile.loop is None:
+        return "the fresh parent is no kernel a cut takes"
+    if "keep" in route.arm.values():
+        return "the parent keeps no value that leaves this kernel"
+    kept = set(document.kernel(route.parent).loop_ir["outputs"])
+    written = [(name, size) for ref in route.children for name, (_dtype, size) in _written(document.kernel(ref)).items()]
+    stored = Counter(size for name, size in written if name not in kept)
+    if not stored:
+        return "its outputs stand in one region now" if not region_seams(tile) else "its outputs stand in other regions now"
+    seams = [seam for seam in cuttable_seams(tile) if seam.target is not None]
+    if stored - Counter(_size(shape) for _dtype, shape in stored_as(tile, seams).values()):
+        return "the parent offers no cut of a value of that size now"
+    return "the parent offers a cut of that size and none gives these pieces"
+
+
 def _scoped(key: str) -> bool:
     """Whether ``key`` names a site of a classic schedule family (``TILE@…``, ``REDUCE@…``, ``STAGE@…``)."""
     return "@" in key and family_of(key) in CLASSIC_FAMILIES
@@ -927,24 +1134,30 @@ def _offers(tile: TileOp, ctx) -> dict[str, tuple[str, ...]]:
     return {key: values for _, each in kernel_offers(tile, ctx) for key, values in each.items()}
 
 
-def _respelled_keys(knobs: Mapping[str, object], offered: frozenset[str]) -> tuple[dict[str, str], list[str]]:
+def _respelled_keys(knobs: Mapping[str, object], offered: Collection[str]) -> tuple[dict[str, str], list[str]]:
     """Each key of a row by its spelling on the row's kernel as the fresh lowering built it, and the keys that have
     none. A scoped schedule key the fresh tile no longer offers moves to the one offered key of its
     family and kind (last route segment, :func:`_kind`) one segment away, when no other offered key is as near and no
     key of the row lands there already. A site address is an operand position, so a node the lift forms before it moves
     the address while the site stays, and a subroutine's name is its content's, so a change to how the value is written
-    moves the name while the site stays; a key the rule cannot map to exactly one site is dropped, never guessed."""
+    moves the name while the site stays. A site inside another is addressed through it, so it is looked for where the
+    outer one moved to. A key the rule cannot map to exactly one site is dropped, never guessed."""
     moved = {key: key for key in knobs}
     dropped: list[str] = []
     taken = {key for key in knobs if not _scoped(key) or key in offered}
-    for key in knobs:
+    sites: dict[str, str] = {}  # a site that moved -> where to
+    for key in sorted(knobs, key=lambda key: len(_segments(key))):
         if not _scoped(key) or key in offered:
             continue
-        same = [other for other in offered - taken if family_of(other) == family_of(key) and _kind(other) == _kind(key)]
-        ranked = sorted((_distance(key, other), other) for other in same)
-        if ranked and ranked[0][0] == 1 and (len(ranked) == 1 or ranked[1][0] > 1):
-            moved[key] = ranked[0][1]
-            taken.add(ranked[0][1])
+        family, _, site = key.partition("@")
+        around = max((old for old in sites if site.startswith((f"{old}.", f"{old}/"))), key=len, default="")
+        at = f"{family}@{sites.get(around, '')}{site[len(around) :]}"
+        same = [other for other in set(offered) - taken if family_of(other) == family_of(key) and _kind(other) == _kind(key)]
+        near = [other for other in same if _distance(at, other) == min(map(lambda each: _distance(at, each), same))]
+        if len(near) == 1 and _distance(at, near[0]) <= 1:
+            moved[key] = near[0]
+            taken.add(near[0])
+            sites.setdefault(site, near[0].partition("@")[2])
         else:
             dropped.append(key)
     return moved, dropped
@@ -1130,6 +1343,14 @@ def _identity(kernel: Kernel) -> str | None:
         return None
 
 
+def _written_shapes(kernel: Kernel) -> tuple | None:
+    """``kernel.written_shapes``, or ``None`` when its stored body no longer reads: such a kernel has no identity either."""
+    try:
+        return kernel.written_shapes
+    except Exception:  # noqa: BLE001 — as in :func:`_identity`
+        return None
+
+
 def _label(kernel: Kernel) -> str:
     """``kernel`` as a report names it: its name, or its position's ref when its stored body no longer lowers."""
     identity = _identity(kernel)
@@ -1138,11 +1359,13 @@ def _label(kernel: Kernel) -> str:
 
 def _rekeyed(stored: Kernel, fresh: Kernel, report: Report) -> Kernel:
     """``stored`` as the fresh lowering defines it: its entry takes the fresh body, known by the stored ``ref``. One
-    the fresh lowering makes another kernel is reported re-keyed. An identity is of what a kernel computes, its body
-    written out, so two bodies can hold one: a kernel that kept its identity and is stored as another body takes the
-    fresh one too, and is reported re-written."""
-    kept = fresh.exact_identity == _identity(stored)
-    if kept and _form(fresh) == _form(stored):
+    the fresh lowering makes another kernel is reported re-keyed. A kernel of the fresh identity stands as it is stored,
+    since the lift takes both bodies to one: a piece two programs share is spelled as one of them spells it. So does one
+    whose body is the fresh one but for its names: the lift orders operands by the names of their buffers, and the key
+    says that the two are one kernel. A body stored in a form its normal form replaces takes the fresh one, and is
+    reported re-written."""
+    kept, form = fresh.exact_identity == _identity(stored), _form(stored)
+    if all(as_read for _, as_read in form) and (kept or (form == _form(fresh) and stored.key.key and fresh.key == stored.key)):
         return stored
     out = replace(stored, loop_ir=fresh.loop_ir, formed=fresh.formed).keyed(fresh.exact_identity)
     if kept:
@@ -1173,6 +1396,6 @@ def _form(kernel: Kernel) -> tuple[tuple[str, bool], ...]:
     in a form its normal form replaces, do not."""
     stored = [node["attrs"] for node in kernel.loop_ir["nodes"] if wire_class(node["op"]) is LoopOp]
     formed = [LoopOp.from_wire(attrs, "loop").body for attrs in stored]
-    # Both texts are printed now: a body stored in an older spelling of the text form is the same body.
-    as_stored = [str(Body.from_wire(attrs["body"])) for attrs in stored]
-    return tuple((body.identity(structural=False).key, str(body) == text) for body, text in zip(formed, as_stored, strict=True))
+    # By identity, not text: a subroutine keeps the local names of the first body this process met it in.
+    as_stored = [Body.from_wire(attrs["body"]).identity() for attrs in stored]
+    return tuple((body.identity().key, body.identity() == read) for body, read in zip(formed, as_stored, strict=True))

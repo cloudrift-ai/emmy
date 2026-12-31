@@ -1,0 +1,258 @@
+# Two computations of one value in one scope are one, and a value whose operands changed in between is another.
+
+# Two choices of one value, and what reads them.
+# given
+let `zero` = 0
+let other_zero = 0
+left = select:
+  x when p
+  `zero` when 1
+right = select:
+  x when p
+  other_zero when 1
+a = exp(left)
+b = exp(right)
+out[0] = b
+# optimized
+let `zero` = 0
+left = select:
+  x when p
+  `zero` when 1
+a = exp(left)
+out[0] = a
+
+# A load repeated ahead of a loop, whose name only the loop reads.
+# given
+in0 = load const[0]
+in1 = load const[0]
+for a in 0..4:
+  v = add(in0, in1)
+  out[a] = v
+# optimized
+in0 = load const[0]
+v = in0 + in0
+for a in 0..4:
+  out[a] = v
+
+# A load of several lanes gives every lane of the one it repeats.
+# given
+x0, x1 = load X[0]
+y0, y1 = load X[0]
+sum = add(y0, y1)
+out[0] = sum
+# optimized
+x0, x1 = load X[0]
+sum = x0 + x1
+out[0] = sum
+
+# A value each of two cells of a tile computes.
+# given
+Tile(axes=(m in 0..4, n in 0..8)):
+  x0 = load X[m]
+  y0 = multiply(x0, 2.0)
+  x1 = load X[m]
+  y1 = multiply(x1, 2.0)
+  O[m, 2 * n] = y0
+  O[m, 2 * n + 1] = y1
+# optimized
+Tile(axes=(m in 0..4, n in 0..8)):
+  x0 = load X[m]
+  y0 = x0 * 2.0
+  O[m, 2 * n] = y0
+  O[m, 2 * n + 1] = y0
+
+# Storage the kernel does not write holds one value on either side of a barrier: a reduce reads its row ahead of the
+# combine's barrier, and its projection reads it again behind.
+# given
+x = load X[0]
+y = multiply(x, 2.0)
+O[0] = y
+Sync
+x2 = load X[0]
+y2 = multiply(x2, 2.0)
+P[0] = y2
+# optimized
+x = load X[0]
+y = x * 2.0
+O[0] = y
+Sync
+P[0] = y
+# given
+Tile(axes=(m in 0..4)):
+  x = load X[m]
+  Sync
+  y = load X[m]
+  O[m] = y
+  P[m] = x
+# optimized
+Tile(axes=(m in 0..4)):
+  x = load X[m]
+  Sync
+  O[m] = x
+  P[m] = x
+
+# A read ahead of a branch serves the branch up to the store of the cell there.
+# given
+old = load x[0]
+kept[0] = old
+if p:
+  before = load x[0]
+  out[0] = before
+  x[0] = replacement
+  after = load x[0]
+  new[0] = after
+# optimized
+old = load x[0]
+kept[0] = old
+if p:
+  out[0] = old
+  x[0] = replacement
+  after = load x[0]
+  new[0] = after
+
+# A store on either side of a branch holds the read of the cell behind it.
+# given, optimized
+if predicate:
+  x[0] = replacement
+  value = load x[0]
+  out[0] = value
+else:
+  value = load x[0]
+  out[0] = value
+# given, optimized
+if predicate:
+  value = load x[0]
+  out[0] = value
+else:
+  x[0] = replacement
+  value = load x[0]
+  out[0] = value
+
+# A test inside a loop reads the coordinate the loop binds, not the name around it.
+# given, optimized
+a = select:
+  x when k
+  y when 1
+first[0] = a
+for k in 0..4:
+  b = select:
+    x when k
+    y when 1
+  out[k] = b
+
+# A name bound again is another value, and what read the first keeps the first.
+# given
+value = load x[0]
+first[0] = value
+copy = load x[0]
+value = load y[0]
+out[0] = copy
+last[0] = value
+# optimized
+value = load x[0]
+first[0] = value
+value_1 = load y[0]
+out[0] = value
+last[0] = value_1
+# given, optimized
+value = exp(value)
+value = exp(value)
+out[0] = value
+
+# A copy at a type is a conversion.
+# given
+f32 wide = copy(narrow)
+out[0] = wide
+# optimized
+f32 wide = narrow
+out[0] = wide
+
+# A staged load assigns the registers another load declared.
+# given, optimized
+value = load x[0]
+value = load x[0] carried=load
+
+# A sum over a row is a value: each of two cells of a tile takes the one sum.
+# given
+Tile(axes=(m in 0..4, n in 0..8)):
+  for i in 0..16:
+    x = load X[m, i]
+    s <- add(s, x) over i
+  a = rsqrt(s)
+  O[m, 2 * n] = a
+  for j in 0..16:
+    y = load X[m, j]
+    t <- add(t, y) over j
+  b = rsqrt(t)
+  O[m, 2 * n + 1] = b
+# optimized
+Tile(axes=(m in 0..4, n in 0..8)):
+  for i in 0..16:
+    x = load X[m, i]
+    s <- add(s, x) over i
+  a = rsqrt(s)
+  O[m, 2 * n] = a
+  O[m, 2 * n + 1] = a
+
+# So is a sum of sums, whose inner sum the outer one reads.
+# given
+for i in 0..4:
+  for j in 0..16:
+    x = load X[i, j]
+    r <- add(r, x) over j
+  q = multiply(r, r)
+  s <- add(s, q) over i
+O[0] = s
+for k in 0..4:
+  for l in 0..16:
+    y = load X[k, l]
+    t <- add(t, y) over l
+  p = multiply(t, t)
+  u <- add(u, p) over k
+O[1] = u
+# optimized
+for i in 0..4:
+  for j in 0..16:
+    x = load X[i, j]
+    r <- add(r, x) over j
+  q = r * r
+  s <- add(s, q) over i
+O[0] = s
+O[1] = s
+
+# The row stored to in between is another row, and a sum over another range, of another row or by another fold is another
+# value.
+# given, optimized
+for i in 0..16:
+  x = load X[i]
+  s <- add(s, x) over i
+X[0] = s
+for j in 0..16:
+  y = load X[j]
+  t <- add(t, y) over j
+for k in 0..8:
+  z = load X[k]
+  u <- add(u, z) over k
+for l in 0..16:
+  w = load Y[l]
+  v <- add(v, w) over l
+for m in 0..16:
+  g = load X[m]
+  h <- maximum(h, g) over m
+O[0] = t
+O[1] = u
+O[2] = v
+O[3] = h
+
+# A sum that goes on from a state set outside the loop is not one value.
+# given, optimized
+init f32 s = 0
+for i in 0..16 seed=false:
+  x = load X[i]
+  s <- add(s, x) over i
+init f32 t = 0
+for j in 0..16 seed=false:
+  y = load X[j]
+  t <- add(t, y) over j
+O[0] = s
+O[1] = t

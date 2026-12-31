@@ -21,20 +21,17 @@ for i in 0..4:
     one[i, j] = s
     two[i, j] = t
 # form
-sub s_ea395640cd2d(p0 in 0..8, p1 in 0..16) -> v1:
-  in0 = load A[p0, p1]
-  v0 = exp(in0)
-  in1 = load SA[0]
-  v1 = in1 * v0
-sub s_e5acdf0718e5(p0 in 0..8, p1 in 0..4) -> acc0:
+sub s_d03d7d122982(p0 in 0..8, p1 in 0..4) -> acc0:
+  in0 = load SA[0]
   for a0 in 0..16:
-    v0 = call s_ea395640cd2d[A, SA](p0, a0)
-    in0 = load X[p1, a0]
+    in1 = load A[p0, a0]
+    v0 = exp(in1)
     v1 = in0 * v0
-    acc0 <- add(acc0, v1) over a0
-for a0 in 0..4:
-  for a1 in 0..8:
-    v0 = call s_e5acdf0718e5[A, SA, X](a1, a0)
-    v1 = call s_e5acdf0718e5[B, SB, X](a1, a0)
-    one[a0, a1] = v0
-    two[a0, a1] = v1
+    in2 = load X[p1, a0]
+    v2 = in2 * v1
+    acc0 <- add(acc0, v2) over a0
+for a0 in 0..32:
+  v0 = call s_d03d7d122982[SA, A, X](a0 % 8, a0 / 8)
+  v1 = call s_d03d7d122982[SB, B, X](a0 % 8, a0 / 8)
+  one[a0 / 8, a0 % 8] = v0
+  two[a0 / 8, a0 % 8] = v1

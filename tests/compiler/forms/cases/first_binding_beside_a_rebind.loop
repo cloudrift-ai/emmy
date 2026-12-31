@@ -1,0 +1,15 @@
+# A load of two names binds one of them again and the other for the first time. Each takes a sequential name of its own.
+# body
+x = load A[0]
+P[] = x
+x, y = load B[0]
+z = x + y
+O[] = z
+# form
+sub s_01c8d1b3b774() -> v0:
+  in0, in1 = load B[0]
+  v0 = in0 + in1
+v0 = call s_01c8d1b3b774[B]()
+in0 = load A[0]
+O[] = v0
+P[] = in0
