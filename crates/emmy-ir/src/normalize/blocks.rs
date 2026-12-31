@@ -6,8 +6,9 @@
 //! blocks around one over the places in a block, and the outer of these may be the loop of the other store.
 //!
 //! A loop is read so only to be shared, as a loop is brought outside another, and only by a number that something in
-//! it divides its trip by: that one loop is as long as a part of another says nothing. Both loops are of stores. The
-//! loops of a fold are one axis to a schedule, so a loop over the blocks of a fold shares nothing.
+//! it divides its trip by. The two nests load or store one buffer, at the whole coordinate in the one and at its block
+//! and its place in the other: that one loop is as long as a part of another says nothing. Both loops are of stores.
+//! The loops of a fold are one axis to a schedule, so a loop over the blocks of a fold shares nothing.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -19,7 +20,7 @@ use super::with_bodies;
 use crate::Name;
 use crate::axis::{Axis, Dim};
 use crate::body::Body;
-use crate::expr::{Digits, Interval, SimplifyCtx};
+use crate::expr::{Affine, Digits, Expression, Interval, SimplifyCtx};
 use crate::solver::digits::divisors_in;
 use crate::statement::*;
 
@@ -64,6 +65,64 @@ fn reads_a_sum(l: &Loop) -> bool {
         let mut axes = stmt.bound_axes().into_iter();
         !names_as_value(stmt, name)
             && !axes.any(|axis| axis.extent.expression.free_vars().contains(&name))
+    })
+}
+
+/// Each entry of each index `nest` loads or stores at, as the buffer, the place of the entry and its sum, where it is
+/// one.
+fn coordinates(nest: &Arc<Statement>) -> Vec<(Name, usize, Affine)> {
+    let sums = |(buffer, index): (Name, &[Expression])| {
+        let entries = index.iter().enumerate();
+        let sums =
+            entries.filter_map(|(place, e)| Some((buffer, place, Affine::of(e, &|_| true)?)));
+        sums.collect::<Vec<_>>()
+    };
+    let stmts = Body::new(vec![nest.clone()]).iter_stmts();
+    let found = stmts.iter().filter_map(|stmt| match &**stmt {
+        Statement::Load(load) => Some(sums((load.input, &load.index))),
+        Statement::Write(write) => Some(sums((write.output, &write.index))),
+        _ => None,
+    });
+    found.flatten().collect()
+}
+
+/// Whether `values` and `blocks` load or store one buffer, `values` at the coordinate its loop `value` walks, times a
+/// number, and `blocks` at that coordinate's block of `by`, its loop `block`, and the place in it.
+fn one_coordinate(
+    (values, value): (&Arc<Statement>, Name),
+    (blocks, block): (&Arc<Statement>, Name),
+    by: i64,
+) -> bool {
+    let nested = Body::new(vec![blocks.clone()]).iter_stmts();
+    let loops: HashMap<Name, i64> = (nested.iter())
+        .filter_map(|stmt| match &**stmt {
+            Statement::Loop(l) => Some((l.axis.name, every_trip(l)?)),
+            _ => None,
+        })
+        .collect();
+    let in_blocks = coordinates(blocks);
+    coordinates(values).iter().any(|(buffer, place, whole)| {
+        let [(name, times)] = whole.terms.iter().collect::<Vec<_>>()[..] else {
+            return false;
+        };
+        let Some(size) = times
+            .checked_mul(by)
+            .filter(|_| *name == value && *times > 0)
+        else {
+            return false;
+        };
+        in_blocks.iter().any(|(other, at, sum)| {
+            // The place in the block: a sum of other loops that stays under the size of a block.
+            let places = sum.terms.iter().filter(|(name, _)| **name != block);
+            let last = places.clone().try_fold(0i64, |last, (name, times)| {
+                let trips = loops.get(name).filter(|_| *times > 0)?;
+                last.checked_add(times.checked_mul(trips - 1)?)
+            });
+            (other, at) == (buffer, place)
+                && sum.terms.get(&block) == Some(&size)
+                && places.count() > 0
+                && last.is_some_and(|last| last < size)
+        })
     })
 }
 
@@ -131,6 +190,11 @@ fn shared_in(scope: &Scope, reading: &mut Reading) -> Option<Vec<Arc<Statement>>
         for by in divisors(&l.body, l.axis.name, &ctx) {
             let of_blocks: Vec<_> = (shorter.iter())
                 .filter(|(_, _, blocks)| blocks.checked_mul(by) == Some(*trips))
+                .filter(|(other, held, _)| {
+                    let blocks = &scope.units[*other];
+                    let block = blocks.chain[*held].l.axis.name;
+                    one_coordinate((nest, l.axis.name), (&blocks.stmt, block), by)
+                })
                 .collect();
             if of_blocks.is_empty() {
                 continue;

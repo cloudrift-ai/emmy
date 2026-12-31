@@ -253,7 +253,8 @@ _OBSOLETE_TABLES = (
 #: names of the cuts in a decision's arm and context key, and what a context's regime measures. A file holding another
 #: is re-created; bump when any changes. The DB tests pin kernel and context identities.
 #: 79: what a loop leaves in a fold is told by the folds it is computed from.
-VERSION = 79
+#: 80: a loop is read over its blocks only where the two nests walk one buffer.
+VERSION = 80
 
 # What one perf read selects, in ``_row_to_perf`` order: the context's columns, then the row's.
 _PERF_SEL = "c.gpu_name, c.arch, c.backend, p.kernel, p.bindings, p.schedule, p.status, p.us, p.error, p.source, c.cold_cache, c.precision"
