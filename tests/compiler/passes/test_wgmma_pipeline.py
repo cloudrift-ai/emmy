@@ -9,6 +9,8 @@ column pairs through shuffles. Source shape on any machine; the answer on an H10
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pytest
 
@@ -16,6 +18,7 @@ from emmy.commands.trace import graph_from_code
 from emmy.compiler.backend.cuda.backend import CudaBackend
 from emmy.compiler.context import Context
 from emmy.compiler.dim import Dim
+from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.expression import Literal
 from emmy.compiler.ir.kernel.ir import Cond, CpAsyncCopy, CpAsyncWait, MbarrierArrive, RegStore, Sync, WgmmaWait
 from emmy.compiler.ir.stmt import Body, Loop
@@ -127,3 +130,19 @@ def test_the_warp_group_gemm_computes_the_right_answer(n: int, k: int, pins: dic
     if epilogue:
         expected = np.maximum(expected, 0)
     np.testing.assert_allclose(result.outputs[out].astype(np.float32), expected, rtol=2e-2, atol=5e-1)
+
+
+@pytest.mark.parametrize(
+    ("dtype", "m", "epilogue"),
+    [("float16", 256, ""), ("bfloat16", 256, ""), ("float16", 256, "torch.relu"), ("float16", 250, "")],
+)
+def test_a_planned_row_is_written_as_one_store(dtype: str, m: int, epilogue: str) -> None:
+    """The sixteen cells of a tile are eight stores a lane, four cells of a row in each: 16 bytes. Where the output ends
+    inside a tile, a store past its rows is not made. Its columns never end inside one: no copy feeds such a tile."""
+    tile = _N128.replace("f16_f32", "bf16_f32") if dtype == "bfloat16" else _N128
+    code = _code(256, 1024, epilogue).replace("float16", dtype).replace("(256, 1024)", f"({m}, 1024)")
+    compiled, _ = _kernel(code, {"WORK": "w4x1", "TILE": tile, "STAGE": "d4/smem-tma"})
+    (kernel,) = [node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp)]
+    assert re.findall(r"\bst\.global\S*", kernel.kernel_source) == ["st.global.v4.b32"] * 8
+    guarded = re.findall(r"@!%p\d+ bra L\d+;\n\tst\.global", kernel.kernel_source)
+    assert len(guarded) == (0 if m == 256 else 4), "a warp's first eight rows are always inside 250"

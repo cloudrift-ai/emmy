@@ -119,6 +119,37 @@ fn decided(guard: &Expression, ctx: &SimplifyCtx) -> Option<bool> {
     }
 }
 
+/// A store's guard of one side at `offset` past its base, which takes `least` to `most` over the lanes; `None` where
+/// it holds for every lane: decided by the side's range, which the lane table gives exactly, else by the ranges of the
+/// expressions. `Some(None)` is a guard no lane passes.
+fn within(
+    guard: &Option<(Expression, Expression)>,
+    offset: &Expression,
+    (least, most): (i64, i64),
+    ctx: &SimplifyCtx,
+) -> Option<Option<Expression>> {
+    let (base, bound) = guard.as_ref()?;
+    let ranges = (arithmetic(base).range(ctx), bound.range(ctx));
+    if let (Some(base), Some(bound)) = ranges {
+        if base.hi + i128::from(most) < bound.lo {
+            return None;
+        }
+        if base.lo + i128::from(least) >= bound.hi {
+            return Some(None);
+        }
+    }
+    let guard = binary(
+        Operation::Less,
+        plus(base.clone(), offset.clone()),
+        bound.clone(),
+    );
+    match decided(&guard, ctx) {
+        Some(true) => None,
+        Some(false) => Some(None),
+        None => Some(Some(guard)),
+    }
+}
+
 impl Lanes {
     fn of(table: &FragmentTable) -> Lanes {
         let over_thread = coordinates(table);
@@ -992,7 +1023,7 @@ impl Lowerer {
     ///
     /// Four lanes hold a row of each cell between them, two columns each. They transpose their four by four pairs in
     /// two exchanges, with the next lane and with the one after it, and lane `t` then holds all eight columns of cell
-    /// `t`. Every lane runs, as it does for the stores of the cells.
+    /// `t`. Every lane runs, as it does for the stores of the cells; a row past the tile's bound is not stored.
     fn store_run(&mut self, cells: [&RegStore; 4], ctx: &SimplifyCtx) -> Result<bool> {
         let node = cells[0];
         let (name, buffer) = (node.dst_buffer, self.buffer(node.dst_buffer)?);
@@ -1021,8 +1052,11 @@ impl Lowerer {
         };
         let column = lanes.registers[0][0].1.clone();
         let mut addresses = Vec::with_capacity(2);
-        for register in [0, 2] {
-            let row = times(lanes.registers[register][0].0.clone(), stride.clone());
+        let mut guards = Vec::with_capacity(2);
+        for (register, least) in [(0, 0), (2, 8)] {
+            let row = lanes.registers[register][0].0.clone();
+            guards.push(within(&node.m_guard, &row, (least, least + 7), ctx));
+            let row = times(row, stride.clone());
             let index = plus(
                 plus(base.clone(), row),
                 times(column.clone(), Expression::int(4)),
@@ -1058,7 +1092,10 @@ impl Lowerer {
         );
         let later = binary(Operation::GreaterEqual, column, Expression::int(4));
         let sides = [self.pred(&second, ctx)?, self.pred(&later, ctx)?];
-        for (row, address) in pairs.into_iter().zip(addresses) {
+        for ((row, address), guard) in pairs.into_iter().zip(addresses).zip(guards) {
+            if guard == Some(None) {
+                continue;
+            }
             let mut row = row.map(|word| word.expect("a pair of every cell"));
             for (side, step, exchanged) in [
                 (sides[0], 1, [(0, 1), (2, 3)]),
@@ -1076,7 +1113,17 @@ impl Lowerer {
             }
             let operands = vec![address, Operand::Tuple(row.to_vec())];
             let store = Inst::new(Opcode::St(buffer.space), Ty::B32, Vec::new(), operands);
+            let open = match guard.flatten() {
+                Some(guard) => {
+                    let pred = self.pred(&guard, ctx)?;
+                    Some(self.b.open_if(pred))
+                }
+                None => None,
+            };
             self.b.emit(store);
+            if let Some(open) = open {
+                self.b.close_if(open)?;
+            }
         }
         Ok(true)
     }
@@ -1196,33 +1243,6 @@ impl Lowerer {
             (0, None) => Expression::int(1),
             (ldn, _) => Expression::int(ldn),
         };
-        // A guard of one side, or `None` where it holds for every lane: decided by the side's range over the lanes,
-        // which the lane table gives exactly, else by the ranges of the expressions. `Some(None)` is a guard no
-        // lane passes.
-        let within = |guard: &Option<(Expression, Expression)>,
-                      offset: &Expression,
-                      (least, most): (i64, i64)| {
-            let (base, bound) = guard.as_ref()?;
-            let ranges = (arithmetic(base).range(ctx), bound.range(ctx));
-            if let (Some(base), Some(bound)) = ranges {
-                if base.hi + i128::from(most) < bound.lo {
-                    return None;
-                }
-                if base.lo + i128::from(least) >= bound.hi {
-                    return Some(None);
-                }
-            }
-            let guard = binary(
-                Operation::Less,
-                plus(base.clone(), offset.clone()),
-                bound.clone(),
-            );
-            match decided(&guard, ctx) {
-                Some(true) => None,
-                Some(false) => Some(None),
-                None => Some(Some(guard)),
-            }
-        };
         let mut elements = Vec::with_capacity(count);
         let unknown = [(i64::MIN / 4, i64::MAX / 4); 2];
         for (at, register) in lanes.registers.iter().enumerate() {
@@ -1238,8 +1258,8 @@ impl Lowerer {
             };
             // A guard the ranges decide is no branch: an element always past its bound is not stored at all.
             match (
-                within(&node.m_guard, row, *rows),
-                within(&node.n_guard, column, *columns),
+                within(&node.m_guard, row, *rows, ctx),
+                within(&node.n_guard, column, *columns, ctx),
             ) {
                 (Some(None), _) | (_, Some(None)) => elements.push((index, None, false)),
                 (Some(Some(m)), Some(Some(n))) => {

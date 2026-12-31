@@ -185,10 +185,10 @@ fn two_adjacent_e4m3_elements_are_one_load_for_halves_and_bfloat16() {
 #[test]
 fn a_run_of_four_cells_is_one_store_a_row() {
     let params = |dtype| [("o", ParamKind::Output, Some(dtype))];
-    let stores = |dtype, start: &str, ldm: i64| {
+    let stores = |dtype, start: &str, ldm: &str| {
         let cell = |at: i64| {
             format!(
-                "RegStore(dst_buffer=o, dst_index=({start} + {at}), frag=c{}, shape=(16, 8, 16), ldm={ldm}, ldn=1)",
+                "RegStore(dst_buffer=o, dst_index=({start} + {at}), frag=c{}, shape=(16, 8, 16), ldn=1, ldm={ldm})",
                 at / 8
             )
         };
@@ -206,11 +206,17 @@ fn a_run_of_four_cells_is_one_store_a_row() {
         ["st.global.v4.b32", "st.global.v2", "shfl.sync.bfly.b32"].map(|inst| count(&module, inst))
     };
     for half in [F16, DType::BF16] {
-        assert_eq!(stores(half, "r * 1024", 64), [2, 0, 8]);
-        assert_eq!(stores(half, "r * 1028", 64), [0, 8, 0]);
-        assert_eq!(stores(half, "r * 1024", 68), [0, 8, 0]);
+        assert_eq!(stores(half, "r * 1024", "64"), [2, 0, 8]);
+        assert_eq!(stores(half, "r * 1028", "64"), [0, 8, 0]);
+        assert_eq!(stores(half, "r * 1024", "68"), [0, 8, 0]);
     }
-    assert_eq!(stores(F32, "r * 1024", 64), [0, 8, 0]);
+    assert_eq!(stores(F32, "r * 1024", "64"), [0, 8, 0]);
+    // A bound of the rows guards each row's store, and a row wholly past it is none.
+    assert_eq!(
+        stores(F16, "r * 1024", "64, m_guard=(r * 16, 20)"),
+        [2, 0, 8]
+    );
+    assert_eq!(stores(F16, "r * 1024", "64, m_guard=(0, 5)"), [1, 0, 4]);
 }
 
 /// A store under a guard of rows keeps its pairs, each under its row's predicate, and a guard the ranges decide is

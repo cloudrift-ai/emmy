@@ -1009,8 +1009,9 @@ and its fragment offset in one `+` chain, so the pair's row distance is read off
 `097_widen_fragment_stores` stores four N-adjacent fragment cells of a `wgmma` kernel as one 16-byte row per lane
 (`RegStore.run`): each cell's epilogue runs as before, then the lanes exchange packed column pairs with the next lane
 and with the one after it, so lane `t` holds cell `t`'s eight columns — a quarter of the stores, every sector whole (on
-the H100 the four-byte stores cost the Qwen3-0.6B s512 layer about 3.5 µs); unguarded, non-atomic, unswizzled cells
-only, and a destination that is not 16-bit keeps the four ordinary stores;
+the H100 the four-byte stores cost the Qwen3-0.6B s512 layer about 3.5 µs); non-atomic, unswizzled cells with no bound
+on their columns only, a row past a bound of the rows not stored, and a destination that is not 16-bit keeps the four
+ordinary stores;
 `110_drop_redundant_syncs` collapses the defensive `Sync`s the
 cooperative / shared-row templates emit (body-level only — a slab `Smem` decl flags `smem_seen`, so a load-bearing
 prologue `Sync` is correctly retained; `with_bodies` preserves the cooperative tile's `block_threads`). A `Sync`

@@ -150,15 +150,16 @@ def test_a_store_epilogue_computes_each_element_at_its_coordinates(level):
     same_bits(out.reshape(BLOCKS, 16, 8), (a @ b + bias).astype(np.float16))
 
 
+@pytest.mark.parametrize("rows", [16, 5])
 @pytest.mark.parametrize("epilogue", [False, True], ids=["plain", "epilogue"])
-def test_four_cells_of_a_row_are_stored_whole(level, epilogue):
+def test_four_cells_of_a_row_are_stored_whole(level, epilogue, rows):
     """A run of four accumulators side by side: the lanes trade their columns and each writes one cell's eight as one
-    store. Every element lands where the stores of the four cells put it, and none past the tile."""
+    store. Every element lands where the stores of the four cells put it, and none past the tile or its bound of rows."""
     k, cells = 16, range(4)
     a, b, bias = _integers((BLOCKS, 16, k), 5), _integers((BLOCKS, k, 32), 6), _integers((8,), 7)
-    params, computed = "", ""
+    params, computed = f", m_guard=(0, {rows})", ""
     if epilogue:
-        params = ", epilogue_params=(acc), epilogue_result=v"
+        params += ", epilogue_params=(acc), epilogue_result=v"
         computed = "\n    epilogue:\n        f32 e = load bias[__N__]\n        f32 v = acc + e"
     row = "RegStore(dst_buffer=o, dst_index=(r * 1024 + {at}), frag=c{cell}, shape=(16, 8, 16), ldm=64, ldn=1{params})"
     own, *others = (row.format(cell=cell, at=8 * cell, params=params) for cell in cells)
@@ -180,7 +181,7 @@ def test_four_cells_of_a_row_are_stored_whole(level, epilogue):
     inputs = {"a": a.astype(np.float16).ravel(), "b": b.astype(np.float16).ravel(), **({"bias": bias} if epilogue else {})}
     out = launch.run(body, inputs, {"o": (np.float16, BLOCKS * 1024)}, blocks=BLOCKS, threads=32, level=level)["o"]
     expected = np.zeros((BLOCKS, 16, 64), np.float16)
-    expected[:, :, :32] = a @ b + (np.tile(bias, 4) if epilogue else 0)
+    expected[:, :rows, :32] = (a @ b + (np.tile(bias, 4) if epilogue else 0))[:, :rows]
     same_bits(out.reshape(BLOCKS, 16, 64), expected)
 
 
