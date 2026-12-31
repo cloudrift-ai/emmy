@@ -1213,7 +1213,6 @@ def _sync_operands(
     # 4-way (64 B A rows) / 8-way (128 B B rows) bank-conflicted — the measured megakernel residual
     # (294.9 M ld conflicts / 82.5 M LSU inst on the gemma-shape fused edge, 5090).
     channels = channels or ((c.operands[1], c.exposes[0]),)
-    trans = c.as_contraction().b_trans
     # The value each channel multiplies, by its accumulator: one producer edge can expose several
     # (a packed gate/up weight decoded by one lift), and each channel stages its own, not the
     # edge's last.
@@ -1246,8 +1245,6 @@ def _sync_operands(
 
             shape = (mn[1].tile, bk_elems) if filled_trans else (bk_elems * b_atoms, mn[1].tile // b_atoms)
             op = SyncOperand(tag=tag, shape=shape, value=b_value, swizzle=swizzles[1], trans=filled_trans)
-            if filled_trans:
-                op = replace(op, pad_cols=pads[1])
             if elems:
                 op = replace(op, dtype=elems[1])
             sync_ops.append(op)
@@ -1264,9 +1261,9 @@ def _sync_operands(
             bk_elems=bk_elems,
             base=(row_base, col_base),
             swizzles=swizzles,
-            b_trans=trans,
+            b_trans=c.as_contraction().b_trans,
             b_atoms=b_atoms,
-            pads=pads if trans else (pads[0], 0),
+            pads=pads,
             roles=(1,),
         )
         op = replace(op, tag=tag, dtype=elems[1] if elems else op.dtype)
@@ -2164,7 +2161,18 @@ class _AtomOps:
 
     @property
     def filled_trans(self) -> bool:
-        """Whether the B slabs the compute fill evaluates run K along their rows (:func:`filled_b_trans`)."""
+        """Whether the B slabs the compute fill evaluates run K along their rows. The drain answers: this base's reads
+        one cell a lane across N, which fixes K-major rows."""
+        return False
+
+
+class _MmaOps(_AtomOps):
+    """Tensor-core atom — layout-aware fragment reads + ``mma.sync``, a ``RegStore`` sink."""
+
+    @property
+    def filled_trans(self) -> bool:
+        """This drain takes a whole fragment at one cost from either layout, so the fill's reads choose
+        (:func:`filled_b_trans`)."""
         return filled_b_trans(self.c, self.tile, self.k_axis, self.inputs, self.slab_elems()[1])
 
     @property
@@ -2174,10 +2182,6 @@ class _AtomOps:
         if fills and not copied_b(self.c, self.c.streamed, self.inputs, self.slab_elems()[1]):
             return self.filled_trans
         return self.c.as_contraction().b_trans
-
-
-class _MmaOps(_AtomOps):
-    """Tensor-core atom — layout-aware fragment reads + ``mma.sync``, a ``RegStore`` sink."""
 
     def slab_elem(self):
         """The slab element dtype — the mma A/B operand dtype (f16/bf16 fragments; the fp8
@@ -2612,8 +2616,7 @@ class _ScalarOps(_AtomOps):
         from emmy.compiler.ir.schedule.staging import scalar_slab_pads  # noqa: PLC0415
 
         a, b = self.slab_elems()
-        rows = self.c.as_contraction().b_trans or self.filled_trans
-        return scalar_slab_pads(self.stage.bk_elems, a.nbytes, b.nbytes, rows, self.stage.transport)
+        return scalar_slab_pads(self.stage.bk_elems, a.nbytes, b.nbytes, self.c.as_contraction().b_trans, self.stage.transport)
 
     def carried_drain(self, operands, mn):  # noqa: ARG002 — the scalar drain carries no fragments
         """``None``: a scalar drain has no fragments to carry across chunks."""

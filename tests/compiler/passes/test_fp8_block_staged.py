@@ -143,6 +143,14 @@ def test_the_compute_fill_reads_the_weight_in_runs(tmp_path):
     assert len([load for load in statements(kernels, Load) if load.input == "p_weight_scale"]) == 1, "one block holds the run"
 
 
+def test_the_scalar_drain_keeps_the_filled_weight_in_rows_along_n(tmp_path):
+    """The scalar drain reads one cell a lane across N, so it fixes the slab's layout, whatever the weight's."""
+    graph, _, _ = _linear(tmp_path)
+    pins = {**_pins("cut", "d1/smem", graph=graph), "WORK": "t8x8", "TILE": "f2x4"}
+    (slab,) = [smem for smem in statements(_lower(graph, pins), Smem) if smem.name == "_b_smem"]
+    assert slab.extents[1] == 32 != slab.extents[0], "tile_n = 8 lanes x 4 registers along the row"
+
+
 @pytest.mark.parametrize(
     ("reads", "n", "k", "trans"),
     [
