@@ -142,6 +142,27 @@ def handedOn (first : List Stmt) : Kernel × List String :=
 /-- A pair with the texts given beside the kernels that Lean answers for. -/
 def beside (why : String) (K L : Kernel × List String) : Pair := { pair why K.1 L.1 with kernels := (K.2, L.2) }
 
+/-! ### Folds of one loop that read each other -/
+
+/-- The join of partial results over `n` trips: a maximum of `A[k]`, and beside it a sum for each buffer of `sums`, which is scaled by what the
+maximum grew by. The maximum starts `again` at one trip, or at none. It gives the sums, with every trip written out. -/
+def joinOver (n : ℕ) (sums : List Buffer) (again : Option ℕ := none) : M (List (Expr Name)) := do
+  let start : Expr Name := .lit maximumStart
+  return (← (List.range n).foldlM (fun ((m, l) : Expr Name × List (Expr Name)) (k : ℕ) => do
+    let x ← load A [.lit k]; let m := if again = some k then start else m; let g := .max m x
+    return (g, ← (l.zip sums).mapM fun (s, b) => do return s * exp (m - g) + (← load b [.lit k]) * exp (x - g))) (start, sums.map fun _ => 0)).2
+/-- The text of one such loop. `m` is the maximum, `sums` has the name of each sum with its buffer, and `at_` tells the names of two loops apart. -/
+def joinText (range m : String) (sums : List (String × String)) (at_ := "") : List String :=
+  s!"for k{at_} in {range}:" :: ([s!"f32 x{at_} = load A[k{at_}]", s!"g{at_} = maximum({m}, x{at_})", s!"d{at_} = {m} - g{at_}", s!"a{at_} = exp(d{at_})",
+    s!"e{at_} = x{at_} - g{at_}", s!"b{at_} = exp(e{at_})"] ++ (sums.flatMap fun (s, b) =>
+      [s!"f32 {s}{at_}y = load {b}[k{at_}]", s!"{s}{at_}p = {s} * a{at_}", s!"{s}{at_}q = {s}{at_}y * b{at_}", s!"{s}{at_}r = {s}{at_}p + {s}{at_}q"]) ++
+    s!"{m} <- maximum({m}, x{at_}) over k{at_}" :: sums.map fun (s, _) => s!"{s} <- add({s}, {s}{at_}r) over k{at_}").map ("  " ++ ·)
+/-- The sum over 20 trips, in one loop or in two. In the second of two the sum goes on, and the maximum goes on or starts `again`. -/
+def joinCut (cut again : Bool) : Kernel × List String :=
+  (over [20] (stored := [1]) do emit (.write O [0] ((← joinOver 20 [B] (if again then some 10 else none)).headD 0)),
+    (if cut then joinText "0..10" "m" [("s", "B")] ++ (if again then ["let f32 n = -1e30"] else []) ++
+      joinText "10..20 seed=false" (if again then "n" else "m") [("s", "B")] "2" else joinText "0..20" "m" [("s", "B")]) ++ ["O[0] = s"])
+
 /-! ### Values with a choice -/
 
 /-- The buffers that are loaded, as `Core/ChoicesJson` has them, and those that are stored, one for each value. -/
@@ -200,7 +221,8 @@ def oneKey : List Pair := [
   pair "Two loops in the other order" (over [4, 4] (loop 4 fun i => loop 4 fun j => do emit (.write O [i, j] (← load A [j, i]))))
     (over [4, 4] (loop 4 fun j => loop 4 fun i => do emit (.write O [i, j] (← load A [j, i])))),
   choice "Two arms that are one value" [less x y (a + b) (b + a) + x * y] [a + b + x * y],
-  choice "An operand that both arms have" [less x y (a + 1) (b + 1)] [less x y a b + 1]]
+  choice "An operand that both arms have" [less x y (a + 1) (b + 1)] [less x y a b + 1],
+  beside "A sum that reads the running maximum, in one loop, or in two where both go on" (joinCut false false) (joinCut true false)]
 
 /-- One kernel, and a key may give two: a match that is lost, and never a wrong one. With every trip free a key does not see that a loop is
 turned or written out. The steps that bring the loops to one form ahead of it find that. -/
@@ -293,6 +315,7 @@ def folds : List Pair :=
       runningText "s <- add(s, y) over i" true ["f32 y = load B[i]"] ["f32 t = s < 1.0 ? y : 2.0", "O[i] = t"],
       runningText "s <- maximum(s, y) over i" true ["f32 y = load B[i]"] ["f32 t = s < 1.0 ? y : 2.0", "O[i] = t"]),
     beside "A running sum over two loops, or a maximum" (rows .add) (rows .maximum),
+    beside "A sum that goes on in a second loop, and the maximum that it reads goes on too or starts again" (joinCut true false) (joinCut true true),
     beside "One sum with an update in each of two loops, or the last alone" (handedOn [.loop 1 4 none
       [.load 3 A [.axis 0, .axis 1], .accum 5 .add (.leaf 3) [0, 1]]]) (handedOn []),
     beside "One sum with an update ahead of the inner loop, or without it"
