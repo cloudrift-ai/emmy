@@ -65,10 +65,9 @@ def test_reason_drops_a_row_whose_kernel_no_longer_lowers() -> None:
 
 
 def test_reason_drops_implausible_value() -> None:
-    # The shared f16 mlp_down extents at 9.17 µs imply ~6500 TFLOP/s at the default hint of its
-    # symbolic axis — and an honest 13 TFLOP/s when the row says it was benched at one token.
+    # The shared f16 mlp_down extents at 9.17 µs imply ~6500 TFLOP/s at 512 rows, and an honest 13 TFLOP/s at one.
     assert "implausible value" in admission_reason(_row("k", us=9.17), F16_MATMUL_STAMPS)
-    assert admission_reason(_row("k", us=9.17, bindings={"m": 1}), F16_MATMUL_STAMPS) is None
+    assert admission_reason(_row("k", us=9.17), {**F16_MATMUL_STAMPS, "S_ext_free_prod": 4096.0}) is None
 
 
 def test_reason_drops_impossible_kernel() -> None:

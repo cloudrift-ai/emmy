@@ -10,7 +10,9 @@ the fused kernels (``search/features.stamps``).
 
 from __future__ import annotations
 
+from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Graph
+from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.stmt import Body, parse_body
@@ -127,22 +129,30 @@ def test_extent_products_saturate_without_building_unbounded_integers():
     assert feats["S_ext_reduce_prod"] == 2.0**124
 
 
-def test_symbolic_axis_counted_and_excluded_from_prod():
-    body = parse_body(
-        """
-        for s in 0..seq_len:
-            for k in 0..64:
-                x = load a[s, k]
-                acc <- add(acc, x)
-            o[s] = acc
-        """
-    )
-    feats = structure_features(body)
-    assert feats["S_ext_n_symbolic_axis"] == 1.0
-    # The symbolic free axis is excluded from the product → empty free → 1.0.
-    assert feats["S_ext_free_prod"] == 1.0
-    assert feats["S_ext_n_free_axis"] == 0.0
-    assert feats["S_ext_reduce_prod"] == 64.0
+def test_a_symbolic_axis_counts_at_the_size_the_kernel_is_compiled_for():
+    """Every extent feature of a symbolic kernel is its static twin's at the same size, and only the count of symbolic
+    axes tells the two apart: one kernel at two token counts is two rows."""
+
+    def body(tokens: int, extent: str) -> Body:
+        written = parse_body(
+            f"""
+            for s in 0..{extent}:
+                for k in 0..64:
+                    x = load a[s, k]
+                    acc <- add(acc, x)
+                o[s] = acc
+            """
+        )
+        return Body(stmt.rewrite(lambda name: name, axis_fn=lambda axis: _sized(axis, tokens)) for stmt in written)
+
+    def _sized(axis: Axis, tokens: int) -> Axis:
+        return axis if axis.extent.is_static else Axis(axis.name, Dim(axis.extent, hint=tokens))
+
+    for tokens in (512, 131072):
+        symbolic, static = structure_features(body(tokens, "seq_len")), structure_features(body(tokens, str(tokens)))
+        assert (symbolic.pop("S_ext_n_symbolic_axis"), static.pop("S_ext_n_symbolic_axis")) == (1.0, 0.0)
+        assert symbolic == static
+        assert symbolic["S_ext_free_prod"] == tokens
 
 
 def _nested_reduce_body(ext_k1: int = 16, ext_k2: int = 32) -> Body:
@@ -178,7 +188,7 @@ def test_serial_cell_work_takes_the_max_path_over_sibling_reduces():
     assert feats["S_ext_reduce_prod"] == 64.0 * 64.0
 
 
-def test_serial_cell_work_saturates_and_skips_symbolic_extents():
+def test_serial_cell_work_saturates():
     # A reduce loop is one that accumulates: the nested pair folds a load through ``acc``.
     huge = parse_body(
         f"""
@@ -190,16 +200,6 @@ def test_serial_cell_work_saturates_and_skips_symbolic_extents():
         """
     )
     assert structure_features(huge)["S_ext_serial_cell_work"] == 2.0**124
-    symbolic = parse_body(
-        """
-        for s in 0..seq_len:
-            for k in 0..64:
-                x = load a[s, k]
-                acc <- add(acc, x)
-        """
-    )
-    # The symbolic reduce extent contributes no factor; the static nested reduce still counts.
-    assert structure_features(symbolic)["S_ext_serial_cell_work"] == 64.0
 
 
 def test_trips_count_every_statement_once_per_enclosing_trip():
@@ -211,7 +211,7 @@ def test_trips_count_every_statement_once_per_enclosing_trip():
     assert feats["S_ext_trips"] == 8 * (16 * (32 * 2 + 2) + 1)
 
 
-def test_trips_saturate_and_count_a_symbolic_extent_once():
+def test_trips_saturate():
     huge = parse_body(
         f"""
         for outer in 0..{2**62}:
@@ -220,14 +220,6 @@ def test_trips_saturate_and_count_a_symbolic_extent_once():
         """
     )
     assert structure_features(huge)["S_ext_trips"] == 2.0**124
-    symbolic = parse_body(
-        """
-        for s in 0..seq_len:
-            for k in 0..64:
-                o[] = x
-        """
-    )
-    assert structure_features(symbolic)["S_ext_trips"] == 64.0
 
 
 def test_dtype_multiset_needs_the_kernels_buffers():
