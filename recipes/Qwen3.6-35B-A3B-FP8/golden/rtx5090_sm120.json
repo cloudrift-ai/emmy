@@ -218792,7 +218792,7 @@
    "kernel":223,
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false,"TF32_MMA":false,"F32_AS_BF16_MMA":false,"FAST_DIV":false,"FAST_SQRT":false,"FLUSH_TO_ZERO":false,"CONTRACT_FMA":true},
    "knobs":{"WORK":"w2x2","TILE":"mma_m16n8k16_bf16_f32/f4x8/k4","REDUCE":"","STAGE":"d2/smem-tma","RASTER":""},
-   "measurements":{"emmy_us":30.913103371858597,"reference_us":30.900266021490097,"reference_backend":"same-input-greedy","tried":2}},
+   "measurements":{"emmy_us":30.913103371858597,"reference_us":30.900266021490097,"reference_backend":"same-input-greedy","tried":3}},
   {"name":"gdn256-sparse-linear@fp8.k_fa206b585f14.m256.k_c8ba02685bb7",
    "kernel":224,
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false,"TF32_MMA":false,"F32_AS_BF16_MMA":false,"FAST_DIV":false,"FAST_SQRT":false,"FLUSH_TO_ZERO":false,"CONTRACT_FMA":true},
@@ -218882,7 +218882,8 @@
   {"name":"post256-sparse-full@fp8.k_fcd6cb4e05f4.m256.k_41671d94b821",
    "kernel":244,
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false,"TF32_MMA":false,"F32_AS_BF16_MMA":false,"FAST_DIV":false,"FAST_SQRT":false,"FLUSH_TO_ZERO":false,"CONTRACT_FMA":true},
-   "knobs":{"WORK":"w1x4","TILE":"mma_m16n8k16_bf16_f32/f4x4/k8","REDUCE":"","STAGE":"d2/smem-async","RASTER":""}},
+   "knobs":{"WORK":"w1x4","TILE":"mma_m16n8k16_bf16_f32/f4x4/k8","REDUCE":"","STAGE":"d2/smem-async","RASTER":""},
+   "measurements":{"emmy_us":30.2311722189188,"reference_us":30.099096707999706,"reference_backend":"same-input-greedy","tried":3}},
   {"name":"post256-sparse-full@fp8.k_fcd6cb4e05f4.m256.k_17fc004609e6",
    "kernel":245,
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false,"TF32_MMA":false,"F32_AS_BF16_MMA":false,"FAST_DIV":false,"FAST_SQRT":false,"FLUSH_TO_ZERO":false,"CONTRACT_FMA":true},
@@ -219402,7 +219403,7 @@
    "kernel":244,
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false,"TF32_MMA":false,"F32_AS_BF16_MMA":false,"FAST_DIV":false,"FAST_SQRT":false,"FLUSH_TO_ZERO":false,"CONTRACT_FMA":true},
    "knobs":{"RASTER":"","REDUCE":"","STAGE":"d2/smem","TILE":"mma_m16n8k16_bf16_f32/f1x4/k8","WORK":"w4x2"},
-   "measurements":{"emmy_us":48.36978018283844,"reference_us":48.422738909721375,"reference_backend":"same-input-greedy","tried":1}},
+   "measurements":{"emmy_us":48.36978018283844,"reference_us":48.422738909721375,"reference_backend":"same-input-greedy","tried":3}},
   {"name":"combine256-native.k_dbb5cb5520f4.m256.k_dbb5cb5520f4",
    "kernel":182,
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false,"TF32_MMA":false,"F32_AS_BF16_MMA":false,"FAST_DIV":false,"FAST_SQRT":false,"FLUSH_TO_ZERO":false,"CONTRACT_FMA":true},
@@ -219412,5 +219413,5 @@
    "kernel":223,
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false,"TF32_MMA":false,"F32_AS_BF16_MMA":false,"FAST_DIV":false,"FAST_SQRT":false,"FLUSH_TO_ZERO":false,"CONTRACT_FMA":true},
    "knobs":{"RASTER":"","REDUCE":"","STAGE":"d2/smem-tma","TILE":"mma_m16n8k16_bf16_f32/f1x4/k8","WORK":"w4x2"},
-   "measurements":{"emmy_us":101.16621851921082,"reference_us":101.22879594564438,"reference_backend":"same-input-greedy","tried":2}}
+   "measurements":{"emmy_us":101.16621851921082,"reference_us":101.22879594564438,"reference_backend":"same-input-greedy","tried":3}}
  ]}
