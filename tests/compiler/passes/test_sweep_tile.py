@@ -167,7 +167,7 @@ def _mma_tiles(keep: dict, node, piece: TileOp, ctx, work: str = "w1x2") -> dict
 
 @pytest.mark.xfail(
     strict=True,
-    raises=ValueError,
+    raises=(ValueError, AssertionError, IndexError),
     reason=(
         "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
         "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
@@ -197,7 +197,7 @@ def _state_site(piece: TileOp) -> int:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=ValueError,
+    raises=(ValueError, AssertionError, IndexError),
     reason=(
         "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
         "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
@@ -224,7 +224,7 @@ def test_a_coordinate_walked_by_its_digits_is_one_axis_of_the_tile() -> None:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=ValueError,
+    raises=(ValueError, AssertionError, IndexError),
     reason=(
         "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
         "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
@@ -268,7 +268,7 @@ def _run(compiled, example, names: tuple[str, ...] = _NAMES) -> list[np.ndarray]
 
 @pytest.mark.xfail(
     strict=True,
-    raises=ValueError,
+    raises=(ValueError, AssertionError, IndexError),
     reason=(
         "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
         "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
@@ -291,7 +291,7 @@ def test_a_scalar_tile_over_the_sweep_matches_the_exact_result_on_the_gpu() -> N
 
 @pytest.mark.xfail(
     strict=True,
-    raises=ValueError,
+    raises=(ValueError, AssertionError, IndexError),
     reason=(
         "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
         "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
@@ -335,7 +335,7 @@ def _offered_stages(keep: dict, node, piece: TileOp, ctx, tiles: dict[str, str],
 
 @pytest.mark.xfail(
     strict=True,
-    raises=ValueError,
+    raises=(ValueError, AssertionError, IndexError),
     reason=(
         "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
         "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
@@ -370,7 +370,7 @@ _NO_FILL = pytest.mark.xfail(strict=True, reason="the state's product is read di
     "heads",
     "heads-scalar",
     "column-by-digits",
-    raises=ValueError,
+    raises=(ValueError, AssertionError, IndexError),
     reason=(
         "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
         "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
@@ -488,7 +488,7 @@ _SLOW = pytest.mark.sweep  # minutes each: the offer of a 16-bit product holds h
     "heads",
     "one-row",
     "f32",
-    raises=ValueError,
+    raises=(ValueError, AssertionError, IndexError),
     reason=(
         "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
         "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"

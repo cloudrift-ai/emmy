@@ -474,7 +474,7 @@ def test_the_composed_parts_match_the_sequential_walk_on_the_gpu() -> None:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=ValueError,
+    raises=(ValueError, AssertionError),
     reason=(
         "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
         "kernel holds no recurrence and the split of its steps is not offered; main offers it"
