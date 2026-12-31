@@ -22,7 +22,8 @@
 //!
 //! **Where a value stands.** A value, a fold included, stands outside every loop it does not read ([`work_moved_out`]): a
 //! grid is the loops around an output, and every cell of it runs what they hold. A load stays in a loop that may take
-//! no trip, since outside it may load where no cell is, and in a loop that stores what it loads. A value of coordinates
+//! no trip, since outside it may load where no cell is, and in a loop that stores what it loads. A fold's load stands
+//! in the fold's own loop: where that takes no more trips than the loop the fold leaves, it loads nothing either. A value of coordinates
 //! and constants alone costs nothing where it is read, and stays there.
 //!
 //! **The parts of a loop** are made that loop first ([`super::parts`]).
