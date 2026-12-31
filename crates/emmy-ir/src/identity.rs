@@ -48,9 +48,7 @@ pub fn canonicalize_identity(
         named(&sub.body, &mut names, &mut external);
         let mut own: HashSet<Name> = sub.body.defined().iter().copied().collect();
         own.extend(sub.body.axis_names().iter().copied());
-        sub.params().iter().for_each(|param| {
-            own.remove(param);
-        });
+        own.extend(sub.params());
         locals.push(own);
     }
     names.extend(external.iter().copied());
@@ -93,8 +91,9 @@ pub(crate) fn named(body: &Body, names: &mut HashSet<Name>, external: &mut HashS
 
 /// `text` with each name replaced by the order it is first met in, and without the size hints; and the values and
 /// the buffers in the order they are first met in. A buffer is told from a value by where it stands, ahead of an index or among
-/// the buffers a call binds, so a value under the name of a buffer is another name. `locals` holds what each subroutine
-/// of the text defines, in the text's order: under one name in two subroutines stand two values, as they would under two.
+/// the buffers a call binds, so a value under the name of a buffer is another name. `locals` holds the parameters of each
+/// subroutine of the text and what it defines, in the text's order: under one name in two subroutines stand two values,
+/// as they would under two.
 pub(crate) fn renamed(
     text: &str,
     names: &HashSet<Name>,
@@ -328,15 +327,18 @@ mod tests {
         assert_eq!(called("s_one", "X"), called("x", "X"));
     }
 
-    /// Two subroutines may define a value under one name or under two: a process names them by what it met before.
+    /// Two subroutines may define a value, or take a parameter, under one name or under two, and one the kernel gives
+    /// something else: a process names them by what it met before.
     #[test]
     fn a_name_two_subroutines_define_is_two_names() {
-        let of = |second: &str| {
+        let of = |param: &str, second: &str| {
             key(&format!(
-                "sub s_a(p in 0..4) -> v:\n  x = load X[p]\n  v = exp(x)\nsub s_b(p in 0..4) -> {second}:\n  y = call s_a[X](p)\n  {second} = sin(y)\nfor i in 0..4:\n  z = call s_b[X](i)\n  O[i] = z\n"
+                "sub s_a(p in 0..4) -> v:\n  x = load X[p]\n  v = exp(x)\nsub s_b({param} in 0..4) -> {second}:\n  y = call s_a[X]({param})\n  {second} = sin(y)\nfor i in 0..4:\n  z = call s_b[X](i)\n  O[i] = z\n"
             ))
         };
-        assert_eq!(of("v"), of("w"));
+        for (param, second) in [("p", "w"), ("q", "v"), ("i", "v"), ("q", "z")] {
+            assert_eq!(of("p", "v"), of(param, second), "{param} {second}");
+        }
     }
 
     /// A name spelled like a word of the text is a name like any other: the word where it stands is no name.

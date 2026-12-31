@@ -465,7 +465,10 @@ def test_a_piece_reached_through_its_parents_pool_carries_the_next_recorded_cut(
         return walk_placement(pool, pool_context(pool), placement_decisions(pools, pool), own=True)
 
     walked, unmatched = walk(first)
-    assert unmatched == [] and len(walked) == len(deeper) + 2, "the piece's walk takes every recorded cut below it, then stays whole"
+    picks, cuts = [fork.labels[fork.pick] for fork in walked], len(deeper) + 1
+    assert unmatched == [] and len(picks) >= cuts and "fuse" not in picks[:cuts], "the piece's walk takes every recorded cut below it"
+    # The last piece stays whole, and has no fork at all where it offers no cut.
+    assert picks[cuts:] in ([], ["fuse"])
     # The next piece's fork, reached from the piece, carries a cut: the one that piece's own pool records on it.
     assert [walked[1].labels[i] for i in walked[1].positives] != ["fuse"]
     assert {walked[1].labels[i] for i in walked[1].positives} & {walk(pool)[0][0].labels[walk(pool)[0][0].pick] for pool in deeper}

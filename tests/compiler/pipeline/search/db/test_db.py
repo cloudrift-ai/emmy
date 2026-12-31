@@ -199,10 +199,10 @@ def test_a_kernel_row_is_written_once_and_read_back_under_its_key() -> None:
 _PINNED_IDENTITIES = {
     ("reduce/cross-cta-sum-kernel.json", 0): "d2a5289f5204443842f38b9f70f615c3",
     ("reduce/cross-cta-sum-kernel.json", 1): "022c00576df4216dd55e8757d5ac032c",
-    ("reduce/online-softmax-4x128.json", 0): "4aa1032cb27316374e30821f7c80c97f",
-    ("attention/sdpa-hd128-softmax-v-mma.json", 0): "ed69b2735f364a5ab359e14e24faf0e0",
+    ("reduce/online-softmax-4x128.json", 0): "d66593ffc72ffa883144dfcd0238e761",
+    ("attention/sdpa-hd128-softmax-v-mma.json", 0): "98fd2a45307d340318e40ea9f54fcafb",
     ("matmul/bf16-mma-sm120.json", 0): "2770136e08735bd4fe3332ac13a01e96",
-    ("fused/nvfp4-gate-up-requant-place-cut.json", 2): "9dca96c4dc24ccf180560aabf84fcac8",
+    ("fused/nvfp4-gate-up-requant-place-cut.json", 2): "d0e50ae73a4aa8a463a308e81ee1ed81",
 }
 
 
