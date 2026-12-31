@@ -1007,10 +1007,10 @@ The transform halves the staged drain's LSU instructions and is bit-identical; e
 pairable because their per-lane address XOR commutes with the paired lane map. A ring drain's row carries its slot term
 and its fragment offset in one `+` chain, so the pair's row distance is read off the literals of the whole chain;
 `097_widen_fragment_stores` stores four N-adjacent fragment cells of a `wgmma` kernel as one 16-byte row per lane
-(`RegStore.run`): each cell's epilogue runs as before, then three `shfl.xor` rounds transpose the quad's packed column
-pairs so lane `t` holds cell `t`'s eight columns — a quarter of the stores, every sector whole (on the H100 the
-four-byte stores cost the Qwen3-0.6B s512 layer about 3.5 µs); unguarded, non-atomic, unswizzled cells only, and a
-destination that is not 16-bit keeps the four ordinary stores;
+(`RegStore.run`): each cell's epilogue runs as before, then the lanes exchange packed column pairs with the next lane
+and with the one after it, so lane `t` holds cell `t`'s eight columns — a quarter of the stores, every sector whole (on
+the H100 the four-byte stores cost the Qwen3-0.6B s512 layer about 3.5 µs); unguarded, non-atomic, unswizzled cells
+only, and a destination that is not 16-bit keeps the four ordinary stores;
 `110_drop_redundant_syncs` collapses the defensive `Sync`s the
 cooperative / shared-row templates emit (body-level only — a slab `Smem` decl flags `smem_seen`, so a load-bearing
 prologue `Sync` is correctly retained; `with_bodies` preserves the cooperative tile's `block_threads`). A `Sync`

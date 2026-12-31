@@ -226,7 +226,8 @@ Each flushes to zero when the kernel's decision says (`tanh.approx` has no such 
   and column in the tile, and the rule adds them to the statement's own index. No rule holds a lane map of its own.
   Elements a register holds as they stand in memory, proven aligned, are one access; a clamp or a guard is a predicate
   on each load, never a branch. A slab of codes beside a slab of block scales decodes each byte, multiplies it by its
-  block's scale in f32 and rounds once. `BlockScaleLoad` gives a lane the four scales of its row or column as one
+  block's scale in f32 and rounds once. A `RegStore` with a run of four cells is one 16-byte store a row and lane: the
+  lanes of a row trade their column pairs by shuffles first. `BlockScaleLoad` gives a lane the four scales of its row or column as one
   register.
 - **The promote and the repacks.** An accumulator of halves is folded into its accumulator of floats and zeroed. An
   accumulator of floats becomes an operand of the next product without leaving registers.
