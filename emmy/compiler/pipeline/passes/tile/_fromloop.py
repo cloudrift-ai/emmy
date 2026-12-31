@@ -60,6 +60,7 @@ from emmy.compiler.ir.stmt import (
     Statement,
     Subroutine,
     Write,
+    optimize_body,
     steps_written_out,
     written_out,
 )

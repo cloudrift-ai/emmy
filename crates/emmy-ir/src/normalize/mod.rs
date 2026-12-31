@@ -92,7 +92,7 @@ pub fn optimize_body(body: &Body) -> Result<Body> {
     // leave a condition its test decides. So they are taken until a round changes nothing.
     let mut held = body.clone();
     for _ in 0..8 {
-        let (named, stands_for) = once::fresh_names(&offsets_added(&simplify_body(&held)?));
+        let (named, stands_for) = once::fresh_names(&offsets_added(&simplify_body(&held)?), false);
         let shared = once::each_value_once(&once::conditions(&named));
         let (moved, left) = once::moved_out(&shared);
         let shared = once::each_value_once(&simplify_body(&moved)?);

@@ -541,11 +541,11 @@ pub fn canonicalize_expressions(_body: &Body, _axes: &[Name], _conditions: bool)
     not_built("the one spelling of a kernel's expressions")
 }
 
-/// `body` with each name read as the one value it means: a value stands ahead of what reads it, and a name that plain
-/// values bind more than once is as many names ([`super::once::fresh_names`]). A read takes the binding before it, or
-/// the first one where none is before it. A body whose names say this already is returned as it is.
+/// `body` with each name read as the one value it means: a value stands ahead of what reads it, and a binding that hides
+/// another one takes a name of its own ([`super::once::fresh_names`]). A read takes the binding before it, or the first one
+/// where none is before it. A body whose names say this already is returned as it is.
 pub fn distinct_names(body: &Body) -> Result<Body> {
-    Ok(super::once::fresh_names(&topological_sort(body)?).0)
+    Ok(super::once::fresh_names(&topological_sort(body)?, true).0)
 }
 
 #[cfg(test)]

@@ -515,7 +515,7 @@ mod tests {
         let read = "for j in 0..8:\n  v = load B[j]\n  O[j] = v";
         let store = "for k in 0..8:\n  w = load X[k]\n  B[7 - k] = w";
         let updated = format!("{read}\nfor k in 0..8:\n  w = load B[k]\n  u = w + 1.0\n  B[k] = u");
-        let twice = format!("{store}\nfor k in 0..8:\n  y = load Y[k]\n  B[k] = y");
+        let twice = format!("{store}\nfor k in 0..8:\n  w = load Y[k]\n  B[k] = w");
         for given in [updated.as_str(), twice.as_str()] {
             assert_eq!(
                 body_text(&written_out(&body(given)).unwrap()).unwrap(),
