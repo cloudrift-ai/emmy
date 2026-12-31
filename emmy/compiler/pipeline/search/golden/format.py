@@ -135,10 +135,11 @@ class Latency(Wire):
 @dataclass(frozen=True, kw_only=True)
 class Row(Wire):
     """One ``perf`` row, or the schedule proposed for one: the kernel (by its ``ref`` in the file), the sizes its
-    symbolic dims were benched at, the input regime (``pins``), the schedule row (``knobs``; ``None`` for a target that has
-    only been traced) and the measurement. ``name`` is a label a command selects the row by; ``latency`` is the
-    per-card timings of the whole row beside ``torch.compile`` and eager (``run --record``); ``note`` is free text
-    for the reader — what a person found about the row, never a label the numbers decide."""
+    symbolic dims were benched at, the input regime (``pins``), the schedule row (``knobs``; ``None`` for a target that
+    has only been traced) and the measurement. A replay of a row with a schedule holds its kernel whole
+    (``pins.held_whole``); a row without one holds nothing. ``name`` is a label a command selects the row by;
+    ``latency`` is the per-card timings of the whole row beside ``torch.compile`` and eager (``run --record``); ``note``
+    is free text for the reader — what a person found about the row, never a label the numbers decide."""
 
     name: str
     kernel: int

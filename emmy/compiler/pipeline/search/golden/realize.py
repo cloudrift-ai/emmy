@@ -49,6 +49,22 @@ def ptx_path(directory: Path, golden: Path | str, index: int) -> Path:
     return directory / "__".join(parts).removesuffix(".json") / f"{index}.ptx"
 
 
+def isolated_pins(document: GoldenFile, row: Row, program) -> dict:
+    """The pins a replay of ``row`` publishes beside its regime over ``program``, its kernel alone
+    (:func:`~emmy.compiler.pipeline.search.golden.restamp.isolated_program`): the kernel held whole
+    (``pins.held_whole``), each weight read as the kernel reads it, and the row's schedule. The kernel is alone, so no
+    other kernel or program that shares a weight has a say in its layout."""
+    from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import held_whole  # noqa: PLC0415
+
+    kernel = document.kernel(row.kernel)
+    if kernel.formed:
+        op = kernel.op(row.bindings)
+    else:
+        op = next(node.op.with_io(program, node) for node in program.nodes.values() if isinstance(node.op, TileOp))
+    return {**held_whole(document, row, op), "LAYOUT": "folded", **(row.knobs or {})}
+
+
 def realized(document: GoldenFile, row: Row, *, ptx: Path | None = None) -> str | None:
     """Why the compile does not realize ``row`` — ``None`` when it does. The row's kernel is the whole program (its
     formed body, or its tile re-derived through the file's recorded decisions), its regime and schedule are pinned
@@ -72,7 +88,7 @@ def realized(document: GoldenFile, row: Row, *, ptx: Path | None = None) -> str 
     try:
         graph = isolated_program(document, kernel, row.bindings)
         ctx = Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name or None)
-        with pinned_knobs({**golden_regime(document, [row]), "PLACE": "fuse", **(row.knobs or {})}), evidence_scope([evidence]):
+        with pinned_knobs({**golden_regime(document, [row]), **isolated_pins(document, row, graph)}), evidence_scope([evidence]):
             result = Pipeline.build(CUDA_PASSES).run(graph, ctx=ctx, db=None)
     except Exception as exc:  # noqa: BLE001 — the reason is the product
         return " ".join(f"{type(exc).__name__}: {exc}".split())[:300]
