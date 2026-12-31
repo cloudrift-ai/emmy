@@ -40,7 +40,7 @@ fn index(items: &[Expression]) -> Result<String> {
 
 fn flags(unroll: bool, seed: bool, unrolled: bool) -> String {
     format!(
-        "{}{}{}:",
+        "{}{}{}",
         if unroll { " unroll=true" } else { "" },
         if seed { "" } else { " seed=false" },
         if unrolled { " unrolled=true" } else { "" }
@@ -153,9 +153,13 @@ pub fn lines(stmt: &Statement, indent: &str, out: &mut Vec<String>) -> Result<()
                 None => String::new(),
             };
             out.push(format!(
-                "{indent}for {axis}{step}{}{}",
+                "{indent}for {axis}{step}{}{}{}:",
                 spell_window(s.axis.window.as_ref())?,
-                flags(s.unroll, s.seed, s.unrolled)
+                flags(s.unroll, s.seed, s.unrolled),
+                match s.loops {
+                    1 => String::new(),
+                    loops => format!(" loops={loops}"),
+                }
             ));
             return body_lines(&s.body, &inner, out);
         }

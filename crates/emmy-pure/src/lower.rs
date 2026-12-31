@@ -310,6 +310,7 @@ impl Lowering<'_> {
                     unroll: false,
                     seed: true,
                     unrolled: false,
+                    loops: 1,
                     range: None,
                     step: None,
                 })));
@@ -475,6 +476,7 @@ impl Lowering<'_> {
             unroll: false,
             seed: true,
             unrolled: false,
+            loops: 1,
             range: term.applied_range(),
             step: None,
         })));

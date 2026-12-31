@@ -90,7 +90,8 @@ def _joined(copies: Sequence[Sequence[Statement]]) -> list[Statement]:
     for at, each in enumerate(zip(*copies, strict=True)):
         if len(each) > 1 and all(isinstance(stmt, Loop) for stmt in each) and _one_walk(each):
             out.extend(stmt for copy in copies for stmt in copy[since:at])
-            out.append(each[0].with_bodies((Body(_joined([tuple(stmt.body) for stmt in each])),)))
+            body = Body(_joined([tuple(stmt.body) for stmt in each]))
+            out.append(each[0].replace(body=body, loops=sum(stmt.loops for stmt in each)))
             since = at + 1
     out.extend(stmt for copy in copies for stmt in copy[since:])
     return out

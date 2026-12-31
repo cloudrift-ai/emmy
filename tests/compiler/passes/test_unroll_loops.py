@@ -208,6 +208,7 @@ def test_the_copies_of_an_inner_loop_that_load_one_cell_are_one_loop() -> None:
     (loop,) = _loops(op)
     loads = [stmt.input for stmt in loop.body if isinstance(stmt, Load)]
     assert sorted(loads) == ["A", "B", "B", "B", "B"]
+    assert loop.loops == 4
     assert len({stmt.name for stmt in loop.body if isinstance(stmt, Accum)}) == 4
     assert sum(isinstance(stmt, Write) for stmt in op.body.iter()) == 4
 
