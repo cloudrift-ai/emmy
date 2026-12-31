@@ -49,15 +49,20 @@ What is left:
   ```text
   for c in 0..2:  o[c] = select: f(s0, q[0]) when c == 0;  f(s1, q[1]) when true
   ```
-- **A row step under its mask** (`mask-clamp`). It reads its state at `row == t + 1 ? b : 0`, and the composition of
-  steps and the choice of slots do not read through that. That is item 3.
+- **A chain whose steps also read what it starts from is not rolled** (`chain-written-out`). `a = a + eye[i] * (low[i]
+  @ a)` starts from `low` and reads it at every step (`_INVERSE` of `test_carry_split.py`). With another matrix in the
+  place of `low[i]` its 7 steps are one loop.
+- **The first and the last step of a row loop stay apart past 8 rows** (`chain-written-out`): 13 of 15 steps of 16 rows
+  are rolled, 7 of 7 of 8 rows. The key goes through every trip of a loop of 8 or fewer, so the likely cause, not
+  shown, is that it has no law past that for a test that pins a coordinate to one number.
+- **Two tiles of one output**: a row that tiles the products of two chunks is offered, and the binder refuses it.
 - **The Qwen3.5 delta rule compiles slowly**: 9, 20, 36 and 190 s at 1, 2, 4 and 8 chunks of 8 tokens. Name the pass
   that takes the time first.
 - **Three corpus cases** store a cut that names the steps as they were (`cut-gone`): record them again on their card.
 
 ### 2. A fold that names no loop
 
-The mark `fold-names-no-loop`, two tests. Its fix turns four masked tests red until item 3 is in.
+Done: no mark of `fold-names-no-loop` is left.
 
 ### 3. State under a mask
 

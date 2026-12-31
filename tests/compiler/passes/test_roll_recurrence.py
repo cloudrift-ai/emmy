@@ -381,14 +381,6 @@ def test_a_nest_that_reads_the_heads_in_groups_matches_eager_on_the_gpu() -> Non
     _steps_on_the_gpu(_GROUPED, _heads_apart())
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, heads-one-loop): the blocks' loop spells a head and a block of its values in one "
-        "coordinate and is read as it was written, so the heads are no grid of the kernel; main offers it"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.parametrize("width", [32, 128])
@@ -1491,20 +1483,12 @@ def _held(kernel: KernelOp) -> set[str]:
 
 
 @pytest.mark.known_gap(
-    "grouped",
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, heads-one-loop): the blocks' loop spells a head and a block of its values in one "
-        "coordinate and is read as it was written, so no block of a head holds the state in shared memory; main "
-        "offers it"
-    ),
-)
-@pytest.mark.known_gap(
     "gated",
-    raises=AssertionError,
+    raises=ValueError,
     reason=(
-        "known gap (#1710, mask-clamp): a row step reads its state at the clamp of its mask (`c ? b : 0`), so "
-        "own_cells sees no cell of the block's own and shared memory for a state is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart, so four products of one output each take a tile. The binder has no form for two of them, and no row "
+        "is left that lowers the kernel; main lowers it"
     ),
 )
 @requires_cuda
