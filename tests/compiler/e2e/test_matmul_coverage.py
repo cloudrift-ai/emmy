@@ -204,9 +204,9 @@ def test_matmul_tile_coverage(variant, monkeypatch):
     diff = float(np.abs(got - ref.reshape(got.shape)).max())
     assert diff < 1e-3, f"{variant}: matmul mismatch at the off-divisor extent (max abs err {diff})"
 
-    has_copy = "__c0_1" in names or "__c1_0" in names  # a replicated register-cell binding
+    has_copy = "__t0_1" in names or "__t1_0" in names  # a replicated register-cell binding
     if has_reg:
-        assert has_copy, f"{variant}: expected replicated register cells (__c*)"
+        assert has_copy, f"{variant}: expected replicated register cells (__t*)"
         unrolled = "__u1" in names and not any(loop.unroll for loop in statements(kernels, Loop))
         assert unrolled, f"{variant}: the small inner reduce must be unrolled"
     else:
@@ -293,7 +293,7 @@ def test_matmul_reg_tile_epilogue(epilogue, monkeypatch):
     diff = float(np.abs(got - ref.reshape(got.shape)).max())
     assert diff < 1e-3, f"{epilogue}: fused-epilogue mismatch (max abs err {diff})"
     assert len(kernels) == 1, f"{epilogue}: epilogue must fuse into the one contraction kernel"
-    assert "__c0_1" in names or "__c1_0" in names, f"{epilogue}: expected the register-tiled tail (__c*)"
+    assert "__t0_1" in names or "__t1_0" in names, f"{epilogue}: expected the register-tiled tail (__t*)"
 
 
 # --- scalar operand staging (the orthogonal STAGE codec) --------------------

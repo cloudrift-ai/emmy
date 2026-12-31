@@ -413,7 +413,7 @@ def _hoisted(fold: Fold, names: tuple[str, ...], hoists: dict, axes: tuple, leve
             terms.extend(term for term in hoist.terms if all(term is not held for held in terms))
             epilogue.extend(stmt for stmt in hoist.stmts if all(stmt is not held for held in epilogue))
         for position, (leaf, divide) in enumerate(factors):
-            result = name if position == len(factors) - 1 else f"{name}__c{position}"
+            result = name if position == len(factors) - 1 else f"{name}__by{position}"
             epilogue.append(Assign(result, apply("divide" if divide else "multiply", current, leaf)))
             current = result
     operands, lift = _close((), tuple(terms), Body(tuple(epilogue)), names, axes, levels)

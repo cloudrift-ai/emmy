@@ -15,13 +15,20 @@ No GPU."""
 
 from __future__ import annotations
 
+from emmy.compiler.context import Context
 from emmy.compiler.dim import Dim
+from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.axis import Axis
+from emmy.compiler.ir.base import InputOp
+from emmy.compiler.ir.cuda import CudaOp
+from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.schedule import Tile, Work
 from emmy.compiler.ir.schedule.views import cone_seam
 from emmy.compiler.ir.stmt import Body, Loop, parse_body
+from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.lowering.kernel._atom import _hoist_k_invariant, reduce_codegen, store_sink
 from emmy.compiler.pipeline.passes.lowering.kernel._tiling import atomize, grid_tile, register_tile, unit_tile
+from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.terms import contraction, projection, reduction, slab
 
 S = Axis("s", Dim(8))
@@ -156,3 +163,39 @@ def test_a_read_of_a_loop_bound_accumulator_stays_with_its_loop() -> None:
     hoisted, rest = _hoist_k_invariant(body, K.name)
     assert hoisted == ()
     assert rest == body
+
+
+#: A norm feeding a product, as the lowering of a model writes it: a value of a subroutine written out is `v0__c2`.
+_NORM_INTO_PRODUCT = """
+for a0 in 0..64:
+  for a1 in 0..128:
+    for a2 in 0..1024:
+      for a3 in 0..1024:
+        in0__c1 = load x[a0, a3]
+        v0__c2 = in0__c1 * in0__c1
+        acc0__c3 <- add(acc0__c3, v0__c2) over a3
+      v1__c4 = rsqrt(acc0__c3)
+      in1__c5 = load x[a0, a2]
+      v2__c6 = in1__c5 * v1__c4
+      bf16 v0 = v2__c6
+      in0 = load w[a2, a1]
+      v1 = in0 * v0
+      acc0 <- add(acc0, v1) over a2
+    y[a0, a1] = acc0
+"""
+
+
+def test_the_copies_of_a_filled_cell_take_no_name_of_the_kernel() -> None:
+    """A fill computes eight cells at once, each under names of its own. The third copy of the bf16 cell ``v0`` was
+    ``v0__c2``, the f32 square the statistic sums, and the kernel was refused as untyped (the row
+    ``gdn64-dense-linear`` of the Qwen3.8 27B NVFP4 golden)."""
+    graph = Graph()
+    for name, shape in {"x": (64, 1024), "w": (1024, 128)}.items():
+        graph.add_node(InputOp(), [], Tensor(name, shape, "bf16"), node_id=name)
+    graph.add_node(LoopOp(body=parse_body(_NORM_INTO_PRODUCT)), ["x", "w"], Tensor("y", (64, 128), "f32"), node_id="y")
+    graph.inputs, graph.outputs = ["x", "w"], ["y"]
+    pins = {"WORK": "w1x4", "TILE": "mma_m16n8k16_bf16_f32/f2x2/k8", "STAGE": "d2/smem-tma"}
+    with pinned_knobs({"FAST_MATH": False, "PLACE": "fuse", **pins}):
+        lowered = Pipeline.build(CUDA_PASSES).run(graph, ctx=Context.from_target((12, 0)))
+    (kernel,) = (node.op for node in lowered.nodes.values() if isinstance(node.op, CudaOp))
+    assert pins.items() <= kernel.knobs.items()

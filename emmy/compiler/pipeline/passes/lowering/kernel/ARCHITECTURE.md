@@ -544,6 +544,11 @@ the gmem inner dim declines those. A stored B whose K and N coordinates both hav
 the existing synchronous operand fill to gather each cell. Copy coverage, dtype checks, shared-memory accounting and TMA
 descriptor selection all use that same transport decision; a contiguous copy cannot represent the gather.
 
+**A copy's name is no name of the kernel.** Lowering copies a statement for each register cell (`__t{i}_{j}`, `__ar`,
+`__bc`), chain (`__r`), column (`__v`), unrolled round (`__u`) and cell of a vector fill (`__w`) by a suffix on the
+names it defines. `__c<n>` is the suffix of a value of a subroutine written out (the crate's `normalize/plain.rs`), so
+no copy ends in it: two values of one type under one name would be a wrong value that nothing refuses.
+
 **The register tile lifts a computed cone's prologue out of the K-loop.** The gmem-direct spine
 (`_contract_kloop`) takes each operand read as `(hoisted, per-step)`: the cone's row-invariant prologue is a value of
 the ROW, so it rides ahead of the loop, one evaluation per register row. Inside it, a fused norm→linear re-derived the

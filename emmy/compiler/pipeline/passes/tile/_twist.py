@@ -134,7 +134,7 @@ def _hoist_invariant(fold: Fold) -> tuple[Fold, Fold] | None:
     epilogue: list[Statement] = []
     current: Expression = Var(inner_state)
     for index, leaf in enumerate(invariant):
-        name = state if index == len(invariant) - 1 else f"{state}__c{index}"
+        name = state if index == len(invariant) - 1 else f"{state}__by{index}"
         epilogue.append(Assign(name, apply("divide" if leaf in divisors else "multiply", current, leaf)))
         current = Var(name)
     edges = (inner, *dict.fromkeys(bound[leaf.name] for leaf in invariant if isinstance(leaf, Var)))

@@ -88,9 +88,9 @@ def test_compute_fill_suffixes_nested_ssa_for_every_vector_cell() -> None:
     transport = SyncTransport(operands=(operand,), slab_dtype=F16, cta=CtaTile(Literal(0, "int"), 1))
     fill = Body(tuple(transport.fill(k0=Literal(0, "int"), slot=Literal(0, "int"), k0_cur=Literal(0, "int"))))
 
-    assert {acc.name for acc in fill.accums} == {f"acc__c{i}" for i in range(8)}
-    assert {load.names[0] for load in fill.loads if load.input == "x"} == {f"value__c{i}" for i in range(8)}
-    assert {assign.name for assign in fill.iter_of_type(Assign)} == {f"out__c{i}" for i in range(8)}
+    assert {acc.name for acc in fill.accums} == {f"acc__w{i}" for i in range(8)}
+    assert {load.names[0] for load in fill.loads if load.input == "x"} == {f"value__w{i}" for i in range(8)}
+    assert {assign.name for assign in fill.iter_of_type(Assign)} == {f"out__w{i}" for i in range(8)}
 
 
 def test_compute_fill_takes_a_scalar_read_beside_a_vector_run() -> None:
@@ -107,7 +107,23 @@ def test_compute_fill_takes_a_scalar_read_beside_a_vector_run() -> None:
     fill = Body(tuple(transport.fill(k0=Literal(0, "int"), slot=Literal(0, "int"), k0_cur=Literal(0, "int"))))
 
     assert {load.input for load in fill.loads} == {"x", "s"}
-    assert {assign.name for assign in fill.iter_of_type(Assign)} == {f"out__c{i}" for i in range(8)}
+    assert {assign.name for assign in fill.iter_of_type(Assign)} == {f"out__w{i}" for i in range(8)}
+
+
+def test_a_copy_of_a_filled_cell_never_stands_in_for_a_value_of_the_kernel() -> None:
+    """A subroutine written out names a value ``v__c2``. The third copy of a cell's ``v`` once took that name, of the
+    same type, so every cell scaled by that copy and not by the kernel's value, and nothing refused it."""
+
+    def value(_k0, _row, col):
+        return list(parse_body(f"v = load x[{col}]\nout = multiply(v, v__c2)")), "out"
+
+    operand = SyncOperand(tag="b", shape=(1, 8), value=value)
+    transport = SyncTransport(operands=(operand,), slab_dtype=F16, cta=CtaTile(Literal(0, "int"), 1))
+    fill = Body(tuple(transport.fill(k0=Literal(0, "int"), slot=Literal(0, "int"), k0_cur=Literal(0, "int"))))
+
+    products = list(fill.iter_of_type(Assign))
+    assert len(products) == 8 and all("v__c2" in product.deps() for product in products)
+    assert "v__c2" not in {name for stmt in fill.iter() for name in stmt.defines()}
 
 
 def test_software_swizzle_shifts_by_the_slab_row_not_the_atom() -> None:
