@@ -138,7 +138,8 @@ def test_the_warp_group_gemm_computes_the_right_answer(n: int, k: int, pins: dic
 )
 def test_a_planned_row_is_written_as_one_store(dtype: str, m: int, epilogue: str) -> None:
     """The sixteen cells of a tile are eight stores a lane, four cells of a row in each: 16 bytes. Where the output ends
-    inside a tile, a store past its rows is not made, and nothing but the store is left out. Its columns never end inside one: no copy feeds such a tile."""
+    inside a tile, a store past its rows is not made, and nothing but the store is left out. The columns never end
+    inside one: no copy feeds such a tile."""
     tile = _N128.replace("f16_f32", "bf16_f32") if dtype == "bfloat16" else _N128
     code = _code(256, 1024, epilogue).replace("float16", dtype).replace("(256, 1024)", f"({m}, 1024)")
     compiled, _ = _kernel(code, {"WORK": "w4x1", "TILE": tile, "STAGE": "d4/smem-tma"})
