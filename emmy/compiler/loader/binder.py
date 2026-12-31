@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from emmy.compiler.dtype import decode_bf16, decode_f4x2
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import ConstantOp, InputOp
 
@@ -106,6 +107,21 @@ def record_value(op, sources: dict[str, np.ndarray]) -> np.ndarray | None:  # no
         return None
     value = evaluate_source_graph(op.source_graph, sources)
     return None if value is None else apply_load_ops(value, op.load_ops)
+
+
+def is_f4_pair_table(node) -> bool:  # noqa: ANN001 — a graph Node or None
+    """Whether ``node`` is the e2m1 pair table an NVFP4 weight decodes through: a constant the program computes from no
+    checkpoint tensor, whose row ``b`` holds the two values of packed byte ``b``. The values decide, not a name, a
+    shape or how the constant was built, so a lookup into it may be computed from the byte instead of read."""
+    if node is None or not isinstance(node.op, ConstantOp) or node.output.shape != (256, 2):
+        return False
+    value = record_value(node.op, {})
+    if value is None:
+        return False
+    if value.dtype == np.uint16:  # a bf16 table's bits
+        value = decode_bf16(value)
+    table = decode_f4x2(np.arange(256, dtype=np.uint8)[:, None])
+    return np.array_equal(value, table) and np.array_equal(np.signbit(value), np.signbit(table))
 
 
 def bind_constants(graph: Graph, sources: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
