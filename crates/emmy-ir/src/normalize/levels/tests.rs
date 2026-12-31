@@ -1,6 +1,6 @@
 //! What the reading shares and what it leaves apart. Every body it returns is held to the same guards ([`guarded`]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::loops_shared;
 use crate::Name;
@@ -47,12 +47,13 @@ fn tree(body: &Body) -> String {
     lines(body, &mut Vec::new()).join("\n")
 }
 
-/// A run of the statements in the order written, on whole numbers: what each buffer holds behind it, and how
-/// often it was stored to. A load reads what
+/// A run of the statements in the order written, on whole numbers: what each buffer holds behind it, how
+/// often it was stored to, and which cells were loaded. A load reads what
 /// was stored last at its cell, and a number of the cell where nothing was.
 struct Written {
     held: HashMap<Name, i64>,
     cells: BTreeMap<(Name, Vec<i64>), i64>,
+    loads: BTreeSet<(Name, Vec<i64>)>,
     stores: BTreeMap<Name, usize>,
 }
 
@@ -127,6 +128,7 @@ impl Written {
                         Self::number(buffer.chain(cell.1.iter().copied()))
                     };
                     let value = self.cells.get(&cell).copied().unwrap_or_else(drawn);
+                    self.loads.insert(cell);
                     self.held.insert(load.names[0], value);
                 }
                 Statement::Assign(assign) => {
@@ -162,10 +164,21 @@ impl Written {
             .extend(held.into_iter().filter(|(name, _)| states.contains(name)));
     }
 
-    fn run(body: &Body) -> Written {
+    /// The run with every size of the kernel at `size`: each name in the ends of a loop, a loop around it aside.
+    fn run(body: &Body, size: i64) -> Written {
+        let mut held: HashMap<Name, i64> = HashMap::new();
+        for stmt in body.iter_stmts() {
+            if let Statement::Loop(l) = &*stmt {
+                let walk = l.walk();
+                let ends = [walk.start.free_vars(), walk.end.free_vars()];
+                held.extend(ends.into_iter().flatten().map(|name| (name, size)));
+            }
+        }
+        held.retain(|name, _| !body.axis_names().contains(name));
         let mut run = Written {
-            held: HashMap::new(),
+            held,
             cells: BTreeMap::new(),
+            loads: BTreeSet::new(),
             stores: BTreeMap::new(),
         };
         run.body(body);
@@ -175,7 +188,7 @@ impl Written {
 
 /// The reading of `given`, held to what every reading owes: each name is bound where it is read (the reading answers
 /// an error where one is not), the cells stored are as many for each buffer, every cell holds the value it held, by
-/// the run over every cell and by a run in the order written, no name is two loops of two extents, and a second reading finds nothing more to share.
+/// the run over every cell and by runs in the order written at each size, no cell is loaded that `given` does not load, no name is two loops of two extents, and a second reading finds nothing more to share.
 fn guarded(given: &Body) -> Body {
     let out = loops_shared(given).unwrap_or_else(|why| panic!("{why}\n{}", text(given)));
     let shown = || format!("{}\n--- read as\n{}", text(given), text(&out));
@@ -189,9 +202,13 @@ fn guarded(given: &Body) -> Body {
         .ok()
     };
     assert_eq!(run(given), run(&out), "{}", shown());
-    let (before, after) = (Written::run(given), Written::run(&out));
-    assert_eq!(before.stores, after.stores, "{}", shown());
-    assert_eq!(before.cells, after.cells, "{}", shown());
+    for size in [0, 1, 4] {
+        let (before, after) = (Written::run(given, size), Written::run(&out, size));
+        assert_eq!(before.stores, after.stores, "{size}: {}", shown());
+        assert_eq!(before.cells, after.cells, "{size}: {}", shown());
+        let more: Vec<_> = after.loads.difference(&before.loads).collect();
+        assert!(more.is_empty(), "{size}: loads {more:?}: {}", shown());
+    }
     let mut extents: HashMap<Name, String> = HashMap::new();
     for stmt in out.iter_stmts() {
         if let Statement::Loop(l) = &*stmt {
@@ -485,6 +502,18 @@ const MOVED: &[Held] = &[
         what: "a sum that loads stays in a loop that may take no trip",
         given: "for r in 0..5:\n  for c in 0..r:\n    for k in 0..7:\n      y = load X[r, k]\n      s <- add(s, y) over k\n    O[r, c] = s",
         read: "for 0..5:\n  for 0..d0:\n    O\n    for 0..7:\n      s <-",
+        another_key: false,
+    },
+    Held {
+        what: "a sum of a row of n cells leaves the loop over the n cells: with no cell it loads nothing",
+        given: "for r in 0..5:\n  for c in 0..n:\n    for k in 0..n:\n      y = load X[r, k]\n      s <- add(s, y) over k\n    O[r, c] = s",
+        read: "for 0..5:\n  for 0..n:\n    O\n  for 0..n:\n    s <-",
+        another_key: false,
+    },
+    Held {
+        what: "a sum of n + 1 cells stays in a loop over n: it would load where the loop takes no trip",
+        given: "for r in 0..5:\n  for c in 0..n:\n    for k in 0..n + 1:\n      y = load X[r, k]\n      s <- add(s, y) over k\n    O[r, c] = s",
+        read: "for 0..5:\n  for 0..n:\n    O\n    for 0..n + 1:\n      s <-",
         another_key: false,
     },
     Held {

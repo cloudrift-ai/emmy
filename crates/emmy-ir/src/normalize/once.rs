@@ -11,10 +11,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::with_bodies;
+use crate::Name;
 use crate::body::Body;
+use crate::elementwise::Operation;
+use crate::expr::{Affine, Expression};
 use crate::protocol::Rewrite;
 use crate::statement::*;
-use crate::{Name, expr::Expression};
 
 /// `body` with each repeated value computed once.
 pub(crate) fn each_value_once(body: &Body) -> Body {
@@ -370,7 +372,7 @@ fn plain(stmt: &Statement) -> bool {
 /// loads no buffer the loop may change. It then stands ahead of the loop, in the order it had, and may leave the
 /// loop around that one the same way. Its names are bound nowhere else in the kernel, so they mean the same where
 /// they stand now. A load leaves only a loop that takes a trip for sure: where the loop takes none, the load may
-/// read where no value is.
+/// read where no value is. A loop of loads leaves also where it takes no trip either then ([`loads_only_beside`]).
 pub(crate) fn moved_out(body: &Body) -> (Body, HashSet<Name>) {
     out_of_loops(body, &HashSet::new())
 }
@@ -479,7 +481,10 @@ fn out_of_loops(body: &Body, free: &HashSet<Name>) -> (Body, HashSet<Name>) {
                     };
                 // A whole loop or branch that computes a value leaves as a value does.
                 let block = (!leaves)
-                    .then(|| value_block(candidate, bound, &binds, &stores, trips, &read_ahead))
+                    .then(|| {
+                        let loads_hold = trips || loads_only_beside(candidate, l);
+                        value_block(candidate, bound, &binds, &stores, loads_hold, &read_ahead)
+                    })
                     .flatten();
                 reads_deep(candidate, &mut read_ahead);
                 if leaves
@@ -559,20 +564,40 @@ pub(super) fn reads_deep(stmt: &Arc<Statement>, out: &mut HashSet<Name>) {
     }
 }
 
+/// Whether every load of `stmt` stands in a loop of `stmt` that takes no more trips than `around`: where `around` takes
+/// none, `stmt` loads nothing.
+fn loads_only_beside(stmt: &Statement, around: &Loop) -> bool {
+    let trips = |l: &Loop| {
+        let range = l.walk();
+        Expression::binary(Operation::Subtract, range.end, range.start)
+    };
+    let no_more = |l: &Loop| {
+        Affine::difference(&trips(around), &trips(l), &|_| true)
+            .is_some_and(|more| more.terms.is_empty() && more.constant >= 0)
+    };
+    match stmt {
+        Statement::Load(_) => false,
+        Statement::Loop(l) if no_more(l) => true,
+        _ => (stmt.nested().iter())
+            .all(|inner| (inner.stmts().iter()).all(|stmt| loads_only_beside(stmt, around))),
+    }
+}
+
 /// Whether `block`, a loop or a branch in a loop, is a value that may stand ahead of that loop, and if so the names
-/// that only it binds. `binds` and `stores` are what the loop binds and may change, `trips` whether it takes a trip
-/// for sure, and `read_ahead` what the statements ahead of the block in the loop read.
+/// that only it binds. `binds` and `stores` are what the loop binds and may change, `loads_hold` whether the block
+/// loads only where the loop takes a trip, and `read_ahead` what the statements ahead of the block in the loop read.
 ///
 /// It is one value at every trip where it stores nothing and holds only plain computations, folds, seeds, loops and
 /// branches; where every name it gives the statements beside it is seeded inside it, bound nowhere outside it and
 /// read by nothing ahead of it; where it reads nothing the loop binds or updates and loads no buffer the loop may
-/// change; and where it loads at all, only out of a loop that takes a trip.
+/// change; and where it loads at all, only out of a loop that takes a trip, or in a loop of its own that takes no more
+/// trips than the one it leaves ([`loads_only_beside`]): the sum of a row beside each cell of that row.
 fn value_block(
     block: &Arc<Statement>,
     bound: &HashMap<Name, usize>,
     binds: &HashSet<Name>,
     stores: &HashSet<Name>,
-    trips: bool,
+    loads_hold: bool,
     read_ahead: &HashSet<Name>,
 ) -> Option<Vec<Name>> {
     let (mut loads, mut seeded) = (Vec::new(), HashSet::new());
@@ -613,7 +638,7 @@ fn value_block(
         (read.iter()).filter(|name| !own.contains_key(*name) && !axes.contains(*name));
     let free = from_around.clone().all(|name| !binds.contains(name));
     let loads_hold =
-        loads.iter().all(|buffer| !stores.contains(buffer)) && (loads.is_empty() || trips);
+        loads.is_empty() || loads_hold && loads.iter().all(|buffer| !stores.contains(buffer));
     (seeded_here && bound_here && unread && free && loads_hold).then(|| {
         (own.iter())
             .filter(|(name, count)| bound.get(*name) == Some(*count))
