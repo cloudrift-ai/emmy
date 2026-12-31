@@ -612,6 +612,12 @@ operands rounded to bf16 and drained by `ldmatrix`. A stored B alone does not as
 the atom's dtype it keeps its converting load from global memory. A slab of bytes is no such case, since its fragment
 loads convert it.
 
+**A filled B's rows run along the axis its reads walk.** The fill gives a lane a run of neighbouring cells of one slab
+row, and a read is one wide load only where the run's cells are neighbours in global memory too. So a filled B is
+N-major, as a transposed copied B is, where fewer of its reads leave their neighbours along K than along N, and K-major
+otherwise (`staging.filled_b_trans`). Each read answers by the step of its whole address (`address.gmem_axis_step`), so
+the spelling of the index says nothing. A computed A is K-contiguous whatever it reads.
+
 **Staged f32 operand slabs (the TF32 atoms).** An f32 operand stages as a slab of f32 and drains through the same
 staged `FragmentLoad`, one 32-bit element to a fragment register, as the f32 it is. The product rounds its operands
 itself, in its PTX lowering (`cvt.rna.tf32.f32`): the instruction drops the low mantissa bits, which leaves every
@@ -706,7 +712,7 @@ A planar whole contraction with computed operands uses the synchronous depth-one
 shares A across its independent product channels, with one B slab per channel. A and B keep their own element dtypes;
 the resolver includes every slab and statistic row in its budget. An operand varying along the other output axis
 retains direct loads. A copied operand needs a proven unit global stride; an unknown stride uses compute fill.
-For copied row-major A and N-major B, a 128-byte shared-memory row pitch gains a 16-byte pad to spread its rows across
+For row-major A and N-major B, a 128-byte shared-memory row pitch gains a 16-byte pad to spread its rows across
 banks while preserving vector alignment. TMA boxes stay dense. Fill, drain and the resolver use the same padding.
 
 **Split-K composes with staging.** A split partial is a fresh kernel whose own schedule fork resolves a `STAGE`

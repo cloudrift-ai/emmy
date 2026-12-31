@@ -757,10 +757,7 @@ def resolve_scalar_stage(
 
         def fits(bk, slots):
             pa, pb = scalar_slab_pads(bk, elem_bytes, b_bytes, any(b_rows), stage.transport)
-            size = (
-                tile.m.tile * (bk + pa) * elem_bytes
-                + sum(tile.n.tile * (bk + pb * rows) for rows in b_rows) * b_bytes
-            )
+            size = tile.m.tile * (bk + pa) * elem_bytes + sum(tile.n.tile * (bk + pb * rows) for rows in b_rows) * b_bytes
             return slots * size + stat_bytes <= budget and (not chunk or chunk[2] % bk == 0)
 
         bk_elems = next((v for v in (128, 64, 32, 16, 8, 4) if k % v == 0 and fits(v, depth) and aligned(v)), 0)
