@@ -23,7 +23,7 @@ from emmy.compiler.context import Context
 from emmy.compiler.dim import Dim
 from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.expression import Literal
-from emmy.compiler.ir.kernel.ir import Cond, CpAsyncCopy, CpAsyncWait, MbarrierArrive, RegStore, Sync, WgmmaMma, WgmmaWait
+from emmy.compiler.ir.kernel.ir import Cond, CpAsyncCopy, CpAsyncWait, MbarrierArrive, RegStore, Sync, WgmmaCommit, WgmmaMma, WgmmaWait
 from emmy.compiler.ir.stmt import Body, Loop
 from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
 from emmy.compiler.pipeline.search.pins import pinned_knobs
@@ -52,9 +52,14 @@ def _kernel(code: str, pins: dict):
     return compiled, kernel
 
 
-def _chunk_loops(kernel) -> list[Loop]:
-    """The K chunk loops: 1024 in steps of a 64-wide chunk (the consumer's, and a producer band's own)."""
-    return [loop for loop in statements(kernel, Loop) if loop.axis.extent == Dim(1024) and loop.step == Literal(64, "int")]
+def _chunk_loops(kernel, extent: int = 1024) -> list[Loop]:
+    """The K chunk loops: ``extent`` in steps of a 64-wide chunk (the consumer's, and a producer band's own)."""
+    return [loop for loop in statements(kernel, Loop) if loop.axis.extent == Dim(extent) and loop.step == Literal(64, "int")]
+
+
+def _bodies(kernel) -> list[list]:
+    """The statement lists of ``kernel``, each scope's own."""
+    return [list(body) for stmt in kernel.body.iter() for body in stmt.nested()]
 
 
 def _waits(stmts) -> list[int]:
@@ -64,10 +69,10 @@ def _waits(stmts) -> list[int]:
 
 def test_p2_keeps_one_group_in_flight_and_refills_past_the_barrier() -> None:
     _, kernel = _kernel(_code(256, 1024), {"WORK": "w4x1", "TILE": _N128, "STAGE": "d4/smem-async/p2"})
-    (chunk,) = _chunk_loops(kernel)
+    (chunk,) = _chunk_loops(kernel, 960)
     loop = list(chunk.body)
     (drain,) = [i for i, stmt in enumerate(loop) if _waits([stmt])]
-    assert _waits(loop) == [1], "every chunk waits for all groups but its own"
+    assert _waits(loop) == [1], "every chunk but the last waits for all groups but its own"
     barrier = next(i for i in range(drain, len(loop)) if isinstance(loop[i], Sync))
     (refill,) = [i for i, stmt in enumerate(loop) if Body((stmt,)).iter_of_type(CpAsyncCopy)]
     assert drain < barrier < refill, "the refill waits for the barrier"
@@ -76,21 +81,21 @@ def test_p2_keeps_one_group_in_flight_and_refills_past_the_barrier() -> None:
 
 
 @pytest.mark.parametrize("work", ["w8x1", "w4x1+p1"])
-def test_every_way_from_the_chunks_to_the_store_waits_for_all_groups(work: str) -> None:
+def test_the_wait_for_all_groups_closes_the_last_chunk_behind_the_loop(work: str) -> None:
     _, kernel = _kernel(_code(256, 1024, "torch.relu"), {"WORK": work, "TILE": _N128, "STAGE": "d4/smem-tma/p2"})
+    (block,) = [body for body in _bodies(kernel) if any(isinstance(stmt, WgmmaMma) for stmt in body) and _waits(body)[-1] == 0]
+    products = [i for i, stmt in enumerate(block) if isinstance(stmt, WgmmaMma)]
+    (wait,) = [i for i, stmt in enumerate(block) if isinstance(stmt, WgmmaWait)]
+    assert len(products) == 4 and isinstance(block[products[-1] + 1], WgmmaCommit) and wait == products[-1] + 2
     held = [stmt for stmt in statements(kernel) if isinstance(stmt, (WgmmaMma, WgmmaWait, RegStore))]
-    waits = [i for i, stmt in enumerate(held) if isinstance(stmt, WgmmaWait)]
-    assert [held[i].group for i in waits] == [1, 0]
-    assert all(isinstance(stmt, WgmmaMma) for stmt in held[: waits[0]])
-    assert all(isinstance(stmt, RegStore) for stmt in held[waits[1] + 1 :])
-    assert not any(_waits([loop]) == [1, 0] for loop in statements(kernel, Loop)), "the last wait stands behind the chunks"
+    assert [stmt.group for stmt in held if isinstance(stmt, WgmmaWait)] == [1, 0]
+    assert all(isinstance(stmt, RegStore) for stmt in held[held.index(block[wait]) + 1 :]), "nothing but the store follows"
 
 
 @pytest.mark.parametrize("work", ["w8x1", "w4x1+p1"])
-def test_the_machine_code_keeps_the_groups_overlapped_and_reads_them_waited_out(work: str) -> None:
-    """ptxas adds a wait for all groups wherever it does not see one ahead of a read of the accumulator. Inside the chunk
-    loop that ends the overlap, so the loop is to hold the wait for all but one alone, and no read to stand ahead of the
-    wait for all."""
+def test_ptxas_overlaps_the_groups_and_reads_them_waited_out(work: str) -> None:
+    """The two faults of ptxas a wait for all groups in another place met: it waited for all of them in every round, or
+    it read the accumulator ahead of the wait (``_stage._last_round``)."""
     if ptxas.ptxas_path() is None or not (disassembler := Path(ptxas.ptxas_path()).with_name("nvdisasm")).exists():
         pytest.skip("needs ptxas and nvdisasm")
     compiled, _ = _kernel(_code(256, 1024, "torch.relu"), {"WORK": work, "TILE": _N128, "STAGE": "d4/smem-tma/p2"})
@@ -100,12 +105,12 @@ def test_the_machine_code_keeps_the_groups_overlapped_and_reads_them_waited_out(
     products = [i for i, line in enumerate(text) if "HGMMA" in line]
     waits = [(i, int(group, 16)) for i, line in enumerate(text) for group in re.findall(r"WARPGROUP\.DEPBAR\.LE gsb0, (0x\d+)", line)]
     assert [group for _, group in waits] == [1, 0]
-    ((one, _), (all_, _)) = waits
-    assert products[-1] < one < all_
+    ((one, _), (every, _)) = waits
+    assert products[3] < one < products[4] and products[-1] < every
     first = int(re.search(r"HGMMA\S* R(\d+)", text[products[0]])[1])
     states = {f"R{first + at}" for at in range(64)}
     reads = [i for i, line in enumerate(text) if "HGMMA" not in line and states & set(re.findall(r"\bR\d+", line.partition(",")[2]))]
-    assert reads and min(reads) > all_
+    assert reads and min(reads) > every
 
 
 def test_p1_waits_every_chunk_out() -> None:
@@ -127,7 +132,7 @@ def test_the_producer_band_releases_the_previous_slot_under_p2() -> None:
         if any(isinstance(stmt, MbarrierArrive) and stmt.mbar == "_mbar_empty" for stmt in guard.body)
     ]
     (arrive,) = release.body
-    (consumer,) = [loop for loop in _chunk_loops(kernel) if release in loop.body]
+    (consumer,) = [loop for loop in _chunk_loops(kernel, 960) if release in loop.body]
     chunk = consumer.axis.name
     first_thread = dict.fromkeys(release.cond.free_vars(), 0)
     assert [bool(release.cond.eval({**first_thread, chunk: 64 * at})) for at in range(6)] == [at >= 1 for at in range(6)], release.cond
