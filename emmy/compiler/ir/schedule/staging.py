@@ -26,7 +26,7 @@ from dataclasses import replace
 
 from emmy.compiler.ir.address import BYTE_SLAB_PAD, copies_aligned, copy_width, divisible, gmem_axis_step, mul, pick_swizzle_atom
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import Var, affine_form
+from emmy.compiler.ir.expression import Expression, Literal, Var, affine_form
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule import ResolvedStage, Stage, Tile
 from emmy.compiler.ir.schedule.packing import block_scaled_atom, packed_readings
@@ -113,10 +113,29 @@ def _cells(axis: Axis, tile: int) -> int:
     return min(tile, axis.extent.as_static()) if axis.extent.is_static else tile
 
 
+def _in_one_tile(expression: Expression, name: str, cells: int) -> Expression:
+    """``expression`` as the ``cells`` cells of one tile of the axis ``name`` read it: a tile starts at a multiple of its
+    width, so the quotient by a multiple of that width is one number in it, and the remainder is the coordinate less one
+    number. ``w[64 * (n / 64) + n]``, every other block of 64 columns, moves by one along a tile of 64."""
+
+    def fixed(node: Expression) -> Expression:
+        op = node.operation
+        if op is None or op.name not in ("divide", "floor_divide", "remainder") or node.operands[0] != Var(name):
+            return node
+        divisor = node.operands[1]
+        if not isinstance(divisor, Literal) or divisor.dtype != "int" or divisor.value <= 0 or divisor.value % cells:
+            return node
+        start = Var(f"{name}__tile")
+        return Var(name) - start if op.name == "remainder" else start
+
+    return expression.rebuild(fixed)
+
+
 def _tma_operand_box(index: tuple, tile_name: str, k_name: str, cells: int, order: tuple[str, str] | None = None) -> bool:
     """Whether the operand loaded at ``index`` has a TMA box over the ``cells`` cells its tile holds (:func:`_cells`)
-    and a chunk of K."""
+    and a chunk of K. The index is read inside one tile (:func:`_in_one_tile`)."""
     names = {tile_name, k_name}
+    index = tuple(_in_one_tile(expression, tile_name, cells) for expression in index)
     if not 2 <= len(index) <= 4 or any(names & expression.free_vars() for expression in index[:-2]):
         return False
     # A box is a rectangle in the descriptor's coordinates, one tile coordinate per dim. A reshape
