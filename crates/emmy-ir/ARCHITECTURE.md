@@ -215,13 +215,6 @@ identity reads one.
 met in, without the size hints and with the type of each buffer. A name a subroutine defines is numbered within that
 subroutine. Two bodies of one computation in two spellings have two.
 
-**The loops of a store and of a sum, read off the cells** (`normalize/stores.rs`). `solve` reads a row of indices
-as loops over the coordinates, each range over the coordinates ahead of it: one loop taken once, the digits of one
-number, or several loops taken once each. `solved` holds that guess to the way back: every trip of the loops read
-is a trip of the loops written. `loops_read` says, as text, what is read of each store and each sum of a kernel, or
-why none is: a store under a test, an index that is no sum of its loops, a coordinate the loops leave gaps in, a
-range that follows a loop the row does not name. No step of the writer calls it yet.
-
 **The loops of a kernel, shared** (`normalize/levels.rs`, entry point `loops_shared`). Fusion stands the nests of a
 kernel side by side, and a schedule reads what the loops hold: the grid is the loops around every output, and two folds
 over one range are one fold with two states. This reading makes every loop one with another that may be one with it.

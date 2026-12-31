@@ -5,9 +5,8 @@
 //! that it is a function of its input, and that every load stands behind the store of its cell. Its steps are ones it
 //! may take, each right by itself ([`plain`]): a chain of copies rolled into one recurrence, calls written out, a loop
 //! of one trip written as that trip, expressions simplified, stores placed ahead of the loads of their cells and a loop
-//! turned where a load stands ahead of its store. Beside it are the readers of a state's step ([`state_step`]) and of
-//! the loops of a store ([`loops_read`]), and the reading a schedule is made on, with every loop shared that may be
-//! ([`loops_shared`]).
+//! turned where a load stands ahead of its store. Beside it are the reader of a state's step ([`state_step`]) and
+//! the reading a schedule is made on, with every loop shared that may be ([`loops_shared`]).
 
 use std::sync::Arc;
 
@@ -160,7 +159,6 @@ mod plain;
 mod roll;
 mod simplify;
 mod states;
-mod stores;
 pub(crate) mod subroutines;
 
 pub use canonical::{
@@ -172,7 +170,6 @@ use simplify::offsets_added;
 pub use simplify::simplify_body;
 pub(crate) use simplify::simplify_in;
 pub use states::{Changed, StateStep, state_step};
-pub use stores::loops_read;
 pub use subroutines::{canonical_contents, canonical_subroutine, with_content, with_contents};
 
 #[cfg(test)]
