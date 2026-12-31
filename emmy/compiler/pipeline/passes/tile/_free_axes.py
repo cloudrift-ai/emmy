@@ -32,7 +32,8 @@ The loops of one fold join by the same reindexing (:func:`one_loop_a_fold`), wha
 one axis. A plain store of a fold's loop stands in a loop beside it (:func:`stores_beside_folds`).
 
 First, a flattened coordinate operands read through its quotient and remainder, none of them whole, is split into its
-factors: the output shares one with each operand, and restoring them makes each matrix role explicit.
+factors: the output shares one with each operand, and restoring them makes each matrix role explicit. A coordinate
+read beside its own quotient (``n + c * (n / b)``, every other head of a weight) is read through both too.
 
 It runs to fixpoint (a three-way split fuses pairwise) inside :func:`~._row.lift_kernel`, the one function every
 kernel forms through — a fused region the lift pass takes, a piece a cut or split mints — so a kernel is the same
@@ -44,6 +45,8 @@ fusion must keep the spelling the splicer composes through.
 """
 
 from __future__ import annotations
+
+from collections.abc import Collection
 
 from emmy.compiler.ir.address import split_pair
 from emmy.compiler.ir.axis import Axis
@@ -130,36 +133,44 @@ def _held_whole(body: Body, name: str, shapes: dict) -> bool:
     return all(any(_access_ok(load.index, shapes.get(load.input), name) for load in loads) for loads in reductions or [reads(body)])
 
 
-def _sides_alone(body: Body) -> int:
-    """How many products of ``body`` have a side with no free axis of its own.
+def product_sides(body: Body, free: Collection[str]) -> list[tuple[frozenset[str], frozenset[str]]]:
+    """For each product a reduction of ``body`` sums, the axes among ``free`` that each side owns: reads, and the other
+    side does not.
 
-    A tile is laid over one free axis of each side of a product, so a side needs a coordinate the other side does not
-    read: what the product is tiled over. A side reads every coordinate its operands' indices reach, through the values
-    they are computed from, and what a reduction gives reads every coordinate the reduction reads."""
-    free = {
-        loop.axis.name
-        for loop in body.iter_of_type(Loop)
-        if not loop.is_reduce and not (loop.axis.extent.is_static and loop.axis.extent.as_static() <= 1)
-    }
+    A side reads every coordinate its operands' indices reach, through the values they are computed from, and what a
+    reduction gives reads every coordinate the reduction reads."""
     reach: dict[str, frozenset[str]] = {}
     assigned: dict[str, Expression] = {}
-    alone = 0
+    sides = []
     for stmt in body.iter():
         if isinstance(stmt, Loop):
             continue
-        reached = frozenset(name for dep in stmt.deps() for name in ({dep} & free) | reach.get(dep, frozenset()))
+        reached = frozenset(name for dep in stmt.deps() for name in ({dep} & set(free)) | reach.get(dep, frozenset()))
         if isinstance(stmt, Assign):
             assigned[stmt.name] = stmt.value
         product = assigned.get(stmt.value.name, stmt.value) if isinstance(stmt, Accum) and isinstance(stmt.value, Var) else None
         if isinstance(product, BinaryExpression) and product.op == "*":
             left, right = (
-                {name for var in side.free_vars() for name in ({var} & free) | reach.get(var, frozenset())}
+                frozenset(name for var in side.free_vars() for name in ({var} & set(free)) | reach.get(var, frozenset()))
                 for side in (product.left, product.right)
             )
-            alone += not (left - right) or not (right - left)
+            sides.append((left - right, right - left))
         for name in stmt.defines():
             reach[name] = reached
-    return alone
+    return sides
+
+
+def _sides_alone(body: Body) -> int:
+    """How many products of ``body`` have a side with no free axis of its own.
+
+    A tile is laid over one free axis of each side of a product, so a side needs a coordinate the other side does not
+    read: what the product is tiled over (:func:`product_sides`)."""
+    free = {
+        loop.axis.name
+        for loop in body.iter_of_type(Loop)
+        if not loop.is_reduce and not (loop.axis.extent.is_static and loop.axis.extent.as_static() <= 1)
+    }
+    return sum(not left or not right for left, right in product_sides(body, free))
 
 
 def _stored_whole(body: Body, name: str) -> bool:
@@ -325,11 +336,13 @@ def _divisors(loads, name: str) -> dict[int, set[str]]:
     def read(sum: QuasiAffine | None) -> None:
         if sum is None:
             return
-        _, quotients, remainders, others, _ = sum.written()
-        for kind, parts in (("/", quotients), ("%", remainders)):
+        coordinates, quotients, remainders, others, _ = sum.written()
+        # ``a`` is ``by * (a / by) + a % by``: a sum of ``a`` and its quotient reads both digits.
+        whole = any(of == name for _, of in coordinates)
+        for kinds, parts in (("/%" if whole else "/", quotients), ("%", remainders)):
             for _, of, by in parts:
                 if of.written() == alone:
-                    divisors.setdefault(by, set()).add(kind)
+                    divisors.setdefault(by, set()).update(kinds)
                 else:
                     read(of)
         for _, other in others:
