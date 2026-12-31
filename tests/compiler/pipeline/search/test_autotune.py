@@ -7,7 +7,10 @@ import numpy as np
 import pytest
 
 from emmy.compiler.context import Context
-from emmy.compiler.pipeline.search.autotune import START, Autotuner, _encode, schedule_space
+from emmy.compiler.graph import Graph, Tensor
+from emmy.compiler.ir.base import InputOp
+from emmy.compiler.ir.tensor.ir import ElementwiseOp
+from emmy.compiler.pipeline.search.autotune import START, Autotuner, _encode, prior_scores, schedule_space
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.passes.test_shared_carry import _graph as _carried_state_graph
 from tests.compiler.passes.test_shared_carry import _scan
@@ -87,6 +90,20 @@ def test_featureless_candidates_survive_the_bayesian_phase_without_repeats():
     tuner.observe([(START, math.inf), (START + 1, 0.5)])
     assert tuner.best() == START + 1
     assert tuner.propose(8) == []
+
+
+@pytest.mark.parametrize(("cells", "rows"), [(1, [{}]), (4, [{"TILE": ""}, {"TILE": "f2"}, {"TILE": "f4"}])])
+def test_a_kernel_with_no_choice_of_threads_keeps_its_rows(cells, rows):
+    """A row names only what its kernel leaves open. A kernel with one ``WORK`` value names none, and its rows are
+    candidates all the same; one cell leaves nothing open, and its one schedule is the row of no knob, measured once."""
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (cells,)), node_id="x")
+    graph.add_node(ElementwiseOp("relu"), ["x"], Tensor("y", (cells,)), node_id="y")
+    graph.inputs, graph.outputs = ["x"], ["y"]
+    op, offered = schedule_space(graph, ctx := Context.from_target((9, 0)))
+    assert offered == rows
+    tuner = Autotuner(offered, prior_scores(op, offered, ctx))
+    assert sorted(tuner.propose(12)) == list(range(len(rows)))
 
 
 def test_candidates_spell_the_carried_states_storage_on_every_row_that_can_hold_it():
