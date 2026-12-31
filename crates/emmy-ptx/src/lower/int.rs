@@ -143,6 +143,28 @@ pub(super) fn linear(
     }
 }
 
+/// `c * t + d * (t / k)` as `c * (t % k) + (d + c * k) * (t / k)`: a coordinate and its own quotient as two digits.
+fn apart(terms: &mut Vec<(i64, Expression)>) {
+    for at in 0..terms.len() {
+        let (taken, quotient) = terms[at].clone();
+        let Some((Operation::FloorDivide | Operation::Divide, [whole, by])) = quotient.operation() else {
+            continue;
+        };
+        let Some(by) = by.int_literal().filter(|by| *by > 0) else {
+            continue;
+        };
+        let Some(own) = terms.iter().position(|(_, term)| term == whole) else {
+            continue;
+        };
+        let Some(joined) = terms[own].0.checked_mul(by).and_then(|own| own.checked_add(taken)) else {
+            continue;
+        };
+        terms[at].0 = joined;
+        terms[own].1 = Expression::binary(Operation::Remainder, whole.clone(), Expression::int(by));
+    }
+    terms.retain(|(coefficient, _)| *coefficient != 0);
+}
+
 /// The constant `a - b` is, where every term of the two cancels.
 pub(super) fn constant_difference(a: &Expression, b: &Expression) -> Option<i64> {
     let (mut terms, mut constant) = (Vec::new(), 0);
@@ -990,7 +1012,17 @@ impl Lowerer {
         expression
             .free_vars()
             .iter()
-            .filter_map(|name| self.find(*name).map(|(depth, _)| depth))
+            .filter_map(|name| self.find_depth(*name))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The last bound of the names `expression` reads, by its place in the order names were bound.
+    fn order(&self, expression: &Expression) -> usize {
+        expression
+            .free_vars()
+            .iter()
+            .filter_map(|name| self.find(*name).map(|(at, _)| at))
             .max()
             .unwrap_or(0)
     }
@@ -1060,7 +1092,17 @@ impl Lowerer {
             (terms, constant) = (vec![(1, flat.clone())], 0);
         }
         terms.retain(|(coefficient, _)| *coefficient != 0);
-        terms.sort_by_key(|(_, term)| self.depth(term));
+        let variant = std::env::var("EMMY_ADDR").unwrap_or_default();
+        if variant.contains('S') {
+            apart(&mut terms);
+        }
+        if variant.contains('A') {
+            terms.sort_by_key(|(_, term)| self.order(term));
+        } else if variant.contains('B') {
+            terms.sort_by_key(|(_, term)| std::cmp::Reverse(self.order(term)));
+        } else {
+            terms.sort_by_key(|(_, term)| self.depth(term));
+        }
         let overflow = self.refuse("an address past 64 bits");
         let mut offset = constant
             .checked_mul(bytes)
