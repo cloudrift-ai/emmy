@@ -1356,14 +1356,12 @@ impl Run<'_> {
     /// Refuses a read of the recurrence `sub` at a place that may lie outside the ranges it says its places have. Its step is
     /// told by what holds in those ranges, and no more is known of it anywhere else. A step ahead of the first is its seed.
     fn in_range(&mut self, sub: &Arc<Subroutine>, place: &[Typed]) -> Result<()> {
-        let sizes = self.sizes.clone();
+        // An extent may follow the places ahead of it.
+        let mut env = self.sizes.clone();
         for (at, (axis, given)) in sub.axes.iter().zip(place).enumerate() {
-            let (given, extent) = (
-                self.known(given),
-                self.eval(&axis.extent.expression, &sizes, None),
-            );
-            // An extent that follows the places ahead of it says nothing here.
-            let Ok(extent) = extent else { continue };
+            let extent = self.eval(&axis.extent.expression, &env, None)?;
+            env.insert(axis.name, Slot::Value(*given));
+            let given = self.known(given);
             let past = given.plus(&self.known(&extent).scaled(-1));
             if self.reach(&past).1 >= 0 || (at > 0 && self.reach(&given).0 < 0) {
                 return outside("a recurrence read outside its range");
@@ -2797,6 +2795,25 @@ mod tests {
         }
         asked(&of("12", "min(i + 1, 11)", test, "15, i")).unwrap();
         asked(&of("12", "(i + 1) % 12", test, "15, i")).unwrap();
+        // A range may follow the step, or a coordinate ahead of it. The test is settled inside it and turns outside.
+        let step = |before: &str, value: &str, at: &str| {
+            of("t + 1", before, value, at).replace("0..20", "0..12")
+        };
+        let cell = |before: &str, value: &str, at: &str| {
+            format!(
+                "sub walk(t in 0..12, i in 0..12, j in 0..i + 1) -> z seed 0.5:\n  p = recur(t - 1, {before})\n  x = load X[t, i, j]\n  q = p * x\n  z = {value}\nfor i in 0..12:\n  for j in 0..i + 1:\n    w = call walk[X]({at})\n    O[i, j] = w\n"
+            )
+        };
+        for value in ["i <= t ? q : 0.0", "copy(q)"] {
+            untold(&step("i", value, "11, i"), why);
+            untold(&step("min(i, max(t - 1, 0))", value, "9, i"), why);
+        }
+        for value in ["j <= i ? q : 0.0", "copy(q)"] {
+            untold(&cell("11 - i, j", value, "11, i, j"), why);
+            untold(&cell("i, j", value, "11, 11 - i, j"), why);
+        }
+        let inside = |value: &str| free(&cell("i, j", value, "11, i, j"));
+        assert_eq!(inside("j <= i ? q : 0.0"), inside("copy(q)"));
     }
 
     /// A range of a known length that starts at a trip around it is read from nought: so it is where the loop is read in
