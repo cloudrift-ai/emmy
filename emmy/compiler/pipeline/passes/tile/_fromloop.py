@@ -116,10 +116,12 @@ def _supply(names: set[str], levels: tuple[_Level, ...]) -> tuple[Fold, ...]:
         if chain:
             cone = Body(tuple(level.stmts)).backward_cone(tuple(chain))
             level.consumed.update(id(stmt) for stmt in cone.members)
-            if len(cone.members) == 1 and isinstance(cone.members[0], Load):
+            values = set(cone.external_reads) - {axis.name for axis in level.axes} - EXTENTS.get()
+            # A load whose place is a value of an outer level is no slab: the value is no coordinate, and arrives as an
+            # operand like any other.
+            if len(cone.members) == 1 and isinstance(cone.members[0], Load) and not values:
                 extra.append(Fold.slab(cone.members[0]))
             else:
-                values = set(cone.external_reads) - {axis.name for axis in level.axes}
                 operands, lift = _close(
                     (), _supply(values, levels[: depth + 1]), Body(cone.members), tuple(chain), level.axes, levels[: depth + 1]
                 )

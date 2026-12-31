@@ -91,3 +91,29 @@ def test_the_lift_reads_a_size_of_the_program_and_no_other_free_name(monkeypatch
         lift_kernel(_three_stores())
     with pytest.raises(RuntimeError, match=r"stores C reads 'n' where nothing ahead binds it"):
         lift_kernel(_three_stores())
+
+
+def test_a_load_whose_place_is_a_value_takes_that_value_as_an_operand() -> None:
+    """The row of a gather is loaded around both folds, and its scale around the inner one. Lifted, the scale was a slab
+    over the coordinates ``row`` and ``k``: nothing tied it to the load of ``row``, and a fill of a packed NVFP4 weight
+    of an expert read ``row`` ahead of it (row 819 of the RTX 4090 golden)."""
+    text = """
+    for i in 0..4:
+      i64 row = load sel[i]
+      for k in 0..8:
+        f32 scale = load s[row, k]
+        for j in 0..16:
+          f32 w = load weight[row, k, j]
+          p = w * scale
+          inner <- add(inner, p) over j
+        h = exp(inner)
+        outer <- add(outer, h) over k
+      out[i] = outer
+    """
+    tile = lift_kernel(LoopOp(body=parse_body(dedent(text))))
+    coordinates = {axis.name for axis in tile.axes}
+    pending = [tile.op]
+    while pending:
+        term = pending.pop()
+        assert term.free_axes <= coordinates, f"{term.exposes} reads {sorted(term.free_axes - coordinates)} as a coordinate"
+        pending.extend(term.operands)
