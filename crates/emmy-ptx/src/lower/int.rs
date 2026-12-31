@@ -1021,11 +1021,10 @@ impl Lowerer {
     }
 
     /// The address of one element of `buffer`: the base plus each term of the flat index, scaled to bytes and
-    /// widened by itself, in the order the kernel binds the terms, and the constant in the address. A grid binds its
-    /// coordinates from the outermost in and an outer body binds ahead of an inner one, so what a loop does not move
-    /// is added ahead of it, and no name decides the order. A term added in
-    /// 64 bits is one ptxas folds across the trips of a loop it unrolls, which a 32-bit sum is not. A shared
-    /// buffer's address is 32 bits, and so are its terms.
+    /// widened by itself, and the constant in the address. The terms are added in the order the kernel binds them, so
+    /// what a loop does not move comes ahead of it and no name decides the code. A term added in 64 bits is one ptxas
+    /// folds across the trips of a loop it unrolls, which a 32-bit sum is not. A shared buffer's address is 32 bits,
+    /// and so are its terms.
     pub(super) fn address(
         &mut self,
         name: emmy_ir::Name,
