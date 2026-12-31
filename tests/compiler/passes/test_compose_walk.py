@@ -330,22 +330,6 @@ def _walk(rows: int, batch: str = "3"):
     return cut, node, module
 
 
-@pytest.mark.known_gap(
-    "16",
-    raises=AttributeError,
-    reason=(
-        "known gap (#1710, mask-clamp): a row step reads its state at the clamp of its mask (`c ? b : 0`), so the "
-        "composition of its steps is not offered; main offers it"
-    ),
-)
-@pytest.mark.known_gap(
-    "8",
-    raises=AttributeError,
-    reason=(
-        "known gap (#1710, mask-clamp): a row step reads its state at the clamp of its mask (`c ? b : 0`), so the "
-        "composition of its steps is not offered; main offers it"
-    ),
-)
 @pytest.mark.parametrize("rows", [8, 16])
 def test_a_traced_row_loop_composes_with_no_kernel_that_carries_a_state(rows: int) -> None:
     """The traced loop reads its coefficients from the row of its state it is about to define and seeds the state
@@ -364,14 +348,6 @@ def test_a_traced_row_loop_composes_with_no_kernel_that_carries_a_state(rows: in
     np.testing.assert_allclose(_run(composed, arrays, out).reshape(want.shape), want, rtol=1e-4, atol=1e-5)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=TypeError,
-    reason=(
-        "known gap (#1710, mask-clamp): a row step reads its state at the clamp of its mask (`c ? b : 0`), so the "
-        "composition of its steps is not offered; main offers it"
-    ),
-)
 def test_the_split_fork_offers_a_traced_row_loop_its_steps_composed() -> None:
     """The step is no one matrix on every column, so the probe's split has nothing to offer; the fork offers the
     walk whole beside its steps composed as the rows they wrote, spelled as one step a part to every depth."""
@@ -392,17 +368,8 @@ def test_the_split_fork_offers_a_traced_row_loop_its_steps_composed() -> None:
     "16-g15k4-3",
     raises=ValueError,
     reason=(
-        "known gap (#1710, mask-clamp): a row step reads its state at the clamp of its mask (`c ? b : 0`), so the "
-        "composition of its steps is not offered; main offers it"
-    ),
-)
-@pytest.mark.known_gap(
-    "8-g7k3-1, 3, 1",
-    "8-g7k3-3",
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, mask-clamp): a row step reads its state at the clamp of its mask (`c ? b : 0`), so the "
-        "composition of its steps is not offered; main offers it"
+        "known gap (#1710, chain-written-out): the first and the last step stay written out beside the recurrence, "
+        "which has 13 of the 15 steps, so a split into 15 parts is not offered; main offers it"
     ),
 )
 @pytest.mark.parametrize(("rows", "pin", "batch"), [(8, "g7k3", "3"), (16, "g15k4", "3"), (8, "g7k3", "1, 3, 1")])
@@ -426,14 +393,6 @@ def test_the_split_of_a_traced_row_loop_leaves_no_kernel_that_carries_a_state(ro
     np.testing.assert_allclose(_run(cut, arrays, out).reshape(want.shape), want, rtol=1e-4, atol=1e-5)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, mask-clamp): a row step reads its state at the clamp of its mask (`c ? b : 0`), so the "
-        "composition of its steps is not offered; main offers it"
-    ),
-)
 def test_a_pin_that_names_another_width_of_a_row_walk_is_refused() -> None:
     from emmy.compiler.pipeline import Pipeline  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415

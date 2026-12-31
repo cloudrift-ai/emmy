@@ -354,14 +354,6 @@ def _matches_eager(graph, module, arrays) -> None:
         np.testing.assert_allclose(arrays[name].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-5)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, heads-one-loop): the blocks' loop spells a head and a block of its values in one "
-        "coordinate and is read as it was written, so the heads are no grid of the kernel; main offers it"
-    ),
-)
 def test_a_nest_that_reads_the_heads_in_groups_shares_their_batch() -> None:
     """The blocks' loop runs over a coordinate that spells a head and a block of its values in one, and reads the
     state at that coordinate over the blocks a head holds. It is a loop over the heads around a loop over a head's
@@ -1488,10 +1480,12 @@ def _held_pins(case: str) -> dict:
 
 
 def _held(kernel: KernelOp) -> set[str]:
-    """The buffers ``kernel`` holds in shared memory, each stored and loaded again inside the launch."""
-    held = {stmt.name for stmt in kernel.body.iter() if isinstance(stmt, Smem)}
+    """The buffers of the kernel's own ``kernel`` holds in shared memory, each stored and loaded again inside the
+    launch. A slab a product stages its operand in is none: which stage a product takes is the pick's."""
+    slabs = {stmt.name for stmt in kernel.body.iter() if isinstance(stmt, Smem)}
+    held = {name for name in slabs if name.endswith("__held")}
     stored = {stmt.output for stmt in kernel.body.iter() if isinstance(stmt, Write)}
-    assert stored & {stmt.input for stmt in kernel.body.iter() if isinstance(stmt, Load)} == held
+    assert stored & {stmt.input for stmt in kernel.body.iter() if isinstance(stmt, Load)} - (slabs - held) == held
     return held
 
 

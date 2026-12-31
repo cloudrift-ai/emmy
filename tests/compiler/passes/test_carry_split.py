@@ -291,8 +291,8 @@ m(torch.randn(2, {n}, {n}) * 0.1)
     "g6k3",
     raises=ValueError,
     reason=(
-        "known gap (#1710, mask-clamp): a row step reads its state at the clamp of its mask (`c ? b : 0`), so the "
-        "composition of its steps is not offered; main offers it"
+        "known gap (#1710, chain-written-out): the first and the last step stay written out beside the recurrence, "
+        "which has 4 of the 6 steps, so a split into 6 parts is not offered; main offers it"
     ),
 )
 @pytest.mark.parametrize("pin", ["", "g2k", "g6k", "g6k1", "g6k2", "g6k3"])
