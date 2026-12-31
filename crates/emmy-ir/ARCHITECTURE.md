@@ -273,6 +273,15 @@ values that writes no body:
 The loop then takes its last number, one more than the largest of the loops in the term that read its trip. Two loops
 changed over with each other keep two keys: a match lost, and never two kernels joined.
 
+**What a loop leaves in a fold is told by the folds it is computed from** (`fingerprint/free.rs`, `groups_of`). A loop
+whose folds read each other is run once for each group of them, as a loop is run once for each store: a group is a fold
+with the folds that the statements it is computed from fold, and a fold takes its total from the group that is its own.
+So one loop of two sums that both read a running maximum, and a loop for each sum with the maximum again, are one
+kernel, which is what the cut's reading writes. A group that reads none of its own folds is a plain fold of the loop,
+rounded as one. The folds of a group stand in the order that gives the least hashes, of every order where they are
+four or fewer, so the order the folds are written in is no part of the key; a group of more keeps the written order,
+a match lost. A loop that stores and reads what it folds takes all its folds together still.
+
 **A choice is told by its answers** (`fingerprint/symbol.rs`). A test is one or nought, so a product with one is what
 each answer makes of it, exact at every type, and `f * (x - y)` is `f * x - f * y`. A choice and the opposite choice are
 one then, and so is a choice in a choice whichever is asked first. Which side a test is held from follows a hash of what

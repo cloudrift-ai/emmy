@@ -657,6 +657,9 @@ fn groups_of(l: &Loop, folds: &[Accum]) -> Vec<Group> {
     groups
 }
 
+/// What a group leaves in each of its own folds.
+type Totals = Vec<(Name, Typed)>;
+
 /// The most folds of a group whose every order is run.
 const ORDERED: usize = 4;
 
@@ -1762,7 +1765,7 @@ impl Run<'_> {
         let count = ends[1].value.minus(&ends[0].value);
         // The loop is run once for each group of its folds, as it is for each store: every group reads what the names
         // held where the loop starts, and a fold takes what its own group leaves in it.
-        let mut carried: Vec<(Name, Typed)> = Vec::new();
+        let mut carried: Totals = Vec::new();
         let mut plain: Vec<(Vec<Accum>, Vec<Slot>)> = Vec::new();
         for group in &facts.groups {
             let folds: Vec<Accum> = (group.folds.iter())
@@ -1774,14 +1777,15 @@ impl Run<'_> {
             };
             if !group.carried {
                 let (term, _) = self.once((l, level), &folds, None, trip, env, types, walk)?;
-                let (folds, term): (Vec<Accum>, Vec<Slot>) =
-                    (folds.into_iter().zip(term)).filter(|(fold, _)| own(fold)).unzip();
+                let (folds, term): (Vec<Accum>, Vec<Slot>) = (folds.into_iter().zip(term))
+                    .filter(|(fold, _)| own(fold))
+                    .unzip();
                 plain.push((folds, term));
                 continue;
             }
             // The order the folds are written in is no part of what they leave. Each order of a few is run, and the
             // one that stands gives the least hashes: the same one whichever way they were written.
-            let mut least: Option<(Vec<Word>, Vec<(Name, Typed)>)> = None;
+            let mut least: Option<(Vec<Word>, Totals)> = None;
             for order in orders_of(folds.len()) {
                 let folds: Vec<Accum> = order.iter().map(|at| folds[*at].clone()).collect();
                 let states = Self::states(&folds, level, types);
