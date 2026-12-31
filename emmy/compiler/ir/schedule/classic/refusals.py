@@ -5,9 +5,11 @@ here too, so the context composes without owning legality."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cache
+from itertools import chain
 from typing import TYPE_CHECKING
 
 from frozendict import frozendict
@@ -19,6 +21,7 @@ from emmy.compiler.ir.pure.fold import Fold, binding_extents
 from emmy.compiler.ir.schedule.catalog import (
     STAGE_DEPTHS,
     coop_reduce_moves,
+    fitted_columns,
     scalar_tile_moves,
     stage_moves,
     warp_tile_in_catalog,
@@ -512,9 +515,27 @@ def _uniform_extras(node) -> bool:
     return len(node.operands) >= 2 and not any(edge.free_axes for edge in node.operands[1:] if id(edge) not in streamed)
 
 
-def _warp_plans(node, facts: ContractionFacts, atoms: tuple[str, ...]) -> Iterator[Tile]:
-    """The warp tier's catalog over ``atoms``: the bounded grid, then the wide plan per atom."""
-    for plan in warp_tile_moves(atoms):
+def _fitted_plans(tile: TileOp, target, node, plan: Tile) -> Iterator[Tile]:
+    """``plan``, one register column wide, at each width :func:`fitted_columns` finds for the output on ``target``: a
+    tile of the kernel's grid, whose blocks are the grid's. A nested tile and one over a sweep launch no blocks."""
+    grid, pair = tile.grid_sched.place.grid, tile.grid_sched.mn_of(node)
+    if pair is None or pair != tuple(grid[-2:]):
+        return
+    m, n = (axis.hint_extent for axis in pair)
+    blocks = math.prod(axis.hint_extent for axis in grid[:-2]) * -(-m // plan.tile_m)
+    step = plan.atom.cells_per_instruction if plan.atom.is_wgmma else 1
+    for fn in fitted_columns(blocks, -(-n // plan.tile_n), target.sm_count, step):
+        fitted = replace(plan, regs=(plan.reg_m, fn))
+        if warp_tile_in_catalog(fitted):
+            yield fitted
+
+
+def _warp_plans(tile: TileOp, target, node, facts: ContractionFacts, atoms: tuple[str, ...]) -> Iterator[Tile]:
+    """The warp tier's catalog over ``atoms``: the bounded grid, the widths that fit the output's blocks to the card,
+    then the wide plan per atom."""
+    moves = warp_tile_moves(atoms)
+    fitted = (wide for plan in moves if plan.reg_n == 1 for wide in _fitted_plans(tile, target, node, plan))
+    for plan in chain(moves, fitted):
         if _warp_plan_ok(node, facts, plan):
             yield plan
     for name in atoms:
@@ -523,11 +544,11 @@ def _warp_plans(node, facts: ContractionFacts, atoms: tuple[str, ...]) -> Iterat
             yield plan
 
 
-def _contraction_plans(node, facts: ContractionFacts, atoms: tuple[str, ...]) -> Iterator[Tile]:
+def _contraction_plans(tile: TileOp, target, node, facts: ContractionFacts, atoms: tuple[str, ...]) -> Iterator[Tile]:
     """Every contraction tile plan the static facts allow, in catalog order: the scalar tier,
     then the warp tier over ``atoms``."""
     yield from scalar_tile_moves() if _uniform_extras(node) else (Tile(),)
-    yield from _warp_plans(node, facts, atoms)
+    yield from _warp_plans(tile, target, node, facts, atoms)
 
 
 def _contraction_plan_refusal(node, facts: ContractionFacts, atoms: tuple[str, ...], plan: Tile) -> str | None:

@@ -566,7 +566,7 @@ class ClassicNodeSite(Site[ClassicSchedule]):
 
         def plans() -> tuple[Tile, ...]:
             atoms = tuple(name for name in problem.atoms_of(self.id) if not ATOM_REGISTRY[name].row_only)
-            offered = _contraction_plans(self.node, problem.tile.contractions[self.id], atoms)
+            offered = _contraction_plans(problem.tile, problem.target, self.node, problem.tile.contractions[self.id], atoms)
             return tuple(plan for plan in offered if not plan.is_tiled) if self._untiled else tuple(offered)
 
         return problem.derived(("plans", self.id), plans)
@@ -628,7 +628,8 @@ class ClassicNodeSite(Site[ClassicSchedule]):
         # reading with the featurizer version that refits them.
         if _f32_product(tile, self.problem.target, node):
             return False
-        return any(self._placed_ok(ReductionSchedule(plan, Reduce())) for plan in _warp_plans(node, facts, self.problem.atoms_of(self.id)))
+        plans = _warp_plans(tile, self.problem.target, node, facts, self.problem.atoms_of(self.id))
+        return any(self._placed_ok(ReductionSchedule(plan, Reduce())) for plan in plans)
 
     @cached_property
     def node_set(self) -> frozenset[NodeSchedule]:
