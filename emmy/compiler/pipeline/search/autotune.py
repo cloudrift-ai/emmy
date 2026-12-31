@@ -39,21 +39,20 @@ _PART = re.compile(r"^([a-z_]*?)(\d+)(?:x(\d+))?$")
 
 def schedule_space(graph, ctx, db=None) -> tuple[object, list[dict]]:
     """The one scheduled kernel of ``graph`` and every complete row its forks offer, under the kernel set the greedy
-    compile takes, walked on ``EMMY_WORKERS`` processes. A program with
-    several scheduled kernels is refused: a bare pin reaches them all."""
+    compile takes, walked on ``EMMY_WORKERS`` processes. A row names the knobs the kernel leaves open and no other, so
+    a kernel with one schedule has one row, of no knob. A program with several scheduled kernels is refused: a bare
+    pin reaches them all."""
     from emmy.compiler.pipeline import TILE_PASSES, Pipeline  # noqa: PLC0415
     from emmy.compiler.pipeline.fork import parallel_leaf_rows  # noqa: PLC0415
     from emmy.compiler.pipeline.pipeline import Run  # noqa: PLC0415
     from emmy.compiler.pipeline.search.policy.greedy import _schedule_fork, greedy_decide  # noqa: PLC0415
-    from emmy.compiler.pipeline.search.space import WORK  # noqa: PLC0415
 
     greedy = greedy_decide(db=db, prior=None)  # the walk wants the kernel and its rows: no schedule is ranked
     pools: dict[str, tuple[object, list[dict]]] = {}
 
     def decide(fp):
         if _schedule_fork(fp) and fp.node_id not in pools:
-            rows = parallel_leaf_rows(fp.options, workers=config.workers())
-            pools[fp.node_id] = (fp.root_op, [row for row in rows if WORK.name in row])
+            pools[fp.node_id] = (fp.root_op, parallel_leaf_rows(fp.options, workers=config.workers()))
         return greedy(fp)
 
     Run(pipeline=Pipeline.build(TILE_PASSES), ctx=ctx, db=db).resolve(graph, decide)

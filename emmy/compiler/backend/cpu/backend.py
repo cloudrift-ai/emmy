@@ -22,9 +22,10 @@ from emmy.compiler.backend.base import resolve_tune_db
 from emmy.compiler.backend.cpu.codegen import PAIR_TABLE, Unsupported, generate
 from emmy.compiler.backend.cpu.runtime import CpuKernel, NativeProgram, default_threads
 from emmy.compiler.context import Context
-from emmy.compiler.ir.base import ConstantOp, is_f4_pair_table
+from emmy.compiler.ir.base import ConstantOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.tile.ir import TileOp
+from emmy.compiler.loader.binder import is_f4_pair_table
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 

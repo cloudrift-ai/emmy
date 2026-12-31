@@ -127,6 +127,28 @@ def spelled_arm(fp, row) -> tuple[object, dict[str, str]] | None:
     return None
 
 
+def held_whole(document, row, kernel) -> dict[str, str]:
+    """The pins that hold the kernel of ``row``, a row of the golden ``document``, whole while its schedule is replayed: no
+    cut and no split. A row is of one kernel, and a decision that leaves others is the routing's to record
+    (:func:`spelled_arm` reads a measured row the same way). For a replay alone: a compile and a serve take the kernel
+    set the evidence says. ``kernel`` is the row's kernel as lifted; a loop op over a derived body has no split to hold.
+
+    The split is decided at the key of a ``REDUCE`` site (``_split.split_key``), and a row leaves out a key whose site
+    offers one value, so the pin says that value. Where the site offers several and the row names none, the row leaves
+    the schedule open there, and a pin of the split would close it: none is made."""
+    from emmy.compiler.context import Context  # noqa: PLC0415
+    from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._row import kernel_offers  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._split import split_key  # noqa: PLC0415
+
+    key = split_key(kernel) if isinstance(kernel, TileOp) else None
+    if key is None or {key, "REDUCE"} & (row.knobs or {}).keys():
+        return {"PLACE": "fuse"}
+    ctx = Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name or None)
+    offered = {value for _, offers in kernel_offers(kernel, ctx) for value in offers.get(key, ())}
+    return {"PLACE": "fuse", key: ""} if offered <= {""} else {"PLACE": "fuse"}
+
+
 def stampable_reduce(want: str) -> str | None:
     """The part of a ``REDUCE`` pin a kernel can still stamp, or ``None`` if it carries no
     cross-CTA stage. Read through :class:`Reduce` — the same typed reading the schedule
@@ -165,8 +187,9 @@ def unreproducible_pin_flag(
 
     A registered family with no realized key is ungateable because serialized IR
     can omit knob stamps. Declared OFF values mean not-applicable rather than a
-    conflicting realization; a bare fuse pin also accepts a placement trace that
-    records no cut (a kernel with no seam stamps only its layout receipts).
+    conflicting realization; a bare fuse or folded pin also accepts a trace that
+    records no other placement or layout (a kernel with no seam, or no weight to read
+    another way, stamps none).
     ``reject_conflicts`` additionally rejects any matching child scope that decided
     a different non-OFF value, even when another child realized the requested pin.
     """
@@ -238,7 +261,7 @@ def unreproducible_pin_flag(
                 break
         if hit and (not reject_conflicts or not conflicts):
             continue
-        if not conflicts and (is_off_value(fam, probe) or (name == "PLACE" and probe == "fuse" and not others)):
+        if not conflicts and (is_off_value(fam, probe) or ((name, probe) in {("PLACE", "fuse"), ("LAYOUT", "folded")} and not others)):
             continue  # a family pinned OFF is what a kernel that never stamps it realizes
         # An unstamped registered family is ungateable, except PLACE beside a resolution trace: the trace
         # records every placement decision, so a pinned cut it does not carry was not taken.

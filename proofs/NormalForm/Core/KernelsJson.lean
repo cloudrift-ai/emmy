@@ -375,6 +375,14 @@ def found : List Pair :=
           if test then give (.choose · cell 11 q 0) else pure q) (.lit (1 / 2)))),
       [s!"sub walk(t in 0..20, i in 0..{if test then 12 else 40}) -> z seed 0.5:", "  p = recur(t - 1, i + 1)", "  f32 x = load A[t, i]", "  q = p * x",
         s!"  z = {if test then "i < 12 ? q : 0.0" else "copy(q)"}", "for i in 0..12:", "  w = call walk[A](15, i)", "  O[i] = w"])
+  -- the range of a cell follows the step, and the step `t` reads the step before for a cell that is past its range
+  let grown (test : Bool) : Kernel × List String :=
+    (kernel [(A, [20, 12])] [(O, [12])] <| loop 12 fun i => do
+        emit (.write O [i] (← (List.range 16).foldlM (fun p (t : ℕ) => do
+          let q := p * (← load A [.lit t, i])
+          if test then give (.choose · i (.lit t) q 0) else pure q) (.lit (1 / 2)))),
+      ["sub walk(t in 0..20, i in 0..t + 1) -> z seed 0.5:", "  p = recur(t - 1, i)", "  f32 x = load A[t, i]", "  q = p * x",
+        s!"  z = {if test then "i <= t ? q : 0.0" else "copy(q)"}", "for i in 0..12:", "  w = call walk[A](15, i)", "  O[i] = w"])
   let wide (more : ℤ) (f : Expr Name → Expr Name) : Kernel := kernel [(A, [2 ^ 61 + 12])] [(O, [12])] <|
     loop 12 fun i => do emit (.write O [i] (f (← load A [if more = 0 then i else .add i (.lit more)])))
   let sum (test : Bool) : Gated × List String :=
@@ -393,6 +401,7 @@ def found : List Pair :=
     beside "A test of a trip that starts at a remainder, or none" (started true) (started false),
     beside "A choice between two whole numbers in an index, rounded down to even or not" (placed true) (placed false),
     beside "A recurrence read past the range of its cell, with a test that turns there or none" (next true) (next false),
+    beside "A recurrence whose range follows its step, read past it, with a test that turns there or none" (grown true) (grown false),
     -- two numbers that are one modulo the prime 2^61 - 1
     pair "A cell, or the cell 2^61 - 1 behind it" (wide 0 id) (wide (2 ^ 61 - 1) id),
     pair "A factor of 2^61, or none" (wide 0 fun x => .lit (2 ^ 61) * x) (wide 0 id),

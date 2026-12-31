@@ -62,11 +62,8 @@ step.
 The thread grid lost its split into blocks. A store over 32 blocks and a store over the 256 values in them no longer
 share a loop, so every value computes its block's scale again.
 
-- **Written already:** branch `grid-axis-proposal`, local to the owner's Mac and not pushed. Commit `469a08b68` shares
-  the loop over the blocks. It moved the identities of 46 of 1,570 RTX 5090 kernels and no key, when it was written.
-- **Do not take `cb9c6e016` alone.** It fixes `fold-names-no-loop`, and turns four masked tests red until item 3 is in.
-- **Not checked:** the full suite and any GPU run. Rebase it, then measure the NVFP4 rows on an RTX 5090.
-- **Marks:** `blocks-apart`, then `fold-names-no-loop`.
+- **Done:** the loop over the blocks is shared (`normalize/blocks.rs`), and the mark `blocks-apart` is gone.
+- **Left:** the mark `fold-names-no-loop`. Its fix turns four masked tests red until item 3 is in.
 
 ### 3. State under a mask
 
@@ -96,12 +93,11 @@ smaller fused region.
 
 | Cause | Tests | Start from |
 | --- | ---: | --- |
-| `key-refuses` | 14 | The kernel is found by its text alone. Mostly a name read ahead of its binding |
+| `key-refuses` | 5 | The kernel is found by its text alone: it stores a cell twice, or loads a cell it stores |
 | `cut-gone` | 9 | A stored cut the fresh kernel does not offer. Check first whether a new tune finds a better one |
 | `refused-by-name` | 8 | Loads and stores that wait on each other, trip by trip |
 | `key-lost-match` | 7 | One computation, two keys. A new law of the key needs its proof in the same PR |
 | `two-walks` | 7 | The lowering loads each cell of a row twice |
-| `name-twice` | 6 | A body that binds one name twice |
 | `read-ahead` | 2 | See below |
 | `statistic-row-gone` | 6 | The reader of a head-major product offers no flat row statistic |
 

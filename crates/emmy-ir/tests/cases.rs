@@ -19,7 +19,7 @@ use emmy_ir::fingerprint;
 use emmy_ir::identity::canonicalize_identity;
 use emmy_ir::memo::clear_all;
 use emmy_ir::normalize::{distinct_names, extend_simplify_ctx, normalize_body, optimize_body};
-use emmy_ir::order::{ordering_constraints_within, topological_sort};
+use emmy_ir::order::ordering_constraints_within;
 use emmy_ir::statement::{Layer, Statement, StatementType};
 use emmy_ir::text::{body_text, parse_body};
 
@@ -113,8 +113,6 @@ const TWICE: &str = "the fingerprint is not told: a cell stored twice";
 /// The writer finds no order of the statements of a trip in which every load of a state stands behind its store, so it writes
 /// no body.
 const AHEAD: &str = "a load is not behind the store of its cell";
-/// A fragment: a name that nothing binds is read as a value, so it is no kernel, and has no key.
-const UNBOUND: &str = "the fingerprint is not told: a name nothing binds that is read as a value";
 const NO_VALUE: &str = "the fingerprint is not told: a named size, or a name with no value";
 /// A kernel that stores nothing has no cell to tell it by.
 const NO_CELL: &str = "the fingerprint is not told: a kernel that stores no cell";
@@ -178,19 +176,6 @@ const NOT_READ: &Gaps = &[
         1,
         "the fingerprint is not told: an infinity that may give no number",
     ),
-    ("cases/common_part_of_two_branches # body", 1, UNBOUND),
-    ("cases/common_part_of_two_branches # form", 1, UNBOUND),
-    (
-        "cases/two_values_told_apart_by_their_names # body",
-        1,
-        UNBOUND,
-    ),
-    (
-        "cases/two_values_told_apart_by_their_names # form",
-        1,
-        UNBOUND,
-    ),
-    ("cases/binding_that_reads_forward # body", 1, NO_VALUE),
     ("identity/one_kernel_or_two", 1, NO_VALUE),
     ("identity/one_kernel_or_two", 4, NO_CELL),
 ];
@@ -459,7 +444,7 @@ fn a_kernel_is_one_whatever_its_names_and_its_order() {
                 failures.lock().unwrap().push(failure);
             };
             // Bound once each and ahead of what reads it, a name says which value a statement waits on.
-            let first = distinct_names(&topological_sort(&body(given)).unwrap()).unwrap();
+            let first = distinct_names(&body(given)).unwrap();
             let key = match told(&first) {
                 Ok(key) => key,
                 Err(refused) => {

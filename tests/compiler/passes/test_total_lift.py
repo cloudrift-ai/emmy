@@ -26,6 +26,8 @@ from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.stmt import Body, Load, Loop, parse_body
 from emmy.compiler.ir.tensor.ir import ReduceOp
+from emmy.compiler.ir.tile.ops import loaded_buffers
+from emmy.compiler.ir.tile.path import sites
 from emmy.compiler.pipeline import TILE_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
@@ -549,14 +551,6 @@ for r in 0..8:
     assert same_computation(tile.loop_body, parse_body(meant))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, name-twice): a kernel that binds a name twice, or reads it ahead of its definition, is "
-        "refused (loop/ir.py _validate) or keeps both definitions; main's normal form names them apart"
-    ),
-)
 def test_a_tree_spelling_and_its_chain_lift_to_one_computation() -> None:
     """A program spelled as trees, a store ahead of the statement that defines its value, and the same program spelled
     as a chain of named values are one computation, and each lifts to a term that computes it and offers a cut."""
@@ -698,3 +692,41 @@ for i in 0..5:
     x = np.random.default_rng(0).standard_normal((5, 5, 5), np.float32)
     got = execute_loop_op_cpp(LoopOp(body=lift_loop_op(kernel).loop_body), {"x": x}, {"out": (5,)})
     np.testing.assert_allclose(got, (x[:, :, :3].sum(-1) * x.sum(-1)).sum(-1), rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("order", (("s", "m", "n"), ("s", "n", "m"), ("n", "s", "m")))
+def test_the_sides_of_a_product_follow_the_output_and_not_the_loops(order: tuple[str, ...]) -> None:
+    """The order of parallel loops says nothing of a kernel, so one product has one grid and one row side in every
+    order: the rows and the columns of the output. The weight is decoded, so the lift has to pick the side itself."""
+    loops = "".join(f"{'    ' * at}for {name} in 0..{ {'s': 8, 'm': 64, 'n': 1024}[name] }:\n" for at, name in enumerate(order))
+    cell = """for k in 0..512:
+    a = load A[m, k]
+    code = load W[n, k]
+    scale = load S[n / 128]
+    w = code * scale
+    p = a * w
+    acc <- add(acc, p) over k
+O[s, m, n] = acc
+"""
+    tile = _tile(parse_body(loops + indent(cell, " " * 12)))
+    assert [axis.name for axis in tile.place.free] == ["s", "m", "n"]
+    (product,) = (site.node for site in sites(tile.op) if site.node.as_contraction() is not None)
+    assert [{load.input for load in loaded_buffers(side)} for side in product.operands[:2]] == [{"A"}, {"W", "S"}]
+
+
+@pytest.mark.parametrize("stored", ("t, 256 * h + d", "t, h, d", "h, t, d"))
+def test_a_grid_ends_with_one_axis_of_each_side_of_its_product(stored: str) -> None:
+    """The heads and the columns of a projection are both the weight's, and a tile takes one axis of each side. So the
+    heads stand outside the tokens and the columns, stored flat beside the columns or as a coordinate of their own."""
+    body = f"""
+        for t in 0..64:
+            for h in 0..24:
+                for d in 0..256:
+                    for k in 0..512:
+                        a = load A[t, k]
+                        w = load W[h, d, k]
+                        p = a * w
+                        acc <- add(acc, p) over k
+                    O[{stored}] = acc
+        """
+    assert [axis.name for axis in _tile(parse_body(body)).place.free] == ["h", "t", "d"]
