@@ -17,6 +17,8 @@ weights through the smem compute fill.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from emmy.compiler.dim import Dim
@@ -347,8 +349,8 @@ def test_fp8_b_matmul_reaches_warp_tier_cuda():
 def _packed_kblock_body(scale_stride=32, scale_k=None) -> Body:
     """The NVFP4 speller's cone, spelled in the lowering's idiom (flat / and % reshape
     arithmetic):
-    e4m3 block scale (k under /16), fused-scale multiply, packed byte load, index copy,
-    pair-table gather, final value x factor multiply. ``scale_k`` overrides the scale
+    e4m3 block scale (k under /16), fused-scale multiply, packed byte load, its code shifted
+    down and decoded, final value x factor multiply. ``scale_k`` overrides the scale
     load's k expression (as text) for the negative cases."""
     flat = f"(a1 * {scale_stride} + a2)"
     sblock = scale_k if scale_k is not None else f"{flat} / 16 % 2"
@@ -360,7 +362,9 @@ def _packed_kblock_body(scale_stride=32, scale_k=None) -> Body:
         v1 = multiply(in0, v0)
         v2 = copy(in2)
         v3 = copy(v1)
-        in3 = load w_f4_pairs[(int)v2, 0]
+        let s = 4 * ({flat} % 2)
+        c = v2 >> s
+        in3 = from_f4e2m1(c)
         v4 = multiply(in3, v3)
         """
     )
@@ -374,7 +378,6 @@ def _packed_inputs():
     return {
         "w_scale_bits": Tensor("w_scale_bits", (4096, 2), F8E4M3),
         "w_bits": Tensor("w_bits", (4096, 16), F4E2M1x2),
-        "w_f4_pairs": Tensor("w_f4_pairs", (256, 2), F32),
     }
 
 
@@ -384,8 +387,25 @@ def test_packed_kblock_b_matches_the_spelled_shape():
     cone = list(_packed_kblock_body().backward_cone(["v4"]).members)
     got = match_packed_kblock_b(cone, "a2", _packed_inputs())
     assert got is not None
-    assert got.bits.input == "w_bits" and got.table.input == "w_f4_pairs"
+    assert got.bits.input == "w_bits"
     assert str(got.factor) == "v3" and got.block == 16
+
+
+@pytest.mark.parametrize(
+    ("shift", "byte"),
+    [("4 * ((a1 * 32 + a2 + 1) % 2)", "(a1 * 32 + a2) / 2 % 16"), ("0", "(a1 * 32 + a2) / 2 % 16"), ("4 * ((a1 * 32 + a2) % 2)", "a2 / 4")],
+    ids=["high-first", "low-twice", "another-byte"],
+)
+def test_packed_kblock_b_declines_another_order_of_the_codes(shift: str, byte: str):
+    """The drain and the native cell take a byte's codes low first, two values a byte: a kernel that reads them any
+    other way keeps the decode it writes."""
+    from emmy.compiler.ir.schedule.packing import match_packed_kblock_b
+
+    text = "\n".join(str(stmt) for stmt in _packed_kblock_body())
+    text = re.sub(r"let (\w+ )?s = .*", f"let s = {shift}", text)
+    text = re.sub(r"load w_bits\[a1, .*\]", f"load w_bits[a1, {byte}]", text)
+    body = parse_body(text)
+    assert match_packed_kblock_b(list(body.backward_cone(["v4"]).members), "a2", _packed_inputs()) is None
 
 
 def test_packed_kblock_b_declines_misaligned_row_stride():
@@ -434,15 +454,17 @@ def test_packed_kblock_b_declines_a_packed_pair_that_steps_a_byte_per_k():
         v0 = from_f8e4m3(in1)
         in2 = load w_bits[a1, 16 * partition + a2]
         v2 = copy(in2)
-        in3 = load w_f4_pairs[(int)v2, a2 % 2]
+        let s = 4 * (a2 % 2)
+        c = v2 >> s
+        in3 = from_f4e2m1(c)
         v4 = multiply(in3, v0)
         """
     )
     assert match_packed_kblock_b(list(body), "a2", _packed_inputs()) is None
 
 
-def test_packed_kblock_b_declines_squared_gather():
-    # multiply(in3, in3): the gathered value on both args leaves no factor — None, not
+def test_packed_kblock_b_declines_a_squared_value():
+    # multiply(in3, in3): the decoded value on both args leaves no factor — None, not
     # an exception.
     from emmy.compiler.ir.schedule.packing import match_packed_kblock_b
 

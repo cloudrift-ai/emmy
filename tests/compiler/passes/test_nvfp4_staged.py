@@ -68,7 +68,7 @@ def _packed_cone(k: int, *, block: int = 16, k_last: bool = True, row: str = "n"
     """The NVFP4 speller's decode cone as the tile lowering sees it — flat reshape arithmetic over
     the checkpoint's three tensors, exactly the shape the whole-graph lowering produces (verified
     against it): a block-scale byte decoded and multiplied by the per-tensor scale, and a packed
-    byte copied to an index that gathers the code pair's value.
+    byte shifted to its code of ``k`` and decoded.
 
     ``k_last=False`` swaps the bits load's index so the packed axis is the ROW — the layout the
     drain cannot read."""
@@ -84,7 +84,9 @@ def _packed_cone(k: int, *, block: int = 16, k_last: bool = True, row: str = "n"
         {q}v0 = from_f8e4m3({q}in1)
         {q}v1 = copy({q}in2)
         {q}v2 = multiply({q}in0, {q}v0)
-        {q}in3 = load {q}w_f4_pairs[(int){q}v1, {flat} % 2]
+        let {q}s = 4 * ({flat} % 2)
+        {q}c = {q}v1 >> {q}s
+        f16 {q}in3 = from_f4e2m1({q}c)
         {q}v3 = multiply({q}in3, {q}v2)
         """
     )
@@ -102,7 +104,6 @@ def _node(*, m=512, n=4096, k=4096, block=16, a_dtype=F16, k_last=True):
         "w_bits": Tensor("w_bits", (n, k // 2) if k_last else (k // 2, n), F4E2M1x2),
         "w_scale_bits": Tensor("w_scale_bits", (n, k // block), F8E4M3),
         "w_scale_2": Tensor("w_scale_2", (1, 1), F32),
-        "w_f4_pairs": Tensor("w_f4_pairs", (256, 2), F16),
     }
     return node, inputs, axes, ka
 
@@ -125,7 +126,7 @@ def test_match_packed_b_node_reads_the_cone_off_the_contraction():
     node, inputs, _axes, ka = _node()
     packed = _packed(node, inputs)[0]
     assert packed is not None
-    assert packed.bits.input == "w_bits" and packed.table.input == "w_f4_pairs"
+    assert packed.bits.input == "w_bits"
     assert str(packed.factor) == "v2" and packed.block == 16
 
 
@@ -177,7 +178,6 @@ def _two_channel_node(*, m=512, n=4096, k=4096, blocks=(16, 16)):
             f"{q}w_bits": Tensor(f"{q}w_bits", (n, k // 2), F4E2M1x2),
             f"{q}w_scale_bits": Tensor(f"{q}w_scale_bits", (n, k // block), F8E4M3),
             f"{q}w_scale_2": Tensor(f"{q}w_scale_2", (1, 1), F32),
-            f"{q}w_f4_pairs": Tensor(f"{q}w_f4_pairs", (256, 2), F16),
         }
     return node, inputs, axes, ka
 
@@ -677,39 +677,6 @@ def test_a_bf16_checkpoint_lowers_to_the_bf16_packed_drain(tmp_path):
     assert _slabs(kernels)["_bs_smem"] == ("bf16", 128)
 
 
-@pytest.mark.parametrize("place", ["fuse", "cut"])
-def test_a_pair_table_lookup_is_computed_not_read(tmp_path, place):
-    """Outside the packed drain, the value table a packed pair decodes through is never indexed: a Volta card has no
-    packed drain, and its every NVFP4 kernel computes each lookup from the code, inside the matmul or in the decode cut
-    out of it."""
-    from emmy.compiler.context import Context
-    from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
-    from emmy.compiler.pipeline.search.pins import pinned_knobs
-
-    g, _ = _nvfp4_matmul_graph(tmp_path, m=4, n=128, k=128)
-    ctx = Context.from_target((7, 0))
-    with pinned_knobs({"PLACE": "fuse"} if place == "fuse" else rootmost_cuts(g, ctx)):
-        lowered = Pipeline.build(CUDA_PASSES).run(g, ctx=ctx)
-    # A ``Load`` of the pair table is a lookup computed from its index, which the PTX compiler's tests hold: the
-    # kernel compiles for the card.
-    assert any(getattr(node.op, "kernel_source", None) for node in lowered.nodes.values())
-
-
-def test_a_pair_table_is_known_by_its_values():
-    """The format's table in every type it is built in, and nothing else: not a table of other values computed by the same
-    decode, and not an input, whose values the program does not say."""
-    from emmy.compiler.graph import Graph
-    from emmy.compiler.ir.base import InputOp
-    from emmy.compiler.loader.binder import is_f4_pair_table
-
-    graph = Graph()
-    for dtype in (F16, BF16, F32):
-        _pair_table(graph, Tensor(f"table_{dtype.name}", (256, 2), dtype))
-        _pair_table(graph, Tensor(f"twice_{dtype.name}", (256, 2), dtype), factor=2.0)
-    graph.add_node(InputOp(), [], Tensor("input", (256, 2), F16), node_id="input")
-    assert {name for name, node in graph.nodes.items() if is_f4_pair_table(node)} == {"table_f16", "table_bf16", "table_f32"}
-
-
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 def test_the_computed_pair_lookup_matches_the_decoded_oracle(tmp_path):
@@ -1180,11 +1147,9 @@ def _pair_node(*, m=512, n=4096, k=4096, block=16):
         "w_bits": Tensor("w_bits", (n, k // 2), F4E2M1x2),
         "w_scale_bits": Tensor("w_scale_bits", (n, k // block), F8E4M3),
         "w_scale_2": Tensor("w_scale_2", (1, 1), F32),
-        "w_f4_pairs": Tensor("w_f4_pairs", (256, 2), F16),
         "a_w_bits": Tensor("a_w_bits", (m, k // 2), F4E2M1x2),
         "a_w_scale_bits": Tensor("a_w_scale_bits", (m, k // block), F8E4M3),
         "a_w_scale_2": Tensor("a_w_scale_2", (1, 1), F32),
-        "a_w_f4_pairs": Tensor("a_w_f4_pairs", (256, 2), F16),
     }
     return node, inputs, axes, ka
 
@@ -1203,37 +1168,15 @@ def test_the_pair_reading_splits_each_side_into_codes_scale_and_residue():
     assert [ld.input for ld in pair.b[0].alpha] == ["w_scale_2"]
 
 
-def _pair_table(graph, tensor, *, factor: float = 1.0) -> None:
-    """Bind ``tensor`` to the e2m1 pair table the loader builds, or to ``factor`` times its values: a constant of the
-    same type and shape, computed by the same decode, that no schedule may take for the format's table."""
-    from emmy.compiler.graph import Graph
-    from emmy.compiler.ir.base import ConstantOp
-    from emmy.compiler.ir.tensor.ir import ElementwiseOp
-    from emmy.compiler.loader.quant import _f4_pair_table
-
-    scratch = Graph()
-    op = scratch.nodes[_f4_pair_table(scratch, name=tensor.name, out_name=tensor.name, dtype=tensor.dtype)].op
-    if factor != 1.0:
-        record = op.source_graph
-        (values,) = record.outputs
-        by = record.add_node(ConstantOp(name="by", value=factor), [], Tensor("by", (1, 1), tensor.dtype), node_id="by")
-        record.outputs = [record.add_node(ElementwiseOp("multiply"), [values, by], Tensor("scaled", (256, 2), tensor.dtype))]
-    graph.add_node(op, [], tensor, node_id=tensor.name)
-
-
-def _kernel_graph(op, inputs, output, *, factor: float = 1.0):
-    """The program of the one kernel ``op``: its pair tables bound as the constants they are (:func:`_pair_table`), every
-    other buffer it reads an input."""
+def _kernel_graph(op, inputs, output):
+    """The program of the one kernel ``op``, every buffer it reads an input."""
     from emmy.compiler.graph import Graph
     from emmy.compiler.ir.base import InputOp
 
     graph = Graph()
     for name, tensor in inputs.items():
-        if name.endswith("_f4_pairs"):
-            _pair_table(graph, tensor, factor=factor)
-        else:
-            graph.add_node(InputOp(), [], tensor, node_id=name)
-            graph.inputs.append(name)
+        graph.add_node(InputOp(), [], tensor, node_id=name)
+        graph.inputs.append(name)
     graph.add_node(op, list(inputs), output, node_id=output.name)
     graph.outputs = [output.name]
     return graph
@@ -1254,14 +1197,12 @@ def _fused_pair_node(*, m=512, n=4096, k=4096, block=16):
         "a_w_bits": Tensor("a_w_bits", (m, k // 2), F4E2M1x2),
         "a_w_scale_bits": Tensor("a_w_scale_bits", (m, k // block), F8E4M3),
         "a_w_scale_2": Tensor("a_w_scale_2", (1, 1), F32),
-        "a_w_f4_pairs": Tensor("a_w_f4_pairs", (256, 2), F16),
     }
     for q in ("g_", "u_"):
         inputs |= {
             f"{q}w_bits": Tensor(f"{q}w_bits", (n, k // 2), F4E2M1x2),
             f"{q}w_scale_bits": Tensor(f"{q}w_scale_bits", (n, k // block), F8E4M3),
             f"{q}w_scale_2": Tensor(f"{q}w_scale_2", (1, 1), F32),
-            f"{q}w_f4_pairs": Tensor(f"{q}w_f4_pairs", (256, 2), F16),
         }
     return node, inputs, axes, ka
 
@@ -1362,8 +1303,6 @@ def test_native_fp4_runtime_rows_reuse_one_compilation(k):
 
     rng = np.random.default_rng(42)
     values = np.array([0, 0.5, 1, 1.5, 2, 3, 4, 6, 0, -0.5, -1, -1.5, -2, -3, -4, -6], np.float64)
-    byte = np.arange(256)
-    table = np.stack([values[byte & 15], values[byte >> 4]], axis=1).astype(np.float16)
     backend = CudaBackend()
     for rows in (1, 17, 63, 64, 65, 128, 256, 512):
         feed, decoded = {}, {}
@@ -1375,7 +1314,6 @@ def test_native_fp4_runtime_rows_reuse_one_compilation(k):
                     f"{prefix}w_bits": bits,
                     f"{prefix}w_scale_bits": scales,
                     f"{prefix}w_scale_2": np.array([[0.125]], np.float32),
-                    f"{prefix}w_f4_pairs": table,
                 }
             )
             codes = np.stack([bits & 15, bits >> 4], axis=-1).reshape(count, k)
@@ -1418,7 +1356,6 @@ def test_fp4_tma_leaves_computed_activation_codes_to_cp_async():
     assert _block_scaled_warp_stage(node, tile, Stage.parse("d2/smem-async"), 200 * 1024, computed, inputs, ka) is not None
 
 
-@pytest.mark.parametrize("factor", [1.0, 2.0], ids=["format-table", "other-table"])
 @pytest.mark.parametrize(
     ("make", "pins", "capability"),
     [
@@ -1429,12 +1366,10 @@ def test_fp4_tma_leaves_computed_activation_codes_to_cp_async():
     ],
     ids=["packed-async", "packed-tma", "native-async", "native-tma"],
 )
-def test_a_schedule_that_decodes_the_bytes_itself_needs_the_format_table(make, pins, capability, factor):
-    """A copy transport moves the packed bytes and decodes them as e2m1 without reading the table the kernel looks them
-    up in, so it stands only where the program binds that table to the format's values."""
+def test_a_copied_pair_is_decoded_at_the_fragment(make, pins, capability):
+    """A copy transport moves the packed bytes, and the fragment load or the native cell decodes them."""
     from emmy.compiler.context import Context
     from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
-    from emmy.compiler.pipeline import LoweringError
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
     node, inputs, axes, ka = make(m=64, n=128, k=768)
@@ -1445,14 +1380,10 @@ def test_a_schedule_that_decodes_the_bytes_itself_needs_the_format_table(make, p
         inputs=inputs,
         output_specs=(OutputSpec(parse_body("y[m, n] = acc")[0]),),
     )
-    graph = _kernel_graph(op, inputs, Tensor("y", (64, 128), F32), factor=factor)
+    graph = _kernel_graph(op, inputs, Tensor("y", (64, 128), F32))
     with pinned_knobs(pins):
-        if factor == 1.0:
-            _, kernels = compile_with_kernels(graph, ctx=Context.from_target(capability))
-            assert _packed_drains(kernels) or _is_block_scaled(kernels)
-        else:
-            with pytest.raises(LoweringError, match="does not bind to the e2m1 pair table"):
-                compile_with_kernels(graph, ctx=Context.from_target(capability))
+        _, kernels = compile_with_kernels(graph, ctx=Context.from_target(capability))
+    assert _packed_drains(kernels) or _is_block_scaled(kernels)
 
 
 # --- the producer band's one illegal partner ---------------------------------------------------
@@ -1534,14 +1465,11 @@ def test_native_fp4_unit_n_matches_decoded_numpy(rows, k):
     graph = _kernel_graph(op, inputs, Tensor("y", (rows, 1), F32))
     rng = np.random.default_rng(42)
     values = np.array([0, 0.5, 1, 1.5, 2, 3, 4, 6, 0, -0.5, -1, -1.5, -2, -3, -4, -6], np.float64)
-    byte = np.arange(256)
-    table = np.stack([values[byte & 15], values[byte >> 4]], axis=1).astype(np.float16)
     feed = {}
     for prefix, count in (("a_", rows), ("", 1)):
         feed[f"{prefix}w_bits"] = rng.integers(0, 256, (count, k // 2), dtype=np.uint8)
         feed[f"{prefix}w_scale_bits"] = rng.choice(np.array([33, 35, 39, 41, 43, 47], np.uint8), (count, k // 16))
         feed[f"{prefix}w_scale_2"] = np.array([[0.125]], np.float32)
-        feed[f"{prefix}w_f4_pairs"] = table
 
     def decode(bits, scales):
         codes = np.stack([bits & 15, bits >> 4], axis=-1).reshape(len(bits), k)

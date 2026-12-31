@@ -253,7 +253,9 @@ class _Fn:
         extent = _ext(loop_stmt)
         if not accs or not isinstance(extent, int) or extent % BYTE_WEIGHT_LANES or any(a.name in self.acc_arrays for a in accs):
             return None
-        if any(_kind(s) not in ("Load", "Assign", "Let", "Accum") for s in loop_stmt.body) or any(a.axes != (loop_stmt.axis.name,) for a in accs):
+        if any(_kind(s) not in ("Load", "Assign", "Let", "Accum") for s in loop_stmt.body) or any(
+            a.axes != (loop_stmt.axis.name,) for a in accs
+        ):
             return None
         return _f4_chains(self, list(loop_stmt.body), loop_stmt.axis.name)
 

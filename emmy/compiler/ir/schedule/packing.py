@@ -112,6 +112,13 @@ def _aligned(e, k_name: str, b: int) -> bool:
     return terms.count(Var(k_name)) == 1 and all(t == Var(k_name) or (k_name not in t.free_vars() and _multiple_of(t, b)) for t in terms)
 
 
+def _pair_of(e, k_name: str) -> bool:
+    """Whether ``e`` is the byte that holds the code of ``k``: ``k / 2``, wrapped or not into its dimension."""
+    if isinstance(e, BinaryExpression) and e.op == "%" and k_name not in e.right.free_vars():
+        e = e.left
+    return isinstance(e, BinaryExpression) and e.op == "/" and e.right == Literal(2, "int") and _aligned(e.left, k_name, 2)
+
+
 def _decodes_code(cast: Assign, byte: str, defs: dict, k_name: str) -> bool:
     """Whether ``cast`` decodes the code of ``k`` in the packed ``byte``: the byte shifted right by ``4 * (k % 2)``, the
     order of the packed dtype, low code first. A cell that reads the byte itself takes both codes in that order."""
@@ -230,6 +237,8 @@ def match_packed_kblock_b(cone: list, k_name: str, inputs, *, codes_may_compute:
         byte, per_byte = (codes if bits is None else bits.names[0]), 2
         casts = [st for st in cone if isinstance(st, Assign) and (cast := st.value.operation) is not None and cast.name == "from_f4e2m1"]
         if len(casts) != 1 or not _decodes_code(casts[0], byte, defs, k_name):
+            return None
+        if bits is not None and [e for e in bits.index if k_name in e.free_vars() and not _pair_of(e, k_name)]:
             return None
         # One multiply operand's cone holds the decode; the other is the factor.
         decoding = [o for o in operands if casts[0].name in {name for st in sides[o] for name in st.defines()}]

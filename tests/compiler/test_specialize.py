@@ -147,8 +147,8 @@ def test_specialize_program_keeps_a_coordinate_predicate_out_of_the_extent_range
     """An unbound symbolic dimension is a tensor EXTENT and is therefore at least 1; a
     ``select`` is a predicate over the output's own coordinates and carries no such floor.
     Reading a coordinate as an extent folds ``out_coord_1 < 1`` to false, which drops the
-    first source of every two-source IndexMap — the NVFP4 pair table (``_f4_pair_table``)
-    then decodes each byte's high nibble into both halves, and the folded literal is an
+    first source of every two-source IndexMap — a table of two columns
+    then holds its second source in both, and the folded literal is an
     integer where the select is read as a mask.
 
     Pinned on the values, not on the expression shape: the specialized op must still put
