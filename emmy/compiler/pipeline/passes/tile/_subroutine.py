@@ -397,6 +397,15 @@ def steps_apart(tile: TileOp) -> tuple[Seam, ...]:
     return tuple(seam for seam in seams if seam.target.seed is not None or seam.target in seeds)
 
 
+def steps_alone(tile: TileOp) -> dict[str, str]:
+    """The decision that leaves ``tile``'s kernel each recurrence it runs, the seeds they start from and nothing else to
+    compute twice: every other value is cut where a piece can compute it ahead, and kept where none can."""
+    seams = [seam for seam in kernel_seams(tile) if seam.target is not None and JOIN not in seam.spelling]
+    seeds = {seam.target.seed for seam in seams if seam.target.seed is not None}
+    others = (seam for seam in seams if seam.target.seed is None and seam.target not in seeds)
+    return {seam.spelling: "cut" if "cut" in seam.values else "keep" for seam in others}
+
+
 def _spelled(tile: TileOp, body: Body, offered: list[Subroutine]) -> list[Seam]:
     """A seam for each subroutine of ``offered``, spelled by the key of its value (``value_name``), so by what it
     computes and not by its text. A value with no key, as one of a step, is spelled by its subroutine's name,

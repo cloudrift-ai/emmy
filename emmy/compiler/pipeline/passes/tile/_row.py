@@ -307,6 +307,13 @@ def _form(tile: TileOp, **form: bool) -> TileOp | None:
     return walk[name]
 
 
+def one_block_holds(tile: TileOp, ctx, node: str) -> bool:
+    """Whether one block's shared memory has room for every buffer of ``tile``'s own together, on ``ctx``'s card: its
+    states fall into parts that never read one another, and a block runs every step of its part in one launch."""
+    held = kernel_offers(tile, ctx, node)[0][0].state_bytes
+    return len(held) == len(tile.own_buffers) and sum(held.values()) <= ctx.max_dynamic_smem
+
+
 def kernel_offers(tile: TileOp, ctx, node: str = "") -> tuple[tuple[ClassicProblem, dict[str, tuple[str, ...]]], ...]:
     """Each term the classic schedule offers ``tile`` on (:func:`schedule_terms`), with the values each of its keys
     offers on ``ctx``'s card: its site's catalog (``site_offers``), joined over the kernel's terms, since a row

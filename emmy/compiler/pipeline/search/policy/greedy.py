@@ -419,13 +419,15 @@ def recurrence_unmeasured(fp: ForkPoint) -> object | None:
     pins decided (it offers one arm, not the ballot whose first arm is the fuse), and for a kernel the schedule can
     launch once a step (``_row.launched``), whose steps no cut takes apart unmeasured."""
     from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
-    from emmy.compiler.pipeline.passes.tile._row import one_step  # noqa: PLC0415
-    from emmy.compiler.pipeline.passes.tile._subroutine import arm, steps_apart  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._row import one_block_holds, one_step  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._subroutine import arm, steps_alone, steps_apart  # noqa: PLC0415
 
     tile = fp.root_op
     ballot = len(fp.options) > 1 and dict(getattr(fp.options[0], "knobs", {})) == {"PLACE": "fuse"}
     if not ballot or not isinstance(tile, TileOp) or not tile.own_buffers or one_step(tile) is not None:
         return None
+    if one_block_holds(tile, fp.ctx, fp.node_id):
+        return arm(fp.match.root, steps_alone(tile))
     want = {seam.spelling: "cut" for seam in steps_apart(tile)}
     return arm(fp.match.root, want) if want else None
 
