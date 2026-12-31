@@ -179,7 +179,8 @@ def reproduce_placement(
 def schedule_ranks(pools: Sequence[GoldenPool], prior, *, sample: int, kernel: str | None = None) -> list[Verdict]:
     """The schedule verdicts of every golden pool: the golden row's rank in the pool as ``prior`` orders it — the
     pool enumerated as the dataset builds it (``ranking.build_golden_groups``, ``sample`` rows drawn, the golden
-    kept), tie-pessimistic like a greedy argmin — reproduced when within the top :data:`SCHEDULE_TOP` of the rows."""
+    kept), tie-pessimistic like a greedy argmin — reproduced when within the top :data:`SCHEDULE_TOP` of the rows. Any row
+    measured within noise of the fastest golden one (``ranking.POSITIVE_WITHIN``) stands for it."""
     from emmy.compiler.pipeline.search.metrics import best_dual_rank  # noqa: PLC0415
     from emmy.compiler.pipeline.search.ranking import build_golden_groups  # noqa: PLC0415
 
@@ -187,7 +188,7 @@ def schedule_ranks(pools: Sequence[GoldenPool], prior, *, sample: int, kernel: s
     out: list[Verdict] = []
     for group in groups:
         quality = prior.score_rows(group)
-        rank, _optimistic = best_dual_rank(quality, group.golden_ids)
+        rank, _optimistic = best_dual_rank(quality, tuple(sorted(set(group.measured_ids) - set(group.negative_ids))))
         rows = len(group.feats)
         out.append(Verdict(group.pools[0], f"rank {rank} of {rows}", f"top {SCHEDULE_TOP:.0%}", int(rank <= SCHEDULE_TOP * rows), 1))
     return out
