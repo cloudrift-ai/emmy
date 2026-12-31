@@ -1128,11 +1128,23 @@ pub(super) fn carried(
     starts: &[Value],
     steps: &[Value],
     level: u64,
-    (first, count): (&Value, &Value),
+    ends: (&Value, &Value),
     sure: bool,
 ) -> Vec<Value> {
+    carried_on(starts, steps, level, ends, sure).0
+}
+
+/// [`carried`], and whether the folds went on from where the same steps had left them.
+pub(super) fn carried_on(
+    starts: &[Value],
+    steps: &[Value],
+    level: u64,
+    (first, count): (&Value, &Value),
+    sure: bool,
+) -> (Vec<Value>, bool) {
     let (steps, own, mut first) = counted(steps, level, (first, count), false);
     let (mut count, mut starts) = (*count, starts.to_vec());
+    let mut on = false;
     let made = |starts: &[Value], first: &Value, count: &Value, at: usize| {
         let turns = starts
             .iter()
@@ -1151,9 +1163,13 @@ pub(super) fn carried(
             break;
         }
         (first, count, starts) = (from, ahead.plus(&count), old);
+        on = true;
     }
     let folds = 0..starts.len();
-    folds.map(|at| made(&starts, &first, &count, at)).collect()
+    (
+        folds.map(|at| made(&starts, &first, &count, at)).collect(),
+        on,
+    )
 }
 
 #[cfg(test)]
