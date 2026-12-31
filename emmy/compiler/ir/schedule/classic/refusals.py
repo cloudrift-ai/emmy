@@ -261,6 +261,16 @@ def _fragment_rows_refusal(tile: TileOp) -> str | None:
     return f"no output dimension carries the fragment's M rows ({axis.name})"
 
 
+def _pair_atoms(tile: TileOp, target, pair) -> tuple[str, ...]:
+    """The atoms of ``target`` that multiply ``pair``, a product of two packed operands with their block scales, as it
+    is stored: such a cell loads the B fragments of every channel from a buffer, at one dtype. Where there is none, the
+    product is one of the values its operands decode to and takes the atoms of those."""
+    if pair is None or any(operand.bits is None for operand in pair.b):
+        return ()
+    codes = {tile.inputs[operand.bits.input].dtype for operand in pair.b}
+    return atoms_for(*codes, ctx=target) if len(codes) == 1 else ()
+
+
 def _node_refusal(tile: TileOp, target, node, fragment_epilogue: bool, packed: tuple = (None, None)) -> str | None:
     """Return why static node facts rule out every tensor-core atom."""
     from emmy.compiler.ir.tile.ops import edge_dtypes  # noqa: PLC0415 — tile.ops reads this package; module level would cycle
@@ -294,16 +304,8 @@ def _node_refusal(tile: TileOp, target, node, fragment_epilogue: bool, packed: t
 
     a_edge = node.operands[0]
     dtype = edge_dtypes(a_edge, tile.loaded)[0]
-    if (pair := packed[1]) is not None:
-        # The block-scaled cell's own three demands. Each states its reason here rather than
-        # dropping the tier where the atom list is built, so a node that misses one says which.
-        if any(operand.bits is None for operand in pair.b):
-            return "a packed-pair channel computes its codes; the block-scaled cell loads its B fragments from a buffer"
-        weights = {tile.inputs[operand.bits.input].dtype for operand in pair.b}
-        if len(weights) != 1:
-            return "the packed-pair channels store their codes at several dtypes; one cell takes one multiplicand dtype"
-        weight = next(iter(weights))
-        return None if atoms_for(weight, ctx=target) else f"no tensor-core atom takes a {weight} multiplicand on this target"
+    if _pair_atoms(tile, target, packed[1]):
+        return None
     if dtype is not None and dtype.logical_elems != 1:
         return f"a packed {dtype} A pairs with no packed peer; no atom multiplies packed codes against decoded ones"
     atom_dtype = _family_dtype(tile, node, target, dtype)
@@ -457,10 +459,8 @@ def _atom_families(tile: TileOp, target, node, tail: list, packed: tuple = (None
             tuple(name for wide in families for name in (*atoms_for(wide, ctx=target), *atoms_for(wide, acc=wide, ctx=target)))
         )
         return tuple(dict.fromkeys(name for name in offered if ATOM_REGISTRY[name].c_to_a_repack))
-    if (pair := packed[1]) is not None:
-        # ``_node_refusal`` already proved the channels share one stored code dtype that this
-        # target has a cell for; the cell addresses its own operands, so no atom refusal applies.
-        return atoms_for(tile.inputs[pair.b[0].bits.input].dtype, ctx=target)
+    if pair := _pair_atoms(tile, target, packed[1]):
+        return pair  # the cell addresses its own operands, so no atom refusal applies
     atom_dtype = _family_dtype(tile, node, target, dtype)
     base = bindable(atoms_for(atom_dtype, ctx=target))
     reduced_acc = bindable(atoms_for(atom_dtype, acc=atom_dtype, ctx=target))
