@@ -55,6 +55,11 @@ class ClassicScheduleCodec:
         self._only = {key: value for key, value in unspelled(offers or {}).items() if key in every}
         self._key_order = tuple(key for key in every if key not in self._only)
         self._keys = frozenset(self._key_order)
+        tile = self.tile_op
+        self._tiles = {site: classic_node_key(tile, "TILE", site) for site in tile.family_sites["TILE"]}
+        self._reduces = {site: classic_node_key(tile, "REDUCE", site) for site in tile.family_sites["REDUCE"]}
+        self._stages = {edge[0]: classic_stage_key(tile, edge) for edge in tile.stage_edges}
+        self._states = dict(zip(classic_state_keys(tile), tile.state_routes, strict=True))
 
     def on(self, context: ClassicScheduleContext) -> ClassicScheduleCodec:
         """This codec over ``context``, a narrowing of its own: the same keys."""
@@ -79,22 +84,20 @@ class ClassicScheduleCodec:
             "WORK": schedule.kernel.work.spell(),
             "RASTER": schedule.kernel.raster.spell(),
         }
-        for site in self.tile_op.family_sites["TILE"]:
-            row[classic_node_key(self.tile_op, "TILE", site)] = schedule.nodes[site].tile.spell()
-        for site in self.tile_op.family_sites["REDUCE"]:
+        for site, key in self._tiles.items():
+            row[key] = schedule.nodes[site].tile.spell()
+        for site, key in self._reduces.items():
             choice = schedule.nodes[site]
             assert isinstance(choice, ReductionSchedule)
-            row[classic_node_key(self.tile_op, "REDUCE", site)] = choice.reduce.spell()
-        stage_consumers = tuple(dict.fromkeys(edge[0] for edge in self.tile_op.stage_edges))
-        for site in stage_consumers:
-            edges = tuple(edge for edge in self.tile_op.stage_edges if edge[0] == site)
-            stages = {schedule.edges[edge].stage for edge in edges}
+            row[key] = choice.reduce.spell()
+        for site, key in self._stages.items():
+            stages = {schedule.edges[edge].stage for edge in self.tile_op.incident_edges[site]}
             if len(stages) != 1:
                 raise ValueError(f"{node_id_spelling(site)}: one STAGE value must cover every operand edge")
-            row[classic_stage_key(self.tile_op, edges[0])] = stages.pop().spell()
+            row[key] = stages.pop().spell()
         for key in classic_state_tile_keys(self.tile_op):
             row[key] = schedule.kernel.state_tile.spell()
-        for route, key in zip(self.tile_op.state_routes, classic_state_keys(self.tile_op), strict=True):
+        for key, route in self._states.items():
             row[key] = schedule.kernel.storage(route).spell()
         return row
 
@@ -106,16 +109,15 @@ class ClassicScheduleCodec:
         assert before.order is not None and after.order is not None
         for site in after.order[before.position : after.position]:
             node = after.node_choice(site)
-            if site in after.tile_op.family_sites["TILE"]:
-                row[after.node_key("TILE", site)] = node.tile.spell()
-            if site in after.tile_op.family_sites["REDUCE"]:
+            if site in self._tiles:
+                row[self._tiles[site]] = node.tile.spell()
+            if site in self._reduces:
                 assert isinstance(node, ReductionSchedule)
-                row[after.node_key("REDUCE", site)] = node.reduce.spell()
-            staged = tuple(edge for edge in after.incident_edges(site) if edge in after.tile_op.stage_edges)
-            if staged:
-                choices = {after.edge_choice(edge) for edge in staged}
+                row[self._reduces[site]] = node.reduce.spell()
+            if site in self._stages:
+                choices = {after.edge_choice(edge) for edge in after.incident_edges(site)}
                 if len(choices) == 1:
-                    row[after.stage_key(staged[0])] = choices.pop().stage.spell()
+                    row[self._stages[site]] = choices.pop().stage.spell()
         if after.work is not None:
             row["WORK"] = after.work.spell()
         return self._spelled(row)

@@ -197,6 +197,11 @@ def binds_root(choice: ProjectionSchedule | ReductionSchedule) -> bool:
     return choice.tile.is_tiled or (isinstance(choice, ReductionSchedule) and (choice.reduce.coop > 1 or choice.reduce.reg > 1))
 
 
+def is_off(choice: ProjectionSchedule | ReductionSchedule) -> bool:
+    """Whether this node takes no choice: no tile, and a fold that runs serially."""
+    return not choice.tile.spell() and not (isinstance(choice, ReductionSchedule) and choice.reduce.spell())
+
+
 #: Threads in a CTA that packs cells of a warp-wide cooperative reduce (``WORK=t<coop>x<cells>``).
 PACKED_CTA_THREADS = 128
 
