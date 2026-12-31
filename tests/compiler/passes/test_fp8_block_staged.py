@@ -136,10 +136,11 @@ def test_the_compute_fill_reads_the_weight_in_runs(tmp_path):
     cells is one 8-byte load and one scale, not a byte and a scale from each of eight rows."""
     graph, _, _ = _linear(tmp_path)
     kernels = _lower(graph, _pins("cut", "d1/smem", graph=graph))
-    loads = [load for load in statements(kernels, Load) if load.input.startswith("p_weight")]
-    bits = [load for load in loads if load.dtype == F8E4M3]
-    assert bits and all(len(load.names) == 8 for load in bits)
-    assert len(loads) == 2 * len(bits), "one scale for each run"
+    widths = {
+        name: {len(load.names) for load in statements(kernels, Load) if load.input == f"p_weight_{name}"} for name in ("bits", "scale")
+    }
+    assert widths == {"bits": {8}, "scale": {1}}
+    assert len([load for load in statements(kernels, Load) if load.input == "p_weight_scale"]) == 1, "one block holds the run"
 
 
 @pytest.mark.parametrize(
