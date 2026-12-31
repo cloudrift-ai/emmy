@@ -131,6 +131,43 @@ def test_the_cut_linear_lowers_to_the_fp8_byte_slab(tmp_path):
     assert not [load for load in statements(kernels, FragmentLoad) if load.src_dtype.name.startswith("f4")], "no packed-pair table"
 
 
+def test_the_compute_fill_reads_the_weight_in_runs(tmp_path):
+    """The compute fill lays its slab along K, the axis the stored weight is contiguous on: each lane's run of eight
+    cells is one 8-byte load and one scale, not a byte and a scale from each of eight rows."""
+    graph, _, _ = _linear(tmp_path)
+    kernels = _lower(graph, _pins("cut", "d1/smem", graph=graph))
+    loads = [load for load in statements(kernels, Load) if load.input.startswith("p_weight")]
+    bits = [load for load in loads if load.dtype == F8E4M3]
+    assert bits and all(len(load.names) == 8 for load in bits)
+    assert len(loads) == 2 * len(bits), "one scale for each run"
+
+
+@pytest.mark.parametrize(
+    ("reads", "n", "k", "trans"),
+    [
+        (("n, k", "n / 128, k / 128"), 256, 256, True),
+        (("512 * (n / 256) + n % 256, k", "n / 128, k / 128"), 512, 256, True),
+        (("256 * (n / 256) + n, k", "n / 128, k / 128"), 512, 256, True),
+        (("k, n", "k / 128, n / 128"), 256, 256, False),
+        (("n, k", "n, 0"), 256, 256, True),
+        (("k, n", "k, 0"), 256, 256, False),
+        (("n, k", "k, n"), 256, 256, False),
+        (("n, k", "n / 128, k / 128"), 256, "k", False),
+        (("k, n", "k / 128, n / 128"), 250, 256, True),
+    ],
+)
+def test_a_filled_weight_runs_along_the_axis_it_is_stored_on(reads, n, k, trans):
+    """The slab's rows run along the axis with fewer reads that leave their neighbours, however the index spells it;
+    a scale constant over a run, or stored along either axis, turns nothing. The fill clamps a symbolic K and a tile
+    past N, so those hold no run."""
+    from emmy.compiler.ir.schedule import Tile, Work
+    from emmy.compiler.ir.schedule.staging import filled_b_trans
+
+    node, inputs, mn, ka = _block_fp8_node("m, k", (16, 1024), n=n, k=k, reads=reads)
+    tile = Tile.parse(f"{K16_BF16}/f1x2/k8", Work.parse("w1x1")).at(*mn)
+    assert filled_b_trans(node, tile, ka, inputs, BF16) == trans
+
+
 def test_a_split_slice_one_block_long_lowers_to_the_fp8_byte_slab(tmp_path):
     """Each slice of a split of K into the scale blocks reads one scale per row: the same byte slab and scale slab
     as the unsplit matmul's, whose chunk is one block long too. A slice is one chunk, so its ring is one slot."""
@@ -259,8 +296,9 @@ def test_the_fused_quantize_matches_the_cut_one_bit_for_bit(tmp_path):
     assert np.array_equal(fused, cut)
 
 
-def _block_fp8_node(a_index: str, a_shape: tuple, *, n: int = 256, k: int = 256):
-    """``x @ decode(w)`` over a 128x128 block-scaled fp8 weight, the activation ``x`` read at ``a_index``."""
+def _block_fp8_node(a_index: str, a_shape: tuple, *, n: int = 256, k: int | str = 256, reads=("n, k", "n / 128, k / 128")):
+    """``x @ decode(w)`` over a 128x128 block-scaled fp8 weight, the activation ``x`` read at ``a_index``, the weight
+    and its scale at ``reads``."""
     from emmy.compiler.dim import Dim
     from emmy.compiler.dtype import BF16
     from emmy.compiler.ir.axis import Axis
@@ -268,9 +306,9 @@ def _block_fp8_node(a_index: str, a_shape: tuple, *, n: int = 256, k: int = 256)
 
     cone = projection(
         body=parse_body(
-            """
-            in0 = load w_scale[n / 128, k / 128]
-            in1 = load w_bits[n, k]
+            f"""
+            in0 = load w_scale[{reads[1]}]
+            in1 = load w_bits[{reads[0]}]
             v0 = from_f8e4m3(in1)
             v1 = multiply(in0, v0)
             """
@@ -281,8 +319,8 @@ def _block_fp8_node(a_index: str, a_shape: tuple, *, n: int = 256, k: int = 256)
     node = contraction(ka, a, (cone, "acc"))
     inputs = {
         "x": Tensor("x", a_shape, BF16),
-        "w_bits": Tensor("w_bits", (n, k), F8E4M3),
-        "w_scale": Tensor("w_scale", (n // 128, k // 128), F32),
+        "w_bits": Tensor("w_bits", (1024, 1024), F8E4M3),
+        "w_scale": Tensor("w_scale", (1024, 1024), F32),
     }
     return node, inputs, (Axis("m", Dim(16)), Axis("n", Dim(n))), ka
 
