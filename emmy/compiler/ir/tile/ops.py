@@ -662,9 +662,9 @@ def head(op):
     node-level fact the scheduler dispatches on — the views, the
     reduce ``Axis``, the operand edges — is a STORED param on what this returns."""
     node = op
-    # Skip what reduces nothing just as the kernel binder does: a captured scalar can precede the reduce.
+    # Skip slab providers just as the kernel binder does: a captured scalar can precede the reduce.
     while isinstance(node, Fold) and node.axis is None and node.operands:
-        node = next((edge for edge in node.operands if _reduces(edge)), None)
+        node = next((edge for edge in node.operands if edge.as_slab() is None), None)
     return node if isinstance(node, Fold) and node.axis is not None else None
 
 
@@ -672,22 +672,16 @@ def kernel_roots(op) -> tuple[Fold, ...]:
     """The reduce nodes the kernel binder builds the kernel AROUND — the ones whose ``REDUCE``
     partition it realizes. The binder peels each zero-axis projection to one operand: the
     contraction root of a tiled edge (every such root at once for a multi-output kernel), else the
-    first operand that reduces (one that only adds two loads has nothing to partition); every
-    other reduce in the tree lowers serially inside its reader, so a partition offered on it would
-    price a kernel the binder never builds. This is that peel, read off the
+    first non-slab operand; every other reduce in the tree lowers serially inside its reader, so a partition
+    offered on it would price a kernel the binder never builds. This is that peel, read off the
     term alone, so the schedule projection offers the partition catalog only where it is realized."""
     node = op
     while isinstance(node, Fold) and node.axis is None and node.operands:
         tiled = tuple(projection_root(edge) for edge in tiled_edges(node.operands))
         if len(tiled) > 1:
             return tiled
-        node = tiled[0] if tiled else next((edge for edge in node.operands if _reduces(edge)), None)
+        node = tiled[0] if tiled else next((edge for edge in node.operands if edge.as_slab() is None), None)
     return (node,) if isinstance(node, Fold) else ()
-
-
-def _reduces(term: Fold) -> bool:
-    """Whether ``term`` is a reduce or reads one."""
-    return term.axis is not None or any(_reduces(edge) for edge in term.operands)
 
 
 def refused_roots(op, output_specs: tuple) -> tuple[Fold, ...]:

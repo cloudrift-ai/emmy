@@ -121,6 +121,14 @@ def _spell(cap: tuple[int, int]) -> str:
     ),
 )
 @pytest.mark.known_gap(
+    "fused/head-major-views-coop-reader_xfail_realized.json",
+    "fused/head-major-views-place-cut_xfail_realized.json",
+    reason=(
+        "known gap (#1710, statistic-row-gone): the reader of a head-major product offers no row at its flat "
+        "statistic (REDUCE@map.1/reduce names no site), so the case's row does not apply; main offers it"
+    ),
+)
+@pytest.mark.known_gap(
     "scan/recurrence-mma-tile-over-the-sweep_xfail_realized.json",
     reason=(
         "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
