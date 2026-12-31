@@ -1,5 +1,5 @@
 name = "normal-form"
-defaultTargets = ["NormalForm"]
+defaultTargets = ["NormalForm", "F16Window"]
 # These files are plain Lean files, and Mathlib is written as modules.
 allowNonModules = true
 
@@ -12,6 +12,10 @@ rev = "v4.37.1"
 name = "NormalForm"
 # `Core/DataFiles` compares them with what Lean writes, so a change to one builds again.
 needs = ["ops", "choices", "sizes", "one_or_two", "stretches", "rewritings", "kernels", "values"]
+
+# How far a matrix product summed in `f16` may be off. It says nothing of the normal form.
+[[lean_lib]]
+name = "F16Window"
 
 [[input_file]]
 name = "ops"
