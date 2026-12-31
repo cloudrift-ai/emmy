@@ -648,38 +648,31 @@ def _pair_terms(tmp_path):
     return out
 
 
-def _pair_refusal(tile, ctx, con, pair):
-    """Why static node facts rule out every tensor-core atom, asked with ``pair`` as the reading."""
-    from emmy.compiler.ir.schedule.classic import refusals as sched
-
-    tail, states = sched._fragment_projection(tile, con)
-    return sched._node_refusal(tile, ctx, con, sched._fragment_epilogue_ok(tail, states), (None, pair))
-
-
-def test_the_block_scaled_cell_says_why_it_declines_a_pair_it_cannot_bind(tmp_path):
-    """Each of the cell's three demands answers with its own reason.
-
-    The cell loads every B fragment out of a buffer, takes one multiplicand dtype across its
-    channels, and needs its atom to exist on the target. A node that misses one used to lose the
-    tier where the atom list is built, with nothing said; the refusal is the one place that
-    answers why, so all three state it there."""
+def test_a_pair_the_block_scaled_cell_cannot_bind_takes_the_atoms_of_its_decoded_values(tmp_path):
+    """The cell loads every B fragment out of a buffer, takes one multiplicand dtype across its channels, and needs its
+    atom to exist on the target. A product that misses one of the three is a product of the values its operands decode
+    to, and is offered the atoms of those."""
     from dataclasses import replace
 
     from emmy.compiler.context import Context
+    from emmy.compiler.ir.schedule.catalog import ATOM_REGISTRY
+    from emmy.compiler.ir.schedule.classic import refusals
 
-    terms = _pair_terms(tmp_path)
-    assert terms, "no contraction read as a block-scaled pair"
-    tile, con, pair = terms[0]
-    cc12 = Context.from_target((12, 0))
-    assert _pair_refusal(tile, cc12, con, pair) is None
+    tile, con, pair = _pair_terms(tmp_path)[0]
+    tail, states = refusals._fragment_projection(tile, con)
 
+    def offered(ctx, pair):
+        packed = (tile.packed_reading(con)[0], pair)
+        assert refusals._node_refusal(tile, ctx, con, refusals._fragment_epilogue_ok(tail, states), packed) is None
+        atoms = refusals._atom_families(tile, ctx, con, tail, packed)
+        return {ATOM_REGISTRY[name].operand_dtype("a").logical_elems for name in atoms}
+
+    blackwell = Context.from_target((12, 0))
+    assert offered(blackwell, pair) == {2}
     computed = replace(pair, b=tuple(replace(side, bits=None) for side in pair.b))
-    assert "loads its B fragments from a buffer" in _pair_refusal(tile, cc12, con, computed)
-
-    # The A-side block scale is a Load at a different storage dtype, so it stands in for a second
-    # channel whose codes disagree with the first's.
+    assert offered(blackwell, computed) == {1}
+    # The A-side block scale is a Load at a different storage dtype, so it stands in for a second channel whose codes
+    # disagree with the first's.
     mixed = replace(pair, b=(*pair.b, replace(pair.b[0], bits=pair.a.scale)))
-    assert "one cell takes one multiplicand dtype" in _pair_refusal(tile, cc12, con, mixed)
-
-    older = _pair_refusal(tile, Context.from_target((8, 9)), con, pair)
-    assert older is not None and "multiplicand on this target" in older
+    assert offered(blackwell, mixed) == {1}
+    assert offered(Context.from_target((8, 9)), pair) == {1}
