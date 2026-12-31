@@ -7,6 +7,7 @@ import functools
 import logging
 import re
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -349,6 +350,23 @@ def test_kernel_selector_reconstructs_only_the_exact_derived_piece(tmp_path, cap
     assert node.op.with_io(graph, node).identity_key(with_io=True) == kernel.exact_identity
     assert len(graph.outputs) == len(kernel.op().outputs)  # buffer names follow the seam spelling, not the identity
     assert selection.scope == [document]
+
+
+def test_a_cut_piece_reads_its_programs_constants():
+    """A piece of a cut is stored as a body of its own, whose weights and tables are plain inputs. The program a bench
+    starts from binds each to what the target it was cut from reads there, so an input the program fixes is never drawn
+    at random: a schedule that decodes the packed bytes itself, without the table, then gives what the table gives."""
+    from emmy.compiler.pipeline.search.golden.realize import realized
+    from emmy.compiler.pipeline.search.golden.restamp import isolated_program
+
+    case = Path(__file__).parents[1] / "realization/cases/fused/nvfp4-w4a16-sibling-cut-async.json"
+    document = GoldenFile.load(case, repository=False)
+    assert len(document.rows) == 2 and all(document.path_to(row.kernel) for row in document.rows)
+    for row in document.rows:
+        piece = document.kernel(row.kernel)
+        graph = isolated_program(document, piece, row.bindings)
+        assert graph.inputs == ["x"] and len(piece.loop_ir["inputs"]) == 5
+        assert row.knobs["STAGE"] == "d2/smem-async" and realized(document, row) is None
 
 
 def test_isolated_derived_piece_can_take_its_own_cut(tmp_path):
