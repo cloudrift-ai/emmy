@@ -240,8 +240,9 @@ turn until neither changes the body. Then a loop may be the blocks of a longer o
 store takes a row by 32 blocks and another by the 256 values in them, and the second reads its block at `x / 8`, the
 longer loop is a loop over the blocks around one over the places in a block, and the outer is the loop of the first
 store. What is computed once a block then leaves the loop of the places. It is done only to share a loop, only by a
-number the loop divides its trip by, and only between stores: the loops of a fold are one axis to a schedule. The parts
-of a loop are made one loop first (`normalize/parts.rs`): where the polyhedron that covers them (`normalize/cover.rs`)
+number the loop divides its trip by, and only between stores: the loops of a fold are one axis to a schedule. The two
+nests load or store one buffer, at the whole coordinate in the one and at its block and its place in the other. The
+parts of a loop are made one loop first (`normalize/parts.rs`): where the polyhedron that covers them (`normalize/cover.rs`)
 has as many points as they have together and no two overlap, all of them or none. It is no step of normalization, and
 the key of the body it returns is meant to be the key of the one it took. The Tile lift calls it. The body it returns
 stores the same cells with the same values and reads each name where it is bound, or it answers an error; its tests hold

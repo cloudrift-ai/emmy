@@ -365,8 +365,8 @@ const SHARED: &[Held] = &[
     },
     Held {
         what: "blocks of blocks: the shorter block is taken first, and its loop is read by the longer",
-        given: "for a in 0..2:\n  x = load X[a]\n  O[a] = x\nfor b in 0..4:\n  y = load Y[b]\n  P[b] = y\nfor c in 0..12:\n  x = load X[c / 6]\n  y = load Y[c / 3]\n  z = load Z[c]\n  v = x * y\n  w = v * z\n  Q[c] = w",
-        read: "for 0..2:\n  O\n  for 0..2:\n    P\n    for 0..3:\n      Q",
+        given: "for a in 0..2:\n  for i in 0..2:\n    x = load Z[2 * a + i]\n    s <- add(s, x) over i\n  O[a] = s\nfor b in 0..4:\n  z = load Z[b]\n  for j in 0..3:\n    y = load Y[3 * b + j]\n    t <- add(t, y) over j\n  p = z * t\n  P[b] = p\nfor c in 0..12:\n  u = load U[c / 6]\n  w = load V[c / 3]\n  y = load Y[c]\n  v = u * w\n  q = v * y\n  Q[c] = q",
+        read: "for 0..2:\n  O\n  for 0..2:\n    P\n    for 0..3:\n      Q\n      t <-\n    s <-",
         another_key: false,
     },
     Held {
@@ -447,6 +447,12 @@ const APART: &[Held] = &[
     Held {
         what: "a loop as long as a part of another that reads no such part of its trip",
         given: "for b in 0..4:\n  x = load X[b]\n  O[b] = x\nfor c in 0..12:\n  y = load Y[c]\n  P[c] = y",
+        read: "for 0..12:\n  P\nfor 0..4:\n  O",
+        another_key: false,
+    },
+    Held {
+        what: "a loop over as many blocks as another reads in it, where no buffer is walked by both",
+        given: "for b in 0..4:\n  x = load X[b]\n  O[b] = x\nfor c in 0..12:\n  y = load Y[c / 3]\n  z = load Z[c]\n  v = y * z\n  P[c] = v",
         read: "for 0..12:\n  P\nfor 0..4:\n  O",
         another_key: false,
     },
