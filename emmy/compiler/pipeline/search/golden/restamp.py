@@ -1044,7 +1044,7 @@ def _respelled(
                 yield tuple(dict.fromkeys((*cut, *alone, *(region for _, region in joins)))), joins
 
     best: tuple = ((0, False, False, 0), (), ())
-    matching: set[frozenset] = set()  # the pieces of every cut that matches as well as the best one
+    matching: dict[frozenset, tuple] = {}  # every cut that matches as well as the best one, by its pieces
     realized: set = set()
     ran_out = False
 
@@ -1061,9 +1061,9 @@ def _respelled(
             realized.add((chosen, joins))
             match, pieces = minted(chosen, joins)
             if match > best[0]:
-                best, matching, better = (match, chosen, joins), set(), True
+                best, matching, better = (match, chosen, joins), {}, True
             if match == best[0]:
-                matching.add(pieces)
+                matching.setdefault(pieces, (chosen, joins))
         return better
 
     for outputs in readings:
@@ -1098,13 +1098,18 @@ def _respelled(
     (same, alike, sized_alike, _close), chosen, joins = best
     if not chosen or not (same == len(stored) or alike or sized_alike):
         return stopped if ran_out else None
+
+    def spelled(chosen: tuple, joins: tuple) -> dict[str, str]:
+        joined = {id(seam) for pair in joins for seam in pair}
+        arm = {key: value for key, value in route.arm.items() if family_of(key) != "PLACE"}
+        arm.update((seam.spelling, "cut") for seam in chosen if id(seam) not in joined)
+        arm.update((joined_spelling(producer, region), "cut") for producer, region in joins)
+        return arm
+
     if len(matching) > 1:
-        return "several cuts of the parent give pieces like these, and nothing says which it took"
-    joined = {id(seam) for pair in joins for seam in pair}
-    arm = {key: value for key, value in route.arm.items() if family_of(key) != "PLACE"}
-    arm.update((seam.spelling, "cut") for seam in chosen if id(seam) not in joined)
-    arm.update((joined_spelling(producer, region), "cut") for producer, region in joins)
-    candidate = replace(route, arm=arm)
+        cuts = " or ".join(str(spelled(*cut)) for cut in matching.values())
+        return f"{cuts}: several cuts of the parent give pieces like these, and nothing says which it took"
+    candidate = replace(route, arm=spelled(chosen, joins))
     for taken, same, kernels in mint(root, [*path[:-1], candidate], ctx, document=document, minted=tiles):
         if taken is candidate and same:
             return candidate, kernels

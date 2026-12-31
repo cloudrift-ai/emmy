@@ -986,6 +986,7 @@ def test_a_moved_seam_over_a_re_keyed_piece_keeps_the_cut_whose_other_pieces_it_
     kernels = [both if kernel.ref == producer.ref else kernel for kernel in moved.kernels]
     fresh, report = restamp(replace(moved, kernels=kernels))
     assert not fresh.routing and "nothing says which" in report.dropped_routes[0]
+    assert all(seam.spelling in report.dropped_routes[0] for seam in seams if len(seam.target.axes) == 1)
 
 
 def test_a_seam_the_re_keyed_parent_still_offers_but_that_cuts_other_pieces_is_re_spelled() -> None:
