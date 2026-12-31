@@ -128,8 +128,12 @@ are then filtered by the one claim a support completes, its transport's K slab a
 reads that whole frontier; `random_step` never does — it draws an admitted choice, keeps it as often as it has
 admitted supports and takes one of those, so the draw is uniform over the frontier's (choice, transport) pairs while a
 descent derives supports only for the choices it touched; a choice with none leaves the draw. It composes the drawn
-support without `extend`'s re-check, which would repeat the admission the draw just made. A hand-pinned transport no choice resolves raises with the rule's message the first time
-a prefix reads the site. Kernel picks form the final frontier: the kernel site's catalog is what the node sites'
+support without `extend`'s re-check, which would repeat the admission the draw just made. In a large kernel only a
+handful of sites have a choice. A site with one support, every value off and nothing claimed, is settled
+(`ClassicNodeSite.settled`): no rule refuses it and none reads it later, so a walk and a draw decide all settled sites up
+to the next choice in one step (`ClassicProblem.settled_run`), and a relation holds only the decided nodes a rule can
+read. The generator moves as if each were drawn alone, so a seed names the same rows. A hand-pinned transport no choice
+resolves raises with the rule's message the first time a prefix reads the site. Kernel picks form the final frontier: the kernel site's catalog is what the node sites'
 choices imply, so it is the last site. The fragment-seam relation has no pipeline-side copy.
 
 A pointwise map's site reads a catalog of its own (`map_tile_moves`): the per-cell form and the register strips that
