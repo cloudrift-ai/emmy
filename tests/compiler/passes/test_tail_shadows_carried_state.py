@@ -3,8 +3,8 @@
 The DeepSeek-V4-Flash ``post1`` twin's ``k_div_11_reduce`` carries one value twice: the register tile
 folds it into ``acc0``, and the projection tail below re-derives the same sum in its own loop, which
 the trace also named ``acc0`` because in Loop IR the two live in separate scopes. The scalar tier
-replicates the tail under the same ``__c{i}_{j}`` suffix the states take, so both landed on
-``acc0__c0_0`` in ONE emitted scope and nvcc refused the kernel — eight collisions, one per cell.
+replicates the tail under the same ``__t{i}_{j}`` suffix the states take, so both landed on
+``acc0__t0_0`` in ONE emitted scope and nvcc refused the kernel — eight collisions, one per cell.
 
 The tail's value is its own, so it takes its own name. A tail that merely READS the state is
 untouched: that read is how a per-cell epilogue reaches its accumulator.
@@ -60,8 +60,8 @@ def _recomputing_tail() -> Body:
 
 def test_a_tail_that_recomputes_a_carried_state_does_not_redeclare_the_cell_accumulator() -> None:
     tile = _tile(_recomputing_tail())
-    assert _definitions(tile, "acc__c0_0") == 1, "the cell's accumulator is declared once — the tail's sum is its own value"
-    assert _definitions(tile, "acc__own__c0_0") == 1, "and the tail's own sum keeps a cell copy under its own name"
+    assert _definitions(tile, "acc__t0_0") == 1, "the cell's accumulator is declared once — the tail's sum is its own value"
+    assert _definitions(tile, "acc__own__t0_0") == 1, "and the tail's own sum keeps a cell copy under its own name"
 
 
 def test_a_tail_that_only_reads_the_state_still_reads_the_cell_accumulator() -> None:
@@ -69,4 +69,4 @@ def test_a_tail_that_only_reads_the_state_still_reads_the_cell_accumulator() -> 
     to the cell's accumulator through the plain suffix."""
     tail = parse_body("scaled = multiply(acc, acc)\nout[m, n] = scaled")
     reads = {dep for stmt in Body(_tile(tail).body).iter() for dep in stmt.deps()}
-    assert "acc__c0_0" in reads and not any(name.startswith("acc__own") for name in reads)
+    assert "acc__t0_0" in reads and not any(name.startswith("acc__own") for name in reads)
