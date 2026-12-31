@@ -32,7 +32,8 @@ The loops of one fold join by the same reindexing (:func:`one_loop_a_fold`), wha
 one axis. A plain store of a fold's loop stands in a loop beside it (:func:`stores_beside_folds`).
 
 First, a flattened coordinate operands read through its quotient and remainder, none of them whole, is split into its
-factors: the output shares one with each operand, and restoring them makes each matrix role explicit.
+factors: the output shares one with each operand, and restoring them makes each matrix role explicit. A coordinate
+read beside its own quotient (``n + c * (n / b)``, every other head of a weight) is read through both too.
 
 It runs to fixpoint (a three-way split fuses pairwise) inside :func:`~._row.lift_kernel`, the one function every
 kernel forms through — a fused region the lift pass takes, a piece a cut or split mints — so a kernel is the same
@@ -335,11 +336,13 @@ def _divisors(loads, name: str) -> dict[int, set[str]]:
     def read(sum: QuasiAffine | None) -> None:
         if sum is None:
             return
-        _, quotients, remainders, others, _ = sum.written()
-        for kind, parts in (("/", quotients), ("%", remainders)):
+        coordinates, quotients, remainders, others, _ = sum.written()
+        # ``a`` is ``by * (a / by) + a % by``: a sum of ``a`` and its quotient reads both digits.
+        whole = any(of == name for _, of in coordinates)
+        for kinds, parts in (("/%" if whole else "/", quotients), ("%", remainders)):
             for _, of, by in parts:
                 if of.written() == alone:
-                    divisors.setdefault(by, set()).add(kind)
+                    divisors.setdefault(by, set()).update(kinds)
                 else:
                     read(of)
         for _, other in others:
