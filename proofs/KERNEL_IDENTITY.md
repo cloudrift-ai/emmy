@@ -457,13 +457,14 @@ The loop number has to be known before the body is read, so a program asks first
 ## 5. What is proved, and what is not
 
 The proofs are in Lean 4, in [`NormalForm`](NormalForm). They have no `sorry` and add no axiom. They are about a
-*core*: kernels as values over loads, with sums and maxima over loops to any depth, choices on a loop's trip, ranges,
-quotients of index formulas, and named sizes.
+*core*: kernels as values over loads, with sums and maxima over loops to any depth, recurrences, choices on a loop's
+trip, ranges, quotients of index formulas, and named sizes.
 
 | Statement, in words | Theorem | What it assumes |
 | --- | --- | --- |
 | Two kernels compute the same exactly when their normal forms are equal, and each kernel has one | `uniqueness`, `existence` | A small language: one float type, fixed sizes, no recurrence, no test on a loaded value |
-| **Two values with one key are equal at every trip of every loop, to any depth** | `free_key` | The rule on loop numbers of section 4.3 |
+| **Two values with one key are equal at every trip of every loop, to any depth** | `free_key` | The rule on loop numbers of section 4.3, also for the names of a recurrence |
+| The step of a recurrence may be written for the range it is read in alone | `walk_inside` | Every read, also one in the step, is inside the range |
 | **Two kernels with one key are one kernel at every size, with each buffer renamed to the one that has its label** | `free_kernel` | The same, and no two buffers of one kernel share a label |
 | The same if dead buffers share labels | `free_match` | They are dead: any other buffer could stand there |
 | With labels that are shared, a key only proposes | `free_labelled` | - |
@@ -485,7 +486,7 @@ The converse is false on purpose.
 | --- | --- |
 | The reader, which turns the text of a kernel into values. *Most faults were here* | Pairs of kernels in data files, and random searches against an independent run |
 | The prototype and the compiler themselves: the theorems speak of the key and not of the code | The same |
-| Carried states, recurrences, windows, types and casts, loads of cells that the kernel stores | They go into the text in full. That this is enough is ARGUED |
+| Loops with a carried state, windows, types and casts, loads of cells that the kernel stores | They go into the text in full. That this is enough is ARGUED |
 | That a sum from `a` to `b` is `S(b) - S(a)`, also for `b` below `a` | ARGUED from `step_keeps`. It is the one statement that the rules of section 4.4 still need |
 | That the program finds the least text | Nothing has to. A fault here loses a match. It was tried against all orders on 48,000 random kernels |
 | For the key made of random numbers: that two hashes differ | ARGUED: below `2^-60` for a million operations. The key made of symbols does not need it |

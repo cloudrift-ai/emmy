@@ -32,8 +32,8 @@ kernels".
 - **A reader hands the key all that the kernel says, or refuses the kernel.** What it leaves out no theorem sees. It
   hands over the kernel as read, and never a written body, so what a writer is free to do costs no match.
 
-*What is not covered:* that a hash tells two values, and that a reader reads rightly. `free_key` has no carried state,
-no type, no window, no test on a loaded value, and no load of what the kernel stores.
+*What is not covered:* that a hash tells two values, and that a reader reads rightly. `free_key` has recurrences, and no
+loop with a carried state, no type, no window, no test on a loaded value, and no load of what the kernel stores.
 
 **A writer writes a body.** It owes three things, and no more:
 
