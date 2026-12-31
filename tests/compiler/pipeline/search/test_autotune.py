@@ -161,12 +161,12 @@ def test_a_programs_tune_prices_an_arm_the_compile_did_not_take_from_its_kernels
     with pinned_knobs(case.regime), unpinned_decisions():
         first = kernel_set(case.program(), ctx, db)
         for op, alone in first.kernels:
-            again = kernel_set(alone.copy(), ctx, db)
+            again = kernel_set(alone.program.copy(), ctx, db)
             assert identities(again) == [kernel_identity(op)]
             assert all(len(arms) == 1 for _, _, arms, _ in again.forks), "a kernel alone has no fork left to decide"
         _kernel, alone, arms, taken = first.forks[0]
         assert len(arms) > 1 and taken == arms[0], "with nothing measured the compile takes the placement prior's first arm"
-        other = kernel_set(alone.copy(), ctx, db, take=arms[1])
+        other = kernel_set(alone.program.copy(), ctx, db, take=arms[1])
         assert other.forks[0][3] == arms[1] and identities(other) != identities(first)
 
         measure(first, 100.0)
@@ -190,6 +190,6 @@ def test_a_kernel_alone_keeps_the_paging_of_the_buffers_it_reads():
     program.hints.set("cuda.paged_buffers", ((name, 0, 1), ("absent", 0, 1)))
     with pinned_knobs(case.regime), unpinned_decisions():
         found = kernel_set(program, ctx, None)
-    reading = [alone for _, alone in found.kernels if alone.buffer(name) is not None]
+    reading = [alone.program for _, alone in found.kernels if alone.program.buffer(name) is not None]
     assert reading, "some kernel of the set reads the paged input"
     assert all(alone.hints.get("cuda.paged_buffers", ()) == ((name, 0, 1),) for alone in reading)

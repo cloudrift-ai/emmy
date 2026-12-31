@@ -485,6 +485,20 @@ def pool_draw() -> int:
     return max(1, int_env(POOL_DRAW, 8192))
 
 
+@contextmanager
+def pool_draw_override(rows: int):
+    """Temporarily set ``EMMY_POOL_DRAW``: a compile whose speed nobody measures needs a schedule, not the best one."""
+    prev = os.environ.get(POOL_DRAW)
+    os.environ[POOL_DRAW] = str(rows)
+    try:
+        yield
+    finally:
+        if prev is None:
+            os.environ.pop(POOL_DRAW, None)
+        else:
+            os.environ[POOL_DRAW] = prev
+
+
 def set_workers(count: int) -> None:
     """Set ``EMMY_WORKERS`` for this process and its children: a worker process of a parallel loop sets ``1``, so
     the compiles it runs draw in-process instead of multiplying the workers."""
