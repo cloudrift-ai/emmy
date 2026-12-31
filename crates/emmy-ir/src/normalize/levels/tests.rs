@@ -304,6 +304,12 @@ const SHARED: &[Held] = &[
         another_key: false,
     },
     Held {
+        what: "a loop over the halves of each head, and a loop over the heads, that read one buffer at the head",
+        given: "for a in 0..4:\n  for p in 0..4:\n    s = load S[a / 2, p + 4 * (a % 2)]\n    m <- add(m, s) over p\n  O[a] = m\nfor h in 0..2:\n  for i in 0..8:\n    s = load S[h, i]\n    P[h, i] = s",
+        read: "for 0..2:\n  for 0..2:\n    O\n    for 0..4:\n      m <-\n  for 0..8:\n    P",
+        another_key: false,
+    },
+    Held {
         what: "of two loops of a nest the one no sum has to be computed again in is shared first",
         given: "for h in 0..12:\n  w = load W[h]\n  n <- add(n, w) over h\nfor a in 0..4:\n  for i in 0..12:\n    x = load X[a, i]\n    u = x * n\n    O[a, i] = u\nfor b in 0..4:\n  for k in 0..5:\n    y = load Y[b, k]\n    s <- add(s, y) over k\n  for j in 0..12:\n    z = load Z[b, j]\n    v = z * s\n    r = v * n\n    P[b, j] = r",
         read: "for 0..12:\n  n <-\nfor 0..4:\n  for 0..12:\n    O\n    P\n  for 0..5:\n    s <-",
