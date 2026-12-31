@@ -944,7 +944,7 @@ def _record_golden_latency(args, results: dict, golden_benches) -> None:
         and gb.bench is not None
         and gb.sample.name == args.realization
         and regime_live(gb.sample.pins)
-        and set(gb.sample.route) <= {"PLACE"}  # a row of the root: its route names no decision
+        and set(gb.sample.route.values()) <= {"fuse", ""}  # a row of the root: its route names no decision
     ]
     # Several measured schedules of one target in one regime: the evidence pick deploys the fastest, so its row
     # carries the target's latency.

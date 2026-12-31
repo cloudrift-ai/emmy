@@ -127,6 +127,25 @@ def spelled_arm(fp, row) -> tuple[object, dict[str, str]] | None:
     return None
 
 
+def held_whole(tile, knobs: Mapping, ctx) -> dict[str, str]:
+    """The pins that hold ``tile``, the kernel of a row, whole while the row's schedule ``knobs`` is replayed on ``ctx``'s
+    card: no cut and no split. A row is of one kernel; a cut or a split of it is a kernel-set decision, which a file
+    records in its routing. For a replay alone: a compile and a serve take the kernel set the evidence says.
+
+    The split is decided at the key of a ``REDUCE`` site (``_split.split_key``), and a row leaves out a key whose site
+    offers one value, so the pin says that value. Where the site offers several and the row names none, the row leaves
+    the schedule open there, and a pin of the split would close it: none is made."""
+    from emmy.compiler.pipeline.passes.tile._row import kernel_offers  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._split import split_key  # noqa: PLC0415
+
+    held, key = {"PLACE": "fuse"}, split_key(tile)
+    if key is not None and key not in knobs and "REDUCE" not in knobs:
+        offered = {value for _, offers in kernel_offers(tile, ctx) for value in offers.get(key, ())}
+        if offered <= {""}:
+            held[key] = ""
+    return held
+
+
 def stampable_reduce(want: str) -> str | None:
     """The part of a ``REDUCE`` pin a kernel can still stamp, or ``None`` if it carries no
     cross-CTA stage. Read through :class:`Reduce` — the same typed reading the schedule
