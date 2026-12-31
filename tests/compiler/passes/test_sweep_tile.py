@@ -18,7 +18,7 @@ from emmy.compiler.ir.schedule.classic.schedule import classic_node_key, classic
 from emmy.compiler.ir.stmt import Let, Load, Loop, Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import loaded_buffers
-from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, Pipeline
+from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, LoweringError, Pipeline
 from emmy.compiler.pipeline.fork import iter_leaves
 from emmy.compiler.pipeline.passes.lowering.kernel._factor import _ordered
 from emmy.compiler.pipeline.passes.tile._subroutine import kernel_seams
@@ -347,13 +347,21 @@ _NO_FILL = pytest.mark.xfail(strict=True, reason="the state's product is read di
     "two",
     "shared-operand",
     "heads",
-    "heads-scalar",
-    "column-by-digits",
-    raises=ValueError,
+    raises=AssertionError,
     reason=(
         "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
         "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
         "main offers it"
+    ),
+)
+@pytest.mark.known_gap(
+    "heads-scalar",
+    "column-by-digits",
+    raises=LoweringError,
+    reason=(
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so a product of each chunk stores one output. The binder has no form for a "
+        "tile on more than one of them; main has one product there"
     ),
 )
 @requires_cuda
