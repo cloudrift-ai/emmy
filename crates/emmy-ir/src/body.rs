@@ -1097,15 +1097,18 @@ pub fn ordered_sibling_defs(stmt: &Statement) -> Vec<Name> {
     )
 }
 
-/// SSA names `stmt` reads from the scope around it.
+/// SSA names `stmt` reads from the scope around it. A loop it binds is its own: two nests side by side may give one name
+/// to a loop and to a value.
 pub fn free_ssa(stmt: &Statement) -> HashSet<Name> {
     let children = stmt.nested();
     let mut reads: HashSet<Name> = stmt.deps().into_iter().collect();
     if children.is_empty() || stmt.deps_deep() {
         return reads;
     }
+    let bound = stmt.binds_axes();
     for child in children {
-        reads.extend(child.free_ssa().iter().cloned());
+        let inside = child.free_ssa().iter();
+        reads.extend(inside.filter(|name| !bound.contains(name)).cloned());
     }
     reads
 }

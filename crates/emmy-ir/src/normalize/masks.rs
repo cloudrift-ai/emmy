@@ -5,7 +5,8 @@
 //! cells a read is of (which a block can own, which a sum folds over) asks it of the reads that are used, so it reads
 //! the kernel with each index as its use has it: `i`.
 //!
-//! A choice under a test is read the same way: a side no use of it takes is gone, and what it alone reads is unread.
+//! A choice under a test is read the same way: a side no use of it takes is gone, and what it alone reads is unread. A
+//! test of it loses the choices every use of it decides.
 //!
 //! The tests a value is used under are those of the choices between it and a store. An index loses a choice where every
 //! use of the value read says which side it takes, by the decision of whole-number sums ([`presburger`]), and where the
@@ -40,7 +41,7 @@ struct Use {
 const USES: usize = 64;
 
 /// `body` with each load of a buffer it stores at the index it has wherever the value read is used, and each choice
-/// without the sides no use of it takes.
+/// without the sides no use of it takes, its tests as they read there.
 pub fn read_where_used(body: &Body) -> Body {
     let mut extents = Extents::new();
     stored(body, &HashMap::new(), &mut extents);
@@ -262,8 +263,9 @@ impl Reader<'_> {
         let uses = self.live(name, around, ctx)?;
         let read: Vec<Expression> = (index.iter().enumerate())
             .map(|(at, entry)| {
-                let mut taken = uses.iter().map(|each| each.taken(entry, ctx));
-                let first = taken.next().expect("a value read has a use");
+                let Some(first) = agreed(&uses, entry, ctx) else {
+                    return entry.clone();
+                };
                 let within = || {
                     let extent = extents.get(at).and_then(Option::as_ref)?;
                     let below =
@@ -273,7 +275,7 @@ impl Reader<'_> {
                     let out = Expression::binary(Operation::LogicalOr, below, past);
                     presburger::somewhere(&out, &[], ctx).map(|out| !out)
                 };
-                match first != *entry && taken.all(|each| each == first) && within() == Some(true) {
+                match first != *entry && within() == Some(true) {
                     true => first,
                     false => entry.clone(),
                 }
@@ -282,18 +284,22 @@ impl Reader<'_> {
         (read != index).then(|| read.into())
     }
 
-    /// `choice` without the sides no use of it takes. `None` where it loses none.
+    /// `choice` without the sides no use of it takes, each test as every use of it has it. `None` where that is `choice`.
     fn choice(&self, choice: &Select, around: &Around, ctx: &SimplifyCtx) -> Option<Select> {
         let uses = self.live(choice.name, around, ctx)?;
         let mut kept: Vec<SelectBranch> = Vec::new();
         let mut ahead: Vec<Expression> = Vec::new();
         for branch in choice.branches.iter() {
             if (uses.iter()).any(|each| each.meets(&branch.select, &ahead, ctx) != Some(false)) {
-                kept.push(branch.clone());
+                let select = agreed(&uses, &branch.select, ctx);
+                kept.push(SelectBranch {
+                    select: select.unwrap_or_else(|| branch.select.clone()),
+                    ..branch.clone()
+                });
             }
             ahead.push(branch.select.clone());
         }
-        if kept.len() == choice.branches.len() {
+        if kept[..] == choice.branches[..] {
             return None;
         }
         // Wherever the value is used and no side ahead is taken, the last is.
@@ -323,6 +329,13 @@ impl Reader<'_> {
         };
         tests.iter().filter(own).cloned().collect()
     }
+}
+
+/// `e` as every one of `uses` has it, `None` where two have it apart.
+fn agreed(uses: &[Use], e: &Expression, ctx: &SimplifyCtx) -> Option<Expression> {
+    let mut taken = uses.iter().map(|each| each.taken(e, ctx));
+    let first = taken.next()?;
+    taken.all(|each| each == first).then_some(first)
 }
 
 fn whole() -> Expression {
@@ -481,6 +494,7 @@ mod tests {
         S[s, b, i, j] = v
 ",
         );
-        assert!(!seen.contains(" ? j : 0]"), "{seen}");
+        assert!(!seen.contains(" ? "), "{seen}");
+        assert!(seen.contains("x when j < s + 2"), "{seen}");
     }
 }

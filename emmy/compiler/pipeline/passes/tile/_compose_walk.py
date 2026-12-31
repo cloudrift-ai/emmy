@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import BinaryExpression, Expression, IntegerPolyhedron, Literal, Var
 from emmy.compiler.ir.loop.assembly import nest_of
-from emmy.compiler.ir.stmt import Accum, Assign, Body, Let, Load, Loop, Select, SelectBranch, Statement, Write, parse_body, state_step
+from emmy.compiler.ir.stmt import Accum, Assign, Body, Let, Load, Loop, Select, SelectBranch, Statement, Write, parse_body, read_where_used, state_step
 from emmy.compiler.pipeline.passes.tile._fromloop import State, carries, seed_read
 
 # --- reading a walk ---------------------------------------------------------------------------------------------
@@ -280,7 +280,7 @@ def _one_value(walk: Walk, column: str) -> bool:
 def walk_of(body: Body, states: dict[str, State]) -> Walk | None:
     """The reading of a storing kernel ``body`` (``stored_form``) of ``states`` that is one loop walking a matrix a
     row a step, or ``None``."""
-    stmts = list(body)
+    stmts = list(read_where_used(body))
     read = walks(stmts[0], states) if len(stmts) == 1 else []
     return read[0] if len(read) == 1 else None
 
