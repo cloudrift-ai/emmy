@@ -20,12 +20,13 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from multiprocessing import get_context
+from types import MappingProxyType
 
 from emmy.compiler.context import Context
 from emmy.compiler.pipeline.search import features
 from emmy.compiler.pipeline.search.dataset.group import GoldenGroup, pack_features
 from emmy.compiler.pipeline.search.dataset.kernel import KernelKey, role_types
-from emmy.compiler.pipeline.search.dataset.pool import GoldenPool
+from emmy.compiler.pipeline.search.dataset.pool import GoldenPool, GoldenRow
 from emmy.compiler.pipeline.search.dataset.shape import ShapeKey
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from emmy.compiler.pipeline.search.pool import Candidates, PoolSample
@@ -473,7 +474,13 @@ def _recorded_kernel_set(
 
 
 def walk_placement(
-    pool: GoldenPool, ctx: Context, decisions: Mapping[object, dict], prior=None, *, own: bool = False
+    pool: GoldenPool,
+    ctx: Context,
+    decisions: Mapping[object, dict],
+    prior=None,
+    *,
+    own: bool = False,
+    priced: Mapping = MappingProxyType({}),
 ) -> tuple[list[PlacementFork], list[str]]:
     """One pool's kernel-set forks (``pins.KERNEL_SET_DOMAINS``: placement cuts, cross-CTA and carry splits,
     layouts), in walk order, and the kernels whose recorded decision the walk could not take (a stale spelling, or
@@ -486,7 +493,10 @@ def walk_placement(
     set is positive too: that kernel's own fork carries the walk on. The walk takes the first positive at every
     fork, or the seam the golden cut that kernel at where that one is positive (a seam of a piece is offered at the
     kernel it was carved from too), so its forks are the dataset's groups; a placement ``prior`` records at each of
-    them the arm it ranks first, which a deploy would take there. ``own`` keeps only the forks of the pool's own
+    them the arm it ranks first, which a deploy would take there. The measurements in ``priced`` (:func:`priced_arms`)
+    judge the golden's arms (:func:`_judged`): an arm within noise of the best one is positive too, since which of the
+    two a golden recorded was the draw of one run, and a recorded arm beyond it is not. They do not steer the walk.
+    ``own`` keeps only the forks of the pool's own
     kernel and the placement forks of the kernels its cut leaves to cut further, which is all a reproduction verdict
     reads."""
     from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
@@ -547,6 +557,7 @@ def walk_placement(
             # positive seams, the walk follows that one.
             arm = spelled_arm(fp, _decision_on(root, pool, decisions))
             followed = next((i for i in positives if arm is not None and leaves[i] is arm[0]), followed)
+        positives = _judged(fp, leaves, positives, followed, _decision_on(root, pool, decisions), _on_kernel(root, pool, priced) or ())
         pick = followed if prior is None else min(range(len(leaves)), key=prior.mean_scores_features(feats).__getitem__)
         forks.append(PlacementFork(tier, ShapeKey.from_s_features(features.stamps(root)).is_dyn, feats, labels, positives, pick))
         if tier == "place" and carved[followed] is not None:
@@ -568,15 +579,51 @@ def walk_placement(
 def placement_decisions(pools: Sequence[GoldenPool], like: GoldenPool) -> dict[object, dict]:
     """Recorded kernel-set arms (``PLACE`` seams cut or values kept, a ``REDUCE`` split, a ``LAYOUT``) in ``like``'s
     card, precision regime and sizes, by what tells the kernel: its exact identity, and :func:`_told_by_key`."""
-    decided = [
-        pool
+    return _by_kernel(pools, like, lambda pool: pool.rows[0].knobs if pool.rows else None)
+
+
+def priced_arms(pools: Sequence[GoldenPool], like: GoldenPool) -> dict[object, tuple[GoldenRow, ...]]:
+    """The priced arms (``GoldenPool.priced``) of every kernel two or more are known of, in ``like``'s card, precision
+    regime and sizes, by what tells the kernel, as :func:`placement_decisions`."""
+    return _by_kernel(pools, like, lambda pool: pool.priced if len(pool.priced) > 1 else None)
+
+
+def _by_kernel(pools: Sequence[GoldenPool], like: GoldenPool, of: Callable) -> dict:
+    """What ``of`` gives for each of ``pools`` in ``like``'s card, precision regime and sizes, by the kernel's exact
+    identity and by :func:`_told_by_key`; a pool it gives ``None`` for is left out."""
+    held = [
+        (pool, value)
         for pool in pools
-        if pool.rows
+        if (value := of(pool)) is not None
         and (pool.gpu, pool.regime) == (like.gpu, like.regime)
         and all(like.bindings.get(name) == size for name, size in pool.bindings.items())
     ]
-    by_key = {_told_by_key(pool.kernel.exact_identity, pool.kernel.op): pool.rows[0].knobs for pool in decided}
-    return {told: arm for told, arm in by_key.items() if told} | {pool.kernel.exact_identity: pool.rows[0].knobs for pool in decided}
+    by_key = {_told_by_key(pool.kernel.exact_identity, pool.kernel.op): value for pool, value in held}
+    return {told: value for told, value in by_key.items() if told} | {pool.kernel.exact_identity: value for pool, value in held}
+
+
+def _judged(fp, leaves: Sequence, positives: list[int], followed: int, decision: dict, priced: Sequence[GoldenRow]) -> list[int]:
+    """The arms of a fork that are right, of the ``positives`` a golden recorded and what ``priced`` knows of its kernel,
+    by the rule of a schedule pool (:data:`POSITIVE_WITHIN`): an arm priced within noise of the best price is right,
+    and the golden's is not where its own price is beyond it. An arm with a piece nobody timed has no price: it is never
+    right by this rule, and never wrong. A price is of the arm it spells at this fork (``pins.spelled_arm``), while the
+    fork it was taken at still lies ahead (``pins.fork_ahead``), as the greedy pick reads it; the golden's is that of
+    its whole ``decision`` or of the arm the walk ``followed`` for it."""
+    from emmy.compiler.pipeline.search.pins import fork_ahead, spelled_arm  # noqa: PLC0415
+
+    prices: dict[int, float] = {}
+    ahead = [row for row in priced if fork_ahead(fp.root_op, row.knobs)]
+    for row in ahead:
+        arm = spelled_arm(fp, row.knobs)
+        for i, leaf in enumerate(leaves):
+            if arm is not None and leaf is arm[0]:
+                prices[i] = min(prices.get(i, row.us), row.us)
+    bound = POSITIVE_WITHIN * min((row.us for row in ahead), default=0.0)
+    near = [i for i, us in prices.items() if us <= bound]
+    own = min(
+        [row.us for row in ahead if decision and row.knobs == decision] + [prices[i] for i in (followed,) if i in prices], default=bound
+    )
+    return sorted({*(positives if own <= bound or not near else ()), *near})
 
 
 #: What tells a kernel apart from its text, by its exact identity (:func:`_told_by_key`).
@@ -599,22 +646,27 @@ def _decision_on(root, pool: GoldenPool, decisions: Mapping[object, dict]) -> di
     """The kernel-set arm recorded on the kernel ``root`` the walk of ``pool`` stands at, or none. A piece is found by
     its key where no decision has its exact identity: a buffer between two pieces is named by the cuts that led to it,
     and the body's order follows that name where two loads are alike but for their buffer."""
+    return _on_kernel(root, pool, decisions) or {}
+
+
+def _on_kernel(root, pool: GoldenPool, held: Mapping):
+    """What ``held`` (:func:`_by_kernel`) has for the kernel ``root`` the walk of ``pool`` stands at, or ``None``."""
     identity = root.identity_key(with_io=True)
-    if identity in decisions or identity == pool.kernel.exact_identity:
-        return decisions.get(identity, {})
+    if identity in held or identity == pool.kernel.exact_identity:
+        return held.get(identity)
     told = _told_by_key(identity, lambda: root)
-    return decisions.get(told, {}) if told else {}
+    return held.get(told) if told else None
 
 
 def _walk_packed(task: tuple) -> tuple[list[GoldenGroup], list[tuple[str, str, str]], str | None]:
     """One pool's share of :func:`build_placement_groups` — the work one worker process does: walk the pool under
-    its own card's context and pack each fork as a group. ``task`` is the pool and the recorded kernel-set
-    decisions in its card, regime and sizes. Returns the groups, the pool's skips as ``(gpu, name, reason)``, and
+    its own card's context and pack each fork as a group. ``task`` is the pool, the recorded kernel-set
+    decisions and the priced arms in its card, regime and sizes. Returns the groups, the pool's skips as ``(gpu, name, reason)``, and
     the line to log for a pool that did not lower — logged by the caller, so the lines keep the pools' order
     whichever process did the work."""
-    pool, decisions = task
+    pool, decisions, priced = task
     try:
-        forks, unmatched = walk_placement(pool, pool_context(pool), decisions)
+        forks, unmatched = walk_placement(pool, pool_context(pool), decisions, priced=priced)
     except ValueError as exc:
         # The same definition the schedule enumeration does not take back (``build_golden_groups``): the
         # reduce piece of a cross-CTA split re-offers the split and mints the buffer it already holds.
@@ -659,7 +711,7 @@ def build_placement_groups(pools: Sequence[GoldenPool], *, jobs: int = 1) -> tup
         if not pool.kernel.formed:
             skipped.append((pool.gpu, pool.name, "kernel formed from no loop op"))
             continue
-        tasks.append((pool, placement_decisions(pools, pool)))
+        tasks.append((pool, placement_decisions(pools, pool), priced_arms(pools, pool)))
     results = timed_map(
         _walk_packed,
         tasks,
@@ -669,7 +721,7 @@ def build_placement_groups(pools: Sequence[GoldenPool], *, jobs: int = 1) -> tup
         describe=lambda task, result: {**describe_pool(task[0]), "forks": len(result[0]), "arms": sum(g.total for g in result[0])},
         card=lambda task: task[0].gpu,
     )
-    for (pool, _), (found, missed, note) in zip(tasks, results, strict=True):
+    for (pool, *_), (found, missed, note) in zip(tasks, results, strict=True):
         if note is not None:
             logger.warning("  !! %s: %s", pool.name, note)
         groups.extend(found)

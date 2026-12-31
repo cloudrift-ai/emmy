@@ -1,6 +1,7 @@
 """The reproduction gate on the shipped priors: with no measurement in scope, the priors must reproduce what the
 hardware goldens record — the set they are fit on — at one tolerance, in both spaces: a placement fork's arm
-exactly, a schedule row within the top ``SCHEDULE_TOP`` of its pool as the prior orders it.
+exactly, a schedule row within the top ``SCHEDULE_TOP`` of its pool as the prior orders it. An arm measured
+within noise of the best (``ranking.POSITIVE_WITHIN``) is as right as the recorded one.
 
 The whole gate runs off the PR lane, under the ``goldens`` marker (the nightly refresh, or ``pytest -m goldens``):
 every hardware golden's pools cost hours of CPU, most of it walking the placement forks of the few largest fused

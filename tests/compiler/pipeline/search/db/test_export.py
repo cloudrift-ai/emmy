@@ -292,6 +292,46 @@ def test_a_split_a_golden_took_is_the_label_at_the_split_fork():
     assert set(group.feats[1:, group.feat_names.index("P_n_pieces")]) == {2.0}
 
 
+def test_the_right_arms_of_a_fork_are_those_within_noise_of_the_best_price():
+    """A golden records one arm of two that measure alike, and which one was the draw of a run. So an arm the DB prices
+    within noise of the best is right beside the recorded one; an arm priced beyond it is not, the recorded one among
+    them, and one with a piece nobody timed has no price. The label the fit reads and the reproduction gate's verdict are one."""
+    from emmy.compiler.pipeline.search.db import RoutingRow
+    from emmy.compiler.pipeline.search.prior.reproduce import reproduce_placement
+    from emmy.compiler.pipeline.search.ranking import (
+        POSITIVE_WITHIN,
+        placement_decisions,
+        pool_context,
+        priced_arms,
+        walk_placement,
+    )
+
+    db = tuned_db(None, (_SPLIT, _CUT), source="golden:case")
+    [parent] = [pool for pool in placement_pools(db, golden_pools(db)[0]) if pool.rows and pool.rows[0].knobs == {"REDUCE": "g2k"}]
+    ctx, identity = pool_context(parent), parent.kernel.exact_identity
+    [(_recorded, us)] = db.priced_arms(ctx, identity, bindings={})
+    pieces = [child for (child,) in db._conn.execute("SELECT child FROM routing WHERE parent = ? ORDER BY position", (identity,))]
+    untimed = next(pool.kernel.exact_identity for pool in golden_pools(db)[0] if pool.gpu != parent.gpu)
+
+    def right(whole: float) -> list[str]:
+        db.record_perf(ctx, identity, bindings={}, knobs={}, status="ok", us=whole)
+        pools = placement_pools(db, golden_pools(db)[0])
+        pool = next(pool for pool in pools if pool.kernel.exact_identity == identity and pool.regime == parent.regime)
+        [fork], _ = walk_placement(pool, ctx, placement_decisions(pools, pool), own=True, priced=priced_arms(pools, pool))
+        [verdict] = [verdict for verdict in reproduce_placement(pools, None) if verdict.pool is pool]
+        assert verdict.golden == " | ".join(fork.labels[i] for i in fork.positives)
+        [group] = [g for g in export_dataset(db, source="test", pool_sample=0, seed=0, space="placement").golden if g.name == pool.name]
+        assert group.golden_ids == tuple(fork.positives) and fork.labels[fork.pick] == "g2k", "the walk still takes the recorded arm"
+        return [fork.labels[i] for i in fork.positives]
+
+    # g4k: the same pieces and one of them again, priced beyond noise. g8k: a piece timed on another card alone.
+    db.record_routing(RoutingRow(parent=identity, arm={"REDUCE": "g4k"}, children=(*pieces, pieces[0])), source="golden:case")
+    db.record_routing(RoutingRow(parent=identity, arm={"REDUCE": "g8k"}, children=(untimed,)), source="golden:case")
+    assert right(us * (POSITIVE_WITHIN - 0.01)) == ["unsplit", "g2k"]
+    assert right(us * (POSITIVE_WITHIN + 0.01)) == ["g2k"]
+    assert right(us / 2) == ["unsplit"], "the recorded split takes twice as long"
+
+
 def test_a_layout_decision_on_another_kernel_steers_no_cut():
     """A layout decision spells several keys, like a several-seam cut, but cuts nothing: one recorded on another
     kernel of the card leaves this kernel's walk as it was."""
@@ -361,14 +401,14 @@ def test_an_imported_files_constants_reach_its_placement_pool(tmp_path):
 
 
 def test_a_placement_label_is_what_the_golden_of_that_card_did():
-    """One card's golden cut the kernel; another's only measured it whole. Each card keeps its own label, and no
-    price decides it: the cut stays the first card's label though the kernel is measured faster whole there too."""
+    """One card's golden cut the kernel; another's only measured it whole. Each card keeps its own label: the first
+    card's cut beats the kernel whole there, whatever the other card measured."""
     db = tuned_db(None, (_CUT,), source="golden:case")
     [parent] = [pool for pool in placement_pools(db, golden_pools(db)[0]) if pool.rows]
     other = "NVIDIA Tesla V100 SXM3 32GB"
-    whole = dict(us=1.0, bindings=parent.bindings, knobs={"WORK": "t1"})
-    db.record_perf_row(perf_row(parent.kernel.exact_identity, gpu=parent.gpu, cc=70, source="golden:case", **whole))
-    db.record_perf_row(perf_row(parent.kernel.exact_identity, gpu=other, cc=70, source="golden:other", **whole))
+    whole = dict(bindings=parent.bindings, knobs={"WORK": "t1"})
+    db.record_perf_row(perf_row(parent.kernel.exact_identity, us=3.0, gpu=parent.gpu, cc=70, source="golden:case", **whole))
+    db.record_perf_row(perf_row(parent.kernel.exact_identity, us=1.0, gpu=other, cc=70, source="golden:other", **whole))
     assert {pool.gpu for pool in golden_pools(db)[0] if pool.kernel == parent.kernel} == {parent.gpu, other}
     dataset = export_dataset(db, source="test", pool_sample=0, seed=0, space="placement")
     assert {group.gpu: group.golden_ids for group in dataset.golden if group.tier == "place"} == {parent.gpu: (1,), other: (0,)}

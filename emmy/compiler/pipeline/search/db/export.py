@@ -97,9 +97,10 @@ def placement_pools(db: SearchDB, pools: list[GoldenPool]) -> list[GoldenPool]:
     decision a golden took on it — ``PLACE`` seams cut or values kept, a ``REDUCE`` split or a ``LAYOUT`` — or no
     row where the golden took the fuse arm: every kernel a golden took a decision on, on the card and at the sizes it
     took it (``taken``; of two decisions on one kernel there, the one over more seams), then every golden pool (a
-    piece a cut minted included — it is a kernel with forks of its own, walked from its own definition). Nothing is
-    priced: what the golden did is the
-    label. Each pool carries the constant inputs its own file's program binds on the kernel at its sizes (the
+    piece a cut minted included — it is a kernel with forks of its own, walked from its own definition). What the
+    golden did is the label, and an arm the DB prices within measurement noise of the best one is right too
+    (``GoldenPool.priced``, ``ranking.priced_arms``). Each pool carries the constant inputs its own file's program
+    binds on the kernel at its sizes (the
     ``constant`` rows the import filed under the pool's source; a piece, or a target the file keeps no program for,
     has none and reads every input as an activation), so the placement walk offers the forks a deploy sees — the
     layout fork of a transposed weight among them."""
@@ -116,8 +117,20 @@ def placement_pools(db: SearchDB, pools: list[GoldenPool]) -> list[GoldenPool]:
     for pool in pools:
         add(replace(pool, rows=()), pool.rows[0].source)
     constants = db.constants()
+
+    def priced(pool: GoldenPool, source: str) -> tuple[GoldenRow, ...]:
+        ctx, kernel = pool_context(pool), pool.kernel.exact_identity
+        whole = db.whole_time(ctx, kernel, bindings=pool.bindings)
+        arms = [] if whole is None else [({}, whole)]
+        arms += db.priced_arms(ctx, kernel, bindings=pool.bindings)
+        return tuple(GoldenRow({k: str(v) for k, v in arm.items()}, us, source) for arm, us in arms)
+
     return [
-        replace(pool, placement_constants=constants.get((source, pool.kernel.exact_identity, knobs_json(pool.bindings)), {}))
+        replace(
+            pool,
+            placement_constants=constants.get((source, pool.kernel.exact_identity, knobs_json(pool.bindings)), {}),
+            priced=priced(pool, source),
+        )
         for pool, source in out.values()
     ]
 
