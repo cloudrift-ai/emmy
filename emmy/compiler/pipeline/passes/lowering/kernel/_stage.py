@@ -1372,7 +1372,7 @@ def _producer_band_kloop(
     if in_flight is None:
         cons_body += drain(read_slot)
     else:
-        cons_body += [*in_flight[0](read_slot), _last_chunk(k0, bk_elems, k_extent, k_end, in_flight[1])]
+        cons_body += [*in_flight[0](read_slot), *in_flight[1](1)]
     cons_body.append(Sync(barrier_id=1, count=block_threads))
     elected = BinaryExpression("==", transport.cta.linear_tid, _lit(0))
     if in_flight is None:
@@ -1387,6 +1387,9 @@ def _producer_band_kloop(
         )
     cons: list[Statement] = [SetMaxNReg(_CONSUMER_REGS, "inc")] if setmaxnreg else []
     cons.append(Loop.strided(axis=kaxis, start=_lit(0), step=_lit(bk_elems), body=Body(tuple(cons_body)), unroll=False, end=end))
+
+    if in_flight is not None:
+        cons += in_flight[1](0)
 
     role = Cond(cond=BinaryExpression(">=", tid, _lit(block_threads)), body=tuple(prod), else_body=tuple(cons))
     return decls, [*pre, role]
@@ -1700,8 +1703,11 @@ def _in_flight_kloop(groups, in_flight, pre, i_expression, fill_k0, k0, k_extent
     released one chunk late — once chunk ``i+1``'s drain has waited it out and the CTA barrier
     after it has passed — so the prefetch of chunk ``i+ring-1`` into slot ``(i-1) % ring`` moves
     from the top of the body to past that barrier, and one fewer fill is in flight at the wait.
-    ``in_flight`` is ``(issue(slot), settle(n))``: the last chunk settles to no group in flight
-    inside the loop (:func:`_last_chunk`). ``None`` keeps the ordinary schedule: several groups, a
+    A chunk past the last is not fetched: nothing reads it.
+    ``in_flight`` is ``(issue(slot), settle(n))``: every chunk settles to one group in flight, and the loop is
+    followed by the wait for all. Chosen in the loop, by whether the chunk is the last, that wait
+    keeps the instructions apart: ptxas cannot tell which way leaves the loop, so it waits for all of them in every
+    chunk (its note C7517). ``None`` keeps the ordinary schedule: several groups, a
     single-slot ring (its refill would overwrite the slot the running group reads), or a split fill."""
     if len(groups) != 1:
         return None
@@ -1710,12 +1716,13 @@ def _in_flight_kloop(groups, in_flight, pre, i_expression, fill_k0, k0, k_extent
         return None
     issue, settle = in_flight
     fill_slot = BinaryExpression("%", BinaryExpression("+", i_expression, _lit(g.lag)), _lit(g.ring))
+    ahead = fill_k0(g.lag)
     body = [
         *g.transport.wait(in_flight=g.ring - 2, slot=g.read_slot, phase=g.read_phase),
         *issue(g.read_slot),
-        _last_chunk(k0, bk_elems, k_extent, k_end, settle),
+        *settle(1),
         Sync(),
-        *g.transport.fill(k0=fill_k0(g.lag), slot=fill_slot, k0_cur=Var(k0)),
+        Cond(cond=ahead.cond, body=tuple(g.transport.fill(k0=ahead.if_true, slot=fill_slot, k0_cur=Var(k0)))),
         *g.transport.commit(),
     ]
     outer = Loop.strided(
@@ -1727,17 +1734,7 @@ def _in_flight_kloop(groups, in_flight, pre, i_expression, fill_k0, k0, k_extent
         end=_end_var(k0, k_end),
         seed=seed,
     )
-    return [*pre, outer]
-
-
-def _last_chunk(k0: str, bk_elems: int, k_extent, k_end: Expression | None, settle) -> Cond:
-    """``settle(1)`` on every chunk but the last, ``settle(0)`` on the last. The last group is
-    waited out INSIDE the loop, not by a wait after it: ptxas (CUDA 12.9) moved the epilogue's
-    accumulator reads above a trailing ``wgmma.wait_group 0`` once it had unrolled the loop, and
-    an H100 GEMM with a ReLU epilogue stored an eighth of its rows wrong."""
-    bound = _end_var(k0, k_end) if k_end is not None else (k_extent.expression if isinstance(k_extent, Dim) else _lit(k_extent))
-    more = BinaryExpression("<", BinaryExpression("+", Var(k0), _lit(bk_elems)), bound)
-    return Cond(cond=more, body=tuple(settle(1)), else_body=tuple(settle(0)))
+    return [*pre, outer, *settle(0)]
 
 
 def staged_kloop(

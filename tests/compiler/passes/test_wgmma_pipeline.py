@@ -9,15 +9,21 @@ column pairs through shuffles. Source shape on any machine; the answer on an H10
 
 from __future__ import annotations
 
+import re
+import subprocess
+from pathlib import Path
+
 import numpy as np
 import pytest
 
 from emmy.commands.trace import graph_from_code
+from emmy.compiler.backend.cuda import ptxas
 from emmy.compiler.backend.cuda.backend import CudaBackend
 from emmy.compiler.context import Context
 from emmy.compiler.dim import Dim
+from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.expression import Literal
-from emmy.compiler.ir.kernel.ir import Cond, CpAsyncCopy, CpAsyncWait, MbarrierArrive, RegStore, Sync, WgmmaWait
+from emmy.compiler.ir.kernel.ir import Cond, CpAsyncCopy, CpAsyncWait, MbarrierArrive, RegStore, Sync, WgmmaMma, WgmmaWait
 from emmy.compiler.ir.stmt import Body, Loop
 from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
 from emmy.compiler.pipeline.search.pins import pinned_knobs
@@ -60,15 +66,46 @@ def test_p2_keeps_one_group_in_flight_and_refills_past_the_barrier() -> None:
     _, kernel = _kernel(_code(256, 1024), {"WORK": "w4x1", "TILE": _N128, "STAGE": "d4/smem-async/p2"})
     (chunk,) = _chunk_loops(kernel)
     loop = list(chunk.body)
-    (drain,) = [i for i, stmt in enumerate(loop) if isinstance(stmt, Cond) and _waits([stmt])]
-    guard = loop[drain]
-    assert str(guard.cond) == f"{chunk.axis.name} + 64 < 1024", "the last chunk waits its group out inside the loop"
-    assert (_waits(guard.body), _waits(guard.else_body)) == ([1], [0])
+    (drain,) = [i for i, stmt in enumerate(loop) if _waits([stmt])]
+    assert _waits(loop) == [1], "every chunk waits for all groups but its own"
     barrier = next(i for i in range(drain, len(loop)) if isinstance(loop[i], Sync))
-    refill = next(i for i, stmt in enumerate(loop) if isinstance(stmt, CpAsyncCopy))
+    (refill,) = [i for i, stmt in enumerate(loop) if Body((stmt,)).iter_of_type(CpAsyncCopy)]
     assert drain < barrier < refill, "the refill waits for the barrier"
+    assert str(loop[refill].cond) == f"{chunk.axis.name} + 192 < 1024", "no chunk past the last is fetched"
     assert [wait.group for wait in loop if isinstance(wait, CpAsyncWait)] == [2], "one fewer chunk in flight at the wait (four slots)"
-    assert len(statements(kernel, WgmmaWait)) == 2, "no wait after the loop"
+
+
+@pytest.mark.parametrize("work", ["w8x1", "w4x1+p1"])
+def test_every_way_from_the_chunks_to_the_store_waits_for_all_groups(work: str) -> None:
+    _, kernel = _kernel(_code(256, 1024, "torch.relu"), {"WORK": work, "TILE": _N128, "STAGE": "d4/smem-tma/p2"})
+    held = [stmt for stmt in statements(kernel) if isinstance(stmt, (WgmmaMma, WgmmaWait, RegStore))]
+    waits = [i for i, stmt in enumerate(held) if isinstance(stmt, WgmmaWait)]
+    assert [held[i].group for i in waits] == [1, 0]
+    assert all(isinstance(stmt, WgmmaMma) for stmt in held[: waits[0]])
+    assert all(isinstance(stmt, RegStore) for stmt in held[waits[1] + 1 :])
+    assert not any(_waits([loop]) == [1, 0] for loop in statements(kernel, Loop)), "the last wait stands behind the chunks"
+
+
+@pytest.mark.parametrize("work", ["w8x1", "w4x1+p1"])
+def test_the_machine_code_keeps_the_groups_overlapped_and_reads_them_waited_out(work: str) -> None:
+    """ptxas adds a wait for all groups wherever it does not see one ahead of a read of the accumulator. Inside the chunk
+    loop that ends the overlap, so the loop is to hold the wait for all but one alone, and no read to stand ahead of the
+    wait for all."""
+    if ptxas.ptxas_path() is None or not (disassembler := Path(ptxas.ptxas_path()).with_name("nvdisasm")).exists():
+        pytest.skip("needs ptxas and nvdisasm")
+    compiled, _ = _kernel(_code(256, 1024, "torch.relu"), {"WORK": work, "TILE": _N128, "STAGE": "d4/smem-tma/p2"})
+    (kernel,) = [node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp)]
+    cubin = ptxas.compile_to_cubin(kernel.kernel_source, kernel.kernel_name)
+    text = subprocess.run([disassembler, "-c", cubin], check=True, capture_output=True, text=True).stdout.splitlines()
+    products = [i for i, line in enumerate(text) if "HGMMA" in line]
+    waits = [(i, int(group, 16)) for i, line in enumerate(text) for group in re.findall(r"WARPGROUP\.DEPBAR\.LE gsb0, (0x\d+)", line)]
+    assert [group for _, group in waits] == [1, 0]
+    ((one, _), (all_, _)) = waits
+    assert products[-1] < one < all_
+    first = int(re.search(r"HGMMA\S* R(\d+)", text[products[0]])[1])
+    states = {f"R{first + at}" for at in range(64)}
+    reads = [i for i, line in enumerate(text) if "HGMMA" not in line and states & set(re.findall(r"\bR\d+", line.partition(",")[2]))]
+    assert reads and min(reads) > all_
 
 
 def test_p1_waits_every_chunk_out() -> None:
