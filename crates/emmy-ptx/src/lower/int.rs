@@ -1092,16 +1092,14 @@ impl Lowerer {
             (terms, constant) = (vec![(1, flat.clone())], 0);
         }
         terms.retain(|(coefficient, _)| *coefficient != 0);
-        let variant = std::env::var("EMMY_ADDR").unwrap_or_default();
-        if variant.contains('S') {
+        let order = crate::ORDER.get();
+        if order & 4 != 0 {
             apart(&mut terms);
         }
-        if variant.contains('A') {
-            terms.sort_by_key(|(_, term)| self.order(term));
-        } else if variant.contains('B') {
-            terms.sort_by_key(|(_, term)| std::cmp::Reverse(self.order(term)));
-        } else {
-            terms.sort_by_key(|(_, term)| self.depth(term));
+        match order & 3 {
+            1 => terms.sort_by_key(|(_, term)| self.order(term)),
+            2 => terms.sort_by_key(|(_, term)| std::cmp::Reverse(self.order(term))),
+            _ => terms.sort_by_key(|(_, term)| self.depth(term)),
         }
         let overflow = self.refuse("an address past 64 bits");
         let mut offset = constant

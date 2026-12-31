@@ -159,8 +159,34 @@ pub struct Code {
     pub waits_on_grid: bool,
 }
 
+thread_local! {
+    /// EXPERIMENT: the order of an address's terms: 0 as today, bit 0 bound first, bit 1 bound last, bit 2 digits apart.
+    pub(crate) static ORDER: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// EXPERIMENT: every order's text of `kernel`, in one file named by today's text.
+fn experiment(dir: &str, kernel: &Kernel, target: Target, precision: Precision) -> Result<()> {
+    use std::hash::{Hash, Hasher};
+    let mut texts = Vec::new();
+    for order in [0, 1, 2, 5, 6] {
+        ORDER.set(order);
+        let module = lower(kernel, target, precision);
+        ORDER.set(0);
+        texts.push(print::print(&module?));
+    }
+    let mut hasher = std::hash::DefaultHasher::new();
+    texts[0].hash(&mut hasher);
+    let path = format!("{dir}/{:016x}", hasher.finish());
+    let part = format!("{path}.{}", std::process::id());
+    std::fs::write(&part, texts.join("\n=====\n")).and_then(|()| std::fs::rename(&part, &path)).expect("written");
+    Ok(())
+}
+
 /// The code of `kernel` for `target`.
 pub fn compile(kernel: &Kernel, target: Target, precision: Precision) -> Result<Code> {
+    if let (Ok(dir), Target::Sm(_)) = (std::env::var("EMMY_ADDR_DIR"), target) {
+        experiment(&dir, kernel, target, precision)?;
+    }
     let module = lower(kernel, target, precision)?;
     let waits_on_grid = module
         .instructions()
