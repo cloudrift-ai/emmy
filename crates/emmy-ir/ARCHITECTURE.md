@@ -233,11 +233,16 @@ loop it does not read (`once::work_moved_out`), so a norm sums each row once. On
 costs nothing where it is read and stays there: the lift finds a mask's test, and what a prefix is stored through, with
 what they are made of. It leaves a loop only as a copy, with a value that reads it. A load stays in a loop that may take
 no trip, and a named size is not known to be one or more: nothing refuses an empty input. The two steps are taken in
-turn until neither changes the body. The parts of a loop are made one loop first (`normalize/parts.rs`): where the
-polyhedron that covers them (`normalize/cover.rs`) has as many points as they have together and no two overlap, all of
-them or none. It is no step of normalization, and the key of the body it returns is meant to be the key of the one it
-took. The Tile lift calls it. The body it returns stores the same cells with the same values and reads each name where
-it is bound, or it answers an error; its tests hold drawn kernels to a run in the order written.
+turn until neither changes the body. Then a loop may be the blocks of a longer one (`normalize/blocks.rs`): where one
+store takes a row by 32 blocks and another by the 256 values in them, and the second reads its block at `x / 8`, the
+longer loop is a loop over the blocks around one over the places in a block, and the outer is the loop of the first
+store. What is computed once a block then leaves the loop of the places. It is done only to share a loop, only by a
+number the loop divides its trip by, and only between stores: the loops of a fold are one axis to a schedule. The parts
+of a loop are made one loop first (`normalize/parts.rs`): where the polyhedron that covers them (`normalize/cover.rs`)
+has as many points as they have together and no two overlap, all of them or none. It is no step of normalization, and
+the key of the body it returns is meant to be the key of the one it took. The Tile lift calls it. The body it returns
+stores the same cells with the same values and reads each name where it is bound, or it answers an error; its tests hold
+drawn kernels to a run in the order written.
 
 **A key is the text of what a kernel stores** (`fingerprint/symbol.rs`). The kernel is run once with a symbol in place
 of every value, and each symbol has one form, held exactly. A value is a literal and terms with rational coefficients. A
