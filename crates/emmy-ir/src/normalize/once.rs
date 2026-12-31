@@ -227,7 +227,11 @@ impl Once {
             return None;
         }
         let read: Vec<Name> = match &**stmt {
-            Statement::Load(load) => stmt.deps().into_iter().chain([load.input]).collect(),
+            Statement::Load(_) | Statement::Call(_) => stmt
+                .deps()
+                .into_iter()
+                .chain(stmt.external_reads())
+                .collect(),
             _ => stmt.deps(),
         };
         if names.is_empty() || names.iter().any(|name| self.bound.get(name) != Some(&1)) {
@@ -331,8 +335,8 @@ fn computes(
     started: &mut HashSet<Name>,
 ) -> bool {
     body.stmts().iter().all(|stmt| match &**stmt {
-        Statement::Load(load) => {
-            loads.push(load.input);
+        Statement::Load(_) | Statement::Call(_) => {
+            loads.extend(stmt.external_reads());
             plain(stmt)
         }
         Statement::Assign(_) | Statement::Let(_) | Statement::Select(_) | Statement::Accum(_) => {
@@ -401,13 +405,15 @@ fn reads(stmt: &Statement) -> Vec<Name> {
     read
 }
 
-/// Whether `stmt` is a plain computation: a load, an assignment, a constant or a choice. It has no effect, so it
-/// may go where nothing reads it, and it may stand ahead of a loop that repeats it.
+/// Whether `stmt` is a plain computation: a load, an assignment, a constant, a choice, or a call of a subroutine that is
+/// no recurrence. It has no effect, so it may go where nothing reads it, and it may stand ahead of a loop that repeats
+/// it.
 fn plain(stmt: &Statement) -> bool {
     match stmt {
         // A staged load is tied to the load that declared its registers.
         Statement::Load(load) => load.carried.as_str().is_empty(),
         Statement::Assign(_) | Statement::Let(_) | Statement::Select(_) => true,
+        Statement::Call(call) => call.target.seed.is_none() && call.recur.is_none(),
         _ => false,
     }
 }
@@ -428,7 +434,7 @@ pub(crate) fn moved_out(body: &Body) -> (Body, HashSet<Name>) {
 pub(super) fn work_moved_out(body: &Body) -> Body {
     fn walk(body: &Body, bound: &HashMap<Name, usize>, free: &mut HashSet<Name>) {
         for stmt in body.stmts() {
-            let costs = matches!(&**stmt, Statement::Load(_)) || !plain(stmt);
+            let costs = matches!(&**stmt, Statement::Load(_) | Statement::Call(_)) || !plain(stmt);
             let of_none = |name: &Name| !bound.contains_key(name) || free.contains(name);
             if !costs && reads(stmt).iter().all(of_none) {
                 free.extend(stmt.defines());
@@ -522,7 +528,11 @@ fn out_of_loops(body: &Body, free: &HashSet<Name>) -> (Body, HashSet<Name>) {
                     && names.iter().all(|name| bound.get(name) == Some(&1))
                     && reads(candidate).iter().all(|name| !binds.contains(name))
                     && match &**candidate {
-                        Statement::Load(load) => trips && !stores.contains(&load.input),
+                        Statement::Load(_) | Statement::Call(_) => {
+                            let loaded = candidate.external_reads();
+                            loaded.is_empty()
+                                || trips && loaded.iter().all(|buffer| !stores.contains(buffer))
+                        }
                         _ => true,
                     };
                 // A whole loop or branch that computes a value leaves as a value does.
