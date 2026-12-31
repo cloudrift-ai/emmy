@@ -1440,11 +1440,11 @@ fn read_dependencies(
 /// what loads it. What holds a store stands by the first one it holds, and a loop runs once for each run of its stores
 /// that none beside it parts ([`by_runs`]). What loads a buffer the kernel stores itself, or reads what does, stands
 /// right ahead of the first store that reads it, so behind the ones it loads, and behind every store where none does.
-/// Everything else stays ahead. What a block
-/// reads is what no definition ahead of the read binds in it ([`Body::outside_reads`]). A store is
-/// told by its buffer and where it stores: a kernel may store one buffer from two of its loops, a state's seed ahead of
-/// its steps. A read is a read wherever it stands: `outside` names the values `body` reads that something outside it
-/// computes (a fold's edge), with the buffers each loads, so what reads such a value loads them too.
+/// Everything else stays ahead. What a block reads is what no definition ahead of the read binds in it
+/// ([`Body::outside_reads`]). A store is told by its buffer and where it stores: a kernel may store one buffer from two
+/// of its loops, a state's seed ahead of its steps. A read is a read wherever it stands: `outside` names the values
+/// `body` reads that something outside it computes (a fold's edge), with the buffers each loads, so what reads such a
+/// value loads them too.
 pub fn in_store_order(
     body: &Body,
     stores: &[&Statement],
