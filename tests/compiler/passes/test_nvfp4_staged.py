@@ -695,6 +695,21 @@ def test_a_pair_table_lookup_is_computed_not_read(tmp_path, place):
     assert any(getattr(node.op, "kernel_source", None) for node in lowered.nodes.values())
 
 
+def test_a_pair_table_is_known_by_its_values():
+    """The format's table in every type it is built in, and nothing else: not a table of other values computed by the same
+    decode, and not an input, whose values the program does not say."""
+    from emmy.compiler.graph import Graph
+    from emmy.compiler.ir.base import InputOp
+    from emmy.compiler.loader.binder import is_f4_pair_table
+
+    graph = Graph()
+    for dtype in (F16, BF16, F32):
+        _pair_table(graph, Tensor(f"table_{dtype.name}", (256, 2), dtype))
+        _pair_table(graph, Tensor(f"twice_{dtype.name}", (256, 2), dtype), factor=2.0)
+    graph.add_node(InputOp(), [], Tensor("input", (256, 2), F16), node_id="input")
+    assert {name for name, node in graph.nodes.items() if is_f4_pair_table(node)} == {"table_f16", "table_bf16", "table_f32"}
+
+
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 def test_the_computed_pair_lookup_matches_the_decoded_oracle(tmp_path):
@@ -1204,6 +1219,42 @@ def test_the_pair_reading_splits_each_side_into_codes_scale_and_residue():
     assert [ld.input for ld in pair.b[0].alpha] == ["w_scale_2"]
 
 
+def _pair_table(graph, tensor, *, factor: float = 1.0) -> None:
+    """Bind ``tensor`` to the e2m1 pair table the loader builds, or to ``factor`` times its values: a constant of the
+    same type and shape, computed by the same decode, that no schedule may take for the format's table."""
+    from emmy.compiler.graph import Graph
+    from emmy.compiler.ir.base import ConstantOp
+    from emmy.compiler.ir.tensor.ir import ElementwiseOp
+    from emmy.compiler.loader.quant import _f4_pair_table
+
+    scratch = Graph()
+    op = scratch.nodes[_f4_pair_table(scratch, name=tensor.name, out_name=tensor.name, dtype=tensor.dtype)].op
+    if factor != 1.0:
+        record = op.source_graph
+        (values,) = record.outputs
+        by = record.add_node(ConstantOp(name="by", value=factor), [], Tensor("by", (1, 1), tensor.dtype), node_id="by")
+        record.outputs = [record.add_node(ElementwiseOp("multiply"), [values, by], Tensor("scaled", (256, 2), tensor.dtype))]
+    graph.add_node(op, [], tensor, node_id=tensor.name)
+
+
+def _kernel_graph(op, inputs, output, *, factor: float = 1.0):
+    """The program of the one kernel ``op``: its pair tables bound as the constants they are (:func:`_pair_table`), every
+    other buffer it reads an input."""
+    from emmy.compiler.graph import Graph
+    from emmy.compiler.ir.base import InputOp
+
+    graph = Graph()
+    for name, tensor in inputs.items():
+        if name.endswith("_f4_pairs"):
+            _pair_table(graph, tensor, factor=factor)
+        else:
+            graph.add_node(InputOp(), [], tensor, node_id=name)
+            graph.inputs.append(name)
+    graph.add_node(op, list(inputs), output, node_id=output.name)
+    graph.outputs = [output.name]
+    return graph
+
+
 def _fused_pair_node(*, m=512, n=4096, k=4096, block=16):
     """The fused gate\u2297up shape: TWO channels over one shared packed-decode A cone, each with
     its own packed-decode weight. What a quantized SwiGLU MLP binds to."""
@@ -1308,8 +1359,6 @@ def test_native_fp4_runtime_rows_reuse_one_compilation(k):
     """One symbolic kernel covers partial and complete M tiles with non-power-of-two scales."""
     from emmy.compiler.backend.cuda.backend import CudaBackend
     from emmy.compiler.context import Context
-    from emmy.compiler.graph import Graph
-    from emmy.compiler.ir.base import InputOp
     from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
@@ -1322,11 +1371,7 @@ def test_native_fp4_runtime_rows_reuse_one_compilation(k):
         inputs=inputs,
         output_specs=(OutputSpec(parse_body("y[m, n] = acc")[0]),),
     )
-    graph = Graph()
-    for name, tensor in inputs.items():
-        graph.add_node(InputOp(), [], tensor, node_id=name)
-    graph.add_node(op, list(inputs), Tensor("y", ("num_tokens", n), F32), node_id="y")
-    graph.inputs, graph.outputs = list(inputs), ["y"]
+    graph = _kernel_graph(op, inputs, Tensor("y", ("num_tokens", n), F32))
     with pinned_knobs({"TILE": f"{K64}/f1x2/k4", "WORK": "w4x1", "STAGE": "d2/smem-async", "REDUCE": ""}):
         compiled, kernels = compile_with_kernels(graph, ctx=Context.from_target((12, 0)))
     assert "num_tokens" in compiled.nodes["y"].op.runtime_args and _is_block_scaled(kernels["y"])
@@ -1387,6 +1432,43 @@ def test_fp4_tma_leaves_computed_activation_codes_to_cp_async():
     tile = _tile(K64, "f1x4/k4", "w1x4", axes)
     assert _block_scaled_warp_stage(node, tile, Stage.parse("d2/smem-tma"), 200 * 1024, computed, inputs, ka) is None
     assert _block_scaled_warp_stage(node, tile, Stage.parse("d2/smem-async"), 200 * 1024, computed, inputs, ka) is not None
+
+
+@pytest.mark.parametrize("factor", [1.0, 2.0], ids=["format-table", "other-table"])
+@pytest.mark.parametrize(
+    ("make", "pins", "capability"),
+    [
+        (_node, {**PACKED_PINS, "STAGE": "d2/smem-async"}, (9, 0)),
+        (_node, {**PACKED_PINS, "STAGE": "d2/smem-tma"}, (9, 0)),
+        (_pair_node, {"TILE": f"{K64}/f1x2/k4", "WORK": "w4x1", "STAGE": "d2/smem-async", "REDUCE": ""}, (12, 0)),
+        (_pair_node, {"TILE": f"{K64}/f1x2/k4", "WORK": "w4x1", "STAGE": "d2/smem-tma", "REDUCE": ""}, (12, 0)),
+    ],
+    ids=["packed-async", "packed-tma", "native-async", "native-tma"],
+)
+def test_a_schedule_that_decodes_the_bytes_itself_needs_the_format_table(make, pins, capability, factor):
+    """A copy transport moves the packed bytes and decodes them as e2m1 without reading the table the kernel looks them
+    up in, so it stands only where the program binds that table to the format's values."""
+    from emmy.compiler.context import Context
+    from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
+    from emmy.compiler.pipeline import LoweringError
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+
+    node, inputs, axes, ka = make(m=64, n=128, k=768)
+    op = TileOp(
+        op=projection((node,)),
+        place=Placement(free=axes),
+        axes=(*axes, ka),
+        inputs=inputs,
+        output_specs=(OutputSpec(parse_body("y[m, n] = acc")[0]),),
+    )
+    graph = _kernel_graph(op, inputs, Tensor("y", (64, 128), F32), factor=factor)
+    with pinned_knobs(pins):
+        if factor == 1.0:
+            _, kernels = compile_with_kernels(graph, ctx=Context.from_target(capability))
+            assert _packed_drains(kernels) or _is_block_scaled(kernels)
+        else:
+            with pytest.raises(LoweringError, match="does not bind to the e2m1 pair table"):
+                compile_with_kernels(graph, ctx=Context.from_target(capability))
 
 
 # --- the producer band's one illegal partner ---------------------------------------------------
@@ -1453,8 +1535,6 @@ def test_native_fp4_unit_n_matches_decoded_numpy(rows, k):
     """Non-power-of-two scales at decode size and an odd number of two-slot K tiles."""
     from emmy.compiler.backend.cuda.backend import CudaBackend
     from emmy.compiler.context import Context
-    from emmy.compiler.graph import Graph
-    from emmy.compiler.ir.base import InputOp
     from emmy.compiler.ir.tile import Placement, TileOp
     from emmy.compiler.ir.tile.ir import OutputSpec
     from emmy.compiler.pipeline.search.pins import pinned_knobs
@@ -1467,11 +1547,7 @@ def test_native_fp4_unit_n_matches_decoded_numpy(rows, k):
         inputs=inputs,
         output_specs=(OutputSpec(write=parse_body("y[m, n] = acc")[0]),),
     )
-    graph = Graph()
-    for name, tensor in inputs.items():
-        graph.add_node(InputOp(), [], tensor, node_id=name)
-    graph.add_node(op, list(inputs), Tensor("y", (rows, 1), F32), node_id="y")
-    graph.inputs, graph.outputs = list(inputs), ["y"]
+    graph = _kernel_graph(op, inputs, Tensor("y", (rows, 1), F32))
     rng = np.random.default_rng(42)
     values = np.array([0, 0.5, 1, 1.5, 2, 3, 4, 6, 0, -0.5, -1, -1.5, -2, -3, -4, -6], np.float64)
     byte = np.arange(256)
