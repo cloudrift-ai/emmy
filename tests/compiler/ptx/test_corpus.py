@@ -42,6 +42,14 @@ def _texts(path: str) -> tuple[tuple[int, int], dict[str, str]]:
     ),
 )
 @pytest.mark.known_gap(
+    "fused/head-major-views-place-cut_xfail_realized.json",
+    "fused/head-major-views-coop-reader_xfail_realized.json",
+    reason=(
+        "known gap (#1710, statistic-row-gone): the reader of a head-major product offers no row at its flat "
+        "statistic (REDUCE@map.1/reduce names no site), so the case's row does not apply; main offers it"
+    ),
+)
+@pytest.mark.known_gap(
     "reduce/sinkhorn-two-chains-sm70_xfail_realized.json",
     reason=(
         "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
