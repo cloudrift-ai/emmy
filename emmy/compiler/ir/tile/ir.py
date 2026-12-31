@@ -55,7 +55,7 @@ from emmy.compiler.ir.schedule.views import (
 from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, OutputSpec, Statement, Subroutine, Write, free_names, written_out
 from emmy.compiler.ir.tile.boundary import apply_output_specs
 from emmy.compiler.ir.tile.normalize import normalize_fold_tree
-from emmy.compiler.ir.tile.ops import Sched, carries_partition, chain_members, kernel_roots, loaded_buffers, refused_roots
+from emmy.compiler.ir.tile.ops import Sched, carries_partition, chain_members, kernel_roots, loaded_buffers, refused_roots, swept_projection
 from emmy.compiler.ir.tile.path import Site, sites
 from emmy.compiler.ir.tile.state import Cells, state_cells
 
@@ -825,12 +825,20 @@ class TileOp(Op):
         return frozenset(self.node_id(root) for root in refused_roots(self.op, tuple(self.output_specs)))
 
     @cached_property
-    def swept_sites(self) -> frozenset[NodeId]:
+    def swept_sites(self) -> frozendict[NodeId, frozenset]:
         """The contraction sites whose output rides a store's sweep, a loop of the block the grid does not bind
-        (:meth:`Sched.swept`): a tile there is walked by that loop. A map's register strip is no product, so it is none."""
-        return frozenset(
-            site for site in self.node_sites if (node := self.sites[site].node).as_contraction() is not None and self.grid_sched.swept(node)
-        )
+        (:meth:`Sched.swept`): a tile there is walked by that loop. A map's register strip is no product, so it is none.
+        Each with the stores its tile writes (:func:`~emmy.compiler.ir.tile.ops.swept_projection`), none where no region
+        is its own."""
+        out = {}
+        for site in self.node_sites:
+            node = self.sites[site].node
+            if node.as_contraction() is None or not self.grid_sched.swept(node):
+                continue
+            with binding_extents(self.extents):
+                found = swept_projection(self.op, tuple(self.output_specs), node, self.axes)
+            out[site] = frozenset((spec.write.output, tuple(spec.write.index)) for spec in found[1]) if found else frozenset()
+        return frozendict(out)
 
     @cached_property
     def chain_pairs(self) -> tuple[tuple[NodeId, NodeId], ...]:

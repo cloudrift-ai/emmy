@@ -107,7 +107,16 @@ class M(nn.Module):
 m = M()
 m(torch.randn(2, 8, 8), torch.randn(2, 8, 8), torch.randn(3))
 """
-_BATCH_FUSED = {"PLACE": "fuse"}
+# Two products in one stored cell, beside an unrelated output that leaves the kernel no grid: one region over the sweep.
+_SUM = """
+import torch, torch.nn as nn
+class M(nn.Module):
+    def forward(self, a, b, c, d, x):
+        return a @ b + c @ d, x * 2.0
+m = M()
+m(torch.randn(8, 8), torch.randn(8, 8), torch.randn(8, 8), torch.randn(8, 8), torch.randn(3))
+"""
+_FUSED = {"PLACE": "fuse"}
 _ONE_ROW = _BF16.replace("4, 4, 16, 32", "4, 4, 1, 32").replace("torch.randn(4, 64, 32)", "torch.randn(4, 4, 32)")
 _NAMES = ("q", "k", "v", "state")
 _MMA = "mma_m16n8k16_bf16_f32"
@@ -502,14 +511,16 @@ _SLOW = pytest.mark.sweep  # minutes each: the offer of a 16-bit product holds h
         # A chunk of one row: no product over the sweep has a side to tile.
         (_ONE_ROW, None, False),
         # A batch between the sides' loops, walked around the tile.
-        (_BATCH, _BATCH_FUSED, True),
+        (_BATCH, _FUSED, True),
+        # One tile writes the cells of the two products' region: the other product takes none.
+        (_SUM, _FUSED, True),
         pytest.param(_BF16, None, True, marks=_SLOW),
         pytest.param(_F16, None, True, marks=_SLOW),
         pytest.param(_FP8, None, True, marks=_SLOW),
         pytest.param(_TWO, None, True, marks=_SLOW),
         pytest.param(_SHARED, None, True, marks=_SLOW),
     ],
-    ids=["f32", "heads", "one-row", "batch", "bf16", "f16", "fp8", "two", "shared-operand"],
+    ids=["f32", "heads", "one-row", "batch", "sum", "bf16", "f16", "fp8", "two", "shared-operand"],
 )
 def test_every_offered_tile_over_the_sweep_binds(code: str, placed: dict[str, str] | None, tiled: bool) -> None:
     """What a site offers, the binder builds: every offered row with a tile over the sweep binds, with no refusal and
@@ -525,11 +536,11 @@ def test_a_loop_of_the_sweep_between_the_sides_stands_around_the_tile(tile: str)
     """The batch of a product stands between the loops of its two sides, in a kernel with no grid: the tile is laid
     where the outer side's loop stood, and the batch's loop around it."""
     ctx = Context.probe()
-    graph, _, cut, node = _cut(_BATCH, ctx, placed=_BATCH_FUSED)
+    graph, _, cut, node = _cut(_BATCH, ctx, placed=_FUSED)
     piece = cut.nodes[node].op
     (root,) = [piece.sites[site].node for site in piece.node_sites if piece.sites[site].node.as_contraction() is not None]
     assert _swept_root_refusal(piece, root) is None
-    pins = {**_BATCH_FUSED, "TILE": tile, "WORK": "t16x8"}
+    pins = {**_FUSED, "TILE": tile, "WORK": "t16x8"}
     with pinned_knobs(pins):
         (bound,) = [
             n.op

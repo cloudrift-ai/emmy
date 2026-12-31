@@ -938,7 +938,7 @@ def _relation_refusal(site: NodeId, pick, relation: _Relation, *, roots, swept, 
 
     ``pick`` is a site's tile choice or one of its supports; both carry ``node``, ``work``, ``axes`` and
     ``fragments``, and the rules read nothing else. The shared-root, chain and nested-tile rules (``roots``, with
-    ``swept`` the sites whose output rides the block's sweep,
+    ``swept`` the sites whose output rides the block's sweep and the stores a tile at each writes,
     ``pairs``, ``nests``: the kernel's) are the binder's dispatch applied at the offer; the inventory, canonical-form and physical-axis
     rules read the tile; the seam rule reads the claims, which only a support completes with its transport's K
     slab — so a choice passing here may still have no support that does."""
@@ -954,6 +954,11 @@ def _relation_refusal(site: NodeId, pick, relation: _Relation, *, roots, swept, 
     if any(at in swept and choice.tile.is_tiled for at, choice in picks.items()) and any(binds(at, c) for at, c in picks.items()):
         # The binder builds such a kernel around its scheduled root, and only the scalar lowering walks the sweep.
         return "a tile over the sweep beside a scheduled root, which leaves the sweep no scalar lowering to walk it in"
+    if site in swept and node.tile.is_tiled:
+        others = (at for at, choice in relation.nodes.items() if at != site and at in swept and choice.tile.is_tiled)
+        if any(swept[at] & swept[site] for at in others):
+            # A tile writes its region's stores, and folds every other product of the region inside its cells.
+            return "a second tile over the sweep in one region, whose stores the first one writes"
     for root, member in pairs:
         if site not in (root, member):
             continue
