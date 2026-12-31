@@ -30,8 +30,8 @@ def _texts(path: str) -> tuple[tuple[int, int], dict[str, str]]:
     "fused/gdn-conv-cut-inside-contraction_xfail_realized.json",
     reason=(
         "known gap (#1710, cut-gone): the case's decision is no cut the fresh kernel offers (the projection is "
-        "read at three places and is no longer one subroutine called at all three): the restamp drops it with its "
-        "rows, so strict evidence has no arm; main realizes it"
+        "read at three places and is no longer one subroutine called at all three). The case is about a piece that "
+        "nothing reads, and no two cuts of the fresh kernel leave one: it needs another program, not another decision"
     ),
 )
 @pytest.mark.known_gap(
@@ -61,14 +61,6 @@ def _texts(path: str) -> tuple[tuple[int, int], dict[str, str]]:
     reason=(
         "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
         "kernel holds no recurrence and the kept value and the tiles over the sweep is not offered; main offers it"
-    ),
-)
-@pytest.mark.known_gap(
-    "fused/gdn-conv-join-in-place-name_xfail_realized.json",
-    reason=(
-        "known gap (#1710, cut-gone): the case's decision is no cut the fresh kernel offers (the piece is re-keyed "
-        "and none of its composed cuts leaves the stored pieces): the restamp drops it with its rows, so strict "
-        "evidence has no arm; main realizes it"
     ),
 )
 @pytest.mark.known_gap(
