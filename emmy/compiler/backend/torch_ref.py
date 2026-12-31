@@ -611,6 +611,12 @@ def build_callable(
                 op_callable = _float8_values(op_callable, float8s)
         compute_steps.append((nid, op_callable, list(node.inputs), out_dtype))
     out_ids = tuple(graph.outputs)
+    # What each step reads for the last time, dropped after it as eager code lets go of a local: a program's results
+    # together can be many times the memory any one step needs.
+    last_use = {i: nid for nid, _, in_ids, _ in compute_steps for i in [nid, *in_ids] if i not in out_ids}
+    spent: dict[str, list[str]] = {}
+    for i, nid in last_use.items():
+        spent.setdefault(nid, []).append(i)
     tensors = [input_tensors[i] for i in tensor_ids]
     if compute_dtype is not None:
         tensors = [t.to(compute_dtype) if torch.is_tensor(t) and t.is_floating_point() else t for t in tensors]
@@ -621,6 +627,9 @@ def build_callable(
         for nid, op_callable, in_ids, out_dtype in compute_steps:
             v = op_callable([env[i] for i in in_ids])
             env[nid] = v if out_dtype is None else v.to(out_dtype)
+            del v
+            for i in spent.get(nid, ()):
+                del env[i]
         if len(out_ids) == 1:
             return env[out_ids[0]]
         return tuple([env[out_id] for out_id in out_ids])
