@@ -567,8 +567,9 @@ def test_every_offered_tile_over_the_sweep_of_program_7_binds() -> None:
 
 def _refused_rows(cut, node, pins: dict) -> tuple[list[str], bool]:
     """The refusal of the first offered row of ``cut``'s kernel ``node`` with a tile over the sweep that the binder
-    refuses, if there is one, and whether any row had one. A row stands for every row that agrees with it on what the binder's walk of the tiles
-    reads: each tile's atom and units, the kernel's ``WORK`` and its operands' stages. The rest is register counts."""
+    refuses, if there is one, and whether any row had one. A row stands for every row that agrees with it on what the
+    binder's walk of the tiles reads: each tile's atom and units, the kernel's ``WORK`` and its operands' stages. The
+    rest is register counts."""
     root = cut.nodes[node]
     piece = root.op
     sites = sorted(piece.swept_sites)
