@@ -30,7 +30,7 @@ from emmy.compiler.ir.kernel import KernelOp, Smem
 from emmy.compiler.ir.kernel.ir import ELEM_COL, ELEM_ROW, FRAG_COL, FRAG_ROW, THREAD_COORDS
 from emmy.compiler.ir.pure.fold import EXTENTS
 from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.stmt import Body, Load, Write, exposed_defines, free_names, loops_shared, optimize_body
+from emmy.compiler.ir.stmt import Body, Load, Loop, Write, exposed_defines, free_names, loops_shared, optimize_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection, reduce_plan, sched_of
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
@@ -93,7 +93,9 @@ def _loading_once(body: Body) -> Body:
     """``body``, the statements of a cell one thread computes, with the loops that walk one range joined where that
     saves a load. The lift stands a store of a fold's round in a loop beside the fold, so that both spellings are
     offered one schedule; a schedule that shares neither loop out leaves both to the thread, which would load the row
-    twice."""
+    twice. A loop the schedule does share out steps, and that body stays as the schedule wrote it."""
+    if any(isinstance(stmt, Loop) and stmt.step is not None for stmt in body.iter()):
+        return body
 
     def loads(body: Body) -> int:
         return len(list(optimize_body(body).iter_of_type(Load)))
