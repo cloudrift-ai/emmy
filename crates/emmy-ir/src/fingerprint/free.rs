@@ -605,7 +605,7 @@ fn carries(body: &Body, folds: &[Accum]) -> bool {
     body.iter_stmts().iter().any(|stmt| match &**stmt {
         Statement::Accum(accum) => {
             let from = accum.base.filter(|from| *from != accum.name);
-            fold(&accum.name).is_some_and(|held| held.op != accum.op)
+            fold(&accum.name).is_some_and(|held| held.op != accum.op || from.is_some())
                 || (accum.value.free_vars().iter().chain(&from)).any(|name| fold(name).is_some())
         }
         Statement::Loop(l)
@@ -1793,8 +1793,12 @@ impl Run<'_> {
                     held
                 }
             };
-            let ty = Self::types_of(&folds[..1], types)[0];
-            carried.push((accum.name, Typed::of(held[0], ty)));
+            let own = folds
+                .iter()
+                .position(|of| of.name == accum.name)
+                .expect("a fold of its group");
+            let ty = Self::types_of(&folds, types)[own];
+            carried.push((accum.name, Typed::of(held[own], ty)));
         }
         for (name, total) in carried {
             env.insert(name, Slot::Value(total));
