@@ -284,12 +284,15 @@ m(torch.randn(2, {n}, {n}) * 0.1)
 """
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
+@pytest.mark.known_gap(
+    "g6k",
+    "g6k1",
+    "g6k2",
+    "g6k3",
+    raises=ValueError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and the split of its steps is not offered; main offers it"
+        "known gap (#1710, mask-clamp): a row step reads its state at the clamp of its mask (`c ? b : 0`), so the "
+        "composition of its steps is not offered; main offers it"
     ),
 )
 @pytest.mark.parametrize("pin", ["", "g2k", "g6k", "g6k1", "g6k2", "g6k3"])
@@ -333,11 +336,10 @@ m(torch.randn(1, 32, 2, 8), torch.randn(1, 32, 2, 8), torch.randn(1, 32, 2, 8), 
 
 @pytest.mark.xfail(
     strict=True,
-    run=False,
+    raises=ValueError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and the split of its steps is not offered; main offers it. Not run: it takes "
-        "up to 3 minutes"
+        "known gap (#1710, chain-written-out): the chunks' steps are rolled, and the kernel cut out of them is not "
+        "read as an affine map of its state, so the composition of its steps is not offered; main offers it"
     ),
 )
 @pytest.mark.parametrize("pin", ["g3k", "g3k2"])
@@ -472,14 +474,6 @@ def test_the_composed_parts_match_the_sequential_walk_on_the_gpu() -> None:
     np.testing.assert_allclose(np.asarray(result.outputs["out"]).reshape(want.shape), want, rtol=1e-4, atol=1e-5)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=(ValueError, AssertionError),
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and the split of its steps is not offered; main offers it"
-    ),
-)
 def test_the_delta_rule_splits_and_matches_eager() -> None:
     """The inter-chunk delta rule of ``test_roll_recurrence``, rolled, cut out into the kernel of its steps, split
     two ways and run as Loop IR against eager PyTorch: its step ``S·exp(g) + kᵀv`` reads the state at its own cell
@@ -505,14 +499,6 @@ def test_the_delta_rule_splits_and_matches_eager() -> None:
     np.testing.assert_allclose(np.concatenate([arrays[name] for name in chunks], axis=1), reference, rtol=1e-4, atol=1e-5)
 
 
-@pytest.mark.known_gap(
-    "g2k",
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and the split of its steps is not offered; main offers it"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.parametrize("pin", ["g2k", "g6k", "g6k3"])

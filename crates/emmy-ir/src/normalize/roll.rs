@@ -1,27 +1,24 @@
 //! Copies rolled into one loop: a chain of steps that are one step taken again is one recurrence.
 //!
-//! Fusion joins a region as subroutines that call each other. A state of a chain is a subroutine whose value the
-//! next step reads; what stands between two states is inside the step. A link is a state written with what
-//! stands between it and the state before expanded, so that it calls that state and, beside it, only what is no state
-//! and computed of none: the inputs of the chain, which every step may read. A step may hold several states in turn;
-//! then every second or third of them is a link. Where a run of links is one body with one whole number in it, the
-//! run is a recurrence: its step that body, its seed the state ahead of the run, and a call of the k-th link a call of
-//! the recurrence at step k. Written out instead, a chain that reads the state before at two cells doubles at every
-//! link.
+//! Fusion joins a region as subroutines that call each other. A state of a chain is a subroutine whose value the next
+//! step reads, or a value the kernel stores; what stands between two states is inside the step. A link is a state
+//! written with what stands between it and the state before expanded, so that it calls that state and, beside it,
+//! only what is no state and computed of none: the inputs of the chain, which every step may read. A step may hold
+//! several states in turn; then every second or third of them is a link. Where a run of links is one body with one
+//! whole number in it, the run is a recurrence: its step that body, its seed the state ahead of the run, and a call
+//! of the k-th link a call of the recurrence at step k. Written out instead, a chain that reads the state before at
+//! two cells doubles at every link.
 //!
-//! A chain whose links are one subroutine each is always rolled. One whose step was put together from several is rolled
-//! where the body does not end written out ([`written_out`](super::plain::written_out)): a kernel that does keeps the
-//! form it has.
+//! Links are one body with one whole number in it where their texts are the same once every name is replaced by the
+//! order it is first met in, the call of the state before by a read of the recurrence, and every whole number on a
+//! coordinate by a hole: in the index of a load, an argument, a test, a range and the extent of a loop. The numbers
+//! of each hole move by one stride from link to link, and the step holds the start and the stride there. A link at an
+//! end of a run whose number left its text is told by the key of the kernel that stores it.
 //!
-//! Links are one body with one whole number in it where their texts are the same once every name is replaced by
-//! the order it is first met in, the call of the state before by a read of the recurrence, and every whole number
-//! on a coordinate by a hole: in the index of a load, an argument, a test, a range and the extent of a loop. The
-//! numbers of each hole move by one stride from link to link, and the step holds the start and the stride there.
-//! That is the plainest case of an exact comparison, and no hash is asked.
-//!
-//! What is not rolled here stays written out: a link that differs outside its holes, a step that reads cells its
-//! state does not have, a link at an end of a run whose number has left its text, statements of the kernel itself,
-//! and operands of one sum.
+//! A chain inside the step of another is rolled first, and the recurrences that leaves, one a step, are one with the
+//! step among its cells. What is not rolled here stays written out: a link that differs outside its holes, a step
+//! that reads cells its state does not have, statements of the kernel itself that store nothing, and a chain that
+//! computes no state twice.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -29,8 +26,9 @@ use std::sync::Arc;
 use super::extend_simplify_ctx;
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Seed, Subroutine};
-use crate::expr::{Expression, SimplifyCtx, parse};
-use crate::field::SubroutineRef;
+use crate::elementwise::Operation;
+use crate::expr::{ExprClass, Expression, SimplifyCtx, parse};
+use crate::field::{Exprs, SubroutineRef};
 use crate::statement::*;
 use crate::{Name, Result};
 
@@ -46,145 +44,168 @@ fn plain(sub: &Subroutine) -> bool {
     sub.seed.is_none() && sub.open.is_none()
 }
 
-/// The subroutines `body` reaches through calls, each once, and for each the plain subroutines its own statements
-/// call. `None` for one whose statements read a recurrence.
-type Called = HashMap<usize, (Arc<Subroutine>, Option<Vec<Arc<Subroutine>>>, usize)>;
+/// The subroutines `body` reaches, each once: what its own statements and its seed call, and its place in the order they
+/// are met in, which is the order of the input.
+type Called = HashMap<usize, (Arc<Subroutine>, Vec<Arc<Subroutine>>, usize)>;
 
-fn reached(body: &Body, found: &mut Called) {
-    fn met(sub: &Arc<Subroutine>, found: &mut Called) {
-        if found.contains_key(&key(sub)) {
-            return;
-        }
-        // Each with its place in the order they are met in, which is the order of the input.
-        let place = found.len();
-        found.insert(key(sub), (sub.clone(), calls_of(&sub.body), place));
-        reached(&sub.body, found);
-        if let Some(seed) = sub.seed.as_ref().and_then(Seed::value) {
-            met(seed, found);
-        }
+fn met(sub: &Arc<Subroutine>, found: &mut Called) {
+    if found.contains_key(&key(sub)) {
+        return;
     }
-    for stmt in body.iter_stmts() {
-        if let Statement::Call(call) = &*stmt {
-            met(&call.target.0, found);
-        }
+    let mut called = calls_of(&sub.body);
+    if let Some(seed) = sub.seed.as_ref().and_then(Seed::value) {
+        called.push(seed.clone());
+    }
+    let place = found.len();
+    found.insert(key(sub), (sub.clone(), called.clone(), place));
+    for sub in &called {
+        met(sub, found);
     }
 }
 
-fn calls_of(body: &Body) -> Option<Vec<Arc<Subroutine>>> {
+fn reached(body: &Body) -> Called {
+    let mut found = Called::new();
+    for sub in calls_of(body) {
+        met(&sub, &mut found);
+    }
+    found
+}
+
+/// What the statements of `body` call, each once in the order they are met in.
+fn calls_of(body: &Body) -> Vec<Arc<Subroutine>> {
     let mut called: Vec<Arc<Subroutine>> = Vec::new();
     for stmt in body.iter_stmts() {
-        match &*stmt {
-            Statement::Recur(_) => return None,
-            Statement::Call(call) => {
-                if call.recur.is_some() || !plain(&call.target.0) {
-                    return None;
-                }
-                if !called.iter().any(|held| Arc::ptr_eq(held, &call.target.0)) {
-                    called.push(call.target.0.clone());
-                }
-            }
-            _ => {}
-        }
-    }
-    Some(called)
-}
-
-/// `text`, an index, with each whole number in it a hole: the text with `#` for each, and the numbers.
-fn holes(text: &str) -> (String, Vec<i64>) {
-    let chars: Vec<char> = text.chars().collect();
-    let (mut out, mut found, mut at) = (String::new(), Vec::new(), 0);
-    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
-    while at < chars.len() {
-        let start = at;
-        if chars[at].is_ascii_digit() && (at == 0 || !word(chars[at - 1])) {
-            while at < chars.len() && chars[at].is_ascii_digit() {
-                at += 1;
-            }
-            let number: String = chars[start..at].iter().collect();
-            match (at < chars.len() && word(chars[at]), number.parse::<i64>()) {
-                (false, Ok(number)) => {
-                    found.push(number);
-                    out.push('#');
-                }
-                _ => out.push_str(&number),
-            }
+        let Statement::Call(call) = &*stmt else {
             continue;
-        }
-        out.push(chars[at]);
-        at += 1;
-    }
-    (out, found)
-}
-
-/// What a hole holds in the step: the number as text, or the sum that moves with the step.
-type Number<'a> = &'a mut dyn FnMut(i64) -> String;
-
-/// `given` with each whole number in it what `number` gives for that hole.
-fn filled(given: &Expression, number: Number) -> Result<Expression> {
-    let (text, found) = holes(&given.text());
-    if found.is_empty() {
-        return Ok(given.clone());
-    }
-    let mut found = found.into_iter();
-    let text: String = (text.chars())
-        .map(|c| match c {
-            '#' => number(found.next().expect("a hole has its number")),
-            other => other.to_string(),
-        })
-        .collect();
-    parse(&text)
-}
-
-/// A link read as a step: its statements with the call of `before`, or every call where none is named, a read of the
-/// recurrence one step back, and each whole number on a coordinate what `number` gives for that hole, in the order the holes are met. `extent`
-/// gives a loop its extent and, where that moves with the step, the end of its range.
-fn as_step(
-    body: &Body,
-    before: Option<&Arc<Subroutine>>,
-    back: &Expression,
-    number: Number,
-    extent: &mut dyn FnMut(i64) -> (i64, Option<String>),
-) -> Result<Body> {
-    let mut stmts = Vec::with_capacity(body.len());
-    for stmt in body.stmts() {
-        let own = match &**stmt {
-            Statement::Call(call)
-                if before.is_none_or(|before| Arc::ptr_eq(&call.target.0, before)) =>
-            {
-                let mut args = vec![back.clone()];
-                for arg in call.args.iter() {
-                    args.push(filled(arg, number)?);
-                }
-                Arc::new(Statement::Recur(Recur {
-                    name: call.name,
-                    args: args.into(),
-                }))
+        };
+        for sub in std::iter::once(&call.target).chain(&call.recur) {
+            if !called.iter().any(|held| Arc::ptr_eq(held, &sub.0)) {
+                called.push(sub.0.clone());
             }
+        }
+    }
+    called
+}
+
+/// What a hole holds in the step: the number, or the sum that moves with the step.
+type Number<'a> = &'a mut dyn FnMut(i64) -> Expression;
+
+/// `given`, a coordinate, a test or what they are made of, with each whole number in it what `number` gives for that
+/// hole. A sum has one hole, its offset, met behind its terms, and a sum of no offset has the offset zero: the first
+/// chunk of a buffer is read at `i` where the next is read at `i + 4`. A term is asked the same of what it is made
+/// of, so a factor, a divisor and a bound are holes too.
+fn filled(given: &Expression, number: Number) -> Expression {
+    /// The terms of the sum `e`, each with whether it is taken away, and its offset; `None` past what a number holds.
+    fn sum(
+        e: &Expression,
+        away: bool,
+        terms: &mut Vec<(bool, Expression)>,
+        offset: i64,
+    ) -> Option<i64> {
+        if let Some(held) = e.int_literal() {
+            return match away {
+                true => offset.checked_sub(held),
+                false => offset.checked_add(held),
+            };
+        }
+        match e.as_binary() {
+            Some((Operation::Add, left, right)) => {
+                let offset = sum(left, away, terms, offset)?;
+                sum(right, away, terms, offset)
+            }
+            Some((Operation::Subtract, left, right)) => {
+                let offset = sum(left, away, terms, offset)?;
+                sum(right, !away, terms, offset)
+            }
+            _ => {
+                terms.push((away, e.clone()));
+                Some(offset)
+            }
+        }
+    }
+    if ExprClass::Index.check(given).is_err() {
+        return given.clone();
+    }
+    let mut terms = Vec::new();
+    let Some(offset) = sum(given, false, &mut terms, 0) else {
+        return given.clone();
+    };
+    let terms: Vec<(bool, Expression)> = (terms.into_iter())
+        .map(|(away, term)| (away, term.map_children(&mut |held| filled(held, number))))
+        .collect();
+    let offset = number(offset);
+    // The offset stands behind the terms, or ahead of them where the first is taken away.
+    let ahead = terms.first().is_none_or(|(away, _)| *away);
+    let start = ahead.then(|| offset.clone());
+    let made = terms
+        .into_iter()
+        .fold(start, |made, (away, term)| match made {
+            None => Some(term),
+            Some(made) => {
+                let operation = match away {
+                    true => Operation::Subtract,
+                    false => Operation::Add,
+                };
+                Some(Expression::binary(operation, made, term))
+            }
+        })
+        .expect("an offset or a term");
+    match ahead {
+        true => made,
+        false => plus(made, &offset),
+    }
+}
+
+/// `sum` and `offset`: the sum itself where that is zero, and a difference where it is below.
+fn plus(sum: Expression, offset: &Expression) -> Expression {
+    match offset.as_literal().and_then(|lit| lit.value.int()) {
+        Some(0) => sum,
+        Some(below @ ..0) => Expression::binary(Operation::Subtract, sum, Expression::int(-below)),
+        _ => Expression::binary(Operation::Add, sum, offset.clone()),
+    }
+}
+
+/// What a call of a step is read as, given its arguments: `None` for one that stays the call it is.
+type Read<'a> = &'a dyn Fn(&Call, &[Expression]) -> Option<Statement>;
+
+/// `written` as a step: each whole number on a coordinate what `number` gives for that hole, in the order the holes are met,
+/// and each call what `read` makes of it. `extent` gives a loop its extent and, where that moves with the step, the end of
+/// its range; `None` where the loop takes no trip.
+fn as_step(
+    written: &Body,
+    read: Read,
+    number: Number,
+    extent: &mut dyn FnMut(i64) -> Option<(i64, Option<Expression>)>,
+) -> Option<Body> {
+    let mut stmts = Vec::with_capacity(written.len());
+    for stmt in written.stmts() {
+        let own = match &**stmt {
             Statement::Load(_)
-            | Statement::Call(_)
             | Statement::Recur(_)
             | Statement::Select(_)
-            | Statement::Cond(_) => {
-                Statement::try_map_classed_expressions(stmt, &mut |_, given| filled(given, number))?
+            | Statement::Cond(_)
+            | Statement::Call(_) => {
+                let own = Statement::map_expressions(stmt, &mut |given| filled(given, number));
+                match &*own {
+                    Statement::Call(call) => {
+                        read(call, &call.args).map_or_else(|| own.clone(), Arc::new)
+                    }
+                    _ => own,
+                }
             }
             Statement::Loop(l) => {
-                let ranged = Statement::try_map_classed_expressions(stmt, &mut |_, given| {
-                    filled(given, number)
-                })?;
+                let ranged = Statement::map_expressions(stmt, &mut |given| filled(given, number));
                 match (l.axis.extent.as_static(), &l.range) {
                     (Some(trips), range) => {
-                        let (fixed, end) = extent(trips);
+                        let (fixed, end) = extent(trips)?;
                         let Statement::Loop(ranged) = &*ranged else {
                             unreachable!("a loop stays a loop")
                         };
                         let moved = match (end, range) {
                             (None, _) => ranged.range.clone(),
-                            (Some(end), None) => Some((Expression::int(0), parse(&end)?)),
-                            (Some(_), Some(_)) => {
-                                return Err(crate::Error::Value(
-                                    "a loop with a range whose extent moves".into(),
-                                ));
-                            }
+                            (Some(end), None) => Some((Expression::int(0), end)),
+                            // A loop with a range whose extent moves is no loop of a step.
+                            (Some(_), Some(_)) => return None,
                         };
                         Arc::new(Statement::Loop(Loop {
                             axis: Axis::new(
@@ -207,57 +228,159 @@ fn as_step(
             false => {
                 let mut inner = Vec::with_capacity(nested.len());
                 for held in &nested {
-                    inner.push(as_step(held, before, back, number, extent)?);
+                    inner.push(as_step(held, read, number, extent)?);
                 }
                 super::with_bodies(&own, inner)
             }
         });
     }
-    Ok(Body::new(stmts))
+    Some(Body::new(stmts))
 }
 
-/// A link's text with every hole empty, and the numbers of its holes.
+/// A read of the state before at `args`, told apart from the reads of the values of a step by `which`.
+fn mark(which: usize, name: Name, args: &[Expression]) -> Statement {
+    Statement::Recur(Recur {
+        name,
+        args: std::iter::once(Expression::int(which as i64))
+            .chain(args.iter().cloned())
+            .collect(),
+    })
+}
+
+/// A subroutine's text with every hole empty, and the numbers of its holes.
 type Shape = (String, Vec<i64>);
 
-/// What tells two links apart but for their whole numbers: the parameters and the statements of the link read as
-/// a step with every hole empty, its names by the order they are first met in; and the numbers of its holes, those
-/// of the extents of its loops among them.
+/// What tells two links apart but for their whole numbers: the parameters of `sub` and the statements `written` read as a
+/// step with every hole empty, its names by the order they are first met in; and the numbers of its holes, those of the
+/// extents of its loops among them. A call of what `marked` gives a number is told by that number. `cells` says whether the extents of the
+/// parameters are part of the text: what stands between two states may grow with the step, as the rows of a triangle do.
 fn shape(
-    link: &Arc<Subroutine>,
+    sub: &Arc<Subroutine>,
     written: &Body,
-    before: Option<&Arc<Subroutine>>,
+    cells: bool,
+    marked: &dyn Fn(&Arc<Subroutine>) -> Option<usize>,
 ) -> Option<Shape> {
     let numbers = std::cell::RefCell::new(Vec::new());
     let read = as_step(
         written,
-        before,
-        &Expression::int(0),
+        &|call, args| marked(&call.target.0).map(|which| mark(which, call.name, args)),
         &mut |number| {
             numbers.borrow_mut().push(number);
-            "0".to_string()
+            Expression::int(0)
         },
         &mut |trips| {
             numbers.borrow_mut().push(trips);
-            (1, None)
+            Some((1, None))
         },
-    );
-    let read = read.ok()?;
+    )?;
     let mut names = HashSet::new();
     crate::identity::named(&read, &mut names, &mut HashSet::new());
-    names.extend(link.params());
-    let params: Vec<String> = (link.axes.iter())
-        .map(|axis| match before {
-            Some(_) => format!("{} in {}", axis.name, axis.extent.expression.text()),
-            // What stands between two states may grow with the step, as the rows of a triangle do.
-            None => axis.name.to_string(),
+    names.extend(sub.params());
+    let params: Vec<String> = (sub.axes.iter())
+        .map(|axis| match cells {
+            true => format!("{} in {}", axis.name, axis.extent.expression.text()),
+            false => axis.name.to_string(),
         })
         .collect();
     let text = crate::text::body_text(&read).ok()?;
-    let text = format!("({}) -> {}\n{text}", params.join(", "), link.result);
+    let text = format!("({}) -> {}\n{text}", params.join(", "), sub.result);
     Some((
         crate::identity::renamed(&text, &names, &[]).0,
         numbers.into_inner(),
     ))
+}
+
+/// The start and the stride of each hole of the bodies `shapes`, the first of them at place zero; `None` where they are no one body
+/// whose numbers move by one stride each.
+fn strides(shapes: &[Shape]) -> Option<Vec<(i64, i64)>> {
+    let [(text, first), (_, second), ..] = shapes else {
+        return None;
+    };
+    let strides: Vec<(i64, i64)> = (first.iter().zip(second))
+        .map(|(first, second)| (*first, second - first))
+        .collect();
+    (shapes.iter().enumerate())
+        .all(|(at, shape)| moved(shape, text, &strides, at))
+        .then_some(strides)
+}
+
+/// Whether the body of `shape` is the one of `text`, its numbers `strides` at the place `at`.
+fn moved(shape: &Shape, text: &str, strides: &[(i64, i64)], at: usize) -> bool {
+    let (other, numbers) = shape;
+    other == text
+        && numbers.len() == strides.len()
+        && (numbers.iter().zip(strides))
+            .all(|(number, (first, stride))| *number == first + at as i64 * stride)
+}
+
+/// One body taken at several places in a row: `written` as it is at the first of them, which is the place `base`, and
+/// where each hole starts there and how it moves.
+#[derive(Clone)]
+struct Taken {
+    written: Body,
+    strides: Vec<(i64, i64)>,
+    base: i64,
+}
+
+impl Taken {
+    /// The holes in order, each as its number at place zero and its stride.
+    fn holes(&self) -> impl FnMut() -> (i64, i64) + '_ {
+        let mut at = 0;
+        move || {
+            let (first, stride) = self.strides[at];
+            at += 1;
+            (first - self.base * stride, stride)
+        }
+    }
+
+    /// The body over the coordinate `place`, which takes `count` places from zero. `None` where a loop cannot hold an
+    /// extent that moves.
+    fn over(&self, place: Name, count: usize, read: Read) -> Option<Body> {
+        let next = std::cell::RefCell::new(self.holes());
+        let next = || (next.borrow_mut())();
+        let moving = |start: i64, stride: i64| {
+            let place = Expression::var(place.as_str());
+            let moved = match stride.abs() {
+                1 => place,
+                by => Expression::binary(Operation::Multiply, Expression::int(by), place),
+            };
+            match stride {
+                0 => Expression::int(start),
+                1.. => plus(moved, &Expression::int(start)),
+                _ => Expression::binary(Operation::Subtract, Expression::int(start), moved),
+            }
+        };
+        as_step(
+            &self.written,
+            read,
+            &mut |_| {
+                let (start, stride) = next();
+                moving(start, stride)
+            },
+            &mut |_| {
+                let (start, stride) = next();
+                let last = start + stride * (count as i64 - 1);
+                let fixed = start.max(last);
+                (start.min(last) >= 0 && fixed > 0)
+                    .then(|| (fixed, (stride != 0).then(|| moving(start, stride))))
+            },
+        )
+    }
+
+    /// The body at the one place `at`, each read of the state before and of a value of the step marked.
+    fn at(&self, at: i64, read: Read) -> Option<Body> {
+        let next = std::cell::RefCell::new(self.holes());
+        let next = || {
+            let (start, stride) = (next.borrow_mut())();
+            start + at * stride
+        };
+        as_step(
+            &self.written,
+            read,
+            &mut |_| Expression::int(next()),
+            &mut |_| Some((next(), None)).filter(|(trips, _)| *trips > 0),
+        )
+    }
 }
 
 /// Whether every read of the state before by the link `written` is at a cell that state has. A coordinate as long as the
@@ -307,23 +430,87 @@ fn reads_its_cells(link: &Arc<Subroutine>, written: &Body, before: &Arc<Subrouti
     within(written, &ctx, &axes, before)
 }
 
-/// Whether `link` is a step of one subroutine: it calls `before` and nothing else.
-fn alone(link: &Arc<Subroutine>, before: &Arc<Subroutine>) -> bool {
-    link.body.iter_stmts().iter().all(|stmt| match &**stmt {
-        Statement::Call(call) => Arc::ptr_eq(&call.target.0, before),
-        _ => true,
-    })
+/// A value the kernel stores: its buffer, the value as a subroutine of its cell, and the cell it is stored at. The last
+/// state of a chain may be read by no step and stored alone, and a state that is read may be stored too.
+struct Stored {
+    output: Name,
+    value: Arc<Subroutine>,
+    at: Exprs,
 }
 
-/// A run of links that are one step: the state ahead of it, the links, and the step they are.
-struct Run {
-    seed: Arc<Subroutine>,
-    links: Vec<Arc<Subroutine>>,
-    step: Name,
-    stepped: Body,
+/// The values the statements of `body` store, each of a buffer it stores once. One that is a subroutine `body` reaches is
+/// that object.
+fn stored(body: &Body) -> Result<Vec<Stored>> {
+    /// What a plain subroutine is but for the names in it: its text, its numbers, and the objects it calls.
+    fn told(sub: &Arc<Subroutine>) -> Option<(Shape, Vec<usize>)> {
+        let called = calls_of(&sub.body).iter().map(key).collect();
+        Some((shape(sub, &sub.body, true, &|_| Some(0))?, called))
+    }
+    let mut subs: Vec<_> = reached(body).into_values().collect();
+    if subs.is_empty() {
+        return Ok(Vec::new());
+    }
+    subs.sort_by_key(|(_, _, place)| *place);
+    let mut held = HashMap::new();
+    for (sub, _, _) in subs.into_iter().filter(|(sub, _, _)| plain(sub)) {
+        if let Some(told) = told(&sub) {
+            held.entry(told).or_insert(sub);
+        }
+    }
+    let mut out = Vec::new();
+    for write in body.writes() {
+        let Statement::Write(write) = &**write.stmt() else {
+            continue;
+        };
+        if let Some((value, at)) = super::plain::stored_subroutine(body, write.output)? {
+            let twin = told(&value).and_then(|told| held.get(&told).cloned());
+            out.push(Stored {
+                output: write.output,
+                value: twin.unwrap_or(value),
+                at,
+            });
+        }
+    }
+    Ok(out)
 }
 
-/// The subroutines `sub` reaches through plain calls, itself not among them, by their keys.
+/// `body`, a kernel, with each value of `stored` that is one of `links` stored by a call of it, and what alone computed it
+/// gone.
+fn stored_by_calls(body: &Body, stored: &[Stored], links: &[Arc<Subroutine>]) -> Body {
+    let mut taken: HashSet<Name> = body.defined().iter().copied().collect();
+    let mut any = false;
+    let out = body.map(&mut |stmt| {
+        let Statement::Write(write) = &**stmt else {
+            return Some(vec![stmt.clone()]);
+        };
+        let store = (stored.iter()).find(|store| {
+            store.output == write.output && links.iter().any(|link| Arc::ptr_eq(link, &store.value))
+        });
+        let Some(store) = store else {
+            return Some(vec![stmt.clone()]);
+        };
+        let name = (0..)
+            .map(|at| Name::new(&format!("{}__s{at}", write.values[0])))
+            .find(|name| !taken.contains(name))
+            .expect("a name is free");
+        taken.insert(name);
+        any = true;
+        let write = Statement::Write(Write {
+            values: Arc::from([name]),
+            ..write.clone()
+        });
+        Some(vec![
+            Call::of(name, &store.value, store.at.clone()),
+            Arc::new(write),
+        ])
+    });
+    match any {
+        true => super::once::unread_dropped(&out),
+        false => out,
+    }
+}
+
+/// The subroutines `sub` reaches, itself not among them, by their keys.
 fn reach(
     sub: &Arc<Subroutine>,
     found: &Called,
@@ -335,9 +522,8 @@ fn reach(
     let mut all = HashSet::new();
     for called in found
         .get(&key(sub))
-        .and_then(|(_, called, _)| called.as_ref())
         .into_iter()
-        .flatten()
+        .flat_map(|(_, called, _)| called)
     {
         all.insert(key(called));
         all.extend(reach(called, found, known).iter().copied());
@@ -347,16 +533,18 @@ fn reach(
     all
 }
 
-/// The state ahead of `sub`, where it is a step of a chain: the nearest subroutine of its parameters through which
-/// alone `sub` and what stands between the two reach anything older that is a state or computed of one. Read off the calls alone: nothing is written
-/// out, and whether the link reads cells that state has is not asked here.
-fn state_before(
+/// The states `sub` may stand on as a step of a chain: the nearest subroutines of its parameters through which alone
+/// `sub` and what stands between the two reach anything older that is a state or computed of one. A step may read
+/// several, none through another: a first step adds what the chain starts from to what it adds itself, and which of the two
+/// is the state only the next step tells. Read off the calls alone: nothing is written out, and whether the link reads
+/// cells that state has is not asked here.
+fn states_before(
     sub: &Arc<Subroutine>,
     found: &Called,
     known: &mut HashMap<usize, Arc<HashSet<usize>>>,
-) -> Option<Arc<Subroutine>> {
+) -> Vec<Arc<Subroutine>> {
     if !plain(sub) {
-        return None;
+        return Vec::new();
     }
     let all = reach(sub, found, known);
     let alike = |other: &Arc<Subroutine>| {
@@ -387,30 +575,36 @@ fn state_before(
         .collect();
     // The nearest first: the one that reaches the most.
     states.sort_by_key(|(reached, other)| (std::cmp::Reverse(*reached), other.name));
-    states
-        .into_iter()
-        .map(|(_, state)| state)
-        .find(|state| {
-            let older = reach(state, found, known);
-            let between = |at: &usize| *at != key(state) && !older.contains(at);
-            std::iter::once(&key(sub))
-                .chain(all.iter().filter(|at| between(at)))
-                .all(|at| match found.get(at).map(|(_, called, _)| called) {
-                    Some(Some(called)) => (called.iter()).all(|next| {
-                        !older.contains(&key(next)) || !of_a_state.contains(&key(next))
-                    }),
-                    _ => false,
-                })
-        })
-        .cloned()
+    let mut nearest: Vec<Arc<Subroutine>> = Vec::new();
+    for (_, state) in states {
+        if (nearest.iter()).any(|held| reach(held, found, known).contains(&key(state))) {
+            continue;
+        }
+        let older = reach(state, found, known);
+        let between = |at: &usize| *at != key(state) && !older.contains(at);
+        let alone = std::iter::once(&key(sub))
+            .chain(all.iter().filter(|at| between(at)))
+            .filter_map(|at| found.get(at))
+            .all(|(_, called, _)| {
+                (called.iter())
+                    .all(|next| !older.contains(&key(next)) || !of_a_state.contains(&key(next)))
+            });
+        if alone {
+            nearest.push(state.clone());
+        }
+    }
+    nearest
 }
 
-/// What `sub` computes from `state` on, told by its own statements and by what it calls, each call of `state` alike: a
-/// number that two links of one step share. What `state` reaches too is an input of the chain, told by the object it is. Nothing is written out, so it is asked of links whose state is far too.
+/// What `sub` computes from `state` on, told by its own statements and by what it calls: a number that two links of one
+/// step share. What `state` reaches too is an input of the chain, told by the object it is where `inputs` says so: the second
+/// part of a step may read a value its first part computed, which is another one in every step. Nothing is written out, so it is
+/// asked of links whose state is far too.
 fn skeleton(
     sub: &Arc<Subroutine>,
     state: &Arc<Subroutine>,
     older: &HashSet<usize>,
+    inputs: bool,
     found: &Called,
     own: &mut HashMap<usize, String>,
     known: &mut HashMap<usize, u64>,
@@ -421,17 +615,20 @@ fn skeleton(
     }
     let mut told = std::collections::hash_map::DefaultHasher::new();
     if older.contains(&key(sub)) {
-        key(sub).hash(&mut told);
+        inputs.then(|| key(sub)).hash(&mut told);
     } else if !Arc::ptr_eq(sub, state) {
         own.entry(key(sub))
-            .or_insert_with(|| shape(sub, &sub.body, None).unwrap_or_default().0)
+            .or_insert_with(|| {
+                shape(sub, &sub.body, false, &|_| Some(0))
+                    .unwrap_or_default()
+                    .0
+            })
             .hash(&mut told);
         for called in (found.get(&key(sub)))
-            .and_then(|(_, called, _)| called.as_ref())
             .into_iter()
-            .flatten()
+            .flat_map(|(_, called, _)| called)
         {
-            skeleton(called, state, older, found, own, known).hash(&mut told);
+            skeleton(called, state, older, inputs, found, own, known).hash(&mut told);
         }
     }
     let told = told.finish();
@@ -457,309 +654,974 @@ fn depth(
     deep
 }
 
-/// The longest run of two links or more in `body`, the first of them where several are as long.
-fn longest(body: &Body, every: bool) -> Option<Run> {
-    let mut found = Called::new();
-    reached(body, &mut found);
-    let mut known = HashMap::new();
-    // By their names, and two of one name in the order they are met in, which is the order of the input.
-    let mut subs: Vec<(usize, Arc<Subroutine>)> = (found.values())
-        .map(|(sub, _, place)| (*place, sub.clone()))
-        .collect();
-    subs.sort_by_key(|(place, sub)| (sub.name, *place));
-    let subs: Vec<Arc<Subroutine>> = subs.into_iter().map(|(_, sub)| sub).collect();
-    // The links that stand on each state.
-    let mut after: HashMap<usize, Vec<Arc<Subroutine>>> = HashMap::new();
-    for sub in &subs {
-        if let Some(state) = state_before(sub, &found, &mut known) {
-            after.entry(key(&state)).or_default().push(sub.clone());
+/// A run of links that are one step: the state ahead of it, the links in order, the step they are, and which of the links are
+/// that step as they are written. A link ahead of those or behind them is the step at its place, written another way.
+struct Run {
+    seed: Arc<Subroutine>,
+    links: Vec<Arc<Subroutine>>,
+    step: Taken,
+    written: std::ops::Range<usize>,
+    /// How many subroutines of the state's parameters a step has.
+    period: usize,
+}
+
+impl Run {
+    /// The state ahead of the link `at`.
+    fn before(&self, at: usize) -> &Arc<Subroutine> {
+        match at {
+            0 => &self.seed,
+            at => &self.links[at - 1],
         }
     }
-    let mut deep: HashMap<usize, usize> = HashMap::new();
-    let mut own: HashMap<usize, String> = HashMap::new();
-    let mut skeletons: HashMap<usize, u64> = HashMap::new();
-    let mut best: Option<(usize, Run)> = None;
-    let mut cells: HashMap<(usize, usize), bool> = HashMap::new();
-    // A link written out, with what tells it from another: made once, and for a link of a chain alone. A candidate
-    // that is no link of a chain is never written out, and its state may be far.
-    let mut read: HashMap<(usize, usize), Option<(Body, Shape)>> = HashMap::new();
-    for start in &subs {
-        if depth(start, &after, &mut deep) < 2 {
-            continue;
+
+    /// The run with `link` ahead of its links, over the state `seed`.
+    fn starts_at(&mut self, link: Arc<Subroutine>, seed: Arc<Subroutine>) {
+        self.links.insert(0, link);
+        self.seed = seed;
+        self.step.base += 1;
+        self.written = self.written.start + 1..self.written.end + 1;
+    }
+}
+
+/// Links in a row that may be one step, by what each computes and calls alone.
+struct Candidate {
+    /// The state ahead of the first link, and the links.
+    states: Vec<Arc<Subroutine>>,
+    period: usize,
+    /// How many subroutines a step holds.
+    size: usize,
+}
+
+/// The chains of the subroutines a kernel reaches.
+struct Chains {
+    found: Called,
+    known: HashMap<usize, Arc<HashSet<usize>>>,
+    /// The links that stand on each state, and the states each link may stand on.
+    after: HashMap<usize, Vec<Arc<Subroutine>>>,
+    before: HashMap<usize, Vec<Arc<Subroutine>>>,
+    /// What calls each subroutine, and what the kernel's own statements call or store.
+    callers: HashMap<usize, Vec<usize>>,
+    kernel: HashSet<usize>,
+    /// A link written out over the state before it, with what tells it from another: made once.
+    links: HashMap<(usize, usize), Option<(Body, Shape)>>,
+}
+
+impl Chains {
+    fn of(body: &Body, stored: &[Stored]) -> Chains {
+        let mut found = reached(body);
+        for store in stored {
+            met(&store.value, &mut found);
         }
-        // The links from `start` on. What stands between two states may have their parameters and stand on the first of
-        // them too, so several may stand on one: the next link is the one of the skeleton of the link before it, or
-        // else the one the longest chain goes on from.
-        let mut chain: Vec<(Arc<Subroutine>, u64)> = Vec::new();
-        let mut held = start.clone();
-        while let Some(on) = after.get(&key(&held)) {
-            let told: Vec<(&Arc<Subroutine>, u64)> = (on.iter())
-                .map(|sub| {
-                    let told = *skeletons.entry(key(sub)).or_insert_with(|| {
-                        let older = reach(&held, &found, &mut known);
-                        skeleton(sub, &held, &older, &found, &mut own, &mut HashMap::new())
-                    });
-                    (sub, told)
-                })
-                .collect();
-            let alike =
-                (chain.last()).and_then(|(_, before)| told.iter().find(|(_, told)| told == before));
-            let deepest = (told.iter().rev())
-                .max_by_key(|(sub, _)| depth(sub, &after, &mut deep))
-                .expect("a state something stands on");
-            let (next, told) = alike.unwrap_or(deepest);
-            chain.push(((*next).clone(), *told));
-            held = (*next).clone();
+        let mut callers: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (at, (_, called, _)) in &found {
+            for sub in called {
+                callers.entry(key(sub)).or_default().push(*at);
+            }
         }
-        // A step of `period` subroutines of the state's parameters has a link at every `period`-th of the chain; the
-        // other starts give the other places a link may stand at.
-        for period in 1..=chain.len() / 2 {
-            let ends: Vec<&[(Arc<Subroutine>, u64)]> = chain.chunks_exact(period).collect();
-            let told = |at: usize| ends.get(at).map(|part| part.iter().map(|(_, told)| *told));
-            let same = |one: usize, other: usize| match (told(one), told(other)) {
-                (Some(one), Some(other)) => one.eq(other),
+        let own = calls_of(body);
+        let values = stored.iter().map(|store| &store.value);
+        Chains {
+            kernel: own.iter().chain(values).map(key).collect(),
+            callers,
+            found,
+            known: HashMap::new(),
+            after: HashMap::new(),
+            before: HashMap::new(),
+            links: HashMap::new(),
+        }
+    }
+
+    /// The subroutines `sub` reaches, and `sub`.
+    fn upto(&mut self, sub: &Arc<Subroutine>) -> HashSet<usize> {
+        let mut all = (*reach(sub, &self.found, &mut self.known)).clone();
+        all.insert(key(sub));
+        all
+    }
+
+    /// `link` with what stands between it and `before` written into it, its reads of that state and of what the state
+    /// reads left as calls; and what tells it from another link.
+    fn link(&mut self, link: &Arc<Subroutine>, before: &Arc<Subroutine>) -> Option<(Body, Shape)> {
+        let at = (key(link), key(before));
+        if !self.links.contains_key(&at) {
+            let kept = self.upto(before);
+            let written = super::plain::expand_calls_but(&link.body, kept).ok();
+            let made = written.and_then(|written| {
+                let state = |sub: &Arc<Subroutine>| Arc::ptr_eq(sub, before).then_some(0);
+                let shape = shape(link, &written, true, &state)?;
+                Some((written, shape))
+            });
+            self.links.insert(at, made);
+        }
+        self.links[&at].clone()
+    }
+
+    /// Whether `run` computes a state more than once where it is written out: a step reads the state before twice or at another
+    /// cell than its own, or something beside the next step reads a state. One function taken again and again of one cell is
+    /// the operations it is, as `x * x * x` is, and a sum of so many terms is that sum.
+    fn walks(&mut self, run: &Run) -> bool {
+        let link = &run.links[0];
+        let reads: Vec<Arc<Statement>> = (run.step.written.iter_stmts().into_iter())
+            .filter(|stmt| match &**stmt {
+                Statement::Call(call) => Arc::ptr_eq(&call.target.0, &run.seed),
                 _ => false,
-            };
-            // Of several steps in a row that are one step, each alone is the link.
-            let repeats = |at: usize| {
-                (1..period)
-                    .filter(|by| period % by == 0)
-                    .any(|by| (by..period).all(|place| ends[at][place].1 == ends[at][place - by].1))
-            };
-            if !(1..ends.len()).any(|at| same(at - 1, at) && !repeats(at)) {
+            })
+            .collect();
+        let own = |stmt: &Arc<Statement>| match &**stmt {
+            Statement::Call(call) => (call.args.iter().zip(link.axes.iter())).all(|(at, axis)| {
+                at.as_var() == Some(&axis.name)
+                    || (at.is_zero() && axis.extent.as_static() == Some(1))
+            }),
+            _ => false,
+        };
+        if reads.len() != 1 || !own(&reads[0]) {
+            return true;
+        }
+        (run.links.windows(2)).any(|pair| {
+            let step = self.upto(&pair[1]);
+            let callers = self.callers.get(&key(&pair[0]));
+            self.kernel.contains(&key(&pair[0]))
+                || callers.is_some_and(|callers| callers.iter().any(|at| !step.contains(at)))
+        })
+    }
+
+    /// Every stretch of two links or more that may be one step.
+    fn candidates(&mut self) -> Vec<Candidate> {
+        // By their names, and two of one name in the order they are met in, which is the order of the input.
+        let mut subs: Vec<(usize, Arc<Subroutine>)> = (self.found.values())
+            .map(|(sub, _, place)| (*place, sub.clone()))
+            .collect();
+        subs.sort_by_key(|(place, sub)| (sub.name, *place));
+        for (_, sub) in &subs {
+            let states = states_before(sub, &self.found, &mut self.known);
+            for state in &states {
+                (self.after.entry(key(state)))
+                    .or_default()
+                    .push(sub.clone());
+            }
+            self.before.insert(key(sub), states);
+        }
+        let Chains {
+            found,
+            known,
+            after,
+            ..
+        } = self;
+        let mut deep: HashMap<usize, usize> = HashMap::new();
+        let mut own: HashMap<usize, String> = HashMap::new();
+        let mut skeletons: HashMap<(usize, usize, bool), u64> = HashMap::new();
+        // What tells a link over the state before it.
+        let mut skeleton = |sub: &Arc<Subroutine>, state: &Arc<Subroutine>, inputs: bool| {
+            *(skeletons.entry((key(sub), key(state), inputs))).or_insert_with(|| {
+                let older = reach(state, found, known);
+                skeleton(
+                    sub,
+                    state,
+                    &older,
+                    inputs,
+                    found,
+                    &mut own,
+                    &mut HashMap::new(),
+                )
+            })
+        };
+        let mut out = Vec::new();
+        for (_, start) in &subs {
+            if depth(start, after, &mut deep) < 2 {
                 continue;
             }
-            // A link is written out where the one beside it has its skeleton: a link of no run may have a far state.
-            let mut links: Vec<(Arc<Subroutine>, Body)> = Vec::new();
-            let mut shapes: Vec<Shape> = Vec::new();
-            for (at, part) in ends.iter().enumerate() {
-                let next = &part[period - 1].0;
-                let before = match at {
+            // The links from `start` on, each with its skeleton. What stands between two states may have their parameters and
+            // stand on the first of them too, so several may stand on one: the next link is one of the skeleton of the link
+            // before it where there is one, and of those the one the longest chain goes on from.
+            let mut chain: Vec<(Arc<Subroutine>, u64)> = Vec::new();
+            let mut held = start.clone();
+            while let Some(on) = after.get(&key(&held)) {
+                let last = chain.last().map(|(_, told)| *told);
+                let next = (on.iter().rev())
+                    .map(|sub| (sub.clone(), skeleton(sub, &held, false)))
+                    .max_by_key(|(sub, told)| (Some(*told) == last, depth(sub, after, &mut deep)))
+                    .expect("a state something stands on");
+                held = next.0.clone();
+                chain.push(next);
+            }
+            // A step of `period` subroutines of the state's parameters has a link at every `period`-th of the chain; the
+            // other starts give the other places a link may stand at.
+            for period in 1..=chain.len() / 2 {
+                let steps: Vec<&[(Arc<Subroutine>, u64)]> = chain.chunks_exact(period).collect();
+                let told = |at: usize| steps[at].iter().map(|(_, told)| *told);
+                // Of several steps in a row that are one step, each alone is the link.
+                let repeats = |at: usize| {
+                    (1..period).filter(|by| period % by == 0).any(|by| {
+                        (by..period).all(|place| steps[at][place].1 == steps[at][place - by].1)
+                    })
+                };
+                let state = |at: usize| match at {
                     0 => start,
-                    at => &ends[at - 1][period - 1].0,
+                    at => &steps[at - 1][period - 1].0,
                 };
-                let alike = (at > 0 && same(at - 1, at)) || same(at, at + 1);
-                let made = match alike && !repeats(at) {
-                    false => None,
-                    true => (read.entry((key(next), key(before))))
-                        .or_insert_with(|| {
-                            let mut kept = (*reach(before, &found, &mut known)).clone();
-                            kept.insert(key(before));
-                            let written = super::plain::expand_calls_but(&next.body, kept).ok()?;
-                            let shape = shape(next, &written, Some(before))?;
-                            Some((written, shape))
+                let mut whole = |at: usize| skeleton(state(at + 1), state(at), true);
+                let mut from = 0;
+                while from < steps.len() {
+                    let upto = (from + 1..steps.len())
+                        .find(|at| !told(*at).eq(told(from)) || whole(*at) != whole(from))
+                        .unwrap_or(steps.len());
+                    if upto - from >= 2 && !repeats(from) {
+                        let states: Vec<Arc<Subroutine>> =
+                            (from..=upto).map(|at| state(at).clone()).collect();
+                        out.push((states, period));
+                    }
+                    from = upto;
+                }
+            }
+        }
+        (out.into_iter())
+            .map(|(states, period)| Candidate {
+                size: reach(&states[1], found, known).len() - reach(&states[0], found, known).len(),
+                states,
+                period,
+            })
+            .collect()
+    }
+
+    /// The longest run of two links or more in the stretch `states`, the first of them where several are as long.
+    fn run(&mut self, candidate: &Candidate) -> Option<Run> {
+        let Candidate { states, period, .. } = candidate;
+        let links: Vec<Option<(Body, Shape)>> = (1..states.len())
+            .map(|at| self.link(&states[at], &states[at - 1]))
+            .collect();
+        let mut best: Option<Run> = None;
+        let mut from = 0;
+        while from + 1 < links.len() {
+            let mut upto = from + 1;
+            if let [Some((written, first)), Some((_, second))] = &links[from..from + 2]
+                && let Some(strides) = strides(&[first.clone(), second.clone()])
+            {
+                let one = |at: usize| {
+                    (links[at].as_ref())
+                        .is_some_and(|(_, shape)| moved(shape, &first.0, &strides, at - from))
+                };
+                upto = (from + 2..links.len())
+                    .find(|at| !one(*at))
+                    .unwrap_or(links.len());
+                // A link that reads a cell its state does not have is no link: the chain ends ahead of it, and one starts
+                // on it. Asked of the links whose texts are one step alone, since the range of an index is the costly
+                // question here.
+                let count = best.as_ref().map_or(1, |run| run.links.len());
+                if upto - from > count {
+                    upto = (from..upto)
+                        .find(|at| {
+                            let (written, _) = links[*at].as_ref().expect("a link of the run");
+                            !reads_its_cells(&states[at + 1], written, &states[*at])
                         })
-                        .clone(),
-                };
-                // One that is not written out is like no other.
-                let (written, shape) = made
-                    .unwrap_or_else(|| (next.body.clone(), (format!("apart {at}"), Vec::new())));
-                links.push((next.clone(), written));
-                shapes.push(shape);
+                        .unwrap_or(upto);
+                }
+                if upto - from > count {
+                    best = Some(Run {
+                        seed: states[from].clone(),
+                        links: states[from + 1..=upto].to_vec(),
+                        step: Taken {
+                            written: written.clone(),
+                            strides,
+                            base: 0,
+                        },
+                        written: 0..upto - from,
+                        period: *period,
+                    });
+                }
             }
-            // The longest stretch of the chain whose links are one step with one stride a hole.
-            let mut from = 0;
-            while from + 1 < links.len() {
-                let (text, first) = &shapes[from];
-                let strides: Vec<(i64, i64)> = (first.iter().zip(&shapes[from + 1].1))
-                    .map(|(first, second)| (*first, second - first))
+            from = upto.max(from + 1);
+        }
+        best
+    }
+
+    /// Whether links of `run` stand among the steps of `candidate`, no two of them in one step. Where a step holds two the run
+    /// is a chain inside it.
+    fn overlap(&mut self, run: &Run, candidate: &Candidate) -> bool {
+        let held: Vec<usize> = (candidate.states.windows(2))
+            .map(|pair| {
+                let older = self.upto(&pair[0]);
+                let within = self.upto(&pair[1]);
+                (run.links.iter().map(key))
+                    .filter(|link| within.contains(link) && !older.contains(link))
+                    .count()
+            })
+            .collect();
+        held.iter().any(|held| *held > 0) && held.iter().all(|held| *held < 2)
+    }
+
+    /// The run to roll next: one of the smallest step, so that a chain inside the step of another is rolled ahead of it. Of
+    /// runs that overlap the longest is taken: two steps that are one another by chance stand in a longer chain.
+    fn next(&mut self, every: &dyn Fn() -> bool) -> Option<Run> {
+        let mut candidates = self.candidates();
+        candidates.sort_by_key(|held| (held.size, std::cmp::Reverse(held.states.len())));
+        let mut best: Option<Run> = None;
+        for candidate in &candidates {
+            let asked = match &best {
+                None => true,
+                Some(run) => {
+                    candidate.states.len() > run.links.len() + 1 && self.overlap(run, candidate)
+                }
+            };
+            if asked
+                && let Some(run) = self.run(candidate)
+                && (self.walks(&run) || every())
+                && (best.as_ref()).is_none_or(|held| run.links.len() > held.links.len())
+            {
+                best = Some(run);
+            }
+        }
+        let mut run = best?;
+        self.extend(&mut run);
+        Some(run)
+    }
+
+    /// The subroutines `period` states from `state` by `to`.
+    fn away(
+        to: &HashMap<usize, Vec<Arc<Subroutine>>>,
+        state: &Arc<Subroutine>,
+        period: usize,
+    ) -> Vec<Arc<Subroutine>> {
+        let mut at = vec![state.clone()];
+        for _ in 0..period {
+            let next = at
+                .iter()
+                .flat_map(|sub| to.get(&key(sub)).into_iter().flatten().cloned());
+            at = next.collect();
+        }
+        at
+    }
+
+    /// `run` with each link at an end of it that is its step at that place, whatever its text: the first row of a triangle
+    /// is one cell and has no loop, and the last one ends where the state does. Two values are one where they have one
+    /// key as kernels that load the state before.
+    ///
+    /// A first step that starts from a buffer calls no state, so it is ahead of the run: it is the step where the step
+    /// reading that buffer for the state is one with it.
+    fn extend(&mut self, run: &mut Run) {
+        let owner = run.links[0].clone();
+        let (ahead, behind) = (self.before.clone(), self.after.clone());
+        let of_state = |before: Arc<Subroutine>| {
+            move |call: &Call, args: &[Expression]| {
+                Arc::ptr_eq(&call.target.0, &before).then(|| back(call.name, args))
+            }
+        };
+        let step_state = run.seed.clone();
+        let step_reads = of_state(step_state.clone());
+        // The first of `links`, each over the state before it, that is the step at the place `at`.
+        let mut the_step = |links: Vec<[Arc<Subroutine>; 2]>, step: &Taken, at: i64| {
+            if links.is_empty() {
+                return None;
+            }
+            let asked = value_key(&owner, step.at(at, &step_reads)?)?;
+            links.into_iter().find(|[link, before]| {
+                let mut same = |trips| Some((trips, None));
+                let read = of_state(before.clone());
+                self.link(link, before).is_some_and(|(written, _)| {
+                    as_step(&written, &read, &mut Expression::int, &mut same)
+                        .and_then(|body| value_key(link, body))
+                        .is_some_and(|told| told == asked)
+                        && reads_its_cells(link, &written, before)
+                })
+            })
+        };
+        loop {
+            let states = Chains::away(&ahead, &run.seed, run.period);
+            let links = (states.into_iter()).map(|state| [run.seed.clone(), state]);
+            let Some([link, state]) = the_step(links.collect(), &run.step, -1) else {
+                break;
+            };
+            run.starts_at(link, state);
+        }
+        loop {
+            let last = run.links[run.links.len() - 1].clone();
+            let links = Chains::away(&behind, &last, run.period);
+            let links = links.into_iter().map(|link| [link, last.clone()]);
+            let count = run.links.len() as i64;
+            let Some([link, _]) = the_step(links.collect(), &run.step, count) else {
+                break;
+            };
+            run.links.push(link);
+        }
+        let start = run.seed.clone();
+        let step = run.step.clone();
+        let seed = (start.buffers.iter()).find_map(|buffer| {
+            let load = |call: &Call, args: &[Expression]| {
+                Arc::ptr_eq(&call.target.0, &step_state).then(|| load_of(*buffer, call.name, args))
+            };
+            let read = step.at(-1, &load)?;
+            let every = read.iter_stmts().iter().any(|stmt| match &**stmt {
+                Statement::Load(load) => load.input == *buffer && reads_every_cell(load, &owner),
+                _ => false,
+            });
+            let same = every && value_key(&owner, read)? == value_key(&start, start.body.clone())?;
+            same.then(|| {
+                let name = Name::new("_start");
+                let cell: Vec<Expression> = (owner.params().iter())
+                    .map(|name| Expression::var(name.as_str()))
                     .collect();
-                let mut upto = from + 1;
-                while upto < links.len() {
-                    let (other, numbers) = &shapes[upto];
-                    let step = (upto - from) as i64;
-                    let moved = numbers.len() == first.len()
-                        && (numbers.iter().zip(&strides))
-                            .all(|(number, (first, stride))| *number == first + step * stride);
-                    if other != text || !moved {
-                        break;
-                    }
-                    upto += 1;
-                }
-                // A link that reads a cell its state does not have is no link: the chain ends ahead of it, and one
-                // starts on it. Asked of the links whose texts are one step alone, since the range of an index is the
-                // costly question here.
-                let mut within = |at: usize| {
-                    let before = match at {
-                        0 => start,
-                        at => &links[at - 1].0,
-                    };
-                    let pair = (key(&links[at].0), key(before));
-                    *cells
-                        .entry(pair)
-                        .or_insert_with(|| reads_its_cells(&links[at].0, &links[at].1, before))
-                };
-                if upto - from >= 2 {
-                    upto = (from..upto).find(|at| !within(*at)).unwrap_or(upto);
-                }
-                let count = upto - from;
-                if count >= 2 && best.as_ref().is_none_or(|(held, _)| count > *held) {
-                    let seed = match from {
-                        0 => start.clone(),
-                        _ => links[from - 1].0.clone(),
-                    };
-                    let (first, written) = &links[from];
-                    if (every || alone(first, &seed))
-                        && let Some((step, stepped)) =
-                            stepped(first, written, &seed, &strides, count)
-                    {
-                        let links = links[from..upto]
-                            .iter()
-                            .map(|(link, _)| link.clone())
-                            .collect();
-                        best = Some((
-                            count,
-                            Run {
-                                seed,
-                                links,
-                                step,
-                                stepped,
-                            },
-                        ));
-                    }
-                }
-                from = upto.max(from + 1);
-            }
+                let body = Body::new(vec![Arc::new(load_of(*buffer, name, &cell))]);
+                Subroutine::new(name, owner.axes.clone(), body, name, None).ok()
+            })?
+        });
+        if let Some(seed) = seed {
+            run.starts_at(start, seed);
         }
     }
-    best.map(|(_, run)| run)
 }
 
-/// The step of a run of `count` links that starts at `first`: the name of its coordinate, and `written` with each
-/// hole the sum that moves with the step. `None` where a loop cannot hold an extent that moves.
-fn stepped(
-    first: &Arc<Subroutine>,
-    written: &Body,
-    seed: &Arc<Subroutine>,
-    strides: &[(i64, i64)],
-    count: usize,
-) -> Option<(Name, Body)> {
-    let mut taken: HashSet<Name> = written.defined().iter().copied().collect();
-    taken.extend(written.axis_names().iter().copied());
-    taken.extend(first.params());
-    let step = (0..).map(|at| match at {
-        0 => Name::new(STEP),
-        at => Name::new(&format!("{STEP}_{at}")),
-    });
-    let step = step.into_iter().find(|name| !taken.contains(name))?;
-    let back = parse(&format!("{step} - 1")).ok()?;
-    let at = std::cell::Cell::new(0);
-    let next = || {
-        let held = strides[at.get()];
-        at.set(at.get() + 1);
-        held
-    };
-    let moving = |start: i64, stride: i64| match stride {
-        1 => format!("({start} + {step})"),
-        -1 => format!("({start} - {step})"),
-        stride => format!("({start} + {stride} * {step})"),
-    };
-    let body = as_step(
-        written,
-        Some(seed),
-        &back,
-        &mut |_| match next() {
-            (start, 0) => start.to_string(),
-            (start, stride) => moving(start, stride),
-        },
-        &mut |_| match next() {
-            (start, 0) => (start, None),
-            (start, stride) => {
-                let last = start + stride * (count as i64 - 1);
-                (start.max(last), Some(moving(start, stride)))
-            }
-        },
-    );
-    Some((step, body.ok()?))
+/// The buffer a step's read of the state before is a load of, where a step is read as a kernel.
+const BACK: &str = "_back";
+
+fn back(name: Name, args: &[Expression]) -> Statement {
+    load_of(Name::from(BACK), name, args)
 }
 
-/// `body` with each call of a link of `run`, by its own statements and by the subroutines it reaches, a call of
-/// `walk` at that link's step. A subroutine is told by its object, and each is made once.
-fn calling(
-    body: &Body,
-    run: &Run,
-    walk: &Arc<Subroutine>,
-    made: &mut HashMap<usize, Arc<Subroutine>>,
-) -> Result<Body> {
-    body.try_map_stmts(&mut |stmt| {
-        let Statement::Call(call) = &**stmt else {
-            return Ok(Some(stmt.clone()));
-        };
-        let target = &call.target.0;
-        if let Some(at) = run.links.iter().position(|link| Arc::ptr_eq(link, target)) {
-            let step = Expression::int(at as i64);
-            return Ok(Some(Arc::new(Statement::Call(Call {
-                name: call.name,
-                target: SubroutineRef(walk.clone()),
-                args: std::iter::once(step)
-                    .chain(call.args.iter().cloned())
-                    .collect(),
-                recur: None,
-            }))));
-        }
-        let other = match made.get(&key(target)) {
-            Some(other) => other.clone(),
-            None => {
-                let inner = calling(&target.body, run, walk, made)?;
-                let seed = match &target.seed {
-                    Some(Seed::Value(seed)) => {
-                        // A seed is read as a subroutine is called.
-                        let held = Body::new(vec![Arc::new(Statement::Call(Call {
-                            name: seed.result,
-                            target: SubroutineRef(seed.clone()),
-                            args: seed
-                                .params()
-                                .iter()
-                                .map(|name| Expression::var(name.as_str()))
-                                .collect(),
-                            recur: None,
-                        }))]);
-                        let held = calling(&held, run, walk, made)?;
-                        match &*held.stmts()[0] {
-                            Statement::Call(call) => Some(Seed::Value(call.target.0.clone())),
-                            _ => unreachable!("a call stays a call"),
-                        }
-                    }
-                    other => other.clone(),
-                };
-                let other = target.with_parts(target.axes.clone(), inner, seed)?;
-                made.insert(key(target), other.clone());
-                other
-            }
-        };
-        Ok(Some(match Arc::ptr_eq(&other, target) {
-            true => stmt.clone(),
-            false => Arc::new(Statement::Call(Call {
-                target: SubroutineRef(other),
-                ..call.clone()
-            })),
-        }))
+fn load_of(buffer: Name, name: Name, args: &[Expression]) -> Statement {
+    Statement::Load(Load {
+        names: Arc::from([name]),
+        input: buffer,
+        index: args.to_vec().into(),
+        dtype: None,
+        carried: Name::from(""),
     })
 }
 
-/// `body` with each chain of subroutines that are one step taken again one recurrence, or, with `every`, each chain of
-/// steps of several subroutines too.
-pub(super) fn chains_rolled(body: &Body, every: bool) -> Result<Body> {
-    let mut held = body.clone();
-    // Each turn takes one chain away, and a kernel reaches only so many subroutines.
-    for turn in 0..64 {
-        let Some(run) = longest(&held, every) else {
-            break;
+/// Whether `load` reads the buffer at the cell of `sub`: a buffer read so has every cell the state has.
+fn reads_every_cell(load: &Load, sub: &Arc<Subroutine>) -> bool {
+    load.index.len() == sub.axes.len()
+        && (load.index.iter().zip(sub.axes.iter())).all(|(at, axis)| {
+            at.as_var() == Some(&axis.name) || (at.is_zero() && axis.extent.as_static() == Some(1))
+        })
+}
+
+/// The key of the value `written` computes over the cells of `sub`, as a kernel that stores it.
+fn value_key(sub: &Arc<Subroutine>, written: Body) -> Option<crate::fingerprint::Fingerprint> {
+    /// How much work the key of one step may take.
+    const LIMIT: u64 = 200_000;
+    let written = super::plain::expand_calls_but(&written, HashSet::new()).ok()?;
+    let value = Subroutine::new(sub.name, sub.axes.clone(), written, sub.result, None).ok()?;
+    let kernel = super::subroutines::nest(&value, super::subroutines::RETURN);
+    crate::fingerprint::fingerprint(&kernel, &crate::fingerprint::by_name, LIMIT).ok()
+}
+
+/// A value a step computes beside its state that the rest of the kernel reads: the step's body of it, and the subroutine it is
+/// at each link of the run that is written as the step.
+struct Value {
+    step: Taken,
+    at: Vec<Arc<Subroutine>>,
+}
+
+/// The values of the steps of `run` that `body` reads outside them, each behind those it reads, and the step that reads them. A value is
+/// told in every link by its place among the subroutines the link calls.
+fn values(body: &Body, run: &Run) -> Option<(Taken, Vec<Value>)> {
+    let found = reached(body);
+    let mut known = HashMap::new();
+    // What each link of the run computes of the state before, itself last.
+    let mut steps: Vec<Vec<Arc<Subroutine>>> = Vec::new();
+    for at in run.written.clone() {
+        fn behind(
+            sub: &Arc<Subroutine>,
+            older: &HashSet<usize>,
+            state: usize,
+            found: &Called,
+            known: &mut HashMap<usize, Arc<HashSet<usize>>>,
+            out: &mut Vec<Arc<Subroutine>>,
+        ) {
+            let reads = |sub: &Arc<Subroutine>, known: &mut _| {
+                key(sub) != state
+                    && !older.contains(&key(sub))
+                    && reach(sub, found, known).contains(&state)
+            };
+            if out.iter().any(|held| Arc::ptr_eq(held, sub)) || !reads(sub, known) {
+                return;
+            }
+            for called in found
+                .get(&key(sub))
+                .into_iter()
+                .flat_map(|(_, called, _)| called)
+            {
+                behind(called, older, state, found, known, out);
+            }
+            out.push(sub.clone());
+        }
+        let before = run.before(at);
+        let older = reach(before, &found, &mut known);
+        let mut out = Vec::new();
+        behind(
+            &run.links[at],
+            &older,
+            key(before),
+            &found,
+            &mut known,
+            &mut out,
+        );
+        steps.push(out);
+    }
+    let count = steps[0].len();
+    if steps.iter().any(|step| step.len() != count) {
+        return None;
+    }
+    // Who reads each: a subroutine of the same step, or something else.
+    let mut read: HashSet<usize> = calls_of(body).iter().map(key).collect();
+    let within: HashMap<usize, usize> = (steps.iter().enumerate())
+        .flat_map(|(at, step)| step.iter().map(move |sub| (key(sub), at)))
+        .collect();
+    for (at, (_, called, _)) in &found {
+        for sub in called {
+            if let Some(step) = within.get(&key(sub))
+                && within.get(at) != Some(step)
+            {
+                read.insert(key(sub));
+            }
+        }
+    }
+    let places: Vec<usize> = (0..count.saturating_sub(1))
+        .filter(|place| {
+            let mut at = steps.iter().map(|step| &step[*place]);
+            at.clone().any(|sub| read.contains(&key(sub)))
+                && at.all(|sub| {
+                    let axes = steps[0][*place].axes.iter().map(|axis| &axis.extent);
+                    plain(sub) && sub.axes.iter().map(|axis| &axis.extent).eq(axes)
+                })
+        })
+        .collect();
+    if places.is_empty() {
+        return None;
+    }
+    let mut taken = |place: usize| -> Option<Taken> {
+        let mut first = None;
+        let mut shapes = Vec::new();
+        for (at, step) in run.written.clone().zip(&steps) {
+            let before = run.before(at);
+            let mut kept = (*reach(before, &found, &mut known)).clone();
+            kept.insert(key(before));
+            kept.extend(places.iter().map(|place| key(&step[*place])));
+            let written = super::plain::expand_calls_but(&step[place].body, kept).ok()?;
+            let marked = |sub: &Arc<Subroutine>| match Arc::ptr_eq(sub, before) {
+                true => Some(0),
+                false => (places.iter())
+                    .position(|place| Arc::ptr_eq(sub, &step[*place]))
+                    .map(|which| which + 1),
+            };
+            shapes.push(shape(&step[place], &written, true, &marked)?);
+            first.get_or_insert(written);
+        }
+        Some(Taken {
+            strides: strides(&shapes)?,
+            written: first?,
+            base: run.written.start as i64,
+        })
+    };
+    let step = taken(count - 1)?;
+    let mut out = Vec::new();
+    for place in &places {
+        out.push(Value {
+            step: taken(*place)?,
+            at: steps.iter().map(|step| step[*place].clone()).collect(),
+        });
+    }
+    Some((step, out))
+}
+
+/// What a call of a subroutine becomes: a call of `target` with the number `at` put in ahead of the argument `behind`, naming the
+/// recurrence `recur` where the target is a value of its steps.
+#[derive(Clone)]
+struct Place {
+    target: Arc<Subroutine>,
+    at: Option<i64>,
+    behind: usize,
+    recur: Option<Arc<Subroutine>>,
+}
+
+/// A body with the subroutines that became others: each call of one of `places` what its place says.
+struct Calling {
+    places: HashMap<usize, Place>,
+    /// The subroutines made so far, each by the object it was: each is made once.
+    made: HashMap<usize, Arc<Subroutine>>,
+}
+
+impl Calling {
+    fn new(places: HashMap<usize, Place>) -> Calling {
+        Calling {
+            places,
+            made: HashMap::new(),
+        }
+    }
+
+    fn call(&self, name: Name, sub: &Arc<Subroutine>, args: &Exprs) -> Option<Arc<Statement>> {
+        let place = self.places.get(&key(sub))?;
+        let mut args = args.to_vec();
+        if let Some(at) = place.at {
+            args.insert(place.behind, Expression::int(at));
+        }
+        Some(Arc::new(Statement::Call(Call {
+            name,
+            target: SubroutineRef(place.target.clone()),
+            args: args.into(),
+            recur: place.recur.clone().map(SubroutineRef),
+        })))
+    }
+
+    /// `body` with each such call, by its own statements and by the subroutines it reaches.
+    fn body(&mut self, body: &Body) -> Result<Body> {
+        body.try_map_stmts(&mut |stmt| {
+            let Statement::Call(call) = &**stmt else {
+                return Ok(Some(stmt.clone()));
+            };
+            if let Some(call) = self.call(call.name, &call.target.0, &call.args) {
+                return Ok(Some(call));
+            }
+            let target = self.sub(&call.target.0)?;
+            let recur = match &call.recur {
+                Some(recur) => Some(self.sub(&recur.0)?),
+                None => None,
+            };
+            let same = Arc::ptr_eq(&target, &call.target.0)
+                && (recur.iter().zip(&call.recur)).all(|(made, held)| Arc::ptr_eq(made, &held.0));
+            Ok(Some(match same {
+                true => stmt.clone(),
+                false => Arc::new(Statement::Call(Call {
+                    target: SubroutineRef(target),
+                    recur: recur.map(SubroutineRef),
+                    ..call.clone()
+                })),
+            }))
+        })
+    }
+
+    /// `target`, none of `places`, with each such call in it and in its seed.
+    fn sub(&mut self, target: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
+        if let Some(made) = self.made.get(&key(target)) {
+            return Ok(made.clone());
+        }
+        let inner = self.body(&target.body)?;
+        let seed = match &target.seed {
+            Some(Seed::Value(seed)) => Some(Seed::Value(self.seed(seed)?)),
+            other => other.clone(),
         };
-        let first = &run.links[0];
-        let count = Dim::static_(run.links.len() as i64);
-        let axes: Vec<Arc<Axis>> = std::iter::once(Axis::new(run.step.as_str(), count, None))
-            .chain(first.axes.iter().cloned())
+        let made = target.with_parts(target.axes.clone(), inner, seed)?;
+        self.made.insert(key(target), made.clone());
+        Ok(made)
+    }
+
+    /// `seed`, what a recurrence starts from: where it is one of `places`, a subroutine that calls what that place says.
+    fn seed(&mut self, seed: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
+        let cell = (seed.params().iter())
+            .map(|name| Expression::var(name.as_str()))
             .collect();
-        let walk = Subroutine::new(
-            Name::new(&format!("_walk_{turn}")),
-            axes.into(),
-            run.stepped.clone(),
-            first.result,
-            Some(Seed::Value(run.seed.clone())),
-        )?;
-        // What calls a link calls the recurrence: the kernel's own statements and every subroutine they reach.
-        held = calling(&held, &run, &walk, &mut HashMap::new())?;
+        match self.call(seed.result, seed, &cell) {
+            Some(call) => seed.with_parts(seed.axes.clone(), Body::new(vec![call]), None),
+            None => self.sub(seed),
+        }
+    }
+}
+
+/// `body` with each run of recurrences that are one but for whole numbers that move by one stride a single one, with its place
+/// in the run a cell: the rows each chunk of a sequence solves are the rows of every chunk. None of a run reads another.
+fn copies_merged(body: &Body) -> Result<Body> {
+    struct Copy {
+        sub: Arc<Subroutine>,
+        step: (Body, Shape),
+        seed: Option<(Body, Shape)>,
+    }
+    let found = reached(body);
+    let mut known = HashMap::new();
+    // A recurrence whose values are read beside its state is left: each value reads it at cells of its own.
+    let named: HashSet<usize> = (found.values().map(|(sub, _, _)| &sub.body))
+        .chain([body])
+        .flat_map(|body| body.iter_stmts())
+        .filter_map(|stmt| match &*stmt {
+            Statement::Call(call) => call.recur.as_ref().map(|recur| key(&recur.0)),
+            _ => None,
+        })
+        .collect();
+    let mut subs: Vec<_> = (found.values())
+        .filter(|(sub, called, _)| {
+            sub.is_recurrence()
+                && !named.contains(&key(sub))
+                && called.iter().all(|called| !called.is_open())
+        })
+        .collect();
+    subs.sort_by_key(|(_, _, place)| *place);
+    let read = |sub: &Arc<Subroutine>, body: &Body| {
+        let written = super::plain::expand_calls_but(body, HashSet::new()).ok()?;
+        let shape = shape(sub, &written, true, &|_| None)?;
+        Some((written, shape))
+    };
+    // The recurrences of one text, in the order of the input.
+    let mut texts: Vec<(String, Vec<Copy>)> = Vec::new();
+    for (sub, _, _) in subs {
+        let seed = match sub.seed.as_ref() {
+            Some(Seed::Value(seed)) => Some(match read(seed, &seed.body) {
+                Some(seed) => seed,
+                None => continue,
+            }),
+            _ => None,
+        };
+        let Some(step) = read(sub, &sub.body) else {
+            continue;
+        };
+        let start = match (&seed, &sub.seed) {
+            (None, Some(Seed::Number(number))) => format!("{number:?}"),
+            (seed, _) => seed.iter().map(|(_, (text, _))| text.as_str()).collect(),
+        };
+        let text = format!("{}\nseed {start}", step.1.0);
+        let copy = Copy {
+            sub: sub.clone(),
+            step,
+            seed,
+        };
+        match texts.iter_mut().find(|(held, _)| *held == text) {
+            Some((_, copies)) => copies.push(copy),
+            None => texts.push((text, vec![copy])),
+        }
+    }
+    let mut places: HashMap<usize, Place> = HashMap::new();
+    for (_, mut copies) in texts {
+        let numbers = |copy: &Copy| {
+            let seed = copy.seed.iter().flat_map(|(_, (_, numbers))| numbers);
+            copy.step
+                .1
+                .1
+                .iter()
+                .chain(seed)
+                .copied()
+                .collect::<Vec<i64>>()
+        };
+        copies.sort_by_key(|copy| numbers(copy));
+        let all: HashSet<usize> = copies.iter().map(|copy| key(&copy.sub)).collect();
+        let apart =
+            (copies.iter()).all(|copy| reach(&copy.sub, &found, &mut known).is_disjoint(&all));
+        // Two of the same numbers are one, and the rest stand at one stride.
+        let mut each: Vec<Vec<&Copy>> = Vec::new();
+        for copy in &copies {
+            match each.last_mut() {
+                Some(last) if numbers(last[0]) == numbers(copy) => last.push(copy),
+                _ => each.push(vec![copy]),
+            }
+        }
+        if copies.len() < 2 || !apart {
+            continue;
+        }
+        if let [same] = &each[..] {
+            for copy in &same[1..] {
+                let place = Place {
+                    target: same[0].sub.clone(),
+                    at: None,
+                    behind: 0,
+                    recur: None,
+                };
+                places.insert(key(&copy.sub), place);
+            }
+            continue;
+        }
+        let first: Vec<_> = (each.iter().map(|same| same[0]))
+            .map(|copy| (&copy.sub, &copy.step, copy.seed.as_ref()))
+            .collect();
+        if let Some(target) = one_copy(&first) {
+            for (at, same) in each.iter().enumerate() {
+                for copy in same {
+                    let place = Place {
+                        target: target.clone(),
+                        at: Some(at as i64),
+                        behind: 1,
+                        recur: None,
+                    };
+                    places.insert(key(&copy.sub), place);
+                }
+            }
+        }
+    }
+    match places.is_empty() {
+        true => Ok(body.clone()),
+        false => Calling::new(places).body(body),
+    }
+}
+
+/// The one recurrence `copies` are, each with its step and its seed written out, with its place among them the cell ahead of
+/// its others; `None` where they stand at no one stride.
+#[allow(clippy::type_complexity)]
+fn one_copy(
+    copies: &[(&Arc<Subroutine>, &(Body, Shape), Option<&(Body, Shape)>)],
+) -> Option<Arc<Subroutine>> {
+    let taken = |bodies: Vec<&(Body, Shape)>| -> Option<Taken> {
+        let shapes: Vec<Shape> = bodies.iter().map(|(_, shape)| shape.clone()).collect();
+        Some(Taken {
+            strides: strides(&shapes)?,
+            written: bodies[0].0.clone(),
+            base: 0,
+        })
+    };
+    let step = taken(copies.iter().map(|(_, step, _)| *step).collect())?;
+    let first = copies[0].0;
+    let place = fresh("p", &[&step.written], first);
+    let axis = Axis::new(place.as_str(), Dim::static_(copies.len() as i64), None);
+    let own = step.over(place, copies.len(), &|_, _| None)?;
+    // The read of the state before is at the same place.
+    let own = own.map_stmts(&mut |stmt| {
+        Some(match &**stmt {
+            Statement::Recur(read) => {
+                let mut args = read.args.to_vec();
+                args.insert(1, Expression::var(place.as_str()));
+                Arc::new(Statement::Recur(Recur {
+                    name: read.name,
+                    args: args.into(),
+                }))
+            }
+            _ => stmt.clone(),
+        })
+    });
+    let with = |axes: &[Arc<Axis>], behind: usize| {
+        let mut axes = axes.to_vec();
+        axes.insert(behind, axis.clone());
+        axes.into()
+    };
+    let seed = match (&first.seed, copies[0].2) {
+        (Some(Seed::Value(seed)), Some(_)) => {
+            let start = taken(copies.iter().filter_map(|(_, _, seed)| *seed).collect())?;
+            if start.written.defined().contains(&place)
+                || start.written.axis_names().contains(&place)
+            {
+                return None;
+            }
+            let body = start.over(place, copies.len(), &|_, _| None)?;
+            let value = Subroutine::new(seed.name, with(&seed.axes, 0), body, seed.result, None);
+            Some(Seed::Value(value.ok()?))
+        }
+        (seed, _) => seed.clone(),
+    };
+    Subroutine::new(first.name, with(&first.axes, 1), own, first.result, seed).ok()
+}
+
+/// `name`, or it with a number, that is no name of `bodies` or parameter of `sub`.
+fn fresh(name: &str, bodies: &[&Body], sub: &Arc<Subroutine>) -> Name {
+    let mut taken: HashSet<Name> = sub.params().into_iter().collect();
+    for body in bodies {
+        taken.extend(body.defined().iter().copied());
+        taken.extend(body.axis_names().iter().copied());
+    }
+    (0..)
+        .map(|at| match at {
+            0 => Name::new(name),
+            at => Name::new(&format!("{name}_{at}")),
+        })
+        .find(|name| !taken.contains(name))
+        .expect("a name is free")
+}
+
+/// `body` with the links of `run` one recurrence, the `turn`-th of the kernel. `None` where a loop of the step cannot hold an
+/// extent that moves.
+fn rolled(body: &Body, run: &Run, turn: usize) -> Result<Option<Body>> {
+    let (step, values) = values(body, run).unwrap_or_else(|| (run.step.clone(), Vec::new()));
+    let count = run.links.len();
+    let state = run.before(run.written.start);
+    let owner = &run.links[run.written.start];
+    let bodies: Vec<&Body> = std::iter::once(&step.written)
+        .chain(values.iter().map(|value| &value.step.written))
+        .collect();
+    let place = fresh(STEP, &bodies, owner);
+    if (values.iter()).any(|value| value.at[0].params().contains(&place)) {
+        return Ok(None);
+    }
+    let axis = Axis::new(place.as_str(), Dim::static_(count as i64), None);
+    let one_back = parse(&format!("{place} - 1"))?;
+    let over = |sub: &Arc<Subroutine>| {
+        std::iter::once(axis.clone())
+            .chain(sub.axes.iter().cloned())
+            .collect::<Vec<_>>()
+    };
+    // Each value ahead of what reads it.
+    let mut made: Vec<Arc<Subroutine>> = Vec::new();
+    let written = |taken: &Taken, made: &[Arc<Subroutine>]| {
+        let read = |call: &Call, args: &[Expression]| {
+            let with = |first: &Expression| -> Exprs {
+                std::iter::once(first).chain(args).cloned().collect()
+            };
+            if Arc::ptr_eq(&call.target.0, state) {
+                return Some(Statement::Recur(Recur {
+                    name: call.name,
+                    args: with(&one_back),
+                }));
+            }
+            let which =
+                (values.iter()).position(|value| Arc::ptr_eq(&call.target.0, &value.at[0]))?;
+            Some(Statement::Call(Call {
+                name: call.name,
+                target: SubroutineRef(made[which].clone()),
+                args: with(&Expression::var(place.as_str())),
+                recur: None,
+            }))
+        };
+        taken.over(place, count, &read)
+    };
+    for (which, value) in values.iter().enumerate() {
+        let Some(body) = written(&value.step, &made) else {
+            return Ok(None);
+        };
+        let name = Name::new(&format!("_value_{turn}_{which}"));
+        let sub = &value.at[0];
+        made.push(Subroutine::new(
+            name,
+            over(sub).into(),
+            body,
+            sub.result,
+            None,
+        )?);
+    }
+    let Some(own) = written(&step, &made) else {
+        return Ok(None);
+    };
+    let walk = Subroutine::new(
+        Name::new(&format!("_walk_{turn}")),
+        over(owner).into(),
+        own,
+        owner.result,
+        Some(Seed::Value(run.seed.clone())),
+    )?;
+    let mut places = HashMap::new();
+    for (at, link) in run.links.iter().enumerate() {
+        let place = Place {
+            target: walk.clone(),
+            at: Some(at as i64),
+            behind: 0,
+            recur: None,
+        };
+        places.insert(key(link), place);
+    }
+    for (value, made) in values.iter().zip(&made) {
+        for (at, sub) in run.written.clone().zip(&value.at) {
+            let place = Place {
+                target: made.clone(),
+                at: Some(at as i64),
+                behind: 0,
+                recur: Some(walk.clone()),
+            };
+            places.insert(key(sub), place);
+        }
+    }
+    // What reads a link reads the recurrence: the kernel's own statements and every subroutine they reach.
+    Ok(Some(Calling::new(places).body(body)?))
+}
+
+/// `body` with each chain of values that are one step taken again one recurrence: each that computes a state more than once
+/// where it is written out ([`Chains::walks`]), or, where `every` says so, each there is.
+pub(super) fn chains_rolled(body: &Body, every: &dyn Fn() -> bool) -> Result<Body> {
+    let mut held = body.clone();
+    // Each turn takes one chain away or merges copies, and a kernel reaches only so many subroutines.
+    for turn in 0..64 {
+        let stored = stored(&held)?;
+        let rolled = match Chains::of(&held, &stored).next(every) {
+            None => None,
+            Some(run) => rolled(&stored_by_calls(&held, &stored, &run.links), &run, turn)?,
+        };
+        // The chains inside a step are rolled in every step ahead of being one recurrence of them all.
+        let next = match rolled {
+            Some(next) => next,
+            None => copies_merged(&held)?,
+        };
+        if next.ptr_eq(&held) {
+            break;
+        }
+        held = next;
     }
     Ok(held)
 }
@@ -795,7 +1657,7 @@ mod tests {
             )
         };
         let rolled =
-            body_text(&chains_rolled(&body(&chain(5, true, &step)), false).unwrap()).unwrap();
+            body_text(&chains_rolled(&body(&chain(5, true, &step)), &|| false).unwrap()).unwrap();
         assert!(
             rolled.contains("(t in 0..5, i in 0..8) -> v seed s0[B]:"),
             "{rolled}"
@@ -804,16 +1666,16 @@ mod tests {
             rolled.contains("a = recur(t - 1, i)") && rolled.contains("b = recur(t - 1, 7 - i)"),
             "{rolled}"
         );
-        assert!(rolled.contains("x = load X[3 + 2 * t, i]"), "{rolled}");
+        assert!(rolled.contains("x = load X[2 * t + 3, i]"), "{rolled}");
         assert!(rolled.contains("[X, B](4, i)"), "{rolled}");
         assert!(!rolled.contains("sub s3"), "{rolled}");
         // A link that differs parts the chain: the two ahead of it roll, and it calls the recurrence.
         let sine = |at: usize, before: &str| match at {
-            3 => format!("  a = call {before}(i)\n  v = sin(a)\n"),
-            _ => format!("  a = call {before}(i)\n  v = exp(a)\n"),
+            3 => format!("  a = call {before}(7 - i)\n  v = sin(a)\n"),
+            _ => format!("  a = call {before}(7 - i)\n  v = exp(a)\n"),
         };
         let parted =
-            body_text(&chains_rolled(&body(&chain(5, false, &sine)), false).unwrap()).unwrap();
+            body_text(&chains_rolled(&body(&chain(5, false, &sine)), &|| false).unwrap()).unwrap();
         assert_eq!(parted.matches(" seed ").count(), 2, "{parted}");
         assert!(
             parted.contains("sub s3(i in 0..8) -> v:\n  a = call"),
@@ -823,17 +1685,37 @@ mod tests {
         let past =
             |_: usize, before: &str| format!("  a = call {before}(2 * i + 1)\n  v = exp(a)\n");
         let given = body(&chain(4, false, &past));
-        assert!(chains_rolled(&given, false).unwrap().ptr_eq(&given));
+        assert!(chains_rolled(&given, &|| false).unwrap().ptr_eq(&given));
         // Two strides in one hole end the roll.
         let uneven = |at: usize, before: &str| {
             format!(
-                "  a = call {before}(i)\n  x = load X[{}, i]\n  v = a * x\n",
+                "  a = call {before}(7 - i)\n  x = load X[{}, i]\n  v = a * x\n",
                 at * at
             )
         };
         let left =
-            body_text(&chains_rolled(&body(&chain(4, true, &uneven)), false).unwrap()).unwrap();
+            body_text(&chains_rolled(&body(&chain(4, true, &uneven)), &|| false).unwrap()).unwrap();
         assert!(left.contains("(t in 0..2, i in 0..8)"), "{left}");
+    }
+
+    /// A chain that reads each state once, at the cell it computes, holds no state twice written out, so it stays the
+    /// operations it is, until something beside its next step reads one of its states.
+    #[test]
+    fn a_chain_that_computes_no_state_twice_stays_as_it_is() {
+        let step = |at: usize, before: &str| {
+            format!("  a = call {before}(i)\n  x = load X[{at}, i]\n  v = a + x\n")
+        };
+        let text = chain(4, true, &step);
+        let given = body(&text);
+        assert!(chains_rolled(&given, &|| false).unwrap().ptr_eq(&given));
+        let every = body_text(&chains_rolled(&given, &|| true).unwrap()).unwrap();
+        assert!(every.contains(" seed s0[B]:"), "{every}");
+        let read = format!("{text}\nfor i in 0..8:\n  y = call s2[B, X](i)\n  P[i] = y");
+        let rolled = body_text(&chains_rolled(&body(&read), &|| false).unwrap()).unwrap();
+        assert!(
+            rolled.contains("(t in 0..4, i in 0..8) -> v seed s0[B]:"),
+            "{rolled}"
+        );
     }
 
     /// A step of two subroutines whose loop grows and whose test names the step is one recurrence: what stands
@@ -852,13 +1734,13 @@ mod tests {
             );
         }
         text += "for i in 0..8:\n  y = call s4[B](i)\n  O[i] = y";
-        let rolled = body_text(&chains_rolled(&body(&text), true).unwrap()).unwrap();
+        let rolled = body_text(&chains_rolled(&body(&text), &|| false).unwrap()).unwrap();
         assert!(
             rolled.contains("(t in 0..4, i in 0..8) -> v seed s0[B]:"),
             "{rolled}"
         );
-        assert!(rolled.contains("in 0..3 + t of 6:"), "{rolled}");
-        assert!(rolled.contains("when i == 1 + t"), "{rolled}");
+        assert!(rolled.contains("in 0..t + 3 of 6:"), "{rolled}");
+        assert!(rolled.contains("when i == t + 1"), "{rolled}");
         assert!(
             rolled.contains("(3, i)") && !rolled.contains("sub u2"),
             "{rolled}"
@@ -893,12 +1775,12 @@ mod tests {
                  a = call s{before}[{held}](i)\n  b = call c{at}[W, B](i)\n  v = a + b\n"
             )
         });
-        let rolled = body_text(&chains_rolled(&given, true).unwrap()).unwrap();
+        let rolled = body_text(&chains_rolled(&given, &|| false).unwrap()).unwrap();
         assert!(
             rolled.contains("(t in 0..5, i in 0..8) -> v seed s0[B]:"),
             "{rolled}"
         );
-        assert!(rolled.contains("load W[1 + t, i, j"), "{rolled}");
+        assert!(rolled.contains("load W[t + 1, i, j"), "{rolled}");
     }
 
     /// Two states in turn, each scaled by a sum of the other: a step is the two of them.
@@ -910,7 +1792,7 @@ mod tests {
                 "sub s{at}(i in 0..8) -> v:\n  a = call s{before}[B](i)\n  b = call s{before}[B](7 - i)\n  c = {scale}(b)\n  v = a * c\n"
             )
         });
-        let rolled = body_text(&chains_rolled(&given, true).unwrap()).unwrap();
+        let rolled = body_text(&chains_rolled(&given, &|| false).unwrap()).unwrap();
         assert!(
             rolled.contains("(t in 0..4, i in 0..8) -> v seed s0[B]:"),
             "{rolled}"
@@ -919,8 +1801,7 @@ mod tests {
     }
 
     /// A step may read what is no state and computed of none: here the rows of one subroutine, a row a step. The first
-    /// step alone reaches it beside the state, and stays ahead of the chain. A step of several subroutines is left to be
-    /// written out where not every chain is asked for.
+    /// step alone reaches it beside the state, and is a step of the chain all the same.
     #[test]
     fn a_step_reads_the_inputs_of_its_chain() {
         let ahead = "sub rows(r in 0..9, i in 0..8) -> v:\n  x = load X[r, i]\n  v = exp(x)\n";
@@ -932,13 +1813,12 @@ mod tests {
                 before = at - 1
             )
         });
-        assert!(chains_rolled(&given, false).unwrap().ptr_eq(&given));
-        let rolled = body_text(&chains_rolled(&given, true).unwrap()).unwrap();
+        let rolled = body_text(&chains_rolled(&given, &|| false).unwrap()).unwrap();
         assert!(
-            rolled.contains("(t in 0..3, i in 0..8) -> v seed s1[B, X]:"),
+            rolled.contains("(t in 0..4, i in 0..8) -> v seed s0[B]:"),
             "{rolled}"
         );
-        assert!(rolled.contains("call rows[X](2 + t, i)"), "{rolled}");
+        assert!(rolled.contains("call rows[X](t + 1, i)"), "{rolled}");
     }
 
     /// Two steps that read two inputs of their chain are two steps, however alike the reads are: the state they start
@@ -967,7 +1847,7 @@ mod tests {
         let called = body(&format!(
             "{text}for i in 0..8:\n  y = call s4[{held}](i)\n  O[i] = y"
         ));
-        assert!(chains_rolled(&called, true).unwrap().ptr_eq(&called));
+        assert!(chains_rolled(&called, &|| false).unwrap().ptr_eq(&called));
         let buffers = |upto: usize| {
             let held: Vec<String> = (1..=upto).map(|at| format!("W{at}")).collect();
             [vec!["B".to_string()], held].concat().join(", ")
@@ -975,6 +1855,6 @@ mod tests {
         let loaded = stepped_chain("", 4, &buffers(4), &|at| {
             link(at, &format!("r = load W{at}[i]"), &buffers(at - 1))
         });
-        assert!(chains_rolled(&loaded, true).unwrap().ptr_eq(&loaded));
+        assert!(chains_rolled(&loaded, &|| false).unwrap().ptr_eq(&loaded));
     }
 }

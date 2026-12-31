@@ -937,13 +937,13 @@ its ordinary statement path and reconstructs no dtype boundary from source prove
 Writing a region out is bounded as a ratio (`written_out`, in the crate): a body written out may hold 256 statements for
 each statement of the kernel and of the subroutines it reaches, a long place a subroutine is called at counting as
 statements too. A subroutine read at several cells is written out once per cell, so a chain of such subroutines doubles
-at every link: DeepSeek-V4's 20-iteration Sinkhorn chain and the delta rule's chain are the live cases. Such a chain is
-one step taken again, and the roll makes it one recurrence, whose size does not grow with the steps. A chain whose steps
-are one subroutine each is rolled first. Where the body still passes the bound, every chain is rolled, those whose step
-is several subroutines among them, and it is written out again. A body that passes the bound even so raises, which the
-join reports as `UnfusableStmt`. Fusion never catches it: its regions are decided before any is joined, so a region that
-multiplies is a recurrence the roll did not find, a compiler bug to fix, not a region to shrink: shrinking made the
-kernel set depend on the order the producers were visited in. This is a termination bound, not a fusion-quality gate:
+at every link: DeepSeek-V4's 20-iteration Sinkhorn chain and the delta rule's chain are the live cases. Such a chain
+is one step taken again, and the roll makes it one recurrence, whose size does not grow with the steps
+(`crates/emmy-ir/ARCHITECTURE.md` says which chains it takes). A body that passes the bound even so raises, which the
+join reports as `UnfusableStmt`. Fusion never catches it: its regions are decided before any is joined, so a region
+that multiplies is a recurrence the roll did not find, a compiler bug to fix, not a region to shrink: shrinking made
+the kernel set depend on the order the producers were visited in. This is a termination bound, not a fusion-quality
+gate:
 placement still owns every cut on a merge that CAN be built.
 
 `Sigma` computes canonical expression text once for each initial substitution. Derived substitutions created by
