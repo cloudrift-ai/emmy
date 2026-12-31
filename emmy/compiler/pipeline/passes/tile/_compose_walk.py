@@ -33,7 +33,21 @@ from dataclasses import dataclass
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import BinaryExpression, Expression, IntegerPolyhedron, Literal, Var
 from emmy.compiler.ir.loop.assembly import nest_of
-from emmy.compiler.ir.stmt import Accum, Assign, Body, Let, Load, Loop, Select, SelectBranch, Statement, Write, parse_body, read_where_used, state_step
+from emmy.compiler.ir.stmt import (
+    Accum,
+    Assign,
+    Body,
+    Let,
+    Load,
+    Loop,
+    Select,
+    SelectBranch,
+    Statement,
+    Write,
+    parse_body,
+    read_where_used,
+    state_step,
+)
 from emmy.compiler.pipeline.passes.tile._fromloop import State, carries, seed_read
 
 # --- reading a walk ---------------------------------------------------------------------------------------------
