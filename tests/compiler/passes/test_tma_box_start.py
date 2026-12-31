@@ -4,7 +4,8 @@ A box wider than a swizzle atom (128 bytes) is copied as whole atoms, so its sta
 from column 8 on was copied from column 0: the kernel ran and gave the product with other columns. Such a box is not
 offered now. A start that is a whole number of atoms is, and so is any row to start from, which nothing divides.
 
-A box is a whole rectangle, so an operand read at every other row has none: its box copied the rows between as well."""
+A box is a whole rectangle, so an operand read at every other row has none: its box copied the rows between as well. A
+weight read at every other block of columns has one where a tile lies inside a block."""
 
 import numpy as np
 import pytest
@@ -39,6 +40,7 @@ _BOXED = {
     "one-atom": ("i", "k", "k", "j + 64"),
     "first-rows": ("i + 3", "k", "k + 8", "j"),
     "left-atom": ("i", "k + 64", "k", "j"),
+    "every-other-block": ("i", "k", "k", "128 * (j / 128) + j"),
 }
 _NOT_BOXED = {
     "column": ("i", "k", "k", "j + 8"),
@@ -46,6 +48,7 @@ _NOT_BOXED = {
     "left-column": ("i", "k + 8", "k", "j"),
     "every-other-row": ("2 * i", "k", "k", "j"),
     "every-other-step": ("i", "k", "2 * k + 1", "j"),
+    "blocks-inside-a-tile": ("i", "k", "k", "64 * (j / 64) + j"),
 }
 
 
@@ -88,7 +91,7 @@ def test_a_sliced_product_reads_its_own_slice(at, stage) -> None:
     rng = np.random.default_rng(0)
     data = {name: rng.standard_normal(shape).astype(np.float16) for name, shape in _SHAPES.items()}
     names = {"i": np.arange(_ROWS), "k": np.arange(_K), "j": np.arange(_COLUMNS)}
-    left, a, row, column = (eval(place, {}, names) for place in at)  # noqa: S307 — the places above
+    left, a, row, column = (eval(place.replace("/", "//"), {}, names) for place in at)  # noqa: S307 — the places above
     want = data["a"][np.ix_(left, a)].astype(np.float32) @ data["b"][np.ix_(row, column)].astype(np.float32)
     result, _ = run_program(_compiled(at, stage), data)
     np.testing.assert_allclose(np.asarray(result.outputs["out"]).reshape(_ROWS, _COLUMNS), want, rtol=1e-3, atol=1e-2)

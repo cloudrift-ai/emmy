@@ -1,5 +1,5 @@
 {"compute_cap": [12, 0],
- "note": "The head-major contraction's reader piece under a cooperative band on its flat statistic: the pair packing and the block maximum each sweep their own axis after the band's combine, as two loops. Wrapping every statement after the first one reading a sweep axis nested the maximum inside the packing's loop and read its accumulator out of scope.\n\nevidence: main realizes this case. known gap (#1710, statistic-row-gone): the reader of a head-major product offers no row at its flat statistic (REDUCE@map.1/reduce names no site), so the case's row does not apply; main offers it",
+ "note": "A per-head contraction whose operand reads a buffer head-major at an offset (a GDN recurrence output reading the value channels of its fused projection), read flat, by blocks of sixteen and by packed pairs. One cut materializes it once; the block and pair readers read that workspace at their rows.",
  "programs": [
   {"inputs":["x0","x1","x2"],"outputs":["amax","add_1","sum_2"],"nodes":[
    {"id":"pow_1_c1","op":"constant","attrs":{"name":"pow_1_c1","value":2.0},"outputs":[["pow_1_c1","f32",[1]]]},
@@ -44,81 +44,100 @@
   ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["x2","x0","x1"],"outputs":["add_1","sum_2","amax"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x2","x1"],"outputs":["add_1","sum_2","amax"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f32",[4,16,32]]]},
    {"id":"x1","op":"input","outputs":[["x1","f32",[32]]]},
    {"id":"x2","op":"input","outputs":[["x2","f32",[1,192]]]},
    {"id":"add_1","op":"loop","attrs":{"body":[
-    "sub s_c0bdbb4c5b4f(p0 in 0..2, p1 in 0..2, p2 in 0..32) -> acc0:",
-    "  f32 in0 = load x2[0, 64 * p0 + 32 * p1 + p2 + 64]",
-    "  for a0 in 0..16:",
-    "    f32 in1 = load x0[2 * p0 + p1, a0, p2]",
-    "    v0 = in1 + in0",
-    "    f32 in2 = load x1[16 * p0 + a0]",
-    "    v1 = in2 * v0",
-    "    acc0 <- add(acc0, v1) over a0",
+    "for a0 in 0..4:",
+    "  for a1 in 0..16:",
+    "    for a1__c2 in 0..16:",
+    "      f32 in0__2__c5 = load x0[a0, a1__c2, 2 * a1]",
+    "      f32 in1__2__c6 = load x2[0, 32 * a0 + 2 * a1 + 64]",
+    "      in0__3__c3 = in0__2__c5 + in1__2__c6",
+    "      f32 in1__3__c4 = load x1[a0 / 2 * 16 + a1__c2]",
+    "      in0__4__c1 = in0__3__c3 * in1__3__c4",
+    "      in0__9 <- add(in0__9, in0__4__c1) over a1__c2",
+    "    for a1__c8 in 0..16:",
+    "      f32 in0__2__c11 = load x0[a0, a1__c8, 2 * a1 + 1]",
+    "      f32 in1__2__c12 = load x2[0, 32 * a0 + (2 * a1 + 1) + 64]",
+    "      in0__3__c9 = in0__2__c11 + in1__2__c12",
+    "      f32 in1__3__c10 = load x1[a0 / 2 * 16 + a1__c8]",
+    "      in0__4__c7 = in0__3__c9 * in1__3__c10",
+    "      in1__9 <- add(in1__9, in0__4__c7) over a1__c8",
+    "    v__9 = in0__9 + in1__9",
+    "    add_1[a0, a1] = v__9",
     "for a0 in 0..4:",
     "  for a1 in 0..32:",
-    "    v0 = call s_c0bdbb4c5b4f[x2, x0, x1](a0 / 2, a0 % 2, a1)",
-    "    v1 = v0 * v0",
-    "    acc0 <- add(acc0, v1) over a1",
-    "  for a2 in 0..16:",
-    "    for a3 in 0..2:",
-    "      v2 = call s_c0bdbb4c5b4f[x2, x0, x1](a0 / 2, a0 % 2, 2 * a2 + a3)",
-    "      acc1 <- add(acc1, v2) over a3",
-    "    add_1[a0, a2] = acc1",
-    "  for a4 in 0..2:",
-    "    for a5 in 0..16:",
-    "      v3 = call s_c0bdbb4c5b4f[x2, x0, x1](a0 / 2, a0 % 2, 16 * a4 + a5)",
-    "      v4 = abs(v3)",
-    "      acc2 <- maximum(acc2, v4) over a5",
-    "    amax[a0, a4] = acc2",
-    "  sum_2[a0] = acc0"
-   ]},"inputs":["x2","x0","x1"],"outputs":[["add_1","f32",[4,16]],["sum_2","f32",[4]],["amax","f32",[4,2]]]}
-  ]},"formed":true,"traced":0,"origins":["abs_1","add","add_1","amax","amax_keepdim","mul","pow_1","repeat_interleave","select","select_1","slice_1","sum_1","sum_1_keepdim","sum_2","sum_2_keepdim","unsqueeze","unsqueeze_bc","view","view_1","view_1_bc","view_2","view_3","view_4","view_5"]},
-  {"loop_ir":{"inputs":["x2","x0","x1"],"outputs":["add_1__place_74be6796d9_0"],"nodes":[
-   {"id":"x0","op":"input","outputs":[["x0","f32",[4,16,32]]]},
-   {"id":"x1","op":"input","outputs":[["x1","f32",[32]]]},
-   {"id":"x2","op":"input","outputs":[["x2","f32",[1,192]]]},
-   {"id":"add_1__place_74be6796d9_0","op":"loop","attrs":{"body":[
-    "for a0 in 0..2:",
+    "    for a1__c16 in 0..16:",
+    "      f32 in0__2__c19 = load x0[a0, a1__c16, a1]",
+    "      f32 in1__2__c20 = load x2[0, 32 * a0 + a1 + 64]",
+    "      in0__3__c17 = in0__2__c19 + in1__2__c20",
+    "      f32 in1__3__c18 = load x1[a0 / 2 * 16 + a1__c16]",
+    "      in0__4__c15 = in0__3__c17 * in1__3__c18",
+    "      in0__6__c13 <- add(in0__6__c13, in0__4__c15) over a1__c16",
+    "    in0__10 = in0__6__c13 * in0__6__c13",
+    "    acc__10 <- add(acc__10, in0__10) over a1",
+    "  sum_2[a0] = acc__10",
+    "for a0 in 0..4:",
     "  for a1 in 0..2:",
-    "    for a2 in 0..32:",
-    "      f32 in0 = load x2[0, 64 * a0 + 32 * a1 + a2 + 64]",
-    "      for a3 in 0..16:",
-    "        f32 in1 = load x0[2 * a0 + a1, a3, a2]",
-    "        v0 = in0 + in1",
-    "        f32 in2 = load x1[16 * a0 + a3]",
-    "        v1 = in2 * v0",
-    "        acc0 <- add(acc0, v1) over a3",
-    "      add_1__place_74be6796d9_0[a0, a1, a2] = acc0"
-   ]},"inputs":["x2","x0","x1"],"outputs":[["add_1__place_74be6796d9_0","f32",[2,2,32]]]}
+    "    for a2 in 0..16:",
+    "      for a1__c23 in 0..16:",
+    "        f32 in0__2__c26 = load x0[a0, a1__c23, 16 * a1 + a2]",
+    "        f32 in1__2__c27 = load x2[0, 32 * a0 + (16 * a1 + a2) + 64]",
+    "        in0__3__c24 = in0__2__c26 + in1__2__c27",
+    "        f32 in1__3__c25 = load x1[a0 / 2 * 16 + a1__c23]",
+    "        in0__4__c22 = in0__3__c24 * in1__3__c25",
+    "        in0__12__c21 <- add(in0__12__c21, in0__4__c22) over a1__c23",
+    "      in0__13 = abs(in0__12__c21)",
+    "      acc__13 <- maximum(acc__13, in0__13) over a2",
+    "    amax[a0, a1] = acc__13"
+   ]},"inputs":["x0","x2","x1"],"outputs":[["add_1","f32",[4,16]],["sum_2","f32",[4]],["amax","f32",[4,2]]]}
+  ]},"formed":true,"traced":0,"origins":["abs_1","add","add_1","amax","amax_keepdim","mul","pow_1","repeat_interleave","select","select_1","slice_1","sum_1","sum_1_keepdim","sum_2","sum_2_keepdim","unsqueeze","unsqueeze_bc","view","view_1","view_1_bc","view_2","view_3","view_4","view_5"]},
+  {"loop_ir":{"inputs":["x0","x2","x1"],"outputs":["add_1__place_1110e1e0d8_0"],"nodes":[
+   {"id":"x0","op":"input","outputs":[["x0","f32",[4,16,32]]]},
+   {"id":"x1","op":"input","outputs":[["x1","f32",[32]]]},
+   {"id":"x2","op":"input","outputs":[["x2","f32",[1,192]]]},
+   {"id":"add_1__place_1110e1e0d8_0","op":"loop","attrs":{"body":[
+    "for p0 in 0..4:",
+    "  for p1 in 0..32:",
+    "    for v0__c6 in 0..16:",
+    "      f32 v1__c1 = load x0[p0, v0__c6, p1]",
+    "      f32 v2__c2 = load x2[0, 32 * p0 + p1 + 64]",
+    "      v3__c3 = v1__c1 + v2__c2",
+    "      f32 v4__c4 = load x1[v0__c6 + 16 * (p0 / 2)]",
+    "      v5__c5 = v3__c3 * v4__c4",
+    "      add_1__place_1110e1e0d8_0__value <- add(add_1__place_1110e1e0d8_0__value, v5__c5) over v0__c6",
+    "    add_1__place_1110e1e0d8_0[p0, p1] = add_1__place_1110e1e0d8_0__value"
+   ]},"inputs":["x0","x2","x1"],"outputs":[["add_1__place_1110e1e0d8_0","f32",[4,32]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["add_1__place_321ccf603e_0"],"outputs":["add_1","sum_2","amax"],"nodes":[
-   {"id":"add_1__place_321ccf603e_0","op":"input","outputs":[["add_1__place_321ccf603e_0","f32",[2,2,32]]]},
+  {"loop_ir":{"inputs":["add_1__place_1110e1e0d8_0"],"outputs":["add_1","sum_2","amax"],"nodes":[
+   {"id":"add_1__place_1110e1e0d8_0","op":"input","outputs":[["add_1__place_1110e1e0d8_0","f32",[4,32]]]},
    {"id":"add_1","op":"loop","attrs":{"body":[
     "for a0 in 0..4:",
-    "  for a1 in 0..32:",
-    "    f32 in0 = load add_1__place_321ccf603e_0[a0 / 2, a0 % 2, a1]",
-    "    v0 = in0 * in0",
-    "    acc0 <- add(acc0, v0) over a1",
-    "  for a2 in 0..16:",
-    "    for a3 in 0..2:",
-    "      f32 in1 = load add_1__place_321ccf603e_0[a0 / 2, a0 % 2, 2 * a2 + a3]",
-    "      acc1 <- add(acc1, in1) over a3",
-    "    add_1[a0, a2] = acc1",
-    "  for a4 in 0..2:",
-    "    for a5 in 0..16:",
-    "      f32 in2 = load add_1__place_321ccf603e_0[a0 / 2, a0 % 2, 16 * a4 + a5]",
-    "      v1 = abs(in2)",
-    "      acc2 <- maximum(acc2, v1) over a5",
-    "    amax[a0, a4] = acc2",
-    "  sum_2[a0] = acc0"
-   ]},"inputs":["add_1__place_321ccf603e_0"],"outputs":[["add_1","f32",[4,16]],["sum_2","f32",[4]],["amax","f32",[4,2]]]}
+    "  for a1 in 0..16:",
+    "    f32 in0__9 = load add_1__place_1110e1e0d8_0[a0, 2 * a1]",
+    "    f32 in1__9 = load add_1__place_1110e1e0d8_0[a0, 2 * a1 + 1]",
+    "    v__9 = in0__9 + in1__9",
+    "    add_1[a0, a1] = v__9",
+    "for a0 in 0..4:",
+    "  for v0__c3 in 0..32:",
+    "    f32 v1__c1 = load add_1__place_1110e1e0d8_0[a0, v0__c3]",
+    "    v2__c2 = v1__c1 * v1__c1",
+    "    acc__10 <- add(acc__10, v2__c2) over v0__c3",
+    "  sum_2[a0] = acc__10",
+    "for a0 in 0..4:",
+    "  for a1 in 0..2:",
+    "    for v0__c6 in 0..16:",
+    "      f32 v1__c4 = load add_1__place_1110e1e0d8_0[a0, v0__c6 + 16 * a1]",
+    "      v2__c5 = abs(v1__c4)",
+    "      acc__13 <- maximum(acc__13, v2__c5) over v0__c6",
+    "    amax[a0, a1] = acc__13"
+   ]},"inputs":["add_1__place_1110e1e0d8_0"],"outputs":[["add_1","f32",[4,16]],["sum_2","f32",[4]],["amax","f32",[4,2]]]}
   ]},"formed":true}
  ],
  "routing": [
-  {"parent":0,"arm":{"PLACE@s_c0bdbb4c5b4f":"cut"},"children":[1,2]}
+  {"parent":0,"arm":{"PLACE@v_a9d0c23bc643":"cut"},"children":[1,2]}
  ],
  "rows": [
   {"name":"k_reshape_slice_unsqueeze_reduce_7146d5.5a42ac1a9e1a",
@@ -128,5 +147,5 @@
   {"name":"k_reshape_slice_unsqueeze_reduce_7146d5.81d0ef37d22d",
    "kernel":2,
    "pins":{"FAST_MATH":true},
-   "knobs":{"REDUCE@map.1/reduce":"coop","WORK":"t32"}}
+   "knobs":{"WORK":"","REDUCE@map.2/reduce":""}}
  ]}
