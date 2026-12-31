@@ -289,6 +289,14 @@ fn a_tensor_copy_has_one_to_five_coordinates_and_an_aligned_destination() {
         refusal(&barrier("MbarrierWait(mbar=bar, phase=0)"), 89)
             .contains("no PTX rule for `mbarrier.try_wait` on sm_89, which needs sm_90 or later")
     );
+    assert_eq!(
+        only(&group("ProxyFence", 90).unwrap(), &["fence."]),
+        ["fence.proxy.async.shared::cta"]
+    );
+    assert!(
+        refusal("ProxyFence", 89)
+            .contains("no PTX rule for `fence.proxy.async` on sm_89, which needs sm_90 or later")
+    );
     assert!(refusal(&barrier("MbarrierArrive(mbar=bar)"), 89).contains(
         "no PTX rule for an arrival at an `mbarrier` behind `fence.proxy.async` on sm_89, which needs sm_90 or later"
     ));

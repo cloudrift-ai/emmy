@@ -1016,6 +1016,11 @@ cooperative / shared-row templates emit (body-level only — a slab `Smem` decl 
 prologue `Sync` is correctly retained; `with_bodies` preserves the cooperative tile's `block_threads`). A `Sync`
 that stands after a store of one of the kernel's own buffers in global memory and ahead of a load of it is kept
 too: it fences a value the kernel keeps, which no shared-memory statement announces.
+`112_fence_wgmma_slabs` puts a `ProxyFence` ahead of every barrier that publishes a slab a `wgmma` reads and the block's
+threads filled, by a store or by `cp.async`: `wgmma` reads through the asynchronous proxy, and a CTA barrier orders
+accesses of one proxy alone. The fence stands past the wait for the copies, one a round for all slabs filled in it. A
+slab TMA alone fills takes none. The pass reads the statements, so it covers every loop shape and an operand computed
+beside a TMA copy, and it refuses a product with no barrier past a fill it reads, or no wait past a copy.
 A kernel with no grid axis is one cell. Its free loops are output sweeps like any kernel's: the sweep width
 (`WORK=t<n>`, `ir/schedule/ARCHITECTURE.md`) shares them over a block's threads, every thread runs the rest and stores
 the same scalar, and the materializer's barrier stands ahead of a statement reading a buffer another thread wrote. With
