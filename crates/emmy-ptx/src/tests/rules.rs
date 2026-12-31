@@ -210,6 +210,28 @@ fn the_terms_of_an_index_are_added_in_64_bits_outermost_first() {
     );
 }
 
+/// Coordinates of one grid are bound in one body. Their terms are added in the order the grid binds them, whatever
+/// order the index is written in and whatever the coordinates are called: `a[c + 4 * r]` is `a[4 * r + c]`.
+#[test]
+fn the_terms_of_one_body_are_added_in_the_order_it_binds_them() {
+    let grid = |outer: &str, inner: &str, index: &str| {
+        let body = format!(
+            "Grid(axes=({outer} in 0..64, {inner} in 0..4), decode=(block_idx.x, thread_idx.x), block_threads=4):\n    \
+             f32 v = load a[{index}]\n    f32 o[{index}] = v"
+        );
+        code(&body, A_O, EXACT)
+    };
+    let expected = grid("r", "c", "r * 4 + c");
+    assert_eq!(expected[2], "mul.wide.s32 %rd2, %r0, 16");
+    for (outer, inner, index) in [
+        ("r", "c", "c + r * 4"),
+        ("z", "a", "z * 4 + a"),
+        ("z", "a", "a + z * 4"),
+    ] {
+        assert_eq!(grid(outer, inner, index), expected, "{index}");
+    }
+}
+
 /// An index past the 32-bit range is computed in 64 bits from the term that leaves it: the product of two 32-bit
 /// values is the widening multiply, and a 64-bit value is scaled by a shift.
 #[test]
