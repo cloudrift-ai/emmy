@@ -104,6 +104,7 @@ MATH_INSTRUCTIONS: dict[str, int] = {
     "erf": 26,
     "pow": 113,
     "pow_fast": 3,
+    "from_f4e2m1": 7,
 }
 
 
