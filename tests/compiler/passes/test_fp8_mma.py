@@ -234,13 +234,15 @@ def test_k32_enumeration_structural_requirements(monkeypatch):
     # A 16-bit B cannot ride a byte atom; A rides the compute fill as a byte slab the mma.sync fragment loads convert.
     mixed = _offered_atoms(*_f8_term(b_dtype=F16))
     assert mixed and all(ATOM_REGISTRY[name].operand_dtype("a") == F16 for name in mixed)
-    # A wgmma descriptor and Volta's paired layouts would read that byte slab as 16-bit values.
+    # A wgmma descriptor would read that byte slab as 16-bit values.
     hopper = _offered_atoms(*_f8_term(cap=(9, 0), b_dtype=F16))
     assert hopper and not any(ATOM_REGISTRY[name].is_wgmma for name in hopper)
     assert any(ATOM_REGISTRY[name].is_wgmma for name in _offered_atoms(*_f8_term(cap=(9, 0), a_dtype=F16, b_dtype=F16)))
-    assert _offered_atoms(*_f8_term(cap=(7, 0), b_dtype=F16)) == ()
+    # Volta multiplies no bytes and its fragment loads read 16-bit slabs, so there the fill converts the operand.
+    volta = ("mma_m8n8k4_f16_f32", "mma_m8n8k4_f16_f16")
+    assert _offered_atoms(*_f8_term(cap=(7, 0), b_dtype=F16)) == _offered_atoms(*_f8_term(cap=(7, 0))) == volta
     # the sm_89 hardware floor is absolute (the bare PTX form does not compile below)
-    assert _offered_atoms(*_f8_term(cap=(8, 6))) == ()
+    assert K32 not in _offered_atoms(*_f8_term(cap=(8, 6)))
     # a symbolic K declines — no masked-K byte gather
     plan = Tile.parse(f"{K32}/f2x2/k2", Work.parse("w1x8"))
     assert sched._kstep_refusal(Axis("k", Dim("seq")), plan) is not None
