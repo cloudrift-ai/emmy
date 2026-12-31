@@ -1,13 +1,12 @@
 //! The body a Loop IR kernel is written as.
 //!
-//! No particular body is owed for a kernel: its identity is its fingerprint ([`crate::fingerprint`]), and two
-//! spellings of one computation may be written as two bodies. The writer owes that its body computes what the
-//! kernel computes, that it is a function of its input, and that every load stands behind the store of its cell.
-//! Its steps are ones it may take, each right by itself ([`plain`]): a chain of copies rolled into one recurrence,
-//! calls written out, a loop of one trip written as that trip, expressions simplified, stores placed ahead of the
-//! loads of their cells and a loop turned where a load stands ahead of its store. What is not built answers
-//! `Error::NotBuilt`. Beside it are the readers of a state's step ([`state_step`]) and of the loops of a store
-//! ([`loops_read`]), and the reading a schedule is made on, with every loop shared that may be ([`loops_shared`]).
+//! No particular body is owed for a kernel: its identity is its fingerprint ([`crate::fingerprint`]), and two spellings
+//! of one computation may be written as two bodies. The writer owes that its body computes what the kernel computes,
+//! that it is a function of its input, and that every load stands behind the store of its cell. Its steps are ones it
+//! may take, each right by itself ([`plain`]): a chain of copies rolled into one recurrence, calls written out, a loop
+//! of one trip written as that trip, expressions simplified, stores placed ahead of the loads of their cells and a loop
+//! turned where a load stands ahead of its store. Beside it are the reader of a state's step ([`state_step`]) and
+//! the reading a schedule is made on, with every loop shared that may be ([`loops_shared`]).
 
 use std::sync::Arc;
 
@@ -73,12 +72,6 @@ pub fn normalize_body(body: &Body) -> Result<Body> {
 /// ([`plain`]).
 pub fn steps_written_out(body: &Body) -> Result<Body> {
     plain::steps_written_out(body)
-}
-
-/// `body` with what each store writes computed where it is stored: what fusion's join reads. A kernel as it came
-/// has no such subroutine, so it is the kernel.
-pub fn stored_values_in_place(body: &Body) -> Result<Body> {
-    Ok(body.clone())
 }
 
 /// `body`, a Kernel IR body, optimized ([`once`]). It is small and exact: every expression is simplified, each value
@@ -166,19 +159,17 @@ mod plain;
 mod roll;
 mod simplify;
 mod states;
-mod stores;
 pub(crate) mod subroutines;
 
 pub use canonical::{
-    AffineTerms, affine_node, affine_sum, affine_terms, canonical_values, canonicalize_expressions,
-    distinct_names, fragment_order, unranked,
+    AffineTerms, affine_node, affine_sum, affine_terms, canonical_values, distinct_names,
+    fragment_order, unranked,
 };
 pub use definitions::one_operation_per_definition;
 use simplify::offsets_added;
 pub use simplify::simplify_body;
 pub(crate) use simplify::simplify_in;
 pub use states::{Changed, StateStep, state_step};
-pub use stores::loops_read;
 pub use subroutines::{canonical_contents, canonical_subroutine, with_content, with_contents};
 
 #[cfg(test)]

@@ -204,23 +204,16 @@ body is an error, since a chain read at two cells doubles at every link and woul
 **The readings beside it.** `steps_written_out` computes the values of a recurrence's steps where they are read.
 `stored_subroutine` gives the value a loop stores as a subroutine of its cell, where each entry of the cell is a loop or
 a number. `reductions_outlined` (`normalize/outline.rs`) is the kernel a cut reads: each reduction, and each value that
-reads fewer coordinates than its reader or goes into two computations, a call of a subroutine over what its body
-reads. A subroutine is named by a hash of its text (`normalize/subroutines.rs`), so two spellings of one value are two
+reads fewer coordinates than its reader or goes into two computations, a call of a subroutine over what its body reads.
+A subroutine is named by a hash of its text (`normalize/subroutines.rs`), so two spellings of one value are two
 subroutines. What it defines is named by the order it is first met in: a process holds one object for one content, and
 the names of the first body it met would make every later kernel follow what the process lowered before.
-`stored_values_in_place` and `loops_in_their_digits` return the body as it is. None of them is a step of the body a
-kernel is written as, and no identity reads one.
+`loops_in_their_digits` returns the body as it is. None of them is a step of the body a kernel is written as, and no
+identity reads one.
 
 **The exact identity** (`identity.rs`) is a hash of the body's text with every name replaced by the order it is first
 met in, without the size hints and with the type of each buffer. A name a subroutine defines is numbered within that
 subroutine. Two bodies of one computation in two spellings have two.
-
-**The loops of a store and of a sum, read off the cells** (`normalize/stores.rs`). `solve` reads a row of indices
-as loops over the coordinates, each range over the coordinates ahead of it: one loop taken once, the digits of one
-number, or several loops taken once each. `solved` holds that guess to the way back: every trip of the loops read
-is a trip of the loops written. `loops_read` says, as text, what is read of each store and each sum of a kernel, or
-why none is: a store under a test, an index that is no sum of its loops, a coordinate the loops leave gaps in, a
-range that follows a loop the row does not name. No step of the writer calls it yet.
 
 **The loops of a kernel, shared** (`normalize/levels.rs`, entry point `loops_shared`). Fusion stands the nests of a
 kernel side by side, and a schedule reads what the loops hold: the grid is the loops around every output, and two folds
@@ -449,7 +442,7 @@ table, so the next one waits for as many inserts as the last left entries alive,
 
 A function that can refuse returns `Result<T, Error>`; the `Error` variants map one to one onto the Python exceptions
 the extension raises (`ValueError`, `TypeError`, `KeyError`, `ZeroDivisionError`, `NotImplementedError`,
-`RecursionError`, and `NotTold` and `NotBuilt` of the extension's own). STYLE.md (Rust) asks for no `unwrap` or `expect`
+`RecursionError`, and `NotTold` of the extension's own). STYLE.md (Rust) asks for no `unwrap` or `expect`
 in library code. A few are left, most on an invariant that holds by construction; elsewhere such an invariant is a total
 function (`rebuild_bodies`, `map_children`), digest material falls back to a debug form where a name has no text, and
 the canonical order's keys carry the error up. An expression carries the height of its tree; the reader and the one base

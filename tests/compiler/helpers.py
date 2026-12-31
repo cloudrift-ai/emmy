@@ -642,18 +642,6 @@ def rootmost_everywhere(decide):
     return at
 
 
-def state_key(family: str, graph, ctx=None) -> str:
-    """``family``'s key at the storage of the one state the one kernel ``graph`` lifts to keeps: the state's content
-    (``TileOp.state_routes``), lifted first where ``graph`` holds no tile yet."""
-    from emmy.compiler.ir.tile import TileOp
-    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
-
-    if not any(isinstance(node.op, TileOp) for node in graph.nodes.values()):
-        graph = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph.copy(), ctx=ctx, db=None)
-    ((route,),) = (node.op.state_routes for node in graph.nodes.values() if isinstance(node.op, TileOp) and node.op.state_routes)
-    return f"{family}@{route}"
-
-
 def state_pins(graph, values: Mapping[str, str], ctx=None, pins: Mapping[str, object] | None = None) -> dict[str, str]:
     """Each ``family: value`` of ``values`` at the storage of every state the kernels of ``graph`` keep, uncut and as
     every kernel the cut pass forms under ``pins`` and these keys: a state's key is its content's
@@ -694,19 +682,6 @@ def launched(lifted):
         if isinstance(node.op, TileOp):
             node.op = node.op.with_io(pieces, node)  # a kernel is named with its buffers
     return pieces, {seam.spelling: "cut" for seam in cut}
-
-
-def steps_cut(lifted):
-    """``lifted`` with its one kernel that holds recurrences replaced by :func:`launched`'s pieces, as the cut's arm
-    splices them in, and the ``PLACE`` pins that spell that cut."""
-    from emmy.compiler.ir.tile import TileOp
-    from emmy.compiler.pipeline.passes.tile._subroutine import output_map
-
-    (whole,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp) and node.op.own_buffers)
-    pieces, pins = launched(lifted)
-    graph = lifted.copy()
-    graph.splice(pieces, consumed={whole.id}, output=output_map(whole))
-    return graph, pins
 
 
 def launched_walk(lifted):
