@@ -1317,20 +1317,20 @@
     "    reshape_1[a0, a1] = v__55"
    ]},"inputs":["reshape__place_453dd6d55a_0","reshape__place_a3a61da6ff_0","lora_mask"],"outputs":[["reshape_1","f16",[16,1024]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["reshape__place_a7bf2f2db6_0","reshape__place_363995ca71_0","lora_mask"],"outputs":["reshape"],"nodes":[
+  {"loop_ir":{"inputs":["reshape__place_1d6d76bb43_0","reshape__place_c0dc385329_0","lora_mask"],"outputs":["reshape"],"nodes":[
    {"id":"lora_mask","op":"input","outputs":[["lora_mask","f16",[16,1]]]},
-   {"id":"reshape__place_363995ca71_0","op":"input","outputs":[["reshape__place_363995ca71_0","f16",[16,4096]]]},
-   {"id":"reshape__place_a7bf2f2db6_0","op":"input","outputs":[["reshape__place_a7bf2f2db6_0","f16",[16,4096]]]},
+   {"id":"reshape__place_1d6d76bb43_0","op":"input","outputs":[["reshape__place_1d6d76bb43_0","f16",[16,4096]]]},
+   {"id":"reshape__place_c0dc385329_0","op":"input","outputs":[["reshape__place_c0dc385329_0","f16",[16,4096]]]},
    {"id":"reshape","op":"loop","attrs":{"body":[
     "for a0 in 0..16:",
     "  for a1 in 0..4096:",
-    "    f16 in0__53 = load reshape__place_a7bf2f2db6_0[a0, a1]",
-    "    f16 in0__52__c22 = load reshape__place_363995ca71_0[a0, a1]",
+    "    f16 in0__53 = load reshape__place_1d6d76bb43_0[a0, a1]",
+    "    f16 in0__52__c22 = load reshape__place_c0dc385329_0[a0, a1]",
     "    f16 in1__52__c23 = load lora_mask[a0, 0]",
     "    in1__53 = in0__52__c22 * in1__52__c23",
     "    v__53 = in0__53 + in1__53",
     "    reshape[a0, a1] = v__53"
-   ]},"inputs":["reshape__place_a7bf2f2db6_0","reshape__place_363995ca71_0","lora_mask"],"outputs":[["reshape","f16",[16,4096]]]}
+   ]},"inputs":["reshape__place_1d6d76bb43_0","reshape__place_c0dc385329_0","lora_mask"],"outputs":[["reshape","f16",[16,4096]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["reshape__place_ac9e6b0c3c_0","p_input_layernorm_weight","hidden","linear_wt"],"outputs":["reshape__place_a7bf2f2db6_0"],"nodes":[
    {"id":"hidden","op":"input","outputs":[["hidden","f16",[16,4096]]]},
