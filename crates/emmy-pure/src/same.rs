@@ -9,6 +9,10 @@
 //! A sum or a product inside a sum or a product of the same stated type is read as one collection, so three summands
 //! in another order are one value. No other law is applied: `p + 2p` and `3p` are two values here.
 //!
+//! A constant that has a name is read as the literal it holds, where the literal reads through as itself
+//! (`emmy_ir::types::literal_binding`), and a value that reads it in its spelling over that literal: a mean that
+//! divides by `n = 1024.0` is the one that divides by `1024.0`.
+//!
 //! A statement the reader does not know is refused by name (`NotTold`), and the term then stays alone.
 
 use std::collections::{HashMap, HashSet};
