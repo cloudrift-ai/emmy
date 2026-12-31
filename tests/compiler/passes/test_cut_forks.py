@@ -980,6 +980,13 @@ def test_a_moved_seam_over_a_re_keyed_piece_keeps_the_cut_whose_other_pieces_it_
     assert fresh.kernel(producer.ref).exact_identity == producer.exact_identity
     assert all(row.measured for row in fresh.rows if row.kernel == producer.ref)
 
+    # With both pieces re-keyed nothing tells the cuts apart, and no decision is better than another value's.
+    both = replace(producer, loop_ir=json.loads(json.dumps(producer.loop_ir).replace("exp(", "sin(")))
+    assert both.exact_identity != producer.exact_identity
+    kernels = [both if kernel.ref == producer.ref else kernel for kernel in moved.kernels]
+    fresh, report = restamp(replace(moved, kernels=kernels))
+    assert not fresh.routing and "nothing says which" in report.dropped_routes[0]
+
 
 def test_a_seam_the_re_keyed_parent_still_offers_but_that_cuts_other_pieces_is_re_spelled() -> None:
     """Two subroutines of one content are told apart by a number, which follows where the kernel's body first names
@@ -1104,6 +1111,41 @@ def test_a_cut_of_two_moved_seams_is_re_spelled_at_both() -> None:
     fresh, report = restamp(replace(document, routing=[replace(route, arm=stale)]))
     assert not report.dropped_routes and not report.rekeyed and fresh == document
     assert len(report.respelled) == 1
+
+
+def test_a_cut_of_two_sizes_over_re_keyed_pieces_is_re_spelled_whole() -> None:
+    """A feed-forward layer cut into its projection, its norm and its gated product. Its other values of those sizes are
+    offered too, and with every piece re-keyed no part of the cut matches alone: the value of one size and those of the
+    other are right together or not at all, so the restamp tries every combination."""
+    import json
+
+    half = "dtype=torch.float16"
+    document = inventory_document(
+        _traced(
+            "(lambda r, a, w, n, g, u, d: (lambda h: (lambda m: h + (torch.nn.functional.silu(m @ g) * (m @ u)) @ d)"
+            "(h * torch.rsqrt((h * h).mean(-1, keepdim=True)) * n))(r + a @ w))"
+            f"(torch.randn(4, 32, {half}), torch.randn(4, 32, {half}), torch.randn(32, 32, {half}), torch.randn(32, {half}),"
+            f" torch.randn(32, 64, {half}), torch.randn(32, 64, {half}), torch.randn(64, 32, {half}))"
+        ),
+        (12, 0),
+    )
+    offered = [seam for seam in _target_seams(document) if seam.target is not None and len(seam.target.axes) == 2]
+    projection = next(seam for seam in offered if _reduces(seam) and not definitions(seam.target.body))
+    norm = next(seam for seam in offered if seam.target.axes[1].extent == 32 and not _reduces(seam) and "rsqrt" in str(seam.target.body))
+    gated = next(seam for seam in offered if not _reduces(seam) and seam.target.axes[1].extent == 64)
+    document, route = _routed(document, {seam.spelling: "cut" for seam in (projection, norm, gated)})
+    stale = {
+        ref: replace(document.kernel(ref), loop_ir=json.loads(json.dumps(document.kernel(ref).loop_ir).replace(" * ", " - ")))
+        for ref in route.children
+    }
+    assert all(stale[ref].exact_identity != document.kernel(ref).exact_identity for ref in stale)
+    moved = replace(
+        document,
+        kernels=[stale.get(kernel.ref, kernel) for kernel in document.kernels],
+        routing=[replace(route, arm={_STALE: "cut", "PLACE@s_1": "cut", "PLACE@s_2": "cut"})],
+    )
+    fresh, report = restamp(moved)
+    assert not report.dropped_routes and fresh.routing == document.routing
 
 
 def test_a_moved_seam_is_re_spelled_when_its_pieces_name_the_outputs_as_another_place_does() -> None:
