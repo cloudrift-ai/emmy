@@ -170,19 +170,25 @@ impl Once {
                     self.seen.back_to(seen);
                     self.instead.back_to(instead);
                 }
+                let mut same = HashMap::new();
                 if matches!(&**stmt, Statement::Loop(l) if l.seed) {
-                    let (body, same) = self.each_fold_once(&bodies[0], &ahead);
-                    bodies[0] = body;
-                    self.instead.extend(same);
+                    (bodies[0], same) = self.each_fold_once(&bodies[0], &ahead);
                 }
                 let made = with_bodies(&shell, bodies);
                 if let Some((key, given)) = self.block_key(&made).filter(|_| ahead.is_empty()) {
                     if let Some(held) = self.seen.get(&key) {
-                        self.instead.extend(given.into_iter().zip(held.clone()));
+                        let holds: HashMap<Name, Name> =
+                            given.into_iter().zip(held.clone()).collect();
+                        // A fold that went for another of this loop reads the one that holds that one's value now. The
+                        // other is a statement of the loop's own body, so it is always among the names the loop gives.
+                        self.instead
+                            .extend(same.into_iter().map(|(gone, first)| (gone, holds[&first])));
+                        self.instead.extend(holds);
                         continue;
                     }
                     self.seen.insert(key, given);
                 }
+                self.instead.extend(same);
                 for name in stmt.defines().into_iter().chain(stmt.updates()) {
                     self.changed(name);
                 }
