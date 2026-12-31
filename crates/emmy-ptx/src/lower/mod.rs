@@ -516,6 +516,14 @@ impl Lowerer {
         }
     }
 
+    /// How many bodies deep the innermost name of `names` was bound.
+    fn depth(&self, name: Name) -> usize {
+        self.names
+            .iter()
+            .rposition(|scope| scope.contains_key(&name))
+            .unwrap_or(0)
+    }
+
     /// The value a name in scope holds, and its place in the order the names were bound.
     fn find(&self, name: Name) -> Option<(usize, &Val)> {
         self.names

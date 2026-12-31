@@ -1063,7 +1063,10 @@ impl Lowerer {
             (terms, constant) = (vec![(1, flat.clone())], 0);
         }
         terms.retain(|(coefficient, _)| *coefficient != 0);
-        terms.sort_by_key(|(_, term)| self.place(term));
+        terms.sort_by_key(|(_, term)| {
+            let depth = term.free_vars().iter().map(|name| self.depth(*name)).max();
+            (depth.unwrap_or(0), std::cmp::Reverse(self.place(term)))
+        });
         let overflow = self.refuse("an address past 64 bits");
         let mut offset = constant
             .checked_mul(bytes)
