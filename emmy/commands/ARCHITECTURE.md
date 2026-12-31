@@ -488,7 +488,8 @@ decision off the compiled kernel set: a kernel set two unmeasured decisions away
 measured faster. A layout arm of a weight several kernels read is measured for the fork's kernel only, and stays
 unpriced until the other readers are. A pin that leaves a fork one arm leaves nothing to explore there.
 `--kernel NAME` (with `--golden PATH`) selects a file-local kernel reference (`Kernel.ref`, which
-can distinguish kernels sharing one C name) and runs that kernel alone. A formed kernel uses its stored body
+can distinguish kernels sharing one C name) and runs that kernel alone. A formed kernel uses its stored body, its
+weights and computed tables bound to its program's constants, a piece's through the target it was cut from
 (`GoldenFile.executable`). A derived cut piece replays its recorded parent decisions through the shared golden
 restamp replay, then takes a single-node slice of the exact piece as those decisions minted it: its own cut, layout
 and split forks stay open, and what it inherited, such as a split piece's partitioned axis, stays. Missing or stale

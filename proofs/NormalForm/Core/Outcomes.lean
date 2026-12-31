@@ -20,7 +20,7 @@ variable {I : Type} [Countable I] (F : Formulas I) {x y : Body I} {ν μ : ℕ �
 abbrev Answers (I : Type) := I → Option Bool
 /-- They are right at the trips `e`. -/
 def Answers.At (s : Answers I) (e : Trips) : Prop := ∀ t b, s t = some b → (0 < F.at_ t e ↔ b = true)
-/-- The body with the answers put in. Inside a loop those tests are left that read its trip. -/
+/-- The body with the answers put in. Inside a loop those tests are left that read its trip, and inside a recurrence all of them. -/
 noncomputable def Body.settle (s : Answers I) : Body I → Body I
   | .add x y => .add (x.settle s) (y.settle s)
   | .mul x y => .mul (x.settle s) (y.settle s)
@@ -40,16 +40,16 @@ theorem at_update {t : I} {a : ℕ} (h : a ∉ F.reads t) (e : Trips) (k : ℤ) 
 
 omit [Countable I] in
 /-- Right answers change no value. -/
-theorem settle_value (x : Body I) : ∀ {s : Answers I} {e : Trips}, s.At F e → (x.settle F s).value F e = x.value F e := by
+theorem settle_value (x : Body I) (r : State) : ∀ {s : Answers I} {e : Trips}, s.At F e → (x.settle F s).run F r e = x.run F r e := by
   induction x with intro s e h
-  | lit | number | load => rfl
-  | add x y hx hy | mul x y hx hy | max x y hx hy | div x y hx hy => simp only [Body.settle, Body.value, hx h, hy h]
-  | call f x hx => simp only [Body.settle, Body.value, hx h]
+  | lit | number | load | before | recurrence => rfl
+  | add x y hx hy | mul x y hx hy | max x y hx hy | div x y hx hy => simp only [Body.settle, Body.run, hx h, hy h]
+  | call f x hx => simp only [Body.settle, Body.run, hx h]
   | choose t x y hx hy =>
     have := h t
-    rcases hs : s t with _ | _ | _ <;> simp_all [Body.settle, Body.value]
+    rcases hs : s t with _ | _ | _ <;> simp_all [Body.settle]
   | fold op n a x hx =>
-    simp only [Body.settle, Body.value]
+    simp only [Body.settle, Body.run]
     refine congrArg (op.value _) (funext fun k => hx fun t b ht => ?_)
     by_cases ha : a ∈ F.reads t
     · simp [ha] at ht
@@ -57,7 +57,7 @@ theorem settle_value (x : Body I) : ∀ {s : Answers I} {e : Trips}, s.At F e �
 omit [Countable I] in
 theorem settle_reads (x : Body I) : ∀ s, (x.settle F s).reads F ⊆ x.reads F := by
   induction x with intro s
-  | lit | number | load => exact subset_rfl
+  | lit | number | load | before | recurrence => exact subset_rfl
   | add x y hx hy | mul x y hx hy | max x y hx hy | div x y hx hy => exact Set.union_subset_union (hx s) (hy s)
   | call f x hx => exact hx s
   | choose t x y hx hy =>
@@ -70,7 +70,7 @@ theorem settle_reads (x : Body I) : ∀ s, (x.settle F s).reads F ⊆ x.reads F 
 omit [Countable I] in
 theorem settle_right (x : Body I) : ∀ s, x.Right F ν → (x.settle F s).Right F ν := by
   induction x with intro s h
-  | lit | number | load => exact h
+  | lit | number | load | before | recurrence => exact h
   | add x y hx hy | mul x y hx hy | max x y hx hy | div x y hx hy => exact ⟨hx s h.1, hy s h.2⟩
   | call f x hx => exact hx s h
   | choose t x y hx hy =>
@@ -84,7 +84,7 @@ are one at each trip of `S`. The two may have other tests, and as many as they l
 theorem outcomes_decide {s t : Trips → Answers I} (hs : ∀ e ∈ S, (s e).At F e) (ht : ∀ e ∈ S, (t e).At F e)
     (hx : x.Right F ν) (hy : y.Right F μ) (nx : ∀ a ∈ x.reads F, ν a = a) (ny : ∀ a ∈ y.reads F, μ a = a)
     (same : ∀ e ∈ S, (x.settle F (s e)).key F ν = (y.settle F (t e)).key F μ) : ∀ e ∈ S, x.value F e = y.value F e := fun e he => by
-  rw [← settle_value F x (hs e he), ← settle_value F y (ht e he)]
+  rw [Body.value, Body.value, ← settle_value F x _ (hs e he), ← settle_value F y _ (ht e he)]
   exact free_key F (settle_right F x _ hx) (settle_right F y _ hy) (same e he) (fun a ha => by rw [nx a (settle_reads F x _ ha)])
     fun a ha => by rw [ny a (settle_reads F y _ ha)]
 

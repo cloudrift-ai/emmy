@@ -236,7 +236,7 @@ def _factorize(op, ctx: Ctx, tail: tuple, out_val: str, store=None, output_specs
         # cone per register row inside its K loop, where the sibling's read could not reach, so the
         # sibling keeps its own copy of what they share (a norm statistic over the root's columns,
         # recomputed serially per cell) — under its OWN names: the tiled root's cell accumulators are
-        # spelled ``acc__c{i}_{j}`` off the same ``acc``, and a per-cell copy of the sibling's ``acc``
+        # spelled ``acc__t{i}_{j}`` off the same ``acc``, and a per-cell copy of the sibling's ``acc``
         # would land on that name and overwrite the cell's own column with the sibling's last.
         axes = ctx.sched.tile.axes
         step = list(op.step())

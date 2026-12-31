@@ -55,7 +55,7 @@ abbrev B := Body (MvPolynomial ℕ ℤ)
 noncomputable def sum (n : ℤ) (a : ℕ) (x : B) : B := .fold (.all .add) (C n) a x
 theorem sum_value (n a x) (e : Trips) :
     (sum n a x).value polynomials e = ((Multiset.range n.toNat).map fun k : ℕ => x.value polynomials (update e a k)).sum := by
-  simp [sum, Body.value, Fold.value, total]
+  simp [sum, Body.value, Body.run, Fold.value, total]
 /-- **A loop that is cut has the key of the whole one,** at named sizes `N` and `M` and for any body: `S M + (S N - S M)` and `S N`. -/
 example (ν : ℕ → ℕ) (n m a : ℕ) (x : B) : let S (n : ℕ) : B := .fold .running (X n) a x
     (Body.add (S m) (.add (S n) (.mul (.lit (-1)) (S m)))).key polynomials ν = (S n).key polynomials ν := by
@@ -105,6 +105,19 @@ example (n m k : ℤ) : (three n m k 0).Right polynomials ofA ∧ (three n m k 1
 example : (three 3 2 2 0).value polynomials 0 ≠ (three 3 2 2 1).value polynomials 0 := fun h => by
   have := congrArg (on fun c => c.place.headD 0) h
   norm_num [three, sum_value, Body.value, Multiset.range_succ, update] at this
+
+/-- **The names of a recurrence need numbers of their own too.** `X[i]` in the step of one that is read at step 1, under a loop of two trips. `i` is
+the trip of the loop, or the step. With one number for both they have one key, -/
+noncomputable def step (i : ℕ) : B := sum 2 0 (.recurrence [1] (.lit 0) (.load 0 [X i]) [C 1])
+example : (step 0).key polynomials (fun _ => 0) = (step 1).key polynomials (fun _ => 0) := by simp [step, sum, Body.key]
+/-- and they are two kernels. -/
+example : (step 0).value polynomials 0 ≠ (step 1).value polynomials 0 := fun h => by
+  have := congrArg (on fun c => c.place.headD 0) h
+  norm_num [step, sum_value, walk_step, bound, Multiset.range_succ, update] at this
+/-- **A step that reads the one before:** `s = s + X[t]` from 0, at step 1, is `X[0] + X[1]`. -/
+example (load : Cell → ℚ) : on load ((Body.recurrence [0] (.lit 0) (.add (.before [X 0 - 1]) (.load 0 [X 0])) [C 1] : B).value polynomials 0) =
+    load ⟨0, [0]⟩ + load ⟨0, [1]⟩ := by
+  simp [walk_step, bound]
 
 /-- **One label for two buffers.** `A[0] * A[1] + B[0] * B[1]` and `A[0] * B[1] + B[0] * A[1]`, each stored in one cell of a third buffer. -/
 noncomputable def pairs (u v : ℕ) : List (Stored (MvPolynomial ℕ ℤ) ℕ) :=
@@ -162,6 +175,6 @@ example : let x : B := sum 2 0 (.load 0 [X 1]); let e : Trips := fun _ => 0
     on load ((x.put put 1 (X 0 + 1)).value polynomials e) = 3 ∧ on load (x.value polynomials (update e 1 (eval e (X 0 + 1)))) = 2 := by
   constructor
   · have two : constantCoeff (2 : MvPolynomial ℕ ℤ) = 2 := map_ofNat _ 2
-    simp [sum, Body.put, Body.value, Fold.value, total, put, two, Multiset.range_succ]; norm_num
-  · simp [sum, Body.value, Fold.value, total, Multiset.range_succ]; norm_num
+    simp [sum, Body.put, Body.value, Body.run, Fold.value, total, put, two, Multiset.range_succ]; norm_num
+  · simp [sum, Body.value, Body.run, Fold.value, total, Multiset.range_succ]; norm_num
 end NormalForm.Core.FreeTrips

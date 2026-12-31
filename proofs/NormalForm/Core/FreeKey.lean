@@ -26,7 +26,7 @@ def _root_.NormalForm.Index.free (e : List (ℕ × ℤ)) (i : Index) : ℤ :=
 /-- The trip of the loop with this number. -/
 def trip (number : ℕ) : ℤ := mix 907 [number]
 /-- **The key of a value,** where the trips around it are `e`. The number of a loop is how deep the loops in it go, so it is another one
-than that of any loop around it, as `Body.Right` asks. No name of a loop is read. -/
+than that of any loop around it, as `Body.Right` asks. The names of a recurrence get theirs in the same way. No name of a loop is read. -/
 def Body.hash (label : ℕ → ℚ) (e : List (ℕ × ℤ)) : Body Index → Word
   | .lit q => q • 1
   | .number i => if i.closed then (i.free e : ℚ) • 1 else word 904 [i.free e]
@@ -41,6 +41,10 @@ def Body.hash (label : ℕ → ℚ) (e : List (ℕ × ℤ)) : Body Index → Wor
     if t.closed then if 0 < t.free e then v else w else if v = w then v else word 905 ((t.free e : ℚ) :: list v ++ list w)
   | .fold op n a x => word 906 ((match op with | .all .add => 0 | .all .maximum => 1 | .running => 2) :: (n.free e : ℚ) :: (x.depth : ℚ) ::
       list (x.hash label ((a, trip x.depth) :: e)))
+  | .before p => word 908 (p.map (·.free e))
+  | .recurrence l x y p =>
+    let depth := Max.max x.depth y.depth; let inside := l.zipIdx.map (fun (a, n) => (a, mix 910 [depth, n])) ++ e
+    word 909 ((depth : ℚ) :: list (x.hash label inside) ++ list (y.hash label inside) ++ p.map (·.free e : Index → ℚ))
 
 /-! ### The reader -/
 

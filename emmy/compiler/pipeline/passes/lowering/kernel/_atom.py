@@ -72,7 +72,7 @@ from emmy.compiler.ir.pure.lam import Lambda
 from emmy.compiler.ir.schedule import Side, Stage, Tile
 from emmy.compiler.ir.schedule.classic.refusals import chunk_partial_columns
 from emmy.compiler.ir.schedule.mask import cell_uniform
-from emmy.compiler.ir.schedule.packing import block_scaled_atom, packed_readings
+from emmy.compiler.ir.schedule.packing import block_scaled_atom, copied_reading, packed_readings
 from emmy.compiler.ir.schedule.staging import chunk_key_stage, chunk_slab_dtype, chunk_slab_pad, copied_b
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import (
@@ -138,9 +138,9 @@ def unroll_ok_n(trips: int, cap: int | None = None) -> bool:
 def _unshadowed(body, states: tuple[str, ...]) -> list:
     """``body`` with its OWN definition of a carried state renamed apart, if it has one.
 
-    The tail replicates under the same ``__c{i}_{j}`` suffix the states take, so a tail that DEFINES
+    The tail replicates under the same ``__t{i}_{j}`` suffix the states take, so a tail that DEFINES
     a value spelled like one of them lands on that cell's accumulator: two declarations of one name
-    in one scope (``acc0__c0_0`` defined twice), an SSA fault. It happens where the
+    in one scope (``acc0__t0_0`` defined twice), an SSA fault. It happens where the
     tail RECOMPUTES the carrier's own fold — one traced value whose two occurrences the tree could
     not share because they were formed differently — and however alike they look those are two
     values, so the tail's takes its own name. A tail that only READS a state is untouched, and still
@@ -155,7 +155,7 @@ def copy_cell(body, sigma, suffix: str, protected) -> list:
     """One copy of a tiled reduce ``body``: σ-substitute its indices (``sigma``) and suffix every
     per-copy SSA name (the shared grid / reduce / lane coordinates in ``protected`` pass through
     unrenamed). This is the **one** replication mechanic shared by the register tile (this module,
-    one copy per output cell ``(i, j)`` → ``__c{i}_{j}``) and the ILP register fold (``_factor``
+    one copy per output cell ``(i, j)`` → ``__t{i}_{j}``) and the ILP register fold (``_factor``
     ``_tile_reduce_axis``, one copy per accumulator chain ``r`` → ``__r{r}``); the caller supplies the per-copy
     ``sigma`` (the coordinate offset) and ``suffix`` (the SSA tag)."""
     # Replication keeps each nested loop's binder. Its coordinate reads must keep the same name.
@@ -1694,9 +1694,7 @@ def _staged(ops: _AtomOps, cells, offset, mn: tuple[Side, Side]):
     finalize: list[Statement] = []
     # The BLOCK-SCALED pair, keyed on the ATOM: both operands packed under a 16-bit atom is still
     # the single-sided shape, whose drain decodes each into 16-bit fragments.
-    single, pair = packed_readings((c,), ops.inputs)[id(c)]
-    bs_pair = pair if stage.is_async and block_scaled_atom(tile.atom) else None
-    packed = single if bs_pair is None and stage.is_async else None
+    packed, bs_pair = copied_reading(packed_readings((c,), ops.inputs)[id(c)], tile.atom, stage)
     if bs_pair is not None:
         tma = stage.transport == "smem-tma"
         operands, copies, fills = _block_scaled_operands(
@@ -1984,7 +1982,7 @@ def _scalar_bound(mn, offset, i: int, j: int):
 
 def _scalar_protected(tile: Tile, lead: tuple = (), *, k_axis: Axis) -> frozenset[str]:
     """The shared iteration coordinates — the block / unit / loop / extent vars excluded from the
-    per-cell SSA rename (everything else is suffixed ``__c{i}_{j}`` so each cell owns its names).
+    per-cell SSA rename (everything else is suffixed ``__t{i}_{j}`` so each cell owns its names).
     ``lead`` is the kernel's leading (batch / ksplit) grid axes: one coordinate for the whole cell
     block, so renaming one would emit a reference no enclosing loop defines. ``copy_cell`` protects
     the coordinates bound inside each copy."""
@@ -2016,7 +2014,7 @@ def _scalar_drain(c: Fold, cells, offset, operands, ki: str, bk_elems: int, base
     a_name = c.operands[0].exposes[-1]
     body: list[Statement] = []
     for i, j in cells:
-        sfx = f"__c{i}_{j}"
+        sfx = f"__t{i}_{j}"
         an = f"{a_name}{sfx}"
         m_local = BinaryExpression("-", offset[0].base(i), row_base)
         n_local = BinaryExpression("-", offset[1].base(j), col_base)
@@ -2609,14 +2607,14 @@ class _ScalarOps(_AtomOps):
     def state(self, cells):
         """The scalar accumulator seeds. Gmem-direct (unstaged): none — the accumulators are seeded
         inside the reduce ``Loop`` (the dissolved fold ``Accum``\\ s + ``Loop``'s render). **Staged**: a
-        per-cell ``Init(acc__c{i}_{j} = 0)`` emitted here, **outside** the outer slab loop, so the
+        per-cell ``Init(acc__t{i}_{j} = 0)`` emitted here, **outside** the outer slab loop, so the
         carrier-less :func:`_scalar_drain` folds across every slab without re-seeding (the nested-loop
         accumulator-lifetime split — the scalar analogue of :meth:`_MmaOps.state` declaring the ``_c``
         fragments outside the mma K-loop)."""
         c = self.c
         if self.stage is None:
             return []
-        return [Init(name=f"{name}__c{i}_{j}", identity=_ADD.identity, dtype=F32) for name in c.exposes for i, j in cells]
+        return [Init(name=f"{name}__t{i}_{j}", identity=_ADD.identity, dtype=F32) for name in c.exposes for i, j in cells]
 
     def gmem_leaves(self, offset, mn):
         """The gmem-direct scalar leaf constructors: each register ROW reads its A operand once (a
@@ -2626,7 +2624,7 @@ class _ScalarOps(_AtomOps):
         masked axis wraps its read in-bounds (``% extent``) and the overhanging store is guarded
         (:meth:`store`).
 
-        Folding the step rather than a written-out ``acc__c{i}_{j} += b·a`` is what lets a recipe
+        Folding the step rather than a written-out ``acc__t{i}_{j} += b·a`` is what lets a recipe
         reach this tier: a twisted carrier's three states, their own ops and the stable merge
         between them are all in that step already, and each cell owns a copy of every one of them.
         Any further operand is uniform across the tile (the projection offers no scalar tile
@@ -2688,7 +2686,7 @@ class _ScalarOps(_AtomOps):
             ]
             bound = {**{name: f"{name}{a_sfx}" for name in a_names}, **{name: f"{name}{b_sfx}" for name in b_names}}
             rebound = [stmt.rewrite(lambda name: bound.get(name, name)) for stmt in step]
-            return [*reads, *copy_cell(rebound, cell, f"__c{i}_{j}", prot | set(bound.values()))]
+            return [*reads, *copy_cell(rebound, cell, f"__t{i}_{j}", prot | set(bound.values()))]
 
         # A fold that walks a range walks it at the thread's own cell: the schedule offers a scalar tile on such a
         # fold with one register cell along each output axis the range reads (``_plan_node_refusal``).
@@ -2709,7 +2707,7 @@ class _ScalarOps(_AtomOps):
         c = self.c
         sigma = _scalar_sigma(mn, offset, i, j)
         tail = _unshadowed(self.epilogue, c.exposes)
-        cell = copy_cell(tail, sigma, f"__c{i}_{j}", _scalar_protected(self.tile, self.lead, k_axis=self.k_axis))
+        cell = copy_cell(tail, sigma, f"__t{i}_{j}", _scalar_protected(self.tile, self.lead, k_axis=self.k_axis))
         cell = _guard_writes(cell, _scalar_bound(mn, offset, i, j))
         return cell
 
