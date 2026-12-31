@@ -499,6 +499,12 @@ const MOVED: &[Held] = &[
         another_key: false,
     },
     Held {
+        what: "a fold over sums leaves a loop with the sums in it",
+        given: "for r in 0..5:\n  for c in 0..7:\n    x = load X[r, c]\n    for m in 0..3:\n      for k in 0..4:\n        y = load Y[r, m, k]\n        s <- add(s, y) over k\n      t <- maximum(t, s) over m\n    v = x / t\n    O[r, c] = v",
+        read: "for 0..5:\n  for 0..3:\n    for 0..4:\n      s <-\n    t <-\n  for 0..7:\n    O",
+        another_key: false,
+    },
+    Held {
         what: "a sum that loads stays in a loop that may take no trip",
         given: "for r in 0..5:\n  for c in 0..r:\n    for k in 0..7:\n      y = load X[r, k]\n      s <- add(s, y) over k\n    O[r, c] = s",
         read: "for 0..5:\n  for 0..d0:\n    O\n    for 0..7:\n      s <-",

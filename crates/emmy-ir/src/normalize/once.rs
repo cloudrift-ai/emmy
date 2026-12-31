@@ -615,13 +615,16 @@ fn value_block(
         Statement::Cond(_) => {}
         _ => return None,
     }
+    let mut started = HashSet::new();
     if !block
         .nested()
         .iter()
-        .all(|inner| computes(inner, &mut loads, &mut seeded, &mut HashSet::new()))
+        .all(|inner| computes(inner, &mut loads, &mut seeded, &mut started))
     {
         return None;
     }
+    // A fold that a loop inside starts ends with the block, as one an `init` in it seeds does.
+    seeded.extend(started);
     // What the block binds, and what of it the statements beside it see.
     let inside = Body::new(vec![block.clone()]);
     let (mut own, mut none) = (HashMap::new(), HashSet::new());
