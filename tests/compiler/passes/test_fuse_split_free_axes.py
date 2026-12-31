@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+
 from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.axis import Axis
@@ -498,6 +500,45 @@ def test_a_coordinate_read_only_through_its_factors_splits():
                 s = load shift[n % 8]
                 acc_k <- add(acc_k, z) over k
             g = load gate[n]
+        """
+    )
+
+
+@pytest.mark.parametrize(
+    ("index", "heads", "columns"), (("n + 256 * (n / 256) + 256", 24, 256), ("n + 5 * (n / 5)", 3, 5), ("n + 7 * (n / 8)", 4, 8))
+)
+def test_a_coordinate_read_beside_its_quotient_splits(index: str, heads: int, columns: int) -> None:
+    """``n + c * (n / b)`` is ``(b + c) * (n / b) + n % b``: the coordinate beside its own quotient is both of its digits,
+    whatever ``c`` is. Every other head of a weight is read so. Split, the columns read adjacent cells."""
+    graph = _graph(
+        parse_body(
+            f"""
+            for n in 0..{heads * columns}:
+                for k in 0..{K}:
+                    xv = load x[0, 0, k]
+                    wv = load w[{index}, k]
+                    prod = multiply(xv, wv)
+                    acc <- add(acc, prod) over k
+                out[n] = acc
+            """
+        ),
+        (heads * columns,),
+    )
+    before, op = graph.nodes["out"].op.written_out(), _run(graph)
+    assert [loop.axis.extent.as_static() for loop in _free_chain(op)] == [heads, columns]
+    (weight,) = (load for load in op.loads if load.input == "w")
+    assert not any(isinstance(each, BinaryExpression) and each.op in ("/", "//", "%") for each in weight.index[0].subterms())
+    assert same_computation(before.body, op.body)
+
+
+def test_a_coordinate_of_program_size_read_beside_its_quotient_stays_one_axis():
+    """Of an extent that is a size nothing says that the digits fill it."""
+    assert not _split(
+        """
+        for n in 0..size:
+            for k in 0..16:
+                w = load weights[n + 256 * (n / 256), k]
+                acc_k <- add(acc_k, w) over k
         """
     )
 
