@@ -318,19 +318,37 @@ def _roots(document: GoldenFile) -> dict[int, list[tuple[str | None, str, dict]]
     """Each traced program's root kernels, the stored kernels lowered from it, as ``(identity, name, sizes)``: the
     identity the import filed it under (``None`` for a kernel the compiler no longer takes back), at the sizes the
     traced program binds, out of the dims the kernel keeps symbolic. A root can be a piece of another program's kernel
-    too; a kernel that is a piece alone names no traced program."""
+    too; a kernel that is a piece alone names no traced program. A kernel several programs lower to is stored once and
+    names one of them, so a program that lacks one is lowered here for all of its own."""
+    from emmy.compiler.context import Context
+    from emmy.compiler.pipeline.search.golden.restamp import definition, lift_targets
     from emmy.compiler.wire import symbolic_vars
 
     identity = document.identities()
+    ctx = Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name)
     roots: dict[int, list] = {}
-    for index in range(len(document.programs)):
+    for index, program in enumerate(document.programs):
         hints = document.program(index).symbolic_hints()
+        kernels = [(identity.get(kernel.ref), kernel) for kernel in document.targets() if kernel.traced == index]
+        if _unwritten(program, [kernel.loop_ir for _, kernel in kernels]):
+            lowered = map(definition, lift_targets(document.program(index), ctx).values())
+            kernels = [(kernel.exact_identity, kernel) for kernel in lowered]
         roots[index] = [
-            (identity.get(kernel.ref), kernel.name, {var: hints[var] for var in symbolic_vars(kernel.loop_ir) if var in hints})
-            for kernel in document.targets()
-            if kernel.traced == index
+            (ident, kernel.name, {var: hints[var] for var in symbolic_vars(kernel.loop_ir) if var in hints}) for ident, kernel in kernels
         ]
     return roots
+
+
+def _unwritten(program: dict, kernels: list[dict]) -> set[str]:
+    """The op outputs of the traced ``program`` that it returns or one of ``kernels`` reads and none of them writes: a
+    kernel is missing. What is computed from constants alone is folded, and no kernel writes it."""
+    folded: set[str] = set()
+    computed: set[str] = set()
+    for node in program["nodes"]:
+        if node["op"] != "input":
+            (folded if folded.issuperset(node.get("inputs", ())) else computed).add(node["id"])
+    read = {name for kernel in kernels for name in kernel["inputs"]} | set(program["outputs"])
+    return (read & computed) - {name for kernel in kernels for name in kernel["outputs"]}
 
 
 def _unpriced(document: GoldenFile, path: Path, roots: dict) -> dict[int, list[str]]:
