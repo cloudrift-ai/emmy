@@ -101,13 +101,15 @@ impl Reading {
         Statement::rename(stmt, &names)
     }
 
-    /// Ties each loop of `body` to the coordinates of the buffers it moves along: an index that is the loop and a
-    /// number.
+    /// Ties each loop of `body` to the coordinates of the buffers it moves along, and of the subroutines it is called
+    /// along: an index that is the loop and a number.
     pub(super) fn tie(&mut self, body: &Body) {
         for stmt in body.iter_stmts() {
             let (buffer, index) = match &*stmt {
                 Statement::Load(load) => (load.input, &load.index),
                 Statement::Write(write) => (write.output, &write.index),
+                // A call reads the value of its subroutine at its arguments, as a load reads a buffer at its index.
+                Statement::Call(call) if call.recur.is_none() => (call.target.0.name, &call.args),
                 _ => continue,
             };
             for (place, entry) in index.iter().enumerate() {
@@ -1006,6 +1008,13 @@ pub(super) fn loops_shared(body: &Body) -> Result<Body> {
     if !body.iter_stmts().iter().all(of_a_kernel) {
         return Ok(body.clone());
     }
+    let written = as_written(body)?;
+    // Along the values it computes more than once a kernel may share more ([`along`]).
+    Ok(along::along_calls(body, &written).unwrap_or(written))
+}
+
+/// [`loops_shared`] of a kernel as it is written.
+fn as_written(body: &Body) -> Result<Body> {
     let mut taken: HashSet<Name> = HashSet::new();
     for stmt in body.iter_stmts() {
         taken.extend(stmt.names());
@@ -1045,5 +1054,6 @@ pub(super) fn loops_shared(body: &Body) -> Result<Body> {
     Ok(out)
 }
 
+mod along;
 #[cfg(test)]
 mod tests;

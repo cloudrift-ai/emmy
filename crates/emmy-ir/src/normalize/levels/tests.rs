@@ -405,6 +405,12 @@ const SHARED: &[Held] = &[
         read: "for 0..12:\n  O\n  P",
         another_key: true,
     },
+    Held {
+        what: "two nests that compute one value share the loop it is computed in: its store and the sum that reads it",
+        given: "for h in 0..4:\n  for k in 0..12:\n    for v in 0..16:\n      f32 s1 = load S[h, k, v]\n      f32 g1 = load G[h, 0]\n      gs = s1 * g1\n      f32 k1 = load K[h, k]\n      f32 b1 = load B[h, 0]\n      f32 v1 = load V[h, v]\n      for j in 0..12:\n        f32 s2 = load S[h, j, v]\n        f32 g2 = load G[h, 0]\n        gs2 = s2 * g2\n        f32 k2 = load K[h, j]\n        p = gs2 * k2\n        r <- add(r, p) over j\n      d = v1 - r\n      bd = b1 * d\n      kbd = k1 * bd\n      new = gs + kbd\n      N[h, k, v] = new\nfor a in 0..4:\n  for c in 0..16:\n    for b in 0..12:\n      f32 t1 = load S[a, b, c]\n      f32 h1 = load G[a, 0]\n      ht = t1 * h1\n      f32 l1 = load K[a, b]\n      f32 c1 = load B[a, 0]\n      f32 w1 = load V[a, c]\n      for i in 0..12:\n        f32 t2 = load S[a, i, c]\n        f32 h2 = load G[a, 0]\n        ht2 = t2 * h2\n        f32 l2 = load K[a, i]\n        q2 = ht2 * l2\n        r2 <- add(r2, q2) over i\n      e = w1 - r2\n      ce = c1 * e\n      lce = l1 * ce\n      new2 = ht + lce\n      f32 q1 = load Q[a, b]\n      nq = new2 * q1\n      o <- add(o, nq) over b\n    O[a, c] = o",
+        read: "for 0..4:\n  for 0..16:\n    O\n    for 0..12:\n      N\n      o <-\n    for 0..12:\n      v2__c9 <-",
+        another_key: false,
+    },
 ];
 
 const APART: &[Held] = &[
