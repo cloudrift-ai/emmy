@@ -2285,12 +2285,18 @@ class _MmaOps(_AtomOps):
             # the same swizzled Write. Each layout requires complete pairs
             # of logical 16-row/column fragments, because one ordinary LDS.128 drains each pair.
             paired = self._volta_pair_layout(mn)
-            # A transposed B stages K-contiguous like A, so it takes A's crosswise layout rather
-            # than the congruous one, which is for the N-contiguous canonical B.
-            b_mode = VOLTA_CROSSWISE if self.c.as_contraction().b_trans else VOLTA_B_CONGRUOUS
+            if not paired:
+                return ("NONE",) * (1 + len(self.channels))
+            # A transposed B that is copied stages K-contiguous like A, so it takes A's crosswise layout rather
+            # than the congruous one, which is for an N-contiguous slab: the canonical B's, and that of any B
+            # the fill stores.
+            trans, elem = self.c.as_contraction().b_trans, self.slab_elems()[1]
             return (
-                VOLTA_CROSSWISE if paired else "NONE",
-                *((b_mode if paired else "NONE") for _ in self.channels),
+                VOLTA_CROSSWISE,
+                *(
+                    VOLTA_CROSSWISE if trans and copied_b(self.c, edge, self.inputs, elem) else VOLTA_B_CONGRUOUS
+                    for edge, *_ in self.channels
+                ),
             )
         b_inner = self.stage.bk_elems if self.c.as_contraction().b_trans else mn[1].tile // self.b_atoms(mn)
         return tuple(self.slab_swizzle(inner, e.nbytes) for e, inner in zip(self.slab_elems(), (self.stage.bk_elems, b_inner), strict=True))
