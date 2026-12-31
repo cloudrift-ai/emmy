@@ -155,6 +155,37 @@ def test_a_symbolic_axis_counts_at_the_size_the_kernel_is_compiled_for():
         assert symbolic["S_ext_free_prod"] == tokens
 
 
+def test_a_loop_over_a_range_counts_the_steps_it_takes():
+    """A split's partial walks its share of the sum in each block, so it does the work of the whole sum once and not once
+    per block; a causal row folds the keys up to its own, half of them on average."""
+    split = structure_features(
+        parse_body(
+            """
+            for block in 0..8:
+                for i in 0..4:
+                    for k in block * 16..block * 16 + 16 of 128:
+                        x = load a[i, k]
+                        acc <- add(acc, x) over k
+                    o[block, i] = acc
+            """
+        )
+    )
+    whole = structure_features(_rms_body(ext_i=4, ext_k=128))
+    assert (split["S_ext_reduce_max"], split["S_ext_serial_cell_work"], split["S_ext_free_prod"]) == (16.0, 16.0, 32.0)
+    assert split["S_ext_free_prod"] * split["S_ext_reduce_prod"] == whole["S_ext_free_prod"] * whole["S_ext_reduce_prod"]
+    assert split["S_ext_trips"] == 8 * 4 * (16 * 2 + 1)
+    causal = parse_body(
+        """
+        for row in 0..64:
+            for k in 0..row + 1 of 64:
+                x = load a[row, k]
+                acc <- add(acc, x) over k
+            o[row] = acc
+        """
+    )
+    assert structure_features(causal)["S_ext_trips"] == 64 * (32.5 * 2 + 1)
+
+
 def _nested_reduce_body(ext_k1: int = 16, ext_k2: int = 32) -> Body:
     """Free ``i`` over reduce ``k1`` whose step recomputes an inner reduce ``k2`` — the
     recomputation nest shape: a thread serializes ``k1 * k2`` trips per output cell."""
