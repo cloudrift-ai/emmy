@@ -1525,9 +1525,9 @@ def test_a_sweep_width_keeps_the_buffers_of_the_kernels_own_in_shared_memory_on_
     "gated",
     run=False,
     reason=(
-        "known gap (#1710, mask-clamp): a row step reads its state at the clamp of its mask (`c ? b : 0`), so "
-        "own_cells sees no cell of the block's own and shared memory for a state is not offered; main offers it. Not "
-        "run: it takes over 2 minutes"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart, so four products of one output each take a tile. The binder has no form for two of them, and no row "
+        "is left that lowers the kernel; main lowers it. Not run: it takes over 2 minutes"
     ),
 )
 @pytest.mark.parametrize("case", [*_HELD, "every value kept"])
@@ -1874,7 +1874,9 @@ def test_the_rolled_kernel_lowers_to_one_launch_per_step() -> None:
 
     graph, _, _ = graph_from_code(_delta())
     _, steps = launched(_lifted(graph_from_code(_delta())[0]))
-    with pinned_knobs(steps):
+    # The kernel may run its steps in one launch too, and which it does is the prior's pick: this is of the launches.
+    once = state_pins(graph, {"STAGE": "serial"}, pins=steps)
+    with pinned_knobs({**steps, **once}):
         lowered, kernels = compile_with_kernels(graph, ctx=Context.from_target((9, 0)))
 
     ((node_id, step),) = ((node_id, node.op) for node_id, node in lowered.nodes.items() if isinstance(node.op, CudaOp) and node.op.serial)

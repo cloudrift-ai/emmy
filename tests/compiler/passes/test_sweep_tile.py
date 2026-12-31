@@ -155,26 +155,16 @@ def _row(keep: dict, piece: TileOp, tiles: dict[str, str], work: str) -> dict[st
 
 def _mma_tiles(keep: dict, node, piece: TileOp, ctx, work: str = "w1x2") -> dict[str, str]:
     """One mma tile of 16-bit operands at each site over the sweep the schedule offers one under ``work``, by ``TILE``
-    key: the first the offer lists."""
+    key: the first the offer lists where every other product takes no tile."""
     keys = {classic_node_key(piece, "TILE", site) for site in _swept_sites(piece)}
     offers: dict[str, str] = {}
-    with pinned_knobs({**keep, "FAST_MATH": "off", "WORK": work}):
-        for leaf in iter_leaves(classic_forks(piece, piece.knobs, ctx, node=node)):
-            offers.update((key, leaf.knobs[key]) for key in keys - set(offers) if str(leaf.knobs.get(key, "")).startswith(f"{_MMA}/"))
-            if set(offers) == keys:
-                break
-    return offers
+    for key in sorted(keys):
+        with pinned_knobs({**keep, "FAST_MATH": "off", "WORK": work, **dict.fromkeys(keys - {key}, "")}):
+            leaves = (leaf.knobs for leaf in iter_leaves(classic_forks(piece, piece.knobs, ctx, node=node)))
+            offers.update({key: next((str(row[key]) for row in leaves if str(row.get(key, "")).startswith(f"{_MMA}/")), "")})
+    return {key: tile for key, tile in offers.items() if tile}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
-        "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
-        "main offers it"
-    ),
-)
 def test_a_product_over_the_sweep_offers_a_tile() -> None:
     """Every product rides the sweep, and a product with one sweep axis on each side is offered a tile there."""
     _, keep, node, piece = _kept(_LINEAR)
@@ -183,8 +173,8 @@ def test_a_product_over_the_sweep_offers_a_tile() -> None:
     assert sites
     keys = {classic_node_key(piece, "TILE", site) for site in sites}
     with pinned_knobs({**keep, "FAST_MATH": "off"}):
-        leaves = list(iter_leaves(classic_forks(piece, piece.knobs, CTX, node=node)))
-    assert any(leaf.knobs.get(key) for leaf in leaves for key in keys)
+        leaves = iter_leaves(classic_forks(piece, piece.knobs, CTX, node=node))
+        assert any(leaf.knobs.get(key) for leaf in leaves for key in keys)
 
 
 def _state_site(piece: TileOp) -> int:
@@ -225,15 +215,6 @@ def test_a_coordinate_walked_by_its_digits_is_one_axis_of_the_tile() -> None:
     assert tiled[_LINEAR] == tiled[_GROUP]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
-        "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
-        "main offers it"
-    ),
-)
 def test_a_tile_over_the_sweep_is_walked_inside_the_steps() -> None:
     """As the binder writes it, the tile's block axes are loops inside the loop of steps, and its units are read off
     the thread's position."""
@@ -296,7 +277,7 @@ def test_a_scalar_tile_over_the_sweep_matches_the_exact_result_on_the_gpu() -> N
 
 @pytest.mark.xfail(
     strict=True,
-    raises=ValueError,
+    raises=AssertionError,
     reason=(
         "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
         "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
@@ -341,7 +322,7 @@ def _offered_stages(keep: dict, node, piece: TileOp, ctx, tiles: dict[str, str],
 
 @pytest.mark.xfail(
     strict=True,
-    raises=ValueError,
+    raises=AssertionError,
     reason=(
         "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
         "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
@@ -495,11 +476,11 @@ _SLOW = pytest.mark.sweep  # minutes each: the offer of a 16-bit product holds h
 @pytest.mark.known_gap(
     "heads",
     "f32",
-    raises=ValueError,
+    raises=AssertionError,
     reason=(
         "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
-        "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
-        "main offers it"
+        "apart under a test on the chunk, so a product of each chunk stores one output. A row may tile two of them, "
+        "which the binder refuses; main has one product there"
     ),
 )
 @pytest.mark.parametrize(
@@ -585,14 +566,14 @@ def test_every_offered_tile_over_the_sweep_of_program_7_binds() -> None:
 
 
 def _refused_rows(cut, node, pins: dict) -> tuple[list[str], bool]:
-    """The offered rows of ``cut``'s kernel ``node`` with a tile over the sweep that the binder refuses, by refusal, and
-    whether any row had one. A row stands for every row that agrees with it on what the binder's walk of the tiles
+    """The refusal of the first offered row of ``cut``'s kernel ``node`` with a tile over the sweep that the binder
+    refuses, if there is one, and whether any row had one. A row stands for every row that agrees with it on what the binder's walk of the tiles
     reads: each tile's atom and units, the kernel's ``WORK`` and its operands' stages. The rest is register counts."""
     root = cut.nodes[node]
     piece = root.op
     sites = sorted(piece.swept_sites)
     stages = [classic_stage_key(piece, edge) for site in sites for edge in piece.incident_edges[site] if edge in piece.stage_edges]
-    refused, seen = [], set()
+    seen = set()
     with pinned_knobs(pins):
         for leaf in iter_leaves(classic_forks(piece, piece.knobs, CTX, node=node)):
             tiles = tile_shapes(leaf, sites)
@@ -601,5 +582,5 @@ def _refused_rows(cut, node, pins: dict) -> tuple[list[str], bool]:
                 continue
             seen.add(key)
             if (refusal := binder_refusal(leaf, root)) is not None:
-                refused.append(refusal)
-    return refused, bool(seen)
+                return [refusal], True
+    return [], bool(seen)
