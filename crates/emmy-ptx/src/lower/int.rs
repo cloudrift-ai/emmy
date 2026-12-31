@@ -147,7 +147,8 @@ pub(super) fn linear(
 fn apart(terms: &mut Vec<(i64, Expression)>) {
     for at in 0..terms.len() {
         let (taken, quotient) = terms[at].clone();
-        let Some((Operation::FloorDivide | Operation::Divide, [whole, by])) = quotient.operation() else {
+        let Some((Operation::FloorDivide | Operation::Divide, [whole, by])) = quotient.operation()
+        else {
             continue;
         };
         let Some(by) = by.int_literal().filter(|by| *by > 0) else {
@@ -156,7 +157,11 @@ fn apart(terms: &mut Vec<(i64, Expression)>) {
         let Some(own) = terms.iter().position(|(_, term)| term == whole) else {
             continue;
         };
-        let Some(joined) = terms[own].0.checked_mul(by).and_then(|own| own.checked_add(taken)) else {
+        let Some(joined) = terms[own]
+            .0
+            .checked_mul(by)
+            .and_then(|own| own.checked_add(taken))
+        else {
             continue;
         };
         terms[at].0 = joined;
@@ -1099,6 +1104,8 @@ impl Lowerer {
         match order & 3 {
             1 => terms.sort_by_key(|(_, term)| self.order(term)),
             2 => terms.sort_by_key(|(_, term)| std::cmp::Reverse(self.order(term))),
+            3 => terms
+                .sort_by_key(|(_, term)| (self.depth(term), std::cmp::Reverse(self.order(term)))),
             _ => terms.sort_by_key(|(_, term)| self.depth(term)),
         }
         let overflow = self.refuse("an address past 64 bits");

@@ -525,7 +525,9 @@ impl Lowerer {
     }
 
     fn find_depth(&self, name: Name) -> Option<usize> {
-        self.names.iter().rposition(|scope| scope.contains_key(&name))
+        self.names
+            .iter()
+            .rposition(|scope| scope.contains_key(&name))
     }
 
     /// The value `name` holds where it is read. A product held back for a reader that turned out not to fuse it

@@ -168,7 +168,7 @@ thread_local! {
 fn experiment(dir: &str, kernel: &Kernel, target: Target, precision: Precision) -> Result<()> {
     use std::hash::{Hash, Hasher};
     let mut texts = Vec::new();
-    for order in [0, 1, 2, 5, 6] {
+    for order in [0, 3] {
         ORDER.set(order);
         let module = lower(kernel, target, precision);
         ORDER.set(0);
@@ -178,7 +178,9 @@ fn experiment(dir: &str, kernel: &Kernel, target: Target, precision: Precision) 
     texts[0].hash(&mut hasher);
     let path = format!("{dir}/{:016x}", hasher.finish());
     let part = format!("{path}.{}", std::process::id());
-    std::fs::write(&part, texts.join("\n=====\n")).and_then(|()| std::fs::rename(&part, &path)).expect("written");
+    std::fs::write(&part, texts.join("\n=====\n"))
+        .and_then(|()| std::fs::rename(&part, &path))
+        .expect("written");
     Ok(())
 }
 
