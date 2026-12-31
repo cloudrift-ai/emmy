@@ -1088,9 +1088,8 @@ def _f4_values(g: Graph, bits: str, *, name: str, shape, dtype) -> str:
         inputs=[broadcast_to(g, view, pairs), broadcast_to(g, shift, pairs)],
         output=Tensor(f"{name}_codes", pairs, "i32"),
     )
-    values = g.add_node(op=ElementwiseOp(op="from_f4e2m1"), inputs=[codes], output=Tensor(f"{name}_pairs", pairs, "f32"))
-    if dtype.name != "f32":  # every e2m1 value is exact in each float type
-        values = g.add_node(op=ElementwiseOp(op="copy"), inputs=[values], output=Tensor(f"{name}_pairs_cast", pairs, dtype))
+    # Every e2m1 value is exact in each float type, so the decode gives it at ``dtype``.
+    values = g.add_node(op=ElementwiseOp(op="from_f4e2m1"), inputs=[codes], output=Tensor(f"{name}_pairs", pairs, dtype))
     return g.add_node(op=ReshapeOp(shape=shape), inputs=[values], output=Tensor(f"{name}_vals", shape, dtype))
 
 
