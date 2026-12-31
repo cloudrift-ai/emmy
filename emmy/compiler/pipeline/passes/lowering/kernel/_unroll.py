@@ -84,28 +84,29 @@ def side_by_side(copies: Sequence[Sequence[Statement]]) -> list[Statement]:
 
 
 def _joined(copies: Sequence[Sequence[Statement]]) -> list[Statement]:
-    """:func:`side_by_side` where no copy reads what another stores, scope by scope."""
+    """:func:`side_by_side` where no copy reads what another stores, scope by scope. The loop says how many loops it
+    stands for: copies that load the same cells throughout are one value, which the optimizer computes once."""
     out: list[Statement] = []
     since = 0
     for at, each in enumerate(zip(*copies, strict=True)):
-        if len(each) > 1 and all(isinstance(stmt, Loop) for stmt in each) and _one_walk(each):
-            out.extend(stmt for copy in copies for stmt in copy[since:at])
-            body = Body(_joined([tuple(stmt.body) for stmt in each]))
-            out.append(each[0].replace(body=body, loops=sum(stmt.loops for stmt in each)))
-            since = at + 1
+        if len(each) == 1 or not all(isinstance(stmt, Loop) and stmt.with_bodies((each[0].body,)) == each[0] for stmt in each):
+            continue
+        loaded = [_cells(stmt) for stmt in each]
+        if not frozenset.intersection(*loaded):
+            continue
+        out.extend(stmt for copy in copies for stmt in copy[since:at])
+        body = Body(_joined([tuple(stmt.body) for stmt in each]))
+        out.append(each[0].replace(body=body, loops=each[0].loops * len(set(loaded))))
+        since = at + 1
     out.extend(stmt for copy in copies for stmt in copy[since:])
     return out
 
 
-def _one_walk(loops: Sequence[Statement]) -> bool:
-    """Whether ``loops``, the copies of one loop, walk one range and load a cell in common that moves with it."""
-
-    def cells(loop: Statement) -> set:
-        axes = {loop.axis.name} | loop.body.axis_names
-        loads = (stmt for stmt in loop.body.iter() if isinstance(stmt, Load))
-        return {(load.input, load.index) for load in loads if any(axes & coord.free_vars() for coord in load.index)}
-
-    return all(loop.with_bodies((loops[0].body,)) == loops[0] for loop in loops) and bool(set.intersection(*map(cells, loops)))
+def _cells(loop: Statement) -> frozenset:
+    """The cells ``loop`` loads that move with it or with a loop inside it."""
+    axes = {loop.axis.name} | loop.body.axis_names
+    loads = (stmt for stmt in loop.body.iter() if isinstance(stmt, Load))
+    return frozenset((load.input, load.index) for load in loads if any(axes & coord.free_vars() for coord in load.index))
 
 
 def _walk(body: Body, copies: Copies, ctx: SimplifyCtx, outer: frozenset[str]) -> Body:
