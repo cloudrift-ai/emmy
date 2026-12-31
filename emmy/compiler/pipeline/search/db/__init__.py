@@ -873,7 +873,8 @@ class SearchDB:
     def priced_arms(self, ctx: Context, kernel: str, *, bindings: dict, in_order: bool = True) -> list[tuple[dict, float]]:
         """Every kernel-set decision stored on ``kernel`` that ``ctx`` can price, as ``(arm, us)``: the sum
         of its pieces' best times there, each piece at its own projection of ``bindings`` onto the symbolic
-        dims it kept, all-or-nothing — a piece with no price leaves that decision out. A piece is priced the
+        dims it kept, all-or-nothing — a piece with no price leaves that decision out. The one size of a parent is the
+        one size of its piece, whatever the program the piece was stored from calls it. A piece is priced the
         way its parent is (:meth:`best_per_op_time`): from its own rows when it compiled, from its own pieces
         when it was cut again, so a nested cut prices through and no cut piece needs a row. A decision has no
         measurement of its own; this is its price wherever one is read. For a kernel the asker is in another order
@@ -894,7 +895,10 @@ class SearchDB:
         for arm, children in pieces.items():
             total: float | None = 0.0
             for child, wire in children:
-                projected = {v: bindings[v] for v in symbolic_vars(json.loads(wire)) if v in bindings}
+                sizes = symbolic_vars(json.loads(wire))
+                projected = {v: bindings[v] for v in sizes if v in bindings}
+                if len(sizes) == len(bindings) == 1:
+                    projected = dict(zip(sizes, bindings.values(), strict=True))
                 us = self.best_per_op_time(ctx, child, bindings=projected)
                 if us is None:
                     total = None

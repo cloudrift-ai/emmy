@@ -302,6 +302,7 @@ def test_best_per_op_time_prices_a_leaf_or_the_sum_of_its_pieces() -> None:
     assert db.best_per_op_time(ctx, "p", bindings=at) is None, "c2 has no row: the cut is unpriced"
     _record(db, ctx, "c2", 50.0)  # c2 went static: its bindings are {}
     assert db.best_per_op_time(ctx, "p", bindings=at) == 80.0
+    assert db.best_per_op_time(ctx, "p", bindings={"num_tokens": at["seq_len"]}) == 80.0, "one size, whatever a program calls it"
     _record(db, ctx, "p", 100.0, bindings=at)  # the fuse arm measured as a leaf
     assert db.best_per_op_time(ctx, "p", bindings=at) == 80.0
     _record(db, ctx, "p", 70.0, bindings=at, knobs={"WORK": "t32"})
