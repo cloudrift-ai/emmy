@@ -28,8 +28,8 @@ from emmy.compiler.ir.expression import (
     Literal,
     SimplifyCtx,
     Var,
-    apply,
     affine_form,
+    apply,
 )
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import (
@@ -423,9 +423,9 @@ def _hoisted(fold: Fold, names: tuple[str, ...], hoists: dict, axes: tuple, leve
 
 def _orient(pairs: list[tuple], axes: tuple[str, ...]) -> tuple[Fold, ...]:
     """The unique edges the products read, A first: the edge every channel shares, else — for one
-    channel — the edge whose earliest own output axis comes earlier in ``axes`` (the normal form orders a
-    product's operands by name, so the order as read decides nothing). An argument no edge here supplies (an
-    enclosing value ``_close`` binds later) leaves the order as read."""
+    channel — the edge whose earliest own output axis comes earlier in ``axes``, which stand as the output is
+    stored (:func:`_storage_order`). Where one edge owns no output axis, or an argument no edge here supplies (an
+    enclosing value ``_close`` binds later), the order as read stays."""
     edges: list[Fold] = []
     for pair in pairs:
         edges.extend(edge for edge in pair if edge is not None and all(edge is not seen for seen in edges))
@@ -945,7 +945,7 @@ def _storage_order(free: list, cell: Body) -> list:
     innermost. Any order of parallel loops computes the same, so the order the kernel came in says nothing. The last
     two are the rows and the columns of a product's tile, and the first of them is the row side (:func:`_orient`). So a
     loop no store walks one position at a time stands outside the others, in the order of the nest: one no store names
-    (a split's partition), one that counts groups within a coordinate (a head of ``24 * head + column``), and one that
+    (a split's partition), one that counts groups within a coordinate (the head of ``256 * head + column``), and one that
     two stores carry at two places."""
     stores = [stmt.index for stmt in cell.iter() if isinstance(stmt, Write)]
 
@@ -961,7 +961,8 @@ def _storage_order(free: list, cell: Body) -> list:
         return depths.pop() if len(depths) == 1 else None
 
     depths = {axis.name: depth(axis.name) for axis in free}
-    return sorted(free, key=lambda axis: (0, 0) if depths[axis.name] is None else (1, -depths[axis.name]))
+    outside = [axis for axis in free if depths[axis.name] is None]
+    return outside + sorted((axis for axis in free if axis not in outside), key=lambda axis: -depths[axis.name])
 
 
 def _raw_loops(body: Body) -> list[Loop]:
