@@ -166,7 +166,7 @@ def _in_registers(match: Match, root: Node, tile: TileOp):
     choice = tile.schedule.kernel
     try:
         # The schedule took the term of one step, which the kernel it realizes gives (``wire.kernel_tile``).
-        body = resident_walk(one_step(kernel_tile(tile)), choice.state_tile.atom, choice.work.units[0], choice.state_tile.bk)
+        body = resident_walk(one_step(kernel_tile(tile), used=True), choice.state_tile.atom, choice.work.units[0], choice.state_tile.bk)
     except Unresident as exc:
         raise RuleSkipped(f"registers do not hold this kernel's state: {exc}", reject=True) from exc
     return _drop_private_ports(match, root, KernelOp(body=Body((body,)), source=tile, knobs=tile.knobs), "resident")

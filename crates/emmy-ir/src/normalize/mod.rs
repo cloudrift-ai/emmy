@@ -158,6 +158,7 @@ mod cases;
 mod cover;
 mod definitions;
 mod levels;
+mod masks;
 mod once;
 mod outline;
 mod parts;
@@ -173,6 +174,7 @@ pub use canonical::{
     distinct_names, fragment_order, unranked,
 };
 pub use definitions::one_operation_per_definition;
+pub use masks::read_where_used;
 use simplify::offsets_added;
 pub use simplify::simplify_body;
 pub(crate) use simplify::simplify_in;

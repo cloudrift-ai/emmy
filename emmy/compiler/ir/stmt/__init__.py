@@ -47,6 +47,7 @@ loops_in_their_digits = _ir.loops_in_their_digits
 loops_shared = _ir.loops_shared
 in_store_order = _ir.in_store_order
 state_step = _ir.state_step
+read_where_used = _ir.read_where_used
 NotTold = _ir.NotTold
 NotBuilt = _ir.NotBuilt
 canonical_subroutine = _ir.canonical_subroutine
@@ -102,6 +103,7 @@ __all__ = [
     "loops_shared",
     "in_store_order",
     "state_step",
+    "read_where_used",
     "NotTold",
     "NotBuilt",
     "canonical_subroutine",

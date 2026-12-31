@@ -49,6 +49,13 @@ seed. Nothing in the term says "state": a store and a load of the buffer, a slot
 side by side, each recurrence's beside the ones that read it, are one loop over a batch they share where there is one,
 and that batch is a grid axis (`loops_shared`, over the nests of the storing kernel).
 
+**A schedule reads a state where a step uses it.** A step under a mask reads its operands at a clamp (`mask ? b : 0`),
+and the written kernel keeps the clamp: it holds the index inside the buffer where the mask fails, and what is read
+there is used by nothing. A schedule asks which cells a block reads, so it takes the kernel lifted again with each state
+read as its uses have it (`_fromloop.states_where_used`): at the side of a clamp the mask takes, and from the seed where
+no step has changed the cell. An index loses its clamp only where it stays inside the buffer at every trip, used or not.
+It is a form of the kernel, like the term of one step below: its source is the kernel, and no identity reads it.
+
 Launched once a step, a kernel whose outermost loop is the steps of its states, each read one step back, is lifted as
 the term of one step (`_row.one_step`), which **carries a state** from launch to launch (`TileOp.carries`). That term is
 ONE STEP, an ordinary term, and the loop that carries the state is its serial axis (`Placement.serial`), outermost: the

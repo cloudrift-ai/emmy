@@ -109,6 +109,7 @@ the one way a subroutine call is expanded. `reductions_outlined` is the kernel t
 value that is repeated work a subroutine. `steps_written_out` computes the values of a recurrence's steps where they are
 read, which the cut reads too. `stored_subroutine` gives the value a loop stores as a subroutine of its cell, for
 fusion's join. `loops_shared` is what the Tile lift reads: every loop shared that may be, by legality alone.
+`read_where_used` is what a schedule reads: a masked load of a state at the index its mask takes, the clamp gone.
 `stored_values_in_place` and `loops_in_their_digits` give the kernel back as it is. Normalization runs the same on every
 body, so it answers to no knob, pin or evidence, and nothing under `ir/` imports the pipeline that holds them. A Kernel
 IR body takes its optimizing steps alone (`optimize_body`: the exact simplifications, every value computed once, a value

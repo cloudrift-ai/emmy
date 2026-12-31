@@ -37,10 +37,11 @@ from emmy.compiler.ir.loop.assembly import (
     in_step,
     loops_apart,
     next_step,
+    over_shared_loops,
     recurrence,
     recurrences,
     seeded,
-    stored_in_place,
+    seeds_stored,
     storing_nests,
 )
 from emmy.compiler.ir.pure import Lambda
@@ -54,12 +55,15 @@ from emmy.compiler.ir.stmt import (
     Let,
     Load,
     Loop,
+    NotTold,
     Recur,
     Select,
     SelectBranch,
     Statement,
     Subroutine,
     Write,
+    read_where_used,
+    state_step,
     steps_written_out,
     written_out,
 )
@@ -829,13 +833,43 @@ def running_sums(body: Body) -> tuple[Body, frozenset[Subroutine]]:
     return body, frozenset()
 
 
-def stored_form(body: Body) -> tuple[Body, dict[str, State]]:
-    """``body``'s storing kernel (``stored_in_place``) and its states, by name. A running sum is no state: it is
-    the ordered reduction over its steps (``running_sums``)."""
+def stored_form(body: Body, *, used: bool = False) -> tuple[Body, dict[str, State]]:
+    """``body``'s storing kernel (``stored_in_place``) and its states, by name, each state read where a step uses what it
+    reads where ``used`` asks for it (:func:`states_where_used`). A running sum is no state: it is the ordered reduction
+    over its steps (``running_sums``)."""
     summed, _ = running_sums(body)
-    plain, seeds = stored_in_place(summed)
-    plain = _typed_states(plain, summed)
+    nests, seeds = storing_nests(summed)
+    if seeds:
+        nests = over_shared_loops(states_where_used(nests, seeds) if used else nests, seeds)
+    plain = _typed_states(nests, summed)
     return plain, {write.output: State(write, seeds[write.output]) for write in plain.writes if write.output in seeds}
+
+
+def states_where_used(nests: Body, seeds: dict[str, Subroutine]) -> Body:
+    """``nests``, the storing nests of the states ``seeds`` names (``storing_nests``), with each state read where a step
+    uses what it reads. A read under a mask is at the side of a clamp its mask takes (``read_where_used``): the other
+    side stands in for a cell nothing reads. A read of a cell no step has changed yet is of the seed (``state_step``),
+    where that is a buffer or a number (``read_whole``). So the cells one step mixes are the ones it uses, and what a
+    step reads of the seed is no part of its state."""
+    return Body(tuple(_from_the_seed(nest, seeds) for nest in read_where_used(nests).pruned(())))
+
+
+def _from_the_seed(nest: Statement, seeds: dict[str, Subroutine]) -> Statement:
+    """``nest`` with each load that finds the seed of the state ``nest`` stores a read of that seed."""
+    for write in Body((nest,)).writes:
+        if write.output not in seeds or not isinstance(write.index[0], Var) or not read_whole(seeds[write.output]):
+            continue
+        state = State(write, seeds[write.output])
+        try:
+            _, found = state_step(Body((nest,)), state.name)
+        except NotTold:
+            continue
+
+        def read(stmt: Statement, state=state, found=frozenset(found)) -> Statement:
+            return seed_read(state, stmt.index[1:], stmt.name) if isinstance(stmt, Load) and stmt.name in found else stmt
+
+        (nest,) = Body((nest,)).map(read)
+    return nest
 
 
 def _typed_states(plain: Body, body: Body) -> Body:
@@ -886,8 +920,8 @@ def buffer_seed(buffer: str, axes: tuple[Axis, ...]) -> Subroutine:
 
 
 def carries(loop: Loop, states: dict[str, State]) -> tuple[State, ...]:
-    """The states ``loop`` is the steps of."""
-    return tuple(state for state in states.values() if state.step == loop.axis.name)
+    """The states ``loop`` is the steps of. A state of one step is stored at a number, and no loop is its steps."""
+    return tuple(state for state in states.values() if state.store.index[0] == Var(loop.axis.name))
 
 
 def read_whole(seed: Subroutine | Literal) -> bool:
@@ -965,19 +999,19 @@ def _root_results(body: Body) -> tuple[str, ...]:
     return ()
 
 
-def lift_loop_op(op: LoopOp, *, body: Body | None = None, launched: bool = False) -> TileOp | None:
+def lift_loop_op(op: LoopOp, *, body: Body | None = None, launched: bool = False, used: bool = False) -> TileOp | None:
     """Peel free axes and lift the complete remaining nest of ``op`` written out as one Fold tree.
 
     ``body`` lifts a rewritten spelling of ``op``'s program instead of the stored one. Constructing
     a ``LoopOp`` around such a spelling would not preserve it — Loop-IR normalization is what drops
     a size-one free axis, so the one caller that restores one (``_row``) hands its body here.
-    ``launched`` lifts the kernel as one step of its states (``peeled_steps``), ``None`` where it is none.
+    ``launched`` and ``used`` lift a form of the kernel a schedule takes (``peeled_steps``), ``None`` where it has none.
     """
     with binding_extents(name for tensor in op.inputs.values() for dim in tensor.shape for name in dim.expression.free_vars()):
-        return _lift_loop_op(op, body, launched)
+        return _lift_loop_op(op, body, launched, used)
 
 
-def peeled_steps(body: Body, *, launched: bool = False) -> tuple[dict[str, State], list, list, list] | None:
+def peeled_steps(body: Body, *, launched: bool = False, used: bool = False) -> tuple[dict[str, State], list, list, list] | None:
     """The storing kernel of ``body`` peeled (``_peel``): the states it carries from launch to launch, its placement
     axes, the one among them that is the steps of those states, and what is left under them.
 
@@ -989,14 +1023,18 @@ def peeled_steps(body: Body, *, launched: bool = False) -> tuple[dict[str, State
     (``_row.launched``): one outermost loop is the steps of every state and reads none at another step than the one
     before (``_read_a_step_back``), and each state starts from a buffer or a number, which a launch reads at any
     step (``read_whole``). That loop is the serial axis. ``None`` where the
-    kernel is no such loop."""
+    kernel is no such loop.
+
+    ``used`` peels either as a schedule takes it, each state read where a step uses what it reads
+    (:func:`states_where_used`). The kernel is the same, and no identity reads the form. ``None`` where a kernel that runs
+    its steps itself reads its states so already."""
     if launched:
-        plain, states = stored_form(body)
+        plain, states = stored_form(body, used=used)
         free, serial, cell = _peel(loops_apart(stores_beside_folds(one_loop_a_fold(plain))), states)
         if not (
             states
             and serial
-            and all(state.step == serial[0].name and read_whole(state.seed) for state in states.values())
+            and all(state.store.index[0] == Var(serial[0].name) and read_whole(state.seed) for state in states.values())
             and all(_read_a_step_back(plain, state) for state in states.values())
         ):
             return None
@@ -1005,8 +1043,15 @@ def peeled_steps(body: Body, *, launched: bool = False) -> tuple[dict[str, State
     nests, seeds = storing_nests(summed)
     plain = _typed_states(nests, summed)
     if seeds:
+        plain = seeds_stored(plain, seeds)
+        if used:
+            given, plain = plain, states_where_used(plain, seeds)
+            if plain == given.pruned(()):
+                return None
         plain, _ = seeded(plain, seeds)
         plain = steps_outside(plain, seeds)
+    elif used:
+        return None
     free, serial, cell = _peel(loops_apart(stores_beside_folds(one_loop_a_fold(plain))), {})
     return {}, free, serial, cell
 
@@ -1096,8 +1141,8 @@ def _value_reads(stmt: Statement) -> tuple[str, ...]:
     return (*stmt.deps(), *(stmt.values if isinstance(stmt, Write) else ()))
 
 
-def _lift_loop_op(op: LoopOp, body, launched: bool) -> TileOp | None:
-    peeled = peeled_steps(op.written_out().body if body is None else Body.coerce(body), launched=launched)
+def _lift_loop_op(op: LoopOp, body, launched: bool, used: bool) -> TileOp | None:
+    peeled = peeled_steps(op.written_out().body if body is None else Body.coerce(body), launched=launched, used=used)
     if peeled is None:
         return None
     states, free, serial, cell = peeled
