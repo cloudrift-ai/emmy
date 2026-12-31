@@ -241,14 +241,13 @@ contraction axis, so it does not commute out of the fold. The packed stage's sco
 written for — either copy transport, an N-major weight of 16-value blocks under a 16-bit atom whose K step is that
 same 16; anything else declines to the general reading, which computes the same values. A TMA box deposits its byte
 slab dense where cp.async pads each row, so the two forms differ in slab size and row stride, not in what they drain.
-Neither this stage nor the native fp4 cell below reads the pair table: they decode the bytes as e2m1. The kernel says
-that a byte indexes a table and not what the table holds, so the schedule is offered on the shape, and the
-materializer refuses it unless the program binds that table to a constant of the format's own values
-(`loader.binder.is_f4_pair_table`). A search then moves on to its next row, and a pinned schedule fails with the reason.
+This stage and the native fp4 cell below take both codes of a byte, low first, so the reading holds the cone to that
+order: the byte of `k / 2`, shifted by `4 * (k % 2)`. A kernel that reads its codes another way keeps the decode it
+writes.
 
 A block-scaled fp8 weight (one f32 scale per 128x128 block) takes the same stage one step further. Its scale varies
 along the contraction axis too, so the mul-hoist declines it, and the same reading recognizes its cone as a single fp8
-byte per element: the stored fp8 load feeds its own decode cast instead of a pair table. Its bytes copy verbatim at a
+byte per element: the stored fp8 load feeds its own decode cast, with no shift. Its bytes copy verbatim at a
 quarter of a 16-bit slab's traffic, its scales fill an f32 slab once per block — a block holds whole 16-wide atom steps,
 so every drain step reads one scale — and the fragment loader converts each byte pair with the hardware cvt, multiplies
 by the f32 scale and rounds once to the fragment dtype. That is the compute fill's own arithmetic, so the staged form is

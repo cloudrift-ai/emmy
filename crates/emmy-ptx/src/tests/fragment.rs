@@ -1,6 +1,6 @@
 //! One test per fragment rule and per slab layout: a fragment gathered by its row of the lane-to-element table,
 //! stored through it, computed on and folded along its rows, and Volta's paired slabs; then the byte values (8-bit
-//! floats, e2m1 codes and the pair table). Each counts the instructions the rule writes in the list, and ptxas
+//! floats and e2m1 codes). Each counts the instructions the rule writes in the list, and ptxas
 //! assembles every kernel at `-O0` and at its default level for its own target wherever it is installed.
 
 use crate::inst::Module;

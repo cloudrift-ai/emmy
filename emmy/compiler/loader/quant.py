@@ -1104,12 +1104,8 @@ def _spell_fp4_one(
 ) -> bool:
     """Rewrite the NVFP4 weight constant ``nid`` into packed-bits + fused-scale decode algebra.
 
-    The unpack is spelled as a pair-table gather — an embedding lookup: bits ``[…, K/2]``
-    (``f4e2m1x2``) → i32 → gather into a 256×2 value-carried table (row ``b`` holds both
-    e2m1 values of byte ``b``) → reshape to the promised ``[…, K]``. Chosen over in-graph
-    bit ops (mask/shift on each byte plus an interleave of the two halves), which would
-    say the same thing in ~3× the nodes; the graph term never dictates the emitted kernel
-    code — the lowering recognizes the term — so the smaller term wins. The scale side
+    The unpack shifts each code out of its byte and decodes it (:func:`_f4_values`), so the kernel
+    says what a code is worth and no schedule has to take a table's word for it. The scale side
     decodes the e4m3 block scales, multiplies by ``scale_2``, and rounds ONCE to f16 (the
     same single rounding as :func:`fuse_nvfp4_scales`), then a per-16 block multiply
     applies it along the last axis. The cone's output keeps exactly the dtype/shape the
