@@ -486,7 +486,6 @@ _SLOW = pytest.mark.sweep  # minutes each: the offer of a 16-bit product holds h
 
 @pytest.mark.known_gap(
     "heads",
-    "one-row",
     "f32",
     raises=(ValueError, AssertionError, IndexError),
     reason=(
