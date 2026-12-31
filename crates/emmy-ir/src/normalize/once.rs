@@ -587,11 +587,12 @@ fn loads_only_beside(stmt: &Statement, around: &Loop) -> bool {
 /// that only it binds. `binds` and `stores` are what the loop binds and may change, `loads_hold` whether the block
 /// loads only where the loop takes a trip, and `read_ahead` what the statements ahead of the block in the loop read.
 ///
-/// It is one value at every trip where it stores nothing and holds only plain computations, folds, seeds, loops and
-/// branches; where every name it gives the statements beside it is seeded inside it, bound nowhere outside it and
-/// read by nothing ahead of it; where it reads nothing the loop binds or updates and loads no buffer the loop may
-/// change; and where it loads at all, only out of a loop that takes a trip, or in a loop of its own that takes no more
-/// trips than the one it leaves ([`loads_only_beside`]): the sum of a row beside each cell of that row.
+/// It leaves every loop it does not read, as long as it loads nothing the kernel would not load. So it stores nothing
+/// and holds only plain computations, folds, seeds, loops and branches; every name it gives the statements beside it is
+/// seeded inside it, by an `init` or by a loop at any depth, bound nowhere outside it and read by nothing ahead of it;
+/// it reads nothing the loop binds or updates and loads no buffer the loop may change; and where it loads at all, the
+/// loop takes a trip for sure, or each load stands in a loop of the block that takes no more trips than the one it
+/// leaves ([`loads_only_beside`]): the sum of a row beside each cell of that row.
 fn value_block(
     block: &Arc<Statement>,
     bound: &HashMap<Name, usize>,

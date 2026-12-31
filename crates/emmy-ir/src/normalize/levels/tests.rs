@@ -517,6 +517,24 @@ const MOVED: &[Held] = &[
         another_key: false,
     },
     Held {
+        what: "a fold over sums of a row of n cells leaves the loop over the n cells with the sums in it",
+        given: "for r in 0..5:\n  for c in 0..n:\n    for m in 0..3:\n      for k in 0..n:\n        y = load Y[r, m, k]\n        s <- add(s, y) over k\n      t <- maximum(t, s) over m\n    O[r, c] = t",
+        read: "for 0..5:\n  for 0..3:\n    for 0..n:\n      s <-\n    t <-\n  for 0..n:\n    O",
+        another_key: false,
+    },
+    Held {
+        what: "a fold of n sums of three cells leaves it too: with no cell there is no sum",
+        given: "for r in 0..5:\n  for c in 0..n:\n    for m in 0..n:\n      for k in 0..3:\n        y = load Y[r, m, k]\n        s <- add(s, y) over k\n      t <- maximum(t, s) over m\n    O[r, c] = t",
+        read: "for 0..5:\n  for 0..n:\n    O\n  for 0..n:\n    for 0..3:\n      s <-\n    t <-",
+        another_key: false,
+    },
+    Held {
+        what: "a fold over sums that loads beside them stays in a loop that may take no trip",
+        given: "for r in 0..5:\n  for c in 0..n:\n    for m in 0..3:\n      z = load Z[r, m]\n      for k in 0..n:\n        y = load Y[r, m, k]\n        s <- add(s, y) over k\n      u = s * z\n      t <- maximum(t, u) over m\n    O[r, c] = t",
+        read: "for 0..5:\n  for 0..n:\n    O\n    for 0..3:\n      for 0..n:\n        s <-\n      t <-",
+        another_key: false,
+    },
+    Held {
         what: "a sum of n + 1 cells stays in a loop over n: it would load where the loop takes no trip",
         given: "for r in 0..5:\n  for c in 0..n:\n    for k in 0..n + 1:\n      y = load X[r, k]\n      s <- add(s, y) over k\n    O[r, c] = s",
         read: "for 0..5:\n  for 0..n:\n    O\n    for 0..n + 1:\n      s <-",
