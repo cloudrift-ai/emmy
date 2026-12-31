@@ -72,7 +72,7 @@ from emmy.compiler.ir.pure.lam import Lambda
 from emmy.compiler.ir.schedule import Side, Stage, Tile
 from emmy.compiler.ir.schedule.classic.refusals import chunk_partial_columns
 from emmy.compiler.ir.schedule.mask import cell_uniform
-from emmy.compiler.ir.schedule.packing import block_scaled_atom, packed_readings
+from emmy.compiler.ir.schedule.packing import block_scaled_atom, copied_reading, packed_readings
 from emmy.compiler.ir.schedule.staging import chunk_key_stage, chunk_slab_dtype, chunk_slab_pad, copied_b
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import (
@@ -1693,9 +1693,7 @@ def _staged(ops: _AtomOps, cells, offset, mn: tuple[Side, Side]):
     finalize: list[Statement] = []
     # The BLOCK-SCALED pair, keyed on the ATOM: both operands packed under a 16-bit atom is still
     # the single-sided shape, whose drain decodes each into 16-bit fragments.
-    single, pair = packed_readings((c,), ops.inputs)[id(c)]
-    bs_pair = pair if stage.is_async and block_scaled_atom(tile.atom) else None
-    packed = single if bs_pair is None and stage.is_async else None
+    packed, bs_pair = copied_reading(packed_readings((c,), ops.inputs)[id(c)], tile.atom, stage)
     if bs_pair is not None:
         tma = stage.transport == "smem-tma"
         operands, copies, fills = _block_scaled_operands(

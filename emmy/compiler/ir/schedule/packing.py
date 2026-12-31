@@ -268,7 +268,7 @@ class BlockScaledOperand:
     ``scale`` is the RAW block-scale Load the factor decodes (a 1-byte, one-value-per-element
     storage dtype — what the instruction takes as its scale operand), and ``alpha`` the factor's
     k-invariant Loads, whose product the epilogue applies once per output element instead of
-    once per k.
+    once per k. ``table`` is the statement that decodes the codes, as :class:`PackedKBlockB` reads it.
 
     The codes arrive one of two ways, and the operand's slab follows. ``bits`` set: they are
     stored, so the slab COPIES them. ``codes`` set instead: this matmul's own kernel computes
@@ -283,6 +283,7 @@ class BlockScaledOperand:
     """
 
     bits: Load | None
+    table: Load | Assign
     scale: Load
     alpha: tuple[Load, ...]
     codes: str | None = None
@@ -327,7 +328,7 @@ def _split_block_scale(read: PackedKBlockB, cone: list, k_name: str, inputs) -> 
     alpha = tuple(ld for ld in loads if ld is not scale)
     if any(_idx_vars(ld.index) for ld in alpha):
         return None  # the residue must be CELL-UNIFORM: the epilogue applies it once per output element
-    return BlockScaledOperand(bits=read.bits, scale=scale, alpha=alpha, codes=read.codes, cone=codes_cone)
+    return BlockScaledOperand(bits=read.bits, table=read.table, scale=scale, alpha=alpha, codes=read.codes, cone=codes_cone)
 
 
 def block_scaled_atom(atom) -> bool:
@@ -341,6 +342,24 @@ def block_scaled_atom(atom) -> bool:
     """
     dtype_of = getattr(atom, "operand_dtype", None)
     return dtype_of is not None and dtype_of("a").logical_elems == 2
+
+
+def copied_reading(readings, atom, stage) -> tuple[PackedKBlockB | None, BlockScaledPair | None]:
+    """The one of a node's two packed ``readings`` a ``stage`` lowers it by, the other ``None``: under a copy transport
+    the pair for the cell that multiplies packed pairs, the single side for any other atom. Both ``None`` under any
+    other transport, which evaluates the decode as the kernel writes it."""
+    single, pair = readings
+    if stage is None or not stage.is_async:
+        return None, None
+    return (None, pair) if pair is not None and block_scaled_atom(atom) else (single, None)
+
+
+def pair_tables(single: PackedKBlockB | None, pair: BlockScaledPair | None) -> frozenset[str]:
+    """The buffers a packed reading never reads: the lookups it replaces by the format's own decode of the byte, which
+    holds only where each is the format's table (``loader.binder.is_f4_pair_table``). The kernel cannot say so, since
+    it knows an input's type and shape alone."""
+    sides = (*(single.channels if single is not None else ()), *((pair.a, *pair.b) if pair is not None else ()))
+    return frozenset(side.table.input for side in sides if isinstance(side.table, Load))
 
 
 def operand_statements(edge, result: str | None = None) -> list | None:
@@ -441,9 +460,11 @@ __all__ = [
     "block_scaled_atom",
     "BlockScaledPair",
     "PackedKBlockB",
+    "copied_reading",
     "match_packed_b_node",
     "match_packed_kblock_b",
     "match_packed_pair_node",
     "operand_statements",
     "packed_readings",
+    "pair_tables",
 ]
