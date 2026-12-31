@@ -40,17 +40,14 @@ def pool_context(pool: GoldenPool) -> Context:
     return Context.from_target(pool.cap, gpu_name=pool.gpu, precision=pool.pins)
 
 
-def enumerate_graph(
-    graph, ctx: Context, *, family: str = "", passes: Sequence[str] | None = None, prefer: Mapping | None = None
-) -> Candidates:
+def enumerate_graph(graph, ctx: Context, *, passes: Sequence[str] | None = None, prefer: Mapping | None = None) -> Candidates:
     """The planner's candidate enumeration for any ``graph`` — the SAME rows the scheduler's fork
     tree offers a live compile, captured by resolving the graph through ``passes`` (the whole pipeline
     to the kernel lowering by default; from the tile lowering for a kernel's definition, which the Loop passes
-    would normalize into another kernel) with a decide that flattens each fork's leaves. Every leaf encodes one
+    would normalize into another kernel) with a decide that flattens the leaves of each schedule fork. Every leaf encodes one
     accepted classic ``Schedule`` with bare kernel keys and each scoped key at its site's route, which is exactly
-    what ``tile_signature`` joins a golden against. ``family`` keeps only rows carrying that knob
-    family (``"TILE"`` for a contraction pool); ``""`` keeps every row with a per-node schedule
-    knob (a reduce's ``REDUCE`` fork). ``prefer`` is the schedule row the walk continues through where a fork
+    what ``tile_signature`` joins a golden against. A row names the knobs its kernel leaves open and no other, so
+    the row of a kernel with one schedule names none. ``prefer`` is the schedule row the walk continues through where a fork
     offers it (a golden row's); the first leaf otherwise. The one live-fork capture the matmul offline fitter and record evaluator share.
 
     Returns :class:`~.pool.Candidates` — the rows beside what they were ranked among. Under
@@ -60,12 +57,10 @@ def enumerate_graph(
     collected once. With no sample the rows are every kernel's fork rows and ``total`` is ``len(rows)``."""
     from emmy.compiler.pipeline import KERNEL_PASSES, Pipeline  # noqa: PLC0415
     from emmy.compiler.pipeline.fork import leaf_for, leaf_knobs  # noqa: PLC0415
-    from emmy.compiler.pipeline.knob import family_of  # noqa: PLC0415
     from emmy.compiler.pipeline.pipeline import Run  # noqa: PLC0415
-    from emmy.compiler.pipeline.search.space import WORK  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.policy.greedy import _schedule_fork  # noqa: PLC0415
 
     rows_of: dict[str, list[dict]] = {}  # a scheduled kernel's node -> its schedule rows
-    wanted = (family,) if family else ("TILE", "REDUCE", "STAGE")
     # The sample's size sink is PER CALL: the enumerator writes each pool's exact size there as it
     # goes (a fork tree has no channel to return it through), so it is cleared before the walk and
     # read straight after.
@@ -86,13 +81,8 @@ def enumerate_graph(
             seen_pools.update(opened)
             if not opened:
                 return _first(fp)
-        for leaf in fp.leaves():
-            row = leaf_knobs(leaf)
-            # A schedule row always spells the kernel-global ``WORK``; a structural arm's knob
-            # delta (a cut, the cross-CTA split's g-half or the unsplit receipt) never does — the
-            # stated row-identity marker (the classic scheduler's leaf boundary).
-            if WORK.name in row and any(family_of(k) in wanted for k in row):
-                rows_of.setdefault(node, []).append(row)
+        if _schedule_fork(fp):
+            rows_of[node] = [leaf_knobs(leaf) for leaf in fp.leaves()]
         preferred = leaf_for(fp.options, dict(prefer)) if prefer is not None else None
         return preferred[0] if preferred is not None else _first(fp)
 
@@ -110,17 +100,17 @@ def enumerate_graph(
     terminal, _ = Run(pipeline=Pipeline.build(list(passes) if passes is not None else KERNEL_PASSES), ctx=ctx).resolve(graph, decide)
     rows = [row for node_rows in rows_of.values() for row in node_rows]
     if sample is None:
-        # A fully pinned classic problem can collapse without opening a policy-visible fork. Its
-        # complete row still belongs to the enumeration: read it from the realized kernel set so
-        # multi-kernel structural targets expose every independently scheduled problem.
-        from emmy.compiler.pipeline.knob import SCHEDULE_FAMILIES  # noqa: PLC0415
+        # A fully pinned classic problem, or one with a single schedule, can collapse without opening a
+        # policy-visible fork. Its row still belongs to the enumeration: read it from the realized kernel set
+        # so multi-kernel structural targets expose every independently scheduled problem.
+        from emmy.compiler.pipeline.knob import SCHEDULE_FAMILIES, family_of  # noqa: PLC0415
+        from emmy.compiler.wire import kernel_tile  # noqa: PLC0415
 
         for node in terminal.nodes.values():
-            knobs = getattr(node.op, "knobs", None) or {}
-            if WORK.name not in knobs:
+            if kernel_tile(node.op) is None:
                 continue
-            row = {key: value for key, value in knobs.items() if family_of(key) in SCHEDULE_FAMILIES}
-            if any(family_of(key) in wanted for key in row) and row not in rows:
+            row = {key: value for key, value in node.op.knobs.items() if family_of(key) in SCHEDULE_FAMILIES}
+            if row not in rows:
                 rows.append(row)
         return Candidates(rows, len(rows))
     return Candidates(rows, sum(sample.totals.values()))
@@ -205,8 +195,8 @@ def _enumerate_packed(task: tuple) -> tuple[_Packed | None, list[tuple[str, str,
         # split and mints the buffer it already holds — or sizes it cannot bind. The rows are counted, loudly.
         return None, [(pool.gpu, pool.name, "did not lower") for _ in pool.rows], f"did not lower — {exc}"
     rows = candidates.rows
-    if not rows:
-        return None, [(pool.gpu, pool.name, "nothing enumerated") for _ in pool.rows], "nothing enumerated"
+    if len(rows) < 2:
+        return None, [(pool.gpu, pool.name, "one schedule") for _ in pool.rows], "one schedule, nothing to choose"
     # Each golden row locates itself in the pool by schema-agnostic structural signature (free-axis slots +
     # reduce decomp + atom): the candidate rows use the native ``MOVE@element`` keys while a golden may
     # record legacy GEMM-letter keys, so comparing key-value tuples directly never matches.

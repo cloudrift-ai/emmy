@@ -10,7 +10,6 @@ pools and one over the golden pools drop the same rows for the same reasons.
 from __future__ import annotations
 
 import logging
-import math
 from collections.abc import Callable, Mapping
 
 from emmy.compiler.pipeline.search.db import PerfRow, SearchDB, knobs_json
@@ -80,8 +79,8 @@ def implausible_value_reason(row: PerfRow, f: Mapping) -> str | None:
     recorded peak. ``2·free·reduce_max`` FLOPs is the true work ONLY when the reduce axes
     are **disjoint** from the output — the iteration space is then exactly
     ``free_prod × reduce`` (a contraction, or a pure output-shrinking reduce) — which the
-    stamps certify as ``S_loop_depth == n_free + n_reduce + n_symbolic`` (every loop of
-    the nest is either a counted free/symbolic output axis or a counted reduce axis). A
+    stamps certify as ``S_loop_depth == n_free + n_reduce`` (every loop of
+    the nest is either a counted output axis or a counted reduce axis). A
     norm/softmax kernel fails that equality — its reduced axis is part of the full-size
     output, so ``free_prod`` already contains it and the product overcounts by the reduce
     extent (a cooperative norm legitimately runs ~100x its serial sibling, so a latency
@@ -89,9 +88,7 @@ def implausible_value_reason(row: PerfRow, f: Mapping) -> str | None:
     too. Both stay ungated rather than falsely flagged — the identity was verified
     against every stamp combination in the 2026-07 sweep stores. ``reduce_max``, not
     ``reduce_prod``, keeps the bound a lower estimate of work even off the exact case. A
-    symbolic axis is excluded from the stamped products, so the sizes the row was benched at
-    (``bindings``) re-enter as one factor, their product; a static kernel binds nothing and a
-    symbolic one with no sizes stored is read at the default hint. Ungateable rows also pass on:
+    symbolic axis is stamped at the size the row was benched at (:func:`kernel_ops`). Ungateable rows also pass on:
     non-``ok`` status (a fail sentinel is not a measurement), no stamped shape, unknown card or
     unrecorded peak."""
     if row.status != "ok" or row.us <= 0:
@@ -102,8 +99,7 @@ def implausible_value_reason(row: PerfRow, f: Mapping) -> str | None:
         return None
     # Work = free x red only when every loop multiplies the iteration space (disjoint axes).
     depth = float(f.get("S_loop_depth") or 0.0)
-    n_sym = float(f.get("S_ext_n_symbolic_axis") or 0.0)
-    n_axes = float(f.get("S_ext_n_free_axis") or 0.0) + float(f.get("S_ext_n_reduce_axis") or 0.0) + n_sym
+    n_axes = float(f.get("S_ext_n_free_axis") or 0.0) + float(f.get("S_ext_n_reduce_axis") or 0.0)
     if depth <= 0 or depth != n_axes:
         return None
     from emmy import gpu  # noqa: PLC0415
@@ -115,10 +111,7 @@ def implausible_value_reason(row: PerfRow, f: Mapping) -> str | None:
     peak = spec.peak_tflops("fp16" if half else "fp32")
     if not peak:
         return None
-    from emmy.compiler.dim import DEFAULT_SEQ_HINT  # noqa: PLC0415
-
-    hint = math.prod(row.bindings.values()) if row.bindings else (DEFAULT_SEQ_HINT if n_sym > 0 else 1)
-    implied = 2.0 * free * red * hint / row.us / 1e6  # FLOP / µs -> TFLOP/s
+    implied = 2.0 * free * red / row.us / 1e6  # FLOP / µs -> TFLOP/s
     if implied > peak:
         return f"implies {implied:.0f} TFLOP/s > {peak:.0f} device peak"
     return None

@@ -84,7 +84,9 @@ CTX_PREFIX = "H_"
 # Version 17 lets the f16 cell take a product of two FP8 operands on a card that multiplies no bytes, and the Volta fill
 # convert a stored FP8 operand. Stored V100 kernels can thereby gain a tensor-core schedule and change S_warp_eligible
 # without changing their exact kernel identity. Earlier datasets and weights must be rebuilt.
-FEATURIZER_VERSION = 17
+# Version 18 counts a symbolic loop at the size the kernel is compiled for, in every ``S_ext_*`` feature. Before, one
+# kernel at 512 tokens and at 131,072 had one feature row. Earlier datasets and weights must be rebuilt.
+FEATURIZER_VERSION = 18
 
 # The features that name a candidate's regime rather than describe it — the ``S_ext_n_symbolic_axis`` stamp a
 # masked-tile (symbolic-axis) kernel carries. The stamp VOCABULARY belongs here with the rest of the feature
@@ -1069,20 +1071,19 @@ def _bounded_mul(value: float, extent: float) -> float:
 
 def _serial_cell_work(body: Body) -> float:
     """Worst per-cell serial trip count: the max over loop-nest paths of the product of the
-    static reduce-loop extents along the path. Nest-aware where ``S_ext_reduce_prod`` is flat —
+    reduce-loop extents along the path. Nest-aware where ``S_ext_reduce_prod`` is flat —
     sibling reduces take the max, nested reduces multiply — so a subtree re-evaluated under an
     enclosing reduce is priced by the trips a thread actually serializes (DeepSeek-V4
     ``post4096``'s elected consumer piece recomputed a 16384-step statistics contraction inside a
     4096-step reduce: flat product 2^36-blind, nest product the honest 2^30). Free and sweep
-    loops are excluded (grid-distributed / conservative) and a symbolic extent contributes no
-    factor, so the value is a lower bound; saturates at the largest finite float."""
+    loops are excluded (grid-distributed / conservative), so the value is a lower bound; saturates at the largest
+    finite float."""
     best = 1.0
     for s in body:
         if isinstance(s, Loop):
             inner = _serial_cell_work(s.body)
-            ext = s.axis.extent
-            if s.is_reduce and ext.is_static:
-                inner = _bounded_mul(inner, float(ext.as_static()))
+            if s.is_reduce:
+                inner = _bounded_mul(inner, float(s.axis.hint_extent))
             best = max(best, inner)
         else:
             for nested in s.nested():
@@ -1091,17 +1092,15 @@ def _serial_cell_work(body: Body) -> float:
 
 
 def _trips(body: Body) -> float:
-    """The statement executions ``body`` performs: every leaf statement once per trip of the static loops around it,
-    free and reduce alike, so a cone recomputed inside an output loop is counted once per output. A symbolic extent
-    counts one trip, so the value is a lower bound;
-    saturates at the largest finite float. Where :func:`_serial_cell_work` says how long one thread's cell takes,
+    """The statement executions ``body`` performs: every leaf statement once per trip of the loops around it,
+    free and reduce alike, so a cone recomputed inside an output loop is counted once per output; saturates at the
+    largest finite float. Where :func:`_serial_cell_work` says how long one thread's cell takes,
     this says how much work the kernel does in all, which is what a cut that computes a cone once instead of per
     output removes."""
     total = 0.0
     for s in body:
         if isinstance(s, Loop):
-            ext = s.axis.extent
-            total += _bounded_mul(_trips(s.body), float(ext.as_static()) if ext.is_static else 1.0)
+            total += _bounded_mul(_trips(s.body), float(s.axis.hint_extent))
         else:
             nested = s.nested()
             total += sum(_trips(inner) for inner in nested) if nested else 1.0
@@ -1110,20 +1109,18 @@ def _trips(body: Body) -> float:
 
 def _varying_trips(body: Body) -> float:
     """The statement executions ``body`` performs where each statement runs only as often as its value changes: a
-    leaf once per trip of the static loops around it whose axis it depends on (``Body.axis_dependencies``; a load of
+    leaf once per trip of the loops around it whose axis it depends on (``Body.axis_dependencies``; a load of
     a carried state reads the step, the axis of the loop that carries it). :func:`_trips` charges a statement every loop around it,
     so a contraction that sits inside an output loop it does not read is a matrix of work per step there and a row
     here. That is what tells a recurrence whose step is a rank-one update from one whose step is a dense product:
-    their loop nests agree, and composing the first costs a matrix product where its walk paid a row. Symbolic
-    extents count as in :func:`_trips`."""
+    their loop nests agree, and composing the first costs a matrix product where its walk paid a row."""
     depends = body.axis_dependencies
 
     def walk(stmts: Body, around: tuple[tuple[str, float], ...]) -> float:
         total = 0.0
         for s in stmts:
             if isinstance(s, Loop):
-                ext = s.axis.extent
-                total += walk(s.body, (*around, (s.axis.name, float(ext.as_static()) if ext.is_static else 1.0)))
+                total += walk(s.body, (*around, (s.axis.name, float(s.axis.hint_extent))))
             elif nested := s.nested():
                 total += sum(walk(inner, around) for inner in nested)
             else:
@@ -1141,17 +1138,12 @@ def _varying_trips(body: Body) -> float:
 
 def _extents(body: Body) -> dict[str, float]:
     """Continuous ``S_ext_*`` loop extents, split by free vs reduce axis
-    (``Loop.is_reduce``). Symbolic axes (non-static extent) are excluded from
-    the products and counted in ``S_ext_n_symbolic_axis``."""
+    (``Loop.is_reduce``). A symbolic axis counts at the size the kernel is compiled for
+    (``Axis.hint_extent``), here and in the work features; ``S_ext_n_symbolic_axis`` says how many there are."""
     free: list[int] = []
     reduce_: list[int] = []
-    n_symbolic = 0
     for loop in body.loops:
-        ext = loop.axis.extent
-        if not ext.is_static:
-            n_symbolic += 1
-            continue
-        (reduce_ if loop.is_reduce else free).append(ext.as_static())
+        (reduce_ if loop.is_reduce else free).append(loop.axis.hint_extent)
 
     def bounded_product(values: list[int]) -> float:
         """Multiply extent features without constructing an unbounded Python integer."""
@@ -1167,7 +1159,7 @@ def _extents(body: Body) -> dict[str, float]:
         "S_ext_n_reduce_axis": float(len(reduce_)),
         "S_ext_reduce_prod": bounded_product(reduce_),
         "S_ext_reduce_max": float(max(reduce_)) if reduce_ else 0.0,
-        "S_ext_n_symbolic_axis": float(n_symbolic),
+        "S_ext_n_symbolic_axis": float(sum(not loop.axis.extent.is_static for loop in body.loops)),
         "S_ext_serial_cell_work": _serial_cell_work(body),
         "S_ext_trips": _trips(body),
         "S_ext_varying_trips": _varying_trips(body),

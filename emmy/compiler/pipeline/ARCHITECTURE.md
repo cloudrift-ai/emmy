@@ -526,7 +526,8 @@ What a newcomer needs to know about the fit:
   an A/B.
 - **Symbolic-axis kernels are one more split.** A kernel whose tiles are masked because an axis is symbolic carries
   the stamp `S_ext_n_symbolic_axis`, a feature like any other, and the trees split on it to price both regimes in
-  one model.
+  one model. Every size feature counts a symbolic axis at the size the kernel is compiled for (a deploy's own, or the
+  one a row was measured at), so one kernel at two token counts is two rows.
 - **The quality score is turned into a positive stand-in for latency by an exponential** (`exp(-scale·quality)`),
   so a greedy argmin reads it like a latency.
 
@@ -1074,8 +1075,7 @@ one way in.
 - **What is admitted** is `admission_reason(row, shape)`'s call, `shape` being the stamps of the row's kernel,
   computed from its stored definition (`admission.kernel_ops`): an `ok` row on a card the GPU registry knows whose
   kernel still lowers (one that does not is dropped as a stale kernel), that passes the two physical-plausibility
-  checks (`implausible_value_reason`, which reads the row's `bindings` as the size a symbolic axis ran at, and
-  `impossible_kernel_reason`). The effective precision decisions and cache mode define its regime (`regime_of`),
+  checks (`implausible_value_reason` and `impossible_kernel_reason`). The effective precision decisions and cache mode define its regime (`regime_of`),
   including independent overrides. A failed bench is not a measurement (the tune DB keeps it). The golden pools and
   `measured_groups` apply the same filter and key their pools by regime.
 - **A source's identity is its bytes.** `emmy db import` files a source's rows under its kind and digest —
