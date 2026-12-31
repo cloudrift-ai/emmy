@@ -968,7 +968,11 @@ written out in full (`fused/norm-weight-linear-f16-computed-b`: kept rolled, its
 its own chain of fused multiply-adds). A loop over a symbolic extent takes `C` copies, the largest of 16, 8, 4, 2
 with `C·(size + 7) ≤ 228` and none past a size of 89: a loop stepping `C` trips while that many are left, then the
 trips left in blocks of `C/2`, `C/4`, … copies, each under its bit of the count, the last three trips a loop of one
-copy when `C` is 16 (`_unroll._runtime`). Only bodies of target-neutral statements are sized; a loop with a barrier,
+copy when `C` is 16 (`_unroll._runtime`). The limits are for one reduction. A loop that runs several side by side, as
+the copies of a tile's rows that share one walk do, stands for as many loops and has the limits of each, so its size is
+divided by their number; two folds of which one reads the other, a softmax's maximum and its sum, are one. Without
+this a walk shared by eight copies was too big to unroll, and its rounds no longer shared the byte and the block scale
+that neighbours of a packed row have in common. Only bodies of target-neutral statements are sized; a loop with a barrier,
 an asynchronous copy, a shuffle or a fragment statement stays, as do strided loops over a static extent below 24
 trips. How many copies a loop takes is a decision, and it moves under the `UNROLL` knob with `117`'s two limits.
 Every loop the unroll passes leave stepping several trips says it is `unrolled`, and the PTX compiler marks it

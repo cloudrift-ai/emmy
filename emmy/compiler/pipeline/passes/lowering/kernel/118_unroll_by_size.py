@@ -7,6 +7,8 @@ machine code across trip counts and body sizes. A body's size is the work one tr
 memory access, fold and branch, and one for each operation whose value changes from trip to trip, a math function
 counting its instructions (``MATH_INSTRUCTIONS``, in the form ``130_approximate_math`` will pick under the live
 precision decisions). What does not change across trips is computed once ahead of the loop, so it counts nothing.
+The limits are for one reduction: a loop that runs several side by side (the copies of a tile's rows that share one
+walk) has the limits of the loops it stands for, so its size is what falls to each (:func:`_reductions`).
 
 - **A serial ``Loop`` over a static extent** of ``N`` trips is written out in full when ``N·(size + 2) ≤ 480``. Else
   it steps ``C`` trips at a time, ``C`` the largest power of two that divides ``N`` with ``C·(size + 2) ≤ 199``, and
@@ -50,7 +52,7 @@ from emmy.compiler.ir.expression import (
     Var,
 )
 from emmy.compiler.ir.kernel import KernelOp
-from emmy.compiler.ir.stmt import Accum, Cond, Load, Loop, Select, Statement, Write
+from emmy.compiler.ir.stmt import Accum, Cond, Load, Loop, Select, Statement, Write, exposed_defines, free_names
 from emmy.compiler.pipeline import Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.lowering.kernel._approximate import approximate_forms
 from emmy.compiler.pipeline.passes.lowering.kernel._unroll import NEUTRAL, unroll_where
@@ -85,7 +87,7 @@ def _copies(loop: Statement, trips: tuple[int, int] | None, forms: dict[str, str
     """The copies ``loop`` takes (the module doc), or ``None``."""
     if loop.unrolled or not all(isinstance(stmt, NEUTRAL) for stmt in loop.body.iter()):
         return None
-    size = _size(loop, forms)
+    size = -(-_size(loop, forms) // _reductions(loop))
     if trips is None:
         fits = (n for n in _powers(RUNTIME_COPIES) if n * (size + RUNTIME_TRIP) <= RUNTIME_WORK)
         return next(fits, None) if size <= RUNTIME_LARGEST else None
@@ -103,6 +105,22 @@ def _copies(loop: Statement, trips: tuple[int, int] | None, forms: dict[str, str
     if copies is not None and trips[1] <= PTXAS_WHOLE_TRIPS * copies and copies * size <= PTXAS_WHOLE_WORK:
         return trips[1]
     return copies
+
+
+def _reductions(loop: Statement) -> int:
+    """How many reductions ``loop`` runs side by side, one at least: the folds of its body, those of which one reads
+    another counted once (a softmax's maximum and its sum)."""
+    reads = {stmt.name: {stmt.name} for stmt in loop.body if isinstance(stmt, Accum)}  # the folds a value reads
+    folds = tuple(reads)
+    for stmt in loop.body:
+        read = set().union(*(reads.get(name, ()) for name in free_names(stmt)))
+        for name in exposed_defines(stmt):
+            reads[name] = reads.get(name, set()) | read
+    groups: list[set[str]] = []
+    for fold in folds:
+        together = [group for group in groups if group & reads[fold]]
+        groups = [group for group in groups if not group & reads[fold]] + [reads[fold].union(*together)]
+    return max(1, len(groups))
 
 
 def _powers(most: int) -> list[int]:

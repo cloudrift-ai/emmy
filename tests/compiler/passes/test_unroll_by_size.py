@@ -148,3 +148,25 @@ def test_the_copies_of_a_load_along_the_axis_are_vector_loads() -> None:
     op = _WIDEN.rewrite(SimpleNamespace(op=op))
     [loop] = _loops(op)
     assert [len(stmt.names) for stmt in loop.body if isinstance(stmt, Load)] == [4] * 8
+
+
+def _fold(n: int) -> str:
+    return f"    f32 a{n} = load A[i, {n}, j]\n    f32 b{n} = a{n} * x\n    f32 acc{n} <- add(acc{n}, b{n}) over j\n"
+
+
+@pytest.mark.parametrize("sums", [1, 8])
+def test_a_loop_of_several_sums_has_the_limit_of_as_many_loops(sums: int) -> None:
+    """Eight sums that share a walk run as many rounds a trip as each would in a loop of its own."""
+    body = "for j in 0..4096:\n    f32 x = load X[j]\n" + "".join(map(_fold, range(sums)))
+    (loop,) = _loops(_unrolled(body + "".join(f"f32 O[i, {n}] = acc{n}\n" for n in range(sums))))
+    assert str(loop.step) == "16"
+
+
+def test_folds_that_read_one_another_are_one_reduction() -> None:
+    """A maximum and the sum rescaled by it are one, and a sum beside them is another."""
+    pair = "for j in 0..64:\n    f32 x = load X[j]\n    f32 m = maximum(top, x)\n    f32 d = top - m\n    f32 r = total * d\n"
+    pair += "    f32 total <- add(r, x) over j\n    f32 top <- maximum(top, x) over j\n"
+    (loop,) = parse_body(pair)
+    assert _RULE._reductions(loop) == 1
+    (loop,) = parse_body(pair + "    f32 s <- add(s, x) over j\n")
+    assert _RULE._reductions(loop) == 2
