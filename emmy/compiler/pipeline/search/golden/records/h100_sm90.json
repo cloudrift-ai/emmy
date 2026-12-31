@@ -562730,7 +562730,7 @@
   {"name":"k_6a3f8fa14553.k_c09e33ac1fd8",
    "kernel":1253,
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"TF32_MMA":true,"F32_AS_BF16_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
-   "knobs":{"WORK":"t8","REDUCE":"coop"}},
+   "knobs":{"WORK":"t8","REDUCE":""}},
   {"name":"k_3d156833bc40.k_c3c4b1c34d9a",
    "kernel":1255,
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"TF32_MMA":true,"F32_AS_BF16_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
