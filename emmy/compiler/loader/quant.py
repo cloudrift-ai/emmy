@@ -1069,52 +1069,29 @@ def _spell_one(graph: Graph, nid: str, *, fmt: str, scale_key: str, scale_shape:
     return True
 
 
-def _f4_pair_table(graph: Graph, *, name: str, out_name: str, dtype) -> str:
-    """Add the 256x2 e2m1 pair-value table to ``graph`` as a source-free COMPUTED constant
-    (a bind record with no checkpoint leaf — ``ConstantOp.value`` carries scalars only) and return its
-    node id: row ``b`` holds byte ``b``'s low and high e2m1 values, concatenated along a trailing
-    axis of 2. Shared by the weight speller and the static activation speller, so both decode
-    chains read one table shape."""
-    from emmy.compiler.ir.expression import Literal, placeholder  # noqa: PLC0415
-    from emmy.compiler.ir.tensor.ir import ElementwiseOp, IndexMapOp, IndexSource, RangeOp  # noqa: PLC0415
+def _f4_values(g: Graph, bits: str, *, name: str, shape, dtype) -> str:
+    """Append to ``g`` the ``shape`` values of the packed e2m1 pairs ``bits`` (``f4e2m1x2``, ``[…, K/2]``) and return
+    their node: byte ``k / 2`` shifted right by four bits for an odd ``k``, its low four bits decoded. Shared by the
+    weight speller and the static activation speller, so both decode chains read one shape."""
+    from emmy.compiler.ir.frontend.ir import ReshapeOp  # noqa: PLC0415
+    from emmy.compiler.ir.tensor.ir import ElementwiseOp, RangeOp  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.frontend.decomposition._broadcast import broadcast_to  # noqa: PLC0415
     from emmy.compiler.tensor import Tensor  # noqa: PLC0415
 
-    tg = Graph()
-    codes = tg.add_node(op=RangeOp(stop=256, dtype="i32"), inputs=[], output=Tensor("codes", (256,), "i32"), node_id="codes")
-    mask = tg.add_node(op=ConstantOp(name="mask", value=15), inputs=[], output=Tensor("mask", (1,), "i32"))
-    shift = tg.add_node(op=ConstantOp(name="shift", value=4), inputs=[], output=Tensor("shift", (1,), "i32"))
-    low = tg.add_node(
-        op=ElementwiseOp(op="bitwise_and"),
-        inputs=[codes, broadcast_to(tg, mask, (256,))],
-        output=Tensor("low", (256,), "i32"),
-    )
-    high = tg.add_node(
+    packed = shape[:-1] + (shape[-1] // 2,)
+    pairs = packed + (2,)
+    byte = g.add_node(op=ElementwiseOp(op="copy"), inputs=[bits], output=Tensor(f"{name}_byte", packed, "i32"))
+    view = g.add_node(op=ReshapeOp(shape=packed + (1,)), inputs=[byte], output=Tensor(f"{name}_byte_view", packed + (1,), "i32"))
+    shift = g.add_node(op=RangeOp(start=0, stop=8, step=4, dtype="i32"), inputs=[], output=Tensor(f"{name}_shift", (2,), "i32"))
+    codes = g.add_node(
         op=ElementwiseOp(op="right_shift"),
-        inputs=[codes, broadcast_to(tg, shift, (256,))],
-        output=Tensor("high", (256,), "i32"),
+        inputs=[broadcast_to(g, view, pairs), broadcast_to(g, shift, pairs)],
+        output=Tensor(f"{name}_codes", pairs, "i32"),
     )
-    vlow = tg.add_node(op=ElementwiseOp(op="from_f4e2m1"), inputs=[low], output=Tensor("vlow", (256,), "f32"))
-    vhigh = tg.add_node(op=ElementwiseOp(op="from_f4e2m1"), inputs=[high], output=Tensor("vhigh", (256,), "f32"))
-    pairs_t = tg.add_node(
-        op=IndexMapOp(
-            out_shape=(256, 2),
-            sources=(
-                IndexSource(input_idx=0, coord_map=(placeholder(0),), select=placeholder(1).lt(Literal(1, "int"))),
-                IndexSource(input_idx=1, coord_map=(placeholder(0),)),
-            ),
-        ),
-        inputs=[vlow, vhigh],
-        output=Tensor("pairs", (256, 2), "f32"),
-    )
-    if dtype.name != "f32":
-        pairs_t = tg.add_node(op=ElementwiseOp(op="copy"), inputs=[pairs_t], output=Tensor("pairs_cast", (256, 2), dtype))
-    tg.outputs = [pairs_t]
-    return graph.add_node(
-        op=ConstantOp(name=name, source_graph=tg, source_shape=(256, 2), source_dtype=dtype.name),
-        inputs=[],
-        output=Tensor(out_name, (256, 2), dtype),
-    )
+    values = g.add_node(op=ElementwiseOp(op="from_f4e2m1"), inputs=[codes], output=Tensor(f"{name}_pairs", pairs, "f32"))
+    if dtype.name != "f32":  # every e2m1 value is exact in each float type
+        values = g.add_node(op=ElementwiseOp(op="copy"), inputs=[values], output=Tensor(f"{name}_pairs_cast", pairs, dtype))
+    return g.add_node(op=ReshapeOp(shape=shape), inputs=[values], output=Tensor(f"{name}_vals", shape, dtype))
 
 
 def _spell_fp4_one(
@@ -1186,30 +1163,25 @@ def _spell_fp4_one(
         inputs=[],
         output=Tensor(f"{out.name}_scale_2", s2_decl, "f32"),
     )
-    final = _nvfp4_decode(
-        frag, bits, s_bits, s2, table_name=f"{op.name}_f4_pairs", name=out.name, out_name=out.name, shape=shape, dtype=out.dtype
-    )
+    final = _nvfp4_decode(frag, bits, s_bits, s2, name=out.name, out_name=out.name, shape=shape, dtype=out.dtype)
     frag.outputs = [final]
     graph.splice(frag, consumed=[nid], output=nid)
     return True
 
 
-def _nvfp4_decode(g: Graph, bits: str, s_bits: str, s2: str, *, table_name: str, name: str, out_name: str, shape, dtype) -> str:
+def _nvfp4_decode(g: Graph, bits: str, s_bits: str, s2: str, *, name: str, out_name: str, shape, dtype) -> str:
     """Append the NVFP4 decode of ``bits`` (``f4e2m1x2``, ``[…, K/2]``) to ``g`` and return the node holding the
-    ``shape`` values: the pair-table gather unpacks the nibbles, the e4m3 block scales ``s_bits`` (``[…, K/16]``)
+    ``shape`` values: the codes decode (:func:`_f4_values`), the e4m3 block scales ``s_bits`` (``[…, K/16]``)
     times the global scale ``s2`` (any shape that broadcasts to theirs) round ONCE to f16 — the
     :func:`fuse_nvfp4_scales` rounding — and a per-16 multiply applies them along the last axis."""
     from emmy.compiler.ir.frontend.ir import ReshapeOp  # noqa: PLC0415
-    from emmy.compiler.ir.tensor.ir import ElementwiseOp, GatherOp  # noqa: PLC0415
+    from emmy.compiler.ir.tensor.ir import ElementwiseOp  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.frontend.decomposition._broadcast import broadcast_to  # noqa: PLC0415
     from emmy.compiler.tensor import Tensor  # noqa: PLC0415
 
     k = shape[-1]
-    packed_shape, scale_shape = shape[:-1] + (k // 2,), shape[:-1] + (k // 16,)
-    idx = g.add_node(op=ElementwiseOp(op="copy"), inputs=[bits], output=Tensor(f"{name}_idx", packed_shape, "i32"))
-    table = _f4_pair_table(g, name=table_name, out_name=f"{name}_f4_pairs", dtype=dtype)
-    pairs = g.add_node(op=GatherOp(axis=0), inputs=[table, idx], output=Tensor(f"{name}_pairs", packed_shape + (2,), dtype))
-    vals = g.add_node(op=ReshapeOp(shape=shape), inputs=[pairs], output=Tensor(f"{name}_vals", shape, dtype))
+    scale_shape = shape[:-1] + (k // 16,)
+    vals = _f4_values(g, bits, name=name, shape=shape, dtype=dtype)
     s_vals = g.add_node(
         op=ElementwiseOp(op=f"from_{F8E4M3.name}"), inputs=[s_bits], output=Tensor(f"{name}_scale_vals", scale_shape, "f32")
     )
@@ -2090,22 +2062,13 @@ def _spell_static_fp4_decode(graph: Graph, quant: tuple[str, str, str, str], dty
     """Spell ONE consumer's reconstruction over a shared quantized activation and return its
     restored buffer.
 
-    The shape is the packed weight constant's own decode chain (:func:`_spell_fp4_one`): a
-    pair-table gather over the packed codes, times the block scale, with the two scale levels
-    multiplied in f32 and rounded once to f16 (:func:`fuse_nvfp4_scales` parity). Spelled per
-    consumer rather than shared, so each marked matmul carries both operands in that one
+    The shape is the packed weight constant's own decode chain (:func:`_nvfp4_decode`), with the scale at one value
+    a block. Spelled per consumer rather than shared, so each marked matmul carries both operands in that one
     decode-chain reading — the packed pair and the raw e4m3 scale each reached through a load of
-    their own.
-
-    The pair-value TABLE is the one piece every reconstruction of an activation shares (one
-    constant per activation and dtype). It is a fixed 256x2 value map, so sharing changes nothing
-    a consumer computes; what it changes is the kernel two consumers fuse into. Two reconstructions
-    gathering from one table are the same load, and load deduplication folds them into one decode
-    chain, which is what lets a fused pair of marked matmuls over one activation read as ONE
-    block-scaled contraction with two channels. Two tables would keep two gathers standing, and
-    that operand would read as no decode chain at all."""
+    their own. Two reconstructions of one activation compute one value, so a fused pair of marked matmuls over it
+    reads as ONE block-scaled contraction with two channels."""
     from emmy.compiler.ir.frontend.ir import ReshapeOp  # noqa: PLC0415
-    from emmy.compiler.ir.tensor.ir import ElementwiseOp, GatherOp  # noqa: PLC0415
+    from emmy.compiler.ir.tensor.ir import ElementwiseOp  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.frontend.decomposition._broadcast import broadcast_to  # noqa: PLC0415
     from emmy.compiler.tensor import Tensor  # noqa: PLC0415
 
@@ -2122,11 +2085,8 @@ def _spell_static_fp4_decode(graph: Graph, quant: tuple[str, str, str, str], dty
         suffix += 1
     stem = f"{quant_stem}_r{suffix}"
 
-    idx = graph.add_node(op=ElementwiseOp(op="copy"), inputs=[bits], output=Tensor(f"{stem}_idx", half, "i32"))
-    table_id = f"{quant_stem}_{dtype.name}_f4_pairs"
-    table = table_id if table_id in graph.nodes else _f4_pair_table(graph, name=table_id, out_name=table_id, dtype=dtype)
-    pairs = graph.add_node(op=GatherOp(axis=0), inputs=[table, idx], output=Tensor(f"{stem}_pairs", (*half, 2), dtype))
-    vblk = graph.add_node(op=ReshapeOp(shape=blocked), inputs=[pairs], output=Tensor(f"{stem}_vals", blocked, dtype))
+    vals = _f4_values(graph, bits, name=stem, shape=flat, dtype=dtype)
+    vblk = graph.add_node(op=ReshapeOp(shape=blocked), inputs=[vals], output=Tensor(f"{stem}_blk", blocked, dtype))
     sdec = graph.add_node(op=ElementwiseOp(op=f"from_{F8E4M3.name}"), inputs=[sbits], output=Tensor(f"{stem}_scale_vals", bshape, "f32"))
     s2_bc = broadcast_to(graph, s2, bshape)
     fused32 = graph.add_node(op=ElementwiseOp(op="multiply"), inputs=[sdec, s2_bc], output=Tensor(f"{stem}_fused32", bshape, "f32"))
@@ -2692,7 +2652,6 @@ def spell_nvfp4_inputs(graph: Graph, specs: dict[str, tuple[tuple[int, ...], ...
             bits,
             scale,
             scale_2,
-            table_name=f"{name}_f4_pairs",
             name=name,
             out_name=f"{out.name}_val",
             shape=logical,

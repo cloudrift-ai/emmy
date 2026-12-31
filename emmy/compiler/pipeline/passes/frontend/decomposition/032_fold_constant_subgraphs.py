@@ -115,9 +115,8 @@ def _collect_cone(graph: Graph, root_id: str) -> tuple[set[str], bool, bool] | N
             if not _is_static_leaf(op):
                 return None
             # A constant whose stored dtype is the packed-fp4 pair marks the cone as a
-            # storage decode. The elementwise trait below cannot see it: the NVFP4
-            # decode (from_f4e2m1) runs inside the pair table's source_graph, and the
-            # main-graph cone decodes by GATHERING that table, not by an elementwise cast.
+            # storage decode. The elementwise trait below cannot see it: ``from_f4e2m1``
+            # decodes a code shifted out of the byte, not the stored element.
             has_storage_decode |= op.source_dtype == F4E2M1x2.name
             ids.add(nid)
             continue

@@ -251,8 +251,6 @@ pub(crate) struct Lowerer {
     /// The extents of each buffer the kernel or the interface states them of, for a statement that indexes one by
     /// several coordinates.
     extents: HashMap<Name, Vec<Expression>>,
-    /// The inputs that are the e2m1 pair table: a load of one computes its value.
-    pair_tables: HashSet<Name>,
     /// The buffers bound as a table of their pages, each with how its pages cut it and the alignment of a page: the
     /// buffer's base register holds the table's address.
     pages: HashMap<Name, (Page, u32)>,
@@ -319,7 +317,6 @@ pub(crate) fn lower(kernel: &Kernel, target: Target, precision: Precision) -> Re
         arch_specific: false,
         descriptors: HashMap::new(),
         extents: HashMap::new(),
-        pair_tables: HashSet::new(),
         pages: HashMap::new(),
         sizes: HashSet::new(),
         flags: HashMap::new(),
@@ -422,9 +419,6 @@ impl Lowerer {
                         self.buffers.insert(param.name, buffer);
                         if !param.shape.is_empty() {
                             self.extents.insert(param.name, param.shape.clone());
-                        }
-                        if param.pair_table {
-                            self.pair_tables.insert(param.name);
                         }
                         Ok(ParamDecl::Pointer { align })
                     }

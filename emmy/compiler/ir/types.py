@@ -435,6 +435,9 @@ class _Conversions:
         if result == F16 and op.decodes is not None and named == [op.decodes] and isinstance(operands[0][0], Var):
             # Every fp8 value is an f16 value: the decode converts straight to it, not through f32 and back.
             return CastExpression(result.name, operands[0][0]), result
+        if op.name == "from_f4e2m1":
+            # Every e2m1 value is a value of each float type: the code stays an integer, its value comes at ``result``.
+            return node.with_children([operands[0][0]]), result
         compute = dtype_get(self._compute(op.name, shape, named, promoted, result.name))
         if op.name in _IDENTITIES and isinstance(operands[0][0], Var):
             # The operation is its operand's conversion: to the dtype it computes at, then to the result's.

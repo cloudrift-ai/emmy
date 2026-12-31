@@ -353,9 +353,6 @@ impl Lowerer {
         if self.is_fragment(load.input) {
             return self.fragment_load(load);
         }
-        if self.pair_tables.contains(&load.input) && load.carried.is_empty() {
-            return self.pair_table_load(load, ctx);
-        }
         let buffer = self.buffer(load.input)?;
         let elem = buffer.elem;
         let dtype = match load.dtype {
@@ -435,67 +432,6 @@ impl Lowerer {
                 ty => Val::reg(reg, ty),
             };
             self.bind(*name, val);
-        }
-        Ok(())
-    }
-
-    /// A load of the e2m1 pair table computes each value from its index and reads nothing. Row `b` of the table
-    /// holds byte `b`'s low and high codes, so flat index `i` is code `i & 1` of byte `i >> 1`. Every e2m1 value
-    /// is exact in each float type.
-    fn pair_table_load(&mut self, load: &Load, ctx: &SimplifyCtx) -> Result<()> {
-        let dtype = load
-            .dtype
-            .ok_or_else(|| self.refuse("a value carries no dtype"))?;
-        let ty = self.vty(Some(dtype))?;
-        if !ty.is_float() {
-            return Err(self.refuse(format_args!(
-                "the pair table {} is read as {dtype}",
-                load.input
-            )));
-        }
-        let flat = self.flat_index(load.input, &load.index)?;
-        // The index is `2 * row + place` wherever the table is indexed by a byte: the row is that byte, and the
-        // place picks its low code or its high one by a constant shift.
-        let row = match pair_row(&flat) {
-            Some((row, first)) => {
-                let row = self.int(&row, ctx)?;
-                let op = self.as_int(&row, VTy::U32);
-                Some((self.register(&Val { op, ty: VTy::U32 }), first))
-            }
-            None => None,
-        };
-        for (k, name) in load.names.iter().enumerate() {
-            let code = match row {
-                Some((row, first)) => {
-                    let at = first + k as i64;
-                    let byte = match at >> 1 {
-                        0 => row,
-                        ahead => self.word_of(Opcode::Add, Ty::S32, row, ahead),
-                    };
-                    match at & 1 {
-                        0 => byte,
-                        _ => self.word_of(Opcode::Shr, Ty::U32, byte, 4),
-                    }
-                }
-                None => {
-                    let int = |value: i64| Expression::int(value);
-                    let binary = Expression::binary;
-                    let at = binary(Operation::Add, flat.clone(), int(k as i64));
-                    let byte = binary(Operation::RightShift, at.clone(), int(1));
-                    let nibble = binary(Operation::BitwiseAnd, at, int(1));
-                    let shift = binary(Operation::LeftShift, nibble, int(2));
-                    let code = self.int(&binary(Operation::RightShift, byte, shift), ctx)?;
-                    let op = self.as_int(&code, VTy::U32);
-                    self.register(&Val { op, ty: VTy::U32 })
-                }
-            };
-            let value = if ty == VTy::F16 {
-                self.e2m1_half(code).into()
-            } else {
-                let value = self.e2m1_value(code);
-                self.converted(Val::reg(value, VTy::F32), ty)
-            };
-            self.bind(*name, Val { op: value, ty });
         }
         Ok(())
     }
@@ -748,20 +684,6 @@ impl Lowerer {
         self.b
             .emit(Inst::new(opcode, Ty::B32, Vec::new(), operands));
         Ok(())
-    }
-}
-
-/// A flat index into the pair table of the shape `2 * row + place`, as its row and its place.
-fn pair_row(flat: &Expression) -> Option<(Expression, i64)> {
-    let (even, place) = match flat.operation() {
-        Some((Operation::Add, [even, place])) => (even, place.int_literal().filter(|at| *at >= 0)?),
-        _ => (flat, 0),
-    };
-    match even.operation() {
-        Some((Operation::Multiply, [two, row] | [row, two])) if two.int_literal() == Some(2) => {
-            Some((row.clone(), place))
-        }
-        _ => None,
     }
 }
 
