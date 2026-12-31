@@ -122,9 +122,12 @@ def _tma_operand_box(index: tuple, tile_name: str, k_name: str, cells: int, orde
     # A box is a rectangle in the descriptor's coordinates, one tile coordinate per dim. A reshape
     # that splits a coordinate across dims, or packs both into one, has no such rectangle: the box
     # would copy the declared row pitch and deposit the wrong elements.
+    # The rectangle holds every row and every column in it, so a coordinate moves one element a step: a box laid at every
+    # other row (``x[2 * m, k]``) would copy the rows between them.
     for expression in index[-2:]:
         axes = expression.free_vars() & names
-        if len(axes) > 1 or (axes and affine_form(expression, axes) is None):
+        form = affine_form(expression, axes) if axes else None
+        if len(axes) > 1 or (axes and (form is None or any(step != 1 for step in form[1].values()))):
             return False
     physical = tuple(next(iter(axes)) for expression in index[-2:] if len(axes := expression.free_vars() & names) == 1)
     # A box deposits one gmem row per slab row. An operand that does not read its tile coordinate is one row

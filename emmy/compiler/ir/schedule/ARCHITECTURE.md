@@ -339,7 +339,8 @@ fill ask it, and so do the chunk tier's key and value and the query a warp-group
 keeps the `mma.sync` score). A TMA box takes element coordinates and needs no such proof of its address. It needs one of
 its start: a swizzled box wider than a swizzle atom (128 bytes) is copied as whole atoms, so the box of every operand
 must start at a provable multiple of an atom along its inner dim (`box_starts_on_an_atom`). A weight read from column 8
-on would otherwise be copied from column 0, a wrong product that nothing refuses.
+on would otherwise be copied from column 0, a wrong product that nothing refuses. A box is a whole rectangle too, so an
+operand's coordinate moves one element a step along each dim (`_tma_operand_box`): one read at every other row has no box.
 
 `TileOp.stage_edges` offers a transport at every operand of every contracting site, a chunked carrier's included —
 which tier then puts which operand on a slab is the tier's own business. The chunked site used to be excluded on the
