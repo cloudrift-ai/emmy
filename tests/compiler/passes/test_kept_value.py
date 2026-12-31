@@ -254,7 +254,7 @@ def test_a_kept_value_matches_eager_on_the_gpu(work: str) -> None:
     from emmy.compiler.backend.cuda.backend import CudaBackend  # noqa: PLC0415
 
     graph, _, (module, example, _) = graph_from_code(_KEPT)
-    with pinned_knobs({**_keep(_walk(graph)), "FAST_MATH": "off", **({"WORK": work} if work else {})}):
+    with pinned_knobs({"PLACE": "fuse", **_keep(_walk(graph)), "FAST_MATH": "off", **({"WORK": work} if work else {})}):
         compiled, kernels = compile_with_kernels(graph)
     assert len(kernels) == 1
     result, _ = CudaBackend().run(compiled, input_data={name: tensor.numpy() for name, tensor in zip(_NAMES, example, strict=True)})
