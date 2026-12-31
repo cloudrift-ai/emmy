@@ -454,7 +454,11 @@ def _index_map(op, ins: list, sym_env: dict[str, int] | None = None, device=None
     For every output cell, the first source whose ``select`` predicate holds
     supplies the value, read from that source at ``coord_map`` (each entry an
     affine ``Expression`` over the output coords). Single-source / ``select=None`` is
-    the common case (broadcast, transpose, reshape, slice)."""
+    the common case (broadcast, transpose, reshape, slice).
+
+    A coordinate is held over the output axes it reads alone and broadcasts over the others. Held over the whole
+    output, the key heads of a cache repeated for its query heads took eight bytes a cell and coordinate for a result
+    of two."""
     import torch  # noqa: PLC0415
 
     from emmy.compiler.ir.expression import PLACEHOLDER_PREFIX  # noqa: PLC0415
@@ -491,39 +495,37 @@ def _index_map(op, ins: list, sym_env: dict[str, int] | None = None, device=None
     # Coord / select expressions may reference symbolic extents (e.g. ``coord < seq_len``)
     # besides the output-coordinate placeholders — resolve both from one env.
     env: dict = dict(sym_env or {})
+    single = [1] * len(out_shape)
     for i, d in enumerate(out_shape):
-        shp = [1] * len(out_shape)
-        shp[i] = d
-        env[f"{PLACEHOLDER_PREFIX}{i}"] = torch.arange(d, device=dev, dtype=torch.long).reshape(shp).expand(out_shape)
+        env[f"{PLACEHOLDER_PREFIX}{i}"] = torch.arange(d, device=dev, dtype=torch.long).reshape([*single[:i], d, *single[i + 1 :]])
 
-    result = torch.zeros(out_shape, dtype=dtype, device=dev)
-    filled = torch.zeros(out_shape, dtype=torch.bool, device=dev)
+    result = torch.zeros(single, dtype=dtype, device=dev)
+    filled = torch.zeros(single, dtype=torch.bool, device=dev)
     for src in op.sources:
         s = ins[src.input_idx]
         if not torch.is_tensor(s):  # scalar constant source → broadcast it
-            gathered = torch.full(out_shape, float(s), dtype=dtype, device=dev)
+            gathered = torch.full(single, float(s), dtype=dtype, device=dev)
         else:
             idx = []
             for i, c in enumerate(src.coord_map):
                 if i < s.dim() and s.shape[i] == 1:  # size-1 source dim → index 0 (mirror loop lowering)
-                    idx.append(torch.zeros(out_shape, dtype=torch.long, device=dev))
+                    idx.append(torch.zeros(single, dtype=torch.long, device=dev))
                 else:
                     v = _idx_expression(c, env)
-                    v = v if torch.is_tensor(v) else torch.full(out_shape, int(v), dtype=torch.long, device=dev)
+                    v = v if torch.is_tensor(v) else torch.full(single, int(v), dtype=torch.long, device=dev)
                     # Clamp: the gather runs on every cell, but a source's coord_map
                     # may go out of range where its select is false (those values are
                     # discarded by ``take`` below). Clamp so the gather never OOBs.
-                    idx.append(v.expand(out_shape).long().clamp(0, s.shape[i] - 1))
+                    idx.append(v.long().clamp(0, s.shape[i] - 1))
             gathered = s[tuple(idx)]
-        if src.select is None:
-            sel = torch.ones(out_shape, dtype=torch.bool, device=dev)
-        else:
-            sv = _idx_expression(src.select, env)
-            sel = (sv if torch.is_tensor(sv) else torch.full(out_shape, bool(sv), device=dev)).expand(out_shape).bool()
+        if len(op.sources) == 1 and src.select is None:
+            return gathered.expand(out_shape)
+        sv = True if src.select is None else _idx_expression(src.select, env)
+        sel = sv.bool() if torch.is_tensor(sv) else torch.full(single, bool(sv), device=dev)
         take = sel & ~filled
         result = torch.where(take, gathered, result)
         filled = filled | take
-    return result
+    return result.expand(out_shape)
 
 
 def build_callable(
