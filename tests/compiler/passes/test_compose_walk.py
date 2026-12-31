@@ -424,8 +424,8 @@ def test_the_composition_matches_the_row_loop_on_the_gpu() -> None:
     strict=True,
     raises=ValueError,
     reason=(
-        "known gap (#1710, mask-clamp): a row step reads its state at the clamp of its mask (`c ? b : 0`), so the "
-        "composition of its steps is not offered; main offers it"
+        "known gap (#1710, chain-written-out): the first and the last step stay written out beside the recurrence, "
+        "which has 13 of the 15 steps, so a split into 15 parts is not offered; main offers it"
     ),
 )
 @requires_cuda

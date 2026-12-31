@@ -773,8 +773,9 @@ def _state_shapes(graph) -> tuple[list[int], list[int]]:
     strict=True,
     raises=AssertionError,
     reason=(
-        "known gap (#1710, mask-clamp): a row step reads its state at the clamp of its mask (`c ? b : 0`), so it "
-        "keeps two slots of the state where one is enough; main offers it"
+        "known gap (#1710, all-slots): a step reads the row it is about to define, which still holds the start. The "
+        "start is computed (a lower triangle), so that stays a read of the state, and the state keeps two slots where "
+        "one is enough; main keeps one"
     ),
 )
 def test_a_triangular_solve_is_updated_in_place() -> None:
