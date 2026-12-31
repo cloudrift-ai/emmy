@@ -39,6 +39,26 @@ for k in 0..8:
 O[0] = left
 O[1] = left
 
+# They stay one where the loop goes for an equal one ahead of it: what reads the second reads the sum of that loop.
+# given
+for i in 0..8:
+  w = load X[i]
+  held <- add(held, w) over i
+O[0] = held
+for k in 0..8:
+  x = load X[k]
+  left <- add(left, x) over k
+  right <- add(right, x) over k
+O[1] = left
+O[2] = right
+# optimized
+for i in 0..8:
+  w = load X[i]
+  held <- add(held, w) over i
+O[0] = held
+O[1] = held
+O[2] = held
+
 # They are two where they add other values or fold another way, where the loop reads the second on its way, and where a
 # statement ahead of the loop reads the second.
 # given, optimized
