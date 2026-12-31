@@ -1264,13 +1264,13 @@ a decision whose seams the fresh parent no longer offers is re-spelled by the va
 name the cut by their keys (`arm_of_pieces`), or, where they do not, when
 another cut of the fresh parent — subroutines that store the stored workspaces' dtypes and sizes, output regions that
 store the stored outputs — mints exactly its stored pieces (the pieces' identities, computed now from their stored
-bodies, are what the decision cut; a cut of many seams is found one workspace at a time, the seams the decision still
-names tried first; and a decision stores one workspace per subroutine it cuts, so a write of its pieces beyond those is
-an output, whatever the piece calls it) — or, where the change
+bodies, are what the decision cut; every combination of subroutines is tried, the seams the decision still names first,
+and a cut of too many for that is found one workspace at a time; and a decision stores one workspace per subroutine it
+cuts, so a write of its pieces beyond those is an output, whatever the piece calls it) — or, where the change
 re-keyed a piece too, pieces that read the same target inputs and write outputs of the same dtypes and sizes, one to
 one (a stored kernel the file holds for several places, the pieces of two projections of one shape or another
-program's target, has the buffer names of one of them, so it counts by what it writes), at the seam that mints the
-most stored pieces again and at none on a tie between kernel sets (seams that mint
+program's target, has the buffer names of one of them, so it counts by what it writes and by the sizes of the buffers it
+reads), at the seam that mints the most stored pieces again and at none on a tie between kernel sets (seams that mint
 one kernel set are one re-spelling, the first taken); a decision that keeps a value mints no piece to find it by, so
 each value the fresh parent can keep is tried in the place of a key it no longer offers, and the one that leaves the
 stored kernel is the decision; a seam a re-keyed parent still offers but whose pieces are
