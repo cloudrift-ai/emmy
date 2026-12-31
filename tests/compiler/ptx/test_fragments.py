@@ -150,6 +150,40 @@ def test_a_store_epilogue_computes_each_element_at_its_coordinates(level):
     same_bits(out.reshape(BLOCKS, 16, 8), (a @ b + bias).astype(np.float16))
 
 
+@pytest.mark.parametrize("epilogue", [False, True], ids=["plain", "epilogue"])
+def test_four_cells_of_a_row_are_stored_whole(level, epilogue):
+    """A run of four accumulators side by side: the lanes trade their columns and each writes one cell's eight as one
+    store. Every element lands where the stores of the four cells put it, and none past the tile."""
+    k, cells = 16, range(4)
+    a, b, bias = _integers((BLOCKS, 16, k), 5), _integers((BLOCKS, k, 32), 6), _integers((8,), 7)
+    params, computed = "", ""
+    if epilogue:
+        params = ", epilogue_params=(acc), epilogue_result=v"
+        computed = "\n    epilogue:\n        f32 e = load bias[__N__]\n        f32 v = acc + e"
+    row = "RegStore(dst_buffer=o, dst_index=(r * 1024 + {at}), frag=c{cell}, shape=(16, 8, 16), ldm=64, ldn=1{params})"
+    own, *others = (row.format(cell=cell, at=8 * cell, params=params) for cell in cells)
+    run = "\n".join(f"{other}:{computed}" if epilogue else other for other in others)
+    body = _warp(
+        "RegFragment(name=fa, role=a, dtype=f16)",
+        f"FragmentLoad(frag=fa, src_buffer=a, src_index=(r * {16 * k}), role=a, ldm={k}, src_dtype=f16, dtype=f16)",
+        *(
+            f"""
+            RegFragment(name=b{cell}, role=b, dtype=f16)
+            RegFragment(name=c{cell}, role=c, dtype=f32)
+            FragmentLoad(frag=b{cell}, src_buffer=b, src_index=(r * {32 * k} + {8 * cell}), role=b, ldm=32, src_dtype=f16, dtype=f16)
+            MmaSyncPtx(c_frag=c{cell}, a_frag=fa, b_frag=b{cell}, shape=(16, 8, 16))
+            """
+            for cell in cells
+        ),
+        f"{own}:{computed}\n    run:\n" + textwrap.indent(run, "        "),
+    )
+    inputs = {"a": a.astype(np.float16).ravel(), "b": b.astype(np.float16).ravel(), **({"bias": bias} if epilogue else {})}
+    out = launch.run(body, inputs, {"o": (np.float16, BLOCKS * 1024)}, blocks=BLOCKS, threads=32, level=level)["o"]
+    expected = np.zeros((BLOCKS, 16, 64), np.float16)
+    expected[:, :, :32] = a @ b + (np.tile(bias, 4) if epilogue else 0)
+    same_bits(out.reshape(BLOCKS, 16, 64), expected)
+
+
 #: The condition of an element above the diagonal, by its row and column, and the value a masked element takes.
 ABOVE = "FragmentArg(kind=coord, expressions=(__frow < __fcol))"
 FILL = "FragmentArg(kind=uniform, expressions=(-1e+30))"
