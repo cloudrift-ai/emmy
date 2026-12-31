@@ -366,9 +366,9 @@ by a commit and a wait so the ring slot may be released (under `STAGE` `/p2` the
 and the ring's refill moves past the next chunk's barrier, one chunk later: `_in_flight_kloop`, and the release is
 one chunk late on the producer band too; the last chunk is written out behind the loop and closed by the wait for all
 groups, since ptxas waits for all in every round where the loop chooses between the two waits, and can move the
-epilogue's accumulator reads above a wait that stands apart from its products: `_last_round`); the four warps of a group emit the same
-descriptors, addressing the slot's 64-row block `64·(warp/4)`, and the hardware hands warp `i` rows `16i..16i+15` of
-it, which is the m16n8 row the epilogue expects at `f1`.
+epilogue's accumulator reads above a wait that stands apart from its products: `_last_round`); the four warps of a group
+emit the same descriptors, addressing the slot's 64-row block `64·(warp/4)`, and the hardware hands warp `i` rows
+`16i..16i+15` of it, which is the m16n8 row the epilogue expects at `f1`.
 The descriptor geometry follows the slab: a K-major slab (A, or a
 transposed B) has one 128-byte swizzle row per tile row, so core groups are `8·bk·2` bytes apart; an N-contiguous
 B is MN-major (`trans_b`) and **atom-major** (`Operand.atoms`, `_MmaOps.b_atoms`): the N tile's 64-element swizzle
