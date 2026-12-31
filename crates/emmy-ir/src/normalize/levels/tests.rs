@@ -341,6 +341,18 @@ const SHARED: &[Held] = &[
         another_key: false,
     },
     Held {
+        what: "a store over blocks and one over the values in them, which reads its block: the blocks are one loop",
+        given: "for i in 0..3:\n  for b in 0..4:\n    for k in 0..5:\n      x = load X[i, 5 * b + k]\n      s <- maximum(s, x) over k\n    O[i, b] = s\nfor i in 0..3:\n  for c in 0..20:\n    for k in 0..5:\n      x = load X[i, 5 * (c / 5) + k]\n      t <- maximum(t, x) over k\n    y = load X[i, c]\n    v = y / t\n    P[i, c] = v",
+        read: "for 0..3:\n  for 0..4:\n    O\n    for 0..5:\n      P\n    for 0..5:\n      s <-\n      t <-",
+        another_key: false,
+    },
+    Held {
+        what: "blocks of blocks: the shorter block is taken first, and its loop is read by the longer",
+        given: "for a in 0..2:\n  x = load X[a]\n  O[a] = x\nfor b in 0..4:\n  y = load Y[b]\n  P[b] = y\nfor c in 0..12:\n  x = load X[c / 6]\n  y = load Y[c / 3]\n  z = load Z[c]\n  v = x * y\n  w = v * z\n  Q[c] = w",
+        read: "for 0..2:\n  O\n  for 0..2:\n    P\n    for 0..3:\n      Q",
+        another_key: false,
+    },
+    Held {
         what: "a loop written in two parts",
         given: "for i in 0..5:\n  x = load X[i]\n  O[i] = x\nfor j in 0..7:\n  y = load X[j + 5]\n  O[j + 5] = y",
         read: "for 0..12:\n  O",
@@ -413,6 +425,30 @@ const APART: &[Held] = &[
         what: "loops of two extents",
         given: "for i in 0..12:\n  x = load X[i]\n  O[i] = x\nfor j in 0..13:\n  y = load Y[j]\n  P[j] = y",
         read: "for 0..12:\n  O\nfor 0..13:\n  P",
+        another_key: false,
+    },
+    Held {
+        what: "a loop as long as a part of another that reads no such part of its trip",
+        given: "for b in 0..4:\n  x = load X[b]\n  O[b] = x\nfor c in 0..12:\n  y = load Y[c]\n  P[c] = y",
+        read: "for 0..12:\n  P\nfor 0..4:\n  O",
+        another_key: false,
+    },
+    Held {
+        what: "a loop over blocks nothing shares stays the one loop it is",
+        given: "for b in 0..5:\n  x = load X[b]\n  O[b] = x\nfor c in 0..12:\n  y = load Y[c / 3]\n  z = load Z[c]\n  v = y * z\n  P[c] = v",
+        read: "for 0..12:\n  P\nfor 0..5:\n  O",
+        another_key: false,
+    },
+    Held {
+        what: "the blocks of a fold beside a store over as many",
+        given: "for b in 0..4:\n  x = load X[b]\n  O[b] = x\nfor k in 0..12:\n  y = load Y[k / 3]\n  z = load Z[k]\n  v = y * z\n  s <- add(s, v) over k\nP[0] = s",
+        read: "P\nfor 0..12:\n  s <-\nfor 0..4:\n  O",
+        another_key: false,
+    },
+    Held {
+        what: "blocks whose store a later block of the other loop loads ahead of it",
+        given: "for b in 0..4:\n  x = load X[b]\n  O[b] = x\nfor c in 0..12:\n  y = load O[3 - c / 3]\n  z = load Z[c]\n  v = y * z\n  P[c] = v",
+        read: "for 0..12:\n  P\nfor 0..4:\n  O",
         another_key: false,
     },
     Held {
@@ -677,7 +713,8 @@ impl Drawn {
                 format!("{first}..minimum({around} + 1, 4) of 4")
             }
             (_, 2) => "1..5".into(),
-            (_, 3 | 4) => "0..3".into(),
+            (_, 3) => "0..3".into(),
+            (_, 4) => "0..2".into(),
             _ => "0..4".into(),
         }
     }
