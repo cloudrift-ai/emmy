@@ -217,9 +217,11 @@ impl Fold {
                         continue;
                     }
                 }
-                // A twisted pivot must already carry THIS recipe: another one's carrier is not its pivot.
+                // A twisted pivot must already carry THIS recipe: another one's carrier is not its pivot. A recipe
+                // whose ⊕ is one lambda has a fixed number of states, so its carrier takes no further one.
                 None => {
-                    if pivot.twist().is_none_or(|twist| twist.recipe != *recipe) {
+                    let joins = |twist: &Twist| twist.recipe == *recipe && recipe.combine.is_none();
+                    if !pivot.twist().is_some_and(joins) {
                         continue;
                     }
                 }

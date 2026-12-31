@@ -94,15 +94,6 @@ def _two_readers() -> Node:
     return _lifted(body, inputs, [Tensor("out1", (4,), "f32"), Tensor("out2", (4,), "f32")])
 
 
-@pytest.mark.known_gap(
-    "inside",
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, welford): the variance written with a quotient by a literal is not taken for the "
-        "Welford fold (tile/_twist.py), so it runs two passes over the row where main runs one; the values are "
-        "right"
-    ),
-)
 @pytest.mark.parametrize("cut_variance", [False, True], ids=["inside", "cut"])
 def test_readers_of_a_variance_join(cut_variance: bool) -> None:
     """Joined, one piece computes both readers and the variance they share; with the variance cut too, it is a piece
@@ -140,11 +131,10 @@ def test_a_joined_output_may_be_guarded_by_a_variance() -> None:
     assert any("welford" in _recipes(piece.op) for piece in _kernels(realize(node, pair, joins=(pair,))))
 
 
-@pytest.mark.parametrize(("width", "welford"), [(64, True), (128, False)], ids=["narrower", "same-width"])
-def test_sibling_variances_are_one_piece(width: int, welford: bool) -> None:
+@pytest.mark.parametrize("width", [64, 128], ids=["narrower", "same-width"])
+def test_sibling_variances_are_one_piece(width: int) -> None:
     """Two variances cut together read no workspace, so their producers are fused into one kernel, which stores both
-    workspaces. Variances of different widths are Welford folds in it again. Two of the same width share their loops
-    once spliced, and that fused pair is not recognized as Welford folds: the kernel computes them in two passes."""
+    workspaces. Each is a Welford fold in it again, two of the same width too, which share their loops once spliced."""
     body = _rows(
         _variance(),
         _variance("y", "w_", width),
@@ -163,8 +153,7 @@ def test_sibling_variances_are_one_piece(width: int, welford: bool) -> None:
     fragment = realize(node, tuple(variances))
     (producer,) = (piece for piece in _kernels(fragment) if len(piece.outputs) == 2)
     assert len(_kernels(fragment)) == 2, "the producer of both workspaces, and the kernel that reads them"
-    if welford:
-        assert _recipes(producer.op) == ["welford", "welford"]
+    assert _recipes(producer.op) == ["welford", "welford"]
 
     tile = producer.op.with_io(fragment, producer)
     rng = np.random.default_rng(0)

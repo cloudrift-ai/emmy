@@ -187,7 +187,7 @@ fn types_of(body: &Body, state: Option<DType>, made: &mut Returned) -> HashMap<N
 /// The literal a `Let`, or a value that is no operation, binds its name to, when the literal reads through as itself: a
 /// float constant at the default precision, or an integer constant with no declared width. A typed integer carries a
 /// width the literal would lose.
-pub(crate) fn literal_binding(stmt: &Statement) -> Option<(&Name, &Expression)> {
+pub fn literal_binding(stmt: &Statement) -> Option<(&Name, &Expression)> {
     let (name, value, dtype) = match stmt {
         Statement::Let(held) => (&held.name, &held.value, held.dtype),
         Statement::Assign(held) => (&held.name, &held.value, held.dtype),
