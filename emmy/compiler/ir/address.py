@@ -39,6 +39,31 @@ from emmy.compiler.ir.stmt import Body, Load, Statement, Write
 BYTE_SLAB_PAD = 16
 
 
+# TMA hardware-swizzle atom widths in bytes, widest-first. The widest atom that divides a
+# slab's inner-row byte span wins (best bank-conflict spread on the ldmatrix drain).
+_SWIZZLE_BY_BYTES: tuple[tuple[int, str], ...] = ((128, "B128"), (64, "B64"), (32, "B32"))
+
+
+def pick_swizzle_atom(inner_elems: int, elem_bytes: int) -> tuple[int, str]:
+    """The swizzle atom for a slab whose inner (contiguous) row is ``inner_elems``
+    elements of ``elem_bytes`` — the ONE mode derivation the TMA descriptor (hardware
+    in-copy swizzle) and the cp.async fill (software destination XOR) both consume.
+    Returns ``(atom_elems, mode)``: the widest atom in
+    ``{128, 64, 32}`` B that fits and divides the span wins — a 256 B inner (128 fp16
+    elems) picks ``B128`` (64 elems, descriptor box split ``[2, 64]``); a 64 B inner (32
+    fp16 elems) picks ``B64`` (32 elems, no split). ``(inner_elems, "NONE")`` when no
+    atom fits (the descriptor keeps the unswizzled box). Shared by the descriptor build,
+    the box-coordinate split, and the drain's per-slab mode derivation so all three agree
+    (a disagreement makes the descriptor's swizzle claim a width its box doesn't have —
+    a TMA copy deadlock)."""
+    inner_bytes = inner_elems * elem_bytes
+    for wb, mode in _SWIZZLE_BY_BYTES:
+        we = wb // elem_bytes
+        if 1 <= we <= inner_elems and inner_elems % we == 0 and inner_bytes % wb == 0:
+            return we, mode
+    return inner_elems, "NONE"
+
+
 def add(*terms) -> Expression:
     """Sum int / Expression terms into one Expression (dropping literal zeros)."""
     out = None
@@ -207,7 +232,7 @@ def copies_aligned(load: Load, inner: str, chunk: int, inputs, *, per: int = 1) 
         address = BinaryExpression("+", address, BinaryExpression("*", load.index[pos].substitute(start), stride))
         dim = t.shape[pos]
         stride = BinaryExpression("*", stride, Literal(dim.as_static(), "int") if dim.is_static else Var(f"__dim{pos}"))
-    return _divisible(address, chunk)
+    return divisible(address, chunk)
 
 
 def _run_gcd(a: int, b: int) -> int:
@@ -222,7 +247,7 @@ def _int_lit(e: Expression) -> int | None:
     return e.value if isinstance(e, Literal) and isinstance(e.value, int) and not isinstance(e.value, bool) else None
 
 
-def _divisible(expression: Expression, n: int) -> bool:
+def divisible(expression: Expression, n: int) -> bool:
     """Whether ``expression`` is PROVABLY a multiple of ``n``. It is read as its quasi-affine sum, so the proof does
     not turn on how a quotient or a remainder is spelled, and a quotient beside what it leaves is the value: the
     number of the sum is a multiple; whatever the sum takes ``c`` times owes ``n / gcd(c, n)``, which a name never
@@ -233,14 +258,14 @@ def _divisible(expression: Expression, n: int) -> bool:
 
 
 def _multiple(read: QuasiAffine, n: int) -> bool:
-    """:func:`_divisible` of a quasi-affine sum."""
+    """:func:`divisible` of a quasi-affine sum."""
     names, quotients, remainders, others, number = read.written()
 
     def owed(taken: int) -> int:
         return n // math.gcd(taken, n)
 
     def product(other: Expression, n: int) -> bool:
-        return isinstance(other, BinaryExpression) and other.op == "*" and (_divisible(other.left, n) or _divisible(other.right, n))
+        return isinstance(other, BinaryExpression) and other.op == "*" and (divisible(other.left, n) or divisible(other.right, n))
 
     return (
         number % n == 0
@@ -282,7 +307,7 @@ def _step(read: QuasiAffine, axis: str) -> tuple[int, int] | None:
             moved, held = step
             if moved % n == 0:  # whole blocks: the block index steps, the offset holds still
                 part = moved // n if quotient else 0
-            elif moved == 1 and held == 0 and _divisible(of.expression().substitute({axis: Literal(0, "int")}), n):
+            elif moved == 1 and held == 0 and divisible(of.expression().substitute({axis: Literal(0, "int")}), n):
                 part, held = (0 if quotient else 1), n
             else:
                 return None

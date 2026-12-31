@@ -32,7 +32,7 @@ from itertools import count
 
 from emmy.compiler.dim import Dim
 from emmy.compiler.dtype import F32, INTEGER_NAMES
-from emmy.compiler.ir.address import BYTE_SLAB_PAD, clamp_bound, clamp_to, gmem_axis_step, unclamped
+from emmy.compiler.ir.address import BYTE_SLAB_PAD, clamp_bound, clamp_to, gmem_axis_step, pick_swizzle_atom, unclamped
 from emmy.compiler.ir.atom import AtomKind, wide_accumulate
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.elementwise import ElementwiseImpl
@@ -103,7 +103,6 @@ from emmy.compiler.pipeline.passes.lowering.kernel._stage import (
     cp_async_commit,
     cp_async_fill,
     cp_async_wait,
-    pick_swizzle_atom,
     pipelined_kloop,
     slab_smem,
     software_swizzle,
