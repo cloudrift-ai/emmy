@@ -443,6 +443,8 @@ the totals of two loops, each with a sum and the maximum. The step may be any, a
   wrong: a sum can go on while the maximum that it reads starts again. What the first part left in a fold is the total
   of *its own* group. So a program compares with that, and for a plain maximum it is a maximum over trips and no
   carried state.
+- *Steps that do not read the trip* do not say where their loop starts, and need not (`carried_still`). So two such loops
+  are one loop if the second goes on, and a program that asks where the first one ended loses the match.
 - *A fold that is alone in its group* is a plain reduction, if a trip only takes in a term that reads no fold, and by
   one operation (`plain_total`). A fold that a trip updates by two operations, or that a loop inside starts again, is
   alone and not plain.

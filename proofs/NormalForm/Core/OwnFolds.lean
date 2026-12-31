@@ -11,6 +11,7 @@ and by none of the others. The same statement allows any numbering of them, so t
 
 - `cut_own`: two loops, the second going on from the first, are one loop *for a fold* if the folds that it reads go on. The others may not.
 - `plain_fold`, `plain_total`: a fold that only takes in terms that read no fold is a plain reduction, for any operation with no order.
+- `carried_still`: a step that does not read the trip is one from any trip on.
 - `twins`: two folds that start as one and make one of one are one.
 - `rounded_maximum`: a maximum may be brought into its type at each trip or once, if the type keeps the order. A type that wraps does not, and a sum
   that is rounded has no such law.
@@ -25,6 +26,13 @@ theorem carried_through {σ τ : Type} {step : ℤ → σ → σ} {step' : ℤ �
   | n + 1, one => by
     rw [carried, carried, one _ (by omega) (by push_cast; omega),
       carried_through φ a s n fun k low high => one k low (by push_cast; omega)]
+
+/-- **A step that does not read the trip** is one from any trip on. So where such a loop starts is no part of what it computes, and two of them, the
+second going on from the first, are one loop whatever their ranges say. -/
+theorem carried_still {σ : Type} {step : ℤ → σ → σ} (still : ∀ k l s, step k s = step l s) (a b : ℤ) (s : σ) :
+    ∀ n, carried step a s n = carried step b s n
+  | 0 => rfl
+  | n + 1 => by rw [carried, carried, carried_still still a b s n, still]
 
 section Folds
 variable {ι κ M : Type}
