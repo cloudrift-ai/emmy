@@ -229,8 +229,6 @@ def outlined(tile: TileOp) -> Body:
 
 def _outlined_body(body: Body) -> Body:
     """:func:`outlined` of a kernel's Loop ``body``."""
-    # A value of a step is no seam: the cut reads the kernel with each computed where it is read.
-    body = steps_written_out(body)
     return _outlined(body.exact_hash, body)
 
 
@@ -238,7 +236,8 @@ def _outlined_body(body: Body) -> Body:
 def _outlined(exact: int, body: Body) -> Body:
     # ``exact`` keys the memo beside the body: two bodies that differ in a size hint alone are equal, and each
     # keeps its own hint in the body outlined from it.
-    return _stored_as_codes(reductions_outlined(body))
+    # A value of a step is no seam: the cut reads the kernel with each computed where it is read.
+    return _stored_as_codes(reductions_outlined(steps_written_out(body)))
 
 
 def _codes(target: Subroutine) -> Subroutine | None:

@@ -88,8 +88,9 @@ def _held(got, want: torch.Tensor) -> None:
     strict=True,
     raises=AttributeError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a value of a step to keep is not "
+        "offered; main offers it"
     ),
 )
 def test_a_state_steps_over_the_cells_the_loops_around_its_step_loop_do_not_bind() -> None:
@@ -109,8 +110,9 @@ def test_a_state_steps_over_the_cells_the_loops_around_its_step_loop_do_not_bind
     strict=True,
     raises=ValueError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a value of a step to keep is not "
+        "offered; main offers it"
     ),
 )
 def test_a_value_of_a_step_is_a_seam_the_kernel_keeps_and_no_cut_takes() -> None:
@@ -126,8 +128,9 @@ def test_a_value_of_a_step_is_a_seam_the_kernel_keeps_and_no_cut_takes() -> None
     strict=True,
     raises=ValueError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a value of a step to keep is not "
+        "offered; main offers it"
     ),
 )
 def test_the_kernel_that_keeps_a_value_stores_it_once_a_step_ahead_of_what_loads_it() -> None:
@@ -150,8 +153,9 @@ def test_the_kernel_that_keeps_a_value_stores_it_once_a_step_ahead_of_what_loads
     strict=True,
     raises=ValueError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a value of a step to keep is not "
+        "offered; main offers it"
     ),
 )
 def test_a_kernel_that_keeps_a_value_offers_no_split_of_its_state() -> None:
@@ -166,11 +170,11 @@ def test_a_kernel_that_keeps_a_value_offers_no_split_of_its_state() -> None:
 
 @pytest.mark.xfail(
     strict=True,
-    # One kernel that holds no recurrence, or two where the pick cuts it.
-    raises=(AssertionError, ValueError),
+    raises=ValueError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a value of a step to keep is not "
+        "offered; main offers it"
     ),
 )
 def test_a_keep_pin_that_names_no_value_of_this_kernel_leaves_it_fused() -> None:
@@ -180,6 +184,21 @@ def test_a_keep_pin_that_names_no_value_of_this_kernel_leaves_it_fused() -> None
     with pinned_knobs({"PLACE@s_ffffffffffff": "keep"}):
         (fused,) = _tiles(Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph))
     assert one_step(fused.op) is not None and not any("__kept_" in tensor.name for tensor in fused.outputs)
+
+
+def test_the_seams_of_a_kernel_write_its_steps_out_once(monkeypatch) -> None:
+    """Every seam is read off the kernel with each value of a step computed where it is read. That reading is the whole
+    kernel written again, so it is taken for the kernel and not for each seam: once by the memo of the outlined kernel
+    and once for its recurrences."""
+    from emmy.compiler.pipeline.passes.tile import _subroutine  # noqa: PLC0415
+
+    walk = _walk(graph_from_code(_KEPT)[0])
+    _subroutine._outlined.cache_clear()
+    written = []
+    whole = _subroutine.steps_written_out
+    monkeypatch.setattr(_subroutine, "steps_written_out", lambda body: written.append(body) or whole(body))
+    assert len(kernel_seams(walk.op)) > 2
+    assert len(written) == 2
 
 
 def test_a_kept_value_matches_eager_on_every_backend(run_graph) -> None:
@@ -196,8 +215,9 @@ def test_a_kept_value_matches_eager_on_every_backend(run_graph) -> None:
     strict=True,
     raises=ValueError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a value of a step to keep is not "
+        "offered; main offers it"
     ),
 )
 def test_a_barrier_stands_between_the_loop_that_stores_a_kept_value_and_the_loop_that_loads_it() -> None:
@@ -267,8 +287,9 @@ m(torch.randn(2, 16, 8) * 0.3, torch.randn(2, 16, 8) * 0.3, torch.randn(2, 16, 8
     strict=True,
     raises=AssertionError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a value of a step to keep is not "
+        "offered; main offers it"
     ),
 )
 def test_a_recorded_keep_of_several_values_is_one_decision() -> None:
@@ -500,8 +521,9 @@ def test_a_kept_value_of_a_step_reads_inside_its_buffer_and_its_state_at_the_cel
     strict=True,
     raises=AssertionError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a value of a step to keep is not "
+        "offered; main offers it"
     ),
 )
 def test_one_list_holds_every_seam_a_kernel_offers_with_its_values() -> None:
@@ -543,11 +565,11 @@ def _lifted(graph) -> list[TileOp]:
 
 @pytest.mark.known_gap(
     "two kept",
-    "kept",
     raises=AssertionError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a value of a step to keep is not "
+        "offered; main offers it"
     ),
 )
 @pytest.mark.parametrize(
@@ -594,8 +616,9 @@ def _mixed(walk) -> dict[str, str]:
     strict=True,
     raises=StopIteration,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a value of a step to keep is not "
+        "offered; main offers it"
     ),
 )
 def test_one_decision_cuts_a_seam_and_keeps_a_value_beside_it(run_graph) -> None:
@@ -638,8 +661,9 @@ m(torch.randn(2, 16, 8) * 0.3, torch.randn(2, 16, 8) * 0.3, torch.randn(2, 16, 8
     strict=True,
     raises=ValueError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a value of a step to keep is not "
+        "offered; main offers it"
     ),
 )
 def test_a_decision_cuts_a_value_the_value_it_keeps_reads(run_graph) -> None:

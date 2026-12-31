@@ -189,13 +189,27 @@ its cell. The steps are few, and each is right by itself:
 No loop is joined, turned or reordered, no statement moves, no sum is put in its affine form, and no repeated value is
 named. So two spellings may be two bodies.
 
-**The roll** (`normalize/roll.rs`). Fusion joins an unrolled recurrence as subroutines that call each other. A link is a
-state written with what stands between it and the state before expanded, so that it calls that state and, beside it,
-only what is computed of none. A run of links is a recurrence where they are one body with one whole number in it: their
-texts are the same once every name is replaced by the order it is first met in and every whole number on a coordinate by
-a hole, and the numbers of each hole move by one stride. The step is that body, the seed the state ahead of the run, and
-a call of the k-th link a call at step k. A chain whose links are one subroutine each is always rolled. One whose step
-was put together from several is rolled where the body does not end written out.
+**The roll** (`normalize/roll.rs`). Fusion joins an unrolled recurrence as subroutines that call each other. A link is
+a state written with what stands between it and the state before expanded, so that it calls that state and, beside it,
+only what is computed of none. A state may be a value the kernel stores: the last one often is. A run of links is a
+recurrence where they are one body with one whole number in it: their texts are the same once every name is replaced
+by the order it is first met in and every whole number on a coordinate by a hole, and the numbers of each hole move by
+one stride. An index with no number beside its terms has the number zero. The step is that body, the seed the state
+ahead of the run, and a call of the k-th link a call at step k.
+
+The ends of a run are often written another way: the first row of a triangle is one cell and has no loop. Such a link
+belongs to the run where the step at its place is the same kernel, told by the key. A first step that reads a buffer
+where the others read the state starts the recurrence from that buffer. So a chain starts at the same link whatever
+its ends look like.
+
+A run inside the step of another is rolled first. The recurrences it leaves, one in each outer step, are then merged
+into one with the outer step among its cells, and the outer steps are one body again. A value a step computes beside
+its state that something outside the steps reads is a subroutine of its own, a value of the step.
+
+Which runs are rolled follows from what they compute. A run is a recurrence where writing it out would compute a state
+more than once: a step reads the state before twice or at a cell that is not its own, or something beside the next
+step reads a state. Any other run is the operations it is, a sum of four terms among them, and is rolled only where
+the body does not end written out.
 
 **A bound on writing out.** A body written out may hold 256 statements (`WRITTEN_OUT_RATIO`) for each statement of the
 kernel and of the subroutines it reaches, a long place a subroutine is called at counting as statements too. Past it the

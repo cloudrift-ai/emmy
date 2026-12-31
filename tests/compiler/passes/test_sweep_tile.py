@@ -168,10 +168,11 @@ def _mma_tiles(keep: dict, node, piece: TileOp, ctx, work: str = "w1x2") -> dict
 
 @pytest.mark.xfail(
     strict=True,
-    raises=(ValueError, AssertionError, IndexError),
+    raises=ValueError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
+        "main offers it"
     ),
 )
 def test_a_product_over_the_sweep_offers_a_tile() -> None:
@@ -198,10 +199,11 @@ def _state_site(piece: TileOp) -> int:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=(ValueError, AssertionError, IndexError),
+    raises=ValueError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
+        "main offers it"
     ),
 )
 def test_a_coordinate_walked_by_its_digits_is_one_axis_of_the_tile() -> None:
@@ -225,10 +227,11 @@ def test_a_coordinate_walked_by_its_digits_is_one_axis_of_the_tile() -> None:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=(ValueError, AssertionError, IndexError),
+    raises=ValueError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
+        "main offers it"
     ),
 )
 def test_a_tile_over_the_sweep_is_walked_inside_the_steps() -> None:
@@ -269,10 +272,11 @@ def _run(compiled, example, names: tuple[str, ...] = _NAMES) -> list[np.ndarray]
 
 @pytest.mark.xfail(
     strict=True,
-    raises=(ValueError, AssertionError, IndexError),
+    raises=ValueError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
+        "main offers it"
     ),
 )
 @requires_cuda
@@ -292,10 +296,11 @@ def test_a_scalar_tile_over_the_sweep_matches_the_exact_result_on_the_gpu() -> N
 
 @pytest.mark.xfail(
     strict=True,
-    raises=(ValueError, AssertionError, IndexError),
+    raises=ValueError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
+        "main offers it"
     ),
 )
 def test_a_tile_over_the_sweep_is_fed_by_a_ring_and_shares_out_the_block() -> None:
@@ -336,10 +341,11 @@ def _offered_stages(keep: dict, node, piece: TileOp, ctx, tiles: dict[str, str],
 
 @pytest.mark.xfail(
     strict=True,
-    raises=(ValueError, AssertionError, IndexError),
+    raises=ValueError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
+        "main offers it"
     ),
 )
 def test_two_tiles_over_the_sweep_take_fragments_of_their_own() -> None:
@@ -371,10 +377,11 @@ _NO_FILL = pytest.mark.xfail(strict=True, reason="the state's product is read di
     "heads",
     "heads-scalar",
     "column-by-digits",
-    raises=(ValueError, AssertionError, IndexError),
+    raises=ValueError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
+        "main offers it"
     ),
 )
 @requires_cuda
@@ -488,10 +495,11 @@ _SLOW = pytest.mark.sweep  # minutes each: the offer of a 16-bit product holds h
 @pytest.mark.known_gap(
     "heads",
     "f32",
-    raises=(ValueError, AssertionError, IndexError),
+    raises=ValueError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
+        "main offers it"
     ),
 )
 @pytest.mark.parametrize(

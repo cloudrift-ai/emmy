@@ -21,7 +21,9 @@ These are the owner's. Do not reopen them; build within them.
 - The key is the identity. No kernel owes one written text, and no pass may ask for one.
 - Normalization takes no knob and no rule for one shape. Fusion has no gate.
 - A clamp stays in the index. A reader that needs the range of a masked step takes it from the mask.
-- The roll takes a step of several subroutines only where the body would not end written out (2026-12-28).
+- The roll may take every chain of steps it finds, if it measures well (2026-12-31; it replaces the decision of
+  2026-12-28). What it takes: a chain is a recurrence where writing it out would compute a state more than once. Any
+  other chain is the operations it is, and is rolled only where the body does not end written out.
 - Work out a method with the proofs before adding a workaround.
 
 The design notes of #1710 left the tree with it. Fetch the PR's history with `git fetch origin pull/1710/head`, then
@@ -30,32 +32,28 @@ there too. They are long, and parts of them are superseded: the `ARCHITECTURE.md
 
 ## Order of work
 
-### 1. Chains of steps that are not rolled
+### 1. Chains of steps: what the roll leaves
 
-The largest group: 108 of the 209 marked tests. Causes `chain-written-out`, `chain-too-long`, `roll-not-found`,
-`roll-seed`.
+The roll finds the recurrences a model writes as separate steps, also one inside the step of another, from the first
+step to the last. `crates/emmy-ir/ARCHITECTURE.md` owns the rule. It asks whether writing the chain out computes a state
+more than once, because of whole layers that read a history of four tokens as a sum of four terms, written term by term:
+rolled, one such layer (program 418 of the RTX 5090 golden) compiled to 4 kernels instead of 2.
 
-A model writes a recurrence as separate steps:
+What is left:
 
-```text
-s1 = f(s0, x[0])
-s2 = f(s1, x[1])
-s3 = f(s2, x[2])
-```
+- **The outputs of the chunks stay apart** (`chunks-copied`). The next step. A model stacks what each chunk gives, so
+  the kernel holds one copy of the output's work for each chunk, each under a test on the chunk. They are one value
+  read at the chunk. Until they are, a value of a step cannot be kept, a tile over the sweep is not offered, and the
+  kernel grows with the chunks. The smallest case is `_KEPT` of `test_kept_value.py` at two chunks:
 
-Rolled, this is one loop over `t`, launched once a step, with a buffer for the state. Written out, `s3` holds the text
-of `s2`, which holds the text of `s1`. The kernel then has no state to cut at or to keep, and the text grows with each
-step.
-
-- **Where:** `chains_rolled` in the crate's `normalize/roll.rs`, and the limit of 256 statements for each one the body
-  came with in `normalize/plain.rs`.
-- **Worst cases:** a Gated DeltaNet prefill of 8 chunks of 8 tokens would write 2.4e20 statements. Program 78 of the
-  Qwen3.6 RTX 5090 golden is refused by name.
-- **On the card such a kernel hangs.** Three GPU tests are not run for it: a launch passes the runtime's 62 s limit, and
-  then holds the card until its process is killed. End the process before you run the next test.
-- **Needs the owner first:** a short chain ends written out, so by the rule above it is not rolled. Most of these tests
-  need it rolled. Ask whether the roll should take every chain it finds. Bring the count of goldens whose identity would
-  move, and the time of a compile.
+  ```text
+  for c in 0..2:  o[c] = select: f(s0, q[0]) when c == 0;  f(s1, q[1]) when true
+  ```
+- **A row step under its mask** (`mask-clamp`). It reads its state at `row == t + 1 ? b : 0`, and the composition of
+  steps and the choice of slots do not read through that. That is item 3.
+- **The Qwen3.5 delta rule compiles slowly**: 9, 20, 36 and 190 s at 1, 2, 4 and 8 chunks of 8 tokens. Name the pass
+  that takes the time first.
+- **Three corpus cases** store a cut that names the steps as they were (`cut-gone`): record them again on their card.
 
 ### 2. A fold that names no loop
 
