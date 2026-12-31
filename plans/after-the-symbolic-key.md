@@ -96,12 +96,11 @@ smaller fused region.
 
 | Cause | Tests | Start from |
 | --- | ---: | --- |
-| `key-refuses` | 14 | The kernel is found by its text alone. Mostly a name read ahead of its binding |
+| `key-refuses` | 5 | The kernel is found by its text alone: it stores a cell twice, or loads a cell it stores |
 | `cut-gone` | 9 | A stored cut the fresh kernel does not offer. Check first whether a new tune finds a better one |
 | `refused-by-name` | 8 | Loads and stores that wait on each other, trip by trip |
 | `key-lost-match` | 7 | One computation, two keys. A new law of the key needs its proof in the same PR |
 | `two-walks` | 7 | The lowering loads each cell of a row twice |
-| `name-twice` | 6 | A body that binds one name twice |
 | `read-ahead` | 2 | See below |
 | `statistic-row-gone` | 6 | The reader of a head-major product offers no flat row statistic |
 
