@@ -816,14 +816,6 @@ def test_the_packed_drain_matches_the_decoded_oracle(tmp_path, dtype, m, n, k, t
     assert float(np.abs(y - ref).max()) / denom < tol
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, packed-slice): a slice of a split contraction reads its packed weight at an index the "
-        "packed reading does not tell, so no stage of its bytes is offered; main offers it"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @requires_sm(9)
@@ -941,14 +933,6 @@ def test_the_packed_drain_composes_with_the_f16_accumulate_atom(tmp_path):
     assert float(np.abs(outs["mma_m16n8k16_f16_f16"] - outs[K16]).max()) / denom < 3e-3
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=(AssertionError, ValueError),
-    reason=(
-        "known gap (#1710, packed-slice): a slice of a split contraction reads its packed weight at an index the "
-        "packed reading does not tell, so no stage of its bytes is offered; main offers it"
-    ),
-)
 @requires_cuda
 @pytest.mark.parametrize("stage", ["d2/smem-async", pytest.param("d2/smem-tma", marks=requires_sm(9))])
 @pytest.mark.xdist_group("cuda")
