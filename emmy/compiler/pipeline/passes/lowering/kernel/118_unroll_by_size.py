@@ -7,6 +7,8 @@ machine code across trip counts and body sizes. A body's size is the work one tr
 memory access, fold and branch, and one for each operation whose value changes from trip to trip, a math function
 counting its instructions (``MATH_INSTRUCTIONS``, in the form ``130_approximate_math`` will pick under the live
 precision decisions). What does not change across trips is computed once ahead of the loop, so it counts nothing.
+A loop the copies of one loop share (:func:`_unroll.side_by_side`) stands for as many loops (``loops``) and has the
+limits of each, so its size is what falls to one of them.
 
 - **A serial ``Loop`` over a static extent** of ``N`` trips is written out in full when ``N·(size + 2) ≤ 480``. Else
   it steps ``C`` trips at a time, ``C`` the largest power of two that divides ``N`` with ``C·(size + 2) ≤ 199``, and
@@ -50,10 +52,10 @@ from emmy.compiler.ir.expression import (
     Var,
 )
 from emmy.compiler.ir.kernel import KernelOp
-from emmy.compiler.ir.stmt import Accum, Assign, Cond, Init, Let, Load, Loop, Select, Statement, Write
+from emmy.compiler.ir.stmt import Accum, Cond, Load, Loop, Select, Statement, Write
 from emmy.compiler.pipeline import Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.lowering.kernel._approximate import approximate_forms
-from emmy.compiler.pipeline.passes.lowering.kernel._unroll import unroll_where
+from emmy.compiler.pipeline.passes.lowering.kernel._unroll import NEUTRAL, unroll_where
 from emmy.compiler.target import (
     MATH_INSTRUCTIONS,
     PTXAS_AGAIN,
@@ -71,9 +73,6 @@ from emmy.compiler.target import (
 
 PATTERN = [Pattern("root", KernelOp)]
 
-#: The statements a sized body holds: the target-neutral ones.
-_NEUTRAL = (Load, Assign, Select, Accum, Write, Init, Let, Cond, Loop)
-
 
 def rewrite(root: Node, ctx: Context) -> KernelOp:
     op: KernelOp = root.op
@@ -86,9 +85,9 @@ def rewrite(root: Node, ctx: Context) -> KernelOp:
 
 def _copies(loop: Statement, trips: tuple[int, int] | None, forms: dict[str, str]) -> int | None:
     """The copies ``loop`` takes (the module doc), or ``None``."""
-    if loop.unrolled or not all(isinstance(stmt, _NEUTRAL) for stmt in loop.body.iter()):
+    if loop.unrolled or not all(isinstance(stmt, NEUTRAL) for stmt in loop.body.iter()):
         return None
-    size = _size(loop, forms)
+    size = -(-_size(loop, forms) // loop.loops)
     if trips is None:
         fits = (n for n in _powers(RUNTIME_COPIES) if n * (size + RUNTIME_TRIP) <= RUNTIME_WORK)
         return next(fits, None) if size <= RUNTIME_LARGEST else None

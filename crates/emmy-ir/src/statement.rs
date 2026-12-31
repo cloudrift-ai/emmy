@@ -249,6 +249,10 @@ macro_rules! with_statement_types {
                 /// kernel body, set by the unroll passes on the loops they leave; it too has no effect on the iteration
                 /// semantics, and a Loop IR body carries none.
                 ///
+                /// `loops` is how many loops this one stands for: the copies of one loop that share its walk, which the
+                /// kernel lowering wrote as one. The unroll by size gives each of them its limit. It has no effect on
+                /// the iteration semantics, and a Loop IR body carries one everywhere.
+                ///
                 /// The loop carries NO algebra — the fold's ⊕ lives on the :class:`~emmy.compiler.ir.pure.fold.Fold` node's
                 /// stored `combine`, and the dissolved fold `Accum`\ s in the body are the loop-level spelling; a loop folds iff
                 /// its body carries one.
@@ -270,6 +274,7 @@ macro_rules! with_statement_types {
                     unroll: bool [] = false,
                     seed: bool [] = true,
                     unrolled: bool [] = false,
+                    loops: i64 [] = 1,
                     range: Option<(Expression, Expression)> [EXPRESSION | READS] : Index = None,
                     step: Option<Expression> [EXPRESSION] : Index = None,
                 }
@@ -1407,7 +1412,7 @@ mod tests {
         }
         assert_eq!(
             blake3::hash(listing.as_bytes()).to_hex().as_str(),
-            "bc983e88ce18ade4681e4a8da13e6d9cc68f07330980c5c7b3336dac225f4a00",
+            "6124a2665ee1fe0707907953a3f1a108353c19e5adf9957f767fdf91fd673dc8",
             "{listing}"
         );
     }

@@ -549,6 +549,16 @@ descriptor selection all use that same transport decision; a contiguous copy can
 names it defines. `__c<n>` is the suffix of a value of a subroutine written out (the crate's `normalize/plain.rs`), so
 no copy ends in it: two values of one type under one name would be a wrong value that nothing refuses.
 
+**The copies of a loop that load one cell are one loop** (`_unroll.side_by_side`). A copied body can hold a loop: the
+product of query and key under a softmax, which each row of the tile computes for itself, or the row a sweep's every
+column sums over. Where the copies of such a loop walk one range and load a cell in common, whoever copies the body writes
+one loop that holds every copy's statements, so the thread walks the range once and loads the cell once. Every place that
+copies does so: the operand reads and the stores of a register tile, the chains and the columns of a reduce, a vector fill
+and the unroll. Copies that load no cell in common keep a loop each, since one loop would remove no work, and so do the
+copies of a loop of at most 64 trips, which is written out in full and then walks nothing. Copies of which one may read
+what another stores or folds stay one after the other. The optimizer joins no loops
+(`crates/emmy-ir/ARCHITECTURE.md`).
+
 **The register tile lifts a computed cone's prologue out of the K-loop.** The gmem-direct spine
 (`_contract_kloop`) takes each operand read as `(hoisted, per-step)`: the cone's row-invariant prologue is a value of
 the ROW, so it rides ahead of the loop, one evaluation per register row. Inside it, a fused norm→linear re-derived the
@@ -940,7 +950,9 @@ calibrated on NVIDIA's compilers: a 64-trip scalar reduce written out in full, a
 copies per trip (all 128 copies are four times the machine code). A flagged loop with no static bound on its trips
 (a symbolic extent, an early stop) stays as it is. A loop that takes copies of an inner loop's folds seeds its own
 folds as a statement ahead of itself, since a loop seeds the folds standing in its body. The unroll itself is one
-function, `_unroll.unroll_where`, which `047` calls for its short lane loops. The body's optimization then folds each copy's index and computes once what two copies share. It runs
+function, `_unroll.unroll_where`, which `047` calls for its short lane loops. The copies of
+a loop inside the body are one loop where they load a cell in common (above). The body's optimization then folds each
+copy's index and computes once what two copies share. It runs
 after the passes that match loops and the statements in them, and before `120`: a copy reads its axis as a literal,
 and a literal is typed by the operation that reads it. After it no statement carries the flag, which `lowering/cuda`
 checks (`check_input`) beside the types.
@@ -957,7 +969,10 @@ written out in full (`fused/norm-weight-linear-f16-computed-b`: kept rolled, its
 its own chain of fused multiply-adds). A loop over a symbolic extent takes `C` copies, the largest of 16, 8, 4, 2
 with `C·(size + 7) ≤ 228` and none past a size of 89: a loop stepping `C` trips while that many are left, then the
 trips left in blocks of `C/2`, `C/4`, … copies, each under its bit of the count, the last three trips a loop of one
-copy when `C` is 16 (`_unroll._runtime`). Only bodies of target-neutral statements are sized; a loop with a barrier,
+copy when `C` is 16 (`_unroll._runtime`). A loop that copies share stands for as many loops
+(`loops`) and has the limits of each: its size is divided by their number. Without this a walk shared by eight copies
+was too big to unroll, and its rounds no longer shared the byte and the block scale that neighbours of a packed row
+have in common. Only bodies of target-neutral statements are sized; a loop with a barrier,
 an asynchronous copy, a shuffle or a fragment statement stays, as do strided loops over a static extent below 24
 trips. How many copies a loop takes is a decision, and it moves under the `UNROLL` knob with `117`'s two limits.
 Every loop the unroll passes leave stepping several trips says it is `unrolled`, and the PTX compiler marks it

@@ -897,6 +897,7 @@ impl Loop {
             unroll,
             seed,
             unrolled,
+            loops: 1,
             range: (!whole).then_some((start, end)),
             step: Some(expression_from_py(step)?),
         });

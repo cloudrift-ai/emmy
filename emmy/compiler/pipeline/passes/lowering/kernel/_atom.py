@@ -110,6 +110,7 @@ from emmy.compiler.pipeline.passes.lowering.kernel._stage import (
     stat_rows,
     sync_stat_fill,
 )
+from emmy.compiler.pipeline.passes.lowering.kernel._unroll import side_by_side
 from emmy.compiler.pipeline.search.space import UNROLL
 
 #: The contraction semiring — multiply ⊗ then accumulate ⊕ (add). The same multiply-add ``mma.sync``
@@ -1903,18 +1904,17 @@ def _contract_kloop(c, cells, *, read_row, read_col, contract, wrap):
     An operand read answers as ``(hoisted, per-step)``: what a computed cone evaluates ONCE for the
     row (its K seam's row-invariant prologue) rides ahead of the loop, the rest inside it. Only a
     read is split this way — the fold ``step`` accumulates, so it belongs to the step whatever it
-    reads."""
+    reads. A loop inside a computed operand is one loop for the rows of the tile
+    (:func:`~._unroll.side_by_side`): the rows of a product read one column operand in it."""
     rows = sorted({i for i, _ in cells})
     cols = sorted({j for _, j in cells})
     pre: list[Statement] = []
     body: list[Statement] = []
     for read, cells_of in ((read_row, rows), (read_col, cols)):
-        for index in cells_of:
-            hoisted, per_step = read(index)
-            pre += hoisted
-            body += per_step
-    for i, j in cells:
-        body += contract(i, j)
+        hoisted, per_step = zip(*map(read, cells_of), strict=True)
+        pre += side_by_side(hoisted)
+        body += side_by_side(per_step)
+    body += side_by_side([contract(i, j) for i, j in cells])
     return [], wrap(pre, body)
 
 

@@ -148,3 +148,15 @@ def test_the_copies_of_a_load_along_the_axis_are_vector_loads() -> None:
     op = _WIDEN.rewrite(SimpleNamespace(op=op))
     [loop] = _loops(op)
     assert [len(stmt.names) for stmt in loop.body if isinstance(stmt, Load)] == [4] * 8
+
+
+@pytest.mark.parametrize(("loops", "step"), [(1, "4"), (8, "16")])
+def test_a_loop_that_copies_share_has_the_limit_of_as_many_loops(loops: int, step: str) -> None:
+    """Eight sums that share a walk run as many rounds a trip as each would in a loop of its own."""
+    sums = "".join(
+        f"    f32 a{n} = load A[i, {n}, j]\n    f32 b{n} = a{n} * x\n    f32 acc{n} <- add(acc{n}, b{n}) over j\n" for n in range(8)
+    )
+    stores = "".join(f"f32 O[i, {n}] = acc{n}\n" for n in range(8))
+    body = f"for j in 0..4096{f' loops={loops}' if loops > 1 else ''}:\n    f32 x = load X[j]\n{sums}{stores}"
+    (loop,) = _loops(_unrolled(body))
+    assert str(loop.step) == step

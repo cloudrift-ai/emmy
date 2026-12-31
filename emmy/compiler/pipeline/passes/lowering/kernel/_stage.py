@@ -81,6 +81,7 @@ from emmy.compiler.ir.kernel.ir import (
     swizzle_base,
 )
 from emmy.compiler.ir.stmt import Body, Cond, Let, Load, Loop, Statement, Write, exposed_defines
+from emmy.compiler.pipeline.passes.lowering.kernel._unroll import side_by_side
 from emmy.gpu import REGS_PER_BLOCK
 
 
@@ -1026,7 +1027,7 @@ class SyncTransport:
                     ld = cells[0]
                     body.append(Load(names=tuple(cell.names[0] for cell in cells), input=ld.input, index=ld.index, dtype=ld.dtype))
                 else:
-                    body += cells
+                    body += side_by_side([(cell,) for cell in cells])
             # ONE vector Write per run (the run is ``V`` contiguous 16-byte-aligned cells, so the
             # store is a single st.128 like the cp.async fill's chunk deposit) — V scalar 2 B
             # stores at 16 B thread stride were 8-way bank-conflicted, and the downstream
