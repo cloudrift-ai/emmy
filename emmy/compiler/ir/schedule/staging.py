@@ -836,9 +836,8 @@ def converting_a(node: Fold, atom, inputs) -> bool:
     the CONVERTING smem compute fill's case (an erased ``.float()`` cast ahead of an f16
     projection): the synchronous fill evaluates the load per slab cell and the typed slab store
     performs the conversion. A byte transport moves raw bits and cannot, so such an edge takes the
-    fill or nothing. A byte load rides the same fill but stays a byte slab: the lowering keeps a 1-byte
-    operand's stored dtype and the ``mma.sync`` fragment loads convert it, which is why ``wgmma`` and the
-    Volta atom refuse such an A. ``False`` for computed edges (the fill's native case), matching dtypes,
+    fill or nothing. A byte load rides the same fill and stays a byte slab where the fragment loads convert it
+    (``AtomKind.slab_dtype``), which ``wgmma`` has none of, so it refuses such an A. ``False`` for computed edges (the fill's native case), matching dtypes,
     and packed codes."""
     if node.operands[0].as_slab() is None or not inputs:
         return False
@@ -848,16 +847,21 @@ def converting_a(node: Fold, atom, inputs) -> bool:
     return t is not None and t.dtype.logical_elems == 1 and t.dtype != atom.operand_dtype("a")
 
 
+def b_slab_dtype(edge: Fold, atom, inputs):
+    """The element dtype the slab of a stored B holds under ``atom`` (``AtomKind.slab_dtype``)."""
+    tensor = inputs.get(edge.as_slab().load.input) if inputs and edge.as_slab() is not None else None
+    return atom.slab_dtype("b", None if tensor is None else tensor.dtype)
+
+
 def copied_b(c: Fold, edge: Fold, inputs, dtype=None) -> bool:
     """Whether a stored B moves into its slab byte for byte. It needs a gather when neither matrix coordinate has
-    unit element stride, and, ``dtype`` being the element the compute fill stages it at, a typed store when it
-    holds another dtype: the B side of :func:`converting_a`. A slab of bytes is no such case, since the fragment
-    loads convert it."""
+    unit element stride, and, ``dtype`` being the element its slab holds (:func:`b_slab_dtype`), a typed store when the
+    buffer holds another dtype: the B side of :func:`converting_a`."""
     slab = edge.as_slab()
     if slab is None:
         return False
     stored = inputs.get(slab.load.input) if inputs and dtype is not None and dtype.nbytes >= 2 else None
-    if stored is not None and stored.dtype.logical_elems == 1 and stored.dtype.nbytes > 1 and stored.dtype != dtype:
+    if stored is not None and stored.dtype.logical_elems == 1 and stored.dtype != dtype:
         return False
     view = c.as_contraction()
     steps = [gmem_axis_step(slab.load, axis, inputs) for axis in (view.axis, *view.right_axes)]
@@ -893,7 +897,7 @@ def computed_operand_cover(c: Fold, tile: Tile, *, converting: bool = False, k_a
                 "a transposed B stages N-major (K contiguous), so its cp.async chunk runs along K "
                 "and cannot clamp a symbolic K's partial tail; pin a canonical B layout"
             )
-    materialized_b = [copied_b(c, edge, inputs, tile.atom.operand_dtype("b")) for edge in c.operands[1:]]
+    materialized_b = [copied_b(c, edge, inputs, b_slab_dtype(edge, tile.atom, inputs)) for edge in c.operands[1:]]
     if any(materialized_b) and not all(materialized_b):
         return "the smem compute fill requires homogeneous B channels; mixed computed/materialized B layouts stay on the demoted reading"
     if tile.n.mask and any(materialized_b) and not c.as_contraction().b_trans:
@@ -915,7 +919,7 @@ def computed_operand_copy_dtype(c: Fold, tile: Tile, inputs, *, converting: bool
     marks a materialized ``a`` that rides the converting fill rather than the copy, and a stored ``b`` of another
     dtype rides it too (:func:`copied_b`)."""
     for edge, role in ((c.operands[0], "a"), *((edge, "b") for edge in c.operands[1:])):
-        filled_b = role == "b" and not copied_b(c, edge, inputs, tile.atom.operand_dtype("b"))
+        filled_b = role == "b" and not copied_b(c, edge, inputs, b_slab_dtype(edge, tile.atom, inputs))
         if edge.as_slab() is None or (role == "a" and converting) or filled_b:
             continue
         tensor = inputs.get(edge.as_slab().load.input) if inputs else None
@@ -978,7 +982,7 @@ def _fill_slabs(c: Fold, tile: Tile, budget: int, *, inputs, seam, k_axis: Axis,
     else:
         sync_bytes += a_bytes
     for ch in c.operands[1:]:
-        if copied_b(c, ch, inputs, atom.operand_dtype("b")):
+        if copied_b(c, ch, inputs, b_slab_dtype(ch, atom, inputs)):
             async_bytes += tile.n.tile * bk_elems * b_nbytes
         else:
             sync_bytes += tile.n.tile * bk_elems * b_nbytes
@@ -1061,7 +1065,7 @@ def resolve_fill_stage(
             _decline(why, "every slab of this contraction is computed, so a TMA stage has nothing to copy")
             return None
         boxed = [(c.operands[0], m, a_nbytes)] if a_copied else []
-        boxed += [(edge, n, b_nbytes) for edge in c.operands[1:] if copied_b(c, edge, inputs, atom.operand_dtype("b"))]
+        boxed += [(edge, n, b_nbytes) for edge in c.operands[1:] if copied_b(c, edge, inputs, b_slab_dtype(edge, atom, inputs))]
         if not (
             all(
                 _tma_operand_box(edge.as_slab().load.index, side.axis.name, k_axis.name, _cells(side.axis, side.tile))
@@ -1082,7 +1086,7 @@ def resolve_fill_stage(
     elif not vector_copies_aligned(
         _contraction_copies(
             c.operands[0] if a_copied else None,
-            tuple(edge for edge in c.operands[1:] if copied_b(c, edge, inputs, atom.operand_dtype("b"))),
+            tuple(edge for edge in c.operands[1:] if copied_b(c, edge, inputs, b_slab_dtype(edge, atom, inputs))),
             tile,
             k_axis,
             bk_elems,
@@ -1098,7 +1102,7 @@ def resolve_fill_stage(
     # single-buffer), so the clamp budgets the ringed slot against what the fixed slabs leave.
     depth = _clamp_depth(want_depth, async_bytes, budget - fixed) if async_bytes else 1
     computed = [] if a_copied else [c.operands[0].exposes[-1]]
-    computed.extend(edge.exposes[-1] for edge in c.operands[1:] if not copied_b(c, edge, inputs, atom.operand_dtype("b")))
+    computed.extend(edge.exposes[-1] for edge in c.operands[1:] if not copied_b(c, edge, inputs, b_slab_dtype(edge, atom, inputs)))
     choice = replace(want, depth=depth, reg_depth=min(want.reg_depth, tile.bk))
     return ResolvedStage(choice, smem=tuple(computed), bk_elems=bk_elems)
 
