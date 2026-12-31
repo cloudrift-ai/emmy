@@ -30,7 +30,7 @@ from emmy.compiler.ir.kernel import KernelOp, Smem
 from emmy.compiler.ir.kernel.ir import ELEM_COL, ELEM_ROW, FRAG_COL, FRAG_ROW, THREAD_COORDS
 from emmy.compiler.ir.pure.fold import EXTENTS
 from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.stmt import Body, Load, Write, exposed_defines, free_names
+from emmy.compiler.ir.stmt import Body, Load, Write, exposed_defines, free_names, loops_shared, optimize_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection, reduce_plan, sched_of
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
@@ -64,6 +64,8 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
             # an earlier one wrote reads cells other threads wrote, so a barrier stands ahead of it: a kept value.
             own = own_buffers(materialized.body, (tensor.name for tensor in root.outputs))
             materialized = materialized.with_bodies((Body(with_barriers(materialized.body, lambda _: True, own)),))
+        else:
+            materialized = materialized.with_bodies((_loading_once(materialized.body),))
         if (body := in_one_slot(Body((materialized,)), in_place)) is None:
             raise RuleSkipped("the schedule reads a state updated in place through an address of its slots", reject=True)
         unbound = _unbound_names(tile, root, body)
@@ -85,6 +87,19 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
         # realization corpus pins that — and the compile declines it here: the skip is recorded,
         # the node stays a TileOp, and the greedy blocklist retry resolves onto the next row.
         raise RuleSkipped(f"kernel binder refuses this row's projection ownership: {exc}", reject=True) from exc
+
+
+def _loading_once(body: Body) -> Body:
+    """``body``, the statements of a cell one thread computes, with the loops that walk one range joined where that
+    saves a load. The lift stands a store of a fold's round in a loop beside the fold, so that both spellings are
+    offered one schedule; a schedule that shares neither loop out leaves both to the thread, which would load the row
+    twice."""
+
+    def loads(body: Body) -> int:
+        return len(list(optimize_body(body).iter_of_type(Load)))
+
+    joined = loops_shared(body)
+    return joined if joined != body and loads(joined) < loads(body) else body
 
 
 def _in_shared_memory(match: Match, root: Node, kernel: KernelOp, tile: TileOp, scheduled: TileOp, ctx) -> tuple[KernelOp, Node]:
