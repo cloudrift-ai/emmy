@@ -20,7 +20,6 @@ from dataclasses import replace
 from emmy.compiler.dim import as_static
 from emmy.compiler.graph import Node
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.base import is_f4_pair_table
 from emmy.compiler.ir.cuda import CudaOp, TmaDescMeta
 from emmy.compiler.ir.expression import Literal
 from emmy.compiler.ir.kernel import KernelOp, ptx
@@ -28,6 +27,7 @@ from emmy.compiler.ir.kernel.interface import buffer_dtypes, kernel_interface
 from emmy.compiler.ir.kernel.ir import Grid, RegStore, TmaDescriptor, tile_is_static, tile_n_dim, tile_n_elements
 from emmy.compiler.ir.pure.fold import EXTENTS
 from emmy.compiler.ir.stmt import Load, Write, ZeroPrologue, check_input
+from emmy.compiler.loader.binder import is_f4_pair_table
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.lowering.cuda._helpers import atomic_outputs as _atomic_outputs
 from emmy.compiler.pipeline.passes.lowering.cuda._helpers import paged_buffers

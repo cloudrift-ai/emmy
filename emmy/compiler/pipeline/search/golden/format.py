@@ -447,11 +447,13 @@ class GoldenFile(Wire):
     def executable(self, kernel: Kernel, bindings: Mapping[str, int]) -> Graph:
         """``kernel`` as the program a compile or a bench starts from: its standalone body hinted at ``bindings``, with
         every input its twin's lowering produces from a constant bound the same way — a weight the kernel reads is the
-        checkpoint's, beside the twin's, not a random input."""
+        checkpoint's, beside the twin's, not a random input. A piece reads the constants of the target its recorded
+        decisions minted it from, under the target's names: a table the program computes holds the program's values."""
         from emmy.compiler.ir.base import InputOp  # noqa: PLC0415
 
         graph = kernel.program(bindings)
-        if (twin := self.reference_program(kernel)) is None:
+        path = self.path_to(kernel.ref)
+        if (twin := self.reference_program(self.kernel(path[0].parent) if path else kernel)) is None:
             return graph
         for node_id, op in self._twin_constants(twin).items():
             bound = graph.nodes.get(node_id)
