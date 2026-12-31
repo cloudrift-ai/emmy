@@ -59,11 +59,12 @@ from emmy.compiler import pipeline, provenance
 from emmy.compiler.context import Context
 from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Graph, Node
+from emmy.compiler.ir.expression import FunctionCallExpression
 from emmy.compiler.ir.loop.assembly import UnfusableStmt
 from emmy.compiler.ir.loop.ir import LoopOp
 from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
 from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, unspelled
-from emmy.compiler.ir.stmt import Body
+from emmy.compiler.ir.stmt import Accum, Assign, Body, written_out
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.knob import family_of
@@ -931,8 +932,8 @@ def _respelled(
     The seams the route still names are tried first, since a name is its value's. Every combination of subroutines is
     tried where :data:`RESPELL_TRIES` allows it. A cut of ten seams has more, so there the subroutines of each workspace
     are found one workspace at a time, the rest as the best cut so far has them: the pieces of a cut mostly stand apart.
-    Of several cuts that match as well, and mint other kernels, none is the route: taking one would file the stored
-    rows under a value they never stored.
+    Of the cuts that stand for the decision, the route is the one with the most pieces that read and compute what a
+    stored one does (:func:`_content`), and none is where several are that and mint other kernels.
 
     A route that keeps values mints no piece of them to find it by: the parent itself keeps them. So each value the
     fresh parent can keep and the route does not name is tried in the place of a key the parent no longer offers, a cut
@@ -986,6 +987,7 @@ def _respelled(
         if not Counter(entry for _, entry in picked) - missing
     ]
     held = [seam for seam in seams if seam.target is not None]
+    content = Counter(map(_content, stored))
 
     def some(held: list, count: int):
         """Every ``count`` of ``held``, the ones with most seams the route still names first, or all of it where a
@@ -993,16 +995,17 @@ def _respelled(
         once, whoever reads it."""
         return sorted(combinations(held, min(count, len(held))), key=lambda picked: -sum(seam.spelling in named for seam in picked))
 
-    def minted(chosen: tuple, joins: tuple) -> tuple[tuple[int, bool, bool], frozenset]:
+    def minted(chosen: tuple, joins: tuple) -> tuple[tuple[int, bool, bool, int], frozenset]:
         """How well the pieces of a cut match the stored ones, and the identities of those pieces."""
         try:
             fragment = realize(node, chosen, joins=joins)
             fresh = [definition(piece.op.with_io(fragment, piece)) for piece in fragment.nodes.values() if isinstance(piece.op, TileOp)]
         except (ValueError, AssertionError):
-            return (-1, False, False), frozenset()  # a combination the cut cannot build is not the route
+            return (-1, False, False, 0), frozenset()  # a combination the cut cannot build is not the route
         kernels = Counter(kernel.exact_identity for kernel in fresh)
-        match = _stands_for(stored, fresh, inputs, shared), _stands_for(stored, fresh, inputs, shared, sized)
-        return (sum((want & kernels).values()), *match), frozenset(kernels.items())
+        stands = _stands_for(stored, fresh, inputs, shared), _stands_for(stored, fresh, inputs, shared, sized)
+        close = sum((content & Counter(map(_content, fresh))).values())
+        return (sum((want & kernels).values()), *stands, close), frozenset(kernels.items())
 
     def tries(groups):
         """Every cut the stored pieces can be with the subroutines ``groups`` for their workspaces: the output regions
@@ -1040,7 +1043,7 @@ def _respelled(
                 joins = tuple(pair for part in choice for pair in part)
                 yield tuple(dict.fromkeys((*cut, *alone, *(region for _, region in joins)))), joins
 
-    best: tuple = ((0, False, False), (), ())
+    best: tuple = ((0, False, False, 0), (), ())
     matching: set[frozenset] = set()  # the pieces of every cut that matches as well as the best one
     realized: set = set()
     ran_out = False
@@ -1092,7 +1095,7 @@ def _respelled(
                 for option in options:
                     if take(trial := [*groups[:at], option, *groups[at + 1 :]]):
                         groups, improved = trial, True
-    (same, alike, sized_alike), chosen, joins = best
+    (same, alike, sized_alike, _close), chosen, joins = best
     if not chosen or not (same == len(stored) or alike or sized_alike):
         return stopped if ran_out else None
     if len(matching) > 1:
@@ -1313,14 +1316,12 @@ def _stands_for(stored: list[Kernel], fresh: list[Kernel], inputs: frozenset[str
     """Whether the pieces ``fresh`` are the ``stored`` ones, one to one. A fresh piece of a stored piece's exact identity
     is that piece; the others read the target's ``inputs`` and write outputs as a stored piece does (:func:`_io`). A
     stored kernel the file holds for several places (``shared``, by ref) has the buffer names of one of them, which say
-    nothing of this decision, so it counts by what it writes and by how many elements each buffer it reads holds."""
+    nothing of this decision, so it counts by what it writes."""
     io = {id(kernel): _io([kernel], inputs, moved)[0] for kernel in (*stored, *fresh)}
     tests = (
         lambda kernel, piece: piece.exact_identity == _identity(kernel),
         lambda kernel, piece: io[id(piece)] == io[id(kernel)],
-        lambda kernel, piece: (
-            kernel.ref in shared and io[id(piece)][1] == io[id(kernel)][1] and _loaded_sizes(piece) == _loaded_sizes(kernel)
-        ),
+        lambda kernel, piece: kernel.ref in shared and io[id(piece)][1] == io[id(kernel)][1],
     )
     left, unmatched = list(fresh), list(stored)
     for test in tests:
@@ -1350,10 +1351,16 @@ def _loaded(kernel: Kernel) -> frozenset[str]:
     return frozenset(name for node in nodes for name in LoopOp.from_wire(node["attrs"], "loop").body.buffers[0])
 
 
-def _loaded_sizes(kernel: Kernel) -> list[str]:
-    """The element count of each buffer ``kernel`` loads: what it reads, whatever the buffers are named."""
+def _content(kernel: Kernel) -> tuple:
+    """What ``kernel`` computes as far as a re-keyed piece still shows it, whatever its buffers are named: the element
+    counts of the buffers it writes and loads, the functions it applies and the reductions it folds."""
     loaded = _loaded(kernel)
-    return sorted(_size(dims) for node in kernel.loop_ir["nodes"] for name, _, dims, *_ in node["outputs"] if name in loaded)
+    reads = sorted(_size(dims) for node in kernel.loop_ir["nodes"] for name, _, dims, *_ in node["outputs"] if name in loaded)
+    nodes = [node for node in kernel.loop_ir["nodes"] if wire_class(node["op"]) is LoopOp]
+    stmts = [stmt for node in nodes for stmt in written_out(LoopOp.from_wire(node["attrs"], "loop").body).iter()]
+    applied = {stmt.value.name for stmt in stmts if isinstance(stmt, Assign) and isinstance(stmt.value, FunctionCallExpression)}
+    folded = {stmt.op.name for stmt in stmts if isinstance(stmt, Accum)}
+    return tuple(sorted(size for _, size in _writes(kernel))), tuple(reads), frozenset(applied), frozenset(folded)
 
 
 def _identity(kernel: Kernel) -> str | None:

@@ -1269,9 +1269,10 @@ and a cut of too many for that is found one workspace at a time; and a decision 
 cuts, so a write of its pieces beyond those is an output, whatever the piece calls it) — or, where the change
 re-keyed a piece too, pieces that read the same target inputs and write outputs of the same dtypes and sizes, one to
 one (a stored kernel the file holds for several places, the pieces of two projections of one shape or another
-program's target, has the buffer names of one of them, so it counts by what it writes and by the sizes of the buffers it
-reads), at the seam that mints the most stored pieces again and at none on a tie between kernel sets (seams that mint
-one kernel set are one re-spelling, the first taken); a decision that keeps a value mints no piece to find it by, so
+program's target, has the buffer names of one of them, so it counts by what it writes), at the seam that mints the
+most stored pieces again, then the most pieces that load, apply and fold what a stored one does, and at none on a tie
+between kernel sets (seams that mint one kernel set are one re-spelling, the first taken); a decision that keeps a
+value mints no piece to find it by, so
 each value the fresh parent can keep is tried in the place of a key it no longer offers, and the one that leaves the
 stored kernel is the decision; a seam a re-keyed parent still offers but whose pieces are
 neither the stored ones nor read and write as they do (a chain of single cuts peeling the projections off one kernel,
