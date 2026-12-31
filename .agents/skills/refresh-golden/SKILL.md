@@ -115,6 +115,7 @@ Read the restamp's report:
 | `dropped key NAME: KEY names no site of KERNEL` | the key's site is not one segment away from any offered site | the row keeps its other keys; measure it again (step 3) |
 | `re-spelled seam PARENT OLD -> NEW` | the seam moved, and the new seam cuts the same pieces, or pieces that read and write alike | where a piece shows as demoted too, compare the fresh cut's operands |
 | `dropped decision …` | the fresh parent takes no such decision | record the fresh kernel set (step 3) |
+| `dropped decision …: A or B: several cuts …` | the cuts A and B fit the stored pieces equally well | pick one by what the stored pieces compute, or record both (step 3) |
 | `dropped kernel NAME: no fresh kernel writes its outputs` | the layer regrouped | trace and record the fresh kernels (step 4) |
 | `no kernel survives the fresh lowering` | nothing is left | delete or re-record (step 4) |
 
