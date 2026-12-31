@@ -783,22 +783,30 @@ def _suffixed(suffix: str, names: frozenset[str]):
 
 def _unobserved(body: Body, sums: dict[str, Subroutine]) -> set[Subroutine]:
     """The sums, by the name of their accumulator, whose loop stores at a step a value that is no observation of
-    the running state (``_observers``), or stores under a loop of the step. A scan's observer reads the state alone,
-    once a round, so it has a place for neither: such a store is no scan's observer, and its sum is a recurrence."""
+    the running state (``_observers``), or stores under a loop of the step, or computes from the state anything it
+    does not store (a count of the steps whose running sum is under a bound, or the sum of the running sums). A scan's
+    observer reads the state alone, once a round, and only for a store, so it has a place for none of these: such a
+    loop is no scan's, and its sum is a recurrence."""
     out: set[Subroutine] = set()
     for loop in body.iter():
         if not isinstance(loop, Loop):
             continue
         accums = [stmt for stmt in loop.body if isinstance(stmt, Accum)]
+        if not any(stmt.name in sums for stmt in accums):
+            continue
+        names = tuple(stmt.name for stmt in accums)
         stored = tuple(dict.fromkeys(value for stmt in loop.body if isinstance(stmt, Write) for value in stmt.values))
         below = any(isinstance(inner, Write) for stmt in loop.body if stmt.nested() for inner in Body((stmt,)).iter())
-        if not (stored or below) or not any(stmt.name in sums for stmt in accums):
-            continue
         step = tuple(stmt for stmt in loop.body if not isinstance(stmt, (Accum, Write)))
         try:
             if below:
                 raise ValueError("a store under a loop of the step")
-            _observers(step, stored, tuple(stmt.name for stmt in accums), loop.axis.name)
+            _, rest = _observers(step, stored, names, loop.axis.name)
+            # Another accumulation of the loop that adds the state reads it too (the sum of a running sum).
+            reads = [name for stmt in Body(rest).iter() for name in _value_reads(stmt)]
+            reads += [name for stmt in accums for name in stmt.value.free_vars() - {stmt.name}]
+            if any(name in names for name in reads):
+                raise ValueError("the step computes from the running state")
         except ValueError:
             out.update(sums[stmt.name] for stmt in accums if stmt.name in sums)
     return out

@@ -694,6 +694,60 @@ for i in 0..5:
     np.testing.assert_allclose(got, (x[:, :, :3].sum(-1) * x.sum(-1)).sum(-1), rtol=1e-5, atol=1e-5)
 
 
+def test_a_cache_store_that_reads_its_row_through_the_slot_lifts() -> None:
+    """The M-RoPE kernel of a drafted verify step, small: under each row, the key store's slot is the position plus
+    the row, so the store never spells the row, and the rotated query's store after it does. Both stores stay
+    under the loop over the rows."""
+    text = """
+i64 p = load position[0]
+for a0 in 0..16:
+  i64 b = load b_axes[a0]
+  for a1 in 0..4:
+    i64 m = load mrope[a1, b]
+    f32 c = load cosine[m, a0]
+    let i64 r = a1
+    s = p + r
+    for a2 in 0..2:
+      f32 x = load k[a1, a0 + 16 * a2]
+      y = x * c
+      if ((int)s < 0 ? (int)s + 64 : (int)s) < 64:
+        keys[(int)s < 0 ? (int)s + 64 : (int)s, a2, a0] = y
+    for a3 in 0..4:
+      f32 u = load q[a1, a0 + 16 * a3]
+      w = u * c
+      rotated[a1, a0 + 16 * a3] = w
+  for a4 in 0..4:
+    let i64 r2 = a4
+    s2 = p + r2
+    for a5 in 0..2:
+      f32 z = load v[a4, a0 + 16 * a5]
+      if s2 < 64:
+        values[s2, a5, a0] = z
+"""
+    kernel = LoopOp(body=parse_body(text))
+    tile = lift_loop_op(kernel)
+    sweeps = {spec.write.output: [axis.extent for axis in spec.sweep] for spec in tile.output_specs}
+    assert sweeps == {"keys": [Dim(4), Dim(2)], "rotated": [Dim(4), Dim(4)], "values": [Dim(4), Dim(2)]}
+    # The kernel's own body defines every value where its stores read it: the last two rows' slots fall past the cache.
+    rng = np.random.default_rng(0)
+    arrays = {
+        "position": np.array([62], np.int64),
+        "b_axes": rng.integers(0, 3, 16).astype(np.int64),
+        "mrope": rng.integers(0, 8, (4, 3)).astype(np.int64),
+        **{
+            name: rng.standard_normal(shape, np.float32)
+            for name, shape in (("cosine", (8, 16)), ("k", (4, 32)), ("q", (4, 64)), ("v", (4, 32)))
+        },
+    }
+    shapes = {"keys": (64, 2, 16), "rotated": (4, 64), "values": (64, 2, 16)}
+    want, got = (
+        dict(zip(op.outputs, execute_loop_op_cpp(op, arrays, {name: shapes[name] for name in op.outputs}), strict=True))
+        for op in (kernel, LoopOp(body=tile.loop_body))
+    )
+    for name in shapes:
+        np.testing.assert_allclose(got[name], want[name], rtol=1e-6, atol=1e-6)
+
+
 @pytest.mark.parametrize("order", (("s", "m", "n"), ("s", "n", "m"), ("n", "s", "m")))
 def test_the_sides_of_a_product_follow_the_output_and_not_the_loops(order: tuple[str, ...]) -> None:
     """The order of parallel loops says nothing of a kernel, so one product has one grid and one row side in every

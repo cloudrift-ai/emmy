@@ -541,6 +541,57 @@ def test_an_integer_running_sum_is_a_scan() -> None:
     assert kernel.own_buffers == ()
 
 
+_BOUNDED_STEPS = """
+import torch, torch.nn as nn
+class M(nn.Module):
+    # each bucket's count, their running sum, and for each bound how many running sums are under it
+    def forward(self, x):
+        c = (x.unsqueeze(0) == torch.arange(4).unsqueeze(1)).long().sum(dim=1)
+        s = c.cumsum(0)
+        return (s.unsqueeze(0) <= torch.arange(8).unsqueeze(1)).long().sum(dim=1)
+m = M()
+m(torch.tensor([0, 1, 1, 3, 3, 3, 0, 2]))
+"""
+
+
+_SUM_OF_SUMS = """
+import torch, torch.nn as nn
+class M(nn.Module):
+    def forward(self, x):
+        return x.cumsum(0).sum()
+m = M()
+m(torch.tensor([0, 1, 1, 3, 3, 3, 0, 2]))
+"""
+
+
+_STEPS_AND_SUM_IN_ONE_LOOP = pytest.mark.xfail(
+    strict=True,
+    raises=ValueError,
+    reason=(
+        "known gap (#1710): the storing form keeps a recurrence's per-step store and the sum over its steps in one "
+        "loop, and the lift refuses a per-step store that observes more than the carried state"
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [_BOUNDED_STEPS, pytest.param(_SUM_OF_SUMS, marks=_STEPS_AND_SUM_IN_ONE_LOOP)],
+    ids=["bounded-count", "sum-of-sums"],
+)
+def test_a_running_sum_the_step_computes_from_stays_a_recurrence(code: str) -> None:
+    """A step that compares the running sum with a bound and counts the result, or adds the running sum itself to
+    another sum, reads the running state for more than a store: no scan's observer has a place for that, so the sum
+    stays a recurrence, and the kernel lifts and computes what the program does."""
+    graph, _, (module, _, _) = graph_from_code(code)
+    lifted = _lifted(graph)
+    x = np.array([0, 1, 1, 3, 3, 3, 0, 2], dtype=np.int64)
+    arrays = _run(lifted, {"x": x})
+    (name,) = graph.outputs
+    want = module(torch.from_numpy(x)).numpy()
+    np.testing.assert_array_equal(arrays[name].reshape(want.shape), want)
+
+
 @pytest.mark.xfail(
     strict=True,
     raises=ValueError,

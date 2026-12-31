@@ -469,7 +469,14 @@ def seeded_inputs(program, *, sources: dict[str, np.ndarray] | None = None) -> d
             return rng.integers(0, 256, values.shape, dtype=np.uint8)
         return values
 
-    feed: dict[str, np.ndarray] = {name: stored(program.buffer(name).shape, program.buffer(name).dtype) for name in program.inputs}
+    def fed(buffer) -> np.ndarray:  # noqa: ANN001
+        """An integer input holds small non-negative integers, as an index or a bucket number does: a float draw
+        truncates to all zeros, and a comparison over them checks nothing."""
+        if buffer.dtype.name in ("i16", "i32", "i64", "u16", "u32", "u64"):
+            return rng.integers(0, 8, seeded(buffer.shape).shape).astype(buffer.dtype.np)
+        return stored(buffer.shape, buffer.dtype)
+
+    feed: dict[str, np.ndarray] = {name: fed(program.buffer(name)) for name in program.inputs}
     for node_id, node in program.nodes.items():
         # A constant the runtime derives from a symbolic extent (a dynamic mean's count) is the backend's to fill.
         if not isinstance(node.op, ConstantOp) or node_id in feed or node.op.context_value is not None:

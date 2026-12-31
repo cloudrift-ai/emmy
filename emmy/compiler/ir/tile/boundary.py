@@ -9,6 +9,8 @@ the tile ops read it without reading each other.
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 from emmy.compiler.ir.stmt import Body, Loop, Write, exposed_defines, free_names, in_store_order
 
 
@@ -23,18 +25,18 @@ def _sweep_start(stmts, axis_name: str) -> int:
     return len(stmts)
 
 
-def _swept(out: list, start: int, axis, writes: tuple = (), *, holding: int | None = None) -> tuple[list, int]:
+def _swept(out: list, start: int, axis, writes: tuple = (), *, holding: Collection[int] = ()) -> tuple[list, int]:
     """``out`` with the run from ``start`` wrapped in ``axis``'s output ``Loop`` around ``writes``, and the loop's
     position.
 
-    The run is trailing, and the loop holds what its cells compute: every stmt of it reading the axis, the one at
-    ``holding`` (an inner loop of the same path), and their dependence cone with that of ``writes``. A stmt outside
+    The run is trailing, and the loop holds what its cells compute: every stmt of it reading the axis, the ones at
+    ``holding`` (the stores and inner loops of the same path), and their dependence cone with that of ``writes``. A stmt outside
     all of them is a sibling's, a second sweep on another axis or a store with no sweep, and follows the loop rather
     than repeating per cell inside it: the pair packing and the block maximum of one row, each over its own sweep,
     are two loops, not one nested in the other. Should such a stmt read a value the loop's cells define, the whole
     run stays inside, as it always did."""
     run = out[start:]
-    seeds = [stmt for position, stmt in enumerate(run, start) if axis.name in free_names(stmt) or position == holding]
+    seeds = [stmt for position, stmt in enumerate(run, start) if axis.name in free_names(stmt) or position in holding]
     roots = {name for stmt in (*seeds, *writes) for name in free_names(stmt)}
     held = {id(stmt) for stmt in (*seeds, *Body(tuple(run)).backward_cone(roots).members)}
     inside = [stmt for stmt in run if id(stmt) in held]
@@ -82,6 +84,27 @@ def apply_output_specs(stmts, specs, *, observed: frozenset = frozenset(), outsi
     each such value to the buffers it loads. A TERM places its stores itself (:meth:`Fold.lower`), in that order too."""
     out = list(stmts)
     stores = list(specs)
+    # The stores and loops of the groups that left the loop of a path open for a later group.
+    opened: dict[tuple, list] = {}
+
+    def leave_open(path: tuple, left: list) -> None:
+        for length in range(1, len(path) + 1):
+            opened.setdefault(path[:length], []).extend(left)
+
+    def open_loop(path: tuple, writes: tuple = (), inner=None) -> Loop:
+        """Wrap the loop of ``path`` around its run, the stores and loops that earlier groups left for it among them,
+        whether or not they spell its axis (a cache slot computed from the row), and return the loop."""
+        nonlocal out
+        left = [*opened.pop(path, []), *([inner] if inner is not None else [])]
+        held = [at for at, stmt in enumerate(out) if any(stmt is each for each in left)]
+        start = min([_sweep_start(out, path[-1].name), *held])
+        out, at = _swept(out, start, path[-1], writes, holding=held)
+        loop = out[at]
+        for each, stmts in opened.items():  # what the loop took in now stands in it
+            inside = [stmt for stmt in stmts if not any(stmt is top for top in out)]
+            opened[each] = [stmt for stmt in stmts if all(stmt is not gone for gone in inside)] + ([loop] if inside else [])
+        return loop
+
     index = 0
     while index < len(stores):
         st = stores[index]
@@ -98,16 +121,17 @@ def apply_output_specs(stmts, specs, *, observed: frozenset = frozenset(), outsi
         later = stores[end:]
         writes = tuple(store.stmt() for store in stores[index:end])
         if _shares_prefix(later, st.sweep, len(st.sweep)):
+            leave_open(st.sweep, list(writes))
             out.extend(writes)  # the last group with this path opens the loop and collects these
         else:
-            out, built = _swept(out, _sweep_start(out, st.sweep[-1].name), st.sweep[-1], writes)
+            built = open_loop(st.sweep, writes)
             for depth in range(len(st.sweep) - 1, 0, -1):
                 if _shares_prefix(later, st.sweep, depth):
+                    leave_open(st.sweep[:depth], [built])
                     break  # a shared prefix stays open for its last carrier (sharing is monotone)
-                axis = st.sweep[depth - 1]
                 # The loop just built rides this path too, whether or not its stores spell the axis (a scatter's
                 # row is a value computed over it), so the run reaches at least to it.
-                out, built = _swept(out, min(_sweep_start(out, axis.name), built), axis, holding=built)
+                built = open_loop(st.sweep[:depth], inner=built)
         index = end
     return in_store_order(out, [spec.write for spec in specs], outside)
 
