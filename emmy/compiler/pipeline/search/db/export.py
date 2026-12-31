@@ -29,7 +29,7 @@ from emmy.compiler.pipeline.search.dataset import (
     regime_of,
     repo_commit,
 )
-from emmy.compiler.pipeline.search.db import PerfRow, SearchDB, knobs_json
+from emmy.compiler.pipeline.search.db import PerfRow, SearchDB, knobs_json, row_text
 from emmy.compiler.pipeline.search.db.admission import admission_reason, kernel_ops, shape_of
 from emmy.compiler.pipeline.search.features import FEATURIZER_VERSION, STRUCT_PREFIX, stamps
 from emmy.compiler.pipeline.search.golden import GoldenFile
@@ -99,11 +99,11 @@ def placement_pools(db: SearchDB, pools: list[GoldenPool]) -> list[GoldenPool]:
     took it (``taken``; of two decisions on one kernel there, the one over more seams), then every golden pool (a
     piece a cut minted included — it is a kernel with forks of its own, walked from its own definition). What the
     golden did is the label, and an arm the DB prices within measurement noise of the best one is right too
-    (``GoldenPool.priced``, ``ranking.priced_arms``). Each pool carries the constant inputs its own file's program
-    binds on the kernel at its sizes (the
-    ``constant`` rows the import filed under the pool's source; a piece, or a target the file keeps no program for,
-    has none and reads every input as an activation), so the placement walk offers the forks a deploy sees — the
-    layout fork of a transposed weight among them."""
+    (``GoldenPool.priced``, ``ranking.priced_arms``): of the decisions the card's own golden took, so what is right for
+    a card does not depend on which other goldens the DB holds. Each pool carries the constant inputs its own file's
+    program binds on the kernel at its sizes (the ``constant`` rows the import filed under the pool's source; a piece, or
+    a target the file keeps no program for, has none and reads every input as an activation), so the
+    placement walk offers the forks a deploy sees — the layout fork of a transposed weight among them."""
     kernels = {k.exact_identity: k for k in db.iter_kernels()}
     out: dict[tuple, tuple[GoldenPool, str]] = {}
 
@@ -111,6 +111,9 @@ def placement_pools(db: SearchDB, pools: list[GoldenPool]) -> list[GoldenPool]:
         out.setdefault((pool.kernel.exact_identity, pool.gpu, pool.regime, knobs_json(pool.bindings)), (pool, source))
 
     taken = sorted((decision for decision in db.iter_taken() if decision[-1].startswith("golden:")), key=lambda decision: -len(decision[4]))
+    own: dict[str, set[tuple[str, str]]] = {}
+    for gpu, _cc, kernel, _bindings, arm, *_ in taken:
+        own.setdefault(gpu, set()).add((kernel, row_text(arm)))
     for gpu, cc, kernel, bindings, arm, cold_cache, precision, source in taken:
         row = GoldenRow({k: str(v) for k, v in arm.items()}, math.nan, source)  # a mark: a decision has no time
         add(GoldenPool(gpu, divmod(cc, 10), regime_of(cold_cache, precision), kernels[kernel], bindings, (row,)), source)
@@ -122,7 +125,7 @@ def placement_pools(db: SearchDB, pools: list[GoldenPool]) -> list[GoldenPool]:
         ctx, kernel = pool_context(pool), pool.kernel.exact_identity
         whole = db.whole_time(ctx, kernel, bindings=pool.bindings)
         arms = [] if whole is None else [({}, whole)]
-        arms += db.priced_arms(ctx, kernel, bindings=pool.bindings)
+        arms += db.priced_arms(ctx, kernel, bindings=pool.bindings, held=own.get(pool.gpu, ()))
         return tuple(GoldenRow({k: str(v) for k, v in arm.items()}, us, source) for arm, us in arms)
 
     return [

@@ -295,7 +295,8 @@ def test_a_split_a_golden_took_is_the_label_at_the_split_fork():
 def test_the_right_arms_of_a_fork_are_those_within_noise_of_the_best_price():
     """A golden records one arm of two that measure alike, and which one was the draw of a run. So an arm the DB prices
     within noise of the best is right beside the recorded one; an arm priced beyond it is not, the recorded one among
-    them, and one with a piece nobody timed has no price. The label the fit reads and the reproduction gate's verdict are one."""
+    them, one with a piece nobody timed has no price, and a decision only another card's golden took does not count. The
+    label the fit reads and the reproduction gate's verdict are one."""
     from emmy.compiler.pipeline.search.db import RoutingRow
     from emmy.compiler.pipeline.search.prior.reproduce import reproduce_placement
     from emmy.compiler.pipeline.search.ranking import (
@@ -320,13 +321,19 @@ def test_the_right_arms_of_a_fork_are_those_within_noise_of_the_best_price():
         [fork], _ = walk_placement(pool, ctx, placement_decisions(pools, pool), own=True, priced=priced_arms(pools, pool))
         [verdict] = [verdict for verdict in reproduce_placement(pools, None) if verdict.pool is pool]
         assert verdict.golden == " | ".join(fork.labels[i] for i in fork.positives)
-        [group] = [g for g in export_dataset(db, source="test", pool_sample=0, seed=0, space="placement").golden if g.name == pool.name]
-        assert group.golden_ids == tuple(fork.positives) and fork.labels[fork.pick] == "g2k", "the walk still takes the recorded arm"
+        groups = export_dataset(db, source="test", pool_sample=0, seed=0, space="placement").golden
+        assert tuple(fork.positives) in [group.golden_ids for group in groups if group.name == pool.name]
+        assert fork.labels[fork.pick] == "g2k", "the walk still takes the recorded arm"
         return [fork.labels[i] for i in fork.positives]
 
-    # g4k: the same pieces and one of them again, priced beyond noise. g8k: a piece timed on another card alone.
-    db.record_routing(RoutingRow(parent=identity, arm={"REDUCE": "g4k"}, children=(*pieces, pieces[0])), source="golden:case")
-    db.record_routing(RoutingRow(parent=identity, arm={"REDUCE": "g8k"}, children=(untimed,)), source="golden:case")
+    # g4k: the same pieces and one of them again, priced beyond noise. g8k: a piece timed on another card alone, with a cut
+    # this card's golden did not take. g16k: the cheapest of all, not taken either. The first two it took in another regime.
+    db.record_routing(RoutingRow(parent=untimed, arm={"REDUCE": "g2a"}, children=(pieces[0],)), source="golden:case")
+    other = Context.from_target(parent.cap, gpu_name=parent.gpu, precision={"FAST_MATH": True})
+    for split, children in (("g4k", (*pieces, pieces[0])), ("g8k", (untimed,)), ("g16k", (pieces[0],))):
+        db.record_routing(RoutingRow(parent=identity, arm={"REDUCE": split}, children=children), source="golden:case")
+        if split != "g16k":
+            db.record_taken(other, identity, bindings={}, arm={"REDUCE": split}, source="golden:case")
     assert right(us * (POSITIVE_WITHIN - 0.01)) == ["unsplit", "g2k"]
     assert right(us * (POSITIVE_WITHIN + 0.01)) == ["g2k"]
     assert right(us / 2) == ["unsplit"], "the recorded split takes twice as long"
