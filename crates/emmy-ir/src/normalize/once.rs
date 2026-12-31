@@ -27,8 +27,8 @@ pub(crate) fn each_value_once(body: &Body) -> Body {
         bound,
         stored,
         versions: HashMap::new(),
-        seen: HashMap::new(),
-        instead: HashMap::new(),
+        seen: Scoped::new(),
+        instead: Scoped::new(),
         read: HashSet::new(),
     };
     once.scope(body)
@@ -53,6 +53,51 @@ fn counted(body: &Body, bound: &mut HashMap<Name, usize>, stored: &mut HashSet<N
 /// buffer it reads had changed by then.
 type Key = (Arc<Statement>, Vec<u64>);
 
+/// A table that a block fills and leaves as it found it: each entry made since [`Scoped::mark`] was asked is taken back
+/// by [`Scoped::back_to`]. So a kernel of many blocks copies no table.
+struct Scoped<K, V> {
+    held: HashMap<K, V>,
+    made: Vec<(K, Option<V>)>,
+}
+
+impl<K: Clone + Eq + std::hash::Hash, V> Scoped<K, V> {
+    fn new() -> Self {
+        Scoped {
+            held: HashMap::new(),
+            made: Vec::new(),
+        }
+    }
+
+    fn get(&self, key: &K) -> Option<&V> {
+        self.held.get(key)
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        let before = self.held.insert(key.clone(), value);
+        self.made.push((key, before));
+    }
+
+    fn extend(&mut self, entries: impl IntoIterator<Item = (K, V)>) {
+        for (key, value) in entries {
+            self.insert(key, value);
+        }
+    }
+
+    /// How many entries were made, to go [`Scoped::back_to`].
+    fn mark(&self) -> usize {
+        self.made.len()
+    }
+
+    fn back_to(&mut self, mark: usize) {
+        for (key, before) in self.made.drain(mark..).rev() {
+            match before {
+                Some(value) => self.held.insert(key, value),
+                None => self.held.remove(&key),
+            };
+        }
+    }
+}
+
 struct Once {
     /// How often each name is bound or updated in the whole kernel.
     bound: HashMap<Name, usize>,
@@ -61,9 +106,9 @@ struct Once {
     /// How often each name and each buffer has changed so far, in the written order.
     versions: HashMap<Name, u64>,
     /// The values computed in the scopes around, each with the names that hold it.
-    seen: HashMap<Key, Vec<Name>>,
+    seen: Scoped<Key, Vec<Name>>,
     /// The names of the statements that went, each with the name that holds its value.
-    instead: HashMap<Name, Name>,
+    instead: Scoped<Name, Name>,
     /// The names read so far, in the written order.
     read: HashSet<Name>,
 }
@@ -91,7 +136,7 @@ impl Once {
 
     /// `stmt` with each name it reads that stood for a statement that went replaced by the name that holds its value.
     fn reading(&self, stmt: &Arc<Statement>) -> Arc<Statement> {
-        reading_values(stmt, &self.instead)
+        reading_values(stmt, &self.instead.held)
     }
 
     fn scope(&mut self, body: &Body) -> Body {
@@ -107,7 +152,7 @@ impl Once {
                 let ahead: HashSet<Name> = (crate::body::ordered_sibling_defs(stmt).into_iter())
                     .filter(|name| self.read.contains(name))
                     .collect();
-                let (seen, instead) = (self.seen.clone(), self.instead.clone());
+                let (seen, instead) = (self.seen.mark(), self.instead.mark());
                 let mut bodies = Vec::with_capacity(nested.len());
                 // An axis the block binds is another value inside it than a name of the same spelling around it.
                 let axes = stmt.binds_axes();
@@ -122,7 +167,8 @@ impl Once {
                     bodies.push(self.scope(inner));
                     self.changed_inside(inner);
                     axes.iter().for_each(|axis| self.changed(*axis));
-                    (self.seen, self.instead) = (seen.clone(), instead.clone());
+                    self.seen.back_to(seen);
+                    self.instead.back_to(instead);
                 }
                 if matches!(&**stmt, Statement::Loop(l) if l.seed) {
                     let (body, same) = self.each_fold_once(&bodies[0], &ahead);
