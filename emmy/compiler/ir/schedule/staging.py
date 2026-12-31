@@ -227,7 +227,7 @@ def _warp_tma(
     ``ragged`` is :func:`_warp_vector_copy`'s flag, and drops the same K demand — with it the
     spans K measures drop out of the alignment gate too, which is sound only where K is no inner
     dim of any staged operand (again :func:`_chunk_warp_stage`'s K-major reading)."""
-    if not n_axis.extent.is_static:
+    if (mask_n and not b_trans) or not n_axis.extent.is_static:
         return False
     if not ragged and (not k_axis.extent.is_static or k_axis.extent.as_static() % bk_elems):
         return False
