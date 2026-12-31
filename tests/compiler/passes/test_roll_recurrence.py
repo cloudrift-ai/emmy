@@ -1437,6 +1437,16 @@ def test_where_nothing_is_measured_the_pick_cuts_out_a_recurrence_its_kernel_has
         np.testing.assert_allclose(arrays[name].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-4)
 
 
+@pytest.mark.xfail(
+    strict=True,
+    run=False,
+    reason=(
+        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
+        "statements a statement, and the work it runs grows about 9 times a row, so the kernel at size 8 does not end "
+        "within the 62 s the runtime gives a launch. Not run at either size: the launch holds the card until "
+        "its process is killed"
+    ),
+)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @_NESTED_SIZES
@@ -1461,10 +1471,11 @@ def test_a_recurrence_inside_the_step_of_another_matches_eager_on_the_gpu(d: int
 
 @pytest.mark.xfail(
     strict=True,
-    raises=ValueError,
+    run=False,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and the kernel of its steps, or its own buffer, is not offered; main offers it"
+        "known gap (#1710, chain-too-long): a traced chain of steps that ends written out is not rolled, so the kernel "
+        "holds no recurrence, and what it runs does not end within the 62 s the runtime gives a launch. Not run: the "
+        "launch holds the card until its process is killed"
     ),
 )
 @requires_cuda

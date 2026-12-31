@@ -32,7 +32,7 @@ there too. They are long, and parts of them are superseded: the `ARCHITECTURE.md
 
 ### 1. Chains of steps that are not rolled
 
-The largest group: 108 of the 207 marked tests. Causes `chain-written-out`, `chain-too-long`, `roll-not-found`,
+The largest group: 108 of the 209 marked tests. Causes `chain-written-out`, `chain-too-long`, `roll-not-found`,
 `roll-seed`.
 
 A model writes a recurrence as separate steps:
@@ -51,6 +51,8 @@ step.
   came with in `normalize/plain.rs`.
 - **Worst cases:** a Gated DeltaNet prefill of 8 chunks of 8 tokens would write 2.4e20 statements. Program 78 of the
   Qwen3.6 RTX 5090 golden is refused by name.
+- **On the card such a kernel hangs.** Three GPU tests are not run for it: a launch passes the runtime's 62 s limit, and
+  then holds the card until its process is killed. End the process before you run the next test.
 - **Needs the owner first:** a short chain ends written out, so by the rule above it is not rolled. Most of these tests
   need it rolled. Ask whether the roll should take every chain it finds. Bring the count of goldens whose identity would
   move, and the time of a compile.
@@ -84,6 +86,9 @@ Measured on an RTX 5090 with the stored schedule, against `main`.
 | One pointwise kernel, unrolled tiles | 2.0 to 2.9 times | The two axes of the tile changed places |
 | One matrix product | 1.9 times | `ptxas` gives it 40 registers instead of 255 |
 
+The compiler itself is slower on some of these: the `gdn-recurrence-join` case of `test_fold_loop_stores.py` takes 209 s
+on the card where `main` takes 50 s.
+
 Name the piece that holds the time before explaining a row. A fix is a cut, a schedule or lowering coverage, never a
 smaller fused region.
 
@@ -97,9 +102,17 @@ smaller fused region.
 | `key-lost-match` | 7 | One computation, two keys. A new law of the key needs its proof in the same PR |
 | `two-walks` | 7 | The lowering loads each cell of a row twice |
 | `name-twice` | 6 | A body that binds one name twice |
+| `read-ahead` | 2 | See below |
 | `statistic-row-gone` | 6 | The reader of a head-major product offers no flat row statistic |
 
 The rest have one to three tests each, and their marks say all that is known.
+
+`read-ahead` is new and its cause is not found. The state step of a tiny Gated DeltaNet block, traced for two or four
+tokens and fused whole, stops in the kernel compiler: a register row's copy of a value (`in0__48__c636__ar0`) is read
+before it is defined. `main` compiles the two-token one; at four tokens it was still compiling after 5 minutes. A first
+place to look is `_hoist_k_invariant` in the lowering of the scalar tile, which splits a contraction's operand into what
+stays in the loop and what moves out. That is a guess. Reproduce it inside pytest: a script outside the suite samples
+many more schedules and takes over ten minutes.
 
 ## Measurements and the cost models
 

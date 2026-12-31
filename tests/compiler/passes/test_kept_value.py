@@ -226,14 +226,6 @@ def test_a_barrier_stands_between_the_loop_that_stores_a_kept_value_and_the_loop
     assert "sync" in marks[store:load], "the state's step loads what every thread stored"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.parametrize("work", ["", "t32"])

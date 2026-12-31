@@ -19,7 +19,7 @@ from emmy.compiler.ir.stmt import Accum, Loop, Write
 from emmy.compiler.ir.tensor.ir import ElementwiseOp, ReduceOp  # noqa: F401
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import compile_with_kernels, matmul_graph, operations, requires_cuda, statements, text
+from tests.compiler.helpers import F32_PRODUCTS, compile_with_kernels, matmul_graph, operations, requires_cuda, statements, text
 
 
 def _folds_in_a_loop(kernel, op: str) -> bool:
@@ -218,7 +218,8 @@ def test_softmax_runs_on_gpu():
 
 @requires_cuda
 def test_matmul_runs_on_gpu():
-    compiled = CudaBackend().compile(_matmul_graph())
+    with pinned_knobs(F32_PRODUCTS):
+        compiled = CudaBackend().compile(_matmul_graph())
     a_data = [float(i) for i in range(4 * 128)]
     b_data = [float(i) for i in range(128 * 4)]
     result, _ = CudaBackend().run(compiled, input_data={"a": a_data, "b": b_data})
