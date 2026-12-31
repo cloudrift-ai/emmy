@@ -9,7 +9,8 @@
 //! the ones its value reads. Its parameters are what its body reads of the loops around it, as it reads them: a
 //! column read at `2 * a + b` is a value over the columns, and a key head read at `h / 2` a value over the key heads
 //! ([`over_what_it_reads`]). Two values whose bodies are one text over their parameters are calls of one
-//! subroutine, over the box of what the calls read between them ([`Outline::boxed`]).
+//! subroutine, over the box of what the calls read between them ([`Outline::boxed`]), and so are two that are one value over
+//! the same cells however each is spelled ([`super::twins`]).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -27,6 +28,11 @@ use crate::{Name, Result};
 /// `body` with each reduction and each value that is repeated work a call of a subroutine, named by its content: what the cut
 /// reads. A value of a step stays where it stands, since no kernel ahead of the steps can compute it.
 pub(super) fn reductions_outlined(body: &Body) -> Result<Body> {
+    super::twins::twins_called(&before_twins(body)?)
+}
+
+/// [`reductions_outlined`] with a value that is spelled in two ways twice in it.
+pub(super) fn before_twins(body: &Body) -> Result<Body> {
     let mut outline = Outline::default();
     // What a recurrence's step computes, or its start, is outlined in the subroutine that holds it.
     let held = body.map_reached(&mut |sub| {
@@ -44,9 +50,9 @@ pub(super) fn reductions_outlined(body: &Body) -> Result<Body> {
 }
 
 /// A subroutine by its content and the buffers it reads.
-type Key = (Name, Names);
+pub(super) type Key = (Name, Names);
 
-fn key(sub: &Subroutine) -> Key {
+pub(super) fn key(sub: &Subroutine) -> Key {
     (sub.name, sub.buffers.clone())
 }
 
@@ -421,7 +427,7 @@ fn reads_of(stmt: &Statement) -> Vec<Name> {
 /// `body`, which stores nothing, with each statement ahead of the first one that reads it, from the values `roots` back:
 /// two copies of one computation that stood among other statements are one text. A scope that reads what it folds, or
 /// gives one name twice, stands as it is.
-fn as_read(body: &Body, roots: &[Name]) -> Body {
+pub(super) fn as_read(body: &Body, roots: &[Name]) -> Body {
     let stmts = body.stmts();
     let mut gives: HashMap<Name, usize> = HashMap::new();
     for (at, stmt) in stmts.iter().enumerate() {

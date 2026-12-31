@@ -630,14 +630,6 @@ def test_spell_static_activations_share_one_encode_per_scale(tmp_path):
     assert spell_static_fp8_activations(g, str(tmp_path)) == 0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, value-twice): a value the kernel reads at two index spellings is two seams over two "
-        "workspaces (normalize/outline.rs), so a cut computes it twice; main offers one"
-    ),
-)
 def test_a_static_fp8_activation_read_from_two_kernels_reaches_both_products_as_fp8_bytes(tmp_path):
     """Two FP8 linears calibrated to one scale read one activation, and a running sum stands between them (a Gated
     DeltaNet layer's ``in_proj_qkv`` before its recurrence and ``in_proj_z`` after it). The lift holds the sum and both
@@ -686,7 +678,7 @@ def test_a_static_fp8_activation_read_from_two_kernels_reaches_both_products_as_
         for seam in seams
         if seam.target is not None
         and [axis.extent.as_static() for axis in seam.target.axes] == [m, k]
-        and any(tensor.dtype.name == "f8e4m3" for node in realize(last, (seam,)).nodes.values() for tensor in node.outputs)
+        and seam.target.body.definitions[seam.target.result].dtype == F8E4M3
     ]
     cut = realize(last, (codes_seam, *products))
     codes = {tensor.name for node in cut.nodes.values() for tensor in node.outputs if tensor.dtype.name == "f8e4m3"}

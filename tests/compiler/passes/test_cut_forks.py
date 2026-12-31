@@ -505,8 +505,9 @@ def _loaded(target) -> set[str]:
     strict=True,
     raises=ValueError,
     reason=(
-        "known gap (#1710, value-twice): a value the kernel reads at two index spellings is two seams over two "
-        "workspaces (normalize/outline.rs), so a cut computes it twice; main offers one"
+        "known gap (#1710, value-twice): a value the kernel reads at some of the cells of another one is a cut of its "
+        "own, so a kernel that takes both computes those cells twice; main offers one. It waits for the owner: one cut "
+        "for both takes away the choice to cut the narrow one alone"
     ),
 )
 def test_a_piece_of_a_flat_index_loads_the_rows_the_calls_read() -> None:
@@ -1817,8 +1818,9 @@ def _history_window_projection_graph() -> Graph:
     strict=True,
     raises=AssertionError,
     reason=(
-        "known gap (#1710, value-twice): a value the kernel reads at two index spellings is two seams over two "
-        "workspaces (normalize/outline.rs), so a cut computes it twice; main offers one"
+        "known gap (#1710, value-twice): a value the kernel reads at some of the cells of another one is a cut of its "
+        "own, so a kernel that takes both computes those cells twice; main offers one. It waits for the owner: one cut "
+        "for both takes away the choice to cut the narrow one alone"
     ),
 )
 def test_a_product_read_through_a_window_clamp_is_stored_over_its_tokens() -> None:
