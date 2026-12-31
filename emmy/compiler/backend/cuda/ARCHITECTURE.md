@@ -372,7 +372,10 @@ block mid-job, misread as a wall-timeout — and every failure message (timeout,
 `BenchWorkerJobError`, and a bare in-child `sys.exit` is reported as such with a pointer at the traceback/stderr
 rather than an opaque `SystemExit(1)`; (3) pinned-row **reference inputs are cached in the child** under a
 session-unique `run_inputs_key` (hundreds of MB on the big `--code` shapes — shipped once per child, not per row),
-with a typed cache-miss + one retry-with-inputs covering a respawn racing the parent's key tracking. See
+with a typed cache-miss + one retry-with-inputs covering a respawn racing the parent's key tracking. Every row of a
+session reads those same values, so the bytes a kernel's inputs start from are made once: before the GPU lock is taken,
+and kept until another kernel's are made (`binding.host_bindings`). Drawing and converting a large weight takes seconds,
+which would otherwise pass once per schedule with the card held idle. See
 `tests/compiler/backend/test_bench_worker_recovery.py`, `test_async_bench_worker.py`, and
 `test_bench_worker_compare.py`.
 

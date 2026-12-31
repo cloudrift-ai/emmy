@@ -121,6 +121,9 @@ async def _run_job(req: dict) -> dict:
             run_outputs = None
             run_inputs, key = req.get("run_inputs"), req.get("run_inputs_key")
             if key is not None and run_inputs is not None:
+                for array in run_inputs.values():
+                    if hasattr(array, "setflags"):
+                        array.setflags(write=False)  # every row reads the same values: its bytes are made once
                 _RUN_INPUTS_CACHE.clear()
                 _RUN_INPUTS_CACHE[key] = run_inputs
             elif key is not None:
