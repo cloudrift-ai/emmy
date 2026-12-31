@@ -504,6 +504,12 @@ const APART: &[Held] = &[
         read: "for 0..5:\n  O\nfor 5..11:\n  O",
         another_key: false,
     },
+    Held {
+        what: "a value written out where it is read is not taken where that leaves more loops",
+        given: "for i1 in 0..4:\n  for k in 0..i1 + 1 of 5:\n    v3 = load X[0, 2 * i1 + 1]\n    s2 <- add(s2, v3) over k\n  for i5 in i1..4:\n    for k6 in 0..minimum(i5 + 1, 4) of 4:\n      v7 = s2 * s2\n      s6 <- maximum(s6, v7) over k6\n    v8 = exp(s2)\n    P[i5, i1] = v8\n    Q[i5, i1] = s6",
+        read: "for 0..4:\n  for 0..d0 + 1:\n    s2 <-\n  for d0..4:\n    P\n    Q\n    for 0..minimum(d1 + 1, 4):\n      s6 <-",
+        another_key: false,
+    },
 ];
 
 const OF_A_KIND: &[Held] = &[

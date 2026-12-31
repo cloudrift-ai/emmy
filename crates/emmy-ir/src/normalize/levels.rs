@@ -112,7 +112,9 @@ impl Reading {
                 Statement::Load(load) => (load.input, &load.index),
                 Statement::Write(write) => (write.output, &write.index),
                 // A call reads the value of its subroutine at its arguments, as a load reads a buffer at its index.
-                Statement::Call(call) if call.recur.is_none() => (call.target.0.name, &call.args),
+                Statement::Call(call) if call.target.seed.is_none() && call.recur.is_none() => {
+                    (call.target.0.name, &call.args)
+                }
                 _ => continue,
             };
             for (place, entry) in index.iter().enumerate() {
