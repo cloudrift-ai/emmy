@@ -29,6 +29,7 @@ from emmy.compiler.ir.expression import (
     SimplifyCtx,
     Var,
     apply,
+    affine_form,
 )
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import (
@@ -939,6 +940,30 @@ def _peel(body: Body, states: dict[str, State]) -> tuple[list, list, list[Statem
         current = list(loop.body)
 
 
+def _storage_order(free: list, cell: Body) -> list:
+    """The parallel loops ``free`` around ``cell`` in the order its stores lay the output out, the last coordinate
+    innermost. Any order of parallel loops computes the same, so the order the kernel came in says nothing. The last
+    two are the rows and the columns of a product's tile, and the first of them is the row side (:func:`_orient`). So a
+    loop no store walks one position at a time stands outside the others, in the order of the nest: one no store names
+    (a split's partition), one that counts groups within a coordinate (a head of ``24 * head + column``), and one that
+    two stores carry at two places."""
+    stores = [stmt.index for stmt in cell.iter() if isinstance(stmt, Write)]
+
+    def depth(name: str) -> int | None:
+        """How many coordinates of the output stand behind the last one ``name`` walks, ``None`` where that is not told."""
+        depths = set()
+        for index in stores:
+            named = [at for at, entry in enumerate(index) if name in entry.free_vars()]
+            forms = [affine_form(index[at], {name}) for at in named]
+            if any(form is None or form[1].get(name, 0) != 1 for form in forms):
+                return None
+            depths |= {len(index) - named[-1] - 1} if named else set()
+        return depths.pop() if len(depths) == 1 else None
+
+    depths = {axis.name: depth(axis.name) for axis in free}
+    return sorted(free, key=lambda axis: (0, 0) if depths[axis.name] is None else (1, -depths[axis.name]))
+
+
 def _raw_loops(body: Body) -> list[Loop]:
     """Return every Loop that survived total reduction lifting.
 
@@ -1102,6 +1127,7 @@ def _lift_loop_op(op: LoopOp, body, launched: bool) -> TileOp | None:
         return None
     states, free, serial, cell = peeled
     cell = copies_read_through(Body(cell))
+    free = [*serial, *_storage_order([axis for axis in free if axis not in serial], cell)]
     edges, stmts = lift_body(cell, tuple(free))
     # A statement that reads an edge reads what the edge loads: behind the stores of those buffers, a state's included.
     outside = {name: [load.input for load in loaded_buffers(edge)] for edge in edges for name in edge.exposes}
