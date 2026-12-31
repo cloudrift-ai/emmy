@@ -40,9 +40,10 @@ The legacy stored unary `pad` form is an identity; coordinate-changing padding i
 `Conv1dOp` uses `torch.nn.functional.conv1d`, preserving groups, bias, stride, padding and dilation; `Conv2dOp` and
 `ConvTranspose1dOp` use `conv2d` and `conv_transpose1d` with their captured geometry.
 FP8 tensors remain exact `uint8` bit carriers; `to_f8*` casts to torch float8 and reinterprets its storage, while
-`from_f8*` performs the inverse reinterpretation before widening. Generic integer casts, shifts, masks, and `RangeOp`
-also keep their Torch integer dtypes, which lets loader-spelled reconstruction algebra serve as an exact pre-fusion
-reference. A source-free `RangeOp` graph defaults to a CPU tensor; otherwise range construction and scalar-only
+`from_f8*` performs the inverse reinterpretation before widening. An index map typed at a wider float reads FP8 cells by
+value too: that is how a trace spells a cache's `keys.to(torch.float32)`. Generic integer casts, shifts, masks, and
+`RangeOp` also keep their Torch integer dtypes, which lets loader-spelled reconstruction algebra serve as an exact
+pre-fusion reference. A source-free `RangeOp` graph defaults to a CPU tensor; otherwise range construction and scalar-only
 `IndexMapOp` broadcasts follow the supplied input tensors' device. `is_runnable(graph)` is `True` only when every compute
 op and every elementwise operation name has a
 mapping. `GatherOp` supports both elementwise selection and table lookup, including the NVFP4 pair table.
@@ -53,7 +54,7 @@ so `torch.compile` can trace it. A single-output graph returns its tensor direct
 ordered tuple following `graph.outputs`, matching the backend result boundary. Symbolic
 graphs work too: `build_callable` binds every symbolic axis name to its concrete extent read off the supplied tensors
 (the CUDA launch convention) and bakes the env into the per-node callables — shape-resolving sites (`ReshapeOp` target
-shape, `IndexMapOp` out-shape and coord/select expressions) eval through it, so a dynamic frontend provenance slice
+shape, a symbolic `RangeOp`'s length, `IndexMapOp` out-shape and coord/select expressions) eval through it, so a dynamic frontend provenance slice
 gets the same vs-torch comparison as a static one (benched at the `Dim` hint by
 `commands/run.py::bench_lowered_vs_torch`, which sizes its random inputs by hint-resolving symbolic dims). Used to
 benchmark decoded golden programs and in-memory provenance slices against torch.
