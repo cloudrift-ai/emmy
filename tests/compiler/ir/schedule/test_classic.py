@@ -4,7 +4,7 @@ import json
 import pickle
 import random
 from dataclasses import FrozenInstanceError, replace
-from itertools import permutations
+from itertools import islice, permutations
 
 import pytest
 
@@ -989,3 +989,27 @@ def test_tile_graph_round_trip_uses_the_strict_schedule_codec() -> None:
     del missing["nodes"]["out"]["op_fields"]["materialization"]["stages"]
     with pytest.raises(ValueError, match="missing stages"):
         Graph.from_dict(missing)
+
+
+def test_sites_with_no_choice_are_decided_in_one_step_and_a_seed_draws_the_rows_it_drew(monkeypatch) -> None:
+    """A draw and a walk pay for the sites that have a choice. The sites between two of those are one step, and what a
+    seed draws and what the walk yields are what they were with a step for each site."""
+    tile = case_target_tile("attention/sdpa-hd128-causal-mask-mma.json")
+    target = Context.from_target((12, 0))
+
+    def read() -> tuple[list, list, int]:
+        offers = ClassicProblem(tile, target)
+        root = ClassicScheduleContext(tile, target, offers)
+        drawn, steps = [], 0
+        for seed in range(40):
+            context, rng = root, random.Random(seed)
+            while context is not None and context.schedule.kernel is None:
+                context, steps = context.random_step(rng), steps + 1
+            drawn.append(None if context is None else _schedule_signature(context.schedule))
+        return drawn, [_schedule_signature(each) for each in islice(advance_schedule(root), 200)], steps
+
+    drawn, walked, steps = read()
+    monkeypatch.setattr(ClassicProblem, "settled_run", lambda self, order, position: None)
+    alone, each, every = read()
+    assert (drawn, walked) == (alone, each)
+    assert steps < every

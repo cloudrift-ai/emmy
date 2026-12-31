@@ -917,10 +917,11 @@ class _FragmentAgreement:
 @dataclass(frozen=True, slots=True)
 class _Relation:
     """What a prefix has decided that the compatibility of a later pick reads — the worker inventory it
-    claimed, its physical-axis and fragment-seam agreements, and the decided nodes where a rule reads them:
-    every one while no inventory is claimed (the canonical-form check runs over them), and all of them at a
-    site that is a shared root, a chain member, or either end of a nested tile. Two prefixes equal here admit the same picks at a site,
-    whatever else they decided, which is what lets a site keep one filtered answer per relation."""
+    claimed, its physical-axis and fragment-seam agreements, and the decided nodes a rule can read (those that took
+    a choice, and a score's root) where one reads them: while no inventory is claimed (the canonical-form check runs
+    over them), and at a site that is a shared root, a chain member, or either end of a nested tile. Two prefixes
+    equal here admit the same picks at a site, whatever else they decided, which is what lets a site keep one
+    filtered answer per relation."""
 
     work: Work | None = None
     axes: Mapping[str, tuple[int, int]] = field(default_factory=frozendict)
