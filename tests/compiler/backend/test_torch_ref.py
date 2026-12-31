@@ -173,6 +173,38 @@ def test_the_module_torch_compile_traces_holds_no_generator_expression():
     assert not lines, f"generator expressions at torch_ref.py lines {lines}"
 
 
+@pytest.mark.parametrize("steps", [4, 32])
+def test_a_result_is_dropped_after_its_last_use(steps):
+    """A chain holds the result it reads and the one it computes, however long it is. A result an output names, or one a
+    later step still reads, stays."""
+    import weakref
+
+    from torch.overrides import TorchFunctionMode
+
+    g = Graph()
+    g.add_node(InputOp(), [], Tensor("x", (3,)), node_id="x")
+    for i in range(steps):
+        g.add_node(ElementwiseOp(op="add"), [f"s{i - 1}" if i else "x", "x"], Tensor(f"s{i}", (3,)), node_id=f"s{i}")
+    g.add_node(ElementwiseOp(op="multiply"), [f"s{steps - 1}", "s0"], Tensor("end", (3,)), node_id="end")
+    g.inputs, g.outputs = ["x"], ["s1", "end"]
+    results, held = [], []
+
+    class Count(TorchFunctionMode):
+        def __torch_function__(self, func, types, args=(), kwargs=None):
+            out = func(*args, **(kwargs or {}))
+            if torch.is_tensor(out) and not any([r() is out for r in results]):
+                results.append(weakref.ref(out))
+            held.append(sum([r() is not None for r in results]))
+            return out
+
+    fn, inputs = torch_ref.build_callable(g, {"x": torch.ones(3)})
+    with Count():
+        kept, end = fn(*inputs)
+
+    assert kept.tolist() == [3.0] * 3 and end.tolist() == [2.0 * (steps + 1)] * 3
+    assert max(held) <= 4, "s0 and s1, which are read later, beside the step's own operand and result"
+
+
 @pytest.mark.parametrize(("dtype_name", "torch_dtype"), [("f16", torch.float16), ("f32", torch.float32)])
 def test_zero_width_pad_is_runnable_identity(dtype_name, torch_dtype):
     g = Graph()
