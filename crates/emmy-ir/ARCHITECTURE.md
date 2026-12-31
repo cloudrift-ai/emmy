@@ -229,6 +229,14 @@ identity reads one.
 met in, without the size hints and with the type of each buffer. A name a subroutine defines is numbered within that
 subroutine. Two bodies of one computation in two spellings have two.
 
+**The index of a load, as its uses have it** (`normalize/masks.rs`, entry point `read_where_used`). A step under a mask
+reads a state at `mask ? i : 0`. The body keeps the choice; a schedule asks which cells are read, so it takes the body
+with each load of a buffer the body stores at `i`, wherever every use of the value stands under the mask. The uses of a
+value are the choices between it and a store, each with the tests it stands under, and the decision of whole-number sums
+(`expr/presburger`) says which side of the index's choice they take. The index must be a cell of the buffer at every
+trip, since the load still runs where nothing uses it. A test on a loop a fold runs over says nothing of what the fold
+read at an earlier trip. A choice loses the sides no use of it takes in the same way.
+
 **The loops of a kernel, shared** (`normalize/levels.rs`, entry point `loops_shared`). Fusion stands the nests of a
 kernel side by side, and a schedule reads what the loops hold: the grid is the loops around every output, and two folds
 over one range are one fold with two states. This reading makes every loop one with another that may be one with it.

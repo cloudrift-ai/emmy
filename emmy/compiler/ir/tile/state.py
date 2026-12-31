@@ -10,11 +10,10 @@ follows the kernel that reads the value.
 from __future__ import annotations
 
 from collections.abc import Collection
-from functools import reduce
 from typing import NamedTuple
 
-from emmy.compiler.ir.expression import BinaryExpression, IntegerPolyhedron, Literal, TernaryExpression, Var
-from emmy.compiler.ir.stmt import Accum, Assign, Body, Load, Loop, Select, Write
+from emmy.compiler.ir.expression import Var
+from emmy.compiler.ir.stmt import Body, Write, read_where_used
 from emmy.compiler.ir.tile.path import sites
 
 
@@ -32,86 +31,17 @@ class Cells(NamedTuple):
     rows: tuple[str, ...]
 
 
-def conjuncts(expression) -> frozenset:
-    return (
-        conjuncts(expression.left) | conjuncts(expression.right)
-        if isinstance(expression, BinaryExpression) and expression.op == "&&"
-        else frozenset((expression,))
-    )
-
-
-def _says(path, axes):
-    """What the tests of ``path`` say of a condition: that it holds wherever they do, that it fails there, or ``None``.
-    It holds where each conjunct of it stands in the path, or is implied by the integer polyhedron of the path's tests
-    over ``axes``, however either is spelled, and fails where the path or the polyhedron says one conjunct does."""
-    tests = sorted(path, key=str)
-    held = IntegerPolyhedron.of(reduce(lambda joined, test: BinaryExpression("&&", joined, test), tests), axes)[0] if tests else None
-
-    def says(condition):
-        parts = conjuncts(condition)
-        if all(part in path or (held is not None and held.implies(part)) for part in parts):
-            return True
-        fails = _failed(condition) in path or (held is not None and any(held.refutes(part) for part in parts))
-        return False if fails else None
-
-    return says
-
-
-def _failed(condition):
-    """That ``condition`` does not hold, as a test of a path."""
-    return BinaryExpression("==", condition, Literal(0, "int"))
-
-
 def own_cells(body: Body, store: Write, states: Collection[str]) -> tuple[str, ...]:
     """The cells of the state stored at ``store`` that every live read of it in ``body`` addresses at the cell's own
     coordinate, in the order of the store: the positions of the state that never read one another.
 
-    Coordinate selects can clamp a discarded branch to another position. Each use contributes its predicate
-    separately; a cell is the state's own only when every consuming path proves it. A body that reads another state
-    of ``states`` has none."""
-    demand: dict[str, set] = {}
-
-    def need(name, predicates):
-        demand.setdefault(name, set()).update(predicates)
-
-    for stmt in reversed(tuple(body.iter())):
-        wanted = demand.get(getattr(stmt, "name", ""), {frozenset()})
-        if isinstance(stmt, Select):
-            remaining = wanted
-            for i, branch in enumerate(stmt.branches):
-                if i == len(stmt.branches) - 1:
-                    need(branch.value, remaining)
-                else:
-                    need(branch.value, {path | conjuncts(branch.select) for path in remaining})
-                    remaining = {path | {_failed(branch.select)} for path in remaining}
-        elif isinstance(stmt, (Assign, Accum)):
-            for name in stmt.deps():
-                if name != stmt.name:
-                    need(name, wanted)
-        elif isinstance(stmt, Write):
-            need(stmt.value, {frozenset()})
-    axes = {stmt.axis.name for stmt in body.iter() if isinstance(stmt, Loop)}
-    reads = tuple(stmt for stmt in body.iter() if isinstance(stmt, Load) and stmt.input in states)
+    A coordinate select can clamp a discarded branch to another position, so each read is taken where a use of it takes
+    it (``read_where_used``). A body that reads another state of ``states`` has none."""
+    reads = [load for load in read_where_used(body).loads if load.input in states]
     if any(read.input != store.output for read in reads):
         return ()
-    owned = []
-    for dim, cell in enumerate(store.index[1:]):
-        if not isinstance(cell, Var):
-            continue
-
-        def at_its_own(read, cell=cell, dim=dim) -> bool:
-            for path in demand.get(read.name, {frozenset()}):
-                says = _says(path, axes)
-                value = read.index[1 + dim]
-                while isinstance(value, TernaryExpression) and (said := says(value.cond)) is not None:
-                    value = value.if_true if said else value.if_false
-                if value != cell:
-                    return False
-            return True
-
-        if all(at_its_own(read) for read in reads):
-            owned.append(cell.name)
-    return tuple(owned)
+    cells = enumerate(store.index[1:], start=1)
+    return tuple(cell.name for at, cell in cells if isinstance(cell, Var) and all(read.index[at] == cell for read in reads))
 
 
 def state_cells(term, body: Body, store: Write, states: Collection[str]) -> Cells:

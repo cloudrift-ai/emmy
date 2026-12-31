@@ -61,9 +61,19 @@ The mark `fold-names-no-loop`, two tests. Its fix turns four masked tests red un
 
 ### 3. State under a mask
 
-Cause `mask-clamp`, 16 tests. A masked step reads the state at `mask ? b : 0`. The reader does not use the mask, so it
-cannot see that the block reads only its own cells, and shared memory for the state is not offered. By the decision
-above the fix is in the reader (`own_cells`), not in how the body is written.
+Cause `mask-clamp`, 16 tests: done. The written kernel keeps the clamp, and the form a schedule takes reads each state
+where a step uses it (`states_where_used`). One of the tests had another cause, and its mark says it now: it asks to
+keep a value that reads a recurrence (`no-keep`), and the kernel's one subroutines are its recurrences, so no value has
+a name to be kept under.
+
+One chunk of the gated delta rule (8 tokens, 48 heads, width 128) takes 39 us on an RTX 5090 as the compile picks it
+with nothing measured: it cuts the kernel. It took 113 us before #1710. Open is only that kernel forced whole: 2.2 ms
+as the cost model picks it, and at `WORK=t32` 22.8 ms with its states in global memory and 71.2 ms in shared memory,
+against 0.9 ms before #1710. The likely cause is that every cell computes the norms of the rows again: a value a loop
+repeats has no name any more, so nothing stores it once.
+
+Cause `mask-range`, 1 test, is another thing and is open. A causal mask bounds the keys a query folds, and the split of
+a reduction reads the loop's extent alone, so 512 keys are split where 128 are folded.
 
 ### 4. Kernels that got slower
 
@@ -122,6 +132,11 @@ many more schedules and takes over ten minutes.
 
 - **Two RTX 5090 rows do not finish.** `emmy golden realize` compiled them for almost two hours each before it was
   stopped. Find them with a time limit a row; they are likely chains of item 1.
+- **Two rows of other cards are as slow.** Row 166 of the RTX 4090 golden and row 0 of the V100 golden of
+  Qwen3.8-27B-AWQ-INT4 are one whole layer over 512 tokens, with the chunks of its recurrence written out. The lift
+  takes 65 s and a compile over ten minutes. They are chains of item 1. The lift reads the products of such a layer
+  apart, each with a copy of the sums they share: 189,000 statements for 70,000. Today only dead constants hide it from
+  the stored kernel.
 
 ## How to check a fix
 

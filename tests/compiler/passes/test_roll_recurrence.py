@@ -976,11 +976,11 @@ sub start(b in 0..2, i in 0..6, j in 0..{columns}) -> v0:
   v0 = load x[b, i, j]
 sub state(p0 in 0..5, b in 0..2, i in 0..6, j in 0..{columns}) -> v2 seed start[x]:
   in0 = load k[p0, b, i, j]
-  r0 = recur(p0 - {back}, b, p0 + 1, 0)
+  r0 = recur(p0 - {back}, b, p0, 0)
   v1 = in0 + r0
   old = recur(p0 - 1, b, i, j)
   v2 = select:
-    v1 when i == p0
+    v1 when i == p0 + 1
     old when true
 for b in 0..2:
   for i in 0..6:
@@ -999,7 +999,7 @@ for b in 0..2:
     states = [given["x"]] * back
     for p0 in range(5):
         state = states[-1].copy()
-        state[:, p0] = given["k"][p0, :, p0] + states[-back][:, p0 + 1, :1]
+        state[:, p0 + 1] = given["k"][p0, :, p0 + 1] + states[-back][:, p0, :1]
         states.append(state)
     return graph, given, states[-1]
 
@@ -1012,8 +1012,8 @@ def fill(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str
     fromloop = import_module("emmy.compiler.pipeline.passes.tile._fromloop")
     seeded = fromloop.seeded
 
-    def each_its_own(nests: Body, seeds: dict) -> tuple[Body, dict]:
-        body, extents = seeded(nests, seeds)
+    def each_its_own(*given) -> tuple[Body, dict]:
+        body, extents = seeded(*given)
         (batch,) = body
         (columns,) = batch.body
         seed, steps, last = columns.body
@@ -1512,15 +1512,6 @@ def _held(kernel: KernelOp) -> set[str]:
         "own_cells sees no cell of the block's own and shared memory for a state is not offered; main offers it"
     ),
 )
-@pytest.mark.known_gap(
-    "one chunk",
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory for a state, or a value to keep, is not offered; main offers it"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.parametrize("case", list(_HELD))
@@ -1535,16 +1526,6 @@ def test_a_sweep_width_keeps_the_buffers_of_the_kernels_own_in_shared_memory_on_
     assert len(_held(kernel)) == buffers and (steps.grid[0], steps.block[0]) == ((2,), (32,)), "a block a head"
 
 
-@pytest.mark.known_gap(
-    "one chunk",
-    "every value kept",
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory for a state, or a value to keep, is not offered; main offers it"
-    ),
-)
 @pytest.mark.known_gap(
     "gated",
     run=False,
@@ -1607,50 +1588,23 @@ def _one_held() -> dict:
     return {**pins, min(cells, key=cells.__getitem__): ""}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KeyError,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory for a state, or a value to keep, is not offered; main offers it"
-    ),
-)
 def test_each_buffer_of_the_kernels_own_has_its_own_storage() -> None:
     """One state in shared memory, each row of it a column longer than the state's so that threads a row apart meet no
     bank conflict, and the other in global memory: a buffer the launch owns."""
     compiled, node_id, kernel = _steps(_ONE_CHUNK, _one_held(), Context.from_target((12, 0)))
-    (held,) = (stmt for stmt in kernel.body.iter() if isinstance(stmt, Smem))
+    (held,) = (stmt for stmt in kernel.body.iter() if isinstance(stmt, Smem) and stmt.name.endswith("__held"))
     (owned,) = compiled.nodes[node_id].op.own_buffers
     scheduled = _scheduled(compiled.nodes[node_id].op)
     (state,) = (name for name in scheduled.own_buffers if f"{name}__held" == held.name)
     assert owned != state and held.extents[-1] == scheduled.outputs[state].shape[-1].as_static() + 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KeyError,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory for a state, or a value to keep, is not offered; main offers it"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 def test_a_state_in_shared_memory_beside_one_in_global_memory_matches_eager_on_the_gpu() -> None:
     _steps_on_the_gpu(_ONE_CHUNK, _one_held(), _HELD["one chunk"][1])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory for a state, or a value to keep, is not offered; main offers it"
-    ),
-)
 def test_the_buffers_shared_memory_holds_fit_together() -> None:
     """Each buffer is offered shared memory where a block's room holds it alone, and no row keeps more there than the
     room holds together: with room for either state and not both, every row holds one, or none."""
@@ -1673,15 +1627,6 @@ def test_the_buffers_shared_memory_holds_fit_together() -> None:
     assert rows(max(taken.values())) == (taken, {frozenset(), first, second})
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=pytest.fail.Exception,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory for a state, or a value to keep, is not offered; main offers it"
-    ),
-)
 def test_pins_that_name_buffers_for_shared_memory_no_row_can_hold_are_an_error() -> None:
     """Refused with the sizes where the schedule first reads the kernel, in a piece of a cut too, since each key names
     one buffer by its content: no other row of the kernel is tried. A row the compile follows is refused quietly."""
@@ -1711,15 +1656,6 @@ def test_pins_that_name_buffers_for_shared_memory_no_row_can_hold_are_an_error()
         first(replace(term, row=one, validate_pins=False))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory for a state, or a value to keep, is not offered; main offers it"
-    ),
-)
 def test_a_row_the_lowered_kernel_has_no_room_for_is_not_taken(monkeypatch) -> None:
     """The room the schedule reads is of the kernel's own buffers alone. Where the lowered kernel needs more, the row
     is declined and its kernel is left unlowered, which moves the pick on: none is built that says it keeps a buffer
@@ -1779,9 +1715,8 @@ def _every_value_held() -> tuple[dict[str, str], int]:
     strict=True,
     raises=AssertionError,
     reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory for a state, or a value to keep, is not offered; main offers it"
+        "known gap (#1710, no-keep): the kernel's one subroutines are its recurrences, so kernel_seams offers no "
+        "`keep` for a value that reads one and each reader computes it; main keeps it in a buffer"
     ),
 )
 def test_a_kernel_that_runs_its_recurrences_keeps_every_value_that_reads_one() -> None:
@@ -1907,15 +1842,6 @@ for i in 0..2:
     assert tuple(cells.as_static() for cells in port.shape) == (2, 48)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory for a state, or a value to keep, is not offered; main offers it"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 def test_a_kernel_that_keeps_every_value_that_reads_a_recurrence_matches_eager_on_the_gpu() -> None:
