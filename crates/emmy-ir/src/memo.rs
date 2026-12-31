@@ -27,6 +27,7 @@ impl<K, V> Weighter<K, V> for Weigh<K, V> {
 pub fn clear_all() {
     crate::expr::exact_ranges().clear();
     crate::expr::presburger::decisions().clear();
+    crate::normalize::outlines().clear();
 }
 
 /// A bounded cache: at most `capacity` of weight, each entry weighing what `weigh` says of it.

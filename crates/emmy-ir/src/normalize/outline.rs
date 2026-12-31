@@ -12,7 +12,7 @@
 //! subroutine, over the box of what the calls read between them ([`Outline::boxed`]).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::{AffineTerms, affine_sum, affine_terms, canonical_subroutine, unranked, with_bodies};
 use super::{extend_simplify_ctx, inner_ctx};
@@ -21,12 +21,27 @@ use crate::body::{Body, Seed, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{ExprClass, Expression, Interval, SimplifyCtx};
 use crate::field::{Exprs, Names, SubroutineRef};
+use crate::memo::Memo;
 use crate::statement::*;
 use crate::{Name, Result};
 
 /// `body` with each reduction and each value that is repeated work a call of a subroutine, named by its content: what the cut
 /// reads. A value of a step stays where it stands, since no kernel ahead of the steps can compute it.
+///
+/// Remembered: the lift reads a kernel along its repeated values, and the cut then reads the same kernel. Two bodies that
+/// differ in a size hint alone are equal, so the hash that tells them apart stands beside the body.
 pub(super) fn reductions_outlined(body: &Body) -> Result<Body> {
+    outlines().get_or_try_insert(&(body.exact_hash(), body.clone()), || outlined(body))
+}
+
+/// The outlines a process remembers, a statement one weight.
+pub(crate) fn outlines() -> &'static Memo<(u64, Body), Body> {
+    static OUTLINES: OnceLock<Memo<(u64, Body), Body>> = OnceLock::new();
+    OUTLINES
+        .get_or_init(|| Memo::weighted(1_000_000, |(_, body), _| body.iter_stmts().len() as u64))
+}
+
+fn outlined(body: &Body) -> Result<Body> {
     let mut outline = Outline::default();
     // What a recurrence's step computes, or its start, is outlined in the subroutine that holds it.
     let held = body.map_reached(&mut |sub| {

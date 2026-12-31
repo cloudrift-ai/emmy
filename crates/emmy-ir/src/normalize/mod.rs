@@ -154,6 +154,7 @@ mod definitions;
 mod levels;
 mod once;
 mod outline;
+pub(crate) use outline::outlines;
 mod parts;
 mod plain;
 mod roll;
