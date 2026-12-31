@@ -820,9 +820,16 @@ impl<'a> Run<'a> {
         let floats = [DType::F16, DType::BF16, DType::F32, DType::F64];
         ended((!typed.value.may_be_infinite() || floats.contains(&to)).then_some(()))?;
         if typed.value.is_literal() {
-            return match to.holds(typed.value.number) {
-                true => Ok(Typed::of(typed.value, Ty::Of(to))),
-                false => outside(format!("a number that {to} does not hold")),
+            // A loaded whole number is a number here, which a half-width float rounds to the nearest it holds.
+            let drawn = typed.value.as_whole().filter(|_| typed.drawn);
+            let near = drawn.filter(|_| [DType::F16, DType::BF16].contains(&to));
+            return match (
+                to.holds(typed.value.number),
+                near.and_then(|of| to.nearest(of)),
+            ) {
+                (true, _) => Ok(Typed::of(typed.value, Ty::Of(to))),
+                (false, Some(near)) => Ok(Typed::of(Value::whole(near), Ty::Of(to))),
+                (false, None) => outside(format!("a number that {to} does not hold")),
             };
         }
         let from = match typed.ty {

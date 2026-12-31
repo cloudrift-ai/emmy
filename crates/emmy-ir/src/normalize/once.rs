@@ -803,7 +803,9 @@ fn every_name(body: &Body, out: &mut HashSet<Name>) {
 /// one takes a number (`x_1`), with the statements that read it. So every such value has a name of its own, and
 /// one that is equal to another, or that a loop repeats, is not held back by its name. [`restored`] gives a value
 /// its name back wherever that says the same.
-pub(crate) fn fresh_names(body: &Body) -> (Body, HashMap<Name, Name>) {
+///
+/// With `hidden` only a binding that hides another one takes a number: two loops side by side may bind one name each.
+pub(crate) fn fresh_names(body: &Body, hidden: bool) -> (Body, HashMap<Name, Name>) {
     // How often plain computations bind each name, and the names anything else binds, updates or walks.
     fn bindings(body: &Body, plain_ones: &mut HashMap<Name, usize>, others: &mut HashSet<Name>) {
         for stmt in body.stmts() {
@@ -834,7 +836,9 @@ pub(crate) fn fresh_names(body: &Body) -> (Body, HashMap<Name, Name>) {
         repeated: HashSet<Name>,
         taken: HashSet<Name>,
         numbers: HashMap<Name, usize>,
+        /// The names bound so far, or with `hidden` those that are bound where the walk stands.
         met: HashSet<Name>,
+        hidden: bool,
         /// The name that reads of a repeated name mean where the walk stands.
         now: HashMap<Name, Name>,
         stands_for: HashMap<Name, Name>,
@@ -847,10 +851,14 @@ pub(crate) fn fresh_names(body: &Body) -> (Body, HashMap<Name, Name>) {
                 let mut stmt = reading_values(stmt, &self.now);
                 if !nested.is_empty() {
                     let around = self.now.clone();
+                    let bound = self.hidden.then(|| self.met.clone());
                     let bodies = (nested.iter())
                         .map(|inner| {
                             let inner = self.scope(inner);
                             self.now = around.clone();
+                            if let Some(bound) = &bound {
+                                self.met = bound.clone();
+                            }
                             inner
                         })
                         .collect();
@@ -900,6 +908,7 @@ pub(crate) fn fresh_names(body: &Body) -> (Body, HashMap<Name, Name>) {
         taken,
         numbers: HashMap::new(),
         met: HashSet::new(),
+        hidden,
         now: HashMap::new(),
         stands_for: HashMap::new(),
     };

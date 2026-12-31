@@ -2693,9 +2693,14 @@ mod tests {
         };
         let spelled = "for i in 0..9:\n  y = load Y[i]\n  for k in 0..9:\n    x = load X[i, k]\n    t <- add(t, x) over k\n  s = y + t\n  O[i] = s\n";
         assert_eq!(free(&within("", "  O[i] = s\n")), free(spelled));
-        // Read behind the loop it is what the last trip left, and read ahead of its value what the trip before left.
+        // Read behind the loop it is what the last trip left. Read ahead of its value it is that value, since the order of
+        // a scope says nothing.
         untold(&within("", "O[0] = s\n"), "a name with no value: s");
-        untold(&within("  p = copy(s)\n  P[i] = p\n", "  O[i] = s\n"), why);
+        let ahead = spelled.replace("  s = y", "  P[i] = y\n  s = y");
+        assert_eq!(
+            free(&within("  p = copy(s)\n  P[i] = p\n", "  O[i] = s\n")),
+            free(&ahead)
+        );
     }
 
     /// Short loops are run whole, however many copies of a statement they make: neither the order of a nest, nor whether a

@@ -390,18 +390,9 @@ def test_a_store_of_another_value_without_the_step_offers_no_split() -> None:
     assert split_forks(Match(graph=lifted, root_node_id=node.id, rule=None), node) is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, name-twice): a kernel that binds a name twice, or reads it ahead of its definition, is "
-        "refused (loop/ir.py _validate) or keeps both definitions; main's normal form names them apart"
-    ),
-)
 def test_a_value_defined_at_two_scopes_is_one_definition_of_the_recurrence() -> None:
     """A lowered term defines a value where each reader stands: the gain beside the contraction that reads it, and
-    again in the loop over the cells. The part kernels of a split outline the state's value by name, so the body
-    takes its normal form first, which keeps one definition."""
+    again in the loop over the cells. Each is a name of its own, and the step computes the value once."""
     from emmy.compiler.ir.expression import Literal  # noqa: PLC0415
     from emmy.compiler.ir.loop.analysis import BodyAnalysis  # noqa: PLC0415
     from emmy.compiler.ir.loop.assembly import recurrences  # noqa: PLC0415
