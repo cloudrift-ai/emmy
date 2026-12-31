@@ -983,7 +983,11 @@ fn crossed((one, m): (&Unit, &Link), (other, n): (&Unit, &Link)) -> bool {
 /// `body` with its loops shared, in this scope and in every one inside it.
 fn shared(body: &Body, reading: &mut Reading) -> Body {
     let mut out = match reading.once {
-        true => super::once::each_value_once(body),
+        true => {
+            let moved = work_moved_out(body);
+            (reading.taken).extend(moved.iter_stmts().iter().flat_map(|stmt| stmt.defines()));
+            super::once::each_value_once(&moved)
+        }
         false => body.clone(),
     };
     loop {
