@@ -1,6 +1,6 @@
 //! `Body`, `Subroutine` and `Cone` as Python classes, and the module's functions over bodies and statements.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use emmy_ir::Name;
