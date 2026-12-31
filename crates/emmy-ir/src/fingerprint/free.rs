@@ -24,7 +24,7 @@ use crate::dtype::{DType, promote};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, Expression, Num};
 use crate::fingerprint::fold;
-use crate::fingerprint::model::{Code, FAR, Operands, Value, started};
+use crate::fingerprint::model::{Code, FAR, Operands, Value, Word, started};
 use crate::fingerprint::order::Stored;
 use crate::fingerprint::symbol::{self, Free as Symbol};
 use crate::hash::WordMap;
@@ -446,11 +446,23 @@ pub(in crate::fingerprint) struct Loops {
     shapes: RefCell<HashMap<String, usize>>,
 }
 
+/// Folds of one loop that are run together: a fold and those its value is computed from.
+struct Group {
+    /// The folds, by their places in the loop's.
+    folds: Vec<usize>,
+    /// Those of them that take their total from this group: the ones it is the group of.
+    own: Vec<usize>,
+    /// Whether what they are computed from reads what one of them folds.
+    carried: bool,
+}
+
 /// What a run reads off one loop.
 struct Facts {
     folds: Vec<Accum>,
     /// Whether its body reads what it folds.
     carried: bool,
+    /// Its folds in the groups they are run in ([`groups_of`]).
+    groups: Vec<Group>,
     /// The folds that start anew where the loop does.
     started: Vec<Accum>,
     /// The stores in it, by their places in memory.
@@ -494,7 +506,8 @@ impl Loops {
         let mut shapes = self.shapes.borrow_mut();
         let known = shapes.len();
         let facts = Rc::new(Facts {
-            carried: carries(l, &folds),
+            carried: carries(&l.body, &folds),
+            groups: groups_of(l, &folds),
             folds,
             started,
             writes,
@@ -576,11 +589,11 @@ fn read_by(stmt: &Statement) -> Vec<Name> {
     }
 }
 
-/// Whether a trip of `l` reads what the trips ahead of it left in one of `folds`, folds it by a second operation or starts it
-/// again in a loop within: its folds are then no fold of a term each.
-fn carries(l: &Loop, folds: &[Accum]) -> bool {
+/// Whether a trip of a loop of `body` reads what the trips ahead of it left in one of `folds`, folds it by a second
+/// operation or starts it again in a loop within: its folds are then no fold of a term each.
+fn carries(body: &Body, folds: &[Accum]) -> bool {
     let fold = |name: &Name| folds.iter().find(|accum| accum.name == *name);
-    l.body.iter_stmts().iter().any(|stmt| match &**stmt {
+    body.iter_stmts().iter().any(|stmt| match &**stmt {
         Statement::Accum(accum) => {
             let from = accum.base.filter(|from| *from != accum.name);
             fold(&accum.name).is_some_and(|held| held.op != accum.op)
@@ -593,6 +606,82 @@ fn carries(l: &Loop, folds: &[Accum]) -> bool {
         }
         _ => read_by(stmt).iter().any(|name| fold(name).is_some()),
     })
+}
+
+/// The folds of `l` in the groups a run takes them in. What a loop leaves in a fold is told by the folds that fold is
+/// computed from, and by none of the others: a loop of two sums that both read a running maximum is, for each sum, the
+/// loop of that sum and the maximum, and for the maximum the loop of it alone. So a group is a fold with the folds
+/// that the statements it is computed from fold, each group once, and a fold takes its total from the group that is
+/// its own. Where every fold reads every other there is one group, of all.
+fn groups_of(l: &Loop, folds: &[Accum]) -> Vec<Group> {
+    let all: Vec<usize> = (0..folds.len()).collect();
+    let whole = |carried| {
+        vec![Group {
+            folds: all.clone(),
+            own: all.clone(),
+            carried,
+        }]
+    };
+    if !carries(&l.body, folds) {
+        return whole(false);
+    }
+    let mut groups: Vec<Group> = Vec::new();
+    for (at, accum) in folds.iter().enumerate() {
+        let Ok(cone) = l.body.cone(&[accum.name]) else {
+            return whole(true);
+        };
+        let folded: HashSet<Name> = (cone.iter_stmts().iter())
+            .filter_map(|stmt| match &**stmt {
+                Statement::Accum(accum) => Some(accum.name),
+                _ => None,
+            })
+            .collect();
+        let reached: Vec<usize> = (all.iter().copied())
+            .filter(|fold| folded.contains(&folds[*fold].name))
+            .collect();
+        if !reached.contains(&at) {
+            return whole(true);
+        }
+        match groups.iter_mut().find(|group| group.folds == reached) {
+            Some(group) => group.own.push(at),
+            None => {
+                let of: Vec<Accum> = reached.iter().map(|fold| folds[*fold].clone()).collect();
+                groups.push(Group {
+                    carried: carries(&cone, &of),
+                    folds: reached,
+                    own: vec![at],
+                });
+            }
+        }
+    }
+    groups
+}
+
+/// The most folds of a group whose every order is run.
+const ORDERED: usize = 4;
+
+/// Every order of `count` places where they are few, and the one they stand in where they are more.
+fn orders_of(count: usize) -> Vec<Vec<usize>> {
+    fn of(places: &[usize]) -> Vec<Vec<usize>> {
+        if places.len() <= 1 {
+            return vec![places.to_vec()];
+        }
+        let mut out = Vec::new();
+        for at in 0..places.len() {
+            let mut rest = places.to_vec();
+            let first = rest.remove(at);
+            out.extend(of(&rest).into_iter().map(|mut order| {
+                order.insert(0, first);
+                order
+            }));
+        }
+        out
+    }
+    let places: Vec<usize> = (0..count).collect();
+    match count <= ORDERED {
+        true => of(&places),
+        false => vec![places],
+    }
 }
 
 /// Whether `body` gives `name` a value by a statement of its own, or of a loop in it, ahead of all else that names it.
@@ -1662,37 +1751,64 @@ impl Run<'_> {
             return self.each_trip(l, (first, last), env, types, walk);
         }
         let spans = ends.map(|end| self.known(&end));
-        let (least, most) = spans[1].plus(&spans[0].scaled(-1)).bounds();
+        let (least_trips, most) = spans[1].plus(&spans[0].scaled(-1)).bounds();
         if most <= 0 {
             return Ok(());
         }
         let level = self.opened()?;
         let number = symbol::free(Symbol::Trip(level));
-        let states = (facts.carried).then(|| Self::states(&facts.folds, level, types));
         let span = self.counted(number, &spans);
         let trip = self.on_span(ends[0].value.plus(&number), span, Ty::Of(DType::I32));
-        let term = self.once(
-            (l, level),
-            &facts.folds,
-            states.as_deref(),
-            trip,
-            env,
-            types,
-            walk,
-        )?;
         let count = ends[1].value.minus(&ends[0].value);
-        match facts.carried {
-            true => {
-                let turns = self.turns(&facts.folds, &term.0, env)?;
-                let held = turns.behind(level, &count, least >= 0);
-                let types = Self::types_of(&facts.folds, types);
-                for ((accum, value), ty) in facts.folds.iter().zip(held).zip(types) {
-                    env.insert(accum.name, Slot::Value(Typed::of(value, ty)));
-                }
-                Ok(())
+        // The loop is run once for each group of its folds, as it is for each store: every group reads what the names
+        // held where the loop starts, and a fold takes what its own group leaves in it.
+        let mut carried: Vec<(Name, Typed)> = Vec::new();
+        let mut plain: Vec<(Vec<Accum>, Vec<Slot>)> = Vec::new();
+        for group in &facts.groups {
+            let folds: Vec<Accum> = (group.folds.iter())
+                .map(|fold| facts.folds[*fold].clone())
+                .collect();
+            let own = |fold: &Accum| {
+                let at = facts.folds.iter().position(|held| held.name == fold.name);
+                at.is_some_and(|at| group.own.contains(&at))
+            };
+            if !group.carried {
+                let (term, _) = self.once((l, level), &folds, None, trip, env, types, walk)?;
+                let (folds, term): (Vec<Accum>, Vec<Slot>) =
+                    (folds.into_iter().zip(term)).filter(|(fold, _)| own(fold)).unzip();
+                plain.push((folds, term));
+                continue;
             }
-            false => self.fold_over(&facts.folds, (&count, least, level), &term.0, env, types),
+            // The order the folds are written in is no part of what they leave. Each order of a few is run, and the
+            // one that stands gives the least hashes: the same one whichever way they were written.
+            let mut least: Option<(Vec<Word>, Vec<(Name, Typed)>)> = None;
+            for order in orders_of(folds.len()) {
+                let folds: Vec<Accum> = order.iter().map(|at| folds[*at].clone()).collect();
+                let states = Self::states(&folds, level, types);
+                let (term, _) =
+                    self.once((l, level), &folds, Some(&states), trip, env, types, walk)?;
+                let turns = self.turns(&folds, &term, env)?;
+                let held = turns.behind(level, &count, least_trips >= 0);
+                let mut words: Vec<Word> = held.iter().map(|value| value.word).collect();
+                words.sort_unstable();
+                if least.as_ref().is_some_and(|(held, _)| *held <= words) {
+                    continue;
+                }
+                let types = Self::types_of(&folds, types);
+                let left = (folds.iter().zip(held).zip(types))
+                    .filter(|((fold, _), _)| own(fold))
+                    .map(|((fold, value), ty)| (fold.name, Typed::of(value, ty)));
+                least = Some((words, left.collect()));
+            }
+            carried.extend(least.expect("an order").1);
         }
+        for (name, total) in carried {
+            env.insert(name, Slot::Value(total));
+        }
+        for (folds, term) in plain {
+            self.fold_over(&folds, (&count, least_trips, level), &term, env, types)?;
+        }
+        Ok(())
     }
 
     /// Every trip of `first..last`, one behind the other.

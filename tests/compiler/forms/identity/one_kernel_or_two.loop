@@ -227,3 +227,79 @@ for i in 0..4:
       v = x * y
       W[i, k, j] = v
   Y[i] = acc
+
+# What a loop leaves in a fold is told by the folds that fold is computed from, and by none of the others. Two sums that
+# each read one running maximum, as the join of the partial results of a softmax has them: in one loop, or in a loop
+# each with the maximum again.
+# kernel
+for k in 0..16:
+  f32 x_k = load P[0, k]
+  f32 p_s = load P[1, k]
+  a_s = s * m
+  f32 p_t = load P[2, k]
+  a_t = t * m
+  s <- add(a_s, p_s) over k
+  t <- add(a_t, p_t) over k
+  m <- maximum(m, x_k) over k
+v = t / s
+O[] = v
+# same
+for k in 0..16:
+  f32 x_k = load P[0, k]
+  f32 p_s = load P[1, k]
+  a_s = s * m
+  s <- add(a_s, p_s) over k
+  m <- maximum(m, x_k) over k
+for l in 0..16:
+  f32 x_l = load P[0, l]
+  f32 p_t = load P[2, l]
+  a_t = t * n
+  t <- add(a_t, p_t) over l
+  n <- maximum(n, x_l) over l
+v = t / s
+O[] = v
+# The second sum reads the first: another kernel.
+# apart
+for k in 0..16:
+  f32 x_k = load P[0, k]
+  f32 p_s = load P[1, k]
+  a_s = s * m
+  f32 p_t = load P[2, k]
+  a_t = s * m
+  s <- add(a_s, p_s) over k
+  t <- add(a_t, p_t) over k
+  m <- maximum(m, x_k) over k
+v = t / s
+O[] = v
+
+# A fold that reads no other is a plain fold of its loop, though others of the loop read it: the running maximum that
+# is stored beside the sums, from their loop or from a loop of its own.
+# kernel
+for k in 0..16:
+  f32 x_k = load P[0, k]
+  f32 p_s = load P[1, k]
+  a_s = s * m
+  f32 p_t = load P[2, k]
+  a_t = t * m
+  s <- add(a_s, p_s) over k
+  t <- add(a_t, p_t) over k
+  m <- maximum(m, x_k) over k
+v = t / s
+O[] = v
+M[] = m
+# same
+for k in 0..16:
+  f32 x_k = load P[0, k]
+  f32 p_s = load P[1, k]
+  a_s = s * n
+  f32 p_t = load P[2, k]
+  a_t = t * n
+  s <- add(a_s, p_s) over k
+  t <- add(a_t, p_t) over k
+  n <- maximum(n, x_k) over k
+for l in 0..16:
+  f32 x_l = load P[0, l]
+  m <- maximum(m, x_l) over l
+v = t / s
+O[] = v
+M[] = m
