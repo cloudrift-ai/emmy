@@ -115,7 +115,7 @@ CTX = Context.from_target((12, 0), gpu_name="NVIDIA GeForce RTX 5090")
 
 
 def _kept(code: str, ctx=CTX):
-    """The program, the pins that keep its step's values, and its one kernel after the cut, with the node id."""
+    """The program, the pins that keep its step's values and cut nothing, and its one kernel, with the node id."""
     graph, keep, cut, node = _cut(code, ctx)
     return graph, keep, node, cut.nodes[node].op
 
@@ -126,7 +126,8 @@ def _cut(code: str, ctx=CTX, placed: dict[str, str] | None = None):
     (walk,) = [
         node for node in Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph, ctx=ctx).nodes.values() if isinstance(node.op, TileOp)
     ]
-    keep = placed if placed is not None else {seam.spelling: "keep" for seam in kernel_seams(walk.op) if "keep" in seam.values}
+    kept = {seam.spelling: "keep" for seam in kernel_seams(walk.op) if "keep" in seam.values}
+    keep = placed if placed is not None else {"PLACE": "fuse", **kept}
     with pinned_knobs({**keep, "FAST_MATH": "off"}):
         cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph, ctx=ctx)
     (node,) = [node for node, n in cut.nodes.items() if isinstance(n.op, TileOp) and n.op.op is not None]

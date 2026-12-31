@@ -9,7 +9,7 @@ import pytest
 from emmy.compiler.backend.cuda import ptxas
 from emmy.compiler.context import Context
 from emmy.compiler.dim import Dim
-from emmy.compiler.dtype import F16
+from emmy.compiler.dtype import F8E4M3, F16
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.atom import ATOM_REGISTRY, atoms_for
 from emmy.compiler.ir.base import InputOp
@@ -32,6 +32,7 @@ from emmy.compiler.ir.kernel.ir import (
 )
 from emmy.compiler.ir.schedule.catalog import MAX_FRAGMENT_REGISTERS, warp_tile_moves
 from emmy.compiler.ir.stmt import Assign, Body, Let, Load, Loop, Write
+from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import TILE_PASSES, Pipeline
 from emmy.compiler.pipeline.knob import family_value
@@ -47,6 +48,20 @@ def _graph(*, m: int = 16, n: int = 16, k: int = 4, trans: bool = False) -> Grap
     graph.add_node(InputOp(), [], Tensor("b", (n, k) if trans else (k, n), dtype=F16), node_id="b")
     graph.add_node(LinearOp() if trans else MatmulOp(), ["a", "b"], Tensor("c", (m, n), dtype=F16), node_id="c")
     graph.inputs, graph.outputs = ["a", "b"], ["c"]
+    return graph
+
+
+def _fp8_graph(*fp8: str, m: int = 32, n: int = 32, k: int = 32) -> Graph:
+    """``_graph``'s transposed product with the operands named in ``fp8`` stored in bytes and decoded."""
+    graph = Graph()
+    for name, rows in (("a", m), ("b", n)):
+        stored = f"{name}_bits" if name in fp8 else name
+        graph.add_node(InputOp(), [], Tensor(stored, (rows, k), dtype=F8E4M3 if name in fp8 else F16), node_id=stored)
+        graph.inputs.append(stored)
+        if name in fp8:
+            graph.add_node(ElementwiseOp("from_f8e4m3"), [stored], Tensor(name, (rows, k), dtype=F16), node_id=name)
+    graph.add_node(LinearOp(), ["a", "b"], Tensor("c", (m, n), dtype=F16), node_id="c")
+    graph.outputs = ["c"]
     return graph
 
 
@@ -371,6 +386,29 @@ def test_sm70_computed_tiles_use_the_same_paired_layouts(monkeypatch) -> None:
     assert _slab_writes(kernel, "_b_smem", "V70B")
     assert {(load.slab_layout, load.pair_frag is not None) for load in _drains(kernel, "a")} == {("V70A", True)}
     assert {(load.slab_layout, load.pair_frag is not None) for load in _drains(kernel, "b")} == {("V70B", True)}
+
+
+@pytest.mark.parametrize("fp8", ["a", "b", "ab"])
+def test_sm70_fill_converts_a_stored_fp8_operand(monkeypatch, fp8) -> None:
+    """Volta's staged fragments are read from 16-bit slabs, so the fill converts FP8 as it stores it, one deep. A
+    weight it fills lies by the slab's own rows, whatever way the buffer lies."""
+    ctx = Context(compute_capability=(7, 0))
+    _pin(monkeypatch, VOLTA, tile="f2x2/k4", stage="d1/smem")
+    kernel, _, _ = _source(_fp8_graph(*fp8), ctx)
+    assert {smem.dtype for smem in statements(kernel, Smem)} == {F16}
+    assert {(load.slab_layout, load.pair_frag is not None) for load in _drains(kernel, "a")} == {("V70A", True)}
+    assert {(load.slab_layout, load.pair_frag is not None) for load in _drains(kernel, "b")} == {("V70B" if "b" in fp8 else "V70A", True)}
+    _pin(monkeypatch, VOLTA, tile="f2x2/k4", stage="d2/smem")
+    with pytest.raises(ValueError, match="does not resolve"):
+        Pipeline.build(TILE_PASSES).run(_fp8_graph(*fp8), ctx=ctx)
+
+
+def test_sm70_fp8_weight_keeps_its_tile_from_global_memory(monkeypatch) -> None:
+    """The converting fill stands beside the tile that reads the weight's bytes from global memory, and converts them in
+    the fragment load; it does not take its place."""
+    _pin(monkeypatch, VOLTA, tile="f2x2/k4")
+    kernel, knobs, _ = _source(_fp8_graph("b"), Context(compute_capability=(7, 0)))
+    assert statements(kernel, MmaSyncPtx) and not statements(kernel, Smem) and not family_value(knobs, "STAGE")
 
 
 def test_sm70_gmem_direct_tile_keeps_the_ordinary_accumulator_map(monkeypatch) -> None:

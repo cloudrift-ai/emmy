@@ -1,0 +1,35 @@
+{"compute_cap": [7, 0],
+ "note": "A product of two stored FP8 operands on Volta, which multiplies no bytes and whose fragment loads read 16-bit slabs alone: the fill converts both operands as it stores them. Every tensor-core tile was refused, so the pre-attention products of an FP8 checkpoint ran as cooperative sums.",
+ "programs": [
+  {"inputs":["x_bits","w_bits"],"outputs":["o"],"nodes":[
+   {"id":"x_bits","op":"input","outputs":[["x_bits","f8e4m3",[32,1024]]]},
+   {"id":"w_bits","op":"input","outputs":[["w_bits","f8e4m3",[256,1024]]]},
+   {"id":"x","op":"tensor.elementwise","attrs":{"op":"from_f8e4m3"},"inputs":["x_bits"],"outputs":[["x","f16",[32,1024]]]},
+   {"id":"w","op":"tensor.elementwise","attrs":{"op":"from_f8e4m3"},"inputs":["w_bits"],"outputs":[["w","f16",[256,1024]]]},
+   {"id":"o","op":"torch.linear","inputs":["x","w"],"outputs":[["o","f16",[32,256]]]}
+  ]}
+ ],
+ "kernels": [
+  {"loop_ir":{"inputs":["x_bits","w_bits"],"outputs":["o"],"nodes":[
+   {"id":"w_bits","op":"input","outputs":[["w_bits","f8e4m3",[256,1024]]]},
+   {"id":"x_bits","op":"input","outputs":[["x_bits","f8e4m3",[32,1024]]]},
+   {"id":"o","op":"loop","attrs":{"body":[
+    "for a0 in 0..32:",
+    "  for a2 in 0..256:",
+    "    for a1 in 0..1024:",
+    "      f8e4m3 in0__2__c3 = load x_bits[a0, a1]",
+    "      f16 in0__4__c1 = from_f8e4m3(in0__2__c3)",
+    "      f8e4m3 in0__0__c4 = load w_bits[a2, a1]",
+    "      f16 in1__4__c2 = from_f8e4m3(in0__0__c4)",
+    "      f32 in0__5 = in0__4__c1 * in1__4__c2",
+    "      acc__5 <- add(acc__5, in0__5) over a1",
+    "    o[a0, a2] = acc__5"
+   ]},"inputs":["x_bits","w_bits"],"outputs":[["o","f16",[32,256]]]}
+  ]},"formed":true,"traced":0,"origins":["o","w","x"]}
+ ],
+ "rows": [
+  {"name":"k_linear",
+   "kernel":0,
+   "pins":{"FAST_MATH":false},
+   "knobs":{"WORK":"w1x2","TILE":"mma_m8n8k4_f16_f32/f2x4/k4","REDUCE":"","STAGE":"d1/smem"}}
+ ]}

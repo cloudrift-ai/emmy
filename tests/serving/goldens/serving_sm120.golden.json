@@ -209049,11 +209049,11 @@
     "    view_3[0, 64 * a1 + a2] = v__58"
    ]},"inputs":["hidden","p_input_layernorm_weight","linear_wt","p_q_norm_weight"],"outputs":[["view_3","f16",[1,256]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["hidden","p_input_layernorm_weight","linear_wt"],"outputs":["view_3__place_297b3b9edf_0"],"nodes":[
+  {"loop_ir":{"inputs":["hidden","p_input_layernorm_weight","linear_wt"],"outputs":["view_3__place_e5ecf94bf5_0"],"nodes":[
    {"id":"hidden","op":"input","outputs":[["hidden","f16",[1,64]]]},
    {"id":"linear_wt","op":"input","outputs":[["linear_wt","f16",[64,512]]]},
    {"id":"p_input_layernorm_weight","op":"input","outputs":[["p_input_layernorm_weight","f16",[64]]]},
-   {"id":"view_3__place_297b3b9edf_0","op":"loop","attrs":{"body":[
+   {"id":"view_3__place_e5ecf94bf5_0","op":"loop","attrs":{"body":[
     "for p0 in 0..4:",
     "  for v0__c9 in 0..64:",
     "    for v0__c14 in 0..64:",
@@ -209087,16 +209087,16 @@
     "  v2__c3 = v0__c1 / v1__c2",
     "  let f32 v3__c4 = 9.999999974752427e-07",
     "  v4__c5 = v2__c3 + v3__c4",
-    "  view_3__place_297b3b9edf_0__value = rsqrt(v4__c5)",
-    "  view_3__place_297b3b9edf_0[0, p0] = view_3__place_297b3b9edf_0__value"
-   ]},"inputs":["hidden","p_input_layernorm_weight","linear_wt"],"outputs":[["view_3__place_297b3b9edf_0","f32",[1,4]]]}
+    "  view_3__place_e5ecf94bf5_0__value = rsqrt(v4__c5)",
+    "  view_3__place_e5ecf94bf5_0[p0, 0] = view_3__place_e5ecf94bf5_0__value"
+   ]},"inputs":["hidden","p_input_layernorm_weight","linear_wt"],"outputs":[["view_3__place_e5ecf94bf5_0","f32",[4,1]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["view_3__place_297b3b9edf_0","hidden","p_input_layernorm_weight","linear_wt","p_q_norm_weight"],"outputs":["view_3"],"nodes":[
+  {"loop_ir":{"inputs":["view_3__place_e5ecf94bf5_0","hidden","p_input_layernorm_weight","linear_wt","p_q_norm_weight"],"outputs":["view_3"],"nodes":[
    {"id":"hidden","op":"input","outputs":[["hidden","f16",[1,64]]]},
    {"id":"linear_wt","op":"input","outputs":[["linear_wt","f16",[64,512]]]},
    {"id":"p_input_layernorm_weight","op":"input","outputs":[["p_input_layernorm_weight","f16",[64]]]},
    {"id":"p_q_norm_weight","op":"input","outputs":[["p_q_norm_weight","f16",[64]]]},
-   {"id":"view_3__place_297b3b9edf_0","op":"input","outputs":[["view_3__place_297b3b9edf_0","f32",[1,4]]]},
+   {"id":"view_3__place_e5ecf94bf5_0","op":"input","outputs":[["view_3__place_e5ecf94bf5_0","f32",[4,1]]]},
    {"id":"view_3","op":"loop","attrs":{"body":[
     "for a1 in 0..4:",
     "  for a2 in 0..64:",
@@ -209125,7 +209125,7 @@
     "      v4__c4 <- add(v4__c4, v3__c3) over v0__c5",
     "    f16 in0__48__c29 = v4__c4",
     "    f32 in0__56__c27 = in0__48__c29",
-    "    f32 in1__56__c28 = load view_3__place_297b3b9edf_0[0, a1]",
+    "    f32 in1__56__c28 = load view_3__place_e5ecf94bf5_0[a1, 0]",
     "    in0__57__c25 = in0__56__c27 * in1__56__c28",
     "    f16 v0__c24 = load p_q_norm_weight[a2]",
     "    f32 v1__c25 = v0__c24",
@@ -209134,7 +209134,7 @@
     "    in0__58 = in0__57__c25 * in1__57__c26",
     "    f16 v__58 = in0__58",
     "    view_3[0, 64 * a1 + a2] = v__58"
-   ]},"inputs":["view_3__place_297b3b9edf_0","hidden","p_input_layernorm_weight","linear_wt","p_q_norm_weight"],"outputs":[["view_3","f16",[1,256]]]}
+   ]},"inputs":["view_3__place_e5ecf94bf5_0","hidden","p_input_layernorm_weight","linear_wt","p_q_norm_weight"],"outputs":[["view_3","f16",[1,256]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["attn_out","gate","linear_wt"],"outputs":["add_3__place_cc7284a94d_0"],"nodes":[
    {"id":"attn_out","op":"input","outputs":[["attn_out","f16",[1,256]]]},
@@ -261299,7 +261299,7 @@
   {"name":"g039.k_conv1d_linear_mean_reduce_dc42a8.8666708af947",
    "kernel":85,
    "pins":{"FAST_MATH":true},
-   "knobs":{"TILE@map.1/inner":"mma_m16n8k16_bf16_f32/f1x1/k4","REDUCE@map.1/inner":"","STAGE@map.1/inner":"d1/smem-tma","WORK":"w1x2","RASTER":""}},
+   "knobs":{"REDUCE@map.1/inner":"","WORK":"w1x2","RASTER":""}},
   {"name":"g039.k_conv1d_linear_mean_reduce_dc42a8.d0821cbcd38b",
    "kernel":86,
    "pins":{"FAST_MATH":true},
@@ -261319,7 +261319,7 @@
   {"name":"g042.k_conv1d_linear_mean_reduce_a34ed0.43d25374afa1",
    "kernel":97,
    "pins":{"FAST_MATH":true},
-   "knobs":{"TILE@map.1/inner":"mma_m16n8k16_f16_f16/f1x1/k4","REDUCE@map.1/inner":"","STAGE@map.1/inner":"d1/smem-tma","WORK":"w1x1","RASTER":""}},
+   "knobs":{"REDUCE@map.1/inner":"","WORK":"w1x1","RASTER":""}},
   {"name":"g042.k_conv1d_linear_mean_reduce_a34ed0.7d5638b7760b",
    "kernel":98,
    "pins":{"FAST_MATH":true},
@@ -261335,7 +261335,7 @@
   {"name":"g045.k_linear_mean_reduce_946958.6d8a8c37f2a8",
    "kernel":106,
    "pins":{"FAST_MATH":true},
-   "knobs":{"REDUCE@map.2/reduce.1/inner":"coop","WORK":"","RASTER":""}},
+   "knobs":{"REDUCE@map.1/map.1/reduce.1/inner":"coop","WORK":"","RASTER":""}},
   {"name":"g045.k_linear_mean_reduce_946958.8d1fca2453ed",
    "kernel":107,
    "pins":{"FAST_MATH":true},
@@ -261363,7 +261363,7 @@
   {"name":"g047.k_linear_mean_reduce_23e9d8.86135b736899",
    "kernel":118,
    "pins":{"FAST_MATH":true},
-   "knobs":{"REDUCE@map.2/reduce.1/inner":"coop/r4","WORK":"","RASTER":""}},
+   "knobs":{"REDUCE@map.1/map.1/reduce.1/inner":"coop/r4","WORK":"","RASTER":""}},
   {"name":"g047.k_linear_mean_reduce_23e9d8.5b64cf963622",
    "kernel":119,
    "pins":{"FAST_MATH":true},
@@ -261391,11 +261391,11 @@
   {"name":"g049.k_linear_mean_reduce_6a3ded.d69fb65fdad1",
    "kernel":130,
    "pins":{"FAST_MATH":true},
-   "knobs":{"REDUCE@map.2/reduce.1/inner":"coop/r4","WORK":"","RASTER":""}},
+   "knobs":{"REDUCE@map.1/map.1/reduce.1/inner":"coop/r4","WORK":"","RASTER":""}},
   {"name":"g049.k_linear_mean_reduce_6a3ded.c950b780078b",
    "kernel":132,
    "pins":{"FAST_MATH":true},
-   "knobs":{"REDUCE@map.2/reduce.1/inner":"coop/r4","WORK":"","RASTER":""}},
+   "knobs":{"REDUCE@map.1/map.1/reduce.1/inner.1/map.3/map.1/reduce":"coop/r4","REDUCE@map.2/inner":"coop/r4","WORK":"t32x4","RASTER":""}},
   {"name":"g050.k_linear_mean_reduce_246721.5eb5677983ee",
    "kernel":133,
    "pins":{"FAST_MATH":true},
@@ -261417,7 +261417,7 @@
    "kernel":140,
    "bindings":{"num_tokens":512},
    "pins":{"FAST_MATH":true},
-   "knobs":{"REDUCE@map.2/reduce.1/inner":"coop","WORK":"","RASTER":""}},
+   "knobs":{"REDUCE@map.1/map.1/reduce.1/inner":"coop","WORK":"","RASTER":""}},
   {"name":"g051.k_linear_mean_reduce_5ebd84.e63465bf5a5f",
    "kernel":141,
    "bindings":{"num_tokens":512},
