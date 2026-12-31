@@ -31,7 +31,7 @@ from emmy.compiler.ir.kernel.ir import ELEM_COL, ELEM_ROW, FRAG_COL, FRAG_ROW, T
 from emmy.compiler.ir.pure.fold import EXTENTS
 from emmy.compiler.ir.schedule.packing import copied_reading, pair_tables
 from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.stmt import Body, Load, Write, exposed_defines, free_names
+from emmy.compiler.ir.stmt import Body, Load, Loop, Write, exposed_defines, free_names, loops_shared, optimize_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection, reduce_plan, sched_of
 from emmy.compiler.loader.binder import is_f4_pair_table
@@ -67,6 +67,8 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
             # an earlier one wrote reads cells other threads wrote, so a barrier stands ahead of it: a kept value.
             own = own_buffers(materialized.body, (tensor.name for tensor in root.outputs))
             materialized = materialized.with_bodies((Body(with_barriers(materialized.body, lambda _: True, own)),))
+        else:
+            materialized = materialized.with_bodies((_loading_once(materialized.body),))
         if (body := in_one_slot(Body((materialized,)), in_place)) is None:
             raise RuleSkipped("the schedule reads a state updated in place through an address of its slots", reject=True)
         unbound = _unbound_names(tile, root, body)
@@ -107,6 +109,21 @@ def _check_pair_tables(graph: Graph, tile: TileOp) -> None:
                 "which the program does not bind to the e2m1 pair table",
                 reject=True,
             )
+
+
+def _loading_once(body: Body) -> Body:
+    """``body``, the statements of a cell one thread computes, with the loops that walk one range joined where that
+    saves a load. The lift stands a store of a fold's round in a loop beside the fold, so that both spellings are
+    offered one schedule; a schedule that shares neither loop out leaves both to the thread, which would load the row
+    twice. A loop the schedule does share out steps, and that body stays as the schedule wrote it."""
+    if any(isinstance(stmt, Loop) and stmt.step is not None for stmt in body.iter()):
+        return body
+
+    def loads(body: Body) -> int:
+        return len(list(optimize_body(body).iter_of_type(Load)))
+
+    joined = loops_shared(body)
+    return joined if joined != body and loads(joined) < loads(body) else body
 
 
 def _in_shared_memory(match: Match, root: Node, kernel: KernelOp, tile: TileOp, scheduled: TileOp, ctx) -> tuple[KernelOp, Node]:
