@@ -30,6 +30,29 @@ impl DType {
         matches!(self, DType::F32 | DType::F16 | DType::BF16)
     }
 
+    /// How many binary digits a float narrower than `f32` holds, and its least exponent.
+    fn narrow(self) -> Option<(i32, i32)> {
+        match self {
+            DType::F16 => Some((11, -14)),
+            DType::BF16 => Some((8, -126)),
+            DType::F8E4M3 => Some((4, -6)),
+            DType::F8E5M2 => Some((3, -14)),
+            _ => None,
+        }
+    }
+
+    /// The number a float narrower than `f32` holds for the whole number `value`: the nearest one, and of two as near the
+    /// even one. `None` where that is past its range.
+    pub fn nearest(self, value: i64) -> Option<i64> {
+        let digits = self.narrow()?.0 as u32;
+        let over = (64 - value.unsigned_abs().leading_zeros()).saturating_sub(digits);
+        let unit = 1i64 << over;
+        let (down, rest) = (value.div_euclid(unit), value.rem_euclid(unit));
+        let up = 2 * rest > unit || (2 * rest == unit && down % 2 != 0);
+        let near = (down + i64::from(up)) * unit;
+        self.holds(near as f64).then_some(near)
+    }
+
     /// Whether a value of this type is known to hold `value` as it is, unrounded: a float narrower than `f32` may not,
     /// and a number only its least or its greatest exponent reaches is taken for one it rounds. An integer holds the
     /// whole numbers of its range.
@@ -43,12 +66,8 @@ impl DType {
             };
             return value.fract() == 0.0 && (least..2f64.powi(bits)).contains(&value);
         }
-        let (digits, least) = match self {
-            DType::F16 => (11, -14),
-            DType::BF16 => (8, -126),
-            DType::F8E4M3 => (4, -6),
-            DType::F8E5M2 => (3, -14),
-            _ => return true,
+        let Some((digits, least)) = self.narrow() else {
+            return true;
         };
         // The digits of the mantissa `value` uses, the leading one among them, and the exponent of that one.
         let bits = value.to_bits();
@@ -148,6 +167,26 @@ pub fn promote(op: Option<Operation>, arg_dtypes: &[DType]) -> DType {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_whole_number_is_rounded_to_the_nearest_a_type_holds() {
+        let of = |value| DType::BF16.nearest(value);
+        // Of two as near, the even one: 256 over 258, and 260 over 258.
+        let near = [
+            (255, 255),
+            (257, 256),
+            (259, 260),
+            (-257, -256),
+            (1023, 1024),
+        ];
+        for (value, held) in near {
+            assert_eq!(of(value), Some(held), "{value}");
+            assert!(DType::BF16.holds(held as f64));
+        }
+        assert_eq!(DType::F16.nearest(2049), Some(2048));
+        assert_eq!(DType::F16.nearest(1 << 20), None);
+        assert_eq!(DType::I32.nearest(3), None);
+    }
 
     /// A dtype's text is identity material and a stored body's spelling: this list is what both were written with.
     #[test]
