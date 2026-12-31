@@ -176,6 +176,9 @@ owed for a kernel. What it is told by is its key, which reads the body and write
 owed: the body stores what the kernel stores, it is a function of its input, and every load stands behind the store of
 its cell. The steps are few, and each is right by itself:
 
+- *Named.* Each name is read as the one value it means (`distinct_names`): a value stands ahead of what reads it, and a
+  binding that hides another one takes a name of its own. A read takes the binding before it, or the first one where
+  none is before it. The key reads a body the same way.
 - *Rolled.* A chain of values that are one step taken again is one recurrence (below).
 - *Expanded.* Each call of a plain value is the body of its subroutine at the call's arguments. A recurrence's call
   stays, since its steps are a loop, and so does a value of its steps.
