@@ -23,11 +23,7 @@ use super::super::outline::reductions_outlined;
 use super::super::plain::expand_calls_but;
 use super::{as_written, folds_again};
 use crate::body::Body;
-use crate::fingerprint;
 use crate::statement::*;
-
-/// How many statements a run of the key may take, as a compile takes a key.
-const KEY_LIMIT: u64 = 2_000_000;
 
 /// `body` with its loops shared along its repeated values, where that shares more than `written`, the kernel with its
 /// loops shared as it is written, and is the same kernel by its key.
@@ -35,6 +31,11 @@ pub(super) fn along_calls(body: &Body, written: &Body) -> Option<Body> {
     // The calls are written out at the end, and one the kernel holds already would be too.
     let is_call = |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Call(_));
     if body.iter_stmts().iter().any(is_call) {
+        return None;
+    }
+    // A value computed where it is read is another one behind a store of what it loads.
+    let (loads, stores) = body.buffers();
+    if loads.iter().any(|buffer| stores.contains(buffer)) {
         return None;
     }
     let named = reductions_outlined(body).ok()?;
@@ -63,7 +64,5 @@ pub(super) fn along_calls(body: &Body, written: &Body) -> Option<Body> {
     if order(&read) >= order(written) {
         return None;
     }
-    let key = |body: &Body| Some(fingerprint::key(body, KEY_LIMIT).ok()?.key);
-    let own = key(written)?;
-    (key(&read) == Some(own)).then_some(read)
+    Some(read)
 }
