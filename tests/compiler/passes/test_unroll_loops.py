@@ -217,6 +217,7 @@ def test_the_copies_of_an_inner_loop_that_load_one_cell_are_one_loop() -> None:
     ("body", "why"),
     [
         (_SWEEP.format(second="A[i, k + 1]", stored="A[i, j]"), "a copy loads what the copy before it stored"),
+        (_SWEEP.replace("0..4096", "0..16").format(second="B[k, j]", stored="O[i, j]"), "a short loop is written out in full"),
         (_SWEEP.replace("A[i, k]", "A[j, k]").format(second="B[k, j]", stored="O[i, j]"), "the copies load no cell in common"),
         (
             _SWEEP.replace("0..4096", "0..minimum(4096, j * 512 + 64) of 4096").format(second="B[k, j]", stored="O[i, j]"),

@@ -1412,7 +1412,7 @@ mod tests {
         }
         assert_eq!(
             blake3::hash(listing.as_bytes()).to_hex().as_str(),
-            "bc983e88ce18ade4681e4a8da13e6d9cc68f07330980c5c7b3336dac225f4a00",
+            "6124a2665ee1fe0707907953a3f1a108353c19e5adf9957f767fdf91fd673dc8",
             "{listing}"
         );
     }

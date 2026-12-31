@@ -554,8 +554,9 @@ product of query and key under a softmax, which each row of the tile computes fo
 column sums over. Where the copies of such a loop walk one range and load a cell in common, whoever copies the body writes
 one loop that holds every copy's statements, so the thread walks the range once and loads the cell once. Every place that
 copies does so: the operand reads and the stores of a register tile, the chains and the columns of a reduce, a vector fill
-and the unroll. Copies that load no cell in common keep a loop each, since one loop would remove no work, and copies of
-which one may read what another stores or folds stay one after the other. The optimizer joins no loops
+and the unroll. Copies that load no cell in common keep a loop each, since one loop would remove no work, and so do the
+copies of a loop of at most 64 trips, which is written out in full and then walks nothing. Copies of which one may read
+what another stores or folds stay one after the other. The optimizer joins no loops
 (`crates/emmy-ir/ARCHITECTURE.md`).
 
 **The register tile lifts a computed cone's prologue out of the K-loop.** The gmem-direct spine

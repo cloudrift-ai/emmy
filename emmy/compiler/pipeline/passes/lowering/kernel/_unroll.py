@@ -15,6 +15,7 @@ from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, 
 from emmy.compiler.ir.kernel.ir import Tile
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import Accum, Assign, Body, Cond, Init, Let, Load, Loop, Select, Statement, Write, free_names
+from emmy.compiler.target import FLAGGED_WHOLE
 
 #: The target-neutral statements: they compute, load and store, and no thread waits on another at one.
 NEUTRAL = (Load, Assign, Select, Accum, Write, Init, Let, Cond, Loop)
@@ -73,7 +74,8 @@ def side_by_side(copies: Sequence[Sequence[Statement]]) -> list[Statement]:
     """The ``copies`` of one body as one body, each copy with names of its own. The copies of a loop are one loop where
     each walks the same range and they load a cell in common: the thread walks the range once and loads the cell once.
     Loops with no such cell stay one for each copy, since one loop would remove no work. The statements between two
-    loops that are joined stand copy by copy. The copies stand one after the other where one may read what another
+    loops that are joined stand copy by copy. A loop of at most ``FLAGGED_WHOLE`` trips stays one for each copy too: written
+    out in full it walks nothing. The copies stand one after the other where one may read what another
     stores: the body holds more than :data:`NEUTRAL` statements, loads a buffer it stores, or stores one at two places."""
     stmts = tuple(Body(tuple(copies[0])).iter())
     stored = [stmt.output for stmt in stmts if isinstance(stmt, Write)]
@@ -90,6 +92,9 @@ def _joined(copies: Sequence[Sequence[Statement]]) -> list[Statement]:
     since = 0
     for at, each in enumerate(zip(*copies, strict=True)):
         if len(each) == 1 or not all(isinstance(stmt, Loop) and stmt.with_bodies((each[0].body,)) == each[0] for stmt in each):
+            continue
+        extent = each[0].axis.extent
+        if extent.is_static and extent.as_static() <= FLAGGED_WHOLE:
             continue
         loaded = [_cells(stmt) for stmt in each]
         if not frozenset.intersection(*loaded):
