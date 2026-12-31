@@ -10,6 +10,9 @@
 //! taken together ahead of loops that only are as long. That holds of the loops of a store and of a fold alike: a
 //! fold's are read off the cells its operands load.
 //!
+//! **A value that two nests compute** has no buffer to tie their loops. It is named first, and its calls tie them
+//! ([`along`]).
+//!
 //! **Which loops may be one.** Legality is the only test ([`Scope`]). Run as one, the two loops take a trip each in
 //! turn. So the second may read no total of the first, since the total stands only behind the last trip, and no cell
 //! may be loaded or stored by a later trip of the first and an earlier trip of the second, where one of them stores it

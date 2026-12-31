@@ -20,9 +20,9 @@ use std::sync::Arc;
 use super::super::outline::reductions_outlined;
 use super::super::plain::expand_calls_but;
 use super::super::with_bodies;
+use crate::Name;
 use crate::body::Body;
 use crate::statement::*;
-use crate::{Name, Result};
 
 /// How many statements a run of the key may take, as a compile takes a key.
 const KEY_LIMIT: u64 = 2_000_000;

@@ -235,10 +235,15 @@ longer loop is a loop over the blocks around one over the places in a block, and
 store. What is computed once a block then leaves the loop of the places. It is done only to share a loop, only by a
 number the loop divides its trip by, and only between stores: the loops of a fold are one axis to a schedule. The parts
 of a loop are made one loop first (`normalize/parts.rs`): where the polyhedron that covers them (`normalize/cover.rs`)
-has as many points as they have together and no two overlap, all of them or none. It is no step of normalization, and
-the key of the body it returns is meant to be the key of the one it took. The Tile lift calls it. The body it returns
-stores the same cells with the same values and reads each name where it is bound, or it answers an error; its tests hold
-drawn kernels to a run in the order written.
+has as many points as they have together and no two overlap, all of them or none. Two nests that compute one value share
+the loop it is computed in (`normalize/levels/along.rs`). Fusion writes the text of a value into each place that reads
+it, so no buffer ties the loops of the two. The values a kernel computes more than once are named first, as a cut reads
+them (`reductions_outlined`). A call then ties the loops of its arguments as a load ties those of its index, a call that
+one scope holds twice is one value, and the calls are written out again. That reading stands where it has fewer loops
+than the kernel shared as it is written and has the key of the kernel. A kernel with a recurrence is read as it is
+written. It is no step of normalization, and the key of the body it returns is meant to be the key of the one it took.
+The Tile lift calls it. The body it returns stores the same cells with the same values and reads each name where it is
+bound, or it answers an error; its tests hold drawn kernels to a run in the order written.
 
 **A key is the text of what a kernel stores** (`fingerprint/symbol.rs`). The kernel is run once with a symbol in place
 of every value, and each symbol has one form, held exactly. A value is a literal and terms with rational coefficients. A
