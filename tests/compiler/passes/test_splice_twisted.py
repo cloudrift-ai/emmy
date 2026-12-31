@@ -119,11 +119,12 @@ def test_a_joined_piece_does_not_join_again() -> None:
 
 def test_a_joined_output_may_be_guarded_by_a_variance() -> None:
     """The guard's reduction joins the output's piece without being part of the seam that was cut."""
-    tile = case_target_tile("fused/softmax-pair-join-sm70_xfail_realized.json")
-    (row,) = tile.loop.body
+    tile = case_target_tile("fused/softmax-pair-join-sm70.json")
+    (row,) = (loop for loop in tile.loop.body if any(write.output == "softmax_1" for write in loop.body.writes))
     guard = apply("greater", Var("w_acc1"), Literal(0.0))
     guarded = Body(row.body).map(lambda stmt: Cond(guard, (stmt,)) if isinstance(stmt, Write) and stmt.output == "softmax_1" else stmt)
-    body = Body((Loop(row.axis, (*parse_body(_variance("w_x", "w_", row=row.axis.name)), *guarded)),))
+    nest = Loop(row.axis, (*parse_body(_variance("w_x", "w_", row=row.axis.name)), *guarded))
+    body = Body(nest if loop is row else loop for loop in tile.loop.body)
     node = _lifted(body, {**tile.inputs, "w_x": Tensor("w_x", (32, 128), "f32")}, list(tile.outputs.values()))
     assert [spec.when is not None for spec in node.op.output_specs if spec.write.output == "softmax_1"] == [True]
     pair = next(pair for pair in join_pairs(node.op, cuttable_seams(node.op)) if pair[1].outputs == ("softmax_1",))

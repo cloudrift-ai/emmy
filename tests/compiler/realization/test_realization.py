@@ -113,14 +113,6 @@ def _spell(cap: tuple[int, int]) -> str:
     ),
 )
 @pytest.mark.known_gap(
-    "fused/softmax-pair-join-sm70_xfail_realized.json",
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, cut-gone): the case's decision is no cut the fresh kernel offers (the joined cut of two "
-        "softmaxes): the restamp drops it with its rows, so strict evidence has no arm; main realizes it"
-    ),
-)
-@pytest.mark.known_gap(
     "fused/head-major-views-coop-reader_xfail_realized.json",
     "fused/head-major-views-place-cut_xfail_realized.json",
     reason=(
