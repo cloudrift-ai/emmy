@@ -353,6 +353,20 @@ def _wire_json(wire: dict) -> str:
     return json.dumps(wire, sort_keys=True, separators=(",", ":"))
 
 
+#: What the text of a shape starts with, as no exact identity does.
+_CELL = "cell "
+
+
+def cell_text(shape: Iterable) -> str:
+    """``shape`` as :meth:`SearchDB.cells` compares it: its extents over one in no order, each symbolic size alike. A
+    workspace is laid out as its reader walks it, and two kernels may name one size differently."""
+    from emmy.compiler.dim import Dim  # noqa: PLC0415
+
+    dims = [dim if isinstance(dim, (int, dict)) else Dim(dim) for dim in shape]
+    sizes = [dim if isinstance(dim, int) else None if isinstance(dim, dict) or not dim.is_static else dim.as_static() for dim in dims]
+    return _CELL + "x".join(sorted("n" if size is None else str(size) for size in sizes if size != 1))
+
+
 class SearchDB:
     """Persistent store of compiled kernels, the decisions that minted them, and their measurements.
 
@@ -389,6 +403,8 @@ class SearchDB:
         self._keys: dict[tuple, KernelKey] = {}
         #: The types of the stored kernels compared with, each read off one lift.
         self._types: dict[str, list] = {}
+        #: The shapes each stored kernel writes and those it reads (:meth:`cells`).
+        self._cells: dict[str, tuple[set[str], set[str]]] = {}
 
     @property
     def path(self) -> Path | None:
@@ -867,6 +883,23 @@ class SearchDB:
             is not None
         )
 
+    def cells(self, ctx: Context) -> set[str]:
+        """The shapes (:func:`cell_text`) of the buffers that one kernel ``ctx`` can price writes and one reads. A cut
+        that stores one value adds a buffer, which one of its pieces writes and another reads, and a kernel is a stored
+        one only over buffers of the same shapes: a cut whose shape is not here has no price, whatever its pieces are."""
+        kernels = self._conn.execute(
+            "SELECT kernel FROM perf WHERE context = ? AND status = 'ok' UNION SELECT parent FROM routing", (self._context_of(ctx),)
+        ).fetchall()
+        for (kernel,) in kernels:
+            if kernel not in self._cells:
+                (wire,) = self._conn.execute("SELECT loop_ir FROM kernel WHERE exact_identity = ?", (kernel,)).fetchone()
+                written, read = self._cells[kernel] = (set(), set())
+                for node in json.loads(wire)["nodes"]:
+                    cells = {cell_text(shape) for _name, _dtype, shape, *_alias in node["outputs"]}
+                    (read if node["op"] == "input" else written).update(cells)
+        held = [self._cells[kernel] for (kernel,) in kernels]
+        return set().union(*(written for written, _ in held)) & set().union(*(read for _, read in held))
+
     def priced_arms(self, ctx: Context, kernel: str, *, bindings: dict, in_order: bool = True) -> list[tuple[dict, float]]:
         """Every kernel-set decision stored on ``kernel`` that ``ctx`` can price, as ``(arm, us)``: the sum
         of its pieces' best times there, each piece at its own projection of ``bindings`` onto the symbolic
@@ -914,10 +947,14 @@ class SearchDB:
         """A digest of the evidence a compile under ``ctx`` that read ``kernels`` (exact identities:
         ``policy.greedy.evidence_reads``) picks from: their rows there, the decisions stored on them, the same of
         every piece those decisions reach, and whether the context holds any clean measurement at all, since a
-        compile under one that holds none prices no kernel-set arm from its pieces and so looks none of them up.
+        compile under one that holds none prices no kernel-set arm from its pieces and so looks none of them up. A
+        shape among them (:func:`cell_text`) is that of a cut no kernel here could price: the digest moves once one can.
         Nothing else in this instance can move that compile's picks."""
         context = self._context_of(ctx)
-        reached, frontier, read = set(kernels), list(kernels), {}
+        reached = set(kernels)
+        asked = {name for name in reached if name.startswith(_CELL)}
+        read: dict[str, object] = dict.fromkeys(asked & self.cells(ctx), True) if asked else {}
+        frontier = list(reached - asked)
         while frontier:
             kernel = frontier.pop()
             routes = self._conn.execute("SELECT arm, child FROM routing WHERE parent = ? ORDER BY arm, position", (kernel,)).fetchall()

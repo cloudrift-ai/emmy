@@ -627,7 +627,9 @@ offered split or cut that no routing row names is priced the same way, from its 
 measured a split's partial and finalize (and wrote no routing row) still puts that split on the ballot. Pricing an
 arm from its pieces builds them, so the pick asks the DB whether the regime holds any clean row before it prices the
 offered arms, and computes a piece's exact identity only where a kernel's measured variants have failed; a fresh
-card's compile skips both.
+card's compile skips both. Nor does it build a cut that no measured kernel can price: one that stores one value adds a
+buffer, which a piece writes and another reads, so kernels the DB can price must write and read a buffer of that shape
+(`SearchDB.cells`), and the shape is known ahead of the build (`DeferredFork.cell`).
 `greedy._route_candidates` maps measured rows and priced decisions to the pass's OWN arms (`pins.spelled_arm`).
 A schedule row prices fused / unsplit. A later layout decision prices fuse at a placement fork so replay reaches
 that layout; it does not price a later split fork. A cut route prices the arm of its decision (`pins.spelled_arm`): the
@@ -658,7 +660,7 @@ any fork reaches a decide. That is how a row is MEASURED — `run --golden PATH 
 
 **What a compile read.** Every lookup above names the exact identity it asks for, and a greedy compile inside
 `policy.greedy.evidence_reads` records each one: the fork's kernel, the pieces a priced arm leaves, a layout arm's
-readers, the kernels a failure check names. Beside the routing rows those kernels carry, and whether the regime holds
+readers, the kernels a failure check names, and the shape of each cut no kernel can price. Beside the routing rows those kernels carry, and whether the regime holds
 any row at all, nothing else of the evidence can move the compile's picks, so a digest of the DB rows those
 identities reach (`SearchDB.evidence_digest`) is what a serving pack entry is keyed by (`backend/ARCHITECTURE.md`).
 

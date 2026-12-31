@@ -909,8 +909,20 @@ def arm(root: Node, decision, seams: tuple[Seam, ...] | None = None) -> Deferred
     if cut and kept and reads_kept(tile, cut, kept):
         return None
     if cut:
-        return DeferredFork(lambda: realize(root, cut, joins=joins, keeps=kept), taken, structural=True, output=output_map(root))
+        # One value stored: a piece writes its workspace and another reads it, one that joins an output region too, which
+        # does not read the value (:func:`join_pairs`).
+        values = [seam.target for seam in cut if seam.target is not None]
+        cell = None
+        if len(values) == 1 and not kept:
+            cell = lambda: _workspace_shape(values[0], None, values[0] in _kept_last(outlined(tile), values))  # noqa: E731
+        return DeferredFork(lambda: realize(root, cut, joins=joins, keeps=kept), taken, structural=True, output=output_map(root), cell=cell)
     return DeferredFork(lambda: realize_kept(root, kept), taken, structural=True, output=output_map(root))
+
+
+def _workspace_shape(target: Subroutine, order: tuple[int | None, ...] | None, last: bool) -> tuple[Dim, ...]:
+    """The shape of the workspace that holds ``target``'s value, as ``cut_subroutines`` reads one."""
+    cell = workspace_cell(tuple(axis.extent for axis in target.axes), order, last)
+    return tuple(Dim(1) if isinstance(extent, Literal) else extent for extent in cell)
 
 
 def _resolved(tile: TileOp, seams: tuple[Seam, ...], decision: dict[str, str]):
@@ -996,10 +1008,7 @@ def realize(root: Node, seams, *, joins: tuple = (), keeps: tuple[Seam, ...] = (
     orders = workspace_orders(body, tuple(workspaces), units)
     tensors = {}
     for target, workspace in workspaces.items():
-        shape = workspace_cell(tuple(axis.extent for axis in target.axes), orders.get(target), target in last)
-        tensors[workspace] = Tensor(
-            name=workspace, shape=tuple(Dim(1) if isinstance(extent, Literal) else extent for extent in shape), dtype=stored[target]
-        )
+        tensors[workspace] = Tensor(workspace, _workspace_shape(target, orders.get(target), target in last), stored[target])
 
     # A port of the kernel's own buffers is no piece's to inherit: a piece that holds such a buffer takes a port of
     # its own below, once it is lifted.

@@ -456,6 +456,7 @@ def _route_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
     keeping it whole. A schedule fork has none."""
     from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
     from emmy.compiler.pipeline.pipeline import _structural_domain  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.db import cell_text  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import fork_ahead, spelled_arm  # noqa: PLC0415
 
     root = fp.root_op
@@ -476,8 +477,16 @@ def _route_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
     if db is not None and db.has_perf(fp.ctx):
         # Pricing a splice builds its pieces; a regime with no measurement prices none, and a cut offering
         # dozens of seams would otherwise realize every one of them to learn that.
-        parallel_expand(list(fp.splices), workers=config.workers())
-        out.extend((splice, us) for splice in fp.splices if (us := _pieces_price(splice, fp.ctx, db)) is not None)
+        # A cut that adds a buffer of a shape no measured kernel has is priced by none, so it is not built to learn it.
+        cells, splices = db.cells(fp.ctx), []
+        for splice in fp.splices:
+            cell = cell_text(splice.cell()) if getattr(splice, "cell", None) is not None else None
+            if cell is None or cell in cells:
+                splices.append(splice)
+            else:
+                note_reads((cell,))
+        parallel_expand(splices, workers=config.workers())
+        out.extend((splice, us) for splice in splices if (us := _pieces_price(splice, fp.ctx, db)) is not None)
     if out and not in_order and (us := db.whole_time(fp.ctx, kernel, bindings=bindings)) is not None:
         # No row of a kernel in another order is read, but a cut must not win for that: a row that names nothing spells
         # the arm that keeps the kernel whole.
