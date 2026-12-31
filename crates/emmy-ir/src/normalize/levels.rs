@@ -20,11 +20,11 @@
 //! no store or load of the nest changes places with another at one cell ([`Unit::may_lead`]). It is brought out only
 //! to be shared, the loop that most nests of the scope have first.
 //!
-//! **Where a value stands.** A value, a fold included, stands outside every loop it does not read ([`work_moved_out`]): a
-//! grid is the loops around an output, and every cell of it runs what they hold. A load stays in a loop that may take
+//! **Where a value stands.** A value, a fold included, stands outside every loop it does not read ([`work_moved_out`]):
+//! a grid is the loops around an output, and every cell of it runs what they hold. A load stays in a loop that may take
 //! no trip, since outside it may load where no cell is, and in a loop that stores what it loads. A fold's load stands
-//! in the fold's own loop: where that takes no more trips than the loop the fold leaves, it loads nothing either. A value of coordinates
-//! and constants alone costs nothing where it is read, and stays there.
+//! in the fold's own loop: where that takes no more trips than the loop the fold leaves, it loads nothing either. A
+//! value of coordinates and constants alone costs nothing where it is read, and stays there.
 //!
 //! **The blocks of a loop** may be the loop of another store ([`super::blocks`]).
 //!
@@ -999,9 +999,8 @@ fn shared(body: &Body, reading: &mut Reading) -> Body {
 }
 
 /// `body`, a kernel of Loop IR, with every loop shared that may be, no value in a loop it does not read, and no name
-/// two loops have; `body` itself where
-/// that is what it is. An error where the body it made reads a name out of the scope that binds it, which is a fault
-/// here and never the kernel's.
+/// two loops have; `body` itself where that is what it is. An error where the body it made reads a name out of the
+/// scope that binds it, which is a fault here and never the kernel's.
 pub(super) fn loops_shared(body: &Body) -> Result<Body> {
     let of_a_kernel = |stmt: &Arc<Statement>| stmt.layer() == Layer::Shared;
     if !body.iter_stmts().iter().all(of_a_kernel) {

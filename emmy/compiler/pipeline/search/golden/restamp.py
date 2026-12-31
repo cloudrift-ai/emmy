@@ -59,11 +59,12 @@ from emmy.compiler import pipeline, provenance
 from emmy.compiler.context import Context
 from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Graph, Node
+from emmy.compiler.ir.expression import FunctionCallExpression
 from emmy.compiler.ir.loop.assembly import UnfusableStmt
 from emmy.compiler.ir.loop.ir import LoopOp
 from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
 from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, unspelled
-from emmy.compiler.ir.stmt import Body
+from emmy.compiler.ir.stmt import Accum, Assign, Body, written_out
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.knob import family_of
@@ -554,7 +555,7 @@ def restamp(
             replays.setdefault(key, (False, []))
         return replays[key]
 
-    def respell(root: Kernel, path: list[RoutingRow], parent: Kernel) -> tuple | bool | None:
+    def respell(root: Kernel, path: list[RoutingRow], parent: Kernel) -> tuple | str | None:
         def step() -> tuple:
             found: dict[str, TileOp] = {}
             return _respelled(document, root, path, parent, ChainMap(found, tiles), ctx), found
@@ -593,6 +594,7 @@ def restamp(
                 and Counter(kernel.exact_identity for kernel in kernels) != wanted
             )
             found = respell(root, path, fresh[route.parent]) if not same or misnamed or moved else None
+            found, unfound = (None, found) if isinstance(found, str) else (found, None)
             if found and moved and not misnamed and Counter(kernel.exact_identity for kernel in found[1]) != wanted:
                 found = None  # no cut of the parent mints the stored pieces: the stored spelling stands
             if found:
@@ -603,9 +605,7 @@ def restamp(
                 same = True
             if not same:
                 routing[index] = None
-                why = _untaken(document, route, tiles.get(fresh[route.parent].exact_identity))
-                if found is False:
-                    why = f"the respell stopped at {RESPELL_TRIES} cuts"
+                why = unfound or _untaken(document, route, tiles.get(fresh[route.parent].exact_identity))
                 report.dropped_routes.append(f"{_label(document.kernel(route.parent))} {route.arm}: {why}")
                 for child in route.children:
                     fresh.setdefault(child, None)
@@ -913,10 +913,10 @@ RESPELL_TRIES = 256
 
 def _respelled(
     document: GoldenFile, root: Kernel, path: list[RoutingRow], parent: Kernel, tiles: dict[str, TileOp], ctx: Context
-) -> tuple | bool | None:
+) -> tuple | str | None:
     """The last route of ``path`` spelled by the seams whose cut mints its stored pieces on the fresh ``parent``, and
-    those pieces, their tiles added to ``tiles``; ``None`` when no cut of the parent does, ``False`` when the search
-    stopped at its bound before it found one.
+    those pieces, their tiles added to ``tiles``; ``None`` when no cut of the parent does, or why the search names none:
+    it stopped at its bound, or nothing tells several cuts apart.
 
     A seam's key is the name of the value it cuts at, and the stored pieces store those values, so the pieces give the
     keys (``arm_of_pieces``), whatever the route calls its seams. That cut is the route where the parent takes it.
@@ -929,15 +929,17 @@ def _respelled(
     also re-keyed a piece, a cut whose pieces :func:`_stands_for` the stored ones stands for the decision; a workspace
     no subroutine stores at the stored dtype any more counts by its size.
 
-    The seams the route still names are tried first, since a name is its value's, and the subroutines of each
-    workspace are found one workspace at a time, the rest as the best cut so far has them: the pieces of a cut mostly
-    stand apart, and a cut of ten seams has more combinations than can be realized.
+    The seams the route still names are tried first, since a name is its value's. Every combination of subroutines is
+    tried where :data:`RESPELL_TRIES` allows it. A cut of ten seams has more, so there the subroutines of each workspace
+    are found one workspace at a time, the rest as the best cut so far has them: the pieces of a cut mostly stand apart.
+    Of the cuts that stand for the decision, the route is the one with the most pieces that read and compute what a
+    stored one does (:func:`_content`), and none is where several are that and mint other kernels.
 
     A route that keeps values mints no piece of them to find it by: the parent itself keeps them. So each value the
     fresh parent can keep and the route does not name is tried in the place of a key the parent no longer offers, a cut
     the route names beside them standing as it is named, and the route whose kernels are the stored ones is the
     decision."""
-    route = path[-1]
+    route, stopped = path[-1], f"the respell stopped at {RESPELL_TRIES} cuts"
     tile = tiles.get(parent.exact_identity)
     if tile is None or tile.loop is None:
         return None
@@ -956,7 +958,7 @@ def _respelled(
         free = [key for key in offered if key not in named]
         for tried, chosen in enumerate(combinations(free, len(route.arm) - len(named))):
             if tried == RESPELL_TRIES:
-                return False
+                return stopped
             candidate, found = replace(route, arm={**named, **dict.fromkeys(chosen, "keep")}), {}
             for taken, same, kernels in mint(root, [*path[:-1], candidate], ctx, document=document, minted=found):
                 if taken is candidate and same and Counter(kernel.exact_identity for kernel in kernels) == want:
@@ -985,6 +987,7 @@ def _respelled(
         if not Counter(entry for _, entry in picked) - missing
     ]
     held = [seam for seam in seams if seam.target is not None]
+    content = Counter(map(_content, stored))
 
     def some(held: list, count: int):
         """Every ``count`` of ``held``, the ones with most seams the route still names first, or all of it where a
@@ -992,14 +995,17 @@ def _respelled(
         once, whoever reads it."""
         return sorted(combinations(held, min(count, len(held))), key=lambda picked: -sum(seam.spelling in named for seam in picked))
 
-    def minted(chosen: tuple, joins: tuple) -> tuple[int, bool, bool]:
+    def minted(chosen: tuple, joins: tuple) -> tuple[tuple[int, bool, bool, int], frozenset]:
+        """How well the pieces of a cut match the stored ones, and the identities of those pieces."""
         try:
             fragment = realize(node, chosen, joins=joins)
             fresh = [definition(piece.op.with_io(fragment, piece)) for piece in fragment.nodes.values() if isinstance(piece.op, TileOp)]
         except (ValueError, AssertionError):
-            return -1, False, False  # a combination the cut cannot build is not the route
-        same = sum((want & Counter(kernel.exact_identity for kernel in fresh)).values())
-        return same, _stands_for(stored, fresh, inputs, shared), _stands_for(stored, fresh, inputs, shared, sized)
+            return (-1, False, False, 0), frozenset()  # a combination the cut cannot build is not the route
+        kernels = Counter(kernel.exact_identity for kernel in fresh)
+        stands = _stands_for(stored, fresh, inputs, shared), _stands_for(stored, fresh, inputs, shared, sized)
+        close = sum((content & Counter(map(_content, fresh))).values())
+        return (sum((want & kernels).values()), *stands, close), frozenset(kernels.items())
 
     def tries(groups):
         """Every cut the stored pieces can be with the subroutines ``groups`` for their workspaces: the output regions
@@ -1037,13 +1043,14 @@ def _respelled(
                 joins = tuple(pair for part in choice for pair in part)
                 yield tuple(dict.fromkeys((*cut, *alone, *(region for _, region in joins)))), joins
 
-    best: tuple = ((0, False, False), (), ())
+    best: tuple = ((0, False, False, 0), (), ())
+    matching: dict[frozenset, tuple] = {}  # every cut that matches as well as the best one, by its pieces
     realized: set = set()
     ran_out = False
 
     def take(groups) -> bool:
         """Realize the cuts of ``groups`` not realized yet; whether one is the best so far."""
-        nonlocal best, ran_out
+        nonlocal best, matching, ran_out
         better = False
         for chosen, joins in tries(groups):
             if not chosen or (chosen, joins) in realized or best[0][0] == len(stored):
@@ -1052,8 +1059,11 @@ def _respelled(
                 ran_out = True
                 continue
             realized.add((chosen, joins))
-            if (found := minted(chosen, joins)) > best[0]:
-                best, better = (found, chosen, joins), True
+            match, pieces = minted(chosen, joins)
+            if match > best[0]:
+                best, matching, better = (match, chosen, joins), {}, True
+            if match == best[0]:
+                matching.setdefault(pieces, (chosen, joins))
         return better
 
     for outputs in readings:
@@ -1073,6 +1083,10 @@ def _respelled(
             some([seam for seam in held if stores[seam] == entry] or [seam for seam in held if stores[seam][1] == entry[1]], count)
             for entry, count in workspaces.items()
         ]
+        if prod(len(options) for options in choices) <= RESPELL_TRIES:
+            for groups in product(*choices):
+                take(groups)
+            continue
         groups = [options[0] for options in choices]
         improved = take(groups) or True
         while improved:
@@ -1081,14 +1095,21 @@ def _respelled(
                 for option in options:
                     if take(trial := [*groups[:at], option, *groups[at + 1 :]]):
                         groups, improved = trial, True
-    (same, alike, sized_alike), chosen, joins = best
+    (same, alike, sized_alike, _close), chosen, joins = best
     if not chosen or not (same == len(stored) or alike or sized_alike):
-        return False if ran_out else None
-    joined = {id(seam) for pair in joins for seam in pair}
-    arm = {key: value for key, value in route.arm.items() if family_of(key) != "PLACE"}
-    arm.update((seam.spelling, "cut") for seam in chosen if id(seam) not in joined)
-    arm.update((joined_spelling(producer, region), "cut") for producer, region in joins)
-    candidate = replace(route, arm=arm)
+        return stopped if ran_out else None
+
+    def spelled(chosen: tuple, joins: tuple) -> dict[str, str]:
+        joined = {id(seam) for pair in joins for seam in pair}
+        arm = {key: value for key, value in route.arm.items() if family_of(key) != "PLACE"}
+        arm.update((seam.spelling, "cut") for seam in chosen if id(seam) not in joined)
+        arm.update((joined_spelling(producer, region), "cut") for producer, region in joins)
+        return arm
+
+    if len(matching) > 1:
+        cuts = " or ".join(str(spelled(*cut)) for cut in matching.values())
+        return f"{cuts}: several cuts of the parent give pieces like these, and nothing says which it took"
+    candidate = replace(route, arm=spelled(chosen, joins))
     for taken, same, kernels in mint(root, [*path[:-1], candidate], ctx, document=document, minted=tiles):
         if taken is candidate and same:
             return candidate, kernels
@@ -1333,6 +1354,18 @@ def _loaded(kernel: Kernel) -> frozenset[str]:
     """The buffers a statement of ``kernel`` loads: a stored piece may declare an input its body no longer reads."""
     nodes = [node for node in kernel.loop_ir["nodes"] if wire_class(node["op"]) is LoopOp]
     return frozenset(name for node in nodes for name in LoopOp.from_wire(node["attrs"], "loop").body.buffers[0])
+
+
+def _content(kernel: Kernel) -> tuple:
+    """What ``kernel`` computes as far as a re-keyed piece still shows it, whatever its buffers are named: the element
+    counts of the buffers it writes and loads, the functions it applies and the reductions it folds."""
+    loaded = _loaded(kernel)
+    reads = sorted(_size(dims) for node in kernel.loop_ir["nodes"] for name, _, dims, *_ in node["outputs"] if name in loaded)
+    nodes = [node for node in kernel.loop_ir["nodes"] if wire_class(node["op"]) is LoopOp]
+    stmts = [stmt for node in nodes for stmt in written_out(LoopOp.from_wire(node["attrs"], "loop").body).iter()]
+    applied = {stmt.value.name for stmt in stmts if isinstance(stmt, Assign) and isinstance(stmt.value, FunctionCallExpression)}
+    folded = {stmt.op.name for stmt in stmts if isinstance(stmt, Accum)}
+    return tuple(sorted(size for _, size in _writes(kernel))), tuple(reads), frozenset(applied), frozenset(folded)
 
 
 def _identity(kernel: Kernel) -> str | None:

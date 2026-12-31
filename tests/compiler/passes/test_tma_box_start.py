@@ -1,10 +1,10 @@
 """Which elements the TMA box of a sliced operand copies.
 
 A box wider than a swizzle atom (128 bytes) is copied as whole atoms, so its start is divided by the atom. A weight read
-from column 8 on was copied from column 0: the kernel ran and gave the product with other columns. Such a box is not
-offered now. A start that is a whole number of atoms is, and so is any row to start from, which nothing divides.
+from column 8 on would be copied from column 0, and the kernel would give the product with other columns. Such a box is
+not offered. A start that is a whole number of atoms is, and so is any row to start from, which nothing divides.
 
-A box is a whole rectangle, so an operand read at every other row has none: its box copied the rows between as well. A
+A box is a whole rectangle, so an operand read at every other row has none: its box would copy the rows between too. A
 weight read at every other block of columns has one where a tile lies inside a block."""
 
 import numpy as np

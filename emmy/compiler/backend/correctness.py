@@ -66,7 +66,7 @@ def wrong_answer_flag(outputs: dict, ref_outputs: dict, quantized: frozenset[str
         if a.shape != b.shape:
             return f"wrong-answer: output {nid!r} shape {a.shape} != greedy {b.shape}"
         if _nonfinite_mismatch(a, b):
-            return f"wrong-answer: output {nid!r} has non-finite values the greedy output does not"
+            return f"wrong-answer: output {nid!r} and the greedy output hold a NaN or an infinity at different places, or not the same one"
         finite = np.isfinite(b)
         if finite.any():
             denom = float(np.abs(b[finite]).max()) or 1.0

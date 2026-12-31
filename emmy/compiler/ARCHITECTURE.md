@@ -249,14 +249,14 @@ materializer refuses it unless the program binds that table to a constant of the
 (`loader.binder.is_f4_pair_table`). A search then moves on to its next row, and a pinned schedule fails with the reason.
 
 A block-scaled fp8 weight (one f32 scale per 128x128 block) takes the same stage one step further. Its scale varies
-along the contraction axis too, so the mul-hoist declines it, and the same reading recognizes its cone as a
-single fp8 byte per element: the stored fp8 load feeds its own decode cast instead of a pair table. Its bytes copy verbatim at a
-quarter of a 16-bit slab's traffic, its scales fill an f32 slab once per block — a block holds whole 16-wide atom
-steps, so every drain step reads one scale — and the fragment loader converts each byte pair with the hardware cvt,
-multiplies by the f32 scale and rounds once to the fragment dtype. That is the compute fill's own arithmetic, so the
-staged form is bit-identical to it. The dynamic activation in front of it is a per-row statistic over each K group;
-fused into the matmul's A fill, it is evaluated once per row at the head of each staged chunk (the seam's per-chunk
-statistic), which requires a chunk that sits inside one group.
+along the contraction axis too, so the mul-hoist declines it, and the same reading recognizes its cone as a single fp8
+byte per element: the stored fp8 load feeds its own decode cast instead of a pair table. Its bytes copy verbatim at a
+quarter of a 16-bit slab's traffic, its scales fill an f32 slab once per block — a block holds whole 16-wide atom steps,
+so every drain step reads one scale — and the fragment loader converts each byte pair with the hardware cvt, multiplies
+by the f32 scale and rounds once to the fragment dtype. That is the compute fill's own arithmetic, so the staged form is
+bit-identical to it. The dynamic activation in front of it is a per-row statistic over each K group; fused into the
+matmul's A fill, it is evaluated once per row at the head of each staged chunk (the seam's per-chunk statistic), which
+requires a chunk that sits inside one group.
 
 **Static 4-bit activations (the declared W4A4 program).** An NVFP4 checkpoint that declares static 4-bit input
 activations and stores per-linear `input_scale` tensors (modelopt's calibrated activation `scale_2`, one f32 =

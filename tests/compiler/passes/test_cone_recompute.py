@@ -201,9 +201,9 @@ for a0 in 0..64:
 
 
 def test_the_copies_of_a_filled_cell_take_no_name_of_the_kernel() -> None:
-    """A fill computes eight cells at once, each under names of its own. The third copy of the bf16 cell ``v0`` was
-    ``v0__c2``, the f32 square the statistic sums, and the kernel was refused as untyped (the row
-    ``gdn64-dense-linear`` of the Qwen3.8 27B NVFP4 golden)."""
+    """A fill computes eight cells at once, each under names of its own. A copy named by the suffix a written-out
+    subroutine uses would make the third copy of the bf16 cell ``v0`` the f32 square ``v0__c2`` that the statistic sums:
+    one name of two types, and the kernel is refused as untyped."""
     graph = Graph()
     for name, shape in {"x": (64, 1024), "w": (1024, 128)}.items():
         graph.add_node(InputOp(), [], Tensor(name, shape, "bf16"), node_id=name)

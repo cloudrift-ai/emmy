@@ -1199,7 +1199,7 @@ class TmaTransport:
         swizzle-split descriptor box: when the box's inner dim was split down to the swizzle atom,
         the origin's inner coordinate divides by the atom width and a literal-0 atom coordinate is
         appended. The origin has to be a multiple of the atom, or the division would drop what is over it and copy
-        other elements: the schedule offers no such box (``staging.box_starts_on_an_atom``), and one that comes here
+        other elements: the schedule offers no such box (``staging.swizzled_box``), and one that comes here
         all the same is refused."""
         coords = op.coords(k0)
         if op.swizzle == "NONE":

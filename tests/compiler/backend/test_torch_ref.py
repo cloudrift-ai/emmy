@@ -201,6 +201,23 @@ def test_source_free_range_is_runnable_on_cpu():
     torch.testing.assert_close(fn(), torch.arange(4, dtype=torch.int32), rtol=0, atol=0)
 
 
+def test_a_symbolic_range_takes_its_length_from_the_inputs():
+    """The positions of a cache's keys count to a program size, which the shape of a supplied tensor gives. A causal
+    mask compares them with one position."""
+    from emmy.compiler.dim import Dim
+
+    g = Graph()
+    g.add_node(InputOp(), [], Tensor("keys", ("cache", 2)), node_id="keys")
+    g.add_node(ConstantOp(name="position", value=2), [], Tensor("position", (1,), "i64"), node_id="position")
+    g.add_node(RangeOp(length=Dim("cache")), [], Tensor("at", ("cache",), "i64"), node_id="at")
+    g.add_node(ElementwiseOp(op="less_equal"), ["at", "position"], Tensor("seen", ("cache",), "bool"), node_id="seen")
+    g.inputs, g.outputs = ["keys"], ["seen"]
+
+    fn, inputs = torch_ref.build_callable(g, {"keys": torch.zeros(5, 2)})
+
+    assert fn(*inputs).tolist() == [True, True, True, False, False]
+
+
 def test_scan_sum_is_runnable_and_matches_torch():
     g = Graph()
     g.add_node(InputOp(), [], Tensor("x", (2, 4)), node_id="x")
@@ -237,6 +254,31 @@ def test_where_preserves_bool_condition_dtype_and_broadcasts():
     assert actual.dtype == torch.float32
     assert actual.shape == (2, 3)
     np.testing.assert_array_equal(actual.numpy(), expected)
+
+
+@pytest.mark.parametrize("dtype_name", ["f32", "i64"])
+@pytest.mark.parametrize("op", ["equal", "not_equal", "greater", "greater_equal", "less", "less_equal"])
+def test_comparisons_match_numpy_and_give_truth_values(op, dtype_name):
+    """A program that masks its keys by a position compares two integers; a comparison with a NaN is false, except
+    ``not_equal``. The operands broadcast."""
+    left, right = np.array([[-1, 0, 2, 7]]), np.array([[0], [2]])
+    dtype = np.dtype({"f32": np.float32, "i64": np.int64}[dtype_name])
+    arrays = {"left": left.astype(dtype), "right": right.astype(dtype)}
+    if dtype_name == "f32":
+        arrays["left"][0, 3] = np.nan
+    g = Graph()
+    g.add_node(InputOp(), [], Tensor("left", (1, 4), dtype_name), node_id="left")
+    g.add_node(InputOp(), [], Tensor("right", (2, 1), dtype_name), node_id="right")
+    g.add_node(ElementwiseOp(op=op), ["left", "right"], Tensor("out", (2, 4), "bool"), node_id="out")
+    g.inputs, g.outputs = ["left", "right"], ["out"]
+    assert torch_ref.is_runnable(g)
+    fn, inputs = torch_ref.build_callable(g, {name: torch.from_numpy(array) for name, array in arrays.items()})
+
+    actual = fn(*inputs)
+
+    assert actual.dtype == torch.bool
+    np.testing.assert_array_equal(actual.numpy(), NumpyBackend().run(g, input_data=arrays)[0].outputs["out"])
+    np.testing.assert_array_equal(actual.numpy(), getattr(np, op)(arrays["left"], arrays["right"]))
 
 
 @pytest.mark.parametrize(("dtype_name", "value", "expected_dtype"), [("bool", 1.0, torch.bool), ("i64", 7.0, torch.int64)])
@@ -402,6 +444,26 @@ def test_a_copy_typed_at_an_fp8_format_encodes_its_value():
     torch.testing.assert_close(out.view(torch.float8_e4m3fn).float(), torch.tensor([[1.0] * 4, x[0].tolist(), [1.0] * 4]), rtol=0, atol=0)
     exact, _ = torch_ref.build_callable(g, {"x": x, "cache": cache, "row": torch.tensor([1])}, compute_dtype=torch.float64)
     torch.testing.assert_close(exact(*inputs), out, rtol=0, atol=0)
+
+
+def test_a_copy_of_fp8_cells_typed_at_a_wider_float_decodes_them():
+    """A trace spells ``keys.to(torch.float32)`` of an FP8 cache as a copy whose output is typed f32: it reads the values
+    the codes stand for. A copy that stays FP8 moves the codes."""
+    from emmy.compiler.dtype import F8E4M3, F32, decode_f8
+
+    g = Graph()
+    g.add_node(InputOp(), [], Tensor("keys", (16, 16), F8E4M3), node_id="keys")
+    turn = IndexMapOp(out_shape=(16, 16), sources=(IndexSource(input_idx=0, coord_map=(placeholder(1), placeholder(0))),))
+    g.add_node(turn, ["keys"], Tensor("values", (16, 16), F32), node_id="values")
+    g.add_node(turn, ["keys"], Tensor("codes", (16, 16), F8E4M3), node_id="codes")
+    g.inputs, g.outputs = ["keys"], ["values", "codes"]
+    bits = np.arange(256, dtype=np.uint8).reshape(16, 16)
+
+    fn, inputs = torch_ref.build_callable(g, {"keys": torch.from_numpy(bits)})
+    values, codes = fn(*inputs)
+
+    np.testing.assert_array_equal(values.numpy(), decode_f8(bits, "f8e4m3").T)
+    np.testing.assert_array_equal(codes.numpy(), bits.T)
 
 
 def test_matmul_softmax():

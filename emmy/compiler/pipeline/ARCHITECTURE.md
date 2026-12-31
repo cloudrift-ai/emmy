@@ -1264,14 +1264,15 @@ a decision whose seams the fresh parent no longer offers is re-spelled by the va
 name the cut by their keys (`arm_of_pieces`), or, where they do not, when
 another cut of the fresh parent — subroutines that store the stored workspaces' dtypes and sizes, output regions that
 store the stored outputs — mints exactly its stored pieces (the pieces' identities, computed now from their stored
-bodies, are what the decision cut; a cut of many seams is found one workspace at a time, the seams the decision still
-names tried first; and a decision stores one workspace per subroutine it cuts, so a write of its pieces beyond those is
-an output, whatever the piece calls it) — or, where the change
+bodies, are what the decision cut; every combination of subroutines is tried, the seams the decision still names first,
+and a cut of too many for that is found one workspace at a time; and a decision stores one workspace per subroutine it
+cuts, so a write of its pieces beyond those is an output, whatever the piece calls it) — or, where the change
 re-keyed a piece too, pieces that read the same target inputs and write outputs of the same dtypes and sizes, one to
 one (a stored kernel the file holds for several places, the pieces of two projections of one shape or another
 program's target, has the buffer names of one of them, so it counts by what it writes), at the seam that mints the
-most stored pieces again and at none on a tie between kernel sets (seams that mint
-one kernel set are one re-spelling, the first taken); a decision that keeps a value mints no piece to find it by, so
+most stored pieces again, then the most pieces that load, apply and fold what a stored one does, and at none on a tie
+between kernel sets (seams that mint one kernel set are one re-spelling, the first taken); a decision that keeps a
+value mints no piece to find it by, so
 each value the fresh parent can keep is tried in the place of a key it no longer offers, and the one that leaves the
 stored kernel is the decision; a seam a re-keyed parent still offers but whose pieces are
 neither the stored ones nor read and write as they do (a chain of single cuts peeling the projections off one kernel,
@@ -1368,10 +1369,10 @@ names an explicit file, whose GPU header is checked against the live device.
    alarm. A pin satisfied by ANY kernel counts as honored, which is what makes split main+finalize pairs
    work, but it does mean that a pin dropped on its intended kernel goes undetected if a sibling kernel happens to
    match it. `PLACE` is consumed before CUDA emission, so the final greedy resolution's placement receipts ride the
-   compiled graph as attribution and supply its realized side. Bare `PLACE=fuse` and `LAYOUT=folded` accept an empty trace;
-   a site-scoped pin still requires its site. A kernel pin (`PLACE@k_<hash>…`) also retains the exact source key the
-   cut pass applied. The `g<n>` cross-CTA stage of a `REDUCE` value is
-   structural and cannot be read off a knob stamp, so the check skips it. A split replaces the kernel it splits, and
+   compiled graph as attribution and supply its realized side. Bare `PLACE=fuse` and `LAYOUT=folded` accept an empty
+   trace; a site-scoped pin still requires its site. A kernel pin (`PLACE@k_<hash>…`) also retains the exact source key
+   the cut pass applied. The `g<n>` cross-CTA stage of a `REDUCE` value is structural and cannot be read
+   off a knob stamp, so the check skips it. A split replaces the kernel it splits, and
    `knob.consume_kernel_row` strips the schedule row from the pieces it mints — no piece may carry the `g<n>` it came
    from — so the receipt is the piece's sliced reduce axis, not a stamp. Only that stage is exempt: the rest of the
    value (`coop` / `r<n>`) is decided by the piece on its own body and stays gated. The cost of the exemption is that a

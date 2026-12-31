@@ -13,7 +13,7 @@ use crate::numbering::{Key, spelled_key, value_numbers};
 use crate::order::{ordering_constraints_within, topological_sort};
 use crate::statement::*;
 use crate::types::{computes, type_under, value_types};
-use crate::{Name, Result, not_built};
+use crate::{Name, Result};
 
 // --- the canonical order --------------------------------------------------------------------------------
 
@@ -533,12 +533,6 @@ pub fn canonical_values(body: &Body, outer: &[Name]) -> Body {
             .map(|stmt| canonical_fields(stmt, &types, &places))
             .collect(),
     )
-}
-
-/// Every expression of `body` in its one spelling under the `axes` its reader binds, its conditions too where
-/// `conditions` asks.
-pub fn canonicalize_expressions(_body: &Body, _axes: &[Name], _conditions: bool) -> Result<Body> {
-    not_built("the one spelling of a kernel's expressions")
 }
 
 /// `body` with each name read as the one value it means: a value stands ahead of what reads it, and a binding that hides
