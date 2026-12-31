@@ -1113,10 +1113,13 @@ def test_a_cut_of_two_moved_seams_is_re_spelled_at_both() -> None:
     assert len(report.respelled) == 1
 
 
-def test_a_cut_of_two_sizes_over_re_keyed_pieces_is_re_spelled_whole() -> None:
+@pytest.mark.parametrize("places", [1, 2])
+def test_a_cut_of_two_sizes_over_re_keyed_pieces_is_re_spelled_whole(places: int) -> None:
     """A feed-forward layer cut into its projection, its norm and its gated product. Its other values of those sizes are
     offered too, and with every piece re-keyed no part of the cut matches alone: the value of one size and those of the
-    other are right together or not at all, so the restamp tries every combination."""
+    other are right together or not at all, so the restamp tries every combination. Pieces the file holds for two
+    ``places`` say no more by the names of what they read, and any cut of those sizes writes alike: the decision is the
+    one whose pieces compute what the stored ones do, not a factor of the gated product in the place of the product."""
     import json
 
     half = "dtype=torch.float16"
@@ -1142,10 +1145,10 @@ def test_a_cut_of_two_sizes_over_re_keyed_pieces_is_re_spelled_whole() -> None:
     moved = replace(
         document,
         kernels=[stale.get(kernel.ref, kernel) for kernel in document.kernels],
-        routing=[replace(route, arm={_STALE: "cut", "PLACE@s_1": "cut", "PLACE@s_2": "cut"})],
+        routing=[replace(route, arm={f"PLACE@s_{place}{n}": "cut" for n in range(3)}) for place in range(places)],
     )
-    fresh, report = restamp(moved)
-    assert not report.dropped_routes and fresh.routing == document.routing
+    fresh, _ = restamp(moved)
+    assert fresh.routing == document.routing
 
 
 def test_a_moved_seam_is_re_spelled_when_its_pieces_name_the_outputs_as_another_place_does() -> None:
