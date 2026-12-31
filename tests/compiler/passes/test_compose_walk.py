@@ -334,18 +334,16 @@ def _walk(rows: int, batch: str = "3"):
     "16",
     raises=AttributeError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and the composition of its steps is not offered; main offers it"
+        "known gap (#1710, mask-clamp): a row step reads its state at the clamp of its mask (`c ? b : 0`), so the "
+        "composition of its steps is not offered; main offers it"
     ),
 )
 @pytest.mark.known_gap(
     "8",
-    run=False,
+    raises=AttributeError,
     reason=(
-        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
-        "statements a statement: its text doubles and the work it runs grows about 9 times a row (loop/fusion "
-        "splice_loops, simplify), so the kernel holds no recurrence and takes minutes to lower; under 35 s on "
-        "main. Not run: it takes up to 15 minutes"
+        "known gap (#1710, mask-clamp): a row step reads its state at the clamp of its mask (`c ? b : 0`), so the "
+        "composition of its steps is not offered; main offers it"
     ),
 )
 @pytest.mark.parametrize("rows", [8, 16])
@@ -368,12 +366,10 @@ def test_a_traced_row_loop_composes_with_no_kernel_that_carries_a_state(rows: in
 
 @pytest.mark.xfail(
     strict=True,
-    run=False,
+    raises=TypeError,
     reason=(
-        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
-        "statements a statement: its text doubles and the work it runs grows about 9 times a row (loop/fusion "
-        "splice_loops, simplify), so the kernel holds no recurrence and takes minutes to lower; under 35 s on "
-        "main. Not run: it takes up to 15 minutes"
+        "known gap (#1710, mask-clamp): a row step reads its state at the clamp of its mask (`c ? b : 0`), so the "
+        "composition of its steps is not offered; main offers it"
     ),
 )
 def test_the_split_fork_offers_a_traced_row_loop_its_steps_composed() -> None:
@@ -396,19 +392,17 @@ def test_the_split_fork_offers_a_traced_row_loop_its_steps_composed() -> None:
     "16-g15k4-3",
     raises=ValueError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and the split of its steps is not offered; main offers it"
+        "known gap (#1710, mask-clamp): a row step reads its state at the clamp of its mask (`c ? b : 0`), so the "
+        "composition of its steps is not offered; main offers it"
     ),
 )
 @pytest.mark.known_gap(
     "8-g7k3-1, 3, 1",
     "8-g7k3-3",
-    run=False,
+    raises=ValueError,
     reason=(
-        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
-        "statements a statement: its text doubles and the work it runs grows about 9 times a row (loop/fusion "
-        "splice_loops, simplify), so the kernel holds no recurrence and takes minutes to lower; under 35 s on "
-        "main. Not run: it takes up to 15 minutes"
+        "known gap (#1710, mask-clamp): a row step reads its state at the clamp of its mask (`c ? b : 0`), so the "
+        "composition of its steps is not offered; main offers it"
     ),
 )
 @pytest.mark.parametrize(("rows", "pin", "batch"), [(8, "g7k3", "3"), (16, "g15k4", "3"), (8, "g7k3", "1, 3, 1")])
@@ -434,12 +428,10 @@ def test_the_split_of_a_traced_row_loop_leaves_no_kernel_that_carries_a_state(ro
 
 @pytest.mark.xfail(
     strict=True,
-    run=False,
+    raises=AssertionError,
     reason=(
-        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
-        "statements a statement: its text doubles and the work it runs grows about 9 times a row (loop/fusion "
-        "splice_loops, simplify), so the kernel holds no recurrence and takes minutes to lower; under 35 s on "
-        "main. Not run: it takes up to 15 minutes"
+        "known gap (#1710, mask-clamp): a row step reads its state at the clamp of its mask (`c ? b : 0`), so the "
+        "composition of its steps is not offered; main offers it"
     ),
 )
 def test_a_pin_that_names_another_width_of_a_row_walk_is_refused() -> None:
@@ -473,8 +465,8 @@ def test_the_composition_matches_the_row_loop_on_the_gpu() -> None:
     strict=True,
     raises=ValueError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and the split of its steps is not offered; main offers it"
+        "known gap (#1710, mask-clamp): a row step reads its state at the clamp of its mask (`c ? b : 0`), so the "
+        "composition of its steps is not offered; main offers it"
     ),
 )
 @requires_cuda

@@ -343,13 +343,11 @@ fn single_trips(body: &Body) -> Body {
 pub(super) fn written_out(body: &Body) -> Result<Body> {
     // A chain of subroutines that are one step is one recurrence before anything is written out: written out, a
     // chain that reads the link before at two cells doubles at every link.
-    let expanded_from = |every: bool| {
-        let rolled = super::roll::chains_rolled(body, every)?;
-        expanded(&rolled, Expanded::Plain, HashSet::new())
-    };
-    // A chain whose steps are several subroutines is written out where the body ends so, and is one recurrence where it
-    // does not.
-    let held = expanded_from(false).or_else(|_| expanded_from(true))?;
+    // A chain that computes no state twice is the operations it is where the body ends written out.
+    let every =
+        std::cell::LazyCell::new(|| expanded(body, Expanded::Plain, HashSet::new()).is_err());
+    let rolled = super::roll::chains_rolled(body, &|| *every)?;
+    let held = expanded(&rolled, Expanded::Plain, HashSet::new())?;
     let out = simplify_body(&single_trips(&held))?;
     super::behind::loads_behind_stores(&out)?;
     out.map_reached(&mut |kept| super::subroutines::canonical_subroutine(&kept))

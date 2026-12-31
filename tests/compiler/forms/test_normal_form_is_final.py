@@ -69,13 +69,6 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     metafunc.parametrize(("path", "index"), [pytest.param(*at, id=_label(*at), marks=marks) for at in programs])
 
 
-@pytest.mark.known_gap(
-    "Qwen3.6-35B-A3B-FP8/rtx5090_sm120/program-78",
-    reason=(
-        "known gap (#1710, roll-not-found): fusion refuses the program: the body written out passes 256 statements "
-        "for each and the roll finds no chain (UnfusableStmt, splice_loops); main fuses it"
-    ),
-)
 def test_every_kernel_of_a_golden_program_has_one_final_form(path: Path, index: int) -> None:
     kernels = _kernels(document_of(path).program(index))
     assert kernels
