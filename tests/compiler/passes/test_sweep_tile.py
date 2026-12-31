@@ -107,12 +107,13 @@ class M(nn.Module):
 m = M()
 m(torch.randn(2, 8, 8), torch.randn(2, 8, 8), torch.randn(3))
 """
-# Two products in one stored cell, beside an unrelated output that leaves the kernel no grid: one region over the sweep.
+# Two products in one stored cell, beside a product stored alone and an output that leaves the kernel no grid: two
+# regions over the sweep, one with two products.
 _SUM = """
 import torch, torch.nn as nn
 class M(nn.Module):
     def forward(self, a, b, c, d, x):
-        return a @ b + c @ d, x * 2.0
+        return a @ b + c @ d, a @ d, x * 2.0
 m = M()
 m(torch.randn(8, 8), torch.randn(8, 8), torch.randn(8, 8), torch.randn(8, 8), torch.randn(3))
 """
