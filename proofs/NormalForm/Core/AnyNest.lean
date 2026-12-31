@@ -181,20 +181,21 @@ noncomputable def running : Text L.shape Meaning where
     have := L.right v; revert h this; simp only [shape]; split
     · simp
     · rename_i op n a u hl; intro h hb; cases h; rw [hb]
-      cases op <;> simp only [hl, List.map_map, Function.comp_def, List.map_cons, List.headD_cons, Option.elim, Body.value]
+      cases op <;> simp only [hl, List.map_map, Function.comp_def, List.map_cons, List.headD_cons, Option.elim, Body.value, Body.run]
       · exact (trips_all _ _ _).symm
       · rw [trips_sum]; simp [Fold.value]
     · rename_i a b t u hl; intro h hb; cases h; rw [hb]
       simp only [hl, List.map_map, Function.comp_def, List.map_cons, List.headD_cons, Option.elim]
       have (x : Meaning) : Hash.symbols.times ((-1 : ℚ) • 1) x = -x := by
         rw [Hash.symbols.times_scale, neg_one_smul]; exact congrArg _ (Hash.symbols.times_one x)
-      rw [trips_sum]; simp only [less, Body.value, Fold.value, this, sub_eq_add_neg]
+      rw [trips_sum]; simp only [less, Body.value, Body.run, Fold.value, this, sub_eq_add_neg]
 where
   own : ∀ x : Body I, x.Right F id
-    | .lit _ | .number _ | .load .. => trivial
+    | .lit _ | .number _ | .load .. | .before _ => trivial
     | .add x y | .mul x y | .max x y | .div x y | .choose _ x y => ⟨own x, own y⟩
     | .call _ x => own x
     | .fold _ _ _ x => ⟨own x, fun _ _ h => h⟩
+    | .recurrence _ x y _ => ⟨⟨own x, own y⟩, fun _ _ _ _ h => h⟩
 
 omit [Countable I] in
 /-- **The nest is read back as the text,** so the key of what is written is the key that it is written from. -/

@@ -18,7 +18,7 @@ computes, and never off how it was written.**
 
 *What is not covered.* These proofs are about a model, not about the code. They share the opset and the laws with the
 `emmy-ir` crate, and not its form. That a program reads a kernel rightly, and that a hash tells two values, is not
-proved. For the key with every trip free the proofs leave out carried states and recurrences, types, windows, tests on
+proved. For the key with every trip free the proofs leave out loops with a carried state, types, windows, tests on
 loaded values, and a load of what the kernel stores. Some of these have theorems of their own, about a run with every
 trip in it. "What is not covered" has the full list.
 
@@ -50,6 +50,7 @@ see "The decision procedure".
 | **The key:** `Core/FreeTrips`, `Core/RunningSum`, `Core/OtherTrip`, `Core/FreeKernel`, `Core/FreeKey`, `Core/FreeTripsExamples`, `Core/KeyDecides`, `Core/Hash`, `Core/HashExamples`, `Core/HashLabels`, `Core/Leaves` | | |
 | Is one key with every trip free one kernel? | Yes, up to names and at every size: `free_kernel` | No two buffers of a kernel have one label, and the named sizes are free |
 | May a loop be run once, with its trip kept free? | Yes, to any depth: `free_key`, `free_tells`, `free_decides` | A loop has another number than a loop around it that its body depends on, and its fold says which |
+| May the step of a recurrence be run once, at a free step and a free cell? | Yes, also inside loops and other recurrences: `free_key`, with `walk_step` for what a recurrence computes | It is legal: a step reads the steps ahead of it. Its names have numbers that nothing else in it has. Where a test is settled by its range, every read is inside the range: `walk_inside` |
 | May a key write a sum over a loop as a difference of two running sums? | Yes: `loop_sum`, `sum_running`. Then a loop that is cut, moved or turned is one statement: `runningSum_unique` | The loop has no fewer than no trips |
 | May a rule write the body of a loop again, with `a + d` or `d - a` for the trip `a`? | Yes: `put_value`, and for a whole loop `moved_inside`, `turned_inside` | No loop inside has the name of a trip that the new formula reads |
 | Which buffer is which then, and which buffers are dead? | Those with one label: `free_match`, `search_ends`. A new label tells: `dead_told` | Labels that differ for all live buffers. For `dead_told`, for all buffers |
@@ -346,6 +347,20 @@ counted and no step asked for. The two values may have other numbers for their l
   no rule joins have a test in the loop.
 - *Outside:* a loop that reads what it folds (a carried state), types and infinities, and a load of what the kernel
   stores.
+
+**A recurrence is one leaf** (`Symbol.recurrence`). Its step is run once, at a free step and a free cell, and what it
+reads of an earlier step is a leaf with the place that it reads (`Symbol.before`). The leaf of the recurrence has that
+step, the seed and the place where the recurrence is read. Its names are bound in it as the trip of a loop is, so the
+first part of the rule is asked of them too. A subroutine reads nothing around it, so there it is enough that the step
+and each coordinate have numbers of their own. The example with `X[i]` in a step under a loop is joined without that
+(`Core/FreeTripsExamples`).
+
+- *How long the recurrence is, is not in the leaf.* What it holds at a place does not depend on it.
+- *A test that the range settles* is right only where the recurrence is read inside the range, by the kernel and by its own
+  step (`walk_inside`). A place outside has to be refused, also where the range follows the step or another coordinate.
+- *It is one way.* A recurrence and its steps written out have two keys, and so have two recurrences of one chain that
+  start at another step. A program may put a few steps into each other by itself: then the key is that of the body
+  without the recurrence.
 
 **As a program has it** (`Core/FreeKey`) the key is a hash, with a random number for each trip. A small reader makes the
 values from the statements of a kernel. It answers the pairs of `kernels.json` and `values.json`.
@@ -733,8 +748,8 @@ loops of a scope come from the fewest of the scopes inside of it, and a search t
 sums of one length, where `c` reads `b` and `d` reads `a`, joining `a` with `c` leaves three loops, and two are enough.
 
 How many different trips a kernel asks of a sum is read off the key's text, so it is one number for every nest, and there is
-nothing to prove. *Not proved:* that a writer's list of ways to open a scope is all of them. `free_key` has no carried
-state, no window and no store at a loaded place, so nor has `one_key`.
+nothing to prove. *Not proved:* that a writer's list of ways to open a scope is all of them. `free_key` has no loop with
+a carried state, no window and no store at a loaded place, so nor has `one_key`.
 
 ### The loops of a sum in one form
 
