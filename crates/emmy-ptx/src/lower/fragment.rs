@@ -969,18 +969,123 @@ impl Lowerer {
         fragment_table(&node.fragment_layout, "c", DType::F32)
     }
 
-    /// An accumulator of floats stored to memory, each lane its own elements. The cells of a run are each stored
-    /// as their own statement says; gathering four cells into one 16-byte row a lane by shuffles, as the run
-    /// allows, is not done.
+    /// An accumulator of floats stored to memory, each lane its own elements. A run of cells is one store a row and
+    /// lane where [`Lowerer::store_run`] can write it, else each cell is stored as its own statement says.
     pub(super) fn reg_store(&mut self, node: &RegStore, ctx: &SimplifyCtx) -> Result<()> {
-        self.store_cell(node, ctx)?;
+        let mut cells = vec![node];
         for cell in node.run.iter() {
             match &**cell {
-                Statement::RegStore(cell) => self.store_cell(cell, ctx)?,
+                Statement::RegStore(cell) => cells.push(cell),
                 _ => return Err(self.refuse("a run of stores holds stores")),
             }
         }
-        Ok(())
+        if let [a, b, c, d] = cells[..]
+            && self.store_run([a, b, c, d], ctx)?
+        {
+            return Ok(());
+        }
+        cells.iter().try_for_each(|cell| self.store_cell(cell, ctx))
+    }
+
+    /// Four cells side by side along their rows, stored as one 16-byte row a lane: `false`, with nothing written,
+    /// where the buffer holds no 16-bit floats, is paged, or a row is not proven to start on a multiple of 16 bytes.
+    ///
+    /// Four lanes hold a row of each cell between them, two columns each. They transpose their four by four pairs in
+    /// two exchanges, with the next lane and with the one after it, and lane `t` then holds all eight columns of cell
+    /// `t`. Every lane runs, as it does for the stores of the cells.
+    fn store_run(&mut self, cells: [&RegStore; 4], ctx: &SimplifyCtx) -> Result<bool> {
+        let node = cells[0];
+        let (name, buffer) = (node.dst_buffer, self.buffer(node.dst_buffer)?);
+        let half = matches!(buffer.elem.dtype, DType::F16 | DType::BF16);
+        if !half || !buffer.writable || self.pages.contains_key(&name) {
+            return Ok(false);
+        }
+        let table = self.store_table(node)?;
+        // The registers as this store reads them: two rows eight apart, two columns each, four lanes a row.
+        let quads = Self::lane_places(&table, false).is_some_and(|registers| {
+            registers.len() == 4
+                && registers.iter().enumerate().all(|(at, register)| {
+                    let at = at as i64;
+                    let place = |lane: i64| (lane / 4 + at / 2 * 8, lane % 4 * 2 + at % 2);
+                    (0..32).all(|lane| register[0][lane as usize] == place(lane))
+                })
+        });
+        if !quads {
+            return Ok(false);
+        }
+        let lanes = Lanes::of(&table);
+        let base = self.flat_index(name, &node.dst_index)?;
+        let stride = match node.ldm {
+            0 => self.stride(name, node.row_dim)?,
+            ldm => Expression::int(ldm),
+        };
+        let column = lanes.registers[0][0].1.clone();
+        let mut addresses = Vec::with_capacity(2);
+        for register in [0, 2] {
+            let row = times(lanes.registers[register][0].0.clone(), stride.clone());
+            let index = plus(
+                plus(base.clone(), row),
+                times(column.clone(), Expression::int(4)),
+            );
+            addresses.push(self.address(name, &[index], ctx)?);
+        }
+        if !addresses.iter().all(|address| self.aligned(address, 16)) {
+            return Ok(false);
+        }
+        let mut pairs = [[None; 4]; 2];
+        for (at, cell) in cells.into_iter().enumerate() {
+            let mut frags = Vec::with_capacity(1 + cell.extra_frags.len());
+            for name in std::iter::once(&cell.frag).chain(cell.extra_frags.iter()) {
+                frags.push(self.tensor_fragment(*name, 4, VTy::F32)?);
+            }
+            for (row, pairs) in pairs.iter_mut().enumerate() {
+                let mut parts = Vec::with_capacity(2);
+                for element in [2 * row, 2 * row + 1] {
+                    let place = &lanes.registers[element][0];
+                    let value = self.stored_value(cell, &frags, element, place, ctx)?;
+                    parts.push(self.stored_element(value, buffer.elem)?);
+                }
+                let word = self.b.reg(Bank::B32);
+                self.pack_into(word, &parts);
+                pairs[at] = Some(word);
+            }
+        }
+        // Whether the lane is the second of two neighbours, and one of the last two of its four.
+        let second = binary(
+            Operation::GreaterEqual,
+            binary(Operation::Remainder, column.clone(), Expression::int(4)),
+            Expression::int(2),
+        );
+        let later = binary(Operation::GreaterEqual, column, Expression::int(4));
+        let sides = [self.pred(&second, ctx)?, self.pred(&later, ctx)?];
+        for (row, address) in pairs.into_iter().zip(addresses) {
+            let mut row = row.map(|word| word.expect("a pair of every cell"));
+            for (side, step, exchanged) in [
+                (sides[0], 1, [(0, 1), (2, 3)]),
+                (sides[1], 2, [(0, 2), (1, 3)]),
+            ] {
+                for (one, other) in exchanged {
+                    let (a, b) = (row[one], row[other]);
+                    let sent = self.picked(side, a, b);
+                    let every_lane = Operand::Int(-1);
+                    let theirs =
+                        self.shuffled(Shuffle::Bfly, (sent, VTy::U32), (step, 31), &every_lane)?;
+                    row[one] = self.picked(side, theirs, a);
+                    row[other] = self.picked(side, b, theirs);
+                }
+            }
+            let operands = vec![address, Operand::Tuple(row.to_vec())];
+            let store = Inst::new(Opcode::St(buffer.space), Ty::B32, Vec::new(), operands);
+            self.b.emit(store);
+        }
+        Ok(true)
+    }
+
+    /// `yes` where `pred` holds, else `no`: 32 bits.
+    fn picked(&mut self, pred: Reg, yes: Reg, no: Reg) -> Reg {
+        let operands = vec![yes.into(), no.into(), pred.into()];
+        let pick = Inst::new(Opcode::Selp, Ty::B32, Vec::new(), operands);
+        self.b.value(pick, Bank::B32)
     }
 
     /// One cell: per element the address from the statement's index and the table's row and column by the two
