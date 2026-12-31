@@ -545,8 +545,9 @@ fn reach(
 /// The states `sub` may stand on as a step of a chain: the nearest subroutines of its parameters through which alone
 /// `sub` and what stands between the two reach anything older that is a state or computed of one. A step may read
 /// several, none through another: a first step adds what the chain starts from to what it adds itself, and which of the two
-/// is the state only the next step tells. Read off the calls alone: nothing is written out, and whether the link reads
-/// cells that state has is not asked here.
+/// is the state only the next step tells. After these come the nearest for a step that also reads what the chain starts
+/// from: a state with none behind it is an input to them. Read off the calls alone: nothing is written out, and whether
+/// the link reads cells that state has is not asked here.
 fn states_before(
     sub: &Arc<Subroutine>,
     found: &Called,
@@ -573,36 +574,49 @@ fn states_before(
     // What may be a state, and what is computed of one. Any other subroutine is an input of the chain, which every step
     // may read: the rows of a chunk, one for each step.
     let alike: HashSet<usize> = states.iter().map(|(_, other)| key(other)).collect();
-    let of_a_state: HashSet<usize> = (all.iter())
+    // What the chain starts from is a state with none behind it.
+    let later: HashSet<usize> = (alike.iter().copied())
         .filter(|at| {
-            alike.contains(at)
-                || found
-                    .get(at)
-                    .is_some_and(|(sub, _, _)| !reach(sub, found, known).is_disjoint(&alike))
+            let (state, _, _) = &found[at];
+            !reach(state, found, known).is_disjoint(&alike)
         })
-        .copied()
         .collect();
     // The nearest first: the one that reaches the most.
     states.sort_by_key(|(reached, other)| (std::cmp::Reverse(*reached), other.name));
-    let mut nearest: Vec<Arc<Subroutine>> = Vec::new();
-    for (_, state) in states {
-        if (nearest.iter()).any(|held| reach(held, found, known).contains(&key(state))) {
-            continue;
+    let mut out: Vec<Arc<Subroutine>> = Vec::new();
+    for moving in [alike, later] {
+        let of_a_state: HashSet<usize> = (all.iter())
+            .filter(|at| {
+                moving.contains(at)
+                    || found
+                        .get(at)
+                        .is_some_and(|(sub, _, _)| !reach(sub, found, known).is_disjoint(&moving))
+            })
+            .copied()
+            .collect();
+        let mut nearest: Vec<Arc<Subroutine>> = Vec::new();
+        for (_, state) in &states {
+            if (nearest.iter()).any(|held| reach(held, found, known).contains(&key(state))) {
+                continue;
+            }
+            let older = reach(state, found, known);
+            let between = |at: &usize| *at != key(state) && !older.contains(at);
+            let alone = std::iter::once(&key(sub))
+                .chain(all.iter().filter(|at| between(at)))
+                .filter_map(|at| found.get(at))
+                .all(|(_, called, _)| {
+                    (called.iter())
+                        .all(|next| !older.contains(&key(next)) || !of_a_state.contains(&key(next)))
+                });
+            if alone {
+                nearest.push((*state).clone());
+            }
         }
-        let older = reach(state, found, known);
-        let between = |at: &usize| *at != key(state) && !older.contains(at);
-        let alone = std::iter::once(&key(sub))
-            .chain(all.iter().filter(|at| between(at)))
-            .filter_map(|at| found.get(at))
-            .all(|(_, called, _)| {
-                (called.iter())
-                    .all(|next| !older.contains(&key(next)) || !of_a_state.contains(&key(next)))
-            });
-        if alone {
-            nearest.push(state.clone());
-        }
+        out.extend(nearest);
     }
-    nearest
+    let mut met = HashSet::new();
+    out.retain(|state| met.insert(key(state)));
+    out
 }
 
 /// What `sub` computes from `state` on, told by its own statements and by what it calls: a number that two links of one
@@ -1964,6 +1978,24 @@ mod tests {
             "{rolled}"
         );
         assert!(rolled.contains("call rows[X](t + 1, i)"), "{rolled}");
+    }
+
+    /// A row substitution reads a row of the matrix it starts from at every step, and that matrix is as large as the state.
+    #[test]
+    fn a_step_reads_what_its_chain_starts_from() {
+        let given = stepped_chain("", 5, "B", &|at| {
+            format!(
+                "sub s{at}(i in 0..8) -> v:\n  a = call s{before}[B](i)\n  b = call s{before}[B](7 - i)\n  u = a + b\n  \
+                 r = call s0[B]({at})\n  v = u * r\n",
+                before = at - 1
+            )
+        });
+        let rolled = body_text(&chains_rolled(&given, &|| false).unwrap()).unwrap();
+        assert!(
+            rolled.contains("(t in 0..5, i in 0..8) -> v seed _start[B]:"),
+            "{rolled}"
+        );
+        assert!(rolled.contains("call s0[B](t + 1)"), "{rolled}");
     }
 
     /// Two steps that read two inputs of their chain are two steps, however alike the reads are: the state they start
