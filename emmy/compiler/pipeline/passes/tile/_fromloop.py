@@ -955,7 +955,7 @@ def _storage_order(free: list, cell: Body) -> list:
         for index in stores:
             named = [at for at, entry in enumerate(index) if name in entry.free_vars()]
             forms = [affine_form(index[at], {name}) for at in named]
-            if any(form is None or form[1].get(name, 0) != 1 for form in forms):
+            if any(form is not None and form[1].get(name, 0) != 1 for form in forms):  # the digits of a joined loop are no sum
                 return None
             depths |= {len(index) - named[-1] - 1} if named else set()
         return depths.pop() if len(depths) == 1 else None
