@@ -304,6 +304,12 @@ const SHARED: &[Held] = &[
         another_key: false,
     },
     Held {
+        what: "of two loops of a nest the one no sum has to be computed again in is shared first",
+        given: "for h in 0..12:\n  w = load W[h]\n  n <- add(n, w) over h\nfor a in 0..4:\n  for i in 0..12:\n    x = load X[a, i]\n    u = x * n\n    O[a, i] = u\nfor b in 0..4:\n  for k in 0..5:\n    y = load Y[b, k]\n    s <- add(s, y) over k\n  for j in 0..12:\n    z = load Z[b, j]\n    v = z * s\n    r = v * n\n    P[b, j] = r",
+        read: "for 0..12:\n  n <-\nfor 0..4:\n  for 0..12:\n    O\n    P\n  for 0..5:\n    s <-",
+        another_key: false,
+    },
+    Held {
         what: "the folds of two axes each are one nest with two states, whatever order each takes its axes in",
         given: "for k in 0..12:\n  for m in 0..5 seed=false:\n    x = load X[k, m]\n    s <- add(s, x) over k, m\nfor n in 0..5:\n  for l in 0..12 seed=false:\n    y = load X[l, n]\n    z = y * y\n    t <- add(t, z) over l, n\no = s * t\nO[0] = o",
         read: "O\nfor 0..12:\n  for 0..5:\n    s <-\n    t <-",
