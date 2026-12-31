@@ -744,6 +744,8 @@ class SyncOperand:
     before: Callable[[Expression], list[Statement]] | None = None
     # The row pad the scalar drain uses to spread power-of-two rows across banks.
     pad_cols: int = 0
+    # A B slab with one row for each N and K along it, read back as :class:`Operand`'s ``trans`` slab is.
+    trans: bool = False
 
     @property
     def slab(self) -> str:

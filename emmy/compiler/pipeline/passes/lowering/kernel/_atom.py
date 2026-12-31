@@ -73,7 +73,7 @@ from emmy.compiler.ir.schedule import Side, Stage, Tile
 from emmy.compiler.ir.schedule.classic.refusals import chunk_partial_columns
 from emmy.compiler.ir.schedule.mask import cell_uniform
 from emmy.compiler.ir.schedule.packing import block_scaled_atom, packed_readings
-from emmy.compiler.ir.schedule.staging import chunk_key_stage, chunk_slab_dtype, chunk_slab_pad, copied_b
+from emmy.compiler.ir.schedule.staging import chunk_key_stage, chunk_slab_dtype, chunk_slab_pad, copied_b, filled_b_trans
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import (
     Accum,
@@ -1145,12 +1145,14 @@ def _sync_operands(
     b_atoms: int = 1,
     pads: tuple[int, int] = (0, 0),
     elems: tuple = (),
+    filled_trans: bool = False,
 ) -> tuple[tuple, tuple[SyncOperand, ...], tuple[Operand, ...], list[Statement]]:
     """The ``smem`` compute fill's drain-ordered, computed, copied, and prologue operands.
 
     Either contraction role may be a generic inline producer cone. A computed A evaluates at
     absolute ``(m, k)`` and fills the canonical ``tile_m × bk`` slab; a computed B evaluates at
-    ``(k, n)`` and fills canonical ``bk × tile_n``. A materialized counterpart rides the same
+    ``(k, n)`` and fills canonical ``bk × tile_n``, or ``tile_n × bk`` where ``filled_trans`` says its reads run
+    along K (:func:`~emmy.compiler.ir.schedule.staging.filled_b_trans`). A materialized counterpart rides the same
     vectorized ``cp.async`` copy path used by ordinary staged matmul. Thus a decoded/derived B can
     stream into Tensor Core fragments without ever becoming a dense tensor or a storage-specific
     lowering op.
@@ -1211,6 +1213,7 @@ def _sync_operands(
     # 4-way (64 B A rows) / 8-way (128 B B rows) bank-conflicted — the measured megakernel residual
     # (294.9 M ld conflicts / 82.5 M LSU inst on the gemma-shape fused edge, 5090).
     channels = channels or ((c.operands[1], c.exposes[0]),)
+    trans = c.as_contraction().b_trans
     # The value each channel multiplies, by its accumulator: one producer edge can expose several
     # (a packed gate/up weight decoded by one lift), and each channel stages its own, not the
     # edge's last.
@@ -1233,13 +1236,18 @@ def _sync_operands(
             exposed = multiplied.get(acc, bl.exposes[-1])
 
             def b_value(k0, row, col, *, body=b_body, exposed=exposed):
-                if b_atoms > 1:
+                if filled_trans:
+                    row, col = col, row
+                elif b_atoms > 1:
                     row, col = _atom_major(bk_elems, mn[1].tile // b_atoms)(row, col)
                 k = BinaryExpression("+", k0, row)
                 sigma = Sigma({k_name: k_coord(k), n_name: n_coord(col)})
                 return _k_masked([s.substitute(sigma) for s in body], exposed, k, k_ext)
 
-            op = SyncOperand(tag=tag, shape=(bk_elems * b_atoms, mn[1].tile // b_atoms), value=b_value, swizzle=swizzles[1])
+            shape = (mn[1].tile, bk_elems) if filled_trans else (bk_elems * b_atoms, mn[1].tile // b_atoms)
+            op = SyncOperand(tag=tag, shape=shape, value=b_value, swizzle=swizzles[1], trans=filled_trans)
+            if filled_trans:
+                op = replace(op, pad_cols=pads[1])
             if elems:
                 op = replace(op, dtype=elems[1])
             sync_ops.append(op)
@@ -1256,9 +1264,9 @@ def _sync_operands(
             bk_elems=bk_elems,
             base=(row_base, col_base),
             swizzles=swizzles,
-            b_trans=c.as_contraction().b_trans,
+            b_trans=trans,
             b_atoms=b_atoms,
-            pads=pads,
+            pads=pads if trans else (pads[0], 0),
             roles=(1,),
         )
         op = replace(op, tag=tag, dtype=elems[1] if elems else op.dtype)
@@ -1795,6 +1803,7 @@ def _staged(ops: _AtomOps, cells, offset, mn: tuple[Side, Side]):
                 b_atoms=ops.b_atoms(mn),
                 pads=ops.slab_pads(),
                 elems=ops.slab_elems(),
+                filled_trans=ops.filled_trans,
             )
         common = dict(slab_dtype=elem, cta=cta)
         if stage.transport == "smem-tma":
@@ -2153,6 +2162,19 @@ class _AtomOps:
     def slab_pads(self) -> tuple[int, int]:
         return (0, 0)
 
+    @property
+    def filled_trans(self) -> bool:
+        """Whether the B slabs the compute fill evaluates run K along their rows (:func:`filled_b_trans`)."""
+        return filled_b_trans(self.c, self.tile, self.k_axis, self.inputs, self.slab_elems()[1])
+
+    @property
+    def b_trans(self) -> bool:
+        """Whether this stage's B slabs hold one row for each N, copied or filled."""
+        fills = self.stage.transport == "smem" or self.stage.smem
+        if fills and not copied_b(self.c, self.c.streamed, self.inputs, self.slab_elems()[1]):
+            return self.filled_trans
+        return self.c.as_contraction().b_trans
+
 
 class _MmaOps(_AtomOps):
     """Tensor-core atom — layout-aware fragment reads + ``mma.sync``, a ``RegStore`` sink."""
@@ -2292,19 +2314,19 @@ class _MmaOps(_AtomOps):
             paired = self._volta_pair_layout(mn)
             # A transposed B stages K-contiguous like A, so it takes A's crosswise layout rather
             # than the congruous one, which is for the N-contiguous canonical B.
-            b_mode = VOLTA_CROSSWISE if self.c.as_contraction().b_trans else VOLTA_B_CONGRUOUS
+            b_mode = VOLTA_CROSSWISE if self.b_trans else VOLTA_B_CONGRUOUS
             return (
                 VOLTA_CROSSWISE if paired else "NONE",
                 *((b_mode if paired else "NONE") for _ in self.channels),
             )
-        b_inner = self.stage.bk_elems if self.c.as_contraction().b_trans else mn[1].tile // self.b_atoms(mn)
+        b_inner = self.stage.bk_elems if self.b_trans else mn[1].tile // self.b_atoms(mn)
         return tuple(self.slab_swizzle(inner, e.nbytes) for e, inner in zip(self.slab_elems(), (self.stage.bk_elems, b_inner), strict=True))
 
     def b_atoms(self, mn) -> int:
         """``tile_n / 64`` for an N-contiguous B a ``wgmma`` descriptor reads — the MN-major canonical
         layout stores each atom as its own eight-row core groups, which a row-major slab wider than
         one atom is not — and 1 for every slab an ldmatrix drain reads row-major."""
-        if not self.tile.atom.is_wgmma or self.c.as_contraction().b_trans:
+        if not self.tile.atom.is_wgmma or self.b_trans:
             return 1
         return max(1, mn[1].tile // (128 // self.tile.atom.operand_dtype("b").nbytes))
 
@@ -2590,7 +2612,8 @@ class _ScalarOps(_AtomOps):
         from emmy.compiler.ir.schedule.staging import scalar_slab_pads  # noqa: PLC0415
 
         a, b = self.slab_elems()
-        return scalar_slab_pads(self.stage.bk_elems, a.nbytes, b.nbytes, self.c.as_contraction().b_trans, self.stage.transport)
+        rows = self.c.as_contraction().b_trans or self.filled_trans
+        return scalar_slab_pads(self.stage.bk_elems, a.nbytes, b.nbytes, rows, self.stage.transport)
 
     def carried_drain(self, operands, mn):  # noqa: ARG002 — the scalar drain carries no fragments
         """``None``: a scalar drain has no fragments to carry across chunks."""

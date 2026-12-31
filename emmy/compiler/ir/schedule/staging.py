@@ -747,6 +747,7 @@ def resolve_scalar_stage(
             _contraction_copies(c.operands[0], stored_b, tile, k_axis, bk, b_trans, (elem_bytes, b_bytes)), inputs
         )
 
+    b_rows = tuple(b_trans if copy else filled_b_trans(c, tile, k_axis, inputs, elems[1]) for copy in copied)
     _, _, stats, chunk = (seam if seam is not None else cone_seam(c.operands[0], k_axis.name, axes)) if a is None else ((), (), (), ())
     stat_bytes = (len(stats) + (len(chunk[1]) if chunk else 0)) * tile.m.tile * 4
     # A scalar tile always copies with the blocking load/store, so its ``smem`` ring splits too.
@@ -755,10 +756,10 @@ def resolve_scalar_stage(
     while depth >= 1:
 
         def fits(bk, slots):
-            pa, pb = scalar_slab_pads(bk, elem_bytes, b_bytes, b_trans, stage.transport)
+            pa, pb = scalar_slab_pads(bk, elem_bytes, b_bytes, any(b_rows), stage.transport)
             size = (
                 tile.m.tile * (bk + pa) * elem_bytes
-                + sum(tile.n.tile * (bk + pb) if b_trans and copy else bk * tile.n.tile for copy in copied) * b_bytes
+                + sum(tile.n.tile * (bk + pb * rows) for rows in b_rows) * b_bytes
             )
             return slots * size + stat_bytes <= budget and (not chunk or chunk[2] % bk == 0)
 
@@ -805,6 +806,25 @@ def copied_b(c: Fold, edge: Fold, inputs, dtype=None) -> bool:
     view = c.as_contraction()
     steps = [gmem_axis_step(slab.load, axis, inputs) for axis in (view.axis, *view.right_axes)]
     return any(step is not None and step[0] == 1 for step in steps)
+
+
+def filled_b_trans(c: Fold, tile: Tile, k_axis: Axis, inputs, dtype) -> bool:
+    """Whether the B slabs the compute fill evaluates hold one row for each N, K along the row, as a transposed copied
+    B does. A lane fills a run of neighbouring cells of one slab row, and a read whose address holds still over the run
+    or steps by one element is one load for the run; any other read is one load for each cell. So the row runs along
+    the coordinate with fewer such reads, K-major where both have the same number. A coordinate the fill clamps to its
+    end steps by no fixed amount."""
+    from emmy.compiler.ir.tile.ops import loaded_buffers  # noqa: PLC0415 — tile.ops reads this package
+
+    reads = [load for _, edge in c.bilinear_channels() if not copied_b(c, edge, inputs, dtype) for load in loaded_buffers(edge)]
+    width = 16 // dtype.nbytes
+
+    def per_cell(axis: str, clamped: bool) -> int:
+        moving = [load for load in reads if any(axis in entry.free_vars() for entry in load.index)]
+        steps = [None if clamped else gmem_axis_step(load, axis, inputs) for load in moving]
+        return sum(step is None or step[0] not in (0, 1) or step[1] % width != 0 for step in steps)
+
+    return per_cell(k_axis.name, not k_axis.extent.is_static) < per_cell(tile.n.axis.name, tile.n.mask)
 
 
 def computed_operand_cover(c: Fold, tile: Tile, *, converting: bool = False, k_axis: Axis, inputs=None) -> str | None:
