@@ -244,13 +244,20 @@ def _candidates(term: Fold):
 
 
 def _alone(term: Fold, names: tuple[str, ...]) -> Fold:
-    """The states ``names`` of ``term`` as a fold of their own, holding the operands those states read."""
+    """The states ``names`` of ``term`` as a fold of their own, holding the operands those states read, and of a
+    projection the components they read: the means of two states may stand in one projection."""
     kept = term.exposing(names)
     lead = kept.lift.params[:1]
     read = {name for stmt in kept.lift.body for name in stmt.deps()} | set(kept.lift.results)
-    operands = tuple(edge for edge in kept.operands if any(held is edge and param in read for param, held, _ in kept.bindings))
-    params = (*lead, *(param for edge in operands for param, held, _ in kept.bindings if held is edge))
-    return kept.replace(operands=operands, lift=Lambda.closing(params, kept.lift.body, kept.lift.results))
+    operands, params = [], [*lead]
+    for edge in kept.operands:
+        slots = [(param, edge.exposes[at]) for param, held, at in kept.bindings if held is edge]
+        if edge.axis is None:
+            slots = [slot for slot in slots if slot[0] in read]
+        if any(param in read for param, _ in slots):
+            operands.append(edge.exposing(tuple(name for _, name in slots)))
+            params.extend(param for param, _ in slots)
+    return kept.replace(operands=tuple(operands), lift=Lambda.closing(tuple(params), kept.lift.body, kept.lift.results))
 
 
 def _states(term: Fold) -> tuple[Fold, ...]:
@@ -322,8 +329,10 @@ def _click(root: Fold, axes: dict, stored: frozenset[str]) -> dict[int, Seats] |
                         home, at = homes.get(id(pivot), (pivot, None))
                         if len(pivot.exposes) == 1 and (twins := _twins(root, pivot, home, at or 0, axes, stored)):
                             return twins  # every reader of the pivot's value reads the pivot first, and then the carrier
+                        if twins := _twins(root, part, term, index, axes, stored):
+                            return twins  # and so does every reader of the dependent's: a value is one state of the carrier
                         return {
-                            id(term): _moved(term, {index}, {0: stands_in(fused)}),
+                            id(term): _moved(term, {index} | _equal_states(term, part, axes, stored), {0: stands_in(fused)}),
                             id(home): _moved(home, set() if at is None else _equal_states(home, pivot, axes, stored), _seats(pivot, fused)),
                         }
     return None

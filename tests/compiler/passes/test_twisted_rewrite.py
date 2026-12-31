@@ -428,6 +428,23 @@ def test_welford_declines_a_mean_not_known_to_be_the_sum_over_the_extent(extent:
     assert not _twisted_folds(rewrite_twisted(tile.op, tile.axes))
 
 
+@pytest.mark.parametrize(
+    ("stores", "folds"),
+    [("both = multiply(acc1, acc2)\nout[a0] = both", 1), ("out[a0] = acc1\nout2[a0] = acc2", 2)],
+    ids=["read", "stored"],
+)
+def test_a_variance_folded_twice_is_one_state_of_its_carrier(stores: str, folds: int) -> None:
+    """Two folds of one variance, each over a mean of its own, are one state of the carrier. Two the kernel stores are
+    told by name, so the second stays a fold beside the carrier, which takes no state past the recipe's four."""
+    own = _sum_sq_dev().replace("mean", "mean1").replace("acc1", "acc2").replace("v0", "w0").replace("v1", "w1").replace("in1", "in2")
+    rows = (_sum_x(), _mean_of_sum(), _mean_of_sum().replace("mean", "mean1"), _sum_sq_dev(), own, stores)
+    tile = lift_loop_op(LoopOp(body=parse_body("for a0 in 0..4:\n" + indent("\n".join(rows), "    "))))
+    root = rewrite_twisted(tile.op, tile.axes, tile.output_specs)
+    (carrier,) = _twisted_folds(root)
+    assert carrier.twist.recipe == WELFORD and len(carrier.exposes) == 4
+    assert len([term for term in _folds(root) if term.axis is not None]) == folds
+
+
 def test_welford_declines_a_deviation_that_is_not_squared() -> None:
     """A sum followed by ``Σ (x − mean)`` is not the variance's second pass: no channel of the
     recipe matches, and the pair stays two folds."""
@@ -489,19 +506,12 @@ def test_twisted_folds_lowered_loop_is_well_formed() -> None:
         defined |= set(stmt.defines())
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=StopIteration,
-    reason=(
-        "known gap (#1710, welford): the variance written with a quotient by a literal is not taken for the "
-        "Welford fold (tile/_twist.py), so it runs two passes over the row where main runs one; the values are "
-        "right"
-    ),
-)
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
-def test_a_traced_layer_norm_of_a_width_that_is_no_power_of_two_fuses(dtype: str) -> None:
-    """``LayerNorm(1152)`` divides its sums by ``1152.0``: the variance pair is one Welford carrier."""
-    fused = _tile(f"torch.nn.LayerNorm(1152, dtype=torch.{dtype})(torch.randn(3, 1152, dtype=torch.{dtype}))")
+@pytest.mark.parametrize("width", [1152, 1024])
+def test_a_traced_layer_norm_fuses(width: int, dtype: str) -> None:
+    """``LayerNorm(1152)`` divides its sums by a constant that holds ``1152.0``: the variance pair is one Welford
+    carrier, of a width whose reciprocal is exact and of one whose is not."""
+    fused = _tile(f"torch.nn.LayerNorm({width}, dtype=torch.{dtype})(torch.randn(3, {width}, dtype=torch.{dtype}))")
     (carrier,) = _twisted_folds(fused.op)
     assert carrier.twist.recipe == WELFORD
 

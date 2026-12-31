@@ -18,7 +18,9 @@ use std::sync::Arc;
 use emmy_ir::axis::{Axis, spell_extent, spell_window};
 use emmy_ir::dtype::DType;
 use emmy_ir::expr::{Expr, Expression};
+use emmy_ir::normalize::canonical_values;
 use emmy_ir::statement::Statement;
+use emmy_ir::types::literal_binding;
 use emmy_ir::{Error, Name, Result};
 
 use crate::fold::Fold;
@@ -124,7 +126,18 @@ impl Reader {
 
     /// The results of `lambda` over `env`, and `env` with every value the body names.
     fn body(&mut self, lambda: &Lambda, mut env: Env) -> Result<(Vec<Rc<Node>>, Env)> {
-        for stmt in lambda.body().stmts() {
+        // A literal that reads through as itself is one written in place, whatever names it: the values that read it
+        // are spelled as they are over the literal (`g / c` over `c = 1024.0` is `g * 2^-10`).
+        let literals: HashMap<Name, Expression> = (lambda.body().stmts().iter())
+            .filter_map(|stmt| literal_binding(stmt))
+            .map(|(name, literal)| (*name, literal.clone()))
+            .collect();
+        let mut stated = lambda.body().clone();
+        if !literals.is_empty() {
+            let through = stated.map_each(&mut |stmt| Statement::substitute(stmt, &literals));
+            stated = canonical_values(&through, lambda.params());
+        }
+        for stmt in stated.stmts() {
             match &**stmt {
                 Statement::Load(load) => {
                     let index: Vec<Rc<Node>> = (load.index.iter())
@@ -147,7 +160,8 @@ impl Reader {
                     env.insert(assign.name, value);
                 }
                 Statement::Let(bound) => {
-                    let value = self.expr(&bound.value, &env, bound.dtype);
+                    let dtype = bound.dtype.filter(|_| literal_binding(stmt).is_none());
+                    let value = self.expr(&bound.value, &env, dtype);
                     env.insert(bound.name, value);
                 }
                 Statement::Select(select) => {
