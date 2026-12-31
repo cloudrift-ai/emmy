@@ -37,7 +37,7 @@ from emmy.compiler.ir.schedule import Placement
 from emmy.compiler.ir.schedule.classic import ClassicProblem
 from emmy.compiler.ir.schedule.classic import refusals as sched
 from emmy.compiler.ir.schedule.classic.schedule import classic_node_key
-from emmy.compiler.ir.schedule.staging import copied_b
+from emmy.compiler.ir.schedule.staging import b_slab_dtype, copied_b
 from emmy.compiler.ir.stmt import Load, free_names, parse_body
 from emmy.compiler.ir.tensor.ir import ElementwiseOp, GatherOp
 from emmy.compiler.ir.tile.ir import TileOp
@@ -141,16 +141,20 @@ def test_the_priors_reading_of_tensor_core_eligibility_does_not_count_a_product_
 
 def test_the_fill_converts_a_stored_operand_of_another_dtype_where_a_copy_moves_its_bytes() -> None:
     """A copy transport moves bytes, so a stored operand that holds another dtype than its slab's is filled cell by
-    cell like a computed one, and the typed store converts it. A slab of bytes stays a copy: its fragment loads
-    convert it."""
+    cell like a computed one, and the typed store converts it. A slab of bytes stays a copy where the fragment loads
+    convert it, which the Volta atom's do not: its fill converts an FP8 operand too."""
     tile, _, node = _term()
     edge = node.operands[1]
     assert copied_b(node, edge, tile.inputs)  # by its address alone, as the copy transports ask
     assert not copied_b(node, edge, tile.inputs, BF16)
     assert copied_b(node, edge, tile.inputs, F32)
-    for stored in (BF16, F8E4M3):
+    for atom, stored, copied in (
+        ("mma_m16n8k16_bf16_f32", BF16, True),
+        ("mma_m16n8k16_bf16_f32", F8E4M3, True),
+        ("mma_m8n8k4_f16_f32", F8E4M3, False),
+    ):
         inputs = {**tile.inputs, "w": Tensor("w", tile.inputs["w"].shape, stored)}
-        assert copied_b(node, edge, inputs, BF16)
+        assert copied_b(node, edge, inputs, b_slab_dtype(edge, ATOM_REGISTRY[atom], inputs)) == copied
 
 
 def _matmul(m: int, n: int, k: int) -> Graph:
