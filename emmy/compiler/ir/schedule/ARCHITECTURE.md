@@ -163,10 +163,12 @@ knob/pin reads (folded into the row), pool identity, sampling, and the generic l
 A warp tile's widths are powers of two register columns, and beside them the widths that fit the output's blocks to
 the card (`catalog.fitted_columns`). A card of C SMs runs a kernel's blocks in whole passes, so its busiest SM computes
 as many blocks as there are passes. For each number of passes the narrowest block that still fits leaves that SM the
-least work, and such a width is offered where every wider one leaves it more: 176 columns for a 512 x 8192 output on
-188 SMs, in blocks of 128 rows, and none on 128 SMs, where 256 fill the card. The rule reads the output's sizes (a
-symbolic one at its hint) and the card's SM count, so another card or another size is offered other widths. A row may
-name any width the fragment budgets hold.
+least work, and such a width is offered where no wider one leaves it less: 176 columns for a 512 x 8192 output on 188
+SMs, in blocks of 128 rows, and none on 128 SMs, where 256 fill the card. A width is a whole number of loads: one
+shared-memory load fills two register columns (`COLUMNS_PER_LOAD`), so an odd count pays for a column it does not
+compute, and a `wgmma` tile grows by its instruction. The rule reads the output's sizes (a symbolic one at its hint)
+and the card's SM count, so another card or another size is offered other widths. A row may name any width the fragment
+budgets hold.
 
 A 1-byte scalar A (either FP8 format, `u8`, `bool`) paired with a 16-bit B rides the shared-memory compute fill. The
 fill stages its bytes as they are stored, and the `mma.sync` fragment loads convert each one to the atom's 16-bit type,

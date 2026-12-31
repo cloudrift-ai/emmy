@@ -19,6 +19,7 @@ from emmy.compiler.ir.address import gmem_axis_step, split_addressable
 from emmy.compiler.ir.atom import ATOM_REGISTRY, AtomKind, atoms_for, wide_accumulate
 from emmy.compiler.ir.pure.fold import Fold, binding_extents
 from emmy.compiler.ir.schedule.catalog import (
+    COLUMNS_PER_LOAD,
     STAGE_DEPTHS,
     coop_reduce_moves,
     fitted_columns,
@@ -523,7 +524,7 @@ def _fitted_plans(tile: TileOp, target, node, plan: Tile) -> Iterator[Tile]:
         return
     m, n = (axis.hint_extent for axis in pair)
     blocks = math.prod(axis.hint_extent for axis in grid[:-2]) * -(-m // plan.tile_m)
-    step = plan.atom.cells_per_instruction if plan.atom.is_wgmma else 1
+    step = plan.atom.cells_per_instruction if plan.atom.is_wgmma else COLUMNS_PER_LOAD
     for fn in fitted_columns(blocks, -(-n // plan.tile_n), target.sm_count, step):
         fitted = replace(plan, regs=(plan.reg_m, fn))
         if warp_tile_in_catalog(fitted):

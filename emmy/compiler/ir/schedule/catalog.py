@@ -274,18 +274,24 @@ def _chunk_in_catalog(atom, bk: int) -> bool:
     return bk <= 8 or atom.atom_k * bk <= MAX_CHUNK_ELEMS
 
 
-def fitted_columns(blocks: int, columns: int, cores: int, step: int = 1) -> tuple[int, ...]:
-    """The ``fn`` that make an output's blocks fill the card, where no power of two does. The output is ``columns``
-    units of ``fn`` wide, one row of blocks across it stands ``blocks`` times, and a card of ``cores`` SMs runs all of
-    them in whole passes, so its busiest SM computes ``passes · fn`` units a row. Of the widths that take the same
-    number of passes the narrowest leaves that SM the least work. Such a width is worth a row where every wider one
-    leaves it more; a narrower one that saves nothing only copies more of the weight for each cell."""
+#: Two register columns ride one load of a staged B: ``ldmatrix.x4`` fills two fragments, as Volta's 16-byte load does. A
+#: tile of nine columns therefore loads as much as one of ten.
+COLUMNS_PER_LOAD = 2
+
+
+def fitted_columns(blocks: int, columns: int, cores: int, step: int) -> tuple[int, ...]:
+    """The ``fn``, a multiple of ``step``, that make an output's blocks fill the card, where no power of two does. The
+    output is ``columns`` units of ``fn`` wide, one row of blocks across it stands ``blocks`` times, and a card of
+    ``cores`` SMs runs all of them in whole passes, so its busiest SM computes ``passes · fn`` units a row. Of the
+    widths that take the same number of passes the narrowest leaves that SM the least work. Such a width is worth a
+    row where no wider one leaves it less; a narrower one that leaves it more only copies more of the weight for each
+    cell."""
     fits: dict[int, int] = {}
     for fn in range(MAX_FRAGMENT_CELLS // step * step, 0, -step):
         fits[-(-blocks * -(-columns // fn) // cores)] = fn
     kept, least = [], None
     for passes, fn in fits.items():
-        if least is None or passes * fn < least:
+        if least is None or passes * fn <= least:
             least = passes * fn
             kept.append(fn)
     return tuple(fn for fn in kept if fn & (fn - 1))
@@ -377,6 +383,7 @@ def coop_reduce_moves(*, transposed_lanes: tuple[int, ...] = (32,)) -> list[Redu
 
 __all__ = [
     "Bound",
+    "COLUMNS_PER_LOAD",
     "Dimension",
     "MAX_FRAGMENT_CELLS",
     "MAX_FRAGMENT_REGISTERS",

@@ -715,29 +715,24 @@ def test_a_ring_deeper_than_its_stream_is_offered_once(k, depths) -> None:
 
 
 @pytest.mark.parametrize(
-    ("blocks", "columns", "cores", "widths"),
+    ("blocks", "columns", "cores", "step", "widths"),
     [
-        (4, 1024, 188, (22,)),  # 512 x 8192 in blocks of 128 rows: 47 blocks a row, 188 in all, one pass
-        (4, 1536, 188, (17, 11)),  # 12,288 columns: two passes, then three
-        (8, 192, 188, (9,)),  # 512 x 3072 in blocks of 64 rows and 16 columns a register column
-        (4, 1536, 132, (24,)),
-        (4, 1024, 132, ()),  # 32 columns take one pass of 128 blocks, and nothing narrower leaves an SM less
-        (4, 1024, 128, ()),
-        (1, 8, 188, ()),
+        (4, 1024, 188, 2, (22,)),  # 512 x 8192 in blocks of 128 rows: 47 blocks a row, 188 in all, one pass
+        (4, 1536, 188, 2, (18, 12, 6)),  # 12,288 columns: 2, 3 and 6 passes leave the busiest core the same work
+        (8, 192, 188, 2, (10,)),  # 512 x 3072 in blocks of 64 rows and 16 columns a register column
+        (4, 1536, 132, 8, (24,)),  # a warp-group tile grows by whole instructions
+        (4, 1024, 132, 2, ()),  # 32 columns take one pass of 128 blocks, and nothing narrower leaves a core less
+        (4, 1024, 128, 2, ()),
+        (1, 8, 188, 2, ()),
     ],
 )
-def test_a_fitted_width_leaves_the_busiest_core_less_than_every_wider_one(blocks, columns, cores, widths) -> None:
-    assert fitted_columns(blocks, columns, cores) == widths
+def test_a_fitted_width_leaves_the_busiest_core_no_more_than_a_wider_one(blocks, columns, cores, step, widths) -> None:
+    assert fitted_columns(blocks, columns, cores, step) == widths
 
     def busiest(fn):
         return -(-blocks * -(-columns // fn) // cores) * fn
 
-    assert all(busiest(fn) < busiest(wider) for fn in widths for wider in range(fn + 1, 33))
-
-
-def test_a_warp_group_tile_grows_by_whole_instructions() -> None:
-    assert fitted_columns(4, 1536, 132, step=8) == (24,)
-    assert fitted_columns(4, 1024, 188, step=8) == (24,)
+    assert all(busiest(fn) <= busiest(wider) for fn in widths for wider in range(fn + step, 33, step))
 
 
 def test_the_catalog_offers_the_width_that_fills_the_card() -> None:
