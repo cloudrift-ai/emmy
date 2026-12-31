@@ -251,15 +251,6 @@ def _run(compiled, example, names: tuple[str, ...] = _NAMES) -> list[np.ndarray]
     return [read(value) for value in result.outputs.values()]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
-        "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
-        "main offers it"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 def test_a_scalar_tile_over_the_sweep_matches_the_exact_result_on_the_gpu() -> None:
