@@ -185,6 +185,55 @@ fn unbound(body: &Body) -> HashSet<Name> {
     out
 }
 
+/// How often a fold of `body`, a kernel with a name of its own for each loop and each value, stands in a loop it does
+/// not read: there it is computed again at every trip.
+fn folds_again(body: &Body) -> usize {
+    // The loops each name reads, itself or through what it is computed from. A fold may read what the trip before
+    // left, so they are read until no name reads more.
+    let mut reads: HashMap<Name, HashSet<Name>> = (body.axis_names().iter())
+        .map(|axis| (*axis, HashSet::from([*axis])))
+        .collect();
+    let stmts = body.iter_stmts();
+    let mut grew = true;
+    while std::mem::take(&mut grew) {
+        for stmt in stmts.iter() {
+            let own = stmt.own_expressions();
+            let own = own.iter().flat_map(|e| e.free_vars()).chain(stmt.deps());
+            let read: HashSet<Name> = (own.filter_map(|name| reads.get(&name)))
+                .flatten()
+                .copied()
+                .collect();
+            for name in given(stmt) {
+                let held = reads.entry(name).or_default();
+                let before = held.len();
+                held.extend(&read);
+                grew |= held.len() > before;
+            }
+        }
+    }
+    fn walk(body: &Body, around: &mut Vec<Name>, reads: &HashMap<Name, HashSet<Name>>) -> usize {
+        let mut again = 0;
+        for stmt in body.stmts() {
+            if matches!(&**stmt, Statement::Loop(l) if l.seed) {
+                let unread = |fold: Name| {
+                    around
+                        .iter()
+                        .filter(move |axis| !reads[&fold].contains(axis))
+                };
+                again += given(stmt).into_iter().flat_map(unread).count();
+            }
+            let axes = stmt.binds_axes();
+            around.extend(&axes);
+            again += (stmt.nested().iter())
+                .map(|inner| walk(inner, around, reads))
+                .sum::<usize>();
+            around.truncate(around.len() - axes.len());
+        }
+        again
+    }
+    walk(body, &mut Vec::new(), &reads)
+}
+
 /// Gives each loop, each value and each fold of a kernel a name of its own: two scopes may use one name, and joined
 /// they are one scope.
 struct Apart<'a> {

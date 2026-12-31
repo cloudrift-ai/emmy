@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use super::super::outline::reductions_outlined;
 use super::super::plain::expand_calls_but;
-use super::as_written;
+use super::{as_written, folds_again};
 use crate::body::Body;
 use crate::fingerprint;
 use crate::statement::*;
@@ -59,7 +59,8 @@ pub(super) fn along_calls(body: &Body, written: &Body) -> Option<Body> {
     }
     let tied = as_written(&expand_calls_but(&named, calls.into_keys().collect()).ok()?).ok()?;
     let read = as_written(&expand_calls_but(&tied, HashSet::new()).ok()?).ok()?;
-    if read.loops().len() >= written.loops().len() {
+    let order = |body: &Body| (folds_again(body), body.loops().len());
+    if order(&read) >= order(written) {
         return None;
     }
     let key = |body: &Body| Some(fingerprint::key(body, KEY_LIMIT).ok()?.key);
