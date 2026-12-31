@@ -248,11 +248,14 @@ A structural arm carries the redirect of the kernel's buffers onto its fragment'
 spliced: an arm built on a forked worker returns only its fragment, so nothing its builder did to a local match
 reaches the parent, and nothing has to.
 
-The lift orders the grid of a kernel with no contraction, fused or a piece, as its first store writes: last
-coordinate fastest, the larger stride slower within one coordinate, an axis the store does not name (a scatter's
-row, a split's partition) slowest. Its threads write consecutive addresses, and a piece benched alone from its stored
-body runs the grid its program runs. A contraction keeps the lift's order, because its last two grid axes are the
-fragment's rows and columns.
+The lift lays the grid out as the kernel's stores lay out the output, whatever order its parallel loops came in: any
+order of them computes the same, and the exact identity follows the grid (`_storage_order` of `_fromloop.py`). The last
+two axes are the rows and the columns of a contraction's fragment, and the operand that owns the earlier one is its A.
+So an axis no store walks one position at a time stands outside them: a split's partition, a head stored flat beside
+its columns. A kernel with no contraction has no fragment, and its grid follows its first store alone: last coordinate
+fastest, the larger stride slower within one coordinate, an axis the store does not name (a scatter's row) slowest. Its
+threads write consecutive addresses, and a piece benched alone from its stored body runs the grid its program runs. Where
+one side of a product owns no output axis, the operands stay in the order they are read in.
 
 **An output region is the second kind of seam.** A kernel can hand some of its outputs to a piece of their own, with
 what only they read: no workspace is written. Outputs belong to one region where their stores share a statement
