@@ -21,7 +21,8 @@
 //!
 //! **Which loop stands outside.** A loop inside a nest may be brought outside it, with the values ahead of it, where
 //! no store or load of the nest changes places with another at one cell ([`Unit::may_lead`]). It is brought out only
-//! to be shared, the loop that most nests of the scope have first.
+//! to be shared: first a loop that no fold ahead of it has to be computed again in, and of those the loop that most
+//! nests of the scope have.
 //!
 //! **Where a value stands.** A value, a fold included, stands outside every loop it does not read ([`work_moved_out`]):
 //! a grid is the loops around an output, and every cell of it runs what they hold. A load stays in a loop that may take
@@ -455,6 +456,12 @@ impl Unit {
             })
     }
 
+    /// Whether the loop at `depth` of the nest, brought outside those around it, computes a fold of theirs again.
+    fn repeats_a_fold(&self, depth: usize) -> bool {
+        let mut ahead = self.chain[..depth].iter().flat_map(|link| &link.ahead);
+        ahead.any(|stmt| !stmt.nested().is_empty())
+    }
+
     /// The loop at `depth` of the nest, brought outside those around it, which keep the values that stand in them.
     fn led_by(&self, depth: usize) -> Loop {
         let moved = &self.chain[depth].l;
@@ -814,9 +821,9 @@ impl Scope {
 
     /// The first groups of loops found that are one loop each, `None` where no two loops may be one.
     fn to_share(&self, axes: &Classes<Tied>) -> Option<Vec<Vec<(usize, usize)>>> {
-        // The kinds of loop of the scope, those an index ties ahead of those that only walk alike, and of each the
-        // one that most units have.
-        for by_ties in [true, false] {
+        // The kinds of loop of the scope: those an index ties ahead of those that only walk alike, of each those that
+        // stand outside no fold of their nests first, and of these the one that most units have.
+        for (by_ties, repeats) in [(true, false), (true, true), (false, false), (false, true)] {
             let tied = |link: &Link| axes.of(&Tied::Loop(link.l.axis.name));
             let kind = |link: &Link| (link.walk.clone(), by_ties.then(|| tied(link)));
             let mut kinds: HashMap<_, (usize, usize)> = HashMap::new();
@@ -838,8 +845,9 @@ impl Scope {
                 let groups = self.groups(&|at| {
                     let unit = &self.units[at];
                     let mut depths = 0..unit.chain.len();
-                    depths
-                        .find(|depth| kind(&unit.chain[*depth]) == wanted && unit.may_lead(*depth))
+                    let depth = depths
+                        .find(|depth| kind(&unit.chain[*depth]) == wanted && unit.may_lead(*depth));
+                    depth.filter(|depth| repeats || !unit.repeats_a_fold(*depth))
                 });
                 if !groups.is_empty() {
                     return Some(groups);
