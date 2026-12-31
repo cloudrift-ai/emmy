@@ -979,8 +979,8 @@ def _atom_features(atom) -> dict[str, float]:
         "MMA_atom_m": float(m),
         "MMA_atom_n": float(n),
         "MMA_atom_k": float(k),
-        "MMA_a_bits": float(atom.operand_dtype("a").nbytes * 8),
-        "MMA_acc_bits": float(atom.operand_dtype("c").nbytes * 8),
+        "MMA_a_bits": float(atom.operand_bits("a")),
+        "MMA_acc_bits": float(atom.operand_bits("c")),
     }
 
 

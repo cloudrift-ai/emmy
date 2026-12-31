@@ -70,6 +70,29 @@ def test_reason_drops_implausible_value() -> None:
     assert admission_reason(_row("k", us=9.17), {**F16_MATMUL_STAMPS, "S_ext_free_prod": 4096.0}) is None
 
 
+def test_a_golden_row_answers_to_no_bound() -> None:
+    """A golden row ran on its card and was reviewed. A bound that rejects it teaches the prior the next best row."""
+    row = dataclasses.replace(_row("k", us=9.17), source="golden:case")
+    assert admission_reason(row, F16_MATMUL_STAMPS) is None
+    row = dataclasses.replace(_row("k", us=2.02, knobs=impossible_staged_row()), source="golden:case")
+    assert admission_reason(row, SQUARE_512_STAMPS) is None
+    assert admission_reason(row, None).startswith("stale kernel")
+
+
+def test_the_bound_is_of_the_tensor_core_the_tile_uses() -> None:
+    """An FP8 product has no 16-bit operand, and was held to the peak of the f32 unit: 57.9 us of an RTX 4090 for two
+    products of 512 x 1,024 cells over 5,120. Tensor cores take 8-bit operands at twice the 16-bit rate, 4-bit ones at
+    four times; a slab of 4-bit pairs is half as large as its elements count bytes."""
+    stamps = {**SQUARE_512_STAMPS, "S_ext_free_prod": 512 * 1024.0, "S_ext_reduce_max": 5120.0, "S_dtype_f8e4m3": 3.0, "S_dtype_f16": 0.0}
+    peak = 2 * 512 * 1024 * 5120 / 419.0 / 1e6  # the time at the 16-bit rate of an RTX 5090
+    for atom, rate in (("mma_m16n8k16_f16_f32", 1), ("mma_m16n8k32_e4m3_f32", 2), ("mma_m16n8k64_e2m1_f32", 4)):
+        knobs = {"TILE": f"{atom}/f1x2/k2", "WORK": "w1x2"}
+        assert admission_reason(_row("k", us=1.01 * peak / rate, knobs=knobs), stamps) is None
+        assert "implausible value" in admission_reason(_row("k", us=0.99 * peak / rate, knobs=knobs), stamps)
+    staged = {"TILE": "mma_m16n8k64_e2m1_f32/f1x2/k8", "WORK": "w1x16", "STAGE": "d1/smem-async"}  # the row of k_3cfd00b00fcb
+    assert admission_reason(_row("k", us=440.0, knobs=staged), stamps) is None
+
+
 def test_reason_drops_impossible_kernel() -> None:
     # The square.512 residue: over-cap cp.async slab -> legal-looking latency, invalid kernel.
     assert "impossible kernel" in admission_reason(_row("k", us=2.02, knobs=impossible_staged_row()), SQUARE_512_STAMPS)

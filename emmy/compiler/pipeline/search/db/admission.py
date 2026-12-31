@@ -2,8 +2,9 @@
 
 A DB instance holds every row a bench wrote, the failed and the implausible among them. A measured pool and a golden
 pool are built from the rows :func:`admission_reason` keeps: every ``ok`` CUDA row measured on a card the GPU registry
-knows, of a kernel whose definition still lowers, that passes the physical-plausibility predicates. The effective
-precision decisions and cache mode define a row's regime. One rule for every reader, so an analysis over the measured
+knows, of a kernel whose definition still lowers, that passes the physical-plausibility predicates. A golden row
+answers to none of them: it was recorded on its card and reviewed, and a bound that rejects it is the bound's error.
+The effective precision decisions and cache mode define a row's regime. One rule for every reader, so an analysis over the measured
 pools and one over the golden pools drop the same rows for the same reasons.
 """
 
@@ -12,8 +13,9 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Mapping
 
+from emmy.compiler.ir.atom import ATOM_REGISTRY
 from emmy.compiler.pipeline.search.db import PerfRow, SearchDB, knobs_json
-from emmy.compiler.pipeline.search.features import stamps
+from emmy.compiler.pipeline.search.features import mma_atom, stamps
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +51,7 @@ def admission_reason(row: PerfRow, shape: Mapping | None) -> str | None:
     longer lowers), is left out of every pool a dataset reads, or ``None`` to keep it.
 
     THE admission filter, and nothing else — keep every ``ok`` row measured on a card the GPU registry knows that
-    passes the shared plausibility predicates. Precision decisions and cache mode define the regime
+    a golden file holds or that passes the shared plausibility predicates. Precision decisions and cache mode define the regime
     (``dataset.regime_of``)."""
     from emmy import gpu  # noqa: PLC0415
 
@@ -59,6 +61,8 @@ def admission_reason(row: PerfRow, shape: Mapping | None) -> str | None:
         return f"{row.status}: not a measurement"
     if shape is None:
         return "stale kernel: its definition no longer lowers"
+    if row.source.startswith("golden:"):
+        return None
     reason = implausible_value_reason(row, shape)
     if reason is not None:
         return f"implausible value: {reason}"
@@ -107,8 +111,13 @@ def implausible_value_reason(row: PerfRow, f: Mapping) -> str | None:
     spec = gpu.by_name(row.gpu) if row.gpu else None
     if spec is None:
         return None
-    half = any(k.startswith("S_dtype_") and "f16" in k and v for k, v in f.items())  # f16 / bf16
-    peak = spec.peak_tflops("fp16" if half else "fp32")
+    atom = ATOM_REGISTRY.get(mma_atom(row.knobs))
+    if atom is not None:
+        # A tensor core takes its operands by the byte: twice the 16-bit rate in 8 bits, four times in 4.
+        peak = (spec.peak_tflops("fp16") or 0.0) * 16 / atom.operand_bits("a")
+    else:
+        half = any(k.startswith("S_dtype_") and "f16" in k and v for k, v in f.items())  # f16 / bf16
+        peak = spec.peak_tflops("fp16" if half else "fp32")
     if not peak:
         return None
     implied = 2.0 * free * red / row.us / 1e6  # FLOP / µs -> TFLOP/s
@@ -154,7 +163,7 @@ def impossible_kernel_reason(row: PerfRow) -> str | None:
     atom = tp.atom
     tile_m = tp.units_m * tp.reg_m * atom.atom_m
     tile_n = tp.units_n * tp.reg_n * atom.atom_n
-    slab = st.depth * (tile_m + tile_n) * tp.bk * atom.atom_k * atom.operand_dtype("a").nbytes
+    slab = st.depth * (tile_m + tile_n) * tp.bk * atom.atom_k * atom.operand_bits("a") // 8
     if slab > spec.smem_optin:
         return f"staged slab {slab} B > {spec.smem_optin} B dynamic-smem cap (kernel cannot launch)"
     return None
