@@ -10,9 +10,10 @@ use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine, exposed_defines, free_names};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
-use crate::expr::{Digit, Digits, Expr, Expression, Interval, QuasiAffine, SimplifyCtx};
+use crate::expr::{Digit, Digits, Expr, Expression, QuasiAffine, SimplifyCtx};
+use crate::normalize::blocks::{divisors, ranged};
 use crate::normalize::{reads_a_fold_of, simplify_in};
-use crate::solver::digits::{cut, divisors_in};
+use crate::solver::digits::cut;
 use crate::statement::{Accum, Assign, Load, Loop, Statement};
 use crate::types::value_types;
 use crate::{Error, Name, Result};
@@ -489,32 +490,6 @@ fn simplified(body: &Body, ctx: &SimplifyCtx, cuts: &Cuts) -> Result<Body> {
         true => Ok(nested),
         false => simplify_in(&nested, ctx),
     }
-}
-
-/// `ctx` with the range of each of `axes` that has a number of trips.
-fn ranged<'a>(axes: impl IntoIterator<Item = &'a Arc<Axis>>, ctx: &SimplifyCtx) -> SimplifyCtx {
-    axes.into_iter()
-        .fold(ctx.clone(), |ctx, axis| match axis.extent.as_static() {
-            Some(extent) => ctx.extend(&axis.name, Interval::new(0, i128::from(extent) - 1), None),
-            None => ctx,
-        })
-}
-
-/// The numbers `body` divides `name` by.
-fn divisors(body: &Body, name: Name, ctx: &SimplifyCtx) -> BTreeSet<i64> {
-    let mut out = BTreeSet::new();
-    let stmts = body.iter_stmts();
-    let within = stmts.iter().filter_map(|stmt| match &**stmt {
-        Statement::Loop(l) => Some(&l.axis),
-        _ => None,
-    });
-    let ctx = ranged(within, ctx);
-    for stmt in &stmts {
-        for read in stmt.own_expressions() {
-            divisors_in(&read, name, &ctx, &mut out);
-        }
-    }
-    out
 }
 
 /// Whether `body` stores at a place it computes: which trip stores a cell last is then part of the kernel.
