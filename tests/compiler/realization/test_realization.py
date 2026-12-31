@@ -97,15 +97,6 @@ def _spell(cap: tuple[int, int]) -> str:
     ),
 )
 @pytest.mark.known_gap(
-    "fused/gdn-conv-join-in-place-name_xfail_realized.json",
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, cut-gone): the case's decision is no cut the fresh kernel offers (the piece is re-keyed "
-        "and none of its composed cuts leaves the stored pieces): the restamp drops it with its rows, so strict "
-        "evidence has no arm; main realizes it"
-    ),
-)
-@pytest.mark.known_gap(
     "reduce/sinkhorn-two-chains-sm70_xfail_realized.json",
     reason=(
         "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "

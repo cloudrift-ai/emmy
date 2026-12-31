@@ -64,14 +64,6 @@ def _texts(path: str) -> tuple[tuple[int, int], dict[str, str]]:
     ),
 )
 @pytest.mark.known_gap(
-    "fused/gdn-conv-join-in-place-name_xfail_realized.json",
-    reason=(
-        "known gap (#1710, cut-gone): the case's decision is no cut the fresh kernel offers (the piece is re-keyed "
-        "and none of its composed cuts leaves the stored pieces): the restamp drops it with its rows, so strict "
-        "evidence has no arm; main realizes it"
-    ),
-)
-@pytest.mark.known_gap(
     "fused/recurrence-solve-launched-once-a-step_xfail_realized.json",
     reason=(
         "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
