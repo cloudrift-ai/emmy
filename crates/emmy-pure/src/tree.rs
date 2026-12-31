@@ -15,6 +15,7 @@ use emmy_ir::{Name, Result};
 
 use crate::fold::{Fold, Parts};
 use crate::lambda::Lambda;
+use crate::same::{same, told};
 
 /// The operands an identity projection merely re-exposes, or `None`.
 fn passthrough(node: &Fold) -> Option<Vec<Fold>> {
@@ -55,12 +56,21 @@ fn with_lift(
     Fold::new(parts)
 }
 
-/// Dissolve pass-throughs and take carriers apart, bottom-up. No memo: a term shared by two positions is normalized
-/// at each, as the sharing pass after it expects.
-fn normalize_fold(fold: &Fold) -> Result<Fold> {
+/// Dissolve pass-throughs and take carriers apart, bottom-up. A term that several positions share is normalized once
+/// and stays shared: a kernel whose folds share their loops has few terms and very many paths to them.
+fn normalize_fold(fold: &Fold, done: &mut HashMap<usize, Fold>) -> Result<Fold> {
+    if let Some(found) = done.get(&fold.address()) {
+        return Ok(found.clone());
+    }
+    let normal = normalize_term(fold, done)?;
+    done.insert(fold.address(), normal.clone());
+    Ok(normal)
+}
+
+fn normalize_term(fold: &Fold, done: &mut HashMap<usize, Fold>) -> Result<Fold> {
     let mut operands = Vec::new();
     for edge in fold.operands() {
-        let child = normalize_fold(edge)?;
+        let child = normalize_fold(edge, done)?;
         match passthrough(&child) {
             Some(parts) if !parts.is_empty() => operands.extend(parts),
             _ => operands.push(child),
@@ -243,26 +253,36 @@ fn tree_names(root: &Fold) -> HashSet<Name> {
     names
 }
 
-/// Restore object sharing between same-value cones: every term hash-consed bottom-up onto the first occurrence in
-/// walk order with the same canonical form and the same exposed names.
-// A term's memos sit behind interior mutability, but its hash and equality read only its stored parts.
-#[allow(clippy::mutable_key_type)]
+/// Restore object sharing between same-value cones: every term replaced, bottom-up, by the first term in walk order
+/// that leaves the same values under the same names ([`crate::same`], every name fixed). A term is never replaced by
+/// one of its own parts: a term that passes a part's values on is that part's value, and is another place in the
+/// tree.
 fn share_common_cones(root: &Fold) -> Result<Fold> {
-    type Key = (Fold, Vec<Name>);
-    let mut canon: HashMap<Key, Fold> = HashMap::new();
-    let mut seen: HashMap<usize, Fold> = HashMap::new();
-    fn visit(
-        node: &Fold,
-        canon: &mut HashMap<Key, Fold>,
-        seen: &mut HashMap<usize, Fold>,
-    ) -> Result<Fold> {
+    /// The terms kept so far, by the names they expose: only terms that expose the same names can be one.
+    type Kept = HashMap<Vec<Name>, Vec<Fold>>;
+    fn inside(term: &Fold, part: &Fold) -> bool {
+        let mut seen = HashSet::new();
+        let mut pending = vec![term];
+        while let Some(term) = pending.pop() {
+            for operand in term.operands() {
+                if operand.ptr_eq(part) {
+                    return true;
+                }
+                if seen.insert(operand.address()) {
+                    pending.push(operand);
+                }
+            }
+        }
+        false
+    }
+    fn visit(node: &Fold, kept: &mut Kept, seen: &mut HashMap<usize, Fold>) -> Result<Fold> {
         if let Some(found) = seen.get(&node.address()) {
             return Ok(found.clone());
         }
         let operands: Vec<Fold> = node
             .operands()
             .iter()
-            .map(|edge| visit(edge, canon, seen))
+            .map(|edge| visit(edge, kept, seen))
             .collect::<Result<_>>()?;
         let changed = operands
             .iter()
@@ -273,12 +293,25 @@ fn share_common_cones(root: &Fold) -> Result<Fold> {
         } else {
             node.clone()
         };
-        let key = (current.canonical()?, current.exposes().to_vec());
-        let prior = canon.entry(key).or_insert(current).clone();
+        let held = kept.entry(current.exposes().to_vec()).or_default();
+        let mut prior = None;
+        // One table for both, and no axis declared in it: two folds bind one axis where they name one, and are
+        // not told to be one where they name two.
+        let none: &[std::sync::Arc<emmy_ir::axis::Axis>] = &[];
+        for other in held.iter() {
+            if !inside(&current, other) && told(same(other, &current, [none, none], &[]))? {
+                prior = Some(other.clone());
+                break;
+            }
+        }
+        let prior = prior.unwrap_or_else(|| {
+            held.push(current.clone());
+            current
+        });
         seen.insert(node.address(), prior.clone());
         Ok(prior)
     }
-    visit(root, &mut canon, &mut seen)
+    visit(root, &mut Kept::new(), &mut HashMap::new())
 }
 
 impl Fold {
@@ -304,7 +337,7 @@ impl Fold {
         }
         let mut normalized = share_common_cones(self)?;
         loop {
-            let again = prune_unread(&normalize_fold(&normalized)?, &stored)?;
+            let again = prune_unread(&normalize_fold(&normalized, &mut HashMap::new())?, &stored)?;
             if again == normalized {
                 break;
             }

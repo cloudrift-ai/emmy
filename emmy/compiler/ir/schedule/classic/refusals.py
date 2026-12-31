@@ -717,8 +717,8 @@ def _derive_needs_fill(tile_op, node: Fold, plan: Tile) -> bool:
     # and the same order the drain reads (the gate/up pair on sm_80 and sm_90).
     return plan.is_warp and (
         _computed_edge(node)
-        or staging.converting_a(node, plan.atom, tile_op.inputs)
-        or any(not staging.copied_b(node, edge, tile_op.inputs) for edge in node.operands[1:])
+        or staging.converting_a(node, plan.atom, tile_op.loaded)
+        or any(not staging.copied_b(node, edge, tile_op.loaded) for edge in node.operands[1:])
     )
 
 
@@ -809,13 +809,13 @@ def _plan_node_refusal(tile_op, node: Fold, plan: Tile, placed: PlacedTile, fact
         return refusal
     if tile_op.packed_reading(node)[0] is None and (refusal := staging.fill_chunk_refusal(plan, facts.k_axis)) is not None:
         return refusal  # every transport of a fill choice reaches the fill resolver, which refuses it there
-    converting = staging.converting_a(node, plan.atom, tile_op.inputs)
+    converting = staging.converting_a(node, plan.atom, tile_op.loaded)
     return staging.computed_operand_cover(
-        node, placed, converting=converting, k_axis=facts.k_axis, inputs=tile_op.inputs
+        node, placed, converting=converting, k_axis=facts.k_axis, inputs=tile_op.loaded
     ) or staging.computed_operand_copy_dtype(
         node,
         placed,
-        tile_op.inputs,
+        tile_op.loaded,
         converting=converting,
     )
 
@@ -830,7 +830,7 @@ def _fill_budget_refusal(tile_op, target, node: Fold, plan: Tile, placed: Placed
         node,
         placed,
         target.max_dynamic_smem,
-        inputs=tile_op.inputs,
+        inputs=tile_op.loaded,
         seam=facts.seam,
         k_axis=facts.k_axis,
         producer=facts.producer,
@@ -863,7 +863,7 @@ def _resolve_stage(
             placed,
             target.max_dynamic_smem,
             choice,
-            inputs=tile_op.inputs,
+            inputs=tile_op.loaded,
             seam=facts.seam,
             k_axis=facts.k_axis,
             producer=facts.producer,
@@ -876,14 +876,14 @@ def _resolve_stage(
             placed,
             choice,
             target.max_dynamic_smem,
-            tile_op.inputs,
+            tile_op.loaded,
             readings=packed,
             k_axis=facts.k_axis,
             producer=facts.producer,
             producer_k=tile_op.axis_of(facts.producer.axis) if facts.producer is not None else None,
         )
     return staging.resolve_scalar_stage(
-        node, placed, choice, tile_op.inputs, target.max_dynamic_smem, facts.k_axis, tile_op.axes, seam=facts.seam
+        node, placed, choice, tile_op.loaded, target.max_dynamic_smem, facts.k_axis, tile_op.axes, seam=facts.seam
     )
 
 

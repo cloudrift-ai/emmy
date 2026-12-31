@@ -42,7 +42,7 @@ class KernelInventory(PipelineStrategy):
             return
         parent, arm, root_id = self._open
         self._open = None
-        key = parent.identity_key(structural=False, with_io=True)
+        key = parent.identity_key(with_io=True)
         if key is None or self.on_routing is None or (key, knobs_json(arm)) in self.seen_routes:
             return
         self.seen_routes.add((key, knobs_json(arm)))
@@ -61,7 +61,7 @@ def record_routing(db: SearchDB, parent, arm: dict, pieces) -> None:
     from emmy.compiler.pipeline.search.bench_record import kernel_row  # noqa: PLC0415
     from emmy.compiler.pipeline.search.db import RoutingRow  # noqa: PLC0415
 
-    kernels = [(op.identity_key(structural=False, with_io=True), op) for op in (parent, *pieces)]
+    kernels = [(op.identity_key(with_io=True), op) for op in (parent, *pieces)]
     for identity, op in kernels:
         if identity is not None:
             db.record_kernel(kernel_row(op))
@@ -72,9 +72,7 @@ def record_routing(db: SearchDB, parent, arm: dict, pieces) -> None:
 def distinct_decisions(decisions) -> list:
     """``decisions`` (``(parent, arm, pieces)`` as the splice watcher reports them) with each decision —
     a parent and an arm — once, as its last report: a greedy retry reports its decisions afresh."""
-    last = {
-        (parent.identity_key(structural=False, with_io=True), knobs_json(arm)): (parent, arm, pieces) for parent, arm, pieces in decisions
-    }
+    last = {(parent.identity_key(with_io=True), knobs_json(arm)): (parent, arm, pieces) for parent, arm, pieces in decisions}
     return list(last.values())
 
 
@@ -90,7 +88,7 @@ def record_measured_routing(db: SearchDB, decisions, measured: set[str]) -> tupl
     from emmy.compiler.pipeline.search.db import is_placement_knob  # noqa: PLC0415
 
     def identity(op):
-        return op.identity_key(structural=False, with_io=True)
+        return op.identity_key(with_io=True)
 
     refused, pending = [], []
     for parent, arm, pieces in distinct_decisions(decisions):

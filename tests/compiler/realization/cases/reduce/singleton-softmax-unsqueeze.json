@@ -1,11 +1,36 @@
 {"compute_cap": [12, 0],
  "note": "Reduced from Qwen3-0.6B decode on an RTX 5090: fusion hoists the singleton value outside the max/sum loops.",
  "programs": [
-  {"inputs":["x"],"outputs":["softmax"],"nodes":[{"id":"softmax_c1","op":"constant","attrs":{"name":"softmax_c1","value":-1.0},"outputs":[["softmax_c1","f32",[1]]]},{"id":"unsqueeze_c1","op":"constant","attrs":{"name":"unsqueeze_c1","value":-1.0},"outputs":[["unsqueeze_c1","f32",[1]]]},{"id":"x","op":"input","outputs":[["x","f32",[4]]]},{"id":"unsqueeze","op":"torch.unsqueeze","attrs":{"dim":-1},"inputs":["x"],"outputs":[["unsqueeze","f32",[4,1]]]},{"id":"softmax","op":"torch.softmax","inputs":["unsqueeze"],"outputs":[["softmax","f32",[4,1]]]}]}
+  {"inputs":["x"],"outputs":["softmax"],"nodes":[
+   {"id":"softmax_c1","op":"constant","attrs":{"name":"softmax_c1","value":-1.0},"outputs":[["softmax_c1","f32",[1]]]},
+   {"id":"unsqueeze_c1","op":"constant","attrs":{"name":"unsqueeze_c1","value":-1.0},"outputs":[["unsqueeze_c1","f32",[1]]]},
+   {"id":"x","op":"input","outputs":[["x","f32",[4]]]},
+   {"id":"unsqueeze","op":"torch.unsqueeze","attrs":{"dim":-1},"inputs":["x"],"outputs":[["unsqueeze","f32",[4,1]]]},
+   {"id":"softmax","op":"torch.softmax","inputs":["unsqueeze"],"outputs":[["softmax","f32",[4,1]]]}
+  ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["x"],"outputs":["softmax"],"nodes":[{"id":"x","op":"input","outputs":[["x","f32",[4]]]},{"id":"softmax","op":"loop","attrs":{"body":"for a0 in 0..4:\n    in0 = load x[a0]\n    v0 = maximum(-1e+30, in0)\n    v1 = in0 - v0\n    v2 = exp(v1)\n    v3 = v2 / v2\n    softmax[a0, 0] = v3"},"inputs":["x"],"outputs":[["softmax","f32",[4,1]]]}]},"formed":true,"traced":0,"origins":["softmax","unsqueeze"]}
+  {"loop_ir":{"inputs":["x"],"outputs":["softmax"],"nodes":[
+   {"id":"x","op":"input","outputs":[["x","f32",[4]]]},
+   {"id":"softmax","op":"loop","attrs":{"body":[
+    "for a0 in 0..4:",
+    "  f32 in0__2__c2 = load x[a0]",
+    "  for a1__c5 in 0..1:",
+    "    f32 in0__1__c4 = load x[a0]",
+    "    in1__2__c3 <- maximum(in1__2__c3, in0__1__c4) over a1__c5",
+    "  in0__3__c1 = in0__2__c2 - in1__2__c3",
+    "  in0__5 = exp(in0__3__c1)",
+    "  for a1__c7 in 0..1:",
+    "    in0__4__c6 = exp(in0__3__c1)",
+    "    in1__5 <- add(in1__5, in0__4__c6) over a1__c7",
+    "  v__5 = in0__5 / in1__5",
+    "  softmax[a0, 0] = v__5"
+   ]},"inputs":["x"],"outputs":[["softmax","f32",[4,1]]]}
+  ]},"formed":true,"traced":0,"origins":["softmax","unsqueeze"]}
  ],
  "rows": [
-  {"name":"k_softmax_834f63","kernel":0,"pins":{"FAST_MATH":false},"knobs":{}}
+  {"name":"k_softmax_834f63",
+   "kernel":0,
+   "pins":{"FAST_MATH":false},
+   "knobs":{}}
  ]}

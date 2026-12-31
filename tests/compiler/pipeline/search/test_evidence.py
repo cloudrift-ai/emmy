@@ -178,7 +178,7 @@ def test_the_rtx_5090_hardware_golden_deploys_from_the_db() -> None:
                 graph = Pipeline.build(CUDA_PASSES).run(target.program({}), ctx=ctx, db=db)
                 for op in (node.op for node in graph.nodes.values() if isinstance(node.op, CudaOp)):
                     picked = {k: str(v) for k, v in dict(schedule_match_key(dict(op.knobs or {}))).items()}
-                    assert picked in measured.get(kernel_tile(op).identity_key(structural=False, with_io=True), []), target.name
+                    assert picked in measured.get(kernel_tile(op).identity_key(with_io=True), []), target.name
 
 
 def test_a_measurement_taken_here_is_never_replaced_by_an_import(tmp_path) -> None:

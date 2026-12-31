@@ -1,0 +1,14 @@
+# `x + x` is the integer scale `2 * x`: an integer coefficient keeps an integer operand integer, so it is another body
+# than the scale by `2.0`.
+# body
+for i in 0..8:
+  x = load X[i]
+  o = x + x
+  O[i] = o
+# form
+sub s_c72a0c9f106d(p0 in 0..8) -> v0:
+  in0 = load X[p0]
+  v0 = 2 * in0
+for a0 in 0..8:
+  v0 = call s_c72a0c9f106d[X](a0)
+  O[a0] = v0

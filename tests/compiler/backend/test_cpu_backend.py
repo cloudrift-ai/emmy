@@ -84,7 +84,8 @@ CASES = [
     (_matvec, ["contraction, split-K"]),
     # The row maximum and the sum are seams of their own, and so is the exponent, which the sum and the quotient read.
     (_softmax, ["pointwise", "pointwise", "row reduction", "row reduction"]),
-    (_rmsnorm, ["pointwise", "row reduction"]),  # the scale is computed once ahead of the sweep: no seam
+    # The scale is one value a row, which every cell of the row reads: a seam of its own beside the sum it is taken from.
+    (_rmsnorm, ["pointwise", "pointwise", "row reduction"]),
 ]
 
 
@@ -210,13 +211,13 @@ def test_split_reduction_is_the_same_bits_on_any_thread_count():
 
 
 def test_unsupported_piece_fails_the_compile():
-    # The generator has no ``pow``.
+    # The generator has no ``rint``.
     graph = _graph(
-        {"x": (64, 300), "e": (64, 1)},
-        [(ReduceOp("sum", -1), ["x"], "s", (64, 1)), (ElementwiseOp("pow"), ["s", "e"], "o", (64, 1))],
+        {"x": (64, 300)},
+        [(ReduceOp("sum", -1), ["x"], "s", (64, 1)), (ElementwiseOp("rint"), ["s"], "o", (64, 1))],
         dt.F32,
     )
-    with pytest.raises(Unsupported, match="pow"):
+    with pytest.raises(Unsupported, match="rint"):
         CpuBackend().compile(graph)
 
 

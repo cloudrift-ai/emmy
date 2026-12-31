@@ -1,0 +1,14 @@
+# A division by a literal whose reciprocal is not exact stays a division: the form decides no rounding.
+# body
+for i in 0..8:
+  x = load X[i]
+  let f32 c = 3.0
+  o = x / c
+  O[i] = o
+# form
+sub s_71b4f0d58a2a(p0 in 0..8) -> v0:
+  in0 = load X[p0]
+  v0 = in0 / 3.0
+for a0 in 0..8:
+  v0 = call s_71b4f0d58a2a[X](a0)
+  O[a0] = v0

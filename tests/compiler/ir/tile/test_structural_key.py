@@ -61,9 +61,8 @@ def _tile(term: Fold, *, k: int = K, **fields) -> TileOp:
 
 
 def _key(term: Fold, *, k: int = K, **flags) -> str:
-    """The EXACT kernel's key: ``structural=True`` is the schedule-equivalent reading, which collapses
-    what only changes latency (an extent among them)."""
-    return _tile(term, k=k).identity_key(structural=False, **flags)
+    """The exact kernel's key."""
+    return _tile(term, k=k).identity_key(**flags)
 
 
 # ---- α-invariance ------------------------------------------------------------------------------ #
@@ -128,7 +127,7 @@ def test_tileop_content_identity_is_the_term_alone() -> None:
     term = _contraction()
     a = _tile(term, k=256)
     b = _tile(term, k=256, knobs={"TILE": "f4"})
-    assert a.identity_key(structural=False) == b.identity_key(structural=False)
+    assert a.identity_key() == b.identity_key()
     assert TileOp().identity_key() is None  # placeholder
     assert not hasattr(term, "structural_key"), "a term carries no key of its own — the kernel keys on its lowered body"
 

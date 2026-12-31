@@ -1,24 +1,12 @@
-//! The memos: what a process remembers across bodies. Seven caches, the normal forms, the forms of the operations (by
-//! the body given, by that body under sequential names, and over the loops its nests share), the written-out forms and
-//! the optimized forms (a `Forms` each, beside the function that takes the form) and the identities
-//! (`identity::identities`), each bounded by the statements its entries hold between them and keyed by a body's exact form (`body::MemoKey`), never its text. The caches are `quick_cache`'s:
-//! sharded, locked per shard and never across a computation (a second asker of a key waits for the first's value
-//! instead of computing it again), evicting by its one policy (S3-FIFO: a probation queue ahead of the main one and a
-//! ghost list of what left, so an entry met once does not push out one met many times).
+//! A memo: what a process remembers of a value it computed, bounded by the weight its entries hold between them. The cache
+//! is `quick_cache`'s: sharded, locked per shard and never across a computation (a second asker of a key waits for the
+//! first's value instead of computing it again), evicting by its one policy (S3-FIFO: a probation queue ahead of the main
+//! one and a ghost list of what left, so an entry met once does not push out one met many times).
 
 use std::hash::Hash;
-use std::sync::OnceLock;
 
 use quick_cache::Weighter;
 use quick_cache::sync::Cache;
-
-use crate::Result;
-use crate::body::{Body, MemoKey};
-
-/// How many statements each body-keyed memo keeps, each body weighing its statement count: a cut's arms
-/// lower the same pieces again and again, and a whole-layer body is thousands of statements, so the bound is on what
-/// the memo holds rather than on how many bodies.
-pub const BODY_MEMO_WEIGHT: u64 = 1_000_000;
 
 /// The weight of an entry: a function of its key and value, so a memo is bounded by what it holds.
 pub struct Weigh<K, V>(pub fn(&K, &V) -> u64);
@@ -35,56 +23,10 @@ impl<K, V> Weighter<K, V> for Weigh<K, V> {
     }
 }
 
-/// Empty every memo of bodies: the six of forms and the identities. What only a memo
-/// kept alive is freed, and a body met again is computed again: a memo holds nothing its key does not compute.
+/// Empty every memo: a value met again is computed again, and what only a memo kept alive is freed.
 pub fn clear_all() {
-    use crate::normalize::{
-        NORMAL_FORMS, OPERATION_FORMS, OPTIMIZED_FORMS, RENAMED_FORMS, SHARED_FORMS, WRITTEN_FORMS,
-    };
-    for forms in [
-        &NORMAL_FORMS,
-        &OPERATION_FORMS,
-        &RENAMED_FORMS,
-        &SHARED_FORMS,
-        &WRITTEN_FORMS,
-        &OPTIMIZED_FORMS,
-    ] {
-        forms.memo().clear();
-    }
-    crate::identity::identities().clear();
-}
-
-/// One form of the bodies met in this process, by their exact form; an entry weighs the statements of both.
-pub struct Forms {
-    memo: OnceLock<Memo<MemoKey, Body>>,
-    /// Whether a form is its own, and is kept under itself too.
-    own: bool,
-}
-
-impl Forms {
-    pub(crate) const fn new(own: bool) -> Forms {
-        let memo = OnceLock::new();
-        Forms { memo, own }
-    }
-
-    pub fn memo(&self) -> &Memo<MemoKey, Body> {
-        self.memo.get_or_init(|| {
-            Memo::weighted(BODY_MEMO_WEIGHT, |key, form| {
-                (key.0.statement_count() + form.statement_count()) as u64
-            })
-        })
-    }
-
-    /// The form of `body`: the one kept, else the one `take` gives.
-    pub(crate) fn of(&self, body: &Body, take: impl FnOnce(&Body) -> Result<Body>) -> Result<Body> {
-        self.memo().get_or_try_insert(&MemoKey(body.clone()), || {
-            let form = take(body)?;
-            if self.own && !form.ptr_eq(body) {
-                self.memo().insert(MemoKey(form.clone()), form.clone());
-            }
-            Ok(form)
-        })
-    }
+    crate::expr::exact_ranges().clear();
+    crate::expr::presburger::decisions().clear();
 }
 
 /// A bounded cache: at most `capacity` of weight, each entry weighing what `weigh` says of it.

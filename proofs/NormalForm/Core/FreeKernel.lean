@@ -40,6 +40,8 @@ def Body.named (g : ℕ → ℕ) : Body I → Body I
   | .call f x => .call f (x.named g)
   | .choose t x y => .choose t (x.named g) (y.named g)
   | .fold op n a x => .fold op n a (x.named g)
+  | .before p => .before p
+  | .recurrence l x y p => .recurrence l (x.named g) (y.named g) p
 
 omit [Countable I] in
 theorem named_reads (g : ℕ → ℕ) (x : Body I) : (x.named g).reads F = x.reads F := by
@@ -47,8 +49,24 @@ theorem named_reads (g : ℕ → ℕ) (x : Body I) : (x.named g).reads F = x.rea
 omit [Countable I] in
 theorem named_right (g ν : ℕ → ℕ) (x : Body I) : (x.named g).Right F ν ↔ x.Right F ν := by
   induction x <;> simp_all [Body.named, Body.Right, named_reads]
+private theorem under_walk (g : ℕ → ℕ) {seed seed' : State} {step step' : State → State} (start : ∀ p, seed' p = under g (seed p))
+    (one : ∀ s p, step' (under g ∘ s) p = under g (step s p)) (p : List ℤ) : walk seed' step' p = under g (walk seed step p) := by
+  have all : ∀ n p, walkFor seed' step' n p = under g (walkFor seed step n p) := by
+    intro n
+    induction n with
+    | zero => exact start
+    | succ n ih =>
+      intro p
+      simp only [walkFor]
+      split
+      · exact start p
+      · rw [← one]
+        refine congrArg (step' · p) (funext fun q => ?_)
+        simp only [comp_apply]; split
+        exacts [ih q, rfl]
+  exact all _ p
 omit [Countable I] in
-theorem named_value (g : ℕ → ℕ) (x : Body I) : ∀ e, (x.named g).value F e = under g (x.value F e) := by
+theorem named_run (g : ℕ → ℕ) (x : Body I) : ∀ s e, (x.named g).run F (under g ∘ s) e = under g (x.run F s e) := by
   have two (o : Meaning → Meaning → Meaning) (h : ∀ x y, under g (o x y) = o (under g x) (under g y)) {x y v w : Meaning}
       (a : v = under g x) (b : w = under g y) : o v w = under g (o x y) := by rw [h, a, b]
   have lit (q : ℚ) : under g (q • 1) = q • 1 := rfl
@@ -56,23 +74,27 @@ theorem named_value (g : ℕ → ℕ) (x : Body I) : ∀ e, (x.named g).value F 
   have all (op : Reduction) (l : Multiset Meaning) : under g (total op l) = total op (l.map (under g)) := by
     have max : ∀ x y, under g (Meaning.max x y) = Meaning.max (under g x) (under g y) := by rintro ⟨x⟩ ⟨y⟩; rfl
     cases op <;> exact Multiset.induction_on l rfl fun a l ih => by simp_all [total]
-  induction x with intro e
+  induction x with intro s e
   | lit q => exact (lit q).symm
   | number p => exact (lit _).symm
   | load b p => rfl
-  | add x y hx hy => exact two (· + ·) (by rintro ⟨x⟩ ⟨y⟩; rfl) (hx e) (hy e)
-  | mul x y hx hy => exact two symbols.times (by rintro ⟨x⟩ ⟨y⟩; rfl) (hx e) (hy e)
-  | max x y hx hy => exact two symbols.join (by rintro ⟨x⟩ ⟨y⟩; rfl) (hx e) (hy e)
-  | div x y hx hy => exact two symbols.over (by rintro ⟨x⟩ ⟨y⟩; rfl) (hx e) (hy e)
+  | add x y hx hy => exact two (· + ·) (by rintro ⟨x⟩ ⟨y⟩; rfl) (hx s e) (hy s e)
+  | mul x y hx hy => exact two symbols.times (by rintro ⟨x⟩ ⟨y⟩; rfl) (hx s e) (hy s e)
+  | max x y hx hy => exact two symbols.join (by rintro ⟨x⟩ ⟨y⟩; rfl) (hx s e) (hy s e)
+  | div x y hx hy => exact two symbols.over (by rintro ⟨x⟩ ⟨y⟩; rfl) (hx s e) (hy s e)
   | call f x hx =>
     have hom : ∀ m, under g (symbols.call f m) = symbols.call f (under g m) := by rintro ⟨x⟩; rfl
-    exact (congrArg (symbols.call f) (hx e)).trans (hom _).symm
-  | choose t x y hx hy => simp only [Body.named, Body.value]; split <;> simp_all
+    exact (congrArg (symbols.call f) (hx s e)).trans (hom _).symm
+  | choose t x y hx hy => simp only [Body.named, Body.run]; split <;> simp_all
   | fold op n a x hx =>
-    simp only [Body.named, Body.value, hx]
+    simp only [Body.named, Body.run, hx]
     cases op with
     | all op => simp only [Fold.value, all, Multiset.map_map, Function.comp_def]
     | running => exact (runningSum_map (AddMonoidHom.mk' (under g) add) _ _).symm
+  | before p => rfl
+  | recurrence l x y p hx hy => exact under_walk g (fun q => hx s _) (fun s q => hy s _) _
+omit [Countable I] in
+theorem named_value (g : ℕ → ℕ) (x : Body I) (e : Trips) : (x.named g).value F e = under g (x.value F e) := named_run F g x 0 e
 
 /-- What one nest stores: the buffer, how many cells it has along each coordinate, and the value at a cell. The coordinates are the names `0`,
 `1` and so on. A size is in `S`: a number, or a formula of names that no loop binds, as a named size is. -/

@@ -160,13 +160,13 @@ def _instance(path):
     for tile in (parent, piece):
         db.record_kernel(tile_row(tile))
     for tile in (parent, piece):
-        identity = tile.identity_key(structural=False, with_io=True)
+        identity = tile.identity_key(with_io=True)
         db.record_perf(ctx, identity, bindings=kernel_bindings(tile), knobs={"WORK": "t16"}, status="ok", us=10.0)
     db.record_routing(
         RoutingRow(
-            parent=parent.identity_key(structural=False, with_io=True),
+            parent=parent.identity_key(with_io=True),
             arm={"PLACE": "cut"},
-            children=(piece.identity_key(structural=False, with_io=True),),
+            children=(piece.identity_key(with_io=True),),
         )
     )
     return db, parent, piece

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from frozendict import frozendict
@@ -53,13 +54,7 @@ def contraction_facts(owner) -> frozendict[NodeId, ContractionFacts]:
         # The nested contraction this one consumes — sought over the operand edges, which is where
         # a term's children are. A role was a position into that same tuple, so naming one bought
         # nothing the walk does not already have.
-        nested = tuple(
-            term
-            for edge in node.operands
-            if edge.as_slab() is None
-            for term in _terms(edge)
-            if term.tiles_whole() and k_axis.name in term.free_axes
-        )
+        nested = _nested((edge for edge in node.operands if edge.as_slab() is None), k_axis.name, {})
         producer = nested[0] if len(nested) == 1 else None
         facts[site] = ContractionFacts(
             k_axis=k_axis,
@@ -70,11 +65,17 @@ def contraction_facts(owner) -> frozendict[NodeId, ContractionFacts]:
     return frozendict(facts)
 
 
-def _terms(term: Fold):
-    """``term`` and every term under it, preorder — the operand tree, which is all a term has."""
-    yield term
-    for edge in term.operands:
-        yield from _terms(edge)
+def _nested(terms: Iterable[Fold], k_name: str, found: dict[int, tuple[Fold, ...]]) -> tuple[Fold, ...]:
+    """The terms among ``terms`` and under them that fold whole and read ``k_name``, in preorder, the first two: a caller
+    asks for the only one. A term counts at every place it stands and is read once (``found``): a value that goes into
+    many others stands at more places than can be walked."""
+    out: tuple[Fold, ...] = ()
+    for term in terms:
+        if id(term) not in found:
+            own = (term,) if term.tiles_whole() and k_name in term.free_axes else ()
+            found[id(term)] = (*own, *_nested(term.operands, k_name, found))[:2]
+        out = (*out, *found[id(term)])[:2]
+    return out
 
 
 __all__ = [

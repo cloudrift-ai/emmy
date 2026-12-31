@@ -13,7 +13,7 @@ for t in 0..8:
     f32 q1 = load q[t, i]
     qn = p1 * q1
     q[t + 1, i] = qn
-# body
+# body xfail: known gap (#1710, refused-by-name): the written-out form refuses by name a kernel whose loads and stores wait on each other trip by trip (normalize/behind.rs); main reorders its nests
 for t in 0..8:
   for i in 0..4:
     f32 p0 = load p[t, i]

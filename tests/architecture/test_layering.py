@@ -32,8 +32,9 @@ _POST_DECOMPOSITION_ROOTS = (
 
 
 # The entry points (the normal form, its optimizing half, the expansion of calls, the reading of a stored value as a
-# subroutine over its cells, and the kernel the cut reads, with the values of its steps written out and its reductions
-# subroutines), the order of a kernel's stores and the steps a pass may run on its own.
+# subroutine over its cells, the kernel the cut reads, with the values of its steps written out and its reductions
+# subroutines, and the kernel's loops in their digits, which the Tile lift reads, or each shared by all that may share
+# it), the order of a kernel's stores and the steps a pass may run on its own.
 _STEPS = (
     "normalize_body",
     "expand_calls",
@@ -41,6 +42,9 @@ _STEPS = (
     "stored_subroutine",
     "written_out",
     "steps_written_out",
+    "stored_values_in_place",
+    "loops_in_their_digits",
+    "loops_shared",
     "in_store_order",
     "optimize_body",
     "normalize_lambda_body",
@@ -154,7 +158,7 @@ def test_normalization_has_one_entry_point() -> None:
     assert modules == ["__init__.py", "glue.py"], "the statement package is its exports and the glue"
     crate = _REPO_ROOT / "crates" / "emmy-ir" / "src" / "normalize"
     assert "pub fn normalize_body(" in (crate / "mod.rs").read_text()
-    assert "pub fn expand_calls(" in (crate / "calls.rs").read_text()
+    assert "pub fn expand_calls(" in (crate / "mod.rs").read_text()
     written = [str(path.relative_to(_REPO_ROOT)) for path in (_REPO_ROOT / "emmy").rglob("*.py") if "def expand_calls" in path.read_text()]
     assert not written, f"a call is expanded by the crate's step alone, not by {written}"
 
@@ -223,7 +227,10 @@ def test_the_statement_module_exports_a_pinned_list() -> None:
     assembly = ["Call", "Subroutine"]
     # The names of a statement type's fields, for the one pass that generalizes whole statements.
     declaring = ["fields_of"]
-    assert sorted(stmt.__all__) == sorted(statement_types + containers + functions + steps + assembly + declaring)
+    # What a step does with the state it carries, which a pass asks for instead of matching the step's statements, and
+    # the refusal of a question a kernel does not answer. The last is what a deleted step answers.
+    asked = ["state_step", "NotTold", "NotBuilt"]
+    assert sorted(stmt.__all__) == sorted(statement_types + containers + functions + steps + assembly + declaring + asked)
 
 
 def test_the_statement_module_depends_on_expressions_and_values_only() -> None:

@@ -24,12 +24,16 @@ for t in 0..8:
     e = exp(v)
     out[t, j] = e
 # form
+sub s_8c7cb437735a(p0 in 0..8, p1 in 0..4) -> v0:
+  f32 in0 = load X[p0, p1]
+  f32 in1 = load s[p0, p1]
+  v0 = in0 + in1
+sub s_5f237641be50(p0 in 0..8, p1 in 0..4) -> v0:
+  f32 in0 = load s[p0 + 1, p1]
+  v0 = exp(in0)
 for a0 in 0..8:
   for a1 in 0..4:
-    f32 in0 = load s[a0, a1]
-    f32 in1 = load X[a0, a1]
-    v0 = in0 + in1
+    v0 = call s_8c7cb437735a[X, s](a0, a1)
     s[a0 + 1, a1] = v0
-    f32 in2 = load s[a0 + 1, a1]
-    v1 = exp(in2)
+    v1 = call s_5f237641be50[s](a0, a1)
     out[a0, a1] = v1

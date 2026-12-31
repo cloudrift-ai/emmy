@@ -1,6 +1,6 @@
 //! `Body`, `Subroutine` and `Cone` as Python classes, and the module's functions over bodies and statements.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use emmy_ir::Name;
@@ -14,10 +14,10 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PySlice, PyString, PyTuple, PyType};
 
 use crate::convert::{
-    IntoPyErr, PyField, Slots, cached, located, name_from_py, slots, statement_from_py, str_tuple,
-    translate,
+    IntoPyErr, PyField, Slots, cached, dtype_to_py, located, name_from_py, slots,
+    statement_from_py, str_tuple, translate,
 };
-use crate::expression::renames_from_py;
+use crate::expression::{PyExpression, renames_from_py};
 use crate::statement::{PyStatement, statement_type_of, statements_from_py, wrap_statement};
 
 /// The wrappers a body's statements hand back, so a statement read twice is one object however many wrappers the body
@@ -475,6 +475,18 @@ impl PyBody {
         PyTuple::new(py, [str_tuple(py, reads)?, str_tuple(py, writes)?])
     }
 
+    /// The element type the loads of each buffer say, in this body and in every subroutine it reaches: ``None``
+    /// for a buffer a load of which says none.
+    #[getter]
+    fn load_types<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let said = PyDict::new(py);
+        for (name, dtype) in self.body.load_types().py()? {
+            let dtype = dtype.map(|dtype| dtype_to_py(py, &dtype)).transpose()?;
+            said.set_item(name.as_ref(), dtype)?;
+        }
+        Ok(said)
+    }
+
     /// This body cut to what ``roots`` need, nested bodies cut too; a statement that writes a buffer stays.
     fn pruned<'py>(
         &self,
@@ -680,12 +692,11 @@ impl PyBody {
         PyTuple::new(py, items?)
     }
 
-    /// The identity key and the buffers in role order, under the clustered or exact reading and the given colors.
-    #[pyo3(signature = (cluster, colors = None))]
+    /// The identity key and the buffers in role order, under the given colors.
+    #[pyo3(signature = (colors = None))]
     fn _identity<'py>(
         &self,
         py: Python<'py>,
-        cluster: bool,
         colors: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<(String, Bound<'py, PyTuple>)> {
         let colors: Option<HashMap<Name, String>> = colors
@@ -696,8 +707,8 @@ impl PyBody {
             })
             .transpose()?;
         let identity =
-            emmy_ir::identity::canonicalize_identity(&self.body, cluster, colors.as_ref()).py()?;
-        Ok((identity.key, str_tuple(py, &identity.arguments)?))
+            emmy_ir::identity::canonicalize_identity(&self.body, colors.as_ref()).py()?;
+        Ok((identity.key.hex(), str_tuple(py, &identity.arguments)?))
     }
 }
 
@@ -1116,6 +1127,149 @@ pub fn in_store_order<'py>(
     PyBody::wrap(body.py(), &ordered)
 }
 
+/// A kernel with every free loop over the digits its reads say, as a reader that reasons in loops takes it
+/// (`emmy_ir::normalize::loops_in_their_digits`). The body itself when that is what it is.
+#[pyfunction]
+pub fn loops_in_their_digits<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
+    let read = emmy_ir::normalize::loops_in_their_digits(&PyBody::from_iterable(body)?).py()?;
+    match body.cast::<PyBody>() {
+        Ok(given) if given.get().body.ptr_eq(&read) => Ok(given.clone()),
+        _ => PyBody::wrap(body.py(), &read),
+    }
+}
+
+/// What a step does with the state it carries (`emmy_ir::normalize::state_step`): the cells it changes, each as the test
+/// that holds there, the tests that fail there and the name of the value stored, and the names of the loads of the state
+/// that find its seed. Raises `NotTold` where the kernel does not say.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+pub fn state_step<'py>(
+    body: &Bound<'py, PyAny>,
+    state: &str,
+) -> PyResult<(
+    Vec<(Bound<'py, PyAny>, Vec<Bound<'py, PyAny>>, String)>,
+    Vec<String>,
+)> {
+    let py = body.py();
+    let found = emmy_ir::normalize::state_step(&PyBody::from_iterable(body)?, state.into()).py()?;
+    let changed = (found.changed.iter())
+        .map(|each| {
+            let failed = each.failed.iter().map(|test| PyExpression::wrap(py, test));
+            Ok((
+                PyExpression::wrap(py, &each.test)?,
+                failed.collect::<PyResult<_>>()?,
+                each.value.to_string(),
+            ))
+        })
+        .collect::<PyResult<_>>()?;
+    Ok((changed, found.seeded.iter().map(Name::to_string).collect()))
+}
+
+/// The type each buffer is declared at, read off its name.
+fn declared(buffers: &HashMap<String, String>) -> PyResult<emmy_ir::fingerprint::Buffers> {
+    let declared: emmy_ir::Result<_> = (buffers.iter())
+        .map(|(name, dtype)| Ok((Name::new(name), dtype.parse()?)))
+        .collect();
+    declared.py()
+}
+
+/// The fingerprint of a kernel (`emmy_ir::fingerprint`) as 32 hex digits, the hash of what it stores: with `named`, its buffers told by their
+/// names, else its key, which follows no name. With no `cells` it is taken as a key is, with every trip free;
+/// `"every"` asks for the run over every cell. `buffers` maps a buffer to the dtype it is declared at: a cell is loaded at that type and a store rounds to it. A kernel the run does not
+/// cover raises `NotTold`, which names what it met.
+#[pyfunction]
+#[pyo3(signature = (body, limit, named, cells=None, buffers=HashMap::new()))]
+pub fn fingerprint(
+    body: &Bound<'_, PyAny>,
+    limit: u64,
+    named: bool,
+    cells: Option<&str>,
+    buffers: HashMap<String, String>,
+) -> PyResult<String> {
+    use emmy_ir::fingerprint::{Cells, Kernel, by_name, fingerprint_of, key_of};
+    let body = PyBody::from_iterable(body)?;
+    let buffers = declared(&buffers)?;
+    let told = |kernel: Kernel| match named {
+        true => fingerprint_of(kernel, &by_name),
+        false => key_of(kernel),
+    };
+    let cells = match cells {
+        None => Cells::Free,
+        Some("every") => Cells::Every,
+        Some(other) => {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "cells is \"every\" or None, not {other:?}"
+            )));
+        }
+    };
+    let found = told(Kernel::of(&body, &buffers, limit, cells));
+    Ok(found.py()?.text())
+}
+
+/// A key as Python has it: its hash, its text, the label of each buffer, and the sizes.
+type LabelledKey = (String, String, HashMap<String, Option<u64>>, Vec<String>);
+
+/// A kernel's key (`emmy_ir::fingerprint::labelled`): its hash as `fingerprint` gives it, the text that decides where two
+/// hashes are one, and what matches the kernel to another of that text: the label of each buffer by its name, `None` for one that no stored cell depends
+/// on, and the named sizes in the order the key placed them. A kernel with no key raises `NotTold`.
+#[pyfunction]
+#[pyo3(signature = (body, limit, buffers=HashMap::new()))]
+pub fn labelled_key(
+    body: &Bound<'_, PyAny>,
+    limit: u64,
+    buffers: HashMap<String, String>,
+) -> PyResult<LabelledKey> {
+    use emmy_ir::fingerprint::{Cells, Kernel, labelled};
+    let body = PyBody::from_iterable(body)?;
+    let buffers = declared(&buffers)?;
+    let found = labelled(Kernel::of(&body, &buffers, limit, Cells::Free)).py()?;
+    let labels = found.buffers.iter();
+    Ok((
+        found.found.text(),
+        found.text,
+        labels
+            .map(|(name, label)| (name.to_string(), *label))
+            .collect(),
+        found.sizes.iter().map(Name::to_string).collect(),
+    ))
+}
+
+/// The fingerprints of several kernels, as a key is taken (`emmy_ir::fingerprint::alike`): what a comparison of two
+/// kernels reads. With `named`, the buffers are told
+/// by their names, else each kernel by its key.
+#[pyfunction]
+pub fn fingerprints_alike(
+    bodies: Vec<Bound<'_, PyAny>>,
+    limit: u64,
+    named: bool,
+) -> PyResult<Vec<String>> {
+    use emmy_ir::fingerprint::{Kernel, alike, by_name, fingerprint_of, key_of};
+    let bodies: Vec<_> = (bodies.iter())
+        .map(PyBody::from_iterable)
+        .collect::<PyResult<_>>()?;
+    let held: Vec<&emmy_ir::body::Body> = bodies.iter().collect();
+    let told = |kernel: Kernel| match named {
+        true => fingerprint_of(kernel, &by_name),
+        false => key_of(kernel),
+    };
+    let found = alike(&held, &HashMap::new(), limit, &told);
+    found
+        .into_iter()
+        .map(|found| Ok(found.py()?.text()))
+        .collect()
+}
+
+/// A kernel in normal form with what each store writes computed where it is stored, its other subroutines kept
+/// (`emmy_ir::normalize::stored_values_in_place`). The body itself when that is what it is.
+#[pyfunction]
+pub fn stored_values_in_place<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
+    let written = emmy_ir::normalize::stored_values_in_place(&PyBody::from_iterable(body)?).py()?;
+    match body.cast::<PyBody>() {
+        Ok(given) if given.get().body.ptr_eq(&written) => Ok(given.clone()),
+        _ => PyBody::wrap(body.py(), &written),
+    }
+}
+
 /// A kernel in normal form with the values of its steps computed where they are read, its other subroutines kept
 /// (`emmy_ir::normalize::steps_written_out`). The body itself when that is what it is.
 #[pyfunction]
@@ -1182,12 +1336,12 @@ pub fn normalize_lambda_body<'py>(
     body: &Bound<'py, PyAny>,
     params: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyBody>> {
-    let params: HashSet<Name> = match params {
+    let params: Vec<Name> = match params {
         Some(names) => names
             .try_iter()?
             .map(|item| name_from_py(&item?))
             .collect::<PyResult<_>>()?,
-        None => HashSet::new(),
+        None => Vec::new(),
     };
     let py = body.py();
     let body = PyBody::from_iterable(body)?;
@@ -1196,7 +1350,7 @@ pub fn normalize_lambda_body<'py>(
     } else {
         body
     };
-    PyBody::wrap(py, &emmy_ir::normalize::canonical_values(&ordered))
+    PyBody::wrap(py, &emmy_ir::normalize::canonical_values(&ordered, &params))
 }
 
 /// Every name the whole subtree of `stmt` reads from its enclosing scope.
@@ -1279,6 +1433,12 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(stored_subroutine, m)?)?;
     m.add_function(wrap_pyfunction!(written_out, m)?)?;
     m.add_function(wrap_pyfunction!(steps_written_out, m)?)?;
+    m.add_function(wrap_pyfunction!(stored_values_in_place, m)?)?;
+    m.add_function(wrap_pyfunction!(loops_in_their_digits, m)?)?;
+    m.add_function(wrap_pyfunction!(state_step, m)?)?;
+    m.add_function(wrap_pyfunction!(fingerprint, m)?)?;
+    m.add_function(wrap_pyfunction!(fingerprints_alike, m)?)?;
+    m.add_function(wrap_pyfunction!(labelled_key, m)?)?;
     m.add_function(wrap_pyfunction!(in_store_order, m)?)?;
     m.add_function(wrap_pyfunction!(simplify_body, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_lambda_body, m)?)?;

@@ -1,0 +1,14 @@
+# One affine form, in the coefficient domain of what holds it. An index folds integer literals alone and keeps a
+# quotient a term; a value folds any literal, and a quotient by a power-of-two float literal into its reciprocal.
+# body
+for a0 in 0..8:
+  in0 = load x[a0 + a0 * 2 - 1, a0 / 2 + 1]
+  v = in0 / 2.0 + in0 + 0.5 * in0
+  out[a0] = v
+# form
+sub s_30b1efd00f5c(p0 in 0..4, p1 in 0..2) -> v0:
+  in0 = load x[6 * p0 + 3 * p1 - 1, p0 + 1]
+  v0 = 2.0 * in0
+for a0 in 0..8:
+  v0 = call s_30b1efd00f5c[x](a0 / 2, a0 % 2)
+  out[a0] = v0

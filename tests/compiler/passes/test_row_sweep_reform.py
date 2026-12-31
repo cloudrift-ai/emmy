@@ -14,6 +14,7 @@ from emmy.compiler.ir.stmt import Write, parse_body
 from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
 from emmy.compiler.ir.tile.path import sites
 from emmy.compiler.pipeline.passes.tile._row import _align_owned_sweeps, lift_kernel, reformed
+from tests.compiler.helpers import key
 from tests.compiler.terms import contraction, projection, reduction, slab
 
 
@@ -248,8 +249,8 @@ def test_a_swept_piece_takes_the_tree_its_own_body_lifts_to() -> None:
     formed = reformed(tile, {})
     own = lift_kernel(LoopOp(body=tile.loop_body), shapes={})
     assert [site.path for site in sites(formed.op)] == [site.path for site in sites(own.op)]
-    # Re-forming moves no identity: the rows a card measured on the minted piece still join it.
-    assert formed.identity_key(structural=False, with_io=True) == tile.identity_key(structural=False, with_io=True)
+    # Re-forming moves no key: the rows a card measured on the minted piece are still found by it.
+    assert key(formed.loop_body) == key(tile.loop_body)
     # The statistic stays hoisted out of the column loop: the columns are still a sweep, not folded per cell.
     assert all(spec.sweep for spec in formed.output_specs)
     _same_values(tile, formed)

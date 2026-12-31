@@ -2,6 +2,9 @@
 
 import re
 
+from emmy.compiler.ir.stmt import parse_body
+from tests.compiler.helpers import same_computation
+
 #: The card a compile that writes PTX names: the subprocess may see no device (the CPU lane hides it), and a kernel's
 #: PTX is written for a card.
 _TARGET = ("--target", "sm_120")
@@ -26,7 +29,8 @@ def test_compile_code_loop_ir(run_cli):
     assert rc == 0, f"stderr: {stderr}"
     assert "===" in stdout
     assert "load " in stdout
-    assert " = relu(" in stdout
+    _, _, body = stdout.partition(" ===\n")
+    assert same_computation(parse_body(body), parse_body("for i in 0..8:\n  x = load input[i]\n  y = maximum(x, 0.0)\n  relu[i] = y"))
 
 
 def test_compile_code_saves_default_ptx_to_output(run_cli, tmp_path):

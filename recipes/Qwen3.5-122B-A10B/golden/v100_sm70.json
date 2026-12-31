@@ -223,649 +223,647 @@
   ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[32,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[16384,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..32:",
-    "  for a1 in 0..16384:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[32,16384]]]}
+    "  for a2 in 0..16384:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[32,16384]]]}
   ]},"formed":true,"traced":0,"origins":["linear"],"bindings":{"num_tokens":32}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[128,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[16384,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..128:",
-    "  for a1 in 0..16384:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[128,16384]]]}
+    "  for a2 in 0..16384:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[128,16384]]]}
   ]},"formed":true,"traced":1,"origins":["linear"],"bindings":{"num_tokens":128}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[512,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[16384,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..512:",
-    "  for a1 in 0..16384:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[512,16384]]]}
+    "  for a2 in 0..16384:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[512,16384]]]}
   ]},"formed":true,"traced":2,"origins":["linear"],"bindings":{"num_tokens":512}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[{"sym":"seq_len","hint":512},3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[16384,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..seq_len:",
-    "  for a1 in 0..16384:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},16384]]]}
+    "  for a2 in 0..16384:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},16384]]]}
   ]},"formed":true,"traced":3,"origins":["linear"]},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[32,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[512,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..32:",
-    "  for a1 in 0..512:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[32,512]]]}
+    "  for a2 in 0..512:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[32,512]]]}
   ]},"formed":true,"traced":4,"origins":["linear"],"bindings":{"num_tokens":32}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[128,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[512,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..128:",
-    "  for a1 in 0..512:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[128,512]]]}
+    "  for a2 in 0..512:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[128,512]]]}
   ]},"formed":true,"traced":5,"origins":["linear"],"bindings":{"num_tokens":128}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[512,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[512,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..512:",
-    "  for a1 in 0..512:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[512,512]]]}
+    "  for a2 in 0..512:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[512,512]]]}
   ]},"formed":true,"traced":6,"origins":["linear"],"bindings":{"num_tokens":512}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[{"sym":"seq_len","hint":512},3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[512,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..seq_len:",
-    "  for a1 in 0..512:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},512]]]}
+    "  for a2 in 0..512:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},512]]]}
   ]},"formed":true,"traced":7,"origins":["linear"]},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[32,8192]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[3072,8192]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..32:",
-    "  for a1 in 0..3072:",
-    "    for a2 in 0..8192:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[32,3072]]]}
+    "  for a2 in 0..3072:",
+    "    for a1 in 0..8192:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[32,3072]]]}
   ]},"formed":true,"traced":8,"origins":["linear"],"bindings":{"num_tokens":32}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[128,8192]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[3072,8192]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..128:",
-    "  for a1 in 0..3072:",
-    "    for a2 in 0..8192:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[128,3072]]]}
+    "  for a2 in 0..3072:",
+    "    for a1 in 0..8192:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[128,3072]]]}
   ]},"formed":true,"traced":9,"origins":["linear"],"bindings":{"num_tokens":128}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[512,8192]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[3072,8192]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..512:",
-    "  for a1 in 0..3072:",
-    "    for a2 in 0..8192:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[512,3072]]]}
+    "  for a2 in 0..3072:",
+    "    for a1 in 0..8192:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[512,3072]]]}
   ]},"formed":true,"traced":10,"origins":["linear"],"bindings":{"num_tokens":512}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[{"sym":"seq_len","hint":512},8192]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[3072,8192]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..seq_len:",
-    "  for a1 in 0..3072:",
-    "    for a2 in 0..8192:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},3072]]]}
+    "  for a2 in 0..3072:",
+    "    for a1 in 0..8192:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},3072]]]}
   ]},"formed":true,"traced":11,"origins":["linear"]},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[32,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[12288,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..32:",
-    "  for a1 in 0..12288:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[32,12288]]]}
+    "  for a2 in 0..12288:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[32,12288]]]}
   ]},"formed":true,"traced":12,"origins":["linear"],"bindings":{"num_tokens":32}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[128,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[12288,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..128:",
-    "  for a1 in 0..12288:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[128,12288]]]}
+    "  for a2 in 0..12288:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[128,12288]]]}
   ]},"formed":true,"traced":13,"origins":["linear"],"bindings":{"num_tokens":128}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[512,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[12288,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..512:",
-    "  for a1 in 0..12288:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[512,12288]]]}
+    "  for a2 in 0..12288:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[512,12288]]]}
   ]},"formed":true,"traced":14,"origins":["linear"],"bindings":{"num_tokens":512}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[{"sym":"seq_len","hint":512},3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[12288,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..seq_len:",
-    "  for a1 in 0..12288:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},12288]]]}
+    "  for a2 in 0..12288:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},12288]]]}
   ]},"formed":true,"traced":15,"origins":["linear"]},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[32,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[8192,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..32:",
-    "  for a1 in 0..8192:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[32,8192]]]}
+    "  for a2 in 0..8192:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[32,8192]]]}
   ]},"formed":true,"traced":16,"origins":["linear"],"bindings":{"num_tokens":32}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[128,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[8192,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..128:",
-    "  for a1 in 0..8192:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[128,8192]]]}
+    "  for a2 in 0..8192:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[128,8192]]]}
   ]},"formed":true,"traced":17,"origins":["linear"],"bindings":{"num_tokens":128}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[512,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[8192,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..512:",
-    "  for a1 in 0..8192:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[512,8192]]]}
+    "  for a2 in 0..8192:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[512,8192]]]}
   ]},"formed":true,"traced":18,"origins":["linear"],"bindings":{"num_tokens":512}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[{"sym":"seq_len","hint":512},3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[8192,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..seq_len:",
-    "  for a1 in 0..8192:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},8192]]]}
+    "  for a2 in 0..8192:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},8192]]]}
   ]},"formed":true,"traced":19,"origins":["linear"]},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[32,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[64,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..32:",
-    "  for a1 in 0..64:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[32,64]]]}
+    "  for a2 in 0..64:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[32,64]]]}
   ]},"formed":true,"traced":20,"origins":["linear"],"bindings":{"num_tokens":32}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[128,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[64,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..128:",
-    "  for a1 in 0..64:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[128,64]]]}
+    "  for a2 in 0..64:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[128,64]]]}
   ]},"formed":true,"traced":21,"origins":["linear"],"bindings":{"num_tokens":128}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[512,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[64,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..512:",
-    "  for a1 in 0..64:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[512,64]]]}
+    "  for a2 in 0..64:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[512,64]]]}
   ]},"formed":true,"traced":22,"origins":["linear"],"bindings":{"num_tokens":512}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[{"sym":"seq_len","hint":512},3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[64,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..seq_len:",
-    "  for a1 in 0..64:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},64]]]}
+    "  for a2 in 0..64:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},64]]]}
   ]},"formed":true,"traced":23,"origins":["linear"]},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear__partial"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear__partial"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[{"sym":"seq_len","hint":512},3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[64,3072]]]},
    {"id":"linear__partial","op":"loop","attrs":{"body":[
-    "sub s_2f25e591c426(p0 in 0..2, p1 in 0..seq_len, p2 in 0..64) -> acc0:",
-    "  for a0 in 1536 * p0..1536 * p0 + 1536 of 3072 window(parent=a0 in 0..3072, partition=true):",
-    "    in0 = load x0[p1, a0]",
-    "    in1 = load x1[p2, a0]",
-    "    f32 v0 = in0 * in1",
-    "    acc0 <- add(acc0, v0) over a0",
-    "for a0 in 0..2:",
-    "  for a1 in 0..seq_len:",
+    "for _a1_ks in 0..2:",
+    "  for a0 in 0..seq_len:",
     "    for a2 in 0..64:",
-    "      v0 = call s_2f25e591c426[x0, x1](a0, a1, a2)",
-    "      linear__partial[a0, a1, a2] = v0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear__partial","f32",[2,{"sym":"seq_len","hint":512},64]]]}
+    "      for a1 in _a1_ks * 1536.._a1_ks * 1536 + 1536 of 3072 window(parent=a1 in 0..3072, partition=true):",
+    "        f16 in0__2__c1 = load x0[a0, a1]",
+    "        f16 in1__2__c2 = load x1[a2, a1]",
+    "        f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "        acc__3 <- add(acc__3, in0__3) over a1",
+    "      linear__partial[_a1_ks, a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear__partial","f32",[2,{"sym":"seq_len","hint":512},64]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["linear__partial"],"outputs":["linear"],"nodes":[
    {"id":"linear__partial","op":"input","outputs":[["linear__partial","f32",[2,{"sym":"seq_len","hint":512},64]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..seq_len:",
-    "  for a1 in 0..64:",
-    "    for a2 in 0..2 window(parent=a2 in 0..2, partition=true):",
-    "      in0 = load linear__partial[a2, a0, a1]",
-    "      acc0 <- add(acc0, in0) over a2",
-    "    linear[a0, a1] = acc0"
+    "  for a2 in 0..64:",
+    "    for _a1_ks in 0..2 window(parent=_a1_ks in 0..2, partition=true):",
+    "      f32 acc__3__p = load linear__partial[_a1_ks, a0, a2]",
+    "      acc__3 <- add(acc__3, acc__3__p) over _a1_ks",
+    "    linear[a0, a2] = acc__3"
    ]},"inputs":["linear__partial"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},64]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[32,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[256,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..32:",
-    "  for a1 in 0..256:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[32,256]]]}
+    "  for a2 in 0..256:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[32,256]]]}
   ]},"formed":true,"traced":24,"origins":["linear"],"bindings":{"num_tokens":32}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[128,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[256,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..128:",
-    "  for a1 in 0..256:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[128,256]]]}
+    "  for a2 in 0..256:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[128,256]]]}
   ]},"formed":true,"traced":25,"origins":["linear"],"bindings":{"num_tokens":128}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[512,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[256,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..512:",
-    "  for a1 in 0..256:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[512,256]]]}
+    "  for a2 in 0..256:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[512,256]]]}
   ]},"formed":true,"traced":26,"origins":["linear"],"bindings":{"num_tokens":512}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[{"sym":"seq_len","hint":512},3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[256,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..seq_len:",
-    "  for a1 in 0..256:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},256]]]}
+    "  for a2 in 0..256:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},256]]]}
   ]},"formed":true,"traced":27,"origins":["linear"]},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[32,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[2048,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..32:",
-    "  for a1 in 0..2048:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[32,2048]]]}
+    "  for a2 in 0..2048:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[32,2048]]]}
   ]},"formed":true,"traced":28,"origins":["linear"],"bindings":{"num_tokens":32}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[128,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[2048,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..128:",
-    "  for a1 in 0..2048:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[128,2048]]]}
+    "  for a2 in 0..2048:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[128,2048]]]}
   ]},"formed":true,"traced":29,"origins":["linear"],"bindings":{"num_tokens":128}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[512,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[2048,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..512:",
-    "  for a1 in 0..2048:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[512,2048]]]}
+    "  for a2 in 0..2048:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[512,2048]]]}
   ]},"formed":true,"traced":30,"origins":["linear"],"bindings":{"num_tokens":512}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[{"sym":"seq_len","hint":512},3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[2048,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..seq_len:",
-    "  for a1 in 0..2048:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},2048]]]}
+    "  for a2 in 0..2048:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},2048]]]}
   ]},"formed":true,"traced":31,"origins":["linear"]},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[32,1024]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[3072,1024]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..32:",
-    "  for a1 in 0..3072:",
-    "    for a2 in 0..1024:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[32,3072]]]}
+    "  for a2 in 0..3072:",
+    "    for a1 in 0..1024:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[32,3072]]]}
   ]},"formed":true,"traced":32,"origins":["linear"],"bindings":{"num_tokens":32}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[128,1024]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[3072,1024]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..128:",
-    "  for a1 in 0..3072:",
-    "    for a2 in 0..1024:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[128,3072]]]}
+    "  for a2 in 0..3072:",
+    "    for a1 in 0..1024:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[128,3072]]]}
   ]},"formed":true,"traced":33,"origins":["linear"],"bindings":{"num_tokens":128}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[512,1024]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[3072,1024]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..512:",
-    "  for a1 in 0..3072:",
-    "    for a2 in 0..1024:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[512,3072]]]}
+    "  for a2 in 0..3072:",
+    "    for a1 in 0..1024:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[512,3072]]]}
   ]},"formed":true,"traced":34,"origins":["linear"],"bindings":{"num_tokens":512}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[{"sym":"seq_len","hint":512},1024]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[3072,1024]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..seq_len:",
-    "  for a1 in 0..3072:",
-    "    for a2 in 0..1024:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},3072]]]}
+    "  for a2 in 0..3072:",
+    "    for a1 in 0..1024:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},3072]]]}
   ]},"formed":true,"traced":35,"origins":["linear"]},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[32,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[1024,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..32:",
-    "  for a1 in 0..1024:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[32,1024]]]}
+    "  for a2 in 0..1024:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[32,1024]]]}
   ]},"formed":true,"traced":36,"origins":["linear"],"bindings":{"num_tokens":32}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[128,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[1024,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..128:",
-    "  for a1 in 0..1024:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[128,1024]]]}
+    "  for a2 in 0..1024:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[128,1024]]]}
   ]},"formed":true,"traced":37,"origins":["linear"],"bindings":{"num_tokens":128}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[512,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[1024,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..512:",
-    "  for a1 in 0..1024:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[512,1024]]]}
+    "  for a2 in 0..1024:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[512,1024]]]}
   ]},"formed":true,"traced":38,"origins":["linear"],"bindings":{"num_tokens":512}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[{"sym":"seq_len","hint":512},3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[1024,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..seq_len:",
-    "  for a1 in 0..1024:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},1024]]]}
+    "  for a2 in 0..1024:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},1024]]]}
   ]},"formed":true,"traced":39,"origins":["linear"]},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[32,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[248320,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..32:",
-    "  for a1 in 0..248320:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[32,248320]]]}
+    "  for a2 in 0..248320:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[32,248320]]]}
   ]},"formed":true,"traced":40,"origins":["linear"],"bindings":{"num_tokens":32}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[128,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[248320,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..128:",
-    "  for a1 in 0..248320:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[128,248320]]]}
+    "  for a2 in 0..248320:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[128,248320]]]}
   ]},"formed":true,"traced":41,"origins":["linear"],"bindings":{"num_tokens":128}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[512,3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[248320,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..512:",
-    "  for a1 in 0..248320:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[512,248320]]]}
+    "  for a2 in 0..248320:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[512,248320]]]}
   ]},"formed":true,"traced":42,"origins":["linear"],"bindings":{"num_tokens":512}},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[{"sym":"seq_len","hint":512},3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[248320,3072]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
     "for a0 in 0..seq_len:",
-    "  for a1 in 0..248320:",
-    "    for a2 in 0..3072:",
-    "      in0 = load x0[a0, a2]",
-    "      in1 = load x1[a1, a2]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    linear[a0, a1] = acc0"
-   ]},"inputs":["x1","x0"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},248320]]]}
+    "  for a2 in 0..248320:",
+    "    for a1 in 0..3072:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a2, a1]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear","f16",[{"sym":"seq_len","hint":512},248320]]]}
   ]},"formed":true,"traced":43,"origins":["linear"]}
  ],
  "routing": [

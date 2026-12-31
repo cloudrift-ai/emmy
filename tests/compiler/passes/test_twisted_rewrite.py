@@ -32,7 +32,7 @@ from emmy.compiler.ir.stmt import Assign, Let, Loop, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
-from emmy.compiler.pipeline.passes.tile._twist import _hoist_invariant, _replace, rewrite_twisted
+from emmy.compiler.pipeline.passes.tile._twist import _candidates, _hoist_invariant, _reads_reduce, _replace, _terms, rewrite_twisted
 from tests.compiler.helpers import compile_with_kernels, host_kernel, statements
 from tests.compiler.ir.stmt import listing
 from tests.compiler.terms import contraction, projection, reduction, slab
@@ -428,6 +428,23 @@ def test_welford_declines_a_mean_not_known_to_be_the_sum_over_the_extent(extent:
     assert not _twisted_folds(rewrite_twisted(tile.op, tile.axes))
 
 
+@pytest.mark.parametrize(
+    ("stores", "folds"),
+    [("both = multiply(acc1, acc2)\nout[a0] = both", 1), ("out[a0] = acc1\nout2[a0] = acc2", 2)],
+    ids=["read", "stored"],
+)
+def test_a_variance_folded_twice_is_one_state_of_its_carrier(stores: str, folds: int) -> None:
+    """Two folds of one variance, each over a mean of its own, are one state of the carrier. Two the kernel stores are
+    told by name, so the second stays a fold beside the carrier, which takes no state past the recipe's four."""
+    own = _sum_sq_dev().replace("mean", "mean1").replace("acc1", "acc2").replace("v0", "w0").replace("v1", "w1").replace("in1", "in2")
+    rows = (_sum_x(), _mean_of_sum(), _mean_of_sum().replace("mean", "mean1"), _sum_sq_dev(), own, stores)
+    tile = lift_loop_op(LoopOp(body=parse_body("for a0 in 0..4:\n" + indent("\n".join(rows), "    "))))
+    root = rewrite_twisted(tile.op, tile.axes, tile.output_specs)
+    (carrier,) = _twisted_folds(root)
+    assert carrier.twist.recipe == WELFORD and len(carrier.exposes) == 4
+    assert len([term for term in _folds(root) if term.axis is not None]) == folds
+
+
 def test_welford_declines_a_deviation_that_is_not_squared() -> None:
     """A sum followed by ``Σ (x − mean)`` is not the variance's second pass: no channel of the
     recipe matches, and the pair stays two folds."""
@@ -490,9 +507,11 @@ def test_twisted_folds_lowered_loop_is_well_formed() -> None:
 
 
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
-def test_a_traced_layer_norm_of_a_width_that_is_no_power_of_two_fuses(dtype: str) -> None:
-    """``LayerNorm(1152)`` divides its sums by ``1152.0``: the variance pair is one Welford carrier."""
-    fused = _tile(f"torch.nn.LayerNorm(1152, dtype=torch.{dtype})(torch.randn(3, 1152, dtype=torch.{dtype}))")
+@pytest.mark.parametrize("width", [1152, 1024])
+def test_a_traced_layer_norm_fuses(width: int, dtype: str) -> None:
+    """``LayerNorm(1152)`` divides its sums by a constant that holds ``1152.0``: the variance pair is one Welford
+    carrier, of a width whose reciprocal is exact and of one whose is not."""
+    fused = _tile(f"torch.nn.LayerNorm({width}, dtype=torch.{dtype})(torch.randn(3, {width}, dtype=torch.{dtype}))")
     (carrier,) = _twisted_folds(fused.op)
     assert carrier.twist.recipe == WELFORD
 
@@ -528,7 +547,7 @@ def test_replacing_shared_components_rebinds_every_reader() -> None:
     """Two old edges may land on the same fused component under different reader names."""
     first, second = slab("first", "x", "j"), slab("second", "x", "j")
     reader = projection((first, second), parse_body("sum = add(first, second)"))
-    rewritten = _replace(reader, {id(second): (first, {0: 0})})
+    rewritten = _replace(reader, {id(second): {0: (first, 0)}})
     assert rewritten.operands == (first,)
     assert rewritten.lift.params == ("first",)
     assert str(rewritten.lift.body) == "sum = 2 * first"
@@ -596,14 +615,137 @@ def test_a_recipe_fuses_two_passes_over_one_row_only(name: str) -> None:
     assert bool(_twisted_folds(rewritten.op)) == fuses
 
 
+_MAX, _SUM_Y = "a = load x[i, k]\nm <- maximum(m, a) over k", "b = load y[i, k]\np <- add(p, b) over k"
+_EXP = "s = load x[i, c]\nd = s - m\ne = exp(d)\nl <- add(l, e) over c"
+_ALONE, _WEIGHTED = "z = load y[i, c]\nq <- add(q, z) over c", "z = load y[i, c]\nw = e * z\nq <- add(q, w) over c"
+_AGAIN = "t = load x[i, c]\nn <- maximum(n, t) over c"
+
+# (what the loop of the maximum folds, what the loop of the exponentials folds, the values stored, the carrier's
+# states, the states left in plain folds)
+_SHARED_LOOPS = {
+    "a-sum-beside-the-second-pass": ((_MAX,), (_EXP, _ALONE), "lq", {"m", "l"}, {"q"}),
+    "a-sum-beside-the-first-pass": ((_MAX, _SUM_Y), (_EXP,), "lp", {"m", "l"}, {"p"}),
+    "a-sum-beside-each": ((_MAX, _SUM_Y), (_EXP, _ALONE), "lpq", {"m", "l"}, {"p", "q"}),
+    "both-channels-in-one-loop": ((_MAX,), (_EXP, _WEIGHTED), "lq", {"m", "l", "q"}, set()),
+    "both-channels-beside-a-sum": ((_MAX, _SUM_Y), (_EXP, _WEIGHTED), "lpq", {"m", "l", "q"}, {"p"}),
+    "the-maximum-again-beside-the-second-pass": ((_MAX,), (_EXP, _AGAIN), "ln", {"m", "l"}, set()),
+    "the-maximum-again-beside-the-first-pass": ((_MAX, _AGAIN.replace("c", "k")), (_EXP,), "ln", {"m", "l"}, set()),
+    # A store tells its value by name, so a maximum the kernel stores beside the first pass's stays a state of its own.
+    "two-maxima-that-are-stored": ((_MAX, _AGAIN.replace("c", "k")), (_EXP,), "lMN", {"m", "l"}, {"n"}),
+    "two-maxima-that-are-stored-in-two-loops": ((_MAX,), (_EXP, _AGAIN), "lMN", {"m", "l"}, {"n"}),
+}
+
+
+@pytest.mark.parametrize("name", list(_SHARED_LOOPS))
+def test_a_recipe_finds_its_pair_among_the_states_of_shared_loops(name: str) -> None:
+    """Folds share a loop wherever that is legal, so either pass may carry a state the recipe has no part for. The pair
+    fuses all the same, the other state keeps a fold of its own, a second fold of the first pass's value reads the
+    carrier, and the kernel computes what it did."""
+    first, second, stored, carried, plain = _SHARED_LOOPS[name]
+    loops = [f"  for {axis} in 0..5:\n" + indent("\n".join(folds), " " * 4) for axis, folds in (("k", first), ("c", second))]
+    kernel = LoopOp(
+        body=parse_body(
+            "\n".join(
+                (
+                    "for i in 0..5:",
+                    *loops,
+                    *(f"  r{value} = 2.0 * {value}\n  out_{value}[i] = r{value}" for value in stored.lower()),
+                    *(f"  own_{value.lower()}[i] = {value.lower()}" for value in stored if value.isupper()),
+                )
+            )
+        )
+    )
+    tile = lift_loop_op(kernel)
+    rewritten = replace(tile, op=rewrite_twisted(tile.op, tile.axes, tile.output_specs))
+    (carrier,) = _twisted_folds(rewritten.op)
+    left = {state for fold in _folds(rewritten.op) if fold.axis is not None and fold is not carrier for state in fold.exposes}
+    assert (set(carrier.exposes), left) == (carried, plain)
+    rng = np.random.default_rng(0)
+    arrays = {buffer: rng.standard_normal((5, 5), np.float32) for buffer in kernel.inputs}
+    shapes = {output: (5,) for output in kernel.outputs}
+    want, got = (execute_loop_op_cpp(op, arrays, shapes) for op in (kernel, LoopOp(body=rewritten.loop_body)))
+    for output, one, other in zip(kernel.outputs, want, got, strict=True):
+        np.testing.assert_allclose(other, one, rtol=1e-5, atol=1e-5, err_msg=output)
+
+
+def _flat_passes(first: str, second: str, *, variance: bool = False, weight: str = "") -> str:
+    """:func:`_two_passes` with one operation in each statement, no copy of the first pass's result and the second
+    loop named ``l``: the spelling the lift reads whatever the normal form does to a body. ``weight`` names a value of
+    the second pass that each summand is multiplied by."""
+    summand = ["      u = t - m", "      v = u * u"] if variance else ["      u = t - m0", "      v = exp(u)"]
+    summand = [*summand[:-1], summand[-1].replace("v =", "e ="), f"      v = e * {weight}"] if weight else summand
+    head = [
+        "for i in 0..5:",
+        "  for j in 0..5:",
+        "    for k in 0..5:",
+        first,
+        f"      m0 <- {'add' if variance else 'maximum'}(m0, s) over k",
+    ]
+    mean = ["    m = m0 / 5.0"] if variance else []
+    lines = [*head, *mean, "    for l in 0..5:", second, *summand, "      d <- add(d, v) over l", "    out[i, j] = d"]
+    return "\n".join(indent(part, " " * 6) if part in (first, second) else part for part in lines)
+
+
+def _flat_matmul(value: str, row: str, along: str, axis: str) -> str:
+    q, w, o = (f"{part}{value}" for part in "qwo")
+    loads = f"  {q} = load y[{row}, {axis}]\n  {w} = load z[{along}, {axis}]"
+    return f"for {axis} in 0..5:\n{loads}\n  {o} = {q} * {w}\n  {value} <- add({value}, {o}) over {axis}"
+
+
+_FLAT_SQUARED = "f{1} = load x[{0}]\n{1} = f{1} * f{1}"
+
+# (the kernel, whether a value of the second pass is the score of the first)
+_FLAT_ROWS = {
+    "softmax-one-row": (_flat_passes("s = load x[i, k]", "t = load x[i, l]"), True),
+    "softmax-two-rows": (_flat_passes("s = load x[i, k]", "t = load x[j, l]"), False),
+    # Each summand has a factor over another row: that row is no coordinate of the score.
+    "softmax-one-row-with-a-factor-of-another": (_flat_passes("s = load x[i, k]", "g = load y[j, l]\nt = load x[i, l]", weight="g"), True),
+    "softmax-a-row-and-a-column": (_flat_passes("s = load x[i, k]", "t = load x[l, i]"), False),
+    "softmax-computed-scores-one-row": (_flat_passes(_FLAT_SQUARED.format("i, k", "s"), _FLAT_SQUARED.format("i, l", "t")), True),
+    "softmax-computed-scores-two-rows": (_flat_passes(_FLAT_SQUARED.format("i, k", "s"), _FLAT_SQUARED.format("j, l", "t")), False),
+    "softmax-matmul-scores-one-row": (_flat_passes(_flat_matmul("s", "i", "k", "a"), _flat_matmul("t", "i", "l", "b")), True),
+    "softmax-matmul-scores-two-rows": (_flat_passes(_flat_matmul("s", "i", "k", "a"), _flat_matmul("t", "j", "l", "b")), False),
+    "variance-one-row": (_flat_passes("s = load x[i, k]", "t = load x[i, l]", variance=True), True),
+    "variance-two-rows": (_flat_passes("s = load x[i, k]", "t = load x[j, l]", variance=True), False),
+}
+
+
+@pytest.mark.parametrize("name", list(_FLAT_ROWS))
+def test_the_keys_of_terms_tell_a_score_as_the_fusion_does(name: str) -> None:
+    """A fusion asks whether a value of one pass is the score of the other by comparing the two as terms, with every
+    name fixed: a yes over one row, and none over two rows, over a row and a column, or of another value of the pass.
+    The keys of the two give the same answer, and tell every time. No compile reads a key yet."""
+    text, one_row = _FLAT_ROWS[name]
+    tile = lift_loop_op(LoopOp(body=parse_body(text)))
+    table = {axis.name: axis for axis in tile.axes}
+    buffers = dict.fromkeys("xyz", "f32")
+    asked = []
+    for term in _terms(tile.op):
+        if term.axis is None or not any(edge.axis is not None or _reads_reduce(edge) for edge in term.operands):
+            continue
+        for candidate, _ in _candidates(term):
+            for pivot in (edge for edge in candidate.operands if edge.axis is not None):
+                asked += candidate.score_asked(pivot, table, buffers)
+    assert asked, "the kernel has a pass that reads another's result"
+    for value, fused, key, why in asked:
+        assert key == fused, f"`{value}`: the fusion says {fused}, the keys {key} ({why})"
+    assert any(fused for _, fused, *_ in asked) == one_row
+
+
 @pytest.mark.parametrize(
     "program",
     [
         "lambda x, y: torch.exp(x[None, :, :] - x.amax(-1)[:, None, None]).sum(-1)",
         "lambda x, y: ((x[None, :, :] - x.mean(-1)[:, None, None]) ** 2).sum(-1)",
         "lambda x, y: ((torch.exp(x)[:, None] + y[None]) * (torch.exp(x)[None] + y[:, None])).sum(-1)",
+        "lambda x, y: torch.exp((x @ y.T)[None, :, :] - (x @ y.T).amax(-1)[:, None, None]).sum(-1)",
     ],
-    ids=["scores-under-another-rows-maximum", "distance-to-another-rows-mean", "product-of-crossed-rows"],
+    ids=[
+        "scores-under-another-rows-maximum",
+        "distance-to-another-rows-mean",
+        "product-of-crossed-rows",
+        "matmul-scores-under-another-rows-maximum",
+    ],
 )
 def test_a_traced_program_over_two_rows_computes_what_torch_does(program: str) -> None:
     graph, _, _ = graph_from_code(f"({program})(torch.randn(6, 32), torch.randn(6, 32))")

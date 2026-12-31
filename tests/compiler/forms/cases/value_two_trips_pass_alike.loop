@@ -1,0 +1,21 @@
+# A value is repeated work where two trips of the loop around it pass it the same arguments, at some value of the
+# loops outside. Where `p` is not 1 both trips of `a` read `X[0]`, so the value is a subroutine over the cells it
+# reads, called at each trip. Decided by the owner, 2026-12-26: repeated if two trips agree at some outer value.
+# body
+for p in 0..4:
+  for a in 0..2:
+    x = load X[1 == p ? a : 0]
+    v = exp(x)
+    acc <- add(acc, v) over a
+  O[p] = acc
+# form
+sub s_6a5cd31fd78c(p0 in 0..2) -> v0:
+  in0 = load X[p0]
+  v0 = exp(in0)
+sub s_24beb11f83d0(p0 in 0..4) -> acc0:
+  for a0 in 0..2:
+    v0 = call s_6a5cd31fd78c[X](1 == p0 ? a0 : 0)
+    acc0 <- add(acc0, v0) over a0
+for a0 in 0..4:
+  v0 = call s_24beb11f83d0[X](a0)
+  O[a0] = v0

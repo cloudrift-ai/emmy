@@ -239,6 +239,8 @@ def _pointwise_strip(tile: TileOp, materialized):
     if not inner.extent.is_static or inner.extent.as_static() % width:
         raise ValueError("pointwise TILE must divide the static inner free extent")
     definitions = {name for stmt in materialized.body for name in exposed_defines(stmt)}
+    # The loads stand together ahead of the rest, but one at an address the kernel computes stands behind that.
+    computed = {name for stmt in materialized.body if not isinstance(stmt, Load) for name in exposed_defines(stmt)}
     loads = []
     computes = []
     writes = []
@@ -258,7 +260,10 @@ def _pointwise_strip(tile: TileOp, materialized):
         )
         for stmt in materialized.body:
             rewritten = stmt.rewrite(rename, sigma)
-            target = loads if isinstance(rewritten, Load) else writes if isinstance(rewritten, Write) else computes
+            ahead = isinstance(stmt, Load) and computed.isdisjoint(stmt.deps())
+            if not ahead:
+                computed.update(stmt.defines())
+            target = loads if ahead else writes if isinstance(rewritten, Write) else computes
             target.append(rewritten)
     axes = tuple(
         replace(axis, extent=Dim(axis.extent.as_static() // width)) if axis.name == inner.name else axis for axis in materialized.axes

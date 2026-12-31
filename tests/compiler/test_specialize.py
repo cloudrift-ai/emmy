@@ -103,18 +103,17 @@ def test_rehint_program_keeps_a_kernel_its_sizes_change_nothing_in():
     every memo of the normal form. A kernel's identity rehints its stored program at no sizes."""
     body = parse_body(
         """
-sub project(row in 0..3, col in 0..8) -> sum:
-    for k in 0..16:
-        xv = load x[row, k]
-        wv = load weight[col, k]
-        product = multiply(xv, wv)
-        sum <- add(sum, product) over k
+sub zero(row in 0..3, col in 0..8) -> start:
+    let f32 start = 0.0
+sub walk(step in 0..16, row in 0..3, col in 0..8) -> state seed zero[]:
+    back = recur(step - 1, row, (col + 4) % 8)
+    xv = load x[row, step]
+    wv = load weight[col, step]
+    state = back * xv + wv
 
 for r in 0..3:
     for c in 0..8:
-        left = call project[x, weight](r, c)
-        right = call project[x, weight](r, (c + 4) % 8)
-        value = add(left, right)
+        value = call walk[x, weight](15, r, c)
         out[r, c] = value
 """
     )
@@ -124,7 +123,7 @@ for r in 0..3:
     graph.add_node(LoopOp(body=body), ["x", "weight"], Tensor("out", (3, 8)), node_id="out")
     graph.inputs, graph.outputs = ["x", "weight"], ["out"]
     op = graph.nodes["out"].op
-    assert tuple(op.body.iter_of_type(Call)), "the kernel keeps its subroutine"
+    assert tuple(op.body.iter_of_type(Call)), "the kernel keeps its recurrence"
 
     assert rehint_program(graph, {}).nodes["out"].op is op
     assert rehint_program(graph, {"keys": 100}).nodes["out"].op is op

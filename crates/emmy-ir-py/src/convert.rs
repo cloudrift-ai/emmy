@@ -26,6 +26,20 @@ use crate::statement::{
     FragmentArg as PyFragmentArg, PyStatement, SelectBranch as PySelectBranch, wrap_statement,
 };
 
+pyo3::create_exception!(
+    emmy_ir,
+    NotTold,
+    PyException,
+    "A question about a kernel that its reader cannot answer, named: neither a yes nor a no."
+);
+
+pyo3::create_exception!(
+    emmy_ir,
+    NotBuilt,
+    PyException,
+    "A part of the compiler that was deleted and whose replacement is not written, named."
+);
+
 pub fn translate(error: Error) -> PyErr {
     match error {
         Error::Value(m) => PyValueError::new_err(m),
@@ -34,6 +48,8 @@ pub fn translate(error: Error) -> PyErr {
         Error::ZeroDivision => PyZeroDivisionError::new_err("integer division or modulo by zero"),
         Error::NotImplemented(m) => PyNotImplementedError::new_err(m),
         Error::Recursion(m) => PyRecursionError::new_err(m),
+        Error::NotTold(m) => NotTold::new_err(m),
+        Error::NotBuilt(_) => NotBuilt::new_err(error.to_string()),
     }
 }
 

@@ -1,0 +1,31 @@
+# A reduction that reads another while it runs leaves the loop with it: the two read the row alone and are one
+# subroutine over the rows, apart from the sum the columns read. Here the update of the one read stands ahead of the
+# read.
+# body
+for i in 0..4:
+  for j in 0..2:
+    for m in 0..3:
+      a = load Y[j, m]
+      s <- add(s, a) over m
+      b = load X[i, m]
+      t <- add(t, b) over m
+      u <- add(u, t) over m
+    v = s * u
+    O[i, j] = v
+# form
+sub s_76cf5ff79d0c(p0 in 0..2) -> acc0:
+  for a0 in 0..3:
+    in0 = load Y[p0, a0]
+    acc0 <- add(acc0, in0) over a0
+sub s_c5e8a0c31523(p0 in 0..4) -> acc1:
+  for a0 in 0..3:
+    in0 = load X[p0, a0]
+    acc0 <- add(acc0, in0) over a0
+    acc1 <- add(acc1, acc0) over a0
+sub s_9d35e87ed2f1(p0 in 0..2, p1 in 0..4) -> v2:
+  v0 = call s_76cf5ff79d0c[Y](p0)
+  v1 = call s_c5e8a0c31523[X](p1)
+  v2 = v0 * v1
+for a0 in 0..8:
+  v0 = call s_9d35e87ed2f1[Y, X](a0 % 2, a0 / 2)
+  O[a0 / 2, a0 % 2] = v0

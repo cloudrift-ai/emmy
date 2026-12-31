@@ -342,8 +342,8 @@ def test_the_classic_realization_is_filed_under_the_kernel_its_fork_was_offered(
     scheduled = next(ancestor for ancestor in op.source_chain() if isinstance(ancestor, TileOp))
 
     assert scheduled.place.serial, "the classic schedule launches the kernel once a step"
-    identity = tile.identity_key(structural=False, with_io=True)
-    assert scheduled.identity_key(structural=False, with_io=True) != identity, "the launched kernel is another term"
+    identity = tile.identity_key(with_io=True)
+    assert scheduled.identity_key(with_io=True) != identity, "the launched kernel is another term"
     assert kernel_tile(op).schedule is None and kernel_identity(op) == kernel_identity(scheduled) == identity
     row = kernel_row(kernel_tile(op))
     assert KernelDef(loop_ir=row.loop_ir, formed=row.formed).exact_identity == identity
@@ -465,7 +465,7 @@ def test_a_state_stored_off_its_cell_is_no_recurrence() -> None:
         """
     )
     seed = Subroutine("seed", (Axis("i", 4),), Body((Load(("seed",), "s0", (Var("i"),)),)), "seed")
-    with pytest.raises(NotSupported, match="'s' is not stored one value per cell"):
+    with pytest.raises(NotSupported, match="the value stored to 's' is no subroutine over its cells"):
         recurrence(body, "s", seed)
 
 

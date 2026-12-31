@@ -12,6 +12,8 @@ baked snapshot of the capture-time values.
 import pytest
 
 from emmy.compiler.dtype import F16
+from emmy.compiler.pipeline.search.pins import pinned_knobs
+from tests.compiler.helpers import F32_PRODUCTS
 from tests.serving import helpers
 
 # NOT perf-marked (correctness pin, must run under ``make test``; see tests/ARCHITECTURE.md).
@@ -144,9 +146,14 @@ def test_rider_split_inside_outer_capture_replays_live():
 
     if not torch.cuda.is_available():
         pytest.skip("needs CUDA")
+    from emmy.serving.gen_runner import EmmyGenRunner
+
     model = helpers.llama_model()
-    # The lane golden holds no row for some of this shape's kernels: the prior picks them beside the golden's rows.
-    runner, config = helpers.build("llama.l1.rider", model=model, strict=False), model.config
+    _, kwargs = helpers.RUNNERS["llama.l1.rider"]
+    # Both halves are held to f32, which a product on a TF32 or bf16 atom is not. The lane golden's rows are of the
+    # regime that offers those atoms, so the prior picks every kernel here.
+    with pinned_knobs(F32_PRODUCTS):
+        runner, config = EmmyGenRunner.from_model(model, **kwargs), model.config
     assert runner.prefill_bucket == 32 and runner.rider_width == 16
     t = 48  # the rider top: chunk 32 + decode 16
     attn_width = config.num_attention_heads * 16  # head_dim = hidden / heads

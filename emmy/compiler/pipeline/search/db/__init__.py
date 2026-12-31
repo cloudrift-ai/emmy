@@ -7,26 +7,30 @@ measurement-data readers read.
 
 Tables (the DDL is the reference):
 
-- ``kernel`` — one row per compilable kernel, keyed by its EXACT identity (``identity_key(structural=False,
-  with_io=True)``: the digest of the normalized body's form plus each buffer's dtype and hint-free shape),
+- ``kernel`` — one row per compilable kernel, keyed by its EXACT identity (``identity_key(with_io=True)``: the
+  digest of the normalized body's form plus each buffer's dtype and hint-free shape),
   holding the kernel's Loop IR wire (``wire.kernel_wire``: the body it was formed from, which the tile lift
   takes back to the kernel — ``formed`` — or, for a piece carved from a twisted tree, its derived body, which
   only its parent's program reaches). A piece a cut or a split minted is a row like any other,
-  so the same kernel reached from two parents has one definition. The key is the one computed value the DB
+  so the same kernel reached from two parents has one definition. The key is a computed value the DB
   holds: a cache key, computed from the wire by whoever writes the row (a bench off its live kernel, an import
-  off a golden's stored one) and valid under :data:`VERSION`. Nothing else derived from a kernel is stored —
-  its ``S_*`` stamps are computed from the wire where a row is featurized.
+  off a golden's stored one) and valid under :data:`VERSION`. Beside it stands the kernel's
+  ``key``, which two spellings of one kernel share, and ``key_text``, the text it is a hash of and which decides
+  where two hashes are one, with the ``labels`` of its buffers and the order of its ``sizes`` that match the two
+  (``KernelKey``, :meth:`SearchDB.same_as`): computed from the wire as the row is
+  written, valid under the same version, and null for a kernel that has no key. Nothing else derived from a
+  kernel is stored — its ``S_*`` stamps are computed from the wire where a row is featurized.
 - ``context`` — one row per backend, card and regime: the card's product name (``Context.hardware_id``),
   the context's target as the backend spells it (``sm_120`` on CUDA — the regime's, never a kernel's
   ``sm_120a``; LLVM's name for the host CPU, ``znver5``, on the CPU backend, whose card is the CPU and its thread
   count), effective precision decisions, and whether each launch was measured after L2 eviction.
-- A knob row is a text column (:func:`row_text`: the knobs as strings, keys sorted), which is also its key. A
-  ``perf`` row's ``schedule`` is the in-kernel choices a leaf kernel was measured with (``WORK``, ``TILE``,
-  ``STAGE``, ``RASTER``, the in-kernel half of ``REDUCE``), never a placement knob. A ``routing`` or ``taken``
-  row's ``arm`` is the kernel-set decision an arm spells (:func:`is_placement_knob`): ``PLACE@seam`` keys, each a
-  seam cut or a value kept (a joined key: a cut and an output region one piece takes), ``LAYOUT`` keys and the
-  cross-CTA half of ``REDUCE`` (``g2k``), alias-resolved (one key per seam the arm decides), never an in-kernel
-  knob; the fuse arm is no decision.
+- A knob row is a text column (:func:`row_text`: the knobs as strings, keys sorted), which is also its key. A ``perf``
+  row's ``schedule`` is the in-kernel choices a leaf kernel was measured with (``WORK``, ``TILE``, ``STAGE``,
+  ``RASTER``, the in-kernel half of ``REDUCE``), never a placement knob. A ``routing`` or ``taken`` row's ``arm`` is
+  the kernel-set decision an arm spells (:func:`is_placement_knob`): ``PLACE@seam`` keys, each a seam cut, named by
+  the key of its value (``passes/tile/_cut_name.py``), or a value kept (a joined key: a cut and an output region one
+  piece takes), ``LAYOUT`` keys and the cross-CTA half of ``REDUCE`` (``g2k``), alias-resolved (one key per seam the
+  arm decides), never an in-kernel knob; the fuse arm is no decision.
 - ``routing`` — one row per PIECE of one decision on one parent, in the fragment's order, and the ``source`` that
   stored it (``measured`` for a bench here, else the golden scope or file it was imported from). A decision has
   no measurement of its own: its price on a context is the sum of its children's best rows there,
@@ -67,16 +71,17 @@ import hashlib
 import json
 import logging
 import sqlite3
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from emmy.compiler.pipeline.knob import family_of
-from emmy.compiler.pipeline.search.dataset.kernel import KernelDef
+from emmy.compiler.pipeline.search.dataset.kernel import KernelDef, KernelKey, role_types
 from emmy.compiler.structural import digest
-from emmy.compiler.wire import Wire, name_of
+from emmy.compiler.wire import Wire, kernel_bindings, name_of
 
 if TYPE_CHECKING:
     from emmy.compiler.context import Context
@@ -162,7 +167,11 @@ _DDL = {
         CREATE TABLE kernel (
             exact_identity  TEXT PRIMARY KEY,
             loop_ir         TEXT NOT NULL,
-            formed          INTEGER NOT NULL
+            formed          INTEGER NOT NULL,
+            key             TEXT,
+            key_text        TEXT,
+            labels          TEXT NOT NULL,
+            sizes           TEXT NOT NULL
         )"""),
     "context": _ddl("""
         CREATE TABLE context (
@@ -221,7 +230,11 @@ _DDL = {
         )"""),
 }
 # ``perf_failed`` holds the failed rows alone, which is what :meth:`SearchDB.failed` scans.
-_INDEXES = ("CREATE INDEX routing_child ON routing (child)", "CREATE INDEX perf_failed ON perf (context, kernel) WHERE status != 'ok'")
+_INDEXES = (
+    "CREATE INDEX kernel_key ON kernel (key)",
+    "CREATE INDEX routing_child ON routing (child)",
+    "CREATE INDEX perf_failed ON perf (context, kernel) WHERE status != 'ok'",
+)
 # Tables an older emmy wrote that nothing reads any more, dropped alongside the rest on a re-create.
 _OBSOLETE_TABLES = (
     "loop_op",
@@ -236,10 +249,11 @@ _OBSOLETE_TABLES = (
     "placement",
     "placement_knob",
 )
-#: The schema and cached identities (``PRAGMA user_version``): kernel wire, exact kernel identity and context key, and
-#: what a context's regime measures. A file holding another is re-created; bump when any changes. The DB tests pin
-#: kernel and context identities.
-VERSION = 59  # A guard's equality on the axis is a bound whichever branch holds the neutral value: such kernels change form.
+#: The schema and cached identities (``PRAGMA user_version``): kernel wire, exact kernel identity, kernel key, the
+#: names of the cuts in a decision's arm and context key, and what a context's regime measures. A file holding another
+#: is re-created; bump when any changes. The DB tests pin kernel and context identities.
+#: 78: a sum leaves every loop it does not read, a variance is folded in one pass, and every chain of steps is rolled.
+VERSION = 78
 
 # What one perf read selects, in ``_row_to_perf`` order: the context's columns, then the row's.
 _PERF_SEL = "c.gpu_name, c.arch, c.backend, p.kernel, p.bindings, p.schedule, p.status, p.us, p.error, p.source, c.cold_cache, c.precision"
@@ -302,6 +316,39 @@ def schedule_of(knobs) -> tuple[tuple[str, str], ...]:
     return tuple(sorted(out))
 
 
+_KERNEL_SEL = "SELECT exact_identity, loop_ir, formed, key, key_text, labels, sizes FROM kernel"
+
+
+def _row_to_kernel(exact: str, loop_ir: str, formed: int, key: str | None, text: str | None, labels: str, sizes: str) -> KernelDef:
+    held = KernelKey(key, text, tuple(json.loads(labels)), tuple(json.loads(sizes)))
+    return KernelDef(json.loads(loop_ir), formed=bool(formed)).keyed(exact, held)
+
+
+def _matched(op, mine: KernelKey, twin: KernelDef, types: list) -> str:
+    """What becomes of the live kernel ``op``, whose key is ``mine``, and the stored ``twin`` of the same key, whose
+    buffers have ``types`` (``role_types``): one of the outcomes :attr:`SearchDB.matched` counts. Buffers of one label
+    are one buffer, so types and shapes are compared by label. The labels stand in the order of the roles, so the
+    buffers fill the same roles where the two rows of labels are one."""
+    if None in mine.labels or None in twin.key.labels:
+        return "a buffer with no label"
+    if len(mine.sizes) != len(twin.key.sizes):
+        return "another count of sizes"
+    if dict(zip(mine.labels, role_types(op), strict=True)) != dict(zip(twin.key.labels, types, strict=True)):
+        return "another type or shape of a buffer"
+    return "taken" if mine.labels == twin.key.labels else "taken in another order"
+
+
+class Same(NamedTuple):
+    """The stored kernel a live one is (:meth:`SearchDB.same_as`)."""
+
+    kernel: str
+    #: Each size of the live kernel under the name the stored one gives it.
+    sizes: dict[str, str]
+    #: Whether the buffers fill the same roles in both. A schedule row names buffers by role and places by the order of
+    #: the body, so it applies to the live kernel in that case alone. A cut named by key applies in either.
+    in_order: bool
+
+
 def _wire_json(wire: dict) -> str:
     return json.dumps(wire, sort_keys=True, separators=(",", ":"))
 
@@ -313,6 +360,7 @@ class SearchDB:
     explicit path like ``~/.cache/emmy/autotune.db``)."""
 
     def __init__(self, path: Path | str | None = None) -> None:
+        self._start_lookups()
         self._path = Path(path) if path is not None else None
         if path is None:
             self._conn = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
@@ -327,6 +375,20 @@ class SearchDB:
             self._conn = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._create_tables()
+
+    def _start_lookups(self) -> None:
+        #: What :meth:`same_as` made of the kernels that have no row of their own. ``no key``: the live kernel has none.
+        #: Each stored kernel of a live kernel's key is counted once as one of the others. ``taken``: its rows are read.
+        #: ``a buffer with no label``: no stored cell of one of the two depends on some buffer, so the key does not
+        #: match it. ``taken in another order``: the one kernel with its buffers in other roles, of which the cuts named
+        #: by key are read and no schedule row is. ``another count of sizes``: one of the two names a size that nothing
+        #: stored depends on, so the places do not match the sizes. ``another type or shape of a buffer``: the one kernel
+        #: over buffers of another type or shape.
+        self.matched: Counter[str] = Counter()
+        #: The keys of the live kernels asked for (:meth:`_key_of`).
+        self._keys: dict[tuple, KernelKey] = {}
+        #: The types of the stored kernels compared with, each read off one lift.
+        self._types: dict[str, list] = {}
 
     @property
     def path(self) -> Path | None:
@@ -412,6 +474,7 @@ class SearchDB:
                 raise RuntimeError(f"{p} is not a sqlite database — a golden file is read by `emmy db import`")
         self = cls.__new__(cls)
         self._path = p
+        self._start_lookups()
         self._conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True, check_same_thread=False)
         if self._mismatched():
             self._conn.close()
@@ -453,23 +516,79 @@ class SearchDB:
     # ------------------------------------------------------------------
 
     def record_kernel(self, row: KernelDef) -> None:
-        """Store a kernel's definition under its exact identity. A kernel already stored keeps its row (the
-        definition is the same)."""
+        """Store a kernel's definition under its exact identity, with its key (``KernelDef.key``). A kernel already
+        stored keeps its row (the definition is the same), and its key is not computed again."""
+        if self._conn.execute("SELECT 1 FROM kernel WHERE exact_identity = ?", (row.exact_identity,)).fetchone():
+            return
         self._conn.execute(
-            "INSERT OR IGNORE INTO kernel (exact_identity, loop_ir, formed) VALUES (?, ?, ?)",
-            (row.exact_identity, _wire_json(row.loop_ir), int(row.formed)),
+            "INSERT OR IGNORE INTO kernel (exact_identity, loop_ir, formed, key, key_text, labels, sizes) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                row.exact_identity,
+                _wire_json(row.loop_ir),
+                int(row.formed),
+                row.key.key,
+                row.key.text,
+                json.dumps(row.key.labels),
+                json.dumps(row.key.sizes),
+            ),
         )
 
     def kernel(self, exact_identity: str) -> KernelDef | None:
         """The stored definition of the kernel ``exact_identity`` names, or ``None``."""
-        found = self._conn.execute("SELECT loop_ir, formed FROM kernel WHERE exact_identity = ?", (exact_identity,)).fetchone()
-        return None if found is None else KernelDef(json.loads(found[0]), formed=bool(found[1])).keyed(exact_identity)
+        found = self._conn.execute(f"{_KERNEL_SEL} WHERE exact_identity = ?", (exact_identity,)).fetchone()
+        return None if found is None else _row_to_kernel(*found)
 
     def iter_kernels(self) -> Iterator[KernelDef]:
-        for exact, loop_ir, formed in self._conn.execute(
-            "SELECT exact_identity, loop_ir, formed FROM kernel ORDER BY exact_identity"
+        for row in self._conn.execute(f"{_KERNEL_SEL} ORDER BY exact_identity").fetchall():
+            yield _row_to_kernel(*row)
+
+    def same_as(self, op) -> Same | None:
+        """The stored kernel ``op`` is (:class:`Same`), or ``None`` where there is none.
+
+        ``op``'s own row where the DB holds one. Else a stored kernel with the text of ``op``'s key
+        (:class:`KernelKey`), which the hash finds: two kernels of one text are one kernel, a buffer of one being the
+        buffer of the other under the same label and a size the size at the same place. The matched buffers have to
+        have one type and shape. A kernel whose buffers fill the same roles (``canonical_buffers``) goes first: its rows
+        apply to ``op`` as they are spelled. Else one with its buffers in other roles, one that holds a decision ahead
+        of one that holds none: the cuts of it named by key apply.
+
+        What becomes of a kernel with no row of its own is counted (:attr:`matched`). A stored kernel with no key is
+        found by its exact identity alone."""
+        own = op.identity_key(with_io=True)
+        if own is None or self._conn.execute("SELECT 1 FROM kernel WHERE exact_identity = ?", (own,)).fetchone():
+            return None if own is None else Same(own, {}, True)
+        if self._conn.execute("SELECT 1 FROM kernel WHERE key IS NOT NULL LIMIT 1").fetchone() is None:
+            return None
+        mine = self._key_of(own, op)
+        if mine.key is None:
+            self.matched["no key"] += 1
+            logger.info("kernel %s has no key: %s", own, mine.refused)
+            return None
+        reordered = None
+        for (stored,) in self._conn.execute(
+            "SELECT exact_identity FROM kernel WHERE key = ? AND key_text = ? "
+            "ORDER BY NOT EXISTS (SELECT 1 FROM routing WHERE parent = exact_identity), exact_identity",
+            (mine.key, mine.text),
         ).fetchall():
-            yield KernelDef(json.loads(loop_ir), formed=bool(formed)).keyed(exact)
+            twin = self.kernel(stored)
+            if stored not in self._types:
+                self._types[stored] = role_types(twin.op())
+            outcome = _matched(op, mine, twin, self._types[stored])
+            self.matched[outcome] += 1
+            logger.info("kernel %s has the key of stored kernel %s: %s", own, stored, outcome)
+            if outcome == "taken":
+                return Same(stored, dict(zip(mine.sizes, twin.key.sizes, strict=True)), True)
+            if outcome == "taken in another order" and reordered is None:
+                reordered = Same(stored, dict(zip(mine.sizes, twin.key.sizes, strict=True)), False)
+        return reordered
+
+    def _key_of(self, identity: str, op) -> KernelKey:
+        """The key of the live kernel ``op``, computed once per kernel. An exact identity names no size and the key's
+        sizes are ``op``'s own names, so two kernels of one identity over other names are asked apart."""
+        held = (identity, tuple(sorted(kernel_bindings(op))))
+        if held not in self._keys:
+            self._keys[held] = KernelKey.of(op)
+        return self._keys[held]
 
     # ------------------------------------------------------------------
     # Routing
@@ -665,19 +784,27 @@ class SearchDB:
         """How many ``perf`` rows each source contributed — what a report over this instance names as its data."""
         return dict(self._conn.execute("SELECT source, COUNT(*) FROM perf GROUP BY 1 ORDER BY 1"))
 
-    def measured(self, ctx: Context, kernel: str, *, bindings: dict) -> list[tuple[dict, float]]:
+    def measured(self, ctx: Context, kernel: str, *, bindings: dict, in_order: bool = True) -> list[tuple[dict, float]]:
         """The clean measurements of ``kernel`` a compile under ``ctx`` may deploy at ``bindings``, the sizes it binds
         the kernel's symbolic dims to, as ``(schedule row, µs)`` — this instance's own rows and the golden rows
         imported among them. A row measured at other sizes timed another run of the kernel: native's attention,
         priced per range of windows, is one kernel measured at two windows, and its unsplit fold at 131,072 must
         not rank at its 4,096 time. A row that names no size (a dynamic kernel's, recorded before rows named one)
-        stays evidence at every size. Rows another card, regime or backend measured are of another context."""
+        stays evidence at every size. Rows another card, regime or backend measured are of another context. None for a
+        kernel the asker is in another order (:attr:`Same.in_order`): a place a row names may be another there."""
+        if not in_order:
+            return []
         rows = self._conn.execute(
             "SELECT schedule, us FROM perf WHERE context = ? AND kernel = ? AND bindings IN (?, '{}') AND status = 'ok' AND us > 0 "
             "ORDER BY bindings = '{}', schedule",
             (self._context_of(ctx), kernel, knobs_json(bindings)),
         )
         return [(json.loads(schedule), us) for schedule, us in rows]
+
+    def whole_time(self, ctx: Context, kernel: str, *, bindings: dict) -> float | None:
+        """The fastest time ``kernel`` ran whole in, of the rows :meth:`measured` reads, or ``None``: a price to compare
+        a cut of it with, whatever order the asker's body is in. It says nothing of the schedule."""
+        return min((us for _, us in self.measured(ctx, kernel, bindings=bindings)), default=None)
 
     def sizes(self, ctx: Context, kernel: str) -> list[dict]:
         """Every set of sizes ``kernel`` has a clean measurement at under ``ctx``, in content order."""
@@ -740,13 +867,16 @@ class SearchDB:
             is not None
         )
 
-    def priced_arms(self, ctx: Context, kernel: str, *, bindings: dict) -> list[tuple[dict, float]]:
+    def priced_arms(self, ctx: Context, kernel: str, *, bindings: dict, in_order: bool = True) -> list[tuple[dict, float]]:
         """Every kernel-set decision stored on ``kernel`` that ``ctx`` can price, as ``(arm, us)``: the sum
         of its pieces' best times there, each piece at its own projection of ``bindings`` onto the symbolic
         dims it kept, all-or-nothing — a piece with no price leaves that decision out. A piece is priced the
         way its parent is (:meth:`best_per_op_time`): from its own rows when it compiled, from its own pieces
         when it was cut again, so a nested cut prices through and no cut piece needs a row. A decision has no
-        measurement of its own; this is its price wherever one is read."""
+        measurement of its own; this is its price wherever one is read. For a kernel the asker is in another order
+        (:attr:`Same.in_order`), the decisions whose every cut is named by key: a split or a layout names a place or a
+        buffer of the stored body."""
+        from emmy.compiler.pipeline.passes.tile._cut_name import named_by_key  # noqa: PLC0415
         from emmy.compiler.wire import symbolic_vars  # noqa: PLC0415
 
         pieces: dict[str, list[tuple[str, str]]] = {}
@@ -755,7 +885,8 @@ class SearchDB:
             "WHERE r.parent = ? ORDER BY r.arm, r.position",
             (kernel,),
         ):
-            pieces.setdefault(arm, []).append((child, wire))
+            if in_order or all(map(named_by_key, json.loads(arm))):
+                pieces.setdefault(arm, []).append((child, wire))
         out: list[tuple[dict, float]] = []
         for arm, children in pieces.items():
             total: float | None = 0.0
@@ -770,12 +901,13 @@ class SearchDB:
                 out.append((json.loads(arm), total))
         return out
 
-    def best_per_op_time(self, ctx: Context, kernel: str, *, bindings: dict) -> float | None:
+    def best_per_op_time(self, ctx: Context, kernel: str, *, bindings: dict, in_order: bool = True) -> float | None:
         """The best measured median (us) of ``kernel`` at ``bindings`` under ``ctx``, or ``None`` when it has
         no clean measurement: its fastest ``ok`` row as a leaf, or the cheapest of its priced kernel-set
-        decisions (:meth:`priced_arms`), whichever is smaller."""
-        leaf = self._best_leaf(self._context_of(ctx), kernel, bindings)
-        candidates = [us for us in (leaf, *(us for _arm, us in self.priced_arms(ctx, kernel, bindings=bindings))) if us is not None]
+        decisions (:meth:`priced_arms`), whichever is smaller. Those alone for a kernel the asker is in another order."""
+        leaf = self._best_leaf(self._context_of(ctx), kernel, bindings) if in_order else None
+        arms = self.priced_arms(ctx, kernel, bindings=bindings, in_order=in_order)
+        candidates = [us for us in (leaf, *(us for _arm, us in arms)) if us is not None]
         return min(candidates) if candidates else None
 
     def evidence_digest(self, ctx: Context, kernels: Iterable[str]) -> str:

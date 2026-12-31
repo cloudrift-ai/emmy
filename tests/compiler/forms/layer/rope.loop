@@ -1,0 +1,22 @@
+# RoPE: the numbers `p` and `p + 3` of a head of 6 are turned by the angle of the position and of frequency `p`. The two
+# halves of a head are two stores, since one is a difference and the other a sum. 4 heads, a sequence of 3.
+# body
+for h in 0..4:
+  for i in 0..3:
+    for p in 0..3:
+      f32 t = load T[i]
+      f32 f = load F[p]
+      a = t * f
+      c = cos(a)
+      s = sin(a)
+      f32 x = load Q[h, i, p]
+      f32 y = load Q[h, i, p + 3]
+      xc = x * c
+      n = -y
+      ns = n * s
+      u = xc + ns
+      O[h, i, p] = u
+      yc = y * c
+      xs = x * s
+      v = yc + xs
+      O[h, i, p + 3] = v

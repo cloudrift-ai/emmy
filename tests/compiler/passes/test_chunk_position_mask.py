@@ -19,8 +19,9 @@ from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule import Stage, Tile, Work
 from emmy.compiler.ir.schedule.classic import refusals
 from emmy.compiler.ir.schedule.staging import chunk_slab_dtype, chunk_slab_pad
-from emmy.compiler.ir.stmt import Body, Loop
+from emmy.compiler.ir.stmt import Body, Load, Loop
 from emmy.compiler.ir.tile import TileOp
+from emmy.compiler.ir.tile.ir import loaded_buffers
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._split import split_forks
 from emmy.compiler.pipeline.search.pins import pinned_knobs
@@ -91,13 +92,22 @@ def _twist(graph):
     return root, ctx, twist, tile
 
 
+def _keys_up_to_the_position(tile, twist) -> bool:
+    """Whether the carrier walks the keys up to the query row's own: one past the position it loads and the row's
+    offset, inside the cache's window. The row is a free axis of the kernel."""
+    (position,) = {name for load in loaded_buffers(tile.op) if load.input == "position" for name in load.names}
+    ends = {f"minimum(cache_tokens, {axis.name} + {position} + 1)" for axis in tile.place.free}
+    start, end = twist.range
+    return str(start) == "0" and str(end) in ends
+
+
 def test_the_position_mask_is_a_coordinate_select_the_chunk_tier_takes() -> None:
     """The twin's mask hoists its row alias and the position into a leaf over the row axis; that leaf is uniform to
     the tier, so the expectation is bilinear, the carrier chunks, and the tensor-core atom is offered."""
     _, graph = _attention()
     _, ctx, twist, tile = _twist(graph)
     assert twist.chunked(), "the value expectation must join the twist as its one bilinear channel"
-    assert [str(bound) for bound in twist.range] == ["0", "minimum(cache_tokens, a1 + in0 + 1)"]
+    assert _keys_up_to_the_position(tile, twist)
     assert "where" not in str(twist.lift.body), "the mask is gone from the lift"
     assert refusals._chunk_refusal(tile, twist) is None
     assert refusals._warp_atoms(tile, ctx, twist) == ("mma_m16n8k16_bf16_f32",)
@@ -288,7 +298,7 @@ def test_a_query_row_on_the_grid_bounds_the_chunk_tiers_keys() -> None:
     launch fixes per CTA, so the tier masks by it as it masks by the position."""
     _, graph = _rows_on_the_grid()
     *_, twist, tile = _twist(graph)
-    assert [str(bound) for bound in twist.range] == ["0", "minimum(cache_tokens, a0 + in0 + 1)"]
+    assert _keys_up_to_the_position(tile, twist)
     assert len(twist.as_contraction().left_axes) == 2, "the query row and the group's heads"
     assert refusals._chunk_refusal(tile, twist) is None
     *_, kernel = _compile_rows_on_the_grid(Context.from_target((8, 0)))
@@ -342,8 +352,9 @@ def test_off_the_tensor_cores_the_carrier_walks_the_causal_prefix(work, reduce) 
     with pinned_knobs({"PLACE": "fuse", "TILE": "", "STAGE": "", "WORK": work, "REDUCE": reduce}):
         compiled, kernels = compile_with_kernels(graph)
     (kernel,) = kernels.values()
-    ends = [str(loop.walk()[1]) for loop in statements(kernel, Loop) if loop.range is not None]
-    assert ends and all("in0" in end for end in ends), ends
+    (position,) = {name for load in statements(kernel, Load) if load.input == "position" for name in load.names}
+    ends = [loop.walk()[1] for loop in statements(kernel, Loop) if loop.range is not None]
+    assert ends and all(position in end.free_vars() for end in ends), [str(end) for end in ends]
     assert "where(" not in text(kernel)
     _matches_the_twin(module, compiled, torch.bfloat16, HEADS)
 

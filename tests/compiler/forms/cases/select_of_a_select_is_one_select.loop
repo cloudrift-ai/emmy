@@ -1,0 +1,26 @@
+# A select one of whose branches is a select is one select: each thing it tests is said once, in one statement, in the
+# order the branches are read.
+# body
+for i in 0..8:
+  a = load A[i]
+  b = load B[i]
+  c = load C[i]
+  inner = select:
+    a when i < 2
+    b when true
+  v = select:
+    inner when i < 5
+    c when true
+  out[i] = v
+# form
+sub s_0722d4e1ced9(p0 in 0..8) -> v0:
+  in0 = load A[p0]
+  in1 = load B[p0]
+  in2 = load C[p0]
+  v0 = select:
+    in0 when p0 < 2
+    in1 when p0 < 5
+    in2 when true
+for a0 in 0..8:
+  v0 = call s_0722d4e1ced9[A, B, C](a0)
+  out[a0] = v0

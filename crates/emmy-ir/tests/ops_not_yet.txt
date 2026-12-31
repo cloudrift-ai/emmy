@@ -1,0 +1,64 @@
+# What differs today between proofs/ops.json and the crate, one line a row or a case, each group under its reason. The
+# test beside this file holds the list strictly: a line that differs no more is taken out, and a difference that is not
+# here is a failure.
+# "row": a column of the row is not the crate's. "place": where the operation lives is not. "one result": texts of one
+# value that do not get one key, each written in the operations of a loop kernel first.
+# "two values, one key" and "two values, one text simplified": two values a key or the simplifier joins, which is
+# a wrong kernel. None today.
+# `divide_rn_f32` becomes `divide` in the last step of the design, and is an operation of its own until then.
+one result the row of divide_rn_f32 | divide_rn_f32(a, b) | a / b
+place divide_rn_f32: text there, itself here
+row divide_rn_f32: reading
+# `sigmoid_fast` goes: the pass for the approximate forms writes its text, and the crate has no row for it.
+one result the row of sigmoid_fast | sigmoid_fast(a) | reciprocal_fast(1.0 + exp_fast(-1.0 * a))
+one result what a rule writes | reciprocal_fast(1.0 + exp_fast(-a)) | sigmoid_fast(a)
+place sigmoid_fast: below there, no such operation here
+row sigmoid_fast: no such operation
+# The two 4-bit conversions are operations of a loop kernel and have no row of the crate's table.
+place from_f4e2m1: itself there, no such operation here
+place to_f4e2m1: itself there, no such operation here
+row from_f4e2m1: no such operation
+row to_f4e2m1: no such operation
+# A difference and a sign stay as spellings of a sum.
+place negative: text there, itself here
+place subtract: text there, itself here
+# An index, a range and a test keep these words. A value holds their texts.
+place greater: text there, an index here
+place greater_equal: text there, an index here
+place logical_and: text there, an index here
+place logical_or: text there, an index here
+place not_equal: text there, an index here
+# The table has no column for what an operation is read as: few are left to read, so the arms of the fingerprint do.
+row abs: reading
+row absolute: reading
+row amax: reading
+row fabs: reading
+row floor_divide: reading
+row fmax: reading
+row fmin: reading
+row greater: reading
+row greater_equal: reading
+row logical_and: reading
+row logical_or: reading
+row maximum: reading
+row minimum: reading
+row mod: reading
+row not_equal: reading
+row remainder: reading
+row trunc_divide: reading
+# The same, for an operation whose text follows from a literal operand. No rule of the frontend writes the texts of the
+# shifts and of the low bits, so a value holds the operation there and a key reads it by its name.
+row bitwise_and where n is y + 1, a power of two: reading
+row left_shift where n is 2 to the y: reading
+row left_shift where none of the above: reading
+row pow where none of the above: reading
+row pow where y is -0.5: reading
+row pow where y is 0.5: reading
+row pow where y is 2: reading
+row right_shift where n is 2 to the y: reading
+row right_shift where none of the above: reading
+# The table does not say that the operands of the three bit operations have no order, and the design says nothing of it.
+# So `a | b` and `b | a` have two keys, which joins nothing.
+row bitwise_and where none of the above: commutative, reading
+row bitwise_or: commutative
+row bitwise_xor: commutative

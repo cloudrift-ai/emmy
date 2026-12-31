@@ -55,6 +55,7 @@ from emmy.compiler.ir.stmt import (  # noqa: F401  (re-exported via __init__)  #
     SelectBranch,
     Statement,
     Write,
+    loops_in_their_digits,
     normalize_body,
     pretty_body,
     written_out,
@@ -96,12 +97,13 @@ class LoopOp(BodyOp):
 
     def written_out(self) -> WrittenOut:
         """This kernel as a reader that needs its every operation takes it (:class:`WrittenOut`)."""
-        return WrittenOut(**{f.name: getattr(self, f.name) for f in fields(self)})
+        held = {f.name: getattr(self, f.name) for f in fields(self)}
+        return WrittenOut(**{**held, "body": loops_in_their_digits(written_out(self.body))})
 
-    def _body_identity(self, *, structural: bool = True, typed: bool = False):
+    def _body_identity(self, *, typed: bool = False):
         """Override :meth:`Op._body_identity`: a kernel's identity is of what it computes, its body written out.
         What stays a subroutine says nothing of that."""
-        return written_out(self.body).identity(structural=structural, types=buffer_types(self) if typed else None)
+        return written_out(self.body).identity(types=buffer_types(self, self.body) if typed else None)
 
     def rename_buffers(self, rename: dict[str, str]) -> LoopOp:
         """Return this canonical LoopOp with only external buffer names changed.
@@ -192,6 +194,7 @@ class LoopOp(BodyOp):
         """
         import numpy as np
 
+        from emmy.compiler.ir.loop.assembly import loops_apart
         from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 
         bufs = tuple(self.inputs)
@@ -199,7 +202,9 @@ class LoopOp(BodyOp):
             raise ValueError(f"LoopOp.forward: expected {len(bufs)} inputs (matching input_bufs={list(bufs)}), got {len(inputs)}")
         input_arrays = {name: np.asarray(x, dtype=np.float32) for name, x in zip(bufs, inputs, strict=True)}
         # The reference runs every operation where it is read: its loops and loads are the kernel's own statements.
-        loop = _specialize_symbolic_axes(self.written_out(), input_arrays)
+        # A size is bound by its loop's name, so two loops of two sizes are named apart first.
+        whole = self.written_out()
+        loop = _specialize_symbolic_axes(replace(whole, body=loops_apart(whole.body)), input_arrays)
         aliased = {name: np.asarray(x, dtype=np.float32) for name, x in (aliased or {}).items()}
         out_shapes = {**loop._infer_write_shapes(skip=aliased), **{name: x.shape for name, x in aliased.items()}}
         return execute_loop_op_cpp(loop, input_arrays, out_shapes, initial=aliased)
@@ -246,11 +251,14 @@ class LoopOp(BodyOp):
 
 @dataclass(frozen=True)
 class WrittenOut(LoopOp):
-    """A Loop kernel with every subroutine but a recurrence computed where it is read (``stmt.written_out``): the
-    reading of a kernel that holds its every operation. The lift forms its folds from it, and the reference and the
-    CPU backend run it. It is formed written out, so a reader that rewrites its body gets a kernel written out back,
-    where a :class:`LoopOp` would make the subroutines again. It is a reading computed where it is read: no graph
-    node and no stored file holds one."""
+    """A Loop kernel with every subroutine but a recurrence computed where it is read (``stmt.written_out``), and
+    every loop over the digits its reads say (``stmt.loops_in_their_digits``): the reading of a kernel that holds its
+    every operation, in the loops a reader places it by. The normal form writes a nest as one loop, and the lift says
+    a kernel's grid, and which block owns a cell, by the loops of that nest. The lift forms its folds from it, and the
+    reference and the CPU backend run it. It is formed written out, so a reader that rewrites its body gets a kernel
+    written out back, where a :class:`LoopOp` would make the subroutines again. The loop is read in its digits once,
+    where the kernel is taken written out: a reader that then joins two of those loops into one (the lift's free
+    axes) keeps its join. It is a reading computed where it is read: no graph node and no stored file holds one."""
 
     @staticmethod
     def _formed(body: Body) -> Body:

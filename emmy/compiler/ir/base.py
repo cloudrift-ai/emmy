@@ -45,7 +45,7 @@ class _ClassProperty:
         return self.fget(owner)
 
 
-def buffer_types(op: Op) -> dict[str, tuple[str, tuple[str, ...]]]:
+def buffer_types(op: Op, body) -> dict[str, tuple[str, tuple[str, ...]]]:
     """The dtype and hint-free shape of each of an op's buffers, by buffer name — the boundary
     facts the body digest canonicalizes away (buffer names normalize to ``b0, b1, …``) and the
     typed identity colors its buffers with, so the types bind to the ROLE each buffer plays rather
@@ -53,12 +53,18 @@ def buffer_types(op: Op) -> dict[str, tuple[str, tuple[str, ...]]]:
     (different atom eligibility), and so do a ``(128, 128)`` and a ``(4, 32, 128)`` output over one
     iteration space — the buffer's dim spelling decides store addressability
     (``ir.address.split_addressable``), and a golden measured on the flat kernel must not join a
-    kernel that cannot realize its row."""
+    kernel that cannot realize its row.
 
-    def sig(t) -> tuple:
-        return (str(t.dtype), tuple(str(d.as_static()) if d.is_static else "sym" for d in t.shape))
+    The dtype of a buffer ``body`` loads is the one its loads say: a kernel's body is where its types
+    are read, so an identity never holds a type the body computes with another. The op gives what no
+    load says: the dtype of a buffer the body only stores, every shape, and the dtype of a buffer
+    whose loads say none, which no kernel the fusion pass formed has."""
+    said = body.load_types
 
-    return {name: sig(t) for io in (op.inputs, op.outputs) for name, t in io.items()}
+    def sig(name: str, t) -> tuple:
+        return (str(said.get(name) or t.dtype), tuple(str(d.as_static()) if d.is_static else "sym" for d in t.shape))
+
+    return {name: sig(name, t) for io in (op.inputs, op.outputs) for name, t in io.items()}
 
 
 @dataclass(frozen=True)
@@ -169,13 +175,11 @@ class Op(Wire):
     # A fact a schedule reads that neither the body nor the io carries is a modeling gap to fix
     # there, never a side-channel fingerprint. ---- #
 
-    def _body_identity(self, *, structural: bool = True, typed: bool = False):
-        """Does this op COMPUTE the same thing, spelling aside? — the identity material of the
-        op's complete Loop-IR body (``Body.identity``: SSA / axis / buffer names and
-        commutative-arg order normalized away; the default ``structural=True`` also collapses
-        compute-unit op clusters — the schedule-equivalent reading; ``typed`` colors each buffer
-        with its :func:`buffer_types` entry), or ``None`` for an op kind that carries no Loop-IR
-        body. The ONE identity override point: ``BodyOp`` answers with its stored body, ``LoopOp``
+    def _body_identity(self, *, typed: bool = False):
+        """The identity material of the op's complete Loop-IR body (``Body.identity``: the exact key of
+        the body's text, its SSA / axis / buffer names by the order they are first met in; ``typed``
+        colors each buffer with its :func:`buffer_types` entry), or ``None`` for an op kind that
+        carries no Loop-IR body. The ONE identity override point: ``BodyOp`` answers with its stored body, ``LoopOp``
         with that body written out, ``TileOp`` with the schedule-free :attr:`TileOp.loop_body` it
         derives from its term. The untyped
         flavors are cached on the body, the typed ones here; both are immutable. Private —
@@ -184,28 +188,21 @@ class Op(Wire):
         return None
 
     @cached_property
-    def _typed_identity_exact(self):
-        return self._body_identity(structural=False, typed=True)
-
-    @cached_property
-    def _typed_identity_clustered(self):
-        return self._body_identity(structural=True, typed=True)
+    def _typed_identity(self):
+        return self._body_identity(typed=True)
 
     def canonical_buffers(self) -> tuple[str, ...]:
         """This op's external buffers in the order of the roles its exact typed identity names:
-        two ops with one ``identity_key(structural=False, with_io=True)`` fill role ``i`` with
+        two ops with one ``identity_key(with_io=True)`` fill role ``i`` with
         ``canonical_buffers()[i]``, whatever order each declared its io in. Empty for an op kind
         without a body."""
-        identity = self._typed_identity_exact
+        identity = self._typed_identity
         return () if identity is None else identity.arguments
 
-    def identity_key(self, *, structural: bool = True, with_io: bool = False, with_knobs: bool = False) -> str | None:
+    def identity_key(self, *, with_io: bool = False, with_knobs: bool = False) -> str | None:
         """THE identity — one function, one lattice. The base fact is the canonical Loop-IR
         body digest; each flag folds in one more fact:
 
-        - ``structural`` — collapse compute-unit op clusters (the schedule-equivalent reading,
-          the default: cluster siblings share a schedule space and want the same schedule) vs
-          the exact kernel (``structural=False`` — their latency differs);
         - ``with_io`` — the buffer dtypes and shapes, bound to the roles the body reads them
           through: what a deployed kernel is bound to;
         - ``with_knobs`` — the knob row: which variant of the kernel this op is.
@@ -218,10 +215,7 @@ class Op(Wire):
         a tile keys off the Loop IR its term lowers to, which may differ from its Loop kernel's
         body (a twist derives another reduction), so the kernel a chain realizes is named by
         its tile (``wire.kernel_identity``)."""
-        if with_io:
-            identity = self._typed_identity_clustered if structural else self._typed_identity_exact
-        else:
-            identity = self._body_identity(structural=structural)
+        identity = self._typed_identity if with_io else self._body_identity()
         if identity is None:
             return None
         parts: list = [identity.key]

@@ -269,18 +269,20 @@ def test_a_statement_survives_the_wire_form_and_pickling(stmt) -> None:
 def test_a_pickled_body_calls_the_canonical_subroutines_it_called() -> None:
     """A body's text holds its subroutines' statements and not that they are canonical, so its pickle carries that
     beside the text. A kernel a worker process hands back then calls the objects a kernel formed here calls: two
-    calls of one subroutine agree by object, which is how a cut tells that two stores share a value."""
+    calls of one subroutine agree by object, which is how a cut tells that two stores share a value. A recurrence is the
+    subroutine a body keeps."""
     body = normalize_body(
         parse_body(
             """
-            for a0 in 0..32:
-                in0 = load r[a0]
-                for a1 in 0..64:
-                    for a2 in 0..128:
-                        in1 = load w[a1, a2]
-                        in2 = load x[a0, a2]
-                        acc0 <- add(acc0, exp(in2) * in0 * in1) over a2
-                    out[a0, a1] = acc0
+            sub zero(row in 0..3) -> s:
+              let f32 s = 0.0
+            sub walk(t in 0..16, row in 0..3) -> next seed zero[]:
+              back = recur(t - 1, row)
+              x = load x[row, t]
+              next = back * x + x
+            for r in 0..3:
+              v = call walk[x](15, r)
+              out[r] = v
             """
         )
     )

@@ -50,7 +50,7 @@ def _unread(fragment: Graph, node: Node) -> list[str]:
 
 #: The width-4 Gated DeltaNet prologue of the float16 hybrid the vLLM GDN test serves. Its qkv projection is one
 #: reduction every reader calls; the RMS norm it folds, and the row statistic under the norm, are seams of their own.
-_GDN_CONV = "fused/gdn-conv-cut-inside-contraction.json"
+_GDN_CONV = "fused/gdn-conv-cut-inside-contraction_xfail_realized.json"
 
 
 def _called(seam, seams) -> list:

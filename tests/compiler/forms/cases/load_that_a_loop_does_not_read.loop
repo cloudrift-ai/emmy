@@ -1,0 +1,9 @@
+# A load that reads nothing of a loop stands ahead of the loop.
+# body
+for a in 0..4:
+  x = load X[]
+  o[a] = x
+# form
+in0 = load X[]
+for a0 in 0..4:
+  o[a0] = in0

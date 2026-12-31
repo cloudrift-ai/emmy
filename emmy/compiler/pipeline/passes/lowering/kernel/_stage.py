@@ -1034,8 +1034,9 @@ class SyncTransport:
                 stmts, val = op.value(k0_cur, row, cell_col)
                 cell_stmts.append(stmts)
                 vals.append(val)
-            vals = [f"{val}__c{j}" for j, val in enumerate(vals)]
-            # Each replica suffixes its SSA defs. VECTOR positions (a scalar gmem ``Load`` whose
+            vals = [f"{val}__w{j}" for j, val in enumerate(vals)]
+            # Each replica suffixes its SSA defs, with a suffix no kernel's own name ends in: ``v0__c2`` is a value of a
+            # subroutine written out (the crate's ``normalize/plain.rs``). VECTOR positions (a scalar gmem ``Load`` whose
             # last-dim index advances by exactly +1 per cell — the cone's k-indexed operand read)
             # merge the run's V scalar 2 B loads into ONE vector ``Load`` binding every cell's
             # suffixed name (one 16 B ld like the cp.async fill, instead of V scalar loads — the
@@ -1043,7 +1044,7 @@ class SyncTransport:
             # cell. The vector load takes the first cell's index, renamed with it: a leading coordinate may read a name
             # the cell binds (a weight gathered by a statistic row's index).
             local = {nm for st in cell_stmts[0] for nm in exposed_defines(st)}
-            renames = [{nm: f"{nm}__c{j}" for nm in local} for j in range(v)]
+            renames = [{nm: f"{nm}__w{j}" for nm in local} for j in range(v)]
             for p in range(len(cell_stmts[0])):
                 cells = [cell_stmts[j][p].rewrite(lambda nm, names=names: names.get(nm, nm)) for j, names in enumerate(renames)]
                 if plans[p] == "vector":

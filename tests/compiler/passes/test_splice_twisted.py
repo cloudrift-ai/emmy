@@ -119,7 +119,7 @@ def test_a_joined_piece_does_not_join_again() -> None:
 
 def test_a_joined_output_may_be_guarded_by_a_variance() -> None:
     """The guard's reduction joins the output's piece without being part of the seam that was cut."""
-    tile = case_target_tile("fused/softmax-pair-join-sm70.json")
+    tile = case_target_tile("fused/softmax-pair-join-sm70_xfail_realized.json")
     (row,) = tile.loop.body
     guard = apply("greater", Var("w_acc1"), Literal(0.0))
     guarded = Body(row.body).map(lambda stmt: Cond(guard, (stmt,)) if isinstance(stmt, Write) and stmt.output == "softmax_1" else stmt)
@@ -131,11 +131,10 @@ def test_a_joined_output_may_be_guarded_by_a_variance() -> None:
     assert any("welford" in _recipes(piece.op) for piece in _kernels(realize(node, pair, joins=(pair,))))
 
 
-@pytest.mark.parametrize(("width", "welford"), [(64, True), (128, False)], ids=["narrower", "same-width"])
-def test_sibling_variances_are_one_piece(width: int, welford: bool) -> None:
+@pytest.mark.parametrize("width", [64, 128], ids=["narrower", "same-width"])
+def test_sibling_variances_are_one_piece(width: int) -> None:
     """Two variances cut together read no workspace, so their producers are fused into one kernel, which stores both
-    workspaces. Variances of different widths are Welford folds in it again. Two of the same width share their loops
-    once spliced, and that fused pair is not recognized as Welford folds: the kernel computes them in two passes."""
+    workspaces. Each is a Welford fold in it again, two of the same width too, which share their loops once spliced."""
     body = _rows(
         _variance(),
         _variance("y", "w_", width),
@@ -154,8 +153,7 @@ def test_sibling_variances_are_one_piece(width: int, welford: bool) -> None:
     fragment = realize(node, tuple(variances))
     (producer,) = (piece for piece in _kernels(fragment) if len(piece.outputs) == 2)
     assert len(_kernels(fragment)) == 2, "the producer of both workspaces, and the kernel that reads them"
-    if welford:
-        assert _recipes(producer.op) == ["welford", "welford"]
+    assert _recipes(producer.op) == ["welford", "welford"]
 
     tile = producer.op.with_io(fragment, producer)
     rng = np.random.default_rng(0)

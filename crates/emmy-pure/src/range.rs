@@ -14,7 +14,7 @@ use emmy_ir::axis::{Axis, Dim};
 use emmy_ir::body::Body;
 use emmy_ir::elementwise::Operation;
 use emmy_ir::expr::{Expr, ExprClass, Expression, SimplifyCtx};
-use emmy_ir::normalize::ties::unranked;
+use emmy_ir::normalize::canonical::unranked;
 use emmy_ir::normalize::{affine_sum, affine_terms, extend_simplify_ctx};
 use emmy_ir::statement::Statement;
 use emmy_ir::{Error, Name, Result};

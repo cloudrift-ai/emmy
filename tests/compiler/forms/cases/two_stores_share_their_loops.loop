@@ -1,0 +1,16 @@
+# Two stores over the same loops, given as two nests: the nests share every loop they may share, and are one nest.
+# body
+for i in 0..4:
+  for j in 0..8:
+    x = load X[i, j]
+    A[i, j] = x
+for i in 0..4:
+  for j in 0..8:
+    y = load Y[i, j]
+    B[i, j] = y
+# form
+for a0 in 0..32:
+  in0 = load X[a0 / 8, a0 % 8]
+  in1 = load Y[a0 / 8, a0 % 8]
+  A[a0 / 8, a0 % 8] = in0
+  B[a0 / 8, a0 % 8] = in1

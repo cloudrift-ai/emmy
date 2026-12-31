@@ -34,13 +34,13 @@ shift, a mask or a multiply-high: the Kernel IR keeps `/` and `%`, which the sim
 
 ## `010_materialize` — bind the schedule to threads (and expand the contraction)
 
-`010_materialize` is a thin wrapper: after the split-survivor assert it makes **one** call to `_factor.factorize(tile,
-root)`, the entry to the recursive emitter, and builds the `KernelOp` from the finished body. Operand cones splice
-INDEPENDENTLY (`Fold.spliced_step`), so two sibling cones reading one shared broadcast constant each carry their own
-copy of its `buf[0]` `Load`, under the same SSA name and at the same address, and a cone that derives a value from
-one carries its own copy of the `Assign`. The body's normal form (below) is what makes that one declaration: a name
-bound twice reads lexically, the two bindings are one value, and the value is held once. A name bound to two
-DIFFERENT values keeps both, under two names.
+`010_materialize` is a thin wrapper: after the split-survivor assert it makes **one** call to
+`_factor.factorize(tile, root)`, the entry to the recursive emitter, and builds the `KernelOp` from the finished body.
+Operand cones splice INDEPENDENTLY (`Fold.spliced_step`), so two sibling cones reading one shared broadcast constant
+each carry their own copy of its `buf[0]` `Load`, under the same SSA name and at the same address, and a cone that
+derives a value from one carries its own copy of the `Assign`. The body's optimization (below) is what makes that one
+declaration: a name bound twice reads lexically, the two bindings are one value, and the value is held once. A name
+bound to two DIFFERENT values keeps both, under two names.
 
 When a projection recomputes only some outputs of an already bound reduction, its smaller loop is a distinct
 statement. Its exported accumulators receive distinct names through the same positional renaming used for other
@@ -544,6 +544,11 @@ the gmem inner dim declines those. A stored B whose K and N coordinates both hav
 the existing synchronous operand fill to gather each cell. Copy coverage, dtype checks, shared-memory accounting and TMA
 descriptor selection all use that same transport decision; a contiguous copy cannot represent the gather.
 
+**A copy's name is no name of the kernel.** Lowering copies a statement for each register cell (`__t{i}_{j}`, `__ar`,
+`__bc`), chain (`__r`), column (`__v`), unrolled round (`__u`) and cell of a vector fill (`__w`) by a suffix on the
+names it defines. `__c<n>` is the suffix of a value of a subroutine written out (the crate's `normalize/plain.rs`), so
+no copy ends in it: two values of one type under one name would be a wrong value that nothing refuses.
+
 **The register tile lifts a computed cone's prologue out of the K-loop.** The gmem-direct spine
 (`_contract_kloop`) takes each operand read as `(hoisted, per-step)`: the cone's row-invariant prologue is a value of
 the ROW, so it rides ahead of the loop, one evaluation per register row. Inside it, a fused norm→linear re-derived the
@@ -875,20 +880,16 @@ only the last step's are read. Launched once a step, the kernel makes that store
 ## Kernel-IR peepholes
 
 **A kernel body is optimized at construction.** `KernelOp` runs `optimize_body` on its body, in the base it shares with
-`LoopOp`: every expression simplified under the ranges of the `Tile`'s axes and the loops around it, each pure value a
-scope computes twice computed once (the scalar tier's copies of one fold step under `__c{i}_{j}` read one value), each
-value placed at the shallowest scope that holds its operands, congruent carried states merged, unread values dropped,
-and loops a thread walks alike that load a cell in common joined, so the cell is loaded once. These are the optimizing
-steps of the normal form a `LoopOp` takes. Its canonical steps (sibling reduce loops merged into one, the sibling order,
-the sequential names) are left out: no identity reads a kernel body, so its loops and statements stand as the pass that
-built them wrote them, under its names, and a later binder of a spelling takes a number (`_lane`, `_lane_1`). So no pass
-cleans a body up by hand, and a listing reads as the passes wrote it. What makes this sound for hardware statements is
-their declarations: a statement that updates storage in place says so (a cross-thread combine's states, a fragment an
-`mma` accumulates into), a statement that writes a buffer says so (an async copy and a TMA load write their slab), a
-barrier is ordered against every sibling, and a read of storage the body writes carries the version it reads and the
-barrier it stands behind, while a read of storage the body never writes is one value throughout and is shared across a
-barrier. An effect a statement does not declare is a wrong kernel: the slab of an async copy that did not declare its
-write read as never written, and its drain left the chunk loop.
+`LoopOp`. Expressions are simplified, two statements that are the same on the same values are one value, a value leaves
+the loop that repeats it, and what nothing reads is dropped, until a round changes nothing
+(`crates/emmy-ir/ARCHITECTURE.md`). Statements are compared exactly and in the written order, and no operands are
+reordered. A body keeps the order its passes wrote, since no identity reads one. What makes an optimizing step sound for
+hardware statements is their declarations: a statement that updates storage in place says so (a cross-thread combine's
+states, a fragment an `mma` accumulates into), a statement that writes a buffer says so (an async copy and a TMA load
+write their slab), a barrier is ordered against every sibling, and a read of storage the body writes carries the version
+it reads and the barrier it stands behind, while a read of storage the body never writes is one value throughout and is
+shared across a barrier. An effect a statement does not declare is a wrong kernel: the slab of an async copy that did
+not declare its write read as never written, and its drain left the chunk loop.
 
 Three consequences shape every pass here:
 
@@ -969,14 +970,6 @@ A loop already `unrolled` is taken no further, which keeps the pass idempotent.
 which cicc merged after it unrolled. A loop stepping `C` trips states its step, so the alignment proof holds on its
 copies as on any strided loop; a remainder copy's offset is the launch's and stays scalar.
 
-`125_spell_composites` follows. A composite function (`sigmoid`, `relu`, `square`, `reciprocal`) is defined by
-primitive operations in one table, beside the operations' declarations in the crate. The pass turns each `Assign` of
-a composite into its definition, one `Assign` per primitive, so a code generator finds primitives only and the
-body's optimization shares a primitive two composites compute. It follows `120` because where a composite computes
-is decided on the whole function: an f16 `sigmoid` computes in f32 and converts once, where its primitives, typed
-one by one, would each round at f16. After `120` the `Assign` holds that dtype and its operand is already there, so
-the primitives take it. A `FragmentApply` and a carried program (a combine, a `RegStore` epilogue) keep their
-composite; the PTX compiler compiles it through the same table.
 Register-partial merges use the same accumulator policy as streaming updates: selecting folds retain the input dtype,
 while accumulating folds promote to f32. A merge reassigns the existing carrier and cannot change its declaration.
 Integer algebra is always restamped from its typed operands, repairing a
@@ -1017,15 +1010,14 @@ no sweep width the cell runs on one thread; the width is a schedule value the ev
 lowers to a coordinate `Select` whose branches read the same buffers at different offsets, each clamped in range; when
 the two branches' private chains are one computation up to their load indices (and at most one unary op on top of one
 branch — RoPE's rotate-half negation), `045` emits the chain once with each load at `cond ? index_a : index_b`, the
-branches' own clamps folded against `cond`. An effect between the two chains, a carried load, or a predicate or
-index defined after the chains start refuses the merge. `047` then unrolls every lane-strided loop of at most eight trips (a
-cooperative reduce's fold and its full-row projection: a 128-wide row at 32 lanes is four). The normal form folds
-each trip's index against the lane ranges and keeps one load of each cell of a buffer the kernel never writes, on
-either side of the combine's barrier, so the projection reads the values the fold loaded and a partner read resolves
-to another trip of the same lane.
-Both are structural and carry no knob: they change no schedule and no identity, only the emitted body. Every kernel
-buffer an input of the launch is read through the non-coherent path (`ld.global.nc`): a launch's output never
-shares memory with its inputs.
+branches' own clamps folded against `cond`. An effect between the two chains, a carried load, or a predicate or index
+defined after the chains start refuses the merge. `047` then unrolls every lane-strided loop of at most eight trips (a
+cooperative reduce's fold and its full-row projection: a 128-wide row at 32 lanes is four). The body's optimization
+folds each trip's index against the lane ranges and keeps one load of each cell of a buffer the kernel never writes, on
+either side of the combine's barrier, so the projection reads the values the fold loaded and a partner read resolves to
+another trip of the same lane. Both are structural and carry no knob: they change no schedule and no identity, only the
+emitted body. Every kernel buffer an input of the launch is read through the non-coherent path (`ld.global.nc`): a
+launch's output never shares memory with its inputs.
 
 `090_guard_reductions` propagates coordinate demand backward through pure scalar expressions and selects. A scalar
 reduction whose result is read only under an enclosing-coordinate predicate becomes a zero-trip loop elsewhere. So
@@ -1040,12 +1032,11 @@ outside the collective guard.
 Memory and reduction peepholes (the vector widenings, the reduction guards, the load interleave, the fragment-load
 pairing) always run and decide nothing a row records. Each skips a kernel it would not change.
 
-`040_split_invariant_divides` replaces floating division by an axis-invariant divisor with a reciprocal and a
-multiply when the division knob `FAST_DIV` is on (it follows `FAST_MATH`); the normal form moves the reciprocal out
-of the loops it does not vary with. It runs after dtype stamping, preserves
-floating dtypes, and leaves integer or
-varying division and explicit round-to-nearest f32 division alone. The latter protects FP4 encoding boundaries even
-under the default fast-math regime. Structural body normalization stays independent of arithmetic policy.
+`040_split_invariant_divides` replaces floating division by an axis-invariant divisor with a reciprocal and a multiply
+when the division knob `FAST_DIV` is on (it follows `FAST_MATH`); the body's optimization moves the reciprocal out of
+the loops it does not vary with. It runs after dtype stamping, preserves floating dtypes, and leaves integer or varying
+division and explicit round-to-nearest f32 division alone. The latter protects FP4 encoding boundaries even under the
+default fast-math regime. Structural body normalization stays independent of arithmetic policy.
 
 `083_share_rescale_exponential` computes an online softmax's two rescale factors with one exponential. The recipe's
 advance (`SOFTMAX.advance`) gives each side of a pivot pair `exp` of its distance below `gn = maximum(g, g_o)`; one
@@ -1066,16 +1057,13 @@ reciprocal instruction), `FAST_SQRT` the square root, and `FAST_MATH` with `FAST
 instruction, the approximate one, in every regime, so it has no second form.
 
 An approximate instruction is an f32 instruction. An operation is picked where it computes in f32 and stays as it is
-where it computes natively in f16 or over integers, which is why the pass runs after `120` has typed the body and `125`
-has written the composites out. Two operations are picked at a half too, and the type rules then compute them in f32
-and round back: the exponential, by its knob's own rule, and the hyperbolic tangent, whose native form (CUDA's
-`htanh`) is the f32 function on the converted value. The pass walks the four places an operation sits: an `Assign`
-of the body, a cooperative combine's merge (`WarpShuffle` / `TreeHalve` `combine_states`), a `FragmentApply`'s
-operation with its unary tail, and an `Assign` of a `RegStore` epilogue, the stores grouped with it included, typed
-like one of the body. The last three hold one operation where the body holds a definition, so a composite stays
-whole there: a
-`reciprocal` becomes `reciprocal_fast`, and a `sigmoid` becomes `sigmoid_fast` when the exponential and the division
-are both approximate; it keeps both exact otherwise. It records `FAST_EXP` on the kernel for idempotence. Host
+where it computes natively in f16 or over integers, which is why the pass runs after `120` has typed the body. Two
+operations are picked at a half too, and the type rules then compute them in f32 and round back: the exponential, by its
+knob's own rule, and the hyperbolic tangent, whose native form (CUDA's `htanh`) is the f32 function on the converted
+value. The pass walks the four places an operation sits: an `Assign` of the body, a cooperative combine's merge
+(`WarpShuffle` / `TreeHalve` `combine_states`), a `FragmentApply`'s operation with its unary tail, and an `Assign` of a
+`RegStore` epilogue, the stores grouped with it included, typed like one of the body. The one of a division of one may
+be a constant the body names, as in the text of a `sigmoid`. It records `FAST_EXP` on the kernel for idempotence. Host
 evaluation computes every approximate form as the exact operation.
 
 A `FragmentApply` compiles to one operation per fragment register, at each element's own row and column (the ROW

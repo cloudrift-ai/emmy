@@ -91,17 +91,20 @@ decision again on the fresh parent, and keeps each row on its kernel. A row keep
 kernel kept its exact identity; otherwise it keeps its schedule and loses its microseconds: a *proposal*, no evidence
 until measured again. It refuses to write a file nothing survives in.
 
-When the compiler change re-spells kernels and is not meant to change their code, decide by the code instead. Take
-the baseline on the tree before the change, then restamp on the tree after it:
+Decide the times by the code instead where a compiler change re-spells many kernels. Take the baseline with the compiler
+the rows were measured under, then restamp with the new one:
 
 ```bash
 emmy golden realize --ptx <baseline-dir> recipes/<model>/golden/<card>.json            # before the change
-emmy golden restamp --ptx-baseline <baseline-dir> recipes/<model>/golden/<card>.json   # after it
+emmy golden check --ptx-baseline <baseline-dir> recipes/<model>/golden/<card>.json     # after it: a dry run
+emmy golden restamp --ptx-baseline <baseline-dir> recipes/<model>/golden/<card>.json   # after it: writes the file
 ```
 
-A row then keeps its measurement exactly when its kernel compiles, under the row's schedule, to the PTX the
-baseline holds, re-keyed or not, and the report names each row whose code changed (`the code changed under NAME`).
-Run both from the same working directory: the baseline's folders are named by the file's path under it.
+A row then keeps its measurement exactly when its kernel, compiled under the row's schedule, does the work of the PTX
+the baseline holds: the same loops over the same memory accesses and float operations, whatever computes the places.
+Re-keyed or not decides nothing. The report names each row that lost its time and why (`NAME lost its time: REASON`).
+`check` writes no golden; it counts what the restamp would keep, demote and drop, and `--json PATH` writes the counts.
+Run all of them from the root of the tree, with the file's path under it: the baseline's folders are named by that path.
 
 Read the restamp's report:
 

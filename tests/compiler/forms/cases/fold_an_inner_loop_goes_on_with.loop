@@ -1,0 +1,31 @@
+# A loop inside goes on with a fold of the loop around it: that loop takes every trip, though the other fold it holds
+# needs only some.
+# body
+for i in 0..4:
+  for k in 0..8:
+    let f32 w = 0.0
+    f32 x = load X[i, k]
+    v = select:
+      x when k < i
+      w when true
+    s <- add(s, v) over k
+    for j in 0..3 seed=false:
+      f32 y = load Y[i, k, j]
+      u <- maximum(u, y) over k, j
+  O[i] = s
+  P[i] = u
+# form
+sub s_62f0cebc0e3f(p0 in 0..4) -> acc0:
+  for a0 in 0..p0 of 8:
+    f32 in0 = load X[p0, a0]
+    acc0 <- add(acc0, in0) over a0
+sub s_daa08e451335(p0 in 0..4) -> acc0:
+  for a0 in 0..8:
+    for a1 in 0..3 seed=false:
+      f32 in0 = load Y[p0, a0, a1]
+      acc0 <- maximum(acc0, in0) over a0, a1
+for a0 in 0..4:
+  v0 = call s_62f0cebc0e3f[X](a0)
+  v1 = call s_daa08e451335[Y](a0)
+  O[a0] = v0
+  P[a0] = v1

@@ -99,7 +99,7 @@ def splice_loops(
     try:
         # A kernel is formed from its body written out. A region no reader could take written out is no kernel: a
         # chain of loops each read at several cells, which only a recurrence holds.
-        written_out(body)
+        body = written_out(body)
     except ValueError as doom:
         raise UnfusableStmt(str(doom)) from doom
     try:

@@ -31,10 +31,20 @@ from emmy.compiler.ir.expression import (
     apply,
 )
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import fed, in_step, next_step, recurrence, recurrences, seeded, stored_in_place, storing_nests
+from emmy.compiler.ir.loop.assembly import (
+    copies_read_through,
+    fed,
+    in_step,
+    loops_apart,
+    next_step,
+    recurrence,
+    recurrences,
+    seeded,
+    stored_in_place,
+    storing_nests,
+)
 from emmy.compiler.ir.pure import Lambda
 from emmy.compiler.ir.pure.fold import EXTENTS, Fold, binding_extents
-from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import (
     Accum,
     Assign,
@@ -97,9 +107,9 @@ def _supply(names: set[str], levels: tuple[_Level, ...]) -> tuple[Fold, ...]:
     pending = set(names) - EXTENTS.get()
     for depth in range(len(levels) - 1, -1, -1):
         level = levels[depth]
-        defined = {name for stmt in level.stmts for name in stmt.defines()}
-        chain = sorted(name for name in pending if name in defined)
-        siblings = sorted(name for name in pending if name in level.exposed)
+        # In the order the level gives them, so the term follows no name.
+        chain = dict.fromkeys(name for stmt in level.stmts for name in stmt.defines() if name in pending)
+        siblings = [name for name in level.exposed if name in pending]
         pending -= set(chain) | set(siblings)
         if chain:
             cone = Body(tuple(level.stmts)).backward_cone(tuple(chain))
@@ -249,16 +259,23 @@ def _decode_split(arg: str, plain: Body, defs: dict, exposed: dict, k_name: str)
 
 
 def _accums_sum_names(body: Body) -> Body:
-    """``body`` with every accumulation summing a name: the normal form lets an ``Accum`` sum a literal, and the lift's
-    step reads the summed value by name, so a literal takes a definition of its own ahead of the accumulation."""
+    """``body`` with every accumulation summing a name. An ``Accum`` may sum an expression, and the lift's step reads the
+    summed value by name: a literal takes a definition of its own ahead of the accumulation, and so does each operation
+    of a summed expression, so a product the step sums is over names (:func:`_operand_names`)."""
     taken = set(body.ssa_uses) | body.defined
     out: list[Statement] = []
+
+    def named(value: Expression, state: str) -> Var:
+        if value.operation is not None:
+            value = apply(value.operation.name, *(each if each.operation is None else named(each, state) for each in value.operands))
+        name = next(f"{state}__e{index}" for index in count() if f"{state}__e{index}" not in taken)
+        taken.add(name)
+        out.append(Assign(name, value))
+        return Var(name)
+
     for stmt in body:
-        if isinstance(stmt, Accum) and isinstance(stmt.value, Literal):
-            name = next(f"{stmt.name}__e{index}" for index in count() if f"{stmt.name}__e{index}" not in taken)
-            taken.add(name)
-            out.append(Assign(name, stmt.value))
-            stmt = stmt.replace(value=Var(name))
+        if isinstance(stmt, Accum) and not isinstance(stmt.value, Var):
+            stmt = stmt.replace(value=named(stmt.value, stmt.name))
         out.append(stmt)
     return Body(tuple(out))
 
@@ -346,15 +363,20 @@ def _factor_products(
     pairs = [
         tuple(edge_of.get(arg) or exposed.get(arg) for arg in _operand_names(product)) for product in products
     ]  # raw names are exposed
-    # Alpha-equal argument edges (two loads of one slab, two spellings of one cone) are ONE edge:
+    # Argument edges that are one value (two loads of one slab, two spellings of one cone) are ONE edge:
     # the first survives and the later products read its names, so the channels share A outright.
-    survivors: dict[Fold, Fold] = {}
+    # The two are compared as terms with every name fixed (``Fold.same_of``); a refusal keeps them apart.
+    survivors: list[Fold] = []
     renames: dict[str, str] = {}
+    table = {axis.name: axis for axis in (*axes, *(axis for level in levels for axis in level.axes)) if hasattr(axis, "extent")}
 
     def unified(edge):
         if edge is None:
             return None
-        keep = survivors.setdefault(edge.canonical(), edge)
+        keep = edge.same_of(survivors, table)
+        if keep is None:
+            survivors.append(edge)
+            return edge
         if keep is not edge:
             renames.update(zip(edge.exposes, keep.exposes, strict=True))
             consumed.add(id(edge))
@@ -391,7 +413,7 @@ def _hoisted(fold: Fold, names: tuple[str, ...], hoists: dict, axes: tuple, leve
             terms.extend(term for term in hoist.terms if all(term is not held for held in terms))
             epilogue.extend(stmt for stmt in hoist.stmts if all(stmt is not held for held in epilogue))
         for position, (leaf, divide) in enumerate(factors):
-            result = name if position == len(factors) - 1 else f"{name}__c{position}"
+            result = name if position == len(factors) - 1 else f"{name}__by{position}"
             epilogue.append(Assign(result, apply("divide" if divide else "multiply", current, leaf)))
             current = result
     operands, lift = _close((), tuple(terms), Body(tuple(epilogue)), names, axes, levels)
@@ -422,17 +444,6 @@ def _orient(pairs: list[tuple], axes: tuple[str, ...]) -> tuple[Fold, ...]:
     return tuple(edges) if lead is None else (lead, *(edge for edge in edges if edge is not lead))
 
 
-def _renamed_sweep(loop: Loop, taken: set[str]) -> Loop:
-    """``loop`` under a FRESH axis name — a sibling sweep that reuses an enclosing or sibling loop's
-    name (the fused encode kernel's byte sweep and scale sweep, both ``a1`` at different
-    extents). Loop IR binds per loop, so the reuse is legal there; a term tree names one coordinate
-    per name, so the second sweep is alpha-renamed, binder and references together."""
-    taken = taken | Body(loop.body).defined
-    fresh = next(name for index in range(1, len(taken) + 2) if (name := f"{loop.axis.name}_{index}") not in taken)
-    coords = Sigma({loop.axis.name: Var(fresh)})
-    return loop.replace(axis=replace(loop.axis, name=fresh), body=Body(tuple(stmt.substitute(coords) for stmt in loop.body)))
-
-
 def lift_body(body, axes: tuple = (), levels: tuple = ()) -> tuple[tuple, Body]:
     """Lift one statement tree into ``(operand terms, statements)`` — SEPARATED, bottom up.
 
@@ -460,12 +471,7 @@ def lift_body(body, axes: tuple = (), levels: tuple = ()) -> tuple[tuple, Body]:
     level = _Level(axes)
     inner_levels = (*levels, level)
     edges: list = []
-    bound = {axis.name for axis in axes}  # one coordinate per name: a sweep reusing a sibling loop's is renamed apart
     for stmt in _accums_sum_names(Body.coerce(body)):
-        if isinstance(stmt, Loop):
-            if not stmt.is_reduce and stmt.axis.name in bound:
-                stmt = _renamed_sweep(stmt, bound)
-            bound.add(stmt.axis.name)
         if isinstance(stmt, Loop) and stmt.is_reduce:
             fold, trailing = scan_from_loop(stmt, axes, inner_levels)
             seeds = set(fold.exposes)  # the accumulators, or the epilogue's names for them once hoisted factors wrap the fold
@@ -497,7 +503,8 @@ def lift_body(body, axes: tuple = (), levels: tuple = ()) -> tuple[tuple, Body]:
             read = {
                 name for expression in (*(index for write in writes for index in write.index), *guards) for name in expression.free_vars()
             }
-            results += tuple(sorted((defined & (retained.ssa_uses | read)) - set(results)))
+            read = (retained.ssa_uses | read) - set(results)
+            results += tuple(dict.fromkeys(name for member in pure for name in member.defines() if name in read))
             if results:
                 operands, lift = _close((), (), pure, results, (*axes, stmt.axis), inner_levels)
                 term = Fold(operands=operands, lift=lift)
@@ -993,7 +1000,7 @@ def peeled_steps(body: Body, *, launched: bool = False) -> tuple[dict[str, State
     kernel is no such loop."""
     if launched:
         plain, states = stored_form(body)
-        free, serial, cell = _peel(stores_beside_folds(one_loop_a_fold(plain)), states)
+        free, serial, cell = _peel(loops_apart(stores_beside_folds(one_loop_a_fold(plain))), states)
         if not (
             states
             and serial
@@ -1008,7 +1015,7 @@ def peeled_steps(body: Body, *, launched: bool = False) -> tuple[dict[str, State
     if seeds:
         plain, _ = seeded(plain, seeds)
         plain = steps_outside(plain, seeds)
-    free, serial, cell = _peel(stores_beside_folds(one_loop_a_fold(plain)), {})
+    free, serial, cell = _peel(loops_apart(stores_beside_folds(one_loop_a_fold(plain))), {})
     return {}, free, serial, cell
 
 
@@ -1102,6 +1109,7 @@ def _lift_loop_op(op: LoopOp, body, launched: bool) -> TileOp | None:
     if peeled is None:
         return None
     states, free, serial, cell = peeled
+    cell = copies_read_through(Body(cell))
     edges, stmts = lift_body(cell, tuple(free))
     # A statement that reads an edge reads what the edge loads: behind the stores of those buffers, a state's included.
     outside = {name: [load.input for load in loaded_buffers(edge)] for edge in edges for name in edge.exposes}
@@ -1131,7 +1139,6 @@ def _lift_loop_op(op: LoopOp, body, launched: bool) -> TileOp | None:
     # The kernel's axis table: the free axes and every loop the nest bound (reduce, sweep), by
     # name — the term names them, the kernel holds their extents.
     axes = {axis.name: axis for axis in (*free, *(loop.axis for loop in Body.coerce(cell).loops))}
-    axes.update((axis.name, axis) for spec in output_specs for axis in spec.sweep)  # a renamed sibling sweep
     return TileOp(
         op=Fold(operands=edges, lift=lift),
         place=Placement(free=tuple(axis for axis in free if axis not in serial), serial=tuple(serial)),
@@ -1184,7 +1191,7 @@ def state_port(tile: TileOp, buffer: str, node: str) -> str:
     """The port the node ``node`` keeps ``buffer``, one of the buffers of ``tile``'s own (``TileOp.own_buffers``), in:
     named after the node, the kernel and the buffer. A piece a fragment puts at a node can hold the same state as the
     kernel it replaces there, and the two ports are both in the graph while the fragment is spliced in."""
-    return f"{node}_{digest(tile.identity_key(structural=False) or '')[:10]}__{buffer}"
+    return f"{node}_{digest(tile.identity_key() or '')[:10]}__{buffer}"
 
 
 def node_ports(tile: TileOp) -> tuple[str, ...]:

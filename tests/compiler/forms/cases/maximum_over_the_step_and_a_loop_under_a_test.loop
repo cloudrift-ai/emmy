@@ -1,0 +1,23 @@
+# A maximum over two axes whose outer axis is the step's, its inner loop under a condition. The condition updates the
+# accumulator in the step's scope, and a read given ahead of it stays the step before's.
+# body
+for i in 0..8:
+  for k in 0..4:
+    x = load X[i, k]
+    r = m * 2
+    R[i, k] = r
+    if k < 2:
+      for j in 0..2 seed=false:
+        y = load Y[i, k, j]
+        m <- maximum(m, y) over k, j
+  O[i] = m
+# form
+for a0 in 0..8:
+  for a1 in 0..4:
+    v0 = 2 * acc0
+    if a1 < 2:
+      for a2 in 0..2 seed=false:
+        in0 = load Y[a0, a1, a2]
+        acc0 <- maximum(acc0, in0) over a1, a2
+    R[a0, a1] = v0
+  O[a0] = acc0

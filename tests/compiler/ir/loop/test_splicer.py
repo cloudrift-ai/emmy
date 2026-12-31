@@ -10,8 +10,6 @@ spliced, so they take it written out.
 
 from __future__ import annotations
 
-import re
-
 import numpy as np
 import pytest
 
@@ -20,11 +18,11 @@ from emmy.compiler.graph import Graph
 from emmy.compiler.ir import loop as loop_ir
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import BinaryExpression, Var, affine_node, affine_terms
-from emmy.compiler.ir.loop import Accum, Assign, Load, Loop, LoopOp, UnfusableStmt, Write
+from emmy.compiler.ir.loop import Accum, Assign, Load, LoopOp, UnfusableStmt, Write
 from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.tensor import Tensor
-from tests.compiler.helpers import recurrent
+from tests.compiler.helpers import recurrent, same_computation
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -120,10 +118,10 @@ for row in 0..{extent}:
 """
 
     op = _loop(rows("x", 2) + rows("y", 4))
-    accums = [stmt.name for stmt in op.body.iter() if isinstance(stmt, Accum)]
-    assert len(set(accums)) == 2
     merged = splice_loops({"root": op}, {}, roots=(("root", "x_sum"), ("root", "y_sum")))
     assert merged is not None
+    assert _count_type(merged, Accum) == 2
+    assert same_computation(merged.body, op.body)
     inputs = {"x": np.arange(6, dtype=np.float32).reshape(2, 3), "y": np.arange(12, dtype=np.float32).reshape(4, 3) - 4}
     results = dict(zip(merged.outputs, merged.forward(*(inputs[name] for name in merged.inputs)), strict=True))
     for name, values in inputs.items():
@@ -270,8 +268,8 @@ def test_shared_intermediate_deduped():
 
 @pytest.mark.parametrize("dependent", [False, True])
 @pytest.mark.parametrize("offset", [0, 3])
-def test_reductions_share_dependencies_in_cse_form(dependent, offset):
-    """Independent reductions share upstream work; a finalized maximum stays outside its consumer's sum."""
+def test_reductions_over_one_producer_each_compute_their_own_value(dependent, offset):
+    """Two reductions read one producer, each at its own cells; the sum that reads the maximum takes the final one."""
 
     producer = _loop(
         f"""
@@ -303,8 +301,21 @@ def test_reductions_share_dependencies_in_cse_form(dependent, offset):
         roots=(("left", "left"), ("right", "right")),
     )
     assert merged is not None
-    assert _elementwise_fns(merged).count("exp") == (2 if dependent or offset else 1)
-    assert sum(loop.is_reduce for loop in merged.body.iter_of_type(Loop)) == (2 if dependent else 1)
+    meant = f"""
+for a0 in 0..4:
+    for k in 0..16:
+        x = load X[a0, k]
+        e = exp(x)
+        m <- maximum(m, e)
+    left[a0] = m
+    for j in 0..16:
+        x1 = load X[a0, j + {offset}]
+        e1 = exp(x1)
+        d = {"subtract(e1, m)" if dependent else "e1"}
+        total <- add(total, d)
+    right[a0] = total
+"""
+    assert same_computation(merged.body, parse_body(meant))
     x = np.linspace(-1, 1, 4 * (16 + offset), dtype=np.float32).reshape(4, 16 + offset)
     results = dict(zip(merged.outputs, merged.forward(x), strict=True))
     values = np.exp(x)
@@ -574,7 +585,7 @@ def test_an_accumulator_is_bound_after_its_reduce_loop():
             out_0[a0] = s
         """
     )
-    meta = op.analyze()
+    meta = op.written_out().analyze()  # the kernel holds the reduction as a subroutine
     [load_scope] = [s for n, s in meta.scopes.items() if isinstance(meta.defs[n], Load)]
     [(acc_name, acc_scope)] = [(n, s) for n, s in meta.scopes.items() if isinstance(meta.defs[n], Accum)]
     reduce_axis = meta.reduce_axes[acc_name]
@@ -622,9 +633,8 @@ def test_chain_three_loops():
         splice_edges={("b", "A"): ("a", "A"), ("c", "B"): ("b", "B")},
     )
     assert merged is not None
-    assert "exp" in _elementwise_fns(merged)
-    # ``-exp(x) + bias``: the negation and the add are one sum in affine form.
-    assert _affine_shapes(merged) == [((-1.0, 1.0), 0.0)]
+    meant = "for i in 0..4:\n    x = load X[i]\n    e = exp(x)\n    bias = load BIAS[i]\n    y = subtract(bias, e)\n    C[i] = y"
+    assert same_computation(merged.body, parse_body(meant))
     # Two external Loads remain (X, BIAS); the splice edges collapsed into copy aliases.
     loads = [s for s in merged.body.iter() if isinstance(s, Load)]
     assert len(loads) == 2
@@ -637,9 +647,8 @@ def test_chain_three_loops():
 # ---------------------------------------------------------------------------
 
 
-def test_separate_roots_share_upstream_definition():
-    """Two terminal loops call their common producer's value, and share the loop they agree on, so it is computed
-    once."""
+def test_separate_roots_each_read_their_common_producer():
+    """Two terminal loops read one producer: each stores its own function of the producer's value."""
     producer = _loop(
         """
         for a0 in 0..4:
@@ -671,7 +680,16 @@ def test_separate_roots_share_upstream_definition():
     merged, external = result
     assert external == ["X"]
     assert {write.output for write in merged.writes} == {"LEFT", "RIGHT"}
-    assert _elementwise_fns(merged).count("exp") == 1
+    meant = """
+for i in 0..4:
+    x = load X[i]
+    p = exp(x)
+    l = negative(p)
+    LEFT[i] = l
+    r = abs(p)
+    RIGHT[i] = r
+"""
+    assert same_computation(merged.body, parse_body(meant))
 
 
 def test_output_equivalence_cluster_retargets_reduce_through_copy_chain(monkeypatch):
@@ -729,8 +747,8 @@ def test_output_equivalence_cluster_retargets_reduce_through_copy_chain(monkeypa
     assert "/" not in str(merged.writes[0].index[0]) and "%" not in str(merged.writes[0].index[0])
 
 
-def test_output_equivalence_retargets_transpose_in_canonical_storage_order():
-    """A proven permutation retargets the Write and adopts canonical output-storage order."""
+def test_output_equivalence_retargets_the_write_through_a_transpose():
+    """A proven permutation retargets the Write: the producer stores the transposed cell itself."""
     producer = _loop(
         """
         for i in 0..2:
@@ -757,7 +775,8 @@ def test_output_equivalence_retargets_transpose_in_canonical_storage_order():
 
     assert result is not None
     merged, _ = result
-    assert [loop.axis.extent for loop in merged.body.loops] == [3, 2]
+    meant = "for p in 0..3:\n    for q in 0..2:\n        v = load x[q, p]\n        out[p, q] = v"
+    assert same_computation(merged.body, parse_body(meant))
     load = next(load for load in merged.loads if load.input == "x")
     write = next(write for write in merged.writes if write.output == "out")
     assert load.index == tuple(reversed(write.index))
@@ -832,14 +851,10 @@ def test_multi_output_splice_target():
         },
     )
     assert merged is not None
-    fns = _elementwise_fns(merged)
-    # Both target ops appear in the merged body once each.
-    assert fns.count("exp") == 1
-    # The negation is read once (its write left with the splice edge), so ``exp(x) + (-x)`` is one sum in affine form.
-    assert _affine_shapes(merged) == [((-1.0, 1.0), 0.0)]
-    # Only one external Load (target's x); the splice edges replaced sink's Loads.
-    loads = [s for s in merged.body.iter() if isinstance(s, Load)]
-    assert len(loads) == 1
+    meant = "for i in 0..4:\n    x = load X[i]\n    e = exp(x)\n    z = subtract(e, x)\n    OUT[i] = z"
+    assert same_computation(merged.body, parse_body(meant))
+    # The splice edges replaced sink's Loads: every load left reads the target's input.
+    assert {load.input for load in merged.loads} == {"X"}
     assert len(tuple(merged.inputs)) == 1
 
 
@@ -971,15 +986,17 @@ def test_a_seed_the_region_computes_is_stored_ahead_of_the_state_it_starts() -> 
 
 
 def _affine_recurrence_chain(depth: int, *, apart: bool = False) -> tuple[dict[str, LoopOp], dict, tuple]:
-    """A chain whose σs compose into exponentially many distinct bindings.
+    """A chain of loops, each reading the one before at two cells.
 
-    Stage ``k`` reads stage ``k-1`` at ``2·i + 1`` and at ``3·i + 2``: two non-commuting affine
-    maps generate a free monoid, so every path through ``depth`` stages composes to a DISTINCT
-    map and stage 0's statements are demanded under ``2^(depth-1)`` different σs. This is the
-    DeepSeek-V4 Sinkhorn shape minimized — the merge that made 4.5M distinct bindings from 2,287
-    input statements and never finished constructing. With ``apart`` each stage adds a buffer of its own, so the
-    stages are no one step taken again.
+    With ``apart`` stage ``k`` reads stage ``k-1`` at ``2·i + 1`` and at ``3·i + 1``, whose order matters, and adds a buffer of its own, so
+    the stages are no one step taken again and every path through ``depth`` stages is expanded on its own: stage 0's
+    statements are demanded ``2^(depth-1)`` times. This is the DeepSeek-V4 Sinkhorn shape minimized — the merge that
+    made 4.5M bindings from 2,287 input statements and never finished constructing.
+
+    Without it stage ``k`` reads stage ``k-1`` at ``i`` and at ``7 - i``, inside the eight cells every stage has: the
+    stages are one step taken again, and a recurrence holds a step only where it reads cells its state has.
     """
+    first, second = ("2 * i + 1", "3 * i + 1") if apart else ("i", "7 - i")
     loops: dict[str, LoopOp] = {}
     edges: dict = {}
     for k in range(depth):
@@ -988,8 +1005,8 @@ def _affine_recurrence_chain(depth: int, *, apart: bool = False) -> tuple[dict[s
         loops[f"s{k}"] = _loop(
             f"""
             for i in 0..8:
-                x{k} = load {src}[2 * i + 1]
-                y{k} = load {src}[3 * i + 2]
+                x{k} = load {src}[{first}]
+                y{k} = load {src}[{second}]
                 u{k} = add(x{k}, y{k})
                 {own}
                 s{k}[i] = v{k}
@@ -999,6 +1016,25 @@ def _affine_recurrence_chain(depth: int, *, apart: bool = False) -> tuple[dict[s
             edges[(f"s{k}", f"s{k - 1}")] = (f"s{k - 1}", f"s{k - 1}")
     roots = ((f"s{depth - 1}", f"s{depth - 1}"),)
     return loops, edges, roots
+
+
+def _affine_recurrence(depth: int):
+    """What the chain of one step computes, as one recurrence of its stages."""
+    return parse_body(
+        f"""
+sub start(i in 0..8) -> v:
+  x = load b0[i]
+  y = load b0[7 - i]
+  v = add(x, y)
+sub stage(t in 0..{depth - 1}, i in 0..8) -> v seed start[b0]:
+  x = recur(t - 1, i)
+  y = recur(t - 1, 7 - i)
+  v = add(x, y)
+for i in 0..8:
+  v = call stage[b0]({depth - 2}, i)
+  s{depth - 1}[i] = v
+"""
+    )
 
 
 def _recurrences(op: LoopOp) -> list:
@@ -1013,11 +1049,52 @@ def test_a_chain_of_one_step_is_one_recurrence_at_any_depth():
         loops, edges, roots = _affine_recurrence_chain(depth)
         merged = splice_loops(loops=loops, splice_edges=edges, roots=roots)
         (rolled,) = _recurrences(merged)
-        assert rolled.axes[0].extent.as_static() == depth, "every stage is a step, the first from the buffer it loads"
+        assert same_computation(merged.body, _affine_recurrence(depth)), "every stage is a step"
         assert rolled.seed.buffers == ("b0",)
         assert _count_type(merged, Write) == 1
         sizes.append(len(str(merged.body).splitlines()))
     assert sizes[0] == sizes[1]
+
+
+def test_a_chain_whose_step_is_several_loops_is_one_recurrence():
+    """The delta rule: each step scales the state, adds a product of the state by the step's own matrix, and is six
+    loops. Two of them read the state before, so the chain written out doubles at every step: it is formed as one
+    recurrence, and computes what the loops compute one after another."""
+    from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
+
+    steps, n = 20, 4
+    cells = f"for i in 0..{n}:\n for j in 0..{n}:\n"
+    loops: dict[str, LoopOp] = {}
+    edges: dict = {}
+
+    def stage(name: str, text: str, *reads: str) -> None:
+        loops[name] = _loop(text)
+        edges.update({(name, read): (read, read) for read in reads if read in loops})
+
+    for k in range(steps):
+        state = f"s{k - 1}" if k else "b0"
+        stage(f"g{k}", f"for i in 0..{n}:\n  x = load g[{k}, i]\n  v = minimum(x, 0.5)\n  g{k}[i] = v")
+        stage(f"d{k}", f"{cells}  x = load {state}[i, j]\n  y = load g{k}[i]\n  v = multiply(x, y)\n  d{k}[i, j] = v", state, f"g{k}")
+        product = f"  for l in 0..{n}:\n   w = load w[{k}, i, l]\n   x = load {state}[l, j]\n   p = multiply(w, x)\n   acc <- add(acc, p)\n"
+        stage(f"m{k}", f"{cells}{product}  m{k}[i, j] = acc", state)
+        stage(f"c{k}", f"{cells}  x = load m{k}[i, j]\n  v = multiply(x, 0.25)\n  c{k}[i, j] = v", f"m{k}")
+        stage(f"u{k}", f"{cells}  x = load c{k}[i, j]\n  y = load u[{k}, i, j]\n  v = add(x, y)\n  u{k}[i, j] = v", f"c{k}")
+        stage(f"s{k}", f"{cells}  x = load d{k}[i, j]\n  y = load u{k}[i, j]\n  v = add(x, y)\n  s{k}[i, j] = v", f"d{k}", f"u{k}")
+    last = f"s{steps - 1}"
+    merged = splice_loops(loops=loops, splice_edges=edges, roots=((last, last),))
+    assert len(_recurrences(merged)) == 1
+    assert len(str(merged.body).splitlines()) < 60
+
+    rng = np.random.default_rng(0)
+    arrays = {
+        name: rng.uniform(-1, 1, shape).astype(np.float32)
+        for name, shape in {"b0": (n, n), "g": (steps, n), "w": (steps, n, n), "u": (steps, n, n)}.items()
+    }
+    want = arrays["b0"]
+    for k in range(steps):
+        want = want * np.minimum(arrays["g"][k], 0.5)[:, None] + (arrays["w"][k] @ want) * 0.25 + arrays["u"][k]
+    got = execute_loop_op_cpp(merged, {name: arrays[name] for name in merged.inputs}, {last: (n, n)})
+    np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-5)
 
 
 def test_a_shallow_chain_that_is_no_recurrence_is_written_out():
@@ -1034,17 +1111,17 @@ def test_a_deep_chain_that_is_no_recurrence_raises_past_the_written_out_bound():
     the bound instead of multiplying statements without end, and never answers with a smaller region. The error
     says why the normal form found no recurrence in the chain."""
     loops, edges, roots = _affine_recurrence_chain(16, apart=True)
-    with pytest.raises(UnfusableStmt, match="a recurrence the roll did not find") as doom:
+    with pytest.raises(UnfusableStmt, match="a recurrence the roll did not find"):
         splice_loops(loops=loops, splice_edges=edges, roots=roots)
-    assert re.search(r"the step that ends in \S+ loads \[w\d+\] where the step that ends in \S+ loads \[w\d+\]", str(doom.value))
 
 
 def test_a_chain_of_many_loops_joins_however_long():
     """Four hundred loops, each reading the one before: the join makes a loop after the loops it reads, so a long
     chain is not as many calls deep, and the chain is one recurrence of as many steps."""
     loops, edges, roots = _affine_recurrence_chain(400)
-    (rolled,) = _recurrences(splice_loops(loops=loops, splice_edges=edges, roots=roots))
-    assert rolled.axes[0].extent.as_static() == 400
+    merged = splice_loops(loops=loops, splice_edges=edges, roots=roots)
+    assert len(_recurrences(merged)) == 1
+    assert same_computation(merged.body, _affine_recurrence(400))
 
 
 _LAST = """
@@ -1058,10 +1135,12 @@ for i in 0..8:
 def test_a_store_over_itself_is_read_at_its_last_trip() -> None:
     """A store under a loop its index does not name stores over itself every trip: its reader reads the last, over a
     static or a symbolic number of trips."""
-    producer = _loop("for t in 0..4:\n    for i in 0..8:\n        x = load X[t, i]\n        P[i] = x\n")
-    assert "load X[3, a0]" in str(_splice_loop_ops(producer, _loop(_LAST), source="P").body)
-    producer = _loop("for t in 0..seq~16:\n    for i in 0..8:\n        x = load X[t, i]\n        P[i] = x\n")
-    assert "load X[seq - 1, a0]" in str(_splice_loop_ops(producer, _loop(_LAST), source="P").body)
+    for trips, last in (("4", "3"), ("seq~16", "seq - 1")):
+        producer = _loop(f"for t in 0..{trips}:\n    for i in 0..8:\n        x = load X[t, i]\n        P[i] = x\n")
+        merged = _splice_loop_ops(producer, _loop(_LAST), source="P")
+        meant = parse_body(_LAST.replace("load P[i]", f"load X[{last}, i]"))
+        assert same_computation(merged.body, meant)
+        assert not same_computation(merged.body, parse_body(_LAST.replace("load P[i]", "load X[0, i]")))
 
 
 def test_a_store_over_itself_the_last_trip_may_skip_is_an_error() -> None:

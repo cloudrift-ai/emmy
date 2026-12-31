@@ -10,23 +10,21 @@
    {"id":"x","op":"input","outputs":[["x","f32",[4,1024]]]},
    {"id":"sum_1","op":"loop","attrs":{"body":[
     "for a0 in 0..4:",
-    "    for a1 in 0..1024:",
-    "        in0 = load x[a0, a1]",
-    "        acc0 <- add(acc0, in0) over a1",
-    "    sum_1[a0, 0] = acc0"
+    "  for a1 in 0..1024:",
+    "    f32 in0 = load x[a0, a1]",
+    "    acc <- add(acc, in0) over a1",
+    "  sum_1[a0, 0] = acc"
    ]},"inputs":["x"],"outputs":[["sum_1","f32",[4,1]]]}
   ]},"formed":true,"traced":0,"origins":["sum_1"]},
   {"loop_ir":{"inputs":["x"],"outputs":["sum_1"],"nodes":[
    {"id":"x","op":"input","outputs":[["x","f32",[4,1024]]]},
    {"id":"sum_1","op":"loop","attrs":{"body":[
-    "sub s_d0bee3a719e0(p0 in 0..2, p1 in 0..4) -> acc0:",
-    "  for a0 in 512 * p0..512 * p0 + 512 of 1024 window(parent=a0 in 0..1024, partition=true):",
-    "    in0 = load x[p1, a0]",
-    "    acc0 <- add(acc0, in0) over a0",
-    "for a0 in 0..2:",
-    "  for a1 in 0..4:",
-    "    v0 = call s_d0bee3a719e0[x](a0, a1)",
-    "    sum_1[a1, 0] += v0"
+    "for _a1_ks in 0..2:",
+    "  for a0 in 0..4:",
+    "    for a1 in _a1_ks * 512.._a1_ks * 512 + 512 of 1024 window(parent=a1 in 0..1024, partition=true):",
+    "      f32 in0 = load x[a0, a1]",
+    "      acc <- add(acc, in0) over a1",
+    "    sum_1[a0, 0] += acc"
    ]},"inputs":["x"],"outputs":[["sum_1","f32",[4,1]]]}
   ]},"formed":true}
  ],

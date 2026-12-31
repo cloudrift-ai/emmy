@@ -1,0 +1,12 @@
+# A value that folds to a constant and that a store reads keeps its statement, outside the loop.
+# body
+for i in 0..8:
+  v = load x[i]
+  s = load y[i]
+  z = s - s
+  u = exp(z)
+  O[i] = u
+# form
+let f32 v0 = 1.0
+for a0 in 0..8:
+  O[a0] = v0

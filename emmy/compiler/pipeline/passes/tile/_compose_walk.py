@@ -19,10 +19,11 @@ What makes this cheaper than the composition of dense maps is read from the step
 :func:`walks` is the reading and :func:`composition` writes the kernels at one row a part, where a part walks nothing
 and no kernel carries a state: one that holds what every row starts from, then one a level.
 
-The walk is read in the form a traced row loop takes in the normal form: one select, and the coefficients read
-from the seed, since the row a step is about to define still holds it. Its state is seeded from a buffer, and it
-leaves its first and last rows to the kernels beside it: the composition starts from the seed wherever no step
-writes. Every level is composed, so no state is carried across the parts that are left.
+Which cells a step changes, and which loads of the state still find its seed, is asked of the step (``state_step``)
+and not of how its choice is written: a traced row loop reads its coefficients from the row it is about to define,
+which still holds the seed. Its state is seeded from a buffer, and it leaves its first and last rows to the kernels
+beside it: the composition starts from the seed wherever no step writes. Every level is composed, so no state is
+carried across the parts that are left.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ from dataclasses import dataclass
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import BinaryExpression, Expression, IntegerPolyhedron, Literal, Var
 from emmy.compiler.ir.loop.assembly import nest_of
-from emmy.compiler.ir.stmt import Accum, Assign, Body, Let, Load, Loop, Select, SelectBranch, Statement, Write, parse_body
+from emmy.compiler.ir.stmt import Accum, Assign, Body, Let, Load, Loop, Select, SelectBranch, Statement, Write, parse_body, state_step
 from emmy.compiler.pipeline.passes.tile._fromloop import State, carries, seed_read
 
 # --- reading a walk ---------------------------------------------------------------------------------------------
@@ -141,44 +142,39 @@ def _sum(loop: Loop, state: str, step: str) -> Sum | None:
 
 
 def walks(loop: Statement, states: dict[str, State]) -> list[Walk]:
-    """The ``states`` ``loop`` is the steps of whose step is an affine map on one row: the next value is a choice
-    between the row's new cells and the state as it stands, and a new cell is a sum of terms, one of them linear in
-    the rows above."""
+    """The ``states`` ``loop`` is the steps of whose step is an affine map on one row: it changes cells of that row
+    alone (``state_step``, ``NotTold`` where the step does not say), and a new cell is a sum of terms, one of them
+    linear in the rows above."""
     if not isinstance(loop, Loop) or not carries(loop, states):
         return []
     # The nest goes on through what placement holds between its loops; those values stand in the step's scope.
     chain, held = nest_of(loop)
     step, nest = loop.axis.name, chain[1:]
-    scope = (*(stmt for ahead in held for stmt in ahead), *chain[-1].body)
-    by_name = {name: stmt for stmt in scope for name in _defines(stmt)}
+    written = (*(stmt for ahead in held for stmt in ahead), *chain[-1].body)
     found = []
-    for store in scope:
-        if not isinstance(store, Write) or store.output not in states or store.index[0] != Var(step):
+    for carry in carries(loop, states):
+        changed, seeded = state_step(Body((loop,)), carry.name)
+        if len(changed) != 1:
             continue
-        carry = states[store.output]
-        select = by_name.get(carry.value)
-        if not isinstance(select, Select) or len(select.branches) != 2 or select.branches[1].select != Literal(True, "bool"):
-            continue
-        old, new = by_name.get(select.branches[1].value), by_name.get(select.branches[0].value)
-        kept = isinstance(old, Load) and old.input == carry.name and _past(old.index[0], step) == -1 and old.index[1:] == carry.cell
-        if not kept or not isinstance(new, Assign):
-            continue
+        ((test, failed, value),) = changed
+
+        def from_the_seed(stmt: Statement, carry=carry, seeded=seeded) -> Statement:
+            return seed_read(carry, stmt.index[1:], stmt.name) if isinstance(stmt, Load) and stmt.name in seeded else stmt
+
+        scope = tuple(Body(written).map(from_the_seed))
+        by_name = {name: stmt for stmt in scope for name in _defines(stmt)}
+        new = by_name.get(value)
         # The row a step defines is the cell coordinate its test pins a constant past the step; the rest of the test
         # says which cells of that row it writes.
-        row, first, conditions = None, 0, []
-        cells = set(carry.cells)
-        for condition in _chain(select.branches[0].select, "&&"):
-            pinned = (
-                []
-                if row is not None
-                else [(name, past) for name, past in IntegerPolyhedron.of(condition, {step, *cells})[0].pinned_to(step) if name in cells]
-            )
-            if pinned:
-                (row, first), *_ = pinned
-            else:
-                conditions.append(condition)
+        coordinates = {step, *carry.cells}
+        pinned = [(name, past) for name, past in IntegerPolyhedron.of(test, coordinates)[0].pinned_to(step) if name in carry.cells]
+        if failed or not pinned or not isinstance(new, Assign):
+            continue
+        (row, first), *_ = pinned
+        on_the_row = IntegerPolyhedron.of(BinaryExpression("==", Var(row), Var(step) + _int(first)), coordinates)[0]
+        conditions = [condition for condition in _chain(test, "&&") if not on_the_row.implies(condition)]
         terms = _chain(new.value, "+")
-        if row is None or not all(isinstance(term, Var) for term in terms):
+        if not all(isinstance(term, Var) for term in terms):
             continue
         sums, offset = [], []
         for term in terms:
@@ -250,7 +246,9 @@ def _left_of_diagonal(walk: Walk) -> str | None:
     if not walk.conditions:
         return None
     (condition,) = walk.conditions
-    held, rest = IntegerPolyhedron.of(condition, {walk.step, *walk.carry.cells})
+    # A column bounded by the row is bounded by the step: the row is the step's own.
+    on_the_row = condition.substitute({walk.row: Var(walk.step) + _int(walk.first)})
+    held, rest = IntegerPolyhedron.of(on_the_row, {walk.step, *walk.carry.cells})
     for cell in walk.carry.cells:
         low, high = held.range_of(cell, {walk.step})
         if not rest and cell != walk.row and low is None and high is not None and _past(high, walk.step) == walk.first:

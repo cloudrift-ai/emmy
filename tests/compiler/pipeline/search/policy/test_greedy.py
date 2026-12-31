@@ -1,6 +1,7 @@
 """Focused tests for greedy schedule-space traversal."""
 
 from dataclasses import dataclass
+from importlib import import_module
 from types import SimpleNamespace
 
 import pytest
@@ -66,10 +67,13 @@ class _Failures:
     def has_perf(self, _ctx) -> bool:
         return False
 
-    def measured(self, _ctx, _kernel, *, bindings) -> list:
+    def same_as(self, _op) -> None:
+        return None
+
+    def measured(self, _ctx, _kernel, **_at) -> list:
         return []
 
-    def priced_arms(self, _ctx, _kernel, *, bindings) -> list:
+    def priced_arms(self, _ctx, _kernel, **_at) -> list:
         return []
 
 
@@ -382,7 +386,7 @@ def test_a_stored_cut_is_priced_from_its_pieces_at_the_fork() -> None:
 
     ctx = Context.from_target((12, 0), gpu_name=GPU_5090)
     point, tile, _fuse, cut = _cut_fork(ctx)
-    parent = tile.identity_key(structural=False, with_io=True)
+    parent = tile.identity_key(with_io=True)
     db = SearchDB()
     for row in (kernel_row(parent), kernel_row("c1"), kernel_row("c2")):
         db.record_kernel(row)
@@ -434,7 +438,7 @@ def test_a_measured_split_is_priced_from_its_pieces_with_no_routing_row() -> Non
 
     def measured(db, op, us: float) -> None:
         db.record_kernel(kernel_row(op))
-        db.record_perf(ctx, op.identity_key(structural=False, with_io=True), bindings={}, knobs={"WORK": "w1x8"}, status="ok", us=us)
+        db.record_perf(ctx, op.identity_key(with_io=True), bindings={}, knobs={"WORK": "w1x8"}, status="ok", us=us)
 
     [fused] = kernels(arm("")).values()
     pieces = kernels(arm("g8k"))
@@ -487,7 +491,7 @@ def test_a_kernel_measured_at_two_sizes_is_ranked_at_the_size_it_compiles_at() -
 
     def measured(op, us: float) -> None:
         db.record_kernel(kernel_row(op))
-        identity = op.identity_key(structural=False, with_io=True)
+        identity = op.identity_key(with_io=True)
         db.record_perf(ctx, identity, bindings=kernel_bindings(op), knobs={"WORK": "w1x8"}, status="ok", us=us)
 
     db = SearchDB()
@@ -499,6 +503,196 @@ def test_a_kernel_measured_at_two_sizes_is_ranked_at_the_size_it_compiles_at() -
 
     assert len(kernels(4096, greedy.greedy_decide(prior=None, db=db))) == 1, "measured whole at 4,096, the matvec stays whole"
     assert len(kernels(131072, greedy.greedy_decide(prior=None, db=db))) == 2, "the long matvec's whole time is its own 300 us"
+
+
+def test_a_kernel_with_the_key_of_a_stored_one_reads_its_rows() -> None:
+    """Two spellings of one kernel, a type its buffers imply stated in one and not in the other, have two exact
+    identities and one key. The key finds the stored first for the second, with its buffers in the same roles and its
+    size under the stored name, and the pick reads the first's rows for it. A kernel that differs in a number has
+    another key. A kernel whose key is refused takes nothing, and neither does one with a buffer of another shape, in
+    the stored order or in another, or with a buffer no stored cell depends on."""
+    from emmy.compiler.context import Context
+    from emmy.compiler.dim import Dim
+    from emmy.compiler.ir.stmt import parse_body
+    from emmy.compiler.pipeline.search.dataset.kernel import KernelDef
+    from emmy.compiler.pipeline.search.db import SearchDB
+    from emmy.compiler.wire import formed_from, kernel_bindings, kernel_wire
+    from tests.compiler.helpers import one_kernel
+    from tests.compiler.pipeline.search.helpers import GPU_5090
+
+    plain = (
+        "for i in 0..8:\n  for k in 0..64:\n    x = load X[i, k]\n    w = load W[k]\n    p = x * w\n    s <- add(s, p) over k\n  O[i] = s\n"
+    )
+    stated = plain.replace("x = load", "f32 x = load").replace("w = load", "f32 w = load")
+    shapes = {"X": (8, 64), "W": (64,)}
+
+    def definition(text: str, shapes: dict = shapes, out: tuple = (8,)) -> KernelDef:
+        """The kernel of ``text`` as a compile stores it and lifts it again."""
+        graph = one_kernel(parse_body(text), shapes, {"O": out})
+        [node] = [node for node in graph.nodes.values() if isinstance(node.op, TileOp)]
+        tile = node.op.with_io(graph, node)
+        return KernelDef(loop_ir=kernel_wire(tile), formed=formed_from(tile) is not None)
+
+    ctx = Context.from_target((12, 0), gpu_name=GPU_5090)
+    stored, live = definition(plain).op(), definition(stated).op()
+    key = stored.identity_key(with_io=True)
+    assert key != live.identity_key(with_io=True), "the two spellings are two exact identities"
+    db = SearchDB()
+    db.record_kernel(definition(plain))
+    db.record_perf(ctx, key, bindings=kernel_bindings(stored), knobs={"WORK": "w1x8"}, status="ok", us=10.0)
+
+    assert db.same_as(stored) == (key, {}, True)
+    assert not db.matched, "a kernel with a row of its own is not looked up by its key"
+    assert db.same_as(live) == (key, {}, True)
+    assert greedy._measured(db, ctx, *greedy._evidence_key(db, live)) == [({"WORK": "w1x8"}, 10.0)]
+    assert db.matched == {"taken": 2}
+
+    def asked(definition: KernelDef) -> dict:
+        """What becomes of a kernel that takes no stored one, counted."""
+        db.matched.clear()
+        assert db.same_as(definition.op()) is None
+        return dict(db.matched)
+
+    halved = stated.replace("0..64", "0..32")
+    assert asked(definition(halved, {"X": (8, 32), "W": (32,)})) == {}
+    assert asked(definition(stated, {"X": (1, 8, 64), "W": (64,)})) == {"another type or shape of a buffer": 1}
+
+    # A size takes the name the stored kernel gives it.
+    n, m = Dim("n", hint=64), Dim("m", hint=64)
+    windowed = definition(plain.replace("0..64", "0..n"), {"X": (8, n), "W": (n,)})
+    db.record_kernel(windowed)
+    renamed = definition(stated.replace("0..64", "0..m"), {"X": (8, m), "W": (m,)}).op()
+    assert db.same_as(renamed) == (windowed.exact_identity, {"m": "n"}, True)
+    assert greedy._evidence_key(db, renamed) == (windowed.exact_identity, {"n": 64}, True)
+
+    # The hash of the key finds a kernel, and its text decides: with another text under one hash it is another kernel.
+    other = SearchDB()
+    other.record_kernel(definition(plain))
+    other._conn.execute("UPDATE kernel SET key_text = 'another kernel'")
+    assert other.same_as(live) is None
+
+    # The same difference with its two buffers under each other's names: the roles go by the text, the labels do not.
+    pair, alike = {"A": (8,), "B": (8,)}, "another type or shape of a buffer"
+    difference = "for i in 0..8:\n  a = load A[i]\n  b = load B[i]\n  c = a - b\n  O[i] = c\n"
+    db.record_kernel(definition(difference, pair))
+    swapped = difference.replace("A[i]", "C[i]").replace("B[i]", "A[i]").replace("C[i]", "B[i]")
+    reordered = db.same_as(definition(swapped, pair).op())
+    assert reordered == (definition(difference, pair).exact_identity, {}, False)
+    # The types and shapes go by the labels too: the buffer that is subtracted has another shape, whatever its role.
+    assert asked(definition(swapped, {"A": (8, 1), "B": (8,)})) == {alike: 1}
+
+    # A buffer nothing stored depends on has no label, and a kernel that loads what it stores has no key.
+    dead = difference.replace("c = a - b", "z = b - b\n  c = a + z")
+    db.record_kernel(definition(dead, pair))
+    assert asked(definition(dead.replace("a = load", "f32 a = load"), pair)) == {"a buffer with no label": 1}
+    in_place = difference.replace("load A", "load O")
+    db.record_kernel(definition(in_place, {"B": (8,)}))
+    assert asked(definition(in_place.replace("b = load", "f32 b = load"), {"B": (8,)})) == {"no key": 1}
+
+
+#: A product read under a row statistic and at the output, there times a difference of two buffers of one shape.
+_NORMED = """
+for i in 0..4:
+    for j in 0..6:
+        for k in 0..5:
+            f32 xv = load x[i, k]
+            f32 wv = load w[j, k]
+            p = xv * wv
+            s <- add(s, p) over k
+        sq = s * s
+        m <- add(m, sq) over j
+    for c in 0..6:
+        for k in 0..5:
+            f32 xc = load x[i, k]
+            f32 wc = load w[c, k]
+            q = xc * wc
+            t <- add(t, q) over k
+        f32 av = load a[i, c]
+        f32 bv = load b[i, c]
+        d = av - bv
+        e = d * t
+        o = e / m
+        y[i, c] = o
+"""
+
+
+def test_a_kernel_in_another_order_reads_the_cuts_and_no_schedule() -> None:
+    """A stored kernel, and the same kernel with the two buffers of a difference in the other's role. The
+    cut stored on the first is named by the key of its value, which is the name the second offers, so it prices that
+    cut for the second as the sum of its pieces' rows. A schedule row names places by the order of the body, so none is
+    read: not for the kernel, and not as its price where it is a piece itself. A split stored on the first names a
+    place too. A kernel with a buffer of another shape reads nothing."""
+    from emmy.compiler.context import Context
+    from emmy.compiler.pipeline.search.bench_record import kernel_row
+    from emmy.compiler.pipeline.search.db import RoutingRow, SearchDB
+    from tests.compiler.passes.test_cut_names import _cut, _root, _tile
+
+    ctx = Context.from_target((12, 0), gpu_name="NVIDIA GeForce RTX 5090")
+    shapes = {"x": (4, 5), "w": (6, 5), "a": (4, 6), "b": (4, 6), "y": (4, 6)}
+    first, live = _tile(_NORMED, shapes=shapes), _tile(_NORMED, {"a": "b", "b": "a"}, shapes)
+    stored = kernel_row(first)
+    fork = import_module("emmy.compiler.pipeline.passes.tile.cut.030_cut")._placement_forks(_root(live), live)
+    cut = next(option for option in fork if all("." not in key and value == "cut" for key, value in option.knobs.items()))
+    db = SearchDB()
+    db.record_kernel(stored)
+    key = stored.exact_identity
+    pieces = [kernel_row(piece) for piece in _cut(first, *cut.knobs)]
+    for us, piece in zip((3.0, 4.0), pieces, strict=True):
+        db.record_kernel(piece)
+        db.record_perf(ctx, piece.exact_identity, bindings={}, knobs={"WORK": "t16"}, status="ok", us=us)
+    db.record_perf(ctx, key, bindings={}, knobs={"WORK": "w1x8"}, status="ok", us=1.0)
+    children = tuple(piece.exact_identity for piece in pieces)
+    db.record_routing(RoutingRow(key, dict(cut.knobs), children))
+    db.record_routing(RoutingRow(key, {"REDUCE": "g2k"}, children))
+
+    assert live.identity_key(with_io=True) != key
+    assert db.same_as(live) == (key, {}, False) and db.matched == {"taken in another order": 1}
+    at = dict(bindings={}, in_order=False)
+    assert db.priced_arms(ctx, key, **at) == [(cut.knobs, 7.0)] and len(db.priced_arms(ctx, key, bindings={})) == 2
+    assert db.measured(ctx, key, **at) == [] and db.best_per_op_time(ctx, key, **at) == 7.0
+    assert db.measured(ctx, key, bindings={}) == [({"WORK": "w1x8"}, 1.0)] and db.best_per_op_time(ctx, key, bindings={}) == 1.0
+
+    point = SimpleNamespace(
+        options=fork, splices=[], root_op=live, ctx=ctx, match=SimpleNamespace(root=_root(live)), leaves=lambda: iter(fork)
+    )
+    assert [(option.knobs, us) for option, us in greedy._route_candidates(point, db)] == [(cut.knobs, 7.0), ({"PLACE": "fuse"}, 1.0)]
+
+    # The whole kernel's own time is a price to compare the cut with, under no schedule of the live kernel.
+    def picked() -> dict:
+        priced = greedy._route_candidates(point, db)
+        return min(priced, key=lambda each: each[1])[0].knobs
+
+    assert picked() == {"PLACE": "fuse"}, "the stored kernel ran whole in 1 us, the cut in 7"
+    db.record_perf(ctx, key, bindings={}, knobs={"WORK": "w1x8"}, status="ok", us=9.0)
+    assert picked() == cut.knobs
+    db._conn.execute("DELETE FROM routing")
+    assert greedy._route_candidates(point, db) == [], "with no cut to compare, the whole kernel's time decides nothing"
+
+    wide = _tile(_NORMED, {"a": "b", "b": "a"}, {**shapes, "b": (1, 4, 6)})
+    db.matched.clear()
+    assert db.same_as(wide) is None and db.matched == {"another type or shape of a buffer": 1}
+
+
+def test_the_key_of_a_live_kernel_is_computed_once(monkeypatch) -> None:
+    """A pick asks for one kernel at many forks, and a key can take seconds."""
+    from emmy.compiler.ir.stmt import parse_body
+    from emmy.compiler.pipeline.search.bench_record import kernel_row
+    from emmy.compiler.pipeline.search.dataset import kernel as definitions
+    from emmy.compiler.pipeline.search.db import SearchDB
+    from tests.compiler.helpers import one_kernel
+
+    def tile(first: str):
+        text = f"for i in 0..8:\n  {first} = load A[i]\n  c = exp(a)\n  O[i] = c\n"
+        graph = one_kernel(parse_body(text), {"A": (8,)}, {"O": (8,)})
+        [node] = [node for node in graph.nodes.values() if isinstance(node.op, TileOp)]
+        return node.op.with_io(graph, node)
+
+    db, asked = SearchDB(), []
+    db.record_kernel(kernel_row(tile("a")))
+    labelled = definitions.emmy_ir.labelled_key
+    monkeypatch.setattr(definitions.emmy_ir, "labelled_key", lambda *args: asked.append(args) or labelled(*args))
+    assert [db.same_as(tile("f32 a")) is not None for _ in range(3)] == [True] * 3
+    assert len(asked) == 1
 
 
 def _kernel_sets(decide, case: str = "fused/linear-add-place-cut-sm70.json"):

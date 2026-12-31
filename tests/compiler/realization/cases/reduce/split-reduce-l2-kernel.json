@@ -12,37 +12,36 @@
    {"id":"x","op":"input","outputs":[["x","f32",[4,1024]]]},
    {"id":"sqrt","op":"loop","attrs":{"body":[
     "for a0 in 0..4:",
-    "    for a1 in 0..1024:",
-    "        in0 = load x[a0, a1]",
-    "        v0 = multiply(in0, in0)",
-    "        acc0 <- add(acc0, v0) over a1",
-    "    v1 = sqrt(acc0)",
-    "    sqrt[a0, 0] = v1"
+    "  for a1__c2 in 0..1024:",
+    "    f32 in0__0__c3 = load x[a0, a1__c2]",
+    "    f32 in1__0__c4 = load x[a0, a1__c2]",
+    "    in0__1__c1 = in0__0__c3 * in1__0__c4",
+    "    in0__2 <- add(in0__2, in0__1__c1) over a1__c2",
+    "  v__2 = sqrt(in0__2)",
+    "  sqrt[a0, 0] = v__2"
    ]},"inputs":["x"],"outputs":[["sqrt","f32",[4,1]]]}
   ]},"formed":true,"traced":0,"origins":["mul","sqrt","sum_1"]},
   {"loop_ir":{"inputs":["x"],"outputs":["sqrt__partial"],"nodes":[
    {"id":"x","op":"input","outputs":[["x","f32",[4,1024]]]},
    {"id":"sqrt__partial","op":"loop","attrs":{"body":[
-    "sub s_af2107af71ea(p0 in 0..2, p1 in 0..4) -> acc0:",
-    "  for a0 in 512 * p0..512 * p0 + 512 of 1024 window(parent=a0 in 0..1024, partition=true):",
-    "    in0 = load x[p1, a0]",
-    "    v0 = in0 * in0",
-    "    acc0 <- add(acc0, v0) over a0",
-    "for a0 in 0..2:",
-    "  for a1 in 0..4:",
-    "    v0 = call s_af2107af71ea[x](a0, a1)",
-    "    sqrt__partial[a0, a1] = v0"
+    "for _a1__c2_ks in 0..2:",
+    "  for a0 in 0..4:",
+    "    for a1__c2 in _a1__c2_ks * 512.._a1__c2_ks * 512 + 512 of 1024 window(parent=a1__c2 in 0..1024, partition=true):",
+    "      f32 in0__0__c3 = load x[a0, a1__c2]",
+    "      in0__1__c1 = in0__0__c3 * in0__0__c3",
+    "      in0__2 <- add(in0__2, in0__1__c1) over a1__c2",
+    "    sqrt__partial[_a1__c2_ks, a0] = in0__2"
    ]},"inputs":["x"],"outputs":[["sqrt__partial","f32",[2,4]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["sqrt__partial"],"outputs":["sqrt"],"nodes":[
    {"id":"sqrt__partial","op":"input","outputs":[["sqrt__partial","f32",[2,4]]]},
    {"id":"sqrt","op":"loop","attrs":{"body":[
     "for a0 in 0..4:",
-    "    for a1 in 0..2 window(parent=a1 in 0..2, partition=true):",
-    "        in0 = load sqrt__partial[a1, a0]",
-    "        acc0 <- add(acc0, in0) over a1",
-    "    v0 = sqrt(acc0)",
-    "    sqrt[a0, 0] = v0"
+    "  for _a1__c2_ks in 0..2 window(parent=_a1__c2_ks in 0..2, partition=true):",
+    "    f32 in0__2__p = load sqrt__partial[_a1__c2_ks, a0]",
+    "    in0__2 <- add(in0__2, in0__2__p) over _a1__c2_ks",
+    "  v__2 = sqrt(in0__2)",
+    "  sqrt[a0, 0] = v__2"
    ]},"inputs":["sqrt__partial"],"outputs":[["sqrt","f32",[4,1]]]}
   ]},"formed":true}
  ],

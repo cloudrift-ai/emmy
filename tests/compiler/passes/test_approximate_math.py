@@ -116,36 +116,37 @@ RegStore(dst_buffer=out, dst_index=(i, 0), frag=c0, shape=(16, 8, 16), epilogue_
         i32 kk = n4 / 2
         let i32 column = n
         i32 kc = column / 2
-        f32 y__f32 = sigmoid(u)
+        let f32 one = 1.0
+        f32 y__f32 = one / u
         f16 y = (f16)y__f32
 TreeHalve(bufs=(bb), state=(acc9), state_b=(acc9__o), length=8, tid_var=tt):
     combine_states:
         f = exp(acc9__o)
         acc9 = acc9 / f
-FragmentApply(out=c1, op=reciprocal, args=(FragmentArg(kind=frag, names=(c0))))
+let f32 unit = 1.0
+FragmentApply(out=c1, op=divide, args=(FragmentArg(kind=uniform, names=(unit)), FragmentArg(kind=frag, names=(c0))))
 """
 
 
 @pytest.mark.parametrize(
-    ("pins", "exp", "divide", "reciprocal", "sigmoid"),
+    ("pins", "exp", "divide", "reciprocal"),
     [
-        ({"FAST_MATH": False}, "exp", "divide", "reciprocal", "sigmoid"),
-        ({"FAST_MATH": True}, "exp_fast", "divide_fast", "reciprocal_fast", "sigmoid_fast"),
-        ({"FAST_MATH": False, "FAST_DIV": True}, "exp", "divide_fast", "reciprocal_fast", "sigmoid"),
+        ({"FAST_MATH": False}, "exp", "divide", "divide"),
+        ({"FAST_MATH": True}, "exp_fast", "divide_fast", "reciprocal_fast"),
+        ({"FAST_MATH": False, "FAST_DIV": True}, "exp", "divide_fast", "reciprocal_fast"),
     ],
     ids=["standard", "umbrella", "div"],
 )
-def test_an_operation_a_statement_holds_is_picked_too(pins, exp, divide, reciprocal, sigmoid) -> None:
+def test_an_operation_a_statement_holds_is_picked_too(pins, exp, divide, reciprocal) -> None:
     """A store's epilogue, a combine's merge program and a fragment operation hold operations no body walk enters.
     The epilogue is typed like a body (by ``120``): the f32 division is picked, the half square root and the integer
-    quotients are not. A composite stays whole in all three: the reciprocal has its own instruction, and a ``sigmoid``
-    takes the approximate exponential and division together or neither."""
+    quotients are not. A division of one is the reciprocal, where the one is a constant of the body too."""
     kernel = _picked(_HELD, pins)
     store, merge, fragment = (next(s for s in kernel.body.iter() if isinstance(s, kind)) for kind in (RegStore, TreeHalve, FragmentApply))
     epilogue = {stmt.name: stmt.value.operation.name for stmt in store.epilogue if isinstance(stmt, Assign) and stmt.value.operation}
-    assert epilogue == {"u": divide, "w": "maximum", "z": "sqrt", "kk": "divide", "kc": "divide", "y__f32": sigmoid}
+    assert epilogue == {"u": divide, "w": "maximum", "z": "sqrt", "kk": "divide", "kc": "divide", "y__f32": reciprocal}
     assert [stmt.value.operation.name for stmt in merge.combine_states] == [exp, divide]
-    assert fragment.op.name == reciprocal
+    assert fragment.op.name == reciprocal and len(fragment.args) == (1 if reciprocal == "reciprocal_fast" else 2)
 
 
 def _lowered(name: str, pins: dict) -> tuple[KernelOp, str]:

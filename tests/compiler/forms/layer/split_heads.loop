@@ -1,0 +1,7 @@
+# Splitting heads: a row of 24 numbers is 4 heads of 6, and the heads go ahead of the sequence of 3.
+# body
+for h in 0..4:
+  for i in 0..3:
+    for p in 0..6:
+      f32 x = load X[i, 6 * h + p]
+      O[h, i, p] = x

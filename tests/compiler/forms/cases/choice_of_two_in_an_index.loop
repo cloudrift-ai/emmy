@@ -1,0 +1,15 @@
+# A choice of two in an index stays in the index, in one spelling however it was written: `3 <= i ? i - 3 : 0` and
+# `i < 3 ? 0 : i - 3` are one index. The loop it reads is one loop, and is not cut where the choice turns: cutting a
+# loop by region is a schedule's to choose.
+# body
+for i in 0..8:
+  x = load X[3 <= i ? i - 3 : 0]
+  o[i] = x
+# body
+for i in 0..8:
+  x = load X[i < 3 ? 0 : i - 3]
+  o[i] = x
+# form
+for a0 in 0..8:
+  in0 = load X[a0 < 3 ? 0 : a0 - 3]
+  o[a0] = in0

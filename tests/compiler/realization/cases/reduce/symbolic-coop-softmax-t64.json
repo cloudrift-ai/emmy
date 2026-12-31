@@ -10,23 +10,21 @@
   {"loop_ir":{"inputs":["x"],"outputs":["softmax"],"nodes":[
    {"id":"x","op":"input","outputs":[["x","f32",[8,{"sym":"seq_len","hint":512}]]]},
    {"id":"softmax","op":"loop","attrs":{"body":[
-    "sub s_bdb9aca69f50(p0 in 0..8) -> acc0:",
-    "  for a0 in 0..seq_len:",
-    "    f32 in0 = load x[p0, a0]",
-    "    acc0 <- maximum(acc0, in0) over a0",
-    "sub s_fdadc05f15b0(p0 in 0..8, p1 in 0..seq_len) -> v2:",
-    "  v0 = call s_bdb9aca69f50[x](p0)",
-    "  f32 in0 = load x[p0, p1]",
-    "  v1 = in0 - v0",
-    "  v2 = exp(v1)",
     "for a0 in 0..8:",
     "  for a1 in 0..seq_len:",
-    "    v0 = call s_fdadc05f15b0[x](a0, a1)",
-    "    acc0 <- add(acc0, v0) over a1",
-    "  for a2 in 0..seq_len:",
-    "    v1 = call s_fdadc05f15b0[x](a0, a2)",
-    "    v2 = v1 / acc0",
-    "    softmax[a0, a2] = v2"
+    "    f32 in0__2__c2 = load x[a0, a1]",
+    "    for a1__c5 in 0..seq_len:",
+    "      f32 in0__0__c4 = load x[a0, a1__c5]",
+    "      in1__2__c3 <- maximum(in1__2__c3, in0__0__c4) over a1__c5",
+    "    in0__3__c1 = in0__2__c2 - in1__2__c3",
+    "    in0__6 = exp(in0__3__c1)",
+    "    for a1__c7 in 0..seq_len:",
+    "      f32 in0__2__c9 = load x[a0, a1__c7]",
+    "      in0__3__c8 = in0__2__c9 - in1__2__c3",
+    "      in0__4__c6 = exp(in0__3__c8)",
+    "      in1__6 <- add(in1__6, in0__4__c6) over a1__c7",
+    "    v__6 = in0__6 / in1__6",
+    "    softmax[a0, a1] = v__6"
    ]},"inputs":["x"],"outputs":[["softmax","f32",[8,{"sym":"seq_len","hint":512}]]]}
   ]},"formed":true,"traced":0,"origins":["softmax"]}
  ],
@@ -35,6 +33,5 @@
    "kernel":0,
    "bindings":{"seq_len":512},
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"t64","REDUCE":"coop"},
-   "latency":{"NVIDIA GeForce RTX 5090":{"emmy_us":1.4888345751073073,"tcompile_us":2.0501679844326444,"kernels":[0]}}}
+   "knobs":{"WORK":"t64","REDUCE":"coop"}}
  ]}

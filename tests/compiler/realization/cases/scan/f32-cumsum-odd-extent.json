@@ -9,14 +9,16 @@
   {"loop_ir":{"inputs":["x"],"outputs":["cumsum"],"nodes":[
    {"id":"x","op":"input","outputs":[["x","f32",[64,47]]]},
    {"id":"cumsum","op":"loop","attrs":{"body":[
-    "sub s_e6d623e70b78(p0 in 0..47, p1 in 0..64) -> v1 seed 0.0:",
-    "  f32 in0 = load x[p1, p0]",
-    "  v0 = recur(p0 - 1, p1)",
-    "  v1 = in0 + v0",
+    "sub s_bfd0a0944aba(a0 in 0..64) -> `seed`:",
+    "  f32 `seed` = 0.0",
+    "sub s_3cf87192b1f1(a1 in 0..47, a0 in 0..64) -> sum seed s_bfd0a0944aba[]:",
+    "  before = recur(a1 - 1, a0)",
+    "  f32 in0 = load x[a0, a1]",
+    "  sum = before + in0",
     "for a0 in 0..64:",
     "  for a1 in 0..47:",
-    "    v0 = call s_e6d623e70b78[x](a1, a0)",
-    "    cumsum[a0, a1] = v0"
+    "    sum = call s_3cf87192b1f1[x](a1, a0)",
+    "    cumsum[a0, a1] = sum"
    ]},"inputs":["x"],"outputs":[["cumsum","f32",[64,47]]]}
   ]},"formed":true,"traced":0,"origins":["cumsum"]}
  ],

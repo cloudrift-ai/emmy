@@ -1,0 +1,48 @@
+# The one spelling of a test of coordinates in a Loop IR body. `s`, `i` and `j` are loops, `x`, `y`, `k` and `m` are
+# loaded.
+with s in 0..5, i in 0..8, j in 0..8, y loaded, k loaded, m loaded
+# One set of constraints has one spelling.
+test i < s + 3 && s + 2 <= i -> s + 2 == i
+test s + 2 <= i && i <= s + 2 -> s + 2 == i
+test s + 3 > i && i >= s + 2 -> s + 2 == i
+test i - s == 2 -> s + 2 == i
+test i == s + 2 -> s + 2 == i
+test 2 * i == 2 * s + 4 -> s + 2 == i
+# A range reads as a loop's does: an inclusive start, then an exclusive end.
+test i < s + 4 && s + 2 <= i -> s + 2 <= i && i < s + 4
+test i <= s + 3 && i > s + 1 -> s + 2 <= i && i < s + 4
+# Two bounds on one sum are the tighter, and two that leave no point are false.
+test i < s + 9 && i < s + 4 -> i < s + 4
+test i < s && s < i -> 0
+# The equalities, then the bounds, by the coordinates they name from the outermost.
+test j < 4 && j < s + 2 && 1 <= i && s + 2 == i -> s + 2 == i && j < s + 2 && 1 <= i && j < 4
+
+# A test at another offset is the same test with another integer: nothing of its shape reads the constant.
+test i <= 0 -> i < 1
+test i <= 2 -> i < 3
+test i > 1 -> 2 <= i
+test i >= 0 -> 0 <= i
+test j <= i -> j < i + 1
+test j < i - 2 -> j < i - 2
+test i <= j -> i <= j
+test i + 3 < j -> i + 4 <= j
+test i == 3 -> 3 == i
+test j + 1 == i -> i - 1 == j
+
+# A clamped row is an integer of the row, so its test is spelled as a coordinate's is, whichever side the constants
+# stood on.
+test (i < 4 ? i : 0) + 1 < 3 -> (i < 4 ? i : 0) < 2
+test (i < 4 ? i : 0) + 2 < 4 -> (i < 4 ? i : 0) < 2
+test 2 > (i < 4 ? i : 0) -> (i < 4 ? i : 0) < 2
+test (i < 4 ? i : 0) < 2 -> (i < 4 ? i : 0) < 2
+test (i < 4 ? i : 0) + 4 < 7 && 6 <= (i < 4 ? i : 0) + 4 -> 2 == (i < 4 ? i : 0)
+# A clamp beside a coordinate is bound inside it.
+test (i < 4 ? i : 0) < j -> (i < 4 ? i : 0) + 1 <= j
+test j >= (i < 4 ? i : 0) + 1 -> (i < 4 ? i : 0) + 1 <= j
+
+# A loaded value may be a float, so its bounds do not meet: `y <= k < y + 1` holds at `k = y + 0.5`.
+test k < y + 1 && y <= k -> k < y + 1 && y <= k
+test k <= 2 -> k <= 2
+test k / 2 + 1 < 4 -> k / 2 + 1 < 4
+# The constraints stand first, and a test stands once.
+test y <= k && m && j < 4 && m -> j < 4 && y <= k && m

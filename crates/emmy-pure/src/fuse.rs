@@ -2,10 +2,11 @@
 //! declarative recipes.
 //!
 //! The pivot is found among the term's operands: a reduce folding the recipe's pivot ⊕, or a fold this recipe already
-//! fused. The pivot's state is the lift param bound to it; the score is the sub-cone of the lift alpha-equal to the
-//! pivot's own per-element map, operand for operand; and what remains of the lift with that cone cut out, its params
-//! in role order, must equal a channel's pattern by canonical form. A click gives the role-to-name map, and the fused
-//! fold is the recipe instantiated by renaming. Which recipe to try, and where, is the pass's decision.
+//! fused. The pivot's state is the lift param bound to it; the score is the value of the lift that is the pivot's own
+//! per-element map, the two compared as terms with every name fixed ([`crate::same`]); and what remains of the lift
+//! with that value's statements cut out, its params in role order, must be a channel's pattern, parameter for
+//! parameter. A click gives the role-to-name map, and the fused fold is the recipe instantiated by renaming. Which
+//! recipe to try, and where, is the pass's decision.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -14,7 +15,6 @@ use emmy_ir::axis::Axis;
 use emmy_ir::body::Body;
 use emmy_ir::elementwise::ElementwiseOp;
 use emmy_ir::expr::{Expr, Expression};
-use emmy_ir::identity::canonicalize_identity;
 use emmy_ir::protocol::Rewrite;
 use emmy_ir::statement::{Roles, Statement};
 use emmy_ir::{Error, Name, Result};
@@ -23,23 +23,10 @@ use crate::fold::{Fold, Parts, Seed};
 use crate::lambda::Lambda;
 use crate::readings::reduce_canon;
 use crate::rewrite::TermRewrite;
+use crate::same::{Same, same_lambdas, told};
 use crate::twist::{Recipe, Twist};
 
-/// The closed cone defining one name of a lift, and the value each of its params binds.
-struct Cone {
-    lambda: Lambda,
-    values: Vec<Value>,
-}
-
-/// What a cone param binds: a coordinate, a reduce's state (that term), or a projection's result (its own cone).
-enum Value {
-    Coordinate,
-    Term(Fold),
-    Cone(Cone),
-}
-
-/// The kernel's axes by name, and the symbolic extents the launch binds: what a comparison of two values lowers
-/// them under.
+/// The kernel's axes by name, and the symbolic extents the launch binds.
 pub struct Scope<'a> {
     pub axes: &'a [Arc<Axis>],
     pub extents: &'a HashSet<Name>,
@@ -53,33 +40,6 @@ impl Scope<'_> {
             .find(|axis| axis.name == name)
             .ok_or_else(|| Error::Key(format!("'{name}'")))
     }
-}
-
-fn cone(fold: &Fold, name: Name) -> Result<Cone> {
-    // A param this term only passes through is the edge's own cone: the value is the same whether the statements sit
-    // in the lift or in the operand a factoring moved them to.
-    for binding in fold.bindings() {
-        let edge = &fold.operands()[binding.operand];
-        if binding.param == name && edge.axis().is_none() {
-            return cone(edge, edge.exposes()[binding.component]);
-        }
-    }
-    let lambda = fold.lift().cone(name)?;
-    let values = lambda
-        .params()
-        .iter()
-        .map(|param| {
-            let bound = fold.bindings().iter().rfind(|b| b.param == *param);
-            Ok(
-                match bound.map(|b| (&fold.operands()[b.operand], b.component)) {
-                    None => Value::Coordinate,
-                    Some((edge, _)) if edge.axis().is_some() => Value::Term(edge.clone()),
-                    Some((edge, component)) => Value::Cone(cone(edge, edge.exposes()[component])?),
-                },
-            )
-        })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(Cone { lambda, values })
 }
 
 fn renamed(stmt: &Arc<Statement>, names: &HashMap<Name, Name>) -> Arc<Statement> {
@@ -113,61 +73,126 @@ fn slots(params: &[Name], edges: &[Fold]) -> Vec<Vec<Name>> {
         .collect()
 }
 
-impl Cone {
-    /// This cone with the coordinate `old` read as `new`, in its statements and in every value it binds.
-    fn along(&self, old: Name, new: Name) -> Result<Cone> {
-        let values = self
-            .values
-            .iter()
-            .map(|value| {
-                Ok(match value {
-                    Value::Coordinate => Value::Coordinate,
-                    Value::Term(term) => Value::Term(term.rewrite(&TermRewrite {
-                        sigma: HashMap::from([(old, Expression::new(Expr::Var(new)))]),
-                        ..TermRewrite::default()
-                    })?),
-                    Value::Cone(cone) => Value::Cone(cone.along(old, new)?),
-                })
-            })
-            .collect::<Result<_>>()?;
-        let lambda = self.lambda.rename(&HashMap::from([(old, new)]))?;
-        Ok(Cone { lambda, values })
-    }
-}
-
-impl Scope<'_> {
-    /// Two terms compared as values under their actual coordinate scopes, whatever order a lift takes its coordinates
-    /// in and whatever the axes its operands bind are called.
-    fn alike(&self, x: &Fold, y: &Fold) -> Result<bool> {
-        let identity = |term: &Fold| {
-            let body = term.lower(None, &[], self.axes, self.extents)?;
-            canonicalize_identity(&body, false, None)
-        };
-        Ok(identity(x)? == identity(y)?)
-    }
-
-    /// Two cones compared as values: one computation, over the same coordinates and equal operand values.
-    fn same(&self, a: &Cone, b: &Cone) -> Result<bool> {
-        if a.lambda.canonical()? != b.lambda.canonical()? || a.values.len() != b.values.len() {
-            return Ok(false);
-        }
-        let params = a.lambda.params().iter().zip(b.lambda.params());
-        for (names, pair) in params.zip(a.values.iter().zip(&b.values)) {
-            let equal = match pair {
-                (Value::Coordinate, Value::Coordinate) => names.0 == names.1,
-                (Value::Term(x), Value::Term(y)) => self.alike(x, y)?,
-                (Value::Cone(x), Value::Cone(y)) => self.same(x, y)?,
-                _ => false,
-            };
-            if !equal {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
+/// One value of a fold's lift asked whether it is the score of the fold's pivot: what the fusion answers, by the
+/// comparison of two terms with names fixed ([`crate::same`]), and what the keys of the two answer ([`Fold::key`]),
+/// with why where the keys do not tell.
+pub struct Asked {
+    pub name: Name,
+    pub fused: bool,
+    pub key: std::result::Result<bool, String>,
 }
 
 impl Fold {
+    /// The values of this fold's lift that may be the score of `pivot`: every parameter but the axis and the
+    /// pivot's states, and every value the lift defines.
+    fn candidates(&self, pivot: &Fold) -> Vec<Name> {
+        let lift = self.lift();
+        let of_pivot = |param: &Name| {
+            (self.bindings().iter())
+                .any(|b| b.param == *param && self.operands()[b.operand].ptr_eq(pivot))
+        };
+        (lift.params()[1..].iter())
+            .filter(|param| !of_pivot(param))
+            .copied()
+            .chain(lift.body().stmts().iter().flat_map(|stmt| stmt.defines()))
+            .collect()
+    }
+
+    /// The value `name` of this fold's lift as a term of its own: the fold's axis is a free coordinate of it, read
+    /// as `axis`. It holds the operands and the coordinates the value reads and no other, so its free coordinates
+    /// are the value's.
+    fn value_along(&self, name: Name, axis: Name) -> Result<Fold> {
+        let lift = self.lift();
+        let own = lift.params()[0];
+        let cone = lift.cone(name)?;
+        let reads = |param: &Name| cone.params().contains(param);
+        let kept: Vec<Arc<Statement>> = (lift.body().stmts().iter())
+            .filter(|stmt| cone.body().stmts().contains(stmt))
+            .cloned()
+            .collect();
+        // An operand the value reads keeps every parameter it binds, at its place; then the coordinates read, the
+        // axis last.
+        let bound = self.bindings();
+        let mut operands = Vec::new();
+        let mut params = Vec::new();
+        for (at, operand) in self.operands().iter().enumerate() {
+            let own: Vec<Name> = (bound.iter().filter(|binding| binding.operand == at))
+                .map(|binding| binding.param)
+                .collect();
+            if own.iter().any(reads) {
+                operands.push(operand.clone());
+                params.extend(own);
+            }
+        }
+        let free = lift.params()[1 + bound.len()..]
+            .iter()
+            .filter(|param| reads(param));
+        params.extend(free.copied());
+        if reads(&own) {
+            params.push(own);
+        }
+        let mut value = Lambda::new(params, &Body::new(kept), vec![name])?;
+        if own != axis {
+            if lift.params().contains(&axis) {
+                return Err(Error::NotTold(format!(
+                    "a term has no key: its axis read as `{axis}`, a name its lift has"
+                )));
+            }
+            value = value.rename(&HashMap::from([(own, axis)]))?;
+            let sigma = HashMap::from([(own, Expression::new(Expr::Var(axis)))]);
+            for operand in &mut operands {
+                *operand = operand.rewrite(&TermRewrite {
+                    sigma: sigma.clone(),
+                    ..TermRewrite::default()
+                })?;
+            }
+        }
+        Fold::new(Parts {
+            operands,
+            lift: Some(value),
+            ..Parts::default()
+        })
+    }
+
+    /// Whether the value `name` of this fold's lift is the score of `pivot`: the two compared with every name
+    /// fixed, this fold's axis being the pivot's once the two are fused.
+    fn is_score(&self, name: Name, pivot: &Fold, same: &mut Same) -> Result<bool> {
+        let two = || Error::Value("a fused pair is two reduces".into());
+        let axes = (self.axis().ok_or_else(two)?, pivot.axis().ok_or_else(two)?);
+        let score = pivot.lift().results()[0];
+        told(same.values((self, name), (pivot, score), &[axes]))
+    }
+
+    /// Each value of this fold's lift that a fusion onto `pivot` asks about, with the two answers ([`Asked`]).
+    /// `buffers` and `stored` are what a key reads of the kernel ([`Fold::key`]).
+    pub fn score_asked(
+        &self,
+        pivot: &Fold,
+        scope: &Scope,
+        buffers: &emmy_ir::fingerprint::Buffers,
+        stored: &HashSet<Name>,
+    ) -> Result<Vec<Asked>> {
+        let two = || Error::Value("a fused pair is two reduces".into());
+        let axis = pivot.axis().ok_or_else(two)?;
+        let key = |term: Result<Fold>| term?.key(scope.axes, scope.extents, buffers, stored);
+        let theirs = key(pivot.value_along(pivot.lift().results()[0], axis));
+        let mut same = Same::of([scope.axes; 2]);
+        let mut asked = Vec::new();
+        for name in self.candidates(pivot) {
+            let keys = match (key(self.value_along(name, axis)), &theirs) {
+                (Ok(mine), Ok(theirs)) => Ok(mine == *theirs),
+                (Err(refused), _) => Err(refused.to_string()),
+                (_, Err(refused)) => Err(refused.to_string()),
+            };
+            asked.push(Asked {
+                name,
+                fused: self.is_score(name, pivot, &mut same)?,
+                key: keys,
+            });
+        }
+        Ok(asked)
+    }
+
     /// This reduce fused onto the reduce it reads, by `recipe`: one fold carrying both states under the recipe's
     /// twisted ⊕, or `None` when no channel of the recipe clicks.
     pub fn fuse(&self, recipe: &Recipe, scope: &Scope) -> Result<Option<Fold>> {
@@ -192,9 +217,11 @@ impl Fold {
                         continue;
                     }
                 }
-                // A twisted pivot must already carry THIS recipe: another one's carrier is not its pivot.
+                // A twisted pivot must already carry THIS recipe: another one's carrier is not its pivot. A recipe
+                // whose ⊕ is one lambda has a fixed number of states, so its carrier takes no further one.
                 None => {
-                    if pivot.twist().is_none_or(|twist| twist.recipe != *recipe) {
+                    let joins = |twist: &Twist| twist.recipe == *recipe && recipe.combine.is_none();
+                    if !pivot.twist().is_some_and(joins) {
                         continue;
                     }
                 }
@@ -261,21 +288,14 @@ impl Fold {
             .map(|(p, _)| *p)
             .collect();
         let g = pivot_params[0];
-        let score = cone(pivot, pivot.lift().results()[0])?;
-        let candidates: Vec<Name> = lift.params()[1..]
-            .iter()
-            .filter(|p| !pivot_params.contains(p))
-            .copied()
-            .chain(lift.body().stmts().iter().flat_map(|stmt| stmt.defines()))
-            .collect();
-        for x in candidates {
-            // The cone may read coordinates free: this fold's own axis is the pivot's once fused, so it is compared
-            // under the pivot's name, while the residual below is cut by the cone's own statements.
-            let found = cone(self, x)?;
-            if !scope.same(&found.along(old, new)?, &score)? {
+        let mut same = Same::of([scope.axes; 2]);
+        for x in self.candidates(pivot) {
+            // The value may read coordinates free: this fold's own axis is the pivot's once fused, so the two are
+            // compared with the two axes as one, while the residual below is cut by the value's own statements.
+            if !self.is_score(x, pivot, &mut same)? {
                 continue;
             }
-            let found = found.lambda;
+            let found = lift.cone(x)?;
             // What remains of the lift with the score cut out, closed over what it still reads: `(score, pivot,
             // *extras)` in role order, the extras operand-bound values.
             let cut = found.body().stmts();
@@ -301,7 +321,7 @@ impl Fold {
                 if let Some(pattern) = &channel.pattern
                     && recipe.base[1 + index].name() == plus
                     && let Some(pattern) = self.spelled(recipe, pattern, scope)?
-                    && rest.canonical()? == pattern.canonical()?
+                    && told(same_lambdas(&rest, &pattern))?
                 {
                     matched = Some((index, pattern));
                     break;
@@ -467,8 +487,7 @@ impl Fold {
                         &Body::new(stmts),
                         injected.results().to_vec(),
                     )?);
-                    let contribution =
-                        cone(&Fold::new(parts)?, injected.results()[0])?.along(old, new)?;
+                    let contributing = Fold::new(parts)?;
                     // A shared dependent can reach the pivot again through another score cone. Reuse its state only
                     // when both copies inject the same value into the same channel.
                     let agrees = slot != 0
@@ -476,8 +495,11 @@ impl Fold {
                             .twist()
                             .is_some_and(|twist| twist.channels[slot - 1] == index)
                         && pivot.init()[slot] == init
-                        && scope
-                            .same(&cone(pivot, pivot.lift().results()[slot])?, &contribution)?;
+                        && told(Same::of([scope.axes; 2]).values(
+                            (pivot, pivot.lift().results()[slot]),
+                            (&contributing, injected.results()[0]),
+                            &[(new, old)],
+                        ))?;
                     if !agrees {
                         return Err(Error::Value(format!(
                             "conflicting definitions of twisted state '{name}'"

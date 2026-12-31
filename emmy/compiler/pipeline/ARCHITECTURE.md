@@ -604,8 +604,13 @@ At a **schedule fork** (one kernel's row):
    stored once no regime holds that scope — never a row or a decision a bench here recorded. A golden file is
    the DB's shape, so the import goes row for row: every kernel a `kernel` row, every decision a `routing` row (and a
    `taken` row where a row of the file sits below it), every measured row in the live input regime
-   (`evidence.regime_live`) a `perf` row of its kernel. The one thing the import computes is the key: the file points
-   at a kernel by its position in the file, the DB by the exact identity of its Loop IR (`GoldenFile.identities`). An
+   (`evidence.regime_live`) a `perf` row of its kernel. The import computes two things of each kernel, both off its
+   Loop IR (`GoldenFile.identities`): the exact identity the DB names it by, where the file points at it by its
+   position, and the key a kernel in another spelling is found by. And it names each
+   decision: a file may spell a cut as an earlier compiler did, while a fork spells it by the key of its value, so the
+   import reads the arm off the kernels the decision minted (`evidence.arms_by_key`, `passes/ARCHITECTURE.md`). The
+   named arm is a computed value, held in the DB under its version and never in the file. A decision whose pieces do
+   not say which cut it is keeps the arm it is stored with, which no fork offers, and the log counts it. An
    unmeasured row (a proposal) is not evidence: `run --golden PATH --bench` measures it under a hand pin and writes
    the measurement as `perf` rows, after which it deploys like any other;
 2. the prior's `mean_scores` argmin — only when no candidate has any evidence at all. Score ties break by
@@ -671,16 +676,15 @@ beside the traced programs the targets were lowered from. Its uses are measured 
 (above), pinned measurement (`run --golden PATH --bench`, `--ab`), training data for the offline prior (`emmy fit`,
 through `emmy db import` and `emmy db export`), the `emmy eval` datasets, and regression reference points.
 
-At deploy a golden is tune DB rows, nothing more (`golden.evidence.import_rows`): each kernel entry is a `kernel`
-row, each routing entry the `routing` row of the decision it records, each measured row the `perf` row of its
-kernel, with the golden's digest as its source. A file stores no identity, so the import computes the key:
-each stored kernel's exact identity, from its Loop IR (`GoldenFile.identities` — a lift per formed kernel, once per
-loaded file, on `EMMY_WORKERS` forked processes), and the rows are filed under it. A record finds a kernel already
-stored through the same identities (`GoldenFile.add_kernel`). A stored kernel whose body no longer lowers is skipped
-with a warning, and its rows are no evidence. An import writes in one transaction (`SearchDB.transaction`): the tune
-DB otherwise commits each statement on its own, and a working golden is imported again whenever it changed. Whether
-a file still describes what the compiler builds is the restamp's question (Part 7): a stale file is one
-`emmy golden restamp` would change.
+At deploy a golden is tune DB rows, nothing more (`golden.evidence.import_rows`): each kernel entry is a `kernel` row,
+each routing entry the `routing` row of the decision it records, each measured row the `perf` row of its kernel, with
+the golden's digest as its source. A file stores no identity, so the import computes it: each stored kernel's exact
+identity and its key, from its Loop IR (`GoldenFile.identities` — a lift per formed kernel, once per loaded file, on
+`EMMY_WORKERS` forked processes), and the rows are filed under it. A record finds a kernel already stored through the
+same identities (`GoldenFile.add_kernel`). A stored kernel whose body no longer lowers is skipped with a warning, and
+its rows are no evidence. An import writes in one transaction (`SearchDB.transaction`): the tune DB otherwise commits
+each statement on its own, and a working golden is imported again whenever it changed. Whether a file still describes
+what the compiler builds is the restamp's question (Part 7): a stale file is one `emmy golden restamp` would change.
 
 **Goldens are the prior's training data.** `emmy fit` enumerates, for each kernel a golden row was measured on, the
 candidates that kernel offers, and trains the weights to rank the recorded row well inside that set (Part 8).
@@ -783,13 +787,36 @@ its cuts exactly as a full compile does, and schedules nothing. **No arm is with
 unchanged.** A retired cut withdraws ONE splice — the blocklisted decision identity at that node — and the fork is
 decided again over what remains.
 
-**Evidence joins on the kernel's exact identity and the context, and nothing else.** A measured row describes a
-candidate when it was measured on the candidate's kernel: the index (`greedy._Measured`) is keyed by exact identity
-for the evidence pick (tune DB rows and golden rows alike) and for the disqualification tier, and a fork asks for
-the rows of its own kernel (`wire.kernel_identity`). No feature takes part in the join, so a featurizer change
-cannot disable a measured read, distinct bodies with equal histograms never exchange schedules, and a piece a cut
-mints never reads its parent's rows. The index spans the deploy's own context key — one regime, one key, one lane —
-and the pick is the plain argmin over the matching measured rows.
+**Evidence joins on the kernel's exact identity and the context, and no feature takes part.** A measured row describes a
+candidate when it was measured on the candidate's kernel: the index (`greedy._Measured`) is keyed by exact identity for
+the evidence pick (tune DB rows and golden rows alike) and for the disqualification tier, and a fork asks for the rows
+of its own kernel (`wire.kernel_identity`), or of the stored kernel that is its kernel in another spelling (below). So a
+featurizer change cannot disable a measured read, distinct bodies with equal histograms never exchange schedules, and a
+piece a cut mints never reads its parent's rows. The index spans the deploy's own context key — one regime, one key, one
+lane — and the pick is the plain argmin over the matching measured rows.
+
+**Which stored kernel a live one is, the key decides** (`SearchDB.same_as`). The exact identity is a key of a kernel's
+text, so one kernel written in two ways has two. A kernel the DB holds no row of is asked for among the stored kernels
+with its key (`KernelKey`, the `emmy_ir.labelled_key` of its body), which follows no spelling and no name. The key is
+a text that says what the kernel stores. The `key` column holds a hash of it, which finds the rows that may have it,
+and `key_text` holds the text, which decides. The key comes with a label for each buffer and an order of the named
+sizes: buffers of one label are one buffer, and sizes at one place are one size. The matched buffers have to have one
+type and shape, compared by label.
+
+How much of the stored kernel's evidence applies depends on the order of its body (`Same.in_order`). Where the buffers
+fill the same roles, all of it does, at the live kernel's sizes under the stored kernel's names: a schedule row names
+buffers by role and places by the order of the body, so it applies as spelled. Where they fill other roles, a place such
+as `TILE@map.1/inner` may be another fold, so no schedule row is read, and neither is a split or a layout. A row whose
+keys name no place is left out too, since the one place it means is found by the order as well. A cut is named by the
+key (`passes/ARCHITECTURE.md`) and means one cut on both, so the cuts are read, each at the sum of its stored pieces'
+prices. Where one is priced, the time the stored kernel ran whole in is read beside it (`SearchDB.whole_time`), as the
+price of keeping the kernel whole and never as a schedule. A compile then takes such a cut on evidence, and the forks of
+the pieces it mints ask for their own rows under the same rule: a piece in another order than the stored one takes a
+schedule by the prior.
+
+Of several stored kernels of one key, one in the live kernel's order goes first, then one that holds a decision.
+Nothing is taken for a kernel with no key, or for one with a buffer that no stored cell depends on, which has no
+label. Each outcome is counted (`SearchDB.matched`) and logged. A live kernel's key is computed once per DB object.
 
 **Retries are decide-wrappers over a deterministic re-resolve** — every other choice replays identically (cheap
 non-chronological backtracking, no snapshots). A fragment kernel's refused row blocklists at that piece's own schedule
@@ -892,11 +919,9 @@ pick one; don't invent a third:
   (`features.stamps`: a stmt/op histogram, loop extents and operand dtypes) and the knob row (tuning knobs encode by
   type, `MMA` expands to atom props). The knob row holds decisions only; every fact about the kernel is computed
   from the kernel.
-- **Measurement identity = the kernel's exact identity, the sizes it was benched at and its knobs**, under the card
-  and the regime — ground truth about *materialized kernels*: `perf` rows and the
-  kernels a routing row names. The exact identity (`identity_key(structural=False, with_io=True)`)
-  keys the `kernel` table too: the clustered deploy identity merges kernels that differ only in their pointwise op,
-  so it cannot key a definition.
+- **Measurement identity = the kernel's exact identity, the sizes it was benched at and its knobs**, under the card and
+  the regime — ground truth about *materialized kernels*: `perf` rows and the kernels a routing row names. The exact
+  identity (`identity_key(with_io=True)`) keys the `kernel` table too.
 
 ### Kernel facts are computed, never stored
 
@@ -1032,11 +1057,11 @@ else.
 
 **Nothing migrates.** A file whose tables have other columns than the DDL was written by another emmy: a writer open
 re-creates EVERY table empty (dropping one would orphan the rows that reference it) — the rows are regenerable
-(re-bench, or `emmy db import --fresh`) — and a read-only open refuses the file. Foreign keys are enforced on
-every connection. The same holds for the `kernel` key: `PRAGMA user_version` (`db._VERSION`) names the wire and the
-identity computation the rows were written under, and a file under another version is re-created the same way. Bump
-it when either changes — `tests/compiler/pipeline/search/db/test_db.py` pins a few identities and goes red when the
-computation moves.
+(re-bench, or `emmy db import --fresh`) — and a read-only open refuses the file. Foreign keys are enforced on every
+connection. The same holds for what a `kernel` row holds computed, its exact identity and its key with the text, the
+labels and the order of sizes behind it: `PRAGMA user_version` (`db.VERSION`) names the wire and the two computations
+the rows were written under, and a file under another version is re-created the same way. Bump it when any of them
+changes — `tests/compiler/pipeline/search/db/test_db.py` pins a few identities and goes red when the computation moves.
 
 **Drift checks** (`emmy db check`, `SearchDB.drift`). A tune DB is a cache: a row the current code disagrees with
 is re-benched or re-imported, never patched, so the checks are the cheap ones over the tables themselves: every row
@@ -1235,10 +1260,10 @@ body and rows; a target no fresh kernel writes all the outputs of, and none is u
 decisions and rows; the fresh kernels that write a split target's outputs, and every fresh kernel of a program no
 stored target stands in, become targets with no row, so no traced program loses its kernels (one that holds some of
 its kernels on purpose, as a realization case does, keeps just those);
-a decision whose seams the fresh parent no longer offers is re-spelled when
+a decision whose seams the fresh parent no longer offers is re-spelled by the values its stored pieces store, which
+name the cut by their keys (`arm_of_pieces`), or, where they do not, when
 another cut of the fresh parent — subroutines that store the stored workspaces' dtypes and sizes, output regions that
-store the stored outputs — mints exactly its stored pieces (a seam key is its subroutine's content, so a change to how
-a value is written moves it while the computation stays; the pieces' identities, computed now from their stored
+store the stored outputs — mints exactly its stored pieces (the pieces' identities, computed now from their stored
 bodies, are what the decision cut; a cut of many seams is found one workspace at a time, the seams the decision still
 names tried first; and a decision stores one workspace per subroutine it cuts, so a write of its pieces beyond those is
 an output, whatever the piece calls it) — or, where the change
@@ -1579,7 +1604,8 @@ The "owning rule" for the schedule codecs is the tile scheduler (the `040_schedu
 enumerator spells each family exactly once, site-local, where a row becomes stored state.
 
 **`PLACE`** (STR structural fork, `fuse`, `cut` or `keep`) — the kernel placement of a seam: a subroutine of the
-kernel's outlined body, addressed by its content (`PLACE@s_<12 hex>`), or an output region (`PLACE@store.<n>`), decided
+kernel's outlined body, addressed by the key of its value (`PLACE@v_<12 hex>`, `PLACE@s_<12 hex>` for a value with no
+key), or an output region (`PLACE@store.b<n>`), decided
 before classic sites exist. The maximal fused kernel and every cut are siblings (`passes/ARCHITECTURE.md`). A value no
 piece can compute ahead of the steps it reads (a value of a step, or a value that reads a recurrence the kernel runs
 itself) is a seam whose one arm is `keep`: the kernel computes it once into a buffer of its own. A cut is
@@ -1737,18 +1763,16 @@ New golden inventories and measurements record the effective umbrella explicitly
 
 ### Classic schedule keys
 
-Structural choices finish before the `TileOp` indexes its Fold root. Each shared Fold object gets
-one preorder integer id; every consumer operand position gets a distinct `(consumer id, operand position)` tuple, even
-when two edges reach the same producer. The strict codec spells kernel choices as bare `WORK` / `RASTER`. `TILE`,
-`REDUCE`, and `STAGE` are also
-bare when their family has one applicable consumer node; only an ambiguous family carries the site's route
-(`TILE@map.1/twist.1/inner`). `STAGE` is one
-transport decision shared by the applicable operand edges at that consumer. Empty direct values remain explicit, so
-every leaf has the same key vocabulary.
+Structural choices finish before the `TileOp` indexes its Fold root. Each shared Fold object gets one preorder integer
+id; every consumer operand position gets a distinct `(consumer id, operand position)` tuple, even when two edges reach
+the same producer. The strict codec spells kernel choices as bare `WORK` / `RASTER`. `TILE`, `REDUCE`, and `STAGE` are
+also bare when their family has one applicable consumer node; only an ambiguous family names its site, by its route from
+the root (`TILE@map.1/twist.1/inner`). `STAGE` is one transport decision shared by the applicable operand edges at that
+consumer. Empty direct values remain explicit, so every leaf has the same key vocabulary.
 
-`PLACE` alone retains the Fold tree-path grammar because it changes kernel boundaries before classic sites exist.
-Repository goldens retain the shortest unambiguous grammar; mutable tune DB rows are discarded after a re-key,
-never migrated. `tuning_knob_items` renders keys as stored and all decode paths use `ClassicScheduleCodec`.
+`PLACE` names no node: a cut is spelled by the key of its value, since it changes kernel boundaries before classic sites
+exist (`passes/ARCHITECTURE.md`). Mutable tune DB rows are discarded after a re-key, never migrated. `tuning_knob_items`
+renders keys as stored and all decode paths use `ClassicScheduleCodec`.
 
 ### Odds and ends
 
@@ -1772,14 +1796,17 @@ of algebraic rewrites they may apply are documented there too.
 | `frontend/decomposition/` | Rewrite frontend ops (`LinearOp`, `MatmulOp`, `SdpaOp`, layout ops, fused `rms_norm` / `layer_norm` / `softmax`) into tensor-IR primitives + layout-only `IndexMapOp`s, broadcast-explicit via `_broadcast.broadcast_to`. |
 | `frontend/optimization/`  | `compose_indexmaps`: collapse chains of single-source / single-consumer `IndexMapOp` into one coord_map, so trivial layout kernels don't block fusion. |
 | `loop/lowering/`           | `lower_*` rules wrap each surviving tensor primitive in a single-op `LoopOp` (one wrapper, `_kernel.lowered`); a scan writes its running fold after every ordered scan-axis update. |
-| `loop/fusion/`            | `merge_loop_ops` decides every region of the Loop subgraph, then joins each into one kernel without consulting Tile IR or schedule support: each loop's stored value is a subroutine and each read of it a call (`assembly.joined`), and the normal form writes an unrolled recurrence as one recurrence (`passes/ARCHITECTURE.md`). Non-reconvergent consumers become ports of one multi-output `LoopOp`. Only semantic splice legality stops a merge. `type_loads` then writes on every load of a fused kernel, and of the subroutines it keeps, the type of the buffer it reads, so the body says how wide each value is. |
+| `loop/fusion/` | `merge_loop_ops` decides every region of the Loop subgraph, then joins each into one kernel without consulting Tile IR or schedule support: each loop's stored value is a subroutine and each read of it a call (`assembly.joined`), and normalization rolls an unrolled recurrence into one (`passes/ARCHITECTURE.md`). Non-reconvergent consumers become ports of one multi-output `LoopOp`. Only semantic splice legality stops a merge. `type_loads` then writes on every load of a fused kernel, and of the subroutines it keeps, the type of the buffer it reads, so the body says how wide each value is. |
 | `tile/{lift,cut,schedule}/` | `010_lift` forms each kernel through `lift_kernel`, its recurrences included (each a loop of the term whose state is a buffer of the kernel's own; cutting one out is a choice of `030_cut`, and launching the kernel once a step one of `040_schedule`), the formation cut and split pieces share: it re-fuses free axes a fused reshape split (`p → f/Q, q → f%Q`, kept only when every access folds clean), so split and unsplit spellings of one contraction converge to one kernel identity, then converts the complete inner loop nest to a canonically factored Fold tree; `020_twisted` rewrites the exp family; `030_cut` reaches a fixpoint over stored-edge cuts, constant layouts, then cross-CTA splits; `040_schedule` schedules each stored tree. |
 | `lowering/kernel/`        | `010_materialize` lowers the selected schedule through `_factor.factorize`, followed by the Kernel IR peepholes. See [`passes/lowering/kernel/ARCHITECTURE.md`](passes/lowering/kernel/ARCHITECTURE.md). |
 | `lowering/cuda/`          | `delegate_zero_init` (first) moves an atomic accumulator's per-launch zero-init off the runtime memset and into a dataflow-predecessor kernel as a `ZeroPrologue` stmt (every thread of the grid writes a stride of zero words ahead of the kernel's own work; stream order guarantees happen-before) — one CUDA-graph MEMSET node saved per site; the capture's first launch and symbolic-shaped accumulators keep their memset, and the slab planner starts the buffer's live interval at the delegating launch (`CudaOp.zero_prologues`). `lower_kernelop` then compiles the kernel to PTX with the Kernel IR to PTX compiler (`ir/kernel/ptx.py`, the `emmy-ptx` crate) and mutates the node's op to `CudaOp` in place; a refusal of the compiler is an error. |
 
-SiLU decomposition follows PyTorch opmath precision: f16 and bf16 inputs widen once to f32, the primitive
-negative/exp/denominator/reciprocal chain and final product compute in f32, and the result converts once to the
-declared output dtype. F32 and f64 inputs retain their dtype, so decomposition never demotes a wider input.
+`020_operation_texts` holds one table: each operation Loop IR does not hold, as its text over the ones it does. One
+rule gives the types. The steps of a text compute at f32 where the value is f16 or bf16, and the last step has the type
+of the operation, so a composite (`silu`, `sigmoid`, `softplus`, `gelu`) rounds once, as PyTorch's does. A text of one
+step has the type of the operation, a text of truth values is a truth value, and one of whole numbers or f64 keeps its
+type. The lift into Loop IR (`010_lower_elementwise`) refuses an operation outside the set, which is what holds the
+rule to having run everywhere.
 
 ## Dump hooks (`dump.py`)
 

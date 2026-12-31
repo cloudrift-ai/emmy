@@ -1,0 +1,28 @@
+# A sum written out over the cells of a buffer is the loop that adds them up, as a sum written out over the calls of
+# one subroutine is. The loads stand a step apart and one sum alone reads them, each taken the same number of times.
+# body
+for i in 0..4:
+  for k in 0..3:
+    f32 x = load X[i, k]
+    s <- add(s, x) over k
+  f32 w = load W[i]
+  m = 0.5 * s + w
+  O[i] = m
+# body
+for i in 0..4:
+  f32 a = load X[i, 0]
+  f32 b = load X[i, 1]
+  f32 c = load X[i, 2]
+  f32 w = load W[i]
+  m = 0.5 * a + 0.5 * b + w + 0.5 * c
+  O[i] = m
+# form
+sub s_1ff0a08a0856(p0 in 0..4) -> v0:
+  for a0 in 0..3:
+    f32 in0 = load X[p0, a0]
+    acc0 <- add(acc0, in0) over a0
+  f32 in1 = load W[p0]
+  v0 = 0.5 * acc0 + in1
+for a0 in 0..4:
+  v0 = call s_1ff0a08a0856[X, W](a0)
+  O[a0] = v0

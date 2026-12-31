@@ -196,15 +196,15 @@ class ElementwiseOp(_ElementwiseImplOp):
 
 @dataclass(frozen=True)
 class ReduceLikeOp(_ElementwiseImplOp):
-    """Shared base for the axis-folding ops (``ReduceOp`` / ``ScanOp``): a ``sum``-default
+    """Shared base for the axis-folding ops (``ReduceOp`` / ``ScanOp``): an ``add``-default
     ``ElementwiseImpl`` combine over one ``axis``, resolved to its numpy spelling."""
 
-    op: ElementwiseImpl = field(default_factory=lambda: ElementwiseImpl("sum"))
+    op: ElementwiseImpl = field(default_factory=lambda: ElementwiseImpl("add"))
     axis: int | str = 0
 
     def _spelling(self):
         """The ``ReduceSpelling`` for this combine, or raise if it has none."""
-        spelling = _REDUCE_SPELLING.get(self.op.reduce_canon)
+        spelling = _REDUCE_SPELLING.get(self.op.name)
         if spelling is None:
             raise NotImplementedError(f"{type(self).__name__}.forward: unknown fn {self.op.name!r}")
         return spelling
@@ -214,7 +214,7 @@ class ReduceLikeOp(_ElementwiseImplOp):
 class ReduceOp(ReduceLikeOp):
     """Collapse one or more dimensions via an associative binary op.
 
-    ``op`` is the combine (``sum`` / ``max`` / ``prod`` / …); ``axis`` is
+    ``op`` is the combine (``add`` / ``maximum`` / ``multiply`` / …); ``axis`` is
     the reduced dimension (concrete int or symbolic name).
 
     ``range`` is the part of ``axis`` the reduction walks, a start and an exclusive end over the other coordinates

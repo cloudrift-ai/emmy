@@ -72,7 +72,8 @@ def test_lower_reduce_allows_symbolic_free_axis_static_reduce():
     lowered = Pipeline.build(["loop/lowering"]).run(graph)
     loop_nodes = [n for n in lowered.nodes.values() if isinstance(n.op, LoopOp)]
     assert loop_nodes, "expected at least one LoopOp after lowering"
-    extents = {ax.name: ax.extent for n in loop_nodes for ax in n.op.axes}
+    # The reduce loop stands in the subroutine of what the kernel stores: the axes are read off the kernel written out.
+    extents = {ax.name: ax.extent for n in loop_nodes for ax in n.op.written_out().axes}
     assert Dim("seq_len") in extents.values(), f"free symbolic axis lost: {extents}"
     assert Dim(2048) in extents.values(), f"static reduce axis missing: {extents}"
 
@@ -268,7 +269,8 @@ def test_reshape_negative_one_infers_through_symbolic_dim():
     loops = [n for n in out.nodes.values() if isinstance(n.op, LoopOp)]
     assert loops, "expected at least one LoopOp after lowering"
     # The reshape's inferred -1 is the static 32 (128 / 4); seq_len threads through unchanged.
-    extents = {(ax.name, ax.extent) for n in loops for ax in n.op.axes}
+    # The kernel's nest is one loop, so the axes are read off the kernel written out, its loop in its digits.
+    extents = {(ax.name, ax.extent) for n in loops for ax in n.op.written_out().axes}
     assert any(e == Dim("seq_len") for _, e in extents), f"seq_len axis dropped: {extents}"
     assert any(e == Dim(32) for _, e in extents), f"reshape -1 didn't infer to static 32: {extents}"
 

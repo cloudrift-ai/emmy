@@ -1,0 +1,14 @@
+# One loop stores a choice and sums it; the choice's test reads the loop's axis and an outer one. The merge of sibling
+# nests did not settle. Generator seed 46743883 (`store two ahead deep`), shrunk.
+# body
+for i1 in 0..2:
+  for i2 in 0..2:
+    for k3 in 0..3 - i2 of 3:
+      f32 x5 = load W[0]
+      f32 x6 = load X[k3, 2 - k3 - i2]
+      v7 = select:
+        x5 when 1 - k3 < i1
+        x6 when true
+      t4 <- add(t4, v7) over k3
+      B8[i1, i2, k3] = v7
+    O33[i1, i2] = t4

@@ -1,0 +1,48 @@
+# The loops one reduction folds over, nested to any depth, are one loop: a sum has no order and no nesting. It is so
+# where the inner loops give totals of their own, where a value is loaded between two loops, and where the innermost
+# loop is the most significant digit of what the load reads.
+# body
+for i in 0..8:
+  f32 x = load X[i]
+  f32 y = load Y[i / 4]
+  p = x * y
+  s <- add(s, p) over i
+O[0] = s
+# body
+for i in 0..2:
+  f32 y = load Y[i]
+  for j in 0..2 seed=false:
+    for k in 0..2 seed=false:
+      f32 x = load X[4 * i + 2 * j + k]
+      p = x * y
+      s <- add(s, p) over i, j, k
+O[0] = s
+# body
+for i in 0..2:
+  f32 y = load Y[i]
+  for j in 0..2:
+    for k in 0..2:
+      f32 x = load X[4 * i + 2 * j + k]
+      p = x * y
+      u <- add(u, p) over k
+    t <- add(t, u) over j
+  s <- add(s, t) over i
+O[0] = s
+# body
+for k in 0..2:
+  for j in 0..2 seed=false:
+    for i in 0..2 seed=false:
+      f32 x = load X[4 * i + 2 * j + k]
+      f32 y = load Y[i]
+      p = x * y
+      s <- add(s, p) over i, j, k
+O[0] = s
+# form
+sub s_78e07fd4ecba() -> acc0:
+  for a0 in 0..8:
+    f32 in0 = load Y[a0 / 4]
+    f32 in1 = load X[a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+v0 = call s_78e07fd4ecba[Y, X]()
+O[0] = v0

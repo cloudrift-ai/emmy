@@ -22,10 +22,16 @@ for i in 0..4:
     m <- add(m, s) over k
   Y[i] = m
 # form
+sub s_1ebab0df758a(p0 in 0..4) -> acc0:
+  for a0 in 0..16:
+    f32 in0 = load S[p0, a0]
+    acc0 <- add(acc0, in0) over a0
+sub s_5fbd0bfeae78(p0 in 0..4) -> acc0:
+  for a0 in 0..16:
+    f32 in0 = load S[p0, a0]
+    acc0 <- maximum(acc0, in0) over a0
 for a0 in 0..4:
-  for a1 in 0..16:
-    f32 in0 = load S[a0, a1]
-    acc0 <- add(acc0, in0) over a1
-    acc1 <- maximum(acc1, in0) over a1
-  Y[a0] = acc0
-  Z[a0] = acc1
+  v0 = call s_1ebab0df758a[S](a0)
+  v1 = call s_5fbd0bfeae78[S](a0)
+  Y[a0] = v0
+  Z[a0] = v1

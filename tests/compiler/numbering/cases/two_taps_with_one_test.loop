@@ -1,6 +1,6 @@
 # Two taps whose tests do not move with their rows: the second reads the row one step on, but its test is not the
-# first's one step on. Two computations, from the forms case of the same name. Written out, the second test is
-# `0 == t`, and the two numbers differ for that alone.
+# first's one step on. Two computations, from the forms case of the same name. The second test is an equality, as the
+# rule reads it written out, so the two are no one block.
 # body
 for t in 0..12:
   for c in 0..16:
@@ -9,10 +9,10 @@ for t in 0..12:
     s = select:
       a when t < 3
       b when true
-    d = load H[c, t < 1 ? t + 2 : 0]
-    e = load X[c, t < 1 ? 0 : t - 2]
+    d = load H[c, 0 == t ? 2 : 0]
+    e = load X[c, 0 == t ? 0 : t - 2]
     u = select:
-      d when t < 1
+      d when 0 == t
       e when true
     w = load P[c, 0]
     y = load P[c, 1]

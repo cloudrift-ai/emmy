@@ -1,6 +1,7 @@
-# The product of the rows of one number, beside the product of a row with the next: neither is the other at a place of
-# its own, so the two sums stay two. This case holds where the decision that
-# a value at one place is a call of the value at any place stops.
+# The product of the rows of one number, beside the product of a row with the next. The two rows are one at the first
+# value and a row apart at the second, so the two sums are one subroutine over the row and how far on the other row is,
+# none or one: the smallest box, every cell of which a call reads. This case holds the decision that a value at one
+# place is a call of the value at any place, and that its parameters are those of the smallest box.
 # body
 for i in 0..8:
   for j in 0..8:
@@ -16,17 +17,16 @@ for i in 0..8:
     v = s - t
     out[i, j] = v
 # form
-sub s_192b4dfdcdd6(p0 in 0..8) -> v2:
+sub s_33a7355d9b70(p0 in 0..8, p1 in 0..2) -> acc0:
   for a0 in 0..16:
-    in0 = load Y[p0 + 1, a0]
-    in1 = load Y[p0, a0]
-    in2 = load X[p0, a0]
-    v0 = in0 * in2
-    v1 = in1 * in2
+    in0 = load Y[p0 + p1, a0]
+    in1 = load X[p0, a0]
+    v0 = in0 * in1
     acc0 <- add(acc0, v0) over a0
-    acc1 <- add(acc1, v1) over a0
-  v2 = acc1 - acc0
-for a0 in 0..8:
-  for a1 in 0..8:
-    v0 = call s_192b4dfdcdd6[Y, X](a1)
-    out[a0, a1] = v0
+sub s_bca0a0135e46(p0 in 0..8) -> v2:
+  v0 = call s_33a7355d9b70[Y, X](p0, 0)
+  v1 = call s_33a7355d9b70[Y, X](p0, 1)
+  v2 = v0 - v1
+for a0 in 0..64:
+  v0 = call s_bca0a0135e46[Y, X](a0 % 8)
+  out[a0 / 8, a0 % 8] = v0

@@ -11,11 +11,15 @@ for i in 0..8:
   q = y + 1
   Q[i] = q
 # form
+sub s_8b259155a022(p0 in 0..8) -> v0:
+  f32 in0 = load Y[p0]
+  v0 = in0 + 1.0
+sub s_4b97ddd75e8b(p0 in 0..8, p1 in 0..4) -> v0:
+  f32 in0 = load X[p0, p1]
+  v0 = 2.0 * in0
 for a0 in 0..8:
-  f32 in0 = load Y[a0]
-  v0 = in0 + 1
+  v0 = call s_8b259155a022[Y](a0)
   for a1 in 0..4:
-    f32 in1 = load X[a0, a1]
-    v1 = 2 * in1
+    v1 = call s_4b97ddd75e8b[X](a0, a1)
     P[a0, a1] = v1
   Q[a0] = v0

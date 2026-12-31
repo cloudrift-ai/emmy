@@ -4,6 +4,7 @@ dimensions of the accesses they define."""
 from importlib import import_module
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from emmy.compiler.dim import Dim
@@ -38,6 +39,15 @@ def _flat(body: str, shapes: dict[str, tuple], paged: tuple = ()) -> KernelOp:
         return kernel
 
 
+#: Every cell of the tile ``_flat`` opens: how an index is spelled is the optimizer's, the element it names is not.
+AT_I, AT_J, AT_K = np.meshgrid(np.arange(4), np.arange(132), np.arange(8), indexing="ij")
+
+
+def _names(index, element) -> bool:
+    """Whether ``index`` is the element ``element`` at every cell of the tile."""
+    return np.array_equal(np.broadcast_to(index.eval({"i": AT_I, "j": AT_J, "k": AT_K}), AT_I.shape), element)
+
+
 def _accesses(kernel: KernelOp, kind) -> list[str]:
     return [", ".join(str(part) for part in stmt.index) for stmt in kernel.body.iter() if isinstance(stmt, kind)]
 
@@ -57,11 +67,12 @@ def test_a_buffer_past_the_32_bit_range_widens_each_coordinate() -> None:
     assert str(wide) == "(long long)a0 * 1073741824 + (long long)a1 * 2097152 + (long long)a2 * 1024 + (long long)a3"
 
 
-def test_a_load_and_a_write_take_one_index_spelled_affine() -> None:
-    """``(2 * i + 1, j, k)`` into a 16 x 132 x 8 buffer is one sum of a term per name and a constant."""
+def test_a_load_and_a_write_take_one_index() -> None:
+    """``(2 * i + 1, j, k)`` into a 16 x 132 x 8 buffer is one row-major element."""
     kernel = _flat("f32 x = load A[2 * i + 1, j, k]\nf32 O[i, j, k] = x", {"A": (16, 132, 8), "O": (4, 132, 8)})
-    assert _accesses(kernel, Load) == ["2112 * i + 8 * j + k + 1056"]
-    assert _accesses(kernel, Write) == ["1056 * i + 8 * j + k"]
+    ((loaded,),) = (stmt.index for stmt in kernel.body.iter() if isinstance(stmt, Load))
+    ((stored,),) = (stmt.index for stmt in kernel.body.iter() if isinstance(stmt, Write))
+    assert _names(loaded, 1056 * (2 * AT_I + 1) + 8 * AT_J + AT_K) and _names(stored, 1056 * AT_I + 8 * AT_J + AT_K)
     check_input(kernel.body, {"A": "f32", "O": "f32"})
 
 
@@ -74,7 +85,8 @@ def test_an_access_of_a_paged_buffer_keeps_its_dimensions() -> None:
     with pytest.raises(ValueError, match="holds one index per dimension"):
         check_input(paged.body, {"K": "f32"})
     whole = _flat(body, {"K": (4, 132, 8)}, paged=(("K", 1, 256),))
-    assert _accesses(whole, Load) == ["1056 * i + 8 * j + k"]
+    ((loaded,),) = (stmt.index for stmt in whole.body.iter() if isinstance(stmt, Load))
+    assert _names(loaded, 1056 * AT_I + 8 * AT_J + AT_K)
 
 
 def test_what_its_dimensions_define_keeps_them() -> None:
@@ -89,10 +101,13 @@ def test_what_its_dimensions_define_keeps_them() -> None:
         "CpAsyncCopy(smem=s, smem_index=(0, 0), src=A, src_index=(i, j, 0), nbytes=16, lane_index=(i, 8), lane_rows=8)"
     )
     kernel = _flat(body, {"A": (4, 132, 8)})
-    assert _accesses(kernel, Write) == ["i, k", "64 * i + k"]
+    volta, linear = (stmt.index for stmt in kernel.body.iter() if isinstance(stmt, Write))
+    assert [str(part) for part in volta] == ["i", "k"] and len(linear) == 1 and _names(linear[0], 64 * AT_I + AT_K)
     plain, lane = (stmt for stmt in kernel.body.iter() if isinstance(stmt, CpAsyncCopy))
-    assert [str(e) for e in plain.smem_index] == ["64 * i + 8"] and [str(e) for e in plain.src_index] == ["1056 * i + 8 * j"]
-    assert [str(e) for e in lane.smem_index] == ["0", "0"] and [str(e) for e in lane.src_index] == ["1056 * i + 8 * j"]
+    assert len(plain.smem_index) == 1 and _names(plain.smem_index[0], 64 * AT_I + 8)
+    assert [str(e) for e in lane.smem_index] == ["0", "0"]
+    for copy in (plain, lane):
+        assert len(copy.src_index) == 1 and _names(copy.src_index[0], 1056 * AT_I + 8 * AT_J)
     check_input(kernel.body, {"A": "f32"})
 
 
@@ -100,13 +115,14 @@ def test_a_flat_index_in_a_value_becomes_its_arithmetic() -> None:
     """A staging pass binds a copy's base and its stride along K as ``FlatIndex`` values: the stride is a constant."""
     body = "let base = A[i, j, 0]\nlet stride = A[i, j + 1, 0] - A[i, j, 0]\nf32 x = load A[base + stride]\nf32 O[i, j, k] = x"
     kernel = _flat(body, {"A": (4, 132, 8), "O": (4, 132, 8)})
-    assert [(stmt.name, str(stmt.value)) for stmt in kernel.body.iter() if isinstance(stmt, Let)] == [("base", "1056 * i + 8 * j")]
+    (base,) = (stmt for stmt in kernel.body.iter() if isinstance(stmt, Let))
+    assert base.name == "base" and _names(base.value, 1056 * AT_I + 8 * AT_J)
     assert _accesses(kernel, Load) == ["base + 8"]
 
 
-def test_a_lowered_matmul_reaches_code_generation_with_affine_indices() -> None:
-    """The scalar tier reads ``a[2 * (16 * a0_b + a0_u) + r, k]`` of a 64-wide row: block and unit axes each take
-    their own stride, and the row and K offsets fold into one constant."""
+def test_a_lowered_matmul_reaches_code_generation_with_flat_indices() -> None:
+    """The scalar tier reads ``a[2 * (16 * block + unit) + r, k]`` of a 64-wide row at one element index, for each of
+    its two rows ``r``."""
     from emmy.compiler.ir.cuda.ir import CudaOp
     from tests.compiler.realization import helpers
 
@@ -116,4 +132,11 @@ def test_a_lowered_matmul_reaches_code_generation_with_affine_indices() -> None:
     kernel = next(op for op in cuda.source_chain() if isinstance(op, KernelOp))
     loads = [stmt for stmt in kernel.body.iter() if isinstance(stmt, Load)]
     assert loads and all(len(stmt.index) == 1 for stmt in loads)
-    assert "2048 * a0_b + 128 * a0_u + 64" in {str(stmt.index[0]) for stmt in loads if stmt.input == "a"}
+    grid = [(block, unit) for block in range(4) for unit in range(16)]
+    read = set()
+    for index in {stmt.index[0] for stmt in loads if stmt.input == "a"}:
+        row = {suffix: next(name for name in index.free_vars() if name.endswith(suffix)) for suffix in ("_b", "_u")}
+        still = dict.fromkeys(index.free_vars(), 0)
+        read.add(tuple(index.eval({**still, row["_b"]: block, row["_u"]: unit}) for block, unit in grid))
+    for r in range(2):
+        assert tuple(64 * (2 * (16 * block + unit) + r) for block, unit in grid) in read

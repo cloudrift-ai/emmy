@@ -334,10 +334,10 @@ class Sched:
             b = node.operands[1].as_slab() if len(node.operands) > 1 else None
 
             def unit_in_b(name):
-                step = gmem_axis_step(b.load, name, self.tile.inputs)
+                step = gmem_axis_step(b.load, name, self.tile.loaded)
                 return step is not None and abs(step[0]) == 1
 
-            strided_b = b is not None and gmem_axis_step(b.load, view.axis, self.tile.inputs) is not None and not unit_in_b(view.axis)
+            strided_b = b is not None and gmem_axis_step(b.load, view.axis, self.tile.loaded) is not None and not unit_in_b(view.axis)
 
             def side(axes, reach=False):
                 pairs = (order[name] for name in axes if name in order)
@@ -587,10 +587,15 @@ def _coordinate(digits: tuple[Axis, ...]) -> Axis:
 
 
 def loaded_buffers(term):
-    """Every ``Load`` the STORED tree reads — each lift body's loads, through the operand edges."""
-    yield from term.lift.body.loads
-    for edge in term.operands:
-        yield from loaded_buffers(edge)
+    """Every ``Load`` the STORED tree reads — each lift body's loads, through the operand edges, a term several edges
+    share once."""
+    seen, pending = set(), [term]
+    while pending:
+        each = pending.pop()
+        if id(each) not in seen:
+            seen.add(id(each))
+            yield from each.lift.body.loads
+            pending.extend(reversed(each.operands))
 
 
 def swept_projection(op: Fold, output_specs: tuple, root: Fold, axes: tuple) -> tuple[list[Statement], tuple] | None:

@@ -16,7 +16,7 @@ filling the same roles on the consumer — sound because the key types every rol
 either side declared its io in. The consumer's tile becomes the hit's ``source``, so the hit's name and code are
 a fresh lowering's.
 
-The key is the exact variant key (``identity_key(structural=False, with_io=True,
+The key is the exact variant key (``identity_key(with_io=True,
 with_knobs=True)`` — an artifact is exact code, never a cluster representative) folded with the
 symbolic-dim hints and the live pin fingerprint: everything the pick depended on besides the
 evidence. Evidence is the SESSION-freeze trade, exactly :mod:`~emmy.compiler.backend.plan_cache`'s:
@@ -76,7 +76,7 @@ class KernelCache:
         tiles = [
             op
             for op in kernel.source_chain()
-            if isinstance(op, TileOp) and op.schedule is None and op.identity_key(structural=False, with_io=True) == identity
+            if isinstance(op, TileOp) and op.schedule is None and op.identity_key(with_io=True) == identity
         ]
         return tiles[-1] if identity is not None and tiles else None
 
@@ -86,7 +86,7 @@ class KernelCache:
         The ONE spelling of the composition (consult and harvest both call this)."""
         from emmy.compiler.pipeline.knob import schedule_pin_fingerprint  # noqa: PLC0415
 
-        identity = op.identity_key(structural=False, with_io=True, with_knobs=True)
+        identity = op.identity_key(with_io=True, with_knobs=True)
         if identity is None:
             return None
         io = (*op.inputs.values(), *op.outputs.values())

@@ -22,6 +22,7 @@ from functools import lru_cache
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import Expression, Literal, Var, affine_form
 from emmy.compiler.ir.loop import LoopOp
+from emmy.compiler.ir.loop.assembly import recurrences
 from emmy.compiler.ir.pure import Fold
 from emmy.compiler.ir.pure.fold import EXTENTS
 from emmy.compiler.ir.schedule.choices import Stage, Tile, Work
@@ -29,7 +30,7 @@ from emmy.compiler.ir.schedule.classic import ClassicProblem
 from emmy.compiler.ir.schedule.classic.schedule import classic_state_keys
 from emmy.compiler.ir.schedule.classic.sites import site_offers
 from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.stmt import Body, Load, Loop, Statement, Write
+from emmy.compiler.ir.stmt import Body, Load, Loop, Statement, Write, loops_shared
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection, output_regions
 from emmy.compiler.ir.tile.path import sites
@@ -40,6 +41,7 @@ from emmy.compiler.pipeline.passes.tile._fromloop import (
     own_ports,
     own_shared_shapes,
     ported,
+    running_sums,
     shared_state_bytes,
 )
 from emmy.compiler.pipeline.passes.tile._twist import rewrite_twisted
@@ -144,11 +146,18 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, launched: bool =
     instead (``_fromloop.peeled_steps``), ``None`` where it is none: a realization of the kernel, never a kernel.
     The kernel keeps ``loop`` as the program it was formed from (``wire.formed_from``)."""
     given, shapes = loop, io_shapes(loop) if shapes is None else shapes
-    # The lift forms a fold from a reduce loop, and which reductions share a loop is settled by the normal form of
-    # the kernel with its subroutines written out: each is computed where it is read.
+    # The kernel is read with its subroutines written out, each computed where it is read. Fusion stands the nests of a
+    # region side by side: every loop they may share they share here, so the grid is the loops around all of them, and
+    # two folds over one range are one fold with two states.
+    # A running sum is a fold by then. A kernel with a recurrence joins its nests once its states are buffers, whose
+    # loads say what waits (``seeded``).
     loop = loop.written_out()
+    summed, _ = running_sums(loop.body)
+    if shares := not recurrences(summed):
+        loop = replace(loop, body=loops_shared(summed))
     if (body := canonical_free_axes(loop.body, shapes)) is not None:
-        loop = replace(loop, body=body)
+        # A loop over every cell of a matrix is its rows and its columns by now, and a sum of a row leaves the columns.
+        loop = replace(loop, body=loops_shared(body) if shares else body)
     tile = lift_loop_op(loop, launched=launched)
     if tile is None:
         return None
@@ -273,7 +282,7 @@ def one_step(tile: TileOp) -> TileOp | None:
         if carrying is not None:
             carrying = replace(
                 carrying,
-                op=rewrite_twisted(carrying.op, carrying.axes),
+                op=rewrite_twisted(carrying.op, carrying.axes, carrying.output_specs),
                 source=tile,
                 loop=tile.loop,
                 inputs=tile.inputs,
@@ -557,5 +566,10 @@ def reformed(piece: TileOp, shapes: Mapping) -> TileOp:
     # kernel row stores and an export lowers again is the one the lift was given.
     loop = LoopOp(body=body)
     return replace(
-        piece, op=rewrite_twisted(formed.op, formed.axes), place=place, axes=formed.axes, output_specs=formed.output_specs, source=loop
+        piece,
+        op=rewrite_twisted(formed.op, formed.axes, formed.output_specs),
+        place=place,
+        axes=formed.axes,
+        output_specs=formed.output_specs,
+        source=loop,
     )

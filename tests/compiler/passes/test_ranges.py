@@ -15,10 +15,11 @@ import pytest
 from emmy.compiler.backend.numpy import NumpyBackend
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
+from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import parse_body
+from emmy.compiler.ir.stmt import Loop, Write, parse_body, pretty_body
 from emmy.compiler.pipeline import Pipeline
-from tests.compiler.helpers import recurrent, requires_cuda
+from tests.compiler.helpers import recurrent, requires_cuda, same_computation
 
 #: ``O[i, j] = sum(X[i, k] * Y[k, j] for k <= i)``: the sum walks the keys at or before the row.
 TO_THE_ROW = """
@@ -64,6 +65,13 @@ def _tile(text: str, inputs: dict[str, tuple[int, ...]], shape: tuple[int, ...])
     return Pipeline.build(["tile/lift"], select=["lift"]).run(_graph(text, inputs, shape)).nodes["O"].op
 
 
+def _stored_at(tile) -> tuple[str, ...]:
+    """The coordinates a term's one store is indexed by. A range is told by them: what a loop is named is the
+    writer's."""
+    (write,) = tile.loop_body.writes
+    return tuple(str(entry) for entry in write.index)
+
+
 def _data(inputs: dict[str, tuple[int, ...]]) -> dict[str, np.ndarray]:
     rng = np.random.default_rng(0)
     return {name: rng.standard_normal(shape).astype(np.float32) for name, shape in inputs.items()}
@@ -72,19 +80,23 @@ def _data(inputs: dict[str, tuple[int, ...]]) -> dict[str, np.ndarray]:
 def test_a_loops_range_is_in_the_body_and_on_the_fold() -> None:
     square = {"X": (8, 8), "Y": (8, 8)}
     tile = _tile(TO_THE_ROW, square, (8, 8))
-    assert "for a2 in 0..a0 + 1 of 8:" in str(tile.loop_body)
+    row, _ = _stored_at(tile)
+    assert f"in 0..{row} + 1 of 8:" in str(tile.loop_body)
+    assert same_computation(tile.loop_body, parse_body(TO_THE_ROW))
+    assert not same_computation(tile.loop_body, parse_body(TO_THE_ROW.replace("i + 1", "i")))
     start, end = tile.op.range
-    assert (str(start), str(end)) == ("0", "a0 + 1")
-    assert "a0" in tile.op.free_axes, "the range is evaluated where the term is"
+    assert (str(start), str(end)) == ("0", f"{row} + 1")
+    assert row in tile.op.free_axes, "the range is evaluated where the term is"
 
 
 def test_a_term_keeps_its_range_in_the_form_a_tier_takes() -> None:
     """Only a block of a split is rewritten for a tier, to walk from zero. Any other term that walks a range is the
     term itself in the scheduled form, a start that moves with the row included: no end lies a fixed way past it,
     and the tier reads the range as it stands."""
-    for text, walked in ((TO_THE_ROW, ["0", "a0 + 1"]), (FROM_THE_ROW, ["a0", "8"])):
+    for text, walked in ((TO_THE_ROW, ["0", "{row} + 1"]), (FROM_THE_ROW, ["{row}", "8"])):
         tile = _tile(text, {"X": (8, 8), "Y": (8, 8)}, (8, 8))
-        assert [str(bound) for bound in tile.op.range] == walked
+        row, _ = _stored_at(tile)
+        assert [str(bound) for bound in tile.op.range] == [bound.format(row=row) for bound in walked]
         assert tile.scheduled() is tile
 
 
@@ -118,8 +130,12 @@ def test_a_block_of_a_split_walks_the_part_of_the_folds_range_inside_it(monkeypa
     run = Run(pipeline=Pipeline.build(TILE_PASSES), ctx=Context.from_target((12, 0)))
     out, _ = run.resolve(_graph(text, shapes, (16, 16)), lambda fork: next(fork.leaves()))
     assert {"O", "O__partial"} <= set(out.nodes)
-    piece = str(out.nodes["O__partial"].op.loop_body)
-    assert "for a3 in 0..minimum(32, 4 * a1 - 32 * a0 + 4) of 32" in piece and "load X[a1, 32 * a0 + a3]" in piece
+    piece = out.nodes["O__partial"].op
+    block, row, _ = _stored_at(piece)
+    (ranged,) = (loop for loop in piece.loop_body.iter() if isinstance(loop, Loop) and loop.range is not None)
+    key = ranged.axis.name
+    assert f"for {key} in 0..minimum(32, 4 * {row} - 32 * {block} + 4) of 32" in str(piece.loop_body)
+    assert f"load X[{row}, {key} + 32 * {block}]" in str(piece.loop_body)
     env = _data(shapes)
     for nid in out.topological_order():
         node = out.nodes[nid]
@@ -153,17 +169,17 @@ def _masked_attention(data: dict[str, np.ndarray], keep: np.ndarray) -> np.ndarr
 @pytest.mark.parametrize(
     ("queries", "keys", "attrs", "walked"),
     [
-        (16, 16, {"is_causal": True}, ("0", "a1 + 1")),
-        (16, 16, {"is_causal": True, "sliding_window": 4}, ("maximum(0, a1 - 3)", "a1 + 1")),
-        (8, 16, {"is_causal": True}, ("0", "a1 + 1")),
+        (16, 16, {"is_causal": True}, ("0", "{row} + 1")),
+        (16, 16, {"is_causal": True, "sliding_window": 4}, ("maximum(0, {row} - 3)", "{row} + 1")),
+        (8, 16, {"is_causal": True}, ("0", "{row} + 1")),
     ],
     ids=["causal", "window", "fewer_queries_than_keys"],
 )
 def test_an_attention_folds_each_rows_keys_over_a_range(queries: int, keys: int, attrs: dict, walked: tuple[str, str]) -> None:
     """Causal attention is a range of the key axis, the keys at or before the row, and a sliding window starts it
     ``window`` keys back. Fusion keeps the range on the loops it merges, the softmax fuses with its product where
-    both walk the same range, and the carrier keeps it. The chunk tier lands one coordinate mask for each bound. A
-    row that folds no key past the queries leaves the key axis that short."""
+    both walk the same range, and the carrier keeps it. The chunk tier lands one coordinate mask for each bound. The
+    key axis is as long as the keys, whatever the range reaches: the range counts the trips."""
     from emmy.compiler.ir.loop.runner import execute_loop_op_cpp  # noqa: PLC0415
     from emmy.compiler.ir.tile.ops import head  # noqa: PLC0415
     from emmy.compiler.pipeline import LOOP_PASSES  # noqa: PLC0415
@@ -174,8 +190,9 @@ def test_an_attention_folds_each_rows_keys_over_a_range(queries: int, keys: int,
     assert "mask" not in " ".join(kernel.inputs), "no fill constant is an input"
     tile = Pipeline.build(["tile/lift"]).run(fused).nodes["o"].op
     carrier = head(tile.op)
-    assert carrier.twist is not None and tuple(str(bound) for bound in carrier.range) == walked
-    assert tile.axis_of(carrier.axis).extent.as_static() == min(queries, keys)
+    row = _stored_at(tile)[-2]
+    assert carrier.twist is not None and tuple(str(bound) for bound in carrier.range) == tuple(bound.format(row=row) for bound in walked)
+    assert tile.axis_of(carrier.axis).extent.as_static() == keys
     assert len(_outside(carrier.range, tile.axis_of(carrier.axis), False)) == 1 + ("sliding_window" in attrs)
 
     data = _data({"q": (1, 2, queries, 8), "k": (1, 2, keys, 8), "v": (1, 2, keys, 8)})
@@ -191,7 +208,6 @@ def test_a_scalar_walk_and_a_cooperative_reduce_read_a_range_as_their_loops_boun
     each lane every ``coop``-th position of the range, from the lane's own start to the range's end. Neither masks
     a position inside the range."""
     from emmy.compiler.context import Context  # noqa: PLC0415
-    from emmy.compiler.ir.stmt import Loop, pretty_body  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
     from tests.compiler.helpers import compile_with_kernels, statements  # noqa: PLC0415
 
@@ -202,20 +218,29 @@ def test_a_scalar_walk_and_a_cooperative_reduce_read_a_range_as_their_loops_boun
         return kernel, "\n".join(pretty_body(kernel.body))
 
     def walks(kernel) -> list[tuple[str, ...]]:
-        return [tuple(map(str, loop.walk())) for loop in statements(kernel, Loop) if loop.range is not None]
+        """Each ranged loop's walk, with the row written ``row``: the coordinate a step of which moves the store by a
+        row of eight."""
+        (write,) = statements(kernel, Write)
+        (at,) = write.index
+        still = dict.fromkeys(at.free_vars(), 0)
+        (row,) = (name for name in still if at.eval({**still, name: 1}) - at.eval(still) == 8)
+        renamed = {row: Var("row")}
+        return [
+            tuple(str(bound.substitute(renamed)) for bound in loop.walk()) for loop in statements(kernel, Loop) if loop.range is not None
+        ]
 
     attention = _attention(16, 16, is_causal=True)
     scalar, text = lowered(attention, WORK="", REDUCE="")
-    assert walks(scalar) == [("0", "a1 + 1", "1")]
+    assert walks(scalar) == [("0", "row + 1", "1")]
     assert "where(" not in text and "select" not in text
 
     triangle, text = lowered(_graph(TO_THE_ROW, {"X": (8, 8), "Y": (8, 8)}, (8, 8)), WORK="", REDUCE="")
-    assert walks(triangle) == [("0", "a0 + 1", "1")]
+    assert walks(triangle) == [("0", "row + 1", "1")]
     assert "select" not in text
 
     cooperative, text = lowered(attention, WORK="t32", REDUCE="coop")
     ((start, end, step),) = walks(cooperative)
-    assert (end, step) == ("a1 + 1", "32") and start.endswith("_co"), (start, end, step)
+    assert (end, step) == ("row + 1", "32") and start.endswith("_co"), (start, end, step)
     assert "where(" not in text and "select" not in text
 
 

@@ -1,0 +1,10 @@
+# The quotient of a negative number and two in a value is no floor: -1 / 2 is -0.5.
+# body
+f32 x = load X[a]
+d = subtract(x, x)
+e = subtract(d, 1)
+w = divide(e, 2)
+O[a] = w
+# form
+let f32 v0 = -0.5
+O[a] = v0

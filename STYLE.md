@@ -100,9 +100,9 @@ Every concrete `Statement` subclass — Loop-IR (`Loop`, `StridedLoop`, `Cond`, 
 `Body` is an immutable sequence of statements, so freezing every Statement makes the entire body tree hashable
 end-to-end.
 
-Why: an immutable body can safely own cached structural keys and executable normal forms. It can also be used as a
-cache key when a position-independent structural lookup genuinely needs one. A single mutable Statement anywhere in the
-tree breaks both guarantees, and the surrounding code cannot degrade gracefully without losing the optimization.
+Why: an immutable body can safely own cached structural keys and def-use readings. It can also be used as a cache key
+when a position-independent structural lookup genuinely needs one. A single mutable Statement anywhere in the tree
+breaks both guarantees, and the surrounding code cannot degrade gracefully without losing the optimization.
 
 If you need to "edit" a frozen Statement, return a new instance via `stmt.replace(field=value)`; outside `ir/stmt/`,
 `dataclasses.replace` is not called on a statement. The pure terms are the same: a `Lambda` or a `Fold` changes
@@ -273,12 +273,12 @@ in a `OnceLock`, computed on first use, never in a table keyed off another objec
 
 ### Exit early
 
-A transform first asks whether it has anything to do, and returns its input when it has not, before any costly
-analysis: a merge of two sibling loops leaves a scope with no such pair alone without working out its ordering
-constraints. A rebuild that goes through an emptied block compares the result with the block it started from and
-returns that block when the two hold the same values, so the pointer still says whether anything changed. A fixed-point
-loop reads that answer, and a value a computation already knows (a normal form is its own) is stored where the next
-asker finds it rather than computed again.
+A transform first asks whether it has anything to do, and returns its input when it has not, before any costly analysis:
+a merge of two sibling loops leaves a scope with no such pair alone without working out its ordering constraints. A
+rebuild that goes through an emptied block compares the result with the block it started from and returns that block
+when the two hold the same values, so the pointer still says whether anything changed. A fixed-point loop reads that
+answer, and a value a computation already knows (that a body is in dependency order) is stored where the next asker
+finds it rather than computed again.
 
 ## Commit Messages
 

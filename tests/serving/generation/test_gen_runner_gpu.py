@@ -14,7 +14,8 @@ import numpy as np
 import pytest
 
 from emmy.compiler.dtype import F16
-from tests.compiler.helpers import operations, recording_kernels, requires_cuda
+from emmy.compiler.pipeline.search.pins import pinned_knobs
+from tests.compiler.helpers import F32_PRODUCTS, operations, recording_kernels, requires_cuda
 from tests.serving import helpers
 
 # NOT perf-marked: these are correctness pins (the only regression guards for the serving
@@ -1288,7 +1289,6 @@ def test_bf16_nvfp4_native_mma_matches_numpy_with_quantization_tolerance(tmp_pat
     from emmy.compiler.dtype import BF16, decode_bf16, encode_bf16
     from emmy.compiler.loader.safetensors import load_constants_from_safetensors
     from emmy.compiler.loader.synthesize import write_quantized_checkpoint
-    from emmy.compiler.pipeline.search.pins import pinned_knobs
     from emmy.serving.gen_runner import _compile_split, trace_split
 
     class Post(torch.nn.Module):
@@ -1461,7 +1461,6 @@ def _build_gated_runner(dtype_str):
 
     if not torch.cuda.is_available():
         pytest.skip("CUDA not available")
-    from emmy.compiler.pipeline.search.pins import pinned_knobs
     from emmy.serving.gen_runner import EmmyGenRunner
     from tests.serving.generation.test_gen_runner import _qwen3_5_full_attention_config
 
@@ -1596,7 +1595,8 @@ def test_gemma3_single_token_pre_matches_torch():
     from tests.serving.generation.test_gen_runner import _offset_norm_pre
 
     pre = _offset_norm_pre("gemma3")
-    program, plan = _compile_split(pre, [torch.zeros(1, 64)], None, F32)
+    with pinned_knobs(F32_PRODUCTS):  # the outputs are held to torch's f32, which a TF32 product is not
+        program, plan = _compile_split(pre, [torch.zeros(1, 64)], None, F32)
     assert any(w.load_ops and w.load_ops[0][0] == "record" for w in plan.weights.values()), "the fold did not happen"
     hidden = torch.randn(1, 64, generator=torch.Generator().manual_seed(1))
     with torch.no_grad():

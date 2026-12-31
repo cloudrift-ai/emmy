@@ -1,0 +1,10 @@
+# A normalization: each cell over the sum of all of them. The loop of the sum binds `k` again inside the loop of the
+# cells, so its load shadows the outer one. The two loads are not one load: the sum must read every cell.
+# body
+for k in 0..4:
+  outer = load x[k]
+  for k in 0..4:
+    inner = load x[k]
+    total <- add(total, inner) over k
+  value = outer / total
+  out[k] = value

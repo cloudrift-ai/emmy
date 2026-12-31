@@ -23,7 +23,7 @@ from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
 from emmy.compiler.pipeline.passes.tile._row import launched
-from tests.compiler.helpers import built_row, host_kernel, offered_rows, one_kernel, recurrent, requires_cuda
+from tests.compiler.helpers import built_row, host_kernel, key, offered_rows, one_kernel, recurrent, requires_cuda, told
 
 CTX = Context.from_target((12, 0), gpu_name="NVIDIA GeForce RTX 5090")
 
@@ -215,11 +215,11 @@ def _lifted(text: str, inputs: dict, outputs: dict) -> TileOp:
 
 @pytest.mark.parametrize("name", list(CASES))
 def test_a_fold_over_digit_loops_lifts_as_the_fold_over_their_coordinate(name: str) -> None:
-    """The digit loops lift to the term of the one loop, and both compute what the digit loops spell."""
+    """The digit loops and the one loop lift to kernels of one key, and both compute what the digit loops spell."""
     digits, flat, inputs, answer = CASES[name]
     want = answer(**inputs)
     tile, one = _lifted(digits, inputs, want), _lifted(flat, inputs, want)
-    assert tile.loop_body.identity() == one.loop_body.identity()
+    assert key(tile.loop_body) == key(one.loop_body)
     assert sorted(axis.extent.as_static() for axis in tile.axes) == sorted(axis.extent.as_static() for axis in one.axes)
     shapes = {buffer: array.shape for buffer, array in want.items()}
     for body in (expand_calls(parse_body(digits)), tile.loop_body):
@@ -317,8 +317,9 @@ def test_the_step_of_a_recurrence_folds_over_digit_loops() -> None:
         (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
         tile = replace(node.op, outputs=dict(zip(node.buffer_names(), node.outputs, strict=True)))
         serial = launched(tile, node.id)
-        # The state's buffer is named by the subroutine as it was written, so the kernels are compared without it.
-        keys.append((tile.loop_body.identity().key, serial.loop_body.identity().key))
+        # The state's buffer is named by the subroutine as it was written, so the kernels are compared with no
+        # name: by what each stores, run over every cell, as a kernel that loads a cell it stores has no key at a free trip.
+        keys.append((told(tile.loop_body, named=False), told(serial.loop_body, named=False)))
         shapes = {tensor.name: tuple(dim.as_static() for dim in tensor.shape) for tensor in node.outputs}
         for kernel in (host_kernel(node), LoopOp(body=serial.loop_body)):
             got = execute_loop_op_cpp(kernel, arrays, {name: shape for name, shape in shapes.items() if name in kernel.outputs})

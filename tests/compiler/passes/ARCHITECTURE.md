@@ -49,7 +49,7 @@ tests/compiler/passes/
 ├── test_chunk_early_stop.py        # the chunk tier's stream bounds, read off the coordinate masks where the loop opens
 ├── test_chunk_loop.py              # an unrolled loop over chunks fuses into one copy of its work, and matches eager
 ├── test_grouped_decode_attention.py # native decode attention: one cache read per key-value group, split over partials
-├── test_one_form_per_computation.py # 21 spellings of a causal convolution are one kernel, at 2 to 9 tokens, one answer each
+├── test_one_form_per_computation.py # 21 spellings of a causal convolution are one computation with one key, at 2 to 9 tokens
 ├── test_stage_inputs_classify.py   # Stage-input classifier
 ├── test_lowering_accuracy.py       # 040 / 060 / 070 + TMA end-to-end CUDA accuracy
 ├── test_knob_pinning.py            # EMMY_KNOBS-pinned regression configs (article-reproduction tile/transport sweep)
@@ -76,7 +76,7 @@ entry. `tests/compiler/conftest.py` owns the `run_graph` parametrized fixture.
 | `008_conv_transpose1d.py` | `ConvTranspose1dOp` | —          | ✓ (polyphase, ± padding) |
 | `009_conv2d.py`    | `Conv2dOp`              | —          | ✓ (± padding)     |
 | `010_sdpa.py`      | `SdpaOp`                | ✓          | ✓                 |
-| `020_silu.py`      | `ElementwiseOp("silu")` | ✓ (f16/bf16 opmath; f32/f64 controls) | ✓                 |
+| `020_operation_texts.py` | every operation Loop IR does not hold | ✓ (types, PTX) | ✓ (against torch, at f16, bf16 and f32) |
 | `030_pow.py`       | `ElementwiseOp("pow")`  | ✓          | ✓                 |
 | `040_linear.py`    | `LinearOp`              | ✓          | ✓ (± bias)        |
 | `070_matmul.py`    | `MatmulOp`              | ✓          | ✓ (± bias)        |
@@ -96,23 +96,20 @@ entry. `tests/compiler/conftest.py` owns the `run_graph` parametrized fixture.
 ### Lowering to loops and fusion (`passes/loop/lowering/` + `passes/loop/fusion/`)
 
 Lowering wraps each surviving tensor primitive (elementwise / reduce / scan / indexmap / gather) in a single-op
-`LoopOp`. Fusion takes a maximal downstream region; separate terminal branches become output ports, and the join
-makes each loop's stored value a subroutine and each read of it a call, so a producer two roots read is one value.
+`LoopOp`. Fusion takes a maximal downstream region; separate terminal branches become output ports, and the join makes
+each loop's stored value a subroutine and each read of it a call, so a producer two roots read is one value.
 `test_fusion_rules.py` runs lowering followed by fusion as a single pass; `tests/compiler/ir/loop/test_splicer.py`
 covers several roots, the scope rules and output equivalence clusters directly, while the pass tests exercise the
-resulting graph through Loop and CUDA lowering. A fused kernel keeps a subroutine where a value is repeated work, so a
-test that counts the statements of what was fused reads the kernel with its subroutines written out
-(`LoopOp.written_out()`), as the lift does; `tests/compiler/ir/loop/test_subroutine.py` holds two projections against
-one operand, each read once, to one reduction and no subroutine, and `test_subroutine_seams.py` holds a kernel to its
-stored definition, calls and all.
-`test_maximal_fusion.py` holds the partition itself: every join's kernel is a kernel of the fused graph, the pass
-read again on its own result joins nothing, and three graphs built by hand on which two legal choices exclude each
-other fuse into the same kernels under five hash seeds.
-`test_roll_recurrence.py` keeps a chain that re-derives no state when fused (`x * x * x`, `tanh(tanh(x))`) in that fused
-region, while chains that read their state at another cell, or whose states are read outside the chain, roll.
-`test_chunk_loop.py` holds a Python loop over chunks to one copy of its work: the fused kernel of a loop with no state,
-written out, has the same statements at 4 and at 8 chunks, and so does the chunked gated delta rule's, and both match
-eager on the host runner.
+resulting graph through Loop and CUDA lowering. A fused kernel is written out but for its recurrences;
+`tests/compiler/ir/loop/test_subroutine.py` holds two projections against one operand, each read once, to one reduction
+and no subroutine, and `test_subroutine_seams.py` holds a kernel to its stored definition, calls and all.
+`test_maximal_fusion.py` holds the partition itself: every join's kernel is a kernel of the fused graph, the pass read
+again on its own result joins nothing, and three graphs built by hand on which two legal choices exclude each other fuse
+into the same kernels under five hash seeds. `test_roll_recurrence.py` keeps a chain that re-derives no state when fused
+(`x * x * x`, `tanh(tanh(x))`) in that fused region, while chains that read their state at another cell, or whose states
+are read outside the chain, roll. `test_chunk_loop.py` holds a Python loop over chunks to one copy of its work: the
+fused kernel of a loop with no state, written out, has the same statements at 4 and at 8 chunks, and so does the chunked
+gated delta rule's, and both match eager on the host runner.
 
 | Rule file                                    | Op                                     | Tested via                                                                         |
 |----------------------------------------------|----------------------------------------|------------------------------------------------------------------------------------|

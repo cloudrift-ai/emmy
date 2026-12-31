@@ -18,18 +18,18 @@
    {"id":"x3","op":"input","outputs":[["x3","f32",[256,1]]]},
    {"id":"add","op":"loop","attrs":{"body":[
     "for a0 in 0..4:",
-    "  for a1 in 0..128:",
-    "    f32 in0 = load x1[a1, 0]",
-    "    f32 in1 = load x0[a0, a1]",
-    "    v0 = in0 * in1",
-    "    acc0 <- add(acc0, v0) over a1",
-    "  for a2 in 0..256:",
-    "    f32 in2 = load x3[a2, 0]",
-    "    f32 in3 = load x2[a0, a2]",
-    "    v1 = in2 * in3",
-    "    acc1 <- add(acc1, v1) over a2",
-    "  v2 = acc0 + acc1",
-    "  add[a0, 0] = v2"
+    "  for a1__c2 in 0..128:",
+    "    f32 in0__2__c3 = load x0[a0, a1__c2]",
+    "    f32 in1__2__c4 = load x1[a1__c2, 0]",
+    "    in0__3__c1 = in0__2__c3 * in1__2__c4",
+    "    in0__10 <- add(in0__10, in0__3__c1) over a1__c2",
+    "  for a1__c6 in 0..256:",
+    "    f32 in0__7__c7 = load x2[a0, a1__c6]",
+    "    f32 in1__7__c8 = load x3[a1__c6, 0]",
+    "    in0__8__c5 = in0__7__c7 * in1__7__c8",
+    "    in1__10 <- add(in1__10, in0__8__c5) over a1__c6",
+    "  v__10 = in0__10 + in1__10",
+    "  add[a0, 0] = v__10"
    ]},"inputs":["x0","x1","x2","x3"],"outputs":[["add","f32",[4,1]]]}
   ]},"formed":true,"traced":0,"origins":["add","matmul","matmul_1"]}
  ],

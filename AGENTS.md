@@ -90,39 +90,49 @@ The passes `ARCHITECTURE.md` owns the design; `tests/compiler/passes/test_maxima
 ## Compiler Invariant: Normalization Carries No Knob
 
 Body normalization (the `normalize` module of the `emmy-ir` crate, behind the entry points the `ir/stmt` package
-exports) is the canonical form every Loop IR body takes at construction. It is two layers. The first is the written-out
-form: every call but a recurrence's expanded, then the normal form of the operations. The second is the rule for what is
-a subroutine: it reads the first layer, and makes each value that is repeated work a subroutine. `normalize_body` is
-both. Two steps at the head of the first layer read the body as the join gives it, the roll of a chain of steps and the
-merge of copies that meet in a select or a sum: written out, the copies of a short loop have folded apart. A reader that
-needs every operation (the Tile lift, the host runner, the proof of a recurrence's step) takes `written_out`, the first
-layer alone. That is no switch on the normal form: no caller passes a flag, no step is turned off and no step is written
-twice. The reader takes the form one layer earlier. Beside the two the package exports `expand_calls`, the one way a
-subroutine call is expanded, and `reductions_outlined`, the kernel the cut reads: every reduction a subroutine, made the
-way the normal form makes one. Making a subroutine is two layers as well: the making, and its canonical parameters and
-name. Fusion's join takes the first alone (`stored_subroutine`), since what it joins is written out at once. The roll is
-the first step of the written-out form: a chain of values that are one step is one recurrence. The normal form also
-rolls a chain among the values the rule names and among the statements, and merges the copies among those values, so
-both are found whether or not the body named them. The cut reads a kernel with the values of its steps computed where
-they are read (`steps_written_out`). Normalization runs the same on every body, so it answers to no knob, pin or
-evidence, and nothing under `ir/` imports the pipeline that holds them. A Kernel IR body takes its optimizing steps
-alone (`optimize_body`: the exact simplifications and every value computed once): no identity reads a kernel body, so it
-keeps the order and the names its passes wrote. The same rule holds for those steps: no knob, pin or evidence.
+exports) is what every Loop IR body goes through at construction. It has one layer now, the written-out form, and
+`normalize_body` and `written_out` both give it. A chain of values that are one step is one recurrence (the roll). Every
+call but a recurrence's is expanded. A loop of one trip is that trip. Every expression is simplified under the ranges
+around it. A kernel in which a load stands ahead of the store of its cell is refused by name. Nothing else changes:
+loops, statements and sums stay in the order and the spelling they came in, so two spellings of one computation may be
+two bodies.
 
-- **A transform that something decides is a pipeline pass.** A knob the search sets, a pin, a pass stage: the
-  transform lives in the pass file that owns the decision under `pipeline/passes/`, even when it is a pure body → body
-  function another pass could reuse. Every step of the crate's `normalize` module runs inside `normalize_body` or
-  `written_out`; one that does neither is a pass in the wrong place.
-- **What is a subroutine follows from the computation alone.** A recurrence, a value that goes into more than one
-  computation, a value a loop repeats and placement cannot move out. The rule reads the kernel written out, so the
-  subroutines a body was given decide nothing: one kernel has one form, whatever it was joined from. No size, cost or
-  speed decides it, and no caller asks for another answer.
+What says that two bodies are one kernel is the kernel's key (the crate's `fingerprint` module): the text of what the
+kernel stores, the kernel run once on symbols. It follows no name and no order of statements, and no body is written
+from it. The exact identity is a hash of the body's text with its names left out, so two spellings of one kernel have
+two identities. Two bodies with one key are one kernel; where the key has no law for a spelling, a match is lost and
+never a wrong one made.
+
+A Loop kernel keeps no subroutine for repeated work: only its recurrences, the values of their steps, and what those
+call. The other entry points are readings a caller takes, and no part of what a body is written as. `expand_calls` is
+the one way a subroutine call is expanded. `reductions_outlined` is the kernel the cut reads: each reduction and each
+value that is repeated work a subroutine. `steps_written_out` computes the values of a recurrence's steps where they are
+read, which the cut reads too. `stored_subroutine` gives the value a loop stores as a subroutine of its cell, for
+fusion's join. `loops_shared` is what the Tile lift reads: every loop shared that may be, by legality alone.
+`stored_values_in_place` and `loops_in_their_digits` give the kernel back as it is. Normalization runs the same on every
+body, so it answers to no knob, pin or evidence, and nothing under `ir/` imports the pipeline that holds them. A Kernel
+IR body takes its optimizing steps alone (`optimize_body`: the exact simplifications, every value computed once, a value
+moved out of the loop that repeats it, what nothing reads dropped): no identity reads a kernel body, so it keeps the
+order its passes wrote. The same rule holds for those steps: no knob, pin or evidence.
+
+- **A transform that something decides is a pipeline pass.** A knob the search sets, a pin, a pass stage: the transform
+  lives in the pass file that owns the decision under `pipeline/passes/`, even when it is a pure body → body function
+  another pass could reuse. In the crate's `normalize` module a step runs inside `normalize_body` or `written_out`, or
+  inside `optimize_body` for a Kernel IR body. A reading made for the lift, the cut or the join stands outside them, in
+  the same module. It answers to no knob, pin or evidence either, and it moves no key. Anything else there is a pass in
+  the wrong place.
+- **The key is the identity, and no body is required.** Two kernels with one key are one kernel, whatever they were
+  joined from. One kernel may have several bodies, and nothing may require one written text: no pass, no test, no join
+  of evidence. What a reading makes a subroutine follows from the computation alone: a recurrence, a reduction, a value
+  that goes into more than one computation, a value a loop repeats and placement cannot move out. No size, cost or speed
+  decides it, and no caller asks for another answer.
 - **A pass may call a normalization step; normalization never calls a pass.**
-- **Nothing is added to normalization to make a kernel faster.** A canonical form moves every kernel identity and
-  every golden; whether a transform pays is the knob's evidence question. A simplification that always removes work
-  and never adds any is a canonical form, like constant folding or the fold of a sum into its affine form:
-  it decides nothing, and it is exact up to the reassociation of a sum, which every reduce schedule already takes. It
-  decides no rounding a knob owns: a literal divisor becomes its reciprocal only where that is exact.
+- **Nothing is added to normalization to make a kernel faster.** A change to what a body is written as moves exact
+  identities and goldens; whether a transform pays is the knob's evidence question. A simplification that always removes
+  work and never adds any may be a step, like constant folding: it decides nothing, and it is exact up to the
+  reassociation of a sum, which every reduce schedule already takes. That two spellings of a sum or a product are one
+  value is a law of the key, and the body stays as it was written. Neither decides a rounding a knob owns: a literal
+  divisor is its reciprocal only where that is exact.
 
 The IR `ARCHITECTURE.md` owns the design; `tests/architecture/test_layering.py` guards the module's entry points
 and the `ir/` → pipeline import boundary.
@@ -139,7 +149,10 @@ kernel key, a dataset, the weights, a memo — may hold computed values under a 
   fact about the body or the card is a function to call, never a value to carry.
 - **Never add a computed field to the golden format.** A stored kernel is its Loop IR and where it came from; rows
   and decisions point at it by its position in the file. A new field is an input, or it does not go in the file.
-- **Evidence joins on the kernel's exact identity and the context, nothing else.** No feature takes part in the join.
+- **Evidence joins on the kernel's identity and the context, nothing else.** The identity is the exact one or, for a
+  kernel the DB holds no row of, the key (`SearchDB.same_as`). A schedule row, a split or a layout names places by the
+  order of the body, so it is read where the key matches with the buffers in the same order. A cut is found by the key
+  of the value it computes, in any order. No feature takes part in the join.
 - **A new computed value in a cache needs a version.** A change to the computation bumps it and the cache is
   re-created; nothing migrates.
 
@@ -150,9 +163,9 @@ The pipeline `ARCHITECTURE.md` owns the design; `tests/architecture/test_layerin
 ## Compiler Invariant: Measured Evidence Is Read From The DB
 
 `SearchDB` is the one representation of what was measured: kernels, the decisions that minted them, and their
-measurements, in one schema, whichever instance holds them (the tune DB, a dataset DB, an in-memory one). The join on
-a kernel's exact identity, its sizes, the card and the regime, the rule for which of two rows stands, and the price of
-a kernel-set decision are written once, there. A golden-shaped file (a golden, a candidate file) is how rows
+measurements, in one schema, whichever instance holds them (the tune DB, a dataset DB, an in-memory one). The join on a
+kernel's identity, exact or by key, its sizes, the card and the regime, the rule for which of two rows stands, and the
+price of a kernel-set decision are written once, there. A golden-shaped file (a golden, a candidate file) is how rows
 are kept in the repository; it becomes evidence through the one importer.
 
 - **A reader that needs a file's measurements imports the file and queries the instance.** Never group a file's rows
@@ -207,14 +220,15 @@ re-record a row to make a red node green. `make test` holds the RTX 5090's golde
 off-lane `goldens` marker and run in the nightly refresh (`pytest tests/ -m goldens`), so run that before a change that
 may re-key them. The nightly `onboard-model` workflow still owns a model golden's exact-GPU replay.
 
-The one list of expected failures is `tests/stale_goldens.py`, and only a stack of PRs that re-keys kernels and
-restamps once, in its last PR, adds to it. A test function it names holds a stored golden or candidate file to the
-compiler, and does not run until that PR restamps the files and empties the list; the nightly fill of golden
-measurements is paused for as long. While a function is listed, its files may be stale and `make test` does not say so.
-What still catches a wrong kernel is never listed: the realization corpus, and the form gates
-(`tests/compiler/ir/stmt/implementation/test_normal_form_is_final.py`), which hold every kernel a fresh lowering of the
-goldens' programs writes to one final form and read no stored kernel. `make test` holds the RTX 5090's programs to that;
-run every gate (`pytest -m goldens` on that file) before a change to normalization or fusion.
+The one list of expected failures is `tests/stale_goldens.py`, and only a stack of PRs that re-keys kernels and restamps
+once, in its last PR, adds to it. A test function it names holds a stored golden or candidate file to the compiler, and
+does not run until that PR restamps the files and empties the list; the nightly fill of golden measurements is paused
+for as long. While a function is listed, its files may be stale and `make test` does not say so. What still catches a
+wrong kernel is never listed: the realization corpus, and the form gates
+(`tests/compiler/forms/test_normal_form_is_final.py`), which hold every kernel a fresh lowering of the goldens' programs
+writes to a final body (formed again, it is itself) and read no stored kernel. They ask for no particular body.
+`make test` holds the RTX 5090's programs to that; run every gate (`pytest -m goldens` on that file) before a change to
+normalization or fusion.
 
 When running a large subset (e.g. `tests/compiler/`), pass the same `-n auto --dist=loadgroup` flags `make test` uses to
 parallelize (add `-p no:randomly` for a stable order):
@@ -254,18 +268,26 @@ filename: no suffix means every stage must pass, `_xfail_<stage>` means it is a 
 Before adding a case, read `tests/compiler/realization/ARCHITECTURE.md` — it owns what earns a case, the knob spelling
 rules, and what deliberately stays in Python.
 
-### The fusion and subroutine forms
+### Normalization, the key and fusion, held as data
 
-`tests/compiler/forms/` holds the forms loop fusion and the rule for what is a subroutine must give, as data: each case
-file is one computation, its spellings in Loop IR (a body for the normal form, kernels for kernel fusion) and the one
-final form they must all give. A decision about the form, the user's or one every rule of the form agrees with, earns a
-case; a form nobody decided does not. A header marked `xfail: <reason>` is a strict expected failure. **Never add a mark to make a red node
-green**, and a marked node that passes loses its mark in the PR that made it pass. Before adding a case, read
-`tests/compiler/forms/ARCHITECTURE.md`.
+`tests/compiler/forms/` holds the tests of body normalization, of the key and of kernel fusion, as data. Under
+`cases/` each file is one computation, its spellings in Loop IR (a body, or kernels for kernel fusion) and the form
+decided for it. Every spelling must have the key of the form and store what it stores, and no spelling owes the text
+of the form. A decision about which computations are one, the user's or one every rule agrees with, earns a case; one
+nobody decided does not. Under `settles/` are valid bodies with no decided form, which must settle and keep their
+values, and under `answers/` kernels written to break a rule, held to their values. Three more sets are replayed by a
+crate test and not by pytest (`cargo test -p emmy-ir --test cases`): `identity/` (which kernels are one kernel, by the
+key), `optimized/` (what the optimizing steps leave of a Kernel IR body) and `expressions/` (what an expression
+simplifies to). The same crate test takes every kernel of the sets in other orders and under other names and asks for
+one key and for the same stored values. The kernels it knows to be refused are a strict list in `cases.rs`. A header
+marked `xfail: <reason>` is a strict expected failure. **Never add a mark to make a red node green**, and a marked
+node that passes loses its mark in the PR that made it pass. A test that normalizes a whole Loop IR body, optimizes a
+Kernel IR body or simplifies an expression, and compares texts, is a case, not a crate test: the crate keeps what no
+case can hold. Before adding a case, read `tests/compiler/forms/ARCHITECTURE.md`.
 
-`tests/compiler/numbering/` holds, the same way and under the same marks, what the value numbering says of the values of
-one body: one value with what each passes, or values apart. A crate test replays it (`cargo test -p emmy-ir`), not
-pytest; read its `ARCHITECTURE.md` before adding a case.
+`tests/compiler/numbering/` holds, the same way and under the same marks, which values of one body are one value, and at
+what coordinates of each. A crate test replays it on the key (`cargo test -p emmy-ir`), not pytest; read its
+`ARCHITECTURE.md` before adding a case.
 
 ### macOS: the suite exits 139 (SIGSEGV)
 
@@ -465,14 +487,14 @@ Then run the gates, in this order, after every edit above is in:
     proxy goes red, refits both priors (README, "Fit the priors") and commits the weights: no nightly job refits them.
     A recipe golden bears on neither: its rows reach the priors once promoted into the card's hardware golden, which is
     a hardware golden change. Never lower the tolerance.
-23. **Keep the proofs in sync.** `proofs/` holds the Lean proof that the kernels of its opset have one normal form: two
-    of them are equal by its laws exactly when their forms are equal. Its opset and its laws are a second statement of
-    what normalization may treat as one computation. A PR that gives normalization a law, takes one away, or changes a
-    statement or an operation of that opset changes them in the same PR and runs `make proofs`: every proof builds, with
-    no `sorry`. Where a proof no longer goes through, say in the PR body what stops it, and either fix the change or
-    make the proved opset smaller in the proofs `ARCHITECTURE.md`. Never weaken a definition to make a proof pass, and
-    never leave a `sorry`. The proof's normal form is its own: a change to how normalization spells a form changes
-    nothing there.
+23. **Keep the proofs in sync.** `proofs/` holds the Lean proof that the key decides: two kernels of its opset with
+    one key are one kernel, at every trip and every size. Its opset and its laws are a second statement of what the
+    key, and a step of normalization, may treat as one computation. A PR that gives either a law, takes one away, or
+    changes a statement or an operation of that opset changes them in the same PR and runs `make proofs`: every proof
+    builds, with no `sorry`. Where a proof no longer goes through, say in the PR body what stops it, and either fix
+    the change or make the proved opset smaller in the proofs `ARCHITECTURE.md`. Never weaken a definition to make a
+    proof pass, and never leave a `sorry`. The proof is of a model of the key and not of the code: a change to how a
+    body is written changes nothing there.
 24. **Run the full suite**: `make test` — fix any failures. If a realization case comes back stale, `make
     test-corpus-regen` applies the fix; if a repository golden stops being the fresh lowering, `emmy golden restamp`
     applies that one (the `refresh-golden` skill). If golden rows go red, name the change that did it in the PR body —

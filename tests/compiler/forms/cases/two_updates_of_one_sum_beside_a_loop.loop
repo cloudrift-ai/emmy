@@ -1,0 +1,28 @@
+# An update of a sum beside the loop that holds another, in both orders: one form.
+# body
+for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    m <- add(m, x) over k
+    for j in 0..2 seed=false:
+      f32 y = load Y[i, k, j]
+      m <- add(m, y) over k, j
+  O[i] = m
+# body
+for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    for j in 0..2 seed=false:
+      f32 y = load Y[i, k, j]
+      m <- add(m, y) over k, j
+    m <- add(m, x) over k
+  O[i] = m
+# form
+for a0 in 0..4:
+  for a1 in 0..4:
+    for a2 in 0..2 seed=false:
+      f32 in0 = load Y[a0, a1, a2]
+      acc0 <- add(acc0, in0) over a1, a2
+    f32 in1 = load X[a0, a1]
+    acc0 <- add(acc0, in1) over a1
+  O[a0] = acc0

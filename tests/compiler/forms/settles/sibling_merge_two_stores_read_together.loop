@@ -1,0 +1,21 @@
+# Two nests under one pair of outer loops, each stored, and a third store that adds their values: a minimum over a
+# loop whose range reads the outer axis, and a minimum of a constant. The merge of sibling nests did not settle.
+# Generator seed 46356289 (`store two`), shrunk; the full kernel settled since #1669.
+# body
+for i1 in 0..2:
+  for i2 in 0..2:
+    for k3 in 0..1:
+      for k5 in 0..i2 + 1 of 2:
+        f32 x7 = load X[k3 + 2 - k5]
+        t6 <- minimum(t6, x7) over k5
+      t4 <- add(t4, t6) over k3
+    O11[i1, i2] = t4
+    for k12 in 0..i1 + 1 of 2:
+      f32 x14 = load X[0]
+      t13 <- minimum(t13, x14) over k12
+      let f32 z23 = inf
+      t17 <- minimum(t17, z23) over k12
+    f32 v25 = t13 - t17
+    O26[i1, i2] = v25
+    f32 v27 = t4 + v25
+    O28[i1, i2] = v27

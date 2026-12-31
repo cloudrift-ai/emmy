@@ -1,0 +1,53 @@
+# Two walks in one kernel, every state stored. The second starts from the state the first holds at its third step: it
+# is a recurrence seeded by the first read at that step.
+# body
+for j in 0..5:
+  z = load Z[j]
+  ax0 = load X[0, j]
+  a0 = ax0 + ax0 * z
+  X_out[0, j] = a0
+  ax1 = load X[1, j]
+  a1 = ax1 + ax1 * a0
+  X_out[1, j] = a1
+  ax2 = load X[2, j]
+  a2 = ax2 + ax2 * a1
+  X_out[2, j] = a2
+  ax3 = load X[3, j]
+  a3 = ax3 + ax3 * a2
+  X_out[3, j] = a3
+  ax4 = load X[4, j]
+  a4 = ax4 + ax4 * a3
+  X_out[4, j] = a4
+  bx0 = load Y[0, j]
+  b0 = maximum(a2, bx0)
+  Y_out[0, j] = b0
+  bx1 = load Y[1, j]
+  b1 = maximum(b0, bx1)
+  Y_out[1, j] = b1
+  bx2 = load Y[2, j]
+  b2 = maximum(b1, bx2)
+  Y_out[2, j] = b2
+  bx3 = load Y[3, j]
+  b3 = maximum(b2, bx3)
+  Y_out[3, j] = b3
+# form
+sub s_748ea6f4fdaa(p0 in 0..5) -> in0:
+  in0 = load Z[p0]
+sub s_cb7cbcc38518(p0 in 0..5, p1 in 0..5) -> v2 seed s_748ea6f4fdaa[Z]:
+  in0 = load X[p0, p1]
+  v0 = recur(p0 - 1, p1)
+  v1 = in0 * v0
+  v2 = in0 + v1
+sub s_2f377aad2ac5(p0 in 0..5) -> v0:
+  v0 = call s_cb7cbcc38518[X, Z](2, p0)
+sub s_5b7a1c573b61(p0 in 0..4, p1 in 0..5) -> v1 seed s_2f377aad2ac5[X, Z]:
+  in0 = load Y[p0, p1]
+  v0 = recur(p0 - 1, p1)
+  v1 = maximum(in0, v0)
+for a0 in 0..5:
+  for a1 in 0..4:
+    v0 = call s_5b7a1c573b61[Y, X, Z](a1, a0)
+    Y_out[a1, a0] = v0
+  for a2 in 0..5:
+    v1 = call s_cb7cbcc38518[X, Z](a0, a2)
+    X_out[a0, a2] = v1

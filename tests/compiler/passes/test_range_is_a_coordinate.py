@@ -15,14 +15,15 @@ from emmy.compiler.backend.numpy import NumpyBackend
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import Load, pretty_body
+from emmy.compiler.ir.stmt import Body, Load, parse_body
 from emmy.compiler.ir.tensor.ir import ElementwiseOp, GatherOp, RangeOp, ScatterOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.frontend.decomposition._broadcast import broadcast_to
+from tests.compiler.helpers import same_computation
 
 
-def lowered_body(graph: Graph, output: str = "out") -> str:
-    """The Loop IR text of ``output``'s kernel, after checking the lowered program holds no constant buffer: every
+def lowered_body(graph: Graph, output: str = "out") -> Body:
+    """The body of ``output``'s kernel, after checking the lowered program holds no constant buffer: every
     node is a program input, a scalar literal or a kernel, and every load reads one of the first two."""
     lowered = Pipeline.build(LOOP_PASSES).run(graph.copy())
     readable = set()
@@ -36,7 +37,7 @@ def lowered_body(graph: Graph, output: str = "out") -> str:
         if isinstance(node.op, LoopOp):
             written = set(node.buffer_names())
             assert {stmt.input for stmt in node.op.body.iter() if isinstance(stmt, Load)} <= readable | written
-    return "\n".join(pretty_body(lowered.nodes[output].op.body))
+    return lowered.nodes[output].op.body
 
 
 def assert_host_matches_reference(graph: Graph, data: dict[str, np.ndarray]) -> None:
@@ -60,8 +61,10 @@ def test_a_static_range_read_as_a_gather_index_is_a_coordinate():
     graph.add_node(GatherOp(axis=1), ["x", "r"], Tensor("out", (4, 3), "f32"), node_id="out")
     graph.inputs, graph.outputs = ["x"], ["out"]
 
+    meant = "for i in 0..4:\n  for j in 0..3:\n    f32 v = load x[i, 2 * j + 1]\n    out[i, j] = v"
     body = lowered_body(graph)
-    assert "= 2 * a1 + 1" in body
+    assert same_computation(body, parse_body(meant))
+    assert not same_computation(body, parse_body(meant.replace("2 * j + 1", "2 * j")))
     assert_host_matches_reference(graph, _data(x=(4, 6)))
 
 
@@ -74,8 +77,8 @@ def test_a_static_range_read_as_a_scatter_index_is_a_coordinate():
     graph.add_node(ScatterOp(axis=1), ["dest", "r", "values"], Tensor("out", (4, 6), "f32"), node_id="out")
     graph.inputs, graph.outputs = ["dest", "values"], ["out"]
 
-    body = lowered_body(graph)
-    assert "let i64 v0 = a0" in body
+    meant = "for i in 0..4:\n  for j in 0..3:\n    f32 v = load values[i, j]\n    out[i, j] = v"
+    assert same_computation(lowered_body(graph), parse_body(meant))
     assert_host_matches_reference(graph, _data(dest=(4, 6), values=(4, 3)))
 
 
@@ -91,18 +94,27 @@ def test_a_static_range_in_a_mask_is_a_coordinate():
     graph.add_node(ElementwiseOp(op="where"), ["mask", "x", zero], Tensor("out", (4, 6), "f32"), node_id="out")
     graph.inputs, graph.outputs = ["x", "n"], ["out"]
 
-    body = lowered_body(graph)
-    assert "let i64 v0 = a1" in body
+    meant = """
+for i in 0..4:
+  for j in 0..6:
+    let i64 at = j
+    i64 n = load n[i, 0]
+    bool mask = at < n
+    f32 x = load x[i, j]
+    v = where(mask, x, 0.0)
+    out[i, j] = v
+"""
+    assert same_computation(lowered_body(graph), parse_body(meant))
     assert_host_matches_reference(graph, {**_data(x=(4, 6)), "n": np.array([[1], [6], [0], [3]], dtype=np.int64)})
 
 
 @pytest.mark.parametrize(
     ("start", "stop", "step", "dtype", "spelled"),
     [
-        (0, 8, 1, "i64", "= a0"),
-        (3, 40, 4, "i32", "= 4 * a0 + 3"),
-        (0, -8, -1, "i64", "= -a0"),
-        (5, 6, 1, "i64", "= 5"),
+        (0, 8, 1, "i64", "i"),
+        (3, 40, 4, "i32", "4 * i + 3"),
+        (0, -8, -1, "i64", "0 - i"),
+        (5, 6, 1, "i64", "5"),
     ],
 )
 def test_a_static_range_is_start_plus_step_times_the_coordinate(start, stop, step, dtype, spelled):
@@ -113,7 +125,8 @@ def test_a_static_range_is_start_plus_step_times_the_coordinate(start, stop, ste
     graph.add_node(ElementwiseOp(op="add"), ["x", "r"], Tensor("out", (length,), dtype), node_id="out")
     graph.inputs, graph.outputs = ["x"], ["out"]
 
-    assert spelled in lowered_body(graph)
+    meant = f"for i in 0..{length}:\n  {dtype} x = load x[i]\n  let {dtype} at = {spelled}\n  v = x + at\n  out[i] = v"
+    assert same_computation(lowered_body(graph), parse_body(meant))
     assert_host_matches_reference(graph, {"x": (np.arange(length) * 7).astype(np.int64 if dtype == "i64" else np.int32)})
 
 
@@ -124,7 +137,10 @@ def test_a_range_past_32_bits_is_stated_as_it_is():
     graph.add_node(RangeOp(start=0, stop=2**33, step=2**31, dtype="i64"), [], Tensor("r", (4,), "i64"), node_id="r")
     graph.add_node(ElementwiseOp(op="add"), ["x", "r"], Tensor("out", (4,), "i64"), node_id="out")
     graph.inputs, graph.outputs = ["x"], ["out"]
-    assert "2147483648 * a0" in lowered_body(graph)
+    meant = "for i in 0..4:\n  i64 x = load x[i]\n  let i64 at = 2147483648 * i\n  v = x + at\n  out[i] = v"
+    body = lowered_body(graph)
+    assert same_computation(body, parse_body(meant))
+    assert not same_computation(body, parse_body(meant.replace("let i64 at = 2147483648 * i", "let i64 at = 0"))), "cut to 32 bits"
 
 
 def test_a_range_the_program_returns_stays_a_bound_constant():
@@ -140,8 +156,7 @@ def test_the_native_cache_write_reads_no_range():
     """Native generation's rotary program stores a step's keys and values into the cache at ``position + arange``.
     The range was a constant buffer the kernel loaded beside the position. It is the row's coordinate now, zero for
     the one row of a decode step: the kernel reads the program's inputs alone, stays one kernel and still writes the
-    caches in place. The position's load says it is ``i64``, as wide as that zero, so the sum of the two is the
-    position and the kernel holds neither the zero nor the sum."""
+    caches in place. The position's load says it is ``i64``, as wide as that zero."""
     torch = pytest.importorskip("torch")
     from emmy.compiler.trace.torch import trace_module
     from emmy.serving.native.prepare import rope_module
@@ -158,5 +173,6 @@ def test_the_native_cache_write_reads_no_range():
     [kernel] = [node for node in lowered.nodes.values() if isinstance(node.op, LoopOp)]
     assert set(kernel.inputs) == set(graph.inputs) == {"q", "k", "v", "position", "cosine", "sine", "keys", "values"}
     assert {t.alias for t in kernel.outputs} == {None, "keys", "values"}
-    body = "\n".join(pretty_body(kernel.op.body))
-    assert "i64 in0 = load position[0]" in body and "let " not in body and "= in0 + v" not in body
+    loads = [stmt for stmt in kernel.op.body.iter() if isinstance(stmt, Load)]
+    assert {load.input for load in loads} == set(graph.inputs) - {"keys", "values"}, "the caches are written alone"
+    assert {load.dtype.name for load in loads if load.input == "position"} == {"i64"}

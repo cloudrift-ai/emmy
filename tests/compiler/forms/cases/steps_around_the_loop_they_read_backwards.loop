@@ -1,0 +1,34 @@
+# Each step reads a column at another cell than it stores: the loop over the columns stays inside the loop of steps,
+# and the loop over the rows around it.
+# body
+for i in 0..4:
+  for j in 0..8:
+    x = load X[i, j]
+    s[0, i, j] = x
+for t in 0..3:
+  for i in 0..4:
+    for j in 0..8:
+      y = load s[t, i, 7 - j]
+      a = load A[t, i, j]
+      z = y * a
+      s[t + 1, i, j] = z
+for i in 0..4:
+  for j in 0..8:
+    w = load s[3, i, j]
+    e = exp(w)
+    out[i, j] = e
+# form
+for a0 in 0..4:
+  for a1 in 0..8:
+    in0 = load X[a0, a1]
+    s[0, a0, a1] = in0
+  for a2 in 0..3:
+    for a3 in 0..8:
+      in1 = load s[a2, a0, -a3 + 7]
+      in2 = load A[a2, a0, a3]
+      v0 = in1 * in2
+      s[a2 + 1, a0, a3] = v0
+  for a4 in 0..8:
+    in3 = load s[3, a0, a4]
+    v1 = exp(in3)
+    out[a0, a4] = v1

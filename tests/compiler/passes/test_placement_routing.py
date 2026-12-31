@@ -109,10 +109,11 @@ def test_rms_norm_fused_pin_lowers_one_kernel() -> None:
 
 def test_rms_norm_cut_pin_splits_statistic_and_scale() -> None:
     _, root = _lifted(_rms_graph())
-    (statistic,) = [seam for seam in cuttable_seams(root.op) if seam.target is not None]
-    kernels = _kernels(_compile(_rms_graph(), {statistic.spelling: "cut"}))
-    assert len(kernels) == 2
-    assert any("__place_" in node.id for node in kernels)
+    statistic, scale = [seam for seam in cuttable_seams(root.op) if seam.target is not None]
+    for cut, pieces in ((statistic,), 2), ((scale,), 2), ((statistic, scale), 3):
+        kernels = _kernels(_compile(_rms_graph(), {seam.spelling: "cut" for seam in cut}))
+        assert len(kernels) == pieces
+        assert any("__place_" in node.id for node in kernels)
 
 
 def test_norm_linear_each_closed_cone_pin_lowers() -> None:

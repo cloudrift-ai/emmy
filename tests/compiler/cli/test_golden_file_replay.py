@@ -154,8 +154,7 @@ def test_cold_golden_selection_reaches_bench_in_its_regime(tmp_path, monkeypatch
 def _picked(graph) -> list[tuple[str, dict]]:
     """Each CUDA kernel of a compiled graph in launch order: its tile's exact identity and its schedule row."""
     return [
-        (kernel_tile(node.op).identity_key(structural=False, with_io=True), dict(schedule_row_key(dict(node.op.knobs or {}))))
-        for node in _cuda_nodes(graph)
+        (kernel_tile(node.op).identity_key(with_io=True), dict(schedule_row_key(dict(node.op.knobs or {})))) for node in _cuda_nodes(graph)
     ]
 
 
@@ -347,7 +346,7 @@ def test_kernel_selector_reconstructs_only_the_exact_derived_piece(tmp_path, cap
     selection = resolve_golden_arg(args)
     graph = selection.graph
     [node] = [node for node in graph.nodes.values() if isinstance(node.op, TileOp)]
-    assert node.op.with_io(graph, node).identity_key(structural=False, with_io=True) == kernel.exact_identity
+    assert node.op.with_io(graph, node).identity_key(with_io=True) == kernel.exact_identity
     assert len(graph.outputs) == len(kernel.op().outputs)  # buffer names follow the seam spelling, not the identity
     assert selection.scope == [document]
 
@@ -383,7 +382,7 @@ def test_isolated_derived_piece_can_take_its_own_cut(tmp_path):
         )
     assert taken, "the isolated piece must still offer its cut"
     parent, arm, pieces = taken[0]
-    assert parent.identity_key(structural=False, with_io=True) == kernel.exact_identity
+    assert parent.identity_key(with_io=True) == kernel.exact_identity
     assert "cut" in arm.values() and len(pieces) > 1
 
 
@@ -404,7 +403,7 @@ def test_isolated_split_piece_keeps_its_partition_receipt(tmp_path):
         selection = resolve_golden_arg(args)
         graph = selection.graph
         [node] = [node for node in graph.nodes.values() if isinstance(node.op, TileOp)]
-        assert node.op.with_io(graph, node).identity_key(structural=False, with_io=True) == kernel.exact_identity
+        assert node.op.with_io(graph, node).identity_key(with_io=True) == kernel.exact_identity
         assert any(axis.window is not None and axis.window.partition for axis in node.op.axes), kernel.ref
 
 
@@ -789,7 +788,7 @@ def test_recorded_route_cuts_the_selected_compile_target(run_cli, tmp_path, monk
     assert rc == 0, stderr
     headers = [line for line in stdout.splitlines() if line.startswith("=== ")]
     assert len(headers) == 3, stdout
-    assert len(set(re.findall(r"y__place_\w+", stdout))) == 1, stdout
+    assert len(set(re.findall(r"y__place_\w+(?=\[)", stdout))) == 1, stdout
 
 
 @pytest.mark.parametrize("umbrella", [False, True])
@@ -1615,7 +1614,7 @@ def test_bench_routing_skips_a_decision_whose_piece_nothing_measured(tmp_path):
     document = inventory_document(_norm_matmul_graph(), (8, 9))
     picked, taken = _compile_pinned(document, {"FAST_MATH": False, **_cut(), **_split()})
     measured = {identity for identity, _ in _picked(picked)}
-    split_piece = taken[1][2][0].identity_key(structural=False, with_io=True)
+    split_piece = taken[1][2][0].identity_key(with_io=True)
     db = SearchDB(tmp_path / "autotune.db")
     try:
         stored, refused = record_measured_routing(db, taken, measured - {split_piece})
@@ -1937,7 +1936,7 @@ def test_a_kernel_bench_records_a_pieces_own_decision_for_its_parent(monkeypatch
     )
     document = GoldenFile.load(path)
     identity = document.identities()
-    piece_identity = split_parent.identity_key(structural=False, with_io=True)
+    piece_identity = split_parent.identity_key(with_io=True)
     [piece] = [ref for ref in document.routing[0].children if identity[ref] == piece_identity]
     replace(document, rows=[row for row in document.rows if row.kernel != piece]).dump(path, overwrite=True)
     document = GoldenFile.load(path)
@@ -2037,7 +2036,7 @@ def test_run_files_a_hung_greedy_kernel_as_bench_fail_evidence(monkeypatch, tmp_
     db = SearchDB(db_path)
     try:
         held = {row.kernel: row for row in db.iter_perf_rows()}
-        rows = {n.op.kernel_name: held.get(kernel_tile(n.op).identity_key(structural=False, with_io=True)) for n in nodes}
+        rows = {n.op.kernel_name: held.get(kernel_tile(n.op).identity_key(with_io=True)) for n in nodes}
     finally:
         db.close()
     filed = {name: row.status for name, row in rows.items() if row is not None}
