@@ -996,12 +996,11 @@ that canonical input:
   free axes by output storage layout. An unpinned cut may expose more cut choices. A pinned cut decides the one fork its
   pins name: each piece it mints is a new kernel, marked with the `cut.piece` node hint, that no pin names unless a
   kernel pin on its name does, so a piece no pin addresses takes the fork an unpinned compile's piece takes — evidence,
-  the prior, or a strict refusal (the recorded GDN routes once compiled every piece whole under their own pins, and no
-  piece's own seam was ever measured; a pinned cut once decided a piece fused with no fork asked, which left the tiny
-  Gated DeltaNet programs' pieces one thread block recomputing their whole cone per cell). If the parent already carries
-  a cross-CTA split receipt, every placement piece inherits it, so a later cut cannot make the same split pending again.
-  A piece minted by a structural apply stays in the ordinary pass sequence; no schedule-specific visitor discovers or
-  realizes another placement decision.
+  the prior, or a strict refusal. A pin that decided a piece too would leave its own seams never measured, and a piece
+  fused with no fork asked can be one thread block that recomputes its whole cone per cell. If the parent already
+  carries a cross-CTA split receipt, every placement piece inherits it, so a later cut cannot make the same split
+  pending again. A piece minted by a structural apply stays in the ordinary pass sequence; no schedule-specific visitor
+  discovers or realizes another placement decision.
 
 - **A transposed constant may keep source storage.** The folded transpose and source layout are separate arms after
   placement. The source arm replaces the constant input and reverses each two-dimensional read, then forms a fresh
