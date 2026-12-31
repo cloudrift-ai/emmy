@@ -234,6 +234,50 @@ def test_a_typed_literal_operand_keeps_its_cut_arm_and_workspace_dtype() -> None
     assert all(tensor.dtype == F16 for node in pieces for tensor in node.outputs)
 
 
+@pytest.mark.parametrize(("second", "stored"), [("bf16", "bf16"), ("f32", "f32")], ids=["one-type", "two-types"])
+def test_a_choice_is_stored_at_the_type_of_its_branches(second: str, stored: str) -> None:
+    """A choice returns one of its branches as it is, so where all have one type a cut stores it at that type, and the
+    product that reads it reads 16-bit cells. A choice of two types is stored at the wider one, as a sum of them."""
+    graph = Graph()
+    _input(graph, "head", (8, 16), "bf16")
+    _input(graph, "tail", (8, 16), second)
+    _input(graph, "weight", (16, 8), "bf16")
+    body = parse_body(
+        f"""
+        for m in 0..8:
+            for n in 0..8:
+                for k in 0..16:
+                    a = load head[m, k]
+                    b = load tail[m, k]
+                    aa = multiply(a, a)
+                    bf16 x = copy(aa)
+                    bb = multiply(b, b)
+                    {second} y = copy(bb)
+                    v = select:
+                        x when k < 7
+                        y when true
+                    w = load weight[k, n]
+                    product = multiply(v, w)
+                    acc <- add(acc, product) over k
+                out[m, n] = acc
+        """
+    )
+    graph.add_node(LoopOp(body=body), ["head", "tail", "weight"], Tensor("out", (8, 8), "f32"), node_id="out")
+    graph.inputs, graph.outputs = ["head", "tail", "weight"], ["out"]
+    lifted, root = _lifted(graph)
+    (seam,) = [seam for seam in cuttable_seams(root.op) if seam.target is not None and set(seam.target.buffers) == {"head", "tail"}]
+    assert stored_as(root.op, (seam,))[seam][0] == stored
+
+    fragment = realize(root, (seam,))
+    [producer] = _producers(fragment)
+    assert [tensor.dtype.name for tensor in producer.outputs] == [stored]
+    # The host runs a kernel in f32 and rounds what it stores, so squares that bf16 holds compare exactly.
+    fragment.inputs = list(lifted.inputs)
+    rng = np.random.default_rng(0)
+    inputs = {name: rng.integers(-11, 12, _shape(lifted.buffer(name))).astype(np.float32) for name in lifted.inputs}
+    np.testing.assert_array_equal(_host_outputs(fragment, inputs)[0], _host_outputs(lifted, inputs)[0])
+
+
 def _sdpa_graph() -> Graph:
     graph = Graph()
     for name in ("q", "k", "v"):
