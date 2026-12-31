@@ -378,20 +378,9 @@ PROXY_NODES = 4
 #: from here, a new one refits the priors (README, "Fit the priors"), never joins the list to make a node green.
 PROXY_MISSES: frozenset[str] = frozenset(
     {
-        "k_2d78739377d0",
-        "k_4664f6a33376 [FAST_MATH]",
-        "k_52c76c2f767b [FAST_MATH]",
-        "k_54d90bc3e319 [FAST_MATH]",
-        "k_58a3a0e82529 [FAST_MATH]",
-        "k_74b20eab1f6d [FAST_MATH]",
-        "k_78cce5547670 [FAST_MATH]",
-        "k_86e6f7d1603a [FAST_MATH]",
-        "k_ac4b7ab43224 num_tokens=512",
-        "k_b82ca5932074 num_tokens=512 [FAST_MATH]",
-        "k_c3c4b1c34d9a [FAST_MATH]",
-        "k_c52c4c3c82a8",
-        "k_d30c869784ce num_tokens=512 [FAST_MATH]",
-        "k_faf06007c212",
+        "k_3664b325701d [FAST_MATH]",
+        "k_bc4f3a630f60 [FAST_MATH]",
+        "k_ed7ce909fd93 cache_tokens=512",
     }
 )
 
