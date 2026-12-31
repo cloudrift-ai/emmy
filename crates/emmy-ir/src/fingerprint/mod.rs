@@ -36,6 +36,7 @@ use std::rc::Rc;
 
 use crate::body::Body;
 use crate::dtype::DType;
+use crate::normalize::distinct_names;
 use crate::{Error, Name, Result};
 
 /// The type each buffer of a kernel is declared at. A buffer it does not hold is read at the type its loads state,
@@ -84,7 +85,7 @@ impl<'a> Kernel<'a> {
             return Ok(known.clone());
         }
         let sizes = named_sizes(self.body)?;
-        let given = nest::loads_typed(self.body, self.buffers)?;
+        let given = nest::loads_typed(&distinct_names(self.body)?, self.buffers)?;
         let body = match self.cells {
             Cells::Free => {
                 run::bound_once(&given, &mut Default::default())?;

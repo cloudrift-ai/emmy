@@ -341,6 +341,7 @@ fn single_trips(body: &Body) -> Body {
 /// stays, a recurrence, a value of its steps and what its steps and its start read, is named by its content: one
 /// object for one content, so a kernel read back from its text is the kernel it was.
 pub(super) fn written_out(body: &Body) -> Result<Body> {
+    let body = &super::distinct_names(body)?;
     // A chain of subroutines that are one step is one recurrence before anything is written out: written out, a
     // chain that reads the link before at two cells doubles at every link.
     let expanded_from = |every: bool| {
@@ -514,7 +515,7 @@ mod tests {
         let read = "for j in 0..8:\n  v = load B[j]\n  O[j] = v";
         let store = "for k in 0..8:\n  w = load X[k]\n  B[7 - k] = w";
         let updated = format!("{read}\nfor k in 0..8:\n  w = load B[k]\n  u = w + 1.0\n  B[k] = u");
-        let twice = format!("{store}\nfor k in 0..8:\n  w = load Y[k]\n  B[k] = w");
+        let twice = format!("{store}\nfor k in 0..8:\n  y = load Y[k]\n  B[k] = y");
         for given in [updated.as_str(), twice.as_str()] {
             assert_eq!(
                 body_text(&written_out(&body(given)).unwrap()).unwrap(),

@@ -121,14 +121,12 @@ def _one_table(one, other, *, named: bool) -> bool:
     (``named``), or by their keys, which follow no name.
 
     A case's kernels are small enough to run whole, and that run is the exact answer, so both are asked over every
-    cell under the case's own limit: the caller's choice of cells. The key of the kept cells, which a lookup takes for
-    a kernel of more than a few thousand statements, gives one key to kernels that differ, so a case reads it only
-    where a run over every cell is longer than the limit."""
+    cell under the case's own limit: the caller's choice of cells. Where that run does not read one of them, both are
+    asked as a lookup asks. It is longer than the limit for a large kernel, and it draws a number for a loaded whole
+    number, which a narrow type may not hold."""
     try:
         first, second = (fingerprint(kernel, _LIMIT, named, "every") for kernel in (one, other))
     except NotTold as refused:
-        if not str(refused).endswith("a run longer than its limit of statements"):
-            raise
         _log.info("asked as a lookup asks: %s", refused)
         first, second = fingerprints_alike([one, other], _LIMIT, named)
     return first == second

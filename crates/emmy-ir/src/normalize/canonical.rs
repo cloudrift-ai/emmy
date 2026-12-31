@@ -10,7 +10,7 @@ use crate::elementwise::{AffineRole, Operation};
 use crate::expr::{Expr, ExprClass, Expression, LitType, true_quotient};
 use crate::field::Rewriter;
 use crate::numbering::{Key, spelled_key, value_numbers};
-use crate::order::ordering_constraints_within;
+use crate::order::{ordering_constraints_within, topological_sort};
 use crate::statement::*;
 use crate::types::{computes, type_under, value_types};
 use crate::{Name, Result, not_built};
@@ -541,10 +541,11 @@ pub fn canonicalize_expressions(_body: &Body, _axes: &[Name], _conditions: bool)
     not_built("the one spelling of a kernel's expressions")
 }
 
-/// `body` with every plain value under a name of its own, the names as they stand wherever they already are
-/// ([`super::once::fresh_names`]).
+/// `body` with each name read as the one value it means: a value stands ahead of what reads it, and a name that plain
+/// values bind more than once is as many names ([`super::once::fresh_names`]). A read takes the binding before it, or
+/// the first one where none is before it. A body whose names say this already is returned as it is.
 pub fn distinct_names(body: &Body) -> Result<Body> {
-    Ok(super::once::fresh_names(body).0)
+    Ok(super::once::fresh_names(&topological_sort(body)?).0)
 }
 
 #[cfg(test)]
