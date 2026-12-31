@@ -303,3 +303,235 @@ for l in 0..16:
 v = t / s
 O[] = v
 M[] = m
+
+# The same where a load of one total stands at another shift: each total is counted by its own steps.
+# kernel
+for k in 0..100:
+  f32 mp = load P[0, k + 1]
+  f32 sp = load P[1, k + 1]
+  f32 tp = load P[2, k + 1]
+  gn = maximum(m, mp)
+  dg = m - gn
+  alpha = exp(dg)
+  dgo = mp - gn
+  beta = exp(dgo)
+  sa = s * alpha
+  sb = sp * beta
+  tx = load Q[k]
+  ta = t * alpha
+  t1 = tp * beta
+  tb = t1 * tx
+  s <- add(sa, sb) over k
+  t <- add(ta, tb) over k
+  m <- maximum(m, mp) over k
+O[0] = s
+R[0] = t
+# same
+for k in 0..100:
+  f32 mp = load P[0, k + 1]
+  f32 sp = load P[1, k + 1]
+  f32 tp = load P[2, k + 1]
+  gn = maximum(m, mp)
+  dg = m - gn
+  alpha = exp(dg)
+  dgo = mp - gn
+  beta = exp(dgo)
+  sa = s * alpha
+  sb = sp * beta
+  s <- add(sa, sb) over k
+  m <- maximum(m, mp) over k
+for k in 0..100:
+  f32 mp_2 = load P[0, k + 1]
+  f32 sp_2 = load P[1, k + 1]
+  f32 tp_2 = load P[2, k + 1]
+  gn_2 = maximum(n, mp_2)
+  dg_2 = n - gn_2
+  alpha_2 = exp(dg_2)
+  dgo_2 = mp_2 - gn_2
+  beta_2 = exp(dgo_2)
+  tx_2 = load Q[k]
+  ta_2 = t * alpha_2
+  t1_2 = tp_2 * beta_2
+  tb_2 = t1_2 * tx_2
+  t <- add(ta_2, tb_2) over k
+  n <- maximum(n, mp_2) over k
+O[0] = s
+R[0] = t
+
+# A loop that is cut is one loop for a fold if the folds it reads go on from where the first part left them. It is
+# another kernel where the maximum starts again, where a trip is left out, and where the second part loads another row.
+# kernel
+for k in 0..100:
+  f32 mp = load P[0, k]
+  f32 sp = load P[1, k]
+  f32 tp = load P[2, k]
+  gn = maximum(m, mp)
+  dg = m - gn
+  alpha = exp(dg)
+  dgo = mp - gn
+  beta = exp(dgo)
+  sa = s * alpha
+  sb = sp * beta
+  s <- add(sa, sb) over k
+  m <- maximum(m, mp) over k
+O[0] = s
+# apart
+for k in 0..40:
+  f32 mp = load P[0, k]
+  f32 sp = load P[1, k]
+  f32 tp = load P[2, k]
+  gn = maximum(m, mp)
+  dg = m - gn
+  alpha = exp(dg)
+  dgo = mp - gn
+  beta = exp(dgo)
+  sa = s * alpha
+  sb = sp * beta
+  s <- add(sa, sb) over k
+  m <- maximum(m, mp) over k
+h = load H[0]
+n = copy(h)
+for k in 40..100 seed=false:
+  f32 mp_2 = load P[0, k]
+  f32 sp_2 = load P[1, k]
+  f32 tp_2 = load P[2, k]
+  gn_2 = maximum(n, mp_2)
+  dg_2 = n - gn_2
+  alpha_2 = exp(dg_2)
+  dgo_2 = mp_2 - gn_2
+  beta_2 = exp(dgo_2)
+  sa_2 = s * alpha_2
+  sb_2 = sp_2 * beta_2
+  s <- add(sa_2, sb_2) over k
+  n <- maximum(n, mp_2) over k
+O[0] = s
+# apart
+for k in 0..40:
+  f32 mp = load P[0, k]
+  f32 sp = load P[1, k]
+  f32 tp = load P[2, k]
+  gn = maximum(m, mp)
+  dg = m - gn
+  alpha = exp(dg)
+  dgo = mp - gn
+  beta = exp(dgo)
+  sa = s * alpha
+  sb = sp * beta
+  s <- add(sa, sb) over k
+  m <- maximum(m, mp) over k
+for k in 41..100 seed=false:
+  f32 mp_2 = load P[0, k]
+  f32 sp_2 = load P[1, k]
+  f32 tp_2 = load P[2, k]
+  gn_2 = maximum(m, mp_2)
+  dg_2 = m - gn_2
+  alpha_2 = exp(dg_2)
+  dgo_2 = mp_2 - gn_2
+  beta_2 = exp(dgo_2)
+  sa_2 = s * alpha_2
+  sb_2 = sp_2 * beta_2
+  s <- add(sa_2, sb_2) over k
+  m <- maximum(m, mp_2) over k
+O[0] = s
+# apart
+for k in 0..40:
+  f32 mp = load P[0, k]
+  f32 sp = load P[1, k]
+  f32 tp = load P[2, k]
+  gn = maximum(m, mp)
+  dg = m - gn
+  alpha = exp(dg)
+  dgo = mp - gn
+  beta = exp(dgo)
+  sa = s * alpha
+  sb = sp * beta
+  s <- add(sa, sb) over k
+  m <- maximum(m, mp) over k
+for k in 40..100 seed=false:
+  f32 mp_2 = load P[0, k]
+  f32 sp_2 = load P[3, k]
+  f32 tp_2 = load P[2, k]
+  gn_2 = maximum(m, mp_2)
+  dg_2 = m - gn_2
+  alpha_2 = exp(dg_2)
+  dgo_2 = mp_2 - gn_2
+  beta_2 = exp(dgo_2)
+  sa_2 = s * alpha_2
+  sb_2 = sp_2 * beta_2
+  s <- add(sa_2, sb_2) over k
+  m <- maximum(m, mp_2) over k
+O[0] = s
+
+# A fold whose step does not read the trip goes on across a cut wherever the second part starts.
+# kernel
+for k in 0..20:
+  f32 x = load X[k]
+  v = f1 - x
+  f0 <- maximum(f0, v) over k
+  w = exp(f1)
+  f1 <- minimum(f1, w) over k
+O[0] = f0
+P[0] = f1
+# same
+for k in 0..9:
+  f32 x = load X[k]
+  v = f1 - x
+  f0 <- maximum(f0, v) over k
+  w = exp(f1)
+  f1 <- minimum(f1, w) over k
+for q in 9..20 seed=false:
+  f32 y = load X[q]
+  u = f1 - y
+  f0 <- maximum(f0, u) over q
+  z = exp(f1)
+  f1 <- minimum(f1, z) over q
+O[0] = f0
+P[0] = f1
+
+# An update that goes on from a name outside the loop starts from it at every trip: no fold of its terms.
+# kernel
+u = load U[0]
+s = copy(u)
+for k in 0..12 seed=false:
+  f32 x = load X[k]
+  w = u + x
+  s <- add(s, w) over k
+O[0] = s
+# same
+u = load U[0]
+for k in 0..12:
+  f32 x = load X[k]
+  w = u + x
+  s <- add(s, w) over k
+v = u + s
+O[0] = v
+# apart
+u = load U[0]
+for k in 0..12:
+  f32 x = load X[k]
+  s <- add(u, x) over k
+O[0] = s
+
+# Two folds that read each other are told apart: which of them is stored is the kernel.
+# kernel
+for k in 0..20:
+  f32 x = load A[k]
+  f32 y = load B[k]
+  p = m * x
+  q = p + y
+  r = s * y
+  u = r + m
+  m <- add(m, q) over k
+  s <- add(s, u) over k
+O[0] = s
+# apart
+for k in 0..20:
+  f32 x = load A[k]
+  f32 y = load B[k]
+  p = m * x
+  q = p + y
+  r = s * y
+  u = r + m
+  m <- add(m, q) over k
+  s <- add(s, u) over k
+O[0] = m
