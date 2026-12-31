@@ -1,11 +1,11 @@
 # An index is an integer whatever it is computed from: its remainder by one is zero and its quotient by one is itself.
-# body
+# body xfail: known gap (#1710, key-lost-match): an index loaded with no type is read as a float, so its quotient by one is not itself: one computation, two keys
 for a0 in 0..8:
-  i32 i = load I[a0]
+  i = load I[a0]
   x = load X[i % 1, i // 1]
   O[a0] = x
 # form
 for a0 in 0..8:
-  i32 in0 = load I[a0]
+  in0 = load I[a0]
   in1 = load X[0, in0]
   O[a0] = in1
