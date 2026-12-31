@@ -24,9 +24,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from emmy.compiler.ir.address import BYTE_SLAB_PAD, copies_aligned, copy_width, gmem_axis_step
+from emmy.compiler.ir.address import BYTE_SLAB_PAD, copies_aligned, copy_width, divisible, gmem_axis_step, mul, pick_swizzle_atom
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import affine_form
+from emmy.compiler.ir.expression import Var, affine_form
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule import ResolvedStage, Stage, Tile
 from emmy.compiler.ir.schedule.packing import block_scaled_atom, packed_readings
@@ -134,6 +134,30 @@ def _tma_operand_box(index: tuple, tile_name: str, k_name: str, cells: int, orde
     if cells > 1 and tile_name not in physical:
         return False
     return order is None or len(physical) != 2 or set(physical) != names or physical == order
+
+
+def box_starts_on_an_atom(load, tile_name: str, tile: int, k_name: str, bk_elems: int, nbytes: int, inputs, *, atoms: bool = False) -> bool:
+    """Whether the TMA box of an operand starts where its copy can start. A slab ``ldmatrix`` reads is swizzled, and a
+    box wider than a swizzle atom is copied as whole atoms (:func:`pick_swizzle_atom`), so it can only start at a
+    multiple of an atom: a weight read from column 8 on (``w[k, n + 8]``) would be copied from column 0. The box
+    starts at a tile and at a chunk, and the proof is of the inner coordinate there, whatever a slice, a program size or
+    a mask adds to it. The buffer's own inner extent has to hold whole atoms too. The row coordinate is not divided and
+    may be any.
+
+    Only a slab of 16-bit elements is swizzled. With ``atoms`` the slab stacks its atoms as boxes of their own
+    (``Operand.atoms``), each of which starts anywhere."""
+    read = load.index[-1].free_vars()
+    if not read & {tile_name, k_name}:
+        return True  # an inner dim no tile moves along is one element wide, and no box is wider than an atom there
+    along_k = k_name in read
+    inner = bk_elems if along_k else tile
+    atom, _ = pick_swizzle_atom(inner, nbytes)
+    if nbytes != 2 or atom >= inner or (atoms and not along_k):
+        return True
+    start = load.index[-1].substitute({tile_name: mul(Var(f"{tile_name}__tile"), tile), k_name: mul(Var(f"{k_name}__chunk"), bk_elems)})
+    tensor = inputs.get(load.input) if inputs else None
+    whole = tensor is None or (tensor.shape[-1].is_static and tensor.shape[-1].as_static() % atom == 0)
+    return whole and divisible(start, atom)
 
 
 def _warp_vector_copy(k_axis: Axis, tile_n: int, bk_elems: int, mask_n: bool, b_trans: bool, *, ragged: bool = False) -> bool:
@@ -249,6 +273,7 @@ def chunk_key_stage(tile: Tile, stage: Stage, inputs, producer, producer_k, k_ax
         else (
             stage.transport == "smem-tma"
             and _tma_operand_box(slab.load.index, producer_k.name, k_axis.name, _cells(producer_k, span))
+            and box_starts_on_an_atom(slab.load, producer_k.name, span, k_axis.name, bk_elems, nbytes, inputs)
             and max(span, bk_elems) <= _TMA_MAX_BOX
             and _warp_tma(k_axis, producer_k, span, bk_elems, nbytes, nbytes, False, False, ragged=ragged)
         )
@@ -310,6 +335,7 @@ def _chunk_warp_stage(
     tma_ok = (
         stage.transport == "smem-tma"
         and _tma_operand_box(slab.load.index, n.axis.name, k_axis.name, _cells(n.axis, n.tile))
+        and box_starts_on_an_atom(slab.load, n.axis.name, n.tile, k_axis.name, bk_elems, b_nbytes, inputs)
         and max(n.tile, bk_elems) <= _TMA_MAX_BOX
         and _warp_tma(k_axis, n.axis, n.tile, bk_elems, b_nbytes, b_nbytes, n.mask, view.b_trans, ragged=ragged)
     )
@@ -416,6 +442,10 @@ def _packed_warp_stage(c: Fold, tile: Tile, stage: Stage, budget: int, packed, i
         a_slab = c.operands[0].as_slab()
         if a_slab is not None and not _tma_operand_box(a_slab.load.index, tile.m.axis.name, k_axis.name, _cells(tile.m.axis, tile.m.tile)):
             return None  # a box of A rows needs rows in A's gmem tensor: a width-1 product reads a bare vector
+        if a_slab is not None and not box_starts_on_an_atom(
+            a_slab.load, tile.m.axis.name, tile.m.tile, k_axis.name, bk_elems, a_dtype.nbytes, inputs
+        ):
+            return None
         if max(tile.m.tile, tile.n.tile, bk_elems, bk_elems // per_byte) > _TMA_MAX_BOX:
             return None
         if (bk_elems * a_dtype.nbytes) % _TMA_ALIGN or (k * a_dtype.nbytes) % _TMA_ALIGN:
@@ -622,6 +652,11 @@ def resolve_warp_stage(
         and all(b.as_slab() is not None for b in b_edges)  # a descriptor needs a gmem address on EVERY edge
         and _tma_operand_box(c.operands[0].as_slab().load.index, m.axis.name, k_axis.name, _cells(m.axis, m.tile))
         and all(_tma_operand_box(b.as_slab().load.index, n.axis.name, k_axis.name, _cells(n.axis, n.tile)) for b in b_edges)
+        and box_starts_on_an_atom(c.operands[0].as_slab().load, m.axis.name, m.tile, k_axis.name, bk_elems, a_nbytes, inputs)
+        and all(
+            box_starts_on_an_atom(b.as_slab().load, n.axis.name, n.tile, k_axis.name, bk_elems, b_nbytes, inputs, atoms=atom.is_wgmma)
+            for b in b_edges
+        )
     )
     box_ok = max(m.tile, n.tile, bk_elems) <= _TMA_MAX_BOX
     tma_ok = (
@@ -1003,17 +1038,24 @@ def resolve_fill_stage(
         if not async_bytes:
             _decline(why, "every slab of this contraction is computed, so a TMA stage has nothing to copy")
             return None
-        boxed = [(c.operands[0], m)] if a_copied else []
-        boxed += [(edge, n) for edge in c.operands[1:] if copied_b(c, edge, inputs, atom.operand_dtype("b"))]
+        boxed = [(c.operands[0], m, a_nbytes)] if a_copied else []
+        boxed += [(edge, n, b_nbytes) for edge in c.operands[1:] if copied_b(c, edge, inputs, atom.operand_dtype("b"))]
         if not (
             all(
                 _tma_operand_box(edge.as_slab().load.index, side.axis.name, k_axis.name, _cells(side.axis, side.tile))
-                for edge, side in boxed
+                and box_starts_on_an_atom(
+                    edge.as_slab().load, side.axis.name, side.tile, k_axis.name, bk_elems, nbytes, inputs, atoms=atom.is_wgmma
+                )
+                for edge, side, nbytes in boxed
             )
             and max(m.tile, n.tile, bk_elems) <= _TMA_MAX_BOX
             and _warp_tma(k_axis, n.axis, n.tile, bk_elems, a_nbytes, b_nbytes, n.mask, b_trans)
         ):
-            _decline(why, "a copied slab has no valid TMA box: it needs static, tile-divisible K and N and 16 B-aligned rows")
+            _decline(
+                why,
+                "a copied slab has no valid TMA box: it needs static, tile-divisible K and N, 16 B-aligned rows and a start on "
+                "a swizzle atom",
+            )
             return None
     elif not vector_copies_aligned(
         _contraction_copies(

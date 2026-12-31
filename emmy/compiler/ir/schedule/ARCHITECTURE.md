@@ -336,7 +336,10 @@ provable multiple of the width. A slice's offset, a row stride off the grid, or 
 pitch off it leaves a term the proof cannot clear, and the resolver declines the copy; a dense reshape's quotient and
 remainder recombine and pass. The warp tier's plain, packed and block-scaled stages, the scalar tier and the compute
 fill ask it, and so do the chunk tier's key and value and the query a warp-group score copies (a query off the grid
-keeps the `mma.sync` score). A TMA box takes element coordinates and needs no such proof.
+keeps the `mma.sync` score). A TMA box takes element coordinates and needs no such proof of its address. It needs one of
+its start: a swizzled box wider than a swizzle atom (128 bytes) is copied as whole atoms, so the box of every operand
+must start at a provable multiple of an atom along its inner dim (`box_starts_on_an_atom`). A weight read from column 8
+on would otherwise be copied from column 0, a wrong product that nothing refuses.
 
 `TileOp.stage_edges` offers a transport at every operand of every contracting site, a chunked carrier's included —
 which tier then puts which operand on a slab is the tier's own business. The chunked site used to be excluded on the
